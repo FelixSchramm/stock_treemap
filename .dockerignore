@@ -30,7 +30,6 @@ docs/private
 **/*.local.*
 .github-import-state.json
 tests
-agent_architecture
 # Private persistent state must only be mounted at runtime, outside /app.
 **/private
 **/*.db
