@@ -25,7 +25,7 @@ from portfolio_dashboard import (
     indices_view,
     market_overview,
 )
-from portfolio_dashboard.design import DARK, DOWN, UP, dashboard_css, style_figure
+from portfolio_dashboard.design import DARK, UP, dashboard_css, style_figure
 from portfolio_dashboard.economic_calendar import BERLIN, EconomicEvent
 from portfolio_dashboard.index_members import FixedIndexReader
 from portfolio_dashboard.indices import (
@@ -56,6 +56,7 @@ SETTLE = timedelta(minutes=20)
 ASSETS_GROUP = "Devisen & Rohstoffe"
 GROUP_KEY = "start.group"
 PERIOD_KEY = "start.period"
+TREND_KEY = "start.trend"
 TREEMAP_KEY = "start.treemap"
 INDEX_PARAM = "index"
 _INDEX_BY_SYMBOL = {item.symbol: item.name for item in market_overview.WORLD_INDICES}
@@ -68,7 +69,6 @@ START_CSS = f"""<style>
 .start-clock b {{font-size: 15px;}}
 .start-clock span.time {{color: {DARK["ink_secondary"]}; font-size: 13px;}}
 .start-dot {{display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px;}}
-.start-year {{font-size: 13px; margin: -0.6rem 0 0.8rem; font-variant-numeric: tabular-nums;}}
 .start-event {{border-left: 3px solid {DARK["border"]}; padding: 2px 0 2px 10px; margin-bottom: 8px;
   font-variant-numeric: tabular-nums;}}
 .start-event.rate {{border-left-color: #D9A441;}}
@@ -78,10 +78,9 @@ START_CSS = f"""<style>
 EVENTS_KEY = "start.events"
 EVENTS_NOT_AVAILABLE = "Termine sind zurzeit nicht verfügbar."
 _WEEKDAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
-TILE_HELP = ("Pfeil: Veränderung zum vorherigen Handelstag bzw. Tagesbalken bei Yahoo Finance. "
-             "Zeile darunter und Kurve: Entwicklung über ein Jahr aus Tagesschlusskursen.")
-# Closes must span nearly a year before a one-year change is derived from them.
-YEAR_MIN_SPAN_DAYS = 350
+TILE_HELP = ("Pfeil und Kurve: Entwicklung im gewählten Zeitraum, vom Schlusskurs am Vergleichstag "
+             "bis zum aktuellen Stand; Kurve aus Tagesschlusskursen von Yahoo Finance. "
+             "Heute: Veränderung zum vorherigen Handelstag bzw. Tagesbalken, ohne Kurve.")
 
 
 @st.cache_data(ttl=CACHE_SECONDS, show_spinner=False)
@@ -257,8 +256,23 @@ def build_market_figure(quotes: tuple[MarketQuote, ...], period: str) -> go.Figu
     return figure
 
 
-def _sparkline(quote: MarketQuote) -> list[float] | None:
-    return [float(close) for _, close in quote.closes] if len(quote.closes) > 1 else None
+def _period_curve(quote: MarketQuote, period: str) -> list[float] | None:
+    """Return the curve from the period's reference close to the current value.
+
+    It starts and ends at the two values the percent compares, so the curve, its
+    color (Streamlit colors it by the delta's sign) and the delta share one span.
+
+    :param quote: Market quote with daily closes and per-period reference dates.
+    :param period: ``Heute``, ``Woche``, ``Monat`` or ``Jahr``.
+    :return: Values oldest first, or None if the period has no change.
+    """
+    if period == "Heute":
+        return None  # daily closes cannot draw the course of a day
+    start = quote.start(period)
+    if start is None or quote.price is None or quote.current_date is None:
+        return None
+    closes = [float(close) for day, close in quote.closes if start <= day < quote.current_date]
+    return [*closes, float(quote.price)]
 
 
 def _render_clock(now: datetime) -> None:
@@ -348,62 +362,40 @@ def _render_breadth(quotes: tuple[MarketQuote, ...], period: str, group: str) ->
         column.caption(quote.item.name if quote else "Keine Kursentwicklung verfügbar")
 
 
-def _year_percent(quote: MarketQuote) -> Decimal | None:
-    """Return the one-year change in percent.
-
-    Indices carry it from the price engine. Currencies, commodities and crypto
-    only carry the daily change, so it is taken from their daily closes instead.
-
-    :param quote: Market quote with optional ``Jahr`` percent and daily closes.
-    :return: Percent change over one year, or None if the closes span less than that.
-    """
-    year = quote.percent("Jahr")
-    if year is not None or len(quote.closes) < 2:
-        return year
-    (first_day, _), (last_day, last) = quote.closes[0], quote.closes[-1]
-    # A few recent bars must not pass for a one-year change.
-    if last_day - first_day < timedelta(days=YEAR_MIN_SPAN_DAYS):
-        return None
-    start = next(close for day, close in quote.closes if day >= last_day - timedelta(days=365))
-    return (last - start) / start * 100 if start else None
-
-
 def _render_trend_tile(column, label: str, value: str, quote: MarketQuote | None,
-                       chart_type: str) -> None:
-    """Render one tile: value, daily change as delta, one-year line and curve.
+                       period: str, chart_type: str) -> None:
+    """Render one tile: value, change and curve over the same period.
 
     :param column: Streamlit column that holds the tile.
     :param label: Tile title.
     :param value: Formatted current value, ``NA`` if missing.
     :param quote: Market quote, or None if the symbol is missing.
+    :param period: ``Heute``, ``Woche``, ``Monat`` or ``Jahr``.
     :param chart_type: Streamlit metric chart type, ``area`` or ``line``.
     """
-    day = quote.percent("Heute") if quote else None
-    year = _year_percent(quote) if quote else None
-    column.metric(label, value, format_percent(day) if day is not None else None,
-                  chart_data=_sparkline(quote) if quote else None, chart_type=chart_type,
+    change = quote.percent(period) if quote else None
+    column.metric(label, value, format_percent(change) if change is not None else None,
+                  delta_description=period if change is not None else None,
+                  chart_data=_period_curve(quote, period) if quote else None, chart_type=chart_type,
                   help=TILE_HELP)
-    color = DARK["ink_muted"] if year is None else (UP if year >= 0 else DOWN)
-    column.markdown(f'<div class="start-year" style="color:{color}">1 Jahr: '
-                    f"{escape(format_percent(year))}</div>", unsafe_allow_html=True)
 
 
-def _render_sparklines(world: tuple[MarketQuote, ...]) -> None:
+def _render_sparklines(world: tuple[MarketQuote, ...], period: str) -> None:
     quotes = {q.item.name: q for q in world}
     for column, name in zip(st.columns(len(market_overview.SPARKLINES)), market_overview.SPARKLINES,
                             strict=True):
         quote = quotes.get(name)
         value = _number(quote.price) + " Pkt." if quote and quote.price is not None else "NA"
-        _render_trend_tile(column, name, value, quote, "area")
+        _render_trend_tile(column, name, value, quote, period, "area")
 
 
-def _render_assets(assets: tuple[MarketQuote, ...]) -> None:
+def _render_assets(assets: tuple[MarketQuote, ...], period: str) -> None:
     places = {"EURUSD=X": 4, "BTC-EUR": 0}
     for column, quote in zip(st.columns(len(assets)), assets, strict=True):
         unit = "" if quote.item.symbol == "EURUSD=X" else f" {quote.item.currency}"
         value = _number(quote.price, places.get(quote.item.symbol, 2))
         _render_trend_tile(column, quote.item.name, value + (unit if quote.price is not None else ""),
-                           quote, "line")
+                           quote, period, "line")
 
 
 def _open_index() -> None:
@@ -496,8 +488,9 @@ def render_markets(*, load: Callable | None = None, clock: Callable[[], datetime
                   if group != "Weltindizes" else "Indexstände in Punkten, ohne Währungsumrechnung. "
                   f"Klick auf {', '.join(index_members.members())} zeigt die einzelnen Unternehmen."))
     st.divider()
-    _render_sparklines(world)
+    trend = st.segmented_control("Zeitraum der Kurven", PERIODS, default="Jahr", key=TREND_KEY) or "Jahr"
+    _render_sparklines(world, trend)
     if assets:
-        _render_assets(assets)
+        _render_assets(assets, trend)
     st.caption(f"Stand: {fetched_at:%d.%m.%Y, %H:%M} UTC, für alle Besucher bis zu 15 Minuten zwischengespeichert. "
                "Keine Anlageberatung.")

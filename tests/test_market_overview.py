@@ -21,6 +21,7 @@ from portfolio_dashboard.market_overview import (
     market_calendars,
     market_clock,
 )
+from portfolio_dashboard.price_periods import session_calendar
 from portfolio_dashboard.watchlist_quotes import PERIODS
 
 CALENDARS = market_calendars(date(2026, 10, 28))
@@ -65,7 +66,11 @@ def test_closed_markets_get_all_periods_from_the_last_closes():
     today, previous = close_of(date(2026, 10, 28)), close_of(date(2026, 10, 27))
     assert dax.percent("Heute") == (Decimal(str(today)) - Decimal(str(previous))) / Decimal(str(previous)) * 100
     assert dax.market_open is False and dax.current_date == date(2026, 10, 28)
-    assert len(dax.closes) == market_overview.SPARKLINE_POINTS
+    # Each period names the close it compares with, so a curve can start exactly there.
+    for period in PERIODS:
+        reference = dict(dax.closes)[dax.start(period)]
+        assert dax.percent(period) == (dax.price - reference) / reference * 100
+    assert dax.closes[0][0] == dax.start("Jahr") <= date(2025, 10, 28)
 
 
 def test_running_session_uses_the_live_quote_only_where_trading():
@@ -109,7 +114,30 @@ def test_24_hour_market_compares_with_the_previous_daily_bar():
     last, previous = Decimal(str(close_of(date(2026, 10, 28)))), Decimal(str(close_of(date(2026, 10, 27))))
     assert quote.item.name == "Bitcoin" and quote.price == last
     assert quote.percent("Heute") == (last - previous) / previous * 100
-    assert quote.percent("Woche") is None and len(quote.closes) > 1
+    week = Decimal(str(close_of(date(2026, 10, 21))))
+    assert quote.start("Woche") == date(2026, 10, 21)
+    assert quote.percent("Woche") == (last - week) / week * 100
+
+
+def test_24_hour_market_with_weekend_bars_keeps_a_whole_year():
+    days = [date(2025, 9, 1) + timedelta(days=n) for n in range(430)]
+    yahoo = FakeYahoo({**CALENDARS, "ALL": session_calendar(days, time(0), time(23, 59), days[0], days[-1])},
+                      lambda: CLOSED)
+    bitcoin = ASSETS[3]
+    yahoo.add(bitcoin.symbol, bitcoin.exchange, bitcoin.currency,
+              exchangeTimezoneName=bitcoin.timezone, frame_exchange="ALL")
+    (quote,) = load_quotes((bitcoin,), CLOSED, ticker_factory=yahoo.factory, calendars=CALENDARS)
+    year = Decimal(str(close_of(date(2025, 10, 28))))
+    assert quote.item.name == "Bitcoin"
+    assert quote.start("Jahr") == date(2025, 10, 28) == quote.closes[0][0]
+    assert quote.percent("Jahr") == (quote.price - year) / year * 100
+    assert len(quote.closes) == 366  # a fixed 260 bars spanned only about eight and a half months
+
+
+def test_24_hour_market_without_a_year_of_bars_has_no_year_change():
+    closes = tuple((date(2026, 10, 1) + timedelta(days=n), Decimal(100 + n)) for n in range(28))
+    assert market_overview._close_period(closes, "Jahr") == (None, None)
+    assert market_overview._close_period(closes, "Woche") == (Decimal(7) / Decimal(120) * 100, date(2026, 10, 21))
 
 
 class EmptyBarTicker:
