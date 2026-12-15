@@ -20,6 +20,7 @@ from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.sheet_parser import NumberLocale
 from portfolio_dashboard.technicals import (
     CrossSignal,
+    MomentumResult,
     Sma200Result,
     Sma200Status,
     SupportCandidate,
@@ -145,6 +146,15 @@ def demo_technical_signals() -> tuple[TechnicalSignals, ...]:
             zones=rising, next_support=rising[0], rsi=Decimal("61.35"),
             high_distance_percent=Decimal("-3.23"), cross=None,
             daily_sma200=Sma200Result(Sma200Status.ABOVE),
+            momentum_12_1=MomentumResult(
+                Decimal("11.40"),
+                as_of_date=date(2026, 10, 22),
+                start_date=date(2025, 10, 22),
+                end_date=date(2026, 9, 22),
+                start_target=date(2025, 10, 22),
+                end_target=date(2026, 9, 22),
+                currency="EUR",
+            ),
         ),
         TechnicalSignals(
             current_price=Decimal("200"), currency="EUR", trend=Trend.BOTTOMING,
@@ -153,6 +163,15 @@ def demo_technical_signals() -> tuple[TechnicalSignals, ...]:
             zones=basing, next_support=basing[0], rsi=Decimal("27.80"),
             high_distance_percent=Decimal("-20.63"), cross=CrossSignal.DEATH,
             daily_sma200=Sma200Result(Sma200Status.BELOW),
+            momentum_12_1=MomentumResult(
+                Decimal("-4.25"),
+                as_of_date=date(2026, 10, 22),
+                start_date=date(2025, 10, 22),
+                end_date=date(2026, 9, 22),
+                start_target=date(2025, 10, 22),
+                end_target=date(2026, 9, 22),
+                currency="EUR",
+            ),
         ),
     )
 
@@ -192,6 +211,44 @@ _DEMO_WATCHLIST_SMA200 = {
     "Demo-Aktie US": Sma200Result(Sma200Status.BELOW),
     "Demo-Aktie NYSE": Sma200Result(reason="insufficient_history"),
 }
+_DEMO_WATCHLIST_MOMENTUM = {
+    "Demo-Aktie DE": MomentumResult(
+        Decimal("8.50"),
+        as_of_date=date(2026, 10, 22),
+        start_date=date(2025, 10, 22),
+        end_date=date(2026, 9, 22),
+        start_target=date(2025, 10, 22),
+        end_target=date(2026, 9, 22),
+        currency="EUR",
+    ),
+    "Demo-ETF DE": MomentumResult(
+        Decimal("0.00"),
+        as_of_date=date(2026, 10, 22),
+        start_date=date(2025, 10, 22),
+        end_date=date(2026, 9, 22),
+        start_target=date(2025, 10, 22),
+        end_target=date(2026, 9, 22),
+        currency="EUR",
+    ),
+    "Demo-Aktie US": MomentumResult(
+        Decimal("24.60"),
+        as_of_date=date(2026, 10, 22),
+        start_date=date(2025, 10, 22),
+        end_date=date(2026, 9, 22),
+        start_target=date(2025, 10, 22),
+        end_target=date(2026, 9, 22),
+        currency="USD",
+    ),
+    "Demo-Aktie NYSE": MomentumResult(
+        Decimal("-6.15"),
+        as_of_date=date(2026, 10, 22),
+        start_date=date(2025, 10, 22),
+        end_date=date(2026, 9, 22),
+        start_target=date(2025, 10, 22),
+        end_target=date(2026, 9, 22),
+        currency="USD",
+    ),
+}
 
 
 def demo_watchlist_snapshot() -> WatchlistSnapshot:
@@ -218,7 +275,13 @@ def demo_watchlist_entries() -> tuple[WatchlistEntry, ...]:
                 date(2026, 10, 22),
                 DEMO_TIMESTAMP,
             )
-            entries.append(replace(entry, daily_sma200=_DEMO_WATCHLIST_SMA200[item.name]))
+            entries.append(
+                replace(
+                    entry,
+                    daily_sma200=_DEMO_WATCHLIST_SMA200[item.name],
+                    momentum_12_1=_DEMO_WATCHLIST_MOMENTUM[item.name],
+                )
+            )
         else:
             entries.append(sheet_entry(item))
     return tuple(entries)

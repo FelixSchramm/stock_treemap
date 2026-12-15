@@ -108,8 +108,7 @@ Reihenfolge wirken auf beide gleichzeitig (die Kopfkennzahlen bleiben ungefilter
   ausgeblendet statt unleserlich verkleinert (`uniformtext`); das betrifft 200+ Einträge und
   schmale Bildschirme. Die Kacheln bleiben, die Werte stehen im Tooltip, in der Tabelle und in
   den Details. Die Heatmap wird aus den bereits erzeugten Zeilen gebaut (kein zusätzlicher Abruf).
-- Ein Klick auf einen Spaltenkopf der Tabelle sortiert nur die Tabelle und nach Text; die
-  Auswahl `Sortierung` ordnet Tabelle und Heatmap numerisch (Hinweis unter der Tabelle).
+- Ein Klick auf den Spaltenkopf `Kursmomentum 12–1 (%)` sortiert die Tabelle numerisch (fehlende Werte am Ende); die Auswahl `Sortierung` ordnet Tabelle und Heatmap numerisch für `Kursentwicklung (%)` und `Kursmomentum 12–1 (%)` (Hinweis unter der Tabelle).
 
 ## Kennzeichnung
 

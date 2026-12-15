@@ -59,6 +59,15 @@ Für die Steigung der SMA200 braucht es 220 Handelstage. Bei 200 bis 219 Handels
 - Widerspricht die gemeldete Börsenzeitzone dem Handelsplatz oder liegt ein neuerer Tageskurs an einem laut Kalender handelsfreien Tag vor, erscheint ebenfalls „n. v.“. An verkürzten Handelstagen berücksichtigt der bestehende Kalender den neuen Schlusskurs erst zur üblichen Schlusszeit.
 - Die Kennzahl oberhalb der Depot-Treemap zählt jede aktive Positionsgruppe der gefilterten Auswahl einmal. Der Zähler umfasst nur Positionen über dem SMA200. Im Nenner zählen alle auswertbaren Positionen einschließlich Gleichständen. Die Anzahl ohne ausreichende Daten wird separat angezeigt, auch wenn der Nenner null ist. Der Schalter für fehlende Periodenrenditen wirkt auf die Kacheln. Die Zählung folgt der Auswahl in der Positionstabelle und schließt auch Positionen ohne EUR-Wert ein.
 
+## Kursmomentum 12–1 (#159)
+
+- Depot und Watchlist zeigen die numerisch sortierbare Spalte **„Kursmomentum 12–1 (%)“** direkt hinter `SMA200`. Sie misst die elfmonatige Kursentwicklung innerhalb des zurückliegenden Jahres und klammert den jüngsten Monat aus.
+- **Kursbasis:** bereits geladene, splitbereinigte Tagesschlusskurse in Handelswährung (`YAHOO_SPLIT_ADJUSTED_PRICE`), ohne Dividenden, FX oder zusätzliche Provider-Abfragen.
+- **Stichtag und Referenzdaten:** Stichtag ist die letzte abgeschlossene reguläre Handelssitzung des Börsenkalenders. Ausgehend vom Stichtag werden die Kalenderziele 12 Monate und 1 Monat zurück bestimmt (Monatsende begrenzt, z. B. 31. März → 28./29. Februar). Für beide Ziele gilt jeweils der letzte gültige Schlusskurs am oder vor dem Zieldatum nach den Kalender- und Lückenregeln aus `price_periods.py` (Wochenenden und Feiertage zählen nicht als Lücke; höchstens `MAX_MISSING_SESSIONS` = 2 fehlende erwartete Sitzungen werden überbrückt).
+- **Formel:** `100 × (Schlusskurs vor 1 Monat / Schlusskurs vor 12 Monaten − 1)`. Kursänderungen im ausgelassenen jüngsten Monat und laufende Intraday-Kurse verändern den Wert bei gleichem Stichtag nicht.
+- **Gründe für „n. v.“:** u. a. `insufficient_history`, `unexpected_gap`, `zero_reference`, `unknown_adjustment_basis`, `calendar_incomplete`, `invalid_history`, `stale_history`, `exchange_timezone_mismatch`, `history_unavailable` sowie Mapping- und Anbietergründe.
+- **Sortierung und Methodik:** Positive, negative und Nullwerte sortieren in beiden Tabellen numerisch (Spaltenkopf und Auswahlfeld `Sortierung`), fehlende Werte (`n. v.`) stehen immer am Ende. Der Hinweis unter beiden Tabellen nennt Kursbasis, Referenzdaten und den ausgelassenen Monat; die Details ohne Hover nennen zusätzlich die konkreten Referenzdaten und den Stichtag oder den Grund für „n. v.“.
+
 ## Weitere Kennzahlen
 
 - **RSI (14)** nach Wilder: Der erste Durchschnitt von Gewinnen und Verlusten ist das einfache Mittel der ersten 14 Veränderungen, danach geglättet mit `(alt × 13 + neu) / 14`. Einordnung „überverkauft“ unter 30, „überkauft“ über 70, sonst „neutral“. Mindestens 15 Schlusskurse. Referenz im Test: die Beispielreihe von Wilder (wie bei StockCharts veröffentlicht) ergibt nach 15 Kursen 70,46 und nach 20 Kursen 57,92.
@@ -89,8 +98,8 @@ Die Spalten stehen direkt hinter `Heute (%)`:
 
 ## Demo
 
-Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals`): Demo-Aktie A im Aufwärtstrend und über dem SMA200, Demo-Fonds B in Bodenbildung mit Death Cross und unter dem SMA200. In der Demo-Watchlist sind auch „Auf SMA200“ und „n. v.“ mit Grund sichtbar.
+Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals` und `demo.demo_watchlist_entries`): Demo-Aktie A im Aufwärtstrend, über dem SMA200 mit positivem Kursmomentum 12–1; Demo-Fonds B in Bodenbildung mit Death Cross, unter dem SMA200 und negativem Kursmomentum 12–1. In der Demo-Watchlist sind für SMA200 auch „Auf SMA200“ und „n. v.“ sowie für Kursmomentum 12–1 positive, negative, Nullwerte und „n. v.“ sichtbar.
 
 ## Nicht im Umfang
 
-Pivot-Punkte und Volumenprofil (brauchen Hoch, Tief und Volumen in `HistoryPoint`), Widerstände oberhalb des Kurses, weitere technische Spalten in der Watchlist, technische Spalten auf der Indizes-Seite, Marken im Kurschart, Alarme sowie Kauf- oder Verkaufsempfehlungen.
+Pivot-Punkte und Volumenprofil (brauchen Hoch, Tief und Volumen in `HistoryPoint`), Widerstände oberhalb des Kurses, weitere nicht vereinbarte technische Spalten in der Watchlist, technische Spalten auf der Indizes-Seite, Marken im Kurschart, Alarme sowie Kauf- oder Verkaufsempfehlungen.
