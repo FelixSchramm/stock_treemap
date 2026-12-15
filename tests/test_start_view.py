@@ -16,10 +16,12 @@ STAMP = datetime(2026, 10, 28, 22, 0, tzinfo=UTC)
 
 
 def quotes_for(symbols, percent=Decimal("1.5")):
-    closes = ((date(2026, 10, 27), Decimal(100)), (date(2026, 10, 28), Decimal(101)))
+    closes = ((date(2025, 10, 28), Decimal("91.82")), (date(2026, 10, 27), Decimal(100)),
+              (date(2026, 10, 28), Decimal(101)))
     return tuple(
         MarketQuote(item, {"Heute": percent if i else -percent, "Woche": None, "Monat": None,
-                           "Jahr": Decimal(10)}, Decimal(101), date(2026, 10, 28), False, closes)
+                           "Jahr": Decimal(10)}, Decimal(101), date(2026, 10, 28), False, closes,
+                    {"Heute": date(2026, 10, 27), "Jahr": date(2025, 10, 28)})
         for i, item in enumerate(symbols)
     )
 
@@ -73,14 +75,31 @@ def test_start_page_shows_login_clock_breadth_treemap_and_tiles(requests):
     assert requests == ["Weltindizes", ASSETS_GROUP]
 
 
-def test_every_trend_tile_shows_the_daily_change_and_one_year_line(requests):
+def test_trend_tiles_show_change_and_curve_of_their_own_period(requests):
     app = AppTest.from_function(landing, default_timeout=30).run()
     tiles = app.metric[3:]
     assert len(tiles) == 2 + len(ASSETS)
-    # quotes_for gives the first symbol of a group -1.5 % and every other one +1.5 % today.
+    # Default Jahr: quotes_for gives some symbols -1.5 % today, yet no tile shows the day.
+    assert [tile.delta for tile in tiles] == ["+10,00 %"] * len(tiles)
+    assert {tile.proto.delta_description for tile in tiles} == {"Jahr"}
+    # The curve runs from the year's reference close to the shown value.
+    assert all(list(tile.proto.chart_data) == [91.82, 100.0, 101.0] for tile in tiles)
+    assert not any("start-year" in block.value for block in app.markdown)
+    # The treemap's period leaves the tiles alone; their own switch moves them.
+    app.segmented_control(key=start_view.PERIOD_KEY).set_value("Woche").run()
+    assert [tile.delta for tile in app.metric[3:]] == ["+10,00 %"] * len(tiles)
+    assert app.segmented_control(key=start_view.TREND_KEY).options == ["Heute", "Woche", "Monat", "Jahr"]
+    # Heute: the daily change as before, but no curve, since daily closes cannot draw a day.
+    app.segmented_control(key=start_view.TREND_KEY).set_value("Heute").run()
+    tiles = app.metric[3:]
     assert [tile.delta for tile in tiles] == ["-1,50 %", "+1,50 %", "-1,50 %", "+1,50 %", "+1,50 %", "+1,50 %"]
-    years = [block.value for block in app.markdown if 'class="start-year"' in block.value]
-    assert len(years) == len(tiles) and all("1 Jahr: +10,00 %" in year for year in years)
+    assert {tile.proto.delta_description for tile in tiles} == {"Heute"}
+    assert not any(tile.proto.chart_data for tile in tiles)
+    app.segmented_control(key=start_view.TREND_KEY).set_value("Woche").run()
+    tiles = app.metric[3:]
+    assert not app.exception and len(tiles) == 2 + len(ASSETS)
+    # No weekly change in quotes_for: neither an invented change nor a curve.
+    assert not any(tile.delta for tile in tiles) and not any(tile.proto.chart_data for tile in tiles)
 
 
 def test_events_show_below_the_clock_with_next_rate_decisions(requests):
@@ -115,27 +134,17 @@ def test_without_yahoo_the_official_list_stays_with_a_hint(requests, monkeypatch
                for caption in app.caption)
 
 
-def year_quote(closes, year=None):
-    return MarketQuote(ASSETS[1], {"Heute": None, "Jahr": year}, closes[-1][1], closes[-1][0],
-                       None, tuple(closes))
-
-
-def test_year_change_comes_from_the_price_engine_when_available():
-    closes = ((date(2025, 11, 14), Decimal(80)), (date(2026, 11, 13), Decimal(100)))
-    assert start_view._year_percent(year_quote(closes, Decimal("7.5"))) == Decimal("7.5")
-
-
-def test_year_change_is_derived_from_daily_closes_one_year_back():
-    closes = ((date(2025, 11, 10), Decimal(50)), (date(2025, 11, 14), Decimal(80)),
-              (date(2026, 6, 1), Decimal(90)), (date(2026, 11, 13), Decimal(100)))
-    # 10.11.2025 lies more than 365 days back; the first close inside the year is 80.
-    assert start_view._year_percent(year_quote(closes)) == Decimal(25)
-
-
-def test_year_change_is_na_without_closes_that_span_a_year():
-    closes = ((date(2026, 10, 1), Decimal(80)), (date(2026, 11, 13), Decimal(100)))
-    assert start_view._year_percent(year_quote(closes)) is None
-    assert start_view._year_percent(year_quote(closes[:1])) is None
+def test_curve_runs_from_the_reference_close_to_the_shown_value():
+    closes = ((date(2026, 10, 20), Decimal(80)), (date(2026, 10, 21), Decimal(90)),
+              (date(2026, 10, 27), Decimal(95)), (date(2026, 10, 28), Decimal(98)))
+    # Running session: the newest bar is intraday, the tile shows the live quote.
+    quote = MarketQuote(GROUPS["Weltindizes"][0], {"Woche": Decimal(10), "Monat": None},
+                        Decimal(99), date(2026, 10, 28), True, closes, {"Woche": date(2026, 10, 21)})
+    curve = start_view._period_curve(quote, "Woche")
+    assert curve == [90.0, 95.0, 99.0]
+    assert (curve[-1] - curve[0]) / curve[0] * 100 == pytest.approx(float(quote.percent("Woche")))
+    assert start_view._period_curve(quote, "Monat") is None  # no change, no curve
+    assert start_view._period_curve(quote, "Heute") is None  # no intraday closes
 
 
 def test_sector_view_and_period_switch_reuse_the_shared_loader(requests):

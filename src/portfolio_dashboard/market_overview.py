@@ -10,7 +10,7 @@ Sector ETFs stand in for sector indices, which Yahoo does not carry reliably.
 
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -32,6 +32,7 @@ from portfolio_dashboard.models import (
 from portfolio_dashboard.price_periods import (
     PricePeriod,
     SessionCalendar,
+    _target,
     price_period_returns,
     session_calendar,
 )
@@ -40,7 +41,6 @@ from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_refresh import session_running
 
 NY, BERLIN = "America/New_York", "Europe/Berlin"
-SPARKLINE_POINTS = 260  # About one year of daily closes.
 
 
 @dataclass(frozen=True)
@@ -128,10 +128,15 @@ class MarketQuote:
     price: Decimal | None = None
     current_date: date | None = None
     market_open: bool | None = None
-    closes: tuple[tuple[date, Decimal], ...] = ()
+    closes: tuple[tuple[date, Decimal], ...] = ()  # daily closes of the last year
+    # period label -> date of the close the percent compares with, None = NA
+    starts: dict[str, date | None] = field(default_factory=dict)
 
     def percent(self, period: str) -> Decimal | None:
         return self.percents.get(period)
+
+    def start(self, period: str) -> date | None:
+        return self.starts.get(period)
 
 
 @dataclass(frozen=True)
@@ -210,6 +215,27 @@ def _listing(item: MarketSymbol) -> VerifiedListing:
     )
 
 
+def _close_period(closes, period: str) -> tuple[Decimal | None, date | None]:
+    """24-hour market: change since the last daily close on or before the period's target date.
+
+    :param closes: Daily closes, oldest first.
+    :param period: ``Woche``, ``Monat`` or ``Jahr``.
+    :return: Percent and reference date, both None if the closes do not reach back that far.
+    """
+    day, last = closes[-1]
+    target = _target(PERIOD_KEY_TO_ENUM[period], day)
+    reference = next(((d, close) for d, close in reversed(closes) if d <= target), None)
+    if reference is None or not reference[1]:
+        return None, None
+    return (last - reference[1]) / reference[1] * 100, reference[0]
+
+
+def _last_year(closes, starts: dict[str, date | None]) -> tuple[tuple[date, Decimal], ...]:
+    """Closes from the one-year reference close on: enough for every period's curve."""
+    start = starts.get("Jahr") or _target(PricePeriod.YEAR, closes[-1][0])
+    return tuple(point for point in closes if point[0] >= start)
+
+
 def _fetch(item, now, calendars, ticker_factory) -> MarketQuote:
     empty = MarketQuote(item, dict.fromkeys(PERIODS))
     calendar = calendars.get(item.calendar)
@@ -229,22 +255,27 @@ def _fetch(item, now, calendars, ticker_factory) -> MarketQuote:
         if calendar is None:
             (_, previous), (day, last) = closes[-2:]
             change = (last - previous) / previous * 100 if previous else None
-            return MarketQuote(
-                item, {**empty.percents, "Heute": change}, last, day, closes=closes[-SPARKLINE_POINTS:]
-            )
+            percents, starts = {**empty.percents, "Heute": change}, {}
+            for label in PERIODS[1:]:
+                percents[label], starts[label] = _close_period(closes, label)
+            return MarketQuote(item, percents, last, day, closes=_last_year(closes, starts), starts=starts)
         quote = (
             provider.latest_quote(listing.instrument)
             if session_running(calendar, item.timezone, now) else None
         )
         results = price_period_returns(history, quote, calendar, now)
         today = results[PricePeriod.TODAY]
+        periods = {label: results[PERIOD_KEY_TO_ENUM[label]] for label in PERIODS}
+        starts = {label: result.reference_date if result.percent is not None else None
+                  for label, result in periods.items()}
         return MarketQuote(
             item,
-            {label: results[PERIOD_KEY_TO_ENUM[label]].percent for label in PERIODS},
+            {label: result.percent for label, result in periods.items()},
             today.current_price,
             today.current_date,
             today.market_open,
-            closes[-SPARKLINE_POINTS:],
+            _last_year(closes, starts),
+            starts,
         )
     except Exception:
         return empty
