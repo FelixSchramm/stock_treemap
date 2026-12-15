@@ -118,6 +118,23 @@ Die Spalten stehen direkt hinter `Heute (%)`:
 
 Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals` und `demo.demo_watchlist_entries`): Demo-Aktie A im Aufwärtstrend, über dem SMA200 mit positivem Kursmomentum 12–1 und verfehltem Drawdown-Kriterium beim experimentellen Boden-Kandidaten; Demo-Fonds B in Stabilisierung mit Death Cross, unter dem SMA200, negativem Kursmomentum 12–1 und dem Hinweis „Möglicher Boden · experimentell“ in den Positionsdetails. In der Demo-Watchlist sind für SMA200 auch „Auf SMA200“ und „n. v.“, für Kursmomentum 12–1 positive, negative, Nullwerte und „n. v.“ sowie für „Abstand 52W-Hoch (%)“ ein neues Schlusshoch (`0,00 %`), negative Abstände und „n. v.“ bei zu kurzer Historie bzw. fehlender Zuordnung sichtbar.
 
+## Gesamtabnahme #157 (#163)
+
+Geprüfter Commit: `e5433c7` auf `agents/epic-157` (15.12.2026). Er enthält den Head von PR #147 (`06faab5`) und die Teil-PRs #164 (#158), #168 (#159), #169 (#160), #170 (#161) und #171 (#162). Ein Probe-Merge gegen `origin/main` (`3841f9b`) ist konfliktfrei, 33 Commits über `main`.
+
+- **Befehle:** `uv run --locked ruff check .` meldet keine Befunde. `uv run --locked pytest` ergibt 2070 bestanden, 0 fehlgeschlagen.
+- **Demo** (`PORTFOLIO_MODE=demo`, Headless-Chromium, 1440 px und 390 px):
+  - Depot: Trendspalte, Kachelzeile „Über/Unter SMA200“ und Depotkennzahl „1 von 2 auswertbaren Positionen über dem SMA200 · 0 ohne ausreichende Daten“.
+  - Positionsübersicht: sortierbare technische Spalten, Kursmomentum 12–1 und Abstand 52W-Hoch.
+  - Positionsdetails: „Möglicher Boden · experimentell“ bei Demo-Fonds B, Kriterienstatus 2/3 bei Demo-Aktie A.
+  - Watchlist: SMA200-Status inklusive „Auf SMA200“ und „n. v.“, Kursmomentum positiv, negativ, 0,00 % und „n. v.“, 52W-Hoch inklusive 0,00 % und kurzer Historie.
+  - Innerer Wert: 2×2-Matrix aus DCF-Sicherheitsabschlag und SMA200 mit vier zugeordneten und vier nicht zugeordneten Titeln (mit Grund). ETFs sind ausgeschlossen.
+  - Bei 390 px umbrechen Tabellen und Details ohne Hover. Breite Tabellen scrollen horizontal.
+- **Gleiche Werte über die Ansichten:** Demo-Aktie A steht in Depot, Treemap und Innerer Wert jeweils „Über SMA200“. Demo-Aktie NYSE zeigt in Watchlist und Innerer Wert jeweils „n. v. (zu kurze Kurshistorie)“. Automatisch abgedeckt durch `test_depot_and_watchlist_match_for_same_listing_and_as_of_date` (#159), `test_three_views_agree_on_same_listing_and_as_of_date` (#160) und `test_ac2_shared_daily_sma200_maps_above_at_below_and_missing` (#161).
+- **Kurze Historien und fehlende DCF-Daten:** abgedeckt durch die Tests zu `insufficient_history` und `test_no_document_means_assumptions_missing_even_with_current_fundamentals`. Sichtbar in der Demo als „Annahmen fehlen“, „Modell nicht unterstützt“ und „Zuordnung fehlt“.
+- **Grenze des Boden-Kandidaten:** Ein Rückgang um mindestens 20 % wird vor der Rundung geprüft. Hoch 100 und Schluss 80 erfüllen die Bedingung, 80,01 nicht (`test_drawdown_threshold_is_evaluated_before_rounding`, `test_each_condition_missed_individually_and_equal_lows_tie`).
+- **Offener Befund, kein Blocker:** Streamlit 1.66 zeigt leere Zellen in `st.dataframe` als graues „None“ statt „n. v.“, weil `na_rep` des Stylers dort nicht greift. Das betrifft Watchlist (Kursmomentum, 52W-Hoch) und Depot („Seit Kauf“, bestand schon auf `main`). Der Wert bleibt erkennbar und erscheint nie als 0,00 %. Der Befund ist als #172 nachverfolgt.
+
 ## Nicht im Umfang
 
 Pivot-Punkte und Volumenprofil (brauchen Hoch, Tief und Volumen in `HistoryPoint`), Widerstände oberhalb des Kurses, weitere nicht vereinbarte technische Spalten in der Watchlist, technische Spalten auf der Indizes-Seite, Marken im Kurschart, Alarme sowie Kauf- oder Verkaufsempfehlungen.
