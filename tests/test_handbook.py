@@ -158,7 +158,8 @@ def test_every_hint_names_an_existing_section():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr in {"hint", "hinted"}):
-                used |= {arg.value for arg in node.args if isinstance(arg, ast.Constant)}
+                used |= {const.value for arg in node.args for const in ast.walk(arg)
+                         if isinstance(const, ast.Constant) and isinstance(const.value, str)}
     book = handbook.load()
     assert len(used) >= 20
     for anchor in used:

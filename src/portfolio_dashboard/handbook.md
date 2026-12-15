@@ -85,7 +85,7 @@ $$
 
 Reichen die Tagesschlüsse nicht bis zum Ziel zurück, gibt es für den Zeitraum keinen Wert.
 
-**Darstellung.** Eine Treemap zeigt gleich große Kacheln je Region oder Sektor, die Farbe ist die Periodenrendite (Farbskala in [Kapitel 2.2](#treemap)). Darunter stehen Kacheln für DAX, S&P 500, Devisen, Rohstoffe und Bitcoin mit eigenem Zeitraum. Prozentwert, Kurve und Farbe beziehen sich auf denselben Zeitraum: Die Kurve läuft vom Vergleichskurs bis zum angezeigten Kurs. „Heute“ zeigt keine Kurve.
+**Darstellung.** Eine Treemap zeigt gleich große Kacheln je Region oder Sektor, die Farbe ist die Periodenrendite (Farbskala in [Kapitel 2.2](#treemap)). Darunter stehen Kacheln für DAX, S&P 500, Devisen, Rohstoffe und Bitcoin mit Kurs, Veränderung und Kurve. Die Kurve läuft vom Schlusskurs am Vergleichstag bis zum aktuellen Kurs, sodass Prozentwert und Kurve zusammenpassen.
 
 **Umsetzung.**
 

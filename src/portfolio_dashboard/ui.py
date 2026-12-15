@@ -225,6 +225,24 @@ details > summary:focus-visible {
 [class*="st-key-handbook-hint-"] button[data-testid="stPopoverButton"] div[aria-hidden="true"] {
     display: none;
 }
+/* The icon stays next to its text on narrow screens; the text wraps instead */
+div[data-testid="stHorizontalBlock"][class*="st-key-handbook-row-"] {
+    flex-wrap: nowrap;
+}
+div[data-testid="stHorizontalBlock"][class*="st-key-handbook-row-"] > div[data-testid="stElementContainer"] {
+    flex-shrink: 1;
+    min-width: 0;
+}
+/* Long formulas scroll inside their line, never the page */
+.katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-block: 0.25rem;
+}
+/* A jump to a handbook section keeps it below the app header */
+[class*="st-key-handbook-section-"] {
+    scroll-margin-top: 3.75rem;
+}
 /* Responsive wrapping on narrow iPhone viewports */
 @media (max-width: 640px) {
     div[data-testid="stMetricValue"] {

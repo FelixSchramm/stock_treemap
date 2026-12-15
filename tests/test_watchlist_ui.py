@@ -102,7 +102,8 @@ def expander_labels(app):
 
 
 def details_text(app):
-    return next(m.value for m in app.markdown if m.value.startswith("**"))
+    details = next(e for e in app.expander if e.label.startswith("Watchlist-Details ohne Hover"))
+    return details.markdown[0].value
 
 
 @pytest.fixture
