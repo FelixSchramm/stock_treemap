@@ -888,8 +888,8 @@ def _select_trend(
 ) -> tuple[Sma200Result, Instrument | None]:
     """Select the daily SMA200 result bound to the subject's verified listing.
 
-    Prefers the verified listing that supplies the compared price so price and
-    trend describe the same listing. Unverified subjects never receive a trend.
+    Uses strictly the verified listing that supplies the compared price so price
+    and trend never mix venues. Unverified subjects never receive a trend.
 
     :param subject: Merged security subject.
     :param price: Selected price source for the subject, or ``None``.
@@ -919,13 +919,14 @@ def _select_trend(
                     (t for t in matching if t.result.status is not None), matching[0]
                 )
             return preferred.result, preferred.instrument
+        return Sma200Result(reason="history_unavailable"), target_instrument
     if subject.trends:
         preferred = next(
             (t for t in subject.trends if t.result.status is not None),
             subject.trends[0],
         )
         return preferred.result, preferred.instrument
-    fallback_instrument = target_instrument or (
+    fallback_instrument = (
         subject.listing_instruments[0] if subject.listing_instruments else None
     )
     return Sma200Result(reason="history_unavailable"), fallback_instrument

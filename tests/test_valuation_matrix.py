@@ -421,6 +421,55 @@ def test_ac2_verified_listing_attribution_does_not_mix_venues_or_unverified_entr
     assert [entry.row.name for entry in cell.entries] == ["Demo-Aktie A"]
     assert cell.entries[0].listing_label == "DEMOA.F (FRA)"
 
+    # Even when portfolio_signals is empty/omitted, Depot's FRA price must NOT
+    # borrow Watchlist's GER SMA200 across venues.
+    subjects_no_depot_signals = collect_subjects(
+        source.portfolio,
+        demo_watchlist_entries(),
+        registry,
+        portfolio_signals=(),
+    )
+    rows_no_depot_signals = build_rows(
+        subjects_no_depot_signals,
+        EvaluationContext(
+            registry,
+            DEMO_TIMESTAMP,
+            FundamentalsState(loaded.bundle, True, loaded.error),
+            loaded.documents,
+            demo=True,
+        ),
+    )
+    matrix_no_depot_signals = build_valuation_trend_matrix(rows_no_depot_signals)
+    unassigned_no_signals = {
+        item.row.name: item for item in matrix_no_depot_signals.unassigned
+    }
+    assert "Demo-Aktie A" in unassigned_no_signals
+    assert unassigned_no_signals["Demo-Aktie A"].row.listing_label == "DEMOA.F (FRA)"
+    assert any(
+        "Kurshistorie nicht verfügbar" in r
+        for r in unassigned_no_signals["Demo-Aktie A"].reasons
+    )
+
+    # Watchlist-only valued stock uses its verified Watchlist listing SMA200 and
+    # exposes its session_date in price_stand_label.
+    wl_only_entries = (demo_watchlist_entries()[0],)
+    subjects_wl = collect_subjects(None, wl_only_entries, registry)
+    rows_wl = build_rows(
+        subjects_wl,
+        EvaluationContext(
+            registry,
+            DEMO_TIMESTAMP,
+            FundamentalsState(loaded.bundle, True, loaded.error),
+            loaded.documents,
+            demo=True,
+        ),
+    )
+    matrix_wl = build_valuation_trend_matrix(rows_wl)
+    wl_cell = matrix_wl.cell(MarginStatus.REACHED, TrendBand.ABOVE_SMA200)
+    assert [entry.row.name for entry in wl_cell.entries] == ["Demo-Aktie DE"]
+    assert wl_cell.entries[0].listing_label == "DEMOA.DE (GER)"
+    assert "Kursstand 22.10.2026" in wl_cell.entries[0].price_stand_label
+
 
 def test_ac2_portfolio_signals_length_mismatch_raises():
     source = demo_valuation_source()
