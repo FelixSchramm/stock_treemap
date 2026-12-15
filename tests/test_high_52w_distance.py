@@ -509,7 +509,7 @@ def _run_three_views(
         history,
         symbol="SYN52.F",
         exchange="FRA",
-        retrieved_at=now,
+        retrieved_at=history.provenance.retrieved_at,
         intraday_high_multiplier=intraday_high_multiplier,
     )
     analysis_result = high_52w_from_bundle(analysis_bundle, sessions=cal, now=now)
@@ -878,3 +878,62 @@ def test_demo_ui_shows_unified_52w_high_in_depot_watchlist_and_analyse(monkeypat
     high_metric = next(m for m in app.metric if m.label == "Abstand zum Hoch")
     assert high_metric.value.endswith(" %")
     assert "52 Kalenderwochen" in high_metric.help
+
+
+def test_analyse_rejects_stale_bundle_nan_boundary_and_missing_prices():
+    """Analyse preserves bundle freshness, rejects NaN window closes, and handles missing frames."""
+    cal = venue_calendar("FRA", date(2026, 10, 23))
+    assert cal is not None
+    during_friday = _berlin(2026, 10, 23, 12, 0)
+    after_friday_close = _berlin(2026, 10, 23, 22, 30)
+
+    # 1. Pre-close bundle evaluated after session close must report stale_history.
+    stale_hist = _history(
+        cal,
+        start=cal.first_day,
+        end=date(2026, 10, 23),
+        overrides={date(2026, 10, 23): 500},
+        retrieved_at=during_friday,
+    )
+    stale_bundle = _analysis_bundle_from_history(
+        stale_hist, exchange="FRA", retrieved_at=during_friday
+    )
+    stale_res = high_52w_from_bundle(stale_bundle, sessions=cal, now=after_friday_close)
+    assert stale_res.percent is None
+    assert stale_res.reason == "stale_history"
+    stale_tile = key_figures(stale_bundle, sessions=cal, now=after_friday_close)[1]
+    assert stale_tile.value == NA
+    assert "vor dem letzten Handelsschluss" in stale_tile.help
+
+    # 2. NaN close on the first expected session of the 52-week window -> invalid_history (not short).
+    window_start = date(2026, 10, 23) - timedelta(weeks=52)
+    first_expected = min(day for day in cal.sessions if day >= window_start)
+    nan_hist = _history(
+        cal,
+        start=first_expected,
+        end=date(2026, 10, 23),
+        overrides={date(2026, 5, 11): 100, date(2026, 10, 23): 96},
+        retrieved_at=after_friday_close,
+    )
+    nan_bundle = _analysis_bundle_from_history(
+        nan_hist,
+        exchange="FRA",
+        retrieved_at=after_friday_close,
+        extra_rows={first_expected: float("nan")},
+    )
+    nan_res = high_52w_from_bundle(nan_bundle, sessions=cal, now=after_friday_close)
+    assert nan_res.percent is None
+    assert nan_res.reason == "invalid_history"
+    nan_tile = key_figures(nan_bundle, sessions=cal, now=after_friday_close)[1]
+    assert nan_tile.label == "Abstand zum Hoch"
+    assert "seit" not in nan_tile.label
+    assert nan_tile.value == NA
+    assert "Tageskurse ungültig" in nan_tile.help
+
+    # 3. Missing prices frame and info=None return history_unavailable without KeyError/AttributeError.
+    failed_bundle = demo_bundle()
+    failed_bundle["prices"] = {}
+    failed_bundle["info"] = None
+    failed_res = high_52w_from_bundle(failed_bundle, sessions=cal, now=after_friday_close)
+    assert failed_res.percent is None
+    assert failed_res.reason == "history_unavailable"

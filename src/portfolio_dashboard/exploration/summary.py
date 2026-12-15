@@ -189,23 +189,26 @@ def _evaluate_high_52w(bundle, *, sessions=None, now: datetime | None = None):
     :return: Tuple of ``(High52wResult, calendar_or_none, close_points)``.
     """
     symbol = bundle["symbol"]
-    currency = bundle.get("currencies", {}).get(symbol) or ""
-    if now is not None:
-        eval_time = now
-    else:
-        raw_stamp = bundle.get("retrieved_at")
+    currency = (bundle.get("currencies") or {}).get(symbol) or ""
+    raw_stamp = bundle.get("retrieved_at")
+    retrieved_at: datetime | None = None
+    if raw_stamp is not None:
         if not isinstance(raw_stamp, str):
             return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
         try:
-            eval_time = datetime.fromisoformat(raw_stamp)
+            retrieved_at = datetime.fromisoformat(raw_stamp)
         except ValueError:
             return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
-    if eval_time.tzinfo is None or eval_time.utcoffset() is None:
+        if retrieved_at.tzinfo is None or retrieved_at.utcoffset() is None:
+            return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+    eval_time = now if now is not None else retrieved_at
+    if eval_time is None or eval_time.tzinfo is None or eval_time.utcoffset() is None:
         return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+    provenance_time = retrieved_at if retrieved_at is not None else eval_time
 
     exchange = bundle.get("exchange")
     exchange_info = EXCHANGES.get(exchange) if isinstance(exchange, str) else None
-    info_tz = bundle.get("info", {}).get("exchangeTimezoneName")
+    info_tz = (bundle.get("info") or {}).get("exchangeTimezoneName")
     if exchange_info is not None:
         tz_name = exchange_info[0]
         if isinstance(info_tz, str) and info_tz and info_tz != tz_name:
@@ -229,17 +232,22 @@ def _evaluate_high_52w(bundle, *, sessions=None, now: datetime | None = None):
     if calendar is None:
         return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
 
-    frame = bundle["prices"][symbol]
+    frame = (bundle.get("prices") or {}).get(symbol)
+    if frame is None or "Close" not in frame:
+        return High52wResult(reason="history_unavailable", currency=currency or None), None, ()
     points: list[HistoryPoint] = []
     for idx, raw_val in frame["Close"].items():
-        if pd.isna(raw_val):
-            continue
-        dec_val = raw_val if isinstance(raw_val, Decimal) else Decimal(str(float(raw_val)))
+        if isinstance(raw_val, Decimal):
+            dec_val = raw_val
+        elif pd.isna(raw_val):
+            dec_val = Decimal("NaN")
+        else:
+            dec_val = Decimal(str(float(raw_val)))
         points.append(HistoryPoint(pd.Timestamp(idx).date(), dec_val, Decimal(0)))
     unit = QuoteUnit(currency, Decimal(1)) if currency else None
     history = PriceHistory(
         status=ValueStatus.AVAILABLE if points else ValueStatus.MISSING,
-        provenance=Provenance(ValuationSource.PROVIDER, eval_time, provider="yfinance"),
+        provenance=Provenance(ValuationSource.PROVIDER, provenance_time, provider="yfinance"),
         unit=unit,
         exchange_timezone=tz_name,
         adjustment_basis=AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
