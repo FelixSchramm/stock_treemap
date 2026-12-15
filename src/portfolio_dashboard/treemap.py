@@ -25,7 +25,7 @@ from portfolio_dashboard.returns import (
     ReturnAggregate,
     portfolio_returns,
 )
-from portfolio_dashboard.technicals import TREND_RANK, TechnicalSignals
+from portfolio_dashboard.technicals import TREND_RANK, Sma200Result, TechnicalSignals
 from portfolio_dashboard.valuations import (
     EurValuationStatus,
     PortfolioValuation,
@@ -66,6 +66,7 @@ TECH_SUPPORT_DISTANCE = "Abstand Unterstützung (%)"
 TECH_STRENGTH = "Stärke"
 TECH_RSI = "RSI (14)"
 TECH_HIGH_DISTANCE = "Abstand 52W-Hoch (%)"
+SMA200_COLUMN = "SMA200"
 TECHNICAL_FIELDS = (
     TECH_TREND,
     TECH_SUPPORT,
@@ -256,6 +257,13 @@ class PositionTableRow:
     period_percents: tuple[tuple[str, Decimal | None], ...] = ()
     technicals: TechnicalSignals | None = None
 
+    @property
+    def daily_sma200(self) -> Sma200Result:
+        """Return the completed-session comparison for this position."""
+        if self.technicals is None:
+            return Sma200Result(reason="history_unavailable")
+        return self.technicals.daily_sma200
+
     def technical_value(self, field: str) -> Decimal | None:
         """Numeric sort/display value of a technical column; None means n. v."""
         signals = self.technicals
@@ -307,6 +315,7 @@ class PositionTableRow:
             "Referenzdatum": self.reference_date,
             "Kurszuordnung": self.quote_mapping,
             "Status": self.status,
+            SMA200_COLUMN: format_sma200(self.daily_sma200),
         }
         if not self.period_percents:
             return values
@@ -324,6 +333,7 @@ class PositionTableRow:
                 for period, percent in self.period_percents
             },
             **technical,
+            SMA200_COLUMN: values.pop(SMA200_COLUMN),
             **values,
         }
 
@@ -350,6 +360,7 @@ class PositionTableRow:
             f"Wert: {self.amount_eur_label}",
             f"Anteil am bewerteten Depot: {self.weight_label}",
             *developments,
+            format_sma200(self.daily_sma200, named=True),
             *(technical_detail_lines(self.technicals) if self.technicals is not None else ()),
             f"Datenstand: {self.as_of}",
             f"Referenzdatum: {self.reference_date}",
@@ -368,12 +379,27 @@ _TECH_REASON_LABELS = {
     "unavailable_value": "Wert nicht verfügbar",
     "sheet_fallback": "Sheet-Ersatzwert ohne Kurshistorie",
     "calendar_incomplete": "Börsenkalender unvollständig",
+    "unverified_mapping": "keine verifizierte Kurszuordnung",
+    "stale_history": "Historie vor dem letzten Handelsschluss abgerufen",
+    "missing_current_close": "letzter Schlusskurs fehlt",
+    "unknown_adjustment_basis": "Kursbereinigung unklar",
+    "exchange_timezone_mismatch": "Börsenzeitzone passt nicht zum Handelsplatz",
 }
 
 
 def _tech_missing(reason: str | None) -> str:
     label = _TECH_REASON_LABELS.get(reason or "", reason or "unbekannt")
     return f"{NOT_AVAILABLE} ({label})"
+
+
+def format_sma200(result: Sma200Result, *, named: bool = False) -> str:
+    """Display the daily comparison with a fixed German reason when unavailable."""
+    if result.status is not None:
+        return result.status.value
+    reason = result.reason or ""
+    label = _TECH_REASON_LABELS.get(reason) or _MARKET_FAILURE_LABELS.get(reason)
+    prefix = f"{SMA200_COLUMN}: " if named else ""
+    return f"{prefix}{NOT_AVAILABLE} ({label or 'Grund nicht verfügbar'})"
 
 
 def format_price(price: Decimal | None, currency: str | None) -> str:
@@ -853,6 +879,7 @@ def build_treemap(
     *,
     groups: Sequence[ValuationGroup] | None = None,
     hide_missing_performance: bool = False,
+    sma200_results: Sequence[Sma200Result] | None = None,
 ) -> TreemapModel:
     """Build one tile per verified instrument group, aligned with groups and performances.
 
@@ -865,28 +892,39 @@ def build_treemap(
     :param performances: One Performance per group in ``groups`` (or ``valuation.groups``).
     :param groups: Optional filtered subset of valuation groups.
     :param hide_missing_performance: Hide only tiles without the selected return.
+    :param sma200_results: Optional daily comparisons aligned with the supplied groups.
     :return: Prepared TreemapModel.
     :raises ValueError: If ``len(performances)`` does not match the group count.
     """
     target_groups = valuation.groups if groups is None else tuple(groups)
     if len(performances) != len(target_groups):
         raise ValueError("one performance per valuation group is required")
+    if sma200_results is not None and len(sma200_results) != len(target_groups):
+        raise ValueError("one SMA200 result per valuation group is required")
     valued = [
-        (group, performance)
-        for group, performance in zip(target_groups, performances)
+        (group, performance, index)
+        for index, (group, performance) in enumerate(zip(target_groups, performances))
         if group.amount_eur is not None and group.amount_eur > 0
     ]
     shown = [
-        (group, performance)
-        for group, performance in valued
+        (group, performance, index)
+        for group, performance, index in valued
         if not hide_missing_performance or performance.percent is not None
     ]
-    scale, capped = color_scale([performance.percent for _, performance in shown])
+    scale, capped = color_scale([performance.percent for _, performance, _ in shown])
     tiles = []
-    for group, performance in shown:
+    for group, performance, index in shown:
         first = group.members[0].position
         ticker = first.instrument.display_ticker
         percent = performance.percent
+        label = (first.name, *((ticker,) if ticker else ()), format_percent(percent))
+        tooltip = _tooltip(group, performance, ticker)
+        if sma200_results is not None:
+            result = sma200_results[index]
+            label += (
+                result.status.value if result.status else f"{SMA200_COLUMN}: {NOT_AVAILABLE}",
+            )
+            tooltip += (format_sma200(result, named=True),)
         tiles.append(
             TreemapTile(
                 name=first.name,
@@ -894,8 +932,8 @@ def build_treemap(
                 amount_eur=group.amount_eur,
                 percent=percent,
                 color=color_for(percent, scale),
-                label=(first.name, *((ticker,) if ticker else ()), format_percent(percent)),
-                tooltip=_tooltip(group, performance, ticker),
+                label=label,
+                tooltip=tooltip,
             )
         )
     return TreemapModel(tuple(tiles), len(target_groups) - len(valued), scale, capped)

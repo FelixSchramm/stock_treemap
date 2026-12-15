@@ -1,5 +1,6 @@
 """Small native Streamlit helpers for the German dashboard shell."""
 
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -26,12 +27,13 @@ from portfolio_dashboard.refresh import (
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
 from portfolio_dashboard.sheets_adapter import SheetsConfigurationError
 from portfolio_dashboard.sheets_session import SheetsCredentialError
-from portfolio_dashboard.technicals import TechnicalSignals
+from portfolio_dashboard.technicals import Sma200Status, TechnicalSignals
 from portfolio_dashboard.treemap import (
     ALL_FILTER,
     MISSING_COLOR,
     NOT_AVAILABLE,
     PERIOD_SORT_FIELDS,
+    SMA200_COLUMN,
     SORT_BY_PERFORMANCE,
     SORT_BY_VALUE,
     SORT_FIELDS,
@@ -520,7 +522,9 @@ def render_positions_table(
     )
     display = (
         pd.DataFrame([row.to_display_dict() for row in rows])
-        if rows else pd.DataFrame(columns=["Instrument", SORT_BY_VALUE, *PERIOD_SORT_FIELDS])
+        if rows else pd.DataFrame(
+            columns=["Instrument", SORT_BY_VALUE, *PERIOD_SORT_FIELDS, SMA200_COLUMN]
+        )
     )
     # Keep percentages numeric for column-header sorting; format only the display.
     formatted = display.style.format(
@@ -1027,7 +1031,7 @@ def render_dashboard(
     :param overview: Wiring of the «Innerer Wert» area (registry, scenario reader,
         clock); ``None`` offers only Depot and Watchlist.
     :param technical_signals: Technical signals aligned with ``valuation.groups`` when no
-        ``coordinator`` supplies them (demo); ``None`` hides the technical columns.
+        ``coordinator`` supplies them (demo); ``None`` hides the numeric technical columns.
     """
     _ = rows
     render_accessibility_styles()
@@ -1177,15 +1181,6 @@ def render_dashboard(
     filtered_groups, filtered_performances = filter_groups(
         valuation, current_performances, criteria
     )
-    render_treemap(
-        build_treemap(
-            valuation,
-            filtered_performances,
-            groups=filtered_groups,
-            hide_missing_performance=hide_missing,
-        )
-    )
-
     table_rows = build_comparison_table_rows(
         valuation,
         {period: tuple(performances(COURSE_VIEW, period)) for period in COURSE_PERIODS},
@@ -1196,6 +1191,21 @@ def render_dashboard(
             if period_reasons is not None else None
         ),
         technical_signals=technical_signals,
+    )
+    sma200_results = tuple(row.daily_sma200 for row in table_rows)
+    counts = Counter(result.status for result in sma200_results)
+    st.caption(
+        f"{counts[Sma200Status.ABOVE]} von {len(sma200_results) - counts[None]} "
+        f"auswertbaren Positionen über dem SMA200 · {counts[None]} ohne ausreichende Daten"
+    )
+    render_treemap(
+        build_treemap(
+            valuation,
+            filtered_performances,
+            groups=filtered_groups,
+            hide_missing_performance=hide_missing,
+            sma200_results=sma200_results,
+        )
     )
     sorted_rows = sort_table_rows(table_rows, sort_by=sort_by)
     is_filtered = bool(

@@ -77,6 +77,7 @@ from portfolio_dashboard.sheets_session import (
     build_readonly_session,
     build_readonly_session_from_info,
 )
+from portfolio_dashboard.technicals import daily_sma200
 from portfolio_dashboard.watchlist_quotes import (
     DATA_UNAVAILABLE_TEXT,
     PERIODS,
@@ -367,6 +368,7 @@ def _provider_entry(
             return _failure_entry(item, code)
 
     results = price_period_returns(history, quote_obs, calendar, now)
+    sma200 = daily_sma200(history, calendar, now)
     parts = [history.provenance]
     if quote_obs is not None and quote_obs.valuation.status is ValueStatus.AVAILABLE:
         parts.append(quote_obs.valuation.provenance)
@@ -392,7 +394,9 @@ def _provider_entry(
             )
     if not any(value.available for value in values):
         reasons = [value.reason for value in values]
-        return sheet_entry(item, reasons[0], period_reasons=reasons)
+        return replace(
+            sheet_entry(item, reasons[0], period_reasons=reasons), daily_sma200=sma200
+        )
 
     sheet_today = False
     change = item.sheet_change_percent_points
@@ -435,6 +439,7 @@ def _provider_entry(
         retrieved_at,
         age,
         item.warnings,
+        daily_sma200=sma200,
     )
 
 

@@ -37,6 +37,7 @@ from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
 from portfolio_dashboard.sheets_adapter import JournalReadResult, SheetsReadResult
 from portfolio_dashboard.technicals import (
     TechnicalSignals,
+    daily_sma200,
     technical_signals,
     unavailable_signals,
 )
@@ -108,7 +109,7 @@ def _listing_period_results(
         perfs[label] = replace(performance_from_period(result), warnings=history.warnings)
         reasons[label] = result.reason
     technicals = _listing_technicals(history, results[PricePeriod.TODAY], calendar)
-    return perfs, reasons, technicals
+    return perfs, reasons, replace(technicals, daily_sma200=daily_sma200(history, calendar, now))
 
 
 def format_snapshot_age(attempted_at: datetime, now: datetime) -> str:

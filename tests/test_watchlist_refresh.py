@@ -26,6 +26,7 @@ from portfolio_dashboard.sheets_adapter import (
     JournalSheetsReader,
     SheetsConfigurationError,
 )
+from portfolio_dashboard.technicals import Sma200Result, Sma200Status
 from portfolio_dashboard.watchlist_quotes import (
     DATA_UNAVAILABLE_TEXT,
     PERIODS,
@@ -268,6 +269,19 @@ def test_running_us_and_german_sessions_use_the_checked_live_quote():
         assert entry.period("Woche").percent == (current - week_reference) / week_reference * 100
         assert "Börse geöffnet" in entry.status_text
     assert len(env.yahoo.quote_calls("SYN2")) == 1
+
+
+@pytest.mark.parametrize("quote", [1, -1])
+def test_sma200_reuses_watchlist_history_even_without_a_usable_live_quote(quote):
+    """Neither the live quote nor the running daily bar enters the comparison."""
+    env = Env(mapped_rows()[:1], now=RUNNING, symbols=MAPPED_SYMBOLS[:1])
+    env.yahoo.specs["SYN1.DE"].update(quote=quote, intraday=1)
+    (entry,) = env.load().entries
+    assert entry.daily_sma200 == Sma200Result(Sma200Status.ABOVE)
+    expected_status = WatchlistEntryStatus.LIVE if quote > 0 else WatchlistEntryStatus.SHEET_VALUE
+    assert entry.status is expected_status
+    assert len(env.yahoo.history_calls("SYN1.DE")) == 1
+    assert len(env.yahoo.quote_calls("SYN1.DE")) == 1
 
 
 def test_us_session_not_yet_open_while_germany_trades_across_dst_change():
