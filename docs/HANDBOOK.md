@@ -11,8 +11,10 @@ GitHub zeigt dieselbe Datei als Dokument.
 Neben komplexen Kennzahlen steht ein kleines, gedämpftes ⓘ. Ein Tipp öffnet ein
 Popover mit Definition und Kernformel des passenden Abschnitts und der Schaltfläche
 **Im Handbuch: …**. Sie wechselt in die Ansicht **Handbuch** und springt genau zu diesem
-Abschnitt; dort führt **Zurück zu …** in die vorherige Ansicht. Zeitraum, Filter und die
-Auswahl der Analyse bleiben dabei erhalten. Fasst ein ⓘ mehr als zwei Abschnitte
+Abschnitt; dort führt **Zurück zu …** in die vorherige Ansicht. Der Knopf bleibt, solange
+das Handbuch offen ist; wer die Ansicht über **Ansicht** wechselt, braucht ihn nicht mehr.
+Zeitraum, Filter, die Auswahl der Analyse und ungespeicherte Eingaben der Detail- und
+Annahmenansicht bleiben dabei erhalten. Fasst ein ⓘ mehr als zwei Abschnitte
 zusammen, etwa die technischen Spalten der Positionsübersicht, listet es nur die
 Sprünge.
 
@@ -45,7 +47,10 @@ und sind über die Ansicht erreichbar.
   Funktion), `[technicals.py](technicals.py#TechnicalSignals.rsi_label)` (Klassenmitglied),
   `[tests/test_x.py](../../tests/test_x.py#test_y)`. Die App sucht die Zeile beim Anzeigen
   im laufenden Code (`ast`) und verlinkt sie auf GitHub im Zweig `main`, etwa als
-  `dcf.py:146`. Fehlt eine Datei zur Laufzeit, führt der Link auf die Datei ohne Zeile.
+  `dcf.py:146`. Läuft ein anderer Stand als `main` (lokaler Zweig, älteres Container-Image),
+  kann die Zeile auf GitHub abweichen. Fehlt eine Datei zur Laufzeit, führt der Link auf die
+  Datei ohne Zeile. Links auf andere Dateien behalten ihren Anker, z. B. `../../docs/X.md#abschnitt`.
+- **Codeblöcke** (```) dürfen `#`-Zeilen enthalten; sie gelten nicht als Überschrift.
 - **Bilder** stehen allein in ihrer Zeile, z. B. `![FCFF-DCF](handbook_dcf.svg)`.
 - **Formeln** stehen als `$$`-Block in eigenen Zeilen; im Fließtext stehen Symbole als
   Unicode (P₀, Ḡ), weil `$` in Streamlit Formelmodus einleitet.
@@ -61,9 +66,18 @@ with handbook_view.hinted("rsi", key="eindeutiger-schluessel"):
 
 `hint(*anker, key=…)` setzt das ⓘ ohne Zeile. Der Schlüssel muss je Seite eindeutig sein.
 
+## Bei Streamlit-Updates
+
+Das unauffällige Aussehen des ⓘ hängt an Streamlits innerem Aufbau (`st-key-*`-Klassen,
+`stPopoverButton`, das Chevron als letztes `div[aria-hidden="true"]` im Knopf, `stMarkdownContainer`). Nach
+einem Update im Browser bei `1440 px` und `390 px` prüfen: ⓘ sichtbar und ohne Chevron,
+Beschriftung nur für Screenreader, ⓘ in derselben Zeile wie der Text.
+
 ## Prüfung
 
 [`tests/test_handbook.py`](../tests/test_handbook.py) prüft Zerlegung und Kurzfassung,
 dass jeder Codeverweis, jeder In-Page-Link und jedes Bild auflöst, dass jeder Anker eines
 ⓘ existiert, die Ansicht mit allen Kapiteln und Abschnitten sowie Sprung und Rückweg aus
-Depot und Analyse.
+Depot, Watchlist, Analyse und der Detail- und Annahmenansicht (ungespeicherte Eingaben
+bleiben erhalten). „Zurück zu …“ bleibt bei weiteren Läufen stehen und entfällt, sobald die
+Ansicht über **Ansicht** gewechselt wird.

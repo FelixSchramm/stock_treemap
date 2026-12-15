@@ -8,10 +8,16 @@ from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
+from test_valuation_detail_ui import WACC, open_detail
 
 from portfolio_dashboard import handbook, handbook_view, ui
 from portfolio_dashboard.exploration import view as exploration_view
-from portfolio_dashboard.ui import AREA_RADIO_KEY, COURSE_PERIOD_KEY
+from portfolio_dashboard.ui import (
+    AREA_RADIO_KEY,
+    COURSE_PERIOD_KEY,
+    REFRESH_BUTTON_KEY,
+    WATCHLIST_FILTER_QUERY_KEY,
+)
 
 ROOT = Path(__file__).parents[1]
 APP = ROOT / "app.py"
@@ -41,6 +47,11 @@ $$
 <a id="passage"></a>
 **Besondere Größe.** Eine Passage ohne Überschrift.
 
+```
+# kein Titel
+## keine Überschrift
+```
+
 ![Bild](handbook_dcf.svg)
 
 Nach dem Bild.
@@ -53,6 +64,7 @@ def demo(monkeypatch):
         if key.startswith("PORTFOLIO_"):
             monkeypatch.delenv(key)
     monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    monkeypatch.setenv("PORTFOLIO_WATCHLIST_RANGE", "Synthetic!A1:J400")
     return AppTest.from_file(str(APP), default_timeout=60)
 
 
@@ -88,7 +100,8 @@ def test_summary_takes_definition_and_first_formula():
 def test_blocks_separate_images_from_markdown():
     body = handbook.parse(SAMPLE).section("passage").body
     assert handbook.blocks(body) == [
-        "**Besondere Größe.** Eine Passage ohne Überschrift.",
+        "**Besondere Größe.** Eine Passage ohne Überschrift.\n\n```\n# kein Titel\n"
+        "## keine Überschrift\n```",
         handbook.Image("Bild", handbook.PACKAGE_DIR / "handbook_dcf.svg"),
         "Nach dem Bild.",
     ]
@@ -103,6 +116,9 @@ def test_links_point_to_the_current_code_line_on_github():
     assert handbook.resolve_link("handbook.py", "handbook.py#missing") == ("handbook.py", url)
     assert handbook.resolve_link("X", "../../docs/HANDBOOK.md") == (
         "X", handbook.REPOSITORY_URL + "docs/HANDBOOK.md"
+    )
+    assert handbook.resolve_link("H", "../../docs/WATCHLIST_VIEW.md#heatmap") == (
+        "H", handbook.REPOSITORY_URL + "docs/WATCHLIST_VIEW.md#heatmap"
     )
     assert handbook.resolve_link("K", "#eins") == ("K", "#eins")
     assert handbook.resolve_link("Q", "https://example.org/a") == ("Q", "https://example.org/a")
@@ -134,6 +150,11 @@ def test_code_line_finds_members_and_names_inside_functions(tmp_path):
         "Box.area.inner": 5, "outer.total": 9, "outer.nested": 10, "missing": None,
     }
     assert handbook.code_line(tmp_path / "absent.py", "x") is None
+    # A changed file is read again: the line follows the code.
+    source.write_text("\n" + source.read_text(encoding="utf-8"), encoding="utf-8")
+    later = source.stat().st_mtime_ns + 1_000_000_000
+    os.utime(source, ns=(later, later))
+    assert handbook.code_line(source, "outer.total") == 10
 
 
 def test_every_reference_in_the_handbook_resolves():
@@ -184,6 +205,7 @@ def test_handbook_view_renders_every_chapter_and_section(demo):
     assert demo.expander[0].label == "Inhalt"
     assert not demo.get("html")  # no jump requested, no scrolling
     markdown = "\n".join(block.value for block in demo.markdown)
+    assert any(block.value.startswith(f"**{book.title}.** ") for block in demo.markdown)
     assert "](#rsi)" in markdown and "technicals.py:" in markdown
     assert "](technicals.py#" not in markdown
 
@@ -197,6 +219,9 @@ def test_hint_jumps_to_the_section_and_back_keeps_the_depot_state(demo):
     assert not demo.exception
     assert demo.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
     assert ".st-key-handbook-section-rsi" in demo.get("html")[0].proto.body
+    assert demo.button(key="handbook-back").label == "Zurück zu Depot"
+    demo.button(key=REFRESH_BUTTON_KEY).click().run()  # any later run keeps the way back
+    assert not demo.get("html")
     assert demo.button(key="handbook-back").label == "Zurück zu Depot"
     demo.button(key="handbook-back").click().run()
     assert not demo.exception
@@ -221,3 +246,36 @@ def test_analysis_hint_returns_to_the_same_topic_group(demo, monkeypatch):
     assert not demo.exception
     assert demo.radio(key=AREA_RADIO_KEY).value == exploration_view.AREA
     assert demo.segmented_control(key=exploration_view.GROUP_KEY).value == "Bewertung"
+
+
+def test_leaving_the_handbook_by_the_selector_forgets_the_way_back(demo):
+    demo.run()
+    demo.button(key="handbook-open-positions-rsi").click().run()
+    demo.radio(key=AREA_RADIO_KEY).set_value("Watchlist").run()
+    demo.radio(key=AREA_RADIO_KEY).set_value(handbook_view.AREA).run()
+    assert not demo.exception
+    assert not [b for b in demo.button if b.key == "handbook-back"]
+    assert handbook_view.ORIGIN_KEY not in demo.session_state
+
+
+def test_watchlist_hint_returns_with_the_search_text(demo):
+    demo.run()
+    demo.radio(key=AREA_RADIO_KEY).set_value("Watchlist").run()
+    demo.text_input(key=WATCHLIST_FILTER_QUERY_KEY).input("Demo").run()
+    demo.button(key="handbook-open-watchlist-period-kursperioden").click().run()
+    assert demo.button(key="handbook-back").label == "Zurück zu Watchlist"
+    demo.button(key="handbook-back").click().run()
+    assert not demo.exception
+    assert demo.text_input(key=WATCHLIST_FILTER_QUERY_KEY).value == "Demo"
+
+
+def test_unsaved_assumptions_survive_the_way_through_the_handbook(demo):
+    app = open_detail()
+    app.text_input(key=WACC).set_value("9").run()
+    app.button(key="handbook-open-detail-calculation-dcf").click().run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
+    assert app.button(key="handbook-back").label == "Zurück zu Innerer Wert"
+    app.button(key="handbook-back").click().run()
+    assert not app.exception
+    assert app.text_input(key=WACC).value == "9"

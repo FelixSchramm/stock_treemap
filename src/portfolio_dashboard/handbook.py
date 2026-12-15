@@ -12,7 +12,8 @@ Conventions inside ``handbook.md``:
 - Code is referenced by symbol, not by line: ``[dcf.py](dcf.py#_compute)``,
   ``[dcf.py](dcf.py#_compute.terminal)`` or ``[tests/test_x.py](../../tests/test_x.py#test_y)``.
   Paths are relative to this package. The line is looked up in the running code
-  and the link points to that line on GitHub.
+  and the link points to that line on GitHub ``main``; a running state other
+  than ``main`` (a local branch) can be a few lines off there.
 - An image stands alone on its line: ``![Alt text](file.svg)``.
 """
 
@@ -120,10 +121,11 @@ def parse(text: str) -> Handbook:
     :return: The parsed handbook.
     :raises ValueError: If an anchor repeats or a heading has no anchor.
     """
-    title, intro, parts = "", [], []
+    title, intro, parts, code = "", [], [], False
     for line in text.splitlines():
-        anchor = _ANCHOR.fullmatch(line)
-        heading = _HEADING.fullmatch(line)
+        code ^= line.startswith("```")
+        anchor = None if code else _ANCHOR.fullmatch(line)
+        heading = None if code else _HEADING.fullmatch(line)
         if anchor:
             parts.append([anchor.group(1), 0, None, []])
         elif heading and len(heading.group(1)) == 1:
@@ -175,12 +177,12 @@ def summary(section: Section) -> Summary:
     return Summary(section.anchor, title, text, formula.group(1) if formula else None, label)
 
 
-@functools.cache
 def code_line(path: Path, symbol: str) -> int | None:
     """Find the line where ``symbol`` is defined in a Python file.
 
     ``a.b`` looks for ``b`` inside the class or function ``a``. Inside a class
     only its direct members count, inside a function also nested assignments.
+    The first definition in the file wins.
 
     :param path: Python source file.
     :param symbol: Dotted name such as ``rsi``, ``TechnicalSignals.rsi_label``
@@ -188,53 +190,58 @@ def code_line(path: Path, symbol: str) -> int | None:
     :return: 1-based line number, or None if the file or name is missing.
     """
     try:
-        node = _module(str(path))
+        return _index(str(path), path.stat().st_mtime_ns).get(symbol)
     except (OSError, SyntaxError):
         return None
-    for name in symbol.split("."):
-        node = _member(node, name)
-        if node is None:
-            return None
-    return node.lineno
 
 
-@functools.cache
-def _module(path: str) -> ast.Module:
-    """Parse a Python file once per process.
+@functools.lru_cache(maxsize=128)
+def _index(path: str, modified: int) -> dict[str, int]:
+    """Map every dotted name in a Python file to the line that defines it.
+
+    Only the small index is kept; a changed file gets a new modification time
+    and is indexed again.
 
     :param path: File path.
-    :return: Module syntax tree.
+    :param modified: Modification time in nanoseconds, part of the cache key.
+    :return: Dotted name to 1-based line number.
     """
-    return ast.parse(Path(path).read_text(encoding="utf-8"))
+    index: dict[str, int] = {}
+
+    def visit(scope: ast.AST, prefix: str) -> None:
+        """Record the names a module, class or function defines, then recurse.
+
+        :param scope: Module, class or function node.
+        :param prefix: Dotted path of ``scope`` including a trailing dot.
+        """
+        nested = isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
+        nodes = [node for node in (ast.walk(scope) if nested else scope.body)
+                 if node is not scope]
+        for node in sorted(nodes, key=lambda node: (getattr(node, "lineno", 0),
+                                                    getattr(node, "col_offset", 0))):
+            for name in _defined_names(node):
+                if prefix + name not in index:
+                    index[prefix + name] = node.lineno
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        visit(node, f"{prefix}{name}.")
+
+    visit(ast.parse(Path(path).read_text(encoding="utf-8")), "")
+    return index
 
 
-def _member(scope: ast.AST, name: str) -> ast.stmt | None:
-    """Return the first statement in ``scope`` that defines ``name``.
-
-    :param scope: Module, class or function node.
-    :param name: Unqualified name.
-    :return: Defining statement, or None.
-    """
-    nested = isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
-    candidates = ast.walk(scope) if nested else iter(scope.body)
-    found = [node for node in candidates if node is not scope and _defines(node, name)]
-    return min(found, key=lambda node: node.lineno, default=None)
-
-
-def _defines(node: ast.AST, name: str) -> bool:
-    """Tell whether a statement defines ``name``.
+def _defined_names(node: ast.AST) -> list[str]:
+    """List the names a statement defines.
 
     :param node: Syntax node.
-    :param name: Unqualified name.
-    :return: True for a matching function, class or assignment.
+    :return: Name of a function or class, or the plain names an assignment binds.
     """
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return node.name == name
+        return [node.name]
     if isinstance(node, ast.Assign):
-        return any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
-    if isinstance(node, ast.AnnAssign):
-        return isinstance(node.target, ast.Name) and node.target.id == name
-    return False
+        return [target.id for target in node.targets if isinstance(target, ast.Name)]
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return [node.target.id]
+    return []
 
 
 def repository_path(target: str) -> str:
@@ -258,12 +265,13 @@ def resolve_link(text: str, target: str) -> tuple[str, str]:
     """
     if target.startswith(("#", "http://", "https://")):
         return text, target
-    path, _, symbol = target.partition("#")
+    path, _, fragment = target.partition("#")
     url = REPOSITORY_URL + repository_path(path)
-    if symbol and path.endswith(".py"):
-        line = code_line(PACKAGE_DIR / path, symbol)
-        if line is not None:
-            return f"{text}:{line}", f"{url}#L{line}"
+    if not path.endswith(".py"):
+        return text, f"{url}#{fragment}" if fragment else url
+    line = code_line(PACKAGE_DIR / path, fragment) if fragment else None
+    if line is not None:
+        return f"{text}:{line}", f"{url}#L{line}"
     return text, url
 
 
@@ -274,6 +282,11 @@ def resolve_links(markdown: str) -> str:
     :return: Markdown with absolute links and current code lines.
     """
     def replace(match: re.Match[str]) -> str:
+        """Rewrite one Markdown link.
+
+        :param match: Match of ``_LINK``.
+        :return: Markdown link with resolved text and target.
+        """
         text, target = resolve_link(match.group(1), match.group(2))
         return f"[{text}]({target})"
 

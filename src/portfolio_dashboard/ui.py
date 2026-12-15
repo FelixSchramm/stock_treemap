@@ -14,6 +14,7 @@ from portfolio_dashboard import (
     handbook_view,
     indices_view,
     start_view,
+    valuation_detail_view,
     valuation_view,
     watchlist_view,
 )
@@ -222,7 +223,8 @@ details > summary:focus-visible {
     clip-path: inset(50%);
     white-space: nowrap;
 }
-[class*="st-key-handbook-hint-"] button[data-testid="stPopoverButton"] div[aria-hidden="true"] {
+/* Only the trailing chevron; if Streamlit moves it, it shows again, the icon never hides */
+[class*="st-key-handbook-hint-"] button[data-testid="stPopoverButton"] > div > div[aria-hidden="true"]:last-child {
     display: none;
 }
 /* The icon stays next to its text on narrow screens; the text wraps instead */
@@ -1152,6 +1154,7 @@ def render_dashboard(
     if selected == handbook_view.AREA:
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS
                     + exploration_view.WIDGET_KEYS)
+        valuation_detail_view.retain_drafts()  # unsaved assumptions survive «Zurück»
         st.divider()
         handbook_view.render()
         return

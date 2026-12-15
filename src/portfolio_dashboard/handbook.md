@@ -7,7 +7,7 @@ Das Dashboard rechnet in sechs Bereichen, vom Markt bis zur einzelnen Bilanz. Je
 
 Alle Kennzahlen entstehen in reinen Python-Modulen ohne Oberfläche und ohne Systemuhr. Sie rechnen mit `Decimal` statt mit Gleitkommazahlen und geben für fehlende Werte „n. v.“ mit einem festen Grundcode aus, nie eine stille Null.
 
-**Verweise auf den Code.** Ein Verweis wie [price_periods.py](price_periods.py#price_period_returns) nennt Datei und Zeile in `src/portfolio_dashboard/` und führt auf GitHub zu dieser Zeile im Zweig `main`. Das Dashboard liest die Zeile beim Anzeigen aus dem laufenden Code, sie bleibt deshalb auch nach Änderungen richtig.
+**Verweise auf den Code.** Ein Verweis wie [price_periods.py](price_periods.py#price_period_returns) nennt Datei und Zeile in `src/portfolio_dashboard/` und führt auf GitHub zu dieser Zeile im Zweig `main`. Das Dashboard bestimmt die Zeile beim Anzeigen aus dem laufenden Code. Läuft ein anderer Stand als `main`, etwa ein lokaler Zweig, kann die Zeile auf GitHub abweichen.
 
 **Datenbasis.**
 
@@ -490,7 +490,7 @@ $$
 
 **Gültigkeit.** Die Rechnung läuft nur mit WACC > 0, 0 ≤ g < WACC, ROIC > 0, g < ROIC und positiver Aktienzahl. Ein nicht positiver FCFF₆, operativer Wert oder Eigenkapitalwert ergibt einen Sperrgrund statt einer Zahl.
 
-**Konventionen.** Alle Zahlungen fallen am Jahresende an, eine Halbjahreskonvention gibt es nicht. Gerechnet wird mit 50 Dezimalstellen und Bankrundung, ohne Zwischenrundung. Stammen mindestens 75 % des operativen Werts aus dem Restwert, erscheint der Hinweis „Wert hängt überwiegend vom Restwert ab“.
+**Konventionen.** Alle Zahlungen fallen am Jahresende an, eine Halbjahreskonvention gibt es nicht. Gerechnet wird mit 50 signifikanten Stellen und Bankrundung, ohne Zwischenrundung. Stammen mindestens 75 % des operativen Werts aus dem Restwert, erscheint der Hinweis „Wert hängt überwiegend vom Restwert ab“.
 
 $$
 \frac{TV_5 / (1 + \mathrm{WACC})^5}{V_{\mathrm{op}}} \ge 0{,}75

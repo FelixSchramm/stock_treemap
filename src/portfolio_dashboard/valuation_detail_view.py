@@ -110,8 +110,12 @@ def clear_drafts() -> None:
         st.session_state.pop(key, None)
 
 
-def _retain_drafts() -> None:
-    """Streamlit drops widgets that are not drawn; keep the other scenarios' input."""
+def retain_drafts() -> None:
+    """Streamlit drops widgets that are not drawn; keep the unsaved input.
+
+    Covers the other scenarios of the open detail view and runs of other views,
+    such as the Handbuch reached through a hint, so «Zurück» finds the input.
+    """
     for key in list(st.session_state):
         if isinstance(key, str) and key.startswith(DRAFT_PREFIXES):
             st.session_state[key] = st.session_state[key]
@@ -868,7 +872,7 @@ def _render_adopt(ctx: DetailContext, doc: ScenarioDocument) -> None:
 
 def render_detail(ctx: DetailContext) -> None:
     """Draw the detail view of one security (the overview run supplies all inputs)."""
-    _retain_drafts()
+    retain_drafts()
     row = ctx.row
     if st.button("Zurück zur Übersicht", key=BACK_KEY):
         clear_drafts()

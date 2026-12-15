@@ -18,8 +18,8 @@ import streamlit as st
 from portfolio_dashboard import handbook
 
 AREA = "Handbuch"
-TARGET_KEY = "handbook.target"
-ORIGIN_KEY = "handbook.origin"
+TARGET_KEY = "handbook.target"  # section to scroll to once, set by a hint
+ORIGIN_KEY = "handbook.origin"  # (area, anchor) for «Zurück» while the Handbuch is open
 BACK_KEY = "handbook.back"
 _DETAILED = 2  # hints with more sections list only their titles
 _SCROLL = (
@@ -33,16 +33,23 @@ _SCROLL = (
 def navigate(current: str | None) -> str | None:
     """Tell the dashboard which area a hint or back button asked for.
 
-    :param current: Area shown before this run.
+    Leaving the Handbuch any other way forgets the way back.
+
+    :param current: Area selected before this run.
     :return: ``AREA`` after a hint click, the remembered area after «Zurück»,
         otherwise None.
     """
-    if st.session_state.get(TARGET_KEY):
+    target = st.session_state.get(TARGET_KEY)
+    if target:
         if current != AREA:
-            st.session_state[ORIGIN_KEY] = current
+            st.session_state[ORIGIN_KEY] = (current, target)
         return AREA
+    origin = st.session_state.get(ORIGIN_KEY)
     if st.session_state.pop(BACK_KEY, False):
-        return st.session_state.pop(ORIGIN_KEY, None)
+        st.session_state.pop(ORIGIN_KEY, None)
+        return origin[0] if origin else None
+    if current != AREA:
+        st.session_state.pop(ORIGIN_KEY, None)
     return None
 
 
@@ -127,13 +134,13 @@ def render() -> None:
     """Render the whole handbook and scroll to a section a hint asked for."""
     book = handbook.load()
     target = st.session_state.pop(TARGET_KEY, None)
-    origin = st.session_state.get(ORIGIN_KEY)
-    st.markdown(handbook.resolve_links(book.intro))
+    origin, back_anchor = st.session_state.get(ORIGIN_KEY) or (None, None)
+    st.markdown(f"**{book.title}.** " + handbook.resolve_links(book.intro))
     with st.expander("Inhalt", expanded=True):
         st.markdown(contents(book))
     for section in book.sections:
         with st.container(key=f"handbook-section-{section.anchor}"):
-            if section.anchor == target and origin:
+            if section.anchor == back_anchor and origin:
                 st.button(f"Zurück zu {origin}", key="handbook-back", on_click=_back,
                           type="tertiary", icon=":material/arrow_back:")
             if section.level == 2:
