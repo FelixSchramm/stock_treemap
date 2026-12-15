@@ -276,6 +276,23 @@ def test_momentum_12_1_short_history_and_gap_rules():
     # History fetched before the 1-month reference session closed -> stale_history.
     stale = _history(cal, retrieved_at=_berlin(2026, 9, 23, 12, 0).astimezone(UTC))
     assert momentum_12_1(stale, cal, now).reason == "stale_history"
+    # Even when the unclosed session bar is absent, do not bridge back or report unexpected_gap.
+    stale_unbridged = _history(
+        cal,
+        end=date(2026, 9, 22),
+        retrieved_at=_berlin(2026, 9, 23, 12, 0).astimezone(UTC),
+    )
+    stale_unbridged_res = momentum_12_1(stale_unbridged, cal, now)
+    assert stale_unbridged_res.percent is None
+    assert stale_unbridged_res.reason == "stale_history"
+    stale_older = _history(
+        cal,
+        end=date(2026, 9, 18),
+        retrieved_at=_berlin(2026, 9, 18, 18, 0).astimezone(UTC),
+    )
+    stale_older_res = momentum_12_1(stale_older, cal, now)
+    assert stale_older_res.percent is None
+    assert stale_older_res.reason == "stale_history"
 
     # Unavailable history carries its first warning code if present.
     missing = PriceHistory(ValueStatus.MISSING, base.provenance)

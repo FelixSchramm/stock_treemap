@@ -329,6 +329,32 @@ def momentum_12_1(
 
     start_target = shift_months(as_of_date, MOMENTUM_START_MONTHS)
     end_target = shift_months(as_of_date, MOMENTUM_END_MONTHS)
+    expected_end = (
+        max((d for d in sessions.sessions if d <= end_target), default=None)
+        if end_target >= sessions.first_day
+        else None
+    )
+    if start_target < sessions.first_day or expected_end is None:
+        return MomentumResult(
+            reason="calendar_incomplete",
+            as_of_date=as_of_date,
+            start_target=start_target,
+            end_target=end_target,
+            currency=currency,
+        )
+    # Guard against a history fetched before the expected 1-month reference session closed,
+    # including when that unclosed session is missing and would otherwise be bridged back.
+    end_close_time = datetime.combine(
+        expected_end, sessions.close_time, tzinfo=local.tzinfo
+    )
+    if history.provenance.retrieved_at < end_close_time:
+        return MomentumResult(
+            reason="stale_history",
+            as_of_date=as_of_date,
+            start_target=start_target,
+            end_target=end_target,
+            currency=currency,
+        )
     start_date, start_close, start_reason = reference_close_at_or_before(
         start_target, closes, sessions
     )
@@ -358,18 +384,6 @@ def momentum_12_1(
     if start_date is None or end_date is None or end_date <= start_date:
         return MomentumResult(
             reason="calendar_incomplete",
-            as_of_date=as_of_date,
-            start_date=start_date,
-            end_date=end_date,
-            start_target=start_target,
-            end_target=end_target,
-            currency=currency,
-        )
-    # Guard against a bar fetched before the 1-month reference session closed.
-    end_close_time = datetime.combine(end_date, sessions.close_time, tzinfo=local.tzinfo)
-    if history.provenance.retrieved_at < end_close_time:
-        return MomentumResult(
-            reason="stale_history",
             as_of_date=as_of_date,
             start_date=start_date,
             end_date=end_date,
