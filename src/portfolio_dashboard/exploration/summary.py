@@ -6,9 +6,32 @@ corresponding topic charts; a failed check shows "n. v." with its reason.
 """
 
 from dataclasses import dataclass
+from datetime import datetime
+from decimal import ROUND_HALF_EVEN, Decimal
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+
+from portfolio_dashboard.local_source import venue_calendar
+from portfolio_dashboard.market_data import (
+    AdjustmentBasis,
+    HistoryPoint,
+    PriceHistory,
+)
+from portfolio_dashboard.models import (
+    Provenance,
+    QuoteUnit,
+    ValuationSource,
+    ValueStatus,
+)
+from portfolio_dashboard.technicals import (
+    INSUFFICIENT_HISTORY,
+    High52wResult,
+    high_52w_distance,
+)
+from portfolio_dashboard.treemap import _MARKET_FAILURE_LABELS, _TECH_REASON_LABELS
+from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from .calculations import dividend_yield
 from .charts import TITLES, AnalysisUnavailable, build
@@ -120,10 +143,224 @@ def _periodic(bundle, topic, panel, column, label, unit, help_text, missing):
     )
 
 
-def key_figures(bundle):
+def _format_high_percent(percent: Decimal) -> str:
+    """Format a Decimal distance percentage in German notation without ``-0,00``.
+
+    :param percent: Distance percentage to format.
+    :return: German percentage string with two decimal places.
+    """
+    rounded = percent.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+    if rounded == 0:
+        rounded = Decimal("0.00")
+    return f"{number(float(rounded), 2)} %"
+
+
+def _reason_text(code: str | None) -> str:
+    """Translate a technical reason code to a fixed German description.
+
+    :param code: Stable reason code or None.
+    :return: German description; unknown codes are never echoed.
+    """
+    if not code:
+        return "Grund nicht verfügbar"
+    return _TECH_REASON_LABELS.get(code) or _MARKET_FAILURE_LABELS.get(
+        code, "Grund nicht verfügbar"
+    )
+
+
+def high_52w_from_bundle(bundle, *, sessions=None, now: datetime | None = None) -> High52wResult:
+    """Evaluate the unified 52-week closing high distance for an analysis bundle.
+
+    :param bundle: Analysis bundle of the selected company.
+    :param sessions: Optional exchange ``SessionCalendar`` override for deterministic tests.
+    :param now: Optional aware evaluation timestamp; defaults to ``bundle["retrieved_at"]``.
+    :return: ``High52wResult`` using the shared completed-session 52-week rule.
+    """
+    result, _, _ = _evaluate_high_52w(bundle, sessions=sessions, now=now)
+    return result
+
+
+def _evaluate_high_52w(bundle, *, sessions=None, now: datetime | None = None):
+    """Run ``high_52w_distance`` on the bundle's close series and return series context.
+
+    :param bundle: Analysis bundle of the selected company.
+    :param sessions: Optional exchange ``SessionCalendar`` override.
+    :param now: Optional aware evaluation timestamp.
+    :return: Tuple of ``(High52wResult, calendar_or_none, close_points)``.
+    """
+    symbol = bundle["symbol"]
+    currency = bundle.get("currencies", {}).get(symbol) or ""
+    if now is not None:
+        eval_time = now
+    else:
+        raw_stamp = bundle.get("retrieved_at")
+        if not isinstance(raw_stamp, str):
+            return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+        try:
+            eval_time = datetime.fromisoformat(raw_stamp)
+        except ValueError:
+            return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+    if eval_time.tzinfo is None or eval_time.utcoffset() is None:
+        return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+
+    exchange = bundle.get("exchange")
+    exchange_info = EXCHANGES.get(exchange) if isinstance(exchange, str) else None
+    info_tz = bundle.get("info", {}).get("exchangeTimezoneName")
+    if exchange_info is not None:
+        tz_name = exchange_info[0]
+        if isinstance(info_tz, str) and info_tz and info_tz != tz_name:
+            return (
+                High52wResult(reason="exchange_timezone_mismatch", currency=currency or None),
+                None,
+                (),
+            )
+    elif isinstance(info_tz, str) and info_tz and sessions is not None:
+        tz_name = info_tz
+    elif sessions is not None:
+        tz_name = "UTC"
+    else:
+        return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+
+    calendar = (
+        sessions
+        if sessions is not None
+        else venue_calendar(exchange, eval_time.astimezone(ZoneInfo(tz_name)).date())
+    )
+    if calendar is None:
+        return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+
+    frame = bundle["prices"][symbol]
+    points: list[HistoryPoint] = []
+    for idx, raw_val in frame["Close"].items():
+        if pd.isna(raw_val):
+            continue
+        dec_val = raw_val if isinstance(raw_val, Decimal) else Decimal(str(float(raw_val)))
+        points.append(HistoryPoint(pd.Timestamp(idx).date(), dec_val, Decimal(0)))
+    unit = QuoteUnit(currency, Decimal(1)) if currency else None
+    history = PriceHistory(
+        status=ValueStatus.AVAILABLE if points else ValueStatus.MISSING,
+        provenance=Provenance(ValuationSource.PROVIDER, eval_time, provider="yfinance"),
+        unit=unit,
+        exchange_timezone=tz_name,
+        adjustment_basis=AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+        points=tuple(points),
+    )
+    return high_52w_distance(history, calendar, eval_time), calendar, tuple(points)
+
+
+def _high_52w_figure(bundle, currency: str, *, sessions=None, now: datetime | None = None) -> KeyFigure:
+    """Build the "Abstand zum Hoch" KPI tile using the unified 52-week closing rule.
+
+    Shorter histories without internal gaps are labelled with their actual start date
+    and never presented as a 52-week value; any gap or missing close yields "n. v.".
+
+    :param bundle: Analysis bundle of the selected company.
+    :param currency: Trading currency code or empty string.
+    :param sessions: Optional exchange ``SessionCalendar`` override.
+    :param now: Optional aware evaluation timestamp.
+    :return: ``KeyFigure`` for the distance-to-high tile.
+    """
+    result, calendar, points = _evaluate_high_52w(bundle, sessions=sessions, now=now)
+    if result.percent is not None and calendar is not None:
+        closes = {
+            point.session_date: point.close
+            for point in points
+            if point.session_date in calendar.sessions
+            and result.window_start <= point.session_date <= result.as_of_date
+        }
+        ordered_days = sorted(closes)
+        series = pd.Series([float(closes[d]) for d in ordered_days], index=ordered_days)
+        distance = (series / series.cummax() - 1) * 100
+        high_text = f"{number(float(result.high_price), 2)} {currency}".strip()
+        return KeyFigure(
+            "Abstand zum Hoch",
+            _format_high_percent(result.percent),
+            None,
+            [float(x) for x in distance] if len(distance) > 1 else None,
+            "area",
+            f"Abstand zum höchsten splitbereinigten Schlusskurs der letzten 52 Kalenderwochen "
+            f"({high_text} am {result.high_date:%d.%m.%Y}, Stand {result.as_of_date:%d.%m.%Y}); "
+            "Kurve: Abstand zum jeweils bisherigen Hoch.",
+        )
+
+    if (
+        result.reason == INSUFFICIENT_HISTORY
+        and calendar is not None
+        and result.actual_start_date is not None
+        and result.as_of_date is not None
+    ):
+        expected_short = tuple(
+            sorted(
+                day
+                for day in calendar.sessions
+                if result.actual_start_date <= day <= result.as_of_date
+            )
+        )
+        short_closes = {
+            point.session_date: point.close
+            for point in points
+            if point.session_date in calendar.sessions
+            and result.actual_start_date <= point.session_date <= result.as_of_date
+        }
+        if expected_short and all(
+            day in short_closes and short_closes[day].is_finite() and short_closes[day] > 0
+            for day in expected_short
+        ):
+            high_date = expected_short[0]
+            high_price = short_closes[high_date]
+            for day in expected_short[1:]:
+                if short_closes[day] > high_price:
+                    high_price = short_closes[day]
+                    high_date = day
+            current_close = short_closes[result.as_of_date]
+            short_percent = (
+                Decimal(0)
+                if current_close == high_price
+                else (current_close / high_price - Decimal(1)) * Decimal(100)
+            )
+            series = pd.Series(
+                [float(short_closes[d]) for d in expected_short], index=expected_short
+            )
+            distance = (series / series.cummax() - 1) * 100
+            high_text = f"{number(float(high_price), 2)} {currency}".strip()
+            return KeyFigure(
+                f"Abstand zum Hoch · seit {result.actual_start_date:%d.%m.%Y}",
+                _format_high_percent(short_percent),
+                None,
+                [float(x) for x in distance] if len(distance) > 1 else None,
+                "area",
+                f"Abstand zum höchsten splitbereinigten Schlusskurs seit "
+                f"{result.actual_start_date:%d.%m.%Y} ({high_text} am {high_date:%d.%m.%Y}, "
+                f"Stand {result.as_of_date:%d.%m.%Y}; kürzere Historie); "
+                "Kurve: Abstand zum jeweils bisherigen Hoch.",
+            )
+        return KeyFigure(
+            "Abstand zum Hoch",
+            NA,
+            None,
+            None,
+            "area",
+            "Abstand zum höchsten splitbereinigten Schlusskurs: "
+            f"{NA} ({_reason_text('unexpected_gap')}).",
+        )
+
+    return KeyFigure(
+        "Abstand zum Hoch",
+        NA,
+        None,
+        None,
+        "area",
+        "Abstand zum höchsten splitbereinigten Schlusskurs der letzten 52 Kalenderwochen: "
+        f"{NA} ({_reason_text(result.reason)}).",
+    )
+
+
+def key_figures(bundle, *, sessions=None, now: datetime | None = None):
     """Build the KPI row: price, distance to high, P/E, FCF margin, ROIC, yield.
 
     :param bundle: analysis bundle of the selected company
+    :param sessions: optional exchange ``SessionCalendar`` override
+    :param now: optional aware evaluation timestamp
     :return: list of six KeyFigure tiles
     """
     symbol = bundle["symbol"]
@@ -146,18 +383,7 @@ def key_figures(bundle):
         f"nicht dividendenbereinigt; Veränderung {'über ein Jahr' if full_year else span} "
         "ohne Dividenden.",
     )
-    high = year.max()
-    distance = (year / year.cummax() - 1) * 100
-    drawdown = KeyFigure(
-        "Abstand zum Hoch",
-        number(distance.iloc[-1]) + " %",
-        None,
-        [float(x) for x in distance],
-        "area",
-        f"Abstand zum höchsten Schlusskurs {'der letzten 52 Wochen' if full_year else span} "
-        f"({number(high, 2)} {currency} am {year.idxmax():%d.%m.%Y}); "
-        "Kurve: Abstand zum jeweils bisherigen Hoch.",
-    )
+    drawdown = _high_52w_figure(bundle, currency, sessions=sessions, now=now)
     return [
         price,
         drawdown,

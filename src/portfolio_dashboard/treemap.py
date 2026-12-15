@@ -26,7 +26,9 @@ from portfolio_dashboard.returns import (
     portfolio_returns,
 )
 from portfolio_dashboard.technicals import (
+    INSUFFICIENT_HISTORY,
     TREND_RANK,
+    High52wResult,
     MomentumResult,
     Sma200Result,
     TechnicalSignals,
@@ -93,6 +95,12 @@ MOMENTUM_12_1_NOTE = (
     "vor den Kalenderzielen zwölf und einen Monat vor der letzten "
     "abgeschlossenen Handelssitzung (Stichtag); der jüngste Monat bleibt "
     "ausgeklammert."
+)
+HIGH_52W_NOTE = (
+    "Methodik Abstand 52W-Hoch (%): 100 × (letzter abgeschlossener "
+    "Schlusskurs / höchster splitbereinigter Schlusskurs der letzten "
+    "52 Kalenderwochen − 1) in Handelswährung (ohne Intraday-Spitzen). "
+    "Kürzere Historien und Lücken im 52-Wochen-Fenster erscheinen als „n. v.“."
 )
 SORT_FIELDS = (
     SORT_BY_VALUE,
@@ -287,6 +295,13 @@ class PositionTableRow:
             return MomentumResult(reason="history_unavailable")
         return self.technicals.momentum_12_1
 
+    @property
+    def high_52w(self) -> High52wResult:
+        """Return the completed-session 52-week closing high distance for this position."""
+        if self.technicals is None:
+            return High52wResult(reason="history_unavailable")
+        return self.technicals.resolved_high_52w
+
     def technical_value(self, field: str) -> Decimal | None:
         """Numeric sort/display value of a technical column; None means n. v."""
         signals = self.technicals
@@ -304,7 +319,7 @@ class PositionTableRow:
         if field == TECH_RSI:
             return signals.rsi
         if field == TECH_HIGH_DISTANCE:
-            return signals.high_distance_percent
+            return signals.resolved_high_52w.percent
         raise ValueError(f"unknown technical field: {field}")
 
     def to_display_dict(self) -> dict[str, str | float | None]:
@@ -457,6 +472,35 @@ def format_momentum_12_1(result: MomentumResult, *, named: bool = False) -> str:
     return f"{prefix}{NOT_AVAILABLE} ({label or 'Grund nicht verfügbar'})"
 
 
+def format_high_52w(result: High52wResult, *, named: bool = False) -> str:
+    """Format 52-week high distance with peak details or a fixed German missing reason.
+
+    :param result: Evaluated 52-calendar-week high distance result.
+    :param named: Prefix with the label and include high/as-of dates when available.
+    :return: German formatted 52-week high distance string.
+    """
+    prefix = "Abstand 52W-Hoch: " if named else ""
+    if result.percent is not None:
+        text = format_percent(result.percent)
+        if named and result.high_price is not None and result.high_date is not None:
+            detail = (
+                f"Hoch: {format_price(result.high_price, result.currency)} "
+                f"am {result.high_date:%d.%m.%Y}"
+            )
+            if result.as_of_date is not None:
+                detail += f", Stichtag: {result.as_of_date:%d.%m.%Y}"
+            text += f" ({detail})"
+        return f"{prefix}{text}"
+    reason = result.reason or ""
+    label = _TECH_REASON_LABELS.get(reason) or _MARKET_FAILURE_LABELS.get(reason)
+    if reason == INSUFFICIENT_HISTORY and result.actual_start_date is not None:
+        return (
+            f"{prefix}{NOT_AVAILABLE} ({label or 'zu kurze Kurshistorie'}, "
+            f"Daten seit {result.actual_start_date:%d.%m.%Y})"
+        )
+    return f"{prefix}{NOT_AVAILABLE} ({label or 'Grund nicht verfügbar'})"
+
+
 def format_price(price: Decimal | None, currency: str | None) -> str:
     """German price with trading currency, e.g. "147,80 USD", or n. v."""
     if price is None:
@@ -508,11 +552,7 @@ def technical_detail_lines(signals: TechnicalSignals) -> tuple[str, ...]:
         if signals.rsi is not None
         else f"RSI (14): {_tech_missing(signals.rsi_reason)}"
     )
-    high_line = (
-        f"Abstand 52W-Hoch: {format_percent(signals.high_distance_percent)}"
-        if signals.high_distance_percent is not None
-        else f"Abstand 52W-Hoch: {_tech_missing(signals.high_reason)}"
-    )
+    high_line = format_high_52w(signals.resolved_high_52w, named=True)
     cross = signals.cross.value if signals.cross is not None else "keines"
     return (trend, next_line, zones, rsi_line, high_line, f"Kreuzungssignal: {cross}")
 

@@ -20,6 +20,7 @@ from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.sheet_parser import NumberLocale
 from portfolio_dashboard.technicals import (
     CrossSignal,
+    High52wResult,
     MomentumResult,
     Sma200Result,
     Sma200Status,
@@ -155,6 +156,16 @@ def demo_technical_signals() -> tuple[TechnicalSignals, ...]:
                 end_target=date(2026, 9, 22),
                 currency="EUR",
             ),
+            high_52w=High52wResult(
+                Decimal("-3.23"),
+                as_of_date=date(2026, 10, 22),
+                window_start=date(2025, 10, 23),
+                high_price=Decimal("124.00"),
+                high_date=date(2026, 9, 14),
+                current_close=Decimal("120.00"),
+                currency="EUR",
+                actual_start_date=date(2025, 10, 23),
+            ),
         ),
         TechnicalSignals(
             current_price=Decimal("200"), currency="EUR", trend=Trend.BOTTOMING,
@@ -171,6 +182,16 @@ def demo_technical_signals() -> tuple[TechnicalSignals, ...]:
                 start_target=date(2025, 10, 22),
                 end_target=date(2026, 9, 22),
                 currency="EUR",
+            ),
+            high_52w=High52wResult(
+                Decimal("-20.63"),
+                as_of_date=date(2026, 10, 22),
+                window_start=date(2025, 10, 23),
+                high_price=Decimal("252.00"),
+                high_date=date(2026, 1, 15),
+                current_close=Decimal("200.00"),
+                currency="EUR",
+                actual_start_date=date(2025, 10, 23),
             ),
         ),
     )
@@ -249,6 +270,46 @@ _DEMO_WATCHLIST_MOMENTUM = {
         currency="USD",
     ),
 }
+_DEMO_WATCHLIST_HIGH_52W = {
+    "Demo-Aktie DE": High52wResult(
+        Decimal("0.00"),
+        as_of_date=date(2026, 10, 22),
+        window_start=date(2025, 10, 23),
+        high_price=Decimal("45.20"),
+        high_date=date(2026, 10, 22),
+        current_close=Decimal("45.20"),
+        currency="EUR",
+        actual_start_date=date(2025, 10, 23),
+    ),
+    "Demo-ETF DE": High52wResult(
+        Decimal("-4.00"),
+        as_of_date=date(2026, 10, 22),
+        window_start=date(2025, 10, 23),
+        high_price=Decimal("83.33"),
+        high_date=date(2026, 5, 12),
+        current_close=Decimal("80.00"),
+        currency="EUR",
+        actual_start_date=date(2025, 10, 23),
+    ),
+    "Demo-Aktie US": High52wResult(
+        Decimal("-12.50"),
+        as_of_date=date(2026, 10, 22),
+        window_start=date(2025, 10, 23),
+        high_price=Decimal("112.46"),
+        high_date=date(2026, 7, 8),
+        current_close=Decimal("98.40"),
+        currency="USD",
+        actual_start_date=date(2025, 10, 23),
+    ),
+    "Demo-Aktie NYSE": High52wResult(
+        reason="insufficient_history",
+        as_of_date=date(2026, 10, 22),
+        window_start=date(2025, 10, 23),
+        current_close=Decimal("33.10"),
+        currency="USD",
+        actual_start_date=date(2026, 3, 2),
+    ),
+}
 
 
 def demo_watchlist_snapshot() -> WatchlistSnapshot:
@@ -280,6 +341,7 @@ def demo_watchlist_entries() -> tuple[WatchlistEntry, ...]:
                     entry,
                     daily_sma200=_DEMO_WATCHLIST_SMA200[item.name],
                     momentum_12_1=_DEMO_WATCHLIST_MOMENTUM[item.name],
+                    high_52w=_DEMO_WATCHLIST_HIGH_52W[item.name],
                 )
             )
         else:

@@ -30,6 +30,7 @@ from portfolio_dashboard.sheets_session import SheetsCredentialError
 from portfolio_dashboard.technicals import Sma200Status, TechnicalSignals
 from portfolio_dashboard.treemap import (
     ALL_FILTER,
+    HIGH_52W_NOTE,
     MISSING_COLOR,
     MOMENTUM_12_1_COLUMN,
     MOMENTUM_12_1_NOTE,
@@ -557,6 +558,7 @@ def render_positions_table(
     if TECH_TREND in display:
         st.caption(TECHNICALS_NOTE)
     st.caption(MOMENTUM_12_1_NOTE)
+    st.caption(HIGH_52W_NOTE)
     render_position_details(rows)
 
 
@@ -772,8 +774,8 @@ def render_watchlist_table(
     st.caption(
         f"{shown} · n. v. = nicht verfügbar; fehlende Werte erscheinen nie als 0,00 %. "
         "Spalte „Quelle“ nennt die Herkunft des Werts der gewählten Periode. "
-        f"Ein Klick auf „{MOMENTUM_12_1_COLUMN}“ sortiert die Tabelle numerisch; die "
-        "Auswahl „Sortierung“ ordnet Tabelle und Heatmap numerisch."
+        f"Ein Klick auf „{MOMENTUM_12_1_COLUMN}“ oder „{TECH_HIGH_DISTANCE}“ sortiert "
+        "die Tabelle numerisch; die Auswahl „Sortierung“ ordnet Tabelle und Heatmap numerisch."
     )
     if not rows:
         st.info("Keine Watchlist-Einträge für die aktuelle Filterauswahl.")
@@ -781,11 +783,12 @@ def render_watchlist_table(
         display = pd.DataFrame([row.to_display_dict() for row in rows])
         formatted = display.style.format(
             lambda value: format_percent(Decimal(str(value))),
-            subset=[MOMENTUM_12_1_COLUMN],
+            subset=[MOMENTUM_12_1_COLUMN, TECH_HIGH_DISTANCE],
             na_rep=NOT_AVAILABLE,
         )
         st.dataframe(formatted, hide_index=True, width="stretch")
     st.caption(MOMENTUM_12_1_NOTE)
+    st.caption(HIGH_52W_NOTE)
     render_watchlist_details(rows)
 
 

@@ -82,7 +82,12 @@ mehrere Grafiken gleichzeitig:
    nicht an der Ausschüttungsquote. Meldet Yahoo eine leere Dividendenhistorie,
    steht **keine**; scheitert der Abruf, steht **n. v.**
    Bei weniger als einem Jahr Kurshistorie nennt die Kurskachel das tatsächliche
-   Startdatum.
+   Startdatum. „Abstand zum Hoch“ verwendet dieselbe 52-Kalenderwochen-Regel wie
+   Depot und Watchlist (`technicals.high_52w_distance`: letzter abgeschlossener
+   splitbereinigter Schlusskurs gegen das höchste Schlussniveau der letzten
+   52 Kalenderwochen in Handelswährung, ohne laufende Sitzung und Intraday-Spitzen;
+   lückenfreie kürzere Historien werden ausdrücklich mit „seit TT.MM.JJJJ“ statt
+   „52 Wochen“ ausgewiesen, Lücken oder fehlende Schlusskurse ergeben **n. v.**).
 3. **Steuerleiste:** **Bereich**, **Währung**, **Renditebasis** und **Zeitraum**
    (6 Monate, 1, 3 oder 5 Jahre) sind immer sichtbar; ein Segment lässt sich nicht
    abwählen. Währung, Renditebasis und Zeitraum gelten für Kurs- und
