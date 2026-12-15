@@ -52,6 +52,13 @@ Feste Reihenfolge, die erste zutreffende Regel gilt:
 
 Für die Steigung der SMA200 braucht es 220 Handelstage. Bei 200 bis 219 Handelstagen greift die Aufwärtstrend-Regel deshalb nicht; die übrigen Regeln gelten. Mit der geladenen Spanne von etwa 400 Kalendertagen liegen normalerweise rund 270 Handelstage vor.
 
+## SMA200-Tagesstatus und Depotbreite (#158)
+
+- Depot und Watchlist verwenden die vorhandene Tageshistorie und den Börsenkalender. Der Schlusskurs der letzten abgeschlossenen regulären Sitzung wird in Handelswährung mit dem einfachen Mittel der letzten 200 regulären Schlusskurse einschließlich dieser Sitzung verglichen. Der Vergleich verwendet die Kurse ohne Anzeigerundung. Die laufende Sitzung fließt erst nach Handelsschluss ein. Die mehrstufige Trendklasse folgt weiterhin ihrer eigenen Regel.
+- Die Spalte „SMA200“ in beiden Tabellen und der Text auf Depot-Kacheln zeigen „Über SMA200“, „Auf SMA200“ oder „Unter SMA200“. Fehlen verlässliche Schlusskurse im 200-Sitzungen-Fenster, steht dort „n. v.“. Tabelle, Positionsdetails und Kachel-Tooltip nennen den Grund. Dazu zählt auch eine Historie, die vor Schluss der letzten abgeschlossenen Sitzung abgerufen wurde.
+- Widerspricht die gemeldete Börsenzeitzone dem Handelsplatz oder liegt ein neuerer Tageskurs an einem laut Kalender handelsfreien Tag vor, erscheint ebenfalls „n. v.“. An verkürzten Handelstagen berücksichtigt der bestehende Kalender den neuen Schlusskurs erst zur üblichen Schlusszeit.
+- Die Kennzahl oberhalb der Depot-Treemap zählt jede aktive Positionsgruppe der gefilterten Auswahl einmal. Der Zähler umfasst nur Positionen über dem SMA200. Im Nenner zählen alle auswertbaren Positionen einschließlich Gleichständen. Die Anzahl ohne ausreichende Daten wird separat angezeigt, auch wenn der Nenner null ist. Der Schalter für fehlende Periodenrenditen wirkt auf die Kacheln. Die Zählung folgt der Auswahl in der Positionstabelle und schließt auch Positionen ohne EUR-Wert ein.
+
 ## Weitere Kennzahlen
 
 - **RSI (14)** nach Wilder: Der erste Durchschnitt von Gewinnen und Verlusten ist das einfache Mittel der ersten 14 Veränderungen, danach geglättet mit `(alt × 13 + neu) / 14`. Einordnung „überverkauft“ unter 30, „überkauft“ über 70, sonst „neutral“. Mindestens 15 Schlusskurse. Referenz im Test: die Beispielreihe von Wilder (wie bei StockCharts veröffentlicht) ergibt nach 15 Kursen 70,46 und nach 20 Kursen 57,92.
@@ -82,8 +89,8 @@ Die Spalten stehen direkt hinter `Heute (%)`:
 
 ## Demo
 
-Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals`): Demo-Aktie A im Aufwärtstrend, Demo-Fonds B in Bodenbildung mit Death Cross. Das Demo-Depot hat nur zwei Positionen; ein „n. v.“-Beispiel mit Grund ist dort nicht enthalten. Die n. v.-Fälle sind in den Offline-Tests abgedeckt.
+Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals`): Demo-Aktie A im Aufwärtstrend und über dem SMA200, Demo-Fonds B in Bodenbildung mit Death Cross und unter dem SMA200. In der Demo-Watchlist sind auch „Auf SMA200“ und „n. v.“ mit Grund sichtbar.
 
 ## Nicht im Umfang
 
-Pivot-Punkte und Volumenprofil (brauchen Hoch, Tief und Volumen in `HistoryPoint`), Widerstände oberhalb des Kurses, technische Spalten in Watchlist und Indizes-Seite, Marken im Kurschart, Alarme sowie Kauf- oder Verkaufsempfehlungen.
+Pivot-Punkte und Volumenprofil (brauchen Hoch, Tief und Volumen in `HistoryPoint`), Widerstände oberhalb des Kurses, weitere technische Spalten in der Watchlist, technische Spalten auf der Indizes-Seite, Marken im Kurschart, Alarme sowie Kauf- oder Verkaufsempfehlungen.

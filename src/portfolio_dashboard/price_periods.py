@@ -120,6 +120,24 @@ def session_closed_between(
     return False
 
 
+def completed_sessions(sessions: SessionCalendar, local: datetime) -> Iterable[date]:
+    """Yield regular sessions completed at the exchange-local time."""
+    today, clock = local.date(), local.time()
+    return (
+        day
+        for day in sessions.sessions
+        if day < today or (day == today and clock >= sessions.close_time)
+    )
+
+
+def has_unexpected_newer_bar(history: PriceHistory, sessions: SessionCalendar, day: date) -> bool:
+    """Return whether a later bar contradicts the supplied exchange calendar."""
+    return any(
+        point.session_date > day and point.session_date not in sessions.sessions
+        for point in history.points
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PeriodReturn:
     period: PricePeriod
@@ -162,7 +180,7 @@ def price_period_returns(
     """Return all four periods; ``now`` must be timezone-aware."""
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    problem = _history_problem(history)
+    problem = history_problem(history)
     in_session = running = current_date = today = None
     if problem is None:
         local = now.astimezone(ZoneInfo(history.exchange_timezone))
@@ -186,24 +204,13 @@ def price_period_returns(
                 history, quote, sessions, local
             )
         else:
-            # Latest session that has finished; a day before open is not one.
-            finished = [
-                day
-                for day in sessions.sessions
-                if day < today or (day == today and clock >= sessions.close_time)
-            ]
-            current_date = max(finished, default=None)
+            current_date = max(completed_sessions(sessions, local), default=None)
             current = closes.get(current_date)
             if current_date is None:
                 problem = "calendar_incomplete"
             elif current is None:
                 problem = "missing_current_close"
-        # Newer bars on days the calendar does not carry contradict it.
-        if problem is None and any(
-            point.session_date > current_date
-            and point.session_date not in sessions.sessions
-            for point in history.points
-        ):
+        if problem is None and has_unexpected_newer_bar(history, sessions, current_date):
             problem = "calendar_incomplete"
     if problem is not None:
         # Keep the dates that are known: the expected session and its state.
@@ -227,7 +234,8 @@ def price_period_returns(
     }
 
 
-def _history_problem(history: PriceHistory) -> str | None:
+def history_problem(history: PriceHistory) -> str | None:
+    """Return the reason a history cannot be used for price comparisons."""
     if history.status is not ValueStatus.AVAILABLE or not history.points:
         return "history_unavailable"
     if history.adjustment_basis is not AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE:

@@ -1,17 +1,26 @@
-"""Technical signals from daily closes: trend, support zones, RSI (issue #144).
+"""Technical signals from daily closes and the completed-session SMA200 status.
 
 Pure domain logic like ``price_periods``: no provider, Streamlit, cache or
 clock. The input is the split-adjusted closing series of one listing, oldest
 first, whose last value is the current price (the same price the "Heute"
 period uses). All prices stay in the trading currency. Only methods that work
 with closes alone are used; pivots and volume profile need high/low/volume.
-Every value is either present or "n. v." with a stable reason code.
+The daily SMA200 status uses completed regular sessions from the given history
+and calendar. Missing values carry a stable reason code.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from enum import Enum
+from fractions import Fraction
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
+
+if TYPE_CHECKING:
+    from portfolio_dashboard.market_data import PriceHistory
+    from portfolio_dashboard.price_periods import SessionCalendar
 
 # Swing lows: a close is the minimum of the trading days before and after it.
 SWING_WINDOW = 5
@@ -82,6 +91,22 @@ class CrossSignal(Enum):
     DEATH = "Death Cross"
 
 
+class Sma200Status(Enum):
+    """Relation of the last completed close to its 200-session average."""
+
+    ABOVE = "Über SMA200"
+    AT = "Auf SMA200"
+    BELOW = "Unter SMA200"
+
+
+@dataclass(frozen=True, slots=True)
+class Sma200Result:
+    """Daily comparison or the reason why it is unavailable."""
+
+    status: Sma200Status | None = None
+    reason: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class SwingZone:
     """Bundled swing lows; ``price`` is the mean of the touching closes."""
@@ -131,6 +156,7 @@ class TechnicalSignals:
     high_distance_percent: Decimal | None = None
     high_reason: str | None = None
     cross: CrossSignal | None = None
+    daily_sma200: Sma200Result = Sma200Result(reason="history_unavailable")
 
     @property
     def support_distance_percent(self) -> Decimal | None:
@@ -162,6 +188,7 @@ def unavailable_signals(reason: str, currency: str | None = None) -> TechnicalSi
         support_reason=reason,
         rsi_reason=reason,
         high_reason=reason,
+        daily_sma200=Sma200Result(reason=reason),
     )
 
 
@@ -171,6 +198,67 @@ def sma(closes: Sequence[Decimal], window: int, *, end: int | None = None) -> De
     if window <= 0 or stop < window:
         return None
     return sum(closes[stop - window:stop], Decimal(0)) / window
+
+
+def daily_sma200(
+    history: "PriceHistory", sessions: "SessionCalendar", now: datetime
+) -> Sma200Result:
+    """Compare the last completed regular close with its 200-session SMA.
+
+    :param history: Previously fetched, split-adjusted listing history.
+    :param sessions: Calendar for the listing's exchange.
+    :param now: Aware evaluation time.
+    :return: The comparison in trading currency, or a stable reason code.
+    """
+    from portfolio_dashboard.price_periods import (
+        completed_sessions,
+        has_unexpected_newer_bar,
+        history_problem,
+    )
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    problem = history_problem(history)
+    if problem is not None:
+        if problem == "history_unavailable" and history.warnings:
+            problem = history.warnings[0].code
+        return Sma200Result(reason=problem)
+    local = now.astimezone(ZoneInfo(history.exchange_timezone))
+    if not sessions.first_day <= local.date() <= sessions.last_day:
+        return Sma200Result(reason="calendar_incomplete")
+    window = sorted(completed_sessions(sessions, local))[-SMA_LONG:]
+    if not window or has_unexpected_newer_bar(history, sessions, window[-1]):
+        return Sma200Result(reason="calendar_incomplete")
+    last_session = window[-1]
+    close_time = datetime.combine(last_session, sessions.close_time, tzinfo=local.tzinfo)
+    # A cached bar fetched before its own close can still contain an intraday price.
+    if history.provenance.retrieved_at < close_time:
+        return Sma200Result(reason="stale_history")
+    days = set(window)
+    prices = {}
+    for point in history.points:
+        if point.session_date not in days:
+            continue
+        if (
+            point.session_date in prices
+            or not point.close.is_finite()
+            or point.close <= 0
+        ):
+            return Sma200Result(reason="invalid_history")
+        prices[point.session_date] = point.close
+    if last_session not in prices:
+        return Sma200Result(reason="missing_current_close")
+    if len(prices) < SMA_LONG:
+        return Sma200Result(reason=INSUFFICIENT_HISTORY)
+
+    # Cross-multiply to compare exactly even when the average needs more decimal places.
+    total = sum(map(Fraction, prices.values()))
+    scaled_close = Fraction(prices[last_session]) * SMA_LONG
+    if scaled_close > total:
+        return Sma200Result(Sma200Status.ABOVE)
+    if scaled_close < total:
+        return Sma200Result(Sma200Status.BELOW)
+    return Sma200Result(Sma200Status.AT)
 
 
 def rsi(closes: Sequence[Decimal], period: int = RSI_PERIOD) -> Decimal | None:

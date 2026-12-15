@@ -19,6 +19,7 @@ from portfolio_dashboard.treemap import (
     ALL_FILTER,
     NO_CATEGORY_LABEL,
     NOT_AVAILABLE,
+    SMA200_COLUMN,
     FilterCriteria,
     TreemapModel,
     TreemapTile,
@@ -26,6 +27,7 @@ from portfolio_dashboard.treemap import (
     color_for,
     color_scale,
     format_percent,
+    format_sma200,
     performance_direction_label,
 )
 from portfolio_dashboard.watchlist_quotes import (
@@ -196,6 +198,7 @@ class WatchlistRow:
     source_row: int
     period: str
     period_lines: tuple[str, ...]
+    sma200_label: str
     notes: tuple[str, ...] = ()
     origin: WatchlistOrigin | None = None  # Origin of the displayed value; None if n. v.
 
@@ -204,6 +207,7 @@ class WatchlistRow:
         return {
             "Name": self.name,
             SORT_BY_PERFORMANCE: self.percent_label,
+            SMA200_COLUMN: self.sma200_label,
             "Ticker": self.ticker or NO_VALUE,
             "Typ": self.instrument_type,
             "Kategorie": self.category,
@@ -231,6 +235,7 @@ class WatchlistRow:
             lines.append(f"Yahoo-Symbol (Angabe im Blatt): {self.symbol}")
         lines += [
             f"Kurs: {self.price_label}",
+            f"{SMA200_COLUMN}: {self.sma200_label}",
             f"Kursentwicklung {self.period}: {self.percent_label} "
             f"({performance_direction_label(self.percent)})",
             f"Quelle: {self.source}",
@@ -313,6 +318,7 @@ def _row(entry: WatchlistEntry, period: str) -> WatchlistRow:
         source_row=item.source_row,
         period=period,
         period_lines=tuple(_period_line(entry, each) for each in entry.periods),
+        sma200_label=format_sma200(entry.daily_sma200),
         notes=tuple(warning.message for warning in entry.warnings),
         origin=value.origin if value.percent is not None else None,
     )

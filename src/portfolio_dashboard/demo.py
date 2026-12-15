@@ -1,5 +1,6 @@
 """Synthetic starter data, independent of UI libraries and external services."""
 
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -19,6 +20,8 @@ from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.sheet_parser import NumberLocale
 from portfolio_dashboard.technicals import (
     CrossSignal,
+    Sma200Result,
+    Sma200Status,
     SupportCandidate,
     SupportMethod,
     SupportZone,
@@ -141,6 +144,7 @@ def demo_technical_signals() -> tuple[TechnicalSignals, ...]:
             year_low=Decimal("92.10"), year_high=Decimal("124.00"),
             zones=rising, next_support=rising[0], rsi=Decimal("61.35"),
             high_distance_percent=Decimal("-3.23"), cross=None,
+            daily_sma200=Sma200Result(Sma200Status.ABOVE),
         ),
         TechnicalSignals(
             current_price=Decimal("200"), currency="EUR", trend=Trend.BOTTOMING,
@@ -148,6 +152,7 @@ def demo_technical_signals() -> tuple[TechnicalSignals, ...]:
             year_low=Decimal("191.00"), year_high=Decimal("252.00"),
             zones=basing, next_support=basing[0], rsi=Decimal("27.80"),
             high_distance_percent=Decimal("-20.63"), cross=CrossSignal.DEATH,
+            daily_sma200=Sma200Result(Sma200Status.BELOW),
         ),
     )
 
@@ -181,6 +186,12 @@ _DEMO_WATCHLIST_PRICES = {
     "Demo-Aktie US": ("98.40", "USD"),
     "Demo-Aktie NYSE": ("33.10", "USD"),
 }
+_DEMO_WATCHLIST_SMA200 = {
+    "Demo-Aktie DE": Sma200Result(Sma200Status.ABOVE),
+    "Demo-ETF DE": Sma200Result(Sma200Status.AT),
+    "Demo-Aktie US": Sma200Result(Sma200Status.BELOW),
+    "Demo-Aktie NYSE": Sma200Result(reason="insufficient_history"),
+}
 
 
 def demo_watchlist_snapshot() -> WatchlistSnapshot:
@@ -199,16 +210,15 @@ def demo_watchlist_entries() -> tuple[WatchlistEntry, ...]:
     for item in demo_watchlist_snapshot().items:
         if item.name in _DEMO_WATCHLIST_COURSE:
             price, currency = _DEMO_WATCHLIST_PRICES[item.name]
-            entries.append(
-                demo_entry(
-                    item,
-                    (Decimal(p) for p in _DEMO_WATCHLIST_COURSE[item.name]),
-                    Decimal(price),
-                    QuoteUnit(currency, Decimal("1")),
-                    date(2026, 10, 22),
-                    DEMO_TIMESTAMP,
-                )
+            entry = demo_entry(
+                item,
+                (Decimal(p) for p in _DEMO_WATCHLIST_COURSE[item.name]),
+                Decimal(price),
+                QuoteUnit(currency, Decimal("1")),
+                date(2026, 10, 22),
+                DEMO_TIMESTAMP,
             )
+            entries.append(replace(entry, daily_sma200=_DEMO_WATCHLIST_SMA200[item.name]))
         else:
             entries.append(sheet_entry(item))
     return tuple(entries)

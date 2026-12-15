@@ -236,6 +236,12 @@ def test_demo_watchlist_shows_synthetic_values_without_loading_anything(offline_
         "Größter Verlierer",
     ]
     assert len(table(app)) == 6 and not app.error
+    sma200 = table(app).set_index("Name")["SMA200"]
+    assert sma200["Demo-Aktie DE"] == "Über SMA200"
+    assert sma200["Demo-ETF DE"] == "Auf SMA200"
+    assert sma200["Demo-Aktie US"] == "Unter SMA200"
+    assert sma200["Demo-Aktie NYSE"] == "n. v. (zu kurze Kurshistorie)"
+    assert sma200["Demo-ohne Kurs"] == "n. v. (keine verifizierte Kurszuordnung)"
     assert expander_labels(app) == ["Watchlist-Details ohne Hover (6)", "Datenstatus & Hinweise (2)"]
     assert any(c.value.startswith("Datenstand (synthetisch)") for c in app.caption)
 
