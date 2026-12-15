@@ -1,6 +1,6 @@
 ---
-next_role: WORKER
-current_issue: 163
+next_role: DONE
+current_issue: null
 current_pr: null
 integration_branch: agents/epic-157
 issues: [158, 159, 160, 161, 162, 163]
@@ -16,10 +16,12 @@ issues: [158, 159, 160, 161, 162, 163]
 - Issue #161 closed via [PR #170](https://github.com/FelixSchramm/stock_treemap/pull/170) merged into `agents/epic-157`.
 - Issue #162 closed via [PR #171](https://github.com/FelixSchramm/stock_treemap/pull/171) merged into `agents/epic-157`.
 
+- Issue #163: Abnahme in `docs/TECHNICALS.md` dokumentiert, gemergt über [PR #173](https://github.com/FelixSchramm/stock_treemap/pull/173). Follow-up #172 (Anzeige „None“ statt „n. v.“).
+
 ## In progress
 
-- All five work packages (#158–#162) are merged into `agents/epic-157`; final epic verification and main PR (#163) pending.
+- Der Schluss-PR [#174](https://github.com/FelixSchramm/stock_treemap/pull/174) (`agents/epic-157` → `main`) ist ein Entwurf und wartet auf die Freigabe durch den Besitzer.
 
 ## Next step
 
-- The `WORKER` starts issue #163 (`Gesamtpaket #157 prüfen und gemeinsamen Schluss-PR für main bereitstellen`) on `agents/epic-157`.
+- Der Besitzer prüft PR #174 und gibt ihn frei. Das Relay hat für dieses Epic nichts mehr zu tun.
