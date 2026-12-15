@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 160
-current_pr: null
+current_pr: 169
 integration_branch: agents/epic-157
 issues: [158, 159, 160, 161, 162, 163]
 ---
@@ -15,8 +15,8 @@ issues: [158, 159, 160, 161, 162, 163]
 
 ## In progress
 
-- None; ready to start issue #160.
+- Issue #160 implemented in [PR #169](https://github.com/FelixSchramm/stock_treemap/pull/169) (`issue-160-52w-high-distance` -> `agents/epic-157`); `uv run --locked ruff check .` and `uv run --locked pytest -q` (2045 passed) green.
 
 ## Next step
 
-- The `WORKER` implements issue #160 against `agents/epic-157`.
+- The `REVIEWER` reviews [PR #169](https://github.com/FelixSchramm/stock_treemap/pull/169) for issue #160 against `agents/epic-157`.
