@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 162
-current_pr: null
+current_pr: 171
 integration_branch: agents/epic-157
 issues: [158, 159, 160, 161, 162, 163]
 ---
@@ -17,8 +17,8 @@ issues: [158, 159, 160, 161, 162, 163]
 
 ## In progress
 
-- None; ready to start issue #162.
+- Issue #162 implemented on `issue-162-bottom-candidate` and opened as [PR #171](https://github.com/FelixSchramm/stock_treemap/pull/171) targeting `agents/epic-157` (`ruff check .` passed; `pytest -q`: 2070 passed).
 
 ## Next step
 
-- The `WORKER` implements issue #162 on a feature branch off `agents/epic-157`.
+- The `REVIEWER` reviews [PR #171](https://github.com/FelixSchramm/stock_treemap/pull/171) for issue #162 against all acceptance criteria and `agents/epic-157`.
