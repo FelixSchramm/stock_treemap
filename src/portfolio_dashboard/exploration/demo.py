@@ -23,7 +23,7 @@ def demo_bundle(company: Company | None = None, comparisons=()):
     index = pd.bdate_range("2016-11-01", "2026-10-30")
     t = np.arange(len(index))
     bundle = {
-        "retrieved_at": "2026-11-02T12:00:00+00:00",
+        "retrieved_at": "2026-10-31T12:00:00+00:00",
         "version": "synthetic",
         "synthetic": True,
         "prices": {},

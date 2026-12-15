@@ -68,13 +68,21 @@ Für die Steigung der SMA200 braucht es 220 Handelstage. Bei 200 bis 219 Handels
 - **Gründe für „n. v.“:** u. a. `insufficient_history`, `unexpected_gap`, `zero_reference`, `unknown_adjustment_basis`, `calendar_incomplete`, `invalid_history`, `stale_history`, `exchange_timezone_mismatch`, `history_unavailable` sowie Mapping- und Anbietergründe.
 - **Sortierung und Methodik:** Positive, negative und Nullwerte sortieren in beiden Tabellen numerisch (Spaltenkopf und Auswahlfeld `Sortierung`), fehlende Werte (`n. v.`) stehen immer am Ende. Der Hinweis unter beiden Tabellen nennt Kursbasis, Referenzdaten und den ausgelassenen Monat; die Details ohne Hover nennen zusätzlich die konkreten Referenzdaten und den Stichtag oder den Grund für „n. v.“.
 
+## Abstand zum 52-Wochen-Schlusshoch (#160)
+
+- **Gemeinsame Regel für Analyse, Depot und Watchlist:** Die Fachfunktion `high_52w_distance` in `technicals.py` bewertet den Abstand des letzten abgeschlossenen regulären Schlusskurses zum höchsten splitbereinigten Tagesschlusskurs der zurückliegenden **52 Kalenderwochen** in Handelswährung (`YAHOO_SPLIT_ADJUSTED_PRICE`, ohne Dividenden, FX oder zusätzliche Provider-Abrufe).
+- **Stichtag und Fenstergrenzen:** Stichtag (`as_of_date`) ist die letzte abgeschlossene reguläre Handelssitzung des Börsenkalenders. Eine laufende Sitzung und Intraday-Spitzen (einschließlich Tageshoch/`High`) gehen nicht ein; eine Historie, die vor Handelsschluss des Stichtags abgerufen wurde, ergibt `stale_history`. Das Auswertungsfenster umfasst alle erwarteten regulären Handelssitzungen im inklusiven Kalenderzeitraum `[Stichtag − 52 Wochen, Stichtag]` (364 Kalendertage zurück einschließlich des Starttags; ein Hoch genau einen Kalendertag vor `Stichtag − 52 Wochen` zählt nicht mehr).
+- **Formel:** `100 × (Schlusskurs / höchster Schlusskurs − 1)`. Ein Hoch von 100 und ein aktueller Schlusskurs von 96 ergeben `−4 %`; ein neues oder eingestelltes Schlusshoch ergibt `0 %`. Bei gleichem Höchstkurs wird das früheste Datum im Fenster genannt.
+- **Abdeckung am Beginn und Datenlücken:** Für einen vollen 52-Wochen-Wert muss die Historie mindestens bis zur ersten erwarteten regulären Handelssitzung im 52-Wochen-Fenster zurückreichen (`earliest <= first_expected`). Reicht die Historie nicht so weit zurück, ist das 52-Wochen-Ergebnis `n. v.` (`insufficient_history`) und gelangt in Depot und Watchlist nicht als voller 52-Wochen-Wert in die Sortierung (die Details nennen das tatsächliche Startdatum; **Analyse** weist eine lückenfreie kürzere Historie ausdrücklich mit ihrem tatsächlichen Startdatum „seit TT.MM.JJJJ“ statt „52 Wochen“ aus). Fehlt der Schlusskurs des Stichtags (`missing_current_close`), fehlt eine andere erwartete reguläre Sitzung innerhalb des 52-Wochen-Fensters (`unexpected_gap`; Wochenenden und Börsenfeiertage zählen nicht als Lücke) oder liegt ein ungültiger/doppelter Schlusskurs vor (`invalid_history`), wird in allen drei Ansichten `n. v.` mit Grund ausgewiesen.
+- **Sortierbare Spalte in Depot und Watchlist:** Depot (weiterverwendete Spalte `Abstand 52W-Hoch (%)`) und Watchlist zeigen die numerisch sortierbare Prozent-Spalte (Spaltenkopf und Auswahl `Sortierung`); fehlende Werte und zu kurze Historien (`n. v.`) stehen stets am Ende.
+- **Abgrenzung zu #147 (Trend und Unterstützungen):** Die bestehenden Trend- und Unterstützungsregeln aus #147 (`technical_signals`: Bodenbildung, 52-Wochen-Tief und Fibonacci-Retracements über die letzten bis zu 252 Handelsbeobachtungen ab 200 Tagen inklusive aktuellem Kurs) bleiben von der Umstellung der Anzeigekennzahl `Abstand 52W-Hoch (%)` gesondert unberührt.
+
 ## Weitere Kennzahlen
 
 - **RSI (14)** nach Wilder: Der erste Durchschnitt von Gewinnen und Verlusten ist das einfache Mittel der ersten 14 Veränderungen, danach geglättet mit `(alt × 13 + neu) / 14`. Einordnung „überverkauft“ unter 30, „überkauft“ über 70, sonst „neutral“. Mindestens 15 Schlusskurse. Referenz im Test: die Beispielreihe von Wilder (wie bei StockCharts veröffentlicht) ergibt nach 15 Kursen 70,46 und nach 20 Kursen 57,92.
-- **Abstand 52W-Hoch (%)** = `(Kurs / 52-Wochen-Hoch − 1) × 100`; ab 200 Handelstagen.
 - **Kreuzungssignal:** „Golden Cross“ oder „Death Cross“, wenn die SMA50 die SMA200 in den letzten 20 Handelstagen (`CROSS_LOOKBACK`) gekreuzt hat; bei mehreren Kreuzungen zählt die jüngste. Sonst leer. Benötigt 220 Handelstage.
 
-Bei weniger als 200 Handelstagen sind Trend, Fibonacci, SMA200 und 52-Wochen-Werte „n. v.“ mit `insufficient_history`. SMA20, SMA50 und RSI werden trotzdem berechnet, wenn ihre Mindestdaten reichen.
+Bei weniger als 200 Handelstagen sind Trend, Fibonacci und SMA200 „n. v.“ mit `insufficient_history`; `Abstand 52W-Hoch (%)` folgt der eigenen 52-Kalenderwochen-Regel oben. SMA20, SMA50 und RSI werden trotzdem berechnet, wenn ihre Mindestdaten reichen.
 
 ## Anzeige in der Positionsübersicht
 
@@ -98,7 +106,7 @@ Die Spalten stehen direkt hinter `Heute (%)`:
 
 ## Demo
 
-Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals` und `demo.demo_watchlist_entries`): Demo-Aktie A im Aufwärtstrend, über dem SMA200 mit positivem Kursmomentum 12–1; Demo-Fonds B in Bodenbildung mit Death Cross, unter dem SMA200 und negativem Kursmomentum 12–1. In der Demo-Watchlist sind für SMA200 auch „Auf SMA200“ und „n. v.“ sowie für Kursmomentum 12–1 positive, negative, Nullwerte und „n. v.“ sichtbar.
+Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals` und `demo.demo_watchlist_entries`): Demo-Aktie A im Aufwärtstrend, über dem SMA200 mit positivem Kursmomentum 12–1; Demo-Fonds B in Bodenbildung mit Death Cross, unter dem SMA200 und negativem Kursmomentum 12–1. In der Demo-Watchlist sind für SMA200 auch „Auf SMA200“ und „n. v.“, für Kursmomentum 12–1 positive, negative, Nullwerte und „n. v.“ sowie für „Abstand 52W-Hoch (%)“ ein neues Schlusshoch (`0,00 %`), negative Abstände und „n. v.“ bei zu kurzer Historie bzw. fehlender Zuordnung sichtbar.
 
 ## Nicht im Umfang
 

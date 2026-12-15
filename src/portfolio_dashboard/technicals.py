@@ -11,7 +11,7 @@ and calendar. Missing values carry a stable reason code.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
@@ -54,6 +54,8 @@ RSI_OVERBOUGHT = Decimal(70)
 # 12-1 price momentum: 11 months within the past year, skipping the latest month.
 MOMENTUM_START_MONTHS = 12
 MOMENTUM_END_MONTHS = 1
+# Unified 52-week closing high distance: inclusive 52 calendar weeks back.
+HIGH_52W_WEEKS = 52
 # Next support prefers zones confirmed by this many different methods.
 MIN_CONFLUENCE_STRENGTH = 2
 
@@ -125,6 +127,21 @@ class MomentumResult:
 
 
 @dataclass(frozen=True, slots=True)
+class High52wResult:
+    """Distance to the 52-calendar-week closing high, or why it is unavailable."""
+
+    percent: Decimal | None = None
+    reason: str | None = None
+    as_of_date: date | None = None
+    window_start: date | None = None
+    high_price: Decimal | None = None
+    high_date: date | None = None
+    current_close: Decimal | None = None
+    currency: str | None = None
+    actual_start_date: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SwingZone:
     """Bundled swing lows; ``price`` is the mean of the touching closes."""
 
@@ -175,6 +192,27 @@ class TechnicalSignals:
     cross: CrossSignal | None = None
     daily_sma200: Sma200Result = Sma200Result(reason="history_unavailable")
     momentum_12_1: MomentumResult = MomentumResult(reason="history_unavailable")
+    high_52w: High52wResult | None = None
+
+    @property
+    def resolved_high_52w(self) -> High52wResult:
+        """Return the explicit 52-week result or bridge legacy distance-only fields.
+
+        :return: Resolved ``High52wResult`` for display and sorting.
+        """
+        if self.high_52w is not None:
+            return self.high_52w
+        if self.high_distance_percent is not None:
+            return High52wResult(
+                percent=self.high_distance_percent,
+                high_price=self.year_high,
+                current_close=self.current_price,
+                currency=self.currency,
+            )
+        return High52wResult(
+            reason=self.high_reason or "history_unavailable",
+            currency=self.currency,
+        )
 
     @property
     def support_distance_percent(self) -> Decimal | None:
@@ -208,6 +246,7 @@ def unavailable_signals(reason: str, currency: str | None = None) -> TechnicalSi
         high_reason=reason,
         daily_sma200=Sma200Result(reason=reason),
         momentum_12_1=MomentumResult(reason=reason, currency=currency),
+        high_52w=High52wResult(reason=reason, currency=currency),
     )
 
 
@@ -400,6 +439,143 @@ def momentum_12_1(
         start_target=start_target,
         end_target=end_target,
         currency=currency,
+    )
+
+
+def high_52w_distance(
+    history: "PriceHistory", sessions: "SessionCalendar", now: datetime
+) -> High52wResult:
+    """Compute distance to the 52-calendar-week closing high in trading currency.
+
+    Uses the last completed regular session as as-of date and the inclusive
+    calendar window ``[as_of_date - 52 weeks, as_of_date]`` over split-adjusted
+    daily closes (no intraday quotes or highs). Requires history reaching at
+    least the first expected regular session in the window and valid closes for
+    every expected session in the window.
+
+    :param history: Previously fetched, split-adjusted listing history.
+    :param sessions: Calendar for the listing's exchange.
+    :param now: Aware evaluation time.
+    :return: ``High52wResult`` with distance percentage or a stable reason code.
+    """
+    from portfolio_dashboard.price_periods import (
+        completed_sessions,
+        has_unexpected_newer_bar,
+        history_problem,
+    )
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    currency = history.unit.currency if history.unit is not None else None
+    problem = history_problem(history)
+    if problem is not None:
+        if problem == "history_unavailable" and history.warnings:
+            problem = history.warnings[0].code
+        return High52wResult(reason=problem, currency=currency)
+    local = now.astimezone(ZoneInfo(history.exchange_timezone))
+    if not sessions.first_day <= local.date() <= sessions.last_day:
+        return High52wResult(reason="calendar_incomplete", currency=currency)
+    as_of_date = max(completed_sessions(sessions, local), default=None)
+    if as_of_date is None or has_unexpected_newer_bar(history, sessions, as_of_date):
+        return High52wResult(reason="calendar_incomplete", currency=currency)
+    window_start = as_of_date - timedelta(weeks=HIGH_52W_WEEKS)
+    if window_start < sessions.first_day:
+        return High52wResult(
+            reason="calendar_incomplete",
+            as_of_date=as_of_date,
+            window_start=window_start,
+            currency=currency,
+        )
+    # A cached bar fetched before the session close can still contain an intraday price.
+    close_time = datetime.combine(as_of_date, sessions.close_time, tzinfo=local.tzinfo)
+    if history.provenance.retrieved_at < close_time:
+        return High52wResult(
+            reason="stale_history",
+            as_of_date=as_of_date,
+            window_start=window_start,
+            currency=currency,
+        )
+    expected_window = tuple(
+        sorted(day for day in sessions.sessions if window_start <= day <= as_of_date)
+    )
+    if not expected_window:
+        return High52wResult(
+            reason="calendar_incomplete",
+            as_of_date=as_of_date,
+            window_start=window_start,
+            currency=currency,
+        )
+    seen_dates: set[date] = set()
+    closes: dict[date, Decimal] = {}
+    for point in history.points:
+        if point.session_date not in sessions.sessions or point.session_date > as_of_date:
+            continue
+        if point.session_date in seen_dates:
+            return High52wResult(
+                reason="invalid_history",
+                as_of_date=as_of_date,
+                window_start=window_start,
+                currency=currency,
+            )
+        seen_dates.add(point.session_date)
+        if not point.close.is_finite() or point.close <= 0:
+            if point.session_date >= window_start:
+                return High52wResult(
+                    reason="invalid_history",
+                    as_of_date=as_of_date,
+                    window_start=window_start,
+                    currency=currency,
+                )
+            continue
+        closes[point.session_date] = point.close
+    if as_of_date not in closes:
+        return High52wResult(
+            reason="missing_current_close",
+            as_of_date=as_of_date,
+            window_start=window_start,
+            currency=currency,
+        )
+    current_close = closes[as_of_date]
+    earliest = min(closes)
+    if earliest > expected_window[0]:
+        return High52wResult(
+            reason=INSUFFICIENT_HISTORY,
+            as_of_date=as_of_date,
+            window_start=window_start,
+            current_close=current_close,
+            currency=currency,
+            actual_start_date=earliest,
+        )
+    if any(day not in closes for day in expected_window):
+        return High52wResult(
+            reason="unexpected_gap",
+            as_of_date=as_of_date,
+            window_start=window_start,
+            current_close=current_close,
+            currency=currency,
+            actual_start_date=earliest,
+        )
+    high_date = expected_window[0]
+    high_price = closes[high_date]
+    for day in expected_window[1:]:
+        price = closes[day]
+        if price > high_price:
+            high_price = price
+            high_date = day
+    percent = (
+        Decimal(0)
+        if current_close == high_price
+        else (current_close / high_price - Decimal(1)) * Decimal(100)
+    )
+    return High52wResult(
+        percent=percent,
+        as_of_date=as_of_date,
+        window_start=window_start,
+        high_price=high_price,
+        high_date=high_date,
+        current_close=current_close,
+        currency=currency,
+        actual_start_date=earliest,
     )
 
 

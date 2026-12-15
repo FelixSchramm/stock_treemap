@@ -77,7 +77,11 @@ from portfolio_dashboard.sheets_session import (
     build_readonly_session,
     build_readonly_session_from_info,
 )
-from portfolio_dashboard.technicals import daily_sma200, momentum_12_1
+from portfolio_dashboard.technicals import (
+    daily_sma200,
+    high_52w_distance,
+    momentum_12_1,
+)
 from portfolio_dashboard.watchlist_quotes import (
     DATA_UNAVAILABLE_TEXT,
     PERIODS,
@@ -370,6 +374,7 @@ def _provider_entry(
     results = price_period_returns(history, quote_obs, calendar, now)
     sma200 = daily_sma200(history, calendar, now)
     momentum = momentum_12_1(history, calendar, now)
+    high_52w = high_52w_distance(history, calendar, now)
     parts = [history.provenance]
     if quote_obs is not None and quote_obs.valuation.status is ValueStatus.AVAILABLE:
         parts.append(quote_obs.valuation.provenance)
@@ -399,6 +404,7 @@ def _provider_entry(
             sheet_entry(item, reasons[0], period_reasons=reasons),
             daily_sma200=sma200,
             momentum_12_1=momentum,
+            high_52w=high_52w,
         )
 
     sheet_today = False
@@ -444,6 +450,7 @@ def _provider_entry(
         item.warnings,
         daily_sma200=sma200,
         momentum_12_1=momentum,
+        high_52w=high_52w,
     )
 
 
