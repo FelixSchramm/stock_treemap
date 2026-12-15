@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 160
-current_pr: 169
+next_role: WORKER
+current_issue: 161
+current_pr: null
 integration_branch: agents/epic-157
 issues: [158, 159, 160, 161, 162, 163]
 ---
@@ -12,11 +12,12 @@ issues: [158, 159, 160, 161, 162, 163]
 
 - Issue #158 closed via [PR #164](https://github.com/FelixSchramm/stock_treemap/pull/164) merged into `agents/epic-157` (follow-ups: #165, #166, #167).
 - Issue #159 closed via [PR #168](https://github.com/FelixSchramm/stock_treemap/pull/168) merged into `agents/epic-157`.
+- Issue #160 closed via [PR #169](https://github.com/FelixSchramm/stock_treemap/pull/169) merged into `agents/epic-157`.
 
 ## In progress
 
-- Issue #160 implemented in [PR #169](https://github.com/FelixSchramm/stock_treemap/pull/169) (`issue-160-52w-high-distance` -> `agents/epic-157`); `uv run --locked ruff check .` and `uv run --locked pytest -q` (2045 passed) green.
+- None; ready to start issue #161.
 
 ## Next step
 
-- The `REVIEWER` reviews [PR #169](https://github.com/FelixSchramm/stock_treemap/pull/169) for issue #160 against `agents/epic-157`.
+- The `WORKER` implements issue #161 against `agents/epic-157`.
