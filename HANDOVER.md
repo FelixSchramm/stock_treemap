@@ -1,33 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 158
-current_pr: null
+current_pr: 164
 integration_branch: agents/epic-157
 issues: [158, 159, 160, 161, 162, 163]
 ---
 
 # HANDOVER
 
-Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
-Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
-
-## Done
-
-- (nothing yet — relay initialized)
-
 ## In progress
 
-- (nothing)
+- Issue #158 is implemented in [PR #164](https://github.com/FelixSchramm/stock_treemap/pull/164). Ruff and all 2014 tests passed locally.
 
 ## Next step
 
-- Start with issue **#158** as `WORKER`.
-
-## Open questions / decisions taken
-
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
-
-## Known pitfalls
-
-- Never force-push `agents/epic-157`.
-- Issue PRs target `agents/epic-157`, not the default branch; the reviewer closes issues manually after merging.
+- The `REVIEWER` checks PR #164 against issue #158 and verifies CI on `agents/epic-157`.
