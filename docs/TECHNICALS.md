@@ -45,7 +45,7 @@ Feste Reihenfolge, die erste zutreffende Regel gilt:
 | Trend | Regel |
 | --- | --- |
 | Aufwärtstrend | Kurs > SMA50 > SMA200 und SMA200 heute höher als vor 20 Handelstagen (`TREND_SLOPE_LOOKBACK`) |
-| Bodenbildung | Kurs < SMA200, kein neues 52-Wochen-Tief in den letzten 20 Handelstagen (`BOTTOM_NO_NEW_LOW_DAYS`), Kurs höchstens 10 % über dem 52-Wochen-Tief (`BOTTOM_MAX_ABOVE_LOW`) und Kurs > SMA20 |
+| Stabilisierung | Kurs < SMA200, kein neues 52-Wochen-Tief in den letzten 20 Handelstagen (`BOTTOM_NO_NEW_LOW_DAYS`), Kurs höchstens 10 % über dem 52-Wochen-Tief (`BOTTOM_MAX_ABOVE_LOW`) und Kurs > SMA20 (ehemals „Bodenbildung“ aus #147, umbenannt mit #162, sodass die Oberfläche nur eine Bodenregel vermittelt) |
 | Abwärtstrend | Kurs < SMA50 < SMA200 |
 | Seitwärts | alle übrigen Fälle |
 | n. v. | weniger als 200 Handelstage oder Historie nicht verfügbar |
@@ -75,7 +75,17 @@ Für die Steigung der SMA200 braucht es 220 Handelstage. Bei 200 bis 219 Handels
 - **Formel:** `100 × (Schlusskurs / höchster Schlusskurs − 1)`. Ein Hoch von 100 und ein aktueller Schlusskurs von 96 ergeben `−4 %`; ein neues oder eingestelltes Schlusshoch ergibt `0 %`. Bei gleichem Höchstkurs wird das früheste Datum im Fenster genannt.
 - **Abdeckung am Beginn und Datenlücken:** Für einen vollen 52-Wochen-Wert muss die Historie mindestens bis zur ersten erwarteten regulären Handelssitzung im 52-Wochen-Fenster zurückreichen (`earliest <= first_expected`). Reicht die Historie nicht so weit zurück, ist das 52-Wochen-Ergebnis `n. v.` (`insufficient_history`) und gelangt in Depot und Watchlist nicht als voller 52-Wochen-Wert in die Sortierung (die Details nennen das tatsächliche Startdatum; **Analyse** weist eine lückenfreie kürzere Historie ausdrücklich mit ihrem tatsächlichen Startdatum „seit TT.MM.JJJJ“ statt „52 Wochen“ aus). Fehlt der Schlusskurs des Stichtags (`missing_current_close`), fehlt eine andere erwartete reguläre Sitzung innerhalb des 52-Wochen-Fensters (`unexpected_gap`; Wochenenden und Börsenfeiertage zählen nicht als Lücke) oder liegt ein ungültiger/doppelter Schlusskurs vor (`invalid_history`), wird in allen drei Ansichten `n. v.` mit Grund ausgewiesen.
 - **Sortierbare Spalte in Depot und Watchlist:** Depot (weiterverwendete Spalte `Abstand 52W-Hoch (%)`) und Watchlist zeigen die numerisch sortierbare Prozent-Spalte (Spaltenkopf und Auswahl `Sortierung`); fehlende Werte und zu kurze Historien (`n. v.`) stehen stets am Ende.
-- **Abgrenzung zu #147 (Trend und Unterstützungen):** Die bestehenden Trend- und Unterstützungsregeln aus #147 (`technical_signals`: Bodenbildung, 52-Wochen-Tief und Fibonacci-Retracements über die letzten bis zu 252 Handelsbeobachtungen ab 200 Tagen inklusive aktuellem Kurs) bleiben von der Umstellung der Anzeigekennzahl `Abstand 52W-Hoch (%)` gesondert unberührt.
+- **Abgrenzung zu #147 (Trend und Unterstützungen):** Die bestehenden Trend- und Unterstützungsregeln aus #147 (`technical_signals`: Stabilisierung, 52-Wochen-Tief und Fibonacci-Retracements über die letzten bis zu 252 Handelsbeobachtungen ab 200 Tagen inklusive aktuellem Kurs) bleiben von der Umstellung der Anzeigekennzahl `Abstand 52W-Hoch (%)` gesondert unberührt.
+
+## Experimenteller Boden-Kandidat (#162)
+
+- **Anzeigeort und Zweck:** Die aufklappbaren **Positionsdetails ohne Hover** im Depot zeigen den Hinweis **„Möglicher Boden · experimentell“** als **experimentelle Beobachtung (keine Anlageempfehlung)**, sobald alle drei Bedingungen gleichzeitig auf Basis abgeschlossener regulärer Handelssitzungen vorliegen (`technicals.experimental_bottom_candidate`). Die bisherige Trendbezeichnung „Bodenbildung“ aus #147 heißt deshalb „Stabilisierung“, sodass die Oberfläche nur eine Bodenregel vermittelt.
+- **Gemeinsame Tages- und Fensterbasis:** Stichtag (`as_of_date`) ist die letzte abgeschlossene reguläre Handelssitzung im inklusiven 52-Kalenderwochen-Fenster `[Stichtag − 52 Wochen, Stichtag]` auf splitbereinigten Tagesschlusskursen in Handelswährung — identisch zu #160 (`high_52w_distance`), ohne Intraday-Kurse und ohne zusätzliche Provider-Abfragen.
+- **Die drei Bedingungen (alle erforderlich, Vergleich vor Rundung):**
+  1. **Drawdown zum 52-Wochen-Schlusshoch:** `100 × (Schlusskurs / 52-Wochen-Schlusshoch − 1) ≤ −20` (`BOTTOM_DRAWDOWN_THRESHOLD = -20`, exakt vor Rundung; Hoch 100 und Schluss 80 erfüllen die Bedingung, 80,01 nicht).
+  2. **Schlusskurs über SMA50:** Der letzte abgeschlossene Schlusskurs liegt strikt über dem einfachen Mittel der letzten 50 abgeschlossenen regulären Schlusskurse (`SMA_MEDIUM = 50`, exakt vor Rundung).
+  3. **Höheres bestätigtes lokales Tief:** Das jüngste bestätigte lokale Schlusstief im 52-Wochen-Fenster liegt strikt über dem unmittelbar vorangehenden bestätigten lokalen Schlusstief (`latest_low > previous_low`; Gleichstand erfüllt die Bedingung nicht). Verwendet wird dasselbe Swing-Fenster wie in #147 (`SWING_WINDOW = 5`, `swing_low_indices`: strikt tiefer als die 5 vorangehenden und nicht höher als die 5 folgenden regulären Schlusskurse). Ein neues Tief darf erst nach Abschluss der fünften Folgesitzung zum Hinweis beitragen; spätere Sitzungen lösen frühere Auswertungen nicht rückwirkend aus.
+- **Transparenz und Datenqualität:** Die Detailansicht nennt Drawdown mit Bezugszeitraum, Schlusskurs und SMA50 sowie Datum und Wert der beiden letzten bestätigten lokalen Tiefs. Bei ausreichenden Daten und mindestens einer verfehlten Bedingung werden erfüllte und offene Kriterien einzeln ausgewiesen (ohne den Hinweis „Möglicher Boden · experimentell“). Bei fehlender oder zu kurzer Historie, fehlender 52-Wochen-Fensterabdeckung, Lücken, veraltetem Abruf (`stale_history`), abweichender Börsenzeitzone oder fehlender Kurszuordnung steht „n. v.“ mit festem deutschem Grund.
 
 ## Weitere Kennzahlen
 
@@ -90,7 +100,7 @@ Die Spalten stehen direkt hinter `Heute (%)`:
 
 | Spalte | Anzeige | Sortierwert |
 | --- | --- | --- |
-| Trend | Aufwärtstrend / Seitwärts / Bodenbildung / Abwärtstrend / n. v. | Rang 4 bis 1 in dieser Reihenfolge |
+| Trend | Aufwärtstrend / Seitwärts / Stabilisierung / Abwärtstrend / n. v. | Rang 4 bis 1 in dieser Reihenfolge |
 | Nächste Unterstützung | Preis mit Währung, z. B. „147,80 USD“ | Preis |
 | Abstand Unterstützung (%) | z. B. „-5,25 %“ | Prozentwert |
 | Stärke | 1–4 | Zahl |
@@ -99,14 +109,14 @@ Die Spalten stehen direkt hinter `Heute (%)`:
 
 - Die Werte bleiben numerisch; deutsche Formatierung, Währung und Trendname betreffen nur die Anzeige. So sortieren die Spaltenköpfe korrekt.
 - Das Auswahlfeld `Sortierung` enthält alle neuen Spalten (absteigend). `n. v.` steht immer am Ende, Tie-Breaker ist der Name A–Z.
-- `Positionsdetails ohne Hover` zeigt zusätzlich die angewendete Trendregel, alle Unterstützungszonen mit beteiligten Methoden, die nächste Unterstützung, RSI, Abstand zum 52-Wochen-Hoch und das Kreuzungssignal, jeweils mit Grund bei „n. v.“.
+- `Positionsdetails ohne Hover` zeigt zusätzlich die angewendete Trendregel, alle Unterstützungszonen mit beteiligten Methoden, die nächste Unterstützung, RSI, Abstand zum 52-Wochen-Hoch, das Kreuzungssignal und den experimentellen Boden-Kandidaten (mit Kriterienstatus oder Grund bei „n. v.“).
 - Unter der Tabelle steht: „Technische Kennzahlen aus Tagesschlusskursen in Handelswährung. Keine Anlageempfehlung.“
 - Zeitraumwahl und Kursentwicklungs-Schalter der Treemap verändern die neuen Spalten nicht.
 - Die Werte liegen im `DashboardBundle` (`technical_signals`, in derselben Reihenfolge wie `valuation.groups`) und werden mit dem Bundle atomar ausgetauscht.
 
 ## Demo
 
-Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals` und `demo.demo_watchlist_entries`): Demo-Aktie A im Aufwärtstrend, über dem SMA200 mit positivem Kursmomentum 12–1; Demo-Fonds B in Bodenbildung mit Death Cross, unter dem SMA200 und negativem Kursmomentum 12–1. In der Demo-Watchlist sind für SMA200 auch „Auf SMA200“ und „n. v.“, für Kursmomentum 12–1 positive, negative, Nullwerte und „n. v.“ sowie für „Abstand 52W-Hoch (%)“ ein neues Schlusshoch (`0,00 %`), negative Abstände und „n. v.“ bei zu kurzer Historie bzw. fehlender Zuordnung sichtbar.
+Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals` und `demo.demo_watchlist_entries`): Demo-Aktie A im Aufwärtstrend, über dem SMA200 mit positivem Kursmomentum 12–1 und verfehltem Drawdown-Kriterium beim experimentellen Boden-Kandidaten; Demo-Fonds B in Stabilisierung mit Death Cross, unter dem SMA200, negativem Kursmomentum 12–1 und dem Hinweis „Möglicher Boden · experimentell“ in den Positionsdetails. In der Demo-Watchlist sind für SMA200 auch „Auf SMA200“ und „n. v.“, für Kursmomentum 12–1 positive, negative, Nullwerte und „n. v.“ sowie für „Abstand 52W-Hoch (%)“ ein neues Schlusshoch (`0,00 %`), negative Abstände und „n. v.“ bei zu kurzer Historie bzw. fehlender Zuordnung sichtbar.
 
 ## Nicht im Umfang
 

@@ -28,6 +28,7 @@ from portfolio_dashboard.returns import (
 from portfolio_dashboard.technicals import (
     INSUFFICIENT_HISTORY,
     TREND_RANK,
+    BottomCandidateResult,
     High52wResult,
     MomentumResult,
     Sma200Result,
@@ -102,6 +103,7 @@ HIGH_52W_NOTE = (
     "52 Kalenderwochen − 1) in Handelswährung (ohne Intraday-Spitzen). "
     "Kürzere Historien und Lücken im 52-Wochen-Fenster erscheinen als „n. v.“."
 )
+BOTTOM_CANDIDATE_LABEL = "Möglicher Boden · experimentell"
 SORT_FIELDS = (
     SORT_BY_VALUE,
     SORT_BY_WEIGHT,
@@ -501,6 +503,81 @@ def format_high_52w(result: High52wResult, *, named: bool = False) -> str:
     return f"{prefix}{NOT_AVAILABLE} ({label or 'Grund nicht verfügbar'})"
 
 
+def format_bottom_candidate(result: BottomCandidateResult) -> str:
+    """Format the experimental bottom-candidate check for Depot position details.
+
+    :param result: Evaluated experimental bottom-candidate result.
+    :return: German detail line explaining the status, criteria, or missing reason.
+    """
+    if not result.available:
+        reason = result.reason or ""
+        label = _TECH_REASON_LABELS.get(reason) or _MARKET_FAILURE_LABELS.get(reason)
+        if reason == INSUFFICIENT_HISTORY and result.actual_start_date is not None:
+            return (
+                f"Boden-Kandidat (experimentelle Beobachtung): {NOT_AVAILABLE} "
+                f"({label or 'zu kurze Kurshistorie'}, "
+                f"Daten seit {result.actual_start_date:%d.%m.%Y})"
+            )
+        return (
+            f"Boden-Kandidat (experimentelle Beobachtung): {NOT_AVAILABLE} "
+            f"({label or 'Grund nicht verfügbar'})"
+        )
+
+    currency = result.currency
+    period = (
+        f"{result.window_start:%d.%m.%Y}–{result.as_of_date:%d.%m.%Y}"
+        if result.window_start is not None and result.as_of_date is not None
+        else "52 Wochen"
+    )
+    drawdown_status = "erfüllt" if result.drawdown_met else "offen"
+    sma50_status = "erfüllt" if result.above_sma50_met else "offen"
+    lows_status = "erfüllt" if result.higher_low_met else "offen"
+
+    drawdown_part = (
+        f"Drawdown 52W ({period}): {format_percent(result.drawdown_percent)} "
+        f"({drawdown_status}, ≤ -20 %)"
+    )
+    sma50_part = (
+        f"Schlusskurs {format_price(result.current_close, currency)} vs. "
+        f"SMA50 {format_price(result.sma50, currency)} ({sma50_status}, über SMA50)"
+    )
+    if result.previous_low is not None and result.latest_low is not None:
+        lows_part = (
+            f"Bestätigte lokale Tiefs: "
+            f"{format_price(result.previous_low.close, currency)} "
+            f"({result.previous_low.session_date:%d.%m.%Y}) → "
+            f"{format_price(result.latest_low.close, currency)} "
+            f"({result.latest_low.session_date:%d.%m.%Y}) "
+            f"({lows_status}, höheres Tief)"
+        )
+    elif result.latest_low is not None:
+        lows_part = (
+            f"Bestätigte lokale Tiefs: nur 1 bestätigtes Tief "
+            f"{format_price(result.latest_low.close, currency)} "
+            f"({result.latest_low.session_date:%d.%m.%Y}) (offen, 2 Tiefs erforderlich)"
+        )
+    else:
+        lows_part = (
+            "Bestätigte lokale Tiefs: keine bestätigten Tiefs im Bezugszeitraum "
+            "(offen, 2 Tiefs erforderlich)"
+        )
+
+    criteria = f"{drawdown_part}; {sma50_part}; {lows_part}"
+    if result.is_candidate:
+        return (
+            f"{BOTTOM_CANDIDATE_LABEL} "
+            f"(experimentelle Beobachtung, keine Anlageempfehlung): {criteria}"
+        )
+    met_count = sum(
+        bool(flag)
+        for flag in (result.drawdown_met, result.above_sma50_met, result.higher_low_met)
+    )
+    return (
+        f"Boden-Kandidat (experimentelle Beobachtung, keine Anlageempfehlung): "
+        f"nicht erfüllt ({met_count}/3) — {criteria}"
+    )
+
+
 def format_price(price: Decimal | None, currency: str | None) -> str:
     """German price with trading currency, e.g. "147,80 USD", or n. v."""
     if price is None:
@@ -554,7 +631,16 @@ def technical_detail_lines(signals: TechnicalSignals) -> tuple[str, ...]:
     )
     high_line = format_high_52w(signals.resolved_high_52w, named=True)
     cross = signals.cross.value if signals.cross is not None else "keines"
-    return (trend, next_line, zones, rsi_line, high_line, f"Kreuzungssignal: {cross}")
+    bottom_line = format_bottom_candidate(signals.bottom_candidate)
+    return (
+        trend,
+        next_line,
+        zones,
+        rsi_line,
+        high_line,
+        f"Kreuzungssignal: {cross}",
+        bottom_line,
+    )
 
 
 def performance_from_period(result: "PeriodReturn") -> Performance:

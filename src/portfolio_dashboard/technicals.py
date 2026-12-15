@@ -56,6 +56,8 @@ MOMENTUM_START_MONTHS = 12
 MOMENTUM_END_MONTHS = 1
 # Unified 52-week closing high distance: inclusive 52 calendar weeks back.
 HIGH_52W_WEEKS = 52
+# Experimental bottom candidate: minimum drawdown from the 52-week closing high.
+BOTTOM_DRAWDOWN_THRESHOLD = Decimal("-20")
 # Next support prefers zones confirmed by this many different methods.
 MIN_CONFLUENCE_STRENGTH = 2
 
@@ -66,7 +68,7 @@ NO_SUPPORT_BELOW = "no_support_below"
 class Trend(Enum):
     UP = "Aufwärtstrend"
     SIDEWAYS = "Seitwärts"
-    BOTTOMING = "Bodenbildung"
+    BOTTOMING = "Stabilisierung"
     DOWN = "Abwärtstrend"
 
 
@@ -80,7 +82,7 @@ TREND_RULES = {
         "höchstens 10 % über dem 52-Wochen-Tief und Kurs > SMA20"
     ),
     Trend.DOWN: "Kurs < SMA50 < SMA200",
-    Trend.SIDEWAYS: "keine der Regeln für Aufwärtstrend, Bodenbildung oder Abwärtstrend",
+    Trend.SIDEWAYS: "keine der Regeln für Aufwärtstrend, Stabilisierung oder Abwärtstrend",
 }
 
 
@@ -142,6 +144,37 @@ class High52wResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ConfirmedLow:
+    """Confirmed local closing low with its session date and split-adjusted close."""
+
+    session_date: date
+    close: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class BottomCandidateResult:
+    """Experimental bottom-candidate evaluation from completed regular sessions."""
+
+    available: bool = False
+    is_candidate: bool = False
+    reason: str | None = None
+    drawdown_met: bool | None = None
+    above_sma50_met: bool | None = None
+    higher_low_met: bool | None = None
+    drawdown_percent: Decimal | None = None
+    as_of_date: date | None = None
+    window_start: date | None = None
+    high_price: Decimal | None = None
+    high_date: date | None = None
+    current_close: Decimal | None = None
+    sma50: Decimal | None = None
+    previous_low: ConfirmedLow | None = None
+    latest_low: ConfirmedLow | None = None
+    currency: str | None = None
+    actual_start_date: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SwingZone:
     """Bundled swing lows; ``price`` is the mean of the touching closes."""
 
@@ -193,6 +226,9 @@ class TechnicalSignals:
     daily_sma200: Sma200Result = Sma200Result(reason="history_unavailable")
     momentum_12_1: MomentumResult = MomentumResult(reason="history_unavailable")
     high_52w: High52wResult | None = None
+    bottom_candidate: BottomCandidateResult = BottomCandidateResult(
+        reason="history_unavailable"
+    )
 
     @property
     def resolved_high_52w(self) -> High52wResult:
@@ -247,6 +283,7 @@ def unavailable_signals(reason: str, currency: str | None = None) -> TechnicalSi
         daily_sma200=Sma200Result(reason=reason),
         momentum_12_1=MomentumResult(reason=reason, currency=currency),
         high_52w=High52wResult(reason=reason, currency=currency),
+        bottom_candidate=BottomCandidateResult(reason=reason, currency=currency),
     )
 
 
@@ -442,6 +479,174 @@ def momentum_12_1(
     )
 
 
+def _validated_52w_window(
+    history: "PriceHistory", sessions: "SessionCalendar", now: datetime
+) -> tuple[High52wResult, tuple[date, ...] | None, tuple[Decimal, ...] | None]:
+    """Validate the inclusive 52-calendar-week completed-session window.
+
+    :param history: Previously fetched, split-adjusted listing history.
+    :param sessions: Calendar for the listing's exchange.
+    :param now: Aware evaluation time.
+    :return: ``(High52wResult, expected_window, window_closes)``; window tuples are
+        ``None`` when coverage or validation fails.
+    """
+    from portfolio_dashboard.price_periods import (
+        completed_sessions,
+        has_unexpected_newer_bar,
+        history_problem,
+    )
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    currency = history.unit.currency if history.unit is not None else None
+    problem = history_problem(history)
+    if problem is not None:
+        if problem == "history_unavailable" and history.warnings:
+            problem = history.warnings[0].code
+        return High52wResult(reason=problem, currency=currency), None, None
+    local = now.astimezone(ZoneInfo(history.exchange_timezone))
+    if not sessions.first_day <= local.date() <= sessions.last_day:
+        return High52wResult(reason="calendar_incomplete", currency=currency), None, None
+    as_of_date = max(completed_sessions(sessions, local), default=None)
+    if as_of_date is None or has_unexpected_newer_bar(history, sessions, as_of_date):
+        return High52wResult(reason="calendar_incomplete", currency=currency), None, None
+    window_start = as_of_date - timedelta(weeks=HIGH_52W_WEEKS)
+    if window_start < sessions.first_day:
+        return (
+            High52wResult(
+                reason="calendar_incomplete",
+                as_of_date=as_of_date,
+                window_start=window_start,
+                currency=currency,
+            ),
+            None,
+            None,
+        )
+    # A cached bar fetched before the session close can still contain an intraday price.
+    close_time = datetime.combine(as_of_date, sessions.close_time, tzinfo=local.tzinfo)
+    if history.provenance.retrieved_at < close_time:
+        return (
+            High52wResult(
+                reason="stale_history",
+                as_of_date=as_of_date,
+                window_start=window_start,
+                currency=currency,
+            ),
+            None,
+            None,
+        )
+    expected_window = tuple(
+        sorted(day for day in sessions.sessions if window_start <= day <= as_of_date)
+    )
+    if not expected_window:
+        return (
+            High52wResult(
+                reason="calendar_incomplete",
+                as_of_date=as_of_date,
+                window_start=window_start,
+                currency=currency,
+            ),
+            None,
+            None,
+        )
+    seen_dates: set[date] = set()
+    closes: dict[date, Decimal] = {}
+    for point in history.points:
+        if point.session_date not in sessions.sessions or point.session_date > as_of_date:
+            continue
+        if point.session_date in seen_dates:
+            return (
+                High52wResult(
+                    reason="invalid_history",
+                    as_of_date=as_of_date,
+                    window_start=window_start,
+                    currency=currency,
+                ),
+                None,
+                None,
+            )
+        seen_dates.add(point.session_date)
+        if not point.close.is_finite() or point.close <= 0:
+            if point.session_date >= window_start:
+                return (
+                    High52wResult(
+                        reason="invalid_history",
+                        as_of_date=as_of_date,
+                        window_start=window_start,
+                        currency=currency,
+                    ),
+                    None,
+                    None,
+                )
+            continue
+        closes[point.session_date] = point.close
+    if as_of_date not in closes:
+        return (
+            High52wResult(
+                reason="missing_current_close",
+                as_of_date=as_of_date,
+                window_start=window_start,
+                currency=currency,
+            ),
+            None,
+            None,
+        )
+    current_close = closes[as_of_date]
+    earliest = min(closes)
+    if earliest > expected_window[0]:
+        return (
+            High52wResult(
+                reason=INSUFFICIENT_HISTORY,
+                as_of_date=as_of_date,
+                window_start=window_start,
+                current_close=current_close,
+                currency=currency,
+                actual_start_date=earliest,
+            ),
+            None,
+            None,
+        )
+    if any(day not in closes for day in expected_window):
+        return (
+            High52wResult(
+                reason="unexpected_gap",
+                as_of_date=as_of_date,
+                window_start=window_start,
+                current_close=current_close,
+                currency=currency,
+                actual_start_date=earliest,
+            ),
+            None,
+            None,
+        )
+    window_closes = tuple(closes[day] for day in expected_window)
+    high_date = expected_window[0]
+    high_price = window_closes[0]
+    for day, price in zip(expected_window[1:], window_closes[1:]):
+        if price > high_price:
+            high_price = price
+            high_date = day
+    percent = (
+        Decimal(0)
+        if current_close == high_price
+        else (current_close / high_price - Decimal(1)) * Decimal(100)
+    )
+    return (
+        High52wResult(
+            percent=percent,
+            as_of_date=as_of_date,
+            window_start=window_start,
+            high_price=high_price,
+            high_date=high_date,
+            current_close=current_close,
+            currency=currency,
+            actual_start_date=earliest,
+        ),
+        expected_window,
+        window_closes,
+    )
+
+
 def high_52w_distance(
     history: "PriceHistory", sessions: "SessionCalendar", now: datetime
 ) -> High52wResult:
@@ -458,124 +663,96 @@ def high_52w_distance(
     :param now: Aware evaluation time.
     :return: ``High52wResult`` with distance percentage or a stable reason code.
     """
-    from portfolio_dashboard.price_periods import (
-        completed_sessions,
-        has_unexpected_newer_bar,
-        history_problem,
-    )
+    result, _, _ = _validated_52w_window(history, sessions, now)
+    return result
 
-    if now.tzinfo is None or now.utcoffset() is None:
-        raise ValueError("now must be timezone-aware")
-    currency = history.unit.currency if history.unit is not None else None
-    problem = history_problem(history)
-    if problem is not None:
-        if problem == "history_unavailable" and history.warnings:
-            problem = history.warnings[0].code
-        return High52wResult(reason=problem, currency=currency)
-    local = now.astimezone(ZoneInfo(history.exchange_timezone))
-    if not sessions.first_day <= local.date() <= sessions.last_day:
-        return High52wResult(reason="calendar_incomplete", currency=currency)
-    as_of_date = max(completed_sessions(sessions, local), default=None)
-    if as_of_date is None or has_unexpected_newer_bar(history, sessions, as_of_date):
-        return High52wResult(reason="calendar_incomplete", currency=currency)
-    window_start = as_of_date - timedelta(weeks=HIGH_52W_WEEKS)
-    if window_start < sessions.first_day:
-        return High52wResult(
-            reason="calendar_incomplete",
-            as_of_date=as_of_date,
-            window_start=window_start,
-            currency=currency,
-        )
-    # A cached bar fetched before the session close can still contain an intraday price.
-    close_time = datetime.combine(as_of_date, sessions.close_time, tzinfo=local.tzinfo)
-    if history.provenance.retrieved_at < close_time:
-        return High52wResult(
-            reason="stale_history",
-            as_of_date=as_of_date,
-            window_start=window_start,
-            currency=currency,
-        )
-    expected_window = tuple(
-        sorted(day for day in sessions.sessions if window_start <= day <= as_of_date)
+
+def experimental_bottom_candidate(
+    history: "PriceHistory", sessions: "SessionCalendar", now: datetime
+) -> BottomCandidateResult:
+    """Evaluate the experimental three-part bottom candidate on completed closes.
+
+    Reuses the 52-calendar-week completed-session window from ``high_52w_distance``
+    and the ``SWING_WINDOW`` local-low definition from ``swing_low_indices``:
+
+    1. Exact drawdown ``100 * (close / high_52w - 1) <= -20`` before rounding.
+    2. Completed close strictly above its 50-session SMA before rounding.
+    3. Latest confirmed local closing low strictly above the preceding one;
+       a low needs ``SWING_WINDOW`` completed following sessions to confirm.
+
+    :param history: Previously fetched, split-adjusted listing history.
+    :param sessions: Calendar for the listing's exchange.
+    :param now: Aware evaluation time.
+    :return: ``BottomCandidateResult`` with criterion breakdown or reason code.
+    """
+    high_result, expected_window, window_closes = _validated_52w_window(
+        history, sessions, now
     )
-    if not expected_window:
-        return High52wResult(
-            reason="calendar_incomplete",
-            as_of_date=as_of_date,
-            window_start=window_start,
-            currency=currency,
+    if (
+        high_result.percent is None
+        or expected_window is None
+        or window_closes is None
+        or high_result.current_close is None
+        or high_result.high_price is None
+    ):
+        return BottomCandidateResult(
+            reason=high_result.reason or "history_unavailable",
+            as_of_date=high_result.as_of_date,
+            window_start=high_result.window_start,
+            current_close=high_result.current_close,
+            currency=high_result.currency,
+            actual_start_date=high_result.actual_start_date,
         )
-    seen_dates: set[date] = set()
-    closes: dict[date, Decimal] = {}
-    for point in history.points:
-        if point.session_date not in sessions.sessions or point.session_date > as_of_date:
-            continue
-        if point.session_date in seen_dates:
-            return High52wResult(
-                reason="invalid_history",
-                as_of_date=as_of_date,
-                window_start=window_start,
-                currency=currency,
-            )
-        seen_dates.add(point.session_date)
-        if not point.close.is_finite() or point.close <= 0:
-            if point.session_date >= window_start:
-                return High52wResult(
-                    reason="invalid_history",
-                    as_of_date=as_of_date,
-                    window_start=window_start,
-                    currency=currency,
-                )
-            continue
-        closes[point.session_date] = point.close
-    if as_of_date not in closes:
-        return High52wResult(
-            reason="missing_current_close",
-            as_of_date=as_of_date,
-            window_start=window_start,
-            currency=currency,
-        )
-    current_close = closes[as_of_date]
-    earliest = min(closes)
-    if earliest > expected_window[0]:
-        return High52wResult(
+    if len(window_closes) < SMA_MEDIUM:
+        return BottomCandidateResult(
             reason=INSUFFICIENT_HISTORY,
-            as_of_date=as_of_date,
-            window_start=window_start,
-            current_close=current_close,
-            currency=currency,
-            actual_start_date=earliest,
+            as_of_date=high_result.as_of_date,
+            window_start=high_result.window_start,
+            current_close=high_result.current_close,
+            currency=high_result.currency,
+            actual_start_date=high_result.actual_start_date,
         )
-    if any(day not in closes for day in expected_window):
-        return High52wResult(
-            reason="unexpected_gap",
-            as_of_date=as_of_date,
-            window_start=window_start,
-            current_close=current_close,
-            currency=currency,
-            actual_start_date=earliest,
-        )
-    high_date = expected_window[0]
-    high_price = closes[high_date]
-    for day in expected_window[1:]:
-        price = closes[day]
-        if price > high_price:
-            high_price = price
-            high_date = day
-    percent = (
-        Decimal(0)
-        if current_close == high_price
-        else (current_close / high_price - Decimal(1)) * Decimal(100)
+
+    current_close = high_result.current_close
+    high_price = high_result.high_price
+    # Compare exact rational values before any display rounding.
+    drawdown_met = (
+        (Fraction(current_close) / Fraction(high_price) - 1) * 100
+        <= Fraction(BOTTOM_DRAWDOWN_THRESHOLD)
     )
-    return High52wResult(
-        percent=percent,
-        as_of_date=as_of_date,
-        window_start=window_start,
+    sma50_window = window_closes[-SMA_MEDIUM:]
+    sma50_value = sum(sma50_window, Decimal(0)) / SMA_MEDIUM
+    above_sma50_met = Fraction(current_close) * SMA_MEDIUM > sum(
+        map(Fraction, sma50_window)
+    )
+    confirmed_lows = tuple(
+        ConfirmedLow(expected_window[index], window_closes[index])
+        for index in swing_low_indices(window_closes)
+    )
+    previous_low = confirmed_lows[-2] if len(confirmed_lows) >= 2 else None
+    latest_low = confirmed_lows[-1] if confirmed_lows else None
+    higher_low_met = (
+        previous_low is not None
+        and latest_low is not None
+        and latest_low.close > previous_low.close
+    )
+    return BottomCandidateResult(
+        available=True,
+        is_candidate=drawdown_met and above_sma50_met and higher_low_met,
+        drawdown_met=drawdown_met,
+        above_sma50_met=above_sma50_met,
+        higher_low_met=higher_low_met,
+        drawdown_percent=high_result.percent,
+        as_of_date=high_result.as_of_date,
+        window_start=high_result.window_start,
         high_price=high_price,
-        high_date=high_date,
+        high_date=high_result.high_date,
         current_close=current_close,
-        currency=currency,
-        actual_start_date=earliest,
+        sma50=sma50_value,
+        previous_low=previous_low,
+        latest_low=latest_low,
+        currency=high_result.currency,
+        actual_start_date=high_result.actual_start_date,
     )
 
 
@@ -606,19 +783,32 @@ def _cluster(prices: Sequence[Decimal]) -> list[list[int]]:
     return groups
 
 
-def swing_lows(closes: Sequence[Decimal]) -> list[Decimal]:
-    """Closes lower than the ``SWING_WINDOW`` days before and not above the days after.
+def swing_low_indices(closes: Sequence[Decimal]) -> list[int]:
+    """Return indices of confirmed local lows using ``SWING_WINDOW``.
 
-    The strict comparison on one side keeps a flat run from counting several times.
+    A close at index ``i`` is strictly lower than the ``SWING_WINDOW`` closes
+    before it and not above the ``SWING_WINDOW`` closes after it. The strict
+    comparison on the left keeps a flat run from counting several times.
+
+    :param closes: Ordered closing prices, oldest first.
+    :return: Ascending list of confirmed local-low indices.
     """
-    lows = []
+    indices = []
     for i in range(SWING_WINDOW, len(closes) - SWING_WINDOW):
         value = closes[i]
         if value < min(closes[i - SWING_WINDOW:i]) and value <= min(
             closes[i + 1:i + 1 + SWING_WINDOW]
         ):
-            lows.append(value)
-    return lows
+            indices.append(i)
+    return indices
+
+
+def swing_lows(closes: Sequence[Decimal]) -> list[Decimal]:
+    """Closes lower than the ``SWING_WINDOW`` days before and not above the days after.
+
+    The strict comparison on one side keeps a flat run from counting several times.
+    """
+    return [closes[i] for i in swing_low_indices(closes)]
 
 
 def swing_zones(lows: Sequence[Decimal]) -> tuple[SwingZone, ...]:
