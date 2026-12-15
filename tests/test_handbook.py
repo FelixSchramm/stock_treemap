@@ -1,0 +1,222 @@
+"""Handbook: anchors, code references, hints and the «Handbuch» view."""
+
+import ast
+import inspect
+import os
+import re
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from portfolio_dashboard import handbook, handbook_view, ui
+from portfolio_dashboard.exploration import view as exploration_view
+from portfolio_dashboard.ui import AREA_RADIO_KEY, COURSE_PERIOD_KEY
+
+ROOT = Path(__file__).parents[1]
+APP = ROOT / "app.py"
+LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)\)")
+SAMPLE = """# Titel
+
+Einleitung mit [Kapitel 1](#eins).
+
+<a id="eins"></a>
+## 1 Erstes Kapitel
+
+Kapiteltext.
+
+<a id="abschnitt"></a>
+### 1.1 Abschnitt
+
+**Definition.** Erklärt die [Kennzahl](handbook.py#parse) kurz.
+
+$$
+x = 1
+$$
+
+$$
+y = 2
+$$
+
+<a id="passage"></a>
+**Besondere Größe.** Eine Passage ohne Überschrift.
+
+![Bild](handbook_dcf.svg)
+
+Nach dem Bild.
+"""
+
+
+@pytest.fixture
+def demo(monkeypatch):
+    for key in tuple(os.environ):
+        if key.startswith("PORTFOLIO_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    return AppTest.from_file(str(APP), default_timeout=60)
+
+
+def test_parse_splits_anchored_sections_and_passages():
+    book = handbook.parse(SAMPLE)
+    assert book.title == "Titel"
+    assert book.intro == "Einleitung mit [Kapitel 1](#eins)."
+    assert [(s.anchor, s.level, s.title, s.place) for s in book.sections] == [
+        ("eins", 2, "1 Erstes Kapitel", "1 Erstes Kapitel"),
+        ("abschnitt", 3, "1.1 Abschnitt", "1.1 Abschnitt"),
+        ("passage", 0, "Besondere Größe", "1.1 Abschnitt"),
+    ]
+    with pytest.raises(ValueError, match="Anker doppelt"):
+        handbook.parse(SAMPLE.replace('id="passage"', 'id="eins"'))
+    with pytest.raises(ValueError, match="ohne Anker"):
+        handbook.parse(SAMPLE.replace('<a id="abschnitt"></a>\n', ""))
+
+
+def test_summary_takes_definition_and_first_formula():
+    book = handbook.parse(SAMPLE)
+    section = handbook.summary(book.section("abschnitt"))
+    assert section == handbook.Summary(
+        "abschnitt", "Abschnitt", "Erklärt die Kennzahl kurz.", "x = 1", "1.1 Abschnitt"
+    )
+    passage = handbook.summary(book.section("passage"))
+    assert (passage.title, passage.text, passage.formula, passage.label) == (
+        "Besondere Größe", "Eine Passage ohne Überschrift.", None, "1.1 Besondere Größe"
+    )
+    with pytest.raises(KeyError):
+        book.section("fehlt")
+
+
+def test_blocks_separate_images_from_markdown():
+    body = handbook.parse(SAMPLE).section("passage").body
+    assert handbook.blocks(body) == [
+        "**Besondere Größe.** Eine Passage ohne Überschrift.",
+        handbook.Image("Bild", handbook.PACKAGE_DIR / "handbook_dcf.svg"),
+        "Nach dem Bild.",
+    ]
+
+
+def test_links_point_to_the_current_code_line_on_github():
+    line = inspect.getsourcelines(handbook.parse)[1]
+    url = handbook.REPOSITORY_URL + "src/portfolio_dashboard/handbook.py"
+    assert handbook.resolve_link("handbook.py", "handbook.py#parse") == (
+        f"handbook.py:{line}", f"{url}#L{line}"
+    )
+    assert handbook.resolve_link("handbook.py", "handbook.py#missing") == ("handbook.py", url)
+    assert handbook.resolve_link("X", "../../docs/HANDBOOK.md") == (
+        "X", handbook.REPOSITORY_URL + "docs/HANDBOOK.md"
+    )
+    assert handbook.resolve_link("K", "#eins") == ("K", "#eins")
+    assert handbook.resolve_link("Q", "https://example.org/a") == ("Q", "https://example.org/a")
+
+
+def test_code_line_finds_members_and_names_inside_functions(tmp_path):
+    source = tmp_path / "sample.py"
+    source.write_text(
+        "LIMIT = 3\n"
+        "class Box:\n"
+        "    size: int = 1\n"
+        "    def area(self):\n"
+        "        inner = 2\n"
+        "        return inner\n"
+        "def outer():\n"
+        "    if True:\n"
+        "        total = 1\n"
+        "    def nested():\n"
+        "        return total\n"
+        "    return nested\n",
+        encoding="utf-8",
+    )
+    lines = {symbol: handbook.code_line(source, symbol) for symbol in (
+        "LIMIT", "Box", "Box.size", "Box.area", "Box.inner", "Box.area.inner",
+        "outer.total", "outer.nested", "missing",
+    )}
+    assert lines == {
+        "LIMIT": 1, "Box": 2, "Box.size": 3, "Box.area": 4, "Box.inner": None,
+        "Box.area.inner": 5, "outer.total": 9, "outer.nested": 10, "missing": None,
+    }
+    assert handbook.code_line(tmp_path / "absent.py", "x") is None
+
+
+def test_every_reference_in_the_handbook_resolves():
+    book = handbook.load()
+    anchors = {section.anchor for section in book.sections}
+    text = handbook.HANDBOOK_PATH.read_text(encoding="utf-8")
+    targets = LINK.findall(text) + re.findall(r"!\[[^\]]*\]\(([^)\s]+)\)", text)
+    assert len(targets) > 150
+    for target in targets:
+        if target.startswith("#"):
+            assert target[1:] in anchors, target
+        elif not target.startswith("https://"):
+            path, _, symbol = target.partition("#")
+            assert (handbook.PACKAGE_DIR / path).resolve().is_file(), target
+            if symbol:
+                assert handbook.code_line(handbook.PACKAGE_DIR / path, symbol), target
+
+
+def test_every_hint_names_an_existing_section():
+    used = set(ui.TECHNICAL_SECTIONS) | set(exploration_view.HANDBOOK_SECTIONS.values())
+    for path in handbook.PACKAGE_DIR.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"hint", "hinted"}):
+                used |= {arg.value for arg in node.args if isinstance(arg, ast.Constant)}
+    book = handbook.load()
+    assert len(used) >= 20
+    for anchor in used:
+        assert handbook.summary(book.section(anchor)).text, anchor
+
+
+def test_contents_lists_chapters_and_sections():
+    book = handbook.parse(SAMPLE)
+    assert handbook_view.contents(book) == (
+        "- [1 Erstes Kapitel](#eins)\n    - [1.1 Abschnitt](#abschnitt)"
+    )
+
+
+def test_handbook_view_renders_every_chapter_and_section(demo):
+    demo.run()
+    assert demo.radio(key=AREA_RADIO_KEY).options[-1] == handbook_view.AREA
+    demo.radio(key=AREA_RADIO_KEY).set_value(handbook_view.AREA).run()
+    assert not demo.exception
+    book = handbook.load()
+    assert [h.value for h in demo.header] == [s.title for s in book.sections if s.level == 2]
+    assert [h.value for h in demo.subheader] == [s.title for s in book.sections if s.level == 3]
+    assert demo.expander[0].label == "Inhalt"
+    assert not demo.get("html")  # no jump requested, no scrolling
+    markdown = "\n".join(block.value for block in demo.markdown)
+    assert "](#rsi)" in markdown and "technicals.py:" in markdown
+    assert "](technicals.py#" not in markdown
+
+
+def test_hint_jumps_to_the_section_and_back_keeps_the_depot_state(demo):
+    demo.run()
+    demo.segmented_control(key="_dashboard.course_period").set_value("Woche").run()
+    hint = demo.button(key="handbook-open-positions-rsi")
+    assert hint.label == "4.6 RSI (14)"
+    hint.click().run()
+    assert not demo.exception
+    assert demo.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
+    assert ".st-key-handbook-section-rsi" in demo.get("html")[0].proto.body
+    assert demo.button(key="handbook-back").label == "Zurück zu Depot"
+    demo.button(key="handbook-back").click().run()
+    assert not demo.exception
+    assert demo.radio(key=AREA_RADIO_KEY).value == "Depot"
+    assert demo.session_state[COURSE_PERIOD_KEY] == "Woche"
+    assert demo.subheader[0].value == "Kursentwicklung · Woche"
+
+
+def test_analysis_hint_returns_to_the_same_topic_group(demo, monkeypatch):
+    def forbidden():
+        raise AssertionError("Demo attempted a provider fetch")
+
+    monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
+    demo.run()
+    demo.radio(key=AREA_RADIO_KEY).set_value(exploration_view.AREA).run()
+    demo.segmented_control(key=exploration_view.GROUP_KEY).set_value("Bewertung").run()
+    demo.button(key="handbook-open-exploration-27-reverse-dcf").click().run()
+    assert not demo.exception
+    assert demo.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
+    assert ".st-key-handbook-section-reverse-dcf" in demo.get("html")[0].proto.body
+    demo.button(key="handbook-back").click().run()
+    assert not demo.exception
+    assert demo.radio(key=AREA_RADIO_KEY).value == exploration_view.AREA
+    assert demo.segmented_control(key=exploration_view.GROUP_KEY).value == "Bewertung"

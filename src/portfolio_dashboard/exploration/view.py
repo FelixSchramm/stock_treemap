@@ -11,6 +11,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from .. import handbook_view
 from .charts import GROUPS, TITLES, AnalysisUnavailable, build
 from .data import fetch
 from .demo import demo_bundle
@@ -27,6 +28,18 @@ MONTHS_KEY = "exploration.months"
 CATALOG_KEY = "exploration.catalog"
 COMPANY_KEY = "exploration.company"
 COMPARE_KEY = "exploration.comparisons"
+# Kept while the Handbuch is open, so a hint's jump and «Zurück» keep the selection.
+WIDGET_KEYS = (GROUP_KEY, CURRENCY_KEY, RETURN_KEY, MONTHS_KEY, COMPANY_KEY, COMPARE_KEY)
+
+# Topics whose method needs more than the card's takeaway: handbook passage per topic.
+HANDBOOK_SECTIONS = {
+    7: "kursrisiko",
+    8: "kursrisiko",
+    12: "kgv",
+    19: "optionen",
+    21: "roic",
+    27: "reverse-dcf",
+}
 
 CARD_HEIGHT = 280
 RETURN_BASES = ("Gesamtrendite-Näherung", "Kursrendite")
@@ -355,7 +368,11 @@ def _render_card(topic, bundle, currency, total, months, demo):
     :return: None
     """
     with st.container(border=True):
-        st.markdown(f"**{TITLES[topic]}**")
+        if topic in HANDBOOK_SECTIONS:
+            with handbook_view.hinted(HANDBOOK_SECTIONS[topic], key=f"exploration-{topic}"):
+                st.markdown(f"**{TITLES[topic]}**", width="content")
+        else:
+            st.markdown(f"**{TITLES[topic]}**")
         try:
             analysis = build(topic, bundle, currency, total, months)
         except AnalysisUnavailable as exc:

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 import pandas as pd
 import streamlit as st
 
+from portfolio_dashboard import handbook_view
 from portfolio_dashboard import valuation_detail as vd
 from portfolio_dashboard.fundamentals_loader import FundamentalsEntry
 from portfolio_dashboard.intrinsic_models import Scenario
@@ -717,7 +718,8 @@ def _render_calculation(
     from portfolio_dashboard.dcf import calculate_scenario
 
     currency = doc.originals.currency
-    st.subheader("Rechenweg")
+    with handbook_view.hinted("dcf", "zielpreis", key="detail-calculation"):
+        st.subheader("Rechenweg", width="content")
     if draft is not None:
         assumptions = draft
         basis = _calculation_basis(draft, unsaved)
@@ -785,7 +787,8 @@ def _render_calculation(
 
 
 def _render_sensitivity(doc: ScenarioDocument, assumptions) -> None:
-    st.subheader("Sensitivität: WACC und Wachstum")
+    with handbook_view.hinted("szenarien", key="detail-sensitivity"):
+        st.subheader("Sensitivität: WACC und Wachstum", width="content")
     st.caption(
         "Wert je Aktie bei abweichendem WACC (Zeilen) und Wachstum g (Spalten) um die Werte des "
         "Szenarios (● = das Szenario selbst). Jede Zelle wird einschließlich der nötigen Reinvestition "
