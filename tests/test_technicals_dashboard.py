@@ -356,7 +356,7 @@ def test_all_technical_columns_are_sortable_with_missing_values_last():
 def test_details_list_zones_rule_crossing_and_reasons_without_hover():
     rows = _rows(SIGNALS)
     alpha = " · ".join(rows[0].detail_lines())
-    assert "Trend: Bodenbildung (Regel: Kurs < SMA200" in alpha
+    assert "Trend: Stabilisierung (Regel: Kurs < SMA200" in alpha
     assert "Unterstützungszonen: 95,00 USD (Stärke 3: Swing-Tief, Gleitender Durchschnitt, Fibonacci)" in alpha
     assert "Nächste Unterstützung: 95,00 USD (-5,00 %, Stärke 3)" in alpha
     assert "RSI (14): 28,50 (überverkauft)" in alpha
@@ -381,7 +381,7 @@ def test_demo_table_shows_formatted_technical_columns_and_the_note(monkeypatch):
     displayed = convert_arrow_bytes_to_pandas_df(
         app.dataframe[0].proto.arrow_data.styler.display_values
     )
-    assert displayed["Trend"].tolist() == ["Aufwärtstrend", "Bodenbildung"]
+    assert displayed["Trend"].tolist() == ["Aufwärtstrend", "Stabilisierung"]
     assert displayed["Nächste Unterstützung"].tolist() == ["113,90 EUR", "190,45 EUR"]
     assert displayed["Abstand Unterstützung (%)"].tolist() == ["-5,08 %", "-4,78 %"]
     assert displayed["Stärke"].tolist() == ["2", "2"]

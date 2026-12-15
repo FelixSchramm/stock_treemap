@@ -36,11 +36,13 @@ from portfolio_dashboard.quote_cache import (
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
 from portfolio_dashboard.sheets_adapter import JournalReadResult, SheetsReadResult
 from portfolio_dashboard.technicals import (
+    BottomCandidateResult,
     High52wResult,
     MomentumResult,
     Sma200Result,
     TechnicalSignals,
     daily_sma200,
+    experimental_bottom_candidate,
     high_52w_distance,
     momentum_12_1,
     technical_signals,
@@ -120,10 +122,12 @@ def _listing_period_results(
         daily = Sma200Result(reason="exchange_timezone_mismatch")
         momentum = MomentumResult(reason="exchange_timezone_mismatch")
         high_52w = High52wResult(reason="exchange_timezone_mismatch")
+        bottom = BottomCandidateResult(reason="exchange_timezone_mismatch")
     else:
         daily = daily_sma200(history, calendar, now)
         momentum = momentum_12_1(history, calendar, now)
         high_52w = high_52w_distance(history, calendar, now)
+        bottom = experimental_bottom_candidate(history, calendar, now)
     return perfs, reasons, replace(
         technicals,
         daily_sma200=daily,
@@ -131,6 +135,7 @@ def _listing_period_results(
         high_52w=high_52w,
         high_distance_percent=high_52w.percent,
         high_reason=high_52w.reason,
+        bottom_candidate=bottom,
     )
 
 
