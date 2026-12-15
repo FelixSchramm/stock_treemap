@@ -28,7 +28,11 @@ from portfolio_dashboard.fundamentals_config import (
     FundamentalSubject,
     FundamentalSubjects,
 )
-from portfolio_dashboard.fundamentals_loader import FetchGate, FundamentalsLoader
+from portfolio_dashboard.fundamentals_loader import (
+    FetchGate,
+    FetchPolicy,
+    FundamentalsLoader,
+)
 from portfolio_dashboard.fundamentals_normalization import (
     OwnerConfirmations,
     ProviderExpectation,
@@ -224,8 +228,20 @@ def _original_subject() -> FundamentalSubject:
 
 # The valued demo security is listed on two venues (Frankfurt for the demo
 # portfolio, Xetra for the Watchlist row) with one shared source: one fetch, one
-# set of model values. The others show the states of the overview.
+# set of model values. Three additional synthetic demo stocks complete the 2x2
+# DCF/SMA200 matrix (including exact equality at target price and SMA200).
 DEMO_VALUED_ID = "DEMO-FUNDAMENTALS-E"
+DEMO_MATRIX_REACHED_ABOVE_ID = "DEMO-MATRIX-WERT"
+DEMO_MATRIX_EQUAL_ID = "DEMO-MATRIX-ZIEL"
+DEMO_MATRIX_NOT_REACHED_BELOW_ID = "DEMO-MATRIX-TREND"
+DEMO_VALUED_IDS = frozenset(
+    {
+        DEMO_VALUED_ID,
+        DEMO_MATRIX_REACHED_ABOVE_ID,
+        DEMO_MATRIX_EQUAL_ID,
+        DEMO_MATRIX_NOT_REACHED_BELOW_ID,
+    }
+)
 DEMO_ASSUMPTIONS_MISSING_ID = "DEMO-FUNDAMENTALS-C"
 DEMO_BANK_ID = "DEMO-FUNDAMENTALS-D"
 DEMO_ETF_ID = "DEMO-ETF-B"
@@ -253,6 +269,33 @@ def demo_subjects() -> FundamentalSubjects:
                 suffix="e",
                 confirmed=True,
                 source_symbol="DEMO-E.SYN",
+            ),
+            _stock(
+                DEMO_MATRIX_REACHED_ABOVE_ID,
+                "FRA",
+                "DEMOW.F",
+                "EUR",
+                suffix="w",
+                confirmed=True,
+                source_symbol="DEMO-W.SYN",
+            ),
+            _stock(
+                DEMO_MATRIX_EQUAL_ID,
+                "FRA",
+                "DEMOZ.F",
+                "EUR",
+                suffix="z",
+                confirmed=True,
+                source_symbol="DEMO-Z.SYN",
+            ),
+            _stock(
+                DEMO_MATRIX_NOT_REACHED_BELOW_ID,
+                "FRA",
+                "DEMOT.F",
+                "EUR",
+                suffix="t",
+                confirmed=True,
+                source_symbol="DEMO-T.SYN",
             ),
             _stock(DEMO_ASSUMPTIONS_MISSING_ID, "NMS", "DEMOC", "USD", suffix="c"),
             _stock(
@@ -284,6 +327,7 @@ def demo_fundamentals_loader() -> FundamentalsLoader:
         demo_subjects(),
         SyntheticFundamentalsProvider(),
         MemoryFundamentalsStore(),
+        policy=FetchPolicy(max_fetches_per_load=10),
         clock=lambda: DEMO_FUNDAMENTALS_TIMESTAMP,
         sleep=lambda seconds: None,
         package_version="demo",
@@ -423,7 +467,7 @@ class DemoScenarioSource:
         stored = self._repository.get(identity)
         if (
             stored is not None
-            or identity.listing.instrument.instrument_id != DEMO_VALUED_ID
+            or identity.listing.instrument.instrument_id not in DEMO_VALUED_IDS
         ):
             return stored
         entry = self._loader.load([identity.listing.instrument]).entry(

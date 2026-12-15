@@ -72,7 +72,7 @@ filterbar bleiben), Kategorie (inkl. `Ohne Kategorie`). Sortierung: `Kursentwick
 (Standard, absteigend), `Name`, `Ticker`, mit Reihenfolge; fehlende Werte (`n. v.`, kein
 Ticker) stehen immer zuletzt, Gleichstände nach Name und Blattzeile.
 
-Tabelle: `Name`, `Kursentwicklung (%)`, `Ticker`, `Typ`, `Kategorie`, `Handelsplatz`,
+Tabelle: `Name`, `Kursentwicklung (%)`, `SMA200`, `Kursmomentum 12–1 (%)`, `Abstand 52W-Hoch (%)`, `Ticker`, `Typ`, `Kategorie`, `Handelsplatz`,
 `Kurs` (Handelswährung; EUR mit
 Zusatz `(Sheet)` beim Sheet-Wert), `Quelle`, `Referenzdatum`,
 `Kursstand`, `Status`. **Details ohne Hover** (`Watchlist-Details ohne Hover (n)`) zeigt je
@@ -108,8 +108,7 @@ Reihenfolge wirken auf beide gleichzeitig (die Kopfkennzahlen bleiben ungefilter
   ausgeblendet statt unleserlich verkleinert (`uniformtext`); das betrifft 200+ Einträge und
   schmale Bildschirme. Die Kacheln bleiben, die Werte stehen im Tooltip, in der Tabelle und in
   den Details. Die Heatmap wird aus den bereits erzeugten Zeilen gebaut (kein zusätzlicher Abruf).
-- Ein Klick auf einen Spaltenkopf der Tabelle sortiert nur die Tabelle und nach Text; die
-  Auswahl `Sortierung` ordnet Tabelle und Heatmap numerisch (Hinweis unter der Tabelle).
+- Ein Klick auf den Spaltenkopf `Kursmomentum 12–1 (%)` oder `Abstand 52W-Hoch (%)` sortiert die Tabelle numerisch (fehlende Werte und zu kurze Historien am Ende); die Auswahl `Sortierung` ordnet Tabelle und Heatmap numerisch für `Kursentwicklung (%)`, `Kursmomentum 12–1 (%)` und `Abstand 52W-Hoch (%)` (Methodikhinweise unter der Tabelle).
 
 ## Kennzeichnung
 

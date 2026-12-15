@@ -22,8 +22,11 @@ from portfolio_dashboard.instruments import VerifiedListing
 from portfolio_dashboard.models import Instrument
 from portfolio_dashboard.private_store import PrivateStorageError
 from portfolio_dashboard.scenarios import ScenarioDocument
+from portfolio_dashboard.technicals import TechnicalSignals
 from portfolio_dashboard.valuation_overview import (
     EXCLUDED_EXPLANATION,
+    MATRIX_COLUMN_ORDER,
+    MATRIX_ROW_ORDER,
     SCOPE_ALL,
     SCOPE_OPTIONS,
     SHOW_ALL,
@@ -32,11 +35,13 @@ from portfolio_dashboard.valuation_overview import (
     SORT_FIELDS,
     EvaluationContext,
     FundamentalsState,
+    MarginStatus,
     OverviewRow,
     OverviewSource,
     Status,
     Subject,
     build_rows,
+    build_valuation_trend_matrix,
     collect_subjects,
     coverage,
     entry_for,
@@ -288,6 +293,83 @@ def render_kpis(rows: Sequence[OverviewRow]) -> None:
         st.caption(f"Ausgeschlossene Produktarten (nicht gezählt): {kinds}.")
 
 
+def render_matrix(rows: Sequence[OverviewRow]) -> None:
+    """Render the 2x2 DCF safety-margin vs. daily SMA200 matrix above the table.
+
+    Uses only native Streamlit layout containers and Markdown so desktop renders
+    a 2x2 grid and narrow screens stack each self-labelled quadrant cleanly.
+
+    :param rows: Considered overview rows in the current filter and sort order.
+    """
+    st.subheader("DCF-Sicherheitsabschlag und SMA200-Status")
+    st.caption(
+        "Zeilen: persönlicher Sicherheitsabschlag im DCF-Basisszenario "
+        "(erreicht bei Kurs ≤ Zielpreis bzw. Kurs-Abschlag ≥ Vorgabe) · "
+        "Spalten: letzter abgeschlossener Schlusskurs gegenüber SMA200 "
+        "(„über SMA200“ vs. „auf/unter SMA200“)."
+    )
+    if not rows:
+        st.caption("Keine betrachteten Aktien für die aktuelle Filterauswahl.")
+        return
+    matrix = build_valuation_trend_matrix(rows)
+    for margin_status in MATRIX_ROW_ORDER:
+        columns = st.columns(2)
+        for column, trend_band in zip(columns, MATRIX_COLUMN_ORDER, strict=True):
+            cell = matrix.cell(margin_status, trend_band)
+            with column:
+                with st.container(border=True):
+                    st.markdown(f"**{markdown_text(cell.title)} ({len(cell.entries)})**")
+                    if not cell.entries:
+                        st.caption("Keine zugeordneten Titel.")
+                        continue
+                    lines = []
+                    for item in cell.entries:
+                        operator = (
+                            "≤" if item.margin_status is MarginStatus.REACHED else ">"
+                        )
+                        eur_hint = " (über EUR)" if item.compared_via_eur else ""
+                        ticker = f" ({item.row.ticker})" if item.row.ticker else ""
+                        listing = (
+                            f" · Listing: {item.listing_label}"
+                            if item.listing_label
+                            else ""
+                        )
+                        lines.append(
+                            f"- **{markdown_text(item.row.name)}{markdown_text(ticker)}**"
+                            f"{markdown_text(listing)}  \n"
+                            f"  Kurs {markdown_text(item.compared_price_label)} {operator} "
+                            f"Zielpreis {markdown_text(item.compared_target_label)}{eur_hint} "
+                            f"(Abschlag {markdown_text(item.discount_label)} / "
+                            f"Vorgabe {markdown_text(item.margin_label)}) · "
+                            f"{markdown_text(item.sma200_label)}  \n"
+                            f"  {markdown_text(item.price_stand_label)} · "
+                            f"{markdown_text(item.valuation_stand_label)}"
+                        )
+                    st.markdown("\n".join(lines))
+    st.caption(
+        f"Zugeordnet: {matrix.assigned_count} von {matrix.considered_count} "
+        f"betrachteten Aktien · Nicht zugeordnet: {len(matrix.unassigned)}."
+    )
+    with st.expander(
+        f"Nicht zugeordnete Titel ({len(matrix.unassigned)})", expanded=False
+    ):
+        if not matrix.unassigned:
+            st.caption("Alle betrachteten Aktien konnten einem Feld zugeordnet werden.")
+        else:
+            st.markdown(
+                "\n".join(
+                    f"- **{markdown_text(item.row.name)}**"
+                    + (
+                        f" ({markdown_text(item.row.listing_label)})"
+                        if item.row.listing_label
+                        else ""
+                    )
+                    + f": {markdown_text('; '.join(item.reasons))}"
+                    for item in matrix.unassigned
+                )
+            )
+
+
 def render_table(rows: Sequence[OverviewRow], layout: str) -> None:
     """Sortable table or wrapping cards; the details never need hover."""
     if layout == LAYOUT_TABLE:
@@ -381,10 +463,13 @@ def render_overview(
     state: FundamentalsState,
     loaded: LoadedFundamentals | None,
     stamps: Sequence[str],
+    portfolio_signals: Sequence[TechnicalSignals] = (),
 ) -> None:
     """Draw the overview from already loaded inputs (no retrieval here)."""
     listings = source.registry()
-    subjects = collect_subjects(portfolio, entries, listings)
+    subjects = collect_subjects(
+        portfolio, entries, listings, portfolio_signals=portfolio_signals
+    )
     context = EvaluationContext(
         listings,
         source.clock(),
@@ -427,6 +512,7 @@ def render_overview(
     render_kpis(visible)
     st.caption(MEASURES_TEXT)
     considered = [r for r in ordered if r.considered]
+    render_matrix(considered)
     st.subheader("Bewertungsübersicht")
     shown = (
         f"{len(considered)} Aktien sichtbar"

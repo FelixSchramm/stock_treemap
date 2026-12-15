@@ -8,7 +8,7 @@ Every period returns either a percent or "n. v." with a stable reason code.
 """
 
 import calendar
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -120,6 +120,24 @@ def session_closed_between(
     return False
 
 
+def completed_sessions(sessions: SessionCalendar, local: datetime) -> Iterable[date]:
+    """Yield regular sessions completed at the exchange-local time."""
+    today, clock = local.date(), local.time()
+    return (
+        day
+        for day in sessions.sessions
+        if day < today or (day == today and clock >= sessions.close_time)
+    )
+
+
+def has_unexpected_newer_bar(history: PriceHistory, sessions: SessionCalendar, day: date) -> bool:
+    """Return whether a later bar contradicts the supplied exchange calendar."""
+    return any(
+        point.session_date > day and point.session_date not in sessions.sessions
+        for point in history.points
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PeriodReturn:
     period: PricePeriod
@@ -138,19 +156,57 @@ class PeriodReturn:
         return self.percent is not None
 
 
-def _shift_months(day: date, months: int) -> date:
+def shift_months(day: date, months: int) -> date:
+    """Shift ``day`` back by ``months`` calendar months, clamping to month-end.
+
+    :param day: Starting calendar date.
+    :param months: Number of calendar months to subtract.
+    :return: Shifted calendar date clamped to the target month's last day.
+    """
     index = day.year * 12 + day.month - 1 - months
     year, month = divmod(index, 12)
     month += 1
     return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
 
 
+def reference_close_at_or_before(
+    target: date,
+    closes: Mapping[date, Decimal],
+    sessions: SessionCalendar,
+) -> tuple[date | None, Decimal | None, str | None]:
+    """Select the valid close at or before ``target`` under calendar and gap rules.
+
+    :param target: Calendar target date.
+    :param closes: Available closing prices keyed by expected session date.
+    :param sessions: Exchange session calendar.
+    :return: Tuple of ``(reference_date, close, reason)`` where ``reason`` is None on success.
+    """
+    if target < sessions.first_day:
+        return None, None, "calendar_incomplete"
+    candidates = sorted(
+        (d for d in sessions.sessions if d <= target), reverse=True
+    )[: MAX_MISSING_SESSIONS + 1]
+    if not candidates:
+        return None, None, "calendar_incomplete"
+    if not any(d <= target for d in closes):
+        return None, None, "insufficient_history"
+    for day in candidates:
+        if day in closes:
+            price = closes[day]
+            if not price.is_finite() or price < 0:
+                return day, None, "invalid_history"
+            if price == 0:
+                return day, None, "zero_reference"
+            return day, price, None
+    return candidates[0], None, "unexpected_gap"
+
+
 def _target(period: PricePeriod, current: date) -> date:
     if period is PricePeriod.WEEK:
         return current - timedelta(days=7)
     if period is PricePeriod.MONTH:
-        return _shift_months(current, 1)
-    return _shift_months(current, 12)  # 29 Feb falls back to 28 Feb.
+        return shift_months(current, 1)
+    return shift_months(current, 12)  # 29 Feb falls back to 28 Feb.
 
 
 def price_period_returns(
@@ -162,7 +218,7 @@ def price_period_returns(
     """Return all four periods; ``now`` must be timezone-aware."""
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    problem = _history_problem(history)
+    problem = history_problem(history)
     in_session = running = current_date = today = None
     if problem is None:
         local = now.astimezone(ZoneInfo(history.exchange_timezone))
@@ -186,24 +242,13 @@ def price_period_returns(
                 history, quote, sessions, local
             )
         else:
-            # Latest session that has finished; a day before open is not one.
-            finished = [
-                day
-                for day in sessions.sessions
-                if day < today or (day == today and clock >= sessions.close_time)
-            ]
-            current_date = max(finished, default=None)
+            current_date = max(completed_sessions(sessions, local), default=None)
             current = closes.get(current_date)
             if current_date is None:
                 problem = "calendar_incomplete"
             elif current is None:
                 problem = "missing_current_close"
-        # Newer bars on days the calendar does not carry contradict it.
-        if problem is None and any(
-            point.session_date > current_date
-            and point.session_date not in sessions.sessions
-            for point in history.points
-        ):
+        if problem is None and has_unexpected_newer_bar(history, sessions, current_date):
             problem = "calendar_incomplete"
     if problem is not None:
         # Keep the dates that are known: the expected session and its state.
@@ -227,7 +272,8 @@ def price_period_returns(
     }
 
 
-def _history_problem(history: PriceHistory) -> str | None:
+def history_problem(history: PriceHistory) -> str | None:
+    """Return the reason a history cannot be used for price comparisons."""
     if history.status is not ValueStatus.AVAILABLE or not history.points:
         return "history_unavailable"
     if history.adjustment_basis is not AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE:
@@ -282,24 +328,16 @@ def _period(period, unit, running, current_date, current, closes, sessions):
 
     if period is PricePeriod.TODAY:
         target = max((d for d in sessions.sessions if d < current_date), default=None)
-        candidates = [] if target is None else [target]
-    else:
-        target = _target(period, current_date)
-        if target < sessions.first_day:
+        if target is None:
             return result("calendar_incomplete", target=target)
-        candidates = sorted(
-            (d for d in sessions.sessions if d <= target), reverse=True
-        )[: MAX_MISSING_SESSIONS + 1]
-    if not candidates:
-        return result("calendar_incomplete", target=target)
-    if period is not PricePeriod.TODAY and not any(d <= target for d in closes):
-        return result("insufficient_history", target=target)
-    for day in candidates:
-        if day in closes:
-            if closes[day] == 0:
-                return result("zero_reference", reference_date=day, target=target)
-            return result(reference_date=day, reference=closes[day], target=target)
-    reason = (
-        "missing_reference_close" if period is PricePeriod.TODAY else "unexpected_gap"
+        if target in closes:
+            if closes[target] == 0:
+                return result("zero_reference", reference_date=target, target=target)
+            return result(reference_date=target, reference=closes[target], target=target)
+        return result("missing_reference_close", reference_date=target, target=target)
+
+    target = _target(period, current_date)
+    reference_date, reference, reason = reference_close_at_or_before(
+        target, closes, sessions
     )
-    return result(reason, reference_date=candidates[0], target=target)
+    return result(reason, reference_date=reference_date, reference=reference, target=target)

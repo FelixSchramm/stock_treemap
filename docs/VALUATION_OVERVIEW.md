@@ -77,6 +77,16 @@ Quelle, Alter, manuelle Ergänzung, unvollständige Annahmen und nicht unterstü
 `latest_period_end` (Jahresabschluss), Bilanzstichtag und Aktienzahl-Stichtag; ein frischer Abruf alter Abschlüsse
 bleibt fachlich alt. Der `Annahmenstand` nennt Version, Stichtag und Bestätigung des Basisszenarios.
 
+## 2×2-Matrix: Sicherheitsabschlag und SMA200-Status (#161)
+
+Über der Bewertungsübersicht ordnet `build_valuation_trend_matrix(rows)` jede betrachtete Aktie höchstens einmal in eine 2×2-Matrix ein:
+
+- **Zeilen (Bewertungsachse, DCF-Basisszenario):** nutzt den validierten Kursvergleich aus `price_comparison` ([PRICE_COMPARISON.md](PRICE_COMPARISON.md)). **Sicherheitsabschlag erreicht** gilt genau dann, wenn in vergleichbaren Einheiten `Kurs ≤ Zielpreis` (gleichwertig `Kurs-Abschlag zum Modellwert ≥ geforderter Sicherheitsabschlag` in derselben Prozentskala); sonst **Sicherheitsabschlag nicht erreicht**.
+- **Spalten (Trendachse, SMA200-Tagesstatus aus #158):** verwendet direkt das gemeinsame `Sma200Result` (`technicals.daily_sma200`, [TECHNICALS.md](TECHNICALS.md)) des verifizierten Listings. `Über SMA200` landet in **über SMA200**; `Auf SMA200` und `Unter SMA200` landen in **auf/unter SMA200**.
+- **Zuordnung zum verifizierten Listing und Nachvollziehbarkeit:** Jeder Eintrag zeigt verifiziertes Listing (Symbol und Handelsplatz), Kurs und Zielpreis in Vergleichswährung, Abschlag gegenüber Vorgabe, SMA200-Tagesstatus sowie Kurs- und Bewertungsstand. Depot- und Watchlist-Überschneidungen desselben Wertpapiers werden über die `instrument_id` zusammengeführt und erscheinen höchstens einmal; die Trendachse nutzt ausschließlich das verifizierte Listing des verglichenen Kurses, ohne Handelsplätze zu mischen.
+- **Außerhalb der vier Felder:** Fehlendes Basisszenario, fehlender Sicherheitsabschlag, nicht vergleichbare Währung/Einheit (z. B. fehlender Wechselkurs oder Einheitenwiderspruch), fehlende verifizierte Zuordnung und fehlende Trenddaten (z. B. zu kurze oder veraltete Kurshistorie) werden im Bereich `Nicht zugeordnete Titel (n)` mit ihren jeweiligen Gründen ausgewiesen. Ausgeschlossene Produktarten (ETFs, Derivate) bleiben wie bisher getrennt.
+- **Darstellung:** Native Streamlit-Container (`2×2`-Spaltenraster auf Desktop, auf schmalen Bildschirmen automatisch untereinander mit vollständiger Beschriftung je Feld, ohne Kauf- oder Verkaufssignal).
+
 ## Abdeckung und ausgeschlossene Produktarten
 
 `coverage(rows)` bezieht sich immer auf die Zeilen des **aktuellen Filters** (Bestand und Suche):
@@ -167,10 +177,11 @@ setzen `st.session_state[valuation_view.DETAIL_KEY]` (`"valuation.detail_key"`) 
 
 Das Demo zeigt ausschließlich Erfundenes: ein Wertpapier in Depot (Frankfurter Listing) und Watchlist (Xetra-Listing) mit
 einem synthetischen Szenariodokument (neun manuelle Werte und drei bestätigte Pläne aus dem Beispiel in
-[INTRINSIC_VALUE.md](INTRINSIC_VALUE.md): 106,98 / 135,15 / 192,86), je eine Watchlist-Aktie mit fehlenden Annahmen und
-mit nicht unterstütztem Modell, zwei ETFs und zwei Zeilen ohne Zuordnung. Jede Zeile trägt den Hinweis
-`Demo: Annahmen, manuelle Werte und Zahlen sind erfunden (synthetisch)`. Echte Annahmen gibt es noch nicht; sie
-trägt der Besitzer später ein, bis dahin zeigt die Ansicht `Annahmen fehlen` statt erfundener Werte.
+[INTRINSIC_VALUE.md](INTRINSIC_VALUE.md): 106,98 / 135,15 / 192,86), drei weitere synthetische Demo-Aktien für die übrigen
+Felder der 2×2-Matrix einschließlich Gleichheit am Zielpreis (`Kurs = Zielpreis`) und am SMA200 (`Auf SMA200`), je eine
+Watchlist-Aktie mit fehlenden Annahmen und mit nicht unterstütztem Modell, zwei ETFs und zwei Zeilen ohne Zuordnung. Jede
+Zeile trägt den Hinweis `Demo: Annahmen, manuelle Werte und Zahlen sind erfunden (synthetisch)`. Echte Annahmen gibt es
+noch nicht; sie trägt der Besitzer später ein, bis dahin zeigt die Ansicht `Annahmen fehlen` statt erfundener Werte.
 
 ## Prüfung
 

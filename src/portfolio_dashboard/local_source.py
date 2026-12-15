@@ -140,6 +140,35 @@ def us_holidays(year: int) -> set[date]:
     return closed
 
 
+def venue_calendar(venue: str, today: date) -> SessionCalendar | None:
+    """Build the session calendar for one supported exchange around ``today``.
+
+    :param venue: Yahoo exchangeName code (German, US or international venue).
+    :param today: Reference exchange-local date.
+    :return: ``SessionCalendar`` for ``venue``, or ``None`` if unsupported or outside bounds.
+    """
+    first, last = today - timedelta(days=400), today + timedelta(days=366)
+    if venue in VENUE_HOURS or venue in US_VENUE_HOURS:
+        years = range(first.year, last.year + 1)
+        if venue in VENUE_HOURS:
+            opens, closes = VENUE_HOURS[venue]
+            closed = set().union(*(_holidays(year) for year in years))
+        else:
+            opens, closes = US_VENUE_HOURS[venue]
+            closed = set().union(*(us_holidays(year) for year in years)) | US_SPECIAL_CLOSURES
+        days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
+        sessions = [day for day in days if day.weekday() < 5 and day not in closed]
+        return session_calendar(sessions, opens, closes, first, last)
+    if venue in INTL_VENUES:
+        opens, closes, factory = INTL_VENUES[venue]
+        span = _library_sessions(factory, first, last)
+        if span is not None:
+            return session_calendar(
+                span[0], opens, closes, span[1], span[2], *LUNCH_BREAKS.get(venue, ())
+            )
+    return None
+
+
 def venue_calendars(today: date) -> dict[str, SessionCalendar]:
     """Calendars spanning more than a year back and a year ahead of ``today``.
 

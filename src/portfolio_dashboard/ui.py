@@ -1,5 +1,6 @@
 """Small native Streamlit helpers for the German dashboard shell."""
 
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -26,14 +27,26 @@ from portfolio_dashboard.refresh import (
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
 from portfolio_dashboard.sheets_adapter import SheetsConfigurationError
 from portfolio_dashboard.sheets_session import SheetsCredentialError
+from portfolio_dashboard.technicals import Sma200Status, TechnicalSignals
 from portfolio_dashboard.treemap import (
     ALL_FILTER,
+    HIGH_52W_NOTE,
     MISSING_COLOR,
+    MOMENTUM_12_1_COLUMN,
+    MOMENTUM_12_1_NOTE,
     NOT_AVAILABLE,
     PERIOD_SORT_FIELDS,
+    SMA200_COLUMN,
     SORT_BY_PERFORMANCE,
     SORT_BY_VALUE,
     SORT_FIELDS,
+    TECH_HIGH_DISTANCE,
+    TECH_RSI,
+    TECH_STRENGTH,
+    TECH_SUPPORT,
+    TECH_SUPPORT_DISTANCE,
+    TECH_TREND,
+    TECHNICALS_NOTE,
     TILE_TEXT_COLOR,
     WEIGHT_COLUMN_LABEL,
     FilterCriteria,
@@ -51,7 +64,10 @@ from portfolio_dashboard.treemap import (
     filter_groups,
     format_eur,
     format_percent,
+    format_price,
+    format_rsi,
     sort_table_rows,
+    trend_label_for_rank,
 )
 from portfolio_dashboard.valuation_overview import OverviewSource, collect_subjects
 from portfolio_dashboard.valuations import PortfolioValuation
@@ -509,7 +525,15 @@ def render_positions_table(
     )
     display = (
         pd.DataFrame([row.to_display_dict() for row in rows])
-        if rows else pd.DataFrame(columns=["Instrument", SORT_BY_VALUE, *PERIOD_SORT_FIELDS])
+        if rows else pd.DataFrame(
+            columns=[
+                "Instrument",
+                SORT_BY_VALUE,
+                *PERIOD_SORT_FIELDS,
+                SMA200_COLUMN,
+                MOMENTUM_12_1_COLUMN,
+            ]
+        )
     )
     # Keep percentages numeric for column-header sorting; format only the display.
     formatted = display.style.format(
@@ -522,11 +546,46 @@ def render_positions_table(
         thousands=".",
     ).format(
         lambda value: format_percent(Decimal(str(value))),
-        subset=[column for column in PERIOD_SORT_FIELDS if column in display],
+        subset=[
+            column
+            for column in (*PERIOD_SORT_FIELDS, MOMENTUM_12_1_COLUMN)
+            if column in display
+        ],
         na_rep=NOT_AVAILABLE,
     )
+    formatted = _format_technical_columns(formatted, display, rows)
     st.dataframe(formatted, hide_index=True, width="stretch")
+    if TECH_TREND in display:
+        st.caption(TECHNICALS_NOTE)
+    st.caption(MOMENTUM_12_1_NOTE)
+    st.caption(HIGH_52W_NOTE)
     render_position_details(rows)
+
+
+def _format_technical_columns(formatted, display: pd.DataFrame, rows: Sequence[PositionTableRow]):
+    """German display of the numeric technical columns; sorting stays numeric."""
+    if TECH_TREND not in display:
+        return formatted
+    formatted = formatted.format(
+        lambda value: format_percent(Decimal(str(value))),
+        subset=[TECH_SUPPORT_DISTANCE, TECH_HIGH_DISTANCE],
+        na_rep=NOT_AVAILABLE,
+    ).format(
+        trend_label_for_rank, subset=[TECH_TREND], na_rep=NOT_AVAILABLE
+    ).format(
+        "{:.0f}", subset=[TECH_STRENGTH], na_rep=NOT_AVAILABLE
+    ).format(
+        lambda value: format_rsi(Decimal(str(value))), subset=[TECH_RSI], na_rep=NOT_AVAILABLE
+    )
+    # The price carries the row's trading currency, so it is formatted per row.
+    for index, row in zip(display.index, rows, strict=True):
+        currency = row.technicals.currency if row.technicals is not None else None
+        formatted = formatted.format(
+            lambda value, currency=currency: format_price(Decimal(str(value)), currency),
+            subset=pd.IndexSlice[[index], [TECH_SUPPORT]],
+            na_rep=NOT_AVAILABLE,
+        )
+    return formatted
 
 
 def render_position_details(rows: Sequence[PositionTableRow]) -> None:
@@ -715,13 +774,21 @@ def render_watchlist_table(
     st.caption(
         f"{shown} · n. v. = nicht verfügbar; fehlende Werte erscheinen nie als 0,00 %. "
         "Spalte „Quelle“ nennt die Herkunft des Werts der gewählten Periode. "
-        "Ein Klick auf einen Spaltenkopf sortiert nur die Tabelle und nach Text; die "
-        "Auswahl „Sortierung“ ordnet Tabelle und Heatmap numerisch."
+        f"Ein Klick auf „{MOMENTUM_12_1_COLUMN}“ oder „{TECH_HIGH_DISTANCE}“ sortiert "
+        "die Tabelle numerisch; die Auswahl „Sortierung“ ordnet Tabelle und Heatmap numerisch."
     )
     if not rows:
         st.info("Keine Watchlist-Einträge für die aktuelle Filterauswahl.")
     else:
-        st.dataframe([row.to_display_dict() for row in rows], hide_index=True, width="stretch")
+        display = pd.DataFrame([row.to_display_dict() for row in rows])
+        formatted = display.style.format(
+            lambda value: format_percent(Decimal(str(value))),
+            subset=[MOMENTUM_12_1_COLUMN, TECH_HIGH_DISTANCE],
+            na_rep=NOT_AVAILABLE,
+        )
+        st.dataframe(formatted, hide_index=True, width="stretch")
+    st.caption(MOMENTUM_12_1_NOTE)
+    st.caption(HIGH_52W_NOTE)
     render_watchlist_details(rows)
 
 
@@ -898,6 +965,7 @@ def render_valuation_area(
     stamps: list[str] = []
 
     portfolio = source.portfolio
+    portfolio_signals: Sequence[TechnicalSignals] = source.portfolio_signals
     if portfolio is None and coordinator is not None:
         depot = st.session_state.get(BUNDLE_STATE_KEY)
         if depot is None:
@@ -906,6 +974,7 @@ def render_valuation_area(
                 st.session_state[BUNDLE_STATE_KEY] = depot
         if depot.available:
             portfolio = depot.valuation
+            portfolio_signals = depot.technical_signals
             stamps.append(f"Kurse Depot: {depot.age_label()}")
         else:
             st.warning(depot.status_message or f"{DATA_UNAVAILABLE_TEXT}: Keine gültigen Depotdaten.")
@@ -927,7 +996,9 @@ def render_valuation_area(
             age = format_snapshot_age(bundle.last_attempt_at, datetime.now(UTC))
             stamps.append(f"Kurse Watchlist: {stamp} (Alter: {age})")
 
-    subjects = collect_subjects(portfolio, entries, source.registry())
+    subjects = collect_subjects(
+        portfolio, entries, source.registry(), portfolio_signals=portfolio_signals
+    )
     state, loaded = valuation_view.current_state(
         source, loader, subjects, explicit=explicit, auto=demo
     )
@@ -945,6 +1016,7 @@ def render_valuation_area(
         state=state,
         loaded=loaded,
         stamps=stamps,
+        portfolio_signals=portfolio_signals,
     )
 
 
@@ -961,6 +1033,7 @@ def render_dashboard(
     watchlist: Callable[[], WatchlistLoader | None] | None = None,
     overview: OverviewSource | None = None,
     indices: Callable | None = None,
+    technical_signals: Sequence[TechnicalSignals] | None = None,
 ) -> None:
     """Render the shell, refresh action, KPIs, filters, treemap, table and data status.
 
@@ -985,6 +1058,8 @@ def render_dashboard(
         a factory returning ``None`` shows the "PORTFOLIO_WATCHLIST_RANGE" notice.
     :param overview: Wiring of the «Innerer Wert» area (registry, scenario reader,
         clock); ``None`` offers only Depot and Watchlist.
+    :param technical_signals: Technical signals aligned with ``valuation.groups`` when no
+        ``coordinator`` supplies them (demo); ``None`` hides the numeric technical columns.
     """
     _ = rows
     render_accessibility_styles()
@@ -1057,6 +1132,7 @@ def render_dashboard(
         returns = active_bundle.returns
         performances = active_bundle.performances_for
         period_reasons = active_bundle.reasons_for
+        technical_signals = active_bundle.technical_signals or None
 
     if demo:
         st.caption(f"Demo-Depot · {len(snapshot.positions)} Beispielpositionen")
@@ -1133,15 +1209,6 @@ def render_dashboard(
     filtered_groups, filtered_performances = filter_groups(
         valuation, current_performances, criteria
     )
-    render_treemap(
-        build_treemap(
-            valuation,
-            filtered_performances,
-            groups=filtered_groups,
-            hide_missing_performance=hide_missing,
-        )
-    )
-
     table_rows = build_comparison_table_rows(
         valuation,
         {period: tuple(performances(COURSE_VIEW, period)) for period in COURSE_PERIODS},
@@ -1151,6 +1218,22 @@ def render_dashboard(
             {period: tuple(period_reasons(COURSE_VIEW, period)) for period in COURSE_PERIODS}
             if period_reasons is not None else None
         ),
+        technical_signals=technical_signals,
+    )
+    sma200_results = tuple(row.daily_sma200 for row in table_rows)
+    counts = Counter(result.status for result in sma200_results)
+    st.caption(
+        f"{counts[Sma200Status.ABOVE]} von {len(sma200_results) - counts[None]} "
+        f"auswertbaren Positionen über dem SMA200 · {counts[None]} ohne ausreichende Daten"
+    )
+    render_treemap(
+        build_treemap(
+            valuation,
+            filtered_performances,
+            groups=filtered_groups,
+            hide_missing_performance=hide_missing,
+            sma200_results=sma200_results,
+        )
     )
     sorted_rows = sort_table_rows(table_rows, sort_by=sort_by)
     is_filtered = bool(

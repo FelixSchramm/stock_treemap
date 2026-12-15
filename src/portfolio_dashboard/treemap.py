@@ -25,6 +25,15 @@ from portfolio_dashboard.returns import (
     ReturnAggregate,
     portfolio_returns,
 )
+from portfolio_dashboard.technicals import (
+    INSUFFICIENT_HISTORY,
+    TREND_RANK,
+    BottomCandidateResult,
+    High52wResult,
+    MomentumResult,
+    Sma200Result,
+    TechnicalSignals,
+)
 from portfolio_dashboard.valuations import (
     EurValuationStatus,
     PortfolioValuation,
@@ -58,6 +67,43 @@ SORT_BY_NAME = "Name"
 SORT_BY_TYPE = "Typ"
 TABLE_PERIODS = ("Seit Kauf", "Jahr", "Monat", "Woche", "Heute")
 PERIOD_SORT_FIELDS = tuple(f"{period} (%)" for period in TABLE_PERIODS)
+# Technical columns (issue #144), shown directly after "Heute (%)".
+TECH_TREND = "Trend"
+TECH_SUPPORT = "Nächste Unterstützung"
+TECH_SUPPORT_DISTANCE = "Abstand Unterstützung (%)"
+TECH_STRENGTH = "Stärke"
+TECH_RSI = "RSI (14)"
+TECH_HIGH_DISTANCE = "Abstand 52W-Hoch (%)"
+SMA200_COLUMN = "SMA200"
+MOMENTUM_12_1_COLUMN = "Kursmomentum 12–1 (%)"
+TECHNICAL_FIELDS = (
+    TECH_TREND,
+    TECH_SUPPORT,
+    TECH_SUPPORT_DISTANCE,
+    TECH_STRENGTH,
+    TECH_RSI,
+    TECH_HIGH_DISTANCE,
+)
+TECHNICALS_NOTE = (
+    "Technische Kennzahlen aus Tagesschlusskursen in Handelswährung. "
+    "Keine Anlageempfehlung."
+)
+MOMENTUM_12_1_NOTE = (
+    "Methodik Kursmomentum 12–1 (%): 100 × (Schlusskurs vor 1 Monat / "
+    "Schlusskurs vor 12 Monaten − 1) auf Basis splitbereinigter "
+    "Tagesschlusskurse in Handelswährung ohne Dividenden und FX. "
+    "Referenzdaten sind die jeweils letzten gültigen Schlusskurse am oder "
+    "vor den Kalenderzielen zwölf und einen Monat vor der letzten "
+    "abgeschlossenen Handelssitzung (Stichtag); der jüngste Monat bleibt "
+    "ausgeklammert."
+)
+HIGH_52W_NOTE = (
+    "Methodik Abstand 52W-Hoch (%): 100 × (letzter abgeschlossener "
+    "Schlusskurs / höchster splitbereinigter Schlusskurs der letzten "
+    "52 Kalenderwochen − 1) in Handelswährung (ohne Intraday-Spitzen). "
+    "Kürzere Historien und Lücken im 52-Wochen-Fenster erscheinen als „n. v.“."
+)
+BOTTOM_CANDIDATE_LABEL = "Möglicher Boden · experimentell"
 SORT_FIELDS = (
     SORT_BY_VALUE,
     SORT_BY_WEIGHT,
@@ -65,6 +111,8 @@ SORT_FIELDS = (
     SORT_BY_NAME,
     SORT_BY_TYPE,
     *PERIOD_SORT_FIELDS,
+    *TECHNICAL_FIELDS,
+    MOMENTUM_12_1_COLUMN,
 )
 
 _TYPE_LABELS = {
@@ -233,6 +281,48 @@ class PositionTableRow:
     source_row: int
     quote_mapping: str = "Keine Kurszuordnung"
     period_percents: tuple[tuple[str, Decimal | None], ...] = ()
+    technicals: TechnicalSignals | None = None
+
+    @property
+    def daily_sma200(self) -> Sma200Result:
+        """Return the completed-session comparison for this position."""
+        if self.technicals is None:
+            return Sma200Result(reason="history_unavailable")
+        return self.technicals.daily_sma200
+
+    @property
+    def momentum_12_1(self) -> MomentumResult:
+        """Return the completed-session 12-1 price momentum for this position."""
+        if self.technicals is None:
+            return MomentumResult(reason="history_unavailable")
+        return self.technicals.momentum_12_1
+
+    @property
+    def high_52w(self) -> High52wResult:
+        """Return the completed-session 52-week closing high distance for this position."""
+        if self.technicals is None:
+            return High52wResult(reason="history_unavailable")
+        return self.technicals.resolved_high_52w
+
+    def technical_value(self, field: str) -> Decimal | None:
+        """Numeric sort/display value of a technical column; None means n. v."""
+        signals = self.technicals
+        if signals is None:
+            return None
+        support = signals.next_support
+        if field == TECH_TREND:
+            return Decimal(TREND_RANK[signals.trend]) if signals.trend is not None else None
+        if field == TECH_SUPPORT:
+            return support.price if support is not None else None
+        if field == TECH_SUPPORT_DISTANCE:
+            return signals.support_distance_percent
+        if field == TECH_STRENGTH:
+            return Decimal(support.strength) if support is not None else None
+        if field == TECH_RSI:
+            return signals.rsi
+        if field == TECH_HIGH_DISTANCE:
+            return signals.resolved_high_52w.percent
+        raise ValueError(f"unknown technical field: {field}")
 
     def to_display_dict(self) -> dict[str, str | float | None]:
         """Convert row into a dictionary suitable for Streamlit dataframe display.
@@ -265,10 +355,21 @@ class PositionTableRow:
             "Referenzdatum": self.reference_date,
             "Kurszuordnung": self.quote_mapping,
             "Status": self.status,
+            SMA200_COLUMN: format_sma200(self.daily_sma200),
+            MOMENTUM_12_1_COLUMN: (
+                float(self.momentum_12_1.percent)
+                if self.momentum_12_1.percent is not None
+                else None
+            ),
         }
         if not self.period_percents:
             return values
         values.pop("Entwicklung (%)")
+        technical = {}
+        if self.technicals is not None:
+            for field in TECHNICAL_FIELDS:
+                value = self.technical_value(field)
+                technical[field] = float(value) if value is not None else None
         return {
             "Instrument": values.pop("Instrument"),
             "Wert (EUR)": values.pop("Wert (EUR)"),
@@ -276,6 +377,9 @@ class PositionTableRow:
                 f"{period} (%)": float(percent) if percent is not None else None
                 for period, percent in self.period_percents
             },
+            **technical,
+            SMA200_COLUMN: values.pop(SMA200_COLUMN),
+            MOMENTUM_12_1_COLUMN: values.pop(MOMENTUM_12_1_COLUMN),
             **values,
         }
 
@@ -302,11 +406,241 @@ class PositionTableRow:
             f"Wert: {self.amount_eur_label}",
             f"Anteil am bewerteten Depot: {self.weight_label}",
             *developments,
+            format_sma200(self.daily_sma200, named=True),
+            format_momentum_12_1(self.momentum_12_1, named=True),
+            *(technical_detail_lines(self.technicals) if self.technicals is not None else ()),
             f"Datenstand: {self.as_of}",
             f"Referenzdatum: {self.reference_date}",
             f"Kurszuordnung: {self.quote_mapping}",
             f"Status: {self.status}",
         )
+
+
+_TECH_REASON_LABELS = {
+    "insufficient_history": "zu kurze Kurshistorie",
+    "no_support_below": "keine Unterstützung unter dem Kurs",
+    "history_unavailable": "Kurshistorie nicht verfügbar",
+    "inactive": "inaktive Position",
+    "unverified_instrument": "keine verifizierte Kurszuordnung",
+    "quote_unavailable": "kein aktueller Kurs",
+    "unavailable_value": "Wert nicht verfügbar",
+    "sheet_fallback": "Sheet-Ersatzwert ohne Kurshistorie",
+    "calendar_incomplete": "Börsenkalender unvollständig",
+    "unverified_mapping": "keine verifizierte Kurszuordnung",
+    "stale_history": "Historie vor dem letzten Handelsschluss abgerufen",
+    "missing_current_close": "letzter Schlusskurs fehlt",
+    "unknown_adjustment_basis": "Kursbereinigung unklar",
+    "exchange_timezone_mismatch": "Börsenzeitzone passt nicht zum Handelsplatz",
+    "unexpected_gap": "Lücke in der Kurshistorie",
+    "zero_reference": "Referenzkurs ist 0",
+}
+
+
+def _tech_missing(reason: str | None) -> str:
+    label = _TECH_REASON_LABELS.get(reason or "", reason or "unbekannt")
+    return f"{NOT_AVAILABLE} ({label})"
+
+
+def format_sma200(result: Sma200Result, *, named: bool = False) -> str:
+    """Display the daily comparison with a fixed German reason when unavailable."""
+    if result.status is not None:
+        return result.status.value
+    reason = result.reason or ""
+    label = _TECH_REASON_LABELS.get(reason) or _MARKET_FAILURE_LABELS.get(reason)
+    prefix = f"{SMA200_COLUMN}: " if named else ""
+    return f"{prefix}{NOT_AVAILABLE} ({label or 'Grund nicht verfügbar'})"
+
+
+def format_momentum_12_1(result: MomentumResult, *, named: bool = False) -> str:
+    """Format 12-1 momentum with reference dates or a fixed German missing reason.
+
+    :param result: Evaluated 12-1 momentum result.
+    :param named: Prefix with the column label and include reference dates when available.
+    :return: German formatted momentum string.
+    """
+    prefix = f"{MOMENTUM_12_1_COLUMN}: " if named else ""
+    if result.percent is not None:
+        text = format_percent(result.percent)
+        if named and result.start_date is not None and result.end_date is not None:
+            detail = (
+                f"Referenzdaten: {result.start_date:%d.%m.%Y} bis {result.end_date:%d.%m.%Y}"
+            )
+            if result.as_of_date is not None:
+                detail += f", Stichtag: {result.as_of_date:%d.%m.%Y}"
+            text += f" ({detail}, jüngster Monat ausgeklammert)"
+        return f"{prefix}{text}"
+    reason = result.reason or ""
+    label = _TECH_REASON_LABELS.get(reason) or _MARKET_FAILURE_LABELS.get(reason)
+    return f"{prefix}{NOT_AVAILABLE} ({label or 'Grund nicht verfügbar'})"
+
+
+def format_high_52w(result: High52wResult, *, named: bool = False) -> str:
+    """Format 52-week high distance with peak details or a fixed German missing reason.
+
+    :param result: Evaluated 52-calendar-week high distance result.
+    :param named: Prefix with the label and include high/as-of dates when available.
+    :return: German formatted 52-week high distance string.
+    """
+    prefix = "Abstand 52W-Hoch: " if named else ""
+    if result.percent is not None:
+        text = format_percent(result.percent)
+        if named and result.high_price is not None and result.high_date is not None:
+            detail = (
+                f"Hoch: {format_price(result.high_price, result.currency)} "
+                f"am {result.high_date:%d.%m.%Y}"
+            )
+            if result.as_of_date is not None:
+                detail += f", Stichtag: {result.as_of_date:%d.%m.%Y}"
+            text += f" ({detail})"
+        return f"{prefix}{text}"
+    reason = result.reason or ""
+    label = _TECH_REASON_LABELS.get(reason) or _MARKET_FAILURE_LABELS.get(reason)
+    if reason == INSUFFICIENT_HISTORY and result.actual_start_date is not None:
+        return (
+            f"{prefix}{NOT_AVAILABLE} ({label or 'zu kurze Kurshistorie'}, "
+            f"Daten seit {result.actual_start_date:%d.%m.%Y})"
+        )
+    return f"{prefix}{NOT_AVAILABLE} ({label or 'Grund nicht verfügbar'})"
+
+
+def format_bottom_candidate(result: BottomCandidateResult) -> str:
+    """Format the experimental bottom-candidate check for Depot position details.
+
+    :param result: Evaluated experimental bottom-candidate result.
+    :return: German detail line explaining the status, criteria, or missing reason.
+    """
+    if not result.available:
+        reason = result.reason or ""
+        label = _TECH_REASON_LABELS.get(reason) or _MARKET_FAILURE_LABELS.get(reason)
+        if reason == INSUFFICIENT_HISTORY and result.actual_start_date is not None:
+            return (
+                f"Boden-Kandidat (experimentelle Beobachtung): {NOT_AVAILABLE} "
+                f"({label or 'zu kurze Kurshistorie'}, "
+                f"Daten seit {result.actual_start_date:%d.%m.%Y})"
+            )
+        return (
+            f"Boden-Kandidat (experimentelle Beobachtung): {NOT_AVAILABLE} "
+            f"({label or 'Grund nicht verfügbar'})"
+        )
+
+    currency = result.currency
+    period = (
+        f"{result.window_start:%d.%m.%Y}–{result.as_of_date:%d.%m.%Y}"
+        if result.window_start is not None and result.as_of_date is not None
+        else "52 Wochen"
+    )
+    drawdown_status = "erfüllt" if result.drawdown_met else "offen"
+    sma50_status = "erfüllt" if result.above_sma50_met else "offen"
+    lows_status = "erfüllt" if result.higher_low_met else "offen"
+
+    drawdown_part = (
+        f"Drawdown 52W ({period}): {format_percent(result.drawdown_percent)} "
+        f"({drawdown_status}, ≤ -20 %)"
+    )
+    sma50_part = (
+        f"Schlusskurs {format_price(result.current_close, currency)} vs. "
+        f"SMA50 {format_price(result.sma50, currency)} ({sma50_status}, über SMA50)"
+    )
+    if result.previous_low is not None and result.latest_low is not None:
+        lows_part = (
+            f"Bestätigte lokale Tiefs: "
+            f"{format_price(result.previous_low.close, currency)} "
+            f"({result.previous_low.session_date:%d.%m.%Y}) → "
+            f"{format_price(result.latest_low.close, currency)} "
+            f"({result.latest_low.session_date:%d.%m.%Y}) "
+            f"({lows_status}, höheres Tief)"
+        )
+    elif result.latest_low is not None:
+        lows_part = (
+            f"Bestätigte lokale Tiefs: nur 1 bestätigtes Tief "
+            f"{format_price(result.latest_low.close, currency)} "
+            f"({result.latest_low.session_date:%d.%m.%Y}) (offen, 2 Tiefs erforderlich)"
+        )
+    else:
+        lows_part = (
+            "Bestätigte lokale Tiefs: keine bestätigten Tiefs im Bezugszeitraum "
+            "(offen, 2 Tiefs erforderlich)"
+        )
+
+    criteria = f"{drawdown_part}; {sma50_part}; {lows_part}"
+    if result.is_candidate:
+        return (
+            f"{BOTTOM_CANDIDATE_LABEL} "
+            f"(experimentelle Beobachtung, keine Anlageempfehlung): {criteria}"
+        )
+    met_count = sum(
+        bool(flag)
+        for flag in (result.drawdown_met, result.above_sma50_met, result.higher_low_met)
+    )
+    return (
+        f"Boden-Kandidat (experimentelle Beobachtung, keine Anlageempfehlung): "
+        f"nicht erfüllt ({met_count}/3) — {criteria}"
+    )
+
+
+def format_price(price: Decimal | None, currency: str | None) -> str:
+    """German price with trading currency, e.g. "147,80 USD", or n. v."""
+    if price is None:
+        return NOT_AVAILABLE
+    return f"{_german(price, 2)} {currency}" if currency else _german(price, 2)
+
+
+def trend_label_for_rank(rank: float | None) -> str:
+    """Display label for the numeric trend rank used in the table."""
+    for trend, value in TREND_RANK.items():
+        if rank == value:
+            return trend.value
+    return NOT_AVAILABLE
+
+
+def format_rsi(rsi: Decimal | None) -> str:
+    """RSI with two decimals and its classification, or n. v."""
+    if rsi is None:
+        return NOT_AVAILABLE
+    label = TechnicalSignals(rsi=rsi).rsi_label
+    return f"{_german(rsi, 2)} ({label})"
+
+
+def technical_detail_lines(signals: TechnicalSignals) -> tuple[str, ...]:
+    """Non-hover lines: trend with its rule, every support zone, RSI and crossing."""
+    currency = signals.currency
+    trend = (
+        f"Trend: {signals.trend.value} (Regel: {signals.trend_rule})"
+        if signals.trend is not None
+        else f"Trend: {_tech_missing(signals.trend_reason)}"
+    )
+    if signals.zones:
+        zones = "Unterstützungszonen: " + " | ".join(
+            f"{format_price(zone.price, currency)} (Stärke {zone.strength}: "
+            + ", ".join(c.label for c in zone.candidates) + ")"
+            for zone in signals.zones
+        )
+    else:
+        zones = f"Unterstützungszonen: {_tech_missing(signals.support_reason)}"
+    support = signals.next_support
+    next_line = (
+        f"Nächste Unterstützung: {format_price(support.price, currency)} "
+        f"({format_percent(signals.support_distance_percent)}, Stärke {support.strength})"
+        if support is not None
+        else f"Nächste Unterstützung: {_tech_missing(signals.support_reason)}"
+    )
+    rsi_line = (
+        f"RSI (14): {format_rsi(signals.rsi)}"
+        if signals.rsi is not None
+        else f"RSI (14): {_tech_missing(signals.rsi_reason)}"
+    )
+    high_line = format_high_52w(signals.resolved_high_52w, named=True)
+    cross = signals.cross.value if signals.cross is not None else "keines"
+    bottom_line = format_bottom_candidate(signals.bottom_candidate)
+    return (
+        trend,
+        next_line,
+        zones,
+        rsi_line,
+        high_line,
+        f"Kreuzungssignal: {cross}",
+        bottom_line,
+    )
 
 
 def performance_from_period(result: "PeriodReturn") -> Performance:
@@ -726,6 +1060,7 @@ def build_treemap(
     *,
     groups: Sequence[ValuationGroup] | None = None,
     hide_missing_performance: bool = False,
+    sma200_results: Sequence[Sma200Result] | None = None,
 ) -> TreemapModel:
     """Build one tile per verified instrument group, aligned with groups and performances.
 
@@ -738,28 +1073,39 @@ def build_treemap(
     :param performances: One Performance per group in ``groups`` (or ``valuation.groups``).
     :param groups: Optional filtered subset of valuation groups.
     :param hide_missing_performance: Hide only tiles without the selected return.
+    :param sma200_results: Optional daily comparisons aligned with the supplied groups.
     :return: Prepared TreemapModel.
     :raises ValueError: If ``len(performances)`` does not match the group count.
     """
     target_groups = valuation.groups if groups is None else tuple(groups)
     if len(performances) != len(target_groups):
         raise ValueError("one performance per valuation group is required")
+    if sma200_results is not None and len(sma200_results) != len(target_groups):
+        raise ValueError("one SMA200 result per valuation group is required")
     valued = [
-        (group, performance)
-        for group, performance in zip(target_groups, performances)
+        (group, performance, index)
+        for index, (group, performance) in enumerate(zip(target_groups, performances))
         if group.amount_eur is not None and group.amount_eur > 0
     ]
     shown = [
-        (group, performance)
-        for group, performance in valued
+        (group, performance, index)
+        for group, performance, index in valued
         if not hide_missing_performance or performance.percent is not None
     ]
-    scale, capped = color_scale([performance.percent for _, performance in shown])
+    scale, capped = color_scale([performance.percent for _, performance, _ in shown])
     tiles = []
-    for group, performance in shown:
+    for group, performance, index in shown:
         first = group.members[0].position
         ticker = first.instrument.display_ticker
         percent = performance.percent
+        label = (first.name, *((ticker,) if ticker else ()), format_percent(percent))
+        tooltip = _tooltip(group, performance, ticker)
+        if sma200_results is not None:
+            result = sma200_results[index]
+            label += (
+                result.status.value if result.status else f"{SMA200_COLUMN}: {NOT_AVAILABLE}",
+            )
+            tooltip += (format_sma200(result, named=True),)
         tiles.append(
             TreemapTile(
                 name=first.name,
@@ -767,8 +1113,8 @@ def build_treemap(
                 amount_eur=group.amount_eur,
                 percent=percent,
                 color=color_for(percent, scale),
-                label=(first.name, *((ticker,) if ticker else ()), format_percent(percent)),
-                tooltip=_tooltip(group, performance, ticker),
+                label=label,
+                tooltip=tooltip,
             )
         )
     return TreemapModel(tuple(tiles), len(target_groups) - len(valued), scale, capped)
@@ -1137,6 +1483,7 @@ def build_table_rows(
     is_personal_view: bool = False,
     returns: PortfolioReturns | None = None,
     period_reasons: Sequence[str | None] | None = None,
+    technical_signals: Sequence[TechnicalSignals] | None = None,
 ) -> tuple[PositionTableRow, ...]:
     """Build table rows for all matching active instrument groups, including unvalued ones.
 
@@ -1149,6 +1496,7 @@ def build_table_rows(
     :param is_personal_view: Whether the personal since-purchase view is active.
     :param returns: Optional PortfolioReturns for detailed cost-basis status labels.
     :param period_reasons: Optional period reason codes aligned with ``valuation.groups``.
+    :param technical_signals: Optional technical signals aligned with ``valuation.groups``.
     :return: Tuple of PositionTableRow objects in snapshot order.
     :raises ValueError: If ``len(performances)`` does not match ``len(valuation.groups)``.
     """
@@ -1156,6 +1504,13 @@ def build_table_rows(
         raise ValueError("one performance per valuation group is required")
     if period_reasons is not None and len(period_reasons) != len(valuation.groups):
         raise ValueError("one period_reason per valuation group is required")
+    if technical_signals is not None and len(technical_signals) != len(valuation.groups):
+        raise ValueError("one technical signal per valuation group is required")
+    technicals_seq = (
+        tuple(technical_signals)
+        if technical_signals is not None
+        else (None,) * len(valuation.groups)
+    )
     active_criteria = criteria if criteria is not None else FilterCriteria()
     resolved_returns = (
         returns
@@ -1174,8 +1529,8 @@ def build_table_rows(
     )
 
     rows: list[PositionTableRow] = []
-    for group, perf, group_ret, reason in zip(
-        valuation.groups, performances, return_groups, reasons_seq
+    for group, perf, group_ret, reason, technicals in zip(
+        valuation.groups, performances, return_groups, reasons_seq, technicals_seq
     ):
         if not _matches_filter(group, active_criteria):
             continue
@@ -1233,6 +1588,7 @@ def build_table_rows(
                     + f" · {first.instrument.trading_venue}"
                     if first.instrument.provider_mapping is not None else "Keine Kurszuordnung"
                 ),
+                technicals=technicals,
             )
         )
     return tuple(rows)
@@ -1245,6 +1601,7 @@ def build_comparison_table_rows(
     criteria: FilterCriteria | None = None,
     returns: PortfolioReturns | None = None,
     course_reasons: Mapping[str, Sequence[str | None]] | None = None,
+    technical_signals: Sequence[TechnicalSignals] | None = None,
 ) -> tuple[PositionTableRow, ...]:
     """Show all periods from one snapshot, independent of the treemap selection.
 
@@ -1259,6 +1616,7 @@ def build_comparison_table_rows(
             criteria=criteria,
             is_personal_view=True,
             returns=resolved_returns,
+            technical_signals=technical_signals,
         ),
     }
     missing = (Performance(None),) * len(valuation.groups)
@@ -1312,8 +1670,16 @@ def sort_table_rows(
     if sort_by not in SORT_FIELDS:
         raise ValueError(f"unsupported sort_by field: {sort_by}")
 
-    if sort_by in (SORT_BY_VALUE, SORT_BY_WEIGHT, SORT_BY_PERFORMANCE, *PERIOD_SORT_FIELDS):
+    numeric_fields = (
+        SORT_BY_VALUE, SORT_BY_WEIGHT, SORT_BY_PERFORMANCE, *PERIOD_SORT_FIELDS,
+        *TECHNICAL_FIELDS, MOMENTUM_12_1_COLUMN,
+    )
+    if sort_by in numeric_fields:
         def numeric_value(row: PositionTableRow) -> Decimal | None:
+            if sort_by == MOMENTUM_12_1_COLUMN:
+                return row.momentum_12_1.percent
+            if sort_by in TECHNICAL_FIELDS:
+                return row.technical_value(sort_by)
             if sort_by == SORT_BY_VALUE:
                 return row.amount_eur
             if sort_by == SORT_BY_WEIGHT:

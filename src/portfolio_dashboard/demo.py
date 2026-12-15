@@ -1,5 +1,6 @@
 """Synthetic starter data, independent of UI libraries and external services."""
 
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -17,6 +18,20 @@ from portfolio_dashboard.models import (
 )
 from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.sheet_parser import NumberLocale
+from portfolio_dashboard.technicals import (
+    BottomCandidateResult,
+    ConfirmedLow,
+    CrossSignal,
+    High52wResult,
+    MomentumResult,
+    Sma200Result,
+    Sma200Status,
+    SupportCandidate,
+    SupportMethod,
+    SupportZone,
+    TechnicalSignals,
+    Trend,
+)
 from portfolio_dashboard.treemap import Performance, personal_performances
 from portfolio_dashboard.valuations import PortfolioValuation, value_portfolio
 from portfolio_dashboard.watchlist_quotes import (
@@ -106,6 +121,120 @@ def demo_course_performances(period: str) -> tuple[Performance, ...]:
     )
 
 
+def _zone(*candidates: tuple[str, SupportMethod, str]) -> SupportZone:
+    items = tuple(SupportCandidate(Decimal(p), m, label) for p, m, label in candidates)
+    return SupportZone(sum((c.price for c in items), Decimal(0)) / len(items), items)
+
+
+def demo_technical_signals() -> tuple[TechnicalSignals, ...]:
+    """Fixed invented technical values, one per valuation group (no calculation)."""
+    rising = (
+        _zone(
+            ("114.20", SupportMethod.SWING_LOW, "Swing-Tief (2 Berührungen)"),
+            ("113.60", SupportMethod.MOVING_AVERAGE, "SMA50"),
+        ),
+        _zone(("104.80", SupportMethod.MOVING_AVERAGE, "SMA200")),
+    )
+    basing = (
+        _zone(
+            ("191.00", SupportMethod.YEAR_LOW, "52-Wochen-Tief"),
+            ("189.90", SupportMethod.SWING_LOW, "Swing-Tief (3 Berührungen)"),
+        ),
+    )
+    return (
+        TechnicalSignals(
+            current_price=Decimal("120"), currency="EUR", trend=Trend.UP,
+            sma20=Decimal("117.40"), sma50=Decimal("113.60"), sma200=Decimal("104.80"),
+            year_low=Decimal("92.10"), year_high=Decimal("124.00"),
+            zones=rising, next_support=rising[0], rsi=Decimal("61.35"),
+            high_distance_percent=Decimal("-3.23"), cross=None,
+            daily_sma200=Sma200Result(Sma200Status.ABOVE),
+            momentum_12_1=MomentumResult(
+                Decimal("11.40"),
+                as_of_date=date(2026, 10, 22),
+                start_date=date(2025, 10, 22),
+                end_date=date(2026, 9, 22),
+                start_target=date(2025, 10, 22),
+                end_target=date(2026, 9, 22),
+                currency="EUR",
+            ),
+            high_52w=High52wResult(
+                Decimal("-3.23"),
+                as_of_date=date(2026, 10, 22),
+                window_start=date(2025, 10, 23),
+                high_price=Decimal("124.00"),
+                high_date=date(2026, 9, 14),
+                current_close=Decimal("120.00"),
+                currency="EUR",
+                actual_start_date=date(2025, 10, 23),
+            ),
+            bottom_candidate=BottomCandidateResult(
+                available=True,
+                is_candidate=False,
+                drawdown_met=False,
+                above_sma50_met=True,
+                higher_low_met=True,
+                drawdown_percent=Decimal("-3.23"),
+                as_of_date=date(2026, 10, 22),
+                window_start=date(2025, 10, 23),
+                high_price=Decimal("124.00"),
+                high_date=date(2026, 9, 14),
+                current_close=Decimal("120.00"),
+                sma50=Decimal("113.60"),
+                previous_low=ConfirmedLow(date(2026, 6, 3), Decimal("104.20")),
+                latest_low=ConfirmedLow(date(2026, 9, 25), Decimal("112.80")),
+                currency="EUR",
+                actual_start_date=date(2025, 10, 23),
+            ),
+        ),
+        TechnicalSignals(
+            current_price=Decimal("200"), currency="EUR", trend=Trend.BOTTOMING,
+            sma20=Decimal("196.10"), sma50=Decimal("197.40"), sma200=Decimal("221.70"),
+            year_low=Decimal("191.00"), year_high=Decimal("252.00"),
+            zones=basing, next_support=basing[0], rsi=Decimal("27.80"),
+            high_distance_percent=Decimal("-20.63"), cross=CrossSignal.DEATH,
+            daily_sma200=Sma200Result(Sma200Status.BELOW),
+            momentum_12_1=MomentumResult(
+                Decimal("-4.25"),
+                as_of_date=date(2026, 10, 22),
+                start_date=date(2025, 10, 22),
+                end_date=date(2026, 9, 22),
+                start_target=date(2025, 10, 22),
+                end_target=date(2026, 9, 22),
+                currency="EUR",
+            ),
+            high_52w=High52wResult(
+                Decimal("-20.63"),
+                as_of_date=date(2026, 10, 22),
+                window_start=date(2025, 10, 23),
+                high_price=Decimal("252.00"),
+                high_date=date(2026, 1, 15),
+                current_close=Decimal("200.00"),
+                currency="EUR",
+                actual_start_date=date(2025, 10, 23),
+            ),
+            bottom_candidate=BottomCandidateResult(
+                available=True,
+                is_candidate=True,
+                drawdown_met=True,
+                above_sma50_met=True,
+                higher_low_met=True,
+                drawdown_percent=Decimal("-20.63"),
+                as_of_date=date(2026, 10, 22),
+                window_start=date(2025, 10, 23),
+                high_price=Decimal("252.00"),
+                high_date=date(2026, 1, 15),
+                current_close=Decimal("200.00"),
+                sma50=Decimal("197.40"),
+                previous_low=ConfirmedLow(date(2026, 7, 20), Decimal("191.00")),
+                latest_low=ConfirmedLow(date(2026, 10, 8), Decimal("194.80")),
+                currency="EUR",
+                actual_start_date=date(2025, 10, 23),
+            ),
+        ),
+    )
+
+
 def demo_personal_performances(
     valuation: PortfolioValuation,
 ) -> tuple[Performance, ...]:
@@ -135,6 +264,90 @@ _DEMO_WATCHLIST_PRICES = {
     "Demo-Aktie US": ("98.40", "USD"),
     "Demo-Aktie NYSE": ("33.10", "USD"),
 }
+_DEMO_WATCHLIST_SMA200 = {
+    "Demo-Aktie DE": Sma200Result(Sma200Status.ABOVE),
+    "Demo-ETF DE": Sma200Result(Sma200Status.AT),
+    "Demo-Aktie US": Sma200Result(Sma200Status.BELOW),
+    "Demo-Aktie NYSE": Sma200Result(reason="insufficient_history"),
+}
+_DEMO_WATCHLIST_MOMENTUM = {
+    "Demo-Aktie DE": MomentumResult(
+        Decimal("8.50"),
+        as_of_date=date(2026, 10, 22),
+        start_date=date(2025, 10, 22),
+        end_date=date(2026, 9, 22),
+        start_target=date(2025, 10, 22),
+        end_target=date(2026, 9, 22),
+        currency="EUR",
+    ),
+    "Demo-ETF DE": MomentumResult(
+        Decimal("0.00"),
+        as_of_date=date(2026, 10, 22),
+        start_date=date(2025, 10, 22),
+        end_date=date(2026, 9, 22),
+        start_target=date(2025, 10, 22),
+        end_target=date(2026, 9, 22),
+        currency="EUR",
+    ),
+    "Demo-Aktie US": MomentumResult(
+        Decimal("24.60"),
+        as_of_date=date(2026, 10, 22),
+        start_date=date(2025, 10, 22),
+        end_date=date(2026, 9, 22),
+        start_target=date(2025, 10, 22),
+        end_target=date(2026, 9, 22),
+        currency="USD",
+    ),
+    "Demo-Aktie NYSE": MomentumResult(
+        Decimal("-6.15"),
+        as_of_date=date(2026, 10, 22),
+        start_date=date(2025, 10, 22),
+        end_date=date(2026, 9, 22),
+        start_target=date(2025, 10, 22),
+        end_target=date(2026, 9, 22),
+        currency="USD",
+    ),
+}
+_DEMO_WATCHLIST_HIGH_52W = {
+    "Demo-Aktie DE": High52wResult(
+        Decimal("0.00"),
+        as_of_date=date(2026, 10, 22),
+        window_start=date(2025, 10, 23),
+        high_price=Decimal("45.20"),
+        high_date=date(2026, 10, 22),
+        current_close=Decimal("45.20"),
+        currency="EUR",
+        actual_start_date=date(2025, 10, 23),
+    ),
+    "Demo-ETF DE": High52wResult(
+        Decimal("-4.00"),
+        as_of_date=date(2026, 10, 22),
+        window_start=date(2025, 10, 23),
+        high_price=Decimal("83.33"),
+        high_date=date(2026, 5, 12),
+        current_close=Decimal("80.00"),
+        currency="EUR",
+        actual_start_date=date(2025, 10, 23),
+    ),
+    "Demo-Aktie US": High52wResult(
+        Decimal("-12.50"),
+        as_of_date=date(2026, 10, 22),
+        window_start=date(2025, 10, 23),
+        high_price=Decimal("112.46"),
+        high_date=date(2026, 7, 8),
+        current_close=Decimal("98.40"),
+        currency="USD",
+        actual_start_date=date(2025, 10, 23),
+    ),
+    "Demo-Aktie NYSE": High52wResult(
+        reason="insufficient_history",
+        as_of_date=date(2026, 10, 22),
+        window_start=date(2025, 10, 23),
+        current_close=Decimal("33.10"),
+        currency="USD",
+        actual_start_date=date(2026, 3, 2),
+    ),
+}
 
 
 def demo_watchlist_snapshot() -> WatchlistSnapshot:
@@ -153,14 +366,20 @@ def demo_watchlist_entries() -> tuple[WatchlistEntry, ...]:
     for item in demo_watchlist_snapshot().items:
         if item.name in _DEMO_WATCHLIST_COURSE:
             price, currency = _DEMO_WATCHLIST_PRICES[item.name]
+            entry = demo_entry(
+                item,
+                (Decimal(p) for p in _DEMO_WATCHLIST_COURSE[item.name]),
+                Decimal(price),
+                QuoteUnit(currency, Decimal("1")),
+                date(2026, 10, 22),
+                DEMO_TIMESTAMP,
+            )
             entries.append(
-                demo_entry(
-                    item,
-                    (Decimal(p) for p in _DEMO_WATCHLIST_COURSE[item.name]),
-                    Decimal(price),
-                    QuoteUnit(currency, Decimal("1")),
-                    date(2026, 10, 22),
-                    DEMO_TIMESTAMP,
+                replace(
+                    entry,
+                    daily_sma200=_DEMO_WATCHLIST_SMA200[item.name],
+                    momentum_12_1=_DEMO_WATCHLIST_MOMENTUM[item.name],
+                    high_52w=_DEMO_WATCHLIST_HIGH_52W[item.name],
                 )
             )
         else:

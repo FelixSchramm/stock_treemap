@@ -15,17 +15,24 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from portfolio_dashboard.models import InstrumentType
+from portfolio_dashboard.technicals import High52wResult, MomentumResult
 from portfolio_dashboard.treemap import (
     ALL_FILTER,
+    MOMENTUM_12_1_COLUMN,
     NO_CATEGORY_LABEL,
     NOT_AVAILABLE,
+    SMA200_COLUMN,
+    TECH_HIGH_DISTANCE,
     FilterCriteria,
     TreemapModel,
     TreemapTile,
     _german,
     color_for,
     color_scale,
+    format_high_52w,
+    format_momentum_12_1,
     format_percent,
+    format_sma200,
     performance_direction_label,
 )
 from portfolio_dashboard.watchlist_quotes import (
@@ -43,9 +50,17 @@ NO_VALUE = "—"
 TYPE_FILTER_OPTIONS = (ALL_FILTER, "Aktie", "ETF", "Derivat", NOT_SPECIFIED)
 
 SORT_BY_PERFORMANCE = "Kursentwicklung (%)"
+SORT_BY_MOMENTUM_12_1 = MOMENTUM_12_1_COLUMN
+SORT_BY_HIGH_52W = TECH_HIGH_DISTANCE
 SORT_BY_NAME = "Name"
 SORT_BY_TICKER = "Ticker"
-SORT_FIELDS = (SORT_BY_PERFORMANCE, SORT_BY_NAME, SORT_BY_TICKER)
+SORT_FIELDS = (
+    SORT_BY_PERFORMANCE,
+    SORT_BY_MOMENTUM_12_1,
+    SORT_BY_HIGH_52W,
+    SORT_BY_NAME,
+    SORT_BY_TICKER,
+)
 
 # Every Watchlist value gets the same tile area: there is no EUR position value.
 HEATMAP_TILE_WEIGHT = Decimal(1)
@@ -196,14 +211,28 @@ class WatchlistRow:
     source_row: int
     period: str
     period_lines: tuple[str, ...]
+    sma200_label: str
+    momentum_12_1: MomentumResult = MomentumResult(reason="history_unavailable")
+    high_52w: High52wResult = High52wResult(reason="history_unavailable")
     notes: tuple[str, ...] = ()
     origin: WatchlistOrigin | None = None  # Origin of the displayed value; None if n. v.
 
-    def to_display_dict(self) -> dict[str, str]:
-        """Columns of the sortable table; every cell is plain text."""
+    def to_display_dict(self) -> dict[str, str | float | None]:
+        """Columns of the sortable table; momentum and 52W distance stay numeric."""
         return {
             "Name": self.name,
             SORT_BY_PERFORMANCE: self.percent_label,
+            SMA200_COLUMN: self.sma200_label,
+            MOMENTUM_12_1_COLUMN: (
+                float(self.momentum_12_1.percent)
+                if self.momentum_12_1.percent is not None
+                else None
+            ),
+            TECH_HIGH_DISTANCE: (
+                float(self.high_52w.percent)
+                if self.high_52w.percent is not None
+                else None
+            ),
             "Ticker": self.ticker or NO_VALUE,
             "Typ": self.instrument_type,
             "Kategorie": self.category,
@@ -231,6 +260,9 @@ class WatchlistRow:
             lines.append(f"Yahoo-Symbol (Angabe im Blatt): {self.symbol}")
         lines += [
             f"Kurs: {self.price_label}",
+            f"{SMA200_COLUMN}: {self.sma200_label}",
+            format_momentum_12_1(self.momentum_12_1, named=True),
+            format_high_52w(self.high_52w, named=True),
             f"Kursentwicklung {self.period}: {self.percent_label} "
             f"({performance_direction_label(self.percent)})",
             f"Quelle: {self.source}",
@@ -313,6 +345,9 @@ def _row(entry: WatchlistEntry, period: str) -> WatchlistRow:
         source_row=item.source_row,
         period=period,
         period_lines=tuple(_period_line(entry, each) for each in entry.periods),
+        sma200_label=format_sma200(entry.daily_sma200),
+        momentum_12_1=entry.momentum_12_1,
+        high_52w=entry.high_52w,
         notes=tuple(warning.message for warning in entry.warnings),
         origin=value.origin if value.percent is not None else None,
     )
@@ -348,12 +383,19 @@ def sort_rows(
     if sort_by not in SORT_FIELDS:
         raise ValueError(f"unsupported sort_by field: {sort_by}")
     tie = lambda row: (row.name.lower(), row.source_row)  # noqa: E731
-    if sort_by == SORT_BY_PERFORMANCE:
-        present = [row for row in rows if row.percent is not None]
-        missing = [row for row in rows if row.percent is None]
+    if sort_by in (SORT_BY_PERFORMANCE, SORT_BY_MOMENTUM_12_1, SORT_BY_HIGH_52W):
+        def numeric_value(row: WatchlistRow) -> Decimal | None:
+            if sort_by == SORT_BY_MOMENTUM_12_1:
+                return row.momentum_12_1.percent
+            if sort_by == SORT_BY_HIGH_52W:
+                return row.high_52w.percent
+            return row.percent
+
+        present = [row for row in rows if numeric_value(row) is not None]
+        missing = [row for row in rows if numeric_value(row) is None]
         present.sort(
             key=lambda row: (
-                -row.percent if descending else row.percent,
+                -numeric_value(row) if descending else numeric_value(row),
                 *tie(row),
             )
         )
