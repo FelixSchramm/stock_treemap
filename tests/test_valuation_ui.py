@@ -156,15 +156,19 @@ def test_area_is_offered_and_shows_the_synthetic_overview(demo):
     ]
     app = opened(app)
     assert not app.exception and not app.error
-    assert [s.value for s in app.subheader][:2] == [
+    assert [s.value for s in app.subheader][:3] == [
         "Innerer Wert",
+        "DCF-Sicherheitsabschlag und SMA200-Status",
         "Bewertungsübersicht",
     ]
     assert list(app.dataframe[0].value.columns) == COLUMNS
     assert names(app) == [
         "Demo-Aktie A",
         "Demo-Aktie NYSE",
+        "Demo-Aktie Trend",
         "Demo-Aktie US",
+        "Demo-Aktie Wert",
+        "Demo-Aktie Ziel",
         "Demo-Krypto",
         "Demo-ohne Kurs",
     ]
@@ -193,22 +197,22 @@ def test_overlap_and_model_values_are_visible_with_text_status(demo):
     assert first["Basiswert über Kurs (% des Kurses)"] == "+12,63 %"
     assert first["Zielpreis (Basis)"] == "108,12 EUR"
     assert first["Status"] == "Bewertet"
-    rest = table.iloc[1:]
-    assert set(rest["Status"]) == {
+    unvalued = table[table["Status"] != "Bewertet"]
+    assert set(unvalued["Status"]) == {
         "Modell nicht unterstützt",
         "Annahmen fehlen",
         "Zuordnung fehlt",
     }
     for column in ("Vorsichtig", "Basis", "Optimistisch", "Zielpreis (Basis)"):
-        assert set(rest[column]) == {"n. v."}  # missing, never 0
+        assert set(unvalued[column]) == {"n. v."}  # missing, never 0
 
 
 def test_coverage_follows_the_filter(demo):
     app = opened()
     assert metrics(app) == {
-        "Betrachtete Aktien": "5",
-        "Mit Modellwert": "1 von 5 (20 %)",
-        "Alle drei Szenarien": "1",
+        "Betrachtete Aktien": "8",
+        "Mit Modellwert": "4 von 8 (50 %)",
+        "Alle drei Szenarien": "4",
         "Ohne Modellwert": "4",
     }
     assert any(
@@ -216,8 +220,13 @@ def test_coverage_follows_the_filter(demo):
         for c in app.caption
     )
     app.radio(key=view.SCOPE_KEY).set_value(SCOPE_PORTFOLIO).run()
-    assert names(app) == ["Demo-Aktie A"]
-    assert metrics(app)["Mit Modellwert"] == "1 von 1 (100 %)"
+    assert names(app) == [
+        "Demo-Aktie A",
+        "Demo-Aktie Trend",
+        "Demo-Aktie Wert",
+        "Demo-Aktie Ziel",
+    ]
+    assert metrics(app)["Mit Modellwert"] == "4 von 4 (100 %)"
     app.radio(key=view.SCOPE_KEY).set_value(SCOPE_WATCHLIST).run()
     assert "Demo-Aktie A" in names(app) and len(names(app)) == 5
     assert metrics(app)["Mit Modellwert"] == "1 von 5 (20 %)"
@@ -235,10 +244,17 @@ def test_filter_by_model_value_and_sorting_keep_missing_values_last(demo):
     assert "Demo-Aktie A" not in names(app) and len(names(app)) == 4
     app.selectbox(key=view.SHOW_KEY).set_value("Alle Einträge").run()
     app.selectbox(key=view.SORT_FIELD_KEY).set_value(SORT_BY_DISCOUNT).run()
+    expected = [
+        "Demo-Aktie Wert",
+        "Demo-Aktie Ziel",
+        "Demo-Aktie A",
+        "Demo-Aktie Trend",
+    ]
     for order in ("Absteigend", "Aufsteigend"):
         app.selectbox(key=view.SORT_ORDER_KEY).set_value(order).run()
-        assert names(app)[0] == "Demo-Aktie A"  # only row with a figure; gaps last
-        assert app.dataframe[0].value["Basis"].tolist()[1:] == ["n. v."] * 4
+        want = expected if order == "Absteigend" else list(reversed(expected))
+        assert names(app)[:4] == want
+        assert app.dataframe[0].value["Basis"].tolist()[4:] == ["n. v."] * 4
 
 
 def test_excluded_products_are_explained_apart_from_the_stocks(demo):
@@ -270,7 +286,7 @@ def test_compact_cards_show_every_field_without_hover_or_table(demo):
     ):
         assert expected in text
     app.radio(key=view.LAYOUT_KEY).set_value(view.LAYOUT_TABLE).run()
-    assert app.dataframe and "Bewertungsdetails ohne Hover (5)" in expander_labels(app)
+    assert app.dataframe and "Bewertungsdetails ohne Hover (8)" in expander_labels(app)
 
 
 def test_notes_list_every_stock_without_full_valuation(demo):
@@ -287,8 +303,8 @@ def test_detail_entry_opens_the_detail_view_and_consumes_the_requested_key(demo)
     assert view.DETAIL_KEY not in app.session_state
     select = app.selectbox(key=view.DETAIL_SELECT_KEY)
     assert (
-        len(select.options) == 3
-    )  # verified stocks only: valued, unsupported, no assumptions
+        len(select.options) == 6
+    )  # verified stocks only: 4 valued, unsupported, no assumptions
     app.button(key=view.DETAIL_BUTTON_KEY).click().run()
     assert view.DETAIL_KEY not in app.session_state  # read and cleared (#80)
     assert app.session_state[view.DETAIL_OPEN_KEY] == DEMO_VALUED_ID

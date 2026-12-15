@@ -965,6 +965,7 @@ def render_valuation_area(
     stamps: list[str] = []
 
     portfolio = source.portfolio
+    portfolio_signals: Sequence[TechnicalSignals] = source.portfolio_signals
     if portfolio is None and coordinator is not None:
         depot = st.session_state.get(BUNDLE_STATE_KEY)
         if depot is None:
@@ -973,6 +974,7 @@ def render_valuation_area(
                 st.session_state[BUNDLE_STATE_KEY] = depot
         if depot.available:
             portfolio = depot.valuation
+            portfolio_signals = depot.technical_signals
             stamps.append(f"Kurse Depot: {depot.age_label()}")
         else:
             st.warning(depot.status_message or f"{DATA_UNAVAILABLE_TEXT}: Keine gültigen Depotdaten.")
@@ -994,7 +996,9 @@ def render_valuation_area(
             age = format_snapshot_age(bundle.last_attempt_at, datetime.now(UTC))
             stamps.append(f"Kurse Watchlist: {stamp} (Alter: {age})")
 
-    subjects = collect_subjects(portfolio, entries, source.registry())
+    subjects = collect_subjects(
+        portfolio, entries, source.registry(), portfolio_signals=portfolio_signals
+    )
     state, loaded = valuation_view.current_state(
         source, loader, subjects, explicit=explicit, auto=demo
     )
@@ -1012,6 +1016,7 @@ def render_valuation_area(
         state=state,
         loaded=loaded,
         stamps=stamps,
+        portfolio_signals=portfolio_signals,
     )
 
 
