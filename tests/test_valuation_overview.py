@@ -20,6 +20,9 @@ from portfolio_dashboard.demo import (
 )
 from portfolio_dashboard.fundamentals_cache import MemoryFundamentalsStore
 from portfolio_dashboard.fundamentals_demo import (
+    DEMO_MATRIX_EQUAL_ID,
+    DEMO_MATRIX_NOT_REACHED_BELOW_ID,
+    DEMO_MATRIX_REACHED_ABOVE_ID,
     DEMO_VALUED_ID,
     SyntheticFundamentalsProvider,
     demo_fundamentals_loader,
@@ -94,10 +97,14 @@ def evaluate(
 ):
     """Rows for the given inputs; ``mutate`` may change the stored documents."""
     source = demo_valuation_source()
-    portfolio = source.portfolio if portfolio == "demo" else portfolio
+    use_demo_portfolio = portfolio == "demo"
+    portfolio = source.portfolio if use_demo_portfolio else portfolio
+    portfolio_signals = source.portfolio_signals if use_demo_portfolio else None
     entries = demo_watchlist_entries() if entries == "demo" else entries
     registry = source.listings if listings is None else listings
-    subjects = collect_subjects(portfolio, entries, registry)
+    subjects = collect_subjects(
+        portfolio, entries, registry, portfolio_signals=portfolio_signals
+    )
     loader = loader or demo_fundamentals_loader()
     loaded = load_fundamentals(source, loader, subjects, refresh=False)
     documents = dict(loaded.documents)
@@ -183,6 +190,9 @@ def test_every_entry_stays_visible_nothing_is_dropped():
     assert [r.name for r in rows] == [
         "Demo-Aktie A",
         "Demo-Fonds B",
+        "Demo-Aktie Wert",
+        "Demo-Aktie Ziel",
+        "Demo-Aktie Trend",
         "Demo-ETF DE",
         "Demo-Aktie US",
         "Demo-Aktie NYSE",
@@ -441,7 +451,12 @@ def test_filters_never_change_the_underlying_valuation():
         for show in (SHOW_VALUED, SHOW_UNVALUED):
             for row in filter_rows(rows, scope=scope, query="demo", show=show):
                 assert row in rows  # the very same, unchanged row objects
-    assert [r.name for r in filter_rows(rows, show=SHOW_VALUED)] == ["Demo-Aktie A"]
+    assert [r.name for r in filter_rows(rows, show=SHOW_VALUED)] == [
+        "Demo-Aktie A",
+        "Demo-Aktie Wert",
+        "Demo-Aktie Ziel",
+        "Demo-Aktie Trend",
+    ]
     assert "Demo-Aktie A" not in [r.name for r in filter_rows(rows, show=SHOW_UNVALUED)]
     assert [r.name for r in filter_rows(rows, query=" krypto ")] == ["Demo-Krypto"]
     assert [r.name for r in filter_rows(rows, query="DEMO-NY")] == ["Demo-Aktie NYSE"]
@@ -453,11 +468,19 @@ def test_sorting_puts_missing_values_last_and_never_treats_them_as_zero():
     for field in (SORT_BY_DISCOUNT, SORT_BY_DISTANCE):
         for descending in (False, True):
             ordered = sort_rows(rows, field, descending=descending)
-            assert ordered[0].name == "Demo-Aktie A"  # the only row with a figure
-            assert all(r.discount is None for r in ordered[1:])
+            expected_valued = [
+                "Demo-Aktie Wert",
+                "Demo-Aktie Ziel",
+                "Demo-Aktie A",
+                "Demo-Aktie Trend",
+            ]
+            if not descending:
+                expected_valued = list(reversed(expected_valued))
+            assert [r.name for r in ordered[:4]] == expected_valued
+            assert all(r.discount is None for r in ordered[4:])
             assert sorted(r.index for r in ordered) == sorted(r.index for r in rows)
     ticker = sort_rows(rows, SORT_BY_TICKER)
-    assert [r.ticker for r in ticker][:5] == sorted(r.ticker for r in rows if r.ticker)
+    assert [r.ticker for r in ticker][:8] == sorted(r.ticker for r in rows if r.ticker)
     assert [r.name for r in ticker][-2:] == ["Demo-Krypto", "Demo-ohne Kurs"]
     names = [r.name for r in sort_rows(rows, SORT_BY_NAME, descending=True)]
     assert names == sorted((r.name for r in rows), key=str.casefold, reverse=True)
@@ -488,11 +511,11 @@ def test_sorting_orders_two_figures_by_value():
 def test_coverage_counts_computable_stocks_against_the_considered_stocks_of_the_filter():
     rows = evaluate()
     everything = coverage(rows)
-    assert (everything.considered, everything.valued, everything.complete) == (5, 1, 1)
-    assert everything.coverage_label == "1 von 5 (20 %)"
+    assert (everything.considered, everything.valued, everything.complete) == (8, 4, 4)
+    assert everything.coverage_label == "4 von 8 (50 %)"
     assert everything.excluded == 2 and everything.excluded_by_kind == (("ETF", 2),)
     portfolio = coverage(filter_rows(rows, scope=SCOPE_PORTFOLIO))
-    assert portfolio.coverage_label == "1 von 1 (100 %)" and portfolio.excluded == 1
+    assert portfolio.coverage_label == "4 von 4 (100 %)" and portfolio.excluded == 1
     watchlist = coverage(filter_rows(rows, scope=SCOPE_WATCHLIST))
     assert watchlist.coverage_label == "1 von 5 (20 %)" and watchlist.excluded == 1
     searched = coverage(filter_rows(rows, query="krypto"))
@@ -683,6 +706,9 @@ def test_instruments_for_the_loader_are_the_verified_listings_only():
     assert {(i.instrument_id, i.trading_venue) for i in instruments} == {
         (DEMO_VALUED_ID, "FRA"),
         (DEMO_VALUED_ID, "GER"),
+        (DEMO_MATRIX_REACHED_ABOVE_ID, "FRA"),
+        (DEMO_MATRIX_EQUAL_ID, "FRA"),
+        (DEMO_MATRIX_NOT_REACHED_BELOW_ID, "FRA"),
         ("DEMO-FUNDAMENTALS-C", "NMS"),
         ("DEMO-FUNDAMENTALS-D", "NYQ"),
     }
