@@ -464,6 +464,7 @@ def test_metadata_conflict_shows_no_provider_value_and_names_the_reason(override
     entry = env.load().entries[0]
     assert entry.status is WatchlistEntryStatus.METADATA_MISMATCH
     assert entry.status_reason == code and code in entry.status_text
+    assert entry.daily_sma200 == Sma200Result(reason=code)
     assert "kein Anbieterkurs übernommen" in entry.status_text
     # Only the labelled Sheet value remains, never a price of the other instrument.
     assert entry.price == Decimal("12.50") and entry.price_unit.currency == "EUR"

@@ -196,6 +196,31 @@ def _sma_history(last_price="100", *, count=200, retrieved_at=T0):
     )
 
 
+def test_depot_rejects_sma200_when_history_timezone_conflicts_with_venue(monkeypatch):
+    """A verified Frankfurt listing cannot use New York times to select its daily close."""
+    coordinator, cache, provider = _coordinator()
+    fetch_history = provider.history
+
+    def wrong_zone(*args, **kwargs):
+        """Return synthetic bars with inconsistent exchange metadata."""
+        return replace(fetch_history(*args, **kwargs), exchange_timezone="America/New_York")
+
+    monkeypatch.setattr(provider, "history", wrong_zone)
+    bundle = coordinator.load(refresh=True)
+    assert bundle.available
+    assert bundle.technical_signals[0].daily_sma200 == Sma200Result(
+        reason="exchange_timezone_mismatch"
+    )
+    assert cache.history_lookups == provider.history_calls == 1
+
+
+def test_sma200_rejects_a_newer_bar_on_a_day_missing_from_the_calendar():
+    """The last completed close is uncertain when the history contradicts the calendar."""
+    history = _sma_history(count=201)
+    calendar = replace(CALENDAR, sessions=CALENDAR.sessions - {history.points[-1].session_date})
+    assert daily_sma200(history, calendar, T0) == Sma200Result(reason="calendar_incomplete")
+
+
 @pytest.mark.parametrize(("price", "status"), [
     ("100.000001", Sma200Status.ABOVE),
     ("100.000000000000000000000000001", Sma200Status.ABOVE),

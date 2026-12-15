@@ -130,6 +130,14 @@ def completed_sessions(sessions: SessionCalendar, local: datetime) -> Iterable[d
     )
 
 
+def has_unexpected_newer_bar(history: PriceHistory, sessions: SessionCalendar, day: date) -> bool:
+    """Return whether a later bar contradicts the supplied exchange calendar."""
+    return any(
+        point.session_date > day and point.session_date not in sessions.sessions
+        for point in history.points
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PeriodReturn:
     period: PricePeriod
@@ -202,12 +210,7 @@ def price_period_returns(
                 problem = "calendar_incomplete"
             elif current is None:
                 problem = "missing_current_close"
-        # Newer bars on days the calendar does not carry contradict it.
-        if problem is None and any(
-            point.session_date > current_date
-            and point.session_date not in sessions.sessions
-            for point in history.points
-        ):
+        if problem is None and has_unexpected_newer_bar(history, sessions, current_date):
             problem = "calendar_incomplete"
     if problem is not None:
         # Keep the dates that are known: the expected session and its state.

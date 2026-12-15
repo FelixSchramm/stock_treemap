@@ -36,6 +36,7 @@ from portfolio_dashboard.quote_cache import (
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
 from portfolio_dashboard.sheets_adapter import JournalReadResult, SheetsReadResult
 from portfolio_dashboard.technicals import (
+    Sma200Result,
     TechnicalSignals,
     daily_sma200,
     technical_signals,
@@ -52,6 +53,7 @@ from portfolio_dashboard.valuations import (
     ValuationGroup,
     value_portfolio,
 )
+from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 PERIOD_KEY_TO_ENUM = {
     "Heute": PricePeriod.TODAY,
@@ -109,7 +111,12 @@ def _listing_period_results(
         perfs[label] = replace(performance_from_period(result), warnings=history.warnings)
         reasons[label] = result.reason
     technicals = _listing_technicals(history, results[PricePeriod.TODAY], calendar)
-    return perfs, reasons, replace(technicals, daily_sma200=daily_sma200(history, calendar, now))
+    exchange = EXCHANGES.get(venue)
+    if exchange and history.exchange_timezone and history.exchange_timezone != exchange[0]:
+        daily = Sma200Result(reason="exchange_timezone_mismatch")
+    else:
+        daily = daily_sma200(history, calendar, now)
+    return perfs, reasons, replace(technicals, daily_sma200=daily)
 
 
 def format_snapshot_age(attempted_at: datetime, now: datetime) -> str:

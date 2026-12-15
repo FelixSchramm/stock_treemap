@@ -210,7 +210,11 @@ def daily_sma200(
     :param now: Aware evaluation time.
     :return: The comparison in trading currency, or a stable reason code.
     """
-    from portfolio_dashboard.price_periods import completed_sessions, history_problem
+    from portfolio_dashboard.price_periods import (
+        completed_sessions,
+        has_unexpected_newer_bar,
+        history_problem,
+    )
 
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -223,7 +227,7 @@ def daily_sma200(
     if not sessions.first_day <= local.date() <= sessions.last_day:
         return Sma200Result(reason="calendar_incomplete")
     window = sorted(completed_sessions(sessions, local))[-SMA_LONG:]
-    if not window:
+    if not window or has_unexpected_newer_bar(history, sessions, window[-1]):
         return Sma200Result(reason="calendar_incomplete")
     last_session = window[-1]
     close_time = datetime.combine(last_session, sessions.close_time, tzinfo=local.tzinfo)
