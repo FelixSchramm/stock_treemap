@@ -25,7 +25,12 @@ from portfolio_dashboard.returns import (
     ReturnAggregate,
     portfolio_returns,
 )
-from portfolio_dashboard.technicals import TREND_RANK, Sma200Result, TechnicalSignals
+from portfolio_dashboard.technicals import (
+    TREND_RANK,
+    MomentumResult,
+    Sma200Result,
+    TechnicalSignals,
+)
 from portfolio_dashboard.valuations import (
     EurValuationStatus,
     PortfolioValuation,
@@ -67,6 +72,7 @@ TECH_STRENGTH = "Stärke"
 TECH_RSI = "RSI (14)"
 TECH_HIGH_DISTANCE = "Abstand 52W-Hoch (%)"
 SMA200_COLUMN = "SMA200"
+MOMENTUM_12_1_COLUMN = "Kursmomentum 12–1 (%)"
 TECHNICAL_FIELDS = (
     TECH_TREND,
     TECH_SUPPORT,
@@ -79,6 +85,15 @@ TECHNICALS_NOTE = (
     "Technische Kennzahlen aus Tagesschlusskursen in Handelswährung. "
     "Keine Anlageempfehlung."
 )
+MOMENTUM_12_1_NOTE = (
+    "Methodik Kursmomentum 12–1 (%): 100 × (Schlusskurs vor 1 Monat / "
+    "Schlusskurs vor 12 Monaten − 1) auf Basis splitbereinigter "
+    "Tagesschlusskurse in Handelswährung ohne Dividenden und FX. "
+    "Referenzdaten sind die jeweils letzten gültigen Schlusskurse am oder "
+    "vor den Kalenderzielen zwölf und einen Monat vor der letzten "
+    "abgeschlossenen Handelssitzung (Stichtag); der jüngste Monat bleibt "
+    "ausgeklammert."
+)
 SORT_FIELDS = (
     SORT_BY_VALUE,
     SORT_BY_WEIGHT,
@@ -87,6 +102,7 @@ SORT_FIELDS = (
     SORT_BY_TYPE,
     *PERIOD_SORT_FIELDS,
     *TECHNICAL_FIELDS,
+    MOMENTUM_12_1_COLUMN,
 )
 
 _TYPE_LABELS = {
@@ -264,6 +280,13 @@ class PositionTableRow:
             return Sma200Result(reason="history_unavailable")
         return self.technicals.daily_sma200
 
+    @property
+    def momentum_12_1(self) -> MomentumResult:
+        """Return the completed-session 12-1 price momentum for this position."""
+        if self.technicals is None:
+            return MomentumResult(reason="history_unavailable")
+        return self.technicals.momentum_12_1
+
     def technical_value(self, field: str) -> Decimal | None:
         """Numeric sort/display value of a technical column; None means n. v."""
         signals = self.technicals
@@ -316,6 +339,11 @@ class PositionTableRow:
             "Kurszuordnung": self.quote_mapping,
             "Status": self.status,
             SMA200_COLUMN: format_sma200(self.daily_sma200),
+            MOMENTUM_12_1_COLUMN: (
+                float(self.momentum_12_1.percent)
+                if self.momentum_12_1.percent is not None
+                else None
+            ),
         }
         if not self.period_percents:
             return values
@@ -334,6 +362,7 @@ class PositionTableRow:
             },
             **technical,
             SMA200_COLUMN: values.pop(SMA200_COLUMN),
+            MOMENTUM_12_1_COLUMN: values.pop(MOMENTUM_12_1_COLUMN),
             **values,
         }
 
@@ -361,6 +390,7 @@ class PositionTableRow:
             f"Anteil am bewerteten Depot: {self.weight_label}",
             *developments,
             format_sma200(self.daily_sma200, named=True),
+            format_momentum_12_1(self.momentum_12_1, named=True),
             *(technical_detail_lines(self.technicals) if self.technicals is not None else ()),
             f"Datenstand: {self.as_of}",
             f"Referenzdatum: {self.reference_date}",
@@ -384,6 +414,8 @@ _TECH_REASON_LABELS = {
     "missing_current_close": "letzter Schlusskurs fehlt",
     "unknown_adjustment_basis": "Kursbereinigung unklar",
     "exchange_timezone_mismatch": "Börsenzeitzone passt nicht zum Handelsplatz",
+    "unexpected_gap": "Lücke in der Kurshistorie",
+    "zero_reference": "Referenzkurs ist 0",
 }
 
 
@@ -399,6 +431,29 @@ def format_sma200(result: Sma200Result, *, named: bool = False) -> str:
     reason = result.reason or ""
     label = _TECH_REASON_LABELS.get(reason) or _MARKET_FAILURE_LABELS.get(reason)
     prefix = f"{SMA200_COLUMN}: " if named else ""
+    return f"{prefix}{NOT_AVAILABLE} ({label or 'Grund nicht verfügbar'})"
+
+
+def format_momentum_12_1(result: MomentumResult, *, named: bool = False) -> str:
+    """Format 12-1 momentum with reference dates or a fixed German missing reason.
+
+    :param result: Evaluated 12-1 momentum result.
+    :param named: Prefix with the column label and include reference dates when available.
+    :return: German formatted momentum string.
+    """
+    prefix = f"{MOMENTUM_12_1_COLUMN}: " if named else ""
+    if result.percent is not None:
+        text = format_percent(result.percent)
+        if named and result.start_date is not None and result.end_date is not None:
+            detail = (
+                f"Referenzdaten: {result.start_date:%d.%m.%Y} bis {result.end_date:%d.%m.%Y}"
+            )
+            if result.as_of_date is not None:
+                detail += f", Stichtag: {result.as_of_date:%d.%m.%Y}"
+            text += f" ({detail}, jüngster Monat ausgeklammert)"
+        return f"{prefix}{text}"
+    reason = result.reason or ""
+    label = _TECH_REASON_LABELS.get(reason) or _MARKET_FAILURE_LABELS.get(reason)
     return f"{prefix}{NOT_AVAILABLE} ({label or 'Grund nicht verfügbar'})"
 
 
@@ -1491,10 +1546,12 @@ def sort_table_rows(
 
     numeric_fields = (
         SORT_BY_VALUE, SORT_BY_WEIGHT, SORT_BY_PERFORMANCE, *PERIOD_SORT_FIELDS,
-        *TECHNICAL_FIELDS,
+        *TECHNICAL_FIELDS, MOMENTUM_12_1_COLUMN,
     )
     if sort_by in numeric_fields:
         def numeric_value(row: PositionTableRow) -> Decimal | None:
+            if sort_by == MOMENTUM_12_1_COLUMN:
+                return row.momentum_12_1.percent
             if sort_by in TECHNICAL_FIELDS:
                 return row.technical_value(sort_by)
             if sort_by == SORT_BY_VALUE:

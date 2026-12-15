@@ -36,9 +36,11 @@ from portfolio_dashboard.quote_cache import (
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
 from portfolio_dashboard.sheets_adapter import JournalReadResult, SheetsReadResult
 from portfolio_dashboard.technicals import (
+    MomentumResult,
     Sma200Result,
     TechnicalSignals,
     daily_sma200,
+    momentum_12_1,
     technical_signals,
     unavailable_signals,
 )
@@ -114,9 +116,13 @@ def _listing_period_results(
     exchange = EXCHANGES.get(venue)
     if exchange and history.exchange_timezone and history.exchange_timezone != exchange[0]:
         daily = Sma200Result(reason="exchange_timezone_mismatch")
+        momentum = MomentumResult(reason="exchange_timezone_mismatch")
     else:
         daily = daily_sma200(history, calendar, now)
-    return perfs, reasons, replace(technicals, daily_sma200=daily)
+        momentum = momentum_12_1(history, calendar, now)
+    return perfs, reasons, replace(
+        technicals, daily_sma200=daily, momentum_12_1=momentum
+    )
 
 
 def format_snapshot_age(attempted_at: datetime, now: datetime) -> str:

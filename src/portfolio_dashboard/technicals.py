@@ -11,7 +11,7 @@ and calendar. Missing values carry a stable reason code.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
@@ -51,6 +51,9 @@ CROSS_LOOKBACK = 20
 RSI_PERIOD = 14
 RSI_OVERSOLD = Decimal(30)
 RSI_OVERBOUGHT = Decimal(70)
+# 12-1 price momentum: 11 months within the past year, skipping the latest month.
+MOMENTUM_START_MONTHS = 12
+MOMENTUM_END_MONTHS = 1
 # Next support prefers zones confirmed by this many different methods.
 MIN_CONFLUENCE_STRENGTH = 2
 
@@ -108,6 +111,20 @@ class Sma200Result:
 
 
 @dataclass(frozen=True, slots=True)
+class MomentumResult:
+    """12-1 price momentum from completed sessions, or why it is unavailable."""
+
+    percent: Decimal | None = None
+    reason: str | None = None
+    as_of_date: date | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    start_target: date | None = None
+    end_target: date | None = None
+    currency: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SwingZone:
     """Bundled swing lows; ``price`` is the mean of the touching closes."""
 
@@ -157,6 +174,7 @@ class TechnicalSignals:
     high_reason: str | None = None
     cross: CrossSignal | None = None
     daily_sma200: Sma200Result = Sma200Result(reason="history_unavailable")
+    momentum_12_1: MomentumResult = MomentumResult(reason="history_unavailable")
 
     @property
     def support_distance_percent(self) -> Decimal | None:
@@ -189,6 +207,7 @@ def unavailable_signals(reason: str, currency: str | None = None) -> TechnicalSi
         rsi_reason=reason,
         high_reason=reason,
         daily_sma200=Sma200Result(reason=reason),
+        momentum_12_1=MomentumResult(reason=reason, currency=currency),
     )
 
 
@@ -259,6 +278,115 @@ def daily_sma200(
     if scaled_close < total:
         return Sma200Result(Sma200Status.BELOW)
     return Sma200Result(Sma200Status.AT)
+
+
+def momentum_12_1(
+    history: "PriceHistory", sessions: "SessionCalendar", now: datetime
+) -> MomentumResult:
+    """Compute 12-1 price momentum from completed regular session closes.
+
+    The as-of date is the last completed regular session. Calendar targets 12
+    and 1 month earlier select valid split-adjusted closes at or before each
+    target using the calendar and gap rules in ``price_periods``.
+
+    :param history: Previously fetched, split-adjusted listing history.
+    :param sessions: Calendar for the listing's exchange.
+    :param now: Aware evaluation time.
+    :return: Momentum percentage with reference dates, or a stable reason code.
+    """
+    from portfolio_dashboard.price_periods import (
+        completed_sessions,
+        has_unexpected_newer_bar,
+        history_problem,
+        reference_close_at_or_before,
+        shift_months,
+    )
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    currency = history.unit.currency if history.unit is not None else None
+    problem = history_problem(history)
+    if problem is not None:
+        if problem == "history_unavailable" and history.warnings:
+            problem = history.warnings[0].code
+        return MomentumResult(reason=problem, currency=currency)
+    local = now.astimezone(ZoneInfo(history.exchange_timezone))
+    if not sessions.first_day <= local.date() <= sessions.last_day:
+        return MomentumResult(reason="calendar_incomplete", currency=currency)
+    as_of_date = max(completed_sessions(sessions, local), default=None)
+    if as_of_date is None or has_unexpected_newer_bar(history, sessions, as_of_date):
+        return MomentumResult(reason="calendar_incomplete", currency=currency)
+
+    closes: dict[date, Decimal] = {}
+    for point in history.points:
+        if point.session_date not in sessions.sessions:
+            continue
+        if point.session_date in closes:
+            return MomentumResult(
+                reason="invalid_history", as_of_date=as_of_date, currency=currency
+            )
+        closes[point.session_date] = point.close
+
+    start_target = shift_months(as_of_date, MOMENTUM_START_MONTHS)
+    end_target = shift_months(as_of_date, MOMENTUM_END_MONTHS)
+    start_date, start_close, start_reason = reference_close_at_or_before(
+        start_target, closes, sessions
+    )
+    end_date, end_close, end_reason = reference_close_at_or_before(
+        end_target, closes, sessions
+    )
+    if start_reason is not None:
+        return MomentumResult(
+            reason=start_reason,
+            as_of_date=as_of_date,
+            start_date=start_date,
+            end_date=end_date,
+            start_target=start_target,
+            end_target=end_target,
+            currency=currency,
+        )
+    if end_reason is not None:
+        return MomentumResult(
+            reason="invalid_history" if end_reason == "zero_reference" else end_reason,
+            as_of_date=as_of_date,
+            start_date=start_date,
+            end_date=end_date,
+            start_target=start_target,
+            end_target=end_target,
+            currency=currency,
+        )
+    if start_date is None or end_date is None or end_date <= start_date:
+        return MomentumResult(
+            reason="calendar_incomplete",
+            as_of_date=as_of_date,
+            start_date=start_date,
+            end_date=end_date,
+            start_target=start_target,
+            end_target=end_target,
+            currency=currency,
+        )
+    # Guard against a bar fetched before the 1-month reference session closed.
+    end_close_time = datetime.combine(end_date, sessions.close_time, tzinfo=local.tzinfo)
+    if history.provenance.retrieved_at < end_close_time:
+        return MomentumResult(
+            reason="stale_history",
+            as_of_date=as_of_date,
+            start_date=start_date,
+            end_date=end_date,
+            start_target=start_target,
+            end_target=end_target,
+            currency=currency,
+        )
+    percent = (end_close - start_close) / start_close * Decimal(100)
+    return MomentumResult(
+        percent=percent,
+        as_of_date=as_of_date,
+        start_date=start_date,
+        end_date=end_date,
+        start_target=start_target,
+        end_target=end_target,
+        currency=currency,
+    )
 
 
 def rsi(closes: Sequence[Decimal], period: int = RSI_PERIOD) -> Decimal | None:

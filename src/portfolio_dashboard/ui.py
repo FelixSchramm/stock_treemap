@@ -31,6 +31,8 @@ from portfolio_dashboard.technicals import Sma200Status, TechnicalSignals
 from portfolio_dashboard.treemap import (
     ALL_FILTER,
     MISSING_COLOR,
+    MOMENTUM_12_1_COLUMN,
+    MOMENTUM_12_1_NOTE,
     NOT_AVAILABLE,
     PERIOD_SORT_FIELDS,
     SMA200_COLUMN,
@@ -523,7 +525,13 @@ def render_positions_table(
     display = (
         pd.DataFrame([row.to_display_dict() for row in rows])
         if rows else pd.DataFrame(
-            columns=["Instrument", SORT_BY_VALUE, *PERIOD_SORT_FIELDS, SMA200_COLUMN]
+            columns=[
+                "Instrument",
+                SORT_BY_VALUE,
+                *PERIOD_SORT_FIELDS,
+                SMA200_COLUMN,
+                MOMENTUM_12_1_COLUMN,
+            ]
         )
     )
     # Keep percentages numeric for column-header sorting; format only the display.
@@ -537,13 +545,18 @@ def render_positions_table(
         thousands=".",
     ).format(
         lambda value: format_percent(Decimal(str(value))),
-        subset=[column for column in PERIOD_SORT_FIELDS if column in display],
+        subset=[
+            column
+            for column in (*PERIOD_SORT_FIELDS, MOMENTUM_12_1_COLUMN)
+            if column in display
+        ],
         na_rep=NOT_AVAILABLE,
     )
     formatted = _format_technical_columns(formatted, display, rows)
     st.dataframe(formatted, hide_index=True, width="stretch")
     if TECH_TREND in display:
         st.caption(TECHNICALS_NOTE)
+    st.caption(MOMENTUM_12_1_NOTE)
     render_position_details(rows)
 
 
@@ -759,13 +772,20 @@ def render_watchlist_table(
     st.caption(
         f"{shown} · n. v. = nicht verfügbar; fehlende Werte erscheinen nie als 0,00 %. "
         "Spalte „Quelle“ nennt die Herkunft des Werts der gewählten Periode. "
-        "Ein Klick auf einen Spaltenkopf sortiert nur die Tabelle und nach Text; die "
+        f"Ein Klick auf „{MOMENTUM_12_1_COLUMN}“ sortiert die Tabelle numerisch; die "
         "Auswahl „Sortierung“ ordnet Tabelle und Heatmap numerisch."
     )
     if not rows:
         st.info("Keine Watchlist-Einträge für die aktuelle Filterauswahl.")
     else:
-        st.dataframe([row.to_display_dict() for row in rows], hide_index=True, width="stretch")
+        display = pd.DataFrame([row.to_display_dict() for row in rows])
+        formatted = display.style.format(
+            lambda value: format_percent(Decimal(str(value))),
+            subset=[MOMENTUM_12_1_COLUMN],
+            na_rep=NOT_AVAILABLE,
+        )
+        st.dataframe(formatted, hide_index=True, width="stretch")
+    st.caption(MOMENTUM_12_1_NOTE)
     render_watchlist_details(rows)
 
 

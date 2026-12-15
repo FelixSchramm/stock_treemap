@@ -21,7 +21,7 @@ from portfolio_dashboard.models import (
     _decimal,
     _text,
 )
-from portfolio_dashboard.technicals import Sma200Result
+from portfolio_dashboard.technicals import MomentumResult, Sma200Result
 from portfolio_dashboard.watchlist_sheet import (
     SHEET_VALUE_LABEL,
     WatchlistItem,
@@ -107,6 +107,7 @@ class WatchlistEntry:
     age_text: str | None = None
     warnings: tuple[DataWarning, ...] = ()
     daily_sma200: Sma200Result = Sma200Result(reason="history_unavailable")
+    momentum_12_1: MomentumResult = MomentumResult(reason="history_unavailable")
 
     def __post_init__(self) -> None:
         if not isinstance(self.item, WatchlistItem):
@@ -216,6 +217,7 @@ def sheet_entry(
         None if reason == UNVERIFIED_MAPPING else reason,
         warnings=item.warnings,
         daily_sma200=Sma200Result(reason=reason),
+        momentum_12_1=MomentumResult(reason=reason),
     )
 
 
