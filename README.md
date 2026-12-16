@@ -107,6 +107,15 @@ Kursentwicklungen gelten in Handelswährung, ohne Umrechnung nach EUR; Hang Seng
 notiert in HKD, Nikkei 225 in JPY.
 Die Indexzusammensetzung wird im Sheet gepflegt, nicht automatisch ausgetauscht.
 
+## Handbuch
+
+Die Ansicht **Handbuch** steht neben allen anderen Ansichten, auch in der Demo. Sie
+erklärt jedes Analysewerkzeug mit Definition, Formel und Umsetzung in Python samt
+Datei und Zeile; Quelle ist [`handbook.md`](src/portfolio_dashboard/handbook.md).
+Neben komplexen Kennzahlen öffnet ein kleines ⓘ Definition und Kernformel und springt
+zum passenden Abschnitt, „Zurück“ führt in die vorherige Ansicht. Details:
+[Handbuch](docs/HANDBOOK.md).
+
 ## Methodik
 
 ### 1. Bewertung in EUR
@@ -259,4 +268,4 @@ uv run --locked pytest
 - Datenvertrag: [Importschema](docs/DATA_SOURCE.md), [Fachmodelle](docs/DOMAIN_MODELS.md), [Sheet-Parser](docs/SHEET_PARSER.md), [Sheets-Adapter](docs/SHEETS_ADAPTER.md), [Instrumentzuordnung](docs/INSTRUMENT_MAPPING.md)
 - Marktdaten und Rechenregeln: [Marktdaten](docs/MARKET_DATA.md), [EUR-Bewertung](docs/EUR_VALUATION.md), [Kursperioden](docs/PRICE_PERIODS.md), [Technische Kennzahlen](docs/TECHNICALS.md), [Persönliche Rendite](docs/PERSONAL_RETURNS.md), [Regressionen](docs/DOMAIN_REGRESSIONS.md)
 - Innerer Wert: [Fundamentaldaten](docs/FUNDAMENTAL_MODELS.md), [Feldvertrag](docs/INTRINSIC_VALUE.md), [Abdeckung](docs/FUNDAMENTALS_COVERAGE.md), [Adapter und Normalisierung](docs/FUNDAMENTALS_PROVIDER.md), [Cache und Ladepfad](docs/FUNDAMENTALS_CACHE.md), [DCF-Rechner](docs/DCF_CALCULATION.md), [Kursvergleich](docs/PRICE_COMPARISON.md), [private Szenarien](docs/PRIVATE_SCENARIOS.md)
-- Oberfläche und Betrieb: [Treemap](docs/TREEMAP.md), [Watchlist-Ansicht](docs/WATCHLIST_VIEW.md), [Bewertungsübersicht „Innerer Wert“](docs/VALUATION_OVERVIEW.md), [Detail- und Annahmenansicht](docs/VALUATION_DETAIL.md), [Watchlist-Kurse](docs/WATCHLIST_QUOTES.md), [Mobile Bedienung](docs/MOBILE_ACCESSIBILITY.md), [Container](docs/CONTAINER.md), [Streamlit Community Cloud](docs/COMMUNITY_CLOUD.md)
+- Oberfläche und Betrieb: [Handbuch und ⓘ-Hinweise](docs/HANDBOOK.md), [Treemap](docs/TREEMAP.md), [Watchlist-Ansicht](docs/WATCHLIST_VIEW.md), [Bewertungsübersicht „Innerer Wert“](docs/VALUATION_OVERVIEW.md), [Detail- und Annahmenansicht](docs/VALUATION_DETAIL.md), [Watchlist-Kurse](docs/WATCHLIST_QUOTES.md), [Mobile Bedienung](docs/MOBILE_ACCESSIBILITY.md), [Container](docs/CONTAINER.md), [Streamlit Community Cloud](docs/COMMUNITY_CLOUD.md)

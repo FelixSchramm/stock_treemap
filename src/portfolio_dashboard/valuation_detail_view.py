@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 import pandas as pd
 import streamlit as st
 
+from portfolio_dashboard import handbook_view
 from portfolio_dashboard import valuation_detail as vd
 from portfolio_dashboard.fundamentals_loader import FundamentalsEntry
 from portfolio_dashboard.intrinsic_models import Scenario
@@ -109,8 +110,12 @@ def clear_drafts() -> None:
         st.session_state.pop(key, None)
 
 
-def _retain_drafts() -> None:
-    """Streamlit drops widgets that are not drawn; keep the other scenarios' input."""
+def retain_drafts() -> None:
+    """Streamlit drops widgets that are not drawn; keep the unsaved input.
+
+    Covers the other scenarios of the open detail view and runs of other views,
+    such as the Handbuch reached through a hint, so «Zurück» finds the input.
+    """
     for key in list(st.session_state):
         if isinstance(key, str) and key.startswith(DRAFT_PREFIXES):
             st.session_state[key] = st.session_state[key]
@@ -717,7 +722,8 @@ def _render_calculation(
     from portfolio_dashboard.dcf import calculate_scenario
 
     currency = doc.originals.currency
-    st.subheader("Rechenweg")
+    with handbook_view.hinted("dcf", "zielpreis", key="detail-calculation"):
+        st.subheader("Rechenweg", width="content")
     if draft is not None:
         assumptions = draft
         basis = _calculation_basis(draft, unsaved)
@@ -785,7 +791,8 @@ def _render_calculation(
 
 
 def _render_sensitivity(doc: ScenarioDocument, assumptions) -> None:
-    st.subheader("Sensitivität: WACC und Wachstum")
+    with handbook_view.hinted("szenarien", key="detail-sensitivity"):
+        st.subheader("Sensitivität: WACC und Wachstum", width="content")
     st.caption(
         "Wert je Aktie bei abweichendem WACC (Zeilen) und Wachstum g (Spalten) um die Werte des "
         "Szenarios (● = das Szenario selbst). Jede Zelle wird einschließlich der nötigen Reinvestition "
@@ -865,7 +872,7 @@ def _render_adopt(ctx: DetailContext, doc: ScenarioDocument) -> None:
 
 def render_detail(ctx: DetailContext) -> None:
     """Draw the detail view of one security (the overview run supplies all inputs)."""
-    _retain_drafts()
+    retain_drafts()
     row = ctx.row
     if st.button("Zurück zur Übersicht", key=BACK_KEY):
         clear_drafts()

@@ -102,7 +102,8 @@ def expander_labels(app):
 
 
 def details_text(app):
-    return next(m.value for m in app.markdown if m.value.startswith("**"))
+    details = next(e for e in app.expander if e.label.startswith("Watchlist-Details ohne Hover"))
+    return details.markdown[0].value
 
 
 @pytest.fixture
@@ -216,7 +217,9 @@ def test_demo_starts_on_the_depot_course_view_and_offers_the_watchlist(offline_d
     app = new_app().run()
     assert not app.exception
     assert app.radio(key=AREA_RADIO_KEY).label == "Ansicht"
-    assert app.radio(key=AREA_RADIO_KEY).options == ["Depot", "Watchlist", "Analyse", "Innerer Wert", "Indizes"]
+    assert app.radio(key=AREA_RADIO_KEY).options == [
+        "Depot", "Watchlist", "Analyse", "Innerer Wert", "Indizes", "Handbuch",
+    ]
     assert app.radio(key=AREA_RADIO_KEY).value == "Depot"
     assert app.subheader[0].value == "Kursentwicklung · Heute"
     assert app.segmented_control(key=PERIOD_RADIO_KEY).value == "Heute"

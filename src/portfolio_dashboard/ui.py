@@ -10,7 +10,14 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from portfolio_dashboard import indices_view, start_view, valuation_view, watchlist_view
+from portfolio_dashboard import (
+    handbook_view,
+    indices_view,
+    start_view,
+    valuation_detail_view,
+    valuation_view,
+    watchlist_view,
+)
 from portfolio_dashboard.design import dashboard_css, style_figure
 from portfolio_dashboard.exploration import view as exploration_view
 from portfolio_dashboard.exploration.selection import load_catalog
@@ -150,6 +157,18 @@ def _today() -> date:
     """Local calendar day; replaced in tests."""
     return date.today()
 
+TECHNICAL_SECTIONS = (
+    "trend",
+    "sma200",
+    "momentum",
+    "hoch-52w",
+    "unterstuetzungen",
+    "rsi",
+    "kreuzungen",
+    "boden-kandidat",
+)
+"""Handbook sections behind the technical columns and details of the positions table."""
+
 MOBILE_ACCESSIBILITY_CSS = """
 <style>
 /* Touch targets >= 44px (2.75rem) for iPhone/mobile usability */
@@ -179,6 +198,52 @@ div.stTextInput input:focus-visible,
 details > summary:focus-visible {
     outline: 2px solid #8ab4f8 !important;
     outline-offset: 2px !important;
+}
+/* Handbook hints (docs/HANDBOOK.md): a quiet info icon with a 44px touch target.
+   The label names the hint for screen readers only; the chevron is hidden. */
+[class*="st-key-handbook-hint-"] button[data-testid="stPopoverButton"] {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+    padding: 0 0.25rem;
+    color: rgba(237, 239, 234, 0.45);
+}
+[class*="st-key-handbook-hint-"] button[data-testid="stPopoverButton"]:hover,
+[class*="st-key-handbook-hint-"] button[data-testid="stPopoverButton"]:focus-visible {
+    color: #8EBC91;
+}
+[class*="st-key-handbook-hint-"] button[data-testid="stPopoverButton"]:focus-visible {
+    outline: 2px solid #8ab4f8 !important;
+    outline-offset: 2px !important;
+}
+[class*="st-key-handbook-hint-"] button[data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+/* Only the trailing chevron; if Streamlit moves it, it shows again, the icon never hides */
+[class*="st-key-handbook-hint-"] button[data-testid="stPopoverButton"] > div > div[aria-hidden="true"]:last-child {
+    display: none;
+}
+/* The icon stays next to its text on narrow screens; the text wraps instead */
+div[data-testid="stHorizontalBlock"][class*="st-key-handbook-row-"] {
+    flex-wrap: nowrap;
+}
+div[data-testid="stHorizontalBlock"][class*="st-key-handbook-row-"] > div[data-testid="stElementContainer"] {
+    flex-shrink: 1;
+    min-width: 0;
+}
+/* Long formulas scroll inside their line, never the page */
+.katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-block: 0.25rem;
+}
+/* A jump to a handbook section keeps it below the app header */
+[class*="st-key-handbook-section-"] {
+    scroll-margin-top: 3.75rem;
 }
 /* Responsive wrapping on narrow iPhone viewports */
 @media (max-width: 640px) {
@@ -506,7 +571,8 @@ def render_positions_table(
     :param total_active_count: Total count of active instrument groups before filtering.
     :param filtered: Whether any type or category filter is currently active.
     """
-    st.subheader("Positionsübersicht")
+    with handbook_view.hinted(*TECHNICAL_SECTIONS, key="positions"):
+        st.subheader("Positionsübersicht", width="content")
     weight_note = (
         f"Spalte „{WEIGHT_COLUMN_LABEL}“ bezieht sich auch bei aktiven Filtern "
         "auf den gesamten bewerteten Depotbestand."
@@ -765,7 +831,8 @@ def render_watchlist_table(
     :param total_count: Number of entries before filtering.
     :param filtered: Whether a search, type or category filter is active.
     """
-    st.subheader("Watchlist-Übersicht")
+    with handbook_view.hinted("sma200", "momentum", "hoch-52w", key="watchlist-table"):
+        st.subheader("Watchlist-Übersicht", width="content")
     shown = (
         f"{len(rows)} von {total_count} Einträgen sichtbar"
         if filtered
@@ -886,7 +953,8 @@ def render_watchlist(
     _, period = render_view_controls(watchlist=True)
     if st.session_state[COURSE_PERIOD_KEY] not in COURSE_PERIODS:
         st.caption(WATCHLIST_SINCE_PURCHASE_TEXT)
-    st.subheader(f"Watchlist · {period}")
+    with handbook_view.hinted("kursperioden", key="watchlist-period"):
+        st.subheader(f"Watchlist · {period}", width="content")
     entries = bundle.entries
     notes = watchlist_view.build_status_notes(entries, bundle.snapshot.warnings)
     if not entries:
@@ -1076,9 +1144,20 @@ def render_dashboard(
     areas = (*areas, indices_view.AREA)
     if not demo:  # live public market data; the demo stays fully synthetic
         areas = (*areas, start_view.AREA)
+    areas = (*areas, handbook_view.AREA)
     if st.session_state.get(AREA_KEY) == "Unternehmensanalyse":
         st.session_state[AREA_KEY] = exploration_view.AREA
+    requested = handbook_view.navigate(st.session_state.get(AREA_KEY))
+    if requested in areas:
+        st.session_state[AREA_KEY] = requested
     selected = render_area_control(areas)
+    if selected == handbook_view.AREA:
+        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS
+                    + exploration_view.WIDGET_KEYS)
+        valuation_detail_view.retain_drafts()  # unsaved assumptions survive «Zurück»
+        st.divider()
+        handbook_view.render()
+        return
     if selected == start_view.AREA:
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS)
         st.divider()
@@ -1179,7 +1258,9 @@ def render_dashboard(
         else portfolio_returns(valuation)
     )
 
-    st.subheader(f"{view} · {period}")
+    with handbook_view.hinted("rendite-seit-kauf" if is_personal else "kursperioden",
+                              key="depot-period"):
+        st.subheader(f"{view} · {period}", width="content")
     if demo and is_personal:
         st.info("Rendite seit Kauf: n. v. – die Demo berechnet keine persönliche Rendite.")
     elif demo:
@@ -1222,10 +1303,12 @@ def render_dashboard(
     )
     sma200_results = tuple(row.daily_sma200 for row in table_rows)
     counts = Counter(result.status for result in sma200_results)
-    st.caption(
-        f"{counts[Sma200Status.ABOVE]} von {len(sma200_results) - counts[None]} "
-        f"auswertbaren Positionen über dem SMA200 · {counts[None]} ohne ausreichende Daten"
-    )
+    with handbook_view.hinted("sma200", key="depot-sma200"):
+        st.caption(
+            f"{counts[Sma200Status.ABOVE]} von {len(sma200_results) - counts[None]} "
+            f"auswertbaren Positionen über dem SMA200 · {counts[None]} ohne ausreichende Daten",
+            width="content",
+        )
     render_treemap(
         build_treemap(
             valuation,

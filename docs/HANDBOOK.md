@@ -1,0 +1,83 @@
+# Handbuch der Analysewerkzeuge
+
+Die Ansicht **Handbuch** steht als letzte Ansicht neben Depot, Watchlist, Analyse,
+Innerer Wert, Indizes und Märkte, auch im Demo-Modus. Sie zeigt das ganze Handbuch mit
+Inhaltsverzeichnis: Definitionen, Formeln und die Umsetzung in Python mit Datei und
+Zeile. Quelle ist allein [`src/portfolio_dashboard/handbook.md`](../src/portfolio_dashboard/handbook.md);
+GitHub zeigt dieselbe Datei als Dokument.
+
+## Hinweise mit ⓘ
+
+Neben komplexen Kennzahlen steht ein kleines, gedämpftes ⓘ. Ein Tipp öffnet ein
+Popover mit Definition und Kernformel des passenden Abschnitts und der Schaltfläche
+**Im Handbuch: …**. Sie wechselt in die Ansicht **Handbuch** und springt genau zu diesem
+Abschnitt; dort führt **Zurück zu …** in die vorherige Ansicht. Der Knopf bleibt, solange
+das Handbuch offen ist; wer die Ansicht über **Ansicht** wechselt, braucht ihn nicht mehr.
+Zeitraum, Filter, die Auswahl der Analyse und ungespeicherte Eingaben der Detail- und
+Annahmenansicht bleiben dabei erhalten. Fasst ein ⓘ mehr als zwei Abschnitte
+zusammen, etwa die technischen Spalten der Positionsübersicht, listet es nur die
+Sprünge.
+
+| Ansicht | Stelle | Abschnitte |
+| --- | --- | --- |
+| Depot | Überschrift „Kursentwicklung · …“ bzw. „Meine Entwicklung · Seit Kauf“ | 2.1 bzw. 3.2 |
+| Depot | Zeile „… über dem SMA200“ | 4.2 |
+| Depot | „Positionsübersicht“ | 4.1 bis 4.8 |
+| Watchlist | Überschrift „Watchlist · …“ | 2.1 |
+| Watchlist | „Watchlist-Übersicht“ | 4.2, 4.3, 4.4 |
+| Innerer Wert | Hinweis zur Modellschätzung | 5.1 |
+| Innerer Wert | Zwei Bezugsgrößen und Zielpreis | 5.3, 5.4 |
+| Innerer Wert | „DCF-Sicherheitsabschlag und SMA200-Status“ | 5.5 |
+| Details und Annahmen | „Rechenweg“, „Sensitivität: WACC und Wachstum“ | 5.1 und 5.4, 5.2 |
+| Analyse | Karten 07, 08, 12, 19, 21, 27 | Passagen in 6.2, 6.4, 6.5, 6.6 |
+
+Einfache Werte wie Kurse, Märkte und Indizes tragen kein ⓘ; sie stehen im Handbuch
+und sind über die Ansicht erreichbar.
+
+## Regeln für `handbook.md`
+
+- **Anker:** Eine Zeile `<a id="…"></a>` steht direkt vor jeder Überschrift `##`
+  (Kapitel) und `###` (Abschnitt). Vor einem Absatz mit fettem Anfang wie
+  `**Reverse DCF.**` macht sie diesen Absatz zur Passage, auf die ein ⓘ zeigen kann.
+  Anker sind klein geschrieben, ohne Umlaute und bleiben stabil.
+- **Kurzfassung im ⓘ:** erster Absatz des Abschnitts ohne fetten Anfang und ohne Links,
+  dazu der erste `$$`-Block. Die Kernformel steht deshalb zuerst.
+- **Codeverweise:** über das Symbol, nie über die Zeile, relativ zum Paket:
+  `[dcf.py](dcf.py#_compute)`, `[dcf.py](dcf.py#_compute.terminal)` (Name in einer
+  Funktion), `[technicals.py](technicals.py#TechnicalSignals.rsi_label)` (Klassenmitglied),
+  `[tests/test_x.py](../../tests/test_x.py#test_y)`. Die App sucht die Zeile beim Anzeigen
+  im laufenden Code (`ast`) und verlinkt sie auf GitHub im Zweig `main`, etwa als
+  `dcf.py:146`. Läuft ein anderer Stand als `main` (lokaler Zweig, älteres Container-Image),
+  kann die Zeile auf GitHub abweichen. Fehlt eine Datei zur Laufzeit, führt der Link auf die
+  Datei ohne Zeile. Links auf andere Dateien behalten ihren Anker, z. B. `../../docs/X.md#abschnitt`.
+- **Codeblöcke** (```) dürfen `#`-Zeilen enthalten; sie gelten nicht als Überschrift.
+- **Bilder** stehen allein in ihrer Zeile, z. B. `![FCFF-DCF](handbook_dcf.svg)`.
+- **Formeln** stehen als `$$`-Block in eigenen Zeilen; im Fließtext stehen Symbole als
+  Unicode (P₀, Ḡ), weil `$` in Streamlit Formelmodus einleitet.
+
+## Neues ⓘ ergänzen
+
+```python
+from portfolio_dashboard import handbook_view
+
+with handbook_view.hinted("rsi", key="eindeutiger-schluessel"):
+    st.subheader("Überschrift", width="content")
+```
+
+`hint(*anker, key=…)` setzt das ⓘ ohne Zeile. Der Schlüssel muss je Seite eindeutig sein.
+
+## Bei Streamlit-Updates
+
+Das unauffällige Aussehen des ⓘ hängt an Streamlits innerem Aufbau (`st-key-*`-Klassen,
+`stPopoverButton`, das Chevron als letztes `div[aria-hidden="true"]` im Knopf, `stMarkdownContainer`). Nach
+einem Update im Browser bei `1440 px` und `390 px` prüfen: ⓘ sichtbar und ohne Chevron,
+Beschriftung nur für Screenreader, ⓘ in derselben Zeile wie der Text.
+
+## Prüfung
+
+[`tests/test_handbook.py`](../tests/test_handbook.py) prüft Zerlegung und Kurzfassung,
+dass jeder Codeverweis, jeder In-Page-Link und jedes Bild auflöst, dass jeder Anker eines
+ⓘ existiert, die Ansicht mit allen Kapiteln und Abschnitten sowie Sprung und Rückweg aus
+Depot, Watchlist, Analyse und der Detail- und Annahmenansicht (ungespeicherte Eingaben
+bleiben erhalten). „Zurück zu …“ bleibt bei weiteren Läufen stehen und entfällt, sobald die
+Ansicht über **Ansicht** gewechselt wird.

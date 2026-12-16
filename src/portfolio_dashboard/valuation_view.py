@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import streamlit as st
 
-from portfolio_dashboard import valuation_detail, valuation_detail_view
+from portfolio_dashboard import handbook_view, valuation_detail, valuation_detail_view
 from portfolio_dashboard.fundamentals_loader import (
     FundamentalsBundle,
     FundamentalsLoader,
@@ -301,7 +301,8 @@ def render_matrix(rows: Sequence[OverviewRow]) -> None:
 
     :param rows: Considered overview rows in the current filter and sort order.
     """
-    st.subheader("DCF-Sicherheitsabschlag und SMA200-Status")
+    with handbook_view.hinted("matrix", key="valuation-matrix"):
+        st.subheader("DCF-Sicherheitsabschlag und SMA200-Status", width="content")
     st.caption(
         "Zeilen: persönlicher Sicherheitsabschlag im DCF-Basisszenario "
         "(erreicht bei Kurs ≤ Zielpreis bzw. Kurs-Abschlag ≥ Vorgabe) · "
@@ -497,7 +498,8 @@ def render_overview(
             return
         close_detail(st.session_state)
         valuation_detail_view.clear_drafts()
-    st.caption(EXPLAIN_TEXT)
+    with handbook_view.hinted("dcf", key="valuation-model"):
+        st.caption(EXPLAIN_TEXT, width="content")
     st.caption(REFRESH_HINT)
     for stamp in stamps:
         st.caption(stamp)
@@ -510,7 +512,8 @@ def render_overview(
         st.info("Weder im Depot noch auf der Watchlist gibt es Einträge.")
         return
     render_kpis(visible)
-    st.caption(MEASURES_TEXT)
+    with handbook_view.hinted("kursvergleich", "zielpreis", key="valuation-measures"):
+        st.caption(MEASURES_TEXT, width="content")
     considered = [r for r in ordered if r.considered]
     render_matrix(considered)
     st.subheader("Bewertungsübersicht")
