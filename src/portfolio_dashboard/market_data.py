@@ -5,6 +5,8 @@ no provider access; the default Ticker is created lazily when a method is called
 Daily bars have session dates, not invented close-of-session timestamps.
 """
 
+import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -105,10 +107,94 @@ class Ticker(Protocol):
     def get_history_metadata(self) -> Mapping: ...
 
 
+# yfinance 1.7.0 keeps the Yahoo cookie in a small database and reads its "A3"
+# entry without a check. A stored cookie without it (seen on 2026-12-15) makes
+# every request fail until the file is removed, so it is checked now and then.
+COOKIE_CHECK_SECONDS = 300
+_cookie_lock = threading.Lock()
+_cookie_checked: float | None = None
+
+
+def drop_broken_yahoo_cookie(cache=None, clock: Callable[[], float] = time.monotonic) -> bool:
+    """Remove a stored Yahoo cookie that yfinance cannot use; checked every 5 minutes.
+
+    yfinance then fetches a fresh cookie on its next request.
+
+    :param cache: Cookie cache with ``lookup`` and ``store``; default yfinance's own.
+    :param clock: Monotonic seconds; replaced in tests.
+    :return: True if a broken cookie was removed.
+    """
+    global _cookie_checked
+    with _cookie_lock:
+        now = clock()
+        if _cookie_checked is not None and now - _cookie_checked < COOKIE_CHECK_SECONDS:
+            return False
+        _cookie_checked = now
+        try:
+            if cache is None:
+                from yfinance import cache as yf_cache
+
+                cache = yf_cache.get_cookie_cache()
+            stored = cache.lookup("curlCffi")
+            if stored is None:
+                return False
+            try:
+                # The same access path as yfinance's _load_cookie_curlCffi.
+                cookies = stored["cookie"]
+                cookies[next(iter(cookies))]["/"]["A3"].expires
+                return False
+            except Exception:
+                cache.store("curlCffi", None)
+                return True
+        except Exception:
+            return False  # never block a price request because of this check
+
+
 def _ticker(symbol: str) -> Ticker:
     import yfinance
 
+    drop_broken_yahoo_cookie()
     return yfinance.Ticker(symbol)
+
+
+class _DailyBars:
+    """Yahoo ticker that tolerates daily rows without a close.
+
+    Yahoo leaves the newest daily bar empty at times (seen for Nikkei 225, Hang
+    Seng, KOSPI, Nifty 50, and on 2026-12-15 for every US stock) while its quote
+    metadata carries the last value of that same session; only then is the newest
+    bar filled from it. Any other row without a close counts as a missing bar
+    (e.g. a quiet ETF day or a newer bar after such an empty one): instead of
+    rejecting the whole history, the price engine's gap rules decide
+    (``MAX_MISSING_SESSIONS``, else NA). Used for every ``YFinanceProvider`` read,
+    so Depot, Watchlist, index views and the start page treat gaps alike.
+    """
+
+    def __init__(self, ticker):
+        """:param ticker: The wrapped yfinance-compatible ticker."""
+        self._ticker = ticker
+
+    def history(self, **kwargs):
+        """:return: The daily frame without rows that still lack a close."""
+        frame = self._ticker.history(**kwargs)
+        if not isinstance(frame, pd.DataFrame) or frame.empty or "Close" not in frame:
+            return frame
+        if pd.isna(frame["Close"].iloc[-1]):
+            metadata = self._ticker.get_history_metadata()
+            price, stamp = metadata.get("regularMarketPrice"), metadata.get("regularMarketTime")
+            last = frame.index[-1]
+            if (
+                isinstance(stamp, datetime) and stamp.tzinfo is not None
+                and isinstance(last, pd.Timestamp) and last.tzinfo is not None
+                and stamp.astimezone(last.tzinfo).date() == last.date()
+            ):
+                frame = frame.copy()
+                frame.loc[last, "Close"] = price
+        return frame.dropna(subset=["Close"])
+
+    def get_history_metadata(self):
+        """:return: The wrapped ticker's history metadata, unchanged."""
+        return self._ticker.get_history_metadata()
 
 
 def _warning(code: str) -> tuple[DataWarning, ...]:
@@ -191,7 +277,7 @@ class YFinanceProvider:
         if mapping.provider != "yfinance":
             raise _Unavailable("unsupported_provider")
         try:
-            ticker = self._ticker_factory(mapping.symbol)
+            ticker = _DailyBars(self._ticker_factory(mapping.symbol))
             frame = ticker.history(
                 interval="1d",
                 prepost=False,

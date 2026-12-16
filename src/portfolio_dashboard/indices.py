@@ -17,7 +17,7 @@ from urllib.parse import quote
 from portfolio_dashboard.config import SourceKind
 from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
 from portfolio_dashboard.local_source import venue_calendars
-from portfolio_dashboard.market_data import YFinanceProvider
+from portfolio_dashboard.market_data import YFinanceProvider, drop_broken_yahoo_cookie
 from portfolio_dashboard.sheet_parser import NumberLocale
 from portfolio_dashboard.sheets_adapter import (
     SheetsConfigurationError,
@@ -190,6 +190,7 @@ def _positive(value) -> Decimal | None:
 def _ticker(symbol):
     import yfinance
 
+    drop_broken_yahoo_cookie()
     return yfinance.Ticker(symbol)
 
 
