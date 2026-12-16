@@ -7,6 +7,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import index_members, start_view
+from portfolio_dashboard.design import DARK, DOWN, UP
 from portfolio_dashboard.economic_calendar import EconomicEvent
 from portfolio_dashboard.indices import DemoIndices
 from portfolio_dashboard.market_overview import ASSETS, GROUPS, MarketQuote
@@ -75,31 +76,28 @@ def test_start_page_shows_login_clock_breadth_treemap_and_tiles(requests):
     assert requests == ["Weltindizes", ASSETS_GROUP]
 
 
-def test_trend_tiles_show_change_and_curve_of_their_own_period(requests):
+def test_trend_tiles_show_the_year_and_every_period_in_one_line(requests):
     app = AppTest.from_function(landing, default_timeout=30).run()
     tiles = app.metric[3:]
     assert len(tiles) == 2 + len(ASSETS)
-    # Default Jahr: quotes_for gives some symbols -1.5 % today, yet no tile shows the day.
+    # Change and curve cover one year: quotes_for gives some symbols -1.5 % today,
+    # which must not color the one-year curve.
     assert [tile.delta for tile in tiles] == ["+10,00 %"] * len(tiles)
     assert {tile.proto.delta_description for tile in tiles} == {"Jahr"}
-    # The curve runs from the year's reference close to the shown value.
     assert all(list(tile.proto.chart_data) == [91.82, 100.0, 101.0] for tile in tiles)
-    assert not any("start-year" in block.value for block in app.markdown)
-    # The treemap's period leaves the tiles alone; their own switch moves them.
+    lines = [block.value for block in app.markdown if 'class="start-periods"' in block.value]
+    assert len(lines) == len(tiles)
+    # DAX: -1.5 % today; quotes_for has no weekly or monthly value.
+    for part in (f'Heute <span style="color:{DOWN}">-1,50 %</span>',
+                 f'Woche <span style="color:{DARK["ink_muted"]}">n. v.</span>',
+                 f'Monat <span style="color:{DARK["ink_muted"]}">n. v.</span>',
+                 f'Jahr <span style="color:{UP}">+10,00 %</span>'):
+        assert part in lines[0]
+    assert f'Heute <span style="color:{UP}">+1,50 %</span>' in lines[1]  # S&P 500
+    # No switch of its own; the treemap's period leaves the tiles alone.
+    assert len(app.segmented_control) == 2
     app.segmented_control(key=start_view.PERIOD_KEY).set_value("Woche").run()
-    assert [tile.delta for tile in app.metric[3:]] == ["+10,00 %"] * len(tiles)
-    assert app.segmented_control(key=start_view.TREND_KEY).options == ["Heute", "Woche", "Monat", "Jahr"]
-    # Heute: the daily change as before, but no curve, since daily closes cannot draw a day.
-    app.segmented_control(key=start_view.TREND_KEY).set_value("Heute").run()
-    tiles = app.metric[3:]
-    assert [tile.delta for tile in tiles] == ["-1,50 %", "+1,50 %", "-1,50 %", "+1,50 %", "+1,50 %", "+1,50 %"]
-    assert {tile.proto.delta_description for tile in tiles} == {"Heute"}
-    assert not any(tile.proto.chart_data for tile in tiles)
-    app.segmented_control(key=start_view.TREND_KEY).set_value("Woche").run()
-    tiles = app.metric[3:]
-    assert not app.exception and len(tiles) == 2 + len(ASSETS)
-    # No weekly change in quotes_for: neither an invented change nor a curve.
-    assert not any(tile.delta for tile in tiles) and not any(tile.proto.chart_data for tile in tiles)
+    assert not app.exception and [tile.delta for tile in app.metric[3:]] == ["+10,00 %"] * len(tiles)
 
 
 def test_events_show_below_the_clock_with_next_rate_decisions(requests):
@@ -144,7 +142,13 @@ def test_curve_runs_from_the_reference_close_to_the_shown_value():
     assert curve == [90.0, 95.0, 99.0]
     assert (curve[-1] - curve[0]) / curve[0] * 100 == pytest.approx(float(quote.percent("Woche")))
     assert start_view._period_curve(quote, "Monat") is None  # no change, no curve
-    assert start_view._period_curve(quote, "Heute") is None  # no intraday closes
+
+
+def test_release_without_a_time_shows_only_its_day():
+    event = EconomicEvent("us_ism_mfg", datetime(2027, 1, 4, tzinfo=UTC), period="Dec",
+                          tentative=True, time_known=False)
+    html = start_view._event_html(event, datetime(2026, 12, 15, 10, 0, tzinfo=UTC))
+    assert "Mo 04.01. · in 20 Tagen" in html and "01:00" not in html and "Termin vorläufig" in html
 
 
 def test_sector_view_and_period_switch_reuse_the_shared_loader(requests):

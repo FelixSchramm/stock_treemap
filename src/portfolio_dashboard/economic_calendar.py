@@ -17,7 +17,7 @@ result, so the page falls back to the fixed list.
 import csv
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import cache
 from pathlib import Path
@@ -103,6 +103,7 @@ class EconomicEvent:
     actual: Decimal | None = None
     period: str | None = None
     tentative: bool = False
+    time_known: bool = True  # False: Yahoo gives only the day (00:00 UTC)
 
     @property
     def kind(self) -> EventType:
@@ -180,16 +181,35 @@ def load_yahoo_events(start: date, end: date, *, fetch: Callable | None = None) 
                     if key is None or stamp is None or getattr(stamp, "tzinfo", None) is None:
                         continue
                     period = row.get("For")
+                    when = stamp.to_pydatetime() if hasattr(stamp, "to_pydatetime") else stamp
                     events.append(EconomicEvent(
-                        key, stamp.to_pydatetime() if hasattr(stamp, "to_pydatetime") else stamp,
-                        _decimal(row.get("Last")), _decimal(row.get("Actual")),
+                        key, when, _decimal(row.get("Last")), _decimal(row.get("Actual")),
                         str(period) if isinstance(period, str) and period not in ("", "N/A") else None,
+                        time_known=when.astimezone(UTC).time() != time(0),
                     ))
                 if len(frame) < PAGE_SIZE:
                     break
     except Exception:
         return ()
-    return tuple(events)
+    return _one_per_period(events)
+
+
+def _one_per_period(events: list[EconomicEvent]) -> tuple[EconomicEvent, ...]:
+    """Keep one release per series and reporting period.
+
+    Yahoo lists a release whose date is not fixed yet on every day of a window
+    (Dec 2026: ISM Manufacturing for Dec on eight days in a row, each at 00:00 UTC).
+    The earliest day stays, marked tentative. Releases without a period stay as given.
+
+    :param events: Yahoo events in provider order.
+    :return: Events in order of first appearance.
+    """
+    groups: dict[tuple, list[EconomicEvent]] = {}
+    for event in events:
+        groups.setdefault((event.key, event.period or event.when), []).append(event)
+    return tuple(group[0] if len(group) == 1
+                 else replace(min(group, key=lambda event: event.when), tentative=True)
+                 for group in groups.values())
 
 
 def _day(event: EconomicEvent) -> tuple[str, date]:
@@ -209,7 +229,8 @@ def merge_events(fixed: Iterable[EconomicEvent], yahoo: Iterable[EconomicEvent])
     for event in fixed:
         found = merged.get(_day(event))
         merged[_day(event)] = (
-            replace(found, when=event.when, tentative=event.tentative) if found else event
+            replace(found, when=event.when, tentative=event.tentative, time_known=event.time_known)
+            if found else event
         )
     return tuple(sorted(merged.values(), key=lambda event: (event.when, event.key)))
 

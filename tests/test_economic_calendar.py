@@ -46,6 +46,17 @@ def test_yahoo_rows_are_filtered_to_tracked_series_and_mapped():
     assert events[2].kind.region == "EU"
 
 
+def test_a_release_listed_on_every_day_of_its_window_shows_once_as_tentative():
+    # Yahoo, Dec 2026: ISM Manufacturing for Dec on eight days in a row, each at 00:00 UTC.
+    rows = [("ISM Manufacturing PMI", "US", f"2027-01-{day:02d} 00:00:00+00:00", "Dec", float("nan"), 55.4)
+            for day in range(4, 12)]
+    rows.append(("ISM Manufacturing PMI", "US", "2027-02-01 15:00:00+00:00", "Jan", float("nan"), 55.4))
+    events = calendar.load_yahoo_events(date(2026, 12, 8), date(2027, 2, 13),
+                                        fetch=lambda start, end, offset: frame(rows) if offset == 0 else None)
+    assert [(event.when.date(), event.period, event.tentative, event.time_known) for event in events] == [
+        (date(2027, 1, 4), "Dec", True, False), (date(2027, 2, 1), "Jan", False, True)]
+
+
 def test_paging_stops_at_a_short_page():
     offsets = []
 
