@@ -289,11 +289,13 @@ def test_same_value_in_a_later_filing_is_no_restatement():
 
 def test_conflicting_values_in_one_filing_are_invalid():
     result = normalized(OperatingIncomeLoss=[
-        fact(100, "2026-01-25"), fact(101, "2026-01-25"),
+        fact(99, "2025-01-26", filed="2025-02-26", accn=OLD_ACCN, fy=2025),
+        fact(100, "2025-01-26"), fact(101, "2025-01-26"), fact(130, "2026-01-25"),
     ])
-    ebit = observed(result, FundamentalField.EBIT, "2026-01-25")
+    ebit = observed(result, FundamentalField.EBIT, "2025-01-26")
     assert ebit.status is ValueStatus.INVALID and ebit.value is None
     assert "edgar_conflicting_values" in result.notes
+    assert result.restatements == ()  # No single new value to compare with.
 
 
 def test_fact_filed_after_retrieval_is_left_out():

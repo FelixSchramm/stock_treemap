@@ -253,6 +253,11 @@ class EdgarClient:
         return EdgarFetch(self._clock(), cik=cik, facts=facts, status=status)
 
     def _get(self, url: str) -> tuple[object, str | None]:
+        """One throttled request.
+
+        :param url: fixed SEC endpoint.
+        :return: ``(parsed JSON, None)`` or ``(None, sanitized status)``.
+        """
         self._throttle.wait()
         try:
             raw = self._fetcher(url, {"User-Agent": self._user_agent})
@@ -323,6 +328,7 @@ class EdgarFundamentals:
 
 
 def _published_at(filed: date) -> datetime:
+    """:return: 00:00 UTC of the filing date."""
     return datetime(filed.year, filed.month, filed.day, tzinfo=UTC)
 
 
@@ -440,6 +446,7 @@ def normalize_company_facts(
         raise TypeError("fetch must be EdgarFetch")
 
     def failed(status: str, notes: Sequence[str] = ()) -> EdgarFundamentals:
+        """:return: the status without numbers, notes deduplicated."""
         return EdgarFundamentals(
             fetch.cik, fetch.retrieved_at, status, notes=tuple(dict.fromkeys(notes))
         )
@@ -547,7 +554,8 @@ def normalize_company_facts(
                 provenance,
             )
         )
-        if selection.earlier is not None:
+        # A conflicting newest filing has no single new value to compare with.
+        if selection.earlier is not None and not selection.conflict:
             restatements.append(
                 RestatementHint(
                     field,

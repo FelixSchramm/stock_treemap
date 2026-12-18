@@ -88,7 +88,8 @@ Ein fehlendes Konzept oder Jahr ergibt eine **fehlende** Beobachtung, nie 0.
   Restatement.
 - **Widerspruch in einer Einreichung**: Meldet die gewinnende Einreichung zwei
   verschiedene Werte für dieselbe Periode, ist die Beobachtung ungültig (Notiz
-  `edgar_conflicting_values`).
+  `edgar_conflicting_values`); einen Restatement-Hinweis gibt es dann nicht, weil kein
+  eindeutiger neuer Wert vorliegt.
 - **Nach dem Abruf eingereicht**: Ein Faktum, dessen Einreichungsdatum nach dem
   Abrufzeitpunkt liegt (nach Börsenschluss angenommene Einreichungen tragen den
   nächsten Geschäftstag), bleibt bis zum nächsten Abruf außen vor (Notiz
