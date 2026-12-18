@@ -487,6 +487,24 @@ def test_terminal_value_dominance_is_flagged_from_75_percent():
     assert result_set.get(Scenario.OPTIMISTIC).terminal_value_dominant  # 80.58 %
 
 
+def test_result_references_the_selected_report_provider():
+    """Saved DCF evidence identifies the provider of the actual observations."""
+    report = base_report()
+    original = report.identity.source
+    alternate = replace(original, provider="sec-edgar")
+    report = replace(
+        report,
+        report_source=alternate,
+        observations=tuple(
+            replace(o, provenance=replace(o.provenance, source=alternate))
+            for o in report.observations
+        ),
+    )
+    result = calculate_scenario(report, doc_plan(report, Scenario.BASE)).result
+    assert "provider:sec-edgar" in result.source_references
+    assert f"provider:{original.provider}" not in result.source_references
+
+
 def test_result_carries_versions_evidence_steps_and_model_limitations():
     report = base_report()
     assumptions = doc_plan(report, Scenario.BASE)
