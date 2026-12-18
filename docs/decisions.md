@@ -33,3 +33,6 @@
 - #151 – Fundamental › Meldungen zeigt je SEC-Einreichung eine Zeile, bei kritischen 8-K mit den kritischen Meldeanlässen in der Bezeichnung und allen Item-Nummern in der Tabelle. Das Fenster reicht vom UTC-Datum des Snapshots bis einschließlich 365 Tage davor. Der Prozess hält bis zu 50 Treffer pro Abruf im Tagescache.
 - #215 – Auf dem Pi wurde der Produktions-AppTest aus `test_config.py` im vollständigen Testlauf geprüft. Beim Einzelaufruf wurde auch auf dem Basisbranch ein Timeout beobachtet.
 - #151 – SEC-Meldungen erscheinen nur für US-Listings, die nicht als ADR gekennzeichnet sind. Bestätigte ADRs zeigen „Noch nicht angebunden“ (`edgar_adr_unsupported`), weil die Tabelle 20-F und 6-K nicht führt (Nicht-Ziel des Epics).
+- #152 – `investment_phase_reason` steht im Codec nur bei gesetzter Investitionsphase (wie `report_source`); `CODEC_VERSION` bleibt 1, ältere Annahmen lesen sich als „aus“.
+- #152 – Mit einem Historienjahr EBIT ≤ 0 greift die Investitionsphase nicht; dann bleibt neben `historical_ebit_not_positive` auch `historical_fcff_not_positive` stehen.
+- #152 – Reverse DCF bei FCF ≤ 0 zeigt je Eigenkapitalrendite 8–12 % den implizierten FCF in Jahr 3 (Mrd., Balken); die Übersicht beschriftet die Modellgrenze `investment_phase_negative_history` ebenfalls.

@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 152
-current_pr: null
+current_pr: 262
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
@@ -14,11 +14,11 @@ issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 1
 
 ## In progress
 
-- None.
+- #152 is in review as PR #262 (`issue-152-dcf-investment-phase`): DCF investment phase with a required reason, the detail-view checkbox, and the Reverse DCF for FCF <= 0 via `implied_target_fcf`. Ruff and the full suite pass (2,399 tests).
 
 ## Next step
 
-- Implement #152 (DCF investment-phase mode and reverse DCF for negative base cash flow) on a branch off `agents/analysis-tabs`.
+- Review PR #262 against AC1–AC6 of #152. The PR body maps each criterion to its test.
 
 ## Open questions
 
