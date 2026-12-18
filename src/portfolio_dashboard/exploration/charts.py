@@ -4,6 +4,7 @@ No network or Streamlit imports. Missing resources invalidate only their topic.
 """
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -19,23 +20,33 @@ from portfolio_dashboard.design import (
 )
 from portfolio_dashboard.technicals import (
     INSUFFICIENT_HISTORY,
+    RSI_OVERBOUGHT,
+    RSI_OVERSOLD,
+    RSI_PERIOD,
     CrossSignal,
     TechnicalSignals,
+    rsi,
     technical_signals,
 )
 from portfolio_dashboard.treemap import (
     _TECH_REASON_LABELS,
+    _german,
     format_percent,
     format_price,
+    format_rsi,
 )
 
 from .calculations import (
+    decimal_closes,
     dividend_yield,
     drawdown,
     equity_value,
     implied_growth,
+    macd_frame,
     monthly_returns,
+    relative_strength,
     roic,
+    rsi_series,
     support_band_bounds,
     trailing_four,
     trend_moving_averages,
@@ -53,6 +64,7 @@ TAB_GROUPS = {
     TECHNIK_AREA: {
         SIGNAL_AREA: (),
         "Trend & Marken": (30,),
+        "Momentum": (31, 32, 33),
         "Volumen": (4,),
         "Rendite & Risiko": (1, 5, 6, 7, 8, 13),
     },
@@ -100,6 +112,9 @@ TITLES = {
     28: "Geschäftsmodell und Segmente",
     29: "Cashflow-Überleitung",
     30: "Trend und Unterstützungen",
+    31: "RSI (14)",
+    32: "MACD (12/26/9)",
+    33: "Relative Stärke zum S&P 500",
 }
 CF = ["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"]
 CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
@@ -363,6 +378,261 @@ def _build_trend_and_supports(
     )
 
 
+def _num(value: float, places: int = 2) -> str:
+    """Format a float in German notation for a takeaway sentence.
+
+    :param value: finite number
+    :param places: decimal places
+    :return: text such as "1.234,57"
+    """
+    return _german(Decimal(str(float(value))), places)
+
+
+def _trading_closes(bundle: dict, label: str) -> tuple[pd.Series, tuple[Decimal, ...]]:
+    """Return the cleaned split-adjusted close of the selected listing.
+
+    :param bundle: analysis bundle of the selected company
+    :param label: German name of the indicator for the error text
+    :return: ``(clean_series, decimal_values)`` as in ``decimal_closes``
+    """
+    clean, decimals = decimal_closes(bundle["prices"][bundle["symbol"]]["Close"])
+    if not decimals or decimals[-1] <= 0:
+        raise AnalysisUnavailable(f"Keine gültigen Schlusskurse für {label}.")
+    return clean, decimals
+
+
+def _build_rsi(analysis: Analysis, bundle: dict, months: int) -> None:
+    """Populate the RSI theme (31): Wilder RSI with bands at 30 and 70.
+
+    :param analysis: target ``Analysis`` container
+    :param bundle: analysis bundle of the selected company
+    :param months: visible window in months from the control bar
+    :return: None
+    """
+    clean, decimals = _trading_closes(bundle, "den RSI")
+    if len(decimals) <= RSI_PERIOD:
+        raise AnalysisUnavailable(
+            f"n. v. – der RSI ({RSI_PERIOD}) braucht mindestens {RSI_PERIOD + 1} "
+            f"Schlusskurse, geladen sind {len(decimals)}."
+        )
+    full = rsi_series(clean)
+    window = full.loc[full.index[-1] - pd.DateOffset(months=months) :].rename("RSI (14)")
+    window.index.name = "Datum"
+    oversold, overbought = float(RSI_OVERSOLD), float(RSI_OVERBOUGHT)
+    fig = go.Figure()
+    for low, high, color, label, position in (
+        (0, oversold, UP, "überverkauft", "inside bottom right"),
+        (overbought, 100, DOWN, "überkauft", "inside top right"),
+    ):
+        fig.add_hrect(
+            y0=low,
+            y1=high,
+            fillcolor=color,
+            opacity=0.10,
+            line_width=0,
+            layer="below",
+            annotation_text=label,
+            annotation_position=position,
+            annotation_font=dict(size=10, color=DARK["ink_secondary"]),
+        )
+    for level in (oversold, overbought):
+        fig.add_hline(y=level, line=dict(color=DARK["ink_secondary"], width=1, dash="dot"))
+    fig.add_trace(
+        go.Scatter(
+            x=window.index,
+            y=window,
+            mode="lines",
+            name="RSI (14)",
+            line=dict(color=COLORS[1], width=2),
+            connectgaps=False,
+            hovertemplate="%{x|%d.%m.%Y}<br>RSI (14): %{y:,.2f}<extra></extra>",
+        )
+    )
+    fig.update_layout(height=340, hovermode="x unified", yaxis_title="RSI", yaxis_range=[0, 100])
+    style_figure(fig)
+    analysis.panels.append(
+        Panel(f"{bundle['name']} · RSI (14)", window.to_frame(), fig, "RSI")
+    )
+    analysis.takeaway = (
+        f"RSI (14) zuletzt {format_rsi(rsi(decimals))} am {window.index[-1]:%d.%m.%Y}; "
+        f"Marken bei {RSI_OVERSOLD} und {RSI_OVERBOUGHT}."
+    )
+    analysis.note = (
+        "Wilder-RSI aus splitbereinigten Schlusskursen in Handelswährung; Startwert ist "
+        f"das einfache Mittel der ersten {RSI_PERIOD} Veränderungen, danach Wilder-Glättung "
+        "über die gesamte geladene Historie, dann auf den Zeitraum zugeschnitten. "
+        "Unter 30 gilt als überverkauft, über 70 als überkauft; das ist eine Einordnung, "
+        "keine Anlageempfehlung."
+    )
+
+
+def _build_macd(
+    analysis: Analysis, bundle: dict, quote_currency: str | None, months: int
+) -> None:
+    """Populate the MACD theme (32): MACD, signal line, histogram and crossings.
+
+    :param analysis: target ``Analysis`` container
+    :param bundle: analysis bundle of the selected company
+    :param quote_currency: listing trading currency or None
+    :param months: visible window in months from the control bar
+    :return: None
+    """
+    clean, _ = _trading_closes(bundle, "den MACD")
+    if len(clean) < 2:
+        raise AnalysisUnavailable("n. v. – der MACD braucht mindestens zwei Schlusskurse.")
+    full, up_dates, down_dates = macd_frame(clean)
+    window = full.loc[full.index[-1] - pd.DateOffset(months=months) :].copy()
+    window.index.name = "Datum"
+    unit = quote_currency or ""
+    suffix = f" {unit}" if unit else ""
+
+    def hover(name: str) -> str:
+        """Return the hover template of one MACD series."""
+        return f"%{{x|%d.%m.%Y}}<br>{name}: %{{y:,.3f}}{suffix}<extra></extra>"
+
+    fig = go.Figure()
+    histogram = window["Histogramm"]
+    fig.add_trace(
+        go.Bar(
+            x=window.index,
+            y=histogram,
+            name="Histogramm",
+            marker_color=[UP if value >= 0 else DOWN for value in histogram],
+            hovertemplate=hover("Histogramm"),
+        )
+    )
+    for col, color in (("MACD", COLORS[1]), ("Signal", COLORS[6])):
+        fig.add_trace(
+            go.Scatter(
+                x=window.index,
+                y=window[col],
+                mode="lines",
+                name=col,
+                line=dict(color=color, width=1.5),
+                hovertemplate=hover(col),
+            )
+        )
+    crossings = []
+    for cross_dates, marker_symbol, color, direction in (
+        (up_dates, "triangle-up", UP, "aufwärts"),
+        (down_dates, "triangle-down", DOWN, "abwärts"),
+    ):
+        visible = window.index.intersection(cross_dates)
+        crossings += [(stamp, direction) for stamp in visible]
+        if visible.empty:
+            continue
+        label = f"MACD kreuzt Signal {direction}"
+        fig.add_trace(
+            go.Scatter(
+                x=visible,
+                y=window.loc[visible, "MACD"],
+                mode="markers",
+                name=label,
+                marker=dict(symbol=marker_symbol, color=color, size=11),
+                hovertemplate=f"{label}<br>%{{x|%d.%m.%Y}}<br>MACD: %{{y:,.3f}}{suffix}<extra></extra>",
+            )
+        )
+    fig.update_layout(height=340, hovermode="x unified", yaxis_title=unit)
+    style_figure(fig)
+    analysis.panels.append(
+        Panel(f"{bundle['name']} · MACD, Signallinie und Histogramm", window, fig, unit)
+    )
+    last = window.iloc[-1]
+    relation = (
+        "über" if last["Histogramm"] > 0 else "unter" if last["Histogramm"] < 0 else "auf"
+    )
+    if crossings:
+        stamp, direction = max(crossings)
+        crossing = f"letzte Kreuzung {direction} am {stamp:%d.%m.%Y}"
+    else:
+        crossing = "keine Kreuzung im gezeigten Zeitraum"
+    analysis.takeaway = (
+        f"MACD zuletzt {_num(last['MACD'], 3)}{suffix} {relation} der Signallinie "
+        f"{_num(last['Signal'], 3)}{suffix} ({window.index[-1]:%d.%m.%Y}); {crossing}."
+    )
+    analysis.note = (
+        "MACD = EMA12 − EMA26 der splitbereinigten Schlusskurse in Handelswährung, "
+        "Signallinie = EMA9 des MACD, Histogramm = MACD − Signallinie. Die EMAs starten "
+        "beim ersten Schlusskurs der geladenen Historie (rund 35 Handelstage Einschwingphase) "
+        "und werden dann auf den Zeitraum zugeschnitten. Marker zeigen, wo der MACD die "
+        "Signallinie kreuzt; das ist ein Hinweis auf wechselnde Dynamik, keine Anlageempfehlung."
+    )
+
+
+def _build_relative_strength(
+    analysis: Analysis, bundle: dict, currency: str, total: bool, months: int
+) -> None:
+    """Populate the relative-strength theme (33) against the S&P 500.
+
+    :param analysis: target ``Analysis`` container
+    :param bundle: analysis bundle of the selected company
+    :param currency: comparison currency from the control bar
+    :param total: True for the total-return approximation (SPY), else price return (^GSPC)
+    :param months: visible window in months from the control bar
+    :return: None
+    """
+    symbol, benchmark = bundle["symbol"], "SPY" if total else "^GSPC"
+    if benchmark not in bundle["prices"] or benchmark not in bundle["currencies"]:
+        raise AnalysisUnavailable(
+            f"n. v. – die Benchmark-Reihe {benchmark} (S&P 500) fehlt in den geladenen "
+            "Kursen; ohne sie ist die Relative Stärke nicht berechenbar."
+        )
+    pair = prices(bundle, (symbol, benchmark), currency, total).dropna()
+    if len(pair) < 2:
+        raise AnalysisUnavailable("Keine gemeinsamen Handelstage mit dem Benchmark.")
+    frame = relative_strength(pair[symbol], pair[benchmark], months)
+    if len(frame) < 2:
+        raise AnalysisUnavailable("Zu wenige Kurse im Vergleichszeitraum.")
+    frame.index.name = "Datum"
+    start, end = frame.index[0], frame.index[-1]
+    fig = go.Figure()
+    fig.add_hline(y=100, line=dict(color=DARK["ink_secondary"], width=1, dash="dot"))
+    for col, color, width in (("Relative Stärke", COLORS[1], 2), ("SMA50", COLORS[6], 1.5)):
+        if frame[col].dropna().empty:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=frame.index,
+                y=frame[col],
+                mode="lines",
+                name=col,
+                line=dict(color=color, width=width),
+                connectgaps=False,
+                hovertemplate=f"%{{x|%d.%m.%Y}}<br>{col}: %{{y:,.2f}}<extra></extra>",
+            )
+        )
+    fig.update_layout(height=340, hovermode="x unified", yaxis_title="Start = 100")
+    style_figure(fig)
+    analysis.panels.append(
+        Panel(
+            f"{bundle['name']} gegenüber dem S&P 500", frame, fig, "Start = 100"
+        )
+    )
+    last = frame.iloc[-1]
+    if pd.isna(last["SMA50"]):
+        average = "SMA50 n. v. – weniger als 50 gemeinsame Handelstage"
+    else:
+        average = "über ihrem SMA50" if last["Relative Stärke"] > last["SMA50"] else "nicht über ihrem SMA50"
+    edge = format_percent(Decimal(str(round(float(last["Relative Stärke"]) - 100, 2))))
+    analysis.takeaway = (
+        f"Relative Stärke zuletzt {_num(last['Relative Stärke'])} (Start = 100): "
+        f"{edge} gegenüber dem S&P 500 seit {start:%d.%m.%Y}; {average}."
+    )
+    kind = (
+        "Gesamtrendite-Näherung aus bereinigten Kursen mit SPY"
+        if total
+        else "Kursrendite ohne Dividenden mit ^GSPC"
+    )
+    analysis.note = (
+        f"{currency} · {kind} · {start:%d.%m.%Y}–{end:%d.%m.%Y}. "
+        "RS = 100 × (Kurs / Startkurs) / (Benchmark / Startbenchmark); über 100 hat die "
+        "Aktie den S&P 500 seit dem Start übertroffen. Der SMA50 läuft über die gesamte "
+        "gemeinsame Historie und ist mit demselben Faktor auf Start = 100 umgerechnet. "
+        "SPY ist eine investierbare Index-Näherung mit Fondskosten und Tracking-Abweichung. "
+        "FX nur aus vorherigen Beobachtungen bis 7 Tage. Keine Anlageempfehlung."
+    )
+
+
 def build(number, bundle, currency="EUR", total=True, months=12):
     a = Analysis(TITLES[number])
     symbol, name = bundle["symbol"], bundle["name"]
@@ -373,6 +643,8 @@ def build(number, bundle, currency="EUR", total=True, months=12):
     money = report_currency if number in business_topics else quote_currency
     if number == 11:
         money = "USD"  # Reactions are explicitly compared in USD against SPY.
+    if number == 33:
+        money = None  # The control bar's currency, not the listing's, names the unit.
     if number == 28:
         raise AnalysisUnavailable(
             "Noch nicht angebunden – Segmentumsätze und Segmentergebnisse brauchen eine Geschäftsberichtsquelle; Yahoo stellt keine einheitliche Segmenttabelle bereit."
@@ -1180,6 +1452,12 @@ def build(number, bundle, currency="EUR", total=True, months=12):
         a.note = f"FCF-Basis: GJ {cf.index[-1].year}. Zehn Jahre Wachstum, danach 2,5 %, konstante Aktienzahl. CFO−Capex als vereinfachter Eigenkapital-CF-Proxy, kein FCFF-Modell und keine Owner Earnings. Kein zusätzlicher Nettoschuldenabzug; getrennt von ‚Innerer Wert‘."
     elif number == 30:
         _build_trend_and_supports(a, bundle, quote_currency, months)
+    elif number == 31:
+        _build_rsi(a, bundle, months)
+    elif number == 32:
+        _build_macd(a, bundle, quote_currency, months)
+    elif number == 33:
+        _build_relative_strength(a, bundle, currency, total, months)
     else:
         raise AnalysisUnavailable("Unbekanntes Diagrammthema.")
     for panel in a.panels:
