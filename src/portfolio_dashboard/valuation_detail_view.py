@@ -22,7 +22,7 @@ import streamlit as st
 
 from portfolio_dashboard import handbook_view
 from portfolio_dashboard import valuation_detail as vd
-from portfolio_dashboard.fundamentals_loader import FundamentalsEntry
+from portfolio_dashboard.fundamentals_loader import NOTE_DEFERRED, FundamentalsEntry
 from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.private_store import PrivateStorageError
 from portfolio_dashboard.scenarios import ScenarioConflict, ScenarioDocument
@@ -229,6 +229,36 @@ def _render_summary(ctx: DetailContext) -> None:
         _lines(row.stand_lines)
         if row.notes:
             _lines(f"Hinweis: {n}" for n in row.notes)
+        _render_source_check(ctx.entry)
+
+
+def _render_source_check(entry: FundamentalsEntry | None) -> None:
+    """Show the current reconciliation even when the saved report is older."""
+    if entry is None:
+        return
+    if entry.edgar_status is not None:
+        if entry.edgar_status == NOTE_DEFERRED:
+            st.caption("SEC EDGAR wird beim nächsten Laden erneut berücksichtigt.")
+        else:
+            basis = "yfinance" if entry.report_set is not None else "n. v."
+            st.caption(
+                f"SEC EDGAR nicht verfügbar ({entry.edgar_status}). Datenbasis {basis}."
+            )
+    if entry.report_set is None or entry.report_set.report_source is None:
+        return
+    st.caption("Datenbasis SEC EDGAR. Vergleichswerte von yfinance.")
+    if entry.source_mismatches:
+        st.markdown("**Abweichungen über 1 %**")
+    for mismatch in entry.source_mismatches:
+        unit = vd.unit_hint(mismatch.field, entry.report_set.currency)
+        _lines(
+            (
+                f"{vd.FIELD_NAMES[mismatch.field]} · {vd.period_label(mismatch.period)} · "
+                f"EDGAR {vd.format_money(mismatch.edgar_value)} {unit} · "
+                f"yfinance {vd.format_money(mismatch.yfinance_value)} {unit} · "
+                f"{vd.format_percent(mismatch.deviation)} ({mismatch.code})",
+            )
+        )
 
 
 def _render_open_points(doc: ScenarioDocument, now: datetime) -> None:
@@ -287,7 +317,7 @@ def _render_history(doc: ScenarioDocument) -> None:
     ):
         st.caption(
             "Je Wert: Periode, Quelle und Abruf bzw. die Herkunft der manuellen Ergänzung. "
-            "Veröffentlichungsdaten sind beim Anbieter unbekannt und werden nicht aus dem Abruf geschätzt."
+            "Veröffentlichungsdaten stehen bei den Werten, für die sie vorliegen."
         )
         _lines(sources)
 

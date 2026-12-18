@@ -40,6 +40,7 @@ from portfolio_dashboard.fundamentals import (
     FundamentalField,
     FundamentalObservation,
     FundamentalReportSet,
+    FundamentalSource,
     FundamentalUnit,
     InstantPeriod,
     PeriodKind,
@@ -1106,6 +1107,8 @@ def build_report_set(
     capital_structure: CapitalStructure,
     input_version: str,
     confirmations: OwnerConfirmations = OwnerConfirmations(),
+    *,
+    report_source: FundamentalSource | None = None,
 ) -> FundamentalReportSet | None:
     """Assemble the M8-03 report set, or None when no usable base exists.
 
@@ -1114,6 +1117,8 @@ def build_report_set(
     owner's proof, never from the provider; its date must equal the share count
     date. Manual fields stay missing observations until a ``ManualAdjustment``
     is attached by the caller.
+
+    :param report_source: explicitly selected alternate source of all observations.
     """
     if not isinstance(normalized, NormalizedFundamentals):
         raise TypeError("normalized must be NormalizedFundamentals")
@@ -1149,6 +1154,7 @@ def build_report_set(
         normalized.bridge_date,
         normalized.shares_period,
         qualifications=tuple(dict.fromkeys(qualifications)),
+        report_source=report_source,
     )
 
 

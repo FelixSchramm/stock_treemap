@@ -29,7 +29,7 @@ import json
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from threading import Lock
 
@@ -157,11 +157,13 @@ SOURCE_TOLERANCE = Decimal("0.01")  # Relative, against the larger absolute valu
 STATUS_USER_AGENT_MISSING = "edgar_user_agent_missing"
 STATUS_CIK_NOT_FOUND = "edgar_cik_not_found"
 STATUS_CIK_AMBIGUOUS = "edgar_cik_ambiguous"
+STATUS_AMBIGUOUS_ANNUAL_PERIOD = "edgar_ambiguous_annual_period"
 STATUSES = frozenset(
     {
         STATUS_USER_AGENT_MISSING,
         STATUS_CIK_NOT_FOUND,
         STATUS_CIK_AMBIGUOUS,
+        STATUS_AMBIGUOUS_ANNUAL_PERIOD,
         FAILURE_TIMEOUT,
         FAILURE_ACCESS_RESTRICTED,
         FAILURE_PROVIDER_ERROR,
@@ -231,7 +233,7 @@ def _http_get(url: str, headers: Mapping[str, str]) -> bytes:
     return response.content
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class EdgarFetch:
     """One retrieval: zero-padded CIK and parsed company facts, or a status."""
 
@@ -244,7 +246,12 @@ class EdgarFetch:
         _aware(self.retrieved_at, "retrieved_at")
         if self.status is not None and self.status not in STATUSES:
             raise ValueError("unknown status")
-        if self.cik is not None and (len(self.cik) != 10 or not self.cik.isdigit()):
+        if self.cik is not None and (
+            not isinstance(self.cik, str)
+            or len(self.cik) != 10
+            or not self.cik.isascii()
+            or not self.cik.isdigit()
+        ):
             raise ValueError("cik must have 10 digits")
         if self.status is None and self.cik is None:
             raise ValueError("a successful fetch needs a cik")
@@ -293,16 +300,19 @@ class EdgarClient:
         fetcher: Fetcher = _http_get,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         throttle: RequestThrottle = _PROCESS_THROTTLE,
+        require_access: Callable[[], None] = lambda: None,
     ) -> None:
         """:param user_agent: ``SEC_USER_AGENT`` from the configuration, or None.
         :param fetcher: ``(url, headers) -> bytes``; raises on transport errors.
         :param clock: retrieval time source.
         :param throttle: request spacing, by default shared by the process.
+        :param require_access: host access check run immediately before each request.
         """
         self._user_agent = user_agent.strip() if isinstance(user_agent, str) else ""
         self._fetcher = fetcher
         self._clock = clock
         self._throttle = throttle
+        self._require_access = require_access
 
     def fetch(self, ticker: str) -> EdgarFetch:
         """Retrieve the company facts of one ticker; never raises for SEC answers.
@@ -329,6 +339,7 @@ class EdgarClient:
         :return: ``(parsed JSON, None)`` or ``(None, sanitized status)``.
         """
         self._throttle.wait()
+        self._require_access()
         try:
             raw = self._fetcher(url, {"User-Agent": self._user_agent})
         except Exception as error:
@@ -556,12 +567,15 @@ def _balance_observations(
     source: FundamentalSource,
     retrieved_at: datetime,
     notes: list[str],
+    *,
+    nwc_only: bool = False,
 ) -> list[FundamentalObservation]:
     """Balance-sheet observations of the annual filings at the bridge date.
 
     :param instants: per concept the selected instant facts, keyed ``(end, end)``.
     :param bridge: end of the newest annual period.
     :param notes: receives advisory codes (conflicts, operating leases).
+    :param nwc_only: select only operating NWC for a historical balance date.
     :return: one observation per entry of ``BALANCE_FIELDS``; a required term
         without a fact makes the field missing, a conflict or a negative claim
         or debt makes it invalid.
@@ -570,7 +584,7 @@ def _balance_observations(
     period = InstantPeriod(bridge)
     money = FundamentalUnit(UnitKind.MONEY, Decimal(1), CURRENCY)
     observations = []
-    for field, terms, formula in BALANCE_FIELDS:
+    for field, terms, formula in BALANCE_FIELDS[:1] if nwc_only else BALANCE_FIELDS:
         total = Decimal(0)
         used: list[tuple[str, _Fact]] = []
         absent: Sequence[str] | None = None
@@ -617,7 +631,7 @@ def _balance_observations(
             )
         )
     # Operating leases are never added silently (owner confirms the treatment).
-    if any(
+    if not nwc_only and any(
         key in instants[c] and instants[c][key].newest.value > 0
         for c in OPERATING_LEASE_CONCEPTS
     ):
@@ -678,14 +692,40 @@ def _shares_observation(
     )
 
 
+def _valuation_periods(
+    periods: dict[tuple[date, date], FlowPeriod],
+) -> dict[tuple[date, date], FlowPeriod]:
+    """Select up to three unambiguous consecutive years ending at the latest date."""
+    by_end: dict[date, list[FlowPeriod]] = {}
+    for period in periods.values():
+        by_end.setdefault(period.end, []).append(period)
+    selected = {}
+    end = max(by_end)
+    for _ in range(3):
+        candidates = by_end.get(end, [])
+        if len(candidates) != 1 or any(
+            p.fiscal_label == candidates[0].fiscal_label for p in selected.values()
+        ):
+            break
+        period = candidates[0]
+        selected[period.start, period.end] = period
+        end = period.start - timedelta(days=1)
+    return selected
+
+
 def normalize_company_facts(
-    fetch: EdgarFetch, *, issuer_id: str, consolidation_scope: str
+    fetch: EdgarFetch,
+    *,
+    issuer_id: str,
+    consolidation_scope: str,
+    for_valuation: bool = False,
 ) -> EdgarFundamentals:
     """Annual flow, balance-sheet and share observations; never raises for SEC data.
 
     :param fetch: result of ``EdgarClient.fetch``.
     :param issuer_id: owner-verified issuer the report belongs to.
     :param consolidation_scope: owner-verified consolidation scope.
+    :param for_valuation: select the newest contiguous years and their NWC dates.
     :return: flow observations newest period first, then the balance-sheet and
         share observations at the bridge date, tax-rate suggestions, restatement
         hints and advisory notes; a status and no numbers when unusable.
@@ -744,6 +784,10 @@ def normalize_company_facts(
         key: FlowPeriod(key[0], key[1], PeriodKind.FISCAL_YEAR, label, True)
         for key, label in sorted(labels.items(), key=lambda i: i[0][1], reverse=True)
     }
+    if for_valuation:
+        periods = _valuation_periods(periods)
+        if not periods:
+            return failed(STATUS_AMBIGUOUS_ANNUAL_PERIOD, notes)
     selections = {c: _select(facts) for c, facts in series.items()}
     chosen = []  # (field, period key, concept, fallback, selection or None)
     for key in periods:
@@ -835,6 +879,12 @@ def normalize_company_facts(
     observations += _balance_observations(
         instants, bridge, report, source, fetch.retrieved_at, notes
     )
+    if for_valuation:
+        for start, _ in periods:
+            observations += _balance_observations(
+                instants, start - timedelta(days=1), report, source, fetch.retrieved_at,
+                notes, nwc_only=True,
+            )
     observations.append(
         _shares_observation(cover, bridge, report, source, fetch.retrieved_at, notes)
     )

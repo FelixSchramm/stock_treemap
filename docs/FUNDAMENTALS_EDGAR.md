@@ -1,7 +1,8 @@
 # SEC-EDGAR-Fundamentaldaten: Client, Jahreswerte und Abgleich mit yfinance
 
 [#149](https://github.com/FelixSchramm/stock_treemap/issues/149) und
-[#150](https://github.com/FelixSchramm/stock_treemap/issues/150), Epic
+[#150](https://github.com/FelixSchramm/stock_treemap/issues/150),
+[#215](https://github.com/FelixSchramm/stock_treemap/issues/215), Epic
 [#148](https://github.com/FelixSchramm/stock_treemap/issues/148)
 ([Spezifikation](specs/adhoc-analysis.md)). Für US-Emittenten holt
 [`edgar.py`](../src/portfolio_dashboard/edgar.py) jährliches EBIT, Abschreibungen
@@ -14,8 +15,8 @@ schließt die Lücke, dass yfinance kein Veröffentlichungsdatum liefert
 Die Ergebnisse verwenden dieselben Verträge wie der
 [yfinance-Pfad](FUNDAMENTALS_PROVIDER.md) (`FundamentalObservation`, `Suggestion`).
 
-Noch **nicht** enthalten: Anbindung an Lader, Cache und Detailansicht (#215),
-Meldungen, Quartals-, TTM- und Zwischenbilanzwerte und Emittenten außerhalb der USA.
+Meldungen, Quartals-, TTM- und Zwischenbilanzwerte und Emittenten außerhalb der USA
+liegen außerhalb dieses Ladepfads.
 
 ## Aufbau
 
@@ -24,7 +25,7 @@ Meldungen, Quartals-, TTM- und Zwischenbilanzwerte und Emittenten außerhalb der
 | `EdgarClient(user_agent, fetcher=..., clock=..., throttle=...)` | `fetch(ticker) -> EdgarFetch`: CIK-Suche, danach `companyfacts`; höchstens zwei Abrufe |
 | `find_cik(payload, ticker)` | CIK aus `company_tickers.json`, Ticker ohne Groß-/Kleinschreibung, zehnstellig mit Nullen aufgefüllt (`nvda` → `0001045810`) |
 | `RequestThrottle` | Mindestabstand zwischen zwei Abrufstarts; eine gemeinsame Instanz je Prozess |
-| `normalize_company_facts(fetch, issuer_id=..., consolidation_scope=...)` | rein: Abruf → `EdgarFundamentals` mit Beobachtungen, Vorschlägen, Restatement-Hinweisen und Notizen |
+| `normalize_company_facts(fetch, issuer_id=..., consolidation_scope=...)` | rein: Abruf → `EdgarFundamentals` mit Beobachtungen, Vorschlägen, Restatement-Hinweisen und Notizen. `for_valuation=True` wählt die Perioden und NWC-Stichtage des Berichtssatzes. |
 | `reconcile_sources(edgar, yfinance)` | rein: `EdgarFundamentals` und yfinance-`NormalizedFundamentals` → `SourceMismatch` je Feld und Periode über der Toleranz (siehe „Abgleich mit yfinance“) |
 
 Abrufer (`fetcher(url, headers) -> bytes`), Uhr und Drossel sind injizierbar wie bei
@@ -44,8 +45,8 @@ JSON. Der Standardabrufer nutzt `requests` mit 30 s Zeitlimit.
 - Höchstens zehn Abrufe pro Sekunde: Zwischen zwei Abrufstarts liegen mindestens
   0,1 s. Die Drossel gilt je Prozess für alle Clients; eine Abstimmung zwischen
   Prozessen gibt es nicht.
-- Der in der Spezifikation geforderte Tages-Cache kommt mit der Anbindung (#215);
-  bis dahin ruft jeder `fetch` die Tickerliste und die Company Facts neu ab.
+- Der geschützte Lader verwendet die Antwort je UTC-Tag erneut. Bei einem neuen
+  Versuch lädt der Client die Tickerliste und Company Facts.
 
 ## Status
 
@@ -57,6 +58,7 @@ einer dieser Codes. Es erscheinen nie Ausnahmetexte, URLs oder Rohantworten.
 | `edgar_user_agent_missing` | kein `SEC_USER_AGENT`, kein Abruf |
 | `edgar_cik_not_found` | Ticker nicht in der SEC-Tickerliste; kein `companyfacts`-Abruf |
 | `edgar_cik_ambiguous` | ein Ticker mit mehreren CIKs; es wird nicht geraten |
+| `edgar_ambiguous_annual_period` | mehrere Perioden mit unterschiedlichem Beginn am jüngsten Jahresende |
 | `timeout`, `access_restricted`, `provider_error` | Transportfehler wie beim yfinance-Pfad (401/403/429 = `access_restricted`) |
 | `empty` | HTTP 404 (keine XBRL-Daten), keine `us-gaap`-Fakten oder kein einziges Jahresfaktum |
 | `unexpected_schema` | kein JSON oder unerwartete Struktur (Tickerliste, `facts`, `dei`, Konzept ohne `units`-Liste) |
@@ -147,9 +149,34 @@ Konzepte mit Accession (`us-gaap:A@accn+us-gaap:B@accn`), `published_at` ist das
   deshalb vom letzten Periodenende derselben Einreichung in ganzen Jahren zurück. So
   bleibt die Zählweise des Unternehmens erhalten: Ein Händlerjahr bis 31.01.2026 mit
   `fy` 2025 heißt `FY2025`, ein Jahr bis 25.01.2026 mit `fy` 2026 heißt `FY2026`.
-- Es werden **alle** gefundenen Jahre ausgegeben, neueste zuerst. Welche
-  zusammenhängende Jahreskette in einen Report-Satz geht, entscheidet die Anbindung
-  (#215). Bilanzgrößen und Aktienzahl gibt es nur für den Bilanzstichtag, nicht je Jahr.
+- Der Standardaufruf gibt alle gefundenen Jahre aus, neueste zuerst. Für die
+  Bewertung beginnt die Auswahl beim neuesten Jahresende und geht über bis zu
+  drei eindeutige, unmittelbar aufeinanderfolgende Geschäftsjahre zurück. Eine
+  Lücke oder ein mehrdeutiges Vorjahr beendet die Kette. Für diese Kette wird auch
+  das NWC zu jedem benötigten Anfangs- und Endstichtag aus den SEC-Bilanzfakten
+  gelesen. Fehlende NWC-Terme ergeben fehlende Beobachtungen. Die Kapitalbrücke
+  verwendet weiterhin den jüngsten Bilanzstichtag.
+
+## Auswahl im Fundamentaldaten-Lader
+
+- Für die US-Börsen aus dem Handelskalender (`NMS`, `NGM`, `NCM`, `NYQ`, `ASE`,
+  `PCX`) nutzt der Lader das vom Besitzer verifizierte Listing-Symbol für die
+  SEC-Suche. Für yfinance gilt weiterhin das zugeordnete Abschlusssymbol.
+  [Cache und Zugriffskontrolle](FUNDAMENTALS_CACHE.md)
+- Ein verwendbarer SEC-Satz braucht USD als erwartete Berichtswährung, ein
+  passendes jüngstes Geschäftsjahresende (Toleranz wie bei yfinance) und eine
+  gültige datierte Aktienzahl. Bei einem Widerspruch bzw. fehlender Aktienzahl
+  erscheinen `edgar_currency_mismatch`, `edgar_fiscal_year_end_mismatch` oder
+  `edgar_no_dated_shares`. Bei einem SEC-Fehler gilt der eigenständige yfinance-Satz,
+  falls vorhanden.
+- Der DCF berechnet ΔNWC wie bisher aus dem Anfangs- und Endbestand. Für
+  Minderheiten- und Vorzugsansprüche erscheinen gemeldete EDGAR-Buchwerte als
+  Vorschläge für die manuelle Ergänzung. Steuersatz, überschüssige Liquidität,
+  nicht betriebsnotwendige Vermögenswerte und weitere Verwässerung bleiben
+  ebenfalls manuelle Felder.
+- Gespeicherte Szenarien bleiben an die geprüfte Wertpapieridentität gebunden.
+  Wechselt die Datenquelle, erfordert der neue Satz die bereits vorgesehene
+  Übernahme und erneute Prüfung der gespeicherten Eingaben.
 
 ## Abgleich mit yfinance
 
@@ -168,9 +195,11 @@ Bilanzstichtag, Datum der Aktienzahl) die verfügbaren Werte beider Quellen:
   auch eine yfinance-Periode bis 31.12.2024. Fehlende oder ungültige Werte, weiter
   entfernte Perioden (etwa ein anderes Datum der Aktienzahl) oder andere Währungen haben
   keinen Gegenpart und bleiben ohne Meldung.
-- Der Abgleich ändert keine Beobachtung. Welche Quelle gilt, entscheidet die Anbindung
-  (#215): Für US-Listings ist EDGAR die Primärquelle; scheitert EDGAR, gilt yfinance
-  mit dem EDGAR-Fehlercode, nie eine Mischung beider Quellen in einem Report-Satz.
+- „Datenstand und Hinweise“ in der Bewertungsdetailansicht zeigt die Abweichungen
+  mit beiden Werten, Periode, Prozentsatz und Code. Sie gehören zum aktuellen
+  Kontrollabruf und lassen den Berichtssatz und seine Eingabeversion unverändert.
+  Beim Rückfall auf yfinance steht dort der EDGAR-Fehlercode. Jeder Berichtssatz
+  enthält Anbieterbeobachtungen genau einer Quelle.
 
 ## Herkunft
 

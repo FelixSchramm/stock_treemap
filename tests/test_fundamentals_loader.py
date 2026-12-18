@@ -7,10 +7,11 @@ import subprocess
 import sys
 import threading
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
+from test_edgar import CIK, FakeFetcher, companyfacts, fact, http_error, instant
 from test_fundamentals_normalization import (
     EXPECTATION,
     INFO,
@@ -21,6 +22,13 @@ from test_fundamentals_normalization import (
     statements,
 )
 
+from portfolio_dashboard.config import Mode
+from portfolio_dashboard.edgar import (
+    COMPANYFACTS_URL,
+    TICKERS_URL,
+    EdgarClient,
+    RequestThrottle,
+)
 from portfolio_dashboard.fundamentals import (
     FundamentalField,
     FundamentalSource,
@@ -60,10 +68,13 @@ from portfolio_dashboard.instruments import EquityForm, VerifiedListing
 from portfolio_dashboard.models import (
     Instrument,
     InstrumentType,
+    ProviderMapping,
     QuoteUnit,
     ValueStatus,
 )
 from portfolio_dashboard.private_store import PrivateDatabase, PrivateStorageError
+from portfolio_dashboard.scenario_codec import decode_document, encode_document
+from portfolio_dashboard.valuation_detail import adopt_report_set, new_document
 
 START = RETRIEVED
 HOUR = timedelta(hours=1)
@@ -165,6 +176,7 @@ def build(
     gate=None,
     package="1.7.0",
     sleep=None,
+    edgar=None,
 ):
     clock = clock or Clock()
     provider = FakeProvider(clock, *script)
@@ -178,6 +190,7 @@ def build(
         sleep=sleep or sleeps.append,
         package_version=package,
         gate=gate or FetchGate(),
+        edgar=edgar,
     )
     loader.sleeps = sleeps
     return loader, provider, clock
@@ -927,3 +940,409 @@ def test_observation_values_are_available_numbers_not_defaults():
     entry = loader.load([instrument(subject)]).entry(instrument(subject))
     ebit = by_field(entry.normalized, FundamentalField.EBIT)
     assert all(o.status is ValueStatus.AVAILABLE for o in ebit)
+
+
+# --- EDGAR control and UTC cache -------------------------------------------------------------
+
+
+def us_subject(name="a", venue="NMS"):
+    """Build a verified US listing with a different symbol for the control provider."""
+    subject = make_subject(name, venue=venue)
+    listing = subject.identity.listing
+    listing = replace(
+        listing,
+        instrument=replace(
+            listing.instrument,
+            quote_unit=QuoteUnit("USD", Decimal(1)),
+            provider_mapping=ProviderMapping("yfinance", f"SYN{name.upper()}"),
+        ),
+    )
+    return replace(
+        subject,
+        identity=replace(subject.identity, listing=listing),
+        expectation=replace(subject.expectation, reporting_currency="USD"),
+    )
+
+
+def edgar_facts():
+    """Synthetic EDGAR years with a hole before the active chain."""
+    ends = [f"{year}-12-31" for year in (2024, 2023, 2022, 2020)]
+    annual = [
+        fact(
+            amount * 1_000_000,
+            end,
+            start=f"{end[:4]}-01-01",
+            filed="2025-02-25",
+            fy=2024,
+        )
+        for amount, end in zip((180, 140, 130, 120), ends)
+    ]
+    balances = [*ends[:3], "2021-12-31"]
+    return companyfacts(
+        dei=[instant(10_000_000, "2025-02-27", filed="2025-02-28", fy=2024)],
+        OperatingIncomeLoss=annual,
+        DepreciationDepletionAndAmortization=[dict(f, val=20_000_000) for f in annual],
+        PaymentsToAcquirePropertyPlantAndEquipment=[
+            dict(f, val=44_000_000) for f in annual
+        ],
+        AssetsCurrent=[
+            instant(amount * 1_000_000, end, filed="2025-02-25", fy=2024)
+            for amount, end in zip((300, 290, 280, 270), balances)
+        ],
+        CashAndCashEquivalentsAtCarryingValue=[
+            instant(100_000_000, end, filed="2025-02-25", fy=2024) for end in balances
+        ],
+        LiabilitiesCurrent=[
+            instant(200_000_000, end, filed="2025-02-25", fy=2024) for end in balances
+        ],
+        DebtCurrent=[
+            instant(50_000_000, end, filed="2025-02-25", fy=2024) for end in balances
+        ],
+        LongTermDebtNoncurrent=[
+            instant(70_000_000, ends[0], filed="2025-02-25", fy=2024)
+        ],
+        MinorityInterest=[instant(5_000_000, ends[0], filed="2025-02-25", fy=2024)],
+    )
+
+
+def edgar_provider(clock, payload, *, require_access=lambda: None):
+    """Use the real SEC adapter with an offline fetcher and no real time delays."""
+    url = COMPANYFACTS_URL.format(cik=CIK)
+    fetcher = FakeFetcher(
+        {
+            TICKERS_URL: {
+                "0": {"ticker": "SYNA", "cik_str": int(CIK)},
+                "1": {"ticker": "SYNB", "cik_str": int(CIK)},
+            },
+            url: payload,
+        }
+    )
+    client = EdgarClient(
+        "Synthetic synthetic@example.invalid",
+        fetcher=fetcher,
+        clock=clock,
+        throttle=RequestThrottle(0),
+        require_access=require_access,
+    )
+    return client, fetcher, url
+
+
+def usd_control():
+    """Return fake yfinance statements in the US listing's verified currency."""
+    return good(info=dict(INFO, currency="USD", financialCurrency="USD"))
+
+
+@pytest.mark.parametrize("venue", ["NMS", "NGM", "NCM", "NYQ", "ASE", "PCX"])
+def test_edgar_us_listing_uses_sec_facts_with_yfinance_as_control(venue):
+    """AC1: select the SEC chain, keep its provenance and reconcile the control."""
+    subject = us_subject(venue=venue)
+    xetra = make_subject("xetra", venue="GER")
+    xetra = replace(
+        xetra,
+        identity=replace(
+            xetra.identity,
+            listing=replace(
+                xetra.identity.listing,
+                instrument=replace(
+                    instrument(xetra),
+                    provider_mapping=ProviderMapping("yfinance", "SYNB"),
+                ),
+            ),
+        ),
+    )
+    clock = Clock()
+    edgar, fetcher, url = edgar_provider(clock, edgar_facts())
+    loader, provider, _ = build(
+        subject, xetra, script=(usd_control(), good()), clock=clock, edgar=edgar
+    )
+    bundle = loader.load([instrument(subject), instrument(xetra)])
+    entry = bundle.entry(instrument(subject))
+    report = entry.report_set
+    assert provider.calls == ["SYN.A", "SYN.XETRA"]
+    assert [call[0] for call in fetcher.calls] == [TICKERS_URL, url]
+    assert bundle.entry(instrument(xetra)).report_set.report_source is None
+    assert report.identity == subject.identity
+    assert {o.provenance.source.provider for o in report.observations} == {"sec-edgar"}
+    ebit = by_field(report, FundamentalField.EBIT)
+    assert [(o.period.end.year, o.value) for o in ebit] == [
+        (2024, Decimal(180_000_000)),
+        (2023, Decimal(140_000_000)),
+        (2022, Decimal(130_000_000)),
+    ]
+    assert ebit[0].provenance.published_at.date() == date(2025, 2, 25)
+    nwc = by_field(report, FundamentalField.OPERATING_NWC)
+    assert {o.period.as_of.year: o.value for o in nwc} == {
+        2024: Decimal(50_000_000),
+        2023: Decimal(40_000_000),
+        2022: Decimal(30_000_000),
+        2021: Decimal(20_000_000),
+    }
+    assert not {
+        "minimum_history",
+        "mixed_flow_periods",
+        "historical_components",
+        "capital_bridge",
+        "current_shares",
+    } & {i.code for i in report.issues_at(clock())}
+    assert (
+        by_field(report, FundamentalField.MINORITY_CLAIMS)[0].status
+        is ValueStatus.MISSING
+    )
+    assert any(
+        s.field is FundamentalField.MINORITY_CLAIMS and s.value == 5_000_000
+        for s in entry.normalized.suggestions
+    )
+    mismatch = next(
+        m for m in entry.source_mismatches if m.field is FundamentalField.EBIT
+    )
+    assert (mismatch.edgar_value, mismatch.yfinance_value) == (180_000_000, 150_000_000)
+    assert mismatch.code == "source_mismatch_ebit"
+
+
+def test_edgar_cache_survives_new_loader_and_rechecks_at_utc_midnight(tmp_path):
+    """AC1: refresh and a new loader hit the stored attempt until midnight UTC."""
+    subject = us_subject()
+    clock = Clock(datetime(2025, 3, 16, 0, 30, tzinfo=timezone(HOUR)))
+    edgar, fetcher, url = edgar_provider(clock, edgar_facts())
+    kwargs = dict(subject=subject, script=(usd_control(),), clock=clock, edgar=edgar)
+    loader, _, _, _, _ = private_loader(tmp_path, Mode.LOCAL, **kwargs)
+    first = loader.load([instrument(subject)]).entry(instrument(subject))
+    other, _, _, _, _ = private_loader(tmp_path, Mode.LOCAL, **kwargs)
+    same_day = other.load([instrument(subject)], refresh=True).entry(
+        instrument(subject)
+    )
+    assert same_day.report_set == first.report_set
+    assert len(fetcher.calls) == 2
+
+    clock.advance(HOUR)
+    new_day = other.load([instrument(subject)]).entry(instrument(subject))
+    assert [call[0] for call in fetcher.calls] == [TICKERS_URL, url] * 2
+    assert new_day.last_checked_at == clock()
+    assert (
+        new_day.report_set == first.report_set
+    )  # no new manual review for identical data
+
+
+@pytest.mark.parametrize(
+    "case, code",
+    [
+        ("timeout", "timeout"),
+        ("schema", "unexpected_schema"),
+        ("shares", "edgar_no_dated_shares"),
+        ("currency", "edgar_currency_mismatch"),
+        ("fiscal_end", "edgar_fiscal_year_end_mismatch"),
+        ("ambiguous", "edgar_ambiguous_annual_period"),
+    ],
+)
+def test_edgar_failure_selects_only_yfinance_and_caches_the_failure(case, code):
+    """AC2: every unusable SEC basis falls back to one source with a status."""
+    from requests.exceptions import Timeout
+
+    subject = us_subject()
+    info = dict(INFO, currency="USD", financialCurrency="USD")
+    payload = edgar_facts()
+    control = usd_control()
+    if case == "timeout":
+        payload = Timeout("synthetic transport error")
+    elif case == "schema":
+        payload = {"facts": []}
+    elif case == "shares":
+        del payload["facts"]["dei"]
+    elif case == "currency":
+        subject = replace(subject, expectation=EXPECTATION)
+        control = good(info=dict(info, financialCurrency="EUR"))
+    elif case == "fiscal_end":
+        subject = replace(
+            subject,
+            expectation=replace(
+                subject.expectation, fiscal_year_end_month=6, fiscal_year_end_day=30
+            ),
+        )
+
+        def with_june_ends(now):
+            """Align the synthetic yfinance tables with the verified June year-end."""
+            full = control_year(now)
+            return replace(
+                full,
+                **{
+                    name: StatementTable(
+                        {
+                            label: {
+                                date(end.year, 6, 30): val for end, val in row.items()
+                            }
+                            for label, row in getattr(full, name).rows.items()
+                        }
+                    )
+                    for name in ("annual_income", "annual_balance", "annual_cashflow")
+                },
+            )
+
+        control_year, control = control, with_june_ends
+    else:
+        flows = payload["facts"]["us-gaap"]["OperatingIncomeLoss"]["units"]["USD"]
+        flows.append(dict(flows[0], start="2024-01-02"))
+
+    clock = Clock()
+    edgar, fetcher, url = edgar_provider(clock, payload)
+    loader, _, _ = build(subject, script=(control,), clock=clock, edgar=edgar)
+    item = instrument(subject)
+    for _ in range(2):
+        entry = loader.load([item]).entry(item)
+        assert entry.edgar_status == code
+        assert entry.source_mismatches == ()
+        assert {
+            o.provenance.source.provider for o in entry.report_set.observations
+        } == {"yfinance"}
+    assert [call[0] for call in fetcher.calls] == [TICKERS_URL, url]
+
+
+def test_edgar_gaps_stay_missing_without_yfinance_and_short_history_is_explicit():
+    """A missing SEC year or historical balance never borrows a control value."""
+    subject = us_subject()
+    payload = edgar_facts()
+    concepts = payload["facts"]["us-gaap"]
+    for field in (
+        "OperatingIncomeLoss",
+        "DepreciationDepletionAndAmortization",
+        "PaymentsToAcquirePropertyPlantAndEquipment",
+    ):
+        del concepts[field]["units"]["USD"][1]
+    del concepts["AssetsCurrent"]["units"]["USD"][1]
+    clock = Clock()
+    edgar, _, _ = edgar_provider(clock, payload)
+    loader, _, _ = build(subject, script=(failed(),), clock=clock, edgar=edgar)
+    entry = loader.load([instrument(subject)]).entry(instrument(subject))
+    assert entry.edgar_status is None and entry.source_mismatches == ()
+    assert [
+        o.period.end.year for o in by_field(entry.report_set, FundamentalField.EBIT)
+    ] == [2024]
+    assert (
+        by_field(entry.report_set, FundamentalField.OPERATING_NWC)[1].status
+        is ValueStatus.MISSING
+    )
+    assert "minimum_history" in {i.code for i in entry.issues_at(clock())}
+
+
+def test_edgar_batch_limit_defers_only_uncached_listings():
+    """A cached SEC hit leaves room for the next listing in a later batch."""
+    first, second = us_subject(), us_subject("b")
+    clock = Clock()
+    edgar, fetcher, _ = edgar_provider(clock, edgar_facts())
+    loader, _, _ = build(
+        first,
+        second,
+        script=(usd_control(), usd_control()),
+        clock=clock,
+        edgar=edgar,
+        policy=FetchPolicy(max_fetches_per_load=1),
+    )
+    items = [instrument(first), instrument(second)]
+    assert loader.load(items).entry(items[1]).edgar_status == NOTE_DEFERRED
+    assert len(fetcher.calls) == 2
+    assert (
+        loader.load(items).entry(items[1]).report_set.report_source.provider
+        == "sec-edgar"
+    )
+    assert len(fetcher.calls) == 4
+
+
+def test_edgar_checks_access_between_requests():
+    """Revocation during the SEC ticker lookup blocks the companyfacts request."""
+    subject = us_subject()
+    clock = Clock()
+    store = GuardedStore()
+    checks = []
+
+    def authorize_request():
+        """End the fake owner session after the first request."""
+        if checks:
+            store.allowed = False
+        checks.append(True)
+        store.require_access()
+
+    edgar, fetcher, _ = edgar_provider(
+        clock, edgar_facts(), require_access=authorize_request
+    )
+    loader, _, _ = build(
+        subject, script=(usd_control(),), clock=clock, store=store, edgar=edgar
+    )
+    with pytest.raises(PrivateStorageError) as error:
+        loader.load([instrument(subject)])
+    assert error.value.code == "access"
+    assert [call[0] for call in fetcher.calls] == [TICKERS_URL]
+
+
+def test_edgar_report_round_trips_and_can_replace_saved_yfinance_inputs():
+    """The provider changes without changing the saved scenario's security key."""
+    subject = us_subject()
+    clock = Clock()
+    edgar, fetcher, url = edgar_provider(clock, http_error(404))
+    loader, _, _ = build(
+        subject, script=(usd_control(), usd_control()), clock=clock, edgar=edgar
+    )
+    item = instrument(subject)
+    first = loader.load([item]).entry(item)
+    doc = new_document(first.report_set, clock())
+    fetcher.answers[url] = edgar_facts()
+    clock.advance(DAY)
+    newer = loader.load([item]).entry(item)
+    adopted = adopt_report_set(doc, newer.report_set, clock())
+    assert decode_document(encode_document(adopted)) == adopted
+    assert adopted.originals.identity.data_key == doc.originals.identity.data_key
+    yfinance_observation = first.report_set.observations[0]
+    with pytest.raises(ValueError, match="unverified fundamental source"):
+        replace(
+            newer.report_set,
+            observations=(
+                replace(yfinance_observation, report=newer.report_set.report),
+            ),
+        )
+
+
+def test_edgar_reconsiders_later_filed_facts_on_daily_recheck(tmp_path):
+    """A later filing becomes eligible even when SEC repeats the same response."""
+    subject = us_subject()
+    clock = Clock()
+    payload = edgar_facts()
+    ebit = payload["facts"]["us-gaap"]["OperatingIncomeLoss"]["units"]["USD"]
+    ebit.append(
+        dict(ebit[0], val=181_000_000, filed="2025-03-16", accn="synthetic-amendment")
+    )
+    edgar, _, _ = edgar_provider(clock, payload)
+    loader, _, _, _, _ = private_loader(
+        tmp_path,
+        Mode.LOCAL,
+        subject=subject,
+        script=(usd_control(), usd_control()),
+        clock=clock,
+        edgar=edgar,
+    )
+    item = instrument(subject)
+    initial = loader.load([item]).entry(item)
+    assert by_field(initial.report_set, FundamentalField.EBIT)[0].value == 180_000_000
+    clock.advance(DAY)
+    later = loader.load([item]).entry(item)
+    assert by_field(later.report_set, FundamentalField.EBIT)[0].value == 181_000_000
+    assert later.report_set.input_version != initial.report_set.input_version
+
+
+def test_edgar_response_with_nonfinite_json_falls_back(tmp_path):
+    """A nonfinite SEC payload must never escape or poison the private cache."""
+    subject = us_subject()
+    clock = Clock()
+    payload = edgar_facts()
+    payload["synthetic-nonfinite"] = float("inf")
+    edgar, fetcher, _ = edgar_provider(clock, payload)
+    loader, _, _, _, _ = private_loader(
+        tmp_path,
+        Mode.LOCAL,
+        subject=subject,
+        script=(usd_control(),),
+        clock=clock,
+        edgar=edgar,
+    )
+    for _ in range(2):
+        entry = loader.load([instrument(subject)]).entry(instrument(subject))
+        assert entry.edgar_status == "unexpected_schema"
+        assert entry.report_set.report_source is None
+    assert len(fetcher.calls) == 2
