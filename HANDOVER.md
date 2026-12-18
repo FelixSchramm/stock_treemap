@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 185
-current_pr: null
+current_pr: 249
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
@@ -15,13 +15,13 @@ issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 1
 
 ## In progress
 
-- None.
+- #185 implemented on branch `issue-185-technik-trend-marken`, PR #249 open against `agents/analysis-tabs`. Local evidence: `uv run --locked ruff check .` clean, `uv run --locked pytest` 2127 passed.
 
 ## Next step
 
-- Worker implements #185 ("Technik › Trend & Marken: price with SMA20/50/200, crosses and support zones") on a feature branch off `agents/analysis-tabs`.
+- Reviewer reviews PR #249 for #185 ("Technik › Trend & Marken: price with SMA20/50/200, crosses and support zones") and merges into `agents/analysis-tabs` if clean.
 - `ci.yml` does not run for `agents/analysis-tabs`; use local `uv run --locked ruff check .` and `uv run --locked pytest` as the evidence.
 
 ## Open questions
 
-- The 390 px layout for #184 was not checked visually (no browser on the host); `st.columns(3)` stacks on narrow screens.
+- The 390 px layout for #184 and #185 was not checked visually (no browser on the host); cards stack on narrow screens and support-band labels sit inside the right edge.
