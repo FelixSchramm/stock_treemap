@@ -11,6 +11,135 @@ from portfolio_dashboard.exploration import calculations as calc
 from portfolio_dashboard.technicals import rsi
 
 
+def test_obv_adds_higher_subtracts_lower_and_leaves_equal_closes_unchanged():
+    """AC1: unchanged closes leave OBV unchanged regardless of volume."""
+    close = pd.Series([10, 11, 11, 10])
+    volume = pd.Series([100, 200, 300, 400])
+    assert calc.on_balance_volume(close, volume).tolist() == [0, 200, 200, -200]
+
+
+def test_relative_volume_uses_fifty_previous_observations_excluding_today():
+    """AC2: fifty observations of 100 make 250 equal to 2.5 times normal volume."""
+    volume = pd.Series([100] * 50 + [250])
+    expected = pd.Series([2.5], index=[50], name="Relatives Volumen")
+    pd.testing.assert_series_equal(calc.relative_volume(volume), expected)
+
+
+def _profile_history(step_volumes):
+    """Build 252 sessions in four price steps with exact target volume totals."""
+    close = np.repeat([1.5, 2.5, 3.5, 4.5], 63)
+    history = pd.DataFrame(
+        {"High": close, "Low": close, "Close": close, "Volume": 0.125},
+        index=pd.bdate_range("2024-01-02", periods=len(close)),
+    )
+    history.loc[history.index[::63], "Volume"] = np.asarray(step_volumes) - 62 * 0.125
+    history.loc[history.index[0], "Low"] = 1
+    history.loc[history.index[-1], "High"] = 5
+    return history
+
+
+@pytest.mark.parametrize(
+    ("volumes", "poc", "area", "included"),
+    [
+        ([10, 60, 20, 10], 2, (2, 3), 80),
+        ([10, 60, 10, 20], 2, (2, 3), 70),
+        ([20, 10, 10, 60], 4, (3, 4), 70),
+        ([40, 40, 10, 10], 1, (1, 2), 80),
+        ([10, 70, 10, 10], 2, (2, 2), 70),
+    ],
+)
+def test_volume_profile_grows_from_poc_towards_larger_neighbour(volumes, poc, area, included):
+    """AC3: POC is one-based, value area is contiguous, and growth ties go upwards."""
+    result = calc.volume_profile(_profile_history(volumes), bins=4)
+    assert result.steps["Volumen"].to_list() == volumes
+    assert result.poc == poc
+    assert result.value_area == area
+    assert result.steps.loc[area[0]:area[1], "Volumen"].sum() == included
+
+
+def test_missing_volume_blocks_only_the_profile_at_thirty_percent():
+    """AC4: relative volume and OBV retain data across a run of unusable volumes."""
+    history = _profile_history([10, 60, 20, 10])
+    history["Volume"] = 100.0
+    history.loc[history.index[51:127], "Volume"] = [0, np.nan, np.inf, -100] * 19
+    history.loc[history.index[51:127], "Close"] = 100
+    with pytest.raises(calc.VolumeProfileUnavailable, match=r"76 von 252.*mehr als 20 %"):
+        calc.volume_profile(history, bins=4)
+
+    relative = calc.relative_volume(history["Volume"])
+    assert relative.index.to_list() == history.index[[50, *range(127, 252)]].to_list()
+    assert relative.eq(1).all()
+
+    obv = calc.on_balance_volume(history["Close"], history["Volume"])
+    assert obv.index.to_list() == history.index[[*range(51), *range(127, 252)]].to_list()
+    assert obv.iloc[50:52].to_list() == [0, 100]
+
+
+def test_volume_profile_uses_only_latest_sessions_and_accepts_fifty_missing():
+    """The threshold is strict and omitted sessions contribute neither prices nor volume."""
+    recent = _profile_history([10, 60, 20, 10])
+    earlier = recent.iloc[:1].set_axis([recent.index[0] - pd.Timedelta(days=1)])
+    earlier = earlier.assign(High=1000, Volume=1000)
+    recent.loc[recent.index[1:51], ["High", "Volume"]] = [500, 0]
+    profile = calc.volume_profile(pd.concat([earlier, recent]), bins=4)
+    assert profile.missing_sessions == 50
+    assert profile.steps["Obergrenze"].iloc[-1] == 5
+    assert profile.steps["Volumen"].sum() == 100 - 50 * 0.125
+    recent.loc[recent.index[51], "Volume"] = 0
+    with pytest.raises(calc.VolumeProfileUnavailable, match="51 von 252"):
+        calc.volume_profile(recent)
+
+
+def test_volume_profile_bins_typical_price_and_includes_highest_edge():
+    """A session on a boundary goes to the higher step, except at the upper edge."""
+    history = _profile_history([10, 60, 20, 10])
+    history.loc[history.index[1], ["High", "Low", "Close"]] = [3, 1.5, 1.5]
+    history.loc[history.index[-1], ["High", "Low", "Close"]] = 5
+    result = calc.volume_profile(history, bins=4)
+    assert result.steps["Volumen"].to_list() == [9.875, 60.125, 20, 10]
+
+
+def test_profile_preserves_volume_at_decimal_price_extremes():
+    """Rounding a typical price must keep the session inside its price range."""
+    price = np.array([0.05] + [0.1] * 251)
+    history = pd.DataFrame({"High": price, "Low": price, "Close": price, "Volume": 1})
+    profile = calc.volume_profile(history, bins=2)
+    assert profile.steps["Volumen"].to_list() == [1, 251]
+    assert profile.poc == 2
+
+
+def test_profile_rejects_missing_nullable_price():
+    """A missing high on a traded session makes the typical price unavailable."""
+    history = _profile_history([10, 60, 20, 10]).astype("Float64")
+    history.loc[history.index[0], "High"] = pd.NA
+    with pytest.raises(calc.VolumeProfileUnavailable, match="fehlen gültige Tageskurse"):
+        calc.volume_profile(history)
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("short", "braucht 252 Handelstage"),
+        ("bad_close", "fehlen gültige Tageskurse"),
+        ("bad_high", "fehlen gültige Tageskurse"),
+        ("flat", "fehlt eine positive Preisspanne"),
+    ],
+)
+def test_volume_profile_rejects_unusable_price_history(kind, reason):
+    """A short, invalid or flat history cannot establish a full set of price steps."""
+    history = _profile_history([10, 60, 20, 10])
+    if kind == "short":
+        history = history.iloc[1:]
+    elif kind == "bad_close":
+        history.loc[history.index[-1], "Close"] = 10
+    elif kind == "bad_high":
+        history.loc[history.index[-1], "High"] = np.inf
+    else:
+        history[["High", "Low", "Close"]] = 10
+    with pytest.raises(calc.VolumeProfileUnavailable, match=reason):
+        calc.volume_profile(history)
+
+
 class V4Finance(unittest.TestCase):
     """Verify investor-relevant invariants with independently checkable examples."""
 

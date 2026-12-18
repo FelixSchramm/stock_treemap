@@ -58,6 +58,9 @@ HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
     33: "relative-staerke",
     34: "bollinger-baender",
     35: "atr-stop-abstand",
+    36: "relatives-volumen",
+    37: "on-balance-volume",
+    38: "volumenprofil",
 }
 
 CARD_HEIGHT = 280
@@ -416,8 +419,9 @@ def _render_controls():
         "„Trend und Unterstützungen“, „RSI (14)“, „MACD“ und „Volatilität“ nutzen "
         "splitbereinigte Kurse in Handelswährung (Zeitraum gilt). „Kurs in Euro“ und „Kurs und "
         "Quartalsergebnisse“ zeigen stets den "
-        "splitbereinigten, nicht dividendenbereinigten Kurs in EUR (Zeitraum gilt), "
-        "Kerzen 60 Handelstage in Handelswährung, „Reaktion auf Quartalszahlen“ stets "
+        "splitbereinigten, nicht dividendenbereinigten Kurs in EUR (Zeitraum gilt). "
+        "Die Kerzen zeigen 60 Handelstage und das Volumenprofil 252 Handelstage in Handelswährung. "
+        "Der Zeitraum gilt für relatives Volumen und OBV. „Reaktion auf Quartalszahlen“ zeigt "
         "USD-Gesamtrenditen über die volle Historie, das KGV die volle Historie, "
         "Dividenden fünf Jahre, Monatsrenditen die letzten zwölf vollständigen Monate. "
         "Geschäftszahlen bleiben in Berichtswährung."

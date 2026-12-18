@@ -33,6 +33,7 @@ Sprünge.
 | Technik | Karte 30 („Trend und Unterstützungen“) | 4.1, 4.5, 4.9, 4.7 |
 | Technik | Karten 31, 32, 33 (Momentum: RSI, MACD, Relative Stärke) | 4.6, 4.10, 4.11 |
 | Technik | Karten 34 und 35 (Volatilität) | 4.12, 4.13 |
+| Technik | Karten 36, 37, 38 (Volumen) | 4.14, 4.15, 4.16 |
 | Technik | Karten 07, 08 | 6.2 |
 | Fundamental | Karten 12, 21, 27 | 6.4, 6.5 |
 | Sentiment | Karte 19 | 6.6 |
