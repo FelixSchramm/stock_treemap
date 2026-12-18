@@ -1,7 +1,7 @@
 # ADR 0004: Google Sheets als lesende Bestandsquelle
 
 - **Datum:** 2026-10-23
-- **Status:** Angenommen; Chat-Lesezugriff geprüft, Laufzeitzugang offen
+- **Status:** Angenommen; Chat-Lesezugriff geprüft, Laufzeitzugang offen; Lesen durch die App ersetzt durch [ADR 0014](0014-pi-backend-und-r2.md) (Sheet wird nur noch vom Pi-Backend gelesen)
 - **Herkunft:** Quelle vom Nutzer; Integrationsmodell technisch.
 
 ## Kontext

@@ -1,7 +1,7 @@
 # ADR 0009: Hosting, Versionierung und gezielte Prüfung
 
 - **Datum:** 2026-10-23
-- **Status:** Angenommen für Betriebsanforderungen; Hosting-Anbieter offen
+- **Status:** Angenommen für Betriebsanforderungen; Hosting-Anbieter offen; Betrieb ergänzt durch [ADR 0014](0014-pi-backend-und-r2.md) (Pi-Backend, R2)
 - **Herkunft:** Online-Betrieb vom Nutzer; Betriebs-/Prüfkonzept technisch. Git wurde optional zugelassen.
 
 ## Kontext

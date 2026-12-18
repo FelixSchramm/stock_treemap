@@ -1,0 +1,45 @@
+# ADR 0014: Pi-Backend rechnet vorab, Cloudflare R2 als einzige Datenquelle der App
+
+- **Datum:** 2026-12-18
+- **Status:** Angenommen; Umsetzung geplant in Epic #191 (#192–#207), nach Epic #179
+- **Herkunft:** Besitzerentscheidungen vom 18.12.2026 (Pi statt GitHub-Cron, Takt, Umfang, R2 mit einem Bucket, App nur R2, Betrieb); Dateiformate, Schema und Prüfregeln technisch.
+- **Ersetzt teilweise:** [0004](0004-google-sheets.md) (die App liest das Sheet nicht mehr selbst), [0005](0005-instrumente-und-kursdaten.md) (Kursabruf und Cache in der App), [0009](0009-betrieb-und-qualitaet.md) (Betrieb um den Pi ergänzt)
+
+## Kontext
+
+Die Streamlit-App holt heute beim Aufruf Sheet, Kurse, Fundamentaldaten und Marktdaten und rechnet Bewertung, Indikatoren und DCF, während der Besitzer wartet. Streamlit Community Cloud hat flüchtigen Speicher, Yahoo drosselt, und jede Ansicht rechnet dasselbe erneut. Der Besitzer will mittelfristig von Streamlit weg (eigenes Frontend als Web-App für Handy und Rechner) und hat einen dauerhaft laufenden Raspberry Pi.
+
+## Entscheidung
+
+**Rechnen auf dem Pi.** Ein Backend im selben Paket (`python -m portfolio_dashboard.backend`) läuft als systemd-User-Timer auf dem Pi des Besitzers, nicht als GitHub-Cron:
+
+- Gesamtlauf täglich 23:15 Europe/Berlin: Depot, Watchlist, Analysedaten und -themen aller Aktien aus Depot, Watchlist und Standardauswahl, Innerer Wert, Märkte.
+- Live-Kurse alle 15 Minuten, solange ein Handelsplatz von Depot oder Watchlist geöffnet ist.
+- Aufträge aus der App (Aktualisieren, neue DCF-Annahmen): der Pi prüft jede Minute.
+- Fundamentaldaten wöchentlich (sonntags) und am Tag nach einem bekannten Berichtstermin; Analysten, Kursziele und Optionen täglich.
+
+**Speicher.** Eine SQLite-Hauptdatenbank auf dem Pi mit versioniertem Schema; Tagesstände werden nie gelöscht. Exakte Werte (`Decimal`) werden als Text gespeichert. Ablage vorerst auf der SD-Karte, Pfad konfigurierbar für die spätere SSD. Tägliche Sicherung lokal und in R2.
+
+**Transport über einen privaten Cloudflare-R2-Bucket** mit den Bereichen `data/` (schreibt nur der Pi: Manifest, Kerndatei, eine Analysedatei je Aktie, Live-Datei, Auftragsstatus), `inputs/` (schreibt die App: Aufträge, DCF-Annahmen) und `backup/`. Schutz allein über Zugriffsrechte, keine zusätzliche Verschlüsselung. Das Manifest wird zuletzt geschrieben, damit die App nie einen halben Stand sieht. Der Pi behandelt alles unter `inputs/` als unsichere Eingabe und prüft es; `data/` schreibt er bei jedem Export aus der Hauptdatenbank neu.
+
+**Die App liest nur noch.** Sie lädt den Snapshot aus R2 (lokal aus einem Verzeichnis, im Demo-Modus aus einem mitgelieferten synthetischen Snapshot), wählt vorberechnete Varianten, schneidet Zeitfenster zu und zeichnet. Sie ruft weder Yahoo noch das Sheet auf und rechnet nichts; ist der Stand alt oder der letzte Lauf fehlgeschlagen, zeigt sie Alter und Grund. Einen Rückfall auf eigene Abrufe gibt es nicht. Die App bleibt vorerst auf Streamlit Community Cloud mit Google-Login ([0003](0003-login-und-zugriff.md)).
+
+**Quelle bleibt das Sheet** für Depot und Watchlist ([0012](0012-sheet-datenmodell.md)); nur der Leser zieht auf den Pi um.
+
+**Betrieb.** Code-Update auf dem Pi nur nach grünen Tests in einem eigenen Release-Verzeichnis; Warnungen über den bestehenden Telegram-Bot des Relays und als Hinweis in der App. Einzige neue Abhängigkeit ist `boto3` für die S3-Schnittstelle von R2.
+
+## Alternativen
+
+- GitHub-Actions-Cron: kein dauerhafter Speicher, Tagesstände nur über Artefakte oder Commits, öffentliches Repository.
+- Zwei Buckets (Ergebnisse nur lesbar für die App): sicherer gegen versehentliches Überschreiben, vom Besitzer zugunsten eines Buckets verworfen; der Pi stellt `data/` bei jedem Lauf wieder her.
+- App rechnet bei veralteten Daten selbst: hält den gesamten Abruf- und Rechencode in der App und erschwert den Wechsel des Frontends.
+- App auf dem Pi hosten: später möglich, aber dann hinge der Zugriff von unterwegs am Pi und seiner Freigabe ins Internet.
+
+## Konsequenzen
+
+Die Ansichten zeigen den Stand des letzten Laufs, „Heute“ bis zu 15 Minuten alt. Spontane Analysen beliebiger Ticker sind ohne Pi-Lauf nicht mehr möglich (folgen mit dem LLM-Epic über Aufträge). Fällt der Pi aus, bleibt die App mit dem letzten Stand benutzbar. Das Snapshot-Format (Manifest, `core.sqlite.gz`, `analysis/<key>.sqlite.gz`) ist die Schnittstelle für das spätere Frontend. Echte Bestände, Sheet-ID und Zugangsdaten stehen nur in `~/.config/depot-backend.env` auf dem Pi und in den Streamlit-Secrets, nie im Repository.
+
+## Referenzen
+
+- Epic #191, Spec `docs/specs/pi-backend.md` (Branch `agents/pi-backend`); künftiges Betriebshandbuch `docs/PI_BACKEND.md` (#202)
+- [0013](0013-analyse-tabs.md)
