@@ -1,24 +1,20 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 189
-current_pr: null
+current_pr: 255
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
 
 # HANDOVER
 
-## Done
-
-- #188 closed. PR #254 merged at `2528976`. The reviewed head `884d67a` passed all 2,189 tests and Ruff.
-
 ## In progress
 
-- No active PR.
+- PR #255 implements #189 (relative volume, OBV and volume profile). All 2,216 tests and Ruff passed.
 
 ## Next step
 
-- Implement #189 (relative volume, OBV and volume profile) on a new branch from `agents/analysis-tabs`.
+- Review PR #255 against the acceptance criteria of #189.
 
 ## Open questions
 
