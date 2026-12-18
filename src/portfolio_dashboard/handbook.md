@@ -85,7 +85,7 @@ $$
 
 Reichen die Tagesschlüsse nicht bis zum Ziel zurück, gibt es für den Zeitraum keinen Wert.
 
-**Darstellung.** Eine Treemap zeigt gleich große Kacheln je Region oder Sektor, die Farbe ist die Periodenrendite (Farbskala in [Kapitel 2.2](#treemap)). Darunter stehen Kacheln für DAX, S&P 500, Devisen, Rohstoffe und Bitcoin mit Kurs, Veränderung und Kurve. Die Kurve läuft vom Schlusskurs am Vergleichstag bis zum aktuellen Kurs, sodass Prozentwert und Kurve zusammenpassen.
+**Darstellung.** Eine Treemap zeigt gleich große Kacheln je Region oder Sektor, die Farbe ist die Periodenrendite (Farbskala in [Kapitel 2.2](#treemap)). Darunter stehen Kacheln für DAX, S&P 500, Devisen, Rohstoffe und Bitcoin mit Kurs, Veränderung und Kurve. Die Kurve läuft vom Schlusskurs am Vergleichstag bis zum aktuellen Kurs, sodass Prozentwert und Kurve zusammenpassen. Ein Klick auf eine Indexkachel oder die Auswahl „Index öffnen“ unter der Treemap öffnet die Mitglieder des Index ([Kapitel 1.4](#indizes-ansicht)).
 
 **Umsetzung.**
 
@@ -97,7 +97,7 @@ Reichen die Tagesschlüsse nicht bis zum Ziel zurück, gibt es für den Zeitraum
 <a id="indizes-ansicht"></a>
 ### 1.4 Indizes-Ansicht
 
-**Definition.** Für DAX, MDAX, Euro Stoxx 50, STOXX Europe 600, S&P 500, Nasdaq 100, Dow Jones, Hang Seng und Nikkei 225 zeigt die Ansicht alle Mitglieder. Dazu gehören vier Kennzahlen, eine Treemap, eine vollständige Tabelle und der Indexstand mit Einjahreskurve.
+**Definition.** Für DAX, MDAX, Euro Stoxx 50, STOXX Europe 600, S&P 500, Nasdaq 100, Dow Jones, Hang Seng und Nikkei 225 zeigt die Ansicht alle Mitglieder. Dazu gehören der Indexstand mit Veränderung und Einjahreskurve, vier Kennzahlen, eine Treemap und eine vollständige Tabelle. In Märkte zeigt die Ansicht die 50 größten Mitglieder.
 
 **Formel.** Die Kachelfläche ist der Anteil an der Summe der verfügbaren Marktkapitalisierungen MC:
 
@@ -114,7 +114,7 @@ Das sind Unternehmensgrößen, keine offiziellen Indexgewichte mit Streubesitzfa
 - `INDEX_NAMES` legt die neun Indizes fest ([indices.py](indices.py#INDEX_NAMES)). `IndexBundle.total_cap` summiert nur bei einheitlicher Währung ([indices.py](indices.py#IndexBundle.total_cap)).
 - `IndexMarketData.fetch` prüft je Mitglied Symbol, Wertpapierart, Währung, Börse und Zeitzone, bevor ein Kurs zählt ([indices.py](indices.py#IndexMarketData.fetch)).
 - `build_figure` gewichtet die Treemap ([indices_view.py](indices_view.py#build_figure)), `table_rows` baut die Tabelle mit Anteil in Prozent ([indices_view.py](indices_view.py#table_rows)), `render_bundle` die vier Kennzahlen ([indices_view.py](indices_view.py#render_bundle)).
-- `render_index_level` zeigt Indexstand und Einjahreskurve ([indices_view.py](indices_view.py#render_index_level)). Auf der Startseite führt ein Klick auf eine Indexkachel zu den 50 größten Mitgliedern aus `index_members` mit Stand 14.11.2026 ([index_members.py](index_members.py#members)).
+- `render_index_level` zeigt Indexstand, Veränderung im gewählten Zeitraum und Einjahreskurve aus den Weltindex-Kursen von Kapitel 1.3 ([start_view.py](start_view.py#render_index_level)); fehlt der Kurs, entfällt nur diese Kachel. In Märkte führt ein Klick auf eine Indexkachel oder die Auswahl „Index öffnen“ zu den 50 größten Mitgliedern aus `index_members` mit Stand 14.11.2026 ([index_members.py](index_members.py#members)); die Auswahl „Index“ im Detail wechselt den Index, der URL-Parameter `index` hält die Ansicht ([start_view.py](start_view.py#_pick_index)).
 
 <a id="wirtschaftskalender"></a>
 ### 1.5 Wirtschaftskalender

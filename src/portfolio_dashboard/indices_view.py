@@ -12,7 +12,7 @@ from portfolio_dashboard.design import style_figure
 from portfolio_dashboard.indices import INDEX_NAMES, IndexBundle, IndexSourceError
 from portfolio_dashboard.sheets_adapter import SheetsConfigurationError
 from portfolio_dashboard.sheets_session import SheetsCredentialError
-from portfolio_dashboard.treemap import _german, color_for, color_scale, format_percent
+from portfolio_dashboard.treemap import color_for, color_scale, format_percent
 from portfolio_dashboard.watchlist_quotes import PERIODS
 
 AREA = "Indizes"
@@ -91,31 +91,6 @@ def table_rows(bundle: IndexBundle, period: str) -> list[dict]:
     return rows
 
 
-def render_index_level(name: str, period: str) -> None:
-    """Index level, its own change and a one-year curve; same cache as the start page.
-
-    Public market data only (``market_overview.WORLD_INDICES``); an index without a
-    checked symbol or without data shows nothing rather than a guessed value.
-    """
-    try:
-        _, quotes = start_view.cached_quotes("Weltindizes")
-    except Exception:
-        return
-    quote = next((q for q in quotes if q.item.name == name), None)
-    if quote is None or quote.price is None:
-        return
-    change = quote.percent(period)
-    st.metric(
-        f"{name} · Indexstand",
-        f"{_german(quote.price, 2)} Pkt.",
-        format_percent(change) if change is not None else None,
-        delta_description=period if change is not None else None,
-        chart_data=[float(close) for _, close in quote.closes] or None,
-        chart_type="area",
-        help=f"Yahoo Finance ({quote.item.symbol}); Kurve: Tagesschlusskurse eines Jahres.",
-    )
-
-
 def render(factory, *, refresh_clicked=False, demo=False):
     st.divider()
     if factory is None:
@@ -162,7 +137,7 @@ def render(factory, *, refresh_clicked=False, demo=False):
         st.info("Dieses Index-Blatt enthält noch keine Unternehmen.")
         return
     if not demo:
-        render_index_level(name, period)
+        start_view.render_index_level(name, period)
     render_bundle(bundle, period)
 
 
