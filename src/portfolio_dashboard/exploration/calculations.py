@@ -479,15 +479,17 @@ def volume_profile(history: pd.DataFrame, bins: int = VOLUME_PROFILE_BINS) -> Vo
     prices = window.loc[volume.index, ["High", "Low", "Close"]].apply(
         pd.to_numeric, errors="coerce"
     )
-    if not (prices.gt(0) & np.isfinite(prices)).all().all() or not prices.Close.between(
+    if not (prices.gt(0) & np.isfinite(prices)).fillna(False).all().all() or not prices.Close.between(
         prices.Low, prices.High
     ).all():
         raise VolumeProfileUnavailable("Für das Volumenprofil fehlen gültige Tageskurse.")
     low, high = prices.Low.min(), prices.High.max()
     if low == high:
         raise VolumeProfileUnavailable("Für das Volumenprofil fehlt eine positive Preisspanne.")
+    # Rounding the mean of three identical prices can put it outside the histogram.
+    typical = prices.mean(axis=1).clip(lower=prices.Low, upper=prices.High)
     volumes, edges = np.histogram(
-        prices.mean(axis=1), bins=bins, range=(low, high), weights=volume.to_numpy(dtype=float)
+        typical, bins=bins, range=(low, high), weights=volume.to_numpy(dtype=float)
     )
     poc = left = right = int(volumes.argmax())
     covered = volumes[poc]

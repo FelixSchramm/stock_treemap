@@ -99,6 +99,23 @@ def test_volume_profile_bins_typical_price_and_includes_highest_edge():
     assert result.steps["Volumen"].to_list() == [9.875, 60.125, 20, 10]
 
 
+def test_profile_preserves_volume_at_decimal_price_extremes():
+    """Rounding a typical price must keep the session inside its price range."""
+    price = np.array([0.05] + [0.1] * 251)
+    history = pd.DataFrame({"High": price, "Low": price, "Close": price, "Volume": 1})
+    profile = calc.volume_profile(history, bins=2)
+    assert profile.steps["Volumen"].to_list() == [1, 251]
+    assert profile.poc == 2
+
+
+def test_profile_rejects_missing_nullable_price():
+    """A missing high on a traded session makes the typical price unavailable."""
+    history = _profile_history([10, 60, 20, 10]).astype("Float64")
+    history.loc[history.index[0], "High"] = pd.NA
+    with pytest.raises(calc.VolumeProfileUnavailable, match="fehlen gültige Tageskurse"):
+        calc.volume_profile(history)
+
+
 @pytest.mark.parametrize(
     ("kind", "reason"),
     [
