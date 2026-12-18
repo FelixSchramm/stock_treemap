@@ -414,10 +414,11 @@ def test_valuation_area_is_owner_only_and_opens_without_any_loading(protected_ap
     make_app, calls = protected_app
     app = make_app(owner_claims()).run()
     assert app.radio(key=ui.AREA_RADIO_KEY).options == [
-        "Depot", "Watchlist", "Technik", "Fundamental", "Sentiment", "Innerer Wert", "Indizes", "Märkte", "Handbuch",
+        "Depot", "Watchlist", "Technik", "Fundamental", "Sentiment", "Indizes", "Märkte", "Handbuch",
     ]
     calls.clear()
-    app.radio(key=ui.AREA_RADIO_KEY).set_value("Innerer Wert").run()
+    app.session_state["exploration.group.fundamental"] = "Innerer Wert"
+    app.radio(key=ui.AREA_RADIO_KEY).set_value("Fundamental").run()
     assert not app.exception and not app.error
     # No Watchlist range and no fundamentals mapping: nothing is built or fetched.
     assert "build_production_watchlist_coordinator" not in calls
@@ -446,7 +447,8 @@ def test_markets_area_shows_public_data_without_private_loaders(protected_app, m
 def test_detail_view_state_opens_nothing_for_a_revoked_owner(protected_app, monkeypatch):
     make_app, calls = protected_app
     app = make_app(owner_claims()).run()
-    app.radio(key=ui.AREA_RADIO_KEY).set_value("Innerer Wert").run()
+    app.session_state["exploration.group.fundamental"] = "Innerer Wert"
+    app.radio(key=ui.AREA_RADIO_KEY).set_value("Fundamental").run()
     # A pre-set request and an open detail view must not outlive the owner check.
     app.session_state["valuation.detail_key"] = "synthetic-instrument"
     app.session_state["valuation.detail_current"] = "synthetic-instrument"

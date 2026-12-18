@@ -93,6 +93,20 @@ def test_detail_opens_from_the_overview_and_consumes_the_requested_key(demo):
     assert not app.dataframe  # the overview is not drawn behind the detail view
 
 
+def test_open_detail_keeps_draft_across_sub_area_and_tab_changes(demo):
+    """Navigating through analysis and Depot retains the open security and its draft."""
+    app = open_detail()
+    app.text_input(key=WACC).set_value("9").run()
+    group_key = "exploration.group.fundamental"
+    app.segmented_control(key=group_key).set_value("Geschäft").run()
+    app.radio(key="_dashboard.area").set_value("Depot").run()
+    app.radio(key="_dashboard.area").set_value("Fundamental").run()
+    app.segmented_control(key=group_key).set_value("Innerer Wert").run()
+    assert not app.exception
+    assert app.session_state[view.DETAIL_OPEN_KEY] == DEMO_VALUED_ID
+    assert app.text_input(key=WACC).value == "9"
+
+
 def test_back_returns_to_the_overview_and_drops_unsaved_input(demo):
     app = open_detail()
     app.text_input(key=WACC).set_value("9").run()

@@ -33,6 +33,7 @@ from .data import currency_code, dates, prices, statement
 TECHNIK_AREA = "Technik"
 FUNDAMENTAL_AREA = "Fundamental"
 SENTIMENT_AREA = "Sentiment"
+VALUATION_AREA = "Innerer Wert"
 
 TAB_GROUPS = {
     TECHNIK_AREA: {
@@ -43,6 +44,7 @@ TAB_GROUPS = {
         "Geschäft": (10, 9, 3, 29, 22, 28),
         "Kapital & Bilanz": (20, 21, 23, 24, 14),
         "Bewertung": (26, 12, 27),
+        VALUATION_AREA: (),
     },
     SENTIMENT_AREA: {
         "Analysten": (15, 16, 25),

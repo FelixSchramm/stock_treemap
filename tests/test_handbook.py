@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 from test_valuation_detail_ui import WACC, open_detail
+from test_valuation_ui import opened
 
 from portfolio_dashboard import handbook, handbook_view, ui
 from portfolio_dashboard.exploration import view as exploration_view
@@ -289,7 +290,25 @@ def test_unsaved_assumptions_survive_the_way_through_the_handbook(demo):
     app.button(key="handbook-open-detail-calculation-dcf").click().run()
     assert not app.exception
     assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
-    assert app.button(key="handbook-back").label == "Zurück zu Innerer Wert"
+    assert app.button(key="handbook-back").label == "Zurück zu Fundamental"
     app.button(key="handbook-back").click().run()
     assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == "Fundamental"
+    assert app.segmented_control(key="exploration.group.fundamental").value == "Innerer Wert"
+    assert app.subheader[1].value == "Details und Annahmen: Demo-Aktie A"
     assert app.text_input(key=WACC).value == "9"
+
+
+@pytest.mark.parametrize("hint", [
+    "valuation-measures-kursvergleich", "valuation-measures-zielpreis", "valuation-matrix-matrix",
+])
+def test_valuation_hint_returns_to_filtered_overview(demo, hint):
+    """The handbook returns to the valuation sub-area with its own search filter."""
+    app = opened(demo.run())
+    app.text_input(key="valuation.query").set_value("us").run()
+    app.button(key=f"handbook-open-{hint}").click().run()
+    app.button(key="handbook-back").click().run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == "Fundamental"
+    assert app.segmented_control(key="exploration.group.fundamental").value == "Innerer Wert"
+    assert app.text_input(key="valuation.query").value == "us"
