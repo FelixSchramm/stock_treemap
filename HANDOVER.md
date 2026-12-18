@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 149
-current_pr: null
+current_pr: 257
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
@@ -10,17 +10,19 @@ issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 1
 
 ## Done
 
-- Merged PR #256 for #190 (handbook chapter 6 by tab, docs and README follow the new tabs, ADR 0013 "umgesetzt bis auf Meldungen (#151)") and closed the issue. The reviewer fixed the glossary wording and one handbook sentence in df17d8e. Ruff passes, 2,222 tests passed. Epic #179 (#180–#190) is complete on `agents/analysis-tabs`.
+- Opened PR #257 for #149 (branch `issue-149-edgar-client`): new `edgar.py` with `EdgarClient` (CIK lookup, `companyfacts`, exact User-Agent, process-wide 0.1 s throttle, sanitized statuses) and pure `normalize_company_facts` (EBIT, D&A with per-year fallback, capex, tax-rate suggestion, restatement hints). Also optional `SEC_USER_AGENT` in `config.py` and `docs/FUNDAMENTALS_EDGAR.md`. Ruff passes, 2,263 tests passed (40 new in `tests/test_edgar.py`, 1 new in `tests/test_config.py`).
 
 ## In progress
 
-- Nothing.
+- PR #257 awaits review.
 
 ## Next step
 
-- Start #149 (EDGAR client and annual flow figures with filing date and restatement hints, epic #148, spec `docs/specs/adhoc-analysis.md`) on a branch off `agents/analysis-tabs`.
+- Review PR #257 against AC1 to AC6 of #149. On approval merge it and start #150.
 
 ## Open questions
 
+- `normalize_company_facts` emits every annual period found. #150/#215 must choose the contiguous chain that goes into a report set, and add the daily cache from the spec.
+- `tests/test_config.py::test_production_app_stays_closed_before_loading_any_rows[True]` times out (AppTest 3 s) when run alone on the Pi, also on the base branch. It passes in the full suite (5.0 s with a longer timeout). Not changed in #149.
 - Visual verification at 390 px is still open for the Technik cards from #184–#189 (no screenshots in #190, see `docs/MOBILE_ACCESSIBILITY.md` section 11).
 - #151 must add its Meldungen section to the handbook (6.2) and set ADR 0013 and its row in `docs/adr/README.md` to fully implemented.
