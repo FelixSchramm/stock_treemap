@@ -90,6 +90,7 @@ def test_complete_confirmed_assumptions_do_not_invent_a_safety_margin():
     assert plan.issues == ()
     assert plan.terminal_growth == 0
     assert plan.safety_margin is None
+    assert plan.investment_phase_reason is None  # off unless the owner states a reason
     assert result().target_price is None
     assert result().value_per_share == D("100.123")
 
@@ -129,6 +130,9 @@ def test_missing_and_unconfirmed_assumptions_are_independent_and_stay_missing():
         {"safety_margin": D(1)},
         {"confirmation_reference": None},
         {"valuation_at": datetime(2026, 1, 1)},
+        {"investment_phase_reason": ""},
+        {"investment_phase_reason": "   "},
+        {"investment_phase_reason": 1},
     ],
 )
 def test_invalid_rates_nonfinite_values_and_incomplete_confirmation_rejected(changes):

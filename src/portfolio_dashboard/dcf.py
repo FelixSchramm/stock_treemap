@@ -66,6 +66,8 @@ LIMIT_RANGE_NOT_CONFIDENCE_INTERVAL = (
     "scenario_range_is_model_estimate_not_confidence_interval"
 )
 LIMIT_VALUES_NOT_ORDERED = "scenario_values_not_ordered"
+# Owner-declared investment phase: negative historical FCFF allowed (positive EBIT).
+LIMIT_INVESTMENT_PHASE = "investment_phase_negative_history"
 
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
@@ -270,6 +272,7 @@ class _Prepared:
     nopat_5: Decimal | None
     bridge: _Bridge | None
     shares: Decimal | None
+    limitations: tuple[str, ...]
 
     @property
     def ready(self) -> bool:
@@ -302,20 +305,27 @@ def _prepare(
 ) -> _Prepared:
     issues = list(assumptions.issues_for(report_set))
     steps = []
+    limitations = []
     try:
         with localcontext(_context()):
             fcff, nopat_5, bridge, shares = _numbers(
-                report_set, assumptions, issues, steps
+                report_set, assumptions, issues, steps, limitations
             )
     except DecimalException:
         issues.append(_invalid("calculation_overflow"))
         fcff = nopat_5 = bridge = shares = None
     return _Prepared(
-        tuple(dict.fromkeys(issues)), tuple(steps), fcff, nopat_5, bridge, shares
+        tuple(dict.fromkeys(issues)),
+        tuple(steps),
+        fcff,
+        nopat_5,
+        bridge,
+        shares,
+        tuple(limitations),
     )
 
 
-def _numbers(report_set, assumptions, issues, steps):
+def _numbers(report_set, assumptions, issues, steps, limitations):
     currency = report_set.currency
     observations = {(o.field, o.period): o for o in report_set.effective_observations}
 
@@ -333,6 +343,8 @@ def _numbers(report_set, assumptions, issues, steps):
         },
         key=lambda p: p.start,
     )
+    ebit_positive = True
+    fcff_negative = False
     for period in annual:
         ebit = amount(FundamentalField.EBIT, period)
         rate = amount(FundamentalField.OPERATING_TAX_RATE, period)
@@ -362,12 +374,20 @@ def _numbers(report_set, assumptions, issues, steps):
             )
         )
         if ebit <= 0:
+            ebit_positive = False
             issues.append(
                 QualityIssue(
                     QualityStatus.UNSUPPORTED_MODEL, "historical_ebit_not_positive"
                 )
             )
         if flow <= 0:
+            fcff_negative = True
+    if fcff_negative:
+        # Only an owner-declared investment phase with positive EBIT in every
+        # year turns the blocking history check into a stated limitation.
+        if assumptions.investment_phase_reason is not None and ebit_positive:
+            limitations.append(LIMIT_INVESTMENT_PHASE)
+        else:
             issues.append(
                 QualityIssue(
                     QualityStatus.UNSUPPORTED_MODEL, "historical_fcff_not_positive"
@@ -462,7 +482,12 @@ def calculate_scenario(
     prepared = _prepare(report_set, assumptions)
     issues = list(prepared.issues)
     steps = list(prepared.steps)
-    limitations = [LIMIT_NOT_CONFIDENCE_INTERVAL, LIMIT_CONSTANT_RATES, LIMIT_YEAR_END]
+    limitations = [
+        LIMIT_NOT_CONFIDENCE_INTERVAL,
+        LIMIT_CONSTANT_RATES,
+        LIMIT_YEAR_END,
+        *prepared.limitations,
+    ]
     value = target = share = None
     if prepared.ready:
         outcome = _discount(
@@ -703,5 +728,10 @@ def calculate_sensitivity(
         growth_values,
         tuple(rows),
         prepared.issues,
-        (LIMIT_NOT_CONFIDENCE_INTERVAL, LIMIT_CONSTANT_RATES, LIMIT_YEAR_END),
+        (
+            LIMIT_NOT_CONFIDENCE_INTERVAL,
+            LIMIT_CONSTANT_RATES,
+            LIMIT_YEAR_END,
+            *prepared.limitations,
+        ),
     )

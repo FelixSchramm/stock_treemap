@@ -635,6 +635,45 @@ def test_safe_codec_roundtrips_all_periods_missing_units_and_zero():
     assert doc.scenario(Scenario.BASE).assumptions.terminal_growth == 0
 
 
+# Stored assumption keys before the investment phase (#152); the format is unchanged.
+STORED_ASSUMPTION_KEYS = {
+    "inputs",
+    "version",
+    "scenario",
+    "valuation_at",
+    "currency",
+    "years",
+    "terminal",
+    "wacc",
+    "terminal_growth",
+    "sustainable_roic",
+    "safety_margin",
+    "rationale",
+    "confirmed_at",
+    "confirmation_reference",
+}
+
+
+def test_codec_keeps_the_investment_phase_reason_and_reads_older_records_as_off():
+    doc = document()
+    phase = doc.with_scenario(
+        replace(plan(doc), investment_phase_reason="Rechenzentrumsausbau"),
+        changed_at=AT,
+    )
+    decoded = decode_document(encode_document(phase))
+    assert decoded == phase
+    assert (
+        decoded.scenario(Scenario.BASE).assumptions.investment_phase_reason
+        == "Rechenzentrumsausbau"
+    )
+    # Same construction as the round-trip test above: a payload in the current format.
+    payload = json.loads(encode_document(with_plan(amended(document()))))
+    stored = payload["document"]["scenarios"][0]["assumptions"]
+    assert set(stored) == STORED_ASSUMPTION_KEYS
+    loaded = decode_document(json.dumps(payload))
+    assert loaded.scenario(Scenario.BASE).assumptions.investment_phase_reason is None
+
+
 @pytest.mark.parametrize(
     "kind",
     [
@@ -650,6 +689,8 @@ def test_safe_codec_roundtrips_all_periods_missing_units_and_zero():
         "revision",
         "period",
         "constructor",
+        "phase-blank",
+        "phase-type",
     ],
 )
 def test_invalid_stored_payload_is_sanitized_and_never_looks_empty(
@@ -688,6 +729,10 @@ def test_invalid_stored_payload_is_sanitized_and_never_looks_empty(
             }
         elif kind == "constructor":
             record["__class__"] = "synthetic-private-command"
+        elif kind == "phase-blank":
+            record["scenarios"][0]["assumptions"]["investment_phase_reason"] = " "
+        elif kind == "phase-type":
+            record["scenarios"][0]["assumptions"]["investment_phase_reason"] = 1
         bad = json.dumps(payload)
     with sqlite3.connect(tmp_path / "private" / "private.sqlite3") as connection:
         connection.execute("UPDATE scenario_versions SET payload = ?", (bad,))
