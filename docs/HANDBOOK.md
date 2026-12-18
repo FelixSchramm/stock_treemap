@@ -1,7 +1,7 @@
 # Handbuch der Analysewerkzeuge
 
-Die Ansicht **Handbuch** steht als letzte Ansicht neben Depot, Watchlist, Analyse,
-Innerer Wert, Indizes und Märkte, auch im Demo-Modus. Sie zeigt das ganze Handbuch mit
+Die Ansicht **Handbuch** steht in beiden Betriebsarten am Ende der Navigation. Im Demo-Modus
+folgt sie auf **Indizes**, im Live-Modus auf **Märkte**. Sie zeigt das ganze Handbuch mit
 Inhaltsverzeichnis: Definitionen, Formeln und die Umsetzung in Python mit Datei und
 Zeile. Quelle ist allein [`src/portfolio_dashboard/handbook.md`](../src/portfolio_dashboard/handbook.md);
 GitHub zeigt dieselbe Datei als Dokument.
@@ -29,7 +29,9 @@ Sprünge.
 | Innerer Wert | Zwei Bezugsgrößen und Zielpreis | 5.3, 5.4 |
 | Innerer Wert | „DCF-Sicherheitsabschlag und SMA200-Status“ | 5.5 |
 | Details und Annahmen | „Rechenweg“, „Sensitivität: WACC und Wachstum“ | 5.1 und 5.4, 5.2 |
-| Analyse | Karten 07, 08, 12, 19, 21, 27 | Passagen in 6.2, 6.4, 6.5, 6.6 |
+| Technik | Karten 07, 08 | 6.2 |
+| Fundamental | Karten 12, 21, 27 | 6.4, 6.5 |
+| Sentiment | Karte 19 | 6.6 |
 
 Einfache Werte wie Kurse, Märkte und Indizes tragen kein ⓘ; sie stehen im Handbuch
 und sind über die Ansicht erreichbar.

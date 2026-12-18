@@ -8,7 +8,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard.exploration.charts import (
-    GROUPS,
+    TAB_GROUPS,
     TITLES,
     AnalysisUnavailable,
     build,
@@ -18,12 +18,16 @@ from portfolio_dashboard.exploration.charts import (
 from portfolio_dashboard.exploration.data import prices
 from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.view import (
-    AREA,
+    COMPANY_KEY,
+    COMPARE_KEY,
     CURRENCY_KEY,
-    GROUP_KEY,
+    FUNDAMENTAL_AREA,
+    GROUP_KEYS,
     MONTHS_KEY,
+    RETURN_KEY,
+    TECHNIK_AREA,
 )
-from portfolio_dashboard.ui import AREA_RADIO_KEY
+from portfolio_dashboard.ui import AREA_KEY, AREA_RADIO_KEY
 
 
 @pytest.fixture
@@ -31,7 +35,7 @@ def bundle():
     return demo_bundle()
 
 
-@pytest.mark.parametrize("number", range(1, 30))
+@pytest.mark.parametrize("number", sorted(TITLES))
 def test_all_topics_render_real_plotly_traces_from_synthetic_data(bundle, number):
     if number == 28:
         with pytest.raises(AnalysisUnavailable, match="Noch nicht angebunden"):
@@ -116,9 +120,12 @@ def test_missing_optional_resource_does_not_affect_other_topics(bundle):
 
 
 def test_groups_cover_every_topic_exactly_once():
-    topics = [topic for group in GROUPS.values() for topic in group]
-    assert sorted(topics) == list(range(1, 30))
-    assert GROUPS["Überblick"] == (2, 10, 9, 13)
+    topics = [topic for groups in TAB_GROUPS.values() for group in groups.values() for topic in group]
+    assert sorted(topics) == sorted(TITLES)
+    assert set(range(1, 30)) <= set(topics)
+    assert 4 in TAB_GROUPS["Technik"]["Volumen"]
+    assert 27 in TAB_GROUPS["Fundamental"]["Bewertung"]
+    assert 19 in TAB_GROUPS["Sentiment"]["Optionen"]
 
 
 def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
@@ -131,7 +138,7 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "app.py"), default_timeout=30
     ).run()
-    app.radio(key=AREA_RADIO_KEY).set_value(AREA).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     assert not app.exception
     assert app.header[0].value == "Microsoft"
     assert [m.label for m in app.metric] == [
@@ -142,31 +149,33 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
         "ROIC",
         "Dividendenrendite",
     ]
-    assert app.segmented_control(key=GROUP_KEY).value == "Überblick"
+    assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == "Volumen"
     # The control bar stays visible for every area, not only for some topics.
-    for key in (CURRENCY_KEY, MONTHS_KEY):
+    for key in (CURRENCY_KEY, RETURN_KEY, MONTHS_KEY):
         assert app.segmented_control(key=key).value is not None
-    for group, topics in GROUPS.items():
-        app.segmented_control(key=GROUP_KEY).set_value(group).run()
-        assert not app.exception, group
-        assert app.segmented_control(key=CURRENCY_KEY).value == "EUR"
-        titles = [m.value for m in app.markdown]
-        for topic in topics:
-            assert f"**{TITLES[topic]}**" in titles, (group, topic)
-        details = [e for e in app.expander if e.label == "Details"]
-        expected = len(topics) - (28 in topics)
-        assert len(details) == expected, group
-        assert len(app.get("plotly_chart")) >= expected, group
-        assert [e.label for e in app.expander][-3:] == [
-            "Glossar – Kennzahlen",
-            "Glossar – Diagramme",
-            "Glossar – Datenquellen",
-        ]
-        if 28 in topics:
-            assert len(app.warning) == 1, group
-            assert "nicht angebunden" in app.warning[0].value
-        else:
-            assert not app.warning, group
+    for tab, groups in TAB_GROUPS.items():
+        app.radio(key=AREA_RADIO_KEY).set_value(tab).run()
+        for group, topics in groups.items():
+            app.segmented_control(key=GROUP_KEYS[tab]).set_value(group).run()
+            assert not app.exception, group
+            assert app.segmented_control(key=CURRENCY_KEY).value == "EUR"
+            titles = [m.value for m in app.markdown]
+            for topic in topics:
+                assert f"**{TITLES[topic]}**" in titles, (group, topic)
+            details = [e for e in app.expander if e.label == "Details"]
+            expected = len(topics) - (28 in topics)
+            assert len(details) == expected, group
+            assert len(app.get("plotly_chart")) >= expected, group
+            assert [e.label for e in app.expander][-3:] == [
+                "Glossar – Kennzahlen",
+                "Glossar – Diagramme",
+                "Glossar – Datenquellen",
+            ]
+            if 28 in topics:
+                assert len(app.warning) == 1, group
+                assert "nicht angebunden" in app.warning[0].value
+            else:
+                assert not app.warning, group
     app.segmented_control(key=MONTHS_KEY).set_value(60).run()
     assert not app.exception
     app.radio(key=AREA_RADIO_KEY).set_value("Depot").run()
@@ -175,6 +184,76 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
         "Demo-Aktie A",
         "Demo-Fonds B",
     ]
+
+
+@pytest.mark.parametrize("legacy_area", ["Analyse", "Unternehmensanalyse"])
+def test_legacy_analysis_area_opens_technik(monkeypatch, legacy_area):
+    """Both persisted area names open the default technical sub-area."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30)
+    app.session_state[AREA_KEY] = legacy_area
+    app.run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == TECHNIK_AREA
+    assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == "Volumen"
+
+
+def test_tabs_share_controls_and_remember_their_sub_area(monkeypatch):
+    """Shared controls and the last sub-area survive navigation through the dashboard."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.selectbox(key=COMPANY_KEY).select_index(1).run()
+    company = app.selectbox(key=COMPANY_KEY).value
+    comparisons = app.multiselect(key=COMPARE_KEY).value
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Rendite & Risiko").run()
+    app.segmented_control(key=CURRENCY_KEY).set_value("USD").run()
+    app.segmented_control(key=RETURN_KEY).set_value("Kursrendite").run()
+    app.segmented_control(key=MONTHS_KEY).set_value(36).run()
+
+    app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
+    assert not app.exception
+    assert app.selectbox(key=COMPANY_KEY).value == company
+    assert app.multiselect(key=COMPARE_KEY).value == comparisons
+    assert app.segmented_control(key=CURRENCY_KEY).value == "USD"
+    assert app.segmented_control(key=RETURN_KEY).value == "Kursrendite"
+    assert app.segmented_control(key=MONTHS_KEY).value == 36
+    assert app.segmented_control(key=GROUP_KEYS[FUNDAMENTAL_AREA]).value == "Geschäft"
+
+    app.radio(key=AREA_RADIO_KEY).set_value("Depot").run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    assert not app.exception
+    assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == "Rendite & Risiko"
+    assert app.selectbox(key=COMPANY_KEY).value == company
+
+
+@pytest.mark.parametrize("missing_bundle", [False, True], ids=["unavailable-company", "missing-bundle"])
+def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, missing_bundle):
+    """A missing analysis must not discard the tab's last sub-area."""
+    from portfolio_dashboard.exploration.selection import demo_catalog
+
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
+    app.multiselect(key=COMPARE_KEY).set_value([]).run()
+    app.segmented_control(key=GROUP_KEYS[FUNDAMENTAL_AREA]).set_value("Bewertung").run()
+    app.segmented_control(key=MONTHS_KEY).set_value(36).run()
+    company = app.selectbox(key=COMPANY_KEY).value
+    if missing_bundle:
+        monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", lambda *_: {})
+        app.selectbox(key=COMPANY_KEY).select_index(1).run()
+    else:
+        unavailable = next(c for c in demo_catalog().companies if c.reason)
+        app.selectbox(key=COMPANY_KEY).set_value(repr(unavailable.key)).run()
+    assert not app.exception
+    assert not app.segmented_control
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.selectbox(key=COMPANY_KEY).set_value(company).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
+    assert not app.exception
+    assert app.segmented_control(key=GROUP_KEYS[FUNDAMENTAL_AREA]).value == "Bewertung"
+    assert app.multiselect(key=COMPARE_KEY).value == []
+    assert app.segmented_control(key=MONTHS_KEY).value == 36
 
 
 def test_failed_live_refresh_preserves_old_snapshot(monkeypatch):

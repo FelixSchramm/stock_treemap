@@ -12,15 +12,24 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from .. import handbook_view
-from .charts import GROUPS, TITLES, AnalysisUnavailable, build
+from ..widget_state import keep_state
+from .charts import (
+    FUNDAMENTAL_AREA,
+    SENTIMENT_AREA,
+    TAB_GROUPS,
+    TECHNIK_AREA,
+    TITLES,
+    AnalysisUnavailable,
+    build,
+)
 from .data import fetch
 from .demo import demo_bundle
 from .selection import DEFAULT_COMPANIES, Catalog, combine_companies, demo_catalog
 from .summary import DATA_ERRORS, headline, key_figures, note_sentence
 
-AREA = "Analyse"
+AREAS = (TECHNIK_AREA, FUNDAMENTAL_AREA, SENTIMENT_AREA)
 STATE = "exploration.snapshot"
-GROUP_KEY = "exploration.group"
+GROUP_KEYS = {tab: f"exploration.group.{tab.lower()}" for tab in TAB_GROUPS}
 CURRENCY_KEY = "exploration.currency"
 RETURN_KEY = "exploration.return"
 MONTHS_KEY = "exploration.months"
@@ -28,8 +37,8 @@ MONTHS_KEY = "exploration.months"
 CATALOG_KEY = "exploration.catalog"
 COMPANY_KEY = "exploration.company"
 COMPARE_KEY = "exploration.comparisons"
-# Kept while the Handbuch is open, so a hint's jump and «Zurück» keep the selection.
-WIDGET_KEYS = (GROUP_KEY, CURRENCY_KEY, RETURN_KEY, MONTHS_KEY, COMPANY_KEY, COMPARE_KEY)
+# Retain the selection when Streamlit removes widgets from hidden areas.
+WIDGET_KEYS = (*GROUP_KEYS.values(), CURRENCY_KEY, RETURN_KEY, MONTHS_KEY, COMPANY_KEY, COMPARE_KEY)
 
 # Topics whose method needs more than the card's takeaway: handbook passage per topic.
 HANDBOOK_SECTIONS = {
@@ -51,16 +60,17 @@ GENERIC_FAILURE = (
 PLOTLY_CONFIG = {"displaylogo": False, "scrollZoom": False}
 
 
-def render(*, demo=True, refresh_clicked=False, load_companies=None):
+def render(*, tab=TECHNIK_AREA, demo=True, refresh_clicked=False, load_companies=None):
     """Render the analysis area below the dashboard header.
 
+    :param tab: analysis tab selected in the dashboard
     :param demo: True uses synthetic data only, never Sheet or Yahoo
     :param refresh_clicked: reload the company list and the current analysis
     :param load_companies: callable reading the Sheet catalog, or None
     :return: None
     """
     _render_analysis(
-        demo=demo, refresh_clicked=refresh_clicked, load_companies=load_companies
+        tab=tab, demo=demo, refresh_clicked=refresh_clicked, load_companies=load_companies
     )
     st.divider()
     glossary = Path(__file__).with_name("glossary.md").read_text(encoding="utf-8")
@@ -186,7 +196,8 @@ def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
     return snapshots.get(signature), failures.get(signature)
 
 
-def _render_analysis(*, demo, refresh_clicked, load_companies):
+def _render_analysis(*, tab, demo, refresh_clicked, load_companies):
+    """Render the shared selection and the topic cards for the active tab."""
     mode = ".demo" if demo else ".live"
     catalog = _load_catalog(
         demo=demo,
@@ -203,14 +214,16 @@ def _render_analysis(*, demo, refresh_clicked, load_companies):
     with heading:
         st.header(company.name, anchor=False)
         details = [company.symbol, company.currency, "Yahoo Finance"]
-        st.caption("Analyse · " + " · ".join(str(item) for item in details if item))
+        st.caption(f"{tab} · " + " · ".join(str(item) for item in details if item))
     if demo:
         st.info(
             "Nur synthetische Beispieldaten – auch für Microsoft, Oracle, Alibaba und SAP. Kein Sheet- oder Yahoo-Zugriff."
         )
     for note in catalog.notes:
         st.warning(note)
+    controls = (GROUP_KEYS[tab], CURRENCY_KEY, RETURN_KEY, MONTHS_KEY)
     if company.reason:
+        keep_state((*controls, COMPARE_KEY))
         st.info(company.reason)
         return
     bundle, failure = _load_bundle(
@@ -223,6 +236,7 @@ def _render_analysis(*, demo, refresh_clicked, load_companies):
     if failure:
         st.warning(failure)
     if bundle is None:
+        keep_state(controls)
         st.info(
             "Für diese Auswahl sind noch keine Analysedaten verfügbar. Über ‚Aktualisieren‘ kannst du den Abruf erneut starten."
         )
@@ -246,8 +260,8 @@ def _render_analysis(*, demo, refresh_clicked, load_companies):
         )
     _render_key_figures(bundle)
     st.divider()
-    group, currency, total, months = _render_controls()
-    topics = GROUPS[group]
+    group, currency, total, months = _render_controls(tab)
+    topics = TAB_GROUPS[tab][group]
     for start in range(0, len(topics), 2):
         columns = st.columns(2)
         for column, topic in zip(columns, topics[start : start + 2]):
@@ -298,16 +312,18 @@ def _months_label(months):
     return f"{months // 12} Jahr" + ("e" if months > 12 else "")
 
 
-def _render_controls():
+def _render_controls(tab):
     """Render the fixed control bar valid for every chart of the page.
 
+    :param tab: analysis tab whose sub-areas are offered
     :return: (group, currency, total, months)
     """
+    groups = tuple(TAB_GROUPS[tab])
     group = (
         st.segmented_control(
-            "Bereich", tuple(GROUPS), default="Überblick", key=GROUP_KEY, required=True
+            "Bereich", groups, default=groups[0], key=GROUP_KEYS[tab], required=True
         )
-        or "Überblick"
+        or groups[0]
     )
     controls = st.columns((1, 2, 2))
     with controls[0]:
