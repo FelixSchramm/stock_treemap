@@ -162,10 +162,12 @@ Bilanzstichtag, Datum der Aktienzahl) die verfügbaren Werte beider Quellen:
   Abweichung und der EDGAR-Periode. Bis einschließlich 1 % bleibt es still. Beispiel: EBIT
   102 gegen 100 ergibt 1,96 % und damit ein `source_mismatch_ebit`, 100,5 gegen 100 ergibt
   0,50 % und keine Meldung.
-- Verglichen wird nur, wenn beide Seiten eine **verfügbare** Zahl, dasselbe Periodenende und
-  dieselbe Einheit (Währung, Skalierung) haben. Fehlende oder ungültige Werte, andere
-  Perioden (etwa ein anderes Datum der Aktienzahl) oder andere Währungen haben keinen
-  Gegenpart und bleiben ohne Meldung.
+- Verglichen wird nur, wenn beide Seiten eine **verfügbare** Zahl, dieselbe Einheit
+  (Währung, Skalierung) und Periodenenden höchstens **10 Tage** auseinander haben (wie im
+  yfinance-Pfad; das nächste Ende gewinnt). So trifft ein 52/53-Wochen-Jahr bis 28.12.2024
+  auch eine yfinance-Periode bis 31.12.2024. Fehlende oder ungültige Werte, weiter
+  entfernte Perioden (etwa ein anderes Datum der Aktienzahl) oder andere Währungen haben
+  keinen Gegenpart und bleiben ohne Meldung.
 - Der Abgleich ändert keine Beobachtung. Welche Quelle gilt, entscheidet die Anbindung
   (#215): Für US-Listings ist EDGAR die Primärquelle; scheitert EDGAR, gilt yfinance
   mit dem EDGAR-Fehlercode, nie eine Mischung beider Quellen in einem Report-Satz.

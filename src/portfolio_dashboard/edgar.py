@@ -62,6 +62,7 @@ from portfolio_dashboard.fundamentals_normalization import (
     SPLIT_BASIS_UNVERIFIED,
     NormalizedFundamentals,
     Suggestion,
+    _aligned_end,
 )
 from portfolio_dashboard.fundamentals_provider import classify_error
 from portfolio_dashboard.models import ValueStatus, _aware
@@ -915,9 +916,11 @@ def reconcile_sources(
 ) -> tuple[SourceMismatch, ...]:
     """Compare the available figures of both sources per field and period end.
 
-    Only pairs with a usable number on both sides, the same period end and the
-    same unit (currency, scale) are compared; everything else has no counterpart
-    and stays silent. The deviation is ``|a - b|`` over the larger absolute value.
+    Only pairs with a usable number on both sides, period ends at most
+    ``PERIOD_END_TOLERANCE_DAYS`` apart (nearest wins, as on the yfinance path)
+    and the same unit (currency, scale) are compared; everything else has no
+    counterpart and stays silent. The deviation is ``|a - b|`` over the larger
+    absolute value.
 
     :param edgar: result of ``normalize_company_facts``.
     :param yfinance: result of ``normalize_statements`` for the same issuer.
@@ -929,14 +932,15 @@ def reconcile_sources(
         raise TypeError("yfinance must be NormalizedFundamentals")
     own = [o for o in edgar.observations if o.status is ValueStatus.AVAILABLE]
     fields = {o.field for o in own}
-    other = {
-        (o.field, _period_end(o.period)): o
-        for o in yfinance.observations
-        if o.status is ValueStatus.AVAILABLE and o.field in fields
-    }
+    other: dict[FundamentalField, dict[date, FundamentalObservation]] = {}
+    for o in yfinance.observations:
+        if o.status is ValueStatus.AVAILABLE and o.field in fields:
+            other.setdefault(o.field, {})[_period_end(o.period)] = o
     mismatches = []
     for obs in own:
-        match = other.get((obs.field, _period_end(obs.period)))
+        # yfinance may date a 52/53-week year a few days off the SEC period end.
+        ends = other.get(obs.field, {})
+        match = ends.get(_aligned_end(tuple(ends), _period_end(obs.period)))
         if match is None or match.unit != obs.unit or match.value == obs.value:
             continue
         deviation = abs(obs.value - match.value) / max(abs(obs.value), abs(match.value))

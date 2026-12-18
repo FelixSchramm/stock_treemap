@@ -721,9 +721,21 @@ def test_balance_fields_are_compared_at_the_same_date():
     assert mismatches[0].period == InstantPeriod(date(2024, 12, 31))
 
 
+@pytest.mark.parametrize("edgar_end, expected", [
+    ("2024-12-28", ["source_mismatch_ebit"]),  # 52/53-week year, dated 31 Dec at yfinance.
+    ("2024-12-20", []),  # 11 days off: another period, as in the yfinance path.
+])
+def test_period_ends_match_within_the_yfinance_tolerance(edgar_end, expected):
+    edgar = normalized(
+        OperatingIncomeLoss=[fact(102, edgar_end, filed="2025-02-25", fy=2024)])
+    mismatches = reconcile_sources(edgar, yfinance_result(ebit=100))
+    assert [m.code for m in mismatches] == expected
+    assert all(m.period.end == date.fromisoformat(edgar_end) for m in mismatches)
+
+
 def test_pairs_without_a_counterpart_or_a_common_unit_stay_silent():
     other_year = normalized(
-        OperatingIncomeLoss=[fact(200, "2023-12-30", filed="2024-02-25", fy=2023)])
+        OperatingIncomeLoss=[fact(200, "2023-06-30", filed="2024-02-25", fy=2023)])
     assert reconcile_sources(other_year, yfinance_result(ebit=100)) == ()
     eur = normalize_statements(yf.make_identity(), yf.statements(),
                                ProviderExpectation("EUR", 12, 31))
