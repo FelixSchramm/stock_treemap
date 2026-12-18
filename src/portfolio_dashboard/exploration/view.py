@@ -17,6 +17,7 @@ from ..widget_state import keep_state
 from .charts import (
     FUNDAMENTAL_AREA,
     SENTIMENT_AREA,
+    SIGNAL_AREA,
     TAB_GROUPS,
     TECHNIK_AREA,
     TITLES,
@@ -28,6 +29,7 @@ from .data import fetch
 from .demo import demo_bundle
 from .selection import DEFAULT_COMPANIES, Catalog, combine_companies, demo_catalog
 from .summary import DATA_ERRORS, headline, key_figures, note_sentence
+from .technical_card import bundle_signals, card_fields
 
 AREAS = (TECHNIK_AREA, FUNDAMENTAL_AREA, SENTIMENT_AREA)
 STATE = "exploration.snapshot"
@@ -278,6 +280,11 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies):
         )
     _render_key_figures(bundle)
     st.divider()
+    if group == SIGNAL_AREA:
+        # The card uses the listing's trading currency; the bar's controls stay remembered.
+        keep_state(controls)
+        _render_signal_card(bundle)
+        return
     currency, total, months = _render_controls()
     topics = TAB_GROUPS[tab][group]
     for start in range(0, len(topics), 2):
@@ -316,6 +323,34 @@ def _render_key_figures(bundle):
             chart_data=figure.chart,
             chart_type=figure.chart_type,
             help=figure.help,
+        )
+
+
+def _render_signal_card(bundle):
+    """Render the technical signal card; a failure shows "n. v." instead of a number.
+
+    :param bundle: analysis bundle
+    :return: None
+    """
+    try:
+        fields = card_fields(bundle_signals(bundle))
+    except DATA_ERRORS:
+        st.warning("n. v. – Kursdaten reichen nicht für die Signalkarte.")
+        return
+    with st.container(border=True):
+        st.markdown("**Technische Signale**")
+        for start in range(0, len(fields), 3):
+            row = zip(st.columns(3), fields[start : start + 3])
+            for index, (column, field) in enumerate(row, start):
+                with column:
+                    with handbook_view.hinted(field.anchor, key=f"exploration-signal-{index}"):
+                        st.markdown(field.label, width="content")
+                    st.markdown(f"**{field.value}**")
+                    if field.detail:
+                        st.caption(field.detail)
+        st.caption(
+            "Berechnung wie in Depot und Watchlist aus den Schlusskursen in Handelswährung, "
+            "unabhängig von der Währungsauswahl. Keine Anlageempfehlung."
         )
 
 

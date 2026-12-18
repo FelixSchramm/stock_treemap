@@ -34,9 +34,11 @@ TECHNIK_AREA = "Technik"
 FUNDAMENTAL_AREA = "Fundamental"
 SENTIMENT_AREA = "Sentiment"
 VALUATION_AREA = "Innerer Wert"
+SIGNAL_AREA = "Signale"
 
 TAB_GROUPS = {
     TECHNIK_AREA: {
+        SIGNAL_AREA: (),
         "Volumen": (4,),
         "Rendite & Risiko": (1, 5, 6, 7, 8, 13),
     },
