@@ -24,14 +24,16 @@ only reads R2 (or a local snapshot directory, or the bundled demo snapshot).
 - Hosting the app on the Pi or exposing the Pi to the internet; client-side encryption.
 
 ## Constraints
-- Allowed in the app: download, decompress, select a stored variant, slice stored
-  series or figures to the window (`slice_window`), align stored comparison data of the
+- Allowed in the app (and in the API server of the web app #208): download,
+  decompress, select a stored variant, slice stored theme data to the window (`slice_window`), align stored comparison data of the
   chosen companies on common trading days and rebase to 100 (`render_comparison`),
   format and plot. Only exception: unsaved DCF drafts in the editor are computed with
   `dcf`/`valuation_detail`. Not allowed: provider calls, Sheet reads, any other use of
   `technicals`, `dcf`, `calculations`, `price_periods`, valuation or FX logic.
-- Themes are stored as `Analysis.to_json()` (tables plus Plotly figure JSON);
-  `THEME_CONTROLS` says which controls a theme depends on.
+- Themes are stored as `ThemeData` (data plus library-neutral drawing hints: panel
+  kinds, series, overlays, colours as CI token names); `render_theme` draws them with
+  Plotly and branches only on kinds. `THEME_CONTROLS` says which controls a theme
+  depends on. The web app of #208 draws the same `ThemeData` with SVG.
 - Object names below `data/` carry the content hash; the manifest is written last.
   Every change of the exported format raises `SNAPSHOT_SCHEMA`; the app accepts N and N−1.
 - One `flock` lock for all backend commands: `daily` waits up to 10 minutes,
@@ -54,6 +56,7 @@ only reads R2 (or a local snapshot directory, or the bundled demo snapshot).
   verified Yahoo symbol with characters outside `[A-Za-z0-9._-]` replaced by `_`.
 - **Live files**: `data/live/<area>-<sha12>.json.gz` (depot, watchlist, markets) with
   their own `data/live/manifest.json`.
+- **Theme data**: `ThemeData`, the stored result of one theme (see Constraints).
 - **Comparison data**: per company and variant the stored series and rows that themes
   5, 6, 7, 8 and 13 are built from (`ComparisonData`).
 - **Request**: a JSON file below `inputs/requests/` asking for a run: `full` (Depot,
