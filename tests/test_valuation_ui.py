@@ -160,7 +160,6 @@ def test_area_is_offered_and_shows_the_synthetic_overview(demo):
         "Technik",
         "Fundamental",
         "Sentiment",
-        "Indizes",
         "Handbuch",
     ]
     app = opened(app)

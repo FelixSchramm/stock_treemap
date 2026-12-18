@@ -1,7 +1,7 @@
 # Handbuch der Analysewerkzeuge
 
 Die Ansicht **Handbuch** steht in beiden Betriebsarten am Ende der Navigation. Im Demo-Modus
-folgt sie auf **Indizes**, im Live-Modus auf **Märkte**. Sie zeigt das ganze Handbuch mit
+folgt sie auf **Sentiment**, im Live-Modus auf **Märkte**. Sie zeigt das ganze Handbuch mit
 Inhaltsverzeichnis: Definitionen, Formeln und die Umsetzung in Python mit Datei und
 Zeile. Quelle ist allein [`src/portfolio_dashboard/handbook.md`](../src/portfolio_dashboard/handbook.md);
 GitHub zeigt dieselbe Datei als Dokument.

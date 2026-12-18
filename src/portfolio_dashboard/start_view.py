@@ -23,8 +23,8 @@ import streamlit as st
 
 from portfolio_dashboard import (
     economic_calendar,
+    index_detail,
     index_members,
-    indices_view,
     market_overview,
 )
 from portfolio_dashboard.design import DARK, DOWN, UP, dashboard_css, style_figure
@@ -498,7 +498,7 @@ def _render_index(name: str, now: datetime) -> None:
                f"Stand: {bundle.fetched_at:%d.%m.%Y, %H:%M} UTC; während der Handelszeit bis zu "
                "15 Minuten, sonst bis zur nächsten Sitzung zwischengespeichert.")
     render_index_level(name, period)
-    indices_view.render_bundle(bundle, period)
+    index_detail.render_bundle(bundle, period)
 
 
 def render(login_button: Callable[[], None], *, load: Callable | None = None,

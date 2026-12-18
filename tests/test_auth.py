@@ -414,7 +414,7 @@ def test_valuation_area_is_owner_only_and_opens_without_any_loading(protected_ap
     make_app, calls = protected_app
     app = make_app(owner_claims()).run()
     assert app.radio(key=ui.AREA_RADIO_KEY).options == [
-        "Depot", "Watchlist", "Technik", "Fundamental", "Sentiment", "Indizes", "Märkte", "Handbuch",
+        "Depot", "Watchlist", "Technik", "Fundamental", "Sentiment", "Märkte", "Handbuch",
     ]
     calls.clear()
     app.session_state["exploration.group.fundamental"] = "Innerer Wert"
@@ -529,27 +529,17 @@ def test_exploration_catalog_is_owner_only_and_revocation_hides_cached_names(pro
                    for text in (*app.markdown, *app.header))
 
 
-def test_indices_build_only_after_owner_gate_and_hide_cached_data_on_revocation(protected_app, monkeypatch):
-    from portfolio_dashboard import indices
-    from portfolio_dashboard.indices_view import LOADER_KEY
-
+def test_remembered_indices_area_opens_markets_without_an_index_loader(protected_app, monkeypatch):
     make_app, calls = protected_app
-    builds = []
-
-    def build(config, service_account):
-        builds.append(True)
-        return indices.DemoIndices()
-
-    monkeypatch.setattr(indices, "build_production_indices", build)
     app = make_app(owner_claims()).run()
-    assert not builds
-    app.radio(key=ui.AREA_RADIO_KEY).set_value("Indizes").run()
-    assert not app.exception and builds == [True]
-    assert app.dataframe and LOADER_KEY in app.session_state
-    app.segmented_control(key="_indices.period").set_value("Jahr").run()
-    assert builds == [True]
     calls.clear()
-    monkeypatch.setattr(st, "user", owner_claims() | {"sub": "synthetic-revoked"})
+    app.session_state[ui.AREA_KEY] = "Indizes"
+    app.run()
+    assert not app.exception and not app.error
+    assert app.radio(key=ui.AREA_RADIO_KEY).value == "Märkte"
+    assert calls == ["render_dashboard"]  # no Sheet, Watchlist or index loader is built
+    assert [info.value for info in app.info] == [start_view.NOT_AVAILABLE_TEXT]
+    monkeypatch.setenv("PORTFOLIO_OWNER_SUBJECT", "synthetic-revoked-owner")
+    calls.clear()
     app.run()
     assert_closed(app, calls)
-    assert builds == [True] and not app.dataframe and not app.get("plotly_chart")
