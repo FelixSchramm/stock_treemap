@@ -803,6 +803,14 @@ $$
 
 g\* wird mit dem Brent-Verfahren im Bereich −50 % bis 100 % gelöst, für Renditeforderungen r von 8 bis 12 %. Das Modell nutzt CFO minus Capex als vereinfachten Eigenkapital-Cashflow und ist bewusst getrennt vom FCFF-Modell aus [Kapitel 5](#fundamentale-bewertung). Es läuft nur, wenn Marktkapitalisierung, Aktienzahl und Kurs um höchstens 5 % voneinander abweichen ([exploration/charts.py](exploration/charts.py#build), `equity_value` in [exploration/calculations.py](exploration/calculations.py#equity_value)).
 
+Ist der letzte FCF null oder negativ (etwa in einer Investitionsphase), ist ein Wachstum darauf nicht definiert. Dann zeigt das Thema den FCF F in Jahr 3, den der Börsenwert voraussetzt: Der Cashflow steigt linear vom Basiswert FCF₀ auf F in Jahr 3, wächst danach um 5 % p. a. bis Jahr 10 und anschließend um 2,5 % ewig:
+
+$$
+\mathrm{FCF}_t = \mathrm{FCF}_0 + (F - \mathrm{FCF}_0)\,\frac{t}{3} \;\; (t \le 3), \qquad \mathrm{FCF}_t = F \cdot 1{,}05^{\,t-3} \;\; (3 < t \le 10), \qquad \sum_{t=1}^{10} \frac{\mathrm{FCF}_t}{(1+r)^t} + \frac{\mathrm{FCF}_{10}\,(1 + 0{,}025)}{(r - 0{,}025)\,(1+r)^{10}} = MC
+$$
+
+F wird mit dem Brent-Verfahren zwischen 0 und MC gelöst; ohne Lösung bleibt der Wert n. v. (`implied_target_fcf` in [exploration/calculations.py](exploration/calculations.py#implied_target_fcf)).
+
 <a id="sec-meldungen"></a>
 **Meldungen (SEC).** Das Archivdokument öffnet sich über den Link in der Tabelle. „Kritisch“ markiert bei 8-K die Items 1.03 (Insolvenz oder Zwangsverwaltung), 2.06 (wesentliche Wertminderungen), 4.01 (Wechsel des Abschlussprüfers), 4.02 (frühere Abschlüsse oder Prüfberichte nicht verlässlich) und 5.02 (Wechsel in Führung oder Aufsichtsgremium). Bei einer kritischen 8-K nennt die Bezeichnung die kritischen Meldeanlässe. Bei normalen 8-K stehen dort die bekannten Bezeichnungen und die Nummern unbekannter Items. Die Spalte „Items“ enthält in beiden Fällen alle gemeldeten Nummern.
 
