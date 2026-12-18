@@ -92,9 +92,9 @@ mehrere Grafiken gleichzeitig:
    (6 Monate, 1, 3 oder 5 Jahre) sind bei allen Bereichen mit Themenkarten sichtbar;
    ein Segment lässt sich nicht abwählen. Der Bereich **Signale** zeigt keine Themen
    und blendet Währung, Renditebasis und Zeitraum aus; ihre Werte bleiben erhalten. Währung, Renditebasis und Zeitraum gelten für Kurs- und
-   Marktvergleiche. Ausnahmen: „Trend und Unterstützungen“, „RSI (14)“ und „MACD
-   (12/26/9)“ rechnen mit dem splitbereinigten Schlusskurs in Handelswährung (der
-   Zeitraum gilt), „Kurs in
+   Marktvergleiche. „Trend und Unterstützungen“, „RSI (14)“, „MACD (12/26/9)“
+   und die beiden Volatilitätskarten nutzen splitbereinigte Kurse in Handelswährung
+   (der Zeitraum gilt). „Kurs in
    Euro“ und „Kurs und Quartalsergebnisse“
    zeigen stets den splitbereinigten, nicht dividendenbereinigten Kurs in EUR (der
    Zeitraum gilt), „Kerzen und Volumen“ 60 Handelstage in Handelswährung,
@@ -120,6 +120,7 @@ Handbuch. Die Nummern 1 bis 29 entsprechen den Themen der Financial-Pipeline-V4,
 | Technik | Signale | keine (Signalkarte) |
 | Technik | Trend & Marken | 30 |
 | Technik | Momentum | 31, 32, 33 |
+| Technik | Volatilität | 34, 35 |
 | Technik | Volumen | 4 |
 | Technik | Rendite & Risiko | 1, 5, 6, 7, 8, 13 |
 | Fundamental | Geschäft | 10, 9, 3, 29, 22, 28 |
@@ -189,6 +190,22 @@ statt nur als letzten Wert darstellen:
 
 Nur die Relative Stärke folgt der Währungs- und der Renditeauswahl; RSI und MACD
 rechnen in Handelswährung. Keines der drei Themen ist eine Anlageempfehlung.
+
+**Volatilität** verwendet die geladene Kurshistorie in Handelswährung. Der Zeitraum
+begrenzt die Anzeige nach der Berechnung.
+
+- **34 „Bollinger-Bänder (20, 2)“** zeigt den Kurs, den SMA20 und die Bänder bei
+  SMA20 ± 2 Populationsstandardabweichungen derselben 20 Schlusskurse.
+  Das zweite Panel unter „Details“ zeigt den Bandabstand als Prozentsatz des
+  SMA20. „Squeeze“ markiert das Minimum über 126 berechenbare Bandbreiten bis
+  einschließlich der jeweiligen Sitzung. Bei weniger als 20 Schlusskursen steht
+  „n. v.“ mit Grund. Das ⓘ führt zu 4.12.
+- **35 „ATR (14) und Stop-Abstand“** startet beim Mittel der ersten 14 True Ranges
+  einschließlich Hoch minus Tief am ersten Tag und glättet danach nach Wilder.
+  Die Karte nennt 2 × ATR in Handelswährung und als Prozentsatz des Schlusskurses.
+  Sie zeichnet den Schlusskurs abzüglich dieses Abstands als gestricheltes
+  Stop-Niveau. Bei weniger als 14 Sitzungen oder ungültigen Hoch-, Tief- oder
+  Schlusskursen steht „n. v.“ mit Grund. Das ⓘ führt zu 4.13.
 
 Die Themen erscheinen in der jeweiligen Ansicht genau einmal. Der Bereich ist ein Segment-Schalter
 wie auf der Startseite und kein `st.tabs`: so berechnet ein Rerun nur die Themen

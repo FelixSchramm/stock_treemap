@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from portfolio_dashboard.exploration import calculations as calc
 from portfolio_dashboard.technicals import rsi
@@ -179,3 +180,51 @@ def test_relative_strength_average_uses_full_history_and_same_factor():
     np.testing.assert_allclose(frame["Relative Stärke"], [100, 109.090909], atol=1e-6)
     # Defined on the first window day because the average saw the day before.
     np.testing.assert_allclose(frame["SMA2"], [75, 104.545455], atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("closes", "expected"),
+    [([10] * 20, [10, 10, 10, 0]), ([9, 11] * 10, [10, 12, 8, 40])],
+    ids=["flat", "alternating"],
+)
+def test_bollinger_matches_hand_computed_examples(closes, expected):
+    """AC1/AC2: population std is 0 for constant closes and 1 for 9 and 11."""
+    frame = calc.bollinger_frame(_days(closes))
+    bands = frame[["SMA20", "Oberes Band", "Unteres Band", "Bandbreite"]]
+    assert bands.iloc[:-1].isna().all().all()
+    np.testing.assert_allclose(bands.iloc[-1], expected)
+    assert frame["Squeeze"].isna().all()
+
+
+def test_bollinger_squeeze_uses_trailing_126_bandwidths_and_includes_ties():
+    """The first eligible session is 145, and a wider band ends the squeeze."""
+    frame = calc.bollinger_frame(_days([9, 11] * 73 + [14]))
+    assert frame["Squeeze"].iloc[:144].isna().all()
+    assert frame["Squeeze"].iloc[144:].tolist() == [True, True, False]
+
+
+def test_atr_keeps_constant_true_range_and_stop_values():
+    """AC3: True Range and ATR are 2, giving a stop 4 below the close."""
+    ohlc = pd.DataFrame({"High": 11, "Low": 9, "Close": 10}, index=_days([10] * 15).index)
+    frame = calc.atr_frame(ohlc)
+    assert frame["True Range"].eq(2).all()
+    assert frame["ATR (14)"].iloc[:13].isna().all()
+    stop = frame[["ATR (14)", "Stop-Abstand", "Stop-Abstand (%)", "Stop-Niveau"]]
+    np.testing.assert_allclose(stop.iloc[13:], [[2, 4, 40, 6], [2, 4, 40, 6]])
+    assert calc.atr_frame(ohlc.iloc[:13])["ATR (14)"].isna().all()
+
+
+@pytest.mark.parametrize(("high", "low", "close"), [(13, 12, 12.5), (8, 7, 7.5)])
+def test_atr_uses_previous_close_across_gaps_and_smooths_from_mean(high, low, close):
+    """AC4: a gap from 10 gives TR 3, with Wilder weighting after the 14-day seed."""
+    ohlc = pd.DataFrame(
+        {"High": [12] + [11] * 13 + [high], "Low": [8] + [9] * 13 + [low],
+         "Close": [10] * 14 + [close]},
+        index=_days([10] * 15).index,
+    )
+    frame = calc.atr_frame(ohlc)
+    assert frame["True Range"].iloc[0] == 4
+    assert frame["True Range"].iloc[-1] == 3
+    seed = (4 + 13 * 2) / 14
+    assert frame["ATR (14)"].iloc[13] == pytest.approx(seed)
+    assert frame["ATR (14)"].iloc[-1] == pytest.approx((13 * seed + 3) / 14)

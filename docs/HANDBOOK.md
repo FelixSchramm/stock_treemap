@@ -32,6 +32,7 @@ Sprünge.
 | Technik | Signale: je ein ⓘ pro Feld der Signalkarte | 4.1 (Trend, Kurs, SMA), 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9 |
 | Technik | Karte 30 („Trend und Unterstützungen“) | 4.1, 4.5, 4.9, 4.7 |
 | Technik | Karten 31, 32, 33 (Momentum: RSI, MACD, Relative Stärke) | 4.6, 4.10, 4.11 |
+| Technik | Karten 34 und 35 (Volatilität) | 4.12, 4.13 |
 | Technik | Karten 07, 08 | 6.2 |
 | Fundamental | Karten 12, 21, 27 | 6.4, 6.5 |
 | Sentiment | Karte 19 | 6.6 |

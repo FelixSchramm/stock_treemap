@@ -23,6 +23,11 @@ from portfolio_dashboard.technicals import (
 
 MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
 RS_SMA = 50
+BOLLINGER_PERIOD = 20
+BOLLINGER_FACTOR = 2
+SQUEEZE_PERIOD = 126
+ATR_PERIOD = 14
+ATR_STOP_FACTOR = 2
 
 
 def drawdown(series):
@@ -338,5 +343,61 @@ def relative_strength(
         {
             "Relative Stärke": window / start * 100,
             f"SMA{span}": average.loc[window.index] / start * 100,
+        }
+    )
+
+
+def bollinger_frame(close: pd.Series) -> pd.DataFrame:
+    """Compute Bollinger bands, bandwidth in percent and trailing squeeze flags.
+
+    :param close: chronological, finite positive closes in trading currency
+    :return: aligned frame with price, bands and bandwidth after 20 closes,
+        and squeeze flags once 126 consecutive bandwidths are available
+    """
+    rolling = close.rolling(BOLLINGER_PERIOD)
+    middle = rolling.mean()
+    offset = BOLLINGER_FACTOR * rolling.std(ddof=0)
+    upper, lower = middle + offset, middle - offset
+    bandwidth = (upper - lower) / middle * 100
+    minimum = bandwidth.rolling(SQUEEZE_PERIOD).min()
+    squeeze = bandwidth.eq(minimum).astype("boolean").where(minimum.notna())
+    return pd.DataFrame(
+        {
+            "Schlusskurs": close,
+            "SMA20": middle,
+            "Oberes Band": upper,
+            "Unteres Band": lower,
+            "Bandbreite": bandwidth,
+            "Squeeze": squeeze,
+        }
+    )
+
+
+def atr_frame(ohlc: pd.DataFrame) -> pd.DataFrame:
+    """Compute true range, Wilder ATR and the distance and level of a 2×ATR stop.
+
+    :param ohlc: chronological daily High, Low and Close in trading currency,
+        complete and finite, with positive closes
+    :return: aligned frame with close and true range, plus ATR and stop values
+        from the 14th session onward
+    """
+    high, low, close = ohlc["High"], ohlc["Low"], ohlc["Close"]
+    previous_close = close.shift()
+    true_range = pd.concat(
+        [high - low, (high - previous_close).abs(), (low - previous_close).abs()], axis=1
+    ).max(axis=1)
+    seed = true_range.iloc[ATR_PERIOD - 1 :].astype(float)
+    if not seed.empty:
+        seed.iloc[0] = true_range.iloc[:ATR_PERIOD].mean()
+    atr = seed.ewm(alpha=1 / ATR_PERIOD, adjust=False).mean().reindex(ohlc.index)
+    distance = ATR_STOP_FACTOR * atr
+    return pd.DataFrame(
+        {
+            "Schlusskurs": close,
+            "True Range": true_range,
+            "ATR (14)": atr,
+            "Stop-Abstand": distance,
+            "Stop-Abstand (%)": distance / close * 100,
+            "Stop-Niveau": close - distance,
         }
     )

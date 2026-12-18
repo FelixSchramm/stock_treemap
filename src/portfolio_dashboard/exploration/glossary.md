@@ -40,6 +40,13 @@ Die Nummern verweisen auf die ursprünglichen V4-Themen.
 | 32 | MACD (12/26/9) | Gewinnt oder verliert die kurzfristige Dynamik gegenüber der längerfristigen, und wann kreuzt der MACD seine Signallinie? |
 | 33 | Relative Stärke zum S&P 500 | Hat sich die Aktie seit dem Start besser oder schlechter entwickelt als der S&P 500? Über 100 heißt besser. |
 
+### Technik · Volatilität
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
+| 34 | Bollinger-Bänder (20, 2) | Wie stark streuen die Schlusskurse gegenüber dem SMA20, und erreicht die Bandbreite ihr Minimum über 126 Sitzungen? |
+| 35 | ATR (14) und Stop-Abstand | Wie groß ist die typische Tagesspanne einschließlich Kurslücken, und wo liegt der rechnerische Abstand von zwei ATR unter dem Schlusskurs? |
+
 ### Technik · Volumen
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
@@ -176,6 +183,8 @@ Das ist keine Abdeckungs- oder Qualitätsgarantie.
 | 31 | RSI (14) | `t.history()` | Yahoo, native Handelswährung; mindestens 15 Schlusskurse |
 | 32 | MACD (12/26/9) | `t.history()` | Yahoo, native Handelswährung; Einschwingphase der ersten rund 35 Handelstage |
 | 33 | Relative Stärke zum S&P 500 | Historien der Aktie und von SPY bzw. ^GSPC + FX | Yahoo; ohne Benchmark-Reihe „n. v.“ mit Grund, die übrigen Themen bleiben nutzbar |
+| 34 | Bollinger-Bänder (20, 2) | `t.history()` | Schlusskurse in Handelswährung; mindestens 20 Schlusskurse |
+| 35 | ATR (14) und Stop-Abstand | `t.history()` | Hoch, Tief und Schlusskurs in Handelswährung; mindestens 14 Handelstage |
 
 ### Währungen und Perioden
 Kurse und Kerzen stehen in der bestätigten Handelswährung, Geschäftszahlen in
