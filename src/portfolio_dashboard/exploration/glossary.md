@@ -52,6 +52,9 @@ Die Nummern verweisen auf die ursprünglichen V4-Themen.
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
 | 04 | Kerzen und Volumen | Wie verliefen einzelne Handelstage vom Eröffnungs- bis zum Schlusskurs, und wie viel wurde gehandelt? |
+| 36 | Relatives Volumen | Wie hoch ist das Tagesvolumen im Verhältnis zum Durchschnitt der vorherigen 50 gültigen Tagesvolumina? |
+| 37 | On-Balance-Volume (OBV) | Wie entwickeln sich die mit der Kursrichtung vorzeichenbehafteten Tagesvolumina in Summe? |
+| 38 | Volumenprofil | In welchen Preisstufen lag das meiste Volumen der letzten 252 Handelstage? |
 
 ### Technik · Rendite & Risiko
 
@@ -185,6 +188,9 @@ Das ist keine Abdeckungs- oder Qualitätsgarantie.
 | 33 | Relative Stärke zum S&P 500 | Historien der Aktie und von SPY bzw. ^GSPC + FX | Yahoo; ohne Benchmark-Reihe „n. v.“ mit Grund, die übrigen Themen bleiben nutzbar |
 | 34 | Bollinger-Bänder (20, 2) | `t.history()` | Schlusskurse in Handelswährung; mindestens 20 Schlusskurse |
 | 35 | ATR (14) und Stop-Abstand | `t.history()` | Hoch, Tief und Schlusskurs in Handelswährung; mindestens 14 Handelstage |
+| 36 | Relatives Volumen | `t.history()` | Volumen in Aktien; 50 frühere gültige Beobachtungen |
+| 37 | On-Balance-Volume (OBV) | `t.history()` | Schlusskurs in Handelswährung und Volumen in Aktien |
+| 38 | Volumenprofil | `t.history()` | Hoch, Tief und Schlusskurs in Handelswährung; Volumen in Aktien; 252 Handelstage |
 
 ### Währungen und Perioden
 Kurse und Kerzen stehen in der bestätigten Handelswährung, Geschäftszahlen in

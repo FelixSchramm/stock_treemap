@@ -560,6 +560,29 @@ Bei 15 Sitzungen mit Hoch 11, Tief 9 und Schlusskurs 10 beträgt der ATR 2. Der 
 
 **Anzeige.** Die Karte zeigt die jüngsten Werte, die Tabelle unter „Details“ enthält True Range, ATR, Abstände und Stop-Niveau je Handelstag. Bei weniger als 14 Sitzungen, ungültigen Kursen oder einem Schlusskurs außerhalb der Tagesspanne steht „n. v.“ mit Grund. Das Stop-Niveau ist eine Rechengröße zur Einordnung der Schwankung. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#atr_frame).
 
+<a id="relatives-volumen"></a>
+### 4.14 Relatives Volumen
+
+Das relative Volumen teilt das Tagesvolumen in Aktien durch den Durchschnitt der 50 vorherigen gültigen Tagesvolumina. Ein Wert über 1 bedeutet mehr Handel als im Durchschnitt. Bei 50 Sitzungen mit je 100 Aktien und heute 250 Aktien beträgt das relative Volumen 2,5.
+
+Die Balken stehen über oder unter der Referenzlinie bei 1. Sitzungen ohne positives, endliches Volumen werden übersprungen und im sichtbaren Zeitraum gezählt. Die Berechnung zieht dafür auch frühere Sitzungen aus der geladenen Historie heran. Ohne einen Wert mit 50 vorherigen gültigen Volumina im sichtbaren Zeitraum steht „n. v.“ mit Grund. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#relative_volume).
+
+<a id="on-balance-volume"></a>
+### 4.15 On-Balance-Volume (OBV)
+
+Der OBV summiert Tagesvolumina in Aktien. Er startet bei 0. Bei einem höheren splitbereinigten Schlusskurs wird das Tagesvolumen addiert, bei einem tieferen abgezogen. Bei gleichem Schlusskurs bleibt die Summe gleich. Aus Schlusskursen 10, 11, 11 und 10 mit Volumina 100, 200, 300 und 400 ergibt sich der OBV-Verlauf 0, 200, 200 und −200.
+
+Sitzungen ohne gültiges Volumen oder ohne gültigen Schlusskurs entfallen beim OBV. Nach einer Lücke zählt der vorige Schlusskurs mit gültigem Volumen. Die Karte zeigt die Kurve unter dem Schlusskurs in Handelswährung und zählt die ausgelassenen Sitzungen im sichtbaren Zeitraum. Der OBV wird über die geladene Historie berechnet und danach auf den Zeitraum zugeschnitten. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#on_balance_volume).
+
+<a id="volumenprofil"></a>
+### 4.16 Volumenprofil
+
+Das Profil verwendet die jüngsten 252 geladenen Handelstage. Für die Sitzungen mit gültigem Volumen reicht das Profil vom tiefsten Tief bis zum höchsten Hoch, aufgeteilt in 24 gleich breite Preisstufen in Handelswährung. Das Tagesvolumen in Aktien fällt vollständig in die Stufe seines typischen Preises $(Hoch + Tief + Schluss)/3$. Die Stufen zählen von 1 aufwärts. Ein Preis genau auf einer Stufengrenze zählt zur höheren Stufe, das höchste Hoch zur letzten Stufe.
+
+Der Point of Control (POC) ist die Stufe mit dem größten Volumen. Bei Gleichstand zählt die tiefere Stufe. Die Value Area startet beim POC und wächst jeweils um die benachbarte Stufe mit mehr Volumen, bei Gleichstand nach oben. Sie endet, sobald mindestens 70 % des gültigen Volumens erreicht sind. Bei vier Stufen mit Volumina 10, 60, 20 und 10 liegt der POC in Stufe 2 und die Value Area umfasst mit den Stufen 2 und 3 genau 80 %.
+
+Die horizontalen Balken stehen neben dem Kurs auf derselben Preisachse. Die Karte markiert POC, Value Area und den aktuellen Schlusskurs. Das Profil bündelt die Sitzungen mit gültigem Volumen und zählt die ausgelassenen Sitzungen. Bei mehr als 20 % ohne gültiges Volumen, weniger als 252 geladenen Sitzungen oder fehlenden Kursvoraussetzungen steht „n. v.“ mit Grund. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#volume_profile).
+
 <a id="fundamentale-bewertung"></a>
 ## 5 Fundamentale Bewertung
 
@@ -668,7 +691,7 @@ Jede geprüfte Aktie erscheint höchstens einmal. Fehlt eine Achse, steht sie mi
 <a id="unternehmensanalyse"></a>
 ## 6 Unternehmensanalyse
 
-Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 35 Themen zur gewählten Aktie. Grundlage sind Kurse, Abschlüsse und Schätzungen von Yahoo. Anders als Kapitel 1 bis 5 rechnet die Unternehmensanalyse mit pandas und NumPy statt mit `Decimal`.
+Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 38 Themen zur gewählten Aktie. Grundlage sind Kurse, Abschlüsse und Schätzungen von Yahoo. Anders als Kapitel 1 bis 5 rechnet die Unternehmensanalyse mit pandas und NumPy statt mit `Decimal`.
 
 **Gemeinsame Regeln.** Alle Diagramme entstehen in `build` ([exploration/charts.py](exploration/charts.py#build)). Passt eine Quelle nicht, erscheint „n. v.“ oder „Noch nicht angebunden“ mit Grund statt einer Schätzung. Kurse gibt es als Gesamtrendite-Näherung aus bereinigten Kursen oder als reine Kursrendite. Währungen werden nur mit früheren Wechselkursen von höchstens 7 Tagen Alter umgerechnet ([exploration/data.py](exploration/data.py#prices)). Die Kopfkennzahlen, darunter der Abstand zum 52-Wochen-Hoch nach [Kapitel 4.4](#hoch-52w), liefert `key_figures` ([exploration/summary.py](exploration/summary.py#key_figures)).
 

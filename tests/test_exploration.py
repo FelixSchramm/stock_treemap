@@ -135,14 +135,14 @@ def test_missing_optional_resource_does_not_affect_other_topics(bundle):
 def test_groups_cover_every_topic_exactly_once():
     topics = [topic for groups in TAB_GROUPS.values() for group in groups.values() for topic in group]
     assert sorted(topics) == sorted(TITLES)
-    assert len(TITLES) == 35
-    assert set(range(1, 36)) <= set(topics)
+    assert len(TITLES) == 38
+    assert set(range(1, 39)) <= set(topics)
     assert list(TAB_GROUPS["Technik"])[:3] == [SIGNAL_AREA, "Trend & Marken", "Momentum"]
     assert TAB_GROUPS["Technik"][SIGNAL_AREA] == ()
     assert 30 in TAB_GROUPS["Technik"]["Trend & Marken"]
     assert TAB_GROUPS["Technik"]["Momentum"] == (31, 32, 33)
     assert TAB_GROUPS["Technik"]["Volatilität"] == (34, 35)
-    assert 4 in TAB_GROUPS["Technik"]["Volumen"]
+    assert TAB_GROUPS["Technik"]["Volumen"] == (4, 36, 37, 38)
     assert 27 in TAB_GROUPS["Fundamental"]["Bewertung"]
     assert 19 in TAB_GROUPS["Sentiment"]["Optionen"]
 
@@ -788,6 +788,133 @@ def _volatility_bundle(closes):
     history["High"] = history["Close"] + 1
     history["Low"] = history["Close"] - 1
     return synthetic
+
+
+def _volume_bundle(closes, volumes):
+    """Supply synthetic price ranges and daily share volumes."""
+    synthetic = _volatility_bundle(closes)
+    synthetic["prices"]["SYNTH"]["Volume"] = volumes
+    return synthetic
+
+
+def test_relative_volume_uses_prior_history_and_omits_zero_in_chart_window():
+    """Bars start at the display boundary with their 50-session baselines intact."""
+    synthetic = _volume_bundle([10] * 200, [100] * 198 + [0, 250])
+    history = synthetic["prices"]["SYNTH"]
+    start = history.index[-1] - pd.DateOffset(months=6)
+    analysis = build(36, synthetic, months=6)
+    panel, = analysis.panels
+    trace, = panel.figure.data
+    line, = panel.figure.layout.shapes
+    assert pd.Timestamp(trace.x[0]) == history.loc[start:].index[0]
+    assert trace.type == "bar" and trace.y[0] == 1 and trace.y[-1] == 2.5
+    assert history.index[-2] not in trace.x
+    assert line.y0 == line.y1 == 1
+    assert f"Ohne gültiges Volumen ausgelassen (1 von {len(history.loc[start:])} Handelstagen)" in analysis.takeaway
+
+
+def test_obv_shares_the_price_timeline_and_preserves_its_accumulated_value():
+    """OBV keeps its origin before the visible window and skips invalid observations."""
+    synthetic = _volume_bundle(np.arange(10, 210, dtype=float), [100] * 198 + [0, 250])
+    history = synthetic["prices"]["SYNTH"]
+    history.loc[history.index[-3], "Close"] = np.nan
+    analysis = build(37, synthetic, currency="EUR", total=False, months=6)
+    panel, = analysis.panels
+    chart = panel.figure
+    close, obv = chart.data
+    assert close.xaxis == "x" and obv.xaxis == "x2"
+    assert chart.layout.xaxis.matches == "x2"
+    assert chart.layout.yaxis.title.text == "CHF"
+    assert chart.layout.yaxis2.title.text == "Aktien"
+    first = history.index.get_loc(pd.Timestamp(obv.x[0]))
+    assert obv.y[0] == first * 100
+    assert obv.y[-1] == obv.y[-2] + 250
+    assert history.index[-2] in close.x and history.index[-2] not in obv.x
+    assert history.index[-3] not in obv.x
+    assert f"Ohne gültiges Volumen ausgelassen (1 von {len(history) - first} Handelstagen)" in analysis.takeaway
+    assert "Weitere Auslassungen wegen fehlender Schlusskurse (1)" in analysis.takeaway
+
+
+def test_obv_draws_a_marker_for_a_single_session():
+    """The first usable session is visible at OBV zero without a line segment."""
+    panel, = build(37, _volume_bundle([10], [100])).panels
+    close, obv = panel.figure.data
+    assert close.mode == obv.mode == "markers"
+    assert list(obv.y) == [0]
+
+
+def test_profile_uses_fixed_window_and_marks_current_price_even_without_volume():
+    """The main chart puts 24 horizontal bars beside price on the same scale."""
+    synthetic = _volume_bundle([10, 11] * 150 + [20], [100] * 300 + [0])
+    history = synthetic["prices"]["SYNTH"]
+    analysis = build(38, synthetic, currency="EUR", total=False, months=6)
+    panel, = analysis.panels
+    price, bars = panel.figure.data
+    fig = panel.figure
+    assert len(price.x) == 252 and pd.Timestamp(price.x[0]) == history.index[-252]
+    assert fig.layout.yaxis.title.text == "CHF" and fig.layout.yaxis2.matches == "y"
+    assert fig.layout.xaxis.tickangle == 0 and fig.layout.xaxis.nticks == 3
+    assert bars.orientation == "h" and len(bars.x) == 24
+    assert sum(bars.x) == 25100
+    assert len(set(bars.marker.color)) == 3
+    assert any(shape.type == "rect" for shape in fig.layout.shapes)
+    assert any(shape.y0 == shape.y1 == 20 for shape in fig.layout.shapes)
+    assert {label.text for label in fig.layout.annotations} == {"POC", "Kurs"}
+    assert "1 von 252 Handelstagen ohne gültiges Volumen ausgelassen" in analysis.takeaway
+    assert "Aktueller Schlusskurs 20,00 CHF" in analysis.takeaway
+
+
+def test_volume_profile_reports_missing_current_close():
+    """A missing latest close cannot be used to mark the current price."""
+    synthetic = _volume_bundle([10] * 251 + [np.nan], [100] * 251 + [0])
+    with pytest.raises(AnalysisUnavailable, match="n. v. – der aktuelle Schlusskurs fehlt"):
+        build(38, synthetic)
+
+
+@pytest.mark.parametrize(
+    ("topic", "reason"),
+    [(36, "50 vorherigen gültigen"), (37, "keine gültigen OBV-Beobachtungen"),
+     (38, "252 von 252 Handelstagen ohne gültiges Volumen")],
+)
+def test_volume_themes_have_explicit_reasons_when_volume_column_is_missing(topic, reason):
+    """A missing column is treated as unusable volume in each new chart."""
+    synthetic = _volatility_bundle([10] * 252)
+    with pytest.raises(AnalysisUnavailable, match=f"n. v. – .*(?:{reason})"):
+        build(topic, synthetic)
+
+
+def test_volume_themes_have_an_explicit_reason_when_history_is_empty():
+    """An empty chart history is handled without reading its last date."""
+    with pytest.raises(AnalysisUnavailable, match="n. v. – die Handelshistorie fehlt"):
+        build(36, _volume_bundle([], []))
+
+
+def test_technik_volume_keeps_other_cards_and_handbook_hints_when_profile_is_unavailable(monkeypatch):
+    """AC4–5: the offline sub-area remains usable when only the profile is unavailable."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+
+    def missing_volume(*args):
+        """Return synthetic data with just over 30 percent missing profile volumes."""
+        synthetic = demo_bundle(*args)
+        history = synthetic["prices"][synthetic["symbol"]]
+        history.loc[history.index[-252:-176], "Volume"] = 0
+        return synthetic
+
+    monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", missing_volume)
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Volumen").run()
+    assert not app.exception
+    assert len(app.get("plotly_chart")) == 3
+    warning, = app.warning
+    assert warning.value == (
+        "n. v. – 76 von 252 Handelstagen ohne gültiges Volumen (mehr als 20 %)."
+    )
+    for topic, anchor in ((36, "relatives-volumen"), (37, "on-balance-volume"), (38, "volumenprofil")):
+        assert app.button(key=f"handbook-open-exploration-{topic}-{anchor}")
+    app.button(key="handbook-open-exploration-38-volumenprofil").click().run()
+    assert not app.exception
+    assert ".st-key-handbook-section-volumenprofil" in app.get("html")[0].proto.body
 
 
 def test_bollinger_theme_marks_squeezes_in_second_panel_after_slicing_history():

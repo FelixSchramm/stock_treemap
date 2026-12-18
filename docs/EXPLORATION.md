@@ -97,8 +97,9 @@ mehrere Grafiken gleichzeitig:
    (der Zeitraum gilt). „Kurs in
    Euro“ und „Kurs und Quartalsergebnisse“
    zeigen stets den splitbereinigten, nicht dividendenbereinigten Kurs in EUR (der
-   Zeitraum gilt), „Kerzen und Volumen“ 60 Handelstage in Handelswährung,
-   „Reaktion auf Quartalszahlen“ stets USD-Gesamtrenditen gegen SPY über die volle
+   Zeitraum gilt), „Kerzen und Volumen“ 60 Handelstage und das Volumenprofil 252
+   Handelstage in Handelswährung. Der Zeitraum gilt für relatives Volumen und OBV.
+   „Reaktion auf Quartalszahlen“ zeigt USD-Gesamtrenditen gegen SPY über die volle
    Historie, „Historisches KGV“ die volle Historie, „Dividende und Deckung“ fünf
    Jahre, Monatsrenditen die letzten zwölf vollständigen Monate.
    Geschäftszahlen bleiben in Berichtswährung.
@@ -121,7 +122,7 @@ Handbuch. Die Nummern 1 bis 29 entsprechen den Themen der Financial-Pipeline-V4,
 | Technik | Trend & Marken | 30 |
 | Technik | Momentum | 31, 32, 33 |
 | Technik | Volatilität | 34, 35 |
-| Technik | Volumen | 4 |
+| Technik | Volumen | 4, 36, 37, 38 |
 | Technik | Rendite & Risiko | 1, 5, 6, 7, 8, 13 |
 | Fundamental | Geschäft | 10, 9, 3, 29, 22, 28 |
 | Fundamental | Kapital & Bilanz | 20, 21, 23, 24, 14 |
@@ -206,6 +207,20 @@ begrenzt die Anzeige nach der Berechnung.
   Sie zeichnet den Schlusskurs abzüglich dieses Abstands als gestricheltes
   Stop-Niveau. Bei weniger als 14 Sitzungen oder ungültigen Hoch-, Tief- oder
   Schlusskursen steht „n. v.“ mit Grund. Das ⓘ führt zu 4.13.
+
+**Volumen** ergänzt die Kerzen (4) um drei Karten aus der geladenen Tageshistorie.
+Das Volumen wird in Aktien gemessen.
+
+- **36 „Relatives Volumen“** teilt das Tagesvolumen durch den Durchschnitt der 50
+  vorherigen gültigen Volumina. Die Referenzlinie steht bei 1. Das ⓘ führt zu 4.14.
+- **37 „On-Balance-Volume (OBV)“** startet bei 0 und summiert Tagesvolumina mit dem
+  Vorzeichen der Kursänderung seit der vorherigen gültigen Sitzung. Die Kurve steht
+  unter dem Schlusskurs in Handelswährung. Das ⓘ führt zu 4.15.
+- **38 „Volumenprofil“** ordnet die Volumina der jüngsten 252 Sitzungen nach ihrem
+  typischen Preis 24 gleich breiten Stufen zu. Kurs und Profil teilen die Preisachse.
+  Point of Control, 70-%-Value-Area und aktueller Schlusskurs sind markiert.
+  Bei mehr als 20 % fehlendem oder ungültigem Volumen steht „n. v.“ mit Grund.
+  Das ⓘ führt zu 4.16.
 
 Die Themen erscheinen in der jeweiligen Ansicht genau einmal. Der Bereich ist ein Segment-Schalter
 wie auf der Startseite und kein `st.tabs`: so berechnet ein Rerun nur die Themen

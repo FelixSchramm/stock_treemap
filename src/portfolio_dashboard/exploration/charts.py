@@ -9,6 +9,7 @@ from decimal import Decimal
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from portfolio_dashboard.design import (
     COLORS,
@@ -39,7 +40,10 @@ from .calculations import (
     ATR_PERIOD,
     ATR_STOP_FACTOR,
     BOLLINGER_PERIOD,
+    RELATIVE_VOLUME_PERIOD,
     SQUEEZE_PERIOD,
+    VOLUME_PROFILE_SESSIONS,
+    VolumeProfileUnavailable,
     atr_frame,
     bollinger_frame,
     dividend_yield,
@@ -48,13 +52,17 @@ from .calculations import (
     implied_growth,
     macd_frame,
     monthly_returns,
+    on_balance_volume,
+    positive_observations,
     relative_strength,
+    relative_volume,
     roic,
     rsi_series,
     support_band_bounds,
     trailing_four,
     trend_moving_averages,
     valid_calls,
+    volume_profile,
 )
 from .data import currency_code, dates, prices, statement
 
@@ -70,7 +78,7 @@ TAB_GROUPS = {
         "Trend & Marken": (30,),
         "Momentum": (31, 32, 33),
         "Volatilität": (34, 35),
-        "Volumen": (4,),
+        "Volumen": (4, 36, 37, 38),
         "Rendite & Risiko": (1, 5, 6, 7, 8, 13),
     },
     FUNDAMENTAL_AREA: {
@@ -122,6 +130,9 @@ TITLES = {
     33: "Relative Stärke zum S&P 500",
     34: "Bollinger-Bänder (20, 2)",
     35: "ATR (14) und Stop-Abstand",
+    36: "Relatives Volumen",
+    37: "On-Balance-Volume (OBV)",
+    38: "Volumenprofil",
 }
 CF = ["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"]
 CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
@@ -758,6 +769,157 @@ def _build_atr(
     )
 
 
+def _build_relative_volume(analysis: Analysis, history: pd.DataFrame, months: int) -> None:
+    """Draw relative-volume bars and the baseline on the visible date window.
+
+    :param analysis: target analysis card
+    :param history: chronological daily price and volume history
+    :param months: visible window in months
+    """
+    start = history.index[-1] - pd.DateOffset(months=months)
+    window = history.loc[start:, "Volume"]
+    relative = relative_volume(history["Volume"]).loc[start:]
+    skipped = len(window) - len(positive_observations(window))
+    omission = f"Ohne gültiges Volumen ausgelassen ({skipped} von {len(window)} Handelstagen)."
+    if relative.empty:
+        raise AnalysisUnavailable(
+            f"n. v. – im Zeitraum fehlt ein Volumenwert mit {RELATIVE_VOLUME_PERIOD} "
+            f"vorherigen gültigen Beobachtungen. {omission}"
+        )
+    fig = analysis.add("Relatives Volumen je Handelstag", relative, "Faktor", kind="bar")
+    fig.add_hline(y=1, line_color=DARK["ink_secondary"], line_dash="dot")
+    analysis.takeaway = (
+        f"Zuletzt {_num(relative.iloc[-1])}× des Durchschnitts ({relative.index[-1]:%d.%m.%Y}). "
+        + omission
+    )
+    analysis.note = (
+        f"Tagesvolumen geteilt durch den Durchschnitt der {RELATIVE_VOLUME_PERIOD} "
+        "vorherigen gültigen Tagesvolumina in Aktien. Die Linie bei 1 markiert den Durchschnitt."
+    )
+
+
+def _build_obv(
+    analysis: Analysis, history: pd.DataFrame, quote_currency: str | None, months: int
+) -> None:
+    """Draw OBV under the closing-price chart on a shared date axis.
+
+    :param analysis: target analysis card
+    :param history: chronological daily price and volume history
+    :param quote_currency: listing trading currency
+    :param months: visible window in months
+    """
+    start = history.index[-1] - pd.DateOffset(months=months)
+    window = history.loc[start:]
+    close = positive_observations(window["Close"]).rename("Schlusskurs")
+    obv = on_balance_volume(history["Close"], history["Volume"]).loc[start:]
+    valid_volume = len(positive_observations(window["Volume"]))
+    skipped = len(window) - valid_volume
+    omission = f"Ohne gültiges Volumen ausgelassen ({skipped} von {len(window)} Handelstagen)."
+    if valid_volume > len(obv):
+        omission += f" Weitere Auslassungen wegen fehlender Schlusskurse ({valid_volume - len(obv)})."
+    if obv.empty:
+        raise AnalysisUnavailable(f"n. v. – keine gültigen OBV-Beobachtungen im Zeitraum. {omission}")
+
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True, row_heights=[0.58, 0.42], vertical_spacing=0.07,
+    )
+    for row, (series, unit) in enumerate(((close, quote_currency or ""), (obv, "Aktien")), 1):
+        fig.add_scatter(
+            x=series.index, y=series, name=series.name,
+            mode="markers" if len(series) == 1 else "lines",
+            line_color=COLORS[row - 1], showlegend=False,
+            hovertemplate=f"%{{x|%d.%m.%Y}}<br>{series.name}: %{{y:,.2f}} {unit}<extra></extra>",
+            row=row, col=1,
+        )
+        fig.update_yaxes(title_text=unit, row=row, col=1)
+    fig.update_layout(height=390, hovermode="x unified")
+    analysis.panels.append(
+        Panel("Schlusskurs und OBV", pd.concat([close, obv], axis=1).sort_index(), style_figure(fig))
+    )
+    analysis.takeaway = f"OBV zuletzt {_num(obv.iloc[-1], 0)} Aktien ({obv.index[-1]:%d.%m.%Y}). {omission}"
+    analysis.note = (
+        "Der OBV startet beim ersten gültigen Handelstag der geladenen Historie bei 0. "
+        "Gegenüber dem vorigen gültigen Schlusskurs wird das Tagesvolumen bei einem Anstieg "
+        "addiert, bei einem Rückgang abgezogen und bei gleichem Kurs nicht verrechnet."
+    )
+
+
+def _build_volume_profile(
+    analysis: Analysis, history: pd.DataFrame, quote_currency: str | None
+) -> None:
+    """Draw the price and the fixed-window profile on a shared price axis.
+
+    :param analysis: target analysis card
+    :param history: chronological daily price and volume history
+    :param quote_currency: listing trading currency
+    """
+    try:
+        profile = volume_profile(history)
+    except VolumeProfileUnavailable as exc:
+        raise AnalysisUnavailable(f"n. v. – {exc}") from exc
+    close = positive_observations(history["Close"].tail(VOLUME_PROFILE_SESSIONS))
+    if close.index[-1] != history.index[-1]:
+        raise AnalysisUnavailable("n. v. – der aktuelle Schlusskurs fehlt.")
+
+    steps = profile.steps
+    left, right = profile.value_area
+    centres = (steps["Untergrenze"] + steps["Obergrenze"]) / 2
+    area = steps.loc[left:right]
+    lower, upper = area["Untergrenze"].iloc[0], area["Obergrenze"].iloc[-1]
+    current = close.iloc[-1]
+    unit = quote_currency or ""
+    fig = make_subplots(
+        rows=1, cols=2, shared_yaxes=True, column_widths=[0.62, 0.38], horizontal_spacing=0.06,
+    )
+    fig.add_scatter(
+        x=close.index, y=close, name="Schlusskurs", line_color=COLORS[0], showlegend=False,
+        hovertemplate=f"%{{x|%d.%m.%Y}}<br>Schlusskurs: %{{y:,.2f}} {unit}<extra></extra>",
+        row=1, col=1,
+    )
+    fig.add_bar(
+        x=steps["Volumen"], y=centres, orientation="h", name="Volumenprofil",
+        width=steps["Obergrenze"] - steps["Untergrenze"], showlegend=False,
+        marker_color=[
+            COLORS[6] if step == profile.poc else COLORS[2] if left <= step <= right else DARK["axis"]
+            for step in steps.index
+        ],
+        customdata=steps.reset_index()[["Preisstufe", "Untergrenze", "Obergrenze"]],
+        hovertemplate=(
+            "Stufe %{customdata[0]:.0f}<br>"
+            f"%{{customdata[1]:,.2f}}–%{{customdata[2]:,.2f}} {unit}<br>"
+            "%{x:,.0f} Aktien<extra></extra>"
+        ),
+        row=1, col=2,
+    )
+    fig.add_hrect(y0=lower, y1=upper, fillcolor=COLORS[2], opacity=0.15,
+                  line_width=0, layer="below", row=1, col=1)
+    fig.add_hline(y=centres.loc[profile.poc], line_color=COLORS[6], line_dash="dot")
+    fig.add_hline(y=current, line_color=COLORS[0], line_dash="dash")
+    fig.add_annotation(text="POC", xref="x2 domain", x=1, xanchor="right",
+                       yref="y2", y=centres.loc[profile.poc], yshift=9, showarrow=False)
+    fig.add_annotation(text="Kurs", xref="x domain", x=0, xanchor="left",
+                       yref="y", y=current, yshift=9, showarrow=False)
+    fig.update_yaxes(title_text=unit, row=1, col=1)
+    fig.update_xaxes(tickformat="%m.%y", tickangle=0, nticks=3, row=1, col=1)
+    fig.update_xaxes(title_text="Aktien", tickformat=".2s", nticks=3, row=1, col=2)
+    fig.update_layout(height=390)
+    analysis.panels.append(Panel("Aktien je Preisstufe", steps, style_figure(fig), "Aktien"))
+    share = 100 * area["Volumen"].sum() / steps["Volumen"].sum()
+    analysis.takeaway = (
+        f"POC in Stufe {profile.poc} bei {_num(centres.loc[profile.poc])} {unit}. "
+        f"Value Area {_num(lower)}–{_num(upper)} {unit} ({_num(share)} %). "
+        f"Aktueller Schlusskurs {_num(current)} {unit}. "
+        f"{profile.missing_sessions} von {VOLUME_PROFILE_SESSIONS} Handelstagen "
+        "ohne gültiges Volumen ausgelassen."
+    )
+    analysis.note = (
+        f"Die letzten {VOLUME_PROFILE_SESSIONS} Handelstage in Handelswährung. "
+        "Das gesamte Tagesvolumen fällt in die Preisstufe des typischen Preises "
+        "(Hoch + Tief + Schluss) / 3. Vom Point of Control (POC) aus umfasst die markierte "
+        "Value Area benachbarte Stufen mit zusammen mindestens 70 % des gültigen Volumens."
+    )
+
+
 def build(number, bundle, currency="EUR", total=True, months=12):
     a = Analysis(TITLES[number])
     symbol, name = bundle["symbol"], bundle["name"]
@@ -768,7 +930,7 @@ def build(number, bundle, currency="EUR", total=True, months=12):
     money = report_currency if number in business_topics else quote_currency
     if number == 11:
         money = "USD"  # Reactions are explicitly compared in USD against SPY.
-    if number in (31, 32, 33, 34, 35):
+    if number in (31, 32, 33, 34, 35, 36, 37, 38):
         money = None  # These panels already carry their final names and units.
     if number == 28:
         raise AnalysisUnavailable(
@@ -1205,8 +1367,6 @@ def build(number, bundle, currency="EUR", total=True, months=12):
                 )
             a.note += " EPS-Abweichung ist kein Gewinnwachstum; Marker am Berichtstag, nicht am Reaktionstag."
     elif number == 4:
-        from plotly.subplots import make_subplots
-
         full = bundle["prices"][symbol]
         frame = full.copy()
         for n in (20, 50):
@@ -1587,6 +1747,16 @@ def build(number, bundle, currency="EUR", total=True, months=12):
         _build_bollinger(a, bundle, quote_currency, months)
     elif number == 35:
         _build_atr(a, bundle, quote_currency, months)
+    elif number in (36, 37, 38):
+        history = bundle["prices"][symbol].reindex(columns=["High", "Low", "Close", "Volume"]).sort_index()
+        if history.empty:
+            raise AnalysisUnavailable("n. v. – die Handelshistorie fehlt.")
+        if number == 36:
+            _build_relative_volume(a, history, months)
+        elif number == 37:
+            _build_obv(a, history, quote_currency, months)
+        else:
+            _build_volume_profile(a, history, quote_currency)
     else:
         raise AnalysisUnavailable("Unbekanntes Diagrammthema.")
     for panel in a.panels:

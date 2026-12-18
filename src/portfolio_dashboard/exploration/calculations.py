@@ -28,6 +28,9 @@ BOLLINGER_FACTOR = 2
 SQUEEZE_PERIOD = 126
 ATR_PERIOD = 14
 ATR_STOP_FACTOR = 2
+RELATIVE_VOLUME_PERIOD = 50
+VOLUME_PROFILE_SESSIONS = 252
+VOLUME_PROFILE_BINS = 24
 
 
 def drawdown(series):
@@ -401,3 +404,106 @@ def atr_frame(ohlc: pd.DataFrame) -> pd.DataFrame:
             "Stop-Niveau": close - distance,
         }
     )
+
+
+def positive_observations(series: pd.Series) -> pd.Series:
+    """Keep only finite positive observations in their original order.
+
+    :param series: daily prices or share volumes
+    :return: numeric observations with unusable sessions omitted
+    """
+    numeric = pd.to_numeric(series, errors="coerce")
+    return numeric[numeric.gt(0) & np.isfinite(numeric)]
+
+
+def relative_volume(volume: pd.Series) -> pd.Series:
+    """Divide each usable volume by the mean of the prior 50 usable volumes.
+
+    :param volume: chronological daily share volumes
+    :return: relative volume indexed by date, after the 50-observation warm-up
+    """
+    valid = positive_observations(volume)
+    baseline = valid.shift().rolling(RELATIVE_VOLUME_PERIOD).mean()
+    return (valid / baseline).dropna().rename("Relatives Volumen")
+
+
+def on_balance_volume(close: pd.Series, volume: pd.Series) -> pd.Series:
+    """Accumulate signed volume from zero, comparing consecutive usable closes.
+
+    :param close: chronological daily closes
+    :param volume: chronological daily share volumes on the same calendar
+    :return: OBV in shares on dates with both usable volume and close
+    """
+    close = positive_observations(close).astype(float)
+    volume = positive_observations(volume)
+    valid = close.index.intersection(volume.index)
+    direction = np.sign(close.loc[valid].diff()).fillna(0)
+    return (direction * volume.loc[valid]).cumsum().rename("OBV")
+
+
+class VolumeProfileUnavailable(ValueError):
+    """The volume profile cannot be calculated from the supplied sessions."""
+
+
+@dataclass(frozen=True, slots=True)
+class VolumeProfile:
+    """Volume per price step and one-based POC and value-area steps."""
+
+    steps: pd.DataFrame
+    poc: int
+    value_area: tuple[int, int]
+    missing_sessions: int
+
+
+def volume_profile(history: pd.DataFrame, bins: int = VOLUME_PROFILE_BINS) -> VolumeProfile:
+    """Group usable volumes by typical price and grow a contiguous 70% value area.
+
+    :param history: chronological daily High, Low, Close and Volume
+    :param bins: positive number of equal-width price steps
+    :return: profile for the last 252 sessions and the count of skipped volumes
+    :raises VolumeProfileUnavailable: if session coverage or price data is insufficient
+    """
+    window = history.tail(VOLUME_PROFILE_SESSIONS)
+    volume = positive_observations(window["Volume"])
+    missing = len(window) - len(volume)
+    if len(window) < VOLUME_PROFILE_SESSIONS:
+        raise VolumeProfileUnavailable(
+            f"Das Volumenprofil braucht {VOLUME_PROFILE_SESSIONS} Handelstage. "
+            f"Geladen sind {len(window)}, davon {missing} ohne gültiges Volumen."
+        )
+    if missing * 100 > 20 * len(window):
+        raise VolumeProfileUnavailable(
+            f"{missing} von {len(window)} Handelstagen ohne gültiges Volumen "
+            "(mehr als 20 %)."
+        )
+    prices = window.loc[volume.index, ["High", "Low", "Close"]].apply(
+        pd.to_numeric, errors="coerce"
+    )
+    if not (prices.gt(0) & np.isfinite(prices)).all().all() or not prices.Close.between(
+        prices.Low, prices.High
+    ).all():
+        raise VolumeProfileUnavailable("Für das Volumenprofil fehlen gültige Tageskurse.")
+    low, high = prices.Low.min(), prices.High.max()
+    if low == high:
+        raise VolumeProfileUnavailable("Für das Volumenprofil fehlt eine positive Preisspanne.")
+    volumes, edges = np.histogram(
+        prices.mean(axis=1), bins=bins, range=(low, high), weights=volume.to_numpy(dtype=float)
+    )
+    poc = left = right = int(volumes.argmax())
+    covered = volumes[poc]
+    total = volumes.sum()
+    while 10 * covered < 7 * total:
+        lower = volumes[left - 1] if left > 0 else -1
+        upper = volumes[right + 1] if right < bins - 1 else -1
+        if lower > upper:
+            left -= 1
+            covered += lower
+        else:
+            right += 1
+            covered += upper
+
+    steps = pd.DataFrame(
+        {"Untergrenze": edges[:-1], "Obergrenze": edges[1:], "Volumen": volumes},
+        index=pd.RangeIndex(1, bins + 1, name="Preisstufe"),
+    )
+    return VolumeProfile(steps, poc + 1, (left + 1, right + 1), missing)
