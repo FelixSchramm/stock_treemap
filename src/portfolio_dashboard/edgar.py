@@ -1,4 +1,4 @@
-"""SEC EDGAR client, annual figures and source reconciliation for US issuers (#149, #150).
+"""SEC EDGAR client, annual figures, source reconciliation and filing events.
 
 Second fundamentals source next to yfinance: annual EBIT, D&A, capex and the
 inputs of an effective tax rate from the SEC ``companyfacts`` API, each with
@@ -26,11 +26,13 @@ Rules (docs/FUNDAMENTALS_EDGAR.md):
 """
 
 import json
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from threading import Lock
 
 import requests
@@ -70,12 +72,62 @@ from portfolio_dashboard.models import ValueStatus, _aware
 PROVIDER = "sec-edgar"
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
+SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
+ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data"
 MIN_REQUEST_INTERVAL_SECONDS = 0.1  # SEC fair access: at most 10 requests/s.
 REQUEST_TIMEOUT_SECONDS = 30
 TAXONOMY = "us-gaap"
 CURRENCY = "USD"
 ANNUAL_FORMS = ("10-K", "10-K/A")
 DAYS_PER_YEAR = 365.2425
+FILING_WINDOW_DAYS = 365
+MAX_FILING_EVENTS = 50
+FILING_FORM_LABELS = {
+    "10-K": "Jahresbericht",
+    "10-Q": "Quartalsbericht",
+    "NT 10-K": "Jahresbericht verspätet",
+    "NT 10-Q": "Quartalsbericht verspätet",
+    "10-K/A": "Jahresbericht geändert",
+    "10-Q/A": "Quartalsbericht geändert",
+}
+CRITICAL_FORMS = {"NT 10-K", "NT 10-Q", "10-K/A", "10-Q/A"}
+CRITICAL_ITEMS = {
+    "1.03": "Insolvenz oder Zwangsverwaltung",
+    "2.06": "Wesentliche Wertminderungen",
+    "4.01": "Wechsel des Abschlussprüfers",
+    "4.02": "Frühere Abschlüsse oder Prüfberichte nicht verlässlich",
+    "5.02": "Wechsel in Führung oder Aufsichtsgremium",
+}
+ITEM_LABELS = {
+    **CRITICAL_ITEMS,
+    "1.01": "Wesentlicher Vertrag abgeschlossen",
+    "1.02": "Wesentlicher Vertrag beendet",
+    "1.04": "Angaben zur Minensicherheit",
+    "1.05": "Wesentlicher Cybersicherheitsvorfall",
+    "2.01": "Erwerb oder Veräußerung von Vermögenswerten",
+    "2.02": "Ergebnisse und Finanzlage",
+    "2.03": "Neue finanzielle Verpflichtung",
+    "2.04": "Vorzeitige Fälligkeit oder höhere Verpflichtung",
+    "2.05": "Kosten für Ausstieg oder Veräußerung",
+    "3.01": "Börsenzulassung gefährdet oder beendet",
+    "3.02": "Nicht registrierte Ausgabe von Eigenkapitaltiteln",
+    "3.03": "Wesentliche Änderung von Wertpapierrechten",
+    "5.01": "Kontrollwechsel",
+    "5.03": "Satzung oder Geschäftsjahr geändert",
+    "5.04": "Vorübergehender Handelsstopp in Mitarbeiterplänen",
+    "5.05": "Änderung oder Ausnahme beim Ethikkodex",
+    "5.06": "Status als Mantelgesellschaft geändert",
+    "5.07": "Abstimmung der Wertpapierinhaber",
+    "5.08": "Nominierungen durch Aktionäre",
+    "6.01": "Materialien zu forderungsbesicherten Wertpapieren",
+    "6.02": "Wechsel von Forderungsverwalter oder Treuhänder",
+    "6.03": "Kreditverbesserung oder sonstige Unterstützung geändert",
+    "6.04": "Ausschüttung ausgeblieben",
+    "6.05": "Neue Angaben zu forderungsbesicherten Wertpapieren",
+    "7.01": "Veröffentlichung nach Regulation FD",
+    "8.01": "Sonstige Ereignisse",
+    "9.01": "Abschlüsse und Anlagen",
+}
 
 EBIT_CONCEPTS = ("OperatingIncomeLoss",)
 DA_CONCEPTS = (
@@ -155,6 +207,8 @@ BALANCE_CONCEPTS = tuple(
 SOURCE_TOLERANCE = Decimal("0.01")  # Relative, against the larger absolute value.
 
 STATUS_USER_AGENT_MISSING = "edgar_user_agent_missing"
+STATUS_US_ONLY = "edgar_us_only"
+STATUS_ADR_UNSUPPORTED = "edgar_adr_unsupported"
 STATUS_CIK_NOT_FOUND = "edgar_cik_not_found"
 STATUS_CIK_AMBIGUOUS = "edgar_cik_ambiguous"
 STATUS_AMBIGUOUS_ANNUAL_PERIOD = "edgar_ambiguous_annual_period"
@@ -235,7 +289,7 @@ def _http_get(url: str, headers: Mapping[str, str]) -> bytes:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class EdgarFetch:
-    """One retrieval: zero-padded CIK and parsed company facts, or a status."""
+    """One retrieval: zero-padded CIK and parsed SEC data, or a status."""
 
     retrieved_at: datetime
     cik: str | None = None
@@ -287,7 +341,7 @@ def find_cik(payload: object, ticker: str) -> tuple[str | None, str | None]:
 
 
 class EdgarClient:
-    """Read-only client for ``company_tickers.json`` and ``companyfacts``.
+    """Read-only client for company tickers, facts and submissions.
 
     One ``fetch`` makes at most two requests (ticker list, company facts), both
     through the shared throttle and with exactly the configured User-Agent.
@@ -320,6 +374,10 @@ class EdgarClient:
         :param ticker: exchange ticker of a US issuer.
         :return: the retrieval, or a status without data.
         """
+        return self._fetch(ticker, COMPANYFACTS_URL)
+
+    def _fetch(self, ticker: str, url_template: str) -> EdgarFetch:
+        """Resolve the ticker's CIK and fetch the corresponding SEC resource."""
         if not isinstance(ticker, str):
             raise TypeError("ticker must be a string")
         if not self._user_agent:
@@ -329,7 +387,7 @@ class EdgarClient:
             cik, status = find_cik(payload, ticker)
         if status is not None:
             return EdgarFetch(self._clock(), status=status)
-        facts, status = self._get(COMPANYFACTS_URL.format(cik=cik))
+        facts, status = self._get(url_template.format(cik=cik))
         return EdgarFetch(self._clock(), cik=cik, facts=facts, status=status)
 
     def _get(self, url: str) -> tuple[object, str | None]:
@@ -344,12 +402,109 @@ class EdgarClient:
             raw = self._fetcher(url, {"User-Agent": self._user_agent})
         except Exception as error:
             code = getattr(getattr(error, "response", None), "status_code", None)
-            # SEC answers 404 for a company without XBRL facts: nothing to show.
+            # SEC answers 404 when the company resource is unavailable.
             return None, FAILURE_EMPTY if code == 404 else classify_error(error)
         try:
             return json.loads(raw), None
         except (TypeError, ValueError, RecursionError):
             return None, FAILURE_UNEXPECTED_SCHEMA
+
+
+@dataclass(frozen=True, slots=True)
+class FilingEvent:
+    """One SEC filing and its app-defined classification."""
+
+    filing_date: date
+    form: str
+    items: tuple[str, ...]
+    label: str
+    critical: bool
+    link: str
+
+
+def _parse_filing_events(
+    payload: object, cik: str, snapshot_date: date,
+) -> tuple[FilingEvent, ...]:
+    """Validate the recent filing columns and keep the latest events in the window."""
+    # SEC sends parallel arrays. Mismatched lengths would misalign archive links.
+    recent = payload["filings"]["recent"]
+    columns = [
+        recent[key]
+        for key in ("form", "filingDate", "items", "accessionNumber", "primaryDocument")
+    ]
+    if not all(isinstance(column, list) for column in columns):
+        raise ValueError("invalid filing columns")
+    events = []
+    for form, filed, raw_items, accession, document in zip(*columns, strict=True):
+        if not isinstance(form, str):
+            raise ValueError("invalid filing form")
+        if form != "8-K" and form not in FILING_FORM_LABELS:
+            continue
+        filing_date = date.fromisoformat(filed)
+        if not 0 <= (snapshot_date - filing_date).days <= FILING_WINDOW_DAYS:
+            continue
+        if (
+            not isinstance(raw_items, str)
+            or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
+            or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", document)
+        ):
+            raise ValueError("invalid filing metadata")
+        items = tuple(item.strip() for item in raw_items.split(",") if item.strip())
+        if any(not re.fullmatch(r"[0-9]+\.[0-9]{2}", item) for item in items):
+            raise ValueError("invalid filing items")
+        if form == "8-K":
+            critical_items = tuple(item for item in items if item in CRITICAL_ITEMS)
+            label = " / ".join(
+                f"{ITEM_LABELS[item]} (Item {item})" if item in ITEM_LABELS else item
+                for item in critical_items or items
+            ) or "Ad-hoc-Meldung"
+            critical = bool(critical_items)
+        else:
+            label, critical = FILING_FORM_LABELS[form], form in CRITICAL_FORMS
+        link = f"{ARCHIVE_URL}/{int(cik)}/{accession.replace('-', '')}/{document}"
+        events.append(FilingEvent(filing_date, form, items, label, critical, link))
+    events.sort(key=lambda event: event.filing_date, reverse=True)
+    return tuple(events[:MAX_FILING_EVENTS])
+
+
+def _load_filing_events(
+    symbol: str, user_agent: str | None, snapshot_date: date, fetcher: Fetcher | None = None,
+) -> tuple[tuple[FilingEvent, ...], str | None]:
+    """Reuse the throttled SEC client and return events or a sanitized status."""
+    client = EdgarClient(user_agent, fetcher=fetcher if fetcher is not None else _http_get)
+    result = client._fetch(symbol, SUBMISSIONS_URL)
+    if result.status is not None:
+        return (), result.status
+    try:
+        return _parse_filing_events(result.facts, result.cik, snapshot_date), None
+    except (KeyError, TypeError, ValueError):
+        return (), FAILURE_UNEXPECTED_SCHEMA
+
+
+_daily_filing_events = lru_cache(maxsize=128)(_load_filing_events)
+
+
+def filing_events(
+    symbol: str,
+    user_agent: str | None,
+    fetcher: Fetcher | None = None,
+    now: datetime | None = None,
+) -> tuple[tuple[FilingEvent, ...], str | None]:
+    """Retrieve filing events independently of company facts.
+
+    :param symbol: verified exchange ticker of a US listing.
+    :param user_agent: configured SEC User-Agent.
+    :param fetcher: optional transport for callers that manage their own retrieval.
+    :param now: snapshot time, defaulting to the current time; the window uses UTC.
+    :return: newest events first and a status for failures; an empty tuple of events
+        with no status means no matching filings.
+    """
+    now = datetime.now(UTC) if now is None else now
+    _aware(now, "now")
+    snapshot_date = now.astimezone(UTC).date()
+    if fetcher is not None:
+        return _load_filing_events(symbol, user_agent, snapshot_date, fetcher)
+    return _daily_filing_events(symbol, user_agent, snapshot_date)
 
 
 # --- normalization ------------------------------------------------------------

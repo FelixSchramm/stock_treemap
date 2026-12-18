@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from portfolio_dashboard import edgar
 from portfolio_dashboard.exploration import view
 from portfolio_dashboard.exploration.charts import AnalysisUnavailable, build
 from portfolio_dashboard.exploration.data import fetch, prices
@@ -242,12 +243,64 @@ def fake_yahoo(monkeypatch, *, bad=None, extra=None):
 
 def test_fetch_selected_listing_only_optional_resource_failure_is_local(monkeypatch):
     calls = fake_yahoo(monkeypatch)
-    bundle = fetch(FIRST)
+
+    def unexpected_edgar(*args, **kwargs):
+        """Reject an SEC request for a non-US listing."""
+        pytest.fail("SEC called for a non-US listing")
+
+    monkeypatch.setattr(edgar, "filing_events", unexpected_edgar)
+    bundle = fetch(FIRST, sec_user_agent="Synthetic Test Agent")
+    assert bundle["errors"]["sec_events"] == "edgar_us_only"
     assert bundle["symbol"] == FIRST.symbol and FIRST.symbol in bundle["prices"]
     assert "options" in bundle["errors"]
     assert build(9, bundle).panels
     assert not {"MSFT", "ORCL", "SAP.DE", "9988.HK"}.intersection(calls)
     assert set(calls) == {FIRST.symbol, "EURUSD=X", "SPY", "QQQ", "^GSPC", "^NDX"}
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_sec_events_exclude_verified_us_listed_adrs(monkeypatch, demo):
+    """Known depositary receipts stay outside SEC coverage in both modes."""
+    company = replace(SECOND, equity_form=EquityForm.ADR)
+
+    def unexpected_edgar(*args, **kwargs):
+        """Fail if an unsupported listing reaches the SEC client."""
+        pytest.fail("SEC called for an ADR")
+
+    monkeypatch.setattr(edgar, "filing_events", unexpected_edgar)
+    if demo:
+        bundle = demo_bundle(company)
+    else:
+        fake_yahoo(monkeypatch, bad={"exchange": "NMS", "currency": "USD"})
+        bundle = fetch(company, sec_user_agent="Synthetic Test Agent")
+    assert "sec_events" not in bundle
+    with pytest.raises(AnalysisUnavailable, match=r"Noch nicht angebunden.*edgar_adr_unsupported"):
+        build(39, bundle)
+
+
+@pytest.mark.parametrize("status", [None, "edgar_cik_not_found"])
+def test_fetch_sec_events_uses_verified_primary_listing_and_snapshot_time(monkeypatch, status):
+    """The SEC resource receives the configured agent and reports local failures."""
+    fake_yahoo(monkeypatch, bad={"exchange": "NMS", "currency": "USD"})
+    fixture = demo_bundle(SECOND)["sec_events"]
+    calls = []
+
+    def filing_events(symbol, user_agent, *, now):
+        """Record routing parameters and return a synthetic SEC result."""
+        calls.append((symbol, user_agent, now.isoformat()))
+        return (fixture, None) if status is None else ((), status)
+
+    monkeypatch.setattr(edgar, "filing_events", filing_events)
+    comparison = replace(SECOND, name="Synthetisch C", symbol="SYNTH-C")
+    bundle = fetch(SECOND, (comparison,), sec_user_agent="Synthetic Test Agent")
+    assert calls == [(SECOND.symbol, "Synthetic Test Agent", bundle["retrieved_at"])]
+    if status is None:
+        assert bundle["sec_events"] == fixture
+        assert "sec_events" not in bundle["errors"]
+    else:
+        assert bundle["errors"]["sec_events"] == status
+        assert "sec_events" not in bundle
+    assert build(9, bundle).panels
 
 
 @pytest.mark.parametrize(
@@ -310,7 +363,8 @@ def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
 ):
     calls = []
 
-    def provider(company, comparisons):
+    def provider(company, comparisons, *, sec_user_agent):
+        """Record a synthetic live snapshot request."""
         calls.append((company.symbol, tuple(c.symbol for c in comparisons)))
         bundle = demo_bundle(company, comparisons)
         bundle["synthetic"] = False
@@ -350,7 +404,7 @@ def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
 
 
 def test_glossary_available_when_automatic_market_loading_fails(monkeypatch):
-    monkeypatch.setattr(view, "fetch", lambda *args: {"prices": {}})
+    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: {"prices": {}})
     app = AppTest.from_function(live_page).run()
     assert not app.exception
     assert [e.label for e in app.expander] == [
@@ -379,7 +433,8 @@ def test_failed_automatic_fetch_does_not_retry_on_rerun_and_refresh_recovers(
 ):
     calls = []
 
-    def provider(company, comparisons):
+    def provider(company, comparisons, *, sec_user_agent):
+        """Fail once before returning a synthetic result."""
         calls.append(company.symbol)
         if len(calls) == 1:
             raise RuntimeError("Synthetic provider failure")
@@ -423,7 +478,7 @@ def test_sheet_failure_keeps_defaults_available_without_retry_loop(monkeypatch):
 
         view.render(demo=False, load_companies=sheet)
 
-    monkeypatch.setattr(view, "fetch", demo_bundle)
+    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: demo_bundle(*args))
     app = AppTest.from_function(page).run()
     assert not app.exception and app.metric
     assert len(app.selectbox(key=view.COMPANY_KEY).options) == 4

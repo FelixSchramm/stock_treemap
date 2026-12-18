@@ -1096,6 +1096,7 @@ def render_dashboard(
     watchlist: Callable[[], WatchlistLoader | None] | None = None,
     overview: OverviewSource | None = None,
     technical_signals: Sequence[TechnicalSignals] | None = None,
+    sec_user_agent: str | None = None,
 ) -> None:
     """Render the shell, refresh action, KPIs, filters, treemap, table and data status.
 
@@ -1122,6 +1123,7 @@ def render_dashboard(
         clock). Without it, Fundamental offers only the analysis sub-areas.
     :param technical_signals: Technical signals aligned with ``valuation.groups`` when no
         ``coordinator`` supplies them (demo); ``None`` hides the numeric technical columns.
+    :param sec_user_agent: SEC User-Agent from authorized live configuration.
     """
     _ = rows
     render_accessibility_styles()
@@ -1193,6 +1195,7 @@ def render_dashboard(
         exploration_view.render(
             tab=selected, demo=demo, refresh_clicked=refresh_clicked,
             load_companies=read_companies, valuation=render_valuation,
+            sec_user_agent=sec_user_agent,
         )
         return
     if selected == WATCHLIST_AREA:

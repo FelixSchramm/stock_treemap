@@ -15,7 +15,9 @@ import streamlit as st
 from .. import handbook_view
 from ..widget_state import keep_state
 from .charts import (
+    FILINGS_AREA,
     FUNDAMENTAL_AREA,
+    SEC_EVENTS_TOPIC,
     SENTIMENT_AREA,
     SIGNAL_AREA,
     TAB_GROUPS,
@@ -61,6 +63,7 @@ HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
     36: "relatives-volumen",
     37: "on-balance-volume",
     38: "volumenprofil",
+    SEC_EVENTS_TOPIC: "sec-meldungen",
 }
 
 CARD_HEIGHT = 280
@@ -76,14 +79,16 @@ PLOTLY_CONFIG = {"displaylogo": False, "scrollZoom": False}
 def render(
     *, tab=TECHNIK_AREA, demo=True, refresh_clicked=False, load_companies=None,
     valuation: Callable[[], None] | None = None,
+    sec_user_agent: str | None = None,
 ):
     """Render the analysis area below the dashboard header.
 
     :param tab: analysis tab selected in the dashboard
-    :param demo: True uses synthetic data only, never Sheet or Yahoo
+    :param demo: True uses synthetic data only
     :param refresh_clicked: reload the company list and the current analysis
     :param load_companies: callable reading the Sheet catalog, or None
     :param valuation: optional renderer for Fundamental’s valuation sub-area
+    :param sec_user_agent: SEC User-Agent for live snapshots
     :return: None
     """
     groups = tuple(g for g in TAB_GROUPS[tab] if g != VALUATION_AREA or valuation is not None)
@@ -99,7 +104,7 @@ def render(
 
     _render_analysis(
         tab=tab, group=group, demo=demo, refresh_clicked=refresh_clicked,
-        load_companies=load_companies,
+        load_companies=load_companies, sec_user_agent=sec_user_agent,
     )
     st.divider()
     glossary = Path(__file__).with_name("glossary.md").read_text(encoding="utf-8")
@@ -182,7 +187,7 @@ def _pick_companies(companies):
     return company, tuple(candidates[key] for key in compare_keys)
 
 
-def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
+def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode, sec_user_agent):
     """Load or reuse the session snapshot of the selection.
 
     :param demo: synthetic data only
@@ -190,6 +195,7 @@ def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
     :param company: selected company
     :param comparisons: comparison companies
     :param mode: ".demo" or ".live" session suffix
+    :param sec_user_agent: SEC User-Agent for live snapshots
     :return: (bundle or None, failure text or None)
     """
     signature = (company, comparisons)
@@ -201,7 +207,7 @@ def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
                 result = (
                     demo_bundle(company, comparisons)
                     if demo
-                    else fetch(company, comparisons)
+                    else fetch(company, comparisons, sec_user_agent=sec_user_agent)
                 )
                 if (
                     result.get("symbol") == company.symbol
@@ -225,7 +231,7 @@ def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
     return snapshots.get(signature), failures.get(signature)
 
 
-def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies):
+def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies, sec_user_agent):
     """Render the shared selection and the topic cards for the active tab."""
     mode = ".demo" if demo else ".live"
     catalog = _load_catalog(
@@ -246,7 +252,7 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies):
         st.caption(f"{tab} · " + " · ".join(str(item) for item in details if item))
     if demo:
         st.info(
-            "Nur synthetische Beispieldaten – auch für Microsoft, Oracle, Alibaba und SAP. Kein Sheet- oder Yahoo-Zugriff."
+            "Nur synthetische Beispieldaten – auch für Microsoft, Oracle, Alibaba und SAP. Kein Sheet-, Yahoo- oder SEC-Zugriff."
         )
     for note in catalog.notes:
         st.warning(note)
@@ -261,6 +267,7 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies):
         company=company,
         comparisons=comparisons,
         mode=mode,
+        sec_user_agent=sec_user_agent,
     )
     if failure:
         st.warning(failure)
@@ -294,13 +301,17 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies):
         keep_state(controls)
         _render_signal_card(bundle)
         return
+    if group == FILINGS_AREA:
+        keep_state(controls)
+        _render_card(SEC_EVENTS_TOPIC, bundle, demo)
+        return
     currency, total, months = _render_controls()
     topics = TAB_GROUPS[tab][group]
     for start in range(0, len(topics), 2):
         columns = st.columns(2)
         for column, topic in zip(columns, topics[start : start + 2]):
             with column:
-                _render_card(topic, bundle, currency, total, months, demo)
+                _render_card(topic, bundle, demo, currency=currency, total=total, months=months)
     with st.expander("Bedienung und Einordnung"):
         st.markdown(
             "Hover zeigt Einzelwerte. Ziehen zoomt in den Chart; Doppelklick setzt den Ausschnitt zurück. Ein Klick auf einen Legendeneintrag blendet die Reihe aus. Weitere Panels, alle Werte als Tabelle und der CSV-Download stehen in jeder Karte unter ‚Details‘."
@@ -429,7 +440,7 @@ def _render_controls():
     return currency, basis == RETURN_BASES[0], months
 
 
-def _render_card(topic, bundle, currency, total, months, demo):
+def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12):
     """Render one topic: main chart, takeaway and collapsed details.
 
     :param topic: topic number in ``TITLES``
@@ -460,13 +471,22 @@ def _render_card(topic, bundle, currency, total, months, demo):
                     for resource, reason in bundle["errors"].items():
                         st.write(f"{resource}: {reason}")
             return
+        table_options = {}
+        if topic == SEC_EVENTS_TOPIC:
+            table_options = {
+                "hide_index": True,
+                "column_config": {
+                    "Datum": st.column_config.DateColumn(format="DD.MM.YYYY"),
+                    "Link": st.column_config.LinkColumn(display_text="Dokument öffnen"),
+                },
+            }
         main = next(
             (i for i, p in enumerate(analysis.panels) if p.figure is not None), None
         )
         if main is not None:
             _chart(analysis.panels[main].figure, f"exploration.{topic}.{main}")
         else:
-            st.dataframe(analysis.panels[0].data, width="stretch", height=CARD_HEIGHT)
+            st.dataframe(analysis.panels[0].data, width="stretch", height=CARD_HEIGHT, **table_options)
         symbol = bundle["symbol"]
         try:
             takeaway = headline(analysis, (symbol, bundle.get("names", {}).get(symbol)))
@@ -484,7 +504,7 @@ def _render_card(topic, bundle, currency, total, months, demo):
                 st.markdown(f"**{panel.title}**")
                 if panel.figure is not None and index != main:
                     _chart(panel.figure, f"exploration.{topic}.{index}")
-                st.dataframe(panel.data, width="stretch")
+                st.dataframe(panel.data, width="stretch", **table_options)
                 st.download_button(
                     "CSV herunterladen",
                     panel.data.to_csv().encode("utf-8-sig"),

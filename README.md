@@ -24,7 +24,7 @@ Unternehmensauswahl, Vergleiche und Zeitraum, jede Ansicht gliedert ihre Themen 
 | Depot | Treemap, Kennzahlen, Positionsübersicht |
 | Watchlist | Tabelle und Heatmap |
 | Technik | Signale, Trend & Marken, Momentum, Volatilität, Volumen, Rendite & Risiko |
-| Fundamental | Geschäft, Kapital & Bilanz, Bewertung, Innerer Wert |
+| Fundamental | Geschäft, Kapital & Bilanz, Bewertung, Meldungen, Innerer Wert |
 | Sentiment | Analysten, Ergebnisse & Erwartungen, Eigentümer & Insider, Optionen |
 | Märkte | nur im Live-Modus: Weltindizes, Sektoren, Anlageklassen und Indexdetail |
 | Handbuch | Definition, Formel und Umsetzung jeder Kennzahl |
@@ -76,10 +76,11 @@ synthetische Daten zeigt).
 
 ## Technik, Fundamental und Sentiment
 
-Die Ansichten **Technik**, **Fundamental** und **Sentiment** zeigen 38 Themen in Streamlit/Plotly:
-die 29 Themen der Financial-Pipeline-V4 und neun eigene Technik-Themen. Dazu gehören Signalkarte,
-Trend, Momentum, Volatilität und Volumen, Geschäftszahlen, Kapitalqualität, Bewertung,
-Analystenerwartungen und Optionen. Hover, Zoom, Tabellen und CSV-Downloads ergänzen die Originalanalyse.
+Die Ansichten **Technik**, **Fundamental** und **Sentiment** zeigen 39 Themen in Streamlit:
+die 29 Themen der Financial-Pipeline-V4, neun eigene Technik-Themen und **Meldungen (SEC)**.
+Die Signalkarte ergänzt Trend, Momentum, Volatilität und Volumen. Fundamental und Sentiment
+zeigen Geschäftszahlen, Kapitalqualität, Bewertung, SEC-Meldungen, Analystenerwartungen und Optionen.
+Plotly-Charts, Tabellen und CSV-Downloads ergänzen die Originalanalyse.
 Beim Öffnen lädt **Microsoft** automatisch mit **Oracle, Alibaba und SAP** als
 Vergleich. Unternehmen aus **Depot und Watchlist im Google Sheet** ergänzen die
 Auswahl automatisch; Unternehmen und bis zu drei Vergleichsaktien lassen sich

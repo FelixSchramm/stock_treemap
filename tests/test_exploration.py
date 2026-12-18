@@ -15,9 +15,12 @@ from portfolio_dashboard.exploration.calculations import (
     support_band_bounds,
 )
 from portfolio_dashboard.exploration.charts import (
+    FILINGS_AREA,
+    SEC_EVENTS_TOPIC,
     SIGNAL_AREA,
     TAB_GROUPS,
     TITLES,
+    VALUATION_AREA,
     AnalysisUnavailable,
     build,
     cash,
@@ -135,8 +138,8 @@ def test_missing_optional_resource_does_not_affect_other_topics(bundle):
 def test_groups_cover_every_topic_exactly_once():
     topics = [topic for groups in TAB_GROUPS.values() for group in groups.values() for topic in group]
     assert sorted(topics) == sorted(TITLES)
-    assert len(TITLES) == 38
-    assert set(range(1, 39)) <= set(topics)
+    assert len(TITLES) == 39
+    assert set(range(1, 40)) == set(topics)
     assert list(TAB_GROUPS["Technik"])[:3] == [SIGNAL_AREA, "Trend & Marken", "Momentum"]
     assert TAB_GROUPS["Technik"][SIGNAL_AREA] == ()
     assert 30 in TAB_GROUPS["Technik"]["Trend & Marken"]
@@ -144,6 +147,8 @@ def test_groups_cover_every_topic_exactly_once():
     assert TAB_GROUPS["Technik"]["Volatilität"] == (34, 35)
     assert TAB_GROUPS["Technik"]["Volumen"] == (4, 36, 37, 38)
     assert 27 in TAB_GROUPS["Fundamental"]["Bewertung"]
+    assert TAB_GROUPS[FUNDAMENTAL_AREA][FILINGS_AREA] == (39,)
+    assert list(TAB_GROUPS[FUNDAMENTAL_AREA])[-2:] == [FILINGS_AREA, VALUATION_AREA]
     assert 19 in TAB_GROUPS["Sentiment"]["Optionen"]
 
 
@@ -176,17 +181,21 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
                 continue
             app.segmented_control(key=GROUP_KEYS[tab]).set_value(group).run()
             assert not app.exception, group
-            assert app.segmented_control(key=CURRENCY_KEY).value == "EUR"
-            # The control bar stays visible for every area with topics.
-            for key in (RETURN_KEY, MONTHS_KEY):
-                assert app.segmented_control(key=key).value is not None
+            if group == FILINGS_AREA:
+                assert {CURRENCY_KEY, RETURN_KEY, MONTHS_KEY}.isdisjoint(
+                    control.key for control in app.segmented_control
+                )
+            else:
+                assert app.segmented_control(key=CURRENCY_KEY).value == "EUR"
+                for key in (RETURN_KEY, MONTHS_KEY):
+                    assert app.segmented_control(key=key).value is not None
             titles = [m.value for m in app.markdown]
             for topic in topics:
                 assert f"**{TITLES[topic]}**" in titles, (group, topic)
             details = [e for e in app.expander if e.label == "Details"]
             expected = len(topics) - (28 in topics)
             assert len(details) == expected, group
-            assert len(app.get("plotly_chart")) >= expected, group
+            assert len(app.get("plotly_chart")) >= expected - (SEC_EVENTS_TOPIC in topics), group
             assert [e.label for e in app.expander][-3:] == [
                 "Glossar – Kennzahlen",
                 "Glossar – Diagramme",
@@ -205,6 +214,53 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
         "Demo-Aktie A",
         "Demo-Fonds B",
     ]
+
+
+def test_filing_events_demo_renders_table_link_csv_and_xetra_coverage(monkeypatch):
+    """AC4 and AC5 exercise the SEC theme from the dashboard's normal entry point."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+
+    def forbidden(*args, **kwargs):
+        """Fail on any attempt to fetch filings in demo mode."""
+        raise AssertionError("Demo attempted an EDGAR fetch")
+
+    monkeypatch.setattr("portfolio_dashboard.edgar.filing_events", forbidden)
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
+    app.segmented_control(key=GROUP_KEYS[FUNDAMENTAL_AREA]).set_value(FILINGS_AREA).run()
+    assert not app.exception
+    assert "**Meldungen (SEC)**" in [m.value for m in app.markdown]
+    assert len(app.dataframe) == 2  # Card and its Details panel.
+    table = app.dataframe[0]
+    assert list(table.value) == ["Datum", "Formular", "Items", "Bezeichnung", "Kritisch", "Link"]
+    assert table.value["Formular"].tolist() == ["8-K", "10-Q"]
+    assert table.value["Kritisch"].tolist() == [True, False]
+    assert table.value["Link"].str.startswith("https://example.invalid/").all()
+    assert '"type": "link"' in table.proto.columns
+    assert len(app.get("download_button")) == 1
+    assert app.button(key="handbook-open-exploration-39-sec-meldungen")
+    assert any("Synthetische Demonstration" in caption.value for caption in app.caption)
+    xetra = next(company for company in DEFAULT_COMPANIES if company.exchange == "GER")
+    app.selectbox(key=COMPANY_KEY).set_value(repr(xetra.key)).run()
+    assert not app.exception
+    assert [warning.value for warning in app.warning] == ["Noch nicht angebunden (edgar_us_only)."]
+    assert not app.dataframe
+
+
+@pytest.mark.parametrize(
+    "resources,reason",
+    [
+        ({"errors": {"sec_events": "edgar_cik_not_found"}}, "Noch nicht angebunden.*edgar_cik_not_found"),
+        ({"errors": {"sec_events": "edgar_user_agent_missing"}}, "Der SEC-User-Agent fehlt.*edgar_user_agent_missing"),
+        ({"errors": {"sec_events": "timeout"}}, "n. v.*timeout"),
+        ({}, "SEC-Meldungen fehlen im Snapshot"),
+        ({"sec_events": ()}, "Keine passenden SEC-Meldungen"),
+    ],
+)
+def test_sec_theme_explains_unavailable_and_empty_event_resources(resources, reason):
+    """SEC coverage, configuration and empty states have distinct explanations."""
+    with pytest.raises(AnalysisUnavailable, match=reason):
+        build(SEC_EVENTS_TOPIC, resources)
 
 
 @pytest.mark.parametrize("legacy_area", ["Analyse", "Unternehmensanalyse"])
@@ -327,7 +383,7 @@ def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, miss
 def test_failed_live_refresh_preserves_old_snapshot(monkeypatch):
     from portfolio_dashboard.exploration import view
 
-    monkeypatch.setattr(view, "fetch", lambda *args: {"prices": {}, "errors": {}})
+    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: {"prices": {}, "errors": {}})
 
     def wrapper():
         import streamlit as st

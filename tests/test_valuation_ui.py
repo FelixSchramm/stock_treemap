@@ -198,7 +198,7 @@ def test_company_survives_switching_between_business_and_valuation(demo):
     app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
     group_key = GROUP_KEYS[FUNDAMENTAL_AREA]
     assert app.segmented_control(key=group_key).options == [
-        "Geschäft", "Kapital & Bilanz", "Bewertung", "Innerer Wert",
+        "Geschäft", "Kapital & Bilanz", "Bewertung", "Meldungen", "Innerer Wert",
     ]
     app.selectbox(key=COMPANY_KEY).select_index(1).run()
     company = app.selectbox(key=COMPANY_KEY).value
