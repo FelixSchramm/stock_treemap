@@ -1,4 +1,4 @@
-"""SEC EDGAR client and annual flow normalization (#149), synthetic JSON only."""
+"""SEC EDGAR client, normalization and source reconciliation (#149, #150), synthetic JSON only."""
 
 import json
 from datetime import UTC, date, datetime
@@ -6,24 +6,36 @@ from decimal import Decimal
 
 import pytest
 import requests
+import test_fundamentals_normalization as yf
 
 from portfolio_dashboard import edgar
 from portfolio_dashboard.edgar import (
     COMPANYFACTS_URL,
     DA_CONCEPTS,
     PRETAX_CONCEPT,
+    SOURCE_TOLERANCE,
     TAX_CONCEPT,
     TICKERS_URL,
     EdgarClient,
     EdgarFetch,
     RequestThrottle,
+    SourceMismatch,
     find_cik,
     normalize_company_facts,
+    reconcile_sources,
 )
 from portfolio_dashboard.fundamentals import (
+    CurrentSharesPeriod,
+    FlowPeriod,
     FundamentalField,
     FundamentalSource,
+    InstantPeriod,
     PeriodKind,
+)
+from portfolio_dashboard.fundamentals_normalization import (
+    SPLIT_BASIS_UNVERIFIED,
+    ProviderExpectation,
+    normalize_statements,
 )
 from portfolio_dashboard.models import ValueStatus
 
@@ -48,19 +60,26 @@ def fact(val, end, *, start=None, filed="2026-02-25", accn=NEW_ACCN, fy=2026,
             "fp": fp, "form": form, "filed": filed}
 
 
-def companyfacts(cik=CIK, **concepts):
-    return {
-        "cik": int(cik),
-        "entityName": "Synthetic Issuer",
-        "facts": {"us-gaap": {
-            name: {"label": name, "units": {"USD": entries}}
-            for name, entries in concepts.items()
-        }},
-    }
+def instant(val, end, *, filed="2026-02-25", accn=NEW_ACCN, fy=2026, fp="FY",
+            form="10-K"):
+    """One instant companyfacts entry (balance sheet or cover page): no ``start``."""
+    return {"end": end, "val": val, "accn": accn, "fy": fy, "fp": fp,
+            "form": form, "filed": filed}
 
 
-def normalized(**concepts):
-    fetch = EdgarFetch(RETRIEVED, cik=CIK, facts=companyfacts(**concepts))
+def companyfacts(cik=CIK, *, dei=None, **concepts):
+    facts = {"us-gaap": {
+        name: {"label": name, "units": {"USD": entries}}
+        for name, entries in concepts.items()
+    }}
+    if dei is not None:
+        facts["dei"] = {"EntityCommonStockSharesOutstanding": {
+            "label": "shares", "units": {"shares": dei}}}
+    return {"cik": int(cik), "entityName": "Synthetic Issuer", "facts": facts}
+
+
+def normalized(*, dei=None, **concepts):
+    fetch = EdgarFetch(RETRIEVED, cik=CIK, facts=companyfacts(dei=dei, **concepts))
     return normalize_company_facts(
         fetch, issuer_id="synthetic-issuer", consolidation_scope="consolidated"
     )
@@ -337,7 +356,8 @@ def test_quarterly_and_10q_facts_never_become_annual_observations():
         fact(97, "2026-01-25", form="8-K"),
         fact(90, "2025-01-26", filed="2025-02-26", accn=OLD_ACCN, fy=2025),
     ])
-    assert {o.period.end for o in result.observations} == {date(2025, 1, 26)}
+    flows = {o.period.end for o in result.observations if isinstance(o.period, FlowPeriod)}
+    assert flows == {date(2025, 1, 26)}
     assert observed(result, FundamentalField.EBIT, "2025-01-26").value == Decimal(90)
     only_quarters = normalized(OperatingIncomeLoss=[
         fact(10, "2025-04-27", start="2025-01-27", fp="Q1", form="10-Q"),
@@ -406,6 +426,12 @@ def test_failed_fetch_passes_its_status_without_numbers():
     ({"cik": 1234567, "facts": {"us-gaap": []}}, "unexpected_schema"),
     ({"cik": 1234567, "facts": {"us-gaap": {"OperatingIncomeLoss": {"units": []}}}},
      "unexpected_schema"),
+    ({"cik": 1234567, "facts": {"us-gaap": {}, "dei": []}}, "unexpected_schema"),
+    ({"cik": 1234567, "facts": {"us-gaap": {"AssetsCurrent": {"units": {"USD": 1}}}}},
+     "unexpected_schema"),
+    ({"cik": 1234567, "facts": {"us-gaap": {}, "dei": {
+        "EntityCommonStockSharesOutstanding": {"units": {"shares": 1}}}}},
+     "unexpected_schema"),
     (companyfacts(OperatingIncomeLoss=[]), "empty"),
 ])
 def test_unusable_company_facts_withhold_every_number(facts, status):
@@ -430,3 +456,287 @@ def test_negative_da_is_invalid_not_a_number():
     result = normalized(**{DA_CONCEPTS[0]: [fact(-5, "2026-01-25")]})
     da = observed(result, FundamentalField.DEPRECIATION_AMORTIZATION, "2026-01-25")
     assert da.status is ValueStatus.INVALID and da.value is None
+
+
+# --- #150: balance sheet at the bridge date, share count ------------------------
+
+BRIDGE = date(2026, 9, 26)
+FILED = "2026-11-20"
+COVER_DATE = "2026-11-13"
+
+
+def bridge_facts(dei=None, **values):
+    """A 10-K for the year ending ``BRIDGE`` with instant facts at that date."""
+    concepts = {name: [instant(v, BRIDGE.isoformat(), filed=FILED)]
+                for name, v in values.items()}
+    return normalized(
+        dei=dei,
+        OperatingIncomeLoss=[fact(130, BRIDGE.isoformat(), filed=FILED)],
+        **concepts,
+    )
+
+
+def bridge_obs(result, field):
+    (obs,) = [o for o in result.observations if o.field is field]
+    return obs
+
+
+NWC_INPUTS = {"AssetsCurrent": 500, "CashAndCashEquivalentsAtCarryingValue": 120,
+              "LiabilitiesCurrent": 300, "DebtCurrent": 50}
+
+
+def test_operating_nwc_uses_the_same_definition_as_the_yfinance_path():
+    obs = bridge_obs(bridge_facts(**NWC_INPUTS), FundamentalField.OPERATING_NWC)
+    assert obs.value == Decimal(130)  # (500 - 120) - (300 - 50)
+    assert obs.status is ValueStatus.AVAILABLE
+    assert obs.period == InstantPeriod(BRIDGE)
+    assert obs.unit.currency == "USD"
+    assert set(obs.provenance.field_reference.split("+")) == {
+        f"us-gaap:{c}@{NEW_ACCN}" for c in NWC_INPUTS}
+    assert obs.provenance.published_at == datetime(2026, 11, 20, tzinfo=UTC)
+    assert "current liabilities - current debt" in obs.provenance.normalization
+
+
+def test_short_term_investments_count_as_liquidity_and_the_first_concept_wins():
+    with_sti = bridge_facts(**NWC_INPUTS, ShortTermInvestments=30)
+    assert bridge_obs(with_sti, FundamentalField.OPERATING_NWC).value == Decimal(100)
+    marketable = bridge_facts(**NWC_INPUTS, MarketableSecuritiesCurrent=30)
+    assert bridge_obs(marketable, FundamentalField.OPERATING_NWC).value == Decimal(100)
+    both = bridge_facts(**NWC_INPUTS, ShortTermInvestments=30,
+                        MarketableSecuritiesCurrent=999)
+    assert bridge_obs(both, FundamentalField.OPERATING_NWC).value == Decimal(100)
+
+
+def test_current_debt_prefers_debt_current_over_its_long_term_part():
+    inputs = {**NWC_INPUTS, "DebtCurrent": 50, "LongTermDebtCurrent": 20}
+    assert bridge_obs(bridge_facts(**inputs), FundamentalField.OPERATING_NWC
+                      ).value == Decimal(130)
+    fallback = {**inputs}
+    del fallback["DebtCurrent"]
+    assert bridge_obs(bridge_facts(**fallback), FundamentalField.OPERATING_NWC
+                      ).value == Decimal(100)  # (500 - 120) - (300 - 20) = 100
+
+
+def test_operating_nwc_may_be_negative():
+    inputs = {**NWC_INPUTS, "AssetsCurrent": 200}
+    obs = bridge_obs(bridge_facts(**inputs), FundamentalField.OPERATING_NWC)
+    assert obs.value == Decimal(-170) and obs.status is ValueStatus.AVAILABLE
+
+
+@pytest.mark.parametrize("dropped", list(NWC_INPUTS))
+def test_one_missing_nwc_component_makes_the_nwc_missing(dropped):
+    inputs = {k: v for k, v in NWC_INPUTS.items() if k != dropped}
+    obs = bridge_obs(bridge_facts(**inputs), FundamentalField.OPERATING_NWC)
+    assert obs.status is ValueStatus.MISSING and obs.value is None
+    assert dropped in obs.provenance.raw_definition
+
+
+DEBT_INPUTS = {"LongTermDebtNoncurrent": 1000, "LongTermDebtCurrent": 100,
+               "FinanceLeaseLiability": 20}
+
+
+def test_financial_debt_adds_finance_leases_but_never_operating_leases():
+    result = bridge_facts(**DEBT_INPUTS, OperatingLeaseLiability=300)
+    debt = bridge_obs(result, FundamentalField.FINANCIAL_DEBT)
+    assert debt.value == Decimal(1120) and debt.period == InstantPeriod(BRIDGE)
+    assert "OperatingLease" not in debt.provenance.field_reference
+    assert "operating_lease_not_in_debt" in result.notes
+
+
+def test_financial_debt_without_a_finance_lease_names_only_the_reported_parts():
+    inputs = {k: v for k, v in DEBT_INPUTS.items() if k != "FinanceLeaseLiability"}
+    result = bridge_facts(**inputs)
+    debt = bridge_obs(result, FundamentalField.FINANCIAL_DEBT)
+    assert debt.value == Decimal(1100)
+    assert "FinanceLeaseLiability" not in debt.provenance.field_reference
+    assert "operating_lease_not_in_debt" not in result.notes
+
+
+@pytest.mark.parametrize("concept", [
+    "OperatingLeaseLiabilityNoncurrent", "OperatingLeaseLiabilityCurrent"])
+def test_operating_lease_parts_also_raise_the_hint(concept):
+    result = bridge_facts(**DEBT_INPUTS, **{concept: 5})
+    assert "operating_lease_not_in_debt" in result.notes
+    assert bridge_obs(result, FundamentalField.FINANCIAL_DEBT).value == Decimal(1120)
+
+
+@pytest.mark.parametrize("dropped", ["LongTermDebtNoncurrent", "LongTermDebtCurrent"])
+def test_financial_debt_needs_long_term_and_current_debt(dropped):
+    inputs = {k: v for k, v in DEBT_INPUTS.items() if k != dropped}
+    obs = bridge_obs(bridge_facts(**inputs), FundamentalField.FINANCIAL_DEBT)
+    assert obs.status is ValueStatus.MISSING and obs.value is None
+
+
+def test_negative_debt_or_claims_are_invalid_not_numbers():
+    debt = bridge_obs(
+        bridge_facts(LongTermDebtNoncurrent=-500, LongTermDebtCurrent=100),
+        FundamentalField.FINANCIAL_DEBT)
+    claim = bridge_obs(bridge_facts(MinorityInterest=-7), FundamentalField.MINORITY_CLAIMS)
+    for obs in (debt, claim):
+        assert obs.status is ValueStatus.INVALID and obs.value is None
+
+
+def test_minority_and_preferred_claims_are_reported_or_missing_never_zero():
+    result = bridge_facts(MinorityInterest=40)
+    minority = bridge_obs(result, FundamentalField.MINORITY_CLAIMS)
+    assert minority.value == Decimal(40) and minority.period == InstantPeriod(BRIDGE)
+    preferred = bridge_obs(result, FundamentalField.PREFERRED_CLAIMS)
+    assert preferred.status is ValueStatus.MISSING and preferred.value is None
+    assert preferred.provenance.field_reference == "us-gaap:PreferredStockValue"
+    reported = bridge_facts(PreferredStockValue=8)
+    assert bridge_obs(reported, FundamentalField.PREFERRED_CLAIMS).value == Decimal(8)
+    assert bridge_obs(reported, FundamentalField.MINORITY_CLAIMS
+                      ).status is ValueStatus.MISSING
+
+
+def test_only_annual_facts_at_the_bridge_date_are_used():
+    concept = "MinorityInterest"
+    result = normalized(
+        OperatingIncomeLoss=[fact(130, BRIDGE.isoformat(), filed=FILED)],
+        **{concept: [
+            instant(1, "2025-09-27", filed=FILED),  # Prior year-end comparative.
+            instant(2, BRIDGE.isoformat(), filed="2026-08-01", fp="Q3", form="10-Q"),
+            instant(3, BRIDGE.isoformat(), filed="2027-01-05", accn="late"),  # Future.
+            instant(4, BRIDGE.isoformat(), filed=FILED, accn="newest"),
+            instant(5, BRIDGE.isoformat(), filed="2026-11-01", accn="older"),
+        ]},
+    )
+    assert bridge_obs(result, FundamentalField.MINORITY_CLAIMS).value == Decimal(4)
+    assert "edgar_filed_after_retrieval" in result.notes
+
+
+def test_conflicting_balance_values_in_one_filing_are_invalid():
+    result = normalized(
+        OperatingIncomeLoss=[fact(130, BRIDGE.isoformat(), filed=FILED)],
+        MinorityInterest=[instant(1, BRIDGE.isoformat(), filed=FILED),
+                          instant(2, BRIDGE.isoformat(), filed=FILED)],
+    )
+    obs = bridge_obs(result, FundamentalField.MINORITY_CLAIMS)
+    assert obs.status is ValueStatus.INVALID and obs.value is None
+    assert "edgar_conflicting_values" in result.notes
+
+
+def test_share_count_keeps_its_own_cover_date():
+    result = bridge_facts(dei=[instant(24_100_000_000, COVER_DATE, filed=FILED)])
+    shares = bridge_obs(result, FundamentalField.OUTSTANDING_SHARES)
+    assert shares.value == Decimal(24_100_000_000)
+    assert shares.period == CurrentSharesPeriod(date(2026, 11, 13), SPLIT_BASIS_UNVERIFIED)
+    assert shares.unit.kind.value == "shares"
+    assert shares.provenance.field_reference == (
+        f"dei:EntityCommonStockSharesOutstanding@{NEW_ACCN}")
+    assert shares.provenance.published_at == datetime(2026, 11, 20, tzinfo=UTC)
+
+
+def test_missing_dei_share_count_is_missing_never_zero():
+    shares = bridge_obs(bridge_facts(), FundamentalField.OUTSTANDING_SHARES)
+    assert shares.status is ValueStatus.MISSING and shares.value is None
+    assert shares.provenance.field_reference == "dei:EntityCommonStockSharesOutstanding"
+
+
+def test_latest_annual_cover_count_wins_and_quarter_covers_are_ignored():
+    result = bridge_facts(dei=[
+        instant(900, "2025-11-14", filed="2025-11-20", accn=OLD_ACCN, fy=2025),
+        instant(1_000, COVER_DATE, filed=FILED),
+        instant(2_000, "2027-01-20", filed="2026-11-25", fp="Q1", form="10-Q"),
+    ])
+    shares = bridge_obs(result, FundamentalField.OUTSTANDING_SHARES)
+    assert shares.value == Decimal(1_000)
+    assert shares.period.as_of == date(2026, 11, 13)
+
+
+@pytest.mark.parametrize("entries", [
+    [instant(10, COVER_DATE, filed=FILED), instant(20, COVER_DATE, filed=FILED)],
+    [instant(0, COVER_DATE, filed=FILED)],
+])
+def test_ambiguous_or_nonpositive_share_count_is_invalid(entries):
+    shares = bridge_obs(bridge_facts(dei=entries), FundamentalField.OUTSTANDING_SHARES)
+    assert shares.status is ValueStatus.INVALID and shares.value is None
+
+
+# --- #150: reconciliation with yfinance ---------------------------------------
+
+
+def yfinance_result(ebit=100, **balance_rows):
+    """yfinance normalization with USD statements; EBIT of the newest year given."""
+    info = {**yf.INFO, "currency": "USD", "financialCurrency": "USD"}
+    return normalize_statements(
+        yf.make_identity("USD"),
+        yf.statements(
+            info=info,
+            annual_income=yf.income(**{"Operating Income": [ebit, 140, 130, 120]}),
+            annual_balance=yf.balance(**balance_rows),
+            annual_cashflow=yf.cashflow(),
+        ),
+        ProviderExpectation("USD", 12, 31),
+    )
+
+
+def edgar_result(ebit):
+    return normalized(
+        OperatingIncomeLoss=[fact(ebit, "2024-12-31", filed="2025-02-25", fy=2024)])
+
+
+@pytest.mark.parametrize("edgar_ebit, expected", [
+    (102, True),     # 2 / 102 = 1.96 %
+    (100.5, False),  # 0.5 / 100.5 = 0.50 %
+    (-100, True),    # A sign flip is a full deviation.
+    (100, False),
+])
+def test_ebit_deviation_above_one_percent_is_a_source_mismatch(edgar_ebit, expected):
+    mismatches = reconcile_sources(edgar_result(edgar_ebit), yfinance_result(ebit=100))
+    assert bool(mismatches) is expected
+    if expected:
+        [mismatch] = mismatches
+        assert mismatch.code == "source_mismatch_ebit"
+        assert (mismatch.edgar_value, mismatch.yfinance_value) == (
+            Decimal(str(edgar_ebit)), Decimal(100))
+        assert mismatch.period.end == date(2024, 12, 31)
+        assert mismatch.deviation > SOURCE_TOLERANCE
+
+
+def test_deviation_is_measured_against_the_larger_absolute_value():
+    [mismatch] = reconcile_sources(edgar_result(102), yfinance_result(ebit=100))
+    assert mismatch.deviation == Decimal(2) / Decimal(102)
+    # Exactly 1 % of the larger value is still within the tolerance.
+    assert reconcile_sources(edgar_result(100), yfinance_result(ebit=99)) == ()
+
+
+def test_balance_fields_are_compared_at_the_same_date():
+    edgar = normalized(
+        OperatingIncomeLoss=[fact(150e6, "2024-12-31", filed="2025-02-25", fy=2024)],
+        AssetsCurrent=[instant(300e6, "2024-12-31", filed="2025-02-25", fy=2024)],
+        CashAndCashEquivalentsAtCarryingValue=[
+            instant(100e6, "2024-12-31", filed="2025-02-25", fy=2024)],
+        LiabilitiesCurrent=[instant(200e6, "2024-12-31", filed="2025-02-25", fy=2024)],
+        DebtCurrent=[instant(50e6, "2024-12-31", filed="2025-02-25", fy=2024)],
+        LongTermDebtNoncurrent=[
+            instant(90e6, "2024-12-31", filed="2025-02-25", fy=2024)],
+        LongTermDebtCurrent=[instant(50e6, "2024-12-31", filed="2025-02-25", fy=2024)],
+    )
+    # yfinance: NWC (300 - 100) - (200 - 50) = 50 million, total debt 120 million.
+    mismatches = reconcile_sources(edgar, yfinance_result(ebit=150e6))
+    assert [m.code for m in mismatches] == ["source_mismatch_financial_debt"]
+    assert mismatches[0].edgar_value == Decimal(140_000_000)  # 90 + 50
+    assert mismatches[0].yfinance_value == Decimal(120_000_000)
+    assert mismatches[0].period == InstantPeriod(date(2024, 12, 31))
+
+
+def test_pairs_without_a_counterpart_or_a_common_unit_stay_silent():
+    other_year = normalized(
+        OperatingIncomeLoss=[fact(200, "2023-12-30", filed="2024-02-25", fy=2023)])
+    assert reconcile_sources(other_year, yfinance_result(ebit=100)) == ()
+    eur = normalize_statements(yf.make_identity(), yf.statements(),
+                               ProviderExpectation("EUR", 12, 31))
+    assert reconcile_sources(edgar_result(102), eur) == ()
+    failed = normalize_company_facts(
+        EdgarFetch(RETRIEVED, status="empty"), issuer_id="i", consolidation_scope="c")
+    assert reconcile_sources(failed, yfinance_result()) == ()
+
+
+def test_reconcile_sources_rejects_foreign_types():
+    with pytest.raises(TypeError):
+        reconcile_sources(None, yfinance_result())
+    with pytest.raises(TypeError):
+        reconcile_sources(edgar_result(100), None)
+    assert isinstance(
+        reconcile_sources(edgar_result(102), yfinance_result(ebit=100))[0], SourceMismatch)
