@@ -1,4 +1,8 @@
-"""Index selection, four KPIs, hoverable treemap and complete constituent table."""
+"""Index detail of Märkte: four KPIs, hoverable treemap and complete constituent table.
+
+Pure rendering of one ``IndexBundle``; ``start_view`` loads the bundle (fixed members
+from ``index_members``, Yahoo prices and market caps) and calls ``render_bundle``.
+"""
 
 from decimal import Decimal
 from html import escape
@@ -7,25 +11,18 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from portfolio_dashboard import start_view
 from portfolio_dashboard.design import style_figure
-from portfolio_dashboard.indices import INDEX_NAMES, IndexBundle, IndexSourceError
-from portfolio_dashboard.sheets_adapter import SheetsConfigurationError
-from portfolio_dashboard.sheets_session import SheetsCredentialError
+from portfolio_dashboard.indices import IndexBundle
 from portfolio_dashboard.treemap import color_for, color_scale, format_percent
-from portfolio_dashboard.watchlist_quotes import PERIODS
-
-AREA = "Indizes"
-LOADER_KEY = "own.indices_loader"
-INDEX_KEY = "indices.selected"
-PERIOD_KEY = "indices.period"
 
 
 def _percent(value):
+    """:return: Signed German percent text, ``NA`` without a value."""
     return "NA" if value is None else format_percent(value)
 
 
 def _money(value, currency):
+    """:return: Amount scaled to Mio./Mrd./Bio. with its currency, ``NA`` without a value."""
     if value is None:
         return "NA"
     for scale, suffix in ((Decimal("1e12"), "Bio."), (Decimal("1e9"), "Mrd."), (Decimal("1e6"), "Mio.")):
@@ -35,6 +32,12 @@ def _money(value, currency):
 
 
 def build_figure(bundle: IndexBundle, period: str) -> go.Figure:
+    """Treemap sized by market cap (equal tiles without a common currency).
+
+    :param bundle: Loaded index.
+    :param period: Price period that colors the tiles.
+    :return: Plotly figure.
+    """
     weighted = bundle.total_cap is not None
     rows = [row for row in bundle.rows if not weighted or row.market_cap is not None]
     scale, _ = color_scale([row.percent(period) for row in rows])
@@ -67,6 +70,12 @@ def build_figure(bundle: IndexBundle, period: str) -> go.Figure:
 
 
 def table_rows(bundle: IndexBundle, period: str) -> list[dict]:
+    """One table row per constituent; missing values stay ``None``, never 0.
+
+    :param bundle: Loaded index.
+    :param period: Price period of the return column.
+    :return: Row dicts in constituent order.
+    """
     total = bundle.total_cap
     rows = []
     for row in bundle.rows:
@@ -91,58 +100,12 @@ def table_rows(bundle: IndexBundle, period: str) -> list[dict]:
     return rows
 
 
-def render(factory, *, refresh_clicked=False, demo=False):
-    st.divider()
-    if factory is None:
-        st.info("Index-Daten sind noch nicht angebunden.")
-        return
-    try:
-        if LOADER_KEY not in st.session_state:
-            st.session_state[LOADER_KEY] = factory()
-        loader = st.session_state[LOADER_KEY]
-        names = loader.list_indices(refresh=refresh_clicked)
-    except (IndexSourceError, SheetsConfigurationError, SheetsCredentialError):
-        st.error("Index-Blätter konnten nicht geladen werden. Über „Aktualisieren“ erneut versuchen.")
-        return
-    if not names:
-        st.info("Noch keine Index-Blätter gefunden. Unterstützt werden "
-                f"{', '.join(INDEX_NAMES[:-1])} und {INDEX_NAMES[-1]}.")
-        return
-
-    left, right = st.columns((1, 2))
-    selected = st.session_state.get(INDEX_KEY)
-    if selected not in names:
-        selected = "DAX" if "DAX" in names else names[0]
-    with left:
-        name = st.selectbox("Index", names, index=names.index(selected), key="_indices.selected")
-    st.session_state[INDEX_KEY] = name
-    with right:
-        current_period = st.session_state.get(PERIOD_KEY, "Heute")
-        period = st.segmented_control("Zeitraum", PERIODS, default=current_period,
-                                      key="_indices.period") or current_period
-    st.session_state[PERIOD_KEY] = period
-    with st.spinner(f"{name}: Unternehmen, Kurse und Marktkapitalisierungen werden geladen …"):
-        bundle = loader.load(name, refresh=refresh_clicked)
-    st.subheader(f"{name} · {period}")
-    if demo:
-        st.info("Nur synthetische Beispieldaten. Kein Zugriff auf echte Index- oder Kursdaten.")
-    if bundle.warning:
-        st.warning(bundle.warning)
-    if not bundle.available:
-        return
-    st.caption(f"Geladener Stand: {bundle.fetched_at:%d.%m.%Y, %H:%M %Z} · "
-               "Zusammensetzung aus dem Sheet · Kurse und Marktkapitalisierung: Yahoo Finance"
-               if not demo else "Synthetischer Demo-Index")
-    if not bundle.rows:
-        st.info("Dieses Index-Blatt enthält noch keine Unternehmen.")
-        return
-    if not demo:
-        start_view.render_index_level(name, period)
-    render_bundle(bundle, period)
-
-
 def render_bundle(bundle: IndexBundle, period: str) -> None:
-    """Four KPIs, treemap and constituent table; shared with the public start page."""
+    """Four KPIs, treemap and constituent table of one index.
+
+    :param bundle: Loaded index with its constituent rows.
+    :param period: Price period shown, one of ``watchlist_quotes.PERIODS``.
+    """
     gains = [row for row in bundle.rows if row.percent(period) is not None and row.percent(period) > 0]
     losses = [row for row in bundle.rows if row.percent(period) is not None and row.percent(period) < 0]
     winner = max(gains, key=lambda row: row.percent(period), default=None)

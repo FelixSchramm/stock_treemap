@@ -34,11 +34,6 @@ from portfolio_dashboard.fundamentals_loader import (
     build_local_fundamentals_loader,
     build_production_fundamentals_loader,
 )
-from portfolio_dashboard.indices import (
-    DemoIndices,
-    build_local_indices,
-    build_production_indices,
-)
 from portfolio_dashboard.local_source import (
     build_local_coordinator,
     build_production_coordinator,
@@ -81,7 +76,7 @@ except ConfigurationError as exc:
     st.stop()
 
 
-def render_own_portfolio(build_coordinator, build_watchlist, build_fundamentals, build_indices) -> None:
+def render_own_portfolio(build_coordinator, build_watchlist, build_fundamentals) -> None:
     """Build the owner's coordinator once per session, then render and stop.
 
     ``build_watchlist`` is only called by the Watchlist view (once per session and
@@ -112,7 +107,6 @@ def render_own_portfolio(build_coordinator, build_watchlist, build_fundamentals,
         coordinator=st.session_state[OWN_COORDINATOR_KEY],
         demo=False,
         watchlist=build_watchlist,
-        indices=build_indices,
         # Listings come with each holdings read (ADR 0012), so resolve them lazily.
         overview=private_source(
             lambda: getattr(st.session_state[OWN_COORDINATOR_KEY], "listings", ())
@@ -131,7 +125,6 @@ if config.mode is Mode.LOCAL:
         lambda: build_local_coordinator(config),
         lambda: build_local_watchlist_coordinator(config),
         lambda: build_local_fundamentals_loader(config),
-        lambda: build_local_indices(config),
     )
 
 if config.mode is Mode.PRODUCTION:
@@ -149,7 +142,6 @@ if config.mode is Mode.PRODUCTION:
         lambda: build_production_fundamentals_loader(
             config, st.secrets.get("fundamental", [])
         ),
-        lambda: build_production_indices(config, st.secrets.get("sheets_service_account")),
     )
 
 # Only demo reaches this point: synthetic data without secrets or login. The demo
@@ -169,6 +161,5 @@ render_dashboard(
     ),
     watchlist=DemoWatchlist,
     overview=demo_valuation_source(),
-    indices=DemoIndices,
     technical_signals=demo_technical_signals(),
 )

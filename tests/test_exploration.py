@@ -200,6 +200,18 @@ def test_legacy_analysis_area_opens_technik(monkeypatch, legacy_area):
     assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == "Volumen"
 
 
+def test_remembered_indices_area_opens_the_depot_in_demo_mode(monkeypatch):
+    """Märkte is not offered in the demo, so the removed Indizes area falls back to Depot."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30)
+    app.session_state[AREA_KEY] = "Indizes"
+    app.run()
+    assert not app.exception and not app.error
+    assert app.radio(key=AREA_RADIO_KEY).value == "Depot"
+    assert "Indizes" not in app.radio(key=AREA_RADIO_KEY).options
+    assert app.dataframe
+
+
 def test_tabs_share_controls_and_remember_their_sub_area(monkeypatch):
     """Shared controls and the last sub-area survive navigation through the dashboard."""
     monkeypatch.setenv("PORTFOLIO_MODE", "demo")

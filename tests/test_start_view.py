@@ -7,13 +7,23 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import index_members, start_view
+from portfolio_dashboard.demo import demo_watchlist_entries
 from portfolio_dashboard.design import DARK, DOWN, UP
 from portfolio_dashboard.economic_calendar import EconomicEvent
-from portfolio_dashboard.indices import DemoIndices
+from portfolio_dashboard.indices import Constituent, IndexBundle, IndexRow
 from portfolio_dashboard.market_overview import ASSETS, GROUPS, MarketQuote
 from portfolio_dashboard.start_view import ASSETS_GROUP, build_market_figure
 
 STAMP = datetime(2026, 10, 28, 22, 0, tzinfo=UTC)
+
+
+def demo_bundle(name="Demo-Index"):
+    """Invented index whose members are the synthetic Watchlist entries."""
+    return IndexBundle(name, tuple(
+        IndexRow(Constituent(entry.item.name, entry.item.ticker), entry,
+                 Decimal(10 - i) * 1_000_000_000, "EUR", "Synthetische Beispieldaten")
+        for i, entry in enumerate(demo_watchlist_entries())
+    ), STAMP)
 
 
 def quotes_for(symbols, percent=Decimal("1.5")):
@@ -248,7 +258,7 @@ def test_index_view_shows_companies_and_returns_to_the_overview(requests, monkey
 
     def load_index(name, now):
         loaded.append(name)
-        return DemoIndices().load("Demo-Index")
+        return demo_bundle()
 
     monkeypatch.setattr(start_view, "cached_index", load_index)
     app = AppTest.from_function(landing, default_timeout=30)
@@ -272,7 +282,7 @@ def index_loads(monkeypatch):
 
     def load_index(name, now):
         loaded.append(name)
-        return DemoIndices().load("Demo-Index")
+        return demo_bundle()
 
     monkeypatch.setattr(start_view, "cached_index", load_index)
     return loaded
@@ -395,7 +405,7 @@ def test_index_slot_is_short_while_trading_and_long_while_closed():
 def test_all_rows_without_quote_say_not_available(requests, monkeypatch):
     from dataclasses import replace
 
-    bundle = DemoIndices().load("Demo-Index")
+    bundle = demo_bundle()
     empty = replace(bundle, rows=tuple(replace(row, quote=None) for row in bundle.rows))
     monkeypatch.setattr(start_view, "cached_index", lambda name, now: empty)
     app = AppTest.from_function(landing, default_timeout=30)
@@ -442,8 +452,6 @@ def test_outage_with_cached_identity_counts_as_degraded():
     from test_indices import MEMBER, market
     from test_watchlist_refresh import CLOSED
 
-    from portfolio_dashboard.indices import IndexBundle
-
     provider, _, calendars = market(CLOSED, cache_info=True)
     healthy = provider.fetch(MEMBER, CLOSED, calendars)
     assert start_view.has_prices(healthy)
@@ -467,7 +475,7 @@ def test_degraded_load_is_retried_soon_but_a_complete_one_is_kept(monkeypatch):
 
     from portfolio_dashboard.market_overview import market_calendars
 
-    demo = DemoIndices().load("Demo-Index")
+    demo = demo_bundle()
     good = replace(demo, rows=tuple(row for row in demo.rows if start_view.has_prices(row)))
     bad = replace(good, rows=tuple(replace(row, quote=None) for row in good.rows))
     assert good.rows and not start_view.degraded(good) and start_view.degraded(bad)
@@ -506,7 +514,7 @@ def test_degraded_load_is_retried_soon_but_a_complete_one_is_kept(monkeypatch):
 def test_one_permanently_missing_member_does_not_block_the_resting_cache():
     from dataclasses import replace
 
-    demo = DemoIndices().load("Demo-Index")
+    demo = demo_bundle()
     good = tuple(row for row in demo.rows if start_view.has_prices(row))
     stale = next(row for row in demo.rows if row.quote is not None and not start_view.has_prices(row))
     many = tuple(good * 12)
@@ -527,7 +535,7 @@ def test_load_from_before_the_settle_time_is_not_kept(monkeypatch):
 
         def load(self, name):
             loads.append(name)
-            demo = DemoIndices().load("Demo-Index")
+            demo = demo_bundle()
             return type(demo)(demo.name, tuple(r for r in demo.rows if start_view.has_prices(r)), demo.fetched_at)
 
     for function in (start_view._recent_index, start_view._settled_index):

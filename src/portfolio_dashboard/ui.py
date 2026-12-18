@@ -13,7 +13,6 @@ import streamlit as st
 
 from portfolio_dashboard import (
     handbook_view,
-    indices_view,
     start_view,
     valuation_detail_view,
     valuation_view,
@@ -113,6 +112,8 @@ DEPOT_AREA = "Depot"
 WATCHLIST_AREA = "Watchlist"
 AREAS = (DEPOT_AREA, WATCHLIST_AREA)
 VALUATION_AREA = exploration_view.VALUATION_AREA
+# Removed area; a remembered session value opens Märkte (see render_dashboard).
+INDICES_AREA = "Indizes"
 AREA_KEY = "dashboard.area"
 _AREA_WIDGET_KEY = "_dashboard.area"
 AREA_RADIO_KEY = _AREA_WIDGET_KEY
@@ -1094,7 +1095,6 @@ def render_dashboard(
     demo: bool = True,
     watchlist: Callable[[], WatchlistLoader | None] | None = None,
     overview: OverviewSource | None = None,
-    indices: Callable | None = None,
     technical_signals: Sequence[TechnicalSignals] | None = None,
 ) -> None:
     """Render the shell, refresh action, KPIs, filters, treemap, table and data status.
@@ -1132,7 +1132,7 @@ def render_dashboard(
     with header_cols[1]:
         refresh_clicked = st.button("Aktualisieren", key=REFRESH_BUTTON_KEY)
 
-    areas = (*AREAS, *exploration_view.AREAS, indices_view.AREA)
+    areas = (*AREAS, *exploration_view.AREAS)
     if not demo:  # live public market data; the demo stays fully synthetic
         areas = (*areas, start_view.AREA)
     areas = (*areas, handbook_view.AREA)
@@ -1146,6 +1146,9 @@ def render_dashboard(
         st.session_state[AREA_KEY] = fundamental
         if overview is not None:
             st.session_state[fundamental_group] = VALUATION_AREA
+    elif requested == INDICES_AREA:
+        # Märkte shows the same indices; the demo has no Märkte and opens the Depot.
+        st.session_state[AREA_KEY] = DEPOT_AREA if demo else start_view.AREA
     elif requested in areas:
         st.session_state[AREA_KEY] = requested
     selected = render_area_control(areas)
@@ -1169,10 +1172,6 @@ def render_dashboard(
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
         st.divider()
         start_view.render_markets()
-        return
-    if selected == indices_view.AREA:
-        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
-        indices_view.render(indices, refresh_clicked=refresh_clicked, demo=demo)
         return
     if selected in exploration_view.AREAS:
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)

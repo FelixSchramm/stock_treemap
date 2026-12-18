@@ -1,101 +1,23 @@
-"""Synthetic Sheet and Yahoo boundaries; all IP sockets remain blocked."""
+"""Synthetic reader and Yahoo boundaries of the index loader; all IP sockets remain blocked."""
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from urllib.parse import unquote
 
 import pytest
 from test_watchlist_refresh import CLOSED, RUNNING, FakeYahoo, close_of
 
-from portfolio_dashboard.config import SourceConfig, SourceKind
 from portfolio_dashboard.indices import (
     Constituent,
-    IndexBundle,
     IndexMarketData,
     IndexRow,
-    IndexSheetsReader,
     IndexSourceError,
     IndicesLoader,
-    parse_constituents,
 )
-from portfolio_dashboard.indices_view import build_figure, table_rows
 from portfolio_dashboard.local_source import venue_calendars
 
-HEADERS = ["Unternehmen", "Yahoo-Finance-Ticker"]
 MEMBER = Constituent("Synthetische Beispiel AG", "SYN.DE")
 SECRET = "synthetic-private-detail"
-
-
-class Response:
-    status_code = 200
-
-    def __init__(self, payload):
-        self.payload, self.closed = payload, False
-
-    def json(self, **kwargs):
-        return self.payload
-
-    def close(self):
-        self.closed = True
-
-
-class Session:
-    def __init__(self, payload):
-        self.response, self.calls = Response(payload), []
-
-    def get(self, url, **kwargs):
-        self.calls.append((url, kwargs))
-        return self.response
-
-
-def reader(payload):
-    session = Session(payload)
-    source = SourceConfig(SourceKind.GOOGLE_SHEETS, spreadsheet_id="synthetic-source-id")
-    return IndexSheetsReader(source, session), session
-
-
-def test_reader_discovers_only_supported_index_tabs_then_reads_bounded_columns():
-    source, session = reader({"sheets": [
-        {"properties": {"title": title}} for title in ("Private tab", "S&P 500", "DAX")
-    ]})
-    assert source.list_indices() == ("DAX", "S&P 500")
-    assert session.calls[0][1]["params"] == {"fields": "sheets.properties.title"}
-    session.response = Response({"majorDimension": "ROWS", "values": [HEADERS, [MEMBER.name, MEMBER.symbol]]})
-    assert source.read("DAX") == (MEMBER,)
-    url, options = session.calls[1]
-    assert unquote(url).endswith("/values/'DAX'!A1:B1000")
-    assert options["params"]["valueRenderOption"] == "UNFORMATTED_VALUE"
-    assert options["verify"] and not options["allow_redirects"]
-    assert options["timeout"] == 10 and session.response.closed
-    with pytest.raises(IndexSourceError):
-        source.read("Private tab")
-    assert len(session.calls) == 2
-
-
-def test_parser_keeps_missing_and_duplicate_mappings_visible_without_double_weight():
-    rows = parse_constituents([HEADERS, [MEMBER.name, " syn.de "], [],
-                               ["Ohne Ticker"], ["Doppelte Zeile", "SYN.DE"], ["Ungültig", "=FORMULA()"]])
-    assert len(rows) == 4 and rows[0] == MEMBER
-    assert rows[1].symbol is None and "fehlt" in rows[1].note
-    assert "doppelter" in rows[2].note
-    assert rows[3].symbol is None
-    assert parse_constituents([HEADERS[::-1], ["SYN.DE", MEMBER.name]]) == (MEMBER,)
-
-
-@pytest.mark.parametrize("payload", [None, {}, [["Wrong", "Headers"]], [HEADERS, ["a", "b", "c"]], [HEADERS, [{}]]])
-def test_invalid_sheet_payload_never_becomes_a_partial_index(payload):
-    with pytest.raises(IndexSourceError):
-        parse_constituents(payload)
-
-
-def test_source_failures_are_neutral_and_close_response():
-    source, session = reader({"private": SECRET})
-    session.response.status_code = 403
-    with pytest.raises(IndexSourceError) as exc:
-        source.list_indices()
-    assert SECRET not in str(exc.value) and "synthetic-source-id" not in str(exc.value)
-    assert session.response.closed
 
 
 def market(now=CLOSED, info_overrides=None, history_overrides=None, cache_info=False):
@@ -279,13 +201,6 @@ def test_asian_constituent_in_a_foreign_currency_is_rejected(listing, currency):
     assert row.note == "NA · Yahoo-Zuordnung nicht bestätigt" and not yahoo.calls
 
 
-def test_hang_seng_and_nikkei_225_are_supported_index_tabs():
-    source, _ = reader({"sheets": [
-        {"properties": {"title": title}} for title in ("Nikkei 225", "Private tab", "Hang Seng")
-    ]})
-    assert source.list_indices() == ("Hang Seng", "Nikkei 225")
-
-
 class Source:
     def __init__(self):
         self.reads, self.fail = [], False
@@ -342,30 +257,3 @@ def test_missing_rows_skip_provider_and_do_not_expose_transport_errors():
     assert provider.fetch(missing, CLOSED, calendars).market_cap is None
     assert provider.fetch(duplicate, CLOSED, calendars).market_cap is None
     assert calls == [MEMBER.symbol]
-
-
-def test_caps_are_never_added_across_currencies_and_missing_rows_stay_in_table():
-    rows = (IndexRow(MEMBER, market_cap=Decimal(100), currency="EUR"),
-            IndexRow(Constituent("Zweites Beispiel", "SECOND"), market_cap=Decimal(50), currency="USD"),
-            IndexRow(Constituent("Noch offen", None)))
-    mixed = IndexBundle("DAX", rows, CLOSED)
-    assert mixed.total_cap is None and mixed.cap_currency is None
-    assert tuple(build_figure(mixed, "Heute").data[0].values) == (1, 1, 1)
-    homogeneous = replace(mixed, rows=(rows[0], replace(rows[1], currency="EUR"), rows[2]))
-    assert homogeneous.total_cap == 150
-    assert tuple(build_figure(homogeneous, "Heute").data[0].values) == (100, 50)
-    assert len(table_rows(homogeneous, "Heute")) == 3
-    assert table_rows(homogeneous, "Heute")[2]["Marktkapitalisierung"] is None
-    assert list(table_rows(homogeneous, "Heute")[0])[1] == "Kursentwicklung (%)"
-
-
-def test_hover_labels_escape_sheet_html_and_zero_return_remains_a_number():
-    provider, _, calendars = market()
-    row = provider.fetch(replace(MEMBER, name="<b>Synthetic</b>"), CLOSED, calendars)
-    periods = tuple(replace(value, percent=Decimal(0)) for value in row.quote.periods)
-    row = replace(row, quote=replace(row.quote, periods=periods))
-    bundle = IndexBundle("DAX", (row,), CLOSED)
-    chart = build_figure(bundle, "Heute").data[0]
-    assert chart.labels == ("&lt;b&gt;Synthetic&lt;/b&gt;",)
-    assert chart.customdata[0][1] == "0,00 %"
-    assert table_rows(bundle, "Heute")[0]["Kursentwicklung (%)"] == 0
