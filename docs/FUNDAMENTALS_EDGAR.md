@@ -1,19 +1,21 @@
-# SEC-EDGAR-Fundamentaldaten: Client und Jahres-Flussgrößen
+# SEC-EDGAR-Fundamentaldaten: Client, Jahreswerte und Abgleich mit yfinance
 
-[#149](https://github.com/FelixSchramm/stock_treemap/issues/149), Epic
+[#149](https://github.com/FelixSchramm/stock_treemap/issues/149) und
+[#150](https://github.com/FelixSchramm/stock_treemap/issues/150), Epic
 [#148](https://github.com/FelixSchramm/stock_treemap/issues/148)
 ([Spezifikation](specs/adhoc-analysis.md)). Für US-Emittenten holt
 [`edgar.py`](../src/portfolio_dashboard/edgar.py) jährliches EBIT, Abschreibungen
-(D&A), Investitionen (Capex) und die Bestandteile einer effektiven Steuerquote aus der
+(D&A), Investitionen (Capex), die Bestandteile einer effektiven Steuerquote sowie am
+Bilanzstichtag des jüngsten 10-K operatives Working Capital (NWC), Finanzschulden,
+Minderheiten- und Vorzugsansprüche und die Aktienzahl aus der
 SEC-API `companyfacts`, jeweils mit **Einreichungsdatum** und **Accession-Nummer**. Das
 schließt die Lücke, dass yfinance kein Veröffentlichungsdatum liefert
 ([Abdeckung](FUNDAMENTALS_COVERAGE.md)), und macht geänderte (restated) Zahlen sichtbar.
 Die Ergebnisse verwenden dieselben Verträge wie der
 [yfinance-Pfad](FUNDAMENTALS_PROVIDER.md) (`FundamentalObservation`, `Suggestion`).
 
-Noch **nicht** enthalten: Bilanzgrößen, Aktienzahl, Abgleich mit yfinance (#150),
-Anbindung an Lader, Cache und Detailansicht (#215), Meldungen, Quartals- oder
-TTM-Werte und Emittenten außerhalb der USA.
+Noch **nicht** enthalten: Anbindung an Lader, Cache und Detailansicht (#215),
+Meldungen, Quartals-, TTM- und Zwischenbilanzwerte und Emittenten außerhalb der USA.
 
 ## Aufbau
 
@@ -23,6 +25,7 @@ TTM-Werte und Emittenten außerhalb der USA.
 | `find_cik(payload, ticker)` | CIK aus `company_tickers.json`, Ticker ohne Groß-/Kleinschreibung, zehnstellig mit Nullen aufgefüllt (`nvda` → `0001045810`) |
 | `RequestThrottle` | Mindestabstand zwischen zwei Abrufstarts; eine gemeinsame Instanz je Prozess |
 | `normalize_company_facts(fetch, issuer_id=..., consolidation_scope=...)` | rein: Abruf → `EdgarFundamentals` mit Beobachtungen, Vorschlägen, Restatement-Hinweisen und Notizen |
+| `reconcile_sources(edgar, yfinance)` | rein: `EdgarFundamentals` und yfinance-`NormalizedFundamentals` → `SourceMismatch` je Feld und Periode über der Toleranz (siehe „Abgleich mit yfinance“) |
 
 Abrufer (`fetcher(url, headers) -> bytes`), Uhr und Drossel sind injizierbar wie bei
 `YFinanceFundamentalsProvider`; die Tests laufen ohne Netzwerk mit handgeschriebenem
@@ -56,12 +59,12 @@ einer dieser Codes. Es erscheinen nie Ausnahmetexte, URLs oder Rohantworten.
 | `edgar_cik_ambiguous` | ein Ticker mit mehreren CIKs; es wird nicht geraten |
 | `timeout`, `access_restricted`, `provider_error` | Transportfehler wie beim yfinance-Pfad (401/403/429 = `access_restricted`) |
 | `empty` | HTTP 404 (keine XBRL-Daten), keine `us-gaap`-Fakten oder kein einziges Jahresfaktum |
-| `unexpected_schema` | kein JSON oder unerwartete Struktur (Tickerliste, `facts`, Konzept ohne `units`-Liste) |
+| `unexpected_schema` | kein JSON oder unerwartete Struktur (Tickerliste, `facts`, `dei`, Konzept ohne `units`-Liste) |
 | `identity_mismatch` | die Antwort trägt eine andere CIK; keine Zahl wird verwendet |
 
 ## Konzepte
 
-Nur Fakten der Taxonomie `us-gaap` in der Einheit `USD`.
+Fakten der Taxonomie `us-gaap` in der Einheit `USD`; nur die Aktienzahl kommt aus `dei` in der Einheit `shares`.
 
 | Feld | Konzept | Behandlung |
 | --- | --- | --- |
@@ -71,6 +74,49 @@ Nur Fakten der Taxonomie `us-gaap` in der Einheit `USD`.
 | Steuerquote | `IncomeTaxExpenseBenefit` / `IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest` | nur `Suggestion` für `OPERATING_TAX_RATE` (Basis `effective_rate_income_tax_expense_over_pretax_income`), wenn das Vorsteuerergebnis positiv und die Quote in [0, 1) liegt; die Beobachtung selbst bleibt wie bei yfinance fehlend und wird manuell ergänzt |
 
 Ein fehlendes Konzept oder Jahr ergibt eine **fehlende** Beobachtung, nie 0.
+
+### Bilanzgrößen und Aktienzahl
+
+Stichtagsfakten (ohne `start`) aus 10-K/10-K/A mit `fp == "FY"`, sonst dieselben Regeln
+wie oben (neueste Einreichung gewinnt, Widerspruch in einer Einreichung = ungültig mit
+Notiz `edgar_conflicting_values`, später eingereichte Fakten bleiben außen vor). Der
+**Bilanzstichtag** (`bridge`) ist das Ende der jüngsten Jahresperiode; nur Fakten mit
+genau diesem Datum zählen, Vergleichswerte des Vorjahres und 10-Q-Fakten nie. Jedes Feld
+trägt `InstantPeriod(Stichtag)`; `field_reference` listet alle verwendeten
+Konzepte mit Accession (`us-gaap:A@accn+us-gaap:B@accn`), `published_at` ist das jüngste
+`filed` davon. Je Term gilt das erste Konzept, das einen Wert meldet.
+
+| Feld | Rechnung | Konzepte (Reihenfolge = Vorrang) |
+| --- | --- | --- |
+| `OPERATING_NWC` | (Umlaufvermögen − Liquidität) − (kurzfr. Verbindlichkeiten − kurzfr. Finanzschulden), wie in der yfinance-Normalisierung; darf negativ sein | `AssetsCurrent`; `CashAndCashEquivalentsAtCarryingValue` und, falls gemeldet, `ShortTermInvestments` bzw. `MarketableSecuritiesCurrent`; `LiabilitiesCurrent`; `DebtCurrent` bzw. `LongTermDebtCurrent` |
+| `FINANCIAL_DEBT` | langfristige + kurzfristige Finanzschulden + Finanzierungsleasing | `LongTermDebtNoncurrent`; `DebtCurrent` bzw. `LongTermDebtCurrent`; `FinanceLeaseLiability` (optional) |
+| `MINORITY_CLAIMS` | Buchwert wie gemeldet | `MinorityInterest` |
+| `PREFERRED_CLAIMS` | Buchwert wie gemeldet | `PreferredStockValue` |
+| `OUTSTANDING_SHARES` | Zahl der Titelseite mit **eigenem Datum** (`CurrentSharesPeriod`, Split-Basis `provider-unverified`) | `dei:EntityCommonStockSharesOutstanding`, Einheit `shares`; jüngstes Titelseitendatum der Jahresberichte |
+
+- **Liquidität**: Die yfinance-Zeile „Cash Cash Equivalents And Short Term Investments“
+  schließt kurzfristige Anlagen ein; deshalb zählen sie auch hier zur Liquidität, sofern
+  EDGAR sie meldet (`ShortTermInvestments`, sonst `MarketableSecuritiesCurrent`, nie
+  beide). Meldet EDGAR keine, gilt nur die Kasse (wie der yfinance-Ersatz „Cash And Cash
+  Equivalents“); die Herkunft zeigt, welche Konzepte eingeflossen sind.
+- **Fehlende Terme**: Fehlt ein Pflichtterm (alle außer `FinanceLeaseLiability` und den
+  kurzfristigen Anlagen), ist die Beobachtung **fehlend**, nie 0. Auch ein nicht
+  gemeldetes `MinorityInterest` oder `PreferredStockValue` bleibt fehlend; der Eigner
+  ergänzt es wie bisher manuell. `FinanceLeaseLiability` fehlt oft, weil es keine
+  Leasingverbindlichkeiten gibt; ohne es entfällt nur dieser Summand. Meldet ein
+  Unternehmen sein Finanzierungsleasing schon in `LongTermDebtNoncurrent`, würde die
+  Summe doppelt zählen; der Abgleich mit yfinance macht das als `source_mismatch_financial_debt`
+  sichtbar.
+- **Operatingleasing**: `OperatingLeaseLiability` (auch `…Noncurrent`, `…Current`) fließt
+  **nie** in die Finanzschulden. Meldet das Unternehmen sie am Stichtag (> 0), steht die
+  Notiz `operating_lease_not_in_debt` in `EdgarFundamentals.notes`. Die Leasingbehandlung
+  bleibt eine Bestätigung des Eigners.
+- **Ungültig**: Negative Finanzschulden, Minderheiten- oder Vorzugsansprüche und eine
+  nicht positive Aktienzahl sind ungültig (kein Wert, wie im Feldvertrag); ebenso ein
+  Widerspruch in der gewinnenden Einreichung, etwa mehrere Aktiengattungen mit
+  verschiedenen Zahlen am selben Titelseitendatum.
+- **Aktienzahl fehlt**: Fehlt `dei` oder das Konzept, gibt es eine fehlende Beobachtung
+  mit dem Stichtag als Platzhalterdatum; sie trägt keine Zahl.
 
 ## Auswahlregeln
 
@@ -103,7 +149,28 @@ Ein fehlendes Konzept oder Jahr ergibt eine **fehlende** Beobachtung, nie 0.
   `fy` 2025 heißt `FY2025`, ein Jahr bis 25.01.2026 mit `fy` 2026 heißt `FY2026`.
 - Es werden **alle** gefundenen Jahre ausgegeben, neueste zuerst. Welche
   zusammenhängende Jahreskette in einen Report-Satz geht, entscheidet die Anbindung
-  (#150, #215).
+  (#215). Bilanzgrößen und Aktienzahl gibt es nur für den Bilanzstichtag, nicht je Jahr.
+
+## Abgleich mit yfinance
+
+`reconcile_sources(edgar, yfinance)` vergleicht je **Feld und Periodenende** (Jahresende,
+Bilanzstichtag, Datum der Aktienzahl) die verfügbaren Werte beider Quellen:
+
+- Abweichung = `|a − b|` geteilt durch den größeren Absolutbetrag; über **1 %**
+  (`SOURCE_TOLERANCE`) entsteht ein `SourceMismatch` mit dem Code
+  `source_mismatch_<feld>`, beiden Werten (`edgar_value`, `yfinance_value`), der
+  Abweichung und der EDGAR-Periode. Bis einschließlich 1 % bleibt es still. Beispiel: EBIT
+  102 gegen 100 ergibt 1,96 % und damit ein `source_mismatch_ebit`, 100,5 gegen 100 ergibt
+  0,50 % und keine Meldung.
+- Verglichen wird nur, wenn beide Seiten eine **verfügbare** Zahl, dieselbe Einheit
+  (Währung, Skalierung) und Periodenenden höchstens **10 Tage** auseinander haben (wie im
+  yfinance-Pfad; das nächste Ende gewinnt). So trifft ein 52/53-Wochen-Jahr bis 28.12.2024
+  auch eine yfinance-Periode bis 31.12.2024. Fehlende oder ungültige Werte, weiter
+  entfernte Perioden (etwa ein anderes Datum der Aktienzahl) oder andere Währungen haben
+  keinen Gegenpart und bleiben ohne Meldung.
+- Der Abgleich ändert keine Beobachtung. Welche Quelle gilt, entscheidet die Anbindung
+  (#215): Für US-Listings ist EDGAR die Primärquelle; scheitert EDGAR, gilt yfinance
+  mit dem EDGAR-Fehlercode, nie eine Mischung beider Quellen in einem Report-Satz.
 
 ## Herkunft
 
@@ -122,4 +189,8 @@ Ein fehlendes Konzept oder Jahr ergibt eine **fehlende** Beobachtung, nie 0.
 `companyfacts`-Wörterbüchern ab (keine echten SEC-Antworten, `pytest-socket` bleibt
 aktiv): CIK-Suche, User-Agent und Drossel mit falscher Uhr, Fehlerklassen,
 Auswahl und Restatements, Capex-Vorzeichen, Quartals- und 10-Q-Filter, fehlende
-Konzepte, D&A-Ersatz, Steuerquoten-Vorschlag und Schemafehler.
+Konzepte, D&A-Ersatz, Steuerquoten-Vorschlag und Schemafehler. Für #150 kommen hinzu:
+NWC, Finanzschulden und der Operatingleasing-Hinweis mit den Zahlen der Akzeptanzkriterien,
+fehlende und ungültige Bilanzfelder, Stichtags- und Formularfilter, die Aktienzahl mit
+eigenem Datum sowie der Abgleich gegen eine echte yfinance-Normalisierung mit erfundenen
+Tabellen (Schwelle, Vorzeichen, Einheit, fehlender Gegenpart).

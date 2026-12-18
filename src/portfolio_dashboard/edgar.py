@@ -1,11 +1,13 @@
-"""SEC EDGAR client and annual flow figures for US issuers (#149).
+"""SEC EDGAR client, annual figures and source reconciliation for US issuers (#149, #150).
 
 Second fundamentals source next to yfinance: annual EBIT, D&A, capex and the
 inputs of an effective tax rate from the SEC ``companyfacts`` API, each with
-filing date and accession number. ``EdgarClient`` only retrieves (injectable
-fetcher, clock and throttle, so tests need no network);
-``normalize_company_facts`` is pure and maps one retrieval onto the contracts
-of ``fundamentals``.
+filing date and accession number, plus operating NWC, financial debt, minority
+and preferred claims at the bridge date and the cover-page share count.
+``EdgarClient`` only retrieves (injectable fetcher, clock and throttle, so
+tests need no network); ``normalize_company_facts`` is pure and maps one
+retrieval onto the contracts of ``fundamentals``; ``reconcile_sources``
+compares it with the yfinance normalization.
 
 Rules (docs/FUNDAMENTALS_EDGAR.md):
 
@@ -15,6 +17,9 @@ Rules (docs/FUNDAMENTALS_EDGAR.md):
   earlier differing value becomes a ``restated_<field>_<fiscal label>`` hint.
 - A missing concept is a missing observation, never zero. The effective tax
   rate is only a ``Suggestion``, never an observation.
+- Balance-sheet fields are instant facts of the 10-K at the bridge date (end of
+  the newest annual period); operating-lease liabilities never enter the debt
+  and only produce a hint. A source deviation above 1 % is a mismatch.
 - Without a User-Agent no request is made; at most ten requests per second per
   process (SEC fair access). Failures are sanitized codes; the User-Agent,
   URLs and raw responses never appear in a status or log.
@@ -31,6 +36,7 @@ from threading import Lock
 import requests
 
 from portfolio_dashboard.fundamentals import (
+    CurrentSharesPeriod,
     EvidenceKind,
     FieldProvenance,
     FlowPeriod,
@@ -38,6 +44,7 @@ from portfolio_dashboard.fundamentals import (
     FundamentalObservation,
     FundamentalSource,
     FundamentalUnit,
+    InstantPeriod,
     PeriodKind,
     ReportIdentity,
     UnitKind,
@@ -52,7 +59,10 @@ from portfolio_dashboard.fundamentals_normalization import (
     MAX_ANNUAL_DAYS,
     MIN_ANNUAL_DAYS,
     NOT_SUPPLIED,
+    SPLIT_BASIS_UNVERIFIED,
+    NormalizedFundamentals,
     Suggestion,
+    _aligned_end,
 )
 from portfolio_dashboard.fundamentals_provider import classify_error
 from portfolio_dashboard.models import ValueStatus, _aware
@@ -85,6 +95,65 @@ FLOW_CONCEPTS = (
 )
 TAX_RATE_BASIS = "effective_rate_income_tax_expense_over_pretax_income"
 
+DEI_TAXONOMY = "dei"
+SHARES_UNIT = "shares"
+SHARES_CONCEPT = "EntityCommonStockSharesOutstanding"
+CURRENT_DEBT_CONCEPTS = ("DebtCurrent", "LongTermDebtCurrent")
+# The yfinance liquidity row "Cash Cash Equivalents And Short Term Investments"
+# includes short-term investments, so they leave the NWC here as well.
+SHORT_TERM_INVESTMENT_CONCEPTS = ("ShortTermInvestments", "MarketableSecuritiesCurrent")
+OPERATING_LEASE_CONCEPTS = (
+    "OperatingLeaseLiability",
+    "OperatingLeaseLiabilityNoncurrent",
+    "OperatingLeaseLiabilityCurrent",
+)
+# Balance-sheet fields at the bridge date: (field, terms, formula). A term is
+# (sign, concepts, optional); it takes the first concept that reports a fact.
+# A required term without a fact makes the field missing, an optional one adds
+# nothing.
+BALANCE_FIELDS = (
+    (
+        FundamentalField.OPERATING_NWC,
+        (
+            (1, ("AssetsCurrent",), False),
+            (-1, ("CashAndCashEquivalentsAtCarryingValue",), False),
+            (-1, SHORT_TERM_INVESTMENT_CONCEPTS, True),
+            (-1, ("LiabilitiesCurrent",), False),
+            (1, CURRENT_DEBT_CONCEPTS, False),
+        ),
+        "(current assets - liquidity) - (current liabilities - current debt)",
+    ),
+    (
+        FundamentalField.FINANCIAL_DEBT,
+        (
+            (1, ("LongTermDebtNoncurrent",), False),
+            (1, CURRENT_DEBT_CONCEPTS, False),
+            (1, ("FinanceLeaseLiability",), True),
+        ),
+        "long-term debt + current debt + finance lease liability; "
+        "operating leases excluded",
+    ),
+    (
+        FundamentalField.MINORITY_CLAIMS,
+        ((1, ("MinorityInterest",), False),),
+        "reported book value",
+    ),
+    (
+        FundamentalField.PREFERRED_CLAIMS,
+        ((1, ("PreferredStockValue",), False),),
+        "reported book value",
+    ),
+)
+BALANCE_CONCEPTS = tuple(
+    dict.fromkeys(
+        concept
+        for _field, terms, _formula in BALANCE_FIELDS
+        for _sign, concepts, _optional in terms
+        for concept in concepts
+    )
+)
+SOURCE_TOLERANCE = Decimal("0.01")  # Relative, against the larger absolute value.
+
 STATUS_USER_AGENT_MISSING = "edgar_user_agent_missing"
 STATUS_CIK_NOT_FOUND = "edgar_cik_not_found"
 STATUS_CIK_AMBIGUOUS = "edgar_cik_ambiguous"
@@ -106,6 +175,7 @@ NOTE_FACT_MALFORMED = "edgar_fact_malformed"
 NOTE_FILED_AFTER_RETRIEVAL = "edgar_filed_after_retrieval"
 NOTE_CONFLICTING_VALUES = "edgar_conflicting_values"
 NOTE_CAPEX_SIGN = "capex_sign_unexpected"  # Same code as the yfinance path.
+NOTE_OPERATING_LEASE = "operating_lease_not_in_debt"
 
 Fetcher = Callable[[str, Mapping[str, str]], bytes]
 
@@ -315,7 +385,7 @@ class RestatementHint:
 
 @dataclass(frozen=True, slots=True)
 class EdgarFundamentals:
-    """Normalized annual flows of one retrieval; ``status`` None means success."""
+    """Normalized figures of one retrieval; ``status`` None means success."""
 
     cik: str | None
     retrieved_at: datetime
@@ -332,13 +402,17 @@ def _published_at(filed: date) -> datetime:
     return datetime(filed.year, filed.month, filed.day, tzinfo=UTC)
 
 
-def _parse_fact(raw: object) -> _Fact | None:
-    """Typed fact, or None when a required key is absent or malformed."""
+def _parse_fact(raw: object, instant: bool = False) -> _Fact | None:
+    """Typed fact, or None when a required key is absent or malformed.
+
+    An instant fact (balance sheet, cover page) has no ``start``; it is stored
+    with ``start == end``.
+    """
     if not isinstance(raw, Mapping):
         return None
     try:
-        start = date.fromisoformat(raw["start"])
         end = date.fromisoformat(raw["end"])
+        start = end if instant else date.fromisoformat(raw["start"])
         filed = date.fromisoformat(raw["filed"])
         number = raw["val"]
         if isinstance(number, bool) or not isinstance(number, (int, float)):
@@ -360,14 +434,25 @@ def _parse_fact(raw: object) -> _Fact | None:
 
 
 def _annual_facts(
-    us_gaap: Mapping, concept: str, retrieved_at: datetime, notes: list[str]
+    taxonomy: Mapping,
+    concept: str,
+    retrieved_at: datetime,
+    notes: list[str],
+    *,
+    unit: str = CURRENCY,
+    instant: bool = False,
 ) -> list[_Fact]:
-    """Annual USD facts of one concept; an absent concept has none."""
-    entry = us_gaap.get(concept)
+    """Facts of one concept from annual filings; an absent concept has none.
+
+    :param taxonomy: the ``us-gaap`` or ``dei`` facts mapping.
+    :param unit: unit key, USD by default.
+    :param instant: balance-sheet or cover-page facts (a date, no duration).
+    """
+    entry = taxonomy.get(concept)
     if entry is None:
         return []
     units = entry.get("units") if isinstance(entry, Mapping) else None
-    entries = units.get(CURRENCY, []) if isinstance(units, Mapping) else None
+    entries = units.get(unit, []) if isinstance(units, Mapping) else None
     if not isinstance(entries, list):
         raise _UnexpectedSchema
     facts = []
@@ -376,10 +461,13 @@ def _annual_facts(
             raw.get("form") not in ANNUAL_FORMS or raw.get("fp") != "FY"
         ):
             continue  # 10-Q and quarterly facts never become annual figures.
-        fact = _parse_fact(raw)
+        fact = _parse_fact(raw, instant)
         if fact is None:
             notes.append(NOTE_FACT_MALFORMED)
-        elif not MIN_ANNUAL_DAYS <= (fact.end - fact.start).days + 1 <= MAX_ANNUAL_DAYS:
+        elif (
+            not instant
+            and not MIN_ANNUAL_DAYS <= (fact.end - fact.start).days + 1 <= MAX_ANNUAL_DAYS
+        ):
             continue  # A 10-K may also carry quarter figures.
         elif _published_at(fact.filed) > retrieved_at:
             # Accepted after hours, dated the next business day: wait for it.
@@ -431,15 +519,175 @@ def _fiscal_labels(facts: Sequence[_Fact]) -> dict[tuple[date, date], str]:
     }
 
 
+def _missing(
+    field: FundamentalField,
+    unit: FundamentalUnit,
+    period: InstantPeriod | CurrentSharesPeriod,
+    report: ReportIdentity,
+    source: FundamentalSource,
+    retrieved_at: datetime,
+    concepts: Sequence[str],
+    taxonomy: str,
+) -> FundamentalObservation:
+    """:return: a missing observation naming the absent concepts, never a zero."""
+    return FundamentalObservation(
+        field,
+        None,
+        ValueStatus.MISSING,
+        unit,
+        period,
+        report,
+        FieldProvenance(
+            source,
+            EvidenceKind.PROVIDER,
+            f"{taxonomy}:{concepts[0]}",
+            "SEC EDGAR companyfacts: no fact for "
+            + " or ".join(f"{taxonomy}:{c}" for c in concepts),
+            "missing; never replaced by zero",
+            retrieved_at,
+        ),
+    )
+
+
+def _balance_observations(
+    instants: Mapping[str, Mapping[tuple[date, date], _Selection]],
+    bridge: date,
+    report: ReportIdentity,
+    source: FundamentalSource,
+    retrieved_at: datetime,
+    notes: list[str],
+) -> list[FundamentalObservation]:
+    """Balance-sheet observations of the annual filings at the bridge date.
+
+    :param instants: per concept the selected instant facts, keyed ``(end, end)``.
+    :param bridge: end of the newest annual period.
+    :param notes: receives advisory codes (conflicts, operating leases).
+    :return: one observation per entry of ``BALANCE_FIELDS``; a required term
+        without a fact makes the field missing, a conflict or a negative claim
+        or debt makes it invalid.
+    """
+    key = (bridge, bridge)
+    period = InstantPeriod(bridge)
+    money = FundamentalUnit(UnitKind.MONEY, Decimal(1), CURRENCY)
+    observations = []
+    for field, terms, formula in BALANCE_FIELDS:
+        total = Decimal(0)
+        used: list[tuple[str, _Fact]] = []
+        absent: Sequence[str] | None = None
+        conflict = False
+        for sign, concepts, optional in terms:
+            hit = next(
+                ((c, instants[c][key]) for c in concepts if key in instants[c]), None
+            )
+            if hit is not None:
+                concept, selection = hit
+                conflict = conflict or selection.conflict
+                total += sign * selection.newest.value
+                used.append((concept, selection.newest))
+            elif not optional and absent is None:
+                absent = concepts
+        if absent is not None:
+            observations.append(
+                _missing(
+                    field, money, period, report, source, retrieved_at, absent, TAXONOMY
+                )
+            )
+            continue
+        if conflict:
+            notes.append(NOTE_CONFLICTING_VALUES)
+        # Only a working capital may be negative; debt and claims are nonnegative.
+        invalid = conflict or (field is not FundamentalField.OPERATING_NWC and total < 0)
+        observations.append(
+            FundamentalObservation(
+                field,
+                None if invalid else total,
+                ValueStatus.INVALID if invalid else ValueStatus.AVAILABLE,
+                money,
+                period,
+                report,
+                FieldProvenance(
+                    source,
+                    EvidenceKind.PROVIDER,
+                    "+".join(f"{TAXONOMY}:{c}@{f.accn}" for c, f in used),
+                    f"SEC EDGAR companyfacts, instant facts of {bridge.isoformat()}",
+                    formula,
+                    retrieved_at,
+                    published_at=_published_at(max(f.filed for _, f in used)),
+                ),
+            )
+        )
+    # Operating leases are never added silently (owner confirms the treatment).
+    if any(
+        key in instants[c] and instants[c][key].newest.value > 0
+        for c in OPERATING_LEASE_CONCEPTS
+    ):
+        notes.append(NOTE_OPERATING_LEASE)
+    return observations
+
+
+def _shares_observation(
+    selections: Mapping[tuple[date, date], _Selection],
+    bridge: date,
+    report: ReportIdentity,
+    source: FundamentalSource,
+    retrieved_at: datetime,
+    notes: list[str],
+) -> FundamentalObservation:
+    """Latest cover-page share count of the annual filings with its own date.
+
+    :param selections: selected ``dei`` facts, keyed ``(end, end)``.
+    :param bridge: only the placeholder date of a missing observation.
+    :return: the count at its cover date; missing without any fact; invalid when
+        the winning filing reports several counts (e.g. share classes) or a
+        count that is not positive.
+    """
+    unit = FundamentalUnit(UnitKind.SHARES, Decimal(1))
+    if not selections:
+        return _missing(
+            FundamentalField.OUTSTANDING_SHARES,
+            unit,
+            CurrentSharesPeriod(bridge, SPLIT_BASIS_UNVERIFIED),
+            report,
+            source,
+            retrieved_at,
+            (SHARES_CONCEPT,),
+            DEI_TAXONOMY,
+        )
+    selection = selections[max(selections)]
+    fact = selection.newest
+    invalid = selection.conflict or fact.value <= 0
+    if selection.conflict:
+        notes.append(NOTE_CONFLICTING_VALUES)
+    return FundamentalObservation(
+        FundamentalField.OUTSTANDING_SHARES,
+        None if invalid else fact.value,
+        ValueStatus.INVALID if invalid else ValueStatus.AVAILABLE,
+        unit,
+        CurrentSharesPeriod(fact.end, SPLIT_BASIS_UNVERIFIED),
+        report,
+        FieldProvenance(
+            source,
+            EvidenceKind.PROVIDER,
+            f"{DEI_TAXONOMY}:{SHARES_CONCEPT}@{fact.accn}",
+            f"SEC EDGAR companyfacts {DEI_TAXONOMY}:{SHARES_CONCEPT}, "
+            f"cover page of form {fact.form}",
+            "unchanged; count on the cover date, split basis not verified",
+            retrieved_at,
+            published_at=_published_at(fact.filed),
+        ),
+    )
+
+
 def normalize_company_facts(
     fetch: EdgarFetch, *, issuer_id: str, consolidation_scope: str
 ) -> EdgarFundamentals:
-    """Annual flow observations of one retrieval; never raises for SEC data.
+    """Annual flow, balance-sheet and share observations; never raises for SEC data.
 
     :param fetch: result of ``EdgarClient.fetch``.
     :param issuer_id: owner-verified issuer the report belongs to.
     :param consolidation_scope: owner-verified consolidation scope.
-    :return: observations newest period first, tax-rate suggestions, restatement
+    :return: flow observations newest period first, then the balance-sheet and
+        share observations at the bridge date, tax-rate suggestions, restatement
         hints and advisory notes; a status and no numbers when unusable.
     """
     if not isinstance(fetch, EdgarFetch):
@@ -461,7 +709,8 @@ def normalize_company_facts(
     us_gaap = payload["facts"].get(TAXONOMY)
     if us_gaap is None:
         return failed(FAILURE_EMPTY)
-    if not isinstance(us_gaap, Mapping):
+    dei = payload["facts"].get(DEI_TAXONOMY, {})  # Absent: the share count is missing.
+    if not isinstance(us_gaap, Mapping) or not isinstance(dei, Mapping):
         return failed(FAILURE_UNEXPECTED_SCHEMA)
     notes: list[str] = []
     concepts = [c for _, names in FLOW_CONCEPTS for c in names]
@@ -470,6 +719,20 @@ def normalize_company_facts(
             c: _annual_facts(us_gaap, c, fetch.retrieved_at, notes)
             for c in (*concepts, TAX_CONCEPT, PRETAX_CONCEPT)
         }
+        instants = {
+            c: _select(_annual_facts(us_gaap, c, fetch.retrieved_at, notes, instant=True))
+            for c in (*BALANCE_CONCEPTS, *OPERATING_LEASE_CONCEPTS)
+        }
+        cover = _select(
+            _annual_facts(
+                dei,
+                SHARES_CONCEPT,
+                fetch.retrieved_at,
+                notes,
+                unit=SHARES_UNIT,
+                instant=True,
+            )
+        )
     except _UnexpectedSchema:
         return failed(FAILURE_UNEXPECTED_SCHEMA)
     flow_facts = [f for c in concepts for f in series[c]]
@@ -567,6 +830,15 @@ def normalize_company_facts(
                 )
             )
 
+    # The newest annual period ends at the bridge date of the newest 10-K.
+    bridge = next(iter(periods))[1]
+    observations += _balance_observations(
+        instants, bridge, report, source, fetch.retrieved_at, notes
+    )
+    observations.append(
+        _shares_observation(cover, bridge, report, source, fetch.retrieved_at, notes)
+    )
+
     suggestions = []
     for key, period in periods.items():
         # The operating rate stays manual, as on the yfinance path.
@@ -618,6 +890,67 @@ def normalize_company_facts(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SourceMismatch:
+    """EDGAR and yfinance differ by more than the tolerance for one field and period."""
+
+    field: FundamentalField
+    period: FlowPeriod | InstantPeriod | CurrentSharesPeriod  # The EDGAR period.
+    edgar_value: Decimal
+    yfinance_value: Decimal
+    deviation: Decimal  # Relative to the larger absolute value.
+
+    @property
+    def code(self) -> str:
+        """:return: ``source_mismatch_<field>``."""
+        return f"source_mismatch_{self.field.value}"
+
+
+def _period_end(period: FlowPeriod | InstantPeriod | CurrentSharesPeriod) -> date:
+    """:return: the period end, or the date of an instant or count."""
+    return period.end if isinstance(period, FlowPeriod) else period.as_of
+
+
+def reconcile_sources(
+    edgar: EdgarFundamentals, yfinance: NormalizedFundamentals
+) -> tuple[SourceMismatch, ...]:
+    """Compare the available figures of both sources per field and period end.
+
+    Only pairs with a usable number on both sides, period ends at most
+    ``PERIOD_END_TOLERANCE_DAYS`` apart (nearest wins, as on the yfinance path)
+    and the same unit (currency, scale) are compared; everything else has no
+    counterpart and stays silent. The deviation is ``|a - b|`` over the larger
+    absolute value.
+
+    :param edgar: result of ``normalize_company_facts``.
+    :param yfinance: result of ``normalize_statements`` for the same issuer.
+    :return: one mismatch per pair above ``SOURCE_TOLERANCE``, in EDGAR order.
+    """
+    if not isinstance(edgar, EdgarFundamentals):
+        raise TypeError("edgar must be EdgarFundamentals")
+    if not isinstance(yfinance, NormalizedFundamentals):
+        raise TypeError("yfinance must be NormalizedFundamentals")
+    own = [o for o in edgar.observations if o.status is ValueStatus.AVAILABLE]
+    fields = {o.field for o in own}
+    other: dict[FundamentalField, dict[date, FundamentalObservation]] = {}
+    for o in yfinance.observations:
+        if o.status is ValueStatus.AVAILABLE and o.field in fields:
+            other.setdefault(o.field, {})[_period_end(o.period)] = o
+    mismatches = []
+    for obs in own:
+        # yfinance may date a 52/53-week year a few days off the SEC period end.
+        ends = other.get(obs.field, {})
+        match = ends.get(_aligned_end(tuple(ends), _period_end(obs.period)))
+        if match is None or match.unit != obs.unit or match.value == obs.value:
+            continue
+        deviation = abs(obs.value - match.value) / max(abs(obs.value), abs(match.value))
+        if deviation > SOURCE_TOLERANCE:
+            mismatches.append(
+                SourceMismatch(obs.field, obs.period, obs.value, match.value, deviation)
+            )
+    return tuple(mismatches)
+
+
 __all__ = [
     "COMPANYFACTS_URL",
     "TICKERS_URL",
@@ -626,6 +959,8 @@ __all__ = [
     "EdgarFundamentals",
     "RequestThrottle",
     "RestatementHint",
+    "SourceMismatch",
     "find_cik",
     "normalize_company_facts",
+    "reconcile_sources",
 ]
