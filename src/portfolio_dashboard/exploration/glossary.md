@@ -32,6 +32,14 @@
 
 Die Nummern verweisen auf die ursprünglichen V4-Themen.
 
+### Technik · Momentum
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
+| 31 | RSI (14) | Wie stark waren die jüngsten Kursgewinne gegenüber den Verlusten, und lag der Wert über 70 oder unter 30? |
+| 32 | MACD (12/26/9) | Gewinnt oder verliert die kurzfristige Dynamik gegenüber der längerfristigen, und wann kreuzt der MACD seine Signallinie? |
+| 33 | Relative Stärke zum S&P 500 | Hat sich die Aktie seit dem Start besser oder schlechter entwickelt als der S&P 500? Über 100 heißt besser. |
+
 ### Technik · Volumen
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
@@ -165,6 +173,9 @@ Das ist keine Abdeckungs- oder Qualitätsgarantie.
 | 27 | Reverse DCF | Cashflow + `t.info` + Kurs | Gleiche Währung, geprüfte Aktienbasis und konsistenter Snapshot erforderlich |
 | 28 | Geschäftssegmente | Geschäftsberichte / Segmentquelle | **Noch nicht angebunden. Keine festen Microsoft-Zahlen als Ersatz.** |
 | 29 | Cashflow-Überleitung | `t.cashflow` | CFO − Cash-Capex = FCF, letztes vollständiges Geschäftsjahr |
+| 31 | RSI (14) | `t.history()` | Yahoo, native Handelswährung; mindestens 15 Schlusskurse |
+| 32 | MACD (12/26/9) | `t.history()` | Yahoo, native Handelswährung; Einschwingphase der ersten rund 35 Handelstage |
+| 33 | Relative Stärke zum S&P 500 | Historien der Aktie und von SPY bzw. ^GSPC + FX | Yahoo; ohne Benchmark-Reihe „n. v.“ mit Grund, die übrigen Themen bleiben nutzbar |
 
 ### Währungen und Perioden
 Kurse und Kerzen stehen in der bestätigten Handelswährung, Geschäftszahlen in
