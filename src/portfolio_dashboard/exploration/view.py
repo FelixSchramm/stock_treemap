@@ -56,6 +56,8 @@ HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
     31: "rsi",
     32: "macd",
     33: "relative-staerke",
+    34: "bollinger-baender",
+    35: "atr-stop-abstand",
 }
 
 CARD_HEIGHT = 280
@@ -411,8 +413,8 @@ def _render_controls():
         )
     st.caption(
         "Währung, Renditebasis und Zeitraum gelten für Kurs- und Marktvergleiche. "
-        "Ausnahmen: „Trend und Unterstützungen“, „RSI (14)“ und „MACD“ rechnen mit dem "
-        "splitbereinigten Schlusskurs in Handelswährung (Zeitraum gilt), „Kurs in Euro“ und „Kurs und "
+        "„Trend und Unterstützungen“, „RSI (14)“, „MACD“ und „Volatilität“ nutzen "
+        "splitbereinigte Kurse in Handelswährung (Zeitraum gilt). „Kurs in Euro“ und „Kurs und "
         "Quartalsergebnisse“ zeigen stets den "
         "splitbereinigten, nicht dividendenbereinigten Kurs in EUR (Zeitraum gilt), "
         "Kerzen 60 Handelstage in Handelswährung, „Reaktion auf Quartalszahlen“ stets "

@@ -36,6 +36,12 @@ from portfolio_dashboard.treemap import (
 )
 
 from .calculations import (
+    ATR_PERIOD,
+    ATR_STOP_FACTOR,
+    BOLLINGER_PERIOD,
+    SQUEEZE_PERIOD,
+    atr_frame,
+    bollinger_frame,
     dividend_yield,
     drawdown,
     equity_value,
@@ -63,6 +69,7 @@ TAB_GROUPS = {
         SIGNAL_AREA: (),
         "Trend & Marken": (30,),
         "Momentum": (31, 32, 33),
+        "Volatilität": (34, 35),
         "Volumen": (4,),
         "Rendite & Risiko": (1, 5, 6, 7, 8, 13),
     },
@@ -113,6 +120,8 @@ TITLES = {
     31: "RSI (14)",
     32: "MACD (12/26/9)",
     33: "Relative Stärke zum S&P 500",
+    34: "Bollinger-Bänder (20, 2)",
+    35: "ATR (14) und Stop-Abstand",
 }
 CF = ["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"]
 CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
@@ -638,6 +647,117 @@ def _build_relative_strength(
     )
 
 
+def _build_bollinger(
+    analysis: Analysis, bundle: dict, quote_currency: str | None, months: int
+) -> None:
+    """Draw Bollinger bands and their bandwidth with squeeze markers.
+
+    :param analysis: target ``Analysis`` container
+    :param bundle: analysis bundle of the selected company
+    :param quote_currency: listing trading currency or None
+    :param months: visible window in months
+    :return: None
+    """
+    close = bundle["prices"][bundle["symbol"]]["Close"].sort_index().astype(float)
+    if not (close.gt(0) & np.isfinite(close)).all():
+        raise AnalysisUnavailable("n. v. – gültige positive Schlusskurse für die Bollinger-Bänder fehlen.")
+    if len(close) < BOLLINGER_PERIOD:
+        raise AnalysisUnavailable(
+            f"n. v. – Bollinger-Bänder brauchen mindestens {BOLLINGER_PERIOD} "
+            f"Schlusskurse, geladen sind {len(close)}."
+        )
+    full = bollinger_frame(close)
+    window = full.loc[full.index[-1] - pd.DateOffset(months=months) :]
+    window.index.name = "Datum"
+    bands = window[["Schlusskurs", "SMA20", "Oberes Band", "Unteres Band"]]
+    fig = analysis.add(
+        f"{bundle['name']} · Schlusskurs und Bollinger-Bänder",
+        bands,
+        quote_currency or "",
+        colors={"Oberes Band": COLORS[2], "Unteres Band": COLORS[2]},
+    )
+    fig.update_traces(mode="markers", selector=lambda trace: bands[trace.name].count() == 1)
+    bandwidth = window["Bandbreite"]
+    fig = analysis.add(
+        "Bandbreite und Squeeze", bandwidth, "%",
+        kind="scatter" if bandwidth.count() == 1 else "line",
+    )
+    squeezes = bandwidth[window["Squeeze"].fillna(False)]
+    if not squeezes.empty:
+        fig.add_scatter(
+            x=squeezes.index, y=squeezes, name="Squeeze", mode="markers",
+            marker=dict(symbol="diamond", color=COLORS[6], size=9),
+            hovertemplate="Squeeze<br>%{x|%d.%m.%Y}<br>%{y:,.2f} %<extra></extra>",
+        )
+    analysis.panels[-1].data = window[["Bandbreite", "Squeeze"]]
+    last_squeeze = window["Squeeze"].iloc[-1]
+    if pd.isna(last_squeeze):
+        squeeze = f"Squeeze n. v. – weniger als {SQUEEZE_PERIOD} Bandbreiten"
+    elif last_squeeze:
+        squeeze = f"Squeeze am {window.index[-1]:%d.%m.%Y}"
+    else:
+        squeeze = "aktuell kein Squeeze"
+    analysis.takeaway = f"Bandbreite zuletzt {_num(bandwidth.iloc[-1])} % · {squeeze}."
+    analysis.note = (
+        "Splitbereinigte Schlusskurse in Handelswährung. Die Bänder liegen zwei "
+        "Populationsstandardabweichungen über und unter dem SMA20. Die Bandbreite "
+        "misst den Abstand der Bänder in Prozent des SMA20. Squeeze-Marker zeigen "
+        f"das jeweilige Minimum der jüngsten {SQUEEZE_PERIOD} Bandbreiten einschließlich "
+        "des aktuellen Handelstags."
+    )
+
+
+def _build_atr(
+    analysis: Analysis, bundle: dict, quote_currency: str | None, months: int
+) -> None:
+    """Draw the price and 2×ATR stop line and report the latest stop distance.
+
+    :param analysis: target ``Analysis`` container
+    :param bundle: analysis bundle of the selected company
+    :param quote_currency: listing trading currency or None
+    :param months: visible window in months
+    :return: None
+    """
+    raw = bundle["prices"][bundle["symbol"]]
+    ohlc = raw.reindex(columns=["High", "Low", "Close"]).sort_index().astype(float)
+    if len(ohlc) < ATR_PERIOD:
+        raise AnalysisUnavailable(
+            f"n. v. – der ATR braucht mindestens {ATR_PERIOD} Handelstage, "
+            f"geladen sind {len(ohlc)}."
+        )
+    if not (ohlc.gt(0) & np.isfinite(ohlc)).all().all() or not ohlc.Close.between(ohlc.Low, ohlc.High).all():
+        raise AnalysisUnavailable("n. v. – für den ATR fehlen gültige Hoch-, Tief- oder Schlusskurse.")
+    full = atr_frame(ohlc)
+    window = full.loc[full.index[-1] - pd.DateOffset(months=months) :]
+    window.index.name = "Datum"
+    unit = quote_currency or ""
+    suffix = f" {unit}" if unit else ""
+    fig = analysis.add(
+        f"{bundle['name']} · Schlusskurs und Stop-Niveau",
+        window[["Schlusskurs", "Stop-Niveau"]],
+        unit,
+        kind="scatter" if len(window) == 1 else "line",
+        colors={"Stop-Niveau": DOWN},
+    )
+    fig.update_traces(
+        mode="markers" if window["Stop-Niveau"].count() == 1 else "lines",
+        line_dash="dash", selector=dict(name="Stop-Niveau"),
+    )
+    analysis.panels[-1].data = window
+    last = window.iloc[-1]
+    analysis.takeaway = (
+        f"ATR ({ATR_PERIOD}) zuletzt {_num(last['ATR (14)'])}{suffix} · "
+        f"Stop-Abstand {_num(last['Stop-Abstand'])}{suffix} "
+        f"({_num(last['Stop-Abstand (%)'])} %) · Stop-Niveau {_num(last['Stop-Niveau'])}{suffix}."
+    )
+    analysis.note = (
+        "Splitbereinigte Hoch-, Tief- und Schlusskurse in Handelswährung. Die True Range "
+        "berücksichtigt Kurslücken zum Vortag. Ab dem ersten Mittel der True Range über "
+        f"{ATR_PERIOD} Sitzungen läuft die Wilder-Glättung. Der Stop-Abstand ist "
+        f"{ATR_STOP_FACTOR} × ATR, das Stop-Niveau ist Schlusskurs minus Stop-Abstand."
+    )
+
+
 def build(number, bundle, currency="EUR", total=True, months=12):
     a = Analysis(TITLES[number])
     symbol, name = bundle["symbol"], bundle["name"]
@@ -648,8 +768,8 @@ def build(number, bundle, currency="EUR", total=True, months=12):
     money = report_currency if number in business_topics else quote_currency
     if number == 11:
         money = "USD"  # Reactions are explicitly compared in USD against SPY.
-    if number in (31, 32, 33):
-        money = None  # Momentum panels already carry their final names and units.
+    if number in (31, 32, 33, 34, 35):
+        money = None  # These panels already carry their final names and units.
     if number == 28:
         raise AnalysisUnavailable(
             "Noch nicht angebunden – Segmentumsätze und Segmentergebnisse brauchen eine Geschäftsberichtsquelle; Yahoo stellt keine einheitliche Segmenttabelle bereit."
@@ -1463,6 +1583,10 @@ def build(number, bundle, currency="EUR", total=True, months=12):
         _build_macd(a, bundle, quote_currency, months)
     elif number == 33:
         _build_relative_strength(a, bundle, currency, total, months)
+    elif number == 34:
+        _build_bollinger(a, bundle, quote_currency, months)
+    elif number == 35:
+        _build_atr(a, bundle, quote_currency, months)
     else:
         raise AnalysisUnavailable("Unbekanntes Diagrammthema.")
     for panel in a.panels:

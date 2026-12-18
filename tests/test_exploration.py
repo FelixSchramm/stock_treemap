@@ -135,12 +135,13 @@ def test_missing_optional_resource_does_not_affect_other_topics(bundle):
 def test_groups_cover_every_topic_exactly_once():
     topics = [topic for groups in TAB_GROUPS.values() for group in groups.values() for topic in group]
     assert sorted(topics) == sorted(TITLES)
-    assert len(TITLES) == 33
-    assert set(range(1, 34)) <= set(topics)
+    assert len(TITLES) == 35
+    assert set(range(1, 36)) <= set(topics)
     assert list(TAB_GROUPS["Technik"])[:3] == [SIGNAL_AREA, "Trend & Marken", "Momentum"]
     assert TAB_GROUPS["Technik"][SIGNAL_AREA] == ()
     assert 30 in TAB_GROUPS["Technik"]["Trend & Marken"]
     assert TAB_GROUPS["Technik"]["Momentum"] == (31, 32, 33)
+    assert TAB_GROUPS["Technik"]["Volatilität"] == (34, 35)
     assert 4 in TAB_GROUPS["Technik"]["Volumen"]
     assert 27 in TAB_GROUPS["Fundamental"]["Bewertung"]
     assert 19 in TAB_GROUPS["Sentiment"]["Optionen"]
@@ -778,6 +779,116 @@ def test_relative_strength_needs_two_common_sessions_in_window(offset):
         bench.index = synthetic["prices"]["SYNTH"].index = dates
     with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*gemeinsame Handelstage"):
         build(33, synthetic, "USD", True, 6)
+
+
+def _volatility_bundle(closes):
+    """Supply synthetic highs and lows one unit from the close in trading currency."""
+    synthetic = _trend_bundle(closes, currency="CHF")
+    history = synthetic["prices"]["SYNTH"]
+    history["High"] = history["Close"] + 1
+    history["Low"] = history["Close"] - 1
+    return synthetic
+
+
+def test_bollinger_theme_marks_squeezes_in_second_panel_after_slicing_history():
+    """The selected period clips existing squeeze signals and preserves trading currency."""
+    synthetic = _volatility_bundle([9, 11] * 100 + [14])
+    analysis = build(34, synthetic, "EUR", False, 6)
+    bands, bandwidth = analysis.panels
+    assert bands.figure.layout.yaxis.title.text == "CHF"
+    assert bandwidth.figure.layout.yaxis.title.text == "%"
+    assert bandwidth.data.index.equals(bands.data.index)
+    assert bands.data["SMA20"].iloc[0] == 10
+    traces = {trace.name: trace for trace in bandwidth.figure.data}
+    history = synthetic["prices"]["SYNTH"]
+    assert 0 < len(bandwidth.data) < len(history)
+    assert list(traces["Squeeze"].x) == list(history.index[144:200])
+    np.testing.assert_allclose(traces["Squeeze"].y, 40)
+    assert "aktuell kein Squeeze" in analysis.takeaway
+    assert "Squeeze am" in build(34, _volatility_bundle([9, 11] * 100)).takeaway
+
+
+def test_atr_theme_draws_stop_level_and_uses_full_history():
+    """A 6-month window retains the pre-window ATR and trading-currency stop."""
+    synthetic = _volatility_bundle([10] * 400)
+    panel, = build(35, synthetic, "EUR", False, 6).panels
+    assert 0 < len(panel.data) < 400
+    assert panel.figure.layout.yaxis.title.text == "CHF"
+    traces = {trace.name: trace for trace in panel.figure.data}
+    np.testing.assert_allclose(traces["Schlusskurs"].y, 10)
+    np.testing.assert_allclose(traces["Stop-Niveau"].y, 6)
+    np.testing.assert_allclose(panel.data["Stop-Abstand (%)"], 40)
+    assert "Stop-Abstand 4,00 CHF (40,00 %)" in build(35, synthetic).takeaway
+
+
+def test_bollinger_and_atr_draw_first_available_values():
+    """A single band or stop observation is visible as a point."""
+    bollinger = build(34, _volatility_bundle([10] * 20))
+    assert bollinger.panels[0].figure.data[1].mode == "markers"
+    assert [trace.name for trace in bollinger.panels[1].figure.data] == ["Bandbreite"]
+    assert bollinger.panels[1].figure.data[0].mode == "markers"
+    assert "Squeeze n. v." in bollinger.takeaway
+    atr = build(35, _volatility_bundle([10] * 14))
+    assert atr.panels[0].figure.data[1].mode == "markers"
+
+
+def test_bollinger_rejects_invalid_latest_close():
+    """An invalid last session cannot be replaced silently by an older bandwidth."""
+    synthetic = _volatility_bundle([10.0] * 20 + [np.inf])
+    with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*Schlusskurse"):
+        build(34, synthetic)
+
+
+def test_atr_draws_close_and_stop_for_one_visible_session():
+    """After a long trading gap, both single-point traces remain visible."""
+    synthetic = _volatility_bundle([10] * 20)
+    history = synthetic["prices"]["SYNTH"]
+    last = history.index[-1]
+    synthetic["prices"]["SYNTH"] = history.rename(index={last: last + pd.DateOffset(years=1)})
+    panel, = build(35, synthetic, months=6).panels
+    assert len(panel.data) == 1
+    assert [trace.mode for trace in panel.figure.data] == ["markers", "markers"]
+
+
+@pytest.mark.parametrize("high", [None, np.inf, np.nan, 0, 8, 9.5])
+def test_atr_rejects_missing_or_invalid_daily_ranges(high):
+    """An incomplete or impossible range cannot produce a stop from partial data."""
+    synthetic = _volatility_bundle([10] * 20)
+    history = synthetic["prices"]["SYNTH"].astype(float)
+    if high is None:
+        del history["High"]
+    else:
+        history.loc[history.index[8], "High"] = high
+    synthetic["prices"]["SYNTH"] = history
+    with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*Hoch-, Tief- oder Schlusskurse"):
+        build(35, synthetic)
+    assert build(34, synthetic).panels
+
+
+@pytest.mark.parametrize(("topic", "minimum"), [(34, 20), (35, 14)])
+def test_volatility_short_history_has_an_explicit_reason(topic, minimum):
+    """AC5: neither indicator emits a value before its first complete window."""
+    with pytest.raises(AnalysisUnavailable, match=rf"n\. v\..*mindestens {minimum}"):
+        build(topic, _volatility_bundle([10] * (minimum - 1)))
+
+
+def test_technik_volatility_renders_charts_and_handbook_hints(monkeypatch):
+    """Open both volatility cards in demo mode and follow a chapter 4 hint."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Volatilität").run()
+    assert not app.exception and not app.warning
+    titles = [item.value for item in app.markdown]
+    assert all(f"**{TITLES[topic]}**" in titles for topic in (34, 35))
+    assert "**Bandbreite und Squeeze**" in titles
+    assert len(app.get("plotly_chart")) >= 3
+    for topic, anchor in ((34, "bollinger-baender"), (35, "atr-stop-abstand")):
+        assert app.button(key=f"handbook-open-exploration-{topic}-{anchor}") is not None
+    app.button(key="handbook-open-exploration-35-atr-stop-abstand").click().run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
+    assert ".st-key-handbook-section-atr-stop-abstand" in app.get("html")[0].proto.body
 
 
 def test_first_rs_average_is_visible_and_window_starts_at_100():
