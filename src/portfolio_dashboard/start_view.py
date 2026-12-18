@@ -428,7 +428,10 @@ def _open_index() -> None:
 
 
 def _pick_index(key: str) -> None:
-    """Selectbox change: open the chosen index like a tile click; a cleared box does nothing."""
+    """Selectbox change: open the chosen index like a tile click; a cleared box does nothing.
+
+    :param key: session-state key of the selectbox that changed.
+    """
     name = st.session_state[key]
     if name in index_members.members():
         st.query_params[INDEX_PARAM] = name
