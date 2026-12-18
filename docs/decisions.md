@@ -8,3 +8,4 @@
 - #162 – Der experimentelle Boden-Kandidat (`technicals.experimental_bottom_candidate`) teilt das validierte 52-Kalenderwochen-Fenster abgeschlossener Sitzungen mit #160 und das 5-Sitzungen-Swing-Fenster (`SWING_WINDOW = 5`) aus #147 mit exakten Rational-Vergleichen vor Rundung (`Drawdown ≤ −20 %`, `Schlusskurs > SMA50`, `jüngstes bestätigtes Tief > vorheriges bestätigtes Tief`); die bisherige Trendbezeichnung „Bodenbildung“ aus #147 wird für die Anzeige in „Stabilisierung“ umbenannt, sodass die Oberfläche nur eine Bodenregel vermittelt.
 
 - #180 – Technik, Fundamental und Sentiment teilen sich Unternehmensauswahl, Vergleiche, Steuerleiste und Sitzungscache. Jede Ansicht speichert ihren zuletzt geöffneten Bereich unter einem eigenen Schlüssel.
+- #181 – „Innerer Wert“ behält unter Fundamental seine eigene Aktienauswahl und die DCF-Entwürfe. Ohne angebundene Bewertungsübersicht stehen nur die Analysebereiche zur Wahl.
