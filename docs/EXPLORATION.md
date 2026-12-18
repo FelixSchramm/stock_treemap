@@ -89,8 +89,9 @@ mehrere Grafiken gleichzeitig:
    lückenfreie kürzere Historien werden ausdrücklich mit „seit TT.MM.JJJJ“ statt
    „52 Wochen“ ausgewiesen, Lücken oder fehlende Schlusskurse ergeben **n. v.**).
 3. **Steuerleiste:** **Bereich**, **Währung**, **Renditebasis** und **Zeitraum**
-   (6 Monate, 1, 3 oder 5 Jahre) sind immer sichtbar; ein Segment lässt sich nicht
-   abwählen. Währung, Renditebasis und Zeitraum gelten für Kurs- und
+   (6 Monate, 1, 3 oder 5 Jahre) sind bei allen Bereichen mit Themenkarten sichtbar;
+   ein Segment lässt sich nicht abwählen. Der Bereich **Signale** zeigt keine Themen
+   und blendet Währung, Renditebasis und Zeitraum aus; ihre Werte bleiben erhalten. Währung, Renditebasis und Zeitraum gelten für Kurs- und
    Marktvergleiche. Ausnahmen: „Kurs in Euro“ und „Kurs und Quartalsergebnisse“
    zeigen stets den splitbereinigten, nicht dividendenbereinigten Kurs in EUR (der
    Zeitraum gilt), „Kerzen und Volumen“ 60 Handelstage in Handelswährung,
@@ -113,6 +114,7 @@ Handbuch. Die Nummern entsprechen den Themen der Financial-Pipeline-V4.
 
 | Ansicht | Bereich | Themen |
 | --- | --- | --- |
+| Technik | Signale | keine (Signalkarte) |
 | Technik | Volumen | 4 |
 | Technik | Rendite & Risiko | 1, 5, 6, 7, 8, 13 |
 | Fundamental | Geschäft | 10, 9, 3, 29, 22, 28 |
@@ -122,6 +124,24 @@ Handbuch. Die Nummern entsprechen den Themen der Financial-Pipeline-V4.
 | Sentiment | Ergebnisse & Erwartungen | 2, 11 |
 | Sentiment | Eigentümer & Insider | 18, 17 |
 | Sentiment | Optionen | 19 |
+
+**Signale** ist der erste Bereich von Technik und öffnet beim ersten Besuch. Er zeigt
+unter den Kennzahlen eine Signalkarte der gewählten Aktie mit zwölf Feldern in vier
+Zeilen: Trend, Kurs, RSI (14); SMA20, SMA50, SMA200 (je mit dem Abstand des Kurses in %);
+nächste Unterstützung mit Stärke, Abstand zum 52-Wochen-Hoch, Golden/Death Cross;
+SMA200-Status, Momentum 12–1 und Boden-Kandidat. Die Werte kommen aus denselben
+Funktionen wie die Spalten in Depot und Watchlist (`technicals.technical_signals` für die
+Schlussreihe, `daily_sma200`, `momentum_12_1`, `high_52w_distance` und
+`experimental_bottom_candidate` für abgeschlossene Sitzungen); die Umsetzung steht in
+`exploration/technical_card.py`. Basis sind die splitbereinigten Schlusskurse des
+geladenen Snapshots in Handelswährung, nicht die Währungsauswahl der Steuerleiste;
+„jetzt“ ist der Abrufzeitpunkt des Snapshots, nie die Uhrzeit des Aufrufs. Jedes Feld
+zeigt ein ⓘ mit dem passenden Handbuchabschnitt. Ist ein Wert nicht berechenbar, steht
+**n. v.** mit deutschem Grund, nie 0. Hat die Börse des Titels keinen Sitzungskalender,
+zeigen SMA200-Status, Momentum 12–1, Boden-Kandidat und Abstand zum 52-Wochen-Hoch
+„n. v. (Börsenkalender unvollständig)“; Trend, Durchschnitte, RSI, Unterstützung und
+Kreuzung bleiben sichtbar. Bei weniger als 200 Schlusskursen sind Trend, SMA200,
+Kreuzung und 52-Wochen-Hoch „n. v. (zu kurze Kurshistorie)“.
 
 Jedes der 29 Themen erscheint genau einmal. Der Bereich ist ein Segment-Schalter
 wie auf der Startseite und kein `st.tabs`: so berechnet ein Rerun nur die Themen

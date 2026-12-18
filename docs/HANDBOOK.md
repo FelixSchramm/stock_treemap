@@ -29,6 +29,7 @@ Sprünge.
 | Innerer Wert | Zwei Bezugsgrößen und Zielpreis | 5.3, 5.4 |
 | Innerer Wert | „DCF-Sicherheitsabschlag und SMA200-Status“ | 5.5 |
 | Details und Annahmen | „Rechenweg“, „Sensitivität: WACC und Wachstum“ | 5.1 und 5.4, 5.2 |
+| Technik | Signale: je ein ⓘ pro Feld der Signalkarte | 4.1 (Trend, Kurs, SMA), 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8 |
 | Technik | Karten 07, 08 | 6.2 |
 | Fundamental | Karten 12, 21, 27 | 6.4, 6.5 |
 | Sentiment | Karte 19 | 6.6 |

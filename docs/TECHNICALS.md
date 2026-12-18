@@ -114,6 +114,15 @@ Die Spalten stehen direkt hinter `Heute (%)`:
 - Zeitraumwahl und Kursentwicklungs-Schalter der Treemap verändern die neuen Spalten nicht.
 - Die Werte liegen im `DashboardBundle` (`technical_signals`, in derselben Reihenfolge wie `valuation.groups`) und werden mit dem Bundle atomar ausgetauscht.
 
+## Signalkarte in Technik › Signale (#184)
+
+Der erste Bereich von Technik zeigt dieselben Kennzahlen für die gewählte Aktie des Analyse-Snapshots. `exploration/technical_card.py` wandelt die Schlusskurse des Snapshots über `str` in `Decimal` und ruft `technical_signals` auf; SMA200-Status, Momentum 12–1, 52-Wochen-Hoch und Boden-Kandidat laufen wie in `refresh._listing_period_results` über eine `PriceHistory` und den Börsenkalender (`local_source.venue_calendar`). „Jetzt“ ist `retrieved_at` des Snapshots, nie die Uhr. Die `PriceHistory` baut `summary.bundle_history`, dieselbe Funktion wie bei der Kachel „Abstand zum Hoch“, damit beide denselben Wert zeigen. Gleiche Schlussreihe ergibt damit dieselben Zahlen wie in Depot und Watchlist. `technicals.py` und deren Spalten bleiben unverändert.
+
+- Ohne Sitzungskalender der Börse (`calendar_incomplete`) sind SMA200-Status, Momentum 12–1, Boden-Kandidat und 52-Wochen-Hoch „n. v.“; die übrigen Felder bleiben sichtbar. Weicht die Zeitzone des Anbieters von der der Börse ab, sind dieselben vier Felder „n. v.“ (`exchange_timezone_mismatch`).
+- Das Kreuzungssignal braucht die SMA200: unter 200 Schlusskursen steht „n. v. (zu kurze Kurshistorie)“, sonst „keines“, wenn in den letzten 20 Handelstagen nichts kreuzte.
+- Fehlende oder nicht endliche Schlusskurse werden verworfen und nie als Preis behandelt.
+- Tests: `tests/test_technical_card.py` (Handrechnung 1…250, Gleichheit mit `technical_signals`, kurze Historie, fehlender Kalender) und `test_technik_opens_with_the_signal_card_offline` in `tests/test_exploration.py`.
+
 ## Demo
 
 Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals` und `demo.demo_watchlist_entries`): Demo-Aktie A im Aufwärtstrend, über dem SMA200 mit positivem Kursmomentum 12–1 und verfehltem Drawdown-Kriterium beim experimentellen Boden-Kandidaten; Demo-Fonds B in Stabilisierung mit Death Cross, unter dem SMA200, negativem Kursmomentum 12–1 und dem Hinweis „Möglicher Boden · experimentell“ in den Positionsdetails. In der Demo-Watchlist sind für SMA200 auch „Auf SMA200“ und „n. v.“, für Kursmomentum 12–1 positive, negative, Nullwerte und „n. v.“ sowie für „Abstand 52W-Hoch (%)“ ein neues Schlusshoch (`0,00 %`), negative Abstände und „n. v.“ bei zu kurzer Historie bzw. fehlender Zuordnung sichtbar.

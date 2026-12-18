@@ -294,7 +294,7 @@ Die technischen Kennzahlen lesen ausschließlich Tagesschlusskurse in Handelswä
 | Schlussreihe | Schlüsse früherer Sitzungen, am Ende der aktuelle Kurs P₀ | Trend, Unterstützungen, RSI, Kreuzungen | `technical_signals` ([technicals.py](technicals.py#technical_signals)) |
 | Abgeschlossene Sitzungen | nur Schlüsse abgeschlossener regulärer Sitzungen, Stichtag T | SMA200-Status, Momentum 12–1, 52W-Hoch, Boden-Kandidat | `_listing_period_results` ([refresh.py](refresh.py#_listing_period_results)) |
 
-Die Schlussreihe baut `_listing_technicals` aus der bereits geladenen Historie, ohne zusätzlichen Abruf ([refresh.py](refresh.py#_listing_technicals)). Alle Schwellen stehen als benannte Konstanten am Kopf von [technicals.py](technicals.py#SWING_WINDOW).
+Die Schlussreihe baut `_listing_technicals` aus der bereits geladenen Historie, ohne zusätzlichen Abruf ([refresh.py](refresh.py#_listing_technicals)). Alle Schwellen stehen als benannte Konstanten am Kopf von [technicals.py](technicals.py#SWING_WINDOW). Die Signalkarte unter Technik › Signale zeigt beide Familien für die gewählte Aktie des Analyse-Snapshots; `bundle_signals` ([exploration/technical_card.py](exploration/technical_card.py#bundle_signals)) ruft dieselben Funktionen auf und nimmt als „jetzt“ den Abrufzeitpunkt des Snapshots.
 
 <a id="trend"></a>
 ### 4.1 Gleitende Durchschnitte und Trend
