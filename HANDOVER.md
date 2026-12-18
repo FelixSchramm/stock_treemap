@@ -1,20 +1,24 @@
 ---
-next_role: REVIEWER
-current_issue: 188
-current_pr: 254
+next_role: WORKER
+current_issue: 189
+current_pr: null
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
 
 # HANDOVER
 
+## Done
+
+- #188 closed. PR #254 merged at `2528976`. The reviewed head `884d67a` passed all 2,189 tests and Ruff.
+
 ## In progress
 
-- #188 is implemented in PR #254 at `062793c`. All 2186 tests and Ruff passed with locked dependencies. The three Volatilität charts fit a 390 px viewport.
+- No active PR.
 
 ## Next step
 
-- Review PR #254 against AC1–AC5 in #188.
+- Implement #189 (relative volume, OBV and volume profile) on a new branch from `agents/analysis-tabs`.
 
 ## Open questions
 
