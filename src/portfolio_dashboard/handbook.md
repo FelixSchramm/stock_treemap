@@ -699,7 +699,7 @@ Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 38 The
 <a id="analyse-technik"></a>
 ### 6.1 Technik
 
-Technik ordnet Kurs, Trend, Dynamik, Schwankung und Handelsvolumen der gewählten Aktie in sechs Bereichen. Die Rechenwege der neuen Kennzahlen stehen in Kapitel 4; die Tabelle nennt je Thema den Abschnitt. Trend, RSI, MACD, Relative Stärke, Bollinger-Bänder, ATR, relatives Volumen und OBV rechnen über die gesamte geladene Tageshistorie in Handelswährung und schneiden erst danach auf den Zeitraum der Steuerleiste zu. Die Kerzen (60 Handelstage) und das Volumenprofil (252 Sitzungen) haben ein festes Fenster, nur die Relative Stärke folgt der Währungs- und der Renditeauswahl.
+Technik ordnet Kurs, Trend, Dynamik, Schwankung und Handelsvolumen der gewählten Aktie in sechs Bereichen. Die Rechenwege der neuen Kennzahlen stehen in Kapitel 4; die Tabelle nennt je Thema den Abschnitt. Trend, RSI, MACD, Relative Stärke, Bollinger-Bänder, ATR, relatives Volumen und OBV rechnen über die gesamte geladene Tageshistorie und schneiden erst danach auf den Zeitraum der Steuerleiste zu. Die Kerzen (60 Handelstage) und das Volumenprofil (252 Sitzungen) haben ein festes Fenster. Alle rechnen in Handelswährung, nur die Relative Stärke folgt der Währungs- und der Renditeauswahl.
 
 | Bereich | Nr. | Diagramm | Rechenweg | Handbuch und Code |
 | --- | --- | --- | --- | --- |

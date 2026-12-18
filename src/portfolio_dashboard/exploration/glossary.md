@@ -134,8 +134,8 @@ nicht sinnvoll. Eine unbekannte Zahl wird niemals als null ersetzt.
 **Noch nicht angebunden** bezeichnet eine fehlende Datenquelle oder eine noch
 nicht geprüfte Zuordnung. Andere Analysen bleiben trotzdem nutzbar.
 
-Die Analyse startet automatisch mit Microsoft und den Vergleichen Oracle, Alibaba
-in Hongkong und SAP auf Xetra. Diese vier Standardwerte haben explizite Yahoo-Listings.
+Technik, Fundamental und Sentiment starten automatisch mit Microsoft und den Vergleichen
+Oracle, Alibaba in Hongkong und SAP auf Xetra. Diese vier Standardwerte haben explizite Yahoo-Listings.
 Weitere Unternehmen kommen automatisch aus Depot und Watchlist im Google Sheet.
 Für sie gilt die vorhandene Yahoo-Zuordnung; ein Anzeigename oder ein freier Ticker
 ist keine bestätigte Zuordnung. Fehlende Zuordnungen bleiben mit Erklärung sichtbar.
