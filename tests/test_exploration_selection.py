@@ -319,13 +319,14 @@ def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
 
     monkeypatch.setattr(view, "fetch", provider)
     app = AppTest.from_function(live_page).run()
-    assert not app.exception and app.get("plotly_chart")
+    assert not app.exception and app.metric
     assert calls == [("MSFT", ("ORCL", "9988.HK", "SAP.DE"))]
     assert app.selectbox(key=view.COMPANY_KEY).value == repr(DEFAULT_COMPANIES[0].key)
     assert app.multiselect(key=view.COMPARE_KEY).value == [
         repr(c.key) for c in DEFAULT_COMPANIES[1:]
     ]
-    assert not app.button
+    # Handbook hints are buttons too; there is no refresh or retry button.
+    assert not [b for b in app.button if not b.key.startswith("handbook-")]
     app.run()
     app.segmented_control(key=view.GROUP_KEYS[view.TECHNIK_AREA]).set_value("Rendite & Risiko").run()
     app.segmented_control(key=view.MONTHS_KEY).set_value(36).run()
@@ -400,12 +401,12 @@ def test_failed_automatic_fetch_does_not_retry_on_rerun_and_refresh_recovers(
 
     monkeypatch.setattr(view, "fetch", provider)
     app = AppTest.from_function(page).run()
-    assert not app.exception and not app.get("plotly_chart")
+    assert not app.exception and not app.metric
     assert any("Abruf fehlgeschlagen" in w.value for w in app.warning)
     app.run()
     assert calls == ["MSFT"] and app.session_state["sheet_reads"] == 1
     app.button[0].click().run()
-    assert not app.exception and app.get("plotly_chart")
+    assert not app.exception and app.metric
     assert calls == ["MSFT", "MSFT"] and app.session_state["sheet_reads"] == 2
     assert not app.session_state[view.STATE + ".failures.live"]
 
@@ -424,7 +425,7 @@ def test_sheet_failure_keeps_defaults_available_without_retry_loop(monkeypatch):
 
     monkeypatch.setattr(view, "fetch", demo_bundle)
     app = AppTest.from_function(page).run()
-    assert not app.exception and app.get("plotly_chart")
+    assert not app.exception and app.metric
     assert len(app.selectbox(key=view.COMPANY_KEY).options) == 4
     assert any("Sheet-Liste konnte nicht geladen" in w.value for w in app.warning)
     assert not any("Synthetic private error" in w.value for w in app.warning)

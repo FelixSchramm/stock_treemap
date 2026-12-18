@@ -7,7 +7,9 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from portfolio_dashboard import handbook_view
 from portfolio_dashboard.exploration.charts import (
+    SIGNAL_AREA,
     TAB_GROUPS,
     TITLES,
     AnalysisUnavailable,
@@ -17,6 +19,8 @@ from portfolio_dashboard.exploration.charts import (
 )
 from portfolio_dashboard.exploration.data import prices
 from portfolio_dashboard.exploration.demo import demo_bundle
+from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
+from portfolio_dashboard.exploration.technical_card import bundle_signals, card_fields
 from portfolio_dashboard.exploration.view import (
     COMPANY_KEY,
     COMPARE_KEY,
@@ -123,6 +127,8 @@ def test_groups_cover_every_topic_exactly_once():
     topics = [topic for groups in TAB_GROUPS.values() for group in groups.values() for topic in group]
     assert sorted(topics) == sorted(TITLES)
     assert set(range(1, 30)) <= set(topics)
+    assert list(TAB_GROUPS["Technik"])[0] == SIGNAL_AREA
+    assert TAB_GROUPS["Technik"][SIGNAL_AREA] == ()
     assert 4 in TAB_GROUPS["Technik"]["Volumen"]
     assert 27 in TAB_GROUPS["Fundamental"]["Bewertung"]
     assert 19 in TAB_GROUPS["Sentiment"]["Optionen"]
@@ -149,10 +155,7 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
         "ROIC",
         "Dividendenrendite",
     ]
-    assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == "Volumen"
-    # The control bar stays visible for every area, not only for some topics.
-    for key in (CURRENCY_KEY, RETURN_KEY, MONTHS_KEY):
-        assert app.segmented_control(key=key).value is not None
+    assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == SIGNAL_AREA
     for tab, groups in TAB_GROUPS.items():
         app.radio(key=AREA_RADIO_KEY).set_value(tab).run()
         for group, topics in groups.items():
@@ -161,6 +164,9 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
             app.segmented_control(key=GROUP_KEYS[tab]).set_value(group).run()
             assert not app.exception, group
             assert app.segmented_control(key=CURRENCY_KEY).value == "EUR"
+            # The control bar stays visible for every area with topics.
+            for key in (RETURN_KEY, MONTHS_KEY):
+                assert app.segmented_control(key=key).value is not None
             titles = [m.value for m in app.markdown]
             for topic in topics:
                 assert f"**{TITLES[topic]}**" in titles, (group, topic)
@@ -197,7 +203,33 @@ def test_legacy_analysis_area_opens_technik(monkeypatch, legacy_area):
     app.run()
     assert not app.exception
     assert app.radio(key=AREA_RADIO_KEY).value == TECHNIK_AREA
-    assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == "Volumen"
+    assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == SIGNAL_AREA
+
+
+def test_technik_opens_with_the_signal_card_offline(monkeypatch):
+    """The first sub-area shows the card for the selected stock without any provider call."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+
+    def forbidden(*_):
+        raise AssertionError("Demo attempted a provider fetch")
+
+    monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    assert not app.exception and not app.warning
+    assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == SIGNAL_AREA
+    assert not app.get("plotly_chart")
+    texts = [m.value for m in app.markdown]
+    assert "**Technische Signale**" in texts
+    fields = card_fields(bundle_signals(demo_bundle(DEFAULT_COMPANIES[0])))
+    assert len(fields) == 12
+    for field in fields:
+        assert field.label in texts and f"**{field.value}**" in texts
+    # A field's hint leads to its handbook section.
+    app.button(key="handbook-open-exploration-signal-6-unterstuetzungen").click().run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
+    assert ".st-key-handbook-section-unterstuetzungen" in app.get("html")[0].proto.body
 
 
 def test_remembered_indices_area_opens_the_depot_in_demo_mode(monkeypatch):
