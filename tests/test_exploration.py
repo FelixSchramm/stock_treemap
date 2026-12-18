@@ -1,5 +1,6 @@
 """Synthetic end-to-end coverage of every chart and the app navigation."""
 
+from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,10 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import handbook_view
+from portfolio_dashboard.exploration.calculations import (
+    decimal_closes,
+    support_band_bounds,
+)
 from portfolio_dashboard.exploration.charts import (
     SIGNAL_AREA,
     TAB_GROUPS,
@@ -20,6 +25,7 @@ from portfolio_dashboard.exploration.charts import (
 from portfolio_dashboard.exploration.data import prices
 from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
+from portfolio_dashboard.exploration.summary import headline
 from portfolio_dashboard.exploration.technical_card import bundle_signals, card_fields
 from portfolio_dashboard.exploration.view import (
     COMPANY_KEY,
@@ -31,6 +37,7 @@ from portfolio_dashboard.exploration.view import (
     RETURN_KEY,
     TECHNIK_AREA,
 )
+from portfolio_dashboard.technicals import technical_signals
 from portfolio_dashboard.ui import AREA_KEY, AREA_RADIO_KEY
 
 
@@ -126,9 +133,11 @@ def test_missing_optional_resource_does_not_affect_other_topics(bundle):
 def test_groups_cover_every_topic_exactly_once():
     topics = [topic for groups in TAB_GROUPS.values() for group in groups.values() for topic in group]
     assert sorted(topics) == sorted(TITLES)
-    assert set(range(1, 30)) <= set(topics)
-    assert list(TAB_GROUPS["Technik"])[0] == SIGNAL_AREA
+    assert len(TITLES) == 30
+    assert set(range(1, 31)) <= set(topics)
+    assert list(TAB_GROUPS["Technik"])[:2] == [SIGNAL_AREA, "Trend & Marken"]
     assert TAB_GROUPS["Technik"][SIGNAL_AREA] == ()
+    assert 30 in TAB_GROUPS["Technik"]["Trend & Marken"]
     assert 4 in TAB_GROUPS["Technik"]["Volumen"]
     assert 27 in TAB_GROUPS["Fundamental"]["Bewertung"]
     assert 19 in TAB_GROUPS["Sentiment"]["Optionen"]
@@ -338,3 +347,180 @@ def test_failed_live_refresh_preserves_old_snapshot(monkeypatch):
     held = app.session_state[view.STATE + ".live"]
     assert len(held) == 1
     assert next(iter(held.values()))["retrieved_at"] == demo_bundle()["retrieved_at"]
+
+
+def _trend_bundle(closes, *, currency="USD", symbol="SYNTH", start="2024-01-02"):
+    """Build a minimal synthetic bundle for theme 30 chart-data tests."""
+    index = pd.bdate_range(start, periods=len(closes))
+    return {
+        "symbol": symbol,
+        "name": "Synthetik AG",
+        "comparison_symbols": (symbol,),
+        "names": {symbol: f"Synthetik AG ({symbol})"},
+        "currencies": {symbol: currency},
+        "prices": {symbol: pd.DataFrame({"Close": closes}, index=index)},
+        "info": {"currency": currency},
+        "retrieved_at": "2026-10-31T12:00:00+00:00",
+    }
+
+
+def test_trend_chart_marks_single_golden_cross_and_excludes_outside_window():
+    """AC1: single upward SMA50/SMA200 cross in window gives one Golden Cross marker."""
+    # 150 days at 120, 150 days at 80 (SMA50=80 < SMA200=90), then 60 days at 140.
+    # For k in 1..50 after index 299:
+    #   SMA50(299+k)  = 80 + 1.2*k
+    #   SMA200(299+k) = 90 + 0.1*k   (140 replaces 120, +20/200 = +0.1 per day)
+    # Equality at 80 + 1.2*k = 90 + 0.1*k -> 1.1*k = 10 -> k = 9.09..., so first k with
+    # SMA50 > SMA200 is k = 10 (index 309).
+    closes = [120.0] * 150 + [80.0] * 150 + [140.0] * 60
+    synthetic = _trend_bundle(closes)
+    expected_date = synthetic["prices"]["SYNTH"].index[309]
+
+    analysis = build(30, synthetic, months=6)
+    fig = analysis.panels[0].figure
+    golden = [trace for trace in fig.data if trace.name == "Golden Cross"]
+    death = [trace for trace in fig.data if trace.name == "Death Cross"]
+    assert len(golden) == 1
+    assert list(golden[0].x) == [expected_date]
+    assert golden[0].marker.symbol == "triangle-up"
+    assert "%{x|" in golden[0].hovertemplate
+    assert death == []
+
+    # Mirror series crosses downward once (Death Cross) at the same index 309.
+    mirror = _trend_bundle([80.0] * 150 + [120.0] * 150 + [60.0] * 60)
+    mirror_fig = build(30, mirror, months=6).panels[0].figure
+    mirror_death = [trace for trace in mirror_fig.data if trace.name == "Death Cross"]
+    assert len(mirror_death) == 1
+    assert list(mirror_death[0].x) == [mirror["prices"]["SYNTH"].index[309]]
+    assert mirror_death[0].marker.symbol == "triangle-down"
+    assert [trace for trace in mirror_fig.data if trace.name == "Golden Cross"] == []
+
+    # Extending 200 flat days after the cross pushes index 309 outside the 6-month window.
+    later = _trend_bundle(closes + [140.0] * 200)
+    later_fig = build(30, later, months=6).panels[0].figure
+    assert [trace for trace in later_fig.data if trace.name == "Golden Cross"] == []
+    assert [trace for trace in later_fig.data if trace.name == "Death Cross"] == []
+
+
+def test_trend_chart_smas_match_technical_signals_and_use_full_history():
+    """AC2: last-date SMAs match technical_signals to 2 decimals; full history seeds SMA200."""
+    t = np.arange(450)
+    closes = 100.0 + 0.15 * t + 8.0 * np.sin(t / 15.0)
+    synthetic = _trend_bundle(closes, currency="EUR", symbol="SYNTH.DE")
+
+    analysis_usd_ctrl = build(30, synthetic, currency="USD", total=True, months=6)
+    analysis_eur_ctrl = build(30, synthetic, currency="EUR", total=False, months=6)
+    panel = analysis_usd_ctrl.panels[0]
+    table = panel.data
+
+    # Currency and total-return controls do not alter the trading-currency series.
+    pd.testing.assert_frame_equal(table, analysis_eur_ctrl.panels[0].data)
+    assert panel.unit == "EUR"
+    assert panel.figure.layout.yaxis.title.text == "EUR"
+    assert table.index.name == "Datum"
+    assert list(table.columns) == ["Schlusskurs", "SMA20", "SMA50", "SMA200"]
+    # 450 sessions total with a 6-month window: SMA200 exists from the very first visible day.
+    assert not pd.isna(table["SMA200"].iloc[0])
+
+    _, decimals = decimal_closes(synthetic["prices"]["SYNTH.DE"]["Close"])
+    signals = technical_signals(decimals, "EUR")
+    traces = {trace.name: trace for trace in panel.figure.data}
+    for col, expected in (
+        ("SMA20", signals.sma20),
+        ("SMA50", signals.sma50),
+        ("SMA200", signals.sma200),
+    ):
+        assert expected is not None
+        assert round(Decimal(str(table[col].iloc[-1])), 2) == round(expected, 2)
+        assert round(Decimal(str(traces[col].y[-1])), 2) == round(expected, 2)
+
+
+def test_trend_chart_support_bands_match_zones_and_highlight_next_support(bundle):
+    """AC3: bands match technical_signals.zones in count and bounds; next_support is highlighted."""
+    analysis = build(30, bundle, months=12)
+    fig = analysis.panels[0].figure
+    _, decimals = decimal_closes(bundle["prices"][bundle["symbol"]]["Close"])
+    signals = technical_signals(decimals, bundle["currencies"][bundle["symbol"]])
+
+    assert signals.zones and signals.next_support is not None
+    shapes = list(fig.layout.shapes)
+    annotations = list(fig.layout.annotations)
+    assert len(shapes) == len(signals.zones)
+    assert len(annotations) == len(signals.zones)
+
+    highlighted_indices = []
+    for index, (shape, annotation, zone) in enumerate(zip(shapes, annotations, signals.zones)):
+        low, high = support_band_bounds(zone)
+        assert shape.type == "rect"
+        assert shape.y0 == pytest.approx(low)
+        assert shape.y1 == pytest.approx(high)
+        assert annotation.text == f"Stärke {zone.strength}"
+        if shape.line.width and shape.line.width > 0:
+            highlighted_indices.append(index)
+
+    expected_highlight = signals.zones.index(signals.next_support)
+    assert highlighted_indices == [expected_highlight]
+    assert shapes[expected_highlight].opacity > max(
+        s.opacity for i, s in enumerate(shapes) if i != expected_highlight
+    )
+    takeaway = headline(analysis)
+    assert signals.trend.value in takeaway
+    assert f"Stärke {signals.next_support.strength}" in takeaway
+
+    # Strictly falling series has no support below the current close.
+    falling = _trend_bundle(np.linspace(200.0, 50.0, 260))
+    falling_analysis = build(30, falling, months=12)
+    assert len(falling_analysis.panels[0].figure.layout.shapes) == 0
+    assert "keine Unterstützung unter dem Kurs" in headline(falling_analysis)
+
+
+def test_trend_chart_short_history_omits_sma200_and_notes_reason():
+    """AC4: 150 sessions omit the SMA200 trace and note the missing-history reason."""
+    closes = np.linspace(100.0, 130.0, 150)
+    synthetic = _trend_bundle(closes)
+
+    analysis = build(30, synthetic, months=12)
+    panel = analysis.panels[0]
+    trace_names = [trace.name for trace in panel.figure.data]
+    assert "Schlusskurs" in trace_names
+    assert "SMA20" in trace_names
+    assert "SMA50" in trace_names
+    assert "SMA200" not in trace_names
+    assert "Golden Cross" not in trace_names
+    assert "Death Cross" not in trace_names
+    assert panel.data["SMA200"].isna().all()
+
+    expected_note = "SMA200 n. v. – weniger als 200 Handelstage"
+    assert expected_note in headline(analysis)
+    assert expected_note in analysis.note
+
+    # Very short history (< 20 sessions) draws only the close line without failing.
+    tiny = build(30, _trend_bundle(np.linspace(100.0, 105.0, 10)), months=6)
+    assert [trace.name for trace in tiny.panels[0].figure.data] == ["Schlusskurs"]
+    assert expected_note in headline(tiny)
+
+    # Empty or non-positive last close raises AnalysisUnavailable instead of showing 0.
+    with pytest.raises(AnalysisUnavailable):
+        build(30, _trend_bundle([np.nan, np.inf]), months=6)
+    with pytest.raises(AnalysisUnavailable):
+        build(30, _trend_bundle([100.0, 0.0]), months=6)
+
+
+def test_technik_trend_and_marken_renders_takeaway_details_and_handbook_hints(monkeypatch):
+    """UI check: Technik > Trend & Marken shows card, takeaway, Details table and 4.1/4.5/4.7 hints."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Trend & Marken").run()
+    assert not app.exception and not app.warning
+    assert f"**{TITLES[30]}**" in [m.value for m in app.markdown]
+    captions = [c.value for c in app.caption]
+    assert any("Trend: Aufwärtstrend" in text and "Stärke 2" in text for text in captions)
+    assert list(app.dataframe[0].value.columns) == ["Schlusskurs", "SMA20", "SMA50", "SMA200"]
+    # Handbook hint offers jumps to sections 4.1, 4.5 and 4.7.
+    for anchor in ("trend", "unterstuetzungen", "kreuzungen"):
+        assert app.button(key=f"handbook-open-exploration-30-{anchor}") is not None
+    app.button(key="handbook-open-exploration-30-kreuzungen").click().run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
+    assert ".st-key-handbook-section-kreuzungen" in app.get("html")[0].proto.body

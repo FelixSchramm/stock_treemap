@@ -175,7 +175,12 @@ def test_every_reference_in_the_handbook_resolves():
 
 
 def test_every_hint_names_an_existing_section():
-    used = set(ui.TECHNICAL_SECTIONS) | set(exploration_view.HANDBOOK_SECTIONS.values())
+    exploration_anchors = {
+        anchor
+        for value in exploration_view.HANDBOOK_SECTIONS.values()
+        for anchor in ((value,) if isinstance(value, str) else value)
+    }
+    used = set(ui.TECHNICAL_SECTIONS) | exploration_anchors
     for path in handbook.PACKAGE_DIR.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

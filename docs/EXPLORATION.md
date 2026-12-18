@@ -92,7 +92,9 @@ mehrere Grafiken gleichzeitig:
    (6 Monate, 1, 3 oder 5 Jahre) sind bei allen Bereichen mit Themenkarten sichtbar;
    ein Segment lässt sich nicht abwählen. Der Bereich **Signale** zeigt keine Themen
    und blendet Währung, Renditebasis und Zeitraum aus; ihre Werte bleiben erhalten. Währung, Renditebasis und Zeitraum gelten für Kurs- und
-   Marktvergleiche. Ausnahmen: „Kurs in Euro“ und „Kurs und Quartalsergebnisse“
+   Marktvergleiche. Ausnahmen: „Trend und Unterstützungen“ zeigt den
+   splitbereinigten Schlusskurs in Handelswährung (der Zeitraum gilt), „Kurs in
+   Euro“ und „Kurs und Quartalsergebnisse“
    zeigen stets den splitbereinigten, nicht dividendenbereinigten Kurs in EUR (der
    Zeitraum gilt), „Kerzen und Volumen“ 60 Handelstage in Handelswährung,
    „Reaktion auf Quartalszahlen“ stets USD-Gesamtrenditen gegen SPY über die volle
@@ -115,6 +117,7 @@ Handbuch. Die Nummern entsprechen den Themen der Financial-Pipeline-V4.
 | Ansicht | Bereich | Themen |
 | --- | --- | --- |
 | Technik | Signale | keine (Signalkarte) |
+| Technik | Trend & Marken | 30 |
 | Technik | Volumen | 4 |
 | Technik | Rendite & Risiko | 1, 5, 6, 7, 8, 13 |
 | Fundamental | Geschäft | 10, 9, 3, 29, 22, 28 |
@@ -143,7 +146,20 @@ zeigen SMA200-Status, Momentum 12–1, Boden-Kandidat und Abstand zum 52-Wochen-
 Kreuzung bleiben sichtbar. Bei weniger als 200 Schlusskursen sind Trend, SMA200,
 Kreuzung und 52-Wochen-Hoch „n. v. (zu kurze Kurshistorie)“.
 
-Jedes der 29 Themen erscheint genau einmal. Der Bereich ist ein Segment-Schalter
+**Trend & Marken** folgt auf Signale und zeigt Thema **30 („Trend und
+Unterstützungen“)**: den splitbereinigten Schlusskurs im gewählten Zeitraum der
+Steuerleiste in Handelswährung zusammen mit SMA20, SMA50 und SMA200 aus der
+gesamten geladenen Historie (`exploration/calculations.py:trend_moving_averages`).
+Kreuzungen von SMA50 und SMA200 im sichtbaren Fenster werden als „Golden Cross“
+bzw. „Death Cross“ mit Datum im Hover markiert. Die Unterstützungszonen aus
+`technicals.technical_signals` liegen als waagerechte Bänder mit „Stärke n“
+hinter dem Kurs, die nächste Unterstützung (`next_support`) ist hervorgehoben.
+Die Kernaussage fasst Trendklasse und nächste Unterstützung in einem Satz
+zusammen; bei weniger als 200 Handelstagen entfällt die SMA200-Linie und die
+Karte nennt „SMA200 n. v. – weniger als 200 Handelstage“. Das ⓘ der Karte
+verweist auf die Handbuchabschnitte 4.1, 4.5 und 4.7.
+
+Die Themen erscheinen in der jeweiligen Ansicht genau einmal. Der Bereich ist ein Segment-Schalter
 wie auf der Startseite und kein `st.tabs`: so berechnet ein Rerun nur die Themen
 des sichtbaren Bereichs. Mehrere Kennzahlen eines Themas stehen in getrennten
 Panels, niemals auf einer Doppelachse. Die Karten zeigen die Figuren aus
