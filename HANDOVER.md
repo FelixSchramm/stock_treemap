@@ -1,20 +1,24 @@
 ---
-next_role: REVIEWER
-current_issue: 189
-current_pr: 255
+next_role: WORKER
+current_issue: 190
+current_pr: null
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
 
 # HANDOVER
 
+## Done
+
+- Merged PR #255 for #189 (volume analysis) and closed the issue. All 2,218 tests and Ruff passed.
+
 ## In progress
 
-- PR #255 implements #189 (relative volume, OBV and volume profile). All 2,216 tests and Ruff passed.
+- No active PR.
 
 ## Next step
 
-- Review PR #255 against the acceptance criteria of #189.
+- Start #190 to align the handbook and documentation with the new tabs.
 
 ## Open questions
 
