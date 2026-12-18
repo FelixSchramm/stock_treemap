@@ -658,7 +658,9 @@ def _build_bollinger(
     :param months: visible window in months
     :return: None
     """
-    close = _trading_closes(bundle, "die Bollinger-Bänder")
+    close = bundle["prices"][bundle["symbol"]]["Close"].sort_index().astype(float)
+    if not (close.gt(0) & np.isfinite(close)).all():
+        raise AnalysisUnavailable("n. v. – gültige positive Schlusskurse für die Bollinger-Bänder fehlen.")
     if len(close) < BOLLINGER_PERIOD:
         raise AnalysisUnavailable(
             f"n. v. – Bollinger-Bänder brauchen mindestens {BOLLINGER_PERIOD} "
@@ -723,7 +725,7 @@ def _build_atr(
             f"n. v. – der ATR braucht mindestens {ATR_PERIOD} Handelstage, "
             f"geladen sind {len(ohlc)}."
         )
-    if not (ohlc.gt(0) & np.isfinite(ohlc)).all().all() or (ohlc.High < ohlc.Low).any():
+    if not (ohlc.gt(0) & np.isfinite(ohlc)).all().all() or not ohlc.Close.between(ohlc.Low, ohlc.High).all():
         raise AnalysisUnavailable("n. v. – für den ATR fehlen gültige Hoch-, Tief- oder Schlusskurse.")
     full = atr_frame(ohlc)
     window = full.loc[full.index[-1] - pd.DateOffset(months=months) :]
@@ -734,6 +736,7 @@ def _build_atr(
         f"{bundle['name']} · Schlusskurs und Stop-Niveau",
         window[["Schlusskurs", "Stop-Niveau"]],
         unit,
+        kind="scatter" if len(window) == 1 else "line",
         colors={"Stop-Niveau": DOWN},
     )
     fig.update_traces(

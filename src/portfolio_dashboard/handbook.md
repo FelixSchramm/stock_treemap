@@ -539,7 +539,7 @@ $$
 
 Bei 20 konstanten Schlusskursen von 10 fallen beide Bänder mit dem Mittel bei 10 zusammen. Die Bandbreite beträgt 0 %. Bei abwechselnd 9 und 11 betragen das Mittel 10 und die Standardabweichung 1. Die Bänder liegen bei 12 und 8, die Bandbreite beträgt 40 %.
 
-**Anzeige.** Die Kursgrafik zeigt Schlusskurs, SMA20 und beide Bänder. Das zweite Panel unter „Details“ zeigt Bandbreite und Squeeze-Marker. Die Berechnung verwendet die gesamte geladene Historie, die Zeitraumwahl begrenzt die Anzeige. Bei weniger als 20 Schlusskursen steht „n. v.“ mit Grund. Für den ersten möglichen Squeeze braucht es 145 Schlusskurse, damit 126 Bandbreiten vorliegen. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#bollinger_frame).
+**Anzeige.** Die Kursgrafik zeigt Schlusskurs, SMA20 und beide Bänder. Das zweite Panel unter „Details“ zeigt Bandbreite und Squeeze-Marker. Die Berechnung verwendet die gesamte geladene Historie, die Zeitraumwahl begrenzt die Anzeige. Bei weniger als 20 Schlusskursen oder einem ungültigen Schlusskurs steht „n. v.“ mit Grund. Für den ersten möglichen Squeeze braucht es 145 Schlusskurse, damit 126 Bandbreiten vorliegen. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#bollinger_frame).
 
 <a id="atr-stop-abstand"></a>
 ### 4.13 ATR (14) und Stop-Abstand
@@ -558,7 +558,7 @@ Der Stop-Abstand ist $2\,\mathrm{ATR}_t$ in Handelswährung oder $100 \cdot 2\,\
 
 Bei 15 Sitzungen mit Hoch 11, Tief 9 und Schlusskurs 10 beträgt der ATR 2. Der Abstand beträgt 4 beziehungsweise 40 %, das Stop-Niveau liegt bei 6. Folgt auf Schlusskurs 10 eine Sitzung mit Hoch 13 und Tief 12, ergibt die Kurslücke eine True Range von 3.
 
-**Anzeige.** Die Karte zeigt die jüngsten Werte, die Tabelle unter „Details“ enthält True Range, ATR, Abstände und Stop-Niveau je Handelstag. Bei weniger als 14 Sitzungen oder fehlenden gültigen Hochs, Tiefs oder Schlusskursen steht „n. v.“ mit Grund. Das Stop-Niveau ist eine Rechengröße zur Einordnung der Schwankung. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#atr_frame).
+**Anzeige.** Die Karte zeigt die jüngsten Werte, die Tabelle unter „Details“ enthält True Range, ATR, Abstände und Stop-Niveau je Handelstag. Bei weniger als 14 Sitzungen, ungültigen Kursen oder einem Schlusskurs außerhalb der Tagesspanne steht „n. v.“ mit Grund. Das Stop-Niveau ist eine Rechengröße zur Einordnung der Schwankung. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#atr_frame).
 
 <a id="fundamentale-bewertung"></a>
 ## 5 Fundamentale Bewertung

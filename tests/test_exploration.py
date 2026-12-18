@@ -832,7 +832,25 @@ def test_bollinger_and_atr_draw_first_available_values():
     assert atr.panels[0].figure.data[1].mode == "markers"
 
 
-@pytest.mark.parametrize("high", [None, np.inf, np.nan, 0, 8])
+def test_bollinger_rejects_invalid_latest_close():
+    """An invalid last session cannot be replaced silently by an older bandwidth."""
+    synthetic = _volatility_bundle([10.0] * 20 + [np.inf])
+    with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*Schlusskurse"):
+        build(34, synthetic)
+
+
+def test_atr_draws_close_and_stop_for_one_visible_session():
+    """After a long trading gap, both single-point traces remain visible."""
+    synthetic = _volatility_bundle([10] * 20)
+    history = synthetic["prices"]["SYNTH"]
+    last = history.index[-1]
+    synthetic["prices"]["SYNTH"] = history.rename(index={last: last + pd.DateOffset(years=1)})
+    panel, = build(35, synthetic, months=6).panels
+    assert len(panel.data) == 1
+    assert [trace.mode for trace in panel.figure.data] == ["markers", "markers"]
+
+
+@pytest.mark.parametrize("high", [None, np.inf, np.nan, 0, 8, 9.5])
 def test_atr_rejects_missing_or_invalid_daily_ranges(high):
     """An incomplete or impossible range cannot produce a stop from partial data."""
     synthetic = _volatility_bundle([10] * 20)
