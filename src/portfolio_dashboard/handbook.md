@@ -420,7 +420,7 @@ Die Verluste V̄ folgen derselben Regel mit max(−Δ, 0). Ohne Verluste ist der
 
 **Umsetzung.** `rsi` ([technicals.py](technicals.py#rsi)), die Einordnung `rsi_label` ([technicals.py](technicals.py#TechnicalSignals.rsi_label)), die Anzeige `format_rsi` ([treemap.py](treemap.py#format_rsi)).
 
-Das Diagramm unter Technik › Momentum zeigt den RSI über die Zeit mit Marken bei 30 und 70. `rsi_series` ([exploration/calculations.py](exploration/calculations.py#rsi_series)) rechnet dieselbe Wilder-Glättung für jede Sitzung der gesamten Historie und schneidet erst danach auf den Zeitraum zu; der letzte Wert gleicht `rsi` bis auf die Rundung ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_rsi_series_last_value_matches_technicals_rsi)).
+Das Diagramm unter Technik › Momentum zeigt den RSI über die Zeit mit Marken bei 30 und 70. `rsi_series` ([exploration/calculations.py](exploration/calculations.py#rsi_series)) rechnet dieselbe Wilder-Glättung für jede Sitzung der gesamten Historie und schneidet erst danach auf den Zeitraum zu; Diagramm und Tabelle runden denselben Dezimalwert wie die Signalkarte auf zwei Nachkommastellen ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_rsi_series_last_value_matches_technicals_rsi)).
 
 <a id="kreuzungen"></a>
 ### 4.7 Golden Cross und Death Cross

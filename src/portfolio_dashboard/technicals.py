@@ -9,7 +9,7 @@ The daily SMA200 status uses completed regular sessions from the given history
 and calendar. Missing values carry a stable reason code.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -798,19 +798,53 @@ def experimental_bottom_candidate(
     )
 
 
-def rsi(closes: Sequence[Decimal], period: int = RSI_PERIOD) -> Decimal | None:
-    """Wilder RSI: simple mean of the first ``period`` changes, then smoothing."""
+def _wilder_averages(closes: Sequence[Decimal], period: int) -> Iterator[tuple[Decimal, Decimal]]:
+    """Smooth gains and losses starting with their simple means.
+
+    :param closes: split-adjusted closing prices, oldest first
+    :param period: number of changes in the seed
+    :yield: average gain and loss for each session with enough history
+    """
     if len(closes) < period + 1:
-        return None
+        return
     changes = [b - a for a, b in zip(closes, closes[1:])]
     gain = sum((max(c, Decimal(0)) for c in changes[:period]), Decimal(0)) / period
     loss = sum((max(-c, Decimal(0)) for c in changes[:period]), Decimal(0)) / period
+    yield gain, loss
     for change in changes[period:]:
         gain = (gain * (period - 1) + max(change, Decimal(0))) / period
         loss = (loss * (period - 1) + max(-change, Decimal(0))) / period
+        yield gain, loss
+
+
+def _rsi_value(gain: Decimal, loss: Decimal) -> Decimal:
+    """Return Wilder's RSI for one session.
+
+    :param gain: smoothed gain
+    :param loss: smoothed loss
+    :return: RSI between zero and one hundred
+    """
     if loss == 0:
         return Decimal(50) if gain == 0 else Decimal(100)
     return 100 - 100 / (1 + gain / loss)
+
+
+def rsi_history(closes: Sequence[Decimal], period: int = RSI_PERIOD) -> Iterator[Decimal]:
+    """Return the RSI values starting with close number ``period + 1``.
+
+    :param closes: split-adjusted closing prices, oldest first
+    :param period: smoothing period in sessions
+    :return: iterator over RSI values in chronological order
+    """
+    return (_rsi_value(gain, loss) for gain, loss in _wilder_averages(closes, period))
+
+
+def rsi(closes: Sequence[Decimal], period: int = RSI_PERIOD) -> Decimal | None:
+    """Wilder RSI: simple mean of the first ``period`` changes, then smoothing."""
+    last = None
+    for last in _wilder_averages(closes, period):
+        pass
+    return _rsi_value(*last) if last is not None else None
 
 
 def _cluster(prices: Sequence[Decimal]) -> list[list[int]]:

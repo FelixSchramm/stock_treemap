@@ -25,7 +25,6 @@ from portfolio_dashboard.technicals import (
     RSI_PERIOD,
     CrossSignal,
     TechnicalSignals,
-    rsi,
     technical_signals,
 )
 from portfolio_dashboard.treemap import (
@@ -37,7 +36,6 @@ from portfolio_dashboard.treemap import (
 )
 
 from .calculations import (
-    decimal_closes,
     dividend_yield,
     drawdown,
     equity_value,
@@ -388,17 +386,18 @@ def _num(value: float, places: int = 2) -> str:
     return _german(Decimal(str(float(value))), places)
 
 
-def _trading_closes(bundle: dict, label: str) -> tuple[pd.Series, tuple[Decimal, ...]]:
+def _trading_closes(bundle: dict, label: str) -> pd.Series:
     """Return the cleaned split-adjusted close of the selected listing.
 
     :param bundle: analysis bundle of the selected company
     :param label: German name of the indicator for the error text
-    :return: ``(clean_series, decimal_values)`` as in ``decimal_closes``
+    :return: finite, positive closes in chronological order
     """
-    clean, decimals = decimal_closes(bundle["prices"][bundle["symbol"]]["Close"])
-    if not decimals or decimals[-1] <= 0:
-        raise AnalysisUnavailable(f"Keine gültigen Schlusskurse für {label}.")
-    return clean, decimals
+    close = bundle["prices"][bundle["symbol"]]["Close"].dropna().sort_index()
+    clean = close[np.isfinite(close.astype(float))]
+    if clean.empty or (clean <= 0).any():
+        raise AnalysisUnavailable(f"n. v. – gültige positive Schlusskurse für {label} fehlen.")
+    return clean
 
 
 def _build_rsi(analysis: Analysis, bundle: dict, months: int) -> None:
@@ -409,13 +408,14 @@ def _build_rsi(analysis: Analysis, bundle: dict, months: int) -> None:
     :param months: visible window in months from the control bar
     :return: None
     """
-    clean, decimals = _trading_closes(bundle, "den RSI")
-    if len(decimals) <= RSI_PERIOD:
+    clean = _trading_closes(bundle, "den RSI")
+    if len(clean) <= RSI_PERIOD:
         raise AnalysisUnavailable(
             f"n. v. – der RSI ({RSI_PERIOD}) braucht mindestens {RSI_PERIOD + 1} "
-            f"Schlusskurse, geladen sind {len(decimals)}."
+            f"Schlusskurse, geladen sind {len(clean)}."
         )
-    full = rsi_series(clean)
+    exact = rsi_series(clean)
+    full = exact.map(lambda value: float(round(value, 2)), na_action="ignore")
     window = full.loc[full.index[-1] - pd.DateOffset(months=months) :].rename("RSI (14)")
     window.index.name = "Datum"
     oversold, overbought = float(RSI_OVERSOLD), float(RSI_OVERBOUGHT)
@@ -441,7 +441,7 @@ def _build_rsi(analysis: Analysis, bundle: dict, months: int) -> None:
         go.Scatter(
             x=window.index,
             y=window,
-            mode="lines",
+            mode="markers" if window.count() == 1 else "lines",
             name="RSI (14)",
             line=dict(color=COLORS[1], width=2),
             connectgaps=False,
@@ -454,7 +454,7 @@ def _build_rsi(analysis: Analysis, bundle: dict, months: int) -> None:
         Panel(f"{bundle['name']} · RSI (14)", window.to_frame(), fig, "RSI")
     )
     analysis.takeaway = (
-        f"RSI (14) zuletzt {format_rsi(rsi(decimals))} am {window.index[-1]:%d.%m.%Y}; "
+        f"RSI (14) zuletzt {format_rsi(exact.iloc[-1])} am {window.index[-1]:%d.%m.%Y}; "
         f"Marken bei {RSI_OVERSOLD} und {RSI_OVERBOUGHT}."
     )
     analysis.note = (
@@ -477,7 +477,7 @@ def _build_macd(
     :param months: visible window in months from the control bar
     :return: None
     """
-    clean, _ = _trading_closes(bundle, "den MACD")
+    clean = _trading_closes(bundle, "den MACD")
     if len(clean) < 2:
         raise AnalysisUnavailable("n. v. – der MACD braucht mindestens zwei Schlusskurse.")
     full, up_dates, down_dates = macd_frame(clean)
@@ -487,7 +487,11 @@ def _build_macd(
     suffix = f" {unit}" if unit else ""
 
     def hover(name: str) -> str:
-        """Return the hover template of one MACD series."""
+        """Format the hover template of one MACD series.
+
+        :param name: series label
+        :return: Plotly hover template in the listing currency
+        """
         return f"%{{x|%d.%m.%Y}}<br>{name}: %{{y:,.3f}}{suffix}<extra></extra>"
 
     fig = go.Figure()
@@ -579,22 +583,23 @@ def _build_relative_strength(
         )
     pair = prices(bundle, (symbol, benchmark), currency, total).dropna()
     if len(pair) < 2:
-        raise AnalysisUnavailable("Keine gemeinsamen Handelstage mit dem Benchmark.")
+        raise AnalysisUnavailable("n. v. – weniger als zwei gemeinsame Handelstage mit dem Benchmark.")
     frame = relative_strength(pair[symbol], pair[benchmark], months)
     if len(frame) < 2:
-        raise AnalysisUnavailable("Zu wenige Kurse im Vergleichszeitraum.")
+        raise AnalysisUnavailable("n. v. – weniger als zwei gemeinsame Handelstage im Vergleichszeitraum.")
     frame.index.name = "Datum"
     start, end = frame.index[0], frame.index[-1]
     fig = go.Figure()
     fig.add_hline(y=100, line=dict(color=DARK["ink_secondary"], width=1, dash="dot"))
     for col, color, width in (("Relative Stärke", COLORS[1], 2), ("SMA50", COLORS[6], 1.5)):
-        if frame[col].dropna().empty:
+        count = frame[col].count()
+        if count == 0:
             continue
         fig.add_trace(
             go.Scatter(
                 x=frame.index,
                 y=frame[col],
-                mode="lines",
+                mode="markers" if count == 1 else "lines",
                 name=col,
                 line=dict(color=color, width=width),
                 connectgaps=False,
@@ -643,8 +648,8 @@ def build(number, bundle, currency="EUR", total=True, months=12):
     money = report_currency if number in business_topics else quote_currency
     if number == 11:
         money = "USD"  # Reactions are explicitly compared in USD against SPY.
-    if number == 33:
-        money = None  # The control bar's currency, not the listing's, names the unit.
+    if number in (31, 32, 33):
+        money = None  # Momentum panels already carry their final names and units.
     if number == 28:
         raise AnalysisUnavailable(
             "Noch nicht angebunden – Segmentumsätze und Segmentergebnisse brauchen eine Geschäftsberichtsquelle; Yahoo stellt keine einheitliche Segmenttabelle bereit."

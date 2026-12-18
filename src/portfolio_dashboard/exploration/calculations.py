@@ -18,6 +18,7 @@ from portfolio_dashboard.technicals import (
     CrossSignal,
     ResistanceZone,
     SupportZone,
+    rsi_history,
 )
 
 MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
@@ -270,21 +271,10 @@ def rsi_series(close: pd.Series, period: int = RSI_PERIOD) -> pd.Series:
     :param period: smoothing length in sessions
     :return: RSI between 0 and 100, indexed like ``close``
     """
-    if len(close) <= period:
-        return pd.Series(np.nan, index=close.index)
-    change = close.diff()
-
-    def wilder(moves: pd.Series) -> pd.Series:
-        """Smooth gains or losses; the seed replaces the first slot so ewm starts like Wilder."""
-        smoothed = moves.iloc[period:].copy()
-        smoothed.iloc[0] = moves.iloc[1 : period + 1].mean()
-        return smoothed.ewm(alpha=1 / period, adjust=False).mean()
-
-    gain, loss = wilder(change.clip(lower=0)), wilder((-change).clip(lower=0))
-    rsi = 100 - 100 / (1 + gain / loss)
-    # Without losses the ratio is undefined: 100 with gains, 50 for a flat series.
-    no_loss = pd.Series(np.where(gain.eq(0), 50.0, 100.0), index=gain.index)
-    return rsi.where(loss.ne(0), no_loss).reindex(close.index)
+    clean, decimals = decimal_closes(close)
+    return pd.Series(
+        list(rsi_history(decimals, period)), index=clean.index[period:], dtype=object
+    ).reindex(close.index)
 
 
 def macd_frame(
@@ -343,10 +333,10 @@ def relative_strength(
     ratio = (stock / benchmark).replace([np.inf, -np.inf], np.nan).dropna().sort_index()
     average = ratio.rolling(span).mean()
     window = ratio.loc[ratio.index[-1] - pd.DateOffset(months=months) :]
-    factor = 100 / window.iloc[0]
+    start = window.iloc[0]
     return pd.DataFrame(
         {
-            "Relative Stärke": window * factor,
-            f"SMA{span}": average.loc[window.index] * factor,
+            "Relative Stärke": window / start * 100,
+            f"SMA{span}": average.loc[window.index] / start * 100,
         }
     )

@@ -104,8 +104,8 @@ def test_rsi_series_matches_wilders_reference_values():
     """Seed = simple mean of the first 14 changes; no value before the 15th close."""
     result = calc.rsi_series(_days(WILDER_CLOSES))
     assert result.iloc[:14].isna().all()
-    assert round(result.iloc[14], 2) == 70.46
-    assert round(result.iloc[19], 2) == 57.92
+    assert round(result.iloc[14], 2) == Decimal("70.46")
+    assert round(result.iloc[19], 2) == Decimal("57.92")
 
 
 def test_rsi_series_last_value_matches_technicals_rsi():
@@ -115,7 +115,7 @@ def test_rsi_series_last_value_matches_technicals_rsi():
     for size in (15, 16, 60, 400):
         part = close.iloc[:size]
         exact = rsi([Decimal(str(value)) for value in part])
-        assert round(calc.rsi_series(part).iloc[-1], 2) == round(float(exact), 2)
+        assert calc.rsi_series(part).iloc[-1] == exact
 
 
 def test_rsi_series_without_losses_flat_or_short_history():

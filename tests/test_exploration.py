@@ -609,7 +609,8 @@ def test_rsi_theme_draws_bands_at_30_and_70_and_needs_15_closes():
     assert list(fig.layout.yaxis.range) == [0, 100]
     with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*mindestens 15 Schlusskurse"):
         build(31, _trend_bundle(np.linspace(100.0, 110.0, 14)), months=12)
-    assert build(31, _trend_bundle(np.linspace(100.0, 110.0, 15)), months=12).panels
+    first = build(31, _trend_bundle(np.linspace(100.0, 110.0, 15)), months=12)
+    assert first.panels[0].figure.data[0].mode == "markers"
 
 
 def test_macd_theme_marks_crossings_where_the_histogram_changes_sign():
@@ -734,6 +735,7 @@ def test_technik_momentum_shows_n_v_for_rs_only_when_the_benchmark_is_missing(mo
     monkeypatch.setenv("PORTFOLIO_MODE", "demo")
 
     def without_spy(*args):
+        """Omit the total-return benchmark from the demo snapshot."""
         stripped = demo_bundle(*args)
         del stripped["prices"]["SPY"]
         return stripped
@@ -746,3 +748,49 @@ def test_technik_momentum_shows_n_v_for_rs_only_when_the_benchmark_is_missing(mo
     assert len(app.warning) == 1
     assert app.warning[0].value.startswith("n. v.") and "SPY" in app.warning[0].value
     assert len(app.get("plotly_chart")) >= 2
+
+
+def test_rsi_chart_rounds_ties_like_the_signal_card():
+    """The Wilder seed is near 0.725, where binary arithmetic rounds differently."""
+    closes = [100.0, 100.29] + [60.58] * 13
+    analysis = build(31, _trend_bundle(closes))
+    assert "0,72" in analysis.takeaway
+    assert analysis.panels[0].figure.data[0].y[-1] == pytest.approx(0.72)
+    assert analysis.panels[0].data.iloc[-1, 0] == pytest.approx(0.72)
+
+
+@pytest.mark.parametrize("topic", [31, 32])
+def test_momentum_rejects_nonpositive_close_inside_history(topic):
+    """An invalid historical close would fabricate momentum on the next session."""
+    with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*Schlusskurse"):
+        build(topic, _trend_bundle([100] * 14 + [0, 100]))
+
+
+@pytest.mark.parametrize("offset", [2, 1000])
+def test_relative_strength_needs_two_common_sessions_in_window(offset):
+    """Disjoint histories and isolated recent sessions both explain missing RS."""
+    synthetic = _benchmark_bundle([100, 110], [100, 120])
+    bench = synthetic["prices"]["SPY"]
+    if offset == 2:
+        bench.index = bench.index + pd.Timedelta(days=offset)
+    else:
+        dates = [bench.index[0], bench.index[1] + pd.Timedelta(days=offset)]
+        bench.index = synthetic["prices"]["SYNTH"].index = dates
+    with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*gemeinsame Handelstage"):
+        build(33, synthetic, "USD", True, 6)
+
+
+def test_first_rs_average_is_visible_and_window_starts_at_100():
+    """The fiftieth common session has a single drawable SMA point."""
+    bundle = _benchmark_bundle([25] * 50, [11] * 50)
+    panel = build(33, bundle, "USD", True, 6).panels[0]
+    assert panel.data.iloc[0, 0] == 100
+    assert panel.figure.data[1].mode == "markers"
+
+
+@pytest.mark.parametrize("topic", [31, 32])
+def test_momentum_preserves_company_name(topic):
+    """The listing currency must not replace letters within the company name."""
+    bundle = _trend_bundle(_sine_closes(), currency="EUR")
+    bundle["name"] = "USD Synthetik"
+    assert bundle["name"] in build(topic, bundle).panels[0].title
