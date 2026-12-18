@@ -1,8 +1,10 @@
 """Start page before login: Login top right, market clock, breadth, treemap, sparklines, tiles.
 
-A click on a world-index tile opens its companies (fixed members, see
-``index_members``); the URL parameter ``index`` keeps that view, and a back
-button returns to the overview.
+A click on a world-index tile, or the selectbox "Index öffnen", opens its
+companies (fixed members, see ``index_members``) with the index level and its
+one-year curve on top; the URL parameter ``index`` keeps that view, a selectbox
+in the detail switches to another index, and a back button returns to the
+overview.
 
 Public market data only: nothing here reads secrets, the Sheet or depot loaders.
 Quotes are shared by all visitors for ``CACHE_SECONDS``, so the number of
@@ -58,6 +60,8 @@ GROUP_KEY = "start.group"
 PERIOD_KEY = "start.period"
 TREEMAP_KEY = "start.treemap"
 INDEX_PARAM = "index"
+OPEN_INDEX_KEY = "start.open_index"
+PICK_INDEX_KEY = "start.pick_index"
 _INDEX_BY_SYMBOL = {item.symbol: item.name for item in market_overview.WORLD_INDICES}
 _INDEX_BY_NAME = {item.name: item for item in market_overview.WORLD_INDICES}
 NOT_AVAILABLE_TEXT = "Marktdaten sind zurzeit nicht verfügbar. Später erneut versuchen."
@@ -423,16 +427,57 @@ def _open_index() -> None:
         st.toast(f"Für {name} sind keine Einzelwerte hinterlegt.")
 
 
+def _pick_index(key: str) -> None:
+    """Selectbox change: open the chosen index like a tile click; a cleared box does nothing."""
+    name = st.session_state[key]
+    if name in index_members.members():
+        st.query_params[INDEX_PARAM] = name
+
+
 def _close_index() -> None:
     st.query_params.pop(INDEX_PARAM, None)
 
 
+def render_index_level(name: str, period: str) -> None:
+    """Index level, its own change and a one-year curve; same cache as the start page.
+
+    Public market data only (``market_overview.WORLD_INDICES``); an index without a
+    checked symbol or without data shows nothing rather than a guessed value.
+
+    :param name: world-index name.
+    :param period: ``Heute``, ``Woche``, ``Monat`` or ``Jahr``; the change shown.
+    """
+    try:
+        _, quotes = cached_quotes("Weltindizes")
+    except Exception:
+        return
+    quote = next((q for q in quotes if q.item.name == name), None)
+    if quote is None or quote.price is None:
+        return
+    change = quote.percent(period)
+    st.metric(
+        f"{name} · Indexstand",
+        f"{_german(quote.price, 2)} Pkt.",
+        format_percent(change) if change is not None else None,
+        delta_description=period if change is not None else None,
+        chart_data=[float(close) for _, close in quote.closes] or None,
+        chart_type="area",
+        help=f"Yahoo Finance ({quote.item.symbol}); Kurve: Tagesschlusskurse eines Jahres.",
+    )
+
+
 def _render_index(name: str, now: datetime) -> None:
-    """Companies of one world index: breadcrumb, back button, KPIs, treemap, table."""
+    """Companies of one world index: breadcrumb, back button, picker, level, KPIs, treemap, table."""
     back, path = st.columns((1, 3), vertical_alignment="center")
     back.button("← Zurück zur Übersicht", key="start.back", on_click=_close_index)
     path.caption(f"Märkte im Überblick › Weltindizes › {name}")
-    period = st.segmented_control("Zeitraum", PERIODS, default="Heute", key=PERIOD_KEY) or "Heute"
+    picker, periods = st.columns((1, 2))
+    # The URL decides: a browser step back must not leave the box on the old index.
+    st.session_state[PICK_INDEX_KEY] = name
+    picker.selectbox("Index", tuple(index_members.members()), key=PICK_INDEX_KEY,
+                     on_change=_pick_index, args=(PICK_INDEX_KEY,))
+    with periods:
+        period = st.segmented_control("Zeitraum", PERIODS, default="Heute", key=PERIOD_KEY) or "Heute"
     try:
         with st.spinner(f"{name}: Unternehmen, Kurse und Marktkapitalisierungen werden geladen …"):
             bundle = cached_index(name, now)
@@ -449,6 +494,7 @@ def _render_index(name: str, now: datetime) -> None:
                "Kurse und Marktkapitalisierung: Yahoo Finance · "
                f"Stand: {bundle.fetched_at:%d.%m.%Y, %H:%M} UTC; während der Handelszeit bis zu "
                "15 Minuten, sonst bis zur nächsten Sitzung zwischengespeichert.")
+    render_index_level(name, period)
     indices_view.render_bundle(bundle, period)
 
 
@@ -502,6 +548,8 @@ def render_markets(*, load: Callable | None = None, clock: Callable[[], datetime
                + ("Branchen über Sektor-ETFs (Select Sector SPDR bzw. iShares STOXX Europe 600) als Näherung."
                   if group != "Weltindizes" else "Indexstände in Punkten, ohne Währungsumrechnung. "
                   f"Klick auf {', '.join(index_members.members())} zeigt die einzelnen Unternehmen."))
+    st.selectbox("Index öffnen", tuple(index_members.members()), index=None, placeholder="Index wählen",
+                 key=OPEN_INDEX_KEY, on_change=_pick_index, args=(OPEN_INDEX_KEY,))
     st.divider()
     _render_sparklines(world)
     if assets:
