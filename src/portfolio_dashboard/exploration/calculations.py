@@ -167,6 +167,53 @@ def implied_growth(fcf, market_cap, discount, terminal=0.025, years=10):
     return brentq(residual, -0.5, 1.0)
 
 
+def implied_target_fcf(
+    base_fcf,
+    market_cap,
+    discount,
+    terminal=0.025,
+    ramp_years=3,
+    growth_after=0.05,
+    years=10,
+):
+    """Solve the cash flow F in year ``ramp_years`` that the market price implies.
+
+    The path rises linearly from ``base_fcf`` (year 0, may be negative) to F in
+    year ``ramp_years``, then grows by ``growth_after`` per year until ``years``,
+    with perpetual growth ``terminal`` after that.
+
+    :param base_fcf: latest annual cash flow, also zero or negative
+    :param market_cap: current equity market value, positive
+    :param discount: equity required return, greater than terminal growth
+    :param terminal: perpetual growth after the explicit horizon
+    :param ramp_years: year in which the path reaches F, 1..years
+    :param growth_after: annual growth from the ramp end until ``years``
+    :param years: explicit forecast years
+    :return: F, or NaN when no F in [0, market_cap] matches the market value
+    """
+    if (
+        discount <= terminal
+        or not 1 <= ramp_years <= years
+        or growth_after <= -1
+        or market_cap <= 0
+    ):
+        raise ValueError("Invalid DCF assumptions")
+    t = np.arange(1, years + 1)
+    factors = 1 / (1 + discount) ** t
+
+    def residual(target):
+        """Return the modeled equity value for target cash flow F minus the market value."""
+        ramp = base_fcf + (target - base_fcf) * t[:ramp_years] / ramp_years
+        after = target * (1 + growth_after) ** (t[ramp_years:] - ramp_years)
+        flows = np.concatenate([ramp, after])
+        tail = flows[-1] * (1 + terminal) / (discount - terminal)
+        return (flows * factors).sum() + tail * factors[-1] - market_cap
+
+    if residual(0.0) * residual(market_cap) > 0:
+        return np.nan
+    return brentq(residual, 0.0, market_cap)
+
+
 @dataclass(frozen=True, slots=True)
 class SmaCross:
     """One SMA50/SMA200 crossing point on the daily close series."""

@@ -760,7 +760,7 @@ Fundamental zeigt Geschäftszahlen, Kapitalqualität, Bewertungsmultiplikatoren 
 | Kapital & Bilanz | 14 | Dividende und Deckung | Ausschüttung am Ex-Tag; Rendite der letzten 12 Monate; Ausschüttungsquote vom Gewinn und vom FCF | [exploration/calculations.py](exploration/calculations.py#dividend_yield) |
 | Bewertung | 26 | Bewertungsmultiplikatoren | Trailing P/E, Forward P/E und EV/EBITDA des Anbieters, Verlauf und aktueller Wert | [exploration/charts.py](exploration/charts.py#build) |
 | Bewertung | 12 | Historisches KGV | Kurs geteilt durch die Summe der vier zuletzt veröffentlichten Quartals-EPS, Median als Linie | [exploration/charts.py](exploration/charts.py#pe_series) |
-| Bewertung | 27 | Reverse DCF | FCF-Wachstum, das den aktuellen Börsenwert erklärt | [exploration/calculations.py](exploration/calculations.py#implied_growth) |
+| Bewertung | 27 | Reverse DCF | FCF-Wachstum, das den aktuellen Börsenwert erklärt; bei FCF ≤ 0 der implizierte FCF in Jahr 3 | [exploration/calculations.py](exploration/calculations.py#implied_growth) |
 | Meldungen | 39 | Meldungen (SEC) | SEC-Einreichungen am Abrufdatum und bis zu 365 Tage davor, höchstens 50, neueste zuerst | [edgar.py](edgar.py#filing_events) |
 | Innerer Wert | – | Bewertungsübersicht, Detail- und Annahmenansicht | FCFF-DCF, Szenarien, Sicherheitsabschlag und Kursvergleich | [Kapitel 5](#fundamentale-bewertung) |
 
