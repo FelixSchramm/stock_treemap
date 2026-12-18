@@ -1,7 +1,7 @@
 # Analyse: Financial Pipeline in Streamlit
 
 Die Ansichten **Technik**, **Fundamental** und **Sentiment** stehen zwischen **Watchlist**
-und **Innerer Wert**. Sie gliedern die 29 Themen der Financial-Pipeline-V4 nach Methode und zeigen sie als
+und **Innerer Wert**. Sie gliedern die 29 Themen der Financial-Pipeline-V4 und die eigenen Technik-Themen ab Nr. 30 nach Methode und zeigen sie als
 Plotly-Charts mit interaktiven Tabellen und CSV-Downloads. Die Originalskripte, PNGs und die eingefrorene
 Baseline im Pipeline-Repository bleiben unverändert.
 
@@ -92,8 +92,9 @@ mehrere Grafiken gleichzeitig:
    (6 Monate, 1, 3 oder 5 Jahre) sind bei allen Bereichen mit Themenkarten sichtbar;
    ein Segment lässt sich nicht abwählen. Der Bereich **Signale** zeigt keine Themen
    und blendet Währung, Renditebasis und Zeitraum aus; ihre Werte bleiben erhalten. Währung, Renditebasis und Zeitraum gelten für Kurs- und
-   Marktvergleiche. Ausnahmen: „Trend und Unterstützungen“ zeigt den
-   splitbereinigten Schlusskurs in Handelswährung (der Zeitraum gilt), „Kurs in
+   Marktvergleiche. Ausnahmen: „Trend und Unterstützungen“, „RSI (14)“ und „MACD
+   (12/26/9)“ rechnen mit dem splitbereinigten Schlusskurs in Handelswährung (der
+   Zeitraum gilt), „Kurs in
    Euro“ und „Kurs und Quartalsergebnisse“
    zeigen stets den splitbereinigten, nicht dividendenbereinigten Kurs in EUR (der
    Zeitraum gilt), „Kerzen und Volumen“ 60 Handelstage in Handelswährung,
@@ -112,12 +113,13 @@ mehrere Grafiken gleichzeitig:
 
 Alle drei Ansichten teilen sich Unternehmen, Vergleichswerte, Währung, Renditebasis
 und Zeitraum. Jede merkt sich ihren zuletzt geöffneten Bereich, auch beim Wechsel ins
-Handbuch. Die Nummern entsprechen den Themen der Financial-Pipeline-V4.
+Handbuch. Die Nummern 1 bis 29 entsprechen den Themen der Financial-Pipeline-V4, ab 30 sind es eigene Technik-Themen.
 
 | Ansicht | Bereich | Themen |
 | --- | --- | --- |
 | Technik | Signale | keine (Signalkarte) |
 | Technik | Trend & Marken | 30 |
+| Technik | Momentum | 31, 32, 33 |
 | Technik | Volumen | 4 |
 | Technik | Rendite & Risiko | 1, 5, 6, 7, 8, 13 |
 | Fundamental | Geschäft | 10, 9, 3, 29, 22, 28 |
@@ -163,6 +165,30 @@ nächsten Widerstand in einem Satz zusammen; bei weniger als 200 Handelstagen
 entfällt die SMA200-Linie und die Karte nennt „SMA200 n. v. – weniger als 200
 Handelstage“. Das ⓘ der Karte verweist auf die Handbuchabschnitte 4.1, 4.5, 4.9
 und 4.7.
+
+**Momentum** zeigt drei Themen, die Stärke und Richtung der Kursbewegung über die Zeit
+statt nur als letzten Wert darstellen:
+
+- **31 „RSI (14)“:** der Wilder-RSI als Linie im gewählten Zeitraum mit Marken bei 30
+  (überverkauft) und 70 (überkauft). Die Glättung läuft über die gesamte geladene
+  Historie und ist erst danach auf den Zeitraum zugeschnitten
+  (`exploration/calculations.py:rsi_series`); der letzte Wert entspricht auf zwei
+  Nachkommastellen dem RSI der Signalkarte (`technicals.rsi`). Das ⓘ führt zu 4.6.
+- **32 „MACD (12/26/9)“:** MACD (EMA12 − EMA26), Signallinie (EMA9 des MACD) und
+  Histogramm; die EMAs starten beim ersten Schlusskurs der Historie
+  (`calculations.macd_frame`). Marker zeigen, wo der MACD die Signallinie nach oben
+  oder unten kreuzt; die erste Sitzung zählt nie als Kreuzung. Das ⓘ führt zu 4.10.
+- **33 „Relative Stärke zum S&P 500“:** RS = 100 · (P_t / P_0) / (B_t / B_0) mit dem
+  ersten gemeinsamen Handelstag des Zeitraums als Start, dazu ihr SMA50. RS und SMA50
+  werden über die gesamte gemeinsame Historie berechnet und mit demselben Faktor auf
+  Start = 100 umgerechnet (`calculations.relative_strength`). Benchmark ist SPY bei der
+  Renditebasis „Gesamtrendite-Näherung“ und ^GSPC bei „Kursrendite“, umgerechnet wie
+  Thema 13 mit der gewählten Währung (`data.prices`). Fehlt die Benchmark im Snapshot,
+  zeigt nur diese Karte „n. v.“ mit Grund; RSI und MACD bleiben sichtbar. Bei weniger
+  als 50 gemeinsamen Handelstagen entfällt der SMA50. Das ⓘ führt zu 4.11.
+
+Nur die Relative Stärke folgt der Währungs- und der Renditeauswahl; RSI und MACD
+rechnen in Handelswährung. Keines der drei Themen ist eine Anlageempfehlung.
 
 Die Themen erscheinen in der jeweiligen Ansicht genau einmal. Der Bereich ist ein Segment-Schalter
 wie auf der Startseite und kein `st.tabs`: so berechnet ein Rerun nur die Themen
@@ -228,7 +254,7 @@ uv run --locked pytest
 uv run --locked ruff check .
 ```
 
-Tests prüfen die 29 Themen einschließlich ausdrücklich nicht angebundener
+Tests prüfen alle Themen einschließlich ausdrücklich nicht angebundener
 Analysen, Navigation, Rückkehr zum Depot, FX-Richtung/Alter, TTM-Lücken, ROIC,
 Ausschüttungsperioden, KGV-Verfügbarkeit, DCF-Inversion und Quote-Filter.
 Zusätzliche Tests prüfen Sheet-Mappings, Zusammenführung von Depot und Watchlist,

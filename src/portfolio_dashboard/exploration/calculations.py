@@ -10,6 +10,7 @@ import pandas as pd
 from scipy.optimize import brentq
 
 from portfolio_dashboard.technicals import (
+    RSI_PERIOD,
     SMA_LONG,
     SMA_MEDIUM,
     SMA_SHORT,
@@ -17,7 +18,11 @@ from portfolio_dashboard.technicals import (
     CrossSignal,
     ResistanceZone,
     SupportZone,
+    rsi_history,
 )
+
+MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
+RS_SMA = 50
 
 
 def drawdown(series):
@@ -253,3 +258,85 @@ def support_band_bounds(zone: SupportZone | ResistanceZone) -> tuple[float, floa
     low = min(low, zone.price * (1 - half))
     high = max(high, zone.price * (1 + half))
     return float(low), float(high)
+
+
+def rsi_series(close: pd.Series, period: int = RSI_PERIOD) -> pd.Series:
+    """Compute the Wilder RSI for every session of a close series.
+
+    Same rule as ``technicals.rsi``: the first average is the simple mean of the
+    first ``period`` changes, afterwards ``(period - 1) / period`` smoothing. The
+    first value sits on close ``period + 1``; earlier sessions stay NaN.
+
+    :param close: chronological, gap-free split-adjusted closes
+    :param period: smoothing length in sessions
+    :return: RSI between 0 and 100, indexed like ``close``
+    """
+    clean, decimals = decimal_closes(close)
+    return pd.Series(
+        list(rsi_history(decimals, period)), index=clean.index[period:], dtype=object
+    ).reindex(close.index)
+
+
+def macd_frame(
+    close: pd.Series,
+) -> tuple[pd.DataFrame, pd.DatetimeIndex, pd.DatetimeIndex]:
+    """Compute EMA12, EMA26, MACD, signal line, histogram and signal crossings.
+
+    EMAs use ``ewm(span=n, adjust=False)`` from the first close. A crossing is a
+    sign change of the histogram (``MACD - Signal``) with the same tie rule as the
+    SMA crosses. The histogram of the first close is 0 by construction and no
+    observation, so the first two sessions never count as a crossing.
+
+    :param close: chronological split-adjusted closes
+    :return: ``(frame, up_dates, down_dates)``; ``frame`` has the columns ``EMA12``,
+        ``EMA26``, ``MACD``, ``Signal``, ``Histogramm``; the dates mark where MACD
+        crosses the signal line upwards or downwards
+    """
+    fast = close.ewm(span=MACD_FAST, adjust=False).mean()
+    slow = close.ewm(span=MACD_SLOW, adjust=False).mean()
+    macd = fast - slow
+    signal = macd.ewm(span=MACD_SIGNAL, adjust=False).mean()
+    histogram = macd - signal
+    frame = pd.DataFrame(
+        {
+            "EMA12": fast,
+            "EMA26": slow,
+            "MACD": macd,
+            "Signal": signal,
+            "Histogramm": histogram,
+        }
+    )
+    previous = histogram.shift()
+    previous.iloc[:2] = np.nan
+    up = (previous <= 0) & (histogram > 0)
+    down = (previous >= 0) & (histogram < 0)
+    return frame, close.index[up], close.index[down]
+
+
+def relative_strength(
+    stock: pd.Series, benchmark: pd.Series, months: int, span: int = RS_SMA
+) -> pd.DataFrame:
+    """Compute the relative strength of a stock to a benchmark over a window.
+
+    ``RS_t = 100 * (P_t / P_0) / (B_t / B_0)`` where day 0 is the first common
+    trading day of the window. The ratio and its simple average are computed on
+    the full common history and rebased with the same factor, so the average is
+    already defined on the first window day.
+
+    :param stock: chronological stock prices in the same currency as ``benchmark``
+    :param benchmark: chronological benchmark prices; at least one common day
+    :param months: window length in months, ending on the last common day
+    :param span: window length of the simple average in common trading days
+    :return: frame ``Relative Stärke`` and ``SMA50`` (NaN until ``span`` days exist)
+        for the window; ``Relative Stärke`` starts at 100
+    """
+    ratio = (stock / benchmark).replace([np.inf, -np.inf], np.nan).dropna().sort_index()
+    average = ratio.rolling(span).mean()
+    window = ratio.loc[ratio.index[-1] - pd.DateOffset(months=months) :]
+    start = window.iloc[0]
+    return pd.DataFrame(
+        {
+            "Relative Stärke": window / start * 100,
+            f"SMA{span}": average.loc[window.index] / start * 100,
+        }
+    )

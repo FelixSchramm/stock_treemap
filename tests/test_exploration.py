@@ -38,8 +38,8 @@ from portfolio_dashboard.exploration.view import (
     RETURN_KEY,
     TECHNIK_AREA,
 )
-from portfolio_dashboard.technicals import technical_signals
-from portfolio_dashboard.treemap import format_price
+from portfolio_dashboard.technicals import rsi, technical_signals
+from portfolio_dashboard.treemap import format_price, format_rsi
 from portfolio_dashboard.ui import AREA_KEY, AREA_RADIO_KEY
 
 
@@ -135,11 +135,12 @@ def test_missing_optional_resource_does_not_affect_other_topics(bundle):
 def test_groups_cover_every_topic_exactly_once():
     topics = [topic for groups in TAB_GROUPS.values() for group in groups.values() for topic in group]
     assert sorted(topics) == sorted(TITLES)
-    assert len(TITLES) == 30
-    assert set(range(1, 31)) <= set(topics)
-    assert list(TAB_GROUPS["Technik"])[:2] == [SIGNAL_AREA, "Trend & Marken"]
+    assert len(TITLES) == 33
+    assert set(range(1, 34)) <= set(topics)
+    assert list(TAB_GROUPS["Technik"])[:3] == [SIGNAL_AREA, "Trend & Marken", "Momentum"]
     assert TAB_GROUPS["Technik"][SIGNAL_AREA] == ()
     assert 30 in TAB_GROUPS["Technik"]["Trend & Marken"]
+    assert TAB_GROUPS["Technik"]["Momentum"] == (31, 32, 33)
     assert 4 in TAB_GROUPS["Technik"]["Volumen"]
     assert 27 in TAB_GROUPS["Fundamental"]["Bewertung"]
     assert 19 in TAB_GROUPS["Sentiment"]["Optionen"]
@@ -560,3 +561,236 @@ def test_technik_trend_and_marken_renders_takeaway_details_and_handbook_hints(mo
     assert not app.exception
     assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
     assert ".st-key-handbook-section-kreuzungen" in app.get("html")[0].proto.body
+
+
+def _sine_closes(count=450):
+    """Trending, oscillating closes: RSI and MACD move through their ranges."""
+    t = np.arange(count)
+    return 100.0 + 0.15 * t + 8.0 * np.sin(t / 15.0)
+
+
+def _benchmark_bundle(stock, benchmark, *, price_benchmark=None, currency="USD"):
+    """Build a bundle with the stock plus SPY and ^GSPC (USD), unadjusted equal to adjusted."""
+    bundle = _trend_bundle(stock, currency=currency)
+    index = bundle["prices"]["SYNTH"].index
+    if currency == "EUR":
+        bundle["prices"]["EURUSD=X"] = pd.DataFrame({"Close": 1.25}, index=index)
+    for symbol, closes in (("SPY", benchmark), ("^GSPC", benchmark if price_benchmark is None else price_benchmark)):
+        bundle["prices"][symbol] = pd.DataFrame({"Close": closes, "Adj Close": closes}, index=index)
+        bundle["currencies"][symbol] = "USD"
+    bundle["prices"]["SYNTH"]["Adj Close"] = stock
+    return bundle
+
+
+def test_rsi_theme_uses_the_full_history_and_matches_the_signal_rsi():
+    """AC2: the last charted RSI equals technicals.rsi to 2 decimals; window values are not re-seeded."""
+    synthetic = _trend_bundle(_sine_closes())
+    analysis = build(31, synthetic, months=6)
+    panel = analysis.panels[0]
+    _, decimals = decimal_closes(synthetic["prices"]["SYNTH"]["Close"])
+    table = panel.data["RSI (14)"]
+    assert round(table.iloc[-1], 2) == round(float(rsi(decimals)), 2)
+    assert round(float(panel.figure.data[0].y[-1]), 2) == round(float(rsi(decimals)), 2)
+    assert 0 < len(table) < 450
+    # The first visible day carries the RSI of the whole history before it, not a restart.
+    first = list(synthetic["prices"]["SYNTH"].index).index(table.index[0])
+    assert round(table.iloc[0], 2) == round(float(rsi(decimals[: first + 1])), 2)
+    assert f"RSI (14) zuletzt {format_rsi(rsi(decimals))}" in headline(analysis)
+    assert headline(analysis).endswith("Marken bei 30 und 70.")
+
+
+def test_rsi_theme_draws_bands_at_30_and_70_and_needs_15_closes():
+    """The bands are the same thresholds as the signal card; 14 closes give n. v. with a reason."""
+    fig = build(31, _trend_bundle(_sine_closes()), months=12).panels[0].figure
+    bands = sorted((shape.y0, shape.y1) for shape in fig.layout.shapes if shape.type == "rect")
+    assert bands == [(0, 30), (70, 100)]
+    lines = sorted(shape.y0 for shape in fig.layout.shapes if shape.type == "line")
+    assert lines == [30, 70]
+    assert list(fig.layout.yaxis.range) == [0, 100]
+    with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*mindestens 15 Schlusskurse"):
+        build(31, _trend_bundle(np.linspace(100.0, 110.0, 14)), months=12)
+    first = build(31, _trend_bundle(np.linspace(100.0, 110.0, 15)), months=12)
+    assert first.panels[0].figure.data[0].mode == "markers"
+
+
+def test_macd_theme_marks_crossings_where_the_histogram_changes_sign():
+    """Markers sit on days whose histogram flips sign; the table carries the EMAs for tracing."""
+    synthetic = _trend_bundle(_sine_closes())
+    analysis = build(32, synthetic, months=12)
+    panel = analysis.panels[0]
+    table = panel.data
+    assert list(table.columns) == ["EMA12", "EMA26", "MACD", "Signal", "Histogramm"]
+    assert table.index.name == "Datum"
+    histogram = table["Histogramm"]
+    previous = histogram.shift()
+    traces = {trace.name: trace for trace in panel.figure.data}
+    assert {"Histogramm", "MACD", "Signal"} <= set(traces)
+    marked = 0
+    for name, ok in (
+        ("MACD kreuzt Signal aufwärts", lambda day: previous[day] <= 0 < histogram[day]),
+        ("MACD kreuzt Signal abwärts", lambda day: previous[day] >= 0 > histogram[day]),
+    ):
+        for day in traces[name].x if name in traces else ():
+            assert ok(pd.Timestamp(day)), (name, day)
+            marked += 1
+    assert marked > 0
+    # Every sign flip inside the window is marked (the first row has no predecessor).
+    flips = (previous.iloc[1:] * histogram.iloc[1:] < 0).sum()
+    assert marked >= flips
+    assert "MACD zuletzt" in headline(analysis)
+    assert "letzte Kreuzung" in headline(analysis)
+
+
+def test_macd_theme_without_crossing_says_so_and_rejects_invalid_closes():
+    """A flat run has no crossing; non-positive closes raise instead of showing zeros."""
+    flat = build(32, _trend_bundle([100.0] * 40), months=12)
+    assert "keine Kreuzung im gezeigten Zeitraum" in headline(flat)
+    assert [trace.name for trace in flat.panels[0].figure.data] == ["Histogramm", "MACD", "Signal"]
+    with pytest.raises(AnalysisUnavailable):
+        build(32, _trend_bundle([100.0, 0.0]), months=12)
+    with pytest.raises(AnalysisUnavailable):
+        build(32, _trend_bundle([100.0]), months=12)
+
+
+def test_relative_strength_theme_follows_return_basis_and_ends_at_109_09():
+    """AC3: stock 100 -> 120 against SPY 100 -> 110 ends at 109.09; Kursrendite uses ^GSPC."""
+    stock = np.linspace(100.0, 120.0, 250)
+    synthetic = _benchmark_bundle(stock, np.linspace(100.0, 110.0, 250), price_benchmark=np.linspace(100.0, 130.0, 250))
+    total = build(33, synthetic, "USD", True, 12)
+    table = total.panels[0].data
+    assert list(table.columns) == ["Relative Stärke", "SMA50"]
+    assert table["Relative Stärke"].iloc[0] == 100
+    assert round(table["Relative Stärke"].iloc[-1], 2) == 109.09
+    assert "+9,09 %" in headline(total)
+    assert "über ihrem SMA50" in headline(total)
+    # Price return takes the index: 100 * 1.2 / 1.3.
+    price = build(33, synthetic, "USD", False, 12).panels[0].data
+    assert round(price["Relative Stärke"].iloc[-1], 2) == 92.31
+    assert "-7,69 %" in headline(build(33, synthetic, "USD", False, 12))
+    assert total.panels[0].figure.layout.yaxis.title.text == "Start = 100"
+    # The control bar's currency names the unit; a EUR listing must not rewrite "USD" in the note.
+    euro = _benchmark_bundle(stock, np.linspace(100.0, 110.0, 250), currency="EUR")
+    converted = build(33, euro, "USD", True, 12)
+    assert converted.note.startswith("USD · Gesamtrendite-Näherung")
+    assert round(converted.panels[0].data["Relative Stärke"].iloc[-1], 2) == 109.09
+
+
+def test_relative_strength_theme_sma_is_defined_on_the_first_window_day():
+    """AC: RS and SMA50 are computed on the full history and rebased; the window starts at 100."""
+    t = np.arange(450)
+    stock = 100.0 + 0.1 * t + 5.0 * np.sin(t / 20.0)
+    bench = 100.0 + 0.05 * t
+    synthetic = _benchmark_bundle(stock, bench)
+    table = build(33, synthetic, "USD", True, 6).panels[0].data
+    assert 0 < len(table) < 450
+    assert table["Relative Stärke"].iloc[0] == 100
+    assert not table["SMA50"].isna().any()
+    ratio = pd.Series(stock / bench, index=synthetic["prices"]["SYNTH"].index)
+    expected = ratio.rolling(50).mean().loc[table.index] * 100 / ratio.loc[table.index[0]]
+    np.testing.assert_allclose(table["SMA50"], expected)
+    # Fewer than 50 common days: no SMA50 line, and the takeaway names why.
+    short = build(33, _benchmark_bundle(stock[:30], bench[:30]), "USD", True, 6)
+    assert [trace.name for trace in short.panels[0].figure.data] == ["Relative Stärke"]
+    assert "SMA50 n. v. – weniger als 50 gemeinsame Handelstage" in headline(short)
+
+
+def test_relative_strength_without_benchmark_is_n_v_but_rsi_and_macd_render():
+    """AC4: a missing S&P 500 series gives n. v. with a reason for theme 33 only."""
+    synthetic = _benchmark_bundle(_sine_closes(), np.linspace(100.0, 110.0, 450))
+    del synthetic["prices"]["SPY"]
+    with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*SPY.*fehlt"):
+        build(33, synthetic, "USD", True, 12)
+    assert build(33, synthetic, "USD", False, 12).panels  # ^GSPC is still there
+    assert build(31, synthetic, months=12).panels
+    assert build(32, synthetic, months=12).panels
+    del synthetic["prices"]["^GSPC"]
+    with pytest.raises(AnalysisUnavailable, match=r"\^GSPC"):
+        build(33, synthetic, "USD", False, 12)
+
+
+def test_technik_momentum_renders_three_cards_with_handbook_hints(monkeypatch):
+    """UI: Technik > Momentum shows RSI, MACD and RS with takeaways and hints to 4.6, 4.10 and 4.11."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Momentum").run()
+    assert not app.exception and not app.warning
+    titles = [m.value for m in app.markdown]
+    for topic in (31, 32, 33):
+        assert f"**{TITLES[topic]}**" in titles
+    captions = [c.value for c in app.caption]
+    assert any(text.startswith("RSI (14) zuletzt") for text in captions)
+    assert any(text.startswith("MACD zuletzt") for text in captions)
+    assert any(text.startswith("Relative Stärke zuletzt") for text in captions)
+    for topic, anchor in ((31, "rsi"), (32, "macd"), (33, "relative-staerke")):
+        assert app.button(key=f"handbook-open-exploration-{topic}-{anchor}") is not None
+    app.button(key="handbook-open-exploration-32-macd").click().run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
+    assert ".st-key-handbook-section-macd" in app.get("html")[0].proto.body
+
+
+def test_technik_momentum_shows_n_v_for_rs_only_when_the_benchmark_is_missing(monkeypatch):
+    """UI AC4: without SPY the RS card warns with n. v., RSI and MACD cards still draw."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+
+    def without_spy(*args):
+        """Omit the total-return benchmark from the demo snapshot."""
+        stripped = demo_bundle(*args)
+        del stripped["prices"]["SPY"]
+        return stripped
+
+    monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", without_spy)
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Momentum").run()
+    assert not app.exception
+    assert len(app.warning) == 1
+    assert app.warning[0].value.startswith("n. v.") and "SPY" in app.warning[0].value
+    assert len(app.get("plotly_chart")) >= 2
+
+
+def test_rsi_chart_rounds_ties_like_the_signal_card():
+    """The Wilder seed is near 0.725, where binary arithmetic rounds differently."""
+    closes = [100.0, 100.29] + [60.58] * 13
+    analysis = build(31, _trend_bundle(closes))
+    assert "0,72" in analysis.takeaway
+    assert analysis.panels[0].figure.data[0].y[-1] == pytest.approx(0.72)
+    assert analysis.panels[0].data.iloc[-1, 0] == pytest.approx(0.72)
+
+
+@pytest.mark.parametrize("topic", [31, 32])
+def test_momentum_rejects_nonpositive_close_inside_history(topic):
+    """An invalid historical close would fabricate momentum on the next session."""
+    with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*Schlusskurse"):
+        build(topic, _trend_bundle([100] * 14 + [0, 100]))
+
+
+@pytest.mark.parametrize("offset", [2, 1000])
+def test_relative_strength_needs_two_common_sessions_in_window(offset):
+    """Disjoint histories and isolated recent sessions both explain missing RS."""
+    synthetic = _benchmark_bundle([100, 110], [100, 120])
+    bench = synthetic["prices"]["SPY"]
+    if offset == 2:
+        bench.index = bench.index + pd.Timedelta(days=offset)
+    else:
+        dates = [bench.index[0], bench.index[1] + pd.Timedelta(days=offset)]
+        bench.index = synthetic["prices"]["SYNTH"].index = dates
+    with pytest.raises(AnalysisUnavailable, match=r"n\. v\..*gemeinsame Handelstage"):
+        build(33, synthetic, "USD", True, 6)
+
+
+def test_first_rs_average_is_visible_and_window_starts_at_100():
+    """The fiftieth common session has a single drawable SMA point."""
+    bundle = _benchmark_bundle([25] * 50, [11] * 50)
+    panel = build(33, bundle, "USD", True, 6).panels[0]
+    assert panel.data.iloc[0, 0] == 100
+    assert panel.figure.data[1].mode == "markers"
+
+
+@pytest.mark.parametrize("topic", [31, 32])
+def test_momentum_preserves_company_name(topic):
+    """The listing currency must not replace letters within the company name."""
+    bundle = _trend_bundle(_sine_closes(), currency="EUR")
+    bundle["name"] = "USD Synthetik"
+    assert bundle["name"] in build(topic, bundle).panels[0].title

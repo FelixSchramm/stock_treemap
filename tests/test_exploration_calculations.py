@@ -1,11 +1,13 @@
 """Independent financial invariants retained from the V4 analysis."""
 
 import unittest
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
 
 from portfolio_dashboard.exploration import calculations as calc
+from portfolio_dashboard.technicals import rsi
 
 
 class V4Finance(unittest.TestCase):
@@ -84,3 +86,96 @@ class V4Finance(unittest.TestCase):
         self.assertEqual(result.index[-1], pd.Timestamp("2026-04-30"))
         self.assertAlmostEqual(result.iloc[1, 0], 10)
         self.assertTrue(result.iloc[-2:].isna().all().all())
+
+
+# Wilder's published RSI example: 15 closes give the first RSI 70.46, 20 closes give 57.92.
+WILDER_CLOSES = [
+    44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08,
+    45.89, 46.03, 45.61, 46.28, 46.28, 46.00, 46.03, 46.41, 46.22, 45.64,
+]  # fmt: skip
+
+
+def _days(values, start="2026-01-02"):
+    """Build a business-day series from plain values."""
+    return pd.Series(values, index=pd.bdate_range(start, periods=len(values)), dtype=float)
+
+
+def test_rsi_series_matches_wilders_reference_values():
+    """Seed = simple mean of the first 14 changes; no value before the 15th close."""
+    result = calc.rsi_series(_days(WILDER_CLOSES))
+    assert result.iloc[:14].isna().all()
+    assert round(result.iloc[14], 2) == Decimal("70.46")
+    assert round(result.iloc[19], 2) == Decimal("57.92")
+
+
+def test_rsi_series_last_value_matches_technicals_rsi():
+    """The charted RSI is the signal-card RSI: same rule, equal to two decimals."""
+    rng = np.random.default_rng(7)
+    close = _days(100 + np.cumsum(rng.normal(0, 1, 400)))
+    for size in (15, 16, 60, 400):
+        part = close.iloc[:size]
+        exact = rsi([Decimal(str(value)) for value in part])
+        assert calc.rsi_series(part).iloc[-1] == exact
+
+
+def test_rsi_series_without_losses_flat_or_short_history():
+    """No losses give 100, a flat series 50 and fewer than 15 closes stay NaN, never 0."""
+    assert calc.rsi_series(_days(range(1, 31))).iloc[-1] == 100
+    assert calc.rsi_series(_days([5.0] * 30)).iloc[-1] == 50
+    assert calc.rsi_series(_days(range(1, 15))).isna().all()
+
+
+def test_macd_matches_hand_computed_second_day():
+    """Closes 10 and 11: EMA12 = 10 + 2/13, EMA26 = 10 + 2/27, signal = 0.2 * MACD."""
+    frame, up, down = calc.macd_frame(_days([10, 11]))
+    second = frame.iloc[1]
+    assert round(second["EMA12"], 6) == 10.153846
+    assert round(second["EMA26"], 6) == 10.074074
+    assert round(second["MACD"], 6) == 0.079772
+    assert round(second["Signal"], 6) == 0.015954
+    assert round(second["Histogramm"], 6) == 0.063818
+    assert frame.iloc[0][["MACD", "Signal", "Histogramm"]].eq(0).all()
+    # The seed day is no observation: the first rise is not a crossing.
+    assert len(up) == 0 and len(down) == 0
+
+
+def test_macd_crossings_follow_the_histogram_sign():
+    """A jump from a flat run crosses once; the decay back below the signal crosses down."""
+    flat = [10.0] * 5
+    close = _days(flat + [12.0] * 60)
+    frame, up, down = calc.macd_frame(close)
+    # Flat days have histogram 0 and no crossing; the jump day opens it above zero.
+    assert list(up) == [close.index[5]]
+    assert len(down) == 1 and down[0] > up[0]
+    before = frame["Histogramm"].shift().loc[down[0]]
+    assert before >= 0 and frame["Histogramm"].loc[down[0]] < 0
+    # A drop mirrors it, and a jump on the third close is the earliest countable crossing.
+    _, up_drop, down_drop = calc.macd_frame(_days(flat + [8.0]))
+    assert list(down_drop) == [_days(flat + [8.0]).index[5]] and len(up_drop) == 0
+    _, early, _ = calc.macd_frame(_days([10.0, 10.0, 12.0]))
+    assert len(early) == 1
+
+
+def test_relative_strength_ends_at_109_09_for_120_against_110():
+    """Stock 100 -> 120 against benchmark 100 -> 110 gives RS 100 * 1.2 / 1.1 at the end."""
+    index = pd.to_datetime(["2026-01-02", "2026-12-31"])
+    frame = calc.relative_strength(
+        pd.Series([100.0, 120.0], index), pd.Series([100.0, 110.0], index), 12
+    )
+    assert frame["Relative Stärke"].iloc[0] == 100
+    assert round(frame["Relative Stärke"].iloc[-1], 2) == 109.09
+
+
+def test_relative_strength_average_uses_full_history_and_same_factor():
+    """Window starts 2026-06-01: ratio 0.5, 1.0, 1.0909; SMA2 0.75, 1.0455 rebased by 100 / 1.0."""
+    index = pd.to_datetime(["2026-01-01", "2026-06-01", "2026-12-01"])
+    frame = calc.relative_strength(
+        pd.Series([50.0, 100.0, 120.0], index),
+        pd.Series([100.0, 100.0, 110.0], index),
+        7,
+        span=2,
+    )
+    assert list(frame.index) == list(index[1:])
+    np.testing.assert_allclose(frame["Relative Stärke"], [100, 109.090909], atol=1e-6)
+    # Defined on the first window day because the average saw the day before.
+    np.testing.assert_allclose(frame["SMA2"], [75, 104.545455], atol=1e-6)

@@ -420,6 +420,8 @@ Die Verluste V̄ folgen derselben Regel mit max(−Δ, 0). Ohne Verluste ist der
 
 **Umsetzung.** `rsi` ([technicals.py](technicals.py#rsi)), die Einordnung `rsi_label` ([technicals.py](technicals.py#TechnicalSignals.rsi_label)), die Anzeige `format_rsi` ([treemap.py](treemap.py#format_rsi)).
 
+Das Diagramm unter Technik › Momentum zeigt den RSI über die Zeit mit Marken bei 30 und 70. `rsi_series` ([exploration/calculations.py](exploration/calculations.py#rsi_series)) rechnet dieselbe Wilder-Glättung für jede Sitzung der gesamten Historie und schneidet erst danach auf den Zeitraum zu; Diagramm und Tabelle runden denselben Dezimalwert wie die Signalkarte auf zwei Nachkommastellen ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_rsi_series_last_value_matches_technicals_rsi)).
+
 <a id="kreuzungen"></a>
 ### 4.7 Golden Cross und Death Cross
 
@@ -481,6 +483,48 @@ Beispiel bei P₀ = 100: Ein Swing-Hoch bei 110,25 (Hochs bei 110 und 110,5) und
 - `swing_highs` ([technicals.py](technicals.py#swing_highs)) spiegelt die Swing-Tiefs, `swing_zones` ([technicals.py](technicals.py#swing_zones)) und `_cluster` ([technicals.py](technicals.py#_cluster)) bündeln wie bei den Unterstützungen.
 - `_resistance_candidates` sammelt alle vier Methoden ([technicals.py](technicals.py#_resistance_candidates)).
 - `resistance_zones` ([technicals.py](technicals.py#resistance_zones)), `next_resistance` ([technicals.py](technicals.py#next_resistance)), die Stärke `ResistanceZone.strength` ([technicals.py](technicals.py#ResistanceZone.strength)) und der Abstand `resistance_distance_percent` ([technicals.py](technicals.py#TechnicalSignals.resistance_distance_percent)).
+
+<a id="macd"></a>
+### 4.10 MACD (12/26/9)
+
+**Definition.** Der Moving Average Convergence Divergence vergleicht einen schnellen mit einem langsamen exponentiellen Durchschnitt (EMA) des Schlusskurses. Liegt der MACD über seiner Signallinie, hat die kurzfristige Dynamik zuletzt zugenommen, darunter hat sie nachgelassen. Das Histogramm zeigt den Abstand beider Linien. Der MACD ist ein Hinweis auf wechselnde Dynamik, keine Anlageempfehlung.
+
+**Formeln.** MACD, Signallinie und Histogramm:
+
+$$
+\mathrm{MACD}_t = \mathrm{EMA}_{12}(t) - \mathrm{EMA}_{26}(t), \qquad S_t = \mathrm{EMA}_9(\mathrm{MACD})_t, \qquad H_t = \mathrm{MACD}_t - S_t
+$$
+
+Jeder EMA startet beim ersten Schlusskurs und glättet mit α = 2 / (n + 1), in pandas `ewm(span=n, adjust=False)`:
+
+$$
+\mathrm{EMA}_n(0) = P_0, \qquad \mathrm{EMA}_n(t) = \alpha \, P_t + (1 - \alpha) \, \mathrm{EMA}_n(t-1)
+$$
+
+Eine Kreuzung liegt vor, wenn das Histogramm sein Vorzeichen wechselt: aufwärts bei H\_(t−1) ≤ 0 und H\_t > 0, abwärts bei H\_(t−1) ≥ 0 und H\_t < 0. Das Histogramm der ersten Sitzung ist per Konstruktion 0 und zählt nicht als Beobachtung, die ersten rund 35 Handelstage sind Einschwingphase. Wie die Unternehmensanalyse in Kapitel 6 rechnet der MACD mit pandas statt mit `Decimal`.
+
+Beispiel mit den Schlusskursen 10 und 11: EMA12 = 10 + 2/13 = 10,153846, EMA26 = 10 + 2/27 = 10,074074, MACD = 0,079772, Signallinie = 0,2 · 0,079772 = 0,015954 und Histogramm = 0,063818 ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_macd_matches_hand_computed_second_day)).
+
+**Umsetzung.** `macd_frame` ([exploration/calculations.py](exploration/calculations.py#macd_frame)) rechnet über die gesamte Historie, `_build_macd` ([exploration/charts.py](exploration/charts.py#_build_macd)) schneidet auf den Zeitraum zu und zeichnet das Diagramm unter Technik › Momentum.
+
+<a id="relative-staerke"></a>
+### 4.11 Relative Stärke zum S&P 500
+
+**Definition.** Die Relative Stärke vergleicht die Entwicklung einer Aktie mit der des S&P 500 im selben Zeitraum. Beide Reihen starten am ersten gemeinsamen Handelstag bei 100; die Kennzahl steigt, solange die Aktie stärker zulegt (oder weniger verliert) als der Index, und liegt über 100, wenn sie ihn seit dem Start übertroffen hat. Sie ist nicht der RSI aus [Kapitel 4.6](#rsi).
+
+**Formel.** Mit dem Kurs P der Aktie, dem Stand B der Benchmark und dem Starttag 0 des Zeitraums:
+
+$$
+\mathrm{RS}_t = 100 \cdot \frac{P_t / P_0}{B_t / B_0}
+$$
+
+Der SMA50 ist das einfache Mittel der letzten 50 Quotienten P/B auf gemeinsamen Handelstagen. Er läuft über die gesamte geladene Historie und wird mit demselben Faktor 100 / (P₀ / B₀) umgerechnet wie die RS, damit er am Start des Zeitraums nicht neu anlaufen muss.
+
+Beispiel: Steigt die Aktie von 100 auf 120 und die Benchmark von 100 auf 110, ist RS = 100 · 1,2 / 1,1 = 109,09 ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_relative_strength_ends_at_109_09_for_120_against_110)).
+
+**Datenbasis.** Als Benchmark dient bei der Renditebasis „Gesamtrendite-Näherung“ der ETF SPY auf bereinigten Kursen (Fondskosten und Tracking-Abweichung), bei „Kursrendite“ der Index ^GSPC. Beide Reihen kommen aus demselben Snapshot und werden wie in Karte 13 mit früheren Wechselkursen von höchstens 7 Tagen Alter in die gewählte Währung umgerechnet ([exploration/data.py](exploration/data.py#prices)). Anders als die übrigen Kennzahlen dieses Kapitels folgt die Relative Stärke deshalb der Währungs- und der Renditeauswahl. Fehlt die Benchmark im Snapshot, steht „n. v.“ mit Grund; RSI und MACD bleiben davon unberührt.
+
+**Umsetzung.** `relative_strength` ([exploration/calculations.py](exploration/calculations.py#relative_strength)), das Diagramm in `_build_relative_strength` ([exploration/charts.py](exploration/charts.py#_build_relative_strength)).
 
 <a id="fundamentale-bewertung"></a>
 ## 5 Fundamentale Bewertung
@@ -590,7 +634,7 @@ Jede geprüfte Aktie erscheint höchstens einmal. Fehlt eine Achse, steht sie mi
 <a id="unternehmensanalyse"></a>
 ## 6 Unternehmensanalyse
 
-Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 29 Themen zur gewählten Aktie. Grundlage sind Kurse, Abschlüsse und Schätzungen von Yahoo. Anders als Kapitel 1 bis 5 rechnet die Unternehmensanalyse mit pandas und NumPy statt mit `Decimal`.
+Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 33 Themen zur gewählten Aktie. Grundlage sind Kurse, Abschlüsse und Schätzungen von Yahoo. Anders als Kapitel 1 bis 5 rechnet die Unternehmensanalyse mit pandas und NumPy statt mit `Decimal`.
 
 **Gemeinsame Regeln.** Alle Diagramme entstehen in `build` ([exploration/charts.py](exploration/charts.py#build)). Passt eine Quelle nicht, erscheint „n. v.“ oder „Noch nicht angebunden“ mit Grund statt einer Schätzung. Kurse gibt es als Gesamtrendite-Näherung aus bereinigten Kursen oder als reine Kursrendite. Währungen werden nur mit früheren Wechselkursen von höchstens 7 Tagen Alter umgerechnet ([exploration/data.py](exploration/data.py#prices)). Die Kopfkennzahlen, darunter der Abstand zum 52-Wochen-Hoch nach [Kapitel 4.4](#hoch-52w), liefert `key_figures` ([exploration/summary.py](exploration/summary.py#key_figures)).
 
