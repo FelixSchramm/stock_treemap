@@ -156,6 +156,8 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
     for tab, groups in TAB_GROUPS.items():
         app.radio(key=AREA_RADIO_KEY).set_value(tab).run()
         for group, topics in groups.items():
+            if not topics:
+                continue
             app.segmented_control(key=GROUP_KEYS[tab]).set_value(group).run()
             assert not app.exception, group
             assert app.segmented_control(key=CURRENCY_KEY).value == "EUR"
@@ -246,7 +248,7 @@ def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, miss
         unavailable = next(c for c in demo_catalog().companies if c.reason)
         app.selectbox(key=COMPANY_KEY).set_value(repr(unavailable.key)).run()
     assert not app.exception
-    assert not app.segmented_control
+    assert [control.key for control in app.segmented_control] == [GROUP_KEYS[FUNDAMENTAL_AREA]]
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     app.selectbox(key=COMPANY_KEY).set_value(company).run()
     app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()

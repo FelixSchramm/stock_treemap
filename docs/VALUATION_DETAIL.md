@@ -7,7 +7,7 @@ Verkaufssignal, kein Konfidenzintervall, kein Analystenziel. Es gibt keine Vorga
 
 ## Einstieg und Aufbau
 
-Aus der [Bewertungsübersicht](VALUATION_OVERVIEW.md): Aktie wählen, **Detail- und Annahmenansicht öffnen**. Der
+Unter **Fundamental › Innerer Wert** in der [Bewertungsübersicht](VALUATION_OVERVIEW.md) eine Aktie wählen und **Detail- und Annahmenansicht öffnen** anklicken. Der
 Knopf setzt `st.session_state[valuation_view.DETAIL_KEY]` auf die `instrument_id`; die Übersicht liest den
 Schlüssel, **löscht ihn** und hält die geöffnete Aktie in `DETAIL_OPEN_KEY`. **Zurück zur Übersicht** schließt die
 Ansicht und verwirft nicht gespeicherte Eingaben. Die Ansicht läuft hinter der Besitzerprüfung der App
@@ -155,7 +155,7 @@ Entwicklung, Tests und Demo verwenden ausschließlich erfundene Zahlen.
    Bewertungsstichtag, das laufende Geschäftsjahr entfällt damit im Modell (wie im Beispiel in INTRINSIC_VALUE.md). Prognosejahr n wird mit
    n vollen Jahren abgezinst (1 ÷ (1 + WACC)^n), unabhängig vom gewählten Datum des Jahresendes (Modellvertrag aus #77, ADR 0010); die
    Oberfläche nennt das im Rechenweg.
-3. Nicht gespeicherte Eingaben gehen beim Verlassen der Detailansicht oder beim Wechsel der Ansicht verloren.
+3. Ein Wechsel des Bereichs oder der Ansicht erhält die offene Detailansicht und ihre Entwürfe. **Zurück zur Übersicht** verwirft ungespeicherte Eingaben.
 4. Beim Neuladen nach dem Speichern gelten Abruffrist, Backoff und Stapelgrenze des Laders; eine fällige Aktualisierung anderer Aktien kann
    dabei mit abgerufen werden (wie beim manuellen Laden).
 5. Reale Zukunftsannahmen und Normalisierungen trägt der Besitzer erst bei Nutzung ein; ohne sie zeigen reale Aktien `Annahmen fehlen`.

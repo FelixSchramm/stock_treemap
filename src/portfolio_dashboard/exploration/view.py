@@ -4,6 +4,7 @@ Layout follows the start page: company heading with pickers, a KPI row, one
 fixed control bar and all topics of the chosen area as cards in a 2-column grid.
 """
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from .charts import (
     TAB_GROUPS,
     TECHNIK_AREA,
     TITLES,
+    VALUATION_AREA,
     AnalysisUnavailable,
     build,
 )
@@ -60,17 +62,33 @@ GENERIC_FAILURE = (
 PLOTLY_CONFIG = {"displaylogo": False, "scrollZoom": False}
 
 
-def render(*, tab=TECHNIK_AREA, demo=True, refresh_clicked=False, load_companies=None):
+def render(
+    *, tab=TECHNIK_AREA, demo=True, refresh_clicked=False, load_companies=None,
+    valuation: Callable[[], None] | None = None,
+):
     """Render the analysis area below the dashboard header.
 
     :param tab: analysis tab selected in the dashboard
     :param demo: True uses synthetic data only, never Sheet or Yahoo
     :param refresh_clicked: reload the company list and the current analysis
     :param load_companies: callable reading the Sheet catalog, or None
+    :param valuation: optional renderer for Fundamental’s valuation sub-area
     :return: None
     """
+    groups = tuple(g for g in TAB_GROUPS[tab] if g != VALUATION_AREA or valuation is not None)
+    group_key = GROUP_KEYS[tab]
+    if group_key in st.session_state and st.session_state[group_key] not in groups:
+        del st.session_state[group_key]
+    group = st.segmented_control(
+        "Bereich", groups, default=groups[0], key=group_key, required=True
+    ) or groups[0]
+    if group == VALUATION_AREA:
+        valuation()
+        return
+
     _render_analysis(
-        tab=tab, demo=demo, refresh_clicked=refresh_clicked, load_companies=load_companies
+        tab=tab, group=group, demo=demo, refresh_clicked=refresh_clicked,
+        load_companies=load_companies,
     )
     st.divider()
     glossary = Path(__file__).with_name("glossary.md").read_text(encoding="utf-8")
@@ -196,7 +214,7 @@ def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
     return snapshots.get(signature), failures.get(signature)
 
 
-def _render_analysis(*, tab, demo, refresh_clicked, load_companies):
+def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies):
     """Render the shared selection and the topic cards for the active tab."""
     mode = ".demo" if demo else ".live"
     catalog = _load_catalog(
@@ -221,7 +239,7 @@ def _render_analysis(*, tab, demo, refresh_clicked, load_companies):
         )
     for note in catalog.notes:
         st.warning(note)
-    controls = (GROUP_KEYS[tab], CURRENCY_KEY, RETURN_KEY, MONTHS_KEY)
+    controls = (CURRENCY_KEY, RETURN_KEY, MONTHS_KEY)
     if company.reason:
         keep_state((*controls, COMPARE_KEY))
         st.info(company.reason)
@@ -260,7 +278,7 @@ def _render_analysis(*, tab, demo, refresh_clicked, load_companies):
         )
     _render_key_figures(bundle)
     st.divider()
-    group, currency, total, months = _render_controls(tab)
+    currency, total, months = _render_controls()
     topics = TAB_GROUPS[tab][group]
     for start in range(0, len(topics), 2):
         columns = st.columns(2)
@@ -312,19 +330,8 @@ def _months_label(months):
     return f"{months // 12} Jahr" + ("e" if months > 12 else "")
 
 
-def _render_controls(tab):
-    """Render the fixed control bar valid for every chart of the page.
-
-    :param tab: analysis tab whose sub-areas are offered
-    :return: (group, currency, total, months)
-    """
-    groups = tuple(TAB_GROUPS[tab])
-    group = (
-        st.segmented_control(
-            "Bereich", groups, default=groups[0], key=GROUP_KEYS[tab], required=True
-        )
-        or groups[0]
-    )
+def _render_controls():
+    """Render the shared chart controls and return currency, return basis and months."""
     controls = st.columns((1, 2, 2))
     with controls[0]:
         currency = (
@@ -369,7 +376,7 @@ def _render_controls(tab):
         "Dividenden fünf Jahre, Monatsrenditen die letzten zwölf vollständigen Monate. "
         "Geschäftszahlen bleiben in Berichtswährung."
     )
-    return group, currency, basis == RETURN_BASES[0], months
+    return currency, basis == RETURN_BASES[0], months
 
 
 def _render_card(topic, bundle, currency, total, months, demo):
