@@ -1,7 +1,7 @@
 # ADR 0013: Analysen nach Technik, Fundamental und Sentiment; Märkte ersetzt Indizes
 
 - **Datum:** 2026-12-18
-- **Status:** Angenommen; Umsetzung geplant in Epic #179 (#180–#190) zusammen mit #148 (#149–#152, #154)
+- **Status:** Angenommen; umgesetzt bis auf Meldungen (#151)
 - **Herkunft:** Besitzerentscheidungen vom 18.12.2026 (Gliederung, Tab-Namen, Indikatorgruppen, Indizes, SEC-Meldungen); Zuordnung der einzelnen Themen und Rechenregeln technisch.
 - **Ergänzt:** [0008](0008-treemap-und-bedienung.md) (Bedienung), [0010](0010-innerer-wert-fcff.md) (Ort des Inneren Werts in der Navigation)
 
@@ -39,7 +39,16 @@ Der Tab „Analyse“ bündelt 29 Themen in Gruppen, die weder der Fachsprache n
 
 Alte Lesezeichen auf „Analyse“, „Unternehmensanalyse“ und „Innerer Wert“ werden auf den passenden neuen Tab umgeleitet. Neue Indikatoren brauchen keine neuen Netzabrufe, weil die Kurshistorie mit OHLCV bereits geladen wird. Mit [0014](0014-pi-backend-und-r2.md) werden alle Themen später auf dem Pi vorberechnet; die Gliederung bleibt dabei gleich.
 
+## Nachtrag 2026-12-18: Umsetzung und Abweichungen
+
+Umgesetzt sind die Navigation mit Technik, Fundamental und Sentiment, die Signalkarte und die Technik-Themen 30 bis 38, Märkte mit Indexauswahl sowie das Handbuch (Kapitel 4.9 bis 4.16 und 6.1 bis 6.3). Offen ist allein der Unterbereich „Meldungen“ (#151); mit ihm gilt dieses ADR als vollständig umgesetzt. Abweichungen und Präzisierungen:
+
+- **Innerer Wert** behält seine eigene Aktienauswahl und die DCF-Entwürfe (#181) statt der gemeinsamen Unternehmensauswahl. Ohne angebundene Bewertungsübersicht stehen nur die Analysebereiche zur Wahl.
+- **Alte Sitzungswerte:** „Analyse“ und „Unternehmensanalyse“ öffnen Technik, „Innerer Wert“ öffnet Fundamental › Innerer Wert, „Indizes“ öffnet Märkte, im Demo-Modus ohne Märkte das Depot.
+- **Sheet-Index-Lader:** Das Einlesen der Index-Blätter entfällt (#183). Die Klasse `IndicesLoader` bleibt in `indices.py` und liest die Mitglieder über einen festen Leser aus `index_members.csv`.
+- **Handbuch:** Kapitel 6 gliedert sich nach Ansicht (6.1 Technik, 6.2 Fundamental, 6.3 Sentiment) statt nach den früheren Themengruppen. Die Anker der Kapitel-4-Abschnitte bleiben stabil (`widerstaende`, `macd`, `relative-staerke`, `bollinger-baender`, `atr-stop-abstand`, `relatives-volumen`, `on-balance-volume`, `volumenprofil`).
+
 ## Referenzen
 
 - Epic #179, Spec `docs/specs/analysis-tabs.md`; Epic #148, Spec `docs/specs/adhoc-analysis.md` (Branch `agents/analysis-tabs`)
-- [Handbuch](../../handbook.md) Kapitel 4–6
+- [Handbuch](../../src/portfolio_dashboard/handbook.md) Kapitel 4–6
