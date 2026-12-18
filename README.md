@@ -34,10 +34,13 @@ führt. Die Symbolliste steht fest im Code (`market_overview.py`); die Seite lie
 keine Secrets, kein Sheet und keine Depotdaten. Kurse kommen von Yahoo Finance und
 werden für alle Besucher bis zu 15 Minuten gemeinsam zwischengespeichert.
 Ein Klick auf eine Indexkachel (DAX, MDAX, Euro Stoxx 50, CAC 40, SMI, S&P 500,
-Nasdaq 100, Dow Jones, Nikkei 225, Hang Seng, Nifty 50) zeigt dessen bis zu **50 größte
-Unternehmen** (nach Marktkapitalisierung am Stand-Datum) mit Kennzahlen, Treemap
-nach Marktkapitalisierung und Liste; **← Zurück zur Übersicht** und die Pfadzeile
-führen zurück, der URL-Parameter `?index=DAX` hält die Ansicht. Die Zusammensetzung
+Nasdaq 100, Dow Jones, Nikkei 225, Hang Seng, Nifty 50) oder die Auswahl **Index öffnen**
+unter der Treemap zeigt dessen bis zu **50 größte Unternehmen** (nach Marktkapitalisierung
+am Stand-Datum) mit dem **Indexstand** samt Veränderung im gewählten Zeitraum und
+Jahreskurve, Kennzahlen, Treemap nach Marktkapitalisierung und Liste. Die Auswahl **Index**
+im Detail wechselt zu einem anderen Index; **← Zurück zur Übersicht** und die Pfadzeile
+führen zurück, der URL-Parameter `?index=DAX` hält die Ansicht. Fehlt der Indexstand,
+entfällt nur diese Kachel. Die Zusammensetzung
 steht fest in `index_members.csv` (Wikipedia, Stand 14.11.2026); nach
 Indexanpassungen erzeugt `uv run --locked --with lxml python scripts/build_index_members.py`
 die Datei neu, lässt Ticker weg, die die App nicht bepreisen kann (Börse nicht
