@@ -137,4 +137,4 @@ Geprüfter Commit: `e5433c7` auf `agents/epic-157` (15.12.2026). Er enthält den
 
 ## Nicht im Umfang
 
-Pivot-Punkte und Volumenprofil (brauchen Hoch, Tief und Volumen in `HistoryPoint`), Widerstände oberhalb des Kurses, weitere nicht vereinbarte technische Spalten in der Watchlist, technische Spalten auf der Indizes-Seite, Marken im Kurschart, Alarme sowie Kauf- oder Verkaufsempfehlungen.
+Pivot-Punkte und Volumenprofil (brauchen Hoch, Tief und Volumen in `HistoryPoint`), Widerstände oberhalb des Kurses, weitere nicht vereinbarte technische Spalten in der Watchlist, technische Spalten im Indexdetail von Märkte, Marken im Kurschart, Alarme sowie Kauf- oder Verkaufsempfehlungen.
