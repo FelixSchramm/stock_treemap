@@ -57,7 +57,10 @@ def _closes(bundle) -> tuple[Decimal, ...]:
     """
     close = bundle["prices"][bundle["symbol"]]["Close"]
     close = close.replace([np.inf, -np.inf], np.nan).dropna()
-    return tuple(Decimal(str(float(value))) for value in close)
+    return tuple(
+        value if isinstance(value, Decimal) else Decimal(str(float(value)))
+        for value in close
+    )
 
 
 def bundle_signals(bundle, *, sessions=None) -> TechnicalSignals:
@@ -134,10 +137,12 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
     def average(label, value):
         if value is None:
             return CardField(label, _missing(short), "trend")
-        distance = format_percent((price / value - 1) * 100)
-        return CardField(
-            label, format_price(value, currency), "trend", f"Abstand des Kurses: {distance}"
+        detail = (
+            f"Abstand des Kurses: {format_percent((price / value - 1) * 100)}"
+            if price is not None and value > 0
+            else None
         )
+        return CardField(label, format_price(value, currency), "trend", detail)
 
     trend = signals.trend
     support = signals.next_support
@@ -183,7 +188,10 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
             format_high_52w(high),
             "hoch-52w",
             f"Hoch {format_price(high.high_price, currency)} am {high.high_date:%d.%m.%Y}"
-            if high.percent is not None and high.high_date is not None else None,
+            if high.percent is not None
+            and high.high_price is not None
+            and high.high_date is not None
+            else None,
         ),
         CardField(
             "Golden/Death Cross", cross, "kreuzungen",

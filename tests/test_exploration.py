@@ -225,6 +225,15 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     assert len(fields) == 12
     for field in fields:
         assert field.label in texts and f"**{field.value}**" in texts
+    # Signale hides the control bar while keeping its persisted selections intact.
+    assert {c.key for c in app.segmented_control}.isdisjoint({CURRENCY_KEY, RETURN_KEY, MONTHS_KEY})
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Volumen").run()
+    app.segmented_control(key=CURRENCY_KEY).set_value("USD").run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value(SIGNAL_AREA).run()
+    assert CURRENCY_KEY not in {c.key for c in app.segmented_control}
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Volumen").run()
+    assert app.segmented_control(key=CURRENCY_KEY).value == "USD"
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value(SIGNAL_AREA).run()
     # A field's hint leads to its handbook section.
     app.button(key="handbook-open-exploration-signal-6-unterstuetzungen").click().run()
     assert not app.exception

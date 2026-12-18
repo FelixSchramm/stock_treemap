@@ -7,18 +7,24 @@ import numpy as np
 import pandas as pd
 
 from portfolio_dashboard.exploration.demo import demo_bundle
-from portfolio_dashboard.exploration.summary import high_52w_from_bundle
+from portfolio_dashboard.exploration.summary import bundle_history, high_52w_from_bundle
 from portfolio_dashboard.exploration.technical_card import bundle_signals, card_fields
 from portfolio_dashboard.technicals import (
     BottomCandidateResult,
     CrossSignal,
+    TechnicalSignals,
+    daily_sma200,
+    experimental_bottom_candidate,
+    momentum_12_1,
     technical_signals,
 )
 from portfolio_dashboard.treemap import (
     format_high_52w,
+    format_momentum_12_1,
     format_percent,
     format_price,
     format_rsi,
+    format_sma200,
 )
 
 SHORT = "zu kurze Kurshistorie"
@@ -55,6 +61,7 @@ def test_rising_series_shows_uptrend_and_the_averages():
     assert fields["SMA200"].value == "150,50 USD"
     # Distance of the price: 250 / 240.5 - 1 = +3,95 %.
     assert fields["SMA20"].detail == "Abstand des Kurses: +3,95 %"
+    assert fields["RSI (14)"].value == "100,00 (überkauft)"
     assert fields["Golden/Death Cross"].value == "keines"
 
 
@@ -80,7 +87,23 @@ def test_values_equal_technical_signals_for_the_demo_bundle():
     high = high_52w_from_bundle(bundle)
     assert high.percent is not None
     assert fields["Abstand zum 52-Wochen-Hoch"].value == format_high_52w(high)
-    assert bundle_signals(bundle).high_52w == high
+    signals = bundle_signals(bundle)
+    assert signals.high_52w == high
+
+    # Session-based fields match daily_sma200, momentum_12_1 and experimental_bottom_candidate.
+    history, calendar, now, reason = bundle_history(bundle)
+    assert reason is None and history is not None
+    expected_daily = daily_sma200(history, calendar, now)
+    expected_momentum = momentum_12_1(history, calendar, now)
+    expected_bottom = experimental_bottom_candidate(history, calendar, now)
+    assert not fields["SMA200-Status"].value.startswith("n. v.")
+    assert fields["SMA200-Status"].value == format_sma200(expected_daily)
+    assert not fields["Momentum 12–1"].value.startswith("n. v.")
+    assert fields["Momentum 12–1"].value == format_momentum_12_1(expected_momentum)
+    assert not fields["Boden-Kandidat"].value.startswith("n. v.")
+    assert signals.daily_sma200 == expected_daily
+    assert signals.momentum_12_1 == expected_momentum
+    assert signals.bottom_candidate == expected_bottom
 
 
 def test_short_history_shows_reasons_instead_of_numbers():
@@ -152,6 +175,35 @@ def test_cross_and_bottom_candidate_texts():
         BottomCandidateResult(available=True, drawdown_met=True, above_sma50_met=False, higher_low_met=True)
     ) == "nicht erfüllt (2/3)"
     assert bottom(BottomCandidateResult(reason="unexpected_gap")) == "n. v. (Lücke in der Kurshistorie)"
+
+
+def test_nonpositive_average_or_missing_price_does_not_crash():
+    """Zero SMA or missing current price skips the percentage distance without raising."""
+    zero_sma = {
+        f.label: f
+        for f in card_fields(TechnicalSignals(current_price=Decimal(10), currency="USD", sma20=Decimal(0)))
+    }
+    assert zero_sma["SMA20"].value == "0,00 USD"
+    assert zero_sma["SMA20"].detail is None
+
+    no_price = {
+        f.label: f
+        for f in card_fields(TechnicalSignals(current_price=None, currency="USD", sma20=Decimal(100)))
+    }
+    assert no_price["SMA20"].value == "100,00 USD"
+    assert no_price["SMA20"].detail is None
+
+
+def test_decimal_closes_keep_exact_precision_and_drop_non_finite():
+    """Existing Decimal closes avoid float roundtrips while dropping NaN closes."""
+    exact = Decimal("100.12345678901234567")
+    closes = [Decimal(i) for i in range(1, 250)] + [Decimal("NaN"), exact]
+    bundle = synthetic_bundle([])
+    bundle["prices"]["TST"] = pd.DataFrame(
+        {"Close": closes},
+        index=pd.bdate_range(end="2026-10-30", periods=len(closes)),
+    )
+    assert bundle_signals(bundle).current_price == exact
 
 
 def test_every_field_links_an_existing_handbook_section():
