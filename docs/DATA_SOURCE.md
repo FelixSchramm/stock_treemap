@@ -31,6 +31,8 @@ Entscheidung und Datenmodell: [ADR 0012](adr/0012-sheet-datenmodell.md). Code:
 
 Das frühere Depotblatt (Spalten A–M) bleibt im Sheet als Formelansicht und wird von der App nicht mehr gelesen.
 
+Die Index-Blätter (DAX, MDAX, Euro Stoxx 50, STOXX Europe 600, S&P 500, Nasdaq 100, Dow Jones, Hang Seng, Nikkei 225) liest die App ebenfalls nicht mehr; die Mitglieder der Indizes in Märkte stehen in `index_members.csv` ([ADR 0013](adr/0013-analyse-tabs.md)). Im Sheet wird nichts geändert.
+
 ## Watchlist-Blatt
 
 Die Watchlist liegt in einem eigenen Blatt derselben Datei und wird über `PORTFOLIO_WATCHLIST_RANGE` (`Blatt!A1:D300` bis `Blatt!A1:T…`, erste Zeile = Überschriften) ausgewählt; Entscheidung: [ADR 0011](adr/0011-watchlist.md). Sie enthält reine Kursentwicklung, keine Stückzahlen, keinen Einstand und keinen Zielkurs.

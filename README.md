@@ -74,22 +74,16 @@ für Kennzahlen, Diagramme und Datenquellen stehen am Seitenende.
 Die gemeinsame dunkle CI gilt auch für die Treemap.
 [Bedienung, Herkunft und Datenregeln](docs/EXPLORATION.md) · [Glossar](docs/glossary.md).
 
-## Indizes
+## Indexdetail in Märkte
 
-Die Ansicht **Indizes** erkennt
-die Blätter **DAX, MDAX, Euro Stoxx 50, STOXX Europe 600, S&P 500, Nasdaq 100,
-Dow Jones, Hang Seng und Nikkei 225** im bereits konfigurierten Google Sheet. DAX ist die Standardauswahl.
-In A/B stehen die Überschriften **Unternehmen** und **Yahoo-Finance-Ticker**;
-gelesen werden maximal 999 Unternehmen. Es sind keine zusätzlichen Secrets nötig.
-Beim Öffnen lädt nur der gewählte Index. Zeitraumwechsel verwenden denselben
-Datenstand; **Aktualisieren** lädt den aktuellen Index erneut. Die Daten bleiben
-pro Sitzung und Index getrennt; am nächsten UTC-Tag wird automatisch neu geladen.
-
-Die Seite zeigt den Indexstand mit Veränderung im gewählten Zeitraum und Jahreskurve
-(aus dem gemeinsamen Markt-Cache der Startseite), Marktkapitalisierung, größten
-Gewinner und Verlierer, aktive Positionen sowie eine Treemap mit Hover und darunter
-die vollständige Liste. Der Zeitraum wird in Depot, Watchlist und Indizes über eine
-Umschalter-Leiste gewählt.
+Der frühere Bereich **Indizes** entfällt; die Index-Blätter im Google Sheet (DAX,
+MDAX, Euro Stoxx 50, STOXX Europe 600, S&P 500, Nasdaq 100, Dow Jones, Hang Seng,
+Nikkei 225) liest die App nicht mehr, im Sheet ändert sich nichts. Ein gemerkter
+Bereich **Indizes** öffnet **Märkte** (im Demo-Modus das Depot). Das Indexdetail in
+**Märkte** (siehe oben) zeigt den Indexstand mit Veränderung im gewählten Zeitraum und
+Jahreskurve, Marktkapitalisierung, größten Gewinner und Verlierer, die Zahl der
+Unternehmen sowie eine Treemap mit Hover und darunter die vollständige Liste. Der
+Zeitraum wird in Depot, Watchlist und Märkte über eine Umschalter-Leiste gewählt.
 **Heute, Woche, Monat und Jahr** folgen der bestehenden Kursperioden-Logik.
 Kachelflächen entsprechen den verfügbaren Unternehmens-Marktkapitalisierungen,
 die Farben der Kursentwicklung. Das sind **keine offiziellen Indexgewichte**.
@@ -107,7 +101,7 @@ Tokio (11:30–12:30) und Hongkong (12:00–13:00) haben eine Mittagspause: Dann
 die Börse nicht als geöffnet, „Heute“ zeigt aber weiter den letzten Kurs des Vormittags.
 Kursentwicklungen gelten in Handelswährung, ohne Umrechnung nach EUR; Hang Seng
 notiert in HKD, Nikkei 225 in JPY.
-Die Indexzusammensetzung wird im Sheet gepflegt, nicht automatisch ausgetauscht.
+Die Indexzusammensetzung steht fest in `index_members.csv` und wird nicht automatisch ausgetauscht.
 
 ## Handbuch
 
