@@ -52,7 +52,7 @@ HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
     19: "optionen",
     21: "roic",
     27: "reverse-dcf",
-    30: ("trend", "unterstuetzungen", "kreuzungen"),
+    30: ("trend", "unterstuetzungen", "widerstaende", "kreuzungen"),
 }
 
 CARD_HEIGHT = 280
