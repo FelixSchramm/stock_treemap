@@ -1,24 +1,20 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 151
-current_pr: null
+current_pr: 260
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
 
 # HANDOVER
 
-## Done
-
-- PR #259 merged at `9db02e2` and #215 is closed. All 2,332 tests and Ruff passed on `6b091ac`.
-
 ## In progress
 
-- #151 is assigned to the next worker. No PR is open for this handover.
+- PR #260 implements #151 at `6a703fb`. All 2,370 tests and Ruff passed.
 
 ## Next step
 
-- Read #151 and implement the filing events for the Meldungen section.
+- Review PR #260 against the acceptance criteria in #151.
 
 ## Open questions
 

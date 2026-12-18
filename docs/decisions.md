@@ -30,5 +30,5 @@
 - #215 – Der EDGAR-Pfad nutzt das geprüfte US-Listing-Symbol und speichert Versuche einschließlich Fehlern je UTC-Tag in der geschützten SQLite-Ablage. yfinance behält seine eigene Abruffrist.
 - #215 – Der EDGAR-Satz umfasst bis zu drei eindeutige, zusammenhängende Geschäftsjahre samt NWC-Anfangs- und Endstichtagen. Minderheiten- und Vorzugsbuchwerte sind manuelle Vorschläge.
 - #215 – Der Bewertungsbericht bezieht Anbieterwerte aus einer Quelle. Der aktuelle Abgleich bleibt als `SourceMismatch` am Ladeergebnis für die Detailansicht und ändert die Eingabeversion nicht. Gespeicherte Szenarien behalten beim Quellenwechsel die geprüfte Wertpapieridentität.
-- #151 – Für den Meldungen-Bereich sind Handbuchabschnitt 6.2 und der Implementierungsstatus in ADR 0013 samt Indexzeile zu aktualisieren.
+- #151 – Fundamental › Meldungen zeigt je SEC-Einreichung eine Zeile, bei kritischen 8-K mit den kritischen Meldeanlässen in der Bezeichnung und allen Item-Nummern in der Tabelle. Das Fenster reicht vom UTC-Datum des Snapshots bis einschließlich 365 Tage davor. Der Prozess hält bis zu 50 Treffer pro Abruf im Tagescache.
 - #215 – Auf dem Pi wurde der Produktions-AppTest aus `test_config.py` im vollständigen Testlauf geprüft. Beim Einzelaufruf wurde auch auf dem Basisbranch ein Timeout beobachtet.
