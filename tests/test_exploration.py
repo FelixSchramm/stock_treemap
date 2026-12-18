@@ -227,6 +227,35 @@ def test_tabs_share_controls_and_remember_their_sub_area(monkeypatch):
     assert app.selectbox(key=COMPANY_KEY).value == company
 
 
+@pytest.mark.parametrize("missing_bundle", [False, True], ids=["unavailable-company", "missing-bundle"])
+def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, missing_bundle):
+    """A missing analysis must not discard the tab's last sub-area."""
+    from portfolio_dashboard.exploration.selection import demo_catalog
+
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
+    app.multiselect(key=COMPARE_KEY).set_value([]).run()
+    app.segmented_control(key=GROUP_KEYS[FUNDAMENTAL_AREA]).set_value("Bewertung").run()
+    app.segmented_control(key=MONTHS_KEY).set_value(36).run()
+    company = app.selectbox(key=COMPANY_KEY).value
+    if missing_bundle:
+        monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", lambda *_: {})
+        app.selectbox(key=COMPANY_KEY).select_index(1).run()
+    else:
+        unavailable = next(c for c in demo_catalog().companies if c.reason)
+        app.selectbox(key=COMPANY_KEY).set_value(repr(unavailable.key)).run()
+    assert not app.exception
+    assert not app.segmented_control
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.selectbox(key=COMPANY_KEY).set_value(company).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
+    assert not app.exception
+    assert app.segmented_control(key=GROUP_KEYS[FUNDAMENTAL_AREA]).value == "Bewertung"
+    assert app.multiselect(key=COMPARE_KEY).value == []
+    assert app.segmented_control(key=MONTHS_KEY).value == 36
+
+
 def test_failed_live_refresh_preserves_old_snapshot(monkeypatch):
     from portfolio_dashboard.exploration import view
 

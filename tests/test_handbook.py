@@ -252,6 +252,16 @@ def test_analysis_hint_returns_to_the_same_topic_group(demo, monkeypatch):
     assert demo.selectbox(key=exploration_view.COMPANY_KEY).value == company
 
 
+def test_back_from_remembered_analysis_area_opens_technik(demo):
+    """A session already reading the handbook can return after the area rename."""
+    demo.session_state[ui.AREA_KEY] = handbook_view.AREA
+    demo.session_state[handbook_view.ORIGIN_KEY] = ("Analyse", "roic")
+    demo.run()
+    demo.button(key="handbook-back").click().run()
+    assert not demo.exception
+    assert demo.radio(key=AREA_RADIO_KEY).value == exploration_view.TECHNIK_AREA
+
+
 def test_leaving_the_handbook_by_the_selector_forgets_the_way_back(demo):
     demo.run()
     demo.button(key="handbook-open-positions-rsi").click().run()

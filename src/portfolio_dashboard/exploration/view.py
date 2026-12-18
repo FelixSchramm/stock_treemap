@@ -12,6 +12,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from .. import handbook_view
+from ..widget_state import keep_state
 from .charts import (
     FUNDAMENTAL_AREA,
     SENTIMENT_AREA,
@@ -220,7 +221,9 @@ def _render_analysis(*, tab, demo, refresh_clicked, load_companies):
         )
     for note in catalog.notes:
         st.warning(note)
+    controls = (GROUP_KEYS[tab], CURRENCY_KEY, RETURN_KEY, MONTHS_KEY)
     if company.reason:
+        keep_state((*controls, COMPARE_KEY))
         st.info(company.reason)
         return
     bundle, failure = _load_bundle(
@@ -233,6 +236,7 @@ def _render_analysis(*, tab, demo, refresh_clicked, load_companies):
     if failure:
         st.warning(failure)
     if bundle is None:
+        keep_state(controls)
         st.info(
             "Für diese Auswahl sind noch keine Analysedaten verfügbar. Über ‚Aktualisieren‘ kannst du den Abruf erneut starten."
         )
