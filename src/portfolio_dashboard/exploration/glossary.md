@@ -16,7 +16,7 @@
 | KGV / P/E | Kurs geteilt durch Gewinn je Aktie. Nur bei passender Währung und Aktienbasis; historischer Median ist kein fairer Wert. |
 | Forward P/E | Kurs geteilt durch geschätzten zukünftigen Gewinn je Aktie. |
 | EV/EBITDA | Unternehmenswert / Ergebnis vor Zinsen, Steuern und Abschreibungen. Cash-Investitionen bleiben außen vor. |
-| Reverse DCF | Gesuchtes FCF-Wachstum, das unter festgelegten Renditeannahmen den Kurs erklärt. Vereinfachter Eigenkapital-Cashflow-Proxy, **nicht** das FCFF-Modell unter „Innerer Wert“. |
+| Reverse DCF | Gesuchtes FCF-Wachstum, das unter festgelegten Renditeannahmen den Kurs erklärt. Vereinfachter Eigenkapital-Cashflow-Proxy, **nicht** das FCFF-Modell unter „Fundamental › Innerer Wert“. |
 | Kursrendite | Veränderung des unbereinigten Schlusskurses; keine Dividenden. |
 | Gesamtrendite-Näherung | Veränderung von Yahoo `Adj Close`, inklusive Anbieterbereinigungen. Ohne persönliche Steuern und Gebühren. |
 | Drawdown | Abstand zum bisher beobachteten Hoch. Linie nutzt die geladene Vorgeschichte; Zeitraum-Maximalverlust nur das gewählte Fenster. |
@@ -134,8 +134,8 @@ nicht sinnvoll. Eine unbekannte Zahl wird niemals als null ersetzt.
 **Noch nicht angebunden** bezeichnet eine fehlende Datenquelle oder eine noch
 nicht geprüfte Zuordnung. Andere Analysen bleiben trotzdem nutzbar.
 
-Die Analyse startet automatisch mit Microsoft und den Vergleichen Oracle, Alibaba
-in Hongkong und SAP auf Xetra. Diese vier Standardwerte haben explizite Yahoo-Listings.
+Technik, Fundamental und Sentiment starten automatisch mit Microsoft und den Vergleichen
+Oracle, Alibaba in Hongkong und SAP auf Xetra. Diese vier Standardwerte haben explizite Yahoo-Listings.
 Weitere Unternehmen kommen automatisch aus Depot und Watchlist im Google Sheet.
 Für sie gilt die vorhandene Yahoo-Zuordnung; ein Anzeigename oder ein freier Ticker
 ist keine bestätigte Zuordnung. Fehlende Zuordnungen bleiben mit Erklärung sichtbar.

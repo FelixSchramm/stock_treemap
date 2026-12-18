@@ -13,10 +13,10 @@ Popover mit Definition und Kernformel des passenden Abschnitts und der Schaltfl�
 **Im Handbuch: …**. Sie wechselt in die Ansicht **Handbuch** und springt genau zu diesem
 Abschnitt; dort führt **Zurück zu …** in die vorherige Ansicht. Der Knopf bleibt, solange
 das Handbuch offen ist; wer die Ansicht über **Ansicht** wechselt, braucht ihn nicht mehr.
-Zeitraum, Filter, die Auswahl der Analyse und ungespeicherte Eingaben der Detail- und
-Annahmenansicht bleiben dabei erhalten. Fasst ein ⓘ mehr als zwei Abschnitte
-zusammen, etwa die technischen Spalten der Positionsübersicht, listet es nur die
-Sprünge.
+Zeitraum, Filter, Unternehmensauswahl und Bereich in Technik, Fundamental und Sentiment sowie
+ungespeicherte Eingaben der Detail- und Annahmenansicht bleiben dabei erhalten. Fasst ein ⓘ
+mehr als zwei Abschnitte zusammen, etwa die technischen Spalten der Positionsübersicht,
+listet es nur die Sprünge.
 
 | Ansicht | Stelle | Abschnitte |
 | --- | --- | --- |
@@ -25,20 +25,20 @@ Sprünge.
 | Depot | „Positionsübersicht“ | 4.1 bis 4.8 |
 | Watchlist | Überschrift „Watchlist · …“ | 2.1 |
 | Watchlist | „Watchlist-Übersicht“ | 4.2, 4.3, 4.4 |
-| Innerer Wert | Hinweis zur Modellschätzung | 5.1 |
-| Innerer Wert | Zwei Bezugsgrößen und Zielpreis | 5.3, 5.4 |
-| Innerer Wert | „DCF-Sicherheitsabschlag und SMA200-Status“ | 5.5 |
+| Fundamental › Innerer Wert | Hinweis zur Modellschätzung | 5.1 |
+| Fundamental › Innerer Wert | Zwei Bezugsgrößen und Zielpreis | 5.3, 5.4 |
+| Fundamental › Innerer Wert | „DCF-Sicherheitsabschlag und SMA200-Status“ | 5.5 |
 | Details und Annahmen | „Rechenweg“, „Sensitivität: WACC und Wachstum“ | 5.1 und 5.4, 5.2 |
 | Technik | Signale: je ein ⓘ pro Feld der Signalkarte | 4.1 (Trend, Kurs, SMA), 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9 |
 | Technik | Karte 30 („Trend und Unterstützungen“) | 4.1, 4.5, 4.9, 4.7 |
 | Technik | Karten 31, 32, 33 (Momentum: RSI, MACD, Relative Stärke) | 4.6, 4.10, 4.11 |
 | Technik | Karten 34 und 35 (Volatilität) | 4.12, 4.13 |
 | Technik | Karten 36, 37, 38 (Volumen) | 4.14, 4.15, 4.16 |
-| Technik | Karten 07, 08 | 6.2 |
-| Fundamental | Karten 12, 21, 27 | 6.4, 6.5 |
-| Sentiment | Karte 19 | 6.6 |
+| Technik | Karten 07, 08 | 6.1 |
+| Fundamental | Karten 12, 21, 27 | 6.2 |
+| Sentiment | Karte 19 | 6.3 |
 
-Einfache Werte wie Kurse, Märkte und Indizes tragen kein ⓘ; sie stehen im Handbuch
+Einfache Werte wie Kurse und die Werte in Märkte tragen kein ⓘ; sie stehen im Handbuch
 und sind über die Ansicht erreichbar.
 
 ## Regeln für `handbook.md`
@@ -47,6 +47,10 @@ und sind über die Ansicht erreichbar.
   (Kapitel) und `###` (Abschnitt). Vor einem Absatz mit fettem Anfang wie
   `**Reverse DCF.**` macht sie diesen Absatz zur Passage, auf die ein ⓘ zeigen kann.
   Anker sind klein geschrieben, ohne Umlaute und bleiben stabil.
+- **Gliederung:** Kapitel 4 wächst hinten (4.17 ff.), ohne Abschnitte umzunummerieren. Kapitel 6
+  hat je Ansicht einen Abschnitt (6.1 Technik, 6.2 Fundamental, 6.3 Sentiment) mit einer
+  Tabelle, die jedes Thema unter seinem Bereich aufführt; sie muss zu `TAB_GROUPS` in
+  `exploration/charts.py` passen.
 - **Kurzfassung im ⓘ:** erster Absatz des Abschnitts ohne fetten Anfang und ohne Links,
   dazu der erste `$$`-Block. Die Kernformel steht deshalb zuerst.
 - **Codeverweise:** über das Symbol, nie über die Zeile, relativ zum Paket:
@@ -84,7 +88,8 @@ Beschriftung nur für Screenreader, ⓘ in derselben Zeile wie der Text.
 
 [`tests/test_handbook.py`](../tests/test_handbook.py) prüft Zerlegung und Kurzfassung,
 dass jeder Codeverweis, jeder In-Page-Link und jedes Bild auflöst, dass jeder Anker eines
-ⓘ existiert, die Ansicht mit allen Kapiteln und Abschnitten sowie Sprung und Rückweg aus
-Depot, Watchlist, Analyse und der Detail- und Annahmenansicht (ungespeicherte Eingaben
-bleiben erhalten). „Zurück zu …“ bleibt bei weiteren Läufen stehen und entfällt, sobald die
-Ansicht über **Ansicht** gewechselt wird.
+ⓘ existiert, dass die Themen-Tabellen von Kapitel 6 zu `TAB_GROUPS` passen, die Ansicht mit
+allen Kapiteln und Abschnitten sowie Sprung und Rückweg aus Depot, Watchlist, Technik,
+Fundamental und der Detail- und Annahmenansicht (ungespeicherte Eingaben bleiben erhalten).
+„Zurück zu …“ bleibt bei weiteren Läufen stehen und entfällt, sobald die Ansicht über
+**Ansicht** gewechselt wird.
