@@ -9,3 +9,4 @@
 
 - #180 – Technik, Fundamental und Sentiment teilen sich Unternehmensauswahl, Vergleiche, Steuerleiste und Sitzungscache. Jede Ansicht speichert ihren zuletzt geöffneten Bereich unter einem eigenen Schlüssel.
 - #181 – „Innerer Wert“ behält unter Fundamental seine eigene Aktienauswahl und die DCF-Entwürfe. Ohne angebundene Bewertungsübersicht stehen nur die Analysebereiche zur Wahl.
+- #182 – Märkte zeigt im Indexdetail den Indexstand mit Einjahreskurve (`start_view.render_index_level`, vorher in `indices_view`); die Auswahlfelder „Index“ und „Index öffnen“ setzen den URL-Parameter `index`, und das Detailfeld folgt bei jedem Lauf der URL (Browser-Zurück).
