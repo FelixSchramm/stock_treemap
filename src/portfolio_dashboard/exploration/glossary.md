@@ -96,6 +96,12 @@ Die Nummern verweisen auf die ursprünglichen V4-Themen.
 | 12 | Historisches KGV | Wie stand der Kurs zu den zu diesem Zeitpunkt bekannten Gewinnen? Der historische Median ist kein fairer Wert. |
 | 27 | Reverse DCF | Welches zukünftige FCF-Wachstum erklärt den aktuellen Preis unter verschiedenen Renditeannahmen? |
 
+### Fundamental · Meldungen
+
+| Nr. | Tabelle | Was lässt sich daraus ablesen? |
+|---|---|---|
+| 39 | Meldungen (SEC) | Welche SEC-Einreichungen liegen zum Abrufstand vor? Formular und Items beschreiben die Meldungsart. „Kritisch“ markiert ausgewählte Meldeanlässe. |
+
 ### Sentiment · Analysten
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
@@ -128,7 +134,7 @@ Die Nummern verweisen auf die ursprünglichen V4-Themen.
 
 ### Verfügbarkeit und Unternehmensauswahl
 
-**n. v. (NA)** heißt „nicht verfügbar“: Yahoo liefert keine ausreichenden Daten,
+**n. v. (NA)** heißt „nicht verfügbar“: Eine Quelle liefert keine ausreichenden Daten,
 Metadaten widersprechen dem gewählten Listing oder eine Berechnung ist fachlich
 nicht sinnvoll. Eine unbekannte Zahl wird niemals als null ersetzt.
 **Noch nicht angebunden** bezeichnet eine fehlende Datenquelle oder eine noch
@@ -144,7 +150,8 @@ bleiben unterscheidbar. Die Auswahl lässt sich darunter ändern; neue Auswahlen
 laden ihre Daten automatisch. Es werden nur die gewählte Aktie, höchstens drei
 Vergleichsaktien und benötigte Benchmark-/FX-Reihen abgerufen. Ein Themenwechsel
 verwendet den Sitzungscache. „Aktualisieren“ oben liest Sheet und Analyse erneut
-und wiederholt fehlgeschlagene Abrufe. Das Sheet wird nicht verändert.
+und wiederholt fehlgeschlagene Sheet- und Yahoo-Abrufe. Für SEC gilt ein Tagescache.
+Das Sheet wird nicht verändert.
 
 ### Yahoo Finance und Abdeckung
 
@@ -191,6 +198,12 @@ Das ist keine Abdeckungs- oder Qualitätsgarantie.
 | 36 | Relatives Volumen | `t.history()` | Volumen in Aktien; 50 frühere gültige Beobachtungen |
 | 37 | On-Balance-Volume (OBV) | `t.history()` | Schlusskurs in Handelswährung und Volumen in Aktien |
 | 38 | Volumenprofil | `t.history()` | Hoch, Tief und Schlusskurs in Handelswährung; Volumen in Aktien; 252 Handelstage |
+
+### SEC EDGAR
+
+| Nr. | Tabelle | Quelle | Verfügbarkeit |
+|---|---|---|---|
+| 39 | Meldungen (SEC) | SEC EDGAR Submissions, mit Archivlink je Einreichung | Bestätigtes US-Listing, CIK (SEC-Unternehmenskennung) und konfigurierter User-Agent. Bis zu 50 Einreichungen aus 365 Tagen zum Abrufstand. |
 
 ### Währungen und Perioden
 Kurse und Kerzen stehen in der bestätigten Handelswährung, Geschäftszahlen in

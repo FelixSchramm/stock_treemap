@@ -1,7 +1,7 @@
 # ADR 0013: Analysen nach Technik, Fundamental und Sentiment; Märkte ersetzt Indizes
 
 - **Datum:** 2026-12-18
-- **Status:** Angenommen; umgesetzt bis auf Meldungen (#151)
+- **Status:** Angenommen und vollständig umgesetzt
 - **Herkunft:** Besitzerentscheidungen vom 18.12.2026 (Gliederung, Tab-Namen, Indikatorgruppen, Indizes, SEC-Meldungen); Zuordnung der einzelnen Themen und Rechenregeln technisch.
 - **Ergänzt:** [0008](0008-treemap-und-bedienung.md) (Bedienung), [0010](0010-innerer-wert-fcff.md) (Ort des Inneren Werts in der Navigation)
 
@@ -16,7 +16,7 @@ Der Tab „Analyse“ bündelt 29 Themen in Gruppen, die weder der Fachsprache n
 | Tab | Unterbereiche |
 | --- | --- |
 | Technik | Signale, Trend & Marken (mit Unterstützungen und Widerständen), Momentum, Volatilität, Volumen, Rendite & Risiko |
-| Fundamental | Geschäft, Kapital & Bilanz, Bewertung, Meldungen (SEC), Innerer Wert (zuletzt) |
+| Fundamental | Geschäft, Kapital & Bilanz, Bewertung, Meldungen, Innerer Wert (zuletzt) |
 | Sentiment | Analysten, Ergebnisse & Erwartungen, Eigentümer & Insider, Optionen |
 
 **Technik wird erweitert** um alle vier Indikatorgruppen: Signal-Karte und Widerstände (Swing-Hochs, Zonen), MACD und relative Stärke gegen den Vergleichsindex, Bollinger-Bänder (Standardabweichung ddof=0) und ATR nach Wilder mit Stop bei 2×ATR, sowie Volumen (relatives Volumen, OBV, Volumenprofil über 252 Handelstage mit 24 Klassen, Point of Control und 70-%-Value-Area). Rechenregeln und Beispiele stehen in den Issues #184–#189; Erklärungen im Handbuch Kapitel 4.
@@ -41,7 +41,7 @@ Alte Lesezeichen auf „Analyse“, „Unternehmensanalyse“ und „Innerer Wer
 
 ## Nachtrag 2026-12-18: Umsetzung und Abweichungen
 
-Umgesetzt sind die Navigation mit Technik, Fundamental und Sentiment, die Signalkarte und die Technik-Themen 30 bis 38, Märkte mit Indexauswahl sowie das Handbuch (Kapitel 4.9 bis 4.16 und 6.1 bis 6.3). Offen ist allein der Unterbereich „Meldungen“ (#151); mit ihm gilt dieses ADR als vollständig umgesetzt. Abweichungen und Präzisierungen:
+Umgesetzt sind die Navigation mit Technik, Fundamental und Sentiment, die Signalkarte und die Technik-Themen 30 bis 38, Märkte mit Indexauswahl sowie das Handbuch (Kapitel 4.9 bis 4.16 und 6.1 bis 6.3). Unter „Meldungen“ zeigt Thema 39 die SEC-Einreichungen (#151). Abweichungen und Präzisierungen:
 
 - **Innerer Wert** behält seine eigene Aktienauswahl und die DCF-Entwürfe (#181) statt der gemeinsamen Unternehmensauswahl. Ohne angebundene Bewertungsübersicht stehen nur die Analysebereiche zur Wahl.
 - **Alte Sitzungswerte:** „Analyse“ und „Unternehmensanalyse“ öffnen Technik, „Innerer Wert“ öffnet Fundamental › Innerer Wert, „Indizes“ öffnet Märkte, im Demo-Modus ohne Märkte das Depot.

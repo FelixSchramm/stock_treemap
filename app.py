@@ -107,6 +107,7 @@ def render_own_portfolio(build_coordinator, build_watchlist, build_fundamentals)
         coordinator=st.session_state[OWN_COORDINATOR_KEY],
         demo=False,
         watchlist=build_watchlist,
+        sec_user_agent=config.sec_user_agent,
         # Listings come with each holdings read (ADR 0012), so resolve them lazily.
         overview=private_source(
             lambda: getattr(st.session_state[OWN_COORDINATOR_KEY], "listings", ())

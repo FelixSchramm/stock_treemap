@@ -11,6 +11,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from portfolio_dashboard import edgar
 from portfolio_dashboard.design import (
     COLORS,
     DARK,
@@ -71,6 +72,8 @@ FUNDAMENTAL_AREA = "Fundamental"
 SENTIMENT_AREA = "Sentiment"
 VALUATION_AREA = "Innerer Wert"
 SIGNAL_AREA = "Signale"
+FILINGS_AREA = "Meldungen"
+SEC_EVENTS_TOPIC = 39
 
 TAB_GROUPS = {
     TECHNIK_AREA: {
@@ -85,6 +88,7 @@ TAB_GROUPS = {
         "Geschäft": (10, 9, 3, 29, 22, 28),
         "Kapital & Bilanz": (20, 21, 23, 24, 14),
         "Bewertung": (26, 12, 27),
+        FILINGS_AREA: (SEC_EVENTS_TOPIC,),
         VALUATION_AREA: (),
     },
     SENTIMENT_AREA: {
@@ -133,6 +137,7 @@ TITLES = {
     36: "Relatives Volumen",
     37: "On-Balance-Volume (OBV)",
     38: "Volumenprofil",
+    SEC_EVENTS_TOPIC: "Meldungen (SEC)",
 }
 CF = ["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"]
 CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
@@ -920,7 +925,48 @@ def _build_volume_profile(
     )
 
 
+def _build_sec_events(bundle: dict) -> Analysis:
+    """Build the filing table or report the resource-specific reason."""
+    status = bundle.get("errors", {}).get("sec_events")
+    if status in {edgar.STATUS_US_ONLY, edgar.STATUS_CIK_NOT_FOUND}:
+        raise AnalysisUnavailable(f"Noch nicht angebunden ({status}).")
+    if status == edgar.STATUS_USER_AGENT_MISSING:
+        raise AnalysisUnavailable(
+            f"n. v. – Der SEC-User-Agent fehlt ({status})."
+        )
+    if status:
+        raise AnalysisUnavailable(f"n. v. – SEC-Meldungen konnten nicht abgerufen werden ({status}).")
+    events = bundle.get("sec_events")
+    if events is None:
+        raise AnalysisUnavailable("n. v. – SEC-Meldungen fehlen im Snapshot.")
+    if not events:
+        raise AnalysisUnavailable("Keine passenden SEC-Meldungen in den letzten 365 Tagen zum Abrufstand.")
+    analysis = Analysis(
+        TITLES[SEC_EVENTS_TOPIC],
+        source="SEC EDGAR / Submissions",
+        note="Bis zu 50 Meldungen aus 365 Tagen bis zum Abrufstand. Neueste Einreichung zuerst.",
+    )
+    analysis.table(
+        "Einreichungen",
+        pd.DataFrame(
+            {
+                "Datum": event.filing_date,
+                "Formular": event.form,
+                "Items": ", ".join(event.items),
+                "Bezeichnung": event.label,
+                "Kritisch": event.critical,
+                "Link": event.link,
+            }
+            for event in events
+        ),
+    )
+    return analysis
+
+
 def build(number, bundle, currency="EUR", total=True, months=12):
+    """Build one topic from the selected snapshot and display controls."""
+    if number == SEC_EVENTS_TOPIC:
+        return _build_sec_events(bundle)
     a = Analysis(TITLES[number])
     symbol, name = bundle["symbol"], bundle["name"]
     tickers, names = bundle["comparison_symbols"], bundle["names"]

@@ -265,7 +265,7 @@ def test_fundamental_without_overview_omits_valuation():
     assert not app.exception
     assert app.radio(key=AREA_RADIO_KEY).value == "Fundamental"
     group = app.segmented_control(key="exploration.group.fundamental")
-    assert group.options == ["Geschäft", "Kapital & Bilanz", "Bewertung"]
+    assert group.options == ["Geschäft", "Kapital & Bilanz", "Bewertung", "Meldungen"]
     assert group.value == "Geschäft"
 
 

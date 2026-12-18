@@ -1,9 +1,11 @@
-"""Yahoo snapshots for explicitly mapped Sheet companies; no import-time I/O."""
+"""Yahoo and SEC snapshots for verified listings; no import-time I/O."""
 
 import re
 
 import pandas as pd
 
+from .. import edgar
+from ..local_source import US_VENUE_HOURS
 from .selection import Company
 
 # Explicit FX conventions: series contains quote currency per USD, except EUR/GBP.
@@ -38,11 +40,16 @@ def currency_code(value):
     )
 
 
-def fetch(company: Company, comparisons=()):
+def fetch(company: Company, comparisons=(), *, sec_user_agent: str | None = None):
     """Fetch only selected, metadata-checked listings and explicit US benchmarks.
 
     Public presets and Sheet mappings choose symbol/venue/currency. Metadata must agree;
     errors never fall back to Microsoft or to another company's cached snapshot.
+
+    :param company: primary listing.
+    :param comparisons: other listings for price comparisons.
+    :param sec_user_agent: configured User-Agent for SEC filing events.
+    :return: snapshot of available data and resource-level errors.
     """
     import yfinance as yf
 
@@ -98,6 +105,14 @@ def fetch(company: Company, comparisons=()):
             )
     if company.symbol not in stocks:
         return bundle
+    if company.exchange in US_VENUE_HOURS:
+        events, status = edgar.filing_events(company.symbol, sec_user_agent, now=now)
+        if status is None:
+            bundle["sec_events"] = events
+        else:
+            bundle["errors"]["sec_events"] = status
+    else:
+        bundle["errors"]["sec_events"] = edgar.STATUS_US_ONLY
     currencies = set(bundle["currencies"].values()) | {"EUR"}
     extra = {"SPY", "QQQ", "^GSPC", "^NDX"} | {FX[c][0] for c in currencies if c in FX}
     for symbol in sorted(extra):

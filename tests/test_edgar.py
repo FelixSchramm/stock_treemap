@@ -1,7 +1,7 @@
 """SEC EDGAR client, normalization and source reconciliation (#149, #150), synthetic JSON only."""
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -752,3 +752,151 @@ def test_reconcile_sources_rejects_foreign_types():
         reconcile_sources(edgar_result(100), None)
     assert isinstance(
         reconcile_sources(edgar_result(102), yfinance_result(ebit=100))[0], SourceMismatch)
+
+
+SUBMISSIONS = "https://data.sec.gov/submissions/CIK0001234567.json"
+
+
+def filing(form="8-K", filed="2026-11-12", items="", *, sequence=12, **fields):
+    """Make one synthetic row in the SEC's recent-filings columns."""
+    return {
+        "form": form,
+        "filingDate": filed,
+        "items": items,
+        "accessionNumber": f"0001234567-26-{sequence:06}",
+        "primaryDocument": "synthetic-filing.htm",
+        **fields,
+    }
+
+
+def submissions(*rows):
+    """Transpose rows into the synthetic Submissions response."""
+    return {"filings": {"recent": {key: [row[key] for row in rows] for key in filing()}}}
+
+
+def test_filing_events_classify_one_8k_and_build_the_exact_archive_link():
+    """AC1 checks critical item precedence, the original items and request headers."""
+    fetcher = FakeFetcher({TICKERS_URL: TICKERS, SUBMISSIONS: submissions(
+        filing(items="5.02,9.01"),
+    )})
+    events, status = edgar.filing_events("SYNT", AGENT, fetcher, RETRIEVED)
+    assert status is None
+    assert events == (edgar.FilingEvent(
+        date(2026, 11, 12), "8-K", ("5.02", "9.01"),
+        "Wechsel in Führung oder Aufsichtsgremium (Item 5.02)", True,
+        "https://www.sec.gov/Archives/edgar/data/1234567/000123456726000012/synthetic-filing.htm",
+    ),)
+    assert [(url, headers) for url, headers, _ in fetcher.calls] == [
+        (TICKERS_URL, {"User-Agent": AGENT}), (SUBMISSIONS, {"User-Agent": AGENT}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "form,items,label,critical",
+    [
+        ("NT 10-Q", "", "Quartalsbericht verspätet", True),
+        ("NT 10-K", "", "Jahresbericht verspätet", True),
+        ("10-K/A", "", "Jahresbericht geändert", True),
+        ("10-Q/A", "", "Quartalsbericht geändert", True),
+        ("10-K", "", "Jahresbericht", False),
+        ("10-Q", "", "Quartalsbericht", False),
+        ("8-K", "1.03", "Insolvenz oder Zwangsverwaltung (Item 1.03)", True),
+        ("8-K", "2.06", "Wesentliche Wertminderungen (Item 2.06)", True),
+        ("8-K", "4.01", "Wechsel des Abschlussprüfers (Item 4.01)", True),
+        ("8-K", "4.02, 5.02, 9.01", "Frühere Abschlüsse oder Prüfberichte nicht verlässlich "
+         "(Item 4.02) / Wechsel in Führung oder Aufsichtsgremium (Item 5.02)", True),
+        ("8-K", "2.02, 9.01", "Ergebnisse und Finanzlage (Item 2.02) / Abschlüsse und Anlagen (Item 9.01)", False),
+        ("8-K", "9.99", "9.99", False),
+        ("8-K", "", "Ad-hoc-Meldung", False),
+    ],
+)
+def test_filing_events_classify_forms_and_items(form, items, label, critical):
+    """AC2 checks amended and late forms plus normal and critical item labels."""
+    fetcher = FakeFetcher({TICKERS_URL: TICKERS, SUBMISSIONS: submissions(filing(form, items=items))})
+    (event,), status = edgar.filing_events("SYNT", AGENT, fetcher, RETRIEVED)
+    assert status is None
+    assert (event.label, event.critical) == (label, critical)
+
+
+def test_filing_events_include_window_boundaries_and_exclude_future_and_other_forms():
+    """AC3 checks inclusive dates in UTC and ignores filings outside the scope."""
+    fetcher = FakeFetcher({TICKERS_URL: TICKERS, SUBMISSIONS: submissions(
+        filing(filed="2025-12-01", sequence=1),
+        filing(filed="2026-12-02", sequence=2),
+        filing("20-F", filed="2026-12-01", sequence=3),
+        filing(filed="2025-11-30", sequence=4),
+        filing(filed="2026-12-01", sequence=5),
+    )})
+    # Dec 2 in the caller's timezone is still Dec 1 UTC.
+    now = datetime(2026, 12, 2, 1, tzinfo=timezone(timedelta(hours=2)))
+    events, status = edgar.filing_events("SYNT", AGENT, fetcher, now)
+    assert status is None
+    assert [event.filing_date for event in events] == [date(2026, 12, 1), date(2025, 12, 1)]
+
+
+def test_filing_events_limit_is_applied_after_sorting_newest_first():
+    """AC3 checks the row cap with input ordered from oldest to newest."""
+    start = date(2026, 9, 1)
+    days = [(start + timedelta(days=i)) for i in range(55)]
+    fetcher = FakeFetcher({TICKERS_URL: TICKERS, SUBMISSIONS: submissions(
+        *(filing(filed=day.isoformat(), sequence=i) for i, day in enumerate(days))
+    )})
+    events, status = edgar.filing_events("SYNT", AGENT, fetcher, RETRIEVED)
+    assert status is None
+    assert [event.filing_date for event in events] == days[-1:-51:-1]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"filings": {"recent": {"form": ["8-K"]}}},
+        {"filings": {"recent": dict(filing(), form="8-K")}},
+        {"filings": {"recent": submissions(filing())["filings"]["recent"] | {"items": []}}},
+        submissions(filing(form=None)),
+        submissions(filing(filed="2026-13-01")),
+        submissions(filing(items=None)),
+        submissions(filing(items="5.02<script>")),
+        submissions(filing(accessionNumber="000123456726000012")),
+        submissions(filing(primaryDocument="../untrusted.htm")),
+    ],
+)
+def test_invalid_submissions_are_reported_without_events(payload):
+    """Broken columns and unsafe link components cannot be displayed."""
+    fetcher = FakeFetcher({TICKERS_URL: TICKERS, SUBMISSIONS: payload})
+    assert edgar.filing_events("SYNT", AGENT, fetcher, RETRIEVED) == (
+        (), "unexpected_schema",
+    )
+
+
+def test_filing_events_empty_result_is_distinct_from_coverage_and_transport_failures():
+    """A missing configuration, CIK or response yields a sanitized reason."""
+    fetcher = FakeFetcher({TICKERS_URL: TICKERS, SUBMISSIONS: submissions()})
+    assert edgar.filing_events("SYNT", None, fetcher, RETRIEVED) == ((), "edgar_user_agent_missing")
+    assert fetcher.calls == []
+    assert edgar.filing_events("UNKNOWN", AGENT, fetcher, RETRIEVED) == ((), "edgar_cik_not_found")
+    assert [url for url, _, _ in fetcher.calls] == [TICKERS_URL]
+    assert edgar.filing_events("SYNT", AGENT, fetcher, RETRIEVED) == ((), None)
+    fetcher.answers[SUBMISSIONS] = TimeoutError("synthetic transport details")
+    assert edgar.filing_events("SYNT", AGENT, fetcher, RETRIEVED) == ((), "timeout")
+
+
+def test_default_filing_events_cache_expires_on_the_next_utc_day(monkeypatch):
+    """The live path caches both requests by symbol and UTC date."""
+    fetcher = FakeFetcher({TICKERS_URL: TICKERS, SUBMISSIONS: submissions(
+        filing(filed="2026-12-02"),
+    )})
+    monkeypatch.setattr(edgar, "_http_get", fetcher)
+    assert edgar.filing_events("SYNT", AGENT, now=RETRIEVED) == ((), None)
+    assert edgar.filing_events("SYNT", AGENT, now=RETRIEVED + timedelta(hours=1)) == ((), None)
+    assert len(fetcher.calls) == 2
+    (event,), status = edgar.filing_events("SYNT", AGENT, now=RETRIEVED + timedelta(days=1))
+    assert status is None and event.filing_date == date(2026, 12, 2)
+    assert len(fetcher.calls) == 4
+    edgar._daily_filing_events.cache_clear()
+
+
+def test_filing_events_allows_independent_retrieval_without_a_snapshot_time():
+    """Standalone callers can let the SEC client use the current UTC day."""
+    fetcher = FakeFetcher({TICKERS_URL: TICKERS, SUBMISSIONS: submissions()})
+    assert edgar.filing_events("SYNT", AGENT, fetcher) == ((), None)

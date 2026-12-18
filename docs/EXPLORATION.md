@@ -1,8 +1,9 @@
 # Technik, Fundamental und Sentiment: Financial Pipeline in Streamlit
 
 Die Ansichten **Technik**, **Fundamental** und **Sentiment** stehen in der Navigation nach
-**Watchlist** und vor **Märkte** (nur live) und **Handbuch**. Sie gliedern die 29 Themen der Financial-Pipeline-V4 und die eigenen Technik-Themen ab Nr. 30 nach Methode und zeigen sie als
-Plotly-Charts mit interaktiven Tabellen und CSV-Downloads. Die Originalskripte, PNGs und die eingefrorene
+**Watchlist** und vor **Märkte** (nur live) und **Handbuch**. Sie gliedern 39 Themen
+nach Methode. Die Karten zeigen Plotly-Charts oder interaktive Tabellen und bieten
+CSV-Downloads. Die Originalskripte, PNGs und die eingefrorene
 Baseline im Pipeline-Repository bleiben unverändert.
 
 ![Unternehmensanalyse vor der Aufteilung in drei Ansichten, ausschließlich synthetische Daten](images/exploration-demo.png)
@@ -35,8 +36,8 @@ werden die Unternehmensliste und die Analysedaten automatisch geladen:
    aktuelle Analyse erneut. Separate Sheet- und Analysedaten-Ladebuttons entfallen.
 
 Hover, Filter, Themenwechsel und bereits geladene Auswahlen verwenden den
-Sitzungscache. Fehlgeschlagene Abrufe werden erst über **Aktualisieren** erneut
-versucht, damit ein normaler Seiten-Rerun keine Anfrage-Schleife auslöst.
+Sitzungscache. **Aktualisieren** wiederholt fehlgeschlagene Sheet- und Yahoo-Abrufe.
+Für SEC-Meldungen gilt der unten beschriebene Tagescache.
 
 Die vier Standardwerte haben explizite Yahoo-Listings. Für zusätzliche Unternehmen
 werden vorhandene Zuordnungen aus der Listing-Konfiguration oder den unterstützten
@@ -89,8 +90,9 @@ mehrere Grafiken gleichzeitig:
    lückenfreie kürzere Historien werden ausdrücklich mit „seit TT.MM.JJJJ“ statt
    „52 Wochen“ ausgewiesen, Lücken oder fehlende Schlusskurse ergeben **n. v.**).
 3. **Steuerleiste:** **Bereich**, **Währung**, **Renditebasis** und **Zeitraum**
-   (6 Monate, 1, 3 oder 5 Jahre) sind bei allen Bereichen mit Themenkarten sichtbar;
-   ein Segment lässt sich nicht abwählen. Der Bereich **Signale** zeigt keine Themen
+   (6 Monate, 1, 3 oder 5 Jahre) sind bei den Chartthemen sichtbar.
+   **Meldungen** verwendet ein festes Fenster ohne Steuerleiste.
+   Ein Segment lässt sich nicht abwählen. Der Bereich **Signale** zeigt keine Themen
    und blendet Währung, Renditebasis und Zeitraum aus; ihre Werte bleiben erhalten. Währung, Renditebasis und Zeitraum gelten für Kurs- und
    Marktvergleiche. „Trend und Unterstützungen“, „RSI (14)“, „MACD (12/26/9)“
    und die beiden Volatilitätskarten nutzen splitbereinigte Kurse in Handelswährung
@@ -103,9 +105,10 @@ mehrere Grafiken gleichzeitig:
    Historie, „Historisches KGV“ die volle Historie, „Dividende und Deckung“ fünf
    Jahre, Monatsrenditen die letzten zwölf vollständigen Monate.
    Geschäftszahlen bleiben in Berichtswährung.
-4. **Themenkarten:** Ein Bereich zeigt alle seine Themen gleichzeitig im
-   2-Spalten-Raster (auf schmalen Displays untereinander). Jede Karte enthält den
-   Haupt-Chart und eine Zeile Kernaussage, die automatisch aus der Hauptreihe
+4. **Themenkarten:** Bereiche mit Diagrammen zeigen die Karten im 2-Spalten-Raster
+   (auf schmalen Displays untereinander). „Meldungen“ zeigt die Tabelle über die
+   gesamte Breite. Die Diagrammkarten enthalten den Haupt-Chart und eine Zeile
+   Kernaussage, die automatisch aus der Hauptreihe
    entsteht (letzter Wert mit Datum und Veränderung; bei Berichtsperioden wird
    das Vergleichsdatum genannt, damit Lücken sichtbar bleiben). Ohne datierte
    Reihe, bei „Insider-Transaktionen“ oder bei einem Fehler steht dort der erste
@@ -114,7 +117,8 @@ mehrere Grafiken gleichzeitig:
 
 Alle drei Ansichten teilen sich Unternehmen, Vergleichswerte, Währung, Renditebasis
 und Zeitraum. Jede merkt sich ihren zuletzt geöffneten Bereich, auch beim Wechsel ins
-Handbuch. Die Nummern 1 bis 29 entsprechen den Themen der Financial-Pipeline-V4, ab 30 sind es eigene Technik-Themen.
+Handbuch. Die Nummern 1 bis 29 entsprechen den Themen der Financial-Pipeline-V4.
+Die eigenen Technik-Themen belegen 30 bis 38, die SEC-Meldungen Nummer 39.
 
 | Ansicht | Bereich | Themen |
 | --- | --- | --- |
@@ -127,6 +131,7 @@ Handbuch. Die Nummern 1 bis 29 entsprechen den Themen der Financial-Pipeline-V4,
 | Fundamental | Geschäft | 10, 9, 3, 29, 22, 28 |
 | Fundamental | Kapital & Bilanz | 20, 21, 23, 24, 14 |
 | Fundamental | Bewertung | 26, 12, 27 |
+| Fundamental | Meldungen | 39 |
 | Fundamental | Innerer Wert | keine (Bewertungsübersicht mit eigener Aktienauswahl, [Doku](VALUATION_OVERVIEW.md)) |
 | Sentiment | Analysten | 15, 16, 25 |
 | Sentiment | Ergebnisse & Erwartungen | 2, 11 |
@@ -135,6 +140,20 @@ Handbuch. Die Nummern 1 bis 29 entsprechen den Themen der Financial-Pipeline-V4,
 
 Die Rechenwege erklärt das [Handbuch](../src/portfolio_dashboard/handbook.md): Technik in
 Kapitel 4 und 6.1, Fundamental in 6.2 (Innerer Wert in Kapitel 5) und Sentiment in 6.3.
+
+**Meldungen** zeigt für die gewählte Aktie Einreichungsdatum, Formular, Items, Bezeichnung,
+Kennzeichen und einen Link zum Primärdokument. Unter „Details“ steht der CSV-Download.
+Die Tabelle enthält höchstens 50 Einreichungen, neueste zuerst, vom UTC-Datum des
+Snapshots (`retrieved_at`) bis einschließlich 365 Kalendertage davor. Sie enthält 8-K,
+10-K, 10-Q sowie die zugehörigen verspäteten und geänderten Jahres- und Quartalsberichte.
+Die Einstufung erklärt das [Handbuch](../src/portfolio_dashboard/handbook.md#sec-meldungen).
+
+Der Abruf verwendet [SEC EDGAR Submissions](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+für bestätigte US-Listings mit CIK. Der Client verwendet `SEC_USER_AGENT` und die gemeinsame
+Abrufdrosselung. Der Prozess speichert das Ergebnis jedes Abrufversuchs pro Ticker,
+User-Agent und UTC-Tag in einem begrenzten Cache. Ohne US-Listing oder CIK erscheint „Noch nicht angebunden“
+(`edgar_us_only` bzw. `edgar_cik_not_found`). Ohne User-Agent meldet die Karte
+`edgar_user_agent_missing`. Der Demo-Modus zeigt für US-Listings erfundene Einreichungen.
 
 **Signale** ist der erste Bereich von Technik und öffnet beim ersten Besuch. Er zeigt
 unter den Kennzahlen eine Signalkarte der gewählten Aktie mit dreizehn Feldern in fünf
@@ -290,7 +309,7 @@ uv run --locked pytest
 uv run --locked ruff check .
 ```
 
-Tests prüfen alle Themen einschließlich ausdrücklich nicht angebundener
+Tests prüfen alle 39 Themen einschließlich ausdrücklich nicht angebundener
 Analysen, Navigation, Rückkehr zum Depot, FX-Richtung/Alter, TTM-Lücken, ROIC,
 Ausschüttungsperioden, KGV-Verfügbarkeit, DCF-Inversion und Quote-Filter.
 Zusätzliche Tests prüfen Sheet-Mappings, Zusammenführung von Depot und Watchlist,

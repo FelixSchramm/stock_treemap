@@ -1,8 +1,12 @@
 """Invented data for UI tests and offline exploration; never a market snapshot."""
 
+from datetime import date
+
 import numpy as np
 import pandas as pd
 
+from ..edgar import STATUS_US_ONLY, FilingEvent
+from ..local_source import US_VENUE_HOURS
 from .selection import Company
 
 SYMBOLS = (
@@ -20,6 +24,7 @@ SYMBOLS = (
 
 
 def demo_bundle(company: Company | None = None, comparisons=()):
+    """Return a synthetic snapshot for the selected listing and comparisons."""
     index = pd.bdate_range("2016-11-01", "2026-10-30")
     t = np.arange(len(index))
     bundle = {
@@ -254,4 +259,18 @@ def demo_bundle(company: Company | None = None, comparisons=()):
         )
         bundle["info"]["financialCurrency"] = company.currency
         bundle["info"]["currency"] = company.currency
+    if bundle["exchange"] in US_VENUE_HOURS:
+        bundle["sec_events"] = (
+            FilingEvent(
+                date(2026, 10, 23), "8-K", ("5.02", "9.01"),
+                "Wechsel in Führung oder Aufsichtsgremium (Item 5.02)", True,
+                "https://example.invalid/sec/fuehrungswechsel.htm",
+            ),
+            FilingEvent(
+                date(2026, 8, 7), "10-Q", (), "Quartalsbericht", False,
+                "https://example.invalid/sec/quartalsbericht.htm",
+            ),
+        )
+    else:
+        bundle["errors"]["sec_events"] = STATUS_US_ONLY
     return bundle

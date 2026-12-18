@@ -692,7 +692,7 @@ Jede geprüfte Aktie erscheint höchstens einmal. Fehlt eine Achse, steht sie mi
 <a id="unternehmensanalyse"></a>
 ## 6 Unternehmensanalyse
 
-Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 38 Themen zur gewählten Aktie, gegliedert in Bereiche. Grundlage sind Kurse, Abschlüsse und Schätzungen von Yahoo. Anders als Kapitel 1 bis 5 rechnet die Unternehmensanalyse mit pandas und NumPy statt mit `Decimal`. Die Abschnitte 6.1 bis 6.3 führen die Themen je Ansicht und Bereich in der Reihenfolge der Oberfläche auf.
+Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 39 Themen zur gewählten Aktie, gegliedert in Bereiche. Kurse, Abschlüsse und Schätzungen kommen von Yahoo, die Einreichungen unter „Meldungen“ von SEC EDGAR. Die Unternehmensanalyse verwendet pandas und NumPy. Die Abschnitte 6.1 bis 6.3 führen die Themen je Ansicht und Bereich in der Reihenfolge der Oberfläche auf.
 
 **Gemeinsame Regeln.** Alle Diagramme entstehen in `build` ([exploration/charts.py](exploration/charts.py#build)). Passt eine Quelle nicht, erscheint „n. v.“ oder „Noch nicht angebunden“ mit Grund statt einer Schätzung. Kurse gibt es als Gesamtrendite-Näherung aus bereinigten Kursen oder als reine Kursrendite. Währungen werden nur mit früheren Wechselkursen von höchstens 7 Tagen Alter umgerechnet ([exploration/data.py](exploration/data.py#prices)). Die Kopfkennzahlen, darunter der Abstand zum 52-Wochen-Hoch nach [Kapitel 4.4](#hoch-52w), liefert `key_figures` ([exploration/summary.py](exploration/summary.py#key_figures)).
 
@@ -743,7 +743,7 @@ $$
 <a id="analyse-fundamental"></a>
 ### 6.2 Fundamental
 
-Fundamental zeigt Geschäftszahlen, Kapitalqualität und Bewertungsmultiplikatoren in vier Bereichen. Geschäftszahlen bleiben in der Berichtswährung der Abschlüsse. Der letzte Bereich, Innerer Wert, hat keine Themenkarten: Er zeigt die Bewertungsübersicht und die Detail- und Annahmenansicht mit dem FCFF-DCF aus [Kapitel 5](#fundamentale-bewertung) und bringt eine eigene Aktienauswahl mit.
+Fundamental zeigt Geschäftszahlen, Kapitalqualität, Bewertungsmultiplikatoren und SEC-Meldungen. Geschäftszahlen bleiben in der Berichtswährung der Abschlüsse. Der letzte Bereich „Innerer Wert“ enthält die Bewertungsübersicht und die Detail- und Annahmenansicht mit dem FCFF-DCF aus [Kapitel 5](#fundamentale-bewertung) sowie eine eigene Aktienauswahl.
 
 | Bereich | Nr. | Diagramm | Rechenweg | Code |
 | --- | --- | --- | --- | --- |
@@ -761,6 +761,7 @@ Fundamental zeigt Geschäftszahlen, Kapitalqualität und Bewertungsmultiplikator
 | Bewertung | 26 | Bewertungsmultiplikatoren | Trailing P/E, Forward P/E und EV/EBITDA des Anbieters, Verlauf und aktueller Wert | [exploration/charts.py](exploration/charts.py#build) |
 | Bewertung | 12 | Historisches KGV | Kurs geteilt durch die Summe der vier zuletzt veröffentlichten Quartals-EPS, Median als Linie | [exploration/charts.py](exploration/charts.py#pe_series) |
 | Bewertung | 27 | Reverse DCF | FCF-Wachstum, das den aktuellen Börsenwert erklärt | [exploration/calculations.py](exploration/calculations.py#implied_growth) |
+| Meldungen | 39 | Meldungen (SEC) | SEC-Einreichungen am Abrufdatum und bis zu 365 Tage davor, höchstens 50, neueste zuerst | [edgar.py](edgar.py#filing_events) |
 | Innerer Wert | – | Bewertungsübersicht, Detail- und Annahmenansicht | FCFF-DCF, Szenarien, Sicherheitsabschlag und Kursvergleich | [Kapitel 5](#fundamentale-bewertung) |
 
 $$
@@ -801,6 +802,11 @@ V(g, r) = \sum_{t=1}^{10} \frac{\mathrm{FCF}\,(1+g)^t}{(1+r)^t} + \frac{\mathrm{
 $$
 
 g\* wird mit dem Brent-Verfahren im Bereich −50 % bis 100 % gelöst, für Renditeforderungen r von 8 bis 12 %. Das Modell nutzt CFO minus Capex als vereinfachten Eigenkapital-Cashflow und ist bewusst getrennt vom FCFF-Modell aus [Kapitel 5](#fundamentale-bewertung). Es läuft nur, wenn Marktkapitalisierung, Aktienzahl und Kurs um höchstens 5 % voneinander abweichen ([exploration/charts.py](exploration/charts.py#build), `equity_value` in [exploration/calculations.py](exploration/calculations.py#equity_value)).
+
+<a id="sec-meldungen"></a>
+**Meldungen (SEC).** Das Archivdokument öffnet sich über den Link in der Tabelle. „Kritisch“ markiert bei 8-K die Items 1.03 (Insolvenz oder Zwangsverwaltung), 2.06 (wesentliche Wertminderungen), 4.01 (Wechsel des Abschlussprüfers), 4.02 (frühere Abschlüsse oder Prüfberichte nicht verlässlich) und 5.02 (Wechsel in Führung oder Aufsichtsgremium). Bei einer kritischen 8-K nennt die Bezeichnung die kritischen Meldeanlässe. Bei normalen 8-K stehen dort die bekannten Bezeichnungen und die Nummern unbekannter Items. Die Spalte „Items“ enthält in beiden Fällen alle gemeldeten Nummern.
+
+Die Formulare NT 10-K und NT 10-Q (verspätete Berichte) sowie 10-K/A und 10-Q/A (geänderte Berichte) gelten ebenfalls als kritisch. Reguläre 10-K und 10-Q sowie die übrigen 8-K-Einreichungen werden als normale Meldungen geführt. Weitere Angaben liefert das [SEC-Formular 8-K](https://www.sec.gov/about/form8-k.pdf).
 
 <a id="analyse-sentiment"></a>
 ### 6.3 Sentiment

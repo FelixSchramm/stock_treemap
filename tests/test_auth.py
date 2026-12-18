@@ -511,7 +511,7 @@ def test_exploration_catalog_is_owner_only_and_revocation_hides_cached_names(pro
         catalog_reads.append(True)
         return Catalog(depot=(company,))
     monkeypatch.setattr(ui, "load_catalog", catalog)
-    monkeypatch.setattr(view, "fetch", lambda *args: market_reads.append(True))
+    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: market_reads.append(True))
     app = make_app(owner_claims()).run()
     assert not catalog_reads and not market_reads
     app.radio(key=ui.AREA_RADIO_KEY).set_value(view.TECHNIK_AREA).run()
