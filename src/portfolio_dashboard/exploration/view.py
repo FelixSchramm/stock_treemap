@@ -331,7 +331,10 @@ def _months_label(months):
 
 
 def _render_controls():
-    """Render the shared chart controls and return currency, return basis and months."""
+    """Render the fixed control bar valid for every chart of the page.
+
+    :return: (currency, total, months)
+    """
     controls = st.columns((1, 2, 2))
     with controls[0]:
         currency = (
