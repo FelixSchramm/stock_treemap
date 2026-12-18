@@ -15,7 +15,7 @@ Der Tab „Analyse“ bündelt 29 Themen in Gruppen, die weder der Fachsprache n
 
 | Tab | Unterbereiche |
 | --- | --- |
-| Technik | Signale, Trend & Marken, Widerstände, Momentum, Volatilität, Volumen, Rendite & Risiko |
+| Technik | Signale, Trend & Marken (mit Unterstützungen und Widerständen), Momentum, Volatilität, Volumen, Rendite & Risiko |
 | Fundamental | Geschäft, Kapital & Bilanz, Bewertung, Meldungen (SEC), Innerer Wert (zuletzt) |
 | Sentiment | Analysten, Ergebnisse & Erwartungen, Eigentümer & Insider, Optionen |
 
