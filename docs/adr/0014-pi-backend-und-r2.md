@@ -1,7 +1,7 @@
 # ADR 0014: Pi-Backend rechnet vorab, Cloudflare R2 als einzige Datenquelle der App
 
 - **Datum:** 2026-12-18
-- **Status:** Angenommen; Umsetzung geplant in Epic #191 (#192–#207), nach Epic #179
+- **Status:** Angenommen; Umsetzung geplant in Epic #191 (#192–#207, #209–#214, #216–#218), nach Epic #179
 - **Herkunft:** Besitzerentscheidungen vom 18.12.2026 (Pi statt GitHub-Cron, Takt, Umfang, R2 mit einem Bucket, App nur R2, Betrieb); Dateiformate, Schema und Prüfregeln technisch.
 - **Ersetzt teilweise:** [0004](0004-google-sheets.md) (die App liest das Sheet nicht mehr selbst), [0005](0005-instrumente-und-kursdaten.md) (Kursabruf und Cache in der App), [0009](0009-betrieb-und-qualitaet.md) (Betrieb um den Pi ergänzt)
 
@@ -22,7 +22,7 @@ Die Streamlit-App holt heute beim Aufruf Sheet, Kurse, Fundamentaldaten und Mark
 
 **Transport über einen privaten Cloudflare-R2-Bucket** mit den Bereichen `data/` (schreibt nur der Pi: Manifest, Kerndatei, eine Analysedatei je Aktie, Live-Datei, Auftragsstatus), `inputs/` (schreibt die App: Aufträge, DCF-Annahmen) und `backup/`. Schutz allein über Zugriffsrechte, keine zusätzliche Verschlüsselung. Das Manifest wird zuletzt geschrieben, damit die App nie einen halben Stand sieht. Der Pi behandelt alles unter `inputs/` als unsichere Eingabe und prüft es; `data/` schreibt er bei jedem Export aus der Hauptdatenbank neu.
 
-**Die App liest nur noch.** Sie lädt den Snapshot aus R2 (lokal aus einem Verzeichnis, im Demo-Modus aus einem mitgelieferten synthetischen Snapshot), wählt vorberechnete Varianten, schneidet Zeitfenster zu und zeichnet. Sie ruft weder Yahoo noch das Sheet auf und rechnet nichts; ist der Stand alt oder der letzte Lauf fehlgeschlagen, zeigt sie Alter und Grund. Einen Rückfall auf eigene Abrufe gibt es nicht. Die App bleibt vorerst auf Streamlit Community Cloud mit Google-Login ([0003](0003-login-und-zugriff.md)).
+**Die App liest nur noch.** Sie lädt den Snapshot aus R2 (lokal aus einem Verzeichnis, im Demo-Modus aus einem mitgelieferten synthetischen Snapshot), wählt vorberechnete Varianten, schneidet Zeitfenster zu und zeichnet. Sie ruft weder Yahoo noch das Sheet auf und rechnet nichts; ist der Stand alt oder der letzte Lauf fehlgeschlagen, zeigt sie Alter und Grund. Einen Rückfall auf eigene Abrufe gibt es nicht. Zwei Ausnahmen, beide ohne Netzabruf: Die frei wählbaren Vergleichsfirmen legt die App aus den gespeicherten Vergleichsdaten je Firma übereinander (gemeinsame Handelstage, Start = 100), und ungespeicherte Entwürfe im DCF-Editor rechnet sie sofort selbst; gespeichert und verbindlich gerechnet wird auf dem Pi. Analyse-Themen werden als `ThemeData` gespeichert: Daten plus Zeichenhinweise ohne Bindung an eine Diagramm-Bibliothek (Diagrammart, Reihen, Zonen, Bänder, Markierungen, Farben als CI-Namen). Streamlit zeichnet sie mit Plotly, die geplante Web-App (#208) mit eigenem SVG. Die App bleibt vorerst auf Streamlit Community Cloud mit Google-Login ([0003](0003-login-und-zugriff.md)).
 
 **Quelle bleibt das Sheet** für Depot und Watchlist ([0012](0012-sheet-datenmodell.md)); nur der Leser zieht auf den Pi um.
 
@@ -37,7 +37,7 @@ Die Streamlit-App holt heute beim Aufruf Sheet, Kurse, Fundamentaldaten und Mark
 
 ## Konsequenzen
 
-Die Ansichten zeigen den Stand des letzten Laufs, „Heute“ bis zu 15 Minuten alt. Spontane Analysen beliebiger Ticker sind ohne Pi-Lauf nicht mehr möglich (folgen mit dem LLM-Epic über Aufträge). Fällt der Pi aus, bleibt die App mit dem letzten Stand benutzbar. Das Snapshot-Format (Manifest, `core.sqlite.gz`, `analysis/<key>.sqlite.gz`) ist die Schnittstelle für das spätere Frontend. Echte Bestände, Sheet-ID und Zugangsdaten stehen nur in `~/.config/depot-backend.env` auf dem Pi und in den Streamlit-Secrets, nie im Repository.
+Die Ansichten zeigen den Stand des letzten Laufs, „Heute“ bis zu 15 Minuten alt. Spontane Analysen beliebiger Ticker sind ohne Pi-Lauf nicht mehr möglich (folgen mit dem LLM-Epic über Aufträge). Fällt der Pi aus, bleibt die App mit dem letzten Stand benutzbar. Das Snapshot-Format (Manifest, `core-<hash>.sqlite.gz`, `analysis/<key>-<hash>.sqlite.gz`, Live-Dateien; Objektnamen mit Inhalts-Hash, Manifest zuletzt, `SNAPSHOT_SCHEMA` versioniert) ist die Schnittstelle für das spätere Frontend. Echte Bestände, Sheet-ID und Zugangsdaten stehen nur in `~/.config/depot-backend.env` auf dem Pi und in den Streamlit-Secrets, nie im Repository.
 
 ## Referenzen
 
