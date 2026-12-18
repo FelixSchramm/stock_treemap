@@ -15,6 +15,7 @@ from portfolio_dashboard.technicals import (
     SMA_SHORT,
     ZONE_TOLERANCE,
     CrossSignal,
+    ResistanceZone,
     SupportZone,
 )
 
@@ -237,13 +238,13 @@ def trend_moving_averages(
     return frame, tuple(crosses), decimals
 
 
-def support_band_bounds(zone: SupportZone) -> tuple[float, float]:
-    """Return lower and upper price bounds of a support zone band.
+def support_band_bounds(zone: SupportZone | ResistanceZone) -> tuple[float, float]:
+    """Return lower and upper price bounds of a support or resistance zone band.
 
     Spans all candidates in the zone and at least ``ZONE_TOLERANCE`` around
     ``zone.price`` so single-candidate zones remain visible as horizontal bands.
 
-    :param zone: support zone from ``technicals.technical_signals``
+    :param zone: support or resistance zone from ``technicals.technical_signals``
     :return: ``(low, high)`` band bounds in trading currency
     """
     half = ZONE_TOLERANCE / 2

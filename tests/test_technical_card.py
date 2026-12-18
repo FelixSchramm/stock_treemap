@@ -106,6 +106,33 @@ def test_values_equal_technical_signals_for_the_demo_bundle():
     assert signals.bottom_candidate == expected_bottom
 
 
+def test_price_at_its_high_shows_no_resistance_instead_of_a_number():
+    """AC2: closes 1..250 end at their highest close, so nothing lies above the price."""
+    field = card(synthetic_bundle(range(1, 251)))["Nächster Widerstand"]
+    assert field.value == "n. v. – kein Widerstand über dem Kurs"
+    assert field.detail is None
+    assert field.anchor == "widerstaende"
+
+
+def test_resistance_field_equals_technical_signals_for_a_falling_series():
+    """The next ceiling is the value of ``technical_signals`` with its distance and strength."""
+    closes = [*range(1, 201), *range(200, 160, -1)]
+    expected = technical_signals([Decimal(c) for c in closes], "USD")
+    resistance = expected.next_resistance
+    assert resistance is not None
+    field = card(synthetic_bundle(closes))["Nächster Widerstand"]
+    assert field.value == format_price(resistance.price, "USD")
+    assert field.detail == (
+        f"{format_percent(expected.resistance_distance_percent)} zum Kurs, Stärke {resistance.strength}"
+    )
+    assert expected.resistance_distance_percent > 0
+
+
+def test_resistance_without_enough_history_names_the_reason():
+    field = card(synthetic_bundle(range(1, 11)))["Nächster Widerstand"]
+    assert field.value == f"n. v. ({SHORT})"
+
+
 def test_short_history_shows_reasons_instead_of_numbers():
     """AC3: 120 closes leave SMA200, trend, cross and 52-week high at "n. v."."""
     fields = card(synthetic_bundle(range(1, 121)))
@@ -156,7 +183,7 @@ def test_non_finite_and_missing_closes_are_dropped_not_priced():
 
 def test_empty_history_shows_no_number():
     fields = card_fields(technical_signals([], "USD"))
-    assert len(fields) == 12
+    assert len(fields) == 13
     assert all(field.value.startswith("n. v.") for field in fields)
     assert all("Kurshistorie nicht verfügbar" in field.value for field in fields[:3])
 
@@ -212,7 +239,8 @@ def test_every_field_links_an_existing_handbook_section():
     book = handbook.load()
     fields = card_fields(bundle_signals(demo_bundle()))
     assert {field.anchor for field in fields} == {
-        "trend", "rsi", "unterstuetzungen", "hoch-52w", "kreuzungen", "sma200", "momentum", "boden-kandidat",
+        "trend", "rsi", "unterstuetzungen", "widerstaende", "hoch-52w", "kreuzungen", "sma200", "momentum",
+        "boden-kandidat",
     }
     for field in fields:
         book.section(field.anchor)

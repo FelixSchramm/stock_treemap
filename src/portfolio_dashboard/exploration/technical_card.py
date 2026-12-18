@@ -15,6 +15,7 @@ import numpy as np
 from portfolio_dashboard.technicals import (
     CROSS_LOOKBACK,
     INSUFFICIENT_HISTORY,
+    NO_RESISTANCE_ABOVE,
     BottomCandidateResult,
     TechnicalSignals,
     daily_sma200,
@@ -107,6 +108,20 @@ def _missing(reason: str | None) -> str:
     return f"{NA} ({_reason_text(reason)})"
 
 
+def _no_resistance(reason: str | None) -> str:
+    """Text of an empty resistance field.
+
+    A price at its high has no resistance above it; that is a finding, not a data
+    gap, so it reads "n. v. – kein Widerstand über dem Kurs" instead of a reason in brackets.
+
+    :param reason: stable reason code or None
+    :return: "n. v." with the German reason
+    """
+    if reason == NO_RESISTANCE_ABOVE:
+        return f"{NA} – {_reason_text(reason)}"
+    return _missing(reason)
+
+
 def _bottom_value(result: BottomCandidateResult) -> str:
     """Compact status of the experimental bottom candidate.
 
@@ -128,7 +143,7 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
     """Lay out the card: every field shows a value or "n. v." with its reason.
 
     :param signals: signals of one listing, see :func:`bundle_signals`
-    :return: twelve fields in display order (three per row)
+    :return: thirteen fields in display order (three per row)
     """
     currency = signals.currency
     price = signals.current_price
@@ -146,6 +161,7 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
 
     trend = signals.trend
     support = signals.next_support
+    resistance = signals.next_resistance
     high = signals.resolved_high_52w
     if signals.cross is not None:
         cross = signals.cross.value
@@ -182,6 +198,14 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
             "unterstuetzungen",
             f"{format_percent(signals.support_distance_percent)} zum Kurs, Stärke {support.strength}"
             if support is not None else None,
+        ),
+        CardField(
+            "Nächster Widerstand",
+            format_price(resistance.price, currency) if resistance is not None
+            else _no_resistance(signals.resistance_reason),
+            "widerstaende",
+            f"{format_percent(signals.resistance_distance_percent)} zum Kurs, Stärke {resistance.strength}"
+            if resistance is not None else None,
         ),
         CardField(
             "Abstand zum 52-Wochen-Hoch",
