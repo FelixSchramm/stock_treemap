@@ -14,6 +14,21 @@
 - **Technische Umsetzung:** Python 3.12, Streamlit und Plotly. Die Fachlogik liegt in reinen, UI-unabhängigen Modulen und ist durch über 1.100 automatisierte Tests mit synthetischen Daten abgesichert.
 - **Datenschutz:** Echte Depotdaten werden erst nach Google-Login und serverseitiger Besitzerprüfung geladen. Repository, Tests und Demo enthalten keine realen Daten.
 
+## Navigation
+
+Die Auswahl **Ansicht** führt durch die Anwendung; Technik, Fundamental und Sentiment teilen sich
+Unternehmensauswahl, Vergleiche und Zeitraum, jede Ansicht gliedert ihre Themen in **Bereiche**.
+
+| Ansicht | Bereiche |
+| --- | --- |
+| Depot | Treemap, Kennzahlen, Positionsübersicht |
+| Watchlist | Tabelle und Heatmap |
+| Technik | Signale, Trend & Marken, Momentum, Volatilität, Volumen, Rendite & Risiko |
+| Fundamental | Geschäft, Kapital & Bilanz, Bewertung, Innerer Wert |
+| Sentiment | Analysten, Ergebnisse & Erwartungen, Eigentümer & Insider, Optionen |
+| Märkte | nur im Live-Modus: Weltindizes, Sektoren, Anlageklassen und Indexdetail |
+| Handbuch | Definition, Formel und Umsetzung jeder Kennzahl |
+
 ## Startseite vor dem Login
 
 Ohne Anmeldung zeigt die Live-App **Märkte im Überblick**; rechts oben führt
@@ -59,16 +74,17 @@ Watchlist; Werte bleiben in Indexpunkten bzw. Handelswährung. Nach dem Login st
 derselbe Inhalt als Bereich **Märkte** zur Verfügung (nicht im Demo-Modus, der nur
 synthetische Daten zeigt).
 
-## Interaktive Analyse
+## Technik, Fundamental und Sentiment
 
-Die Ansichten **Technik**, **Fundamental** und **Sentiment** zeigen die 29 Themen der
-Financial-Pipeline-V4 in Streamlit/Plotly. Dazu gehören Geschäftszahlen, Kapitalqualität,
-Bewertung, Kursrisiko und Marktumfeld. Hover, Zoom, Tabellen und CSV-Downloads ergänzen die Originalanalyse.
+Die Ansichten **Technik**, **Fundamental** und **Sentiment** zeigen 38 Themen in Streamlit/Plotly:
+die 29 Themen der Financial-Pipeline-V4 und neun eigene Technik-Themen. Dazu gehören Signalkarte,
+Trend, Momentum, Volatilität und Volumen, Geschäftszahlen, Kapitalqualität, Bewertung,
+Analystenerwartungen und Optionen. Hover, Zoom, Tabellen und CSV-Downloads ergänzen die Originalanalyse.
 Beim Öffnen lädt **Microsoft** automatisch mit **Oracle, Alibaba und SAP** als
 Vergleich. Unternehmen aus **Depot und Watchlist im Google Sheet** ergänzen die
 Auswahl automatisch; Unternehmen und bis zu drei Vergleichsaktien lassen sich
 darunter ändern. Nicht verfügbare Daten zeigen **n. v.**
-oder **Noch nicht angebunden**. Technik öffnet mit **Volumen**. Beim Wechsel der Ansicht
+oder **Noch nicht angebunden**. Technik öffnet mit **Signale**. Beim Wechsel der Ansicht
 bleiben Unternehmen, Vergleiche und Einstellungen erhalten. Drei getrennte Glossare
 für Kennzahlen, Diagramme und Datenquellen stehen am Seitenende.
 Die gemeinsame dunkle CI gilt auch für die Treemap.
@@ -76,11 +92,9 @@ Die gemeinsame dunkle CI gilt auch für die Treemap.
 
 ## Indexdetail in Märkte
 
-Der frühere Bereich **Indizes** entfällt; die Index-Blätter im Google Sheet (DAX,
-MDAX, Euro Stoxx 50, STOXX Europe 600, S&P 500, Nasdaq 100, Dow Jones, Hang Seng,
-Nikkei 225) liest die App nicht mehr, im Sheet ändert sich nichts. Ein gemerkter
-Bereich **Indizes** öffnet **Märkte** (im Demo-Modus das Depot). Das Indexdetail in
-**Märkte** (siehe oben) zeigt den Indexstand mit Veränderung im gewählten Zeitraum und
+Die Index-Blätter im Google Sheet (DAX, MDAX, Euro Stoxx 50, STOXX Europe 600,
+S&P 500, Nasdaq 100, Dow Jones, Hang Seng, Nikkei 225) liest die App nicht mehr,
+im Sheet ändert sich nichts. Das Indexdetail in **Märkte** (siehe oben) zeigt den Indexstand mit Veränderung im gewählten Zeitraum und
 Jahreskurve, Marktkapitalisierung, größten Gewinner und Verlierer, die Zahl der
 Unternehmen sowie eine Treemap mit Hover und darunter die vollständige Liste. Der
 Zeitraum wird in Depot, Watchlist und Märkte über eine Umschalter-Leiste gewählt.
@@ -152,7 +166,7 @@ Stammaktionärswert = Σ PV(FCFF) + PV(TV) + überschüssiges Cash + nichtoperat
 Wert je Aktie = Stammaktionärswert / verwässerte Aktien
 ```
 
-Drei Szenarien (vorsichtig, Basis, optimistisch) und eine WACC-/Wachstums-Sensitivitätsmatrix. Gerechnet wird mit `Decimal` ohne Zwischenrundung. Ungültige Annahmen wie `g ≥ WACC` oder ein negativer nachhaltiger Cashflow sperren das Ergebnis mit einem expliziten Grund, statt eine Zahl auszugeben. Ein dominanter Terminalwert wird gekennzeichnet. Der Vergleich mit dem Börsenkurs weist Abschlag und Abstand zum Modellwert getrennt aus. Die Ansicht **Innerer Wert** zeigt Kurs, drei Szenariowerte und beide Bezugsgrößen für Depot und Watchlist, auch Aktien ohne Bewertung mit Grund. Die Detail- und Annahmenansicht zeigt historische Geschäftszahlen mit Quelle und Periode, lässt den Besitzer die drei Szenarien, manuelle Ergänzungen und Normalisierungen mit Begründung pflegen (Vorschau bei Änderung, Speichern nur ausdrücklich, Konflikterkennung) und erklärt Rechenweg, Terminalwertanteil, Sensitivität und Zielpreis. Details: [Bewertungsübersicht](docs/VALUATION_OVERVIEW.md), [Detail- und Annahmenansicht](docs/VALUATION_DETAIL.md), [ADR 0010](docs/adr/0010-innerer-wert-fcff.md), [DCF-Rechner](docs/DCF_CALCULATION.md), [Kursvergleich](docs/PRICE_COMPARISON.md).
+Drei Szenarien (vorsichtig, Basis, optimistisch) und eine WACC-/Wachstums-Sensitivitätsmatrix. Gerechnet wird mit `Decimal` ohne Zwischenrundung. Ungültige Annahmen wie `g ≥ WACC` oder ein negativer nachhaltiger Cashflow sperren das Ergebnis mit einem expliziten Grund, statt eine Zahl auszugeben. Ein dominanter Terminalwert wird gekennzeichnet. Der Vergleich mit dem Börsenkurs weist Abschlag und Abstand zum Modellwert getrennt aus. Der Bereich **Innerer Wert** unter **Fundamental** zeigt Kurs, drei Szenariowerte und beide Bezugsgrößen für Depot und Watchlist, auch Aktien ohne Bewertung mit Grund. Die Detail- und Annahmenansicht zeigt historische Geschäftszahlen mit Quelle und Periode, lässt den Besitzer die drei Szenarien, manuelle Ergänzungen und Normalisierungen mit Begründung pflegen (Vorschau bei Änderung, Speichern nur ausdrücklich, Konflikterkennung) und erklärt Rechenweg, Terminalwertanteil, Sensitivität und Zielpreis. Details: [Bewertungsübersicht](docs/VALUATION_OVERVIEW.md), [Detail- und Annahmenansicht](docs/VALUATION_DETAIL.md), [ADR 0010](docs/adr/0010-innerer-wert-fcff.md), [DCF-Rechner](docs/DCF_CALCULATION.md), [Kursvergleich](docs/PRICE_COMPARISON.md).
 
 ### 5. Datenqualität
 
@@ -238,7 +252,7 @@ erDiagram
 | Treemap, Kennzahlen, Filter, Tabelle, Datenstatus | umgesetzt, als Demo mit synthetischen Daten verfügbar |
 | Google-Sheet-Import, Live-Kurse (yfinance), EUR-Bewertung, Renditen | umgesetzt; nur im privaten Modus mit Login |
 | Login und Besitzerprüfung | umgesetzt |
-| FCFF-DCF, Szenarien, Sensitivität, Kursvergleich | Rechenkern umgesetzt und getestet; Übersicht „Innerer Wert“ und Detail- und Annahmenansicht (Editor, Rechenweg, Sensitivität) umgesetzt; echte Annahmen trägt der Besitzer bei Nutzung ein |
+| FCFF-DCF, Szenarien, Sensitivität, Kursvergleich | Rechenkern umgesetzt und getestet; Übersicht unter Fundamental › Innerer Wert und Detail- und Annahmenansicht (Editor, Rechenweg, Sensitivität) umgesetzt; echte Annahmen trägt der Besitzer bei Nutzung ein |
 | Watchlist aus dem Sheet | Kursabruf, Ansicht und Heatmap umgesetzt |
 | Sheet-Datenmodell mit Transaktionsjournal ([ADR 0012](docs/adr/0012-sheet-datenmodell.md)) | umgesetzt: Bestand und FIFO-Einstand aus dem Journal, Kurszuordnung aus `Instrumente` |
 | Fundamentaldaten (yfinance) | Abdeckung geprüft, Abruf, Normalisierung und geschützter Cache umgesetzt; Bewertungsübersicht und Annahmenerfassung umgesetzt; dauerhafter Speicher für Szenarien im Live-Betrieb offen (Besitzerentscheidung) |
@@ -264,4 +278,4 @@ uv run --locked pytest
 - Datenvertrag: [Importschema](docs/DATA_SOURCE.md), [Fachmodelle](docs/DOMAIN_MODELS.md), [Sheet-Parser](docs/SHEET_PARSER.md), [Sheets-Adapter](docs/SHEETS_ADAPTER.md), [Instrumentzuordnung](docs/INSTRUMENT_MAPPING.md)
 - Marktdaten und Rechenregeln: [Marktdaten](docs/MARKET_DATA.md), [EUR-Bewertung](docs/EUR_VALUATION.md), [Kursperioden](docs/PRICE_PERIODS.md), [Technische Kennzahlen](docs/TECHNICALS.md), [Persönliche Rendite](docs/PERSONAL_RETURNS.md), [Regressionen](docs/DOMAIN_REGRESSIONS.md)
 - Innerer Wert: [Fundamentaldaten](docs/FUNDAMENTAL_MODELS.md), [Feldvertrag](docs/INTRINSIC_VALUE.md), [Abdeckung](docs/FUNDAMENTALS_COVERAGE.md), [Adapter und Normalisierung](docs/FUNDAMENTALS_PROVIDER.md), [Cache und Ladepfad](docs/FUNDAMENTALS_CACHE.md), [DCF-Rechner](docs/DCF_CALCULATION.md), [Kursvergleich](docs/PRICE_COMPARISON.md), [private Szenarien](docs/PRIVATE_SCENARIOS.md)
-- Oberfläche und Betrieb: [Handbuch und ⓘ-Hinweise](docs/HANDBOOK.md), [Treemap](docs/TREEMAP.md), [Watchlist-Ansicht](docs/WATCHLIST_VIEW.md), [Bewertungsübersicht „Innerer Wert“](docs/VALUATION_OVERVIEW.md), [Detail- und Annahmenansicht](docs/VALUATION_DETAIL.md), [Watchlist-Kurse](docs/WATCHLIST_QUOTES.md), [Mobile Bedienung](docs/MOBILE_ACCESSIBILITY.md), [Container](docs/CONTAINER.md), [Streamlit Community Cloud](docs/COMMUNITY_CLOUD.md)
+- Oberfläche und Betrieb: [Handbuch und ⓘ-Hinweise](docs/HANDBOOK.md), [Treemap](docs/TREEMAP.md), [Watchlist-Ansicht](docs/WATCHLIST_VIEW.md), [Bewertungsübersicht (Fundamental › Innerer Wert)](docs/VALUATION_OVERVIEW.md), [Detail- und Annahmenansicht](docs/VALUATION_DETAIL.md), [Watchlist-Kurse](docs/WATCHLIST_QUOTES.md), [Mobile Bedienung](docs/MOBILE_ACCESSIBILITY.md), [Container](docs/CONTAINER.md), [Streamlit Community Cloud](docs/COMMUNITY_CLOUD.md)

@@ -1,11 +1,11 @@
-# Analyse: Financial Pipeline in Streamlit
+# Technik, Fundamental und Sentiment: Financial Pipeline in Streamlit
 
-Die Ansichten **Technik**, **Fundamental** und **Sentiment** stehen zwischen **Watchlist**
-und **Innerer Wert**. Sie gliedern die 29 Themen der Financial-Pipeline-V4 und die eigenen Technik-Themen ab Nr. 30 nach Methode und zeigen sie als
+Die Ansichten **Technik**, **Fundamental** und **Sentiment** stehen in der Navigation nach
+**Watchlist** und vor **Märkte** (nur live) und **Handbuch**. Sie gliedern die 29 Themen der Financial-Pipeline-V4 und die eigenen Technik-Themen ab Nr. 30 nach Methode und zeigen sie als
 Plotly-Charts mit interaktiven Tabellen und CSV-Downloads. Die Originalskripte, PNGs und die eingefrorene
 Baseline im Pipeline-Repository bleiben unverändert.
 
-![Analyse mit ausschließlich synthetischen Daten](images/exploration-demo.png)
+![Unternehmensanalyse vor der Aufteilung in drei Ansichten, ausschließlich synthetische Daten](images/exploration-demo.png)
 
 ## Start
 
@@ -127,10 +127,14 @@ Handbuch. Die Nummern 1 bis 29 entsprechen den Themen der Financial-Pipeline-V4,
 | Fundamental | Geschäft | 10, 9, 3, 29, 22, 28 |
 | Fundamental | Kapital & Bilanz | 20, 21, 23, 24, 14 |
 | Fundamental | Bewertung | 26, 12, 27 |
+| Fundamental | Innerer Wert | keine (Bewertungsübersicht mit eigener Aktienauswahl, [Doku](VALUATION_OVERVIEW.md)) |
 | Sentiment | Analysten | 15, 16, 25 |
 | Sentiment | Ergebnisse & Erwartungen | 2, 11 |
 | Sentiment | Eigentümer & Insider | 18, 17 |
 | Sentiment | Optionen | 19 |
+
+Die Rechenwege erklärt das [Handbuch](../src/portfolio_dashboard/handbook.md): Technik in
+Kapitel 4 und 6.1, Fundamental in 6.2 (Innerer Wert in Kapitel 5) und Sentiment in 6.3.
 
 **Signale** ist der erste Bereich von Technik und öffnet beim ersten Besuch. Er zeigt
 unter den Kennzahlen eine Signalkarte der gewählten Aktie mit dreizehn Feldern in fünf
@@ -268,7 +272,7 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
   KGV und Reverse DCF benötigen gleiche Kurs-/Berichtswährung und eine bestätigte
   Aktienbasis; unbestätigte Aktien-/ADR-Zuordnungen bleiben nicht verfügbar.
 - Reverse DCF bleibt ein vereinfachter Eigenkapital-Cashflow-Proxy aus V4.
-  Er ersetzt **nicht** den bestehenden FCFF-Rechenkern unter **Innerer Wert**.
+  Er ersetzt **nicht** den bestehenden FCFF-Rechenkern unter **Fundamental › Innerer Wert**.
 - Geschäftssegmente zeigen **Noch nicht angebunden**: Yahoo liefert keine
   einheitliche Segmenttabelle. Die feste Microsoft-Berichtstabelle der alten
   Analyse wird nicht für andere Unternehmen angezeigt.

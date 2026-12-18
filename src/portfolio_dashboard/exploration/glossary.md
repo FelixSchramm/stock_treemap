@@ -16,7 +16,7 @@
 | KGV / P/E | Kurs geteilt durch Gewinn je Aktie. Nur bei passender Währung und Aktienbasis; historischer Median ist kein fairer Wert. |
 | Forward P/E | Kurs geteilt durch geschätzten zukünftigen Gewinn je Aktie. |
 | EV/EBITDA | Unternehmenswert / Ergebnis vor Zinsen, Steuern und Abschreibungen. Cash-Investitionen bleiben außen vor. |
-| Reverse DCF | Gesuchtes FCF-Wachstum, das unter festgelegten Renditeannahmen den Kurs erklärt. Vereinfachter Eigenkapital-Cashflow-Proxy, **nicht** das FCFF-Modell unter „Innerer Wert“. |
+| Reverse DCF | Gesuchtes FCF-Wachstum, das unter festgelegten Renditeannahmen den Kurs erklärt. Vereinfachter Eigenkapital-Cashflow-Proxy, **nicht** das FCFF-Modell unter „Fundamental › Innerer Wert“. |
 | Kursrendite | Veränderung des unbereinigten Schlusskurses; keine Dividenden. |
 | Gesamtrendite-Näherung | Veränderung von Yahoo `Adj Close`, inklusive Anbieterbereinigungen. Ohne persönliche Steuern und Gebühren. |
 | Drawdown | Abstand zum bisher beobachteten Hoch. Linie nutzt die geladene Vorgeschichte; Zeitraum-Maximalverlust nur das gewählte Fenster. |
