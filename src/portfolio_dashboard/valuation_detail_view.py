@@ -157,6 +157,9 @@ def _seed_scenario(scenario: Scenario, doc: ScenarioDocument, now: datetime) -> 
         st.session_state.setdefault(_key(scenario, field_id), base.text(field_id))
     st.session_state.setdefault(_key(scenario, "first_year_end"), base.first_year_end)
     st.session_state.setdefault(_key(scenario, "confirmed"), base.confirmed)
+    st.session_state.setdefault(
+        _key(scenario, "investment_phase"), base.investment_phase
+    )
 
 
 def _form(scenario: Scenario) -> vd.ScenarioForm:
@@ -164,6 +167,7 @@ def _form(scenario: Scenario) -> vd.ScenarioForm:
         {f: st.session_state.get(_key(scenario, f), "") for f in vd.FIELD_IDS},
         st.session_state[_key(scenario, "first_year_end")],
         bool(st.session_state.get(_key(scenario, "confirmed"), False)),
+        bool(st.session_state.get(_key(scenario, "investment_phase"), False)),
     )
 
 
@@ -480,6 +484,7 @@ def _render_field_help(currency: str) -> None:
             "t.dnwc",
             "rationale",
             "t.rationale",
+            "phase_reason",
         ):
             unit = vd.field_unit(field_id, currency)
             lines.append(
@@ -655,6 +660,17 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
             )
     _field(scenario, "rationale", currency, errors, attempted)
     _field(scenario, "t.rationale", currency, errors, attempted)
+    if st.checkbox(
+        "Investitionsphase",
+        key=_key(scenario, "investment_phase"),
+        help=(
+            "Für Unternehmen, die heute stark investieren (positives EBIT in jedem Historienjahr, "
+            "aber negativer historischer FCFF): Der negative Cashflow sperrt die Rechnung dann nicht, "
+            "sondern erscheint als Modellgrenze. EBIT ≤ 0 und ein nicht positiver nachhaltiger FCFF "
+            "des Folgejahres bleiben gesperrt. Ein Grund ist Pflicht."
+        ),
+    ):
+        _field(scenario, "phase_reason", currency, errors, attempted)
     st.checkbox(
         "Ich bestätige diese Annahmen als meine eigenen und habe sie geprüft "
         "(ohne Bestätigung liefert das gespeicherte Szenario keinen Wert)",
@@ -757,7 +773,7 @@ def _render_calculation(
     saved,
     unsaved: bool,
 ) -> None:
-    from portfolio_dashboard.dcf import calculate_scenario
+    from portfolio_dashboard.dcf import LIMIT_INVESTMENT_PHASE, calculate_scenario
 
     currency = doc.originals.currency
     with handbook_view.hinted("dcf", "zielpreis", key="detail-calculation"):
@@ -796,6 +812,11 @@ def _render_calculation(
         st.warning("In diesem Stand ergibt sich kein Wert je Aktie, weil:")
         _lines(blocking)
     _result_metrics(result, currency, vd.SCENARIO_LABELS[scenario])
+    if LIMIT_INVESTMENT_PHASE in calc.limitations:
+        st.info(
+            "Investitionsphase: negativer historischer Cashflow zugelassen. Grund: "
+            + markdown_text(assumptions.investment_phase_reason)
+        )
     path = vd.calculation_path(assumptions, result, calc.limitations)
     st.markdown("**1. FCFF-Prognose und Barwerte**")
     _table(path.years)

@@ -168,6 +168,7 @@ _AGE_CODE_TEXT = {
 _LIMITATION_TEXT = {
     "terminal_value_dominant": "Terminalwertanteil ab 75 %: Wert hängt überwiegend vom Restwert ab",
     "negative_forecast_fcff": "negativer FCFF in einem Prognosejahr",
+    "investment_phase_negative_history": "Investitionsphase: negativer historischer Cashflow zugelassen",
     "scenario_values_not_ordered": "Szenariowerte nicht in der Reihenfolge vorsichtig ≤ Basis ≤ optimistisch",
     "model_value_as_of_valuation_date_not_rolled_forward": (
         "Modellwert gilt zum Annahmen-Stichtag und ist nicht auf heute fortgeschrieben"
