@@ -1,8 +1,22 @@
 """Financial calculations with explicit periods, missingness and assumptions."""
 
+from collections.abc import Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from fractions import Fraction
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
+
+from portfolio_dashboard.technicals import (
+    SMA_LONG,
+    SMA_MEDIUM,
+    SMA_SHORT,
+    ZONE_TOLERANCE,
+    CrossSignal,
+    SupportZone,
+)
 
 
 def drawdown(series):
@@ -137,3 +151,104 @@ def implied_growth(fcf, market_cap, discount, terminal=0.025, years=10):
     if residual(-0.5) * residual(1.0) > 0:
         return np.nan
     return brentq(residual, -0.5, 1.0)
+
+
+@dataclass(frozen=True, slots=True)
+class SmaCross:
+    """One SMA50/SMA200 crossing point on the daily close series."""
+
+    date: pd.Timestamp
+    price: float
+    signal: CrossSignal
+
+
+def decimal_closes(series: pd.Series) -> tuple[pd.Series, tuple[Decimal, ...]]:
+    """Clean a close series and return exact chronological ``Decimal`` closes.
+
+    Non-finite values are dropped like missing closes; sorting the index keeps
+    the series chronological. Both outputs align one-to-one so chart averages
+    match ``technicals.technical_signals``.
+
+    :param series: split-adjusted closing prices indexed by session date
+    :return: ``(clean_series, decimal_values)``
+    """
+    clean = series.replace([np.inf, -np.inf], np.nan).dropna().sort_index()
+    decimals = tuple(
+        value if isinstance(value, Decimal) else Decimal(str(float(value)))
+        for value in clean
+    )
+    return clean, decimals
+
+
+def _exact_sma_series(closes: Sequence[Decimal], window: int) -> list[Decimal | None]:
+    """Compute rolling simple moving averages exactly via ``Fraction`` prefix sums.
+
+    :param closes: chronological ``Decimal`` closing prices
+    :param window: positive window length in trading sessions
+    :return: list aligned with ``closes`` containing ``None`` before ``window`` days
+    """
+    prefix: list[Fraction] = [Fraction(0)]
+    for price in closes:
+        prefix.append(prefix[-1] + Fraction(price))
+    averages: list[Decimal | None] = [None] * len(closes)
+    for index in range(window - 1, len(closes)):
+        total = prefix[index + 1] - prefix[index + 1 - window]
+        averages[index] = Decimal(total.numerator) / Decimal(total.denominator * window)
+    return averages
+
+
+def trend_moving_averages(
+    close: pd.Series,
+) -> tuple[pd.DataFrame, tuple[SmaCross, ...], tuple[Decimal, ...]]:
+    """Compute SMA20, SMA50, SMA200 and all SMA50/SMA200 crosses on full history.
+
+    Follows the exact ``Decimal`` average and crossing rules of ``technicals.py``:
+    Golden Cross when ``SMA50(t-1) <= SMA200(t-1)`` and ``SMA50(t) > SMA200(t)``;
+    Death Cross when ``SMA50(t-1) >= SMA200(t-1)`` and ``SMA50(t) < SMA200(t)``.
+
+    :param close: full split-adjusted closing series in trading currency
+    :return: ``(frame, crosses, decimals)`` where ``frame`` is indexed by ``Datum``
+        with columns ``Schlusskurs``, ``SMA20``, ``SMA50``, ``SMA200``
+    """
+    clean, decimals = decimal_closes(close)
+    sma20 = _exact_sma_series(decimals, SMA_SHORT)
+    sma50 = _exact_sma_series(decimals, SMA_MEDIUM)
+    sma200 = _exact_sma_series(decimals, SMA_LONG)
+    crosses: list[SmaCross] = []
+    for index in range(SMA_LONG, len(decimals)):
+        prev50, prev200 = sma50[index - 1], sma200[index - 1]
+        curr50, curr200 = sma50[index], sma200[index]
+        if None in (prev50, prev200, curr50, curr200):
+            continue
+        if prev50 <= prev200 and curr50 > curr200:
+            crosses.append(SmaCross(clean.index[index], float(curr50), CrossSignal.GOLDEN))
+        elif prev50 >= prev200 and curr50 < curr200:
+            crosses.append(SmaCross(clean.index[index], float(curr50), CrossSignal.DEATH))
+    frame = pd.DataFrame(
+        {
+            "Schlusskurs": [float(value) for value in decimals],
+            "SMA20": [np.nan if value is None else float(value) for value in sma20],
+            "SMA50": [np.nan if value is None else float(value) for value in sma50],
+            "SMA200": [np.nan if value is None else float(value) for value in sma200],
+        },
+        index=clean.index,
+    )
+    frame.index.name = "Datum"
+    return frame, tuple(crosses), decimals
+
+
+def support_band_bounds(zone: SupportZone) -> tuple[float, float]:
+    """Return lower and upper price bounds of a support zone band.
+
+    Spans all candidates in the zone and at least ``ZONE_TOLERANCE`` around
+    ``zone.price`` so single-candidate zones remain visible as horizontal bands.
+
+    :param zone: support zone from ``technicals.technical_signals``
+    :return: ``(low, high)`` band bounds in trading currency
+    """
+    half = ZONE_TOLERANCE / 2
+    low = min((candidate.price for candidate in zone.candidates), default=zone.price)
+    high = max((candidate.price for candidate in zone.candidates), default=zone.price)
+    low = min(low, zone.price * (1 - half))
+    high = max(high, zone.price * (1 + half))
+    return float(low), float(high)

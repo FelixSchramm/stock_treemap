@@ -17,6 +17,17 @@ from portfolio_dashboard.design import (
     VALUE_COLORS,
     style_figure,
 )
+from portfolio_dashboard.technicals import (
+    INSUFFICIENT_HISTORY,
+    CrossSignal,
+    TechnicalSignals,
+    technical_signals,
+)
+from portfolio_dashboard.treemap import (
+    _TECH_REASON_LABELS,
+    format_percent,
+    format_price,
+)
 
 from .calculations import (
     dividend_yield,
@@ -25,7 +36,9 @@ from .calculations import (
     implied_growth,
     monthly_returns,
     roic,
+    support_band_bounds,
     trailing_four,
+    trend_moving_averages,
     valid_calls,
 )
 from .data import currency_code, dates, prices, statement
@@ -39,6 +52,7 @@ SIGNAL_AREA = "Signale"
 TAB_GROUPS = {
     TECHNIK_AREA: {
         SIGNAL_AREA: (),
+        "Trend & Marken": (30,),
         "Volumen": (4,),
         "Rendite & Risiko": (1, 5, 6, 7, 8, 13),
     },
@@ -85,6 +99,7 @@ TITLES = {
     27: "Reverse DCF",
     28: "Geschäftsmodell und Segmente",
     29: "Cashflow-Überleitung",
+    30: "Trend und Unterstützungen",
 }
 CF = ["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"]
 CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
@@ -108,6 +123,7 @@ class Analysis:
     note: str = ""
     panels: list[Panel] = field(default_factory=list)
     source: str = "Yahoo Finance / yfinance"
+    takeaway: str = ""
 
     def add(self, title, data, unit="", kind="line", *, colors=None):
         data = data.to_frame() if isinstance(data, pd.Series) else data.copy()
@@ -188,6 +204,147 @@ def comparison_window(bundle, currency, total, months):
     if len(common) < 2:
         raise AnalysisUnavailable("Zu wenige Kurse im Vergleichszeitraum.")
     return history.loc[:end], common.index[0], end
+
+
+def _trend_takeaway(signals: TechnicalSignals) -> str:
+    """Format trend classification and next support in one German sentence.
+
+    :param signals: technical signals of the selected listing
+    :return: one-sentence takeaway for the trend-and-supports card
+    """
+    if signals.trend is not None:
+        trend_part = f"Trend: {signals.trend.value}"
+    elif signals.trend_reason == INSUFFICIENT_HISTORY:
+        trend_part = "Trend: n. v. (SMA200 n. v. – weniger als 200 Handelstage)"
+    else:
+        reason = _TECH_REASON_LABELS.get(signals.trend_reason or "", "Grund nicht verfügbar")
+        trend_part = f"Trend: n. v. ({reason})"
+    if signals.next_support is not None:
+        price_text = format_price(signals.next_support.price, signals.currency)
+        dist_text = format_percent(signals.support_distance_percent)
+        support_part = (
+            f"nächste Unterstützung bei {price_text} "
+            f"({dist_text}, Stärke {signals.next_support.strength})"
+        )
+    else:
+        reason = _TECH_REASON_LABELS.get(signals.support_reason or "", "Grund nicht verfügbar")
+        support_part = f"nächste Unterstützung: n. v. ({reason})"
+    return f"{trend_part}; {support_part}."
+
+
+def _build_trend_and_supports(
+    analysis: Analysis, bundle: dict, quote_currency: str | None, months: int
+) -> None:
+    """Populate the trend-and-supports theme (30) in trading currency.
+
+    :param analysis: target ``Analysis`` container
+    :param bundle: analysis bundle of the selected company
+    :param quote_currency: listing trading currency or None
+    :param months: visible window in months from the control bar
+    :return: None
+    """
+    symbol = bundle["symbol"]
+    close = bundle["prices"][symbol]["Close"]
+    full, crosses, decimals = trend_moving_averages(close)
+    if not decimals or decimals[-1] <= 0:
+        raise AnalysisUnavailable("Keine gültigen Schlusskurse für Trend und Unterstützungen.")
+    signals = technical_signals(decimals, quote_currency)
+    end = full.index[-1]
+    window = full.loc[end - pd.DateOffset(months=months) : end]
+    if window.empty:
+        raise AnalysisUnavailable("Keine Schlusskurse im gewählten Zeitraum.")
+
+    unit = quote_currency or ""
+    suffix = f" {unit}" if unit else ""
+    fig = go.Figure()
+    for zone in signals.zones:
+        low, high = support_band_bounds(zone)
+        highlighted = zone == signals.next_support
+        fig.add_hrect(
+            y0=low,
+            y1=high,
+            fillcolor=UP,
+            opacity=0.25 if highlighted else 0.10,
+            line_width=1.5 if highlighted else 0,
+            line_color=UP,
+            layer="below",
+            annotation_text=f"Stärke {zone.strength}",
+            annotation_position="right",
+            annotation_font=dict(
+                size=11 if highlighted else 10,
+                color=UP if highlighted else DARK["ink_secondary"],
+            ),
+        )
+
+    line_styles = (
+        ("Schlusskurs", DARK["ink"], 2),
+        ("SMA20", COLORS[1], 1.5),
+        ("SMA50", COLORS[6], 1.5),
+        ("SMA200", COLORS[2], 1.5),
+    )
+    for col, color, width in line_styles:
+        series = window[col]
+        if col != "Schlusskurs" and series.dropna().empty:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=window.index,
+                y=series,
+                mode="lines",
+                name=col,
+                line=dict(color=color, width=width),
+                connectgaps=False,
+                hovertemplate=f"%{{x|%d.%m.%Y}}<br>{col}: %{{y:,.2f}}{suffix}<extra></extra>",
+            )
+        )
+
+    visible_crosses = [
+        cross for cross in crosses if window.index[0] <= cross.date <= window.index[-1]
+    ]
+    for signal_kind, marker_symbol, color in (
+        (CrossSignal.GOLDEN, "triangle-up", UP),
+        (CrossSignal.DEATH, "triangle-down", DOWN),
+    ):
+        points = [cross for cross in visible_crosses if cross.signal == signal_kind]
+        if not points:
+            continue
+        label = signal_kind.value
+        fig.add_trace(
+            go.Scatter(
+                x=[cross.date for cross in points],
+                y=[cross.price for cross in points],
+                mode="markers",
+                name=label,
+                marker=dict(symbol=marker_symbol, color=color, size=11),
+                hovertemplate=(
+                    f"{label}<br>%{{x|%d.%m.%Y}}<br>"
+                    f"SMA50: %{{y:,.2f}}{suffix}<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_layout(height=340, hovermode="x unified", yaxis_title=unit)
+    style_figure(fig)
+    analysis.panels.append(
+        Panel(
+            f"{bundle['name']} · Schlusskurs und gleitende Durchschnitte",
+            window,
+            fig,
+            unit,
+        )
+    )
+    analysis.takeaway = _trend_takeaway(signals)
+    short_note = (
+        "SMA200 n. v. – weniger als 200 Handelstage. "
+        if signals.sma200 is None
+        else ""
+    )
+    currency_label = f" ({unit})" if unit else ""
+    analysis.note = (
+        f"{short_note}Splitbereinigte Schlusskurse in Handelswährung{currency_label}; "
+        "SMA20/50/200 aus der gesamten geladenen Historie; "
+        "Unterstützungszonen wie in Depot und Watchlist. Keine Anlageempfehlung."
+    )
 
 
 def build(number, bundle, currency="EUR", total=True, months=12):
@@ -1005,6 +1162,8 @@ def build(number, bundle, currency="EUR", total=True, months=12):
             "%",
         )
         a.note = f"FCF-Basis: GJ {cf.index[-1].year}. Zehn Jahre Wachstum, danach 2,5 %, konstante Aktienzahl. CFO−Capex als vereinfachter Eigenkapital-CF-Proxy, kein FCFF-Modell und keine Owner Earnings. Kein zusätzlicher Nettoschuldenabzug; getrennt von ‚Innerer Wert‘."
+    elif number == 30:
+        _build_trend_and_supports(a, bundle, quote_currency, months)
     else:
         raise AnalysisUnavailable("Unbekanntes Diagrammthema.")
     for panel in a.panels:

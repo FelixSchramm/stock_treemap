@@ -44,14 +44,15 @@ COMPARE_KEY = "exploration.comparisons"
 # Retain the selection when Streamlit removes widgets from hidden areas.
 WIDGET_KEYS = (*GROUP_KEYS.values(), CURRENCY_KEY, RETURN_KEY, MONTHS_KEY, COMPANY_KEY, COMPARE_KEY)
 
-# Topics whose method needs more than the card's takeaway: handbook passage per topic.
-HANDBOOK_SECTIONS = {
+# Topics whose method needs more than the card's takeaway: handbook passage(s) per topic.
+HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
     7: "kursrisiko",
     8: "kursrisiko",
     12: "kgv",
     19: "optionen",
     21: "roic",
     27: "reverse-dcf",
+    30: ("trend", "unterstuetzungen", "kreuzungen"),
 }
 
 CARD_HEIGHT = 280
@@ -407,7 +408,9 @@ def _render_controls():
         )
     st.caption(
         "Währung, Renditebasis und Zeitraum gelten für Kurs- und Marktvergleiche. "
-        "Ausnahmen: „Kurs in Euro“ und „Kurs und Quartalsergebnisse“ zeigen stets den "
+        "Ausnahmen: „Trend und Unterstützungen“ zeigt den splitbereinigten Schlusskurs "
+        "in Handelswährung (Zeitraum gilt), „Kurs in Euro“ und „Kurs und "
+        "Quartalsergebnisse“ zeigen stets den "
         "splitbereinigten, nicht dividendenbereinigten Kurs in EUR (Zeitraum gilt), "
         "Kerzen 60 Handelstage in Handelswährung, „Reaktion auf Quartalszahlen“ stets "
         "USD-Gesamtrenditen über die volle Historie, das KGV die volle Historie, "
@@ -430,7 +433,9 @@ def _render_card(topic, bundle, currency, total, months, demo):
     """
     with st.container(border=True):
         if topic in HANDBOOK_SECTIONS:
-            with handbook_view.hinted(HANDBOOK_SECTIONS[topic], key=f"exploration-{topic}"):
+            sections = HANDBOOK_SECTIONS[topic]
+            anchors = (sections,) if isinstance(sections, str) else sections
+            with handbook_view.hinted(*anchors, key=f"exploration-{topic}"):
                 st.markdown(f"**{TITLES[topic]}**", width="content")
         else:
             st.markdown(f"**{TITLES[topic]}**")

@@ -551,6 +551,8 @@ def headline(analysis, focus=()):
     :param focus: symbol and name of the selected company
     :return: one-line takeaway
     """
+    if analysis.takeaway:
+        return analysis.takeaway
     fallback = note_sentence(analysis.note)
     if analysis.title in NOTE_ONLY:
         return fallback
