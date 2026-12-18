@@ -1,8 +1,8 @@
 # Analyse: Financial Pipeline in Streamlit
 
-Die Ansicht **Analyse** steht direkt hinter **Watchlist**, vor **Innerer Wert**.
-Sie portiert alle 29 Themen der Financial-Pipeline-V4 in native Plotly-Charts,
-interaktive Tabellen und CSV-Downloads. Die Originalskripte, PNGs und die eingefrorene
+Die Ansichten **Technik**, **Fundamental** und **Sentiment** stehen zwischen **Watchlist**
+und **Innerer Wert**. Sie gliedern die 29 Themen der Financial-Pipeline-V4 nach Methode und zeigen sie als
+Plotly-Charts mit interaktiven Tabellen und CSV-Downloads. Die Originalskripte, PNGs und die eingefrorene
 Baseline im Pipeline-Repository bleiben unverändert.
 
 ![Analyse mit ausschließlich synthetischen Daten](images/exploration-demo.png)
@@ -14,12 +14,12 @@ uv sync --locked
 uv run --locked streamlit run app.py
 ```
 
-In der Navigation **Analyse** auswählen. Standardmäßig läuft das
+Unter **Ansicht** beispielsweise **Technik** auswählen. Standardmäßig läuft das
 Dashboard vollständig offline mit deutlich markierten synthetischen Beispielen.
 Bekannte Symbole im Demo-Modus stehen **nicht** für echte Marktdaten.
 
 Im bereits eingerichteten lokalen bzw. produktiven Modus bleibt der bestehende
-Loopback-/Besitzerschutz des App-Einstiegs aktiv. Beim Öffnen von **Analyse**
+Loopback-/Besitzerschutz des App-Einstiegs aktiv. Beim ersten Öffnen einer der drei Ansichten
 werden die Unternehmensliste und die Analysedaten automatisch geladen:
 
 1. **Microsoft (MSFT)** ist die Startauswahl, **Oracle (ORCL)**,
@@ -107,20 +107,21 @@ mehrere Grafiken gleichzeitig:
    Satz der Methodik-Notiz. Weitere Panels, Tabellen, CSV-Download und
    Notiz liegen eingeklappt unter **Details**.
 
-Die Bereiche führen vom groben Überblick zum Deep Dive:
+Alle drei Ansichten teilen sich Unternehmen, Vergleichswerte, Währung, Renditebasis
+und Zeitraum. Jede merkt sich ihren zuletzt geöffneten Bereich, auch beim Wechsel ins
+Handbuch. Die Nummern entsprechen den Themen der Financial-Pipeline-V4.
 
-1. **Überblick:** Kurs und Quartalsergebnisse, Wachstum und Margen,
-   Cashflow und Investitionen, Vergleich mit dem Markt.
-2. **Kurs & Risiko:** Kurs in Euro, Vergleich ab 100, Monatsrenditen, Drawdown,
-   Rendite/Risiko, Kerzen/Volumen, Reaktion auf Veröffentlichungen.
-3. **Geschäftsmodell:** Quartalscashflow, Cashflow-Überleitung, Gewinnqualität
-   und Segmente.
-4. **Kapital & Bilanz:** Bilanz/Zinsdeckung, ROIC, Kapitalverwendung,
-   Entwicklung je Aktie und Dividende/Deckung.
-5. **Bewertung:** Portal-Multiplikatoren, historisches KGV,
-   Schätzungen/Revisionen und Reverse DCF.
-6. **Marktumfeld:** Analystenkonsens, Zieländerungen, Institutionen,
-   Insider-Transaktionen und Optionen.
+| Ansicht | Bereich | Themen |
+| --- | --- | --- |
+| Technik | Volumen | 4 |
+| Technik | Rendite & Risiko | 1, 5, 6, 7, 8, 13 |
+| Fundamental | Geschäft | 10, 9, 3, 29, 22, 28 |
+| Fundamental | Kapital & Bilanz | 20, 21, 23, 24, 14 |
+| Fundamental | Bewertung | 26, 12, 27 |
+| Sentiment | Analysten | 15, 16, 25 |
+| Sentiment | Ergebnisse & Erwartungen | 2, 11 |
+| Sentiment | Eigentümer & Insider | 18, 17 |
+| Sentiment | Optionen | 19 |
 
 Jedes der 29 Themen erscheint genau einmal. Der Bereich ist ein Segment-Schalter
 wie auf der Startseite und kein `st.tabs`: so berechnet ein Rerun nur die Themen

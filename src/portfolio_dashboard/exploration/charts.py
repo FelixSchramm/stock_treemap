@@ -30,13 +30,26 @@ from .calculations import (
 )
 from .data import currency_code, dates, prices, statement
 
-GROUPS = {
-    "Überblick": (2, 10, 9, 13),
-    "Kurs & Risiko": (1, 5, 6, 7, 8, 4, 11),
-    "Geschäftsmodell": (3, 29, 22, 28),
-    "Kapital & Bilanz": (20, 21, 23, 24, 14),
-    "Bewertung": (26, 12, 25, 27),
-    "Marktumfeld": (15, 16, 18, 17, 19),
+TECHNIK_AREA = "Technik"
+FUNDAMENTAL_AREA = "Fundamental"
+SENTIMENT_AREA = "Sentiment"
+
+TAB_GROUPS = {
+    TECHNIK_AREA: {
+        "Volumen": (4,),
+        "Rendite & Risiko": (1, 5, 6, 7, 8, 13),
+    },
+    FUNDAMENTAL_AREA: {
+        "Geschäft": (10, 9, 3, 29, 22, 28),
+        "Kapital & Bilanz": (20, 21, 23, 24, 14),
+        "Bewertung": (26, 12, 27),
+    },
+    SENTIMENT_AREA: {
+        "Analysten": (15, 16, 25),
+        "Ergebnisse & Erwartungen": (2, 11),
+        "Eigentümer & Insider": (18, 17),
+        "Optionen": (19,),
+    },
 }
 TITLES = {
     1: "Kurs in Euro",

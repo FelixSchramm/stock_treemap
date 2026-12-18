@@ -301,7 +301,8 @@ def live_page():
         st.session_state["catalog_reads"] = st.session_state.get("catalog_reads", 0) + 1
         return Catalog(depot=(first,), watchlist=(second,))
 
-    view.render(demo=False, load_companies=load)
+    tab = st.radio("Ansicht", view.AREAS)
+    view.render(tab=tab, demo=False, load_companies=load)
 
 
 def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
@@ -326,13 +327,16 @@ def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
     ]
     assert not app.button
     app.run()
-    app.segmented_control(key=view.GROUP_KEY).set_value("Geschäftsmodell").run()
+    app.segmented_control(key=view.GROUP_KEYS[view.TECHNIK_AREA]).set_value("Rendite & Risiko").run()
     app.segmented_control(key=view.MONTHS_KEY).set_value(36).run()
     assert not app.exception and app.get("plotly_chart")
     assert len(calls) == 1
     app.selectbox(key=view.COMPANY_KEY).set_value(repr(SECOND.key)).run()
     assert not app.exception and app.get("plotly_chart")
-    assert calls[-1] == (SECOND.symbol, ("ORCL", "9988.HK", "SAP.DE"))
+    app.radio[0].set_value(view.FUNDAMENTAL_AREA).run()
+    assert not app.exception
+    assert app.selectbox(key=view.COMPANY_KEY).value == repr(SECOND.key)
+    assert calls.count((SECOND.symbol, ("ORCL", "9988.HK", "SAP.DE"))) == 1
     app.selectbox(key=view.COMPANY_KEY).set_value(repr(DEFAULT_COMPANIES[0].key)).run()
     assert len(calls) == 2  # Existing Microsoft snapshot is reused.
     app.multiselect(key=view.COMPARE_KEY).set_value([repr(FIRST.key)]).run()

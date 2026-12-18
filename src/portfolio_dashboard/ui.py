@@ -1138,22 +1138,25 @@ def render_dashboard(
     with header_cols[1]:
         refresh_clicked = st.button("Aktualisieren", key=REFRESH_BUTTON_KEY)
 
-    areas = (*AREAS, exploration_view.AREA)
+    areas = (*AREAS, *exploration_view.AREAS)
     if overview is not None:
         areas = (*areas, VALUATION_AREA)
     areas = (*areas, indices_view.AREA)
     if not demo:  # live public market data; the demo stays fully synthetic
         areas = (*areas, start_view.AREA)
     areas = (*areas, handbook_view.AREA)
-    if st.session_state.get(AREA_KEY) == "Unternehmensanalyse":
-        st.session_state[AREA_KEY] = exploration_view.AREA
+    if st.session_state.get(AREA_KEY) in ("Analyse", "Unternehmensanalyse"):
+        st.session_state[AREA_KEY] = exploration_view.TECHNIK_AREA
     requested = handbook_view.navigate(st.session_state.get(AREA_KEY))
     if requested in areas:
         st.session_state[AREA_KEY] = requested
     selected = render_area_control(areas)
+    if selected in exploration_view.AREAS:
+        _keep_state([key for tab, key in exploration_view.GROUP_KEYS.items() if tab != selected])
+    else:
+        _keep_state(exploration_view.WIDGET_KEYS)
     if selected == handbook_view.AREA:
-        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS
-                    + exploration_view.WIDGET_KEYS)
+        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS)
         valuation_detail_view.retain_drafts()  # unsaved assumptions survive «Zurück»
         st.divider()
         handbook_view.render()
@@ -1167,7 +1170,7 @@ def render_dashboard(
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS)
         indices_view.render(indices, refresh_clicked=refresh_clicked, demo=demo)
         return
-    if selected == exploration_view.AREA:
+    if selected in exploration_view.AREAS:
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS)
         def read_companies(previous):
             loader = None
@@ -1178,7 +1181,7 @@ def render_dashboard(
                     st.warning("Watchlist-Konfiguration nicht verfügbar; die Depot-Auswahl bleibt nutzbar.")
             return load_catalog(coordinator, loader, previous)
 
-        exploration_view.render(demo=demo, refresh_clicked=refresh_clicked,
+        exploration_view.render(tab=selected, demo=demo, refresh_clicked=refresh_clicked,
                                 load_companies=read_companies)
         return
     if selected == WATCHLIST_AREA:

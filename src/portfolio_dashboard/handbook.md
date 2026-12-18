@@ -558,7 +558,7 @@ Jede geprüfte Aktie erscheint höchstens einmal. Fehlt eine Achse, steht sie mi
 <a id="unternehmensanalyse"></a>
 ## 6 Unternehmensanalyse
 
-Die Ansicht „Analyse“ zeigt zu einer gewählten Aktie 29 Diagramme in sechs Themen. Grundlage sind Kurse, Abschlüsse und Schätzungen von Yahoo. Anders als Kapitel 1 bis 5 rechnet sie mit pandas und NumPy statt mit `Decimal`.
+Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 29 Themen zur gewählten Aktie. Grundlage sind Kurse, Abschlüsse und Schätzungen von Yahoo. Anders als Kapitel 1 bis 5 rechnet die Unternehmensanalyse mit pandas und NumPy statt mit `Decimal`.
 
 **Gemeinsame Regeln.** Alle Diagramme entstehen in `build` ([exploration/charts.py](exploration/charts.py#build)). Passt eine Quelle nicht, erscheint „n. v.“ oder „Noch nicht angebunden“ mit Grund statt einer Schätzung. Kurse gibt es als Gesamtrendite-Näherung aus bereinigten Kursen oder als reine Kursrendite. Währungen werden nur mit früheren Wechselkursen von höchstens 7 Tagen Alter umgerechnet ([exploration/data.py](exploration/data.py#prices)). Die Kopfkennzahlen, darunter der Abstand zum 52-Wochen-Hoch nach [Kapitel 4.4](#hoch-52w), liefert `key_figures` ([exploration/summary.py](exploration/summary.py#key_figures)).
 
@@ -700,7 +700,7 @@ $$
 - [docs/EUR_VALUATION.md](../../docs/EUR_VALUATION.md) und [docs/PERSONAL_RETURNS.md](../../docs/PERSONAL_RETURNS.md): Bewertung und Rendite seit Kauf
 - [docs/TREEMAP.md](../../docs/TREEMAP.md): Treemap, Farbskala und Kennzahlen
 - [docs/DCF_CALCULATION.md](../../docs/DCF_CALCULATION.md), [docs/PRICE_COMPARISON.md](../../docs/PRICE_COMPARISON.md) und [docs/adr/0010-innerer-wert-fcff.md](../../docs/adr/0010-innerer-wert-fcff.md): FCFF-DCF und Kursvergleich
-- [docs/EXPLORATION.md](../../docs/EXPLORATION.md): Ansicht Analyse
+- [docs/EXPLORATION.md](../../docs/EXPLORATION.md): Technik, Fundamental und Sentiment
 - [docs/ECONOMIC_CALENDAR.md](../../docs/ECONOMIC_CALENDAR.md): Wirtschaftskalender
 
 **Fachliteratur** (aus dem Gedächtnis zitiert, nicht online geprüft):

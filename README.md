@@ -58,23 +58,22 @@ synthetische Daten zeigt).
 
 ## Interaktive Analyse
 
-Die Ansicht **Analyse** direkt hinter **Watchlist** überträgt die 29 Themen der Financial-Pipeline-V4
-in Streamlit/Plotly: Geschäftszahlen, Kapitalqualität, Bewertung, Kursrisiko und
-Marktumfeld. Hover, Zoom, Tabellen und CSV-Downloads ergänzen die Originalanalyse.
+Die Ansichten **Technik**, **Fundamental** und **Sentiment** zeigen die 29 Themen der
+Financial-Pipeline-V4 in Streamlit/Plotly. Dazu gehören Geschäftszahlen, Kapitalqualität,
+Bewertung, Kursrisiko und Marktumfeld. Hover, Zoom, Tabellen und CSV-Downloads ergänzen die Originalanalyse.
 Beim Öffnen lädt **Microsoft** automatisch mit **Oracle, Alibaba und SAP** als
 Vergleich. Unternehmen aus **Depot und Watchlist im Google Sheet** ergänzen die
 Auswahl automatisch; Unternehmen und bis zu drei Vergleichsaktien lassen sich
 darunter ändern. Nicht verfügbare Daten zeigen **n. v.**
-oder **Noch nicht angebunden**. Der Einstieg zeigt den Aktienkurs mit Quartalszahlen;
-die Themen führen
-vom Überblick zum Deep Dive. Drei getrennte Glossare für Kennzahlen, Diagramme und
-Datenquellen stehen am Seitenende.
+oder **Noch nicht angebunden**. Technik öffnet mit **Volumen**. Beim Wechsel der Ansicht
+bleiben Unternehmen, Vergleiche und Einstellungen erhalten. Drei getrennte Glossare
+für Kennzahlen, Diagramme und Datenquellen stehen am Seitenende.
 Die gemeinsame dunkle CI gilt auch für die Treemap.
 [Bedienung, Herkunft und Datenregeln](docs/EXPLORATION.md) · [Glossar](docs/glossary.md).
 
 ## Indizes
 
-**Indizes** ergänzt Depot, Watchlist, Analyse und Innerer Wert. Die Auswahl erkennt
+Die Ansicht **Indizes** erkennt
 die Blätter **DAX, MDAX, Euro Stoxx 50, STOXX Europe 600, S&P 500, Nasdaq 100,
 Dow Jones, Hang Seng und Nikkei 225** im bereits konfigurierten Google Sheet. DAX ist die Standardauswahl.
 In A/B stehen die Überschriften **Unternehmen** und **Yahoo-Finance-Ticker**;

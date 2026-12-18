@@ -414,7 +414,7 @@ def test_valuation_area_is_owner_only_and_opens_without_any_loading(protected_ap
     make_app, calls = protected_app
     app = make_app(owner_claims()).run()
     assert app.radio(key=ui.AREA_RADIO_KEY).options == [
-        "Depot", "Watchlist", "Analyse", "Innerer Wert", "Indizes", "Märkte", "Handbuch",
+        "Depot", "Watchlist", "Technik", "Fundamental", "Sentiment", "Innerer Wert", "Indizes", "Märkte", "Handbuch",
     ]
     calls.clear()
     app.radio(key=ui.AREA_RADIO_KEY).set_value("Innerer Wert").run()
@@ -512,7 +512,7 @@ def test_exploration_catalog_is_owner_only_and_revocation_hides_cached_names(pro
     monkeypatch.setattr(view, "fetch", lambda *args: market_reads.append(True))
     app = make_app(owner_claims()).run()
     assert not catalog_reads and not market_reads
-    app.radio(key=ui.AREA_RADIO_KEY).set_value(view.AREA).run()
+    app.radio(key=ui.AREA_RADIO_KEY).set_value(view.TECHNIK_AREA).run()
     assert not app.exception
     assert catalog_reads == [True] and market_reads == [True]
     app.selectbox(key=view.COMPANY_KEY).set_value(repr(company.key)).run()

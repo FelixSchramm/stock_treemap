@@ -873,7 +873,7 @@ def test_demo_ui_shows_unified_52w_high_in_depot_watchlist_and_analyse(monkeypat
     ]
 
     # Analyse
-    app.radio(key=AREA_RADIO_KEY).set_value("Analyse").run()
+    app.radio(key=AREA_RADIO_KEY).set_value("Technik").run()
     assert not app.exception
     high_metric = next(m for m in app.metric if m.label == "Abstand zum Hoch")
     assert high_metric.value.endswith(" %")

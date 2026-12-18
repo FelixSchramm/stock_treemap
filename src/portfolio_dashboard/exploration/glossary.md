@@ -30,40 +30,37 @@
 
 ## Diagramme
 
-Die Auswahl führt vom Kursüberblick über Geschäftszahlen bis zu Bewertungsdetails.
-Die Nummern verweisen weiterhin auf die ursprünglichen V4-Themen.
+Die Nummern verweisen auf die ursprünglichen V4-Themen.
 
-### Überblick
+### Technik · Volumen
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
-| 02 | Kurs und Quartalsergebnisse | Startgrafik: Wie verlief der Kurs um veröffentlichte Quartalszahlen, und wie lagen die Gewinne gegenüber den Schätzungen? |
+| 04 | Kerzen und Volumen | Wie verliefen einzelne Handelstage vom Eröffnungs- bis zum Schlusskurs, und wie viel wurde gehandelt? |
+
+### Technik · Rendite & Risiko
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
 | 01 | Kurs in Euro | Wie hat sich der Aktienkurs in EUR entwickelt? Einstieg mit wählbarem Zeitraum. |
 | 05 | Was wurde aus 100? | Wie hätten sich gleich große Anfangsbeträge in den ausgewählten Aktien entwickelt? Alle starten bei 100. |
-| 13 | Vergleich mit dem Markt | Wie steht die Aktie gegenüber den US-Referenzen S&P 500 und Nasdaq-100 da? Kein lokaler Marktindex. |
-
-### Kurs & Risiko
-
-| Nr. | Diagramm | Was lässt sich daraus ablesen? |
-|---|---|---|
 | 06 | Monatsrenditen | In welchen der zwölf vollständigen Monate gab es Gewinne oder Verluste? |
 | 07 | Verlust seit dem Hoch | Wie weit liegt der Kurs unter seinem bisher beobachteten Hoch, und wie lange dauern Erholungen? |
 | 08 | Rendite und Kursrisiko | Wie stehen Ertrag, Schwankungen und Verluste der verglichenen Aktien zueinander? |
-| 04 | Kerzen und Volumen | Wie verliefen einzelne Handelstage vom Eröffnungs- bis zum Schlusskurs, und wie viel wurde gehandelt? |
-| 11 | Reaktion auf Quartalszahlen | Wie bewegte sich die Aktie um Ergebnisveröffentlichungen gegenüber dem Markt? Keine Aussage über die Ursache. |
+| 13 | Vergleich mit dem Markt | Wie steht die Aktie gegenüber den US-Referenzen S&P 500 und Nasdaq-100 da? Kein lokaler Marktindex. |
 
-### Geschäftsmodell
+### Fundamental · Geschäft
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
 | 10 | Wachstum und Margen | Wie entwickeln sich Umsatz und Profitabilität über die Berichtsperioden? |
-| 28 | Geschäftsmodell und Segmente | Welche Geschäftsbereiche tragen Umsatz und Ergebnis? Die benötigte Segmentquelle ist noch nicht angebunden. |
 | 09 | Cashflow und Investitionen | Wie viel operatives Geld bleibt nach Cash-Investitionen jährlich übrig? |
 | 03 | Cashflow je Quartal | Wie verändert sich der Cashflow kurzfristig und auf Basis von vier aufeinanderfolgenden Quartalen? |
 | 29 | Cashflow-Überleitung | Wie wird aus operativem Cashflow durch Abzug des Cash-Capex der Free Cashflow? |
 | 22 | Gewinnqualität | Wird der ausgewiesene Gewinn durch operative Zahlungsströme und Free Cashflow gestützt? |
+| 28 | Geschäftsmodell und Segmente | Welche Geschäftsbereiche tragen Umsatz und Ergebnis? Die benötigte Segmentquelle ist noch nicht angebunden. |
 
-### Kapital & Bilanz
+### Fundamental · Kapital & Bilanz
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
@@ -73,23 +70,40 @@ Die Nummern verweisen weiterhin auf die ursprünglichen V4-Themen.
 | 24 | Entwicklung je Aktie | Wie entwickeln sich Ergebnis und Cashflow auf Basis der berichteten Aktienzahl? |
 | 14 | Dividende und Deckung | Wie hoch sind die tatsächlichen Ausschüttungen, und wie werden sie durch Gewinn und Cashflow gedeckt? |
 
-### Bewertung
+### Fundamental · Bewertung
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
 | 26 | Bewertungsmultiplikatoren | Welche Bewertungsverhältnisse meldet Yahoo, und wie haben sie sich verändert? |
 | 12 | Historisches KGV | Wie stand der Kurs zu den zu diesem Zeitpunkt bekannten Gewinnen? Der historische Median ist kein fairer Wert. |
-| 25 | Schätzungen und Revisionen | Welche Gewinne und Umsätze werden für gleiche Zielperioden erwartet, und wie verändern sich diese Erwartungen? |
 | 27 | Reverse DCF | Welches zukünftige FCF-Wachstum erklärt den aktuellen Preis unter verschiedenen Renditeannahmen? |
 
-### Marktumfeld
+### Sentiment · Analysten
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
 | 15 | Analysten-Konsens | Wie verteilen sich aktuelle Empfehlungen und Kursziele? Momentaufnahme, keine Prognosegarantie. |
 | 16 | Kurszieländerungen | Welche einzelnen Analystenmeldungen wurden veröffentlicht? Kein historischer Konsens. |
+| 25 | Schätzungen und Revisionen | Welche Gewinne und Umsätze werden für gleiche Zielperioden erwartet, und wie verändern sich diese Erwartungen? |
+
+### Sentiment · Ergebnisse & Erwartungen
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
+| 02 | Kurs und Quartalsergebnisse | Wie verlief der Kurs um veröffentlichte Quartalszahlen, und wie lagen die Gewinne gegenüber den Schätzungen? |
+| 11 | Reaktion auf Quartalszahlen | Wie bewegte sich die Aktie um Ergebnisveröffentlichungen gegenüber dem Markt? Keine Aussage über die Ursache. |
+
+### Sentiment · Eigentümer & Insider
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
 | 18 | Institutionelle Eigentümer | Welche gemeldeten institutionellen Bestände liegen zu welchen Stichtagen vor? |
 | 17 | Insider-Transaktionen | Welche Käufe und Verkäufe wurden gemeldet? Die Daten können lückenhaft oder verzögert sein. |
+
+### Sentiment · Optionen
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
 | 19 | Optionsvolatilität | Welche Schwankungen sind in ausreichend liquiden Optionspreisen enthalten? Keine Richtungsprognose. |
 
 ## Datenquellen

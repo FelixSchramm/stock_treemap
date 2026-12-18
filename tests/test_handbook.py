@@ -236,16 +236,20 @@ def test_analysis_hint_returns_to_the_same_topic_group(demo, monkeypatch):
 
     monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
     demo.run()
-    demo.radio(key=AREA_RADIO_KEY).set_value(exploration_view.AREA).run()
-    demo.segmented_control(key=exploration_view.GROUP_KEY).set_value("Bewertung").run()
-    demo.button(key="handbook-open-exploration-27-reverse-dcf").click().run()
+    tab = exploration_view.FUNDAMENTAL_AREA
+    demo.radio(key=AREA_RADIO_KEY).set_value(tab).run()
+    demo.selectbox(key=exploration_view.COMPANY_KEY).select_index(1).run()
+    company = demo.selectbox(key=exploration_view.COMPANY_KEY).value
+    demo.segmented_control(key=exploration_view.GROUP_KEYS[tab]).set_value("Kapital & Bilanz").run()
+    demo.button(key="handbook-open-exploration-21-roic").click().run()
     assert not demo.exception
     assert demo.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
-    assert ".st-key-handbook-section-reverse-dcf" in demo.get("html")[0].proto.body
+    assert ".st-key-handbook-section-roic" in demo.get("html")[0].proto.body
     demo.button(key="handbook-back").click().run()
     assert not demo.exception
-    assert demo.radio(key=AREA_RADIO_KEY).value == exploration_view.AREA
-    assert demo.segmented_control(key=exploration_view.GROUP_KEY).value == "Bewertung"
+    assert demo.radio(key=AREA_RADIO_KEY).value == tab
+    assert demo.segmented_control(key=exploration_view.GROUP_KEYS[tab]).value == "Kapital & Bilanz"
+    assert demo.selectbox(key=exploration_view.COMPANY_KEY).value == company
 
 
 def test_leaving_the_handbook_by_the_selector_forgets_the_way_back(demo):
