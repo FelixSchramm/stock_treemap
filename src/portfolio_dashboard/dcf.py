@@ -498,7 +498,7 @@ def calculate_scenario(
         f"report:{report.report_set_id}@{report.revision}",
         f"input:{report_set.input_version}",
         f"assumptions:{assumptions.version}",
-        f"provider:{report_set.identity.source.provider}",
+        f"provider:{(report_set.report_source or report_set.identity.source).provider}",
     )
     result = IntrinsicValueResult(
         assumptions.inputs,
