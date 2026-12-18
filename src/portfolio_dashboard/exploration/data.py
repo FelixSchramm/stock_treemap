@@ -40,6 +40,15 @@ def currency_code(value):
     )
 
 
+def sec_coverage_status(bundle: dict) -> str | None:
+    """Return the SEC coverage reason for the listing in a live or demo snapshot."""
+    if bundle["exchange"] not in US_VENUE_HOURS:
+        return edgar.STATUS_US_ONLY
+    if bundle["equity_form"] == "adr":
+        return edgar.STATUS_ADR_UNSUPPORTED
+    return None
+
+
 def fetch(company: Company, comparisons=(), *, sec_user_agent: str | None = None):
     """Fetch only selected, metadata-checked listings and explicit US benchmarks.
 
@@ -105,14 +114,13 @@ def fetch(company: Company, comparisons=(), *, sec_user_agent: str | None = None
             )
     if company.symbol not in stocks:
         return bundle
-    if company.exchange in US_VENUE_HOURS:
+    status = sec_coverage_status(bundle)
+    if status is None:
         events, status = edgar.filing_events(company.symbol, sec_user_agent, now=now)
         if status is None:
             bundle["sec_events"] = events
-        else:
-            bundle["errors"]["sec_events"] = status
-    else:
-        bundle["errors"]["sec_events"] = edgar.STATUS_US_ONLY
+    if status is not None:
+        bundle["errors"]["sec_events"] = status
     currencies = set(bundle["currencies"].values()) | {"EUR"}
     extra = {"SPY", "QQQ", "^GSPC", "^NDX"} | {FX[c][0] for c in currencies if c in FX}
     for symbol in sorted(extra):

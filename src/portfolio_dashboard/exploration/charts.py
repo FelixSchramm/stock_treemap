@@ -928,7 +928,7 @@ def _build_volume_profile(
 def _build_sec_events(bundle: dict) -> Analysis:
     """Build the filing table or report the resource-specific reason."""
     status = bundle.get("errors", {}).get("sec_events")
-    if status in {edgar.STATUS_US_ONLY, edgar.STATUS_CIK_NOT_FOUND}:
+    if status in {edgar.STATUS_US_ONLY, edgar.STATUS_CIK_NOT_FOUND, edgar.STATUS_ADR_UNSUPPORTED}:
         raise AnalysisUnavailable(f"Noch nicht angebunden ({status}).")
     if status == edgar.STATUS_USER_AGENT_MISSING:
         raise AnalysisUnavailable(

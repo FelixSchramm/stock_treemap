@@ -152,7 +152,8 @@ Der Abruf verwendet [SEC EDGAR Submissions](https://www.sec.gov/search-filings/e
 für bestätigte US-Listings mit CIK. Der Client verwendet `SEC_USER_AGENT` und die gemeinsame
 Abrufdrosselung. Der Prozess speichert das Ergebnis jedes Abrufversuchs pro Ticker,
 User-Agent und UTC-Tag in einem begrenzten Cache. Ohne US-Listing oder CIK erscheint „Noch nicht angebunden“
-(`edgar_us_only` bzw. `edgar_cik_not_found`). Ohne User-Agent meldet die Karte
+(`edgar_us_only` bzw. `edgar_cik_not_found`). Als ADR gekennzeichnete Listings zeigen ebenfalls
+„Noch nicht angebunden“ (`edgar_adr_unsupported`). Ohne User-Agent meldet die Karte
 `edgar_user_agent_missing`. Der Demo-Modus zeigt für US-Listings erfundene Einreichungen.
 
 **Signale** ist der erste Bereich von Technik und öffnet beim ersten Besuch. Er zeigt

@@ -5,8 +5,8 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from ..edgar import STATUS_US_ONLY, FilingEvent
-from ..local_source import US_VENUE_HOURS
+from ..edgar import FilingEvent
+from .data import sec_coverage_status
 from .selection import Company
 
 SYMBOLS = (
@@ -259,7 +259,8 @@ def demo_bundle(company: Company | None = None, comparisons=()):
         )
         bundle["info"]["financialCurrency"] = company.currency
         bundle["info"]["currency"] = company.currency
-    if bundle["exchange"] in US_VENUE_HOURS:
+    status = sec_coverage_status(bundle)
+    if status is None:
         bundle["sec_events"] = (
             FilingEvent(
                 date(2026, 10, 23), "8-K", ("5.02", "9.01"),
@@ -272,5 +273,5 @@ def demo_bundle(company: Company | None = None, comparisons=()):
             ),
         )
     else:
-        bundle["errors"]["sec_events"] = STATUS_US_ONLY
+        bundle["errors"]["sec_events"] = status
     return bundle
