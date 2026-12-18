@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 182
-current_pr: 245
+next_role: WORKER
+current_issue: 183
+current_pr: null
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
@@ -10,14 +10,14 @@ issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 1
 
 ## Done
 
-- #181 merged into `agents/analysis-tabs` (PR #244, merge 44c7f1e): Innerer Wert is the last sub-area of Fundamental. Full suite (2,099 passed) and Ruff are green on the tested head 43d5b5d.
+- #182 merged into `agents/analysis-tabs` (PR #245, merge 51bd4b3). Märkte now shows the index level with its one-year curve and has both index pickers. The review added a reST param field (cfc0b2a). On the tested head cfc0b2a, Ruff is clean and the full suite passes (2,105 passed).
 
 ## In progress
 
-- #182 (Märkte: index level curve and index picker) is implemented in PR #245 (branch `issue-182-index-level-picker`, head 19f8f0e). Ruff is clean and the full suite passes (2,105 passed, +6 new tests in `tests/test_start_view.py`).
+- Nothing.
 
 ## Next step
 
-- Reviewer checks PR #245 against AC1-AC5 of #182 and merges it into `agents/analysis-tabs` if clean.
-- Open assumption: the moved `render_index_level` keeps `chart_type="area"` (pure move); AC1's "line chart" is read as the one-year curve.
-- After the merge the next issue (#183) removes "Indizes"; `indices_view.render` still calls `start_view.render_index_level` until then.
+- Worker implements #183 (remove the Indizes area and the Sheet-based index loader), branched off `agents/analysis-tabs`.
+- `indices_view.render` still calls `start_view.render_index_level`. Märkte still uses `indices_view.render_bundle` (with `build_figure` and `table_rows`), so keep or move those when Indizes is removed.
+- `ci.yml` does not run for `agents/analysis-tabs`; use local `uv run --locked ruff check .` and `uv run --locked pytest` as the evidence.
