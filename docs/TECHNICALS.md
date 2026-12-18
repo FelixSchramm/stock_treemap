@@ -18,6 +18,7 @@ Reine Fachlogik nach dem Muster von `price_periods.py`: kein Zugriff auf Provide
 | --- | --- |
 | `insufficient_history` | Zu wenige Handelstage für die Kennzahl |
 | `no_support_below` | Kein Kandidat liegt unter dem Kurs (z. B. neues Allzeittief) |
+| `no_resistance_above` | Kein Kandidat liegt über dem Kurs (z. B. neues Allzeithoch) |
 | `history_unavailable` | Keine Kurshistorie |
 | Grund der Kursperiode | z. B. `unverified_instrument`, `quote_unavailable`, `sheet_fallback`, `inactive` |
 
@@ -37,6 +38,23 @@ Es zählen nur Werte **unterhalb** des aktuellen Kurses.
 Die strenge Bedingung auf der linken Seite des Swing-Fensters verhindert, dass eine flache Strecke mehrfach als Tief zählt.
 
 **Konfluenz:** Alle Kandidaten unter dem Kurs werden aufsteigend sortiert und mit 1,5 % Toleranz zum niedrigsten Wert der Zone gebündelt. Der Zonenpreis ist der Mittelwert der Kandidaten. Die **Stärke** ist die Anzahl verschiedener Methoden in der Zone (1 bis 4); SMA20, SMA50 und SMA200 zählen zusammen als eine Methode. Die **nächste Unterstützung** ist die höchste Zone mit Stärke von mindestens 2 (`MIN_CONFLUENCE_STRENGTH`). Gibt es keine, gilt die nächstgelegene Zone mit Stärke 1. Der **Abstand** ist `(Zonenpreis / Kurs − 1) × 100` und damit negativ.
+
+## Widerstände (#186)
+
+Das Gegenstück zu den Unterstützungen: Es zählen nur Werte **oberhalb** des aktuellen Kurses, dieselben Konstanten (`SWING_WINDOW`, `MIN_SWING_TOUCHES`, `ZONE_TOLERANCE`, `MIN_CONFLUENCE_STRENGTH`) und keine eigenen Schwellen.
+
+| Methode | Regel | Mindestdaten |
+| --- | --- | --- |
+| Swing-Hochs | Ein Schlusskurs liegt über den 5 Handelstagen davor und nicht unter den 5 Handelstagen danach (`swing_highs`, die Swing-Tiefs der negierten Reihe). Hochs innerhalb von 1,5 % bilden eine Zone, ab 2 Berührungen. | 60 Handelstage |
+| Gleitende Durchschnitte | SMA20, SMA50, SMA200, soweit über dem Kurs | 20 / 50 / 200 Handelstage |
+| Fibonacci-Retracements | dieselben Marken wie bei den Unterstützungen, soweit über dem Kurs | 200 Handelstage |
+| 52-Wochen-Hoch | Höchster Schlusskurs der letzten 252 Handelstage | 200 Handelstage |
+
+**Konfluenz** wie bei den Unterstützungen, aber aufsteigend: `resistance_zones` bündelt die Kandidaten über dem Kurs, der Zonenpreis ist der Mittelwert, die Stärke die Zahl verschiedener Methoden. Der **nächste Widerstand** (`next_resistance`) ist die niedrigste Zone mit Stärke von mindestens 2, sonst die nächstgelegene Zone mit Stärke 1. Der **Abstand** (`resistance_distance_percent`) ist `(Zonenpreis / Kurs − 1) × 100` und damit positiv.
+
+`TechnicalSignals` trägt `resistance_zones` (nächste zuerst), `next_resistance` und `resistance_reason` (`no_resistance_above`, `insufficient_history`) mit Standardwerten; bestehende Aufrufer und die Depot- und Watchlist-Spalten bleiben unverändert. Liegt der Kurs auf dem höchsten Schluss der Historie, gibt es keinen Kandidaten darüber, und die Signalkarte zeigt „n. v. – kein Widerstand über dem Kurs“.
+
+Tests: `test_resistance_zones_bundle_candidates_above_the_price`, `test_current_close_at_the_high_has_no_resistance` und die Spiegeltests in `tests/test_technicals.py`.
 
 ## Trend
 

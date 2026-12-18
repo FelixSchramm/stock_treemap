@@ -291,7 +291,7 @@ Die technischen Kennzahlen lesen ausschließlich Tagesschlusskurse in Handelswä
 
 | Familie | Datenbasis | Kennzahlen | Einstieg |
 | --- | --- | --- | --- |
-| Schlussreihe | Schlüsse früherer Sitzungen, am Ende der aktuelle Kurs P₀ | Trend, Unterstützungen, RSI, Kreuzungen | `technical_signals` ([technicals.py](technicals.py#technical_signals)) |
+| Schlussreihe | Schlüsse früherer Sitzungen, am Ende der aktuelle Kurs P₀ | Trend, Unterstützungen, Widerstände, RSI, Kreuzungen | `technical_signals` ([technicals.py](technicals.py#technical_signals)) |
 | Abgeschlossene Sitzungen | nur Schlüsse abgeschlossener regulärer Sitzungen, Stichtag T | SMA200-Status, Momentum 12–1, 52W-Hoch, Boden-Kandidat | `_listing_period_results` ([refresh.py](refresh.py#_listing_period_results)) |
 
 Die Schlussreihe baut `_listing_technicals` aus der bereits geladenen Historie, ohne zusätzlichen Abruf ([refresh.py](refresh.py#_listing_technicals)). Alle Schwellen stehen als benannte Konstanten am Kopf von [technicals.py](technicals.py#SWING_WINDOW). Die Signalkarte unter Technik › Signale zeigt beide Familien für die gewählte Aktie des Analyse-Snapshots; `bundle_signals` ([exploration/technical_card.py](exploration/technical_card.py#bundle_signals)) ruft dieselben Funktionen auf und nimmt als „jetzt“ den Abrufzeitpunkt des Snapshots.
@@ -449,6 +449,38 @@ $$
 Alle Vergleiche laufen exakt vor jeder Rundung. Ein Hoch von 100 und ein Schluss von 80 erfüllen die erste Bedingung, ein Schluss von 80,01 nicht ([tests/test_bottom_candidate.py](../../tests/test_bottom_candidate.py#test_drawdown_threshold_is_evaluated_before_rounding)).
 
 **Umsetzung.** `experimental_bottom_candidate` ([technicals.py](technicals.py#experimental_bottom_candidate)) prüft die drei Bedingungen ab [technicals.py](technicals.py#experimental_bottom_candidate.drawdown_met). Die Schwelle steht in `BOTTOM_DRAWDOWN_THRESHOLD` ([technicals.py](technicals.py#BOTTOM_DRAWDOWN_THRESHOLD)), die Anzeige mit Kriterienstatus in `format_bottom_candidate` ([treemap.py](treemap.py#format_bottom_candidate)).
+
+<a id="widerstaende"></a>
+### 4.9 Widerstände
+
+**Definition.** Ein Widerstand ist ein Kursniveau über dem aktuellen Kurs, an dem Anstiege bisher gestoppt haben oder rechnerisch stoppen könnten. Er ist das Gegenstück zur Unterstützung ([Kapitel 4.5](#unterstuetzungen)): dieselben vier Methoden spiegelbildlich, dieselbe Zonenbildung, dieselben Schwellen. Nahe beieinanderliegende Kandidaten bilden eine Zone.
+
+1. **Swing-Hoch:** Ein Schluss liegt strikt über den 5 vorangehenden und nicht unter den 5 folgenden Schlüssen. Erst ab 60 Handelstagen, Hochs innerhalb von 1,5 % werden gebündelt, eine Zone braucht mindestens 2 Berührungen.
+2. **Gleitende Durchschnitte:** SMA20, SMA50 und SMA200, soweit sie über dem Kurs liegen.
+3. **Fibonacci-Retracements:** dieselben Marken F\_ℓ wie in Kapitel 4.5 zwischen 52-Wochen-Tief und 52-Wochen-Hoch der letzten 252 Schlüsse, soweit sie über dem Kurs liegen.
+4. **52-Wochen-Hoch** selbst.
+
+**Formeln.**
+
+$$
+\text{Swing-Hoch bei } i \iff P_i > \max_{1 \le k \le 5} P_{i-k} \;\wedge\; P_i \ge \max_{1 \le k \le 5} P_{i+k}
+$$
+
+Kandidaten über P₀ werden aufsteigend sortiert. Ein Kandidat gehört zur Zone, solange er höchstens 1,5 % über deren niedrigstem Preis liegt. Der Zonenpreis ist der Mittelwert, die Stärke die Zahl verschiedener Methoden in der Zone (1 bis 4).
+
+$$
+p \le p_{\min} \cdot (1 + 0{,}015), \qquad A_{\text{Widerst.}} = 100 \cdot \left( \frac{p_{\text{Zone}}}{P_0} - 1 \right)
+$$
+
+Als nächster Widerstand gilt die niedrigste Zone mit Stärke von mindestens 2, sonst die nächstgelegene Zone. Der Abstand ist positiv. Liegt der Kurs auf seinem Höchststand, gibt es keinen Kandidaten darüber; die Anzeige lautet dann „n. v. – kein Widerstand über dem Kurs“ mit dem Code `no_resistance_above`, unter 20 Schlüssen `insufficient_history`.
+
+Beispiel bei P₀ = 100: Ein Swing-Hoch bei 110,25 (Hochs bei 110 und 110,5) und das 52-Wochen-Hoch bei 111 bilden eine Zone bei 110,625 mit Stärke 2, ein SMA200 bei 130 eine zweite mit Stärke 1 ([tests/test_technicals.py](../../tests/test_technicals.py#test_resistance_zones_bundle_candidates_above_the_price)).
+
+**Umsetzung.**
+
+- `swing_highs` ([technicals.py](technicals.py#swing_highs)) spiegelt die Swing-Tiefs, `swing_zones` ([technicals.py](technicals.py#swing_zones)) und `_cluster` ([technicals.py](technicals.py#_cluster)) bündeln wie bei den Unterstützungen.
+- `_resistance_candidates` sammelt alle vier Methoden ([technicals.py](technicals.py#_resistance_candidates)).
+- `resistance_zones` ([technicals.py](technicals.py#resistance_zones)), `next_resistance` ([technicals.py](technicals.py#next_resistance)), die Stärke `ResistanceZone.strength` ([technicals.py](technicals.py#ResistanceZone.strength)) und der Abstand `resistance_distance_percent` ([technicals.py](technicals.py#TechnicalSignals.resistance_distance_percent)).
 
 <a id="fundamentale-bewertung"></a>
 ## 5 Fundamentale Bewertung

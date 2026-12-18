@@ -129,10 +129,12 @@ Handbuch. Die Nummern entsprechen den Themen der Financial-Pipeline-V4.
 | Sentiment | Optionen | 19 |
 
 **Signale** ist der erste Bereich von Technik und öffnet beim ersten Besuch. Er zeigt
-unter den Kennzahlen eine Signalkarte der gewählten Aktie mit zwölf Feldern in vier
+unter den Kennzahlen eine Signalkarte der gewählten Aktie mit dreizehn Feldern in fünf
 Zeilen: Trend, Kurs, RSI (14); SMA20, SMA50, SMA200 (je mit dem Abstand des Kurses in %);
-nächste Unterstützung mit Stärke, Abstand zum 52-Wochen-Hoch, Golden/Death Cross;
-SMA200-Status, Momentum 12–1 und Boden-Kandidat. Die Werte kommen aus denselben
+nächste Unterstützung und nächster Widerstand (je mit Stärke und Abstand zum Kurs),
+Abstand zum 52-Wochen-Hoch; Golden/Death Cross, SMA200-Status, Momentum 12–1;
+Boden-Kandidat. Liegt der Kurs auf seinem Höchststand, steht beim Widerstand
+„n. v. – kein Widerstand über dem Kurs“. Die Werte kommen aus denselben
 Funktionen wie die Spalten in Depot und Watchlist (`technicals.technical_signals` für die
 Schlussreihe, `daily_sma200`, `momentum_12_1`, `high_52w_distance` und
 `experimental_bottom_candidate` für abgeschlossene Sitzungen); die Umsetzung steht in
@@ -142,8 +144,8 @@ geladenen Snapshots in Handelswährung, nicht die Währungsauswahl der Steuerlei
 zeigt ein ⓘ mit dem passenden Handbuchabschnitt. Ist ein Wert nicht berechenbar, steht
 **n. v.** mit deutschem Grund, nie 0. Hat die Börse des Titels keinen Sitzungskalender,
 zeigen SMA200-Status, Momentum 12–1, Boden-Kandidat und Abstand zum 52-Wochen-Hoch
-„n. v. (Börsenkalender unvollständig)“; Trend, Durchschnitte, RSI, Unterstützung und
-Kreuzung bleiben sichtbar. Bei weniger als 200 Schlusskursen sind Trend, SMA200,
+„n. v. (Börsenkalender unvollständig)“; Trend, Durchschnitte, RSI, Unterstützung,
+Widerstand und Kreuzung bleiben sichtbar. Bei weniger als 200 Schlusskursen sind Trend, SMA200,
 Kreuzung und 52-Wochen-Hoch „n. v. (zu kurze Kurshistorie)“.
 
 **Trend & Marken** folgt auf Signale und zeigt Thema **30 („Trend und
@@ -154,10 +156,13 @@ Kreuzungen von SMA50 und SMA200 im sichtbaren Fenster werden als „Golden Cross
 bzw. „Death Cross“ mit Datum im Hover markiert. Die Unterstützungszonen aus
 `technicals.technical_signals` liegen als waagerechte Bänder mit „Stärke n“
 hinter dem Kurs, die nächste Unterstützung (`next_support`) ist hervorgehoben.
-Die Kernaussage fasst Trendklasse und nächste Unterstützung in einem Satz
-zusammen; bei weniger als 200 Handelstagen entfällt die SMA200-Linie und die
-Karte nennt „SMA200 n. v. – weniger als 200 Handelstage“. Das ⓘ der Karte
-verweist auf die Handbuchabschnitte 4.1, 4.5 und 4.7.
+Die Widerstandszonen (`resistance_zones`, Handbuch 4.9) liegen als Bänder in einer
+zweiten Farbe (rot) über dem Kurs, der nächste Widerstand (`next_resistance`) ist
+ebenso hervorgehoben. Die Kernaussage fasst Trendklasse, nächste Unterstützung und
+nächsten Widerstand in einem Satz zusammen; bei weniger als 200 Handelstagen
+entfällt die SMA200-Linie und die Karte nennt „SMA200 n. v. – weniger als 200
+Handelstage“. Das ⓘ der Karte verweist auf die Handbuchabschnitte 4.1, 4.5, 4.9
+und 4.7.
 
 Die Themen erscheinen in der jeweiligen Ansicht genau einmal. Der Bereich ist ein Segment-Schalter
 wie auf der Startseite und kein `st.tabs`: so berechnet ein Rerun nur die Themen

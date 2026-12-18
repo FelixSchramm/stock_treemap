@@ -207,7 +207,7 @@ def comparison_window(bundle, currency, total, months):
 
 
 def _trend_takeaway(signals: TechnicalSignals) -> str:
-    """Format trend classification and next support in one German sentence.
+    """Format trend classification, next support and next resistance in one German sentence.
 
     :param signals: technical signals of the selected listing
     :return: one-sentence takeaway for the trend-and-supports card
@@ -229,7 +229,17 @@ def _trend_takeaway(signals: TechnicalSignals) -> str:
     else:
         reason = _TECH_REASON_LABELS.get(signals.support_reason or "", "Grund nicht verfügbar")
         support_part = f"nächste Unterstützung: n. v. ({reason})"
-    return f"{trend_part}; {support_part}."
+    if signals.next_resistance is not None:
+        price_text = format_price(signals.next_resistance.price, signals.currency)
+        dist_text = format_percent(signals.resistance_distance_percent)
+        resistance_part = (
+            f"nächster Widerstand bei {price_text} "
+            f"({dist_text}, Stärke {signals.next_resistance.strength})"
+        )
+    else:
+        reason = _TECH_REASON_LABELS.get(signals.resistance_reason or "", "Grund nicht verfügbar")
+        resistance_part = f"nächster Widerstand: n. v. ({reason})"
+    return f"{trend_part}; {support_part}; {resistance_part}."
 
 
 def _build_trend_and_supports(
@@ -257,24 +267,29 @@ def _build_trend_and_supports(
     unit = quote_currency or ""
     suffix = f" {unit}" if unit else ""
     fig = go.Figure()
-    for zone in signals.zones:
-        low, high = support_band_bounds(zone)
-        highlighted = zone == signals.next_support
-        fig.add_hrect(
-            y0=low,
-            y1=high,
-            fillcolor=UP,
-            opacity=0.25 if highlighted else 0.10,
-            line_width=1.5 if highlighted else 0,
-            line_color=UP,
-            layer="below",
-            annotation_text=f"Stärke {zone.strength}",
-            annotation_position="right",
-            annotation_font=dict(
-                size=11 if highlighted else 10,
-                color=UP if highlighted else DARK["ink_secondary"],
-            ),
-        )
+    # Supports below the price in green, resistances above it in the second colour.
+    for zones, nearest, color in (
+        (signals.zones, signals.next_support, UP),
+        (signals.resistance_zones, signals.next_resistance, DOWN),
+    ):
+        for zone in zones:
+            low, high = support_band_bounds(zone)
+            highlighted = zone == nearest
+            fig.add_hrect(
+                y0=low,
+                y1=high,
+                fillcolor=color,
+                opacity=0.25 if highlighted else 0.10,
+                line_width=1.5 if highlighted else 0,
+                line_color=color,
+                layer="below",
+                annotation_text=f"Stärke {zone.strength}",
+                annotation_position="right",
+                annotation_font=dict(
+                    size=11 if highlighted else 10,
+                    color=color if highlighted else DARK["ink_secondary"],
+                ),
+            )
 
     line_styles = (
         ("Schlusskurs", DARK["ink"], 2),
@@ -343,7 +358,8 @@ def _build_trend_and_supports(
     analysis.note = (
         f"{short_note}Splitbereinigte Schlusskurse in Handelswährung{currency_label}; "
         "SMA20/50/200 aus der gesamten geladenen Historie; "
-        "Unterstützungszonen wie in Depot und Watchlist. Keine Anlageempfehlung."
+        "Unterstützungszonen (grün) wie in Depot und Watchlist, Widerstandszonen (rot) "
+        "spiegelbildlich über dem Kurs. Keine Anlageempfehlung."
     )
 
 

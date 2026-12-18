@@ -9,6 +9,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import handbook_view
+from portfolio_dashboard.design import DOWN, UP
 from portfolio_dashboard.exploration.calculations import (
     decimal_closes,
     support_band_bounds,
@@ -38,6 +39,7 @@ from portfolio_dashboard.exploration.view import (
     TECHNIK_AREA,
 )
 from portfolio_dashboard.technicals import technical_signals
+from portfolio_dashboard.treemap import format_price
 from portfolio_dashboard.ui import AREA_KEY, AREA_RADIO_KEY
 
 
@@ -231,7 +233,7 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     texts = [m.value for m in app.markdown]
     assert "**Technische Signale**" in texts
     fields = card_fields(bundle_signals(demo_bundle(DEFAULT_COMPANIES[0])))
-    assert len(fields) == 12
+    assert len(fields) == 13
     for field in fields:
         assert field.label in texts and f"**{field.value}**" in texts
     # Signale hides the control bar while keeping its persisted selections intact.
@@ -467,11 +469,45 @@ def test_trend_chart_support_bands_match_zones_and_highlight_next_support(bundle
     assert signals.trend.value in takeaway
     assert f"Stärke {signals.next_support.strength}" in takeaway
 
-    # Strictly falling series has no support below the current close.
+    # Strictly falling series has no support below the current close, only resistances above it.
     falling = _trend_bundle(np.linspace(200.0, 50.0, 260))
     falling_analysis = build(30, falling, months=12)
-    assert len(falling_analysis.panels[0].figure.layout.shapes) == 0
+    assert not [s for s in falling_analysis.panels[0].figure.layout.shapes if s.fillcolor == UP]
     assert "keine Unterstützung unter dem Kurs" in headline(falling_analysis)
+
+
+def test_trend_chart_resistance_bands_match_zones_and_highlight_next_resistance():
+    """Bands above the price mirror the supports in a second colour; the nearest one is highlighted."""
+    t = np.arange(450)
+    synthetic = _trend_bundle(100.0 + 0.15 * t + 8.0 * np.sin(t / 15.0))
+    analysis = build(30, synthetic, months=12)
+    fig = analysis.panels[0].figure
+    _, decimals = decimal_closes(synthetic["prices"]["SYNTH"]["Close"])
+    signals = technical_signals(decimals, "USD")
+    assert signals.resistance_zones and signals.next_resistance is not None
+
+    shapes = [s for s in fig.layout.shapes if s.fillcolor == DOWN]
+    assert len(shapes) == len(signals.resistance_zones)
+    # Supports keep their bands and colour; resistances are drawn after them.
+    assert len([s for s in fig.layout.shapes if s.fillcolor == UP]) == len(signals.zones)
+    annotations = list(fig.layout.annotations)[len(signals.zones):]
+    highlighted = []
+    for index, (shape, annotation, zone) in enumerate(zip(shapes, annotations, signals.resistance_zones)):
+        low, high = support_band_bounds(zone)
+        assert shape.y0 == pytest.approx(low)
+        assert shape.y1 == pytest.approx(high)
+        assert annotation.text == f"Stärke {zone.strength}"
+        if shape.line.width:
+            highlighted.append(index)
+    assert highlighted == [signals.resistance_zones.index(signals.next_resistance)]
+    takeaway = headline(analysis)
+    assert f"nächster Widerstand bei {format_price(signals.next_resistance.price, 'USD')}" in takeaway
+    assert f"Stärke {signals.next_resistance.strength})" in takeaway
+
+    # A close at its high has no resistance: no red band, and the takeaway says why.
+    at_high = build(30, _trend_bundle(np.linspace(50.0, 200.0, 260)), months=12)
+    assert not [s for s in at_high.panels[0].figure.layout.shapes if s.fillcolor == DOWN]
+    assert "nächster Widerstand: n. v. (kein Widerstand über dem Kurs)" in headline(at_high)
 
 
 def test_trend_chart_short_history_omits_sma200_and_notes_reason():
