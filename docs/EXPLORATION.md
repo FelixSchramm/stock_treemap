@@ -293,6 +293,14 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
   Aktienbasis; unbestätigte Aktien-/ADR-Zuordnungen bleiben nicht verfügbar.
 - Reverse DCF bleibt ein vereinfachter Eigenkapital-Cashflow-Proxy aus V4.
   Er ersetzt **nicht** den bestehenden FCFF-Rechenkern unter **Fundamental › Innerer Wert**.
+  Bei positivem FCF-Basiswert zeigt er das im Preis implizierte Wachstum
+  (`implied_growth`). Ist der Basiswert null oder negativ (etwa in einer
+  Investitionsphase), ist ein Wachstum darauf nicht definiert; dann zeigt er je
+  Eigenkapitalrendite 8 bis 12 % den im Preis implizierten FCF in Jahr 3
+  (`implied_target_fcf`): linearer Anstieg vom Basiswert bis Jahr 3 (3 Anlaufjahre),
+  danach 5 % Wachstum p. a. bis Jahr 10, danach 2,5 % ewiges Wachstum. Gesucht wird
+  F zwischen 0 und dem Börsenwert (`brentq`); ohne Lösung bleibt der Wert **n. v.**
+  Die Parameter stehen im Hinweis des Themas.
 - Geschäftssegmente zeigen **Noch nicht angebunden**: Yahoo liefert keine
   einheitliche Segmenttabelle. Die feste Microsoft-Berichtstabelle der alten
   Analyse wird nicht für andere Unternehmen angezeigt.

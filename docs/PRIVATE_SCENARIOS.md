@@ -126,6 +126,9 @@ ohne diese Tabelle zu verändern.
 Decimal-Zahlen werden als Strings ohne Float-Umweg und Zeitpunkte mit Zeitzone
 gespeichert. Der Decoder akzeptiert nur feste Objektformen und bekannte Enums,
 verwendet explizite Konstruktoren und validiert alle Fachverträge erneut.
+Der optionale Annahmen-Schlüssel `investment_phase_reason` (#152) wird nur bei
+gesetzter Investitionsphase geschrieben; gespeicherte Annahmen ohne ihn lesen sich
+als „aus“ (`None`), das Format bleibt `CODEC_VERSION = 1`.
 Doppelte/unerwartete JSON-Schlüssel und ungültige Payloads liefern den festen
 Fehler `PrivateStorageError(code="data")`; es gibt keine Pickles, dynamischen
 Klassenimporte oder leeren Erfolgsfallback. Meldungen und Operationen loggen

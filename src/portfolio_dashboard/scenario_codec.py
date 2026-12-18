@@ -79,6 +79,11 @@ def _encode(value):
         data = {f.name: _encode(getattr(value, f.name)) for f in fields(value)}
         if isinstance(value, FundamentalReportSet) and value.report_source is None:
             del data["report_source"]
+        if (
+            isinstance(value, ScenarioAssumptions)
+            and value.investment_phase_reason is None
+        ):
+            del data["investment_phase_reason"]
         return data
     if isinstance(value, tuple):
         return [_encode(item) for item in value]
@@ -406,8 +411,15 @@ def _terminal(value):
 
 
 def _assumptions(value):
+    """Decode assumptions; records stored before the investment phase lack the key."""
+    data = value.copy() if type(value) is dict else value
+    reason = (
+        data.pop("investment_phase_reason")
+        if type(data) is dict and "investment_phase_reason" in data
+        else None
+    )
     data = _object(
-        value,
+        data,
         "inputs version scenario valuation_at currency years terminal wacc terminal_growth sustainable_roic safety_margin rationale confirmed_at confirmation_reference",
     )
     return ScenarioAssumptions(
@@ -425,6 +437,7 @@ def _assumptions(value):
         data["rationale"],
         _optional(data["confirmed_at"], _time),
         data["confirmation_reference"],
+        reason,
     )
 
 

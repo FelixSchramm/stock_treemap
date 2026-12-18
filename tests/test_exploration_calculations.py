@@ -357,3 +357,42 @@ def test_atr_uses_previous_close_across_gaps_and_smooths_from_mean(high, low, cl
     seed = (4 + 13 * 2) / 14
     assert frame["ATR (14)"].iloc[13] == pytest.approx(seed)
     assert frame["ATR (14)"].iloc[-1] == pytest.approx((13 * seed + 3) / 14)
+
+
+def _ramp_value(flows):
+    """Hand-listed years 1..10 at 10 %, plus a 2.5 % perpetuity after year 10."""
+    explicit = sum(flow / 1.1**t for t, flow in enumerate(flows, 1))
+    return explicit + flows[-1] * 1.025 / (0.10 - 0.025) / 1.1**10
+
+
+def test_implied_target_fcf_recovers_the_year_three_cash_flow_of_the_ramp():
+    """AC4: base -10 rises linearly to F = 50 in year 3, then 5 % growth to year 10."""
+    flows = [10, 30, 50] + [50 * 1.05**k for k in range(1, 8)]
+    market_cap = _ramp_value(flows)
+    assert calc.implied_target_fcf(-10, market_cap, 0.10) == pytest.approx(
+        50, abs=1e-6
+    )
+
+
+def test_implied_target_fcf_is_nan_when_even_f_equal_to_market_cap_falls_short():
+    """AC4: with F = market cap = 0.5 the path -6.5, -3, 0.5, ... is worth less than 0.5."""
+    flows = [-6.5, -3, 0.5] + [0.5 * 1.05**k for k in range(1, 8)]
+    assert _ramp_value(flows) < 0.5
+    assert np.isnan(calc.implied_target_fcf(-10, 0.5, 0.10))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"discount": 0.025},
+        {"ramp_years": 0},
+        {"ramp_years": 11},
+        {"growth_after": -1},
+        {"market_cap": 0},
+    ],
+)
+def test_implied_target_fcf_rejects_invalid_assumptions(changes):
+    """Discount above terminal growth, ramp within the horizon, positive market cap."""
+    arguments = {"base_fcf": -10, "market_cap": 1000, "discount": 0.10} | changes
+    with pytest.raises(ValueError, match="Invalid DCF"):
+        calc.implied_target_fcf(**arguments)

@@ -29,6 +29,7 @@ from test_fundamentals import (
 
 import portfolio_dashboard.dcf as dcf
 from portfolio_dashboard.dcf import (
+    LIMIT_INVESTMENT_PHASE,
     LIMIT_TERMINAL_DOMINANT,
     LIMIT_VALUES_NOT_ORDERED,
     SensitivityCell,
@@ -632,6 +633,85 @@ def test_non_profitable_history_is_unsupported_not_valued():
     calc = blocked(negative_fcff, assumptions_for(negative_fcff))
     assert "historical_fcff_not_positive" in codes(calc)
     assert QualityStatus.UNSUPPORTED_MODEL in {i.status for i in calc.result.issues}
+
+
+# Investment phase (#152): EBIT 20, 22, 25 m with capex 50 m and NWC 100, 91, 88.6,
+# 108.6 m gives FCFF = EBIT * 0.8 + 20 - 50 - dNWC = 16 - 30 + 9 = -5,
+# 17.6 - 30 + 2.4 = -10 and 20 - 30 - 20 = -30 m.
+def investment_report(ebit=(20, 22, 25)):
+    return base_report(ebit=ebit, capex=50, nwc=(100, 91, "88.6", "108.6"))
+
+
+def investment_plan(report, **kwargs):
+    return replace(
+        doc_plan(report, Scenario.BASE, **kwargs),
+        investment_phase_reason="Rechenzentrumsausbau",
+    )
+
+
+def test_investment_phase_values_negative_history_with_a_stated_limitation():
+    report = investment_report()
+    calc = calculate_scenario(report, investment_plan(report))
+    history = [
+        s.value / M for s in calc.result.steps if s.name.startswith("historical_fcff_")
+    ]
+    assert history == [D(-5), D(-10), D(-30)]
+    assert not codes(calc)
+    assert LIMIT_INVESTMENT_PHASE in calc.limitations
+    # FCFF_6 = 160 * 1.02 - 163.2 * 0.02 / 0.1 = 130.56 m > 0. History never enters
+    # the value, so it equals the documented base case of docs/INTRINSIC_VALUE.md.
+    assert step(calc, "sustainable_fcff_6").value == D("130.56") * M
+    assert abs(calc.result.value_per_share - DOC_PER_SHARE[Scenario.BASE]) < D(
+        "1e-12"
+    )
+
+
+def test_investment_phase_needs_the_reason_and_positive_ebit_in_every_year():
+    report = investment_report()
+    calc = blocked(report, doc_plan(report, Scenario.BASE))
+    assert codes(calc) == {"historical_fcff_not_positive"}
+    assert LIMIT_INVESTMENT_PHASE not in calc.limitations
+    # EBIT 0 in 2023 (FCFF 0 + 20 - 50 + 2.4 = -27.6 m): the reason does not help.
+    loss_year = investment_report(ebit=(20, 0, 25))
+    calc = blocked(loss_year, investment_plan(loss_year))
+    assert codes(calc) == {"historical_ebit_not_positive", "historical_fcff_not_positive"}
+    assert LIMIT_INVESTMENT_PHASE not in calc.limitations
+
+
+def test_investment_phase_keeps_a_nonpositive_sustainable_cash_flow_blocked():
+    report = investment_report()
+    years = forecast_years(
+        tuple(D(x) * M for x in (160, 170, 180, 190, -100)),
+        capex=20 * M,
+        dnwc=D(0),
+    )
+    # Same consistent year-6 plan as the non-positive sustainable cash-flow test.
+    terminal_loss = replace(
+        plan(
+            report,
+            Scenario.BASE,
+            D("0.10"),
+            D("0.02"),
+            (20 * M) + D("-16.32") * M,
+            D("-81.6") * M,
+            years=years,
+        ),
+        investment_phase_reason="Rechenzentrumsausbau",
+    )
+    assert codes(blocked(report, terminal_loss)) == {"nonpositive_sustainable_fcff"}
+
+
+def test_investment_phase_sensitivity_follows_the_same_rule():
+    report = investment_report()
+    axes = ((D("0.10"),), (D("0.02"),))
+    grid = calculate_sensitivity(report, investment_plan(report), *axes)
+    assert abs(grid.rows[0][0].value_per_share - DOC_PER_SHARE[Scenario.BASE]) < D(
+        "1e-12"
+    )
+    assert LIMIT_INVESTMENT_PHASE in grid.limitations
+    grid = calculate_sensitivity(report, doc_plan(report, Scenario.BASE), *axes)
+    assert "historical_fcff_not_positive" in {i.code for i in grid.rows[0][0].issues}
+    assert LIMIT_INVESTMENT_PHASE not in grid.limitations
 
 
 def test_inconsistent_stated_nwc_change_blocks():

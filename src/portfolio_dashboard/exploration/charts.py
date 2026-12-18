@@ -51,6 +51,7 @@ from .calculations import (
     drawdown,
     equity_value,
     implied_growth,
+    implied_target_fcf,
     macd_frame,
     monthly_returns,
     on_balance_volume,
@@ -925,6 +926,48 @@ def _build_volume_profile(
     )
 
 
+def _build_target_fcf(
+    analysis: Analysis, cf: pd.DataFrame, fcf: float, cap: float, rates: np.ndarray
+) -> None:
+    """Populate the Reverse DCF theme (27) for a zero or negative base cash flow.
+
+    A growth rate on a non-positive base is undefined, so the theme solves the
+    year-3 cash flow the market value implies instead (``implied_target_fcf``).
+
+    :param analysis: analysis to fill
+    :param cf: annual cash-flow statement of the snapshot
+    :param fcf: latest annual FCF, zero or negative
+    :param cap: market capitalization, positive
+    :param rates: equity required returns as fractions
+    """
+    ramp, growth_after, terminal, years = 3, 0.05, 0.025, 10
+    analysis.add(
+        f"Im Preis implizierter FCF in Jahr {ramp}",
+        pd.Series(
+            [
+                implied_target_fcf(fcf, cap, r, terminal, ramp, growth_after, years)
+                / 1e9
+                for r in rates
+            ],
+            index=rates * 100,
+            name=f"FCF Jahr {ramp}",
+        ),
+        "Mrd. USD",
+        "bar",
+    )
+    analysis.note = (
+        f"FCF-Basis: GJ {cf.index[-1].year} mit {_num(fcf / 1e9)} Mrd. USD, nicht positiv "
+        "(etwa in einer Investitionsphase). Ein Wachstum auf diesen Wert ist nicht definiert, "
+        f"daher zeigt das Thema den FCF in Jahr {ramp}, den der Börsenwert je Eigenkapitalrendite "
+        f"voraussetzt. Annahmen: {ramp} Anlaufjahre mit linearem Anstieg vom Basiswert, danach "
+        f"{_num(growth_after * 100, 1)} % Wachstum p. a. bis Jahr {years}, danach "
+        f"{_num(terminal * 100, 1)} % ewiges Wachstum; konstante Aktienzahl. Ohne Balken: Kein FCF "
+        "zwischen 0 und dem Börsenwert erklärt den Preis (n. v.). CFO−Capex als vereinfachter "
+        "Eigenkapital-CF-Proxy, kein FCFF-Modell; kein zusätzlicher Nettoschuldenabzug; getrennt "
+        "von ‚Innerer Wert‘."
+    )
+
+
 def _build_sec_events(bundle: dict) -> Analysis:
     """Build the filing table or report the resource-specific reason."""
     status = bundle.get("errors", {}).get("sec_events")
@@ -1727,60 +1770,66 @@ def build(number, bundle, currency="EUR", total=True, months=12):
         fcf = cf[CF[2]].iloc[-1]
         cap, shares = bundle["info"]["marketCap"], bundle["info"]["sharesOutstanding"]
         spot = bundle["prices"][symbol].Close.iloc[-1]
-        if not all(np.isfinite(x) and x > 0 for x in (cap, shares, spot, fcf)):
+        # A zero or negative FCF (investment phase) is valid input for the ramp model.
+        if not np.isfinite(fcf) or not all(
+            np.isfinite(x) and x > 0 for x in (cap, shares, spot)
+        ):
             raise AnalysisUnavailable(
-                "Reverse DCF braucht positive, endliche Basiswerte."
+                "Reverse DCF braucht einen endlichen FCF sowie positive, endliche Marktwerte."
             )
         if abs(cap / (shares * spot) - 1) > 0.05:
             raise AnalysisUnavailable(
                 "Marktkapitalisierung, Aktienzahl und Kurs weichen um mehr als 5 % ab."
             )
         rates = np.array([0.08, 0.09, 0.10, 0.11, 0.12])
-        growths = np.array([0, 0.05, 0.10, 0.15, 0.20, 0.25])
-        values = np.array(
-            [[equity_value(fcf, g, r) / shares for g in growths] for r in rates]
-        )
-        diff = (values / spot - 1) * 100
-        limit = max(1, np.nanmax(abs(diff)))
-        fig = go.Figure(
-            go.Heatmap(
-                x=growths * 100,
-                y=rates * 100,
-                z=diff,
-                customdata=values,
-                colorscale=VALUE_COLORS,
-                zmin=-limit,
-                zmax=limit,
-                zmid=0,
-                text=values,
-                texttemplate="%{text:.0f}",
-                textfont_color="white",
-                hovertemplate="Wachstum %{x:.0f}% · Rendite %{y:.0f}%<br>Wert: %{customdata:.2f} USD<br>Abstand zum Kurs: %{z:+.1f}%<extra></extra>",
-                colorbar=dict(title="Abstand %"),
+        if fcf <= 0:
+            _build_target_fcf(a, cf, fcf, cap, rates)
+        else:
+            growths = np.array([0, 0.05, 0.10, 0.15, 0.20, 0.25])
+            values = np.array(
+                [[equity_value(fcf, g, r) / shares for g in growths] for r in rates]
             )
-        )
-        fig.update_layout(
-            height=400,
-            xaxis_title="FCF-Wachstum p. a. (%)",
-            yaxis_title="Geforderte Eigenkapitalrendite (%)",
-        )
-        a.panels.append(
-            Panel(
-                "Szenariowert USD je Aktie",
-                pd.DataFrame(values, index=rates * 100, columns=growths * 100),
-                style_figure(fig),
+            diff = (values / spot - 1) * 100
+            limit = max(1, np.nanmax(abs(diff)))
+            fig = go.Figure(
+                go.Heatmap(
+                    x=growths * 100,
+                    y=rates * 100,
+                    z=diff,
+                    customdata=values,
+                    colorscale=VALUE_COLORS,
+                    zmin=-limit,
+                    zmax=limit,
+                    zmid=0,
+                    text=values,
+                    texttemplate="%{text:.0f}",
+                    textfont_color="white",
+                    hovertemplate="Wachstum %{x:.0f}% · Rendite %{y:.0f}%<br>Wert: %{customdata:.2f} USD<br>Abstand zum Kurs: %{z:+.1f}%<extra></extra>",
+                    colorbar=dict(title="Abstand %"),
+                )
             )
-        )
-        a.add(
-            "Im Preis impliziertes Wachstum",
-            pd.Series(
-                [implied_growth(fcf, cap, r) * 100 for r in rates],
-                index=rates * 100,
-                name="FCF-Wachstum",
-            ),
-            "%",
-        )
-        a.note = f"FCF-Basis: GJ {cf.index[-1].year}. Zehn Jahre Wachstum, danach 2,5 %, konstante Aktienzahl. CFO−Capex als vereinfachter Eigenkapital-CF-Proxy, kein FCFF-Modell und keine Owner Earnings. Kein zusätzlicher Nettoschuldenabzug; getrennt von ‚Innerer Wert‘."
+            fig.update_layout(
+                height=400,
+                xaxis_title="FCF-Wachstum p. a. (%)",
+                yaxis_title="Geforderte Eigenkapitalrendite (%)",
+            )
+            a.panels.append(
+                Panel(
+                    "Szenariowert USD je Aktie",
+                    pd.DataFrame(values, index=rates * 100, columns=growths * 100),
+                    style_figure(fig),
+                )
+            )
+            a.add(
+                "Im Preis impliziertes Wachstum",
+                pd.Series(
+                    [implied_growth(fcf, cap, r) * 100 for r in rates],
+                    index=rates * 100,
+                    name="FCF-Wachstum",
+                ),
+                "%",
+            )
+            a.note = f"FCF-Basis: GJ {cf.index[-1].year}. Zehn Jahre Wachstum, danach 2,5 %, konstante Aktienzahl. CFO−Capex als vereinfachter Eigenkapital-CF-Proxy, kein FCFF-Modell und keine Owner Earnings. Kein zusätzlicher Nettoschuldenabzug; getrennt von ‚Innerer Wert‘."
     elif number == 30:
         _build_trend_and_supports(a, bundle, quote_currency, months)
     elif number == 31:

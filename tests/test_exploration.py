@@ -12,6 +12,7 @@ from portfolio_dashboard import handbook_view
 from portfolio_dashboard.design import DOWN, UP
 from portfolio_dashboard.exploration.calculations import (
     decimal_closes,
+    implied_target_fcf,
     support_band_bounds,
 )
 from portfolio_dashboard.exploration.charts import (
@@ -110,6 +111,39 @@ def test_financial_currency_and_reverse_dcf_snapshot_are_checked(bundle):
     bundle["info"]["marketCap"] *= 2
     with pytest.raises(ValueError, match="5 %"):
         build(27, bundle)
+
+
+@pytest.mark.parametrize("fcf", [-1e10, 0.0])
+def test_reverse_dcf_with_nonpositive_base_shows_the_implied_year_three_cash_flow(
+    bundle, fcf
+):
+    """AC5: a base FCF <= 0 solves F in year 3 for 8..12 % and states the parameters."""
+    year = bundle["cash"].columns[-1]
+    operating = bundle["cash"].loc["Operating Cash Flow", year]
+    bundle["cash"].loc["Capital Expenditure", year] = -(operating - fcf)
+    bundle["cash"].loc["Free Cash Flow", year] = fcf
+    analysis = build(27, bundle)
+    [panel] = analysis.panels
+    assert panel.title == "Im Preis implizierter FCF in Jahr 3"
+    assert panel.unit == "Mrd. USD"
+    rates = [0.08, 0.09, 0.10, 0.11, 0.12]
+    assert list(panel.data.index) == [8.0, 9.0, 10.0, 11.0, 12.0]
+    cap = bundle["info"]["marketCap"]
+    np.testing.assert_allclose(
+        panel.data.iloc[:, 0], [implied_target_fcf(fcf, cap, r) / 1e9 for r in rates]
+    )
+    assert panel.data.iloc[:, 0].is_monotonic_increasing  # higher return, more cash
+    for parameter in (
+        "3 Anlaufjahre",
+        "5,0 % Wachstum p. a. bis Jahr 10",
+        "2,5 % ewiges Wachstum",
+    ):
+        assert parameter in analysis.note
+
+
+def test_reverse_dcf_with_positive_base_keeps_the_implied_growth(bundle):
+    titles = [panel.title for panel in build(27, bundle).panels]
+    assert titles == ["Szenariowert USD je Aktie", "Im Preis impliziertes Wachstum"]
 
 
 def test_pe_only_uses_known_consecutive_earnings_and_invalidates_gaps():

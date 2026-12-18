@@ -71,7 +71,8 @@ Radio **Szenario** (Vorsichtig, Basis, Optimistisch). Je Szenario: Ende des erst
 dem letzten Jahresabschluss: das erste Geschäftsjahr, das nach dem Bewertungsstichtag beginnt; vier weitere folgen im
 Abstand von zwölf Monaten), je Prognosejahr EBIT, Steuersatz, D&A, Capex, ΔNWC, dann WACC, nachhaltiges Wachstum g, nachhaltiger
 ROIC, optionaler persönlicher Sicherheitsabschlag sowie D&A, Capex und ΔNWC des **nachhaltigen Folgejahres**, zwei
-Begründungen (Pflicht) und die Bestätigung. NOPAT des Folgejahres wird aus der Modellgleichung abgeleitet (`NOPAT_5 × (1 + g)`)
+Begründungen (Pflicht), das Kontrollkästchen **Investitionsphase** mit Pflichtfeld **Grund der Investitionsphase** und die
+Bestätigung. NOPAT des Folgejahres wird aus der Modellgleichung abgeleitet (`NOPAT_5 × (1 + g)`)
 und angezeigt; die nötige Netto-Reinvestition `NOPAT × g ÷ ROIC` und der dazu passende Capex stehen als Hilfetext, ein Knopf
 trägt ihn auf ausdrücklichen Klick ein. Bewertungsstichtag t = 0 und Bestätigungszeit sind die Uhr der Anwendung beim
 Speichern.
@@ -84,8 +85,15 @@ Ist der Entwurf ungültig, gibt es keine Vorschau und keine Zahl, nur den Hinwei
 **Validierung feldnah:** Jeder Fehler steht als `Fehler: …` unter dem Feld (Text, nicht nur Farbe): kein Zahlformat, Steuersatz
 außerhalb 0 bis unter 100 %, negative D&A/Capex, WACC ≤ 0, g < 0, g ≥ WACC, g ≥ ROIC, Sicherheitsabschlag außerhalb 0 bis unter 100 %,
 Folgejahr-Reinvestition passt nicht zu g und ROIC (mit dem passenden Capex), erstes Prognosejahr beginnt vor dem Stichtag, fehlende
-Begründung. Fehler in einem leeren Feld erscheinen erst nach einem Speicherversuch. Bei jedem Fehler wird **nichts** gespeichert
+Begründung oder fehlender Grund bei gewählter Investitionsphase. Fehler in einem leeren Feld erscheinen erst nach einem Speicherversuch. Bei jedem Fehler wird **nichts** gespeichert
 (keine Teilwerte); der Speicherversuch meldet `Nicht gespeichert`.
+
+**Investitionsphase (#152):** Für Unternehmen mit positivem EBIT in jedem Historienjahr, aber negativem historischem FCFF
+(etwa Ausbau von Rechenzentren). Erst mit einem nichtleeren Grund (höchstens 500 Zeichen) entsteht eine Vorschau; der Grund wird
+mit dem Szenario gespeichert (`investment_phase_reason`) und beim Ergebnis angezeigt: „Investitionsphase: negativer historischer
+Cashflow zugelassen. Grund: …“. Der negative historische FCFF sperrt dann nicht mehr, sondern erscheint unter **Modellgrenzen** und
+in der Übersicht; EBIT ≤ 0 und ein nicht positiver nachhaltiger FCFF des Folgejahres sperren weiter ([DCF_CALCULATION.md](DCF_CALCULATION.md)).
+Ohne Häkchen bleibt ein eingetragener Grund unberücksichtigt.
 
 **Speichern und Versionen:** über die private Szenarioablage ([PRIVATE_SCENARIOS.md](PRIVATE_SCENARIOS.md)): eine neue Revision, Annahmenversion
 `a<Revision>`, die beiden anderen Szenarien und alle früheren Revisionen bleiben unverändert. Zugriff nur nach Besitzerprüfung
@@ -122,8 +130,8 @@ nachhaltigen ROIC liegt, senkt höheres Wachstum den Wert; das erklärt ein Satz
 
 ## Modellgrenzen
 
-Immer sichtbar: Modellschätzung ohne Konfidenzintervall, konstante Raten, Jahresend-Cashflows, ggf. Terminalwertdominanz und negative
-Prognose-FCFF; die Szenariospanne ist keine sichere Prognose; Analystenziele und Marktpreise fließen nicht ein; kein Kauf-/Verkaufsurteil.
+Immer sichtbar: Modellschätzung ohne Konfidenzintervall, konstante Raten, Jahresend-Cashflows, ggf. Terminalwertdominanz, negative
+Prognose-FCFF und Investitionsphase (negativer historischer Cashflow zugelassen); die Szenariospanne ist keine sichere Prognose; Analystenziele und Marktpreise fließen nicht ein; kein Kauf-/Verkaufsurteil.
 
 ## Demo
 
@@ -168,6 +176,6 @@ uv run --locked pytest tests/test_valuation_detail.py tests/test_valuation_detai
 ```
 
 Synthetisch und offline: Parser und Einheiten, Referenzwert 127,650095311423 aus dem Formular, jeder ungültige Feldfall, Terminalplan-Abgleich,
-Bestätigung nicht übertragbar, Ergänzung/Normalisierung/Zurücksetzen, eindeutige Versionen über mehrere Speicherungen, konkurrierende Editoren,
+Bestätigung nicht übertragbar, Investitionsphase nur mit Grund, Ergänzung/Normalisierung/Zurücksetzen, eindeutige Versionen über mehrere Speicherungen, konkurrierende Editoren,
 neuer Bericht, Rechenweg- und Sensitivitätstabellen, Terminalwertdominanz, gesperrte Ergebnisse ohne Zahl, Datenschutz in Logs, Zugriffsregeln
 der geschützten Ablage (Loopback) und Speicherfehler.

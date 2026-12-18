@@ -68,7 +68,7 @@ Berichtssatz/Währung) und zusätzlich:
 
 | Code | Status | Bedeutung |
 | --- | --- | --- |
-| `historical_ebit_not_positive`, `historical_fcff_not_positive` | Modell nicht unterstützt | EBIT oder aus Komponenten berechneter FCFF ≤ 0 in einem Historienjahr |
+| `historical_ebit_not_positive`, `historical_fcff_not_positive` | Modell nicht unterstützt | EBIT oder aus Komponenten berechneter FCFF ≤ 0 in einem Historienjahr (FCFF: siehe Investitionsphase) |
 | `nwc_change_inconsistent` | ungültig | angegebenes ΔNWC passt nicht zu den NWC-Ständen |
 | `terminal_nopat_mismatch`, `terminal_reinvestment_mismatch` | ungültig | Jahr-6-Plan widerspricht g/ROIC |
 | `wacc_not_positive`, `growth_negative`, `growth_not_below_wacc`, `roic_not_positive`, `growth_not_below_roic` | ungültig | Satzbedingungen (`WACC > 0`, `0 ≤ g < WACC`, `ROIC > g`) |
@@ -87,6 +87,24 @@ Negative FCFF einzelner expliziter Prognosejahre (z. B. Investitionsphase) werde
 abgezinst und mit `negative_forecast_fcff` gekennzeichnet; nur der nachhaltige
 FCFF_6 muss positiv sein.
 
+### Investitionsphase (#152)
+
+Für Unternehmen, die heute stark investieren (etwa Ausbau von Rechenzentren), kann
+der Besitzer in `ScenarioAssumptions.investment_phase_reason` einen Grund angeben
+(`None` = aus, sonst nichtleerer Text). Ist der Grund gesetzt und das EBIT in **jedem**
+Historienjahr positiv, ersetzt die nicht sperrende Modellgrenze
+`investment_phase_negative_history` den Sperrgrund `historical_fcff_not_positive`.
+`historical_ebit_not_positive` (dann bleibt auch `historical_fcff_not_positive`) und
+`nonpositive_sustainable_fcff` sperren weiterhin; Verlustunternehmen (EBIT ≤ 0) sind
+nicht abgedeckt. Die Historie fließt nicht in den Wert ein, sie entscheidet nur über
+die Eignung. Die Sensitivität folgt derselben Regel und führt die Modellgrenze in
+`SensitivityGrid.limitations`. Eine automatische Erkennung gibt es nicht.
+
+Beispiel (synthetisch): EBIT 20, 22, 25 Mio. und historischer FCFF −5, −10, −30 Mio.
+mit Grund „Rechenzentrumsausbau“ und dem Basisszenario aus INTRINSIC_VALUE.md
+(FCFF_6 = 130,56 Mio.) ergibt den dokumentierten Wert 127,650095311423 je Aktie und
+`investment_phase_negative_history`; ohne Grund sperrt `historical_fcff_not_positive`.
+
 ## Zwischenwerte, Hinweise und Sensitivität
 
 `result.steps` enthält die ungerundeten Schritte (`historical_fcff_<Jahr>`,
@@ -97,7 +115,8 @@ FCFF_6 muss positiv sein.
 Modellversion (`fcff-dcf-v1`) und Quellenverweise. `limitations` enthält Codes, die
 die Oberfläche beschriftet: `estimate_not_confidence_interval`,
 `constant_wacc_and_sustainable_roic`, `year_end_cash_flows_no_mid_year_shift`,
-`terminal_value_dominant` (Terminalwertanteil ≥ 75 %), `negative_forecast_fcff`.
+`terminal_value_dominant` (Terminalwertanteil ≥ 75 %), `negative_forecast_fcff`,
+`investment_phase_negative_history` (Investitionsphase, siehe oben).
 Die Szenariospanne ist eine Modellschätzung und kein statistisches Konfidenzintervall.
 
 Die Sensitivität rechnet jede Zelle mit expliziten WACC-/g-Werten neu, einschließlich

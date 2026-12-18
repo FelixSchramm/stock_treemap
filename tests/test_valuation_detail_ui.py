@@ -21,6 +21,8 @@ from portfolio_dashboard.valuation_demo import DEMO_REPOSITORY_KEY
 WACC = "valuation.edit.base.wacc"
 GROWTH = "valuation.edit.base.growth"
 CONFIRMED = "valuation.edit.base.confirmed"
+PHASE = "valuation.edit.base.investment_phase"
+PHASE_REASON = "valuation.edit.base.phase_reason"
 SAVE = dv.SAVE_KEY
 
 
@@ -344,6 +346,62 @@ def test_unconfirmed_calculation_is_always_a_preview_never_a_saved_value(demo):
     assert "Vorschau (rechnerisch als bestätigt behandelt" in shown
     assert "gespeichert kein Wert in der Übersicht" in shown
     assert "Gespeichert (Revision 2): Wert je Aktie n. v." in shown
+
+
+def test_investment_phase_needs_a_reason_before_calculation_and_saves_it(demo):
+    app = open_detail()
+    assert not app.checkbox(key=PHASE).value
+    app.checkbox(key=PHASE).check().run()
+    assert not app.metric  # no calculation without the reason
+    assert "Die Vorschau erscheint, sobald alle Pflichtangaben gültig sind" in text(app)
+    app.button(key=SAVE).click().run()
+    assert "Nicht gespeichert" in text(app)
+    assert "Bitte eine kurze Begründung angeben." in text(app)
+    assert stored(app).revision == 1
+    app.text_area(key=PHASE_REASON).set_value("Rechenzentrumsausbau").run()
+    assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
+    app.button(key=SAVE).click().run()
+    assert not app.exception and not app.error
+    saved = stored(app).scenario(Scenario.BASE).assumptions
+    assert saved.investment_phase_reason == "Rechenzentrumsausbau"
+
+
+def test_investment_phase_values_negative_history_and_shows_the_reason(
+    demo, monkeypatch
+):
+    import portfolio_dashboard.fundamentals_demo as fd
+    import portfolio_dashboard.valuation_demo as vdemo
+
+    vdemo._demo_base_target_price()  # keep the process-wide cache on the real demo
+    real = fd.demo_statements
+    million = 1_000_000
+
+    def investing(**kwargs):
+        # Capex 200 m: FCFF = EBIT * 0.8 + 20 - 200 - dNWC < 0, EBIT stays positive.
+        return replace(
+            real(**kwargs),
+            annual_cashflow=fd._table(
+                {
+                    "Depreciation And Amortization": (20 * million,) * 4,
+                    "Capital Expenditure": (-200 * million,) * 4,
+                    "Operating Cash Flow": (100 * million,) * 4,
+                },
+                fd._YEARS,
+            ),
+        )
+
+    monkeypatch.setattr(fd, "demo_statements", investing)
+    app = open_detail()
+    assert "FCFF in einem Historienjahr nicht positiv" in text(app)
+    app.checkbox(key=PHASE).check().run()
+    app.text_area(key=PHASE_REASON).set_value("Rechenzentrumsausbau").run()
+    assert not app.exception
+    assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
+    assert (
+        "Investitionsphase: negativer historischer Cashflow zugelassen. "
+        "Grund: Rechenzentrumsausbau"
+    ) in [i.value for i in app.info]
+    assert "FCFF in einem Historienjahr nicht positiv" not in text(app)
 
 
 def test_the_scenario_choice_survives_a_save(demo):
