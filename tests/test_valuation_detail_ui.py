@@ -768,15 +768,19 @@ def test_a_new_report_blocks_editing_until_it_is_adopted_and_then_flags_everythi
     assert newer.input_version == "newer-report"
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_edgar_detail_displays_actual_reconciliation_or_failure(demo, fails):
+@pytest.mark.parametrize(
+    "case", ["both", "edgar_failed", "control_failed", "control_cached"]
+)
+def test_edgar_detail_displays_actual_reconciliation_or_failure(demo, case):
     """The detail view reads the latest loader result even with a saved report."""
     from test_edgar import http_error
     from test_fundamentals_loader import (
+        DAY,
         Clock,
         build,
         edgar_facts,
         edgar_provider,
+        failed,
         instrument,
         us_subject,
         usd_control,
@@ -784,10 +788,16 @@ def test_edgar_detail_displays_actual_reconciliation_or_failure(demo, fails):
 
     subject = us_subject()
     clock = Clock()
-    edgar, _, _ = edgar_provider(clock, http_error(404) if fails else edgar_facts())
-    loader, _, _ = build(subject, script=(usd_control(),), clock=clock, edgar=edgar)
+    payload = http_error(404) if case == "edgar_failed" else edgar_facts()
+    edgar, _, _ = edgar_provider(clock, payload)
+    control = failed() if case == "control_failed" else usd_control()
+    loader, _, _ = build(subject, script=(control, failed()), clock=clock, edgar=edgar)
     item = instrument(subject)
     loaded = loader.load([item]).entry(item)
+
+    if case == "control_cached":
+        clock.advance(DAY)
+        loaded = loader.load([item]).entry(item)
 
     app = open_detail()
     held = app.session_state[view.LOADED_STATE_KEY]
@@ -801,11 +811,18 @@ def test_edgar_detail_displays_actual_reconciliation_or_failure(demo, fails):
     app.run()
     assert not app.exception
     shown = text(app)
-    if fails:
+    if case == "edgar_failed":
         assert "SEC EDGAR nicht verfügbar (empty). Datenbasis yfinance." in shown
         assert "source_mismatch_ebit" not in shown
+    elif case == "control_failed":
+        assert "Datenbasis SEC EDGAR. yfinance-Vergleichsdaten fehlen." in shown
     else:
-        assert "Datenbasis SEC EDGAR. Vergleichswerte von yfinance." in shown
+        expected = (
+            "Vergleichswerte aus einem früheren yfinance-Abruf."
+            if case == "control_cached"
+            else "Vergleichswerte von yfinance."
+        )
+        assert f"Datenbasis SEC EDGAR. {expected}" in shown
         assert vd.markdown_text("source_mismatch_ebit") in shown
         assert "EDGAR 180,00 Mio. USD" in shown
         assert "yfinance 150,00 Mio. USD" in shown

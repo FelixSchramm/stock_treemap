@@ -22,7 +22,11 @@ import streamlit as st
 
 from portfolio_dashboard import handbook_view
 from portfolio_dashboard import valuation_detail as vd
-from portfolio_dashboard.fundamentals_loader import NOTE_DEFERRED, FundamentalsEntry
+from portfolio_dashboard.fundamentals_loader import (
+    NOTE_DEFERRED,
+    FundamentalsEntry,
+    FundamentalsStatus,
+)
 from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.private_store import PrivateStorageError
 from portfolio_dashboard.scenarios import ScenarioConflict, ScenarioDocument
@@ -246,7 +250,11 @@ def _render_source_check(entry: FundamentalsEntry | None) -> None:
             )
     if entry.report_set is None or entry.report_set.report_source is None:
         return
-    st.caption("Datenbasis SEC EDGAR. Vergleichswerte von yfinance.")
+    control = {
+        FundamentalsStatus.CURRENT: "Vergleichswerte von yfinance.",
+        FundamentalsStatus.CACHED: "Vergleichswerte aus einem früheren yfinance-Abruf.",
+    }.get(entry.control_status, "yfinance-Vergleichsdaten fehlen.")
+    st.caption(f"Datenbasis SEC EDGAR. {control}")
     if entry.source_mismatches:
         st.markdown("**Abweichungen über 1 %**")
     for mismatch in entry.source_mismatches:

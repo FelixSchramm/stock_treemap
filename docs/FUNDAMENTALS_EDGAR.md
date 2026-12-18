@@ -196,8 +196,8 @@ Bilanzstichtag, Datum der Aktienzahl) die verfügbaren Werte beider Quellen:
   entfernte Perioden (etwa ein anderes Datum der Aktienzahl) oder andere Währungen haben
   keinen Gegenpart und bleiben ohne Meldung.
 - „Datenstand und Hinweise“ in der Bewertungsdetailansicht zeigt die Abweichungen
-  mit beiden Werten, Periode, Prozentsatz und Code. Sie gehören zum aktuellen
-  Kontrollabruf und lassen den Berichtssatz und seine Eingabeversion unverändert.
+  mit beiden Werten, Periode, Prozentsatz und Code. Die Ansicht kennzeichnet fehlende
+  Kontrollwerte und Vergleichswerte aus einem früheren yfinance-Abruf.
   Beim Rückfall auf yfinance steht dort der EDGAR-Fehlercode. Jeder Berichtssatz
   enthält Anbieterbeobachtungen genau einer Quelle.
 

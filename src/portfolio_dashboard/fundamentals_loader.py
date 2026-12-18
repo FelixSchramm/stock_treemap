@@ -216,6 +216,7 @@ class FundamentalsEntry:
     package_version: str | None = None
     edgar_status: str | None = None
     source_mismatches: tuple[SourceMismatch, ...] = ()
+    control_status: FundamentalsStatus | None = None
 
     @property
     def stale(self) -> bool:
@@ -599,6 +600,7 @@ class FundamentalsLoader:
             report_set=report_set,
             retrieved_at=edgar.retrieved_at,
             last_checked_at=stored.checked_at,
+            control_status=control.status,
             source_mismatches=(
                 reconcile_sources(edgar, control.normalized)
                 if control.normalized is not None
