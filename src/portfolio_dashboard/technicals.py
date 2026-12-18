@@ -290,7 +290,10 @@ class TechnicalSignals:
 
     @property
     def resistance_distance_percent(self) -> Decimal | None:
-        """Distance from the price up to the next resistance (positive)."""
+        """Distance from the price up to the next resistance.
+
+        :return: positive percent, or None without a resistance or price
+        """
         if self.next_resistance is None or not self.current_price:
             return None
         return (self.next_resistance.price / self.current_price - 1) * 100
@@ -854,6 +857,9 @@ def swing_highs(closes: Sequence[Decimal]) -> list[Decimal]:
     """Closes higher than the ``SWING_WINDOW`` days before and not below the days after.
 
     Mirror image of :func:`swing_lows`: the lows of the negated series.
+
+    :param closes: ordered closing prices, oldest first
+    :return: swing-high closes in chronological order
     """
     return [closes[i] for i in swing_low_indices([close.copy_negate() for close in closes])]
 
@@ -893,7 +899,12 @@ def next_support(zones: Sequence[SupportZone]) -> SupportZone | None:
 def resistance_zones(
     candidates: Sequence[ResistanceCandidate], current: Decimal
 ) -> tuple[ResistanceZone, ...]:
-    """Bundle the candidates above ``current`` into zones, lowest zone first."""
+    """Bundle the candidates above ``current`` into zones, lowest zone first.
+
+    :param candidates: resistance candidates of all methods
+    :param current: current price; candidates at or below it are dropped
+    :return: zones whose price is the mean of their candidates, ascending
+    """
     above = [c for c in candidates if c.price > current]
     return tuple(
         ResistanceZone(
@@ -905,7 +916,11 @@ def resistance_zones(
 
 
 def next_resistance(zones: Sequence[ResistanceZone]) -> ResistanceZone | None:
-    """Lowest zone with confluence, otherwise the nearest single-method zone."""
+    """Lowest zone with confluence, otherwise the nearest single-method zone.
+
+    :param zones: resistance zones above the price, in any order
+    :return: the next resistance, or None without zones
+    """
     ordered = sorted(zones, key=lambda zone: zone.price)
     confirmed = [z for z in ordered if z.strength >= MIN_CONFLUENCE_STRENGTH]
     if confirmed:
@@ -943,7 +958,16 @@ def _candidates(closes, sma20, sma50, sma200, year_low, year_high):
 
 
 def _resistance_candidates(closes, sma20, sma50, sma200, year_low, year_high):
-    """Mirror of :func:`_candidates`; ``resistance_zones`` keeps those above the price."""
+    """Mirror of :func:`_candidates`; ``resistance_zones`` keeps those above the price.
+
+    :param closes: closing prices, oldest first, last value = current price
+    :param sma20: SMA20 or None
+    :param sma50: SMA50 or None
+    :param sma200: SMA200 or None
+    :param year_low: 52-week closing low or None
+    :param year_high: 52-week closing high or None
+    :return: candidates of all four methods, unfiltered
+    """
     candidates = []
     if len(closes) >= SWING_MIN_DAYS:
         for zone in swing_zones(swing_highs(closes)):
