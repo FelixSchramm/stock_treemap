@@ -443,7 +443,7 @@ def _pick_row(
 
 def _fiscal_year_end_matches(end: date, expectation: ProviderExpectation) -> bool:
     month, day = expectation.fiscal_year_end_month, expectation.fiscal_year_end_day
-    for year in (end.year - 1, end.year, end.year + 1):
+    for year in range(max(date.min.year, end.year - 1), min(date.max.year, end.year + 1) + 1):
         try:
             anchor = date(year, month, day)
         except ValueError:  # 29 February in a non-leap year.

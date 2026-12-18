@@ -1128,6 +1128,9 @@ def test_edgar_cache_survives_new_loader_and_rechecks_at_utc_midnight(tmp_path):
     [
         ("timeout", "timeout"),
         ("schema", "unexpected_schema"),
+        ("nested_json", "unexpected_schema"),
+        ("opening_date", "unexpected_schema"),
+        ("first_year", "edgar_no_dated_shares"),
         ("shares", "edgar_no_dated_shares"),
         ("currency", "edgar_currency_mismatch"),
         ("fiscal_end", "edgar_fiscal_year_end_mismatch"),
@@ -1146,6 +1149,13 @@ def test_edgar_failure_selects_only_yfinance_and_caches_the_failure(case, code):
         payload = Timeout("synthetic transport error")
     elif case == "schema":
         payload = {"facts": []}
+    elif case == "nested_json":
+        payload = b"[" * 10_000 + b"]" * 10_000
+    elif case in ("opening_date", "first_year"):
+        start = "0001-01-01" if case == "opening_date" else "0001-01-02"
+        payload = companyfacts(
+            OperatingIncomeLoss=[fact(10, "0001-12-31", start=start, filed="2025-01-01")]
+        )
     elif case == "shares":
         del payload["facts"]["dei"]
     elif case == "currency":

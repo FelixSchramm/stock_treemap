@@ -348,7 +348,7 @@ class EdgarClient:
             return None, FAILURE_EMPTY if code == 404 else classify_error(error)
         try:
             return json.loads(raw), None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return None, FAILURE_UNEXPECTED_SCHEMA
 
 
@@ -785,7 +785,10 @@ def normalize_company_facts(
         for key, label in sorted(labels.items(), key=lambda i: i[0][1], reverse=True)
     }
     if for_valuation:
-        periods = _valuation_periods(periods)
+        try:
+            periods = _valuation_periods(periods)
+        except OverflowError:  # No representable opening balance date.
+            return failed(FAILURE_UNEXPECTED_SCHEMA, notes)
         if not periods:
             return failed(STATUS_AMBIGUOUS_ANNUAL_PERIOD, notes)
     selections = {c: _select(facts) for c, facts in series.items()}
