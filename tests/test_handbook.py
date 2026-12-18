@@ -200,6 +200,32 @@ def test_contents_lists_chapters_and_sections():
     )
 
 
+def test_contents_has_a_section_per_analysis_tab_and_per_new_indicator():
+    contents = handbook_view.contents(handbook.load())
+    for anchor in (
+        "analyse-technik", "analyse-fundamental", "analyse-sentiment",
+        "widerstaende", "macd", "relative-staerke", "bollinger-baender", "atr-stop-abstand",
+        "relatives-volumen", "on-balance-volume", "volumenprofil",
+    ):
+        assert f"](#{anchor})" in contents, anchor
+
+
+@pytest.mark.parametrize(("anchor", "tab"), [
+    ("analyse-technik", "Technik"),
+    ("analyse-fundamental", "Fundamental"),
+    ("analyse-sentiment", "Sentiment"),
+])
+def test_chapter_six_table_lists_each_theme_under_its_tab_area(anchor, tab):
+    """The handbook table of a tab names the same areas and themes as the navigation."""
+    areas: dict[str, tuple[int, ...]] = {}
+    for line in handbook.load().section(anchor).body.splitlines():
+        cells = [cell.strip() for cell in line.strip("|").split(" | ")]
+        if line.startswith("|") and (cells[1] == "–" or cells[1].isdigit()):
+            themes = () if cells[1] == "–" else (int(cells[1]),)
+            areas[cells[0]] = areas.get(cells[0], ()) + themes
+    assert list(areas.items()) == list(exploration_view.TAB_GROUPS[tab].items())
+
+
 def test_handbook_view_renders_every_chapter_and_section(demo):
     demo.run()
     assert demo.radio(key=AREA_RADIO_KEY).options[-1] == handbook_view.AREA
