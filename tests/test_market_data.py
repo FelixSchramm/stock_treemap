@@ -3,13 +3,14 @@
 import inspect
 import sys
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
+from portfolio_dashboard import market_data
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
 from portfolio_dashboard.market_data import (
     AdjustmentBasis,
@@ -295,12 +296,47 @@ def test_unsupported_provider_never_calls_factory():
     assert ticker.symbols == []
 
 
+def test_empty_newest_close_comes_from_the_same_session_quote(setup_provider):
+    # Yahoo, 2026-12-15: the newest daily bar of every US stock had no close.
+    provider, instrument, ticker = setup_provider
+    ticker.frame.loc[ticker.frame.index[-1], "Close"] = float("nan")
+    ticker.metadata["regularMarketPrice"] = 48.5
+    result = provider.history(instrument, START, END)
+    assert result.status is ValueStatus.AVAILABLE
+    assert [point.close for point in result.points] == [
+        Decimal(50),
+        Decimal(51),
+        Decimal("48.5"),
+    ]
+    assert ticker.frame["Close"].isna().sum() == 1  # the provider's frame stays untouched
+
+
+@pytest.mark.parametrize(
+    "row,quote_day,days",
+    [
+        (-1, date(2026, 10, 21), (20, 21)),  # quote of an older session: no fill
+        (1, date(2026, 10, 22), (20, 22)),  # older empty bar: a gap, not a failure
+    ],
+)
+def test_other_empty_closes_become_gaps(setup_provider, row, quote_day, days):
+    provider, instrument, ticker = setup_provider
+    ticker.frame.loc[ticker.frame.index[row], "Close"] = float("nan")
+    ticker.metadata["regularMarketTime"] = pd.Timestamp(
+        datetime.combine(quote_day, QUOTED.time(), UTC)
+    )
+    result = provider.history(instrument, START, END)
+    assert result.status is ValueStatus.AVAILABLE
+    assert [point.session_date for point in result.points] == [
+        date(2026, 10, day) for day in days
+    ]
+
+
 @pytest.mark.parametrize(
     "kind,expected",
     [
         ("empty", "missing_data"),
         ("short", "insufficient_history"),
-        ("nan", "invalid_price"),
+        ("all_nan", "missing_data"),
         ("missing_close", "invalid_history"),
         ("missing_splits", "invalid_history"),
         ("naive", "invalid_history"),
@@ -318,8 +354,9 @@ def test_history_failures_keep_no_usable_series(setup_provider, kind, expected):
         ticker.frame = ticker.frame.iloc[:0]
     elif kind == "short":
         ticker.frame = ticker.frame.iloc[:1]
-    elif kind == "nan":
-        ticker.frame.loc[ticker.frame.index[1], "Close"] = float("nan")
+    elif kind == "all_nan":
+        ticker.frame["Close"] = float("nan")
+        ticker.metadata["regularMarketTime"] = pd.Timestamp(QUOTED - timedelta(days=1))
     elif kind.startswith("missing_"):
         ticker.frame = ticker.frame.drop(
             columns={"missing_close": "Close", "missing_splits": "Stock Splits"}[kind]
@@ -440,3 +477,60 @@ def test_pinned_official_library_defaults_and_dividend_adjustment_contract():
     formatted = format_history_metadata(raw)
     assert isinstance(formatted["regularMarketTime"], pd.Timestamp)
     assert formatted["regularMarketTime"] == QUOTED
+
+
+class CookieCache:
+    def __init__(self, stored):
+        self.stored = stored
+        self.lookups = 0
+
+    def lookup(self, strategy):
+        assert strategy == "curlCffi"
+        self.lookups += 1
+        return self.stored
+
+    def store(self, strategy, cookie):
+        assert (strategy, cookie) == ("curlCffi", None)
+        self.stored = None
+
+
+@pytest.fixture
+def fresh_cookie_check(monkeypatch):
+    monkeypatch.setattr(market_data, "_cookie_checked", None)
+
+
+def a3_cookie():
+    return {"cookie": {".yahoo.com": {"/": {"A3": SimpleNamespace(expires=2_000_000_000)}}}}
+
+
+@pytest.mark.parametrize(
+    "stored,dropped",
+    [
+        ({"cookie": {".yahoo.com": {}}}, True),  # 2026-12-15: no "/" and no A3
+        ({"cookie": {".yahoo.com": {"/": {"GUC": object()}}}}, True),
+        ({"cookie": {}}, True),
+        (a3_cookie(), False),
+        (None, False),
+    ],
+)
+def test_broken_yahoo_cookie_is_dropped_and_a_good_one_kept(
+    fresh_cookie_check, stored, dropped
+):
+    cache = CookieCache(stored)
+    assert market_data.drop_broken_yahoo_cookie(cache, clock=lambda: 0.0) is dropped
+    assert (cache.stored is None) is (dropped or stored is None)
+
+
+def test_cookie_check_runs_at_most_every_five_minutes(fresh_cookie_check):
+    cache = CookieCache(a3_cookie())
+    for second in (0.0, 1.0, 299.0, 300.0):
+        market_data.drop_broken_yahoo_cookie(cache, clock=lambda second=second: second)
+    assert cache.lookups == 2
+
+
+def test_cookie_check_never_breaks_a_request(fresh_cookie_check):
+    class Failing:
+        def lookup(self, strategy):
+            raise OSError("database locked")
+
+    assert market_data.drop_broken_yahoo_cookie(Failing(), clock=lambda: 0.0) is False

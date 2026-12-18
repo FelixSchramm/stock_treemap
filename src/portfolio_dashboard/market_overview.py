@@ -15,7 +15,6 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-import pandas as pd
 from exchange_calendars.exchange_calendar_xlon import XLONExchangeCalendar
 
 from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
@@ -166,41 +165,6 @@ def market_calendars(today: date) -> dict[str, SessionCalendar]:
     return calendars
 
 
-class _DailyBars:
-    """Yahoo ticker that tolerates daily rows without a close.
-
-    Yahoo leaves the newest daily bar of some indices empty (seen for Nikkei 225,
-    Hang Seng, KOSPI, Nifty 50) while its quote metadata carries the last value of
-    that same session; only then is the newest bar filled from it. Any other row
-    without a close counts as a missing bar (e.g. a quiet ETF day): the strict
-    provider would reject the whole history, the price engine's gap rules decide
-    instead (``MAX_MISSING_SESSIONS``, else NA).
-    """
-
-    def __init__(self, ticker):
-        self._ticker = ticker
-
-    def history(self, **kwargs):
-        frame = self._ticker.history(**kwargs)
-        if not isinstance(frame, pd.DataFrame) or frame.empty or "Close" not in frame:
-            return frame
-        if pd.isna(frame["Close"].iloc[-1]):
-            metadata = self._ticker.get_history_metadata()
-            price, stamp = metadata.get("regularMarketPrice"), metadata.get("regularMarketTime")
-            last = frame.index[-1]
-            if (
-                isinstance(stamp, datetime) and stamp.tzinfo is not None
-                and isinstance(last, pd.Timestamp) and last.tzinfo is not None
-                and stamp.astimezone(last.tzinfo).date() == last.date()
-            ):
-                frame = frame.copy()
-                frame.loc[last, "Close"] = price
-        return frame.dropna(subset=["Close"])
-
-    def get_history_metadata(self):
-        return self._ticker.get_history_metadata()
-
-
 def _listing(item: MarketSymbol) -> VerifiedListing:
     # Technical registry key like the Watchlist's; carries no product identity.
     return VerifiedListing(
@@ -244,7 +208,7 @@ def _fetch(item, now, calendars, ticker_factory) -> MarketQuote:
     try:
         listing = _listing(item)
         provider = YFinanceProvider(
-            (listing,), ticker_factory=lambda symbol: _DailyBars(ticker_factory(symbol)),
+            (listing,), ticker_factory=ticker_factory,
             clock=lambda: now,
         )
         start = calendar.first_day if calendar else now.date() - timedelta(days=370)

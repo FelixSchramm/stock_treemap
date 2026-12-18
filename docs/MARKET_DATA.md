@@ -83,11 +83,27 @@ und das Provider-Splitereignis `split_ratio` (neue/alte Stücke; 0 ohne Ereignis
 Ein Tagesindex um Mitternacht ist kein belegter Schlusskurszeitpunkt:
 `PriceHistory.provenance.observed_at` bleibt daher `None`. Zeitzone, Einheit,
 Quelle, Abrufzeit und Adjustierungsbasis stehen am Historienergebnis.
-Fehlende/ungültige Preise werden nicht übersprungen. Unsortierte, doppelte,
+Tage ohne Schlusskurs (Yahoo liefert sie leer, am 15.12.2026 z. B. für alle
+US-Aktien): Fehlt er beim neuesten Tagesbalken und meldet Yahoo in derselben
+Antwort `regularMarketPrice` mit einem `regularMarketTime` am selben lokalen
+Handelstag, gilt dieser Kurs als Schlusskurs. Jeder andere Tag ohne Schlusskurs
+wird ausgelassen; ob die Lücke trägt, entscheiden die Lückenregeln der
+Kursperioden (sonst **n. v.**). So behandeln Depot, Watchlist, Indizes und
+Startseite Lücken gleich, statt die ganze Historie zu verwerfen. Ungültige
+Preise (negativ, unendlich, Text) werden nicht übersprungen. Unsortierte, doppelte,
 zeitzonenlose oder außerhalb des Fensters liegende Tagesdaten werden verworfen.
 `minimum_points` prüft ausschließlich die Beobachtungszahl. Erwartete Handelstage,
 Referenzdatum, unvollständiger aktueller Handelstag und Periodenrenditen folgen
 in #22; dieses Ergebnis behauptet keine Kalender- oder Periodenvollständigkeit.
+
+## Yahoo-Cookie
+
+yfinance speichert das Yahoo-Cookie in einer kleinen Datenbank und liest daraus
+den Eintrag `A3` ohne Prüfung. Fehlt er (gesehen am 15.12.2026), scheitert jede
+Abfrage, bis die Datei gelöscht wird. `drop_broken_yahoo_cookie` prüft das
+gespeicherte Cookie vor Kurs- und Indexabfragen höchstens alle fünf Minuten und
+entfernt ein unbrauchbares; yfinance holt dann selbst ein neues. Ein Fehler der
+Prüfung hält keine Abfrage auf.
 
 ## Geprüfte Adjustierungsbasis und Bibliotheksversion
 
