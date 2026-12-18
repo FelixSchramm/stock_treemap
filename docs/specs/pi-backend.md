@@ -11,7 +11,8 @@ only reads R2 (or a local snapshot directory, or the bundled demo snapshot).
 
 ## Success criteria
 - `python -m portfolio_dashboard.backend daily` fills the master DB and publishes
-  `data/manifest.json`, `data/core.sqlite.gz` and `data/analysis/<key>.sqlite.gz`.
+  `data/manifest.json`, `data/core-<sha12>.sqlite.gz` and `data/analysis/<key>-<sha12>.sqlite.gz`;
+  `backend verify` passes on the published snapshot.
 - The app renders every tab with network access limited to R2; it never imports
   `yfinance`, the Sheets adapters or calculation modules at runtime.
 - The refresh button and the DCF editor work through `inputs/`; the Pi picks a request
@@ -23,10 +24,18 @@ only reads R2 (or a local snapshot directory, or the bundled demo snapshot).
 - Hosting the app on the Pi or exposing the Pi to the internet; client-side encryption.
 
 ## Constraints
-- Allowed in the app: download, decompress, select a stored variant, filter or slice a
-  stored series to the chosen window, rebase a stored series to 100, format and plot.
-  Not allowed: provider calls, Sheet reads, `technicals`, `dcf`, `calculations`,
-  `price_periods`, valuation or FX logic.
+- Allowed in the app: download, decompress, select a stored variant, slice stored
+  series or figures to the window (`slice_window`), align stored comparison data of the
+  chosen companies on common trading days and rebase to 100 (`render_comparison`),
+  format and plot. Only exception: unsaved DCF drafts in the editor are computed with
+  `dcf`/`valuation_detail`. Not allowed: provider calls, Sheet reads, any other use of
+  `technicals`, `dcf`, `calculations`, `price_periods`, valuation or FX logic.
+- Themes are stored as `Analysis.to_json()` (tables plus Plotly figure JSON);
+  `THEME_CONTROLS` says which controls a theme depends on.
+- Object names below `data/` carry the content hash; the manifest is written last.
+  Every change of the exported format raises `SNAPSHOT_SCHEMA`; the app accepts N and N−1.
+- One `flock` lock for all backend commands: `daily` waits up to 10 minutes,
+  `live` and `poll` skip when it is held.
 - Exact values (`Decimal`) are stored as TEXT and round-trip unchanged.
 - One bucket, prefixes `data/` (Pi writes), `inputs/` (app writes), `backup/` (Pi).
   The Pi treats everything below `inputs/` as untrusted input and validates it.
@@ -40,9 +49,14 @@ only reads R2 (or a local snapshot directory, or the bundled demo snapshot).
 ## Glossary
 - **Master DB**: the SQLite file on the Pi (`DEPOT_DB_PATH`), the only full state.
 - **Snapshot**: the published files below `data/`, described by `data/manifest.json`.
-- **Core file**: `data/core.sqlite.gz`, everything except per-company analysis data.
-- **Analysis file**: `data/analysis/<key>.sqlite.gz`, one per company; `<key>` is the
+- **Core file**: `data/core-<sha12>.sqlite.gz`, everything except per-company analysis data.
+- **Analysis file**: `data/analysis/<key>-<sha12>.sqlite.gz`, one per company; `<key>` is the
   verified Yahoo symbol with characters outside `[A-Za-z0-9._-]` replaced by `_`.
-- **Theme data**: the serialisable data a theme card is drawn from (`ThemeData`).
-- **Request**: a JSON file below `inputs/requests/` asking for a run.
+- **Live files**: `data/live/<area>-<sha12>.json.gz` (depot, watchlist, markets) with
+  their own `data/live/manifest.json`.
+- **Comparison data**: per company and variant the stored series and rows that themes
+  5, 6, 7, 8 and 13 are built from (`ComparisonData`).
+- **Request**: a JSON file below `inputs/requests/` asking for a run: `full` (Depot,
+  Watchlist, Märkte, Innerer Wert; no analysis data), `company` (one company's analysis
+  data), `valuation` (after new assumptions).
 - **Run**: one backend job (`daily`, `live`, `request`) with a row in the `runs` table.
