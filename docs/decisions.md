@@ -31,3 +31,4 @@
 - #215 – Der EDGAR-Satz umfasst bis zu drei eindeutige, zusammenhängende Geschäftsjahre samt NWC-Anfangs- und Endstichtagen. Minderheiten- und Vorzugsbuchwerte sind manuelle Vorschläge.
 - #215 – Der Bewertungsbericht bezieht Anbieterwerte aus einer Quelle. Der aktuelle Abgleich bleibt als `SourceMismatch` am Ladeergebnis für die Detailansicht und ändert die Eingabeversion nicht. Gespeicherte Szenarien behalten beim Quellenwechsel die geprüfte Wertpapieridentität.
 - #151 – Für den Meldungen-Bereich sind Handbuchabschnitt 6.2 und der Implementierungsstatus in ADR 0013 samt Indexzeile zu aktualisieren.
+- #215 – Auf dem Pi wurde der Produktions-AppTest aus `test_config.py` im vollständigen Testlauf geprüft. Beim Einzelaufruf wurde auch auf dem Basisbranch ein Timeout beobachtet.
