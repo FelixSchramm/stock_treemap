@@ -88,6 +88,7 @@ def test_renderer_neither_branches_on_the_theme_number_nor_imports_calculations(
 
 
 def test_static_check_catches_number_branches_and_calculation_imports():
+    """Exercise both import forms and both forms of topic dispatch."""
     source = (
         "from .calculations import rsi_series\n"
         "from .. import dcf\n"
@@ -107,6 +108,7 @@ def test_static_check_catches_number_branches_and_calculation_imports():
 
 
 def test_colour_tokens_resolve_only_in_design():
+    """Resolve palette slots and semantic tokens through the shared design."""
     assert token_color("categorical:1") == COLORS[1]
     assert token_color(f"categorical:{len(COLORS) + 2}") == COLORS[2]
     assert (token_color("up"), token_color("down"), token_color("neutral")) == (UP, DOWN, DARK["ink"])
@@ -116,6 +118,7 @@ def test_colour_tokens_resolve_only_in_design():
 
 
 def test_chart_panel_stores_tokens_iso_dates_and_gaps():
+    """Keep chart values, colour selection and missing points through storage."""
     theme = ThemeData(1, "Thema")
     frame = pd.DataFrame(
         {"Kurs": [1.5, np.inf, np.nan], "Anzahl": [1, 2, 3]},
@@ -136,6 +139,7 @@ def test_chart_panel_stores_tokens_iso_dates_and_gaps():
 
 
 def test_empty_chart_or_table_is_unavailable():
+    """Reject a panel with no usable chart points or table rows."""
     theme = ThemeData(1, "Thema")
     with pytest.raises(AnalysisUnavailable, match="Kurs: keine ausreichenden Daten"):
         theme.add("Kurs", pd.Series([np.nan, np.inf], index=pd.to_datetime(DAYS[:2])))
@@ -144,6 +148,7 @@ def test_empty_chart_or_table_is_unavailable():
 
 
 def test_table_keeps_exact_values_dates_texts_and_labels():
+    """Reconstruct typed table columns and preserve decimal scale."""
     frame = pd.DataFrame(
         {
             "Betrag": [Decimal("1234.5600"), None],
@@ -167,6 +172,7 @@ def test_table_keeps_exact_values_dates_texts_and_labels():
 
 
 def test_chart_with_details_rows_shows_them_instead_of_its_series():
+    """Show stored detail columns even when only one of them is plotted."""
     panel = PanelData(
         "line",
         "Bandbreite",
@@ -193,6 +199,7 @@ def test_chart_with_details_rows_shows_them_instead_of_its_series():
     ],
 )
 def test_panel_kinds_draw_their_trace_type(kind, trace_type, mode, barmode, hovermode):
+    """Map each stored chart kind to its trace and layout settings."""
     panel = PanelData(
         kind, "Kategorien", "Mrd. EUR", "category", series=[SeriesData("Umsatz", ["0y", "+1y"], [1.0, 2.0])]
     )
@@ -204,6 +211,7 @@ def test_panel_kinds_draw_their_trace_type(kind, trace_type, mode, barmode, hove
 
 
 def test_overlays_draw_lines_zones_bands_and_grouped_markers():
+    """Draw each overlay and group markers with the same label and colour."""
     panel = PanelData(
         "line",
         "Kurs",
@@ -243,6 +251,7 @@ def test_overlays_draw_lines_zones_bands_and_grouped_markers():
 
 
 def test_lower_pane_and_secondary_axis_get_their_own_axes():
+    """Assign each series to the requested plot area."""
     panel = PanelData(
         "line",
         "Kurs und Volumen",
@@ -269,11 +278,13 @@ def test_lower_pane_and_secondary_axis_get_their_own_axes():
     ],
 )
 def test_renderer_rejects_unknown_hints(panel, message):
+    """Report an unsupported or inconsistent drawing hint when rendering."""
     with pytest.raises(ValueError, match=message):
         render_theme(ThemeData(1, "Thema", panels=[panel]))
 
 
 def test_stored_json_with_unknown_overlay_or_field_is_rejected():
+    """Reject unknown overlay types and theme fields when reading JSON."""
     text = ThemeData(1, "Thema", panels=[PanelData("line", "Kurs", overlays=[HLine(1.0)])]).to_json()
     with pytest.raises(ValueError, match="overlay kind"):
         ThemeData.from_json(text.replace('"hline"', '"arrow"'))
@@ -282,6 +293,7 @@ def test_stored_json_with_unknown_overlay_or_field_is_rejected():
 
 
 def test_slice_window_cuts_series_markers_and_dated_rows_only():
+    """Slice dated data without changing categorical panels or the stored input."""
     chart = PanelData(
         "line",
         "Kurs",

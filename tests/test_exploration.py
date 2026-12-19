@@ -1140,6 +1140,7 @@ SLICE_THEMES = sorted(n for n in DATA_THEMES if THEME_CONTROLS[n].window == "sli
 
 
 def test_frozen_figures_cover_exactly_the_converted_themes():
+    """Require a frozen reference for each supported company, topic and window."""
     assert set(theme_figures.CONVERTED) == DATA_THEMES
     assert set(FROZEN_FIGURES) == {theme_figures.key(*case) for case in theme_figures.cases()}
 
@@ -1174,6 +1175,7 @@ def test_slice_themes_equal_the_longest_window_cut_to_size(symbol, number):
 
 
 def test_some_converted_theme_is_a_slice_theme():
+    """Keep the direct-versus-sliced comparison from passing on an empty set."""
     assert SLICE_THEMES == [1]
 
 
@@ -1201,6 +1203,7 @@ def test_theme_controls_cover_every_topic():
 
 
 def test_topics_with_own_figures_have_no_theme_data_yet(bundle):
+    """Explicitly reject topics awaiting their own stored drawing kinds."""
     with pytest.raises(ValueError, match="no ThemeData form"):
         compute_theme(2, bundle)
 
