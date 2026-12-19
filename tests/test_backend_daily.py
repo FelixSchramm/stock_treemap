@@ -216,6 +216,24 @@ def test_company_key_collision_fails_without_replacing_data(settings, sources, m
         assert (stored.yahoo_symbol if stored else None) == ("SYN=A" if existing else None)
 
 
+def test_disabling_watchlist_clears_current_state_and_keeps_history(settings, sources, monkeypatch):
+    """Removing the last Watchlist source must retire its result and companies."""
+    sheet, _, _ = sources
+    assert main(["daily"]) == 0
+    monkeypatch.delenv("PORTFOLIO_WATCHLIST_RANGE")
+    sheet()
+    monkeypatch.setattr(
+        "portfolio_dashboard.backend.__main__.run_daily",
+        partial(daily.run_daily, clock=lambda: NOW + timedelta(days=1)),
+    )
+    assert main(["daily"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_result(db, "watchlist", "", "bundle", WatchlistBundle) is None
+        assert store.get_snapshot(db, DAY, "watchlist", WatchlistBundle) is not None
+        assert store.get_company(db, "SYN2.DE") is None
+        assert store.get_company(db, "SAP.DE").sources == ("depot", "default")
+
+
 def test_daily_without_watchlist_and_with_berlin_day(settings, sources, monkeypatch):
     """A configured depot can run alone, and snapshots use the Berlin date."""
     monkeypatch.delenv("PORTFOLIO_WATCHLIST_RANGE")
@@ -302,6 +320,26 @@ with backend_lock(Path(sys.argv[1])):
             assert not settings.db_path.exists()
         finally:
             other.communicate(timeout=10)
+
+
+def test_lock_retries_after_final_sleep(tmp_path, monkeypatch):
+    """Acquire a lock released during the last polling interval."""
+    now = [0.0]
+
+    def advance(seconds):
+        """Advance the clock through the final polling interval."""
+        now[0] += seconds
+
+    def try_lock(fd, operation):
+        """Simulate a lock released halfway through a one-second wait."""
+        if now[0] < 0.5:
+            raise BlockingIOError
+
+    monkeypatch.setattr(lock, "monotonic", lambda: now[0])
+    monkeypatch.setattr(lock, "sleep", advance)
+    monkeypatch.setattr(lock, "flock", try_lock)
+    with lock.backend_lock(tmp_path / "master.sqlite", wait_seconds=1):
+        assert now[0] == 1
 
 
 def test_backend_settings_reuse_local_validation(settings):

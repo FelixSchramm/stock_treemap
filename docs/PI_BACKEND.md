@@ -44,12 +44,13 @@ Daten an und berücksichtigt die Abrufpausen des Kursanbieters.
 - `results` enthält den aktuellen Stand pro Bereich (`depot` bzw. `watchlist`,
   jeweils `key=""` und `name="bundle"`). `snapshots` speichert dasselbe Bündel
   je Bereich und Kalendertag in Europe/Berlin. Ein erneuter Lauf ersetzt den
-  Stand desselben Tags. Frühere Tage bleiben erhalten.
+  Stand desselben Tags. Ohne konfigurierten Watchlist-Bereich entfernt der
+  Tageslauf das aktuelle Watchlist-Ergebnis. Gespeicherte Tagesstände bleiben erhalten.
 - `companies` enthält aktive Depot-Aktien mit geprüfter Yahoo-Zuordnung,
   Watchlist-Aktien mit bestätigtem Anbieterkurs und die Standardauswahl.
   Gemeinsame Symbole haben einen Eintrag mit den beteiligten Quellen. Bei
   gemeinsamen Symbolen hat die Depot-Zuordnung Vorrang, gefolgt von Watchlist
-  und Standardauswahl.
+  und Standardauswahl. Einträge ohne aktuelle Quelle entfallen.
 - `runs` dokumentiert Status, Zeitpunkte, Paketversion und gegebenenfalls
   einen Fehlertext. `ok` und `partial` liefern Exitcode 0. Bei `partial`
   bleiben Ersatzwerte und fehlende Werte mit ihren Gründen im Bündel erhalten.

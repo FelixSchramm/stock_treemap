@@ -19,14 +19,13 @@ def backend_lock(db_path: Path, *, wait_seconds: float = 0):
                 flock(fd, LOCK_EX | LOCK_NB)
             except BlockingIOError:
                 remaining = deadline - monotonic()
-                if remaining > 0:
-                    sleep(min(1, remaining))
-                    if monotonic() < deadline:
-                        continue
-                raise TimeoutError(
-                    "Backend-Sperre belegt. Wartezeit abgelaufen "
-                    f"({wait_seconds:g} Sekunden)."
-                ) from None
+                if remaining <= 0:
+                    raise TimeoutError(
+                        "Backend-Sperre belegt. Wartezeit abgelaufen "
+                        f"({wait_seconds:g} Sekunden)."
+                    ) from None
+                sleep(min(1, remaining))
+                continue
             break
         yield
     finally:

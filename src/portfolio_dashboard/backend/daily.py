@@ -136,11 +136,12 @@ def _register_companies(
 
     for company in DEFAULT_COMPANIES:
         add(company.symbol, None, company.name, company.currency, company.exchange, "default")
+    previous = dict(db.execute("SELECT key, yahoo_symbol FROM companies"))
     for company in companies.values():
-        existing = store.get_company(db, company.key)
-        if existing is not None and existing.yahoo_symbol != company.yahoo_symbol:
+        if company.key in previous and previous[company.key] != company.yahoo_symbol:
             raise _DailyError(_COMPANY_KEY_CONFLICT)
         store.upsert_company(db, company)
+    db.executemany("DELETE FROM companies WHERE key = ?", ((key,) for key in previous.keys() - companies.keys()))
 
 
 def run_daily(
@@ -170,7 +171,9 @@ def run_daily(
             failure = "Der Tagesstand konnte nicht gespeichert werden."
             with db:
                 for scope, bundle in (("depot", depot), ("watchlist", watchlist)):
-                    if bundle is not None:
+                    if bundle is None:
+                        db.execute("DELETE FROM results WHERE scope = ? AND key = '' AND name = 'bundle'", (scope,))
+                    else:
                         store.upsert_result(db, store.Result(scope, "", "bundle", day, bundle))
                         store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, finished))
                 _register_companies(db, depot, watchlist, listings)
