@@ -42,3 +42,5 @@
 - #154 – Der Zahlenabgleich rechnet relativ zum zitierten Fakt und ignoriert Vorzeichen. Mehrdeutige Tausender zählen in beiden Lesarten. Zusätzlich zum Issue gelten Steuerquote in [0, 1), D&A und Capex ≥ 0 sowie Umsatzwachstum > −1 (DCF-Eingabevertrag). Die Begründung darf eigene Treiberwerte wiederholen.
 - #154 – Ein per Bindestrich angehängtes Skalen- oder Prozentwort bleibt ein Betrag und wird geprüft („40-Milliarden-Programm“); andere Bindestrich-Wörter (`10-K`, „52-Wochen-Hoch“) gelten als Name.
 - #192 – Ein Abrufversuch ist durch Schlüssel, Datensatzname und UTC-Zeitpunkt bestimmt. Der Aufrufer fasst Datenstand und Abrufprotokoll in einer SQLite-Transaktion zusammen.
+- #193 – Der Tageslauf speichert Depot- und Watchlist-Snapshots je Bereich und Kalendertag in Europe/Berlin. Aktuelle Bündel, Snapshots, Firmeneinträge und Abschlussstatus werden gemeinsam geschrieben.
+- #193 – Bei einem gemeinsamen Yahoo-Schlüssel hat die Depot-Zuordnung Vorrang, gefolgt von Watchlist und Standardauswahl. Ein Watchlist-Eintrag erhält seine Firmenregistrierung mit bestätigtem Anbieterkurs.
