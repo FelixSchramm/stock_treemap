@@ -2,7 +2,7 @@
 
 ``tests/theme_figures.json`` holds, per demo company, theme and window, what
 ``build(...)`` drew before the conversion: trace types, names, x values, y
-summaries, horizontal lines, axis titles, table cells and the theme note. The
+values, horizontal lines, axis titles, table cells and the theme note. The
 old figures did not depend on currency or return basis; the writer checks that.
 
 Before converting another theme, add it to ``CONVERTED`` and run
@@ -79,22 +79,12 @@ def _x(values):
 
 
 def _y(values):
-    """Summarise y values by position so a shift, scale or gap shows up.
+    """Keep every y value in order, including gaps.
 
     :param values: trace y array
-    :return: count, gap mask hash, sum, minimum, maximum and position-weighted sum
+    :return: JSON numbers at higher precision than the comparison tolerance, or None
     """
-    y = np.asarray(values, dtype=float)
-    gaps = "".join("1" if math.isnan(v) else "0" for v in y)
-    finite = np.nan_to_num(y)
-    return {
-        "n": len(y),
-        "gaps": hashlib.sha256(gaps.encode()).hexdigest()[:16],
-        "sum": float(finite.sum()),
-        "min": float(np.nanmin(y)) if (~np.isnan(y)).any() else None,
-        "max": float(np.nanmax(y)) if (~np.isnan(y)).any() else None,
-        "weighted": float((finite * np.arange(1, len(y) + 1)).sum()),
-    }
+    return [None if np.isnan(v) else float(f"{v:.12g}") for v in values]
 
 
 def _cell(value):
