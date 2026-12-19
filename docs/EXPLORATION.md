@@ -321,17 +321,22 @@ Themennummer. Es importiert keine Rechenmodule (`calculations`, `technicals`, `d
 `exploration/data`); ein statischer Test prüft beides. Braucht ein Thema mehr, bekommt
 es eine neue Art, die hier dokumentiert wird.
 
-Stand #195: Die Themen 1, 3, 9, 10, 12, 14–18, 20–22, 24–26 und 28 laufen über
-`ThemeData`. Für sie ist `build(...)` gleich `render_theme(compute_theme(...))`. Die
-übrigen Themen zeichnen noch eigene Plotly-Figuren (#216, #217, #218) oder sind
-Vergleichsthemen (#209).
+Stand #216: Zusätzlich zu #195 (1, 3, 9, 10, 12, 14–18, 20–22, 24–26 und 28) laufen
+auch die Themen 2, 4, 6 (Einzel- und Demo-Daten; die Vergleichsüberlagerung bleibt
+bei #209), 11, 19, 23, 27 und 29 über `ThemeData`. Für alle 25 Themen ist
+`build(...)` gleich `render_theme(compute_theme(...))`. Die übrigen Themen zeichnen
+noch eigene Plotly-Figuren (#217, #218) oder sind Vergleichsthemen (#209).
 
 **Felder.** `ThemeData` hat `number`, `title`, `status` (`ok` oder `unavailable`),
 `reason` (deutscher Grund bei `unavailable`), `note`, `takeaway` und `panels`. Ein
 Panel hat `kind`, `title`, `unit`, `x_type` (`date`, `category` oder `number`),
-`x_name`, `series`, `overlays` und die Tabellenfelder `labels`, `columns`,
-`column_types` und `rows`. Eine Reihe hat `name`, `x`, `y`, `axis` (`y` oder `y2`),
-`pane` (0 = Hauptbereich, 1 = unterer Bereich, etwa für Volumen) und optional `color`.
+`x_name`, `series`, `overlays`, die optionalen Zeichenhinweise `x_title`,
+`y_title`, `y2_title`, `height`, `heatmap`, `steps`, `label_type` sowie die
+Tabellenfelder `labels`, `columns`, `column_types` und `rows`. Eine Reihe hat
+`name`, `x`, `y`, `axis` (`y` oder `y2`), `pane` (0 = Hauptbereich, 1 = unterer
+Bereich, etwa für Volumen) und optional `color`, `kind` (`line`, `bar`, `open`,
+`high`, `low`, `close` für gemischte Panels wie Thema 4 und 23) und `text`
+(Hover-Text je Punkt).
 
 **JSON.** Datumswerte stehen als ISO-Text (`2026-10-30`, mit Uhrzeit nur wenn nötig),
 Zahlen als JSON-Zahlen und Lücken als `null`. Exakte Werte (`Decimal`) stehen als Text,
@@ -339,8 +344,10 @@ in Tabellen mit dem Spaltentyp `decimal`. Andere Texte in einer Reihe machen das
 `unavailable`. NaN und Unendlich werden nie geschrieben.
 
 **Farben** sind CI-Namen, nie Hex-Werte: `categorical:<i>` (Platz in der Palette),
-`up`, `down` und `neutral`. Ohne `color` gilt `categorical:<Position der Reihe im
-Panel>`. Die Hex-Werte ordnet nur `design.token_color` zu.
+`up`, `down`, `neutral` und `axis`. Ohne `color` gilt `categorical:<Position der
+Reihe im Panel>`. Farbskalen heißen ebenfalls nach ihrem CI-Namen (derzeit
+`diverging_returns`). Die Hex-Werte ordnen nur `design.token_color` und
+`design.color_scale` zu.
 
 **Details.** Bei einem Diagramm bilden die Reihen auch die Detailtabelle: eine Spalte
 je Reihe, Zeilen nach `x`, Indexname `x_name`. Hat ein Diagramm eigene Tabellenfelder,
@@ -376,12 +383,47 @@ Die Beispiele sind gekürzt; Felder mit Standardwert fehlen.
             {"name": "buy", "x": ["-1m", "0m"], "y": [45.16, 50.0]}]}
 ```
 
-`scatter` – einzelne Punkte mit Hover je Punkt (Thema 15):
+`scatter` – einzelne Punkte mit Hover je Punkt (Themen 11, 15, 19); optionale
+`text`-Listen liefern die Hover-Texte, `x_title`/`y_title` benennen die Achsen und
+`label_type` erhält bei numerischer x-Achse einen Datumsindex der Detailtabelle:
 
 ```json
 {"kind": "scatter", "title": "Aktuelle Kursziele und Kurs", "unit": "USD",
  "x_type": "category",
  "series": [{"name": "USD", "x": ["high", "current"], "y": [236.05, 181.58]}]}
+```
+
+`candle` – OHLC-Kerzen (`kind`: `open`, `high`, `low`, `close`) mit optionalen
+Linien auf `pane` 0 und Volumenbalken auf `pane` 1 (Thema 4):
+
+```json
+{"kind": "candle", "title": "Letzte 60 Handelstage", "x_type": "date",
+ "y_title": "USD", "y2_title": "Mio. Aktien", "height": 550,
+ "series": [{"name": "OHLC USD", "x": ["2026-10-30"], "y": [180.0], "kind": "open"},
+            {"name": "Volumen (Mio.)", "x": ["2026-10-30"], "y": [12.3], "pane": 1,
+             "color": "axis", "kind": "bar"}]}
+```
+
+`heatmap` – Matrix mit `x`/`y`-Beschriftungen, `z`-Werten, Zelltexten,
+Wertebereich (`zmin`, `zmax`), Mittelpunkt (`zmid`) und Farbskala als Token-Name
+(Themen 6 und 27):
+
+```json
+{"kind": "heatmap", "title": "Letzte zwölf vollständige Monate", "height": 390,
+ "heatmap": {"x": ["10/2025"], "y": ["MSFT"], "z": [[1.5]], "text": [["+1.5%"]],
+             "zmin": -10, "zmax": 10, "zmid": 0, "colorscale": "diverging_returns",
+             "colorbar_title": "Rendite %", "colorbar_suffix": "%"}}
+```
+
+`waterfall` – geordnete Schritte mit Beschriftung, Wert und `measure`
+(`absolute`, `relative` oder `total`, Thema 29):
+
+```json
+{"kind": "waterfall", "title": "Geschäftsjahr bis 30.06.2026", "y_title": "Mrd. USD",
+ "height": 390,
+ "steps": [{"label": "Operativer CF", "value": 99.0, "measure": "absolute", "text": "99.00"},
+           {"label": "Cash-Capex", "value": -33.0, "measure": "relative", "text": "-33.00"},
+           {"label": "Free Cashflow", "value": 66.0, "measure": "total", "text": "66.00"}]}
 ```
 
 `table` – Tabelle ohne Diagramm (Thema 15); `labels` sind die Zeilenbeschriftungen:
@@ -415,8 +457,9 @@ etwa für Bollinger-Bänder. Die Fläche hat die Farbe der oberen Reihe:
 ```
 
 `marker` – einzelner markierter Punkt. Punkte mit gleicher Beschriftung und Farbe
-bilden einen Legendeneintrag. `up` und `down` zeichnen ein Dreieck nach oben bzw.
-unten, alle anderen eine Raute:
+bilden einen Legendeneintrag. Namenlose Marker mit `text` bleiben einzelne
+Hover-Punkte ohne Legendeneintrag (Thema 2). `up` und `down` zeichnen ein Dreieck
+nach oben bzw. unten, alle anderen eine Raute:
 
 ```json
 {"kind": "marker", "x": "2026-09-14", "y": 158.2, "label": "Golden Cross", "color": "up"}
@@ -427,7 +470,9 @@ unten, alle anderen eine Raute:
 `THEME_CONTROLS` nennt je Thema, ob es von der Währung (`currency`), der Renditebasis
 (`total`) und dem Zeitraum (`window`) abhängt. `slice` heißt, dass der Zeitraum nur
 gespeicherte Reihen zuschneidet. `values` heißt, dass er Werte oder Texte ändert.
-`comparison` kennzeichnet die Vergleichsthemen 5, 6, 7, 8 und 13 (#209).
+`comparison` kennzeichnet die Vergleichsthemen 5, 6, 7, 8 und 13 (#209). Thema 2
+steht bis zur Umstellung seiner Tabelle „Ereignisse“ auf einen Datumsindex auf
+`values`.
 
 `slice_window(theme, months)` schneidet Reihen, Marker und datierte Tabellenzeilen
 auf die letzten `months` Monate. Das Fenster endet am jüngsten Datum der Reihen und

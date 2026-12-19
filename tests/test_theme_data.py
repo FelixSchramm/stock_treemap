@@ -12,16 +12,26 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from portfolio_dashboard.design import COLORS, DARK, DOWN, UP, token_color
+from portfolio_dashboard.design import (
+    COLORS,
+    DARK,
+    DOWN,
+    UP,
+    VALUE_COLORS,
+    color_scale,
+    token_color,
+)
 from portfolio_dashboard.exploration import theme_data
 from portfolio_dashboard.exploration.theme_data import (
     AnalysisUnavailable,
     Band,
+    HeatmapData,
     HLine,
     Marker,
     PanelData,
     SeriesData,
     ThemeData,
+    WaterfallStep,
     Zone,
     render_theme,
     slice_window,
@@ -108,13 +118,21 @@ def test_static_check_catches_number_branches_and_calculation_imports():
 
 
 def test_colour_tokens_resolve_only_in_design():
-    """Resolve palette slots and semantic tokens through the shared design."""
+    """Resolve palette slots, semantic tokens and colour scales through the shared design."""
     assert token_color("categorical:1") == COLORS[1]
     assert token_color(f"categorical:{len(COLORS) + 2}") == COLORS[2]
-    assert (token_color("up"), token_color("down"), token_color("neutral")) == (UP, DOWN, DARK["ink"])
+    assert (
+        token_color("up"),
+        token_color("down"),
+        token_color("neutral"),
+        token_color("axis"),
+    ) == (UP, DOWN, DARK["ink"], DARK["axis"])
     for token in (COLORS[1], "categorical:", "categorical:x", "flat"):
         with pytest.raises(ValueError, match="colour token"):
             token_color(token)
+    assert color_scale("diverging_returns") == VALUE_COLORS
+    with pytest.raises(ValueError, match="colour scale"):
+        color_scale("rainbow")
 
 
 def test_chart_panel_stores_tokens_iso_dates_and_gaps():
@@ -271,7 +289,10 @@ def test_lower_pane_and_secondary_axis_get_their_own_axes():
 @pytest.mark.parametrize(
     "panel, message",
     [
-        (PanelData("candle", "Kerzen"), "panel kind"),
+        (PanelData("pie", "Kreis"), "panel kind"),
+        (PanelData("candle", "Kerzen"), "missing series"),
+        (PanelData("heatmap", "Matrix"), "requires heatmap"),
+        (PanelData("waterfall", "Fluss"), "requires steps"),
         (PanelData("line", "Kurs", series=[SeriesData("Kurs", DAYS, [1, 2, 3])], overlays=[Band("a", "b")]), "Band series"),
         (PanelData("line", "Kurs", "", "time", series=[SeriesData("Kurs", DAYS, [1, 2, 3])]), "x type"),
         (PanelData("table", "Liste", labels=["a"], columns=["c"], column_types=["money"], rows=[[1]]), "column type"),
@@ -455,3 +476,154 @@ def test_marker_only_window_ends_at_last_marker():
     old, new = Marker("2024-01-02", 1), Marker("2026-01-02", 2)
     theme = ThemeData(1, "Thema", panels=[PanelData("scatter", "Meldungen", overlays=[old, new])])
     assert slice_window(theme, 6).panels[0].overlays == [new]
+
+
+def test_candle_panel_round_trips_with_lines_and_volume_pane():
+    """Store OHLC, overlay lines and pane-1 volume bars through JSON and render two panes."""
+    frame = pd.DataFrame(
+        {
+            "Open": [10.0, 11.0, 12.0],
+            "High": [12.0, 13.0, 14.0],
+            "Low": [9.0, 10.0, 11.0],
+            "Close": [11.0, 10.5, 13.5],
+            "SMA 20": [10.0, 10.5, 11.0],
+            "Volume": [1e6, 2e6, 3e6],
+        },
+        index=pd.to_datetime(DAYS),
+    )
+    theme = ThemeData(4, "Kerzen")
+    theme.candle(
+        "Letzte Tage",
+        frame,
+        ohlc_name="OHLC USD",
+        price_unit="USD",
+        volume=frame["Volume"] / 1e6,
+        volume_name="Volumen",
+        volume_unit="Mio. Aktien",
+        lines=("SMA 20",),
+    )
+    drawn = render_theme(_round_trip(theme)).panels[0]
+    candle, line, volume = drawn.figure.data
+    assert (candle.type, line.type, volume.type) == ("candlestick", "scatter", "bar")
+    assert candle.name == "OHLC USD"
+    assert candle.yaxis == line.yaxis == "y" and volume.yaxis == "y2"
+    assert drawn.figure.layout.yaxis.title.text == "USD"
+    assert drawn.figure.layout.yaxis2.title.text == "Mio. Aktien"
+    pd.testing.assert_frame_equal(drawn.data, frame)
+
+
+def test_heatmap_panel_validates_shape_bounds_and_scale_token():
+    """Reject malformed heatmap metadata and round-trip valid numeric and text heatmaps."""
+    with pytest.raises(ValueError, match="colour scale"):
+        HeatmapData(["a"], ["r"], [[1.0]], [["1"]], -1, 1, colorscale="custom")
+    with pytest.raises(ValueError, match="finite"):
+        HeatmapData(["a"], ["r"], [[1.0]], [["1"]], -1, float("inf"))
+    with pytest.raises(ValueError, match="rows must match"):
+        HeatmapData(["a"], ["r1", "r2"], [[1.0]], [["1"]], -1, 1)
+    with pytest.raises(ValueError, match="z columns"):
+        HeatmapData(["a", "b"], ["r"], [[1.0]], [["1", "2"]], -1, 1)
+    with pytest.raises(ValueError, match="text columns"):
+        HeatmapData(["a", "b"], ["r"], [[1.0, 2.0]], [["1"]], -1, 1)
+
+    frame = pd.DataFrame([[1.5, np.nan]], index=["MSFT"], columns=["10/2025", "11/2025"])
+    theme = ThemeData(6, "Monate")
+    theme.heatmap(
+        "Renditen",
+        frame,
+        text=[["+1.5%", "n. v."]],
+        zmin=-10,
+        zmax=10,
+        zmid=0,
+        colorbar_title="Rendite %",
+        colorbar_suffix="%",
+    )
+    drawn = render_theme(_round_trip(theme)).panels[0]
+    [trace] = drawn.figure.data
+    assert (trace.type, trace.zmin, trace.zmax, trace.zmid) == ("heatmap", -10, 10, 0)
+    assert list(trace.z[0]) == [1.5, None]
+    assert list(trace.text[0]) == ["+1.5%", "n. v."]
+
+
+def test_waterfall_panel_validates_measures_and_preserves_order():
+    """Keep step order, values and totals through storage."""
+    with pytest.raises(ValueError, match="waterfall measure"):
+        WaterfallStep("X", 1.0, "sum")
+    frame = pd.DataFrame({"A": [10.0], "B": [3.0], "C": [7.0]})
+    theme = ThemeData(29, "Wasserfall")
+    theme.waterfall(
+        "Überleitung",
+        frame,
+        [
+            WaterfallStep("A", 10.0, "absolute", "10.00"),
+            WaterfallStep("B", -3.0, "relative", "-3.00"),
+            WaterfallStep("C", 7.0, "total", "7.00"),
+        ],
+        unit="Mrd. USD",
+    )
+    [trace] = render_theme(_round_trip(theme)).panels[0].figure.data
+    assert list(trace.measure) == ["absolute", "relative", "total"]
+    assert list(trace.y) == [10.0, -3.0, 7.0]
+
+
+def test_series_kind_text_and_individual_marker_validation():
+    """Validate optional per-series role/text and preserve unnamed hover markers."""
+    with pytest.raises(ValueError, match="series kind"):
+        SeriesData("S", DAYS, [1, 2, 3], kind="pie")
+    with pytest.raises(ValueError, match="same length as x"):
+        SeriesData("S", DAYS, [1, 2, 3], text=["only-one"])
+
+    panel = PanelData(
+        "line",
+        "Kurs",
+        series=[SeriesData("Kurs", DAYS, [10.0, 11.0, 12.0])],
+        overlays=[
+            Marker(DAYS[0], 10.0, color="up", text="Event A"),
+            Marker(DAYS[2], 12.0, color="down", text="Event B"),
+        ],
+    )
+    fig = render_theme(_round_trip(ThemeData(2, "Thema", panels=[panel]))).panels[0].figure
+    _, first, second = fig.data
+    assert first.showlegend is False and second.showlegend is False
+    assert (first.name, second.name) == (None, None)
+    assert (list(first.text), list(second.text)) == (["Event A"], ["Event B"])
+
+
+def test_scatter_with_date_details_index_keeps_both_types():
+    """Numeric scatter x values can coexist with date-indexed details rows."""
+    details = pd.DataFrame(
+        {"x": [1.0, 2.0], "y": [3.0, -1.0]},
+        index=pd.Index(pd.to_datetime(DAYS[:2]), name="Datum"),
+    )
+    theme = ThemeData(11, "Reaktion")
+    theme.scatter(
+        "Reaktion",
+        [("", [1.0, 2.0], [3.0, -1.0], "categorical:1", ["E1", "E2"])],
+        details,
+        x_title="Überraschung (%)",
+        y_title="Kurs (%)",
+        height=350,
+    )
+    stored = _round_trip(theme)
+    assert stored.panels[0].x_type == "number"
+    assert stored.panels[0].label_type == "date"
+    drawn = render_theme(stored).panels[0]
+    assert list(drawn.figure.data[0].text) == ["E1", "E2"]
+    assert drawn.figure.layout.xaxis.title.text == "Überraschung (%)"
+    pd.testing.assert_frame_equal(drawn.data, details)
+
+
+def test_slice_window_preserves_non_date_label_type():
+    """A date-series panel with numbered row labels does not crash during window slicing."""
+    panel = PanelData(
+        "line",
+        "Kurs",
+        series=[SeriesData("Kurs", ["2025-01-02", "2026-01-02"], [1.0, 2.0])],
+        label_type="number",
+        labels=[0, 1],
+        columns=["Wert"],
+        column_types=["number"],
+        rows=[[10], [20]],
+    )
+    cut = slice_window(ThemeData(1, "Thema", panels=[panel]), 6).panels[0]
+    assert cut.series[0].x == ["2026-01-02"]
+    assert cut.labels == [0, 1] and cut.rows == [[10], [20]]

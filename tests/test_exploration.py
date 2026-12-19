@@ -176,7 +176,7 @@ def test_pe_only_uses_known_consecutive_earnings_and_invalidates_gaps():
 def test_missing_optional_resource_does_not_affect_other_topics(bundle):
     del bundle["options"]
     assert build(9, bundle).panels
-    with pytest.raises(KeyError):
+    with pytest.raises(AnalysisUnavailable, match="keine ausreichenden"):
         build(19, bundle)
 
 
@@ -1152,14 +1152,21 @@ def test_converted_themes_draw_the_figures_of_the_previous_build(case):
     """AC1: stored, read back and drawn, every variant matches the frozen build."""
     symbol, number, months = case
     bundle = theme_figures.company_bundle(symbol)
-    expected = FROZEN_FIGURES[theme_figures.key(*case)]
+    entry = FROZEN_FIGURES[theme_figures.key(*case)]
     for currency, total in theme_figures.VARIANTS:
+        expected = (
+            entry["variants"][theme_figures._variant_key(currency, total)]
+            if "variants" in entry
+            else entry
+        )
         theme = compute_theme(number, bundle, currency, total, months)
         stored = ThemeData.from_json(theme.to_json())
         assert stored == theme
         theme_figures.same(expected, theme_figures.outcome(lambda: render_theme(stored)))
-    # The app's entry point draws the same stored form.
-    theme_figures.same(expected, theme_figures.outcome(lambda: build(number, bundle, months=months)))
+        theme_figures.same(
+            expected,
+            theme_figures.outcome(lambda c=currency, t=total: build(number, bundle, c, t, months)),
+        )
 
 
 @pytest.mark.parametrize("symbol", theme_figures.SYMBOLS)
@@ -1205,7 +1212,56 @@ def test_theme_controls_cover_every_topic():
 def test_topics_with_own_figures_have_no_theme_data_yet(bundle):
     """Explicitly reject topics awaiting their own stored drawing kinds."""
     with pytest.raises(ValueError, match="no ThemeData form"):
-        compute_theme(2, bundle)
+        compute_theme(30, bundle)
+
+
+def test_theme_4_renders_candles_and_volume_in_two_panes(bundle):
+    """AC2: theme 4 puts OHLC candles and SMAs in pane 0 and volume bars in pane 1."""
+    stored = ThemeData.from_json(compute_theme(4, bundle).to_json())
+    fig = render_theme(stored).panels[0].figure
+    candle, sma20, sma50, volume = fig.data
+    assert (candle.type, sma20.type, sma50.type, volume.type) == (
+        "candlestick",
+        "scatter",
+        "scatter",
+        "bar",
+    )
+    assert candle.xaxis == sma20.xaxis == sma50.xaxis == "x"
+    assert candle.yaxis == sma20.yaxis == sma50.yaxis == "y"
+    assert volume.xaxis == "x2" and volume.yaxis == "y2"
+    assert fig.layout.xaxis.rangeslider.visible is False
+
+
+def test_theme_29_keeps_waterfall_step_order_and_totals(bundle):
+    """AC2: theme 29 preserves step labels, measures and exact arithmetic total."""
+    stored = ThemeData.from_json(compute_theme(29, bundle).to_json())
+    [trace] = render_theme(stored).panels[0].figure.data
+    assert trace.type == "waterfall"
+    assert list(trace.x) == ["Operativer CF", "Cash-Capex", "Free Cashflow"]
+    assert list(trace.measure) == ["absolute", "relative", "total"]
+    np.testing.assert_allclose(trace.y[0] + trace.y[1], trace.y[2])
+
+
+def test_theme_27_heatmap_keeps_value_range_and_midpoint(bundle):
+    """AC3: theme 27 retains symmetric zmin/zmax bounds and zmid=0 after JSON round trip."""
+    theme = compute_theme(27, bundle)
+    stored = ThemeData.from_json(theme.to_json())
+    panel = render_theme(stored).panels[0]
+    [trace] = panel.figure.data
+    assert trace.type == "heatmap"
+    assert trace.zmid == 0
+    assert trace.zmin == -trace.zmax
+    expected_limit = max(1, np.nanmax(np.abs(np.array(trace.z, dtype=float))))
+    assert trace.zmax == pytest.approx(expected_limit)
+
+
+def test_theme_2_controls_mark_values_because_table_is_row_numbered(bundle):
+    """Theme 2 stays a values theme until its Ereignisse table is date-indexed."""
+    assert THEME_CONTROLS[2].window == "values"
+    theme = compute_theme(2, bundle, months=6)
+    drawn = render_theme(ThemeData.from_json(theme.to_json()))
+    assert [p.title for p in drawn.panels] == ["Demo-Unternehmen · unbereinigter Schlusskurs", "Ereignisse"]
+    assert len(drawn.panels[0].figure.data) == 1 + len(drawn.panels[1].data)
 
 
 def test_missing_resource_discards_partial_panels_and_stores_the_ui_reason(bundle):
