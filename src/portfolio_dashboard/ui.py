@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from functools import partial
 from html import escape
 
 import pandas as pd
@@ -12,7 +13,6 @@ import streamlit as st
 
 from portfolio_dashboard import (
     handbook_view,
-    indices_view,
     start_view,
     valuation_detail_view,
     valuation_view,
@@ -80,6 +80,7 @@ from portfolio_dashboard.valuation_overview import OverviewSource, collect_subje
 from portfolio_dashboard.valuations import PortfolioValuation
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle, WatchlistEntry
 from portfolio_dashboard.watchlist_session import WatchlistLoader, session_loader
+from portfolio_dashboard.widget_state import keep_state as _keep_state
 
 COURSE_VIEW = "Kursentwicklung"
 PERSONAL_VIEW = "Meine Entwicklung"
@@ -110,7 +111,9 @@ BUNDLE_STATE_KEY = "dashboard.bundle"
 DEPOT_AREA = "Depot"
 WATCHLIST_AREA = "Watchlist"
 AREAS = (DEPOT_AREA, WATCHLIST_AREA)
-VALUATION_AREA = valuation_view.VALUATION_AREA
+VALUATION_AREA = exploration_view.VALUATION_AREA
+# Removed area; a remembered session value opens Märkte (see render_dashboard).
+INDICES_AREA = "Indizes"
 AREA_KEY = "dashboard.area"
 _AREA_WIDGET_KEY = "_dashboard.area"
 AREA_RADIO_KEY = _AREA_WIDGET_KEY
@@ -282,18 +285,10 @@ def _remember_area() -> None:
     st.session_state[AREA_KEY] = st.session_state[_AREA_WIDGET_KEY]
 
 
-def _keep_state(keys: Sequence[str]) -> None:
-    """Retain widget values of the area that is not rendered in this run."""
-    for key in keys:
-        if key in st.session_state:
-            st.session_state[key] = st.session_state[key]
-
-
 def render_area_control(areas: Sequence[str] = AREAS) -> str:
     """Render the Ansicht radio and keep the choice in the session.
 
-    :param areas: Offered areas; ``VALUATION_AREA`` joins Depot and Watchlist when
-        the valuation overview is wired.
+    :param areas: Offered top-level dashboard areas.
     :return: The selected area.
     """
     if st.session_state.get(AREA_KEY) not in areas:
@@ -1100,8 +1095,8 @@ def render_dashboard(
     demo: bool = True,
     watchlist: Callable[[], WatchlistLoader | None] | None = None,
     overview: OverviewSource | None = None,
-    indices: Callable | None = None,
     technical_signals: Sequence[TechnicalSignals] | None = None,
+    sec_user_agent: str | None = None,
 ) -> None:
     """Render the shell, refresh action, KPIs, filters, treemap, table and data status.
 
@@ -1125,9 +1120,10 @@ def render_dashboard(
     :param watchlist: Builds the Watchlist loader once per session and day; ``None`` or
         a factory returning ``None`` shows the "PORTFOLIO_WATCHLIST_RANGE" notice.
     :param overview: Wiring of the «Innerer Wert» area (registry, scenario reader,
-        clock); ``None`` offers only Depot and Watchlist.
+        clock). Without it, Fundamental offers only the analysis sub-areas.
     :param technical_signals: Technical signals aligned with ``valuation.groups`` when no
         ``coordinator`` supplies them (demo); ``None`` hides the numeric technical columns.
+    :param sec_user_agent: SEC User-Agent from authorized live configuration.
     """
     _ = rows
     render_accessibility_styles()
@@ -1138,37 +1134,49 @@ def render_dashboard(
     with header_cols[1]:
         refresh_clicked = st.button("Aktualisieren", key=REFRESH_BUTTON_KEY)
 
-    areas = (*AREAS, exploration_view.AREA)
-    if overview is not None:
-        areas = (*areas, VALUATION_AREA)
-    areas = (*areas, indices_view.AREA)
+    areas = (*AREAS, *exploration_view.AREAS)
     if not demo:  # live public market data; the demo stays fully synthetic
         areas = (*areas, start_view.AREA)
     areas = (*areas, handbook_view.AREA)
-    if st.session_state.get(AREA_KEY) == "Unternehmensanalyse":
-        st.session_state[AREA_KEY] = exploration_view.AREA
-    requested = handbook_view.navigate(st.session_state.get(AREA_KEY))
-    if requested in areas:
+    current = st.session_state.get(AREA_KEY)
+    requested = handbook_view.navigate(current) or current
+    fundamental = exploration_view.FUNDAMENTAL_AREA
+    fundamental_group = exploration_view.GROUP_KEYS[fundamental]
+    if requested in ("Analyse", "Unternehmensanalyse"):
+        st.session_state[AREA_KEY] = exploration_view.TECHNIK_AREA
+    elif requested == VALUATION_AREA:
+        st.session_state[AREA_KEY] = fundamental
+        if overview is not None:
+            st.session_state[fundamental_group] = VALUATION_AREA
+    elif requested == INDICES_AREA:
+        # Märkte shows the same indices; the demo has no Märkte and opens the Depot.
+        st.session_state[AREA_KEY] = DEPOT_AREA if demo else start_view.AREA
+    elif requested in areas:
         st.session_state[AREA_KEY] = requested
     selected = render_area_control(areas)
+    showing_valuation = (
+        selected == fundamental and overview is not None
+        and st.session_state.get(fundamental_group) == VALUATION_AREA
+    )
+    if not showing_valuation:
+        _keep_state(valuation_view.WIDGET_KEYS)
+        valuation_detail_view.retain_drafts()
+    if selected in exploration_view.AREAS and not showing_valuation:
+        _keep_state([key for tab, key in exploration_view.GROUP_KEYS.items() if tab != selected])
+    else:
+        _keep_state(exploration_view.WIDGET_KEYS)
     if selected == handbook_view.AREA:
-        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS
-                    + exploration_view.WIDGET_KEYS)
-        valuation_detail_view.retain_drafts()  # unsaved assumptions survive «Zurück»
+        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
         st.divider()
         handbook_view.render()
         return
     if selected == start_view.AREA:
-        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS)
+        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
         st.divider()
         start_view.render_markets()
         return
-    if selected == indices_view.AREA:
-        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS)
-        indices_view.render(indices, refresh_clicked=refresh_clicked, demo=demo)
-        return
-    if selected == exploration_view.AREA:
-        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS)
+    if selected in exploration_view.AREAS:
+        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
         def read_companies(previous):
             loader = None
             if watchlist is not None:
@@ -1178,24 +1186,23 @@ def render_dashboard(
                     st.warning("Watchlist-Konfiguration nicht verfügbar; die Depot-Auswahl bleibt nutzbar.")
             return load_catalog(coordinator, loader, previous)
 
-        exploration_view.render(demo=demo, refresh_clicked=refresh_clicked,
-                                load_companies=read_companies)
-        return
-    if selected == WATCHLIST_AREA:
-        _keep_state(_DEPOT_WIDGET_KEYS + valuation_view.WIDGET_KEYS)
-        render_watchlist(watchlist, refresh_clicked=refresh_clicked, demo=demo)
-        return
-    if selected == VALUATION_AREA:
-        _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
-        render_valuation_area(
-            overview,
-            coordinator=coordinator,
-            watchlist=watchlist,
-            refresh_clicked=refresh_clicked,
-            demo=demo,
+        render_valuation = None
+        if selected == fundamental and overview is not None:
+            render_valuation = partial(
+                render_valuation_area, overview, coordinator=coordinator, watchlist=watchlist,
+                refresh_clicked=refresh_clicked, demo=demo,
+            )
+        exploration_view.render(
+            tab=selected, demo=demo, refresh_clicked=refresh_clicked,
+            load_companies=read_companies, valuation=render_valuation,
+            sec_user_agent=sec_user_agent,
         )
         return
-    _keep_state(_WATCHLIST_WIDGET_KEYS + valuation_view.WIDGET_KEYS)
+    if selected == WATCHLIST_AREA:
+        _keep_state(_DEPOT_WIDGET_KEYS)
+        render_watchlist(watchlist, refresh_clicked=refresh_clicked, demo=demo)
+        return
+    _keep_state(_WATCHLIST_WIDGET_KEYS)
 
     active_bundle: DashboardBundle | None = None
     if coordinator is not None:

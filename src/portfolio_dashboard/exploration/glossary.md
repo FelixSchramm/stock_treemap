@@ -16,7 +16,7 @@
 | KGV / P/E | Kurs geteilt durch Gewinn je Aktie. Nur bei passender Währung und Aktienbasis; historischer Median ist kein fairer Wert. |
 | Forward P/E | Kurs geteilt durch geschätzten zukünftigen Gewinn je Aktie. |
 | EV/EBITDA | Unternehmenswert / Ergebnis vor Zinsen, Steuern und Abschreibungen. Cash-Investitionen bleiben außen vor. |
-| Reverse DCF | Gesuchtes FCF-Wachstum, das unter festgelegten Renditeannahmen den Kurs erklärt. Vereinfachter Eigenkapital-Cashflow-Proxy, **nicht** das FCFF-Modell unter „Innerer Wert“. |
+| Reverse DCF | Gesuchtes FCF-Wachstum, das unter festgelegten Renditeannahmen den Kurs erklärt. Vereinfachter Eigenkapital-Cashflow-Proxy, **nicht** das FCFF-Modell unter „Fundamental › Innerer Wert“. |
 | Kursrendite | Veränderung des unbereinigten Schlusskurses; keine Dividenden. |
 | Gesamtrendite-Näherung | Veränderung von Yahoo `Adj Close`, inklusive Anbieterbereinigungen. Ohne persönliche Steuern und Gebühren. |
 | Drawdown | Abstand zum bisher beobachteten Hoch. Linie nutzt die geladene Vorgeschichte; Zeitraum-Maximalverlust nur das gewählte Fenster. |
@@ -30,40 +30,55 @@
 
 ## Diagramme
 
-Die Auswahl führt vom Kursüberblick über Geschäftszahlen bis zu Bewertungsdetails.
-Die Nummern verweisen weiterhin auf die ursprünglichen V4-Themen.
+Die Nummern verweisen auf die ursprünglichen V4-Themen.
 
-### Überblick
+### Technik · Momentum
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
-| 02 | Kurs und Quartalsergebnisse | Startgrafik: Wie verlief der Kurs um veröffentlichte Quartalszahlen, und wie lagen die Gewinne gegenüber den Schätzungen? |
+| 31 | RSI (14) | Wie stark waren die jüngsten Kursgewinne gegenüber den Verlusten, und lag der Wert über 70 oder unter 30? |
+| 32 | MACD (12/26/9) | Gewinnt oder verliert die kurzfristige Dynamik gegenüber der längerfristigen, und wann kreuzt der MACD seine Signallinie? |
+| 33 | Relative Stärke zum S&P 500 | Hat sich die Aktie seit dem Start besser oder schlechter entwickelt als der S&P 500? Über 100 heißt besser. |
+
+### Technik · Volatilität
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
+| 34 | Bollinger-Bänder (20, 2) | Wie stark streuen die Schlusskurse gegenüber dem SMA20, und erreicht die Bandbreite ihr Minimum über 126 Sitzungen? |
+| 35 | ATR (14) und Stop-Abstand | Wie groß ist die typische Tagesspanne einschließlich Kurslücken, und wo liegt der rechnerische Abstand von zwei ATR unter dem Schlusskurs? |
+
+### Technik · Volumen
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
+| 04 | Kerzen und Volumen | Wie verliefen einzelne Handelstage vom Eröffnungs- bis zum Schlusskurs, und wie viel wurde gehandelt? |
+| 36 | Relatives Volumen | Wie hoch ist das Tagesvolumen im Verhältnis zum Durchschnitt der vorherigen 50 gültigen Tagesvolumina? |
+| 37 | On-Balance-Volume (OBV) | Wie entwickeln sich die mit der Kursrichtung vorzeichenbehafteten Tagesvolumina in Summe? |
+| 38 | Volumenprofil | In welchen Preisstufen lag das meiste Volumen der letzten 252 Handelstage? |
+
+### Technik · Rendite & Risiko
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
 | 01 | Kurs in Euro | Wie hat sich der Aktienkurs in EUR entwickelt? Einstieg mit wählbarem Zeitraum. |
 | 05 | Was wurde aus 100? | Wie hätten sich gleich große Anfangsbeträge in den ausgewählten Aktien entwickelt? Alle starten bei 100. |
-| 13 | Vergleich mit dem Markt | Wie steht die Aktie gegenüber den US-Referenzen S&P 500 und Nasdaq-100 da? Kein lokaler Marktindex. |
-
-### Kurs & Risiko
-
-| Nr. | Diagramm | Was lässt sich daraus ablesen? |
-|---|---|---|
 | 06 | Monatsrenditen | In welchen der zwölf vollständigen Monate gab es Gewinne oder Verluste? |
 | 07 | Verlust seit dem Hoch | Wie weit liegt der Kurs unter seinem bisher beobachteten Hoch, und wie lange dauern Erholungen? |
 | 08 | Rendite und Kursrisiko | Wie stehen Ertrag, Schwankungen und Verluste der verglichenen Aktien zueinander? |
-| 04 | Kerzen und Volumen | Wie verliefen einzelne Handelstage vom Eröffnungs- bis zum Schlusskurs, und wie viel wurde gehandelt? |
-| 11 | Reaktion auf Quartalszahlen | Wie bewegte sich die Aktie um Ergebnisveröffentlichungen gegenüber dem Markt? Keine Aussage über die Ursache. |
+| 13 | Vergleich mit dem Markt | Wie steht die Aktie gegenüber den US-Referenzen S&P 500 und Nasdaq-100 da? Kein lokaler Marktindex. |
 
-### Geschäftsmodell
+### Fundamental · Geschäft
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
 | 10 | Wachstum und Margen | Wie entwickeln sich Umsatz und Profitabilität über die Berichtsperioden? |
-| 28 | Geschäftsmodell und Segmente | Welche Geschäftsbereiche tragen Umsatz und Ergebnis? Die benötigte Segmentquelle ist noch nicht angebunden. |
 | 09 | Cashflow und Investitionen | Wie viel operatives Geld bleibt nach Cash-Investitionen jährlich übrig? |
 | 03 | Cashflow je Quartal | Wie verändert sich der Cashflow kurzfristig und auf Basis von vier aufeinanderfolgenden Quartalen? |
 | 29 | Cashflow-Überleitung | Wie wird aus operativem Cashflow durch Abzug des Cash-Capex der Free Cashflow? |
 | 22 | Gewinnqualität | Wird der ausgewiesene Gewinn durch operative Zahlungsströme und Free Cashflow gestützt? |
+| 28 | Geschäftsmodell und Segmente | Welche Geschäftsbereiche tragen Umsatz und Ergebnis? Die benötigte Segmentquelle ist noch nicht angebunden. |
 
-### Kapital & Bilanz
+### Fundamental · Kapital & Bilanz
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
@@ -73,37 +88,60 @@ Die Nummern verweisen weiterhin auf die ursprünglichen V4-Themen.
 | 24 | Entwicklung je Aktie | Wie entwickeln sich Ergebnis und Cashflow auf Basis der berichteten Aktienzahl? |
 | 14 | Dividende und Deckung | Wie hoch sind die tatsächlichen Ausschüttungen, und wie werden sie durch Gewinn und Cashflow gedeckt? |
 
-### Bewertung
+### Fundamental · Bewertung
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
 | 26 | Bewertungsmultiplikatoren | Welche Bewertungsverhältnisse meldet Yahoo, und wie haben sie sich verändert? |
 | 12 | Historisches KGV | Wie stand der Kurs zu den zu diesem Zeitpunkt bekannten Gewinnen? Der historische Median ist kein fairer Wert. |
-| 25 | Schätzungen und Revisionen | Welche Gewinne und Umsätze werden für gleiche Zielperioden erwartet, und wie verändern sich diese Erwartungen? |
 | 27 | Reverse DCF | Welches zukünftige FCF-Wachstum erklärt den aktuellen Preis unter verschiedenen Renditeannahmen? |
 
-### Marktumfeld
+### Fundamental · Meldungen
+
+| Nr. | Tabelle | Was lässt sich daraus ablesen? |
+|---|---|---|
+| 39 | Meldungen (SEC) | Welche SEC-Einreichungen liegen zum Abrufstand vor? Formular und Items beschreiben die Meldungsart. „Kritisch“ markiert ausgewählte Meldeanlässe. |
+
+### Sentiment · Analysten
 
 | Nr. | Diagramm | Was lässt sich daraus ablesen? |
 |---|---|---|
 | 15 | Analysten-Konsens | Wie verteilen sich aktuelle Empfehlungen und Kursziele? Momentaufnahme, keine Prognosegarantie. |
 | 16 | Kurszieländerungen | Welche einzelnen Analystenmeldungen wurden veröffentlicht? Kein historischer Konsens. |
+| 25 | Schätzungen und Revisionen | Welche Gewinne und Umsätze werden für gleiche Zielperioden erwartet, und wie verändern sich diese Erwartungen? |
+
+### Sentiment · Ergebnisse & Erwartungen
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
+| 02 | Kurs und Quartalsergebnisse | Wie verlief der Kurs um veröffentlichte Quartalszahlen, und wie lagen die Gewinne gegenüber den Schätzungen? |
+| 11 | Reaktion auf Quartalszahlen | Wie bewegte sich die Aktie um Ergebnisveröffentlichungen gegenüber dem Markt? Keine Aussage über die Ursache. |
+
+### Sentiment · Eigentümer & Insider
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
 | 18 | Institutionelle Eigentümer | Welche gemeldeten institutionellen Bestände liegen zu welchen Stichtagen vor? |
 | 17 | Insider-Transaktionen | Welche Käufe und Verkäufe wurden gemeldet? Die Daten können lückenhaft oder verzögert sein. |
+
+### Sentiment · Optionen
+
+| Nr. | Diagramm | Was lässt sich daraus ablesen? |
+|---|---|---|
 | 19 | Optionsvolatilität | Welche Schwankungen sind in ausreichend liquiden Optionspreisen enthalten? Keine Richtungsprognose. |
 
 ## Datenquellen
 
 ### Verfügbarkeit und Unternehmensauswahl
 
-**n. v. (NA)** heißt „nicht verfügbar“: Yahoo liefert keine ausreichenden Daten,
+**n. v. (NA)** heißt „nicht verfügbar“: Eine Quelle liefert keine ausreichenden Daten,
 Metadaten widersprechen dem gewählten Listing oder eine Berechnung ist fachlich
 nicht sinnvoll. Eine unbekannte Zahl wird niemals als null ersetzt.
 **Noch nicht angebunden** bezeichnet eine fehlende Datenquelle oder eine noch
 nicht geprüfte Zuordnung. Andere Analysen bleiben trotzdem nutzbar.
 
-Die Analyse startet automatisch mit Microsoft und den Vergleichen Oracle, Alibaba
-in Hongkong und SAP auf Xetra. Diese vier Standardwerte haben explizite Yahoo-Listings.
+Technik, Fundamental und Sentiment starten automatisch mit Microsoft und den Vergleichen
+Oracle, Alibaba in Hongkong und SAP auf Xetra. Diese vier Standardwerte haben explizite Yahoo-Listings.
 Weitere Unternehmen kommen automatisch aus Depot und Watchlist im Google Sheet.
 Für sie gilt die vorhandene Yahoo-Zuordnung; ein Anzeigename oder ein freier Ticker
 ist keine bestätigte Zuordnung. Fehlende Zuordnungen bleiben mit Erklärung sichtbar.
@@ -112,7 +150,8 @@ bleiben unterscheidbar. Die Auswahl lässt sich darunter ändern; neue Auswahlen
 laden ihre Daten automatisch. Es werden nur die gewählte Aktie, höchstens drei
 Vergleichsaktien und benötigte Benchmark-/FX-Reihen abgerufen. Ein Themenwechsel
 verwendet den Sitzungscache. „Aktualisieren“ oben liest Sheet und Analyse erneut
-und wiederholt fehlgeschlagene Abrufe. Das Sheet wird nicht verändert.
+und wiederholt fehlgeschlagene Sheet- und Yahoo-Abrufe. Für SEC gilt ein Tagescache.
+Das Sheet wird nicht verändert.
 
 ### Yahoo Finance und Abdeckung
 
@@ -151,6 +190,20 @@ Das ist keine Abdeckungs- oder Qualitätsgarantie.
 | 27 | Reverse DCF | Cashflow + `t.info` + Kurs | Gleiche Währung, geprüfte Aktienbasis und konsistenter Snapshot erforderlich |
 | 28 | Geschäftssegmente | Geschäftsberichte / Segmentquelle | **Noch nicht angebunden. Keine festen Microsoft-Zahlen als Ersatz.** |
 | 29 | Cashflow-Überleitung | `t.cashflow` | CFO − Cash-Capex = FCF, letztes vollständiges Geschäftsjahr |
+| 31 | RSI (14) | `t.history()` | Yahoo, native Handelswährung; mindestens 15 Schlusskurse |
+| 32 | MACD (12/26/9) | `t.history()` | Yahoo, native Handelswährung; Einschwingphase der ersten rund 35 Handelstage |
+| 33 | Relative Stärke zum S&P 500 | Historien der Aktie und von SPY bzw. ^GSPC + FX | Yahoo; ohne Benchmark-Reihe „n. v.“ mit Grund, die übrigen Themen bleiben nutzbar |
+| 34 | Bollinger-Bänder (20, 2) | `t.history()` | Schlusskurse in Handelswährung; mindestens 20 Schlusskurse |
+| 35 | ATR (14) und Stop-Abstand | `t.history()` | Hoch, Tief und Schlusskurs in Handelswährung; mindestens 14 Handelstage |
+| 36 | Relatives Volumen | `t.history()` | Volumen in Aktien; 50 frühere gültige Beobachtungen |
+| 37 | On-Balance-Volume (OBV) | `t.history()` | Schlusskurs in Handelswährung und Volumen in Aktien |
+| 38 | Volumenprofil | `t.history()` | Hoch, Tief und Schlusskurs in Handelswährung; Volumen in Aktien; 252 Handelstage |
+
+### SEC EDGAR
+
+| Nr. | Tabelle | Quelle | Verfügbarkeit |
+|---|---|---|---|
+| 39 | Meldungen (SEC) | SEC EDGAR Submissions, mit Archivlink je Einreichung | Bestätigtes US-Listing (ADRs ausgenommen), CIK (SEC-Unternehmenskennung) und konfigurierter User-Agent. Bis zu 50 Einreichungen aus 365 Tagen zum Abrufstand. |
 
 ### Währungen und Perioden
 Kurse und Kerzen stehen in der bestätigten Handelswährung, Geschäftszahlen in

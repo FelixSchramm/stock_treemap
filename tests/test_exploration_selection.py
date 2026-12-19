@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from portfolio_dashboard import edgar
 from portfolio_dashboard.exploration import view
 from portfolio_dashboard.exploration.charts import AnalysisUnavailable, build
 from portfolio_dashboard.exploration.data import fetch, prices
@@ -242,12 +243,64 @@ def fake_yahoo(monkeypatch, *, bad=None, extra=None):
 
 def test_fetch_selected_listing_only_optional_resource_failure_is_local(monkeypatch):
     calls = fake_yahoo(monkeypatch)
-    bundle = fetch(FIRST)
+
+    def unexpected_edgar(*args, **kwargs):
+        """Reject an SEC request for a non-US listing."""
+        pytest.fail("SEC called for a non-US listing")
+
+    monkeypatch.setattr(edgar, "filing_events", unexpected_edgar)
+    bundle = fetch(FIRST, sec_user_agent="Synthetic Test Agent")
+    assert bundle["errors"]["sec_events"] == "edgar_us_only"
     assert bundle["symbol"] == FIRST.symbol and FIRST.symbol in bundle["prices"]
     assert "options" in bundle["errors"]
     assert build(9, bundle).panels
     assert not {"MSFT", "ORCL", "SAP.DE", "9988.HK"}.intersection(calls)
     assert set(calls) == {FIRST.symbol, "EURUSD=X", "SPY", "QQQ", "^GSPC", "^NDX"}
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_sec_events_exclude_verified_us_listed_adrs(monkeypatch, demo):
+    """Known depositary receipts stay outside SEC coverage in both modes."""
+    company = replace(SECOND, equity_form=EquityForm.ADR)
+
+    def unexpected_edgar(*args, **kwargs):
+        """Fail if an unsupported listing reaches the SEC client."""
+        pytest.fail("SEC called for an ADR")
+
+    monkeypatch.setattr(edgar, "filing_events", unexpected_edgar)
+    if demo:
+        bundle = demo_bundle(company)
+    else:
+        fake_yahoo(monkeypatch, bad={"exchange": "NMS", "currency": "USD"})
+        bundle = fetch(company, sec_user_agent="Synthetic Test Agent")
+    assert "sec_events" not in bundle
+    with pytest.raises(AnalysisUnavailable, match=r"Noch nicht angebunden.*edgar_adr_unsupported"):
+        build(39, bundle)
+
+
+@pytest.mark.parametrize("status", [None, "edgar_cik_not_found"])
+def test_fetch_sec_events_uses_verified_primary_listing_and_snapshot_time(monkeypatch, status):
+    """The SEC resource receives the configured agent and reports local failures."""
+    fake_yahoo(monkeypatch, bad={"exchange": "NMS", "currency": "USD"})
+    fixture = demo_bundle(SECOND)["sec_events"]
+    calls = []
+
+    def filing_events(symbol, user_agent, *, now):
+        """Record routing parameters and return a synthetic SEC result."""
+        calls.append((symbol, user_agent, now.isoformat()))
+        return (fixture, None) if status is None else ((), status)
+
+    monkeypatch.setattr(edgar, "filing_events", filing_events)
+    comparison = replace(SECOND, name="Synthetisch C", symbol="SYNTH-C")
+    bundle = fetch(SECOND, (comparison,), sec_user_agent="Synthetic Test Agent")
+    assert calls == [(SECOND.symbol, "Synthetic Test Agent", bundle["retrieved_at"])]
+    if status is None:
+        assert bundle["sec_events"] == fixture
+        assert "sec_events" not in bundle["errors"]
+    else:
+        assert bundle["errors"]["sec_events"] == status
+        assert "sec_events" not in bundle
+    assert build(9, bundle).panels
 
 
 @pytest.mark.parametrize(
@@ -301,7 +354,8 @@ def live_page():
         st.session_state["catalog_reads"] = st.session_state.get("catalog_reads", 0) + 1
         return Catalog(depot=(first,), watchlist=(second,))
 
-    view.render(demo=False, load_companies=load)
+    tab = st.radio("Ansicht", view.AREAS)
+    view.render(tab=tab, demo=False, load_companies=load)
 
 
 def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
@@ -309,7 +363,8 @@ def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
 ):
     calls = []
 
-    def provider(company, comparisons):
+    def provider(company, comparisons, *, sec_user_agent):
+        """Record a synthetic live snapshot request."""
         calls.append((company.symbol, tuple(c.symbol for c in comparisons)))
         bundle = demo_bundle(company, comparisons)
         bundle["synthetic"] = False
@@ -318,21 +373,25 @@ def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
 
     monkeypatch.setattr(view, "fetch", provider)
     app = AppTest.from_function(live_page).run()
-    assert not app.exception and app.get("plotly_chart")
+    assert not app.exception and app.metric
     assert calls == [("MSFT", ("ORCL", "9988.HK", "SAP.DE"))]
     assert app.selectbox(key=view.COMPANY_KEY).value == repr(DEFAULT_COMPANIES[0].key)
     assert app.multiselect(key=view.COMPARE_KEY).value == [
         repr(c.key) for c in DEFAULT_COMPANIES[1:]
     ]
-    assert not app.button
+    # Handbook hints are buttons too; there is no refresh or retry button.
+    assert not [b for b in app.button if not b.key.startswith("handbook-")]
     app.run()
-    app.segmented_control(key=view.GROUP_KEY).set_value("Geschäftsmodell").run()
+    app.segmented_control(key=view.GROUP_KEYS[view.TECHNIK_AREA]).set_value("Rendite & Risiko").run()
     app.segmented_control(key=view.MONTHS_KEY).set_value(36).run()
     assert not app.exception and app.get("plotly_chart")
     assert len(calls) == 1
     app.selectbox(key=view.COMPANY_KEY).set_value(repr(SECOND.key)).run()
     assert not app.exception and app.get("plotly_chart")
-    assert calls[-1] == (SECOND.symbol, ("ORCL", "9988.HK", "SAP.DE"))
+    app.radio[0].set_value(view.FUNDAMENTAL_AREA).run()
+    assert not app.exception
+    assert app.selectbox(key=view.COMPANY_KEY).value == repr(SECOND.key)
+    assert calls.count((SECOND.symbol, ("ORCL", "9988.HK", "SAP.DE"))) == 1
     app.selectbox(key=view.COMPANY_KEY).set_value(repr(DEFAULT_COMPANIES[0].key)).run()
     assert len(calls) == 2  # Existing Microsoft snapshot is reused.
     app.multiselect(key=view.COMPARE_KEY).set_value([repr(FIRST.key)]).run()
@@ -345,7 +404,7 @@ def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
 
 
 def test_glossary_available_when_automatic_market_loading_fails(monkeypatch):
-    monkeypatch.setattr(view, "fetch", lambda *args: {"prices": {}})
+    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: {"prices": {}})
     app = AppTest.from_function(live_page).run()
     assert not app.exception
     assert [e.label for e in app.expander] == [
@@ -374,7 +433,8 @@ def test_failed_automatic_fetch_does_not_retry_on_rerun_and_refresh_recovers(
 ):
     calls = []
 
-    def provider(company, comparisons):
+    def provider(company, comparisons, *, sec_user_agent):
+        """Fail once before returning a synthetic result."""
         calls.append(company.symbol)
         if len(calls) == 1:
             raise RuntimeError("Synthetic provider failure")
@@ -396,12 +456,12 @@ def test_failed_automatic_fetch_does_not_retry_on_rerun_and_refresh_recovers(
 
     monkeypatch.setattr(view, "fetch", provider)
     app = AppTest.from_function(page).run()
-    assert not app.exception and not app.get("plotly_chart")
+    assert not app.exception and not app.metric
     assert any("Abruf fehlgeschlagen" in w.value for w in app.warning)
     app.run()
     assert calls == ["MSFT"] and app.session_state["sheet_reads"] == 1
     app.button[0].click().run()
-    assert not app.exception and app.get("plotly_chart")
+    assert not app.exception and app.metric
     assert calls == ["MSFT", "MSFT"] and app.session_state["sheet_reads"] == 2
     assert not app.session_state[view.STATE + ".failures.live"]
 
@@ -418,9 +478,9 @@ def test_sheet_failure_keeps_defaults_available_without_retry_loop(monkeypatch):
 
         view.render(demo=False, load_companies=sheet)
 
-    monkeypatch.setattr(view, "fetch", demo_bundle)
+    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: demo_bundle(*args))
     app = AppTest.from_function(page).run()
-    assert not app.exception and app.get("plotly_chart")
+    assert not app.exception and app.metric
     assert len(app.selectbox(key=view.COMPANY_KEY).options) == 4
     assert any("Sheet-Liste konnte nicht geladen" in w.value for w in app.warning)
     assert not any("Synthetic private error" in w.value for w in app.warning)

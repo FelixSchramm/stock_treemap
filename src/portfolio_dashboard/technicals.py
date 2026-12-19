@@ -9,7 +9,7 @@ The daily SMA200 status uses completed regular sessions from the given history
 and calendar. Missing values carry a stable reason code.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -58,11 +58,12 @@ MOMENTUM_END_MONTHS = 1
 HIGH_52W_WEEKS = 52
 # Experimental bottom candidate: minimum drawdown from the 52-week closing high.
 BOTTOM_DRAWDOWN_THRESHOLD = Decimal("-20")
-# Next support prefers zones confirmed by this many different methods.
+# Next support (and next resistance) prefers zones confirmed by this many different methods.
 MIN_CONFLUENCE_STRENGTH = 2
 
 INSUFFICIENT_HISTORY = "insufficient_history"
 NO_SUPPORT_BELOW = "no_support_below"
+NO_RESISTANCE_ABOVE = "no_resistance_above"
 
 
 class Trend(Enum):
@@ -91,6 +92,13 @@ class SupportMethod(Enum):
     MOVING_AVERAGE = "Gleitender Durchschnitt"
     FIBONACCI = "Fibonacci"
     YEAR_LOW = "52-Wochen-Tief"
+
+
+class ResistanceMethod(Enum):
+    SWING_HIGH = "Swing-Hoch"
+    MOVING_AVERAGE = "Gleitender Durchschnitt"
+    FIBONACCI = "Fibonacci"
+    YEAR_HIGH = "52-Wochen-Hoch"
 
 
 class CrossSignal(Enum):
@@ -176,7 +184,7 @@ class BottomCandidateResult:
 
 @dataclass(frozen=True, slots=True)
 class SwingZone:
-    """Bundled swing lows; ``price`` is the mean of the touching closes."""
+    """Bundled swing lows or highs; ``price`` is the mean of the touching closes."""
 
     price: Decimal
     touches: int
@@ -203,6 +211,26 @@ class SupportZone:
 
 
 @dataclass(frozen=True, slots=True)
+class ResistanceCandidate:
+    price: Decimal
+    method: ResistanceMethod
+    label: str  # e.g. "SMA200", "Fibonacci 38,2 %", "Swing-Hoch (3 Berührungen)"
+
+
+@dataclass(frozen=True, slots=True)
+class ResistanceZone:
+    """Candidates within the tolerance; ``price`` is their mean."""
+
+    price: Decimal
+    candidates: tuple[ResistanceCandidate, ...]
+
+    @property
+    def strength(self) -> int:
+        """Number of different methods in the zone (1 to 4)."""
+        return len({candidate.method for candidate in self.candidates})
+
+
+@dataclass(frozen=True, slots=True)
 class TechnicalSignals:
     """Technical values of one listing; ``None`` means "n. v." with a reason."""
 
@@ -218,6 +246,9 @@ class TechnicalSignals:
     zones: tuple[SupportZone, ...] = ()  # Below the price, highest first.
     next_support: SupportZone | None = None
     support_reason: str | None = None
+    resistance_zones: tuple[ResistanceZone, ...] = ()  # Above the price, lowest first.
+    next_resistance: ResistanceZone | None = None
+    resistance_reason: str | None = None
     rsi: Decimal | None = None
     rsi_reason: str | None = None
     high_distance_percent: Decimal | None = None
@@ -258,6 +289,16 @@ class TechnicalSignals:
         return (self.next_support.price / self.current_price - 1) * 100
 
     @property
+    def resistance_distance_percent(self) -> Decimal | None:
+        """Distance from the price up to the next resistance.
+
+        :return: positive percent, or None without a resistance or price
+        """
+        if self.next_resistance is None or not self.current_price:
+            return None
+        return (self.next_resistance.price / self.current_price - 1) * 100
+
+    @property
     def trend_rule(self) -> str | None:
         return TREND_RULES[self.trend] if self.trend is not None else None
 
@@ -278,6 +319,7 @@ def unavailable_signals(reason: str, currency: str | None = None) -> TechnicalSi
         currency=currency,
         trend_reason=reason,
         support_reason=reason,
+        resistance_reason=reason,
         rsi_reason=reason,
         high_reason=reason,
         daily_sma200=Sma200Result(reason=reason),
@@ -756,19 +798,53 @@ def experimental_bottom_candidate(
     )
 
 
-def rsi(closes: Sequence[Decimal], period: int = RSI_PERIOD) -> Decimal | None:
-    """Wilder RSI: simple mean of the first ``period`` changes, then smoothing."""
+def _wilder_averages(closes: Sequence[Decimal], period: int) -> Iterator[tuple[Decimal, Decimal]]:
+    """Smooth gains and losses starting with their simple means.
+
+    :param closes: split-adjusted closing prices, oldest first
+    :param period: number of changes in the seed
+    :yield: average gain and loss for each session with enough history
+    """
     if len(closes) < period + 1:
-        return None
+        return
     changes = [b - a for a, b in zip(closes, closes[1:])]
     gain = sum((max(c, Decimal(0)) for c in changes[:period]), Decimal(0)) / period
     loss = sum((max(-c, Decimal(0)) for c in changes[:period]), Decimal(0)) / period
+    yield gain, loss
     for change in changes[period:]:
         gain = (gain * (period - 1) + max(change, Decimal(0))) / period
         loss = (loss * (period - 1) + max(-change, Decimal(0))) / period
+        yield gain, loss
+
+
+def _rsi_value(gain: Decimal, loss: Decimal) -> Decimal:
+    """Return Wilder's RSI for one session.
+
+    :param gain: smoothed gain
+    :param loss: smoothed loss
+    :return: RSI between zero and one hundred
+    """
     if loss == 0:
         return Decimal(50) if gain == 0 else Decimal(100)
     return 100 - 100 / (1 + gain / loss)
+
+
+def rsi_history(closes: Sequence[Decimal], period: int = RSI_PERIOD) -> Iterator[Decimal]:
+    """Return the RSI values starting with close number ``period + 1``.
+
+    :param closes: split-adjusted closing prices, oldest first
+    :param period: smoothing period in sessions
+    :return: iterator over RSI values in chronological order
+    """
+    return (_rsi_value(gain, loss) for gain, loss in _wilder_averages(closes, period))
+
+
+def rsi(closes: Sequence[Decimal], period: int = RSI_PERIOD) -> Decimal | None:
+    """Wilder RSI: simple mean of the first ``period`` changes, then smoothing."""
+    last = None
+    for last in _wilder_averages(closes, period):
+        pass
+    return _rsi_value(*last) if last is not None else None
 
 
 def _cluster(prices: Sequence[Decimal]) -> list[list[int]]:
@@ -811,11 +887,22 @@ def swing_lows(closes: Sequence[Decimal]) -> list[Decimal]:
     return [closes[i] for i in swing_low_indices(closes)]
 
 
-def swing_zones(lows: Sequence[Decimal]) -> tuple[SwingZone, ...]:
-    """Bundle swing lows at most ``ZONE_TOLERANCE`` apart, ascending by price."""
+def swing_highs(closes: Sequence[Decimal]) -> list[Decimal]:
+    """Closes higher than the ``SWING_WINDOW`` days before and not below the days after.
+
+    Mirror image of :func:`swing_lows`: the lows of the negated series.
+
+    :param closes: ordered closing prices, oldest first
+    :return: swing-high closes in chronological order
+    """
+    return [closes[i] for i in swing_low_indices([close.copy_negate() for close in closes])]
+
+
+def swing_zones(extremes: Sequence[Decimal]) -> tuple[SwingZone, ...]:
+    """Bundle swing lows or highs at most ``ZONE_TOLERANCE`` apart, ascending by price."""
     return tuple(
-        SwingZone(sum((lows[i] for i in group), Decimal(0)) / len(group), len(group))
-        for group in _cluster(lows)
+        SwingZone(sum((extremes[i] for i in group), Decimal(0)) / len(group), len(group))
+        for group in _cluster(extremes)
     )
 
 
@@ -837,6 +924,38 @@ def support_zones(
 def next_support(zones: Sequence[SupportZone]) -> SupportZone | None:
     """Highest zone with confluence, otherwise the nearest single-method zone."""
     ordered = sorted(zones, key=lambda zone: zone.price, reverse=True)
+    confirmed = [z for z in ordered if z.strength >= MIN_CONFLUENCE_STRENGTH]
+    if confirmed:
+        return confirmed[0]
+    return ordered[0] if ordered else None
+
+
+def resistance_zones(
+    candidates: Sequence[ResistanceCandidate], current: Decimal
+) -> tuple[ResistanceZone, ...]:
+    """Bundle the candidates above ``current`` into zones, lowest zone first.
+
+    :param candidates: resistance candidates of all methods
+    :param current: current price; candidates at or below it are dropped
+    :return: zones whose price is the mean of their candidates, ascending
+    """
+    above = [c for c in candidates if c.price > current]
+    return tuple(
+        ResistanceZone(
+            sum((above[i].price for i in group), Decimal(0)) / len(group),
+            tuple(above[i] for i in group),
+        )
+        for group in _cluster([c.price for c in above])
+    )
+
+
+def next_resistance(zones: Sequence[ResistanceZone]) -> ResistanceZone | None:
+    """Lowest zone with confluence, otherwise the nearest single-method zone.
+
+    :param zones: resistance zones above the price, in any order
+    :return: the next resistance, or None without zones
+    """
+    ordered = sorted(zones, key=lambda zone: zone.price)
     confirmed = [z for z in ordered if z.strength >= MIN_CONFLUENCE_STRENGTH]
     if confirmed:
         return confirmed[0]
@@ -869,6 +988,40 @@ def _candidates(closes, sma20, sma50, sma200, year_low, year_high):
             ))
     if year_low is not None:
         candidates.append(SupportCandidate(year_low, SupportMethod.YEAR_LOW, "52-Wochen-Tief"))
+    return candidates
+
+
+def _resistance_candidates(closes, sma20, sma50, sma200, year_low, year_high):
+    """Mirror of :func:`_candidates`; ``resistance_zones`` keeps those above the price.
+
+    :param closes: closing prices, oldest first, last value = current price
+    :param sma20: SMA20 or None
+    :param sma50: SMA50 or None
+    :param sma200: SMA200 or None
+    :param year_low: 52-week closing low or None
+    :param year_high: 52-week closing high or None
+    :return: candidates of all four methods, unfiltered
+    """
+    candidates = []
+    if len(closes) >= SWING_MIN_DAYS:
+        for zone in swing_zones(swing_highs(closes)):
+            if zone.touches >= MIN_SWING_TOUCHES:
+                candidates.append(ResistanceCandidate(
+                    zone.price, ResistanceMethod.SWING_HIGH,
+                    f"Swing-Hoch ({zone.touches} Berührungen)",
+                ))
+    for label, value in (("SMA20", sma20), ("SMA50", sma50), ("SMA200", sma200)):
+        if value is not None:
+            candidates.append(ResistanceCandidate(value, ResistanceMethod.MOVING_AVERAGE, label))
+    if year_low is not None and year_high is not None and year_high > year_low:
+        for level in FIBONACCI_LEVELS:
+            candidates.append(ResistanceCandidate(
+                year_high - (year_high - year_low) * level,
+                ResistanceMethod.FIBONACCI,
+                f"Fibonacci {_percent_label(level)}",
+            ))
+    if year_high is not None:
+        candidates.append(ResistanceCandidate(year_high, ResistanceMethod.YEAR_HIGH, "52-Wochen-Hoch"))
     return candidates
 
 
@@ -937,6 +1090,13 @@ def technical_signals(
     support_reason = None
     if support is None:
         support_reason = INSUFFICIENT_HISTORY if sma20 is None else NO_SUPPORT_BELOW
+    above = resistance_zones(
+        _resistance_candidates(closes, sma20, sma50, sma200, year_low, year_high), current
+    )
+    resistance = next_resistance(above)
+    resistance_reason = None
+    if resistance is None:
+        resistance_reason = INSUFFICIENT_HISTORY if sma20 is None else NO_RESISTANCE_ABOVE
     rsi_value = rsi(closes)
     return TechnicalSignals(
         current_price=current,
@@ -951,6 +1111,9 @@ def technical_signals(
         zones=zones,
         next_support=support,
         support_reason=support_reason,
+        resistance_zones=above,
+        next_resistance=resistance,
+        resistance_reason=resistance_reason,
         rsi=rsi_value,
         rsi_reason=None if rsi_value is not None else INSUFFICIENT_HISTORY,
         high_distance_percent=high_distance,

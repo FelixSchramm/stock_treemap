@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
-from test_dcf import base_report
+from test_dcf import base_report, investment_report
 from test_scenarios import repository
 
 import portfolio_dashboard.valuation_detail as detail
@@ -265,6 +265,49 @@ def test_content_key_ignores_version_and_time_but_not_numbers():
     a = build(doc).assumptions
     assert detail.content_key(a) == detail.content_key(replace(a, version="x"))
     assert detail.content_key(a) != detail.content_key(build(doc, wacc="9").assumptions)
+    phase = replace(a, investment_phase_reason="Rechenzentrumsausbau")
+    assert detail.content_key(a) != detail.content_key(phase)
+
+
+def phase_form(reason, checked=True):
+    values = form_values(phase_reason=reason)
+    return detail.ScenarioForm(values, date(2026, 12, 31), True, checked)
+
+
+@pytest.mark.parametrize("reason", [None, "", "   "])
+def test_investment_phase_checkbox_needs_a_reason_before_any_calculation(reason):
+    built = build(form=phase_form(reason))
+    assert built.assumptions is None
+    assert built.errors == {"phase_reason": "Bitte eine kurze Begründung angeben."}
+    long = build(form=phase_form("x" * (detail.MAX_TEXT + 1)))
+    assert long.assumptions is None and "phase_reason" in long.errors
+
+
+def test_investment_phase_reason_is_stored_only_while_the_checkbox_is_set():
+    doc = document(investment_report())
+    on = build(doc, form=phase_form(" Rechenzentrumsausbau ")).assumptions
+    assert on.investment_phase_reason == "Rechenzentrumsausbau"
+    off = build(doc, form=phase_form("Rechenzentrumsausbau", checked=False))
+    assert off.assumptions.investment_phase_reason is None
+    saved = detail.save_scenario(doc, on, NOW)
+    seed = detail.form_from_saved(saved.scenario(Scenario.BASE), saved, NOW.date())
+    assert seed.investment_phase is True
+    assert seed.text("phase_reason") == "Rechenzentrumsausbau"
+    plain = detail.save_scenario(document(), build().assumptions, NOW)
+    seed = detail.form_from_saved(plain.scenario(Scenario.BASE), plain, NOW.date())
+    assert seed.investment_phase is False and seed.text("phase_reason") == ""
+
+
+def test_investment_phase_result_shows_the_limitation_text():
+    doc = document(investment_report())
+    a = build(doc, form=phase_form("Rechenzentrumsausbau")).assumptions
+    calc = calculate_scenario(doc.effective_report_set(), a)
+    assert abs(calc.result.value_per_share - D("127.650095311423")) < D("1e-12")
+    texts = detail.limitation_texts(calc.limitations)
+    assert any(
+        t.startswith("Investitionsphase: negativer historischer Cashflow zugelassen")
+        for t in texts
+    )
 
 
 # --- manual supplements and normalizations -----------------------------------------------

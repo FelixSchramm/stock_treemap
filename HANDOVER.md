@@ -2,26 +2,25 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/epic-157
-issues: [158, 159, 160, 161, 162, 163]
+integration_branch: agents/analysis-tabs
+issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
 
 # HANDOVER
 
 ## Done
 
-- Issue #158 closed via [PR #164](https://github.com/FelixSchramm/stock_treemap/pull/164) merged into `agents/epic-157` (follow-ups: #165, #166, #167).
-- Issue #159 closed via [PR #168](https://github.com/FelixSchramm/stock_treemap/pull/168) merged into `agents/epic-157`.
-- Issue #160 closed via [PR #169](https://github.com/FelixSchramm/stock_treemap/pull/169) merged into `agents/epic-157`.
-- Issue #161 closed via [PR #170](https://github.com/FelixSchramm/stock_treemap/pull/170) merged into `agents/epic-157`.
-- Issue #162 closed via [PR #171](https://github.com/FelixSchramm/stock_treemap/pull/171) merged into `agents/epic-157`.
-
-- Issue #163: Abnahme in `docs/TECHNICALS.md` dokumentiert, gemergt über [PR #173](https://github.com/FelixSchramm/stock_treemap/pull/173). Follow-up #172 (Anzeige „None“ statt „n. v.“).
+- #154 merged via PR #263: `analysis_bundle.build_bundle`/`dumps`, `analysis_output.validate_output` (stdlib only), `skills/stock-analysis/SKILL.md` and `docs/ADHOC_ANALYSIS.md`. The review added `88b0d81`: hyphenated amounts ("40-Milliarden-Programm", "30-Prozent-Anteil") are now checked as numbers, and names like `10-K` or `52-Wochen-Hoch` stay excluded. Ruff passed and 2,463 tests passed. Follow-up: #264 (price facts from an open session bar).
 
 ## In progress
 
-- Der Schluss-PR [#174](https://github.com/FelixSchramm/stock_treemap/pull/174) (`agents/epic-157` → `main`) ist ein Entwurf und wartet auf die Freigabe durch den Besitzer.
+- None.
 
 ## Next step
 
-- Der Besitzer prüft PR #174 und gibt ihn frei. Das Relay hat für dieses Epic nichts mehr zu tun.
+- None in this run. The orchestrator picks the next issue.
+
+## Open questions
+
+- Should CI also run for PRs into `agents/analysis-tabs`? `ci.yml` only triggers on `main`, `agents/integration` and `agents/batch-1`.
+- The 390 px visual check of the Technik cards remains open (see `docs/MOBILE_ACCESSIBILITY.md`, section 11).

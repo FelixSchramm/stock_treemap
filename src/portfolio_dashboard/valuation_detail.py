@@ -391,6 +391,10 @@ LIMITATION_TEXT = {
         "kleine Änderungen von WACC oder g verschieben das Ergebnis stark."
     ),
     "negative_forecast_fcff": "Mindestens ein Prognosejahr hat einen negativen FCFF.",
+    "investment_phase_negative_history": (
+        "Investitionsphase: negativer historischer Cashflow zugelassen. EBIT ist in jedem "
+        "Historienjahr positiv; der Grund steht beim Ergebnis."
+    ),
     "scenario_range_is_model_estimate_not_confidence_interval": (
         "Die Spanne der drei Szenarien ist eine Modellspanne, kein Konfidenzintervall und keine sichere Prognose."
     ),
@@ -462,6 +466,7 @@ SCALAR_LABELS = {
     "t.dnwc": "Folgejahr: Veränderung operatives NWC (ΔNWC)",
     "rationale": "Begründung der Annahmen",
     "t.rationale": "Begründung des nachhaltigen Folgejahres",
+    "phase_reason": "Grund der Investitionsphase",
 }
 SCALAR_HELP = {
     "wacc": "Nominaler Kapitalkostensatz in Prozent, größer als 0; gilt konstant für alle Jahre. Keine Vorgabe: Es ist Ihre Annahme.",
@@ -473,8 +478,12 @@ SCALAR_HELP = {
     "t.dnwc": "ΔNWC des Folgejahres (Zunahme positiv).",
     "rationale": "Kurz: Worauf beruhen diese Annahmen? (Pflicht, wird mit dem Szenario gespeichert.)",
     "t.rationale": "Kurz: Warum ist das Folgejahr nachhaltig? (Pflicht.)",
+    "phase_reason": (
+        "Pflicht bei Investitionsphase: Warum ist der historische Cashflow negativ, etwa wegen eines "
+        "Ausbaus von Rechenzentren? Wird mit dem Szenario gespeichert und beim Ergebnis angezeigt."
+    ),
 }
-TEXT_FIELDS = ("rationale", "t.rationale")
+TEXT_FIELDS = ("rationale", "t.rationale", "phase_reason")
 FIELD_IDS = (
     *(f"y{n}.{name}" for n in range(1, YEARS + 1) for name in YEAR_FIELD_LABELS),
     "wacc",
@@ -486,6 +495,7 @@ FIELD_IDS = (
     "t.dnwc",
     "rationale",
     "t.rationale",
+    "phase_reason",
 )
 FIRST_YEAR_ERROR_KEY = "first_year_end"
 FORM_ERROR_KEY = "_form"
@@ -522,11 +532,15 @@ def field_help(field_id: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ScenarioForm:
-    """Text input of one scenario plus the first forecast year and the confirmation."""
+    """Text input of one scenario plus the first forecast year and the confirmation.
+
+    ``investment_phase`` is the owner's checkbox; its reason is the ``phase_reason`` text.
+    """
 
     values: Mapping[str, str]
     first_year_end: date
     confirmed: bool = False
+    investment_phase: bool = False
 
     def text(self, field_id: str) -> str:
         return self.values.get(field_id, "")
@@ -580,12 +594,15 @@ def form_from_saved(
         values["t.dnwc"] = money_input(a.terminal.change_operating_nwc)
         values["t.rationale"] = a.terminal.rationale
     values["rationale"] = a.rationale
+    if a.investment_phase_reason is not None:
+        values["phase_reason"] = a.investment_phase_reason
     if a.years:
         first_end = a.years[0].period.end
     return ScenarioForm(
         {k: v for k, v in values.items() if v != ""},
         first_end,
         a.confirmed_at is not None and a.inputs == document.inputs,
+        a.investment_phase_reason is not None,
     )
 
 
@@ -788,10 +805,15 @@ def build_assumptions(
     t_dnwc = _read(form, "t.dnwc", parse_money, errors)
     rationale = form.text("rationale").strip()
     terminal_rationale = form.text("t.rationale").strip()
+    # The reason only counts (and is only required) while the checkbox is set.
+    phase_reason = form.text("phase_reason").strip() if form.investment_phase else None
     for field_id, text in (
         ("rationale", rationale),
         ("t.rationale", terminal_rationale),
+        ("phase_reason", phase_reason),
     ):
+        if text is None:
+            continue
         if not text:
             errors[field_id] = "Bitte eine kurze Begründung angeben."
         elif len(text) > MAX_TEXT:
@@ -852,6 +874,7 @@ def build_assumptions(
             rationale,
             now if confirmed else None,
             APP_CONFIRMATION if confirmed else None,
+            phase_reason,
         )
     except (ValueError, TypeError, DecimalException):
         return Built(None, {FORM_ERROR_KEY: GENERIC_ERROR}, help_)
@@ -870,6 +893,7 @@ def content_key(assumptions: ScenarioAssumptions) -> tuple:
         assumptions.safety_margin,
         assumptions.rationale,
         assumptions.confirmed_at is not None,
+        assumptions.investment_phase_reason,
     )
 
 

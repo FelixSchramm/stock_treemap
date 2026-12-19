@@ -1,4 +1,4 @@
-"""Protected persistence of raw fundamentals retrievals (M8-05, #74).
+"""Protected persistence of raw fundamentals retrievals (M8-05, #74 and #215).
 
 The cache holds the provider's raw ``ProviderStatements`` per verified security,
 never normalized results: normalization is deterministic and is repeated on every
@@ -6,6 +6,7 @@ load, so a changed rule can never leave a stale interpretation behind. A record
 keeps the last successful retrieval and, separately, the last failed attempt.
 The two are never merged: a failed or partial retrieval does not touch the stored
 statements, and statements of different retrievals are never combined.
+SEC responses use their own keys and retain the latest attempt for the UTC day.
 
 Storage reuses the private SQLite foundation (``private_store``): the owner or
 loopback guard runs before every transaction, demo data lives in a throwaway
@@ -26,6 +27,7 @@ from decimal import Decimal, InvalidOperation
 from numbers import Integral, Real
 from typing import Protocol
 
+from portfolio_dashboard.edgar import EdgarFetch
 from portfolio_dashboard.fundamentals_normalization import (
     INFO_KEYS,
     ProviderStatements,
@@ -104,6 +106,20 @@ class CacheRecord:
             raise TypeError("attempt must be FailedAttempt")
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class StoredEdgarFetch:
+    """The latest daily SEC attempt and the delivery time of its content."""
+
+    fetch: EdgarFetch
+    checked_at: datetime
+
+    def __post_init__(self) -> None:
+        """Validate both clocks before accepting a cache record."""
+        _aware(self.checked_at)
+        if self.checked_at < self.fetch.retrieved_at:
+            raise ValueError("check time cannot precede delivery")
+
+
 class FundamentalsStore(Protocol):
     """What the loader needs; the private SQLite store and the demo store fit."""
 
@@ -114,6 +130,10 @@ class FundamentalsStore(Protocol):
     def save_success(self, key: str, success: StoredFetch) -> None: ...
 
     def save_failure(self, key: str, attempt: FailedAttempt) -> None: ...
+
+    def get_edgar(self, key: str) -> StoredEdgarFetch | None: ...
+
+    def save_edgar(self, key: str, record: StoredEdgarFetch) -> None: ...
 
 
 def _aware(value: object) -> None:
@@ -332,6 +352,42 @@ def _pair(entry: object) -> list:
     return entry
 
 
+def _encode_edgar(record: StoredEdgarFetch) -> str:
+    """Encode the raw SEC response under its own cache key."""
+    fetch = record.fetch
+    return json.dumps(
+        {
+            "codec": CODEC_VERSION,
+            "checked_at": record.checked_at.isoformat(),
+            "retrieved_at": fetch.retrieved_at.isoformat(),
+            "cik": fetch.cik,
+            "facts": fetch.facts,
+            "status": fetch.status,
+        },
+        allow_nan=False,
+        sort_keys=True,
+    )
+
+
+def _decode_edgar(payload: str) -> StoredEdgarFetch:
+    """Validate metadata anew when reading a daily SEC cache record."""
+    try:
+        data = _object(
+            json.loads(
+                payload, object_pairs_hook=_pairs, parse_constant=_reject_constant
+            ),
+            "codec checked_at retrieved_at cik facts status",
+        )
+        if type(data["codec"]) is not int or data["codec"] != CODEC_VERSION:
+            raise ValueError("unsupported codec")
+        fetch = EdgarFetch(
+            _moment(data["retrieved_at"]), data["cik"], data["facts"], data["status"]
+        )
+        return StoredEdgarFetch(fetch, _moment(data["checked_at"]))
+    except (TypeError, ValueError, RecursionError):
+        raise PrivateStorageError("data") from None
+
+
 # --- SQLite store ---------------------------------------------------------------
 
 
@@ -346,15 +402,23 @@ class PrivateFundamentalsStore:
         self._database.require_real_access()
 
     def get(self, key: str) -> CacheRecord | None:
+        payload = self._get_payload(key)
+        return None if payload is None else decode_record(payload)
+
+    def _get_payload(self, key: str) -> str | None:
+        """Read one opaque key inside a protected transaction."""
         with self._database.transaction() as connection:
             row = connection.execute(
                 "SELECT payload FROM fundamentals_cache WHERE fetch_key = ?", (key,)
             ).fetchone()
-        return None if row is None else decode_record(row[0])
+        return None if row is None else row[0]
 
     def save_success(self, key: str, success: StoredFetch) -> None:
         # A success replaces the record: the failed attempt it recovered from ends.
-        payload = encode_record(CacheRecord(success, None))
+        self._save_payload(key, encode_record(CacheRecord(success, None)))
+
+    def _save_payload(self, key: str, payload: str) -> None:
+        """Replace one cache record atomically."""
         with self._database.transaction() as connection:
             connection.execute(
                 "INSERT OR REPLACE INTO fundamentals_cache (fetch_key, payload) "
@@ -375,12 +439,22 @@ class PrivateFundamentalsStore:
                 (key, encode_record(CacheRecord(kept, attempt))),
             )
 
+    def get_edgar(self, key: str) -> StoredEdgarFetch | None:
+        """Read a daily SEC response from the protected cache."""
+        payload = self._get_payload(key)
+        return None if payload is None else _decode_edgar(payload)
+
+    def save_edgar(self, key: str, record: StoredEdgarFetch) -> None:
+        """Replace the daily SEC response without touching yfinance's record."""
+        self._save_payload(key, _encode_edgar(record))
+
 
 class MemoryFundamentalsStore:
     """Process-local store for the synthetic demo; it never touches the disk."""
 
     def __init__(self) -> None:
         self._records: dict[str, CacheRecord] = {}
+        self._edgar: dict[str, StoredEdgarFetch] = {}
 
     def require_access(self) -> None:
         return None
@@ -394,3 +468,11 @@ class MemoryFundamentalsStore:
     def save_failure(self, key: str, attempt: FailedAttempt) -> None:
         kept = self._records.get(key, CacheRecord()).success
         self._records[key] = CacheRecord(kept, attempt)
+
+    def get_edgar(self, key: str) -> StoredEdgarFetch | None:
+        """Read the SEC response from memory."""
+        return self._edgar.get(key)
+
+    def save_edgar(self, key: str, record: StoredEdgarFetch) -> None:
+        """Keep one SEC response per key."""
+        self._edgar[key] = record

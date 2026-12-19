@@ -245,3 +245,19 @@ def test_local_private_path_is_explicit_without_loading_it():
     assert config.private_data_dir == "/synthetic-private-runtime"
     assert config.source.credentials_file == values["PORTFOLIO_SHEETS_CREDENTIALS_FILE"]
     assert not config.login.enabled
+
+
+def test_sec_user_agent_is_optional_hidden_and_dropped_in_demo():
+    agent = "Synthetic Agent synthetic@example.invalid"
+    config = load_config(
+        production_settings() | {"SEC_USER_AGENT": f" {agent} "}, auth_settings=production_auth()
+    )
+    assert config.sec_user_agent == agent
+    assert agent not in repr(config)
+    assert load_config(local_settings() | {"SEC_USER_AGENT": agent}).sec_user_agent == agent
+    assert load_config(local_settings()).sec_user_agent is None
+    assert load_config({"SEC_USER_AGENT": agent}).sec_user_agent is None
+    with pytest.raises(ConfigurationError) as caught:
+        load_config(local_settings() | {"SEC_USER_AGENT": "<NAME_AND_EMAIL>"})
+    assert "SEC_USER_AGENT" in str(caught.value)
+    assert "NAME_AND_EMAIL" not in str(caught.value)

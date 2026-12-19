@@ -18,6 +18,7 @@ Reine Fachlogik nach dem Muster von `price_periods.py`: kein Zugriff auf Provide
 | --- | --- |
 | `insufficient_history` | Zu wenige Handelstage für die Kennzahl |
 | `no_support_below` | Kein Kandidat liegt unter dem Kurs (z. B. neues Allzeittief) |
+| `no_resistance_above` | Kein Kandidat liegt über dem Kurs (z. B. neues Allzeithoch) |
 | `history_unavailable` | Keine Kurshistorie |
 | Grund der Kursperiode | z. B. `unverified_instrument`, `quote_unavailable`, `sheet_fallback`, `inactive` |
 
@@ -37,6 +38,23 @@ Es zählen nur Werte **unterhalb** des aktuellen Kurses.
 Die strenge Bedingung auf der linken Seite des Swing-Fensters verhindert, dass eine flache Strecke mehrfach als Tief zählt.
 
 **Konfluenz:** Alle Kandidaten unter dem Kurs werden aufsteigend sortiert und mit 1,5 % Toleranz zum niedrigsten Wert der Zone gebündelt. Der Zonenpreis ist der Mittelwert der Kandidaten. Die **Stärke** ist die Anzahl verschiedener Methoden in der Zone (1 bis 4); SMA20, SMA50 und SMA200 zählen zusammen als eine Methode. Die **nächste Unterstützung** ist die höchste Zone mit Stärke von mindestens 2 (`MIN_CONFLUENCE_STRENGTH`). Gibt es keine, gilt die nächstgelegene Zone mit Stärke 1. Der **Abstand** ist `(Zonenpreis / Kurs − 1) × 100` und damit negativ.
+
+## Widerstände (#186)
+
+Das Gegenstück zu den Unterstützungen: Es zählen nur Werte **oberhalb** des aktuellen Kurses, dieselben Konstanten (`SWING_WINDOW`, `MIN_SWING_TOUCHES`, `ZONE_TOLERANCE`, `MIN_CONFLUENCE_STRENGTH`) und keine eigenen Schwellen.
+
+| Methode | Regel | Mindestdaten |
+| --- | --- | --- |
+| Swing-Hochs | Ein Schlusskurs liegt über den 5 Handelstagen davor und nicht unter den 5 Handelstagen danach (`swing_highs`, die Swing-Tiefs der negierten Reihe). Hochs innerhalb von 1,5 % bilden eine Zone, ab 2 Berührungen. | 60 Handelstage |
+| Gleitende Durchschnitte | SMA20, SMA50, SMA200, soweit über dem Kurs | 20 / 50 / 200 Handelstage |
+| Fibonacci-Retracements | dieselben Marken wie bei den Unterstützungen, soweit über dem Kurs | 200 Handelstage |
+| 52-Wochen-Hoch | Höchster Schlusskurs der letzten 252 Handelstage | 200 Handelstage |
+
+**Konfluenz** wie bei den Unterstützungen, aber aufsteigend: `resistance_zones` bündelt die Kandidaten über dem Kurs, der Zonenpreis ist der Mittelwert, die Stärke die Zahl verschiedener Methoden. Der **nächste Widerstand** (`next_resistance`) ist die niedrigste Zone mit Stärke von mindestens 2, sonst die nächstgelegene Zone mit Stärke 1. Der **Abstand** (`resistance_distance_percent`) ist `(Zonenpreis / Kurs − 1) × 100` und damit positiv.
+
+`TechnicalSignals` trägt `resistance_zones` (nächste zuerst), `next_resistance` und `resistance_reason` (`no_resistance_above`, `insufficient_history`) mit Standardwerten; bestehende Aufrufer und die Depot- und Watchlist-Spalten bleiben unverändert. Liegt der Kurs auf dem höchsten Schluss der Historie, gibt es keinen Kandidaten darüber, und die Signalkarte zeigt „n. v. – kein Widerstand über dem Kurs“.
+
+Tests: `test_resistance_zones_bundle_candidates_above_the_price`, `test_current_close_at_the_high_has_no_resistance` und die Spiegeltests in `tests/test_technicals.py`.
 
 ## Trend
 
@@ -70,10 +88,10 @@ Für die Steigung der SMA200 braucht es 220 Handelstage. Bei 200 bis 219 Handels
 
 ## Abstand zum 52-Wochen-Schlusshoch (#160)
 
-- **Gemeinsame Regel für Analyse, Depot und Watchlist:** Die Fachfunktion `high_52w_distance` in `technicals.py` bewertet den Abstand des letzten abgeschlossenen regulären Schlusskurses zum höchsten splitbereinigten Tagesschlusskurs der zurückliegenden **52 Kalenderwochen** in Handelswährung (`YAHOO_SPLIT_ADJUSTED_PRICE`, ohne Dividenden, FX oder zusätzliche Provider-Abrufe).
+- **Gemeinsame Regel für Technik, Depot und Watchlist:** Die Fachfunktion `high_52w_distance` in `technicals.py` bewertet den Abstand des letzten abgeschlossenen regulären Schlusskurses zum höchsten splitbereinigten Tagesschlusskurs der zurückliegenden **52 Kalenderwochen** in Handelswährung (`YAHOO_SPLIT_ADJUSTED_PRICE`, ohne Dividenden, FX oder zusätzliche Provider-Abrufe).
 - **Stichtag und Fenstergrenzen:** Stichtag (`as_of_date`) ist die letzte abgeschlossene reguläre Handelssitzung des Börsenkalenders. Eine laufende Sitzung und Intraday-Spitzen (einschließlich Tageshoch/`High`) gehen nicht ein; eine Historie, die vor Handelsschluss des Stichtags abgerufen wurde, ergibt `stale_history`. Das Auswertungsfenster umfasst alle erwarteten regulären Handelssitzungen im inklusiven Kalenderzeitraum `[Stichtag − 52 Wochen, Stichtag]` (364 Kalendertage zurück einschließlich des Starttags; ein Hoch genau einen Kalendertag vor `Stichtag − 52 Wochen` zählt nicht mehr).
 - **Formel:** `100 × (Schlusskurs / höchster Schlusskurs − 1)`. Ein Hoch von 100 und ein aktueller Schlusskurs von 96 ergeben `−4 %`; ein neues oder eingestelltes Schlusshoch ergibt `0 %`. Bei gleichem Höchstkurs wird das früheste Datum im Fenster genannt.
-- **Abdeckung am Beginn und Datenlücken:** Für einen vollen 52-Wochen-Wert muss die Historie mindestens bis zur ersten erwarteten regulären Handelssitzung im 52-Wochen-Fenster zurückreichen (`earliest <= first_expected`). Reicht die Historie nicht so weit zurück, ist das 52-Wochen-Ergebnis `n. v.` (`insufficient_history`) und gelangt in Depot und Watchlist nicht als voller 52-Wochen-Wert in die Sortierung (die Details nennen das tatsächliche Startdatum; **Analyse** weist eine lückenfreie kürzere Historie ausdrücklich mit ihrem tatsächlichen Startdatum „seit TT.MM.JJJJ“ statt „52 Wochen“ aus). Fehlt der Schlusskurs des Stichtags (`missing_current_close`), fehlt eine andere erwartete reguläre Sitzung innerhalb des 52-Wochen-Fensters (`unexpected_gap`; Wochenenden und Börsenfeiertage zählen nicht als Lücke) oder liegt ein ungültiger/doppelter Schlusskurs vor (`invalid_history`), wird in allen drei Ansichten `n. v.` mit Grund ausgewiesen.
+- **Abdeckung am Beginn und Datenlücken:** Für einen vollen 52-Wochen-Wert muss die Historie mindestens bis zur ersten erwarteten regulären Handelssitzung im 52-Wochen-Fenster zurückreichen (`earliest <= first_expected`). Reicht die Historie nicht so weit zurück, ist das 52-Wochen-Ergebnis `n. v.` (`insufficient_history`) und gelangt in Depot und Watchlist nicht als voller 52-Wochen-Wert in die Sortierung (die Details nennen das tatsächliche Startdatum; die Signalkarte unter **Technik** weist eine lückenfreie kürzere Historie ausdrücklich mit ihrem tatsächlichen Startdatum „seit TT.MM.JJJJ“ statt „52 Wochen“ aus). Fehlt der Schlusskurs des Stichtags (`missing_current_close`), fehlt eine andere erwartete reguläre Sitzung innerhalb des 52-Wochen-Fensters (`unexpected_gap`; Wochenenden und Börsenfeiertage zählen nicht als Lücke) oder liegt ein ungültiger/doppelter Schlusskurs vor (`invalid_history`), wird in allen drei Ansichten `n. v.` mit Grund ausgewiesen.
 - **Sortierbare Spalte in Depot und Watchlist:** Depot (weiterverwendete Spalte `Abstand 52W-Hoch (%)`) und Watchlist zeigen die numerisch sortierbare Prozent-Spalte (Spaltenkopf und Auswahl `Sortierung`); fehlende Werte und zu kurze Historien (`n. v.`) stehen stets am Ende.
 - **Abgrenzung zu #147 (Trend und Unterstützungen):** Die bestehenden Trend- und Unterstützungsregeln aus #147 (`technical_signals`: Stabilisierung, 52-Wochen-Tief und Fibonacci-Retracements über die letzten bis zu 252 Handelsbeobachtungen ab 200 Tagen inklusive aktuellem Kurs) bleiben von der Umstellung der Anzeigekennzahl `Abstand 52W-Hoch (%)` gesondert unberührt.
 
@@ -114,6 +132,15 @@ Die Spalten stehen direkt hinter `Heute (%)`:
 - Zeitraumwahl und Kursentwicklungs-Schalter der Treemap verändern die neuen Spalten nicht.
 - Die Werte liegen im `DashboardBundle` (`technical_signals`, in derselben Reihenfolge wie `valuation.groups`) und werden mit dem Bundle atomar ausgetauscht.
 
+## Signalkarte in Technik › Signale (#184)
+
+Der erste Bereich von Technik zeigt dieselben Kennzahlen für die gewählte Aktie des geladenen Snapshots. `exploration/technical_card.py` wandelt die Schlusskurse des Snapshots über `str` in `Decimal` und ruft `technical_signals` auf; SMA200-Status, Momentum 12–1, 52-Wochen-Hoch und Boden-Kandidat laufen wie in `refresh._listing_period_results` über eine `PriceHistory` und den Börsenkalender (`local_source.venue_calendar`). „Jetzt“ ist `retrieved_at` des Snapshots, nie die Uhr. Die `PriceHistory` baut `summary.bundle_history`, dieselbe Funktion wie bei der Kachel „Abstand zum Hoch“, damit beide denselben Wert zeigen. Gleiche Schlussreihe ergibt damit dieselben Zahlen wie in Depot und Watchlist. `technicals.py` und deren Spalten bleiben unverändert.
+
+- Ohne Sitzungskalender der Börse (`calendar_incomplete`) sind SMA200-Status, Momentum 12–1, Boden-Kandidat und 52-Wochen-Hoch „n. v.“; die übrigen Felder bleiben sichtbar. Weicht die Zeitzone des Anbieters von der der Börse ab, sind dieselben vier Felder „n. v.“ (`exchange_timezone_mismatch`).
+- Das Kreuzungssignal braucht die SMA200: unter 200 Schlusskursen steht „n. v. (zu kurze Kurshistorie)“, sonst „keines“, wenn in den letzten 20 Handelstagen nichts kreuzte.
+- Fehlende oder nicht endliche Schlusskurse werden verworfen und nie als Preis behandelt.
+- Tests: `tests/test_technical_card.py` (Handrechnung 1…250, Gleichheit mit `technical_signals`, kurze Historie, fehlender Kalender) und `test_technik_opens_with_the_signal_card_offline` in `tests/test_exploration.py`.
+
 ## Demo
 
 Die Demo zeigt feste, erfundene Werte (`demo.demo_technical_signals` und `demo.demo_watchlist_entries`): Demo-Aktie A im Aufwärtstrend, über dem SMA200 mit positivem Kursmomentum 12–1 und verfehltem Drawdown-Kriterium beim experimentellen Boden-Kandidaten; Demo-Fonds B in Stabilisierung mit Death Cross, unter dem SMA200, negativem Kursmomentum 12–1 und dem Hinweis „Möglicher Boden · experimentell“ in den Positionsdetails. In der Demo-Watchlist sind für SMA200 auch „Auf SMA200“ und „n. v.“, für Kursmomentum 12–1 positive, negative, Nullwerte und „n. v.“ sowie für „Abstand 52W-Hoch (%)“ ein neues Schlusshoch (`0,00 %`), negative Abstände und „n. v.“ bei zu kurzer Historie bzw. fehlender Zuordnung sichtbar.
@@ -128,13 +155,13 @@ Geprüfter Commit: `e5433c7` auf `agents/epic-157` (15.12.2026). Er enthält den
   - Positionsübersicht: sortierbare technische Spalten, Kursmomentum 12–1 und Abstand 52W-Hoch.
   - Positionsdetails: „Möglicher Boden · experimentell“ bei Demo-Fonds B, Kriterienstatus 2/3 bei Demo-Aktie A.
   - Watchlist: SMA200-Status inklusive „Auf SMA200“ und „n. v.“, Kursmomentum positiv, negativ, 0,00 % und „n. v.“, 52W-Hoch inklusive 0,00 % und kurzer Historie.
-  - Innerer Wert: 2×2-Matrix aus DCF-Sicherheitsabschlag und SMA200 mit vier zugeordneten und vier nicht zugeordneten Titeln (mit Grund). ETFs sind ausgeschlossen.
+  - Fundamental › Innerer Wert: 2×2-Matrix aus DCF-Sicherheitsabschlag und SMA200 mit vier zugeordneten und vier nicht zugeordneten Titeln (mit Grund). ETFs sind ausgeschlossen.
   - Bei 390 px umbrechen Tabellen und Details ohne Hover. Breite Tabellen scrollen horizontal.
-- **Gleiche Werte über die Ansichten:** Demo-Aktie A steht in Depot, Treemap und Innerer Wert jeweils „Über SMA200“. Demo-Aktie NYSE zeigt in Watchlist und Innerer Wert jeweils „n. v. (zu kurze Kurshistorie)“. Automatisch abgedeckt durch `test_depot_and_watchlist_match_for_same_listing_and_as_of_date` (#159), `test_three_views_agree_on_same_listing_and_as_of_date` (#160) und `test_ac2_shared_daily_sma200_maps_above_at_below_and_missing` (#161).
+- **Gleiche Werte über die Ansichten:** Demo-Aktie A steht in Depot, Treemap und Fundamental › Innerer Wert jeweils „Über SMA200“. Demo-Aktie NYSE zeigt in Watchlist und Fundamental › Innerer Wert jeweils „n. v. (zu kurze Kurshistorie)“. Automatisch abgedeckt durch `test_depot_and_watchlist_match_for_same_listing_and_as_of_date` (#159), `test_three_views_agree_on_same_listing_and_as_of_date` (#160) und `test_ac2_shared_daily_sma200_maps_above_at_below_and_missing` (#161).
 - **Kurze Historien und fehlende DCF-Daten:** abgedeckt durch die Tests zu `insufficient_history` und `test_no_document_means_assumptions_missing_even_with_current_fundamentals`. Sichtbar in der Demo als „Annahmen fehlen“, „Modell nicht unterstützt“ und „Zuordnung fehlt“.
 - **Grenze des Boden-Kandidaten:** Ein Rückgang um mindestens 20 % wird vor der Rundung geprüft. Hoch 100 und Schluss 80 erfüllen die Bedingung, 80,01 nicht (`test_drawdown_threshold_is_evaluated_before_rounding`, `test_each_condition_missed_individually_and_equal_lows_tie`).
 - **Offener Befund, kein Blocker:** Streamlit 1.66 zeigt leere Zellen in `st.dataframe` als graues „None“ statt „n. v.“, weil `na_rep` des Stylers dort nicht greift. Das betrifft Watchlist (Kursmomentum, 52W-Hoch) und Depot („Seit Kauf“, bestand schon auf `main`). Der Wert bleibt erkennbar und erscheint nie als 0,00 %. Der Befund ist als #172 nachverfolgt.
 
 ## Nicht im Umfang
 
-Pivot-Punkte und Volumenprofil (brauchen Hoch, Tief und Volumen in `HistoryPoint`), Widerstände oberhalb des Kurses, weitere nicht vereinbarte technische Spalten in der Watchlist, technische Spalten auf der Indizes-Seite, Marken im Kurschart, Alarme sowie Kauf- oder Verkaufsempfehlungen.
+Pivot-Punkte und Volumenprofil (brauchen Hoch, Tief und Volumen in `HistoryPoint`), Widerstände oberhalb des Kurses, weitere nicht vereinbarte technische Spalten in der Watchlist, technische Spalten im Indexdetail von Märkte, Marken im Kurschart, Alarme sowie Kauf- oder Verkaufsempfehlungen.

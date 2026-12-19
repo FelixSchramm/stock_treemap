@@ -94,7 +94,9 @@ prüft der Rechner aus #77 (siehe [DCF_CALCULATION.md](DCF_CALCULATION.md)).
 Klasse, Emittent, Berichtsfassung und Eingabeversion. `ScenarioAssumptions`
 enthält einen Plan aus fünf `ForecastYear`-Komponentensätzen, `TerminalPlan`,
 explizite WACC-/g-/ROIC-Annahmen und optionale Sicherheitsmarge, jeweils in
-Berichtswährungs-Haupteinheiten. Fehlende Eingaben bekommen keine Defaults.
+Berichtswährungs-Haupteinheiten, sowie optional den Grund einer Investitionsphase
+(`investment_phase_reason`, `None` = aus, sonst nichtleerer Text; Wirkung siehe
+[DCF_CALCULATION.md](DCF_CALCULATION.md)). Fehlende Eingaben bekommen keine Defaults.
 `issues_for(report_set)` prüft die genaue Bindung und übernimmt Eingabegründe;
 neue Berichte oder manuelle Eingabeversionen erfordern eine neue Bestätigung.
 Die drei `Scenario`-Labels ersetzen weder Bestätigung noch Rechnung.

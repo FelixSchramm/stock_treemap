@@ -1,4 +1,4 @@
-"""Protected, sparing fundamentals loading with a separate cache (M8-05, #74).
+"""Protected fundamentals loading and cache selection (M8-05, #74 and #215).
 
 ``FundamentalsLoader.load(instruments, refresh=...)`` is the one entry point for
 the portfolio and the Watchlist. It is called on use only: there is no scheduler
@@ -13,18 +13,20 @@ or background service. The loader
   security, source and scope, so portfolio and Watchlist share one retrieval;
 - keeps the raw retrieval in the protected cache and repeats the deterministic
   normalization on every load;
-- retrieves a security at most once per retrieval window (24 h by default) and at
+- retrieves yfinance statements at most once per window (24 h by default) and at
   most ``max_fetches_per_load`` securities per call, with pauses, capped
   exponential backoff and no retry after a restriction. A manual refresh skips only
   the window, never backoff, a minimum interval or the batch limit;
-- never combines retrievals: a failed or partial retrieval keeps the last complete
-  one, flagged, and an empty cache shows no data instead of an invented state;
+- keeps the last complete yfinance retrieval when another one fails and flags it;
+- selects EDGAR for verified US listings, with a separate UTC-day cache. yfinance
+  supplies comparison values or the entire report set when EDGAR fails;
 - separates the *age of the last retrieval* from the *age of the business reports*:
   a new retrieval of old reports does not make them recent (``issues_at`` and
   ``latest_period_end`` judge the reports).
 """
 
 import importlib.metadata
+import json
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -34,9 +36,30 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from portfolio_dashboard.config import AppConfig, CacheTTLs
+from portfolio_dashboard.edgar import (
+    CURRENCY as EDGAR_CURRENCY,
+)
+from portfolio_dashboard.edgar import (
+    NOTE_FILED_AFTER_RETRIEVAL,
+    EdgarClient,
+    EdgarFetch,
+    EdgarFundamentals,
+    SourceMismatch,
+    normalize_company_facts,
+    reconcile_sources,
+)
+from portfolio_dashboard.edgar import (
+    PROVIDER as EDGAR_PROVIDER,
+)
 from portfolio_dashboard.fundamentals import (
+    EvidenceKind,
+    FieldProvenance,
     FlowPeriod,
+    FundamentalField,
+    FundamentalObservation,
     FundamentalReportSet,
+    FundamentalSource,
+    InstantPeriod,
     QualityIssue,
     VerifiedFundamentalIdentity,
 )
@@ -46,6 +69,7 @@ from portfolio_dashboard.fundamentals_cache import (
     FailedAttempt,
     FundamentalsStore,
     PrivateFundamentalsStore,
+    StoredEdgarFetch,
     StoredFetch,
     store_key,
 )
@@ -57,11 +81,16 @@ from portfolio_dashboard.fundamentals_config import (
 )
 from portfolio_dashboard.fundamentals_normalization import (
     FAILURE_ACCESS_RESTRICTED,
+    FAILURE_UNEXPECTED_SCHEMA,
+    NOT_SUPPLIED,
     NormalizedFundamentals,
     ProviderStatements,
+    Suggestion,
+    _fiscal_year_end_matches,
     build_report_set,
     normalize_statements,
 )
+from portfolio_dashboard.local_source import US_VENUE_HOURS
 from portfolio_dashboard.models import Instrument, ValueStatus
 
 if TYPE_CHECKING:
@@ -79,6 +108,9 @@ NOTE_DEFERRED = "deferred_batch_limit"
 NOTE_PROVIDER_BACKOFF = "provider_backoff"
 NOTE_REPORT_SET_REJECTED = "report_set_rejected"
 NOTE_UNCHANGED = "content_unchanged"
+EDGAR_NO_DATED_SHARES = "edgar_no_dated_shares"
+EDGAR_CURRENCY_MISMATCH = "edgar_currency_mismatch"
+EDGAR_FISCAL_YEAR_END_MISMATCH = "edgar_fiscal_year_end_mismatch"
 _STALE_NOTES = frozenset(
     {NOTE_WINDOW_EXPIRED, NOTE_REFRESH_FAILED, NOTE_PACKAGE_CHANGED}
 )
@@ -182,6 +214,9 @@ class FundamentalsEntry:
     notes: tuple[str, ...] = ()
     retry_after: datetime | None = None
     package_version: str | None = None
+    edgar_status: str | None = None
+    source_mismatches: tuple[SourceMismatch, ...] = ()
+    control_status: FundamentalsStatus | None = None
 
     @property
     def stale(self) -> bool:
@@ -244,6 +279,7 @@ class FundamentalsLoader:
         sleep: Callable[[float], None] = time.sleep,
         package_version: str | None = None,
         gate: FetchGate | None = None,
+        edgar: EdgarClient | None = None,
     ) -> None:
         self._subjects = subjects
         self._provider = provider
@@ -253,6 +289,7 @@ class FundamentalsLoader:
         self._sleep = sleep
         self._package_version = package_version or installed_package_version()
         self._gate = DEFAULT_GATE if gate is None else gate
+        self._edgar = edgar
 
     # --- public ---------------------------------------------------------------
 
@@ -296,6 +333,7 @@ class FundamentalsLoader:
             calls += called
         now = self._clock()
         entries = {}
+        edgar_calls = 0
         for item, subject in subject_of.items():
             if subject is None:
                 entries[item] = FundamentalsEntry(FundamentalsStatus.UNMAPPED)
@@ -306,10 +344,29 @@ class FundamentalsLoader:
                     notes=tuple(i.code for i in subject.identity.issues),
                 )
             else:
-                entries[item] = self._entry(
+                entry = self._entry(
                     subject, records[subject.fetch_key], now, notes[subject.fetch_key]
                 )
-        return FundamentalsBundle(entries, now, calls)
+                listing = subject.identity.listing.instrument
+                mapping = listing.provider_mapping
+                if (
+                    self._edgar is not None
+                    and listing.trading_venue in US_VENUE_HOURS
+                    and mapping
+                ):
+                    stored, called = self._retrieve_edgar(
+                        subject,
+                        mapping.symbol.upper(),
+                        edgar_calls < self._policy.max_fetches_per_load,
+                    )
+                    edgar_calls += called
+                    entry = (
+                        self._edgar_entry(subject, stored, entry)
+                        if stored is not None
+                        else replace(entry, edgar_status=NOTE_DEFERRED)
+                    )
+                entries[item] = entry
+        return FundamentalsBundle(entries, self._clock(), calls)
 
     # --- decisions ------------------------------------------------------------
 
@@ -407,6 +464,46 @@ class FundamentalsLoader:
         if wait > 0:
             self._sleep(wait)
 
+    def _retrieve_edgar(
+        self, subject: FundamentalSubject, ticker: str, allow_fetch: bool
+    ) -> tuple[StoredEdgarFetch | None, int]:
+        """Return the response for this UTC day, including failures."""
+        source = FundamentalSource(EDGAR_PROVIDER, ticker)
+        key = store_key(replace(subject.identity, source=source).data_key)
+        with self._gate.lock:
+            self._store.require_access()
+            prior = self._store.get_edgar(key)
+            day = self._clock().astimezone(UTC).date()
+            if prior is not None and prior.checked_at.astimezone(UTC).date() == day:
+                return prior, 0
+            if not allow_fetch:
+                return None, 0
+            self._store.require_access()
+            fetch = self._edgar.fetch(ticker)
+            checked_at = self._clock()
+            try:
+                if (
+                    prior is not None
+                    and fetch.status is None
+                    and prior.fetch.status is None
+                    and fetch.cik == prior.fetch.cik
+                    and json.dumps(fetch.facts, sort_keys=True)
+                    == json.dumps(prior.fetch.facts, sort_keys=True)
+                    and NOTE_FILED_AFTER_RETRIEVAL
+                    not in self._normalize_edgar(subject, prior.fetch).notes
+                ):
+                    fetch = prior.fetch
+                stored = StoredEdgarFetch(fetch, checked_at)
+                self._store.save_edgar(key, stored)
+            except (ValueError, RecursionError):
+                # JSON can decode non-finite numbers that the protected codec rejects.
+                stored = StoredEdgarFetch(
+                    EdgarFetch(fetch.retrieved_at, status=FAILURE_UNEXPECTED_SCHEMA),
+                    checked_at,
+                )
+                self._store.save_edgar(key, stored)
+            return stored, 1
+
     def _failure_codes(
         self, subject: FundamentalSubject, statements: ProviderStatements
     ) -> tuple[str, ...]:
@@ -451,6 +548,65 @@ class FundamentalsLoader:
         return StoredFetch(statements, self._package_version, done)
 
     # --- result ---------------------------------------------------------------
+
+    @staticmethod
+    def _normalize_edgar(
+        subject: FundamentalSubject, fetch: EdgarFetch
+    ) -> EdgarFundamentals:
+        """Select EDGAR periods for the verified issuer and consolidation scope."""
+        identity = subject.identity
+        return normalize_company_facts(
+            fetch,
+            issuer_id=identity.issuer_id,
+            consolidation_scope=identity.consolidation_scope,
+            for_valuation=True,
+        )
+
+    def _edgar_entry(
+        self,
+        subject: FundamentalSubject,
+        stored: StoredEdgarFetch,
+        control: FundamentalsEntry,
+    ) -> FundamentalsEntry:
+        """Select a complete source for the report set and keep yfinance as a control."""
+        edgar = self._normalize_edgar(subject, stored.fetch)
+        if edgar.status is not None:
+            return replace(control, edgar_status=edgar.status)
+        if subject.expectation.reporting_currency != EDGAR_CURRENCY:
+            return replace(control, edgar_status=EDGAR_CURRENCY_MISMATCH)
+        latest = edgar.observations[0].period
+        if not _fiscal_year_end_matches(latest.end, subject.expectation):
+            return replace(control, edgar_status=EDGAR_FISCAL_YEAR_END_MISMATCH)
+        shares = next(
+            o
+            for o in edgar.observations
+            if o.field is FundamentalField.OUTSTANDING_SHARES
+        )
+        if shares.status is not ValueStatus.AVAILABLE:
+            return replace(control, edgar_status=EDGAR_NO_DATED_SHARES)
+
+        normalized = _edgar_basis(subject, edgar, latest.end, shares)
+        report_set = build_report_set(
+            normalized,
+            subject.capital_structure(shares.period.as_of),
+            f"{edgar.report.report_set_id}/{edgar.retrieved_at.isoformat()}/{subject.owner_digest()}",
+            subject.confirmations,
+            report_source=shares.provenance.source,
+        )
+        return FundamentalsEntry(
+            FundamentalsStatus.CURRENT,
+            identity=subject.identity,
+            normalized=normalized,
+            report_set=report_set,
+            retrieved_at=edgar.retrieved_at,
+            last_checked_at=stored.checked_at,
+            control_status=control.status,
+            source_mismatches=(
+                reconcile_sources(edgar, control.normalized)
+                if control.normalized is not None
+                else ()
+            ),
+        )
 
     def _entry(
         self,
@@ -508,19 +664,91 @@ class FundamentalsLoader:
         )
 
 
+def _edgar_basis(
+    subject: FundamentalSubject,
+    edgar: EdgarFundamentals,
+    bridge_date: date,
+    shares: FundamentalObservation,
+) -> NormalizedFundamentals:
+    """Supply manual slots and keep EDGAR book values as unconfirmed suggestions."""
+    at = InstantPeriod(bridge_date)
+    claims = {FundamentalField.MINORITY_CLAIMS, FundamentalField.PREFERRED_CLAIMS}
+    suggestions = list(edgar.suggestions)
+    observations = []
+    for observation in edgar.observations:
+        if observation.field in claims and observation.status is ValueStatus.AVAILABLE:
+            suggestions.append(
+                Suggestion(
+                    observation.field, at, observation.value, "provider_book_value"
+                )
+            )
+            observation = replace(observation, value=None, status=ValueStatus.MISSING)
+        observations.append(observation)
+    bridge_nwc = next(
+        o
+        for o in observations
+        if (o.field is FundamentalField.OPERATING_NWC and o.period == at)
+    )
+    manual = FieldProvenance(
+        shares.provenance.source,
+        EvidenceKind.PROVIDER,
+        NOT_SUPPLIED,
+        "SEC EDGAR: no automatic value",
+        "owner supplies and confirms",
+        edgar.retrieved_at,
+    )
+    observations.extend(
+        replace(
+            bridge_nwc,
+            field=field,
+            value=None,
+            status=ValueStatus.MISSING,
+            provenance=manual,
+        )
+        for field in (
+            FundamentalField.EXCESS_CASH,
+            FundamentalField.NONOPERATING_ASSETS,
+        )
+    )
+    observations.append(
+        replace(
+            shares,
+            field=FundamentalField.INCREMENTAL_DILUTION,
+            value=None,
+            status=ValueStatus.MISSING,
+            provenance=manual,
+        )
+    )
+    return NormalizedFundamentals(
+        subject.identity,
+        edgar.report,
+        EDGAR_CURRENCY,
+        tuple(observations),
+        tuple(suggestions),
+        (),
+        edgar.notes,
+        bridge_date,
+        shares.period,
+        False,
+        edgar.retrieved_at,
+    )
+
+
 # --- construction from private runtime configuration ---------------------------
 
 
 def _loader(config: AppConfig, subjects: FundamentalSubjects) -> FundamentalsLoader:
-    # Imported here: the module stays free of pandas/yfinance until a loader exists.
+    """Build the two read-only providers with the protected cache."""
     from portfolio_dashboard.fundamentals_provider import YFinanceFundamentalsProvider
     from portfolio_dashboard.private_store import PrivateDatabase
 
+    store = PrivateFundamentalsStore(PrivateDatabase())
     return FundamentalsLoader(
         subjects,
         YFinanceFundamentalsProvider(),
-        PrivateFundamentalsStore(PrivateDatabase()),
+        store,
         FetchPolicy.from_ttls(config.ttls),
+        edgar=EdgarClient(config.sec_user_agent, require_access=store.require_access),
     )
 
 

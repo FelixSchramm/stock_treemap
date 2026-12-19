@@ -158,11 +158,15 @@ class ScenarioAssumptions:
     rationale: str
     confirmed_at: datetime | None
     confirmation_reference: str | None
+    # Owner's reason for an investment phase; None = off (docs/DCF_CALCULATION.md).
+    investment_phase_reason: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.inputs, InputReference):
             raise TypeError("inputs must be InputReference")
         _text(self.version, "version")
+        if self.investment_phase_reason is not None:
+            _text(self.investment_phase_reason, "investment_phase_reason")
         if not isinstance(self.scenario, Scenario):
             raise TypeError("scenario must be Scenario")
         _aware(self.valuation_at, "valuation_at")

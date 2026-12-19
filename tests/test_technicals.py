@@ -9,14 +9,20 @@ import pytest
 from portfolio_dashboard import technicals
 from portfolio_dashboard.technicals import (
     INSUFFICIENT_HISTORY,
+    NO_RESISTANCE_ABOVE,
     NO_SUPPORT_BELOW,
     CrossSignal,
+    ResistanceCandidate,
+    ResistanceMethod,
     SupportCandidate,
     SupportMethod,
     Trend,
+    next_resistance,
     next_support,
+    resistance_zones,
     rsi,
     support_zones,
+    swing_highs,
     swing_lows,
     swing_zones,
     technical_signals,
@@ -214,6 +220,123 @@ def test_new_all_time_low_has_no_support_below():
     assert signals.zones == ()
     assert signals.support_reason == NO_SUPPORT_BELOW
     assert signals.support_distance_percent is None
+
+
+# --- Resistances (mirror of the supports) ------------------------------------
+
+
+def _peaks(base, *highs):
+    closes = [base] * 10
+    for high in highs:
+        closes += [base + 5, high, base + 5] + [base] * 10
+    return series(*closes)
+
+
+def test_swing_highs_mirror_the_lows_and_form_zones():
+    highs = swing_highs(_peaks(100, 110, "110.5"))
+    assert highs == list(series(110, "110.5"))
+    zones = swing_zones(highs)
+    assert [(zone.price, zone.touches) for zone in zones] == [(D("110.25"), 2)]
+    assert [zone.touches for zone in swing_zones(swing_highs(_peaks(100, 110, 125)))] == [1, 1]
+
+
+def test_flat_runs_and_double_tops_count_as_one_swing_high():
+    assert swing_highs((D(100),) * 30) == []
+    # The strict comparison on the left counts a two-day top once.
+    assert swing_highs(series(100, 100, 100, 100, 100, 110, 110, 100, 100, 100, 100, 100)) == [D(110)]
+
+
+def test_resistance_zones_bundle_candidates_above_the_price():
+    """AC1: zone price is the mean of its candidates, zones run upwards."""
+    candidates = (
+        ResistanceCandidate(D("110.25"), ResistanceMethod.SWING_HIGH, "Swing-Hoch (2 Berührungen)"),
+        ResistanceCandidate(D("111"), ResistanceMethod.YEAR_HIGH, "52-Wochen-Hoch"),
+        ResistanceCandidate(D("130"), ResistanceMethod.MOVING_AVERAGE, "SMA200"),
+        ResistanceCandidate(D("95"), ResistanceMethod.MOVING_AVERAGE, "SMA20"),  # below
+        ResistanceCandidate(D("100"), ResistanceMethod.FIBONACCI, "Fibonacci 50 %"),  # at the price
+    )
+    zones = resistance_zones(candidates, current=D("100"))
+    assert [(zone.price, zone.strength) for zone in zones] == [(D("110.625"), 2), (D("130"), 1)]
+    assert next_resistance(zones) is zones[0]
+    assert resistance_zones((), current=D("100")) == ()
+
+
+def test_confluence_beats_a_closer_single_method_resistance():
+    candidates = (
+        ResistanceCandidate(D("105"), ResistanceMethod.MOVING_AVERAGE, "SMA20"),
+        ResistanceCandidate(D("120"), ResistanceMethod.SWING_HIGH, "Swing-Hoch (2 Berührungen)"),
+        ResistanceCandidate(D("120.8"), ResistanceMethod.MOVING_AVERAGE, "SMA200"),
+        ResistanceCandidate(D("121.5"), ResistanceMethod.YEAR_HIGH, "52-Wochen-Hoch"),
+        ResistanceCandidate(D("121.9"), ResistanceMethod.FIBONACCI, "Fibonacci 23,6 %"),  # > 1,5 % above 120
+    )
+    zones = resistance_zones(candidates, current=D("100"))
+    assert [zone.strength for zone in zones] == [1, 3, 1]
+    chosen = next_resistance(zones)
+    assert chosen.strength == 3
+    assert chosen.price == sum((D("120"), D("120.8"), D("121.5")), D(0)) / 3
+
+
+def test_without_confluence_the_nearest_single_resistance_is_used():
+    candidates = (
+        ResistanceCandidate(D("130"), ResistanceMethod.MOVING_AVERAGE, "SMA200"),
+        ResistanceCandidate(D("105"), ResistanceMethod.MOVING_AVERAGE, "SMA20"),
+    )
+    chosen = next_resistance(resistance_zones(candidates, current=D("100")))
+    assert chosen.price == D("105") and chosen.strength == 1
+    assert next_resistance(()) is None
+
+
+def test_signals_report_resistances_above_the_price_without_changing_the_supports():
+    closes = linear(100, "0.5", 200) + linear(199, "-0.3", 60)
+    signals = technical_signals(closes)
+    assert signals.resistance_zones and signals.next_resistance in signals.resistance_zones
+    assert all(zone.price > signals.current_price for zone in signals.resistance_zones)
+    assert [z.price for z in signals.resistance_zones] == sorted(z.price for z in signals.resistance_zones)
+    assert signals.resistance_distance_percent > 0
+    assert signals.resistance_reason is None
+    methods = {c.method for zone in signals.resistance_zones for c in zone.candidates}
+    assert ResistanceMethod.YEAR_HIGH in methods
+    assert all(zone.price < signals.current_price for zone in signals.zones)
+    # The zone of the 52-week high is the highest of the series: 100 + 0,5 * 199.
+    top = signals.resistance_zones[-1]
+    assert max(c.price for c in top.candidates) == D("199.5")
+
+
+def test_swing_high_zones_need_two_touches_and_sixty_sessions():
+    closes = _peaks(100, 110, "110.5", 120, "120.5", 140)  # 75 sessions, ends at the base 100
+    signals = technical_signals(closes)
+    swing = [
+        c for zone in signals.resistance_zones for c in zone.candidates
+        if c.method is ResistanceMethod.SWING_HIGH
+    ]
+    # The lone peak at 140 has one touch and is no zone.
+    assert [(c.price, c.label) for c in swing] == [
+        (D("110.25"), "Swing-Hoch (2 Berührungen)"),
+        (D("120.25"), "Swing-Hoch (2 Berührungen)"),
+    ]
+    peaks = _peaks(100, 110, "110.5")  # 36 sessions; flat padding in front reaches 59 and 60
+    for padding, expected in ((23, False), (24, True)):
+        padded = technical_signals((D(100),) * padding + peaks)
+        assert any(
+            c.method is ResistanceMethod.SWING_HIGH
+            for zone in padded.resistance_zones for c in zone.candidates
+        ) is expected
+
+
+def test_current_close_at_the_high_has_no_resistance():
+    """AC2: the highest close of the history leaves nothing above the price."""
+    for closes in (linear(100, "0.5", 260), linear(100, "0.5", 120)):
+        signals = technical_signals(closes)
+        assert signals.resistance_zones == ()
+        assert signals.next_resistance is None
+        assert signals.resistance_reason == NO_RESISTANCE_ABOVE
+        assert signals.resistance_distance_percent is None
+
+
+def test_resistance_reason_for_short_and_unavailable_history():
+    assert technical_signals(linear(100, 1, 10)).resistance_reason == INSUFFICIENT_HISTORY
+    assert technical_signals(()).resistance_reason == "history_unavailable"
+    assert unavailable_signals("unverified_instrument").resistance_reason == "unverified_instrument"
 
 
 # --- RSI and crossings -------------------------------------------------------

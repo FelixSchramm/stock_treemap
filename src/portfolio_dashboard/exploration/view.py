@@ -4,6 +4,7 @@ Layout follows the start page: company heading with pickers, a KPI row, one
 fixed control bar and all topics of the chosen area as cards in a 2-column grid.
 """
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,15 +13,29 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from .. import handbook_view
-from .charts import GROUPS, TITLES, AnalysisUnavailable, build
+from ..widget_state import keep_state
+from .charts import (
+    FILINGS_AREA,
+    FUNDAMENTAL_AREA,
+    SEC_EVENTS_TOPIC,
+    SENTIMENT_AREA,
+    SIGNAL_AREA,
+    TAB_GROUPS,
+    TECHNIK_AREA,
+    TITLES,
+    VALUATION_AREA,
+    AnalysisUnavailable,
+    build,
+)
 from .data import fetch
 from .demo import demo_bundle
 from .selection import DEFAULT_COMPANIES, Catalog, combine_companies, demo_catalog
 from .summary import DATA_ERRORS, headline, key_figures, note_sentence
+from .technical_card import bundle_signals, card_fields
 
-AREA = "Analyse"
+AREAS = (TECHNIK_AREA, FUNDAMENTAL_AREA, SENTIMENT_AREA)
 STATE = "exploration.snapshot"
-GROUP_KEY = "exploration.group"
+GROUP_KEYS = {tab: f"exploration.group.{tab.lower()}" for tab in TAB_GROUPS}
 CURRENCY_KEY = "exploration.currency"
 RETURN_KEY = "exploration.return"
 MONTHS_KEY = "exploration.months"
@@ -28,17 +43,27 @@ MONTHS_KEY = "exploration.months"
 CATALOG_KEY = "exploration.catalog"
 COMPANY_KEY = "exploration.company"
 COMPARE_KEY = "exploration.comparisons"
-# Kept while the Handbuch is open, so a hint's jump and «Zurück» keep the selection.
-WIDGET_KEYS = (GROUP_KEY, CURRENCY_KEY, RETURN_KEY, MONTHS_KEY, COMPANY_KEY, COMPARE_KEY)
+# Retain the selection when Streamlit removes widgets from hidden areas.
+WIDGET_KEYS = (*GROUP_KEYS.values(), CURRENCY_KEY, RETURN_KEY, MONTHS_KEY, COMPANY_KEY, COMPARE_KEY)
 
-# Topics whose method needs more than the card's takeaway: handbook passage per topic.
-HANDBOOK_SECTIONS = {
+# Topics whose method needs more than the card's takeaway: handbook passage(s) per topic.
+HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
     7: "kursrisiko",
     8: "kursrisiko",
     12: "kgv",
     19: "optionen",
     21: "roic",
     27: "reverse-dcf",
+    30: ("trend", "unterstuetzungen", "widerstaende", "kreuzungen"),
+    31: "rsi",
+    32: "macd",
+    33: "relative-staerke",
+    34: "bollinger-baender",
+    35: "atr-stop-abstand",
+    36: "relatives-volumen",
+    37: "on-balance-volume",
+    38: "volumenprofil",
+    SEC_EVENTS_TOPIC: "sec-meldungen",
 }
 
 CARD_HEIGHT = 280
@@ -51,16 +76,35 @@ GENERIC_FAILURE = (
 PLOTLY_CONFIG = {"displaylogo": False, "scrollZoom": False}
 
 
-def render(*, demo=True, refresh_clicked=False, load_companies=None):
+def render(
+    *, tab=TECHNIK_AREA, demo=True, refresh_clicked=False, load_companies=None,
+    valuation: Callable[[], None] | None = None,
+    sec_user_agent: str | None = None,
+):
     """Render the analysis area below the dashboard header.
 
-    :param demo: True uses synthetic data only, never Sheet or Yahoo
+    :param tab: analysis tab selected in the dashboard
+    :param demo: True uses synthetic data only
     :param refresh_clicked: reload the company list and the current analysis
     :param load_companies: callable reading the Sheet catalog, or None
+    :param valuation: optional renderer for Fundamental’s valuation sub-area
+    :param sec_user_agent: SEC User-Agent for live snapshots
     :return: None
     """
+    groups = tuple(g for g in TAB_GROUPS[tab] if g != VALUATION_AREA or valuation is not None)
+    group_key = GROUP_KEYS[tab]
+    if group_key in st.session_state and st.session_state[group_key] not in groups:
+        del st.session_state[group_key]
+    group = st.segmented_control(
+        "Bereich", groups, default=groups[0], key=group_key, required=True
+    ) or groups[0]
+    if group == VALUATION_AREA:
+        valuation()
+        return
+
     _render_analysis(
-        demo=demo, refresh_clicked=refresh_clicked, load_companies=load_companies
+        tab=tab, group=group, demo=demo, refresh_clicked=refresh_clicked,
+        load_companies=load_companies, sec_user_agent=sec_user_agent,
     )
     st.divider()
     glossary = Path(__file__).with_name("glossary.md").read_text(encoding="utf-8")
@@ -143,7 +187,7 @@ def _pick_companies(companies):
     return company, tuple(candidates[key] for key in compare_keys)
 
 
-def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
+def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode, sec_user_agent):
     """Load or reuse the session snapshot of the selection.
 
     :param demo: synthetic data only
@@ -151,6 +195,7 @@ def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
     :param company: selected company
     :param comparisons: comparison companies
     :param mode: ".demo" or ".live" session suffix
+    :param sec_user_agent: SEC User-Agent for live snapshots
     :return: (bundle or None, failure text or None)
     """
     signature = (company, comparisons)
@@ -162,7 +207,7 @@ def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
                 result = (
                     demo_bundle(company, comparisons)
                     if demo
-                    else fetch(company, comparisons)
+                    else fetch(company, comparisons, sec_user_agent=sec_user_agent)
                 )
                 if (
                     result.get("symbol") == company.symbol
@@ -186,7 +231,8 @@ def _load_bundle(*, demo, refresh_clicked, company, comparisons, mode):
     return snapshots.get(signature), failures.get(signature)
 
 
-def _render_analysis(*, demo, refresh_clicked, load_companies):
+def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies, sec_user_agent):
+    """Render the shared selection and the topic cards for the active tab."""
     mode = ".demo" if demo else ".live"
     catalog = _load_catalog(
         demo=demo,
@@ -203,14 +249,16 @@ def _render_analysis(*, demo, refresh_clicked, load_companies):
     with heading:
         st.header(company.name, anchor=False)
         details = [company.symbol, company.currency, "Yahoo Finance"]
-        st.caption("Analyse · " + " · ".join(str(item) for item in details if item))
+        st.caption(f"{tab} · " + " · ".join(str(item) for item in details if item))
     if demo:
         st.info(
-            "Nur synthetische Beispieldaten – auch für Microsoft, Oracle, Alibaba und SAP. Kein Sheet- oder Yahoo-Zugriff."
+            "Nur synthetische Beispieldaten – auch für Microsoft, Oracle, Alibaba und SAP. Kein Sheet-, Yahoo- oder SEC-Zugriff."
         )
     for note in catalog.notes:
         st.warning(note)
+    controls = (CURRENCY_KEY, RETURN_KEY, MONTHS_KEY)
     if company.reason:
+        keep_state((*controls, COMPARE_KEY))
         st.info(company.reason)
         return
     bundle, failure = _load_bundle(
@@ -219,10 +267,12 @@ def _render_analysis(*, demo, refresh_clicked, load_companies):
         company=company,
         comparisons=comparisons,
         mode=mode,
+        sec_user_agent=sec_user_agent,
     )
     if failure:
         st.warning(failure)
     if bundle is None:
+        keep_state(controls)
         st.info(
             "Für diese Auswahl sind noch keine Analysedaten verfügbar. Über ‚Aktualisieren‘ kannst du den Abruf erneut starten."
         )
@@ -246,13 +296,22 @@ def _render_analysis(*, demo, refresh_clicked, load_companies):
         )
     _render_key_figures(bundle)
     st.divider()
-    group, currency, total, months = _render_controls()
-    topics = GROUPS[group]
+    if group == SIGNAL_AREA:
+        # The card uses the listing's trading currency; the bar's controls stay remembered.
+        keep_state(controls)
+        _render_signal_card(bundle)
+        return
+    if group == FILINGS_AREA:
+        keep_state(controls)
+        _render_card(SEC_EVENTS_TOPIC, bundle, demo)
+        return
+    currency, total, months = _render_controls()
+    topics = TAB_GROUPS[tab][group]
     for start in range(0, len(topics), 2):
         columns = st.columns(2)
         for column, topic in zip(columns, topics[start : start + 2]):
             with column:
-                _render_card(topic, bundle, currency, total, months, demo)
+                _render_card(topic, bundle, demo, currency=currency, total=total, months=months)
     with st.expander("Bedienung und Einordnung"):
         st.markdown(
             "Hover zeigt Einzelwerte. Ziehen zoomt in den Chart; Doppelklick setzt den Ausschnitt zurück. Ein Klick auf einen Legendeneintrag blendet die Reihe aus. Weitere Panels, alle Werte als Tabelle und der CSV-Download stehen in jeder Karte unter ‚Details‘."
@@ -287,6 +346,34 @@ def _render_key_figures(bundle):
         )
 
 
+def _render_signal_card(bundle):
+    """Render the technical signal card; a failure shows "n. v." instead of a number.
+
+    :param bundle: analysis bundle
+    :return: None
+    """
+    try:
+        fields = card_fields(bundle_signals(bundle))
+    except DATA_ERRORS:
+        st.warning("n. v. – Kursdaten reichen nicht für die Signalkarte.")
+        return
+    with st.container(border=True):
+        st.markdown("**Technische Signale**")
+        for start in range(0, len(fields), 3):
+            row = zip(st.columns(3), fields[start : start + 3])
+            for index, (column, field) in enumerate(row, start):
+                with column:
+                    with handbook_view.hinted(field.anchor, key=f"exploration-signal-{index}"):
+                        st.markdown(field.label, width="content")
+                    st.markdown(f"**{field.value}**")
+                    if field.detail:
+                        st.caption(field.detail)
+        st.caption(
+            "Berechnung wie in Depot und Watchlist aus den Schlusskursen in Handelswährung, "
+            "unabhängig von der Währungsauswahl. Keine Anlageempfehlung."
+        )
+
+
 def _months_label(months):
     """Label a comparison window: "6 Monate", "1 Jahr", "3 Jahre".
 
@@ -301,14 +388,8 @@ def _months_label(months):
 def _render_controls():
     """Render the fixed control bar valid for every chart of the page.
 
-    :return: (group, currency, total, months)
+    :return: (currency, total, months)
     """
-    group = (
-        st.segmented_control(
-            "Bereich", tuple(GROUPS), default="Überblick", key=GROUP_KEY, required=True
-        )
-        or "Überblick"
-    )
     controls = st.columns((1, 2, 2))
     with controls[0]:
         currency = (
@@ -346,17 +427,20 @@ def _render_controls():
         )
     st.caption(
         "Währung, Renditebasis und Zeitraum gelten für Kurs- und Marktvergleiche. "
-        "Ausnahmen: „Kurs in Euro“ und „Kurs und Quartalsergebnisse“ zeigen stets den "
-        "splitbereinigten, nicht dividendenbereinigten Kurs in EUR (Zeitraum gilt), "
-        "Kerzen 60 Handelstage in Handelswährung, „Reaktion auf Quartalszahlen“ stets "
+        "„Trend und Unterstützungen“, „RSI (14)“, „MACD“ und „Volatilität“ nutzen "
+        "splitbereinigte Kurse in Handelswährung (Zeitraum gilt). „Kurs in Euro“ und „Kurs und "
+        "Quartalsergebnisse“ zeigen stets den "
+        "splitbereinigten, nicht dividendenbereinigten Kurs in EUR (Zeitraum gilt). "
+        "Die Kerzen zeigen 60 Handelstage und das Volumenprofil 252 Handelstage in Handelswährung. "
+        "Der Zeitraum gilt für relatives Volumen und OBV. „Reaktion auf Quartalszahlen“ zeigt "
         "USD-Gesamtrenditen über die volle Historie, das KGV die volle Historie, "
         "Dividenden fünf Jahre, Monatsrenditen die letzten zwölf vollständigen Monate. "
         "Geschäftszahlen bleiben in Berichtswährung."
     )
-    return group, currency, basis == RETURN_BASES[0], months
+    return currency, basis == RETURN_BASES[0], months
 
 
-def _render_card(topic, bundle, currency, total, months, demo):
+def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12):
     """Render one topic: main chart, takeaway and collapsed details.
 
     :param topic: topic number in ``TITLES``
@@ -369,7 +453,9 @@ def _render_card(topic, bundle, currency, total, months, demo):
     """
     with st.container(border=True):
         if topic in HANDBOOK_SECTIONS:
-            with handbook_view.hinted(HANDBOOK_SECTIONS[topic], key=f"exploration-{topic}"):
+            sections = HANDBOOK_SECTIONS[topic]
+            anchors = (sections,) if isinstance(sections, str) else sections
+            with handbook_view.hinted(*anchors, key=f"exploration-{topic}"):
                 st.markdown(f"**{TITLES[topic]}**", width="content")
         else:
             st.markdown(f"**{TITLES[topic]}**")
@@ -385,13 +471,22 @@ def _render_card(topic, bundle, currency, total, months, demo):
                     for resource, reason in bundle["errors"].items():
                         st.write(f"{resource}: {reason}")
             return
+        table_options = {}
+        if topic == SEC_EVENTS_TOPIC:
+            table_options = {
+                "hide_index": True,
+                "column_config": {
+                    "Datum": st.column_config.DateColumn(format="DD.MM.YYYY"),
+                    "Link": st.column_config.LinkColumn(display_text="Dokument öffnen"),
+                },
+            }
         main = next(
             (i for i, p in enumerate(analysis.panels) if p.figure is not None), None
         )
         if main is not None:
             _chart(analysis.panels[main].figure, f"exploration.{topic}.{main}")
         else:
-            st.dataframe(analysis.panels[0].data, width="stretch", height=CARD_HEIGHT)
+            st.dataframe(analysis.panels[0].data, width="stretch", height=CARD_HEIGHT, **table_options)
         symbol = bundle["symbol"]
         try:
             takeaway = headline(analysis, (symbol, bundle.get("names", {}).get(symbol)))
@@ -409,7 +504,7 @@ def _render_card(topic, bundle, currency, total, months, demo):
                 st.markdown(f"**{panel.title}**")
                 if panel.figure is not None and index != main:
                     _chart(panel.figure, f"exploration.{topic}.{index}")
-                st.dataframe(panel.data, width="stretch")
+                st.dataframe(panel.data, width="stretch", **table_options)
                 st.download_button(
                     "CSV herunterladen",
                     panel.data.to_csv().encode("utf-8-sig"),

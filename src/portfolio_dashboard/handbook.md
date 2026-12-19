@@ -38,7 +38,7 @@ $$
 <a id="markt-und-makro"></a>
 ## 1 Markt und Makro
 
-Die Startseite ordnet den Handelstag ein, bevor das Depot ins Spiel kommt: Welche Börsen offen sind, wie breit der Markt steigt, wo Indizes und Sektoren stehen und welche Termine anstehen. Alle Werte kommen aus öffentlichen Yahoo-Daten.
+Märkte, vor dem Login die Startseite, ordnet den Handelstag ein, bevor das Depot ins Spiel kommt: Welche Börsen offen sind, wie breit der Markt steigt, wo Indizes und Sektoren stehen und welche Termine anstehen. Alle Werte kommen aus öffentlichen Yahoo-Daten.
 
 <a id="boersenuhr"></a>
 ### 1.1 Börsenuhr
@@ -85,7 +85,7 @@ $$
 
 Reichen die Tagesschlüsse nicht bis zum Ziel zurück, gibt es für den Zeitraum keinen Wert.
 
-**Darstellung.** Eine Treemap zeigt gleich große Kacheln je Region oder Sektor, die Farbe ist die Periodenrendite (Farbskala in [Kapitel 2.2](#treemap)). Darunter stehen Kacheln für DAX, S&P 500, Devisen, Rohstoffe und Bitcoin mit Kurs, Veränderung und Kurve. Die Kurve läuft vom Schlusskurs am Vergleichstag bis zum aktuellen Kurs, sodass Prozentwert und Kurve zusammenpassen.
+**Darstellung.** Eine Treemap zeigt gleich große Kacheln je Region oder Sektor, die Farbe ist die Periodenrendite (Farbskala in [Kapitel 2.2](#treemap)). Darunter stehen Kacheln für DAX, S&P 500, Devisen, Rohstoffe und Bitcoin mit Kurs, Veränderung und Kurve. Die Kurve läuft vom Schlusskurs am Vergleichstag bis zum aktuellen Kurs, sodass Prozentwert und Kurve zusammenpassen. Ein Klick auf eine Indexkachel oder die Auswahl „Index öffnen“ unter der Treemap öffnet die Mitglieder des Index ([Kapitel 1.4](#indexdetail)).
 
 **Umsetzung.**
 
@@ -94,10 +94,10 @@ Reichen die Tagesschlüsse nicht bis zum Ziel zurück, gibt es für den Zeitraum
 - `_close_period` rechnet Woche, Monat und Jahr der rund um die Uhr gehandelten Märkte ([market_overview.py](market_overview.py#_close_period)), `_last_year` kürzt die Tagesschlüsse auf ein Jahr ab dem Jahresvergleichskurs ([market_overview.py](market_overview.py#_last_year)).
 - `build_market_figure` baut die Treemap ([start_view.py](start_view.py#build_market_figure)), `_render_trend_tile` die Kacheln ([start_view.py](start_view.py#_render_trend_tile)) und `_period_curve` deren Kurve vom Vergleichskurs bis zum aktuellen Kurs ([start_view.py](start_view.py#_period_curve)).
 
-<a id="indizes-ansicht"></a>
-### 1.4 Indizes-Ansicht
+<a id="indexdetail"></a>
+### 1.4 Indexdetail in Märkte
 
-**Definition.** Für DAX, MDAX, Euro Stoxx 50, STOXX Europe 600, S&P 500, Nasdaq 100, Dow Jones, Hang Seng und Nikkei 225 zeigt die Ansicht alle Mitglieder. Dazu gehören vier Kennzahlen, eine Treemap, eine vollständige Tabelle und der Indexstand mit Einjahreskurve.
+**Definition.** Für jeden Weltindex mit fester Mitgliederliste, etwa DAX, MDAX, Euro Stoxx 50, S&P 500, Nasdaq 100, Dow Jones, Hang Seng und Nikkei 225, zeigt Märkte die bis zu 50 größten Mitglieder. Dazu gehören der Indexstand mit Veränderung und Einjahreskurve, vier Kennzahlen, eine Treemap und eine vollständige Tabelle. Die Mitglieder stehen in `index_members.csv`; die Index-Blätter im Google Sheet werden nicht gelesen.
 
 **Formel.** Die Kachelfläche ist der Anteil an der Summe der verfügbaren Marktkapitalisierungen MC:
 
@@ -111,10 +111,10 @@ Das sind Unternehmensgrößen, keine offiziellen Indexgewichte mit Streubesitzfa
 
 **Umsetzung.**
 
-- `INDEX_NAMES` legt die neun Indizes fest ([indices.py](indices.py#INDEX_NAMES)). `IndexBundle.total_cap` summiert nur bei einheitlicher Währung ([indices.py](indices.py#IndexBundle.total_cap)).
+- `IndexBundle.total_cap` summiert nur bei einheitlicher Währung ([indices.py](indices.py#IndexBundle.total_cap)).
 - `IndexMarketData.fetch` prüft je Mitglied Symbol, Wertpapierart, Währung, Börse und Zeitzone, bevor ein Kurs zählt ([indices.py](indices.py#IndexMarketData.fetch)).
-- `build_figure` gewichtet die Treemap ([indices_view.py](indices_view.py#build_figure)), `table_rows` baut die Tabelle mit Anteil in Prozent ([indices_view.py](indices_view.py#table_rows)), `render_bundle` die vier Kennzahlen ([indices_view.py](indices_view.py#render_bundle)).
-- `render_index_level` zeigt Indexstand und Einjahreskurve ([indices_view.py](indices_view.py#render_index_level)). Auf der Startseite führt ein Klick auf eine Indexkachel zu den 50 größten Mitgliedern aus `index_members` mit Stand 14.11.2026 ([index_members.py](index_members.py#members)).
+- `build_figure` gewichtet die Treemap ([index_detail.py](index_detail.py#build_figure)), `table_rows` baut die Tabelle mit Anteil in Prozent ([index_detail.py](index_detail.py#table_rows)), `render_bundle` die vier Kennzahlen ([index_detail.py](index_detail.py#render_bundle)).
+- `render_index_level` zeigt Indexstand, Veränderung im gewählten Zeitraum und Einjahreskurve aus den Weltindex-Kursen von Kapitel 1.3 ([start_view.py](start_view.py#render_index_level)); fehlt der Kurs, entfällt nur diese Kachel. In Märkte führt ein Klick auf eine Indexkachel oder die Auswahl „Index öffnen“ zu den 50 größten Mitgliedern aus `index_members` mit Stand 14.11.2026 ([index_members.py](index_members.py#members)); die Auswahl „Index“ im Detail wechselt den Index, der URL-Parameter `index` hält die Ansicht ([start_view.py](start_view.py#_pick_index)).
 
 <a id="wirtschaftskalender"></a>
 ### 1.5 Wirtschaftskalender
@@ -287,14 +287,15 @@ $$
 <a id="technische-analyse"></a>
 ## 4 Technische Analyse
 
-Die technischen Kennzahlen lesen ausschließlich Tagesschlusskurse in Handelswährung. Sie ordnen ein, wo ein Wert charttechnisch steht, und sind keine Anlageempfehlung. Zwei Rechenwege teilen sich die Arbeit:
+Die technischen Kennzahlen lesen Tagesschlusskurse in Handelswährung; nur ATR (4.13) und die Volumenkennzahlen (4.14 bis 4.16) brauchen zusätzlich Hoch, Tief und Volumen. Sie ordnen ein, wo ein Wert charttechnisch steht, und sind keine Anlageempfehlung. Drei Rechenwege teilen sich die Arbeit:
 
 | Familie | Datenbasis | Kennzahlen | Einstieg |
 | --- | --- | --- | --- |
-| Schlussreihe | Schlüsse früherer Sitzungen, am Ende der aktuelle Kurs P₀ | Trend, Unterstützungen, RSI, Kreuzungen | `technical_signals` ([technicals.py](technicals.py#technical_signals)) |
+| Schlussreihe | Schlüsse früherer Sitzungen, am Ende der aktuelle Kurs P₀ | Trend, Unterstützungen, Widerstände, RSI, Kreuzungen | `technical_signals` ([technicals.py](technicals.py#technical_signals)) |
 | Abgeschlossene Sitzungen | nur Schlüsse abgeschlossener regulärer Sitzungen, Stichtag T | SMA200-Status, Momentum 12–1, 52W-Hoch, Boden-Kandidat | `_listing_period_results` ([refresh.py](refresh.py#_listing_period_results)) |
+| Tageshistorie | gesamte geladene Historie mit Eröffnung, Hoch, Tief, Schluss und Volumen; der Zeitraum schneidet erst nach der Berechnung zu (Volumenprofil: feste 252 Sitzungen) | MACD, Relative Stärke, Bollinger-Bänder, ATR, relatives Volumen, OBV, Volumenprofil | [exploration/calculations.py](exploration/calculations.py) |
 
-Die Schlussreihe baut `_listing_technicals` aus der bereits geladenen Historie, ohne zusätzlichen Abruf ([refresh.py](refresh.py#_listing_technicals)). Alle Schwellen stehen als benannte Konstanten am Kopf von [technicals.py](technicals.py#SWING_WINDOW).
+Die Schlussreihe baut `_listing_technicals` aus der bereits geladenen Historie, ohne zusätzlichen Abruf ([refresh.py](refresh.py#_listing_technicals)). Alle Schwellen stehen als benannte Konstanten am Kopf von [technicals.py](technicals.py#SWING_WINDOW). Die Signalkarte unter Technik › Signale zeigt die ersten beiden Familien für die gewählte Aktie des geladenen Snapshots; `bundle_signals` ([exploration/technical_card.py](exploration/technical_card.py#bundle_signals)) ruft dieselben Funktionen auf und nimmt als „jetzt“ den Abrufzeitpunkt des Snapshots.
 
 <a id="trend"></a>
 ### 4.1 Gleitende Durchschnitte und Trend
@@ -363,7 +364,7 @@ $$
 
 D ist nie positiv, ein neues Schlusshoch ergibt genau 0,00 %. Jede erwartete Sitzung im Fenster braucht einen gültigen Schluss, sonst `unexpected_gap`.
 
-**Umsetzung.** `high_52w_distance` ([technicals.py](technicals.py#high_52w_distance)) nutzt das geprüfte Fenster aus `_validated_52w_window` ([technicals.py](technicals.py#_validated_52w_window)), die Formel steht in [technicals.py](technicals.py#_validated_52w_window.percent). Ein älterer Wert aus 252 Handelstagen ([technicals.py](technicals.py#technical_signals)) wird in [refresh.py](refresh.py#_listing_period_results) durch diese Kalenderregel ersetzt. So zeigen Depot, Watchlist und Analyse denselben Wert.
+**Umsetzung.** `high_52w_distance` ([technicals.py](technicals.py#high_52w_distance)) nutzt das geprüfte Fenster aus `_validated_52w_window` ([technicals.py](technicals.py#_validated_52w_window)), die Formel steht in [technicals.py](technicals.py#_validated_52w_window.percent). Ein älterer Wert aus 252 Handelstagen ([technicals.py](technicals.py#technical_signals)) wird in [refresh.py](refresh.py#_listing_period_results) durch diese Kalenderregel ersetzt. So zeigen Depot, Watchlist und Technik denselben Wert.
 
 <a id="unterstuetzungen"></a>
 ### 4.5 Unterstützungen
@@ -420,6 +421,8 @@ Die Verluste V̄ folgen derselben Regel mit max(−Δ, 0). Ohne Verluste ist der
 
 **Umsetzung.** `rsi` ([technicals.py](technicals.py#rsi)), die Einordnung `rsi_label` ([technicals.py](technicals.py#TechnicalSignals.rsi_label)), die Anzeige `format_rsi` ([treemap.py](treemap.py#format_rsi)).
 
+Das Diagramm unter Technik › Momentum zeigt den RSI über die Zeit mit Marken bei 30 und 70. `rsi_series` ([exploration/calculations.py](exploration/calculations.py#rsi_series)) rechnet dieselbe Wilder-Glättung für jede Sitzung der gesamten Historie und schneidet erst danach auf den Zeitraum zu; Diagramm und Tabelle runden denselben Dezimalwert wie die Signalkarte auf zwei Nachkommastellen ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_rsi_series_last_value_matches_technicals_rsi)).
+
 <a id="kreuzungen"></a>
 ### 4.7 Golden Cross und Death Cross
 
@@ -450,10 +453,141 @@ Alle Vergleiche laufen exakt vor jeder Rundung. Ein Hoch von 100 und ein Schluss
 
 **Umsetzung.** `experimental_bottom_candidate` ([technicals.py](technicals.py#experimental_bottom_candidate)) prüft die drei Bedingungen ab [technicals.py](technicals.py#experimental_bottom_candidate.drawdown_met). Die Schwelle steht in `BOTTOM_DRAWDOWN_THRESHOLD` ([technicals.py](technicals.py#BOTTOM_DRAWDOWN_THRESHOLD)), die Anzeige mit Kriterienstatus in `format_bottom_candidate` ([treemap.py](treemap.py#format_bottom_candidate)).
 
+<a id="widerstaende"></a>
+### 4.9 Widerstände
+
+**Definition.** Ein Widerstand ist ein Kursniveau über dem aktuellen Kurs, an dem Anstiege bisher gestoppt haben oder rechnerisch stoppen könnten. Er ist das Gegenstück zur Unterstützung ([Kapitel 4.5](#unterstuetzungen)): dieselben vier Methoden spiegelbildlich, dieselbe Zonenbildung, dieselben Schwellen. Nahe beieinanderliegende Kandidaten bilden eine Zone.
+
+1. **Swing-Hoch:** Ein Schluss liegt strikt über den 5 vorangehenden und nicht unter den 5 folgenden Schlüssen. Erst ab 60 Handelstagen, Hochs innerhalb von 1,5 % werden gebündelt, eine Zone braucht mindestens 2 Berührungen.
+2. **Gleitende Durchschnitte:** SMA20, SMA50 und SMA200, soweit sie über dem Kurs liegen.
+3. **Fibonacci-Retracements:** dieselben Marken F\_ℓ wie in Kapitel 4.5 zwischen 52-Wochen-Tief und 52-Wochen-Hoch der letzten 252 Schlüsse, soweit sie über dem Kurs liegen.
+4. **52-Wochen-Hoch** selbst.
+
+**Formeln.**
+
+$$
+\text{Swing-Hoch bei } i \iff P_i > \max_{1 \le k \le 5} P_{i-k} \;\wedge\; P_i \ge \max_{1 \le k \le 5} P_{i+k}
+$$
+
+Kandidaten über P₀ werden aufsteigend sortiert. Ein Kandidat gehört zur Zone, solange er höchstens 1,5 % über deren niedrigstem Preis liegt. Der Zonenpreis ist der Mittelwert, die Stärke die Zahl verschiedener Methoden in der Zone (1 bis 4).
+
+$$
+p \le p_{\min} \cdot (1 + 0{,}015), \qquad A_{\text{Widerst.}} = 100 \cdot \left( \frac{p_{\text{Zone}}}{P_0} - 1 \right)
+$$
+
+Als nächster Widerstand gilt die niedrigste Zone mit Stärke von mindestens 2, sonst die nächstgelegene Zone. Der Abstand ist positiv. Liegt der Kurs auf seinem Höchststand, gibt es keinen Kandidaten darüber; die Anzeige lautet dann „n. v. – kein Widerstand über dem Kurs“ mit dem Code `no_resistance_above`, unter 20 Schlüssen `insufficient_history`.
+
+Beispiel bei P₀ = 100: Ein Swing-Hoch bei 110,25 (Hochs bei 110 und 110,5) und das 52-Wochen-Hoch bei 111 bilden eine Zone bei 110,625 mit Stärke 2, ein SMA200 bei 130 eine zweite mit Stärke 1 ([tests/test_technicals.py](../../tests/test_technicals.py#test_resistance_zones_bundle_candidates_above_the_price)).
+
+**Umsetzung.**
+
+- `swing_highs` ([technicals.py](technicals.py#swing_highs)) spiegelt die Swing-Tiefs, `swing_zones` ([technicals.py](technicals.py#swing_zones)) und `_cluster` ([technicals.py](technicals.py#_cluster)) bündeln wie bei den Unterstützungen.
+- `_resistance_candidates` sammelt alle vier Methoden ([technicals.py](technicals.py#_resistance_candidates)).
+- `resistance_zones` ([technicals.py](technicals.py#resistance_zones)), `next_resistance` ([technicals.py](technicals.py#next_resistance)), die Stärke `ResistanceZone.strength` ([technicals.py](technicals.py#ResistanceZone.strength)) und der Abstand `resistance_distance_percent` ([technicals.py](technicals.py#TechnicalSignals.resistance_distance_percent)).
+
+<a id="macd"></a>
+### 4.10 MACD (12/26/9)
+
+**Definition.** Der Moving Average Convergence Divergence vergleicht einen schnellen mit einem langsamen exponentiellen Durchschnitt (EMA) des Schlusskurses. Liegt der MACD über seiner Signallinie, hat die kurzfristige Dynamik zuletzt zugenommen, darunter hat sie nachgelassen. Das Histogramm zeigt den Abstand beider Linien. Der MACD ist ein Hinweis auf wechselnde Dynamik, keine Anlageempfehlung.
+
+**Formeln.** MACD, Signallinie und Histogramm:
+
+$$
+\mathrm{MACD}_t = \mathrm{EMA}_{12}(t) - \mathrm{EMA}_{26}(t), \qquad S_t = \mathrm{EMA}_9(\mathrm{MACD})_t, \qquad H_t = \mathrm{MACD}_t - S_t
+$$
+
+Jeder EMA startet beim ersten Schlusskurs und glättet mit α = 2 / (n + 1), in pandas `ewm(span=n, adjust=False)`:
+
+$$
+\mathrm{EMA}_n(0) = P_0, \qquad \mathrm{EMA}_n(t) = \alpha \, P_t + (1 - \alpha) \, \mathrm{EMA}_n(t-1)
+$$
+
+Eine Kreuzung liegt vor, wenn das Histogramm sein Vorzeichen wechselt: aufwärts bei H\_(t−1) ≤ 0 und H\_t > 0, abwärts bei H\_(t−1) ≥ 0 und H\_t < 0. Das Histogramm der ersten Sitzung ist per Konstruktion 0 und zählt nicht als Beobachtung, die ersten rund 35 Handelstage sind Einschwingphase. Wie die Unternehmensanalyse in Kapitel 6 rechnet der MACD mit pandas statt mit `Decimal`.
+
+Beispiel mit den Schlusskursen 10 und 11: EMA12 = 10 + 2/13 = 10,153846, EMA26 = 10 + 2/27 = 10,074074, MACD = 0,079772, Signallinie = 0,2 · 0,079772 = 0,015954 und Histogramm = 0,063818 ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_macd_matches_hand_computed_second_day)).
+
+**Umsetzung.** `macd_frame` ([exploration/calculations.py](exploration/calculations.py#macd_frame)) rechnet über die gesamte Historie, `_build_macd` ([exploration/charts.py](exploration/charts.py#_build_macd)) schneidet auf den Zeitraum zu und zeichnet das Diagramm unter Technik › Momentum.
+
+<a id="relative-staerke"></a>
+### 4.11 Relative Stärke zum S&P 500
+
+**Definition.** Die Relative Stärke vergleicht die Entwicklung einer Aktie mit der des S&P 500 im selben Zeitraum. Beide Reihen starten am ersten gemeinsamen Handelstag bei 100; die Kennzahl steigt, solange die Aktie stärker zulegt (oder weniger verliert) als der Index, und liegt über 100, wenn sie ihn seit dem Start übertroffen hat. Sie ist nicht der RSI aus [Kapitel 4.6](#rsi).
+
+**Formel.** Mit dem Kurs P der Aktie, dem Stand B der Benchmark und dem Starttag 0 des Zeitraums:
+
+$$
+\mathrm{RS}_t = 100 \cdot \frac{P_t / P_0}{B_t / B_0}
+$$
+
+Der SMA50 ist das einfache Mittel der letzten 50 Quotienten P/B auf gemeinsamen Handelstagen. Er läuft über die gesamte geladene Historie und wird mit demselben Faktor 100 / (P₀ / B₀) umgerechnet wie die RS, damit er am Start des Zeitraums nicht neu anlaufen muss.
+
+Beispiel: Steigt die Aktie von 100 auf 120 und die Benchmark von 100 auf 110, ist RS = 100 · 1,2 / 1,1 = 109,09 ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_relative_strength_ends_at_109_09_for_120_against_110)).
+
+**Datenbasis.** Als Benchmark dient bei der Renditebasis „Gesamtrendite-Näherung“ der ETF SPY auf bereinigten Kursen (Fondskosten und Tracking-Abweichung), bei „Kursrendite“ der Index ^GSPC. Beide Reihen kommen aus demselben Snapshot und werden wie in Karte 13 mit früheren Wechselkursen von höchstens 7 Tagen Alter in die gewählte Währung umgerechnet ([exploration/data.py](exploration/data.py#prices)). Anders als die übrigen Kennzahlen dieses Kapitels folgt die Relative Stärke deshalb der Währungs- und der Renditeauswahl. Fehlt die Benchmark im Snapshot, steht „n. v.“ mit Grund; RSI und MACD bleiben davon unberührt.
+
+**Umsetzung.** `relative_strength` ([exploration/calculations.py](exploration/calculations.py#relative_strength)), das Diagramm in `_build_relative_strength` ([exploration/charts.py](exploration/charts.py#_build_relative_strength)).
+
+<a id="bollinger-baender"></a>
+### 4.12 Bollinger-Bänder (20, 2)
+
+**Definition.** Die Bänder beschreiben, wie stark die letzten 20 splitbereinigten Schlusskurse in Handelswährung um ihren gleitenden Durchschnitt streuen. Engere Bänder zeigen eine ruhigere Phase. Ein „Squeeze“ markiert eine Bandbreite, die dem Minimum der letzten 126 Handelstage mit berechneter Bandbreite entspricht. Das Fenster schließt den aktuellen Handelstag ein. Auch gleiche Minima erhalten eine Markierung.
+
+**Formeln.** Für den SMA20 $M_t$ und die Populationsstandardabweichung $\sigma_t$ derselben 20 Schlusskurse (Varianz mit Teiler 20) gilt
+
+$$
+U_t = M_t + 2\sigma_t, \qquad L_t = M_t - 2\sigma_t, \qquad \mathrm{Bandbreite}_t = 100 \cdot \frac{U_t - L_t}{M_t}.
+$$
+
+Bei 20 konstanten Schlusskursen von 10 fallen beide Bänder mit dem Mittel bei 10 zusammen. Die Bandbreite beträgt 0 %. Bei abwechselnd 9 und 11 betragen das Mittel 10 und die Standardabweichung 1. Die Bänder liegen bei 12 und 8, die Bandbreite beträgt 40 %.
+
+**Anzeige.** Die Kursgrafik zeigt Schlusskurs, SMA20 und beide Bänder. Das zweite Panel unter „Details“ zeigt Bandbreite und Squeeze-Marker. Die Berechnung verwendet die gesamte geladene Historie, die Zeitraumwahl begrenzt die Anzeige. Bei weniger als 20 Schlusskursen oder einem ungültigen Schlusskurs steht „n. v.“ mit Grund. Für den ersten möglichen Squeeze braucht es 145 Schlusskurse, damit 126 Bandbreiten vorliegen. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#bollinger_frame).
+
+<a id="atr-stop-abstand"></a>
+### 4.13 ATR (14) und Stop-Abstand
+
+**Definition.** Die Average True Range (ATR) misst die typische Tagesspanne in Handelswährung. Die True Range berücksichtigt mit dem vorigen Schlusskurs auch Kurslücken. Sie verwendet die splitbereinigten Hochs, Tiefs und Schlusskurse des Snapshots.
+
+**Formeln.** Mit Tageshoch $H_t$, Tagestief $L_t$ und Schlusskurs $C_t$ gilt
+
+$$
+\mathrm{TR}_t = \max\{H_t-L_t, |H_t-C_{t-1}|, |L_t-C_{t-1}|\}.
+$$
+
+Am ersten Tag der geladenen Historie zählt $H_1-L_1$. Der erste ATR ist der Mittelwert der ersten 14 True Ranges. Danach gilt die Wilder-Glättung $\mathrm{ATR}_t = (13\,\mathrm{ATR}_{t-1} + \mathrm{TR}_t)/14$.
+
+Der Stop-Abstand ist $2\,\mathrm{ATR}_t$ in Handelswährung oder $100 \cdot 2\,\mathrm{ATR}_t/C_t$ in Prozent des Schlusskurses. Die gestrichelte Linie zeigt das rechnerische Stop-Niveau $C_t - 2\,\mathrm{ATR}_t$ unter dem Kurs.
+
+Bei 15 Sitzungen mit Hoch 11, Tief 9 und Schlusskurs 10 beträgt der ATR 2. Der Abstand beträgt 4 beziehungsweise 40 %, das Stop-Niveau liegt bei 6. Folgt auf Schlusskurs 10 eine Sitzung mit Hoch 13 und Tief 12, ergibt die Kurslücke eine True Range von 3.
+
+**Anzeige.** Die Karte zeigt die jüngsten Werte, die Tabelle unter „Details“ enthält True Range, ATR, Abstände und Stop-Niveau je Handelstag. Bei weniger als 14 Sitzungen, ungültigen Kursen oder einem Schlusskurs außerhalb der Tagesspanne steht „n. v.“ mit Grund. Das Stop-Niveau ist eine Rechengröße zur Einordnung der Schwankung. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#atr_frame).
+
+<a id="relatives-volumen"></a>
+### 4.14 Relatives Volumen
+
+Das relative Volumen teilt das Tagesvolumen in Aktien durch den Durchschnitt der 50 vorherigen gültigen Tagesvolumina. Ein Wert über 1 bedeutet mehr Handel als im Durchschnitt. Bei 50 Sitzungen mit je 100 Aktien und heute 250 Aktien beträgt das relative Volumen 2,5.
+
+Die Balken stehen über oder unter der Referenzlinie bei 1. Sitzungen ohne positives, endliches Volumen werden übersprungen und im sichtbaren Zeitraum gezählt. Die Berechnung zieht dafür auch frühere Sitzungen aus der geladenen Historie heran. Ohne einen Wert mit 50 vorherigen gültigen Volumina im sichtbaren Zeitraum steht „n. v.“ mit Grund. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#relative_volume).
+
+<a id="on-balance-volume"></a>
+### 4.15 On-Balance-Volume (OBV)
+
+Der OBV summiert Tagesvolumina in Aktien. Er startet bei 0. Bei einem höheren splitbereinigten Schlusskurs wird das Tagesvolumen addiert, bei einem tieferen abgezogen. Bei gleichem Schlusskurs bleibt die Summe gleich. Aus Schlusskursen 10, 11, 11 und 10 mit Volumina 100, 200, 300 und 400 ergibt sich der OBV-Verlauf 0, 200, 200 und −200.
+
+Sitzungen ohne gültiges Volumen oder ohne gültigen Schlusskurs entfallen beim OBV. Nach einer Lücke zählt der vorige Schlusskurs mit gültigem Volumen. Die Karte zeigt die Kurve unter dem Schlusskurs in Handelswährung und zählt die ausgelassenen Sitzungen im sichtbaren Zeitraum. Der OBV wird über die geladene Historie berechnet und danach auf den Zeitraum zugeschnitten. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#on_balance_volume).
+
+<a id="volumenprofil"></a>
+### 4.16 Volumenprofil
+
+Das Profil verwendet die jüngsten 252 geladenen Handelstage. Für die Sitzungen mit gültigem Volumen reicht das Profil vom tiefsten Tief bis zum höchsten Hoch, aufgeteilt in 24 gleich breite Preisstufen in Handelswährung. Das Tagesvolumen in Aktien fällt vollständig in die Stufe seines typischen Preises $(Hoch + Tief + Schluss)/3$. Die Stufen zählen von 1 aufwärts. Ein Preis genau auf einer Stufengrenze zählt zur höheren Stufe, das höchste Hoch zur letzten Stufe.
+
+Der Point of Control (POC) ist die Stufe mit dem größten Volumen. Bei Gleichstand zählt die tiefere Stufe. Die Value Area startet beim POC und wächst jeweils um die benachbarte Stufe mit mehr Volumen, bei Gleichstand nach oben. Sie endet, sobald mindestens 70 % des gültigen Volumens erreicht sind. Bei vier Stufen mit Volumina 10, 60, 20 und 10 liegt der POC in Stufe 2 und die Value Area umfasst mit den Stufen 2 und 3 genau 80 %.
+
+Die horizontalen Balken stehen neben dem Kurs auf derselben Preisachse. Die Karte markiert POC, Value Area und den aktuellen Schlusskurs. Das Profil bündelt die Sitzungen mit gültigem Volumen und zählt die ausgelassenen Sitzungen. Bei mehr als 20 % ohne gültiges Volumen, weniger als 252 geladenen Sitzungen oder fehlenden Kursvoraussetzungen steht „n. v.“ mit Grund. Die Berechnung steht in [exploration/calculations.py](exploration/calculations.py#volume_profile).
+
 <a id="fundamentale-bewertung"></a>
 ## 5 Fundamentale Bewertung
 
-Die Ansicht „Innerer Wert“ schätzt den Wert je Aktie mit einem FCFF-DCF aus eigenen, versionierten Annahmen und vergleicht ihn mit dem geprüften Börsenkurs. Das Ergebnis ist eine Modellschätzung zum Stichtag der Annahmen, kein Kaufsignal und kein Konfidenzintervall. Bewertet werden nur einzelne Stammaktien von Nichtfinanzunternehmen, ETFs und Derivate sind ausgeschlossen.
+Der Bereich „Innerer Wert“ unter Fundamental schätzt den Wert je Aktie mit einem FCFF-DCF aus eigenen, versionierten Annahmen und vergleicht ihn mit dem geprüften Börsenkurs. Das Ergebnis ist eine Modellschätzung zum Stichtag der Annahmen, kein Kaufsignal und kein Konfidenzintervall. Bewertet werden nur einzelne Stammaktien von Nichtfinanzunternehmen, ETFs und Derivate sind ausgeschlossen.
 
 <a id="dcf"></a>
 ### 5.1 FCFF-DCF
@@ -558,36 +692,40 @@ Jede geprüfte Aktie erscheint höchstens einmal. Fehlt eine Achse, steht sie mi
 <a id="unternehmensanalyse"></a>
 ## 6 Unternehmensanalyse
 
-Die Ansicht „Analyse“ zeigt zu einer gewählten Aktie 29 Diagramme in sechs Themen. Grundlage sind Kurse, Abschlüsse und Schätzungen von Yahoo. Anders als Kapitel 1 bis 5 rechnet sie mit pandas und NumPy statt mit `Decimal`.
+Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 39 Themen zur gewählten Aktie, gegliedert in Bereiche. Kurse, Abschlüsse und Schätzungen kommen von Yahoo, die Einreichungen unter „Meldungen“ von SEC EDGAR. Die Unternehmensanalyse verwendet pandas und NumPy. Die Abschnitte 6.1 bis 6.3 führen die Themen je Ansicht und Bereich in der Reihenfolge der Oberfläche auf.
 
 **Gemeinsame Regeln.** Alle Diagramme entstehen in `build` ([exploration/charts.py](exploration/charts.py#build)). Passt eine Quelle nicht, erscheint „n. v.“ oder „Noch nicht angebunden“ mit Grund statt einer Schätzung. Kurse gibt es als Gesamtrendite-Näherung aus bereinigten Kursen oder als reine Kursrendite. Währungen werden nur mit früheren Wechselkursen von höchstens 7 Tagen Alter umgerechnet ([exploration/data.py](exploration/data.py#prices)). Die Kopfkennzahlen, darunter der Abstand zum 52-Wochen-Hoch nach [Kapitel 4.4](#hoch-52w), liefert `key_figures` ([exploration/summary.py](exploration/summary.py#key_figures)).
 
-<a id="analyse-ueberblick"></a>
-### 6.1 Überblick
+<a id="analyse-technik"></a>
+### 6.1 Technik
 
-| Nr. | Diagramm | Rechenweg | Code |
-| --- | --- | --- | --- |
-| 02 | Kurs und Quartalsergebnisse | Schlusskurs in EUR, am Berichtstag ein Marker mit der EPS-Überraschung | [exploration/charts.py](exploration/charts.py#build) |
-| 10 | Wachstum und Margen | Umsatz und Gewinn; Brutto-, operative und Nettomarge in % vom Umsatz; Umsatzwachstum zum Vorjahr | [exploration/charts.py](exploration/charts.py#build) |
-| 09 | Cashflow und Investitionen | operativer CF, Cash-Capex, FCF; Capex und FCF in % vom Umsatz | [exploration/charts.py](exploration/charts.py#build) |
-| 13 | Vergleich mit dem Markt | Aktie, SPY und QQQ auf Start = 100 und Abstand in Prozentpunkten | [exploration/charts.py](exploration/charts.py#build) |
+Technik ordnet Kurs, Trend, Dynamik, Schwankung und Handelsvolumen der gewählten Aktie in sechs Bereichen. Die Rechenwege der neuen Kennzahlen stehen in Kapitel 4; die Tabelle nennt je Thema den Abschnitt. Trend, RSI, MACD, Relative Stärke, Bollinger-Bänder, ATR, relatives Volumen und OBV rechnen über die gesamte geladene Tageshistorie und schneiden erst danach auf den Zeitraum der Steuerleiste zu. Die Kerzen (60 Handelstage) und das Volumenprofil (252 Sitzungen) haben ein festes Fenster. Alle rechnen in Handelswährung, nur die Relative Stärke folgt der Währungs- und der Renditeauswahl.
+
+| Bereich | Nr. | Diagramm | Rechenweg | Handbuch und Code |
+| --- | --- | --- | --- | --- |
+| Signale | – | Signalkarte | 13 Felder mit Trend, Kurs, RSI, SMA20, SMA50, SMA200, nächster Unterstützung, nächstem Widerstand, Abstand zum 52-Wochen-Hoch, Kreuzung, SMA200-Status, Momentum 12–1 und Boden-Kandidat; dieselben Funktionen wie in Depot und Watchlist | [4.1](#trend) bis [4.9](#widerstaende), [exploration/technical_card.py](exploration/technical_card.py#bundle_signals) |
+| Trend & Marken | 30 | Trend und Unterstützungen | SMA20, SMA50 und SMA200, Kreuzungen von SMA50 und SMA200, Bänder der Unterstützungen und Widerstände | [4.1](#trend), [4.5](#unterstuetzungen), [4.7](#kreuzungen), [4.9](#widerstaende), [exploration/calculations.py](exploration/calculations.py#trend_moving_averages) |
+| Momentum | 31 | RSI (14) | Wilder-RSI als Linie mit Marken bei 30 und 70 | [4.6](#rsi), [exploration/calculations.py](exploration/calculations.py#rsi_series) |
+| Momentum | 32 | MACD (12/26/9) | EMA12 minus EMA26, Signallinie, Histogramm und Kreuzungen | [4.10](#macd), [exploration/calculations.py](exploration/calculations.py#macd_frame) |
+| Momentum | 33 | Relative Stärke zum S&P 500 | Aktie gegen SPY bzw. ^GSPC auf Start = 100 mit SMA50 | [4.11](#relative-staerke), [exploration/calculations.py](exploration/calculations.py#relative_strength) |
+| Volatilität | 34 | Bollinger-Bänder (20, 2) | SMA20 ± 2 Populationsstandardabweichungen, Bandbreite und Squeeze | [4.12](#bollinger-baender), [exploration/calculations.py](exploration/calculations.py#bollinger_frame) |
+| Volatilität | 35 | ATR (14) und Stop-Abstand | Wilder-ATR und 2 × ATR als rechnerischer Stop-Abstand | [4.13](#atr-stop-abstand), [exploration/calculations.py](exploration/calculations.py#atr_frame) |
+| Volumen | 04 | Kerzen und Volumen | Eröffnung, Hoch, Tief, Schluss der letzten 60 Handelstage mit SMA20, SMA50 und Volumen | [exploration/charts.py](exploration/charts.py#build) |
+| Volumen | 36 | Relatives Volumen | Tagesvolumen geteilt durch den Durchschnitt der 50 vorherigen gültigen Volumina | [4.14](#relatives-volumen), [exploration/calculations.py](exploration/calculations.py#relative_volume) |
+| Volumen | 37 | On-Balance-Volume (OBV) | Summe der Tagesvolumina mit dem Vorzeichen der Kursänderung | [4.15](#on-balance-volume), [exploration/calculations.py](exploration/calculations.py#on_balance_volume) |
+| Volumen | 38 | Volumenprofil | Volumen der jüngsten 252 Sitzungen in 24 Preisstufen mit Point of Control und 70-%-Value-Area | [4.16](#volumenprofil), [exploration/calculations.py](exploration/calculations.py#volume_profile) |
+| Rendite & Risiko | 01 | Kurs in Euro | USD-Schluss mal Tageswechselkurs, ohne Dividenden | [exploration/charts.py](exploration/charts.py#build) |
+| Rendite & Risiko | 05 | Was wurde aus 100? | Kurse auf gemeinsamen Handelstagen, Start = 100 | [exploration/charts.py](exploration/charts.py#build) |
+| Rendite & Risiko | 06 | Monatsrenditen | letzte 12 abgeschlossene Kalendermonate aus Monatsultimo-Kursen, ohne Auffüllen | [exploration/calculations.py](exploration/calculations.py#monthly_returns) |
+| Rendite & Risiko | 07 | Verlust seit dem Hoch | Drawdown gegenüber dem bisherigen Höchstkurs | [exploration/calculations.py](exploration/calculations.py#drawdown) |
+| Rendite & Risiko | 08 | Rendite und Kursrisiko | Zeitraumrendite, Volatilität p. a., maximaler Drawdown, Tage seit dem 10-Jahres-Hoch | [exploration/charts.py](exploration/charts.py#build) |
+| Rendite & Risiko | 13 | Vergleich mit dem Markt | Aktie, SPY und QQQ auf Start = 100 und Abstand in Prozentpunkten | [exploration/charts.py](exploration/charts.py#build) |
+
+Der Vergleich mit dem Markt indexiert den Kurs P\_t auf den Start des Zeitraums und misst den Abstand zur Benchmark in Prozentpunkten:
 
 $$
-S_{\mathrm{EPS}} = 100 \cdot \left( \frac{\mathrm{EPS}_{\text{berichtet}}}{\mathrm{EPS}_{\text{geschätzt}}} - 1 \right), \qquad I_t = 100 \cdot \frac{P_t}{P_{\text{Start}}}, \qquad \Delta I_t = I_t^{\text{Aktie}} - I_t^{\text{Benchmark}}
+I_t = 100 \cdot \frac{P_t}{P_{\text{Start}}}, \qquad \Delta I_t = I_t^{\text{Aktie}} - I_t^{\text{Benchmark}}
 $$
-
-<a id="kurs-und-risiko"></a>
-### 6.2 Kurs und Risiko
-
-| Nr. | Diagramm | Rechenweg | Code |
-| --- | --- | --- | --- |
-| 01 | Kurs in Euro | USD-Schluss mal Tageswechselkurs, ohne Dividenden | [exploration/charts.py](exploration/charts.py#build) |
-| 05 | Was wurde aus 100? | Kurse auf gemeinsamen Handelstagen, Start = 100 | [exploration/charts.py](exploration/charts.py#build) |
-| 06 | Monatsrenditen | letzte 12 abgeschlossene Kalendermonate aus Monatsultimo-Kursen, ohne Auffüllen | [exploration/calculations.py](exploration/calculations.py#monthly_returns) |
-| 07 | Verlust seit dem Hoch | Drawdown gegenüber dem bisherigen Höchstkurs | [exploration/calculations.py](exploration/calculations.py#drawdown) |
-| 08 | Rendite und Kursrisiko | Zeitraumrendite, Volatilität p. a., maximaler Drawdown, Tage seit dem 10-Jahres-Hoch | [exploration/charts.py](exploration/charts.py#build) |
-| 04 | Kerzen und Volumen | Eröffnung, Hoch, Tief, Schluss der letzten 60 Handelstage mit SMA20, SMA50 und Volumen | [exploration/charts.py](exploration/charts.py#build) |
-| 11 | Reaktion auf Quartalszahlen | Rendite der ersten Sitzung nach der Veröffentlichung und Abstand zu SPY; vor 09:30 New York zählt die Berichtssitzung | [exploration/charts.py](exploration/charts.py#build) |
 
 <a id="kursrisiko"></a>
 **Kursrisiko.** Der Drawdown DD misst, wie weit der Kurs unter seinem bisherigen Höchststand liegt. Die Volatilität σ ist die Schwankung der täglichen Log-Renditen, hochgerechnet auf ein Jahr mit 252 Handelstagen.
@@ -602,32 +740,35 @@ $$
 r_m = 100 \cdot \left( \frac{P_m}{P_{m-1}} - 1 \right)
 $$
 
-<a id="geschaeftsmodell"></a>
-### 6.3 Geschäftsmodell
+<a id="analyse-fundamental"></a>
+### 6.2 Fundamental
 
-| Nr. | Diagramm | Rechenweg | Code |
-| --- | --- | --- | --- |
-| 03 | Cashflow je Quartal | operativer CF, Capex und FCF je Quartal; TTM als Summe von genau vier aufeinanderfolgenden Quartalen | [exploration/calculations.py](exploration/calculations.py#trailing_four) |
-| 29 | Cashflow-Überleitung | Wasserfall vom operativen CF über Cash-Capex zum FCF des jüngsten Geschäftsjahres | [exploration/charts.py](exploration/charts.py#build) |
-| 22 | Gewinnqualität | Nettogewinn, operativer CF und FCF nebeneinander; aktienbasierte Vergütung und Working-Capital-Veränderung in % vom Umsatz | [exploration/charts.py](exploration/charts.py#build) |
-| 28 | Geschäftsmodell und Segmente | noch nicht angebunden, Yahoo liefert keine einheitliche Segmenttabelle | [exploration/charts.py](exploration/charts.py#build) |
+Fundamental zeigt Geschäftszahlen, Kapitalqualität, Bewertungsmultiplikatoren und SEC-Meldungen. Geschäftszahlen bleiben in der Berichtswährung der Abschlüsse. Der letzte Bereich „Innerer Wert“ enthält die Bewertungsübersicht und die Detail- und Annahmenansicht mit dem FCFF-DCF aus [Kapitel 5](#fundamentale-bewertung) sowie eine eigene Aktienauswahl.
+
+| Bereich | Nr. | Diagramm | Rechenweg | Code |
+| --- | --- | --- | --- | --- |
+| Geschäft | 10 | Wachstum und Margen | Umsatz und Gewinn; Brutto-, operative und Nettomarge in % vom Umsatz; Umsatzwachstum zum Vorjahr | [exploration/charts.py](exploration/charts.py#build) |
+| Geschäft | 09 | Cashflow und Investitionen | operativer CF, Cash-Capex, FCF; Capex und FCF in % vom Umsatz | [exploration/charts.py](exploration/charts.py#build) |
+| Geschäft | 03 | Cashflow je Quartal | operativer CF, Capex und FCF je Quartal; TTM als Summe von genau vier aufeinanderfolgenden Quartalen | [exploration/calculations.py](exploration/calculations.py#trailing_four) |
+| Geschäft | 29 | Cashflow-Überleitung | Wasserfall vom operativen CF über Cash-Capex zum FCF des jüngsten Geschäftsjahres | [exploration/charts.py](exploration/charts.py#build) |
+| Geschäft | 22 | Gewinnqualität | Nettogewinn, operativer CF und FCF nebeneinander; aktienbasierte Vergütung und Working-Capital-Veränderung in % vom Umsatz | [exploration/charts.py](exploration/charts.py#build) |
+| Geschäft | 28 | Geschäftsmodell und Segmente | noch nicht angebunden, Yahoo liefert keine einheitliche Segmenttabelle | [exploration/charts.py](exploration/charts.py#build) |
+| Kapital & Bilanz | 20 | Bilanz und Zinsdeckung | Schulden, Liquidität und Leasing; Nettofinanzschulden als Schulden minus Liquidität; Zinsdeckung EBIT / Zinsaufwand | [exploration/charts.py](exploration/charts.py#build) |
+| Kapital & Bilanz | 21 | Kapitalrendite | ROIC auf das mittlere investierte Kapital; Capex und F&E in % vom Umsatz | [exploration/calculations.py](exploration/calculations.py#roic) |
+| Kapital & Bilanz | 23 | Kapitalverwendung | Rückkäufe, Dividenden und Akquisitionen gegen den FCF; Schuldenaufnahme und Tilgung getrennt | [exploration/charts.py](exploration/charts.py#build) |
+| Kapital & Bilanz | 24 | Entwicklung je Aktie | verwässerte Aktienzahl; Gewinn und EPS auf Start = 100; FCF je verwässerter Aktie | [exploration/charts.py](exploration/charts.py#build) |
+| Kapital & Bilanz | 14 | Dividende und Deckung | Ausschüttung am Ex-Tag; Rendite der letzten 12 Monate; Ausschüttungsquote vom Gewinn und vom FCF | [exploration/calculations.py](exploration/calculations.py#dividend_yield) |
+| Bewertung | 26 | Bewertungsmultiplikatoren | Trailing P/E, Forward P/E und EV/EBITDA des Anbieters, Verlauf und aktueller Wert | [exploration/charts.py](exploration/charts.py#build) |
+| Bewertung | 12 | Historisches KGV | Kurs geteilt durch die Summe der vier zuletzt veröffentlichten Quartals-EPS, Median als Linie | [exploration/charts.py](exploration/charts.py#pe_series) |
+| Bewertung | 27 | Reverse DCF | FCF-Wachstum, das den aktuellen Börsenwert erklärt; bei FCF ≤ 0 der implizierte FCF in Jahr 3 | [exploration/calculations.py](exploration/calculations.py#implied_growth) |
+| Meldungen | 39 | Meldungen (SEC) | SEC-Einreichungen am Abrufdatum und bis zu 365 Tage davor, höchstens 50, neueste zuerst | [edgar.py](edgar.py#filing_events) |
+| Innerer Wert | – | Bewertungsübersicht, Detail- und Annahmenansicht | FCFF-DCF, Szenarien, Sicherheitsabschlag und Kursvergleich | [Kapitel 5](#fundamentale-bewertung) |
 
 $$
 \mathrm{FCF} = \mathrm{CFO} - |\mathrm{Capex}|, \qquad \mathrm{TTM}_q = \sum_{k=0}^{3} X_{q-k}
 $$
 
 Der FCF des Anbieters muss bis auf 0,2 % oder 1 Mio. zu CFO minus Capex passen, sonst bleibt das Diagramm leer ([exploration/charts.py](exploration/charts.py#cash)). TTM gilt nur, wenn zwischen den Quartalen jeweils 60 bis 120 Tage liegen.
-
-<a id="kapital-und-bilanz"></a>
-### 6.4 Kapital und Bilanz
-
-| Nr. | Diagramm | Rechenweg | Code |
-| --- | --- | --- | --- |
-| 20 | Bilanz und Zinsdeckung | Schulden, Liquidität und Leasing; Nettofinanzschulden als Schulden minus Liquidität; Zinsdeckung EBIT / Zinsaufwand | [exploration/charts.py](exploration/charts.py#build) |
-| 21 | Kapitalrendite | ROIC auf das mittlere investierte Kapital; Capex und F&E in % vom Umsatz | [exploration/calculations.py](exploration/calculations.py#roic) |
-| 23 | Kapitalverwendung | Rückkäufe, Dividenden und Akquisitionen gegen den FCF; Schuldenaufnahme und Tilgung getrennt | [exploration/charts.py](exploration/charts.py#build) |
-| 24 | Entwicklung je Aktie | verwässerte Aktienzahl; Gewinn und EPS auf Start = 100; FCF je verwässerter Aktie | [exploration/charts.py](exploration/charts.py#build) |
-| 14 | Dividende und Deckung | Ausschüttung am Ex-Tag; Rendite der letzten 12 Monate; Ausschüttungsquote vom Gewinn und vom FCF | [exploration/calculations.py](exploration/calculations.py#dividend_yield) |
 
 <a id="roic"></a>
 **Kapitalrendite (ROIC).** Der ROIC setzt den operativen Gewinn nach Steuern ins Verhältnis zum investierten Kapital IC, gemittelt aus Anfangs- und Endbestand des Jahres. Er zeigt, wie viel ein Unternehmen auf das Kapital verdient, das in seinem Geschäft gebunden ist.
@@ -643,16 +784,6 @@ $$
 $$
 
 Die effektive Steuerquote T\_eff gilt nur bei positivem Vorsteuergewinn und zwischen 0 und 100 %. Das investierte Kapital IC enthält Goodwill, F&E wird nicht aktiviert.
-
-<a id="analyse-bewertung"></a>
-### 6.5 Bewertung
-
-| Nr. | Diagramm | Rechenweg | Code |
-| --- | --- | --- | --- |
-| 26 | Bewertungsmultiplikatoren | Trailing P/E, Forward P/E und EV/EBITDA des Anbieters, Verlauf und aktueller Wert | [exploration/charts.py](exploration/charts.py#build) |
-| 12 | Historisches KGV | Kurs geteilt durch die Summe der vier zuletzt veröffentlichten Quartals-EPS, Median als Linie | [exploration/charts.py](exploration/charts.py#pe_series) |
-| 25 | Schätzungen und Revisionen | EPS- und Umsatzschätzungen für laufendes und nächstes Geschäftsjahr, EPS-Trend über 90 Tage, Revisionen der letzten 30 Tage | [exploration/charts.py](exploration/charts.py#build) |
-| 27 | Reverse DCF | FCF-Wachstum, das den aktuellen Börsenwert erklärt | [exploration/calculations.py](exploration/calculations.py#implied_growth) |
 
 <a id="kgv"></a>
 **Historisches KGV.** Das Kurs-Gewinn-Verhältnis teilt den Kurs durch den Gewinn je Aktie der vier zuletzt veröffentlichten Quartale. Sein Verlauf zeigt, wie der Markt die Aktie früher bewertet hat.
@@ -672,16 +803,40 @@ $$
 
 g\* wird mit dem Brent-Verfahren im Bereich −50 % bis 100 % gelöst, für Renditeforderungen r von 8 bis 12 %. Das Modell nutzt CFO minus Capex als vereinfachten Eigenkapital-Cashflow und ist bewusst getrennt vom FCFF-Modell aus [Kapitel 5](#fundamentale-bewertung). Es läuft nur, wenn Marktkapitalisierung, Aktienzahl und Kurs um höchstens 5 % voneinander abweichen ([exploration/charts.py](exploration/charts.py#build), `equity_value` in [exploration/calculations.py](exploration/calculations.py#equity_value)).
 
-<a id="marktumfeld"></a>
-### 6.6 Marktumfeld
+Ist der letzte FCF null oder negativ (etwa in einer Investitionsphase), ist ein Wachstum darauf nicht definiert. Dann zeigt das Thema den FCF F in Jahr 3, den der Börsenwert voraussetzt: Der Cashflow steigt linear vom Basiswert FCF₀ auf F in Jahr 3, wächst danach um 5 % p. a. bis Jahr 10 und anschließend um 2,5 % ewig:
 
-| Nr. | Diagramm | Rechenweg | Code |
-| --- | --- | --- | --- |
-| 15 | Analysten-Konsens | Kursziele (Minimum, Mittel, Median, Maximum) neben dem Kurs; Anteile der Empfehlungen in % | [exploration/charts.py](exploration/charts.py#build) |
-| 16 | Kurszieländerungen | letzte 12 gemeldete Änderungen, Kursziel vorher und nachher | [exploration/charts.py](exploration/charts.py#build) |
-| 18 | Institutionelle Eigentümer | 10 größte gemeldete Anteile, Bestandsänderung relativ zum Vorbericht | [exploration/charts.py](exploration/charts.py#build) |
-| 17 | Insider-Transaktionen | gemeldete Käufe und Verkäufe der letzten 12 Monate je Monat; nur für bestätigte USD-Listings | [exploration/charts.py](exploration/charts.py#build) |
-| 19 | Optionsvolatilität | implizite Volatilität gefilterter Calls gegen das Verhältnis von Strike zu Kurs | [exploration/calculations.py](exploration/calculations.py#valid_calls) |
+$$
+\mathrm{FCF}_t = \mathrm{FCF}_0 + (F - \mathrm{FCF}_0)\,\frac{t}{3} \;\; (t \le 3), \qquad \mathrm{FCF}_t = F \cdot 1{,}05^{\,t-3} \;\; (3 < t \le 10), \qquad \sum_{t=1}^{10} \frac{\mathrm{FCF}_t}{(1+r)^t} + \frac{\mathrm{FCF}_{10}\,(1 + 0{,}025)}{(r - 0{,}025)\,(1+r)^{10}} = MC
+$$
+
+F wird mit dem Brent-Verfahren zwischen 0 und MC gelöst; ohne Lösung bleibt der Wert n. v. (`implied_target_fcf` in [exploration/calculations.py](exploration/calculations.py#implied_target_fcf)).
+
+<a id="sec-meldungen"></a>
+**Meldungen (SEC).** Das Archivdokument öffnet sich über den Link in der Tabelle. „Kritisch“ markiert bei 8-K die Items 1.03 (Insolvenz oder Zwangsverwaltung), 2.06 (wesentliche Wertminderungen), 4.01 (Wechsel des Abschlussprüfers), 4.02 (frühere Abschlüsse oder Prüfberichte nicht verlässlich) und 5.02 (Wechsel in Führung oder Aufsichtsgremium). Bei einer kritischen 8-K nennt die Bezeichnung die kritischen Meldeanlässe. Bei normalen 8-K stehen dort die bekannten Bezeichnungen und die Nummern unbekannter Items. Die Spalte „Items“ enthält in beiden Fällen alle gemeldeten Nummern.
+
+Die Formulare NT 10-K und NT 10-Q (verspätete Berichte) sowie 10-K/A und 10-Q/A (geänderte Berichte) gelten ebenfalls als kritisch. Reguläre 10-K und 10-Q sowie die übrigen 8-K-Einreichungen werden als normale Meldungen geführt. Weitere Angaben liefert das [SEC-Formular 8-K](https://www.sec.gov/about/form8-k.pdf).
+
+<a id="analyse-sentiment"></a>
+### 6.3 Sentiment
+
+Sentiment zeigt, was Analysten erwarten und was Eigentümer, Insider und der Optionsmarkt melden oder preisen. Analysten-, Eigentümer- und Optionsdaten sind Snapshots; Meldedatum und Abrufdatum sind unterschiedliche Größen.
+
+| Bereich | Nr. | Diagramm | Rechenweg | Code |
+| --- | --- | --- | --- | --- |
+| Analysten | 15 | Analysten-Konsens | Kursziele (Minimum, Mittel, Median, Maximum) neben dem Kurs; Anteile der Empfehlungen in % | [exploration/charts.py](exploration/charts.py#build) |
+| Analysten | 16 | Kurszieländerungen | letzte 12 gemeldete Änderungen, Kursziel vorher und nachher | [exploration/charts.py](exploration/charts.py#build) |
+| Analysten | 25 | Schätzungen und Revisionen | EPS- und Umsatzschätzungen für laufendes und nächstes Geschäftsjahr, EPS-Trend über 90 Tage, Revisionen der letzten 30 Tage | [exploration/charts.py](exploration/charts.py#build) |
+| Ergebnisse & Erwartungen | 02 | Kurs und Quartalsergebnisse | Schlusskurs in EUR, am Berichtstag ein Marker mit der EPS-Überraschung | [exploration/charts.py](exploration/charts.py#build) |
+| Ergebnisse & Erwartungen | 11 | Reaktion auf Quartalszahlen | Rendite der ersten Sitzung nach der Veröffentlichung und Abstand zu SPY; vor 09:30 New York zählt die Berichtssitzung | [exploration/charts.py](exploration/charts.py#build) |
+| Eigentümer & Insider | 18 | Institutionelle Eigentümer | 10 größte gemeldete Anteile, Bestandsänderung relativ zum Vorbericht | [exploration/charts.py](exploration/charts.py#build) |
+| Eigentümer & Insider | 17 | Insider-Transaktionen | gemeldete Käufe und Verkäufe der letzten 12 Monate je Monat; nur für bestätigte USD-Listings | [exploration/charts.py](exploration/charts.py#build) |
+| Optionen | 19 | Optionsvolatilität | implizite Volatilität gefilterter Calls gegen das Verhältnis von Strike zu Kurs | [exploration/calculations.py](exploration/calculations.py#valid_calls) |
+
+Die EPS-Überraschung S\_EPS vergleicht das berichtete mit dem geschätzten Ergebnis je Aktie:
+
+$$
+S_{\mathrm{EPS}} = 100 \cdot \left( \frac{\mathrm{EPS}_{\text{berichtet}}}{\mathrm{EPS}_{\text{geschätzt}}} - 1 \right)
+$$
 
 <a id="optionen"></a>
 **Optionsvolatilität.** Die implizite Volatilität ist die Schwankung, die der Optionspreis für die Aktie erwartet. Das Diagramm zeigt sie für Calls über dem Verhältnis von Strike K zu Kurs S. Ein Call zählt nur, wenn alle Qualitätsfilter greifen: Bid > 0, Ask ≥ Bid, Open Interest ≥ 10, implizite Volatilität 1 bis 300 % und letzter Handel höchstens 3 Tage alt. Dazu kommen Spread und Strike-Bereich:
@@ -700,12 +855,12 @@ $$
 - [docs/EUR_VALUATION.md](../../docs/EUR_VALUATION.md) und [docs/PERSONAL_RETURNS.md](../../docs/PERSONAL_RETURNS.md): Bewertung und Rendite seit Kauf
 - [docs/TREEMAP.md](../../docs/TREEMAP.md): Treemap, Farbskala und Kennzahlen
 - [docs/DCF_CALCULATION.md](../../docs/DCF_CALCULATION.md), [docs/PRICE_COMPARISON.md](../../docs/PRICE_COMPARISON.md) und [docs/adr/0010-innerer-wert-fcff.md](../../docs/adr/0010-innerer-wert-fcff.md): FCFF-DCF und Kursvergleich
-- [docs/EXPLORATION.md](../../docs/EXPLORATION.md): Ansicht Analyse
+- [docs/EXPLORATION.md](../../docs/EXPLORATION.md): Technik, Fundamental und Sentiment
 - [docs/ECONOMIC_CALENDAR.md](../../docs/ECONOMIC_CALENDAR.md): Wirtschaftskalender
 
 **Fachliteratur** (aus dem Gedächtnis zitiert, nicht online geprüft):
 
-- Brent, R. P. (1973): Algorithms for Minimization without Derivatives. Englewood Cliffs: Prentice-Hall. Nullstellensuche im Reverse DCF (6.5).
+- Brent, R. P. (1973): Algorithms for Minimization without Derivatives. Englewood Cliffs: Prentice-Hall. Nullstellensuche im Reverse DCF (6.2).
 - Damodaran, A. (2012): Investment Valuation. 3. Aufl., Hoboken: Wiley. DCF-Grundlagen (5.1).
 - Graham, B.; Dodd, D. (1934): Security Analysis. New York: McGraw-Hill. Sicherheitsmarge (5.4).
 - Jegadeesh, N. (1990): Evidence of Predictable Behavior of Security Returns. Journal of Finance 45 (3), 881–898. Kurzfristige Umkehr, Grund für den ausgeklammerten Monat (4.3).

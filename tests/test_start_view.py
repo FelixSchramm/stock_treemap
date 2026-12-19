@@ -7,13 +7,23 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import index_members, start_view
+from portfolio_dashboard.demo import demo_watchlist_entries
 from portfolio_dashboard.design import DARK, DOWN, UP
 from portfolio_dashboard.economic_calendar import EconomicEvent
-from portfolio_dashboard.indices import DemoIndices
+from portfolio_dashboard.indices import Constituent, IndexBundle, IndexRow
 from portfolio_dashboard.market_overview import ASSETS, GROUPS, MarketQuote
 from portfolio_dashboard.start_view import ASSETS_GROUP, build_market_figure
 
 STAMP = datetime(2026, 10, 28, 22, 0, tzinfo=UTC)
+
+
+def demo_bundle(name="Demo-Index"):
+    """Invented index whose members are the synthetic Watchlist entries."""
+    return IndexBundle(name, tuple(
+        IndexRow(Constituent(entry.item.name, entry.item.ticker), entry,
+                 Decimal(10 - i) * 1_000_000_000, "EUR", "Synthetische Beispieldaten")
+        for i, entry in enumerate(demo_watchlist_entries())
+    ), STAMP)
 
 
 def quotes_for(symbols, percent=Decimal("1.5")):
@@ -173,7 +183,7 @@ def test_unavailable_market_data_keeps_login_and_shows_a_neutral_notice(monkeypa
 
 
 def index_levels():
-    from portfolio_dashboard.indices_view import render_index_level
+    from portfolio_dashboard.start_view import render_index_level
 
     render_index_level("DAX", "Heute")
     render_index_level("DAX", "Woche")
@@ -248,7 +258,7 @@ def test_index_view_shows_companies_and_returns_to_the_overview(requests, monkey
 
     def load_index(name, now):
         loaded.append(name)
-        return DemoIndices().load("Demo-Index")
+        return demo_bundle()
 
     monkeypatch.setattr(start_view, "cached_index", load_index)
     app = AppTest.from_function(landing, default_timeout=30)
@@ -258,11 +268,97 @@ def test_index_view_shows_companies_and_returns_to_the_overview(requests, monkey
     assert app.button(key="auth.login") and app.button(key="start.back")
     assert any("Weltindizes › DAX" in caption.value for caption in app.caption)
     assert app.subheader[0].value == "DAX · Heute" and len(app.dataframe) == 1
-    assert [metric.label for metric in app.metric][:2] == ["Marktkapitalisierung", "Größter Gewinner"]
+    assert [metric.label for metric in app.metric][1:3] == ["Marktkapitalisierung", "Größter Gewinner"]
 
     app.button(key="start.back").click().run()
     assert not app.exception and start_view.INDEX_PARAM not in app.query_params
     assert app.metric[0].label == "Im Plus" and not app.dataframe
+
+
+@pytest.fixture
+def index_loads(monkeypatch):
+    """Constituent loads of the detail view, recorded by index name."""
+    loaded = []
+
+    def load_index(name, now):
+        loaded.append(name)
+        return demo_bundle()
+
+    monkeypatch.setattr(start_view, "cached_index", load_index)
+    return loaded
+
+
+def detail(name="DAX"):
+    app = AppTest.from_function(landing, default_timeout=30)
+    app.query_params[start_view.INDEX_PARAM] = name
+    return app.run()
+
+
+def test_index_detail_shows_level_change_and_one_year_curve_above_the_kpis(monkeypatch, index_loads):
+    # quotes_for gives the first symbol (DAX) minus the percent: -(-1.5) = +1.5 % today.
+    monkeypatch.setattr(start_view, "cached_quotes",
+                        lambda group: (STAMP, quotes_for(GROUPS[group], Decimal("-1.5"))))
+    app = detail()
+    assert not app.exception and not app.error
+    level = app.metric[0]
+    assert level.label == "DAX · Indexstand"
+    assert level.value == "101,00 Pkt." and level.delta == "+1,50 %"
+    assert level.proto.delta_description == "Heute"
+    assert list(level.proto.chart_data) == [91.82, 100.0, 101.0]
+    assert app.metric[1].label == "Marktkapitalisierung"
+    app.segmented_control(key=start_view.PERIOD_KEY).set_value("Jahr").run()
+    assert app.metric[0].delta == "+10,00 %" and app.metric[0].proto.delta_description == "Jahr"
+
+
+@pytest.mark.parametrize("case", ["no_quote", "no_price", "provider_error"])
+def test_index_without_a_level_still_shows_kpis_treemap_and_table(case, monkeypatch, index_loads):
+    from dataclasses import replace
+
+    def quotes(group):
+        if case == "provider_error":
+            raise RuntimeError("synthetic-quote-error")
+        found = quotes_for(GROUPS[group])
+        if case == "no_quote":
+            return STAMP, tuple(q for q in found if q.item.name != "DAX")
+        return STAMP, tuple(replace(q, price=None) if q.item.name == "DAX" else q for q in found)
+
+    monkeypatch.setattr(start_view, "cached_quotes", quotes)
+    app = detail()
+    assert not app.exception and not app.error
+    assert not any("Indexstand" in metric.label for metric in app.metric)
+    assert app.metric[0].label == "Marktkapitalisierung"
+    assert len(app.get("plotly_chart")) == 1 and len(app.dataframe) == 1
+    assert "synthetic-quote-error" not in str(app)
+
+
+def test_detail_picker_lists_the_indices_in_file_order_and_switches_the_detail(requests, index_loads):
+    app = detail()
+    picker = app.selectbox(key=start_view.PICK_INDEX_KEY)
+    assert picker.label == "Index" and picker.value == "DAX"
+    assert list(picker.options) == list(index_members.members())
+    picker.select("Nikkei 225").run()
+    assert not app.exception and app.query_params[start_view.INDEX_PARAM] == "Nikkei 225"
+    assert app.subheader[0].value == "Nikkei 225 · Heute" and index_loads == ["DAX", "Nikkei 225"]
+    assert app.selectbox(key=start_view.PICK_INDEX_KEY).value == "Nikkei 225"
+    assert app.metric[0].label == "Nikkei 225 · Indexstand"
+    # A change of the URL alone (browser back) moves the box with it.
+    app.query_params[start_view.INDEX_PARAM] = "Dow Jones"
+    app.run()
+    assert not app.exception and app.selectbox(key=start_view.PICK_INDEX_KEY).value == "Dow Jones"
+    assert app.subheader[0].value == "Dow Jones · Heute"
+
+
+def test_overview_picker_opens_the_detail_like_a_tile_click(requests, index_loads):
+    app = AppTest.from_function(landing, default_timeout=30).run()
+    opener = app.selectbox(key=start_view.OPEN_INDEX_KEY)
+    assert opener.label == "Index öffnen" and opener.value is None
+    assert list(opener.options) == list(index_members.members())
+    opener.select("Hang Seng").run()
+    assert not app.exception and app.query_params[start_view.INDEX_PARAM] == "Hang Seng"
+    assert app.subheader[0].value == "Hang Seng · Heute" and index_loads == ["Hang Seng"]
+    assert app.button(key="start.back") and app.selectbox(key=start_view.PICK_INDEX_KEY).value == "Hang Seng"
+    app.button(key="start.back").click().run()
+    assert not app.exception and app.selectbox(key=start_view.OPEN_INDEX_KEY).value is None
 
 
 def test_unknown_index_parameter_shows_the_overview(requests):
@@ -309,7 +405,7 @@ def test_index_slot_is_short_while_trading_and_long_while_closed():
 def test_all_rows_without_quote_say_not_available(requests, monkeypatch):
     from dataclasses import replace
 
-    bundle = DemoIndices().load("Demo-Index")
+    bundle = demo_bundle()
     empty = replace(bundle, rows=tuple(replace(row, quote=None) for row in bundle.rows))
     monkeypatch.setattr(start_view, "cached_index", lambda name, now: empty)
     app = AppTest.from_function(landing, default_timeout=30)
@@ -356,8 +452,6 @@ def test_outage_with_cached_identity_counts_as_degraded():
     from test_indices import MEMBER, market
     from test_watchlist_refresh import CLOSED
 
-    from portfolio_dashboard.indices import IndexBundle
-
     provider, _, calendars = market(CLOSED, cache_info=True)
     healthy = provider.fetch(MEMBER, CLOSED, calendars)
     assert start_view.has_prices(healthy)
@@ -381,7 +475,7 @@ def test_degraded_load_is_retried_soon_but_a_complete_one_is_kept(monkeypatch):
 
     from portfolio_dashboard.market_overview import market_calendars
 
-    demo = DemoIndices().load("Demo-Index")
+    demo = demo_bundle()
     good = replace(demo, rows=tuple(row for row in demo.rows if start_view.has_prices(row)))
     bad = replace(good, rows=tuple(replace(row, quote=None) for row in good.rows))
     assert good.rows and not start_view.degraded(good) and start_view.degraded(bad)
@@ -420,7 +514,7 @@ def test_degraded_load_is_retried_soon_but_a_complete_one_is_kept(monkeypatch):
 def test_one_permanently_missing_member_does_not_block_the_resting_cache():
     from dataclasses import replace
 
-    demo = DemoIndices().load("Demo-Index")
+    demo = demo_bundle()
     good = tuple(row for row in demo.rows if start_view.has_prices(row))
     stale = next(row for row in demo.rows if row.quote is not None and not start_view.has_prices(row))
     many = tuple(good * 12)
@@ -441,7 +535,7 @@ def test_load_from_before_the_settle_time_is_not_kept(monkeypatch):
 
         def load(self, name):
             loads.append(name)
-            demo = DemoIndices().load("Demo-Index")
+            demo = demo_bundle()
             return type(demo)(demo.name, tuple(r for r in demo.rows if start_view.has_prices(r)), demo.fetched_at)
 
     for function in (start_view._recent_index, start_view._settled_index):
