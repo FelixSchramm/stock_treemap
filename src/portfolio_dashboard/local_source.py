@@ -223,9 +223,12 @@ def _library_sessions(factory: type, first: date, last: date) -> tuple[frozenset
 DEPOT_VENUES = {venue: "EUR" for venue in VENUE_HOURS}
 
 
-def build_local_coordinator(config: AppConfig) -> PortfolioRefreshCoordinator:
-    """Local mode: read-only key from the configured credentials file."""
-    return _coordinator(config, build_readonly_session(config.source.credentials_file))
+def build_local_coordinator(config: AppConfig, session=None) -> PortfolioRefreshCoordinator:
+    """Local mode: reuse a read-only session or load the configured key file."""
+    return _coordinator(
+        config,
+        session if session is not None else build_readonly_session(config.source.credentials_file),
+    )
 
 
 def build_production_coordinator(

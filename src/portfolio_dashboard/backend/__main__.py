@@ -1,0 +1,48 @@
+"""Command line entry point for the headless portfolio backend."""
+
+import argparse
+import logging
+import sqlite3
+import sys
+
+from portfolio_dashboard.config import ConfigurationError
+
+from .daily import run_daily
+from .settings import load_settings
+
+
+def _positive_limit(text: str) -> int:
+    """Require a positive integer for the future company limit."""
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("--limit muss eine positive ganze Zahl sein.")
+    return number
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the requested backend command and return its process exit code."""
+    parser = argparse.ArgumentParser(prog="python -m portfolio_dashboard.backend")
+    commands = parser.add_subparsers(dest="command", required=True)
+    daily = commands.add_parser("daily", help="Tagesstand aktualisieren")
+    daily.add_argument("step", nargs="?", choices=("depot-watchlist",), default="depot-watchlist")
+    daily.add_argument("--only", metavar="UNTERNEHMENSSCHLÜSSEL", help="Für spätere Schritte")
+    daily.add_argument("--limit", type=_positive_limit, metavar="N", help="Für spätere Schritte")
+    parser.parse_args(argv)
+
+    try:
+        run = run_daily(load_settings())
+    except (ConfigurationError, TimeoutError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError, sqlite3.Error, ValueError):
+        print("Zugriff auf Backend-Sperre oder Hauptdatenbank fehlgeschlagen.", file=sys.stderr)
+        return 1
+    if run.error:
+        print(run.error, file=sys.stderr)
+    return 1 if run.status == "failed" else 0
+
+
+if __name__ == "__main__":
+    # Provider diagnostics can contain portfolio symbols and raw responses.
+    logging.getLogger("yfinance").disabled = True
+    sys.exit(main())
