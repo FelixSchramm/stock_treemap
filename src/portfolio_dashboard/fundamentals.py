@@ -512,6 +512,7 @@ class FundamentalReportSet:
     shares_period: CurrentSharesPeriod
     adjustments: tuple[ManualAdjustment, ...] = ()
     qualifications: tuple[QualityIssue, ...] = ()
+    report_source: FundamentalSource | None = None  # An explicitly selected alternate.
 
     def __post_init__(self) -> None:
         if not isinstance(self.identity, VerifiedFundamentalIdentity):
@@ -522,6 +523,10 @@ class FundamentalReportSet:
             raise TypeError("capital_structure must be CapitalStructure")
         if not isinstance(self.shares_period, CurrentSharesPeriod):
             raise TypeError("shares_period must be CurrentSharesPeriod")
+        if self.report_source is not None and not isinstance(
+            self.report_source, FundamentalSource
+        ):
+            raise TypeError("report_source must be FundamentalSource or None")
         _text(self.input_version, "input_version")
         QuoteUnit(self.currency, Decimal(1))
         _date(self.bridge_date, "bridge_date")
@@ -558,7 +563,7 @@ class FundamentalReportSet:
             raise ValueError("mixed reports or restatement revisions")
         if (
             observation.provenance.kind is EvidenceKind.PROVIDER
-            and observation.provenance.source != self.identity.source
+            and observation.provenance.source != (self.report_source or self.identity.source)
         ):
             raise ValueError("observation has an unverified fundamental source")
         if (

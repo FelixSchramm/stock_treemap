@@ -52,8 +52,6 @@ from portfolio_dashboard.valuation_overview import (
 from portfolio_dashboard.valuations import PortfolioValuation
 from portfolio_dashboard.watchlist_quotes import WatchlistEntry
 
-VALUATION_AREA = "Innerer Wert"
-
 SCOPE_KEY = "valuation.scope"
 QUERY_KEY = "valuation.query"
 SHOW_KEY = "valuation.show"

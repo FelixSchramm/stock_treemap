@@ -17,12 +17,18 @@ import portfolio_dashboard.fundamentals_loader as fundamentals_loader
 import portfolio_dashboard.local_source as local_source
 import portfolio_dashboard.valuation_view as view
 from portfolio_dashboard.demo import demo_snapshot
+from portfolio_dashboard.exploration.view import (
+    COMPANY_KEY,
+    FUNDAMENTAL_AREA,
+    GROUP_KEYS,
+    VALUATION_AREA,
+)
 from portfolio_dashboard.fundamentals_demo import DEMO_VALUED_ID
 from portfolio_dashboard.fundamentals_loader import FundamentalsBundle
 from portfolio_dashboard.private_store import PrivateStorageError
 from portfolio_dashboard.quote_cache import QuoteCache
 from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
-from portfolio_dashboard.ui import AREA_RADIO_KEY, COURSE_PERIOD_KEY
+from portfolio_dashboard.ui import AREA_KEY, AREA_RADIO_KEY, COURSE_PERIOD_KEY
 from portfolio_dashboard.valuation_demo import demo_valuation_source
 from portfolio_dashboard.valuation_overview import (
     SCOPE_PORTFOLIO,
@@ -126,7 +132,8 @@ def new_app():
 
 def opened(app=None):
     app = app or new_app().run()
-    app.radio(key=AREA_RADIO_KEY).set_value(view.VALUATION_AREA)
+    app.session_state[GROUP_KEYS[FUNDAMENTAL_AREA]] = VALUATION_AREA
+    app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA)
     return app.run()
 
 
@@ -150,9 +157,9 @@ def test_area_is_offered_and_shows_the_synthetic_overview(demo):
     assert app.radio(key=AREA_RADIO_KEY).options == [
         "Depot",
         "Watchlist",
-        "Analyse",
-        "Innerer Wert",
-        "Indizes",
+        "Technik",
+        "Fundamental",
+        "Sentiment",
         "Handbuch",
     ]
     app = opened(app)
@@ -183,6 +190,39 @@ def test_area_is_offered_and_shows_the_synthetic_overview(demo):
     assert "lädt in dieser Ansicht nur die Fundamentaldaten neu" in captions
     assert "nicht auf heute fortgeschrieben" in captions
     assert "bezieht sich auf den Kurs" in captions
+
+
+def test_company_survives_switching_between_business_and_valuation(demo):
+    """The valuation sub-area has its own controls and preserves the analysis selection."""
+    app = new_app().run()
+    app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
+    group_key = GROUP_KEYS[FUNDAMENTAL_AREA]
+    assert app.segmented_control(key=group_key).options == [
+        "Geschäft", "Kapital & Bilanz", "Bewertung", "Meldungen", "Innerer Wert",
+    ]
+    app.selectbox(key=COMPANY_KEY).select_index(1).run()
+    company = app.selectbox(key=COMPANY_KEY).value
+    app.segmented_control(key=group_key).set_value(VALUATION_AREA).run()
+    assert not app.exception and not app.header
+    assert [control.key for control in app.segmented_control] == [group_key]
+    assert COMPANY_KEY not in [picker.key for picker in app.selectbox]
+    app.text_input(key=view.QUERY_KEY).set_value("us").run()
+    app.segmented_control(key=group_key).set_value("Geschäft").run()
+    assert app.selectbox(key=COMPANY_KEY).value == company
+    app.segmented_control(key=group_key).set_value(VALUATION_AREA).run()
+    assert app.text_input(key=view.QUERY_KEY).value == "us"
+
+
+def test_remembered_valuation_area_opens_its_fundamental_sub_area(demo):
+    """Migrate the former top-level selection without loading company analysis."""
+    app = new_app()
+    app.session_state[AREA_KEY] = VALUATION_AREA
+    app.run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == FUNDAMENTAL_AREA
+    assert app.segmented_control(key=GROUP_KEYS[FUNDAMENTAL_AREA]).value == VALUATION_AREA
+    assert app.subheader[0].value == VALUATION_AREA
+    assert "exploration.catalog.demo" not in app.session_state
 
 
 def test_overlap_and_model_values_are_visible_with_text_status(demo):
@@ -319,7 +359,7 @@ def test_choices_survive_switching_areas_and_the_period_is_untouched(demo):
     app = opened(app)
     app.text_input(key=view.QUERY_KEY).set_value("us").run()
     app.radio(key=AREA_RADIO_KEY).set_value("Watchlist").run()
-    app.radio(key=AREA_RADIO_KEY).set_value(view.VALUATION_AREA).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
     assert app.text_input(key=view.QUERY_KEY).value == "us"
     assert names(app) == ["Demo-Aktie US"]
     app.radio(key=AREA_RADIO_KEY).set_value("Depot").run()

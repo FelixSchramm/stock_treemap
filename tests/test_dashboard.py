@@ -256,6 +256,19 @@ def _course_coverage_app():
     render_dashboard(snapshot, None, valuation, lambda view, period: performances[period])
 
 
+def test_fundamental_without_overview_omits_valuation():
+    """A remembered valuation selection falls back to the available analysis groups."""
+    app = AppTest.from_function(_course_coverage_app, default_timeout=30)
+    app.session_state["dashboard.area"] = "Innerer Wert"
+    app.session_state["exploration.group.fundamental"] = "Innerer Wert"
+    app.run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == "Fundamental"
+    group = app.segmented_control(key="exploration.group.fundamental")
+    assert group.options == ["Geschäft", "Kapital & Bilanz", "Bewertung", "Meldungen"]
+    assert group.value == "Geschäft"
+
+
 def _chart_trace(app):
     return json.loads(app.get("plotly_chart")[0].proto.spec)["data"][0]
 

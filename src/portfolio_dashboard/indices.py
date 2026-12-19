@@ -1,9 +1,10 @@
-"""Index constituents from the configured Sheet; session-local, read-only loading.
+"""Index constituents with Yahoo prices and market caps; session-local, read-only loading.
 
-The Sheet declares symbols, Yahoo supplies checked identity/currency metadata.
-Returns use the same exchange calendars and price engine as the Watchlist. Company
-market caps are not free-float weights or official index weights. Different
-currencies are never added or compared as if they were the same unit.
+A reader (``index_members.FixedIndexReader``) declares the constituents, Yahoo supplies
+checked identity/currency metadata. Returns use the same exchange calendars and price
+engine as the Watchlist. Company market caps are not free-float weights or official
+index weights. Different currencies are never added or compared as if they were the
+same unit.
 """
 
 import re
@@ -12,22 +13,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from urllib.parse import quote
 
-from portfolio_dashboard.config import SourceKind
 from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
 from portfolio_dashboard.local_source import venue_calendars
 from portfolio_dashboard.market_data import YFinanceProvider, drop_broken_yahoo_cookie
 from portfolio_dashboard.sheet_parser import NumberLocale
-from portfolio_dashboard.sheets_adapter import (
-    SheetsConfigurationError,
-    _private_transport_diagnostics,
-    _reject_constant,
-)
-from portfolio_dashboard.sheets_session import (
-    build_readonly_session,
-    build_readonly_session_from_info,
-)
 from portfolio_dashboard.watchlist_quotes import WatchlistEntry, WatchlistEntryStatus
 from portfolio_dashboard.watchlist_refresh import (
     _provider_entry,
@@ -40,12 +30,6 @@ from portfolio_dashboard.watchlist_sheet import (
     parse_watchlist_rows,
 )
 
-INDEX_NAMES = (
-    "DAX", "MDAX", "Euro Stoxx 50", "STOXX Europe 600", "S&P 500", "Nasdaq 100", "Dow Jones",
-    "Hang Seng", "Nikkei 225",
-)
-MAX_ROWS = 999  # Header + constituents fit the standard 1,000-row Sheet grid.
-SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.\-]{0,19}")
 PROVIDER_FAILURE_NOTE = "NA · Yahoo-Daten zurzeit nicht verfügbar"
 INFO_KEYS = ("symbol", "quoteType", "currency", "exchange", "exchangeTimezoneName", "marketCap")
 
@@ -91,90 +75,6 @@ class IndexBundle:
         if self.cap_currency is None:
             return None
         return sum((r.market_cap for r in self.rows if r.market_cap is not None), Decimal(0))
-
-
-def parse_constituents(values: object) -> tuple[Constituent, ...]:
-    """Keep incomplete rows visible; never infer a Yahoo ticker from a name."""
-    if not isinstance(values, list) or len(values) > MAX_ROWS + 1 or any(
-        not isinstance(row, list) or len(row) > 2
-        or any(type(cell) not in (str, int, float, Decimal, bool, type(None)) for cell in row)
-        for row in values
-    ):
-        raise IndexSourceError("Index-Blatt konnte nicht gelesen werden.")
-    if not values:
-        return ()
-    header = [str(cell).strip().casefold() for cell in values[0]]
-    if set(header) != {"unternehmen", "yahoo-finance-ticker"} or len(header) != 2:
-        raise IndexSourceError("Erwartete Spalten: Unternehmen und Yahoo-Finance-Ticker (A/B).")
-    name_col, symbol_col = header.index("unternehmen"), header.index("yahoo-finance-ticker")
-    result, seen = [], set()
-    for number, row in enumerate(values[1:], 2):
-        cells = row + [None] * (2 - len(row))
-        if all(cell is None or isinstance(cell, str) and not cell.strip() for cell in cells):
-            continue
-        name = cells[name_col].strip() if isinstance(cells[name_col], str) else ""
-        raw = cells[symbol_col]
-        symbol = raw.strip().upper() if isinstance(raw, str) else ""
-        note = None
-        if not SYMBOL.fullmatch(symbol):
-            symbol, note = None, "NA · Yahoo-Ticker fehlt oder ist ungültig"
-        elif symbol in seen:
-            note = "NA · doppelter Yahoo-Ticker im Blatt; nicht erneut gewichtet"
-        else:
-            seen.add(symbol)
-        result.append(Constituent(name or symbol or f"Zeile {number}", symbol, note))
-    return tuple(result)
-
-
-class IndexSheetsReader:
-    """Discover supported index tabs; read only the selected tab's two columns."""
-
-    def __init__(self, source, session):
-        if source.kind is not SourceKind.GOOGLE_SHEETS or not re.fullmatch(
-            r"[A-Za-z0-9_-]+", source.spreadsheet_id or ""
-        ):
-            raise SheetsConfigurationError("Google-Sheets-Konfiguration fehlt für Indizes.")
-        self._base = "https://sheets.googleapis.com/v4/spreadsheets/" + source.spreadsheet_id
-        self._session = session
-
-    def _get(self, suffix, params):
-        try:
-            with _private_transport_diagnostics():
-                response = self._session.get(
-                    self._base + suffix, params=params, timeout=10,
-                    allow_redirects=False, verify=True,
-                )
-                try:
-                    if response.status_code != 200:
-                        raise IndexSourceError("Index-Blätter sind zurzeit nicht erreichbar.")
-                    payload = response.json(parse_float=Decimal, parse_constant=_reject_constant)
-                finally:
-                    response.close()
-            if not isinstance(payload, dict):
-                raise ValueError
-            return payload
-        except Exception:
-            raise IndexSourceError("Index-Blätter sind zurzeit nicht erreichbar.") from None
-
-    def list_indices(self) -> tuple[str, ...]:
-        payload = self._get("", {"fields": "sheets.properties.title"})
-        try:
-            tabs = {sheet["properties"]["title"] for sheet in payload["sheets"]}
-        except (KeyError, TypeError):
-            raise IndexSourceError("Index-Auswahl konnte nicht gelesen werden.") from None
-        return tuple(name for name in INDEX_NAMES if name in tabs)
-
-    def read(self, name: str) -> tuple[Constituent, ...]:
-        if name not in INDEX_NAMES:
-            raise IndexSourceError("Index-Blatt wird nicht unterstützt.")
-        cell_range = f"'{name}'!A1:B{MAX_ROWS + 1}"
-        payload = self._get("/values/" + quote(cell_range, safe=""), {
-            "majorDimension": "ROWS", "valueRenderOption": "UNFORMATTED_VALUE",
-            "fields": "majorDimension,values",
-        })
-        if payload.get("majorDimension") != "ROWS":
-            raise IndexSourceError("Index-Blatt konnte nicht gelesen werden.")
-        return parse_constituents(payload.get("values", []))
 
 
 def _positive(value) -> Decimal | None:
@@ -301,36 +201,3 @@ class IndicesLoader:
         bundle = IndexBundle(name, rows, now)
         self._bundles[name] = bundle
         return bundle
-
-
-def build_local_indices(config, session=None):
-    return IndicesLoader(IndexSheetsReader(
-        config.source,
-        session if session is not None else build_readonly_session(config.source.credentials_file),
-    ))
-
-
-def build_production_indices(config, service_account, session=None):
-    return IndicesLoader(IndexSheetsReader(
-        config.source,
-        session if session is not None else build_readonly_session_from_info(service_account),
-    ))
-
-
-class DemoIndices:
-    """Invented companies only; no Sheet access or provider requests."""
-
-    def list_indices(self, *, refresh=False):
-        return ("Demo-Index", "Demo-Technologie")
-
-    def load(self, name, *, refresh=False):
-        from portfolio_dashboard.demo import demo_watchlist_entries
-
-        entries = demo_watchlist_entries()
-        if name == "Demo-Technologie":
-            entries = entries[:2]
-        return IndexBundle(name, tuple(
-            IndexRow(Constituent(entry.item.name, entry.item.ticker), entry,
-                     Decimal(10 - i) * 1_000_000_000, "EUR", "Synthetische Beispieldaten")
-            for i, entry in enumerate(entries)
-        ), datetime.now(UTC))

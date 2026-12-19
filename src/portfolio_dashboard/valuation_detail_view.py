@@ -22,7 +22,11 @@ import streamlit as st
 
 from portfolio_dashboard import handbook_view
 from portfolio_dashboard import valuation_detail as vd
-from portfolio_dashboard.fundamentals_loader import FundamentalsEntry
+from portfolio_dashboard.fundamentals_loader import (
+    NOTE_DEFERRED,
+    FundamentalsEntry,
+    FundamentalsStatus,
+)
 from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.private_store import PrivateStorageError
 from portfolio_dashboard.scenarios import ScenarioConflict, ScenarioDocument
@@ -153,6 +157,9 @@ def _seed_scenario(scenario: Scenario, doc: ScenarioDocument, now: datetime) -> 
         st.session_state.setdefault(_key(scenario, field_id), base.text(field_id))
     st.session_state.setdefault(_key(scenario, "first_year_end"), base.first_year_end)
     st.session_state.setdefault(_key(scenario, "confirmed"), base.confirmed)
+    st.session_state.setdefault(
+        _key(scenario, "investment_phase"), base.investment_phase
+    )
 
 
 def _form(scenario: Scenario) -> vd.ScenarioForm:
@@ -160,6 +167,7 @@ def _form(scenario: Scenario) -> vd.ScenarioForm:
         {f: st.session_state.get(_key(scenario, f), "") for f in vd.FIELD_IDS},
         st.session_state[_key(scenario, "first_year_end")],
         bool(st.session_state.get(_key(scenario, "confirmed"), False)),
+        bool(st.session_state.get(_key(scenario, "investment_phase"), False)),
     )
 
 
@@ -229,6 +237,40 @@ def _render_summary(ctx: DetailContext) -> None:
         _lines(row.stand_lines)
         if row.notes:
             _lines(f"Hinweis: {n}" for n in row.notes)
+        _render_source_check(ctx.entry)
+
+
+def _render_source_check(entry: FundamentalsEntry | None) -> None:
+    """Show the current reconciliation even when the saved report is older."""
+    if entry is None:
+        return
+    if entry.edgar_status is not None:
+        if entry.edgar_status == NOTE_DEFERRED:
+            st.caption("SEC EDGAR wird beim nächsten Laden erneut berücksichtigt.")
+        else:
+            basis = "yfinance" if entry.report_set is not None else "n. v."
+            st.caption(
+                f"SEC EDGAR nicht verfügbar ({entry.edgar_status}). Datenbasis {basis}."
+            )
+    if entry.report_set is None or entry.report_set.report_source is None:
+        return
+    control = {
+        FundamentalsStatus.CURRENT: "Vergleichswerte von yfinance.",
+        FundamentalsStatus.CACHED: "Vergleichswerte aus einem früheren yfinance-Abruf.",
+    }.get(entry.control_status, "yfinance-Vergleichsdaten fehlen.")
+    st.caption(f"Datenbasis SEC EDGAR. {control}")
+    if entry.source_mismatches:
+        st.markdown("**Abweichungen über 1 %**")
+    for mismatch in entry.source_mismatches:
+        unit = vd.unit_hint(mismatch.field, entry.report_set.currency)
+        _lines(
+            (
+                f"{vd.FIELD_NAMES[mismatch.field]} · {vd.period_label(mismatch.period)} · "
+                f"EDGAR {vd.format_money(mismatch.edgar_value)} {unit} · "
+                f"yfinance {vd.format_money(mismatch.yfinance_value)} {unit} · "
+                f"{vd.format_percent(mismatch.deviation)} ({mismatch.code})",
+            )
+        )
 
 
 def _render_open_points(doc: ScenarioDocument, now: datetime) -> None:
@@ -287,7 +329,7 @@ def _render_history(doc: ScenarioDocument) -> None:
     ):
         st.caption(
             "Je Wert: Periode, Quelle und Abruf bzw. die Herkunft der manuellen Ergänzung. "
-            "Veröffentlichungsdaten sind beim Anbieter unbekannt und werden nicht aus dem Abruf geschätzt."
+            "Veröffentlichungsdaten stehen bei den Werten, für die sie vorliegen."
         )
         _lines(sources)
 
@@ -442,6 +484,7 @@ def _render_field_help(currency: str) -> None:
             "t.dnwc",
             "rationale",
             "t.rationale",
+            "phase_reason",
         ):
             unit = vd.field_unit(field_id, currency)
             lines.append(
@@ -617,6 +660,17 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
             )
     _field(scenario, "rationale", currency, errors, attempted)
     _field(scenario, "t.rationale", currency, errors, attempted)
+    if st.checkbox(
+        "Investitionsphase",
+        key=_key(scenario, "investment_phase"),
+        help=(
+            "Für Unternehmen, die heute stark investieren (positives EBIT in jedem Historienjahr, "
+            "aber negativer historischer FCFF): Der negative Cashflow sperrt die Rechnung dann nicht, "
+            "sondern erscheint als Modellgrenze. EBIT ≤ 0 und ein nicht positiver nachhaltiger FCFF "
+            "des Folgejahres bleiben gesperrt. Ein Grund ist Pflicht."
+        ),
+    ):
+        _field(scenario, "phase_reason", currency, errors, attempted)
     st.checkbox(
         "Ich bestätige diese Annahmen als meine eigenen und habe sie geprüft "
         "(ohne Bestätigung liefert das gespeicherte Szenario keinen Wert)",
@@ -719,7 +773,7 @@ def _render_calculation(
     saved,
     unsaved: bool,
 ) -> None:
-    from portfolio_dashboard.dcf import calculate_scenario
+    from portfolio_dashboard.dcf import LIMIT_INVESTMENT_PHASE, calculate_scenario
 
     currency = doc.originals.currency
     with handbook_view.hinted("dcf", "zielpreis", key="detail-calculation"):
@@ -758,6 +812,11 @@ def _render_calculation(
         st.warning("In diesem Stand ergibt sich kein Wert je Aktie, weil:")
         _lines(blocking)
     _result_metrics(result, currency, vd.SCENARIO_LABELS[scenario])
+    if LIMIT_INVESTMENT_PHASE in calc.limitations:
+        st.info(
+            "Investitionsphase: negativer historischer Cashflow zugelassen. Grund: "
+            + markdown_text(assumptions.investment_phase_reason)
+        )
     path = vd.calculation_path(assumptions, result, calc.limitations)
     st.markdown("**1. FCFF-Prognose und Barwerte**")
     _table(path.years)

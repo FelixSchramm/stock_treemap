@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 from test_valuation_detail_ui import WACC, open_detail
+from test_valuation_ui import opened
 
 from portfolio_dashboard import handbook, handbook_view, ui
 from portfolio_dashboard.exploration import view as exploration_view
@@ -174,7 +175,12 @@ def test_every_reference_in_the_handbook_resolves():
 
 
 def test_every_hint_names_an_existing_section():
-    used = set(ui.TECHNICAL_SECTIONS) | set(exploration_view.HANDBOOK_SECTIONS.values())
+    exploration_anchors = {
+        anchor
+        for value in exploration_view.HANDBOOK_SECTIONS.values()
+        for anchor in ((value,) if isinstance(value, str) else value)
+    }
+    used = set(ui.TECHNICAL_SECTIONS) | exploration_anchors
     for path in handbook.PACKAGE_DIR.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -192,6 +198,32 @@ def test_contents_lists_chapters_and_sections():
     assert handbook_view.contents(book) == (
         "- [1 Erstes Kapitel](#eins)\n    - [1.1 Abschnitt](#abschnitt)"
     )
+
+
+def test_contents_has_a_section_per_analysis_tab_and_per_new_indicator():
+    contents = handbook_view.contents(handbook.load())
+    for anchor in (
+        "analyse-technik", "analyse-fundamental", "analyse-sentiment",
+        "widerstaende", "macd", "relative-staerke", "bollinger-baender", "atr-stop-abstand",
+        "relatives-volumen", "on-balance-volume", "volumenprofil",
+    ):
+        assert f"](#{anchor})" in contents, anchor
+
+
+@pytest.mark.parametrize(("anchor", "tab"), [
+    ("analyse-technik", "Technik"),
+    ("analyse-fundamental", "Fundamental"),
+    ("analyse-sentiment", "Sentiment"),
+])
+def test_chapter_six_table_lists_each_theme_under_its_tab_area(anchor, tab):
+    """The handbook table of a tab names the same areas and themes as the navigation."""
+    areas: dict[str, tuple[int, ...]] = {}
+    for line in handbook.load().section(anchor).body.splitlines():
+        cells = [cell.strip() for cell in line.strip("|").split(" | ")]
+        if line.startswith("|") and (cells[1] == "–" or cells[1].isdigit()):
+            themes = () if cells[1] == "–" else (int(cells[1]),)
+            areas[cells[0]] = areas.get(cells[0], ()) + themes
+    assert list(areas.items()) == list(exploration_view.TAB_GROUPS[tab].items())
 
 
 def test_handbook_view_renders_every_chapter_and_section(demo):
@@ -236,16 +268,30 @@ def test_analysis_hint_returns_to_the_same_topic_group(demo, monkeypatch):
 
     monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
     demo.run()
-    demo.radio(key=AREA_RADIO_KEY).set_value(exploration_view.AREA).run()
-    demo.segmented_control(key=exploration_view.GROUP_KEY).set_value("Bewertung").run()
-    demo.button(key="handbook-open-exploration-27-reverse-dcf").click().run()
+    tab = exploration_view.FUNDAMENTAL_AREA
+    demo.radio(key=AREA_RADIO_KEY).set_value(tab).run()
+    demo.selectbox(key=exploration_view.COMPANY_KEY).select_index(1).run()
+    company = demo.selectbox(key=exploration_view.COMPANY_KEY).value
+    demo.segmented_control(key=exploration_view.GROUP_KEYS[tab]).set_value("Kapital & Bilanz").run()
+    demo.button(key="handbook-open-exploration-21-roic").click().run()
     assert not demo.exception
     assert demo.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
-    assert ".st-key-handbook-section-reverse-dcf" in demo.get("html")[0].proto.body
+    assert ".st-key-handbook-section-roic" in demo.get("html")[0].proto.body
     demo.button(key="handbook-back").click().run()
     assert not demo.exception
-    assert demo.radio(key=AREA_RADIO_KEY).value == exploration_view.AREA
-    assert demo.segmented_control(key=exploration_view.GROUP_KEY).value == "Bewertung"
+    assert demo.radio(key=AREA_RADIO_KEY).value == tab
+    assert demo.segmented_control(key=exploration_view.GROUP_KEYS[tab]).value == "Kapital & Bilanz"
+    assert demo.selectbox(key=exploration_view.COMPANY_KEY).value == company
+
+
+def test_back_from_remembered_analysis_area_opens_technik(demo):
+    """A session already reading the handbook can return after the area rename."""
+    demo.session_state[ui.AREA_KEY] = handbook_view.AREA
+    demo.session_state[handbook_view.ORIGIN_KEY] = ("Analyse", "roic")
+    demo.run()
+    demo.button(key="handbook-back").click().run()
+    assert not demo.exception
+    assert demo.radio(key=AREA_RADIO_KEY).value == exploration_view.TECHNIK_AREA
 
 
 def test_leaving_the_handbook_by_the_selector_forgets_the_way_back(demo):
@@ -275,7 +321,25 @@ def test_unsaved_assumptions_survive_the_way_through_the_handbook(demo):
     app.button(key="handbook-open-detail-calculation-dcf").click().run()
     assert not app.exception
     assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
-    assert app.button(key="handbook-back").label == "Zurück zu Innerer Wert"
+    assert app.button(key="handbook-back").label == "Zurück zu Fundamental"
     app.button(key="handbook-back").click().run()
     assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == "Fundamental"
+    assert app.segmented_control(key="exploration.group.fundamental").value == "Innerer Wert"
+    assert app.subheader[1].value == "Details und Annahmen: Demo-Aktie A"
     assert app.text_input(key=WACC).value == "9"
+
+
+@pytest.mark.parametrize("hint", [
+    "valuation-measures-kursvergleich", "valuation-measures-zielpreis", "valuation-matrix-matrix",
+])
+def test_valuation_hint_returns_to_filtered_overview(demo, hint):
+    """The handbook returns to the valuation sub-area with its own search filter."""
+    app = opened(demo.run())
+    app.text_input(key="valuation.query").set_value("us").run()
+    app.button(key=f"handbook-open-{hint}").click().run()
+    app.button(key="handbook-back").click().run()
+    assert not app.exception
+    assert app.radio(key=AREA_RADIO_KEY).value == "Fundamental"
+    assert app.segmented_control(key="exploration.group.fundamental").value == "Innerer Wert"
+    assert app.text_input(key="valuation.query").value == "us"

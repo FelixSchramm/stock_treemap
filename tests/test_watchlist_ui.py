@@ -218,7 +218,7 @@ def test_demo_starts_on_the_depot_course_view_and_offers_the_watchlist(offline_d
     assert not app.exception
     assert app.radio(key=AREA_RADIO_KEY).label == "Ansicht"
     assert app.radio(key=AREA_RADIO_KEY).options == [
-        "Depot", "Watchlist", "Analyse", "Innerer Wert", "Indizes", "Handbuch",
+        "Depot", "Watchlist", "Technik", "Fundamental", "Sentiment", "Handbuch",
     ]
     assert app.radio(key=AREA_RADIO_KEY).value == "Depot"
     assert app.subheader[0].value == "Kursentwicklung · Heute"

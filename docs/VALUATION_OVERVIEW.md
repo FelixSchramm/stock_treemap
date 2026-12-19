@@ -13,7 +13,7 @@ Konfidenzintervall, keine Änderung an Treemap, Kursperioden oder Seit-Kauf-Rend
 | --- | --- |
 | `valuation_overview` | rein fachlich (ohne Streamlit, Netzwerk, Uhr): Zeilen, Filter, Sortierung, Abdeckung, Statustexte |
 | `valuation_view` | Streamlit-Darstellung, explizites Laden, Sitzungszustand, Einstieg zur Detailansicht (#80) |
-| `ui.render_valuation_area` | Ansicht **Innerer Wert** im Ansichtsradio; lädt Depot-/Watchlist-Stand der eigenen Ansichten |
+| `ui.render_valuation_area` | Bereich **Innerer Wert** unter **Fundamental**; lädt Depot-/Watchlist-Stand der eigenen Ansichten |
 | `valuation_demo`, `fundamentals_demo` | ausdrücklich synthetische Demo-Daten über denselben Ladepfad |
 | `app.py` | übergibt `overview=` (Produktiv: `valuation_view.private_source(coordinator.listings)`, Demo: `valuation_demo.demo_valuation_source()`) |
 
@@ -99,7 +99,7 @@ Nicht-Aktien-Listing) sind **ausgeschlossen**: Sie stehen nicht in der Tabelle, 
 
 ## Bedienung
 
-Ansicht **Innerer Wert** im Radio `Ansicht` (neben Depot und Watchlist; `Zeitraum` gehört nicht dazu).
+Unter **Ansicht** zuerst **Fundamental** wählen, dann unter **Bereich** auf **Innerer Wert** wechseln. Die Bewertungsübersicht hat ihre eigene Aktienauswahl und eigene Filter.
 
 - **Bestand**: `Alle`, `Portfolio`, `Watchlist` (Überschneidung erscheint in beiden). **Suche** in Name, Ticker, Kategorie.
   **Anzeige**: `Alle Einträge`, `Nur mit Modellwert`, `Nur ohne Modellwert`. Filter ändern nie eine Bewertung.

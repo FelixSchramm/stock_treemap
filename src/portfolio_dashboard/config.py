@@ -73,6 +73,8 @@ class AppConfig:
     ttls: CacheTTLs
     login: LoginConfig
     private_data_dir: str | None = field(default=None, repr=False)
+    # SEC fair access requires a declared User-Agent (name and contact, #149).
+    sec_user_agent: str | None = field(default=None, repr=False)
 
 
 def _text(values: Mapping[str, object], name: str, default: str = "") -> str:
@@ -174,6 +176,11 @@ def load_config(
         private_data_dir.startswith("<") or private_data_dir == "CHANGE_ME"
     ):
         raise ConfigurationError("Konfiguration ungültig: PORTFOLIO_PRIVATE_DATA_DIR.")
+    sec_user_agent = _text(values, "SEC_USER_AGENT") or None
+    if sec_user_agent is not None and (
+        sec_user_agent.startswith("<") or sec_user_agent == "CHANGE_ME"
+    ):
+        raise ConfigurationError("Konfiguration ungültig: SEC_USER_AGENT.")
 
     # Supported implementations are explicit; no automatic provider selection.
     if _text(values, "PORTFOLIO_SOURCE", SourceKind.GOOGLE_SHEETS) != SourceKind.GOOGLE_SHEETS:
@@ -207,7 +214,10 @@ def load_config(
             credentials_file=credentials_file,
             fundamentals_file=fundamentals_file,
         )
-        return AppConfig(mode, source, Provider.YFINANCE, ttls, LoginConfig(), private_data_dir)
+        return AppConfig(
+            mode, source, Provider.YFINANCE, ttls, LoginConfig(), private_data_dir,
+            sec_user_agent,
+        )
 
     if _text(values, "PORTFOLIO_LOGIN_PROVIDER", "google") != "google":
         raise ConfigurationError("Nicht unterstützter Login: PORTFOLIO_LOGIN_PROVIDER.")
@@ -244,4 +254,6 @@ def load_config(
         or not redirect.path.endswith("/oauth2callback")
     ):
         raise ConfigurationError("HTTPS-Callback erforderlich: auth.redirect_uri.")
-    return AppConfig(mode, source, Provider.YFINANCE, ttls, login, private_data_dir)
+    return AppConfig(
+        mode, source, Provider.YFINANCE, ttls, login, private_data_dir, sec_user_agent
+    )

@@ -21,6 +21,8 @@ from portfolio_dashboard.valuation_demo import DEMO_REPOSITORY_KEY
 WACC = "valuation.edit.base.wacc"
 GROWTH = "valuation.edit.base.growth"
 CONFIRMED = "valuation.edit.base.confirmed"
+PHASE = "valuation.edit.base.investment_phase"
+PHASE_REASON = "valuation.edit.base.phase_reason"
 SAVE = dv.SAVE_KEY
 
 
@@ -91,6 +93,20 @@ def test_detail_opens_from_the_overview_and_consumes_the_requested_key(demo):
         "Modellgrenzen",
     ]
     assert not app.dataframe  # the overview is not drawn behind the detail view
+
+
+def test_open_detail_keeps_draft_across_sub_area_and_tab_changes(demo):
+    """Navigating through analysis and Depot retains the open security and its draft."""
+    app = open_detail()
+    app.text_input(key=WACC).set_value("9").run()
+    group_key = "exploration.group.fundamental"
+    app.segmented_control(key=group_key).set_value("Geschäft").run()
+    app.radio(key="_dashboard.area").set_value("Depot").run()
+    app.radio(key="_dashboard.area").set_value("Fundamental").run()
+    app.segmented_control(key=group_key).set_value("Innerer Wert").run()
+    assert not app.exception
+    assert app.session_state[view.DETAIL_OPEN_KEY] == DEMO_VALUED_ID
+    assert app.text_input(key=WACC).value == "9"
 
 
 def test_back_returns_to_the_overview_and_drops_unsaved_input(demo):
@@ -330,6 +346,62 @@ def test_unconfirmed_calculation_is_always_a_preview_never_a_saved_value(demo):
     assert "Vorschau (rechnerisch als bestätigt behandelt" in shown
     assert "gespeichert kein Wert in der Übersicht" in shown
     assert "Gespeichert (Revision 2): Wert je Aktie n. v." in shown
+
+
+def test_investment_phase_needs_a_reason_before_calculation_and_saves_it(demo):
+    app = open_detail()
+    assert not app.checkbox(key=PHASE).value
+    app.checkbox(key=PHASE).check().run()
+    assert not app.metric  # no calculation without the reason
+    assert "Die Vorschau erscheint, sobald alle Pflichtangaben gültig sind" in text(app)
+    app.button(key=SAVE).click().run()
+    assert "Nicht gespeichert" in text(app)
+    assert "Bitte eine kurze Begründung angeben." in text(app)
+    assert stored(app).revision == 1
+    app.text_area(key=PHASE_REASON).set_value("Rechenzentrumsausbau").run()
+    assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
+    app.button(key=SAVE).click().run()
+    assert not app.exception and not app.error
+    saved = stored(app).scenario(Scenario.BASE).assumptions
+    assert saved.investment_phase_reason == "Rechenzentrumsausbau"
+
+
+def test_investment_phase_values_negative_history_and_shows_the_reason(
+    demo, monkeypatch
+):
+    import portfolio_dashboard.fundamentals_demo as fd
+    import portfolio_dashboard.valuation_demo as vdemo
+
+    vdemo._demo_base_target_price()  # keep the process-wide cache on the real demo
+    real = fd.demo_statements
+    million = 1_000_000
+
+    def investing(**kwargs):
+        # Capex 200 m: FCFF = EBIT * 0.8 + 20 - 200 - dNWC < 0, EBIT stays positive.
+        return replace(
+            real(**kwargs),
+            annual_cashflow=fd._table(
+                {
+                    "Depreciation And Amortization": (20 * million,) * 4,
+                    "Capital Expenditure": (-200 * million,) * 4,
+                    "Operating Cash Flow": (100 * million,) * 4,
+                },
+                fd._YEARS,
+            ),
+        )
+
+    monkeypatch.setattr(fd, "demo_statements", investing)
+    app = open_detail()
+    assert "FCFF in einem Historienjahr nicht positiv" in text(app)
+    app.checkbox(key=PHASE).check().run()
+    app.text_area(key=PHASE_REASON).set_value("Rechenzentrumsausbau").run()
+    assert not app.exception
+    assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
+    assert (
+        "Investitionsphase: negativer historischer Cashflow zugelassen. "
+        "Grund: Rechenzentrumsausbau"
+    ) in [i.value for i in app.info]
+    assert "FCFF in einem Historienjahr nicht positiv" not in text(app)
 
 
 def test_the_scenario_choice_survives_a_save(demo):
@@ -752,3 +824,64 @@ def test_a_new_report_blocks_editing_until_it_is_adopted_and_then_flags_everythi
     first = app.session_state[DEMO_REPOSITORY_KEY].get(identity(), revision=1)
     assert first.originals.input_version != "newer-report"  # history kept
     assert newer.input_version == "newer-report"
+
+
+@pytest.mark.parametrize(
+    "case", ["both", "edgar_failed", "control_failed", "control_cached"]
+)
+def test_edgar_detail_displays_actual_reconciliation_or_failure(demo, case):
+    """The detail view reads the latest loader result even with a saved report."""
+    from test_edgar import http_error
+    from test_fundamentals_loader import (
+        DAY,
+        Clock,
+        build,
+        edgar_facts,
+        edgar_provider,
+        failed,
+        instrument,
+        us_subject,
+        usd_control,
+    )
+
+    subject = us_subject()
+    clock = Clock()
+    payload = http_error(404) if case == "edgar_failed" else edgar_facts()
+    edgar, _, _ = edgar_provider(clock, payload)
+    control = failed() if case == "control_failed" else usd_control()
+    loader, _, _ = build(subject, script=(control, failed()), clock=clock, edgar=edgar)
+    item = instrument(subject)
+    loaded = loader.load([item]).entry(item)
+
+    if case == "control_cached":
+        clock.advance(DAY)
+        loaded = loader.load([item]).entry(item)
+
+    app = open_detail()
+    held = app.session_state[view.LOADED_STATE_KEY]
+    entries = {
+        i: loaded if i.instrument_id == DEMO_VALUED_ID else entry
+        for i, entry in held.bundle.entries.items()
+    }
+    app.session_state[view.LOADED_STATE_KEY] = replace(
+        held, bundle=replace(held.bundle, entries=entries)
+    )
+    app.run()
+    assert not app.exception
+    shown = text(app)
+    if case == "edgar_failed":
+        assert "SEC EDGAR nicht verfügbar (empty). Datenbasis yfinance." in shown
+        assert "source_mismatch_ebit" not in shown
+    elif case == "control_failed":
+        assert "Datenbasis SEC EDGAR. yfinance-Vergleichsdaten fehlen." in shown
+    else:
+        expected = (
+            "Vergleichswerte aus einem früheren yfinance-Abruf."
+            if case == "control_cached"
+            else "Vergleichswerte von yfinance."
+        )
+        assert f"Datenbasis SEC EDGAR. {expected}" in shown
+        assert vd.markdown_text("source_mismatch_ebit") in shown
+        assert "EDGAR 180,00 Mio. USD" in shown
+        assert "yfinance 150,00 Mio. USD" in shown
+        assert "16,67 %" in shown

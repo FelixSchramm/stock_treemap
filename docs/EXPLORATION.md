@@ -1,11 +1,12 @@
-# Analyse: Financial Pipeline in Streamlit
+# Technik, Fundamental und Sentiment: Financial Pipeline in Streamlit
 
-Die Ansicht **Analyse** steht direkt hinter **Watchlist**, vor **Innerer Wert**.
-Sie portiert alle 29 Themen der Financial-Pipeline-V4 in native Plotly-Charts,
-interaktive Tabellen und CSV-Downloads. Die Originalskripte, PNGs und die eingefrorene
+Die Ansichten **Technik**, **Fundamental** und **Sentiment** stehen in der Navigation nach
+**Watchlist** und vor **Märkte** (nur live) und **Handbuch**. Sie gliedern 39 Themen
+nach Methode. Die Karten zeigen Plotly-Charts oder interaktive Tabellen und bieten
+CSV-Downloads. Die Originalskripte, PNGs und die eingefrorene
 Baseline im Pipeline-Repository bleiben unverändert.
 
-![Analyse mit ausschließlich synthetischen Daten](images/exploration-demo.png)
+![Unternehmensanalyse vor der Aufteilung in drei Ansichten, ausschließlich synthetische Daten](images/exploration-demo.png)
 
 ## Start
 
@@ -14,12 +15,12 @@ uv sync --locked
 uv run --locked streamlit run app.py
 ```
 
-In der Navigation **Analyse** auswählen. Standardmäßig läuft das
+Unter **Ansicht** beispielsweise **Technik** auswählen. Standardmäßig läuft das
 Dashboard vollständig offline mit deutlich markierten synthetischen Beispielen.
 Bekannte Symbole im Demo-Modus stehen **nicht** für echte Marktdaten.
 
 Im bereits eingerichteten lokalen bzw. produktiven Modus bleibt der bestehende
-Loopback-/Besitzerschutz des App-Einstiegs aktiv. Beim Öffnen von **Analyse**
+Loopback-/Besitzerschutz des App-Einstiegs aktiv. Beim ersten Öffnen einer der drei Ansichten
 werden die Unternehmensliste und die Analysedaten automatisch geladen:
 
 1. **Microsoft (MSFT)** ist die Startauswahl, **Oracle (ORCL)**,
@@ -35,8 +36,8 @@ werden die Unternehmensliste und die Analysedaten automatisch geladen:
    aktuelle Analyse erneut. Separate Sheet- und Analysedaten-Ladebuttons entfallen.
 
 Hover, Filter, Themenwechsel und bereits geladene Auswahlen verwenden den
-Sitzungscache. Fehlgeschlagene Abrufe werden erst über **Aktualisieren** erneut
-versucht, damit ein normaler Seiten-Rerun keine Anfrage-Schleife auslöst.
+Sitzungscache. **Aktualisieren** wiederholt fehlgeschlagene Sheet- und Yahoo-Abrufe.
+Für SEC-Meldungen gilt der unten beschriebene Tagescache.
 
 Die vier Standardwerte haben explizite Yahoo-Listings. Für zusätzliche Unternehmen
 werden vorhandene Zuordnungen aus der Listing-Konfiguration oder den unterstützten
@@ -89,40 +90,163 @@ mehrere Grafiken gleichzeitig:
    lückenfreie kürzere Historien werden ausdrücklich mit „seit TT.MM.JJJJ“ statt
    „52 Wochen“ ausgewiesen, Lücken oder fehlende Schlusskurse ergeben **n. v.**).
 3. **Steuerleiste:** **Bereich**, **Währung**, **Renditebasis** und **Zeitraum**
-   (6 Monate, 1, 3 oder 5 Jahre) sind immer sichtbar; ein Segment lässt sich nicht
-   abwählen. Währung, Renditebasis und Zeitraum gelten für Kurs- und
-   Marktvergleiche. Ausnahmen: „Kurs in Euro“ und „Kurs und Quartalsergebnisse“
+   (6 Monate, 1, 3 oder 5 Jahre) sind bei den Chartthemen sichtbar.
+   **Meldungen** verwendet ein festes Fenster ohne Steuerleiste.
+   Ein Segment lässt sich nicht abwählen. Der Bereich **Signale** zeigt keine Themen
+   und blendet Währung, Renditebasis und Zeitraum aus; ihre Werte bleiben erhalten. Währung, Renditebasis und Zeitraum gelten für Kurs- und
+   Marktvergleiche. „Trend und Unterstützungen“, „RSI (14)“, „MACD (12/26/9)“
+   und die beiden Volatilitätskarten nutzen splitbereinigte Kurse in Handelswährung
+   (der Zeitraum gilt). „Kurs in
+   Euro“ und „Kurs und Quartalsergebnisse“
    zeigen stets den splitbereinigten, nicht dividendenbereinigten Kurs in EUR (der
-   Zeitraum gilt), „Kerzen und Volumen“ 60 Handelstage in Handelswährung,
-   „Reaktion auf Quartalszahlen“ stets USD-Gesamtrenditen gegen SPY über die volle
+   Zeitraum gilt), „Kerzen und Volumen“ 60 Handelstage und das Volumenprofil 252
+   Handelstage in Handelswährung. Der Zeitraum gilt für relatives Volumen und OBV.
+   „Reaktion auf Quartalszahlen“ zeigt USD-Gesamtrenditen gegen SPY über die volle
    Historie, „Historisches KGV“ die volle Historie, „Dividende und Deckung“ fünf
    Jahre, Monatsrenditen die letzten zwölf vollständigen Monate.
    Geschäftszahlen bleiben in Berichtswährung.
-4. **Themenkarten:** Ein Bereich zeigt alle seine Themen gleichzeitig im
-   2-Spalten-Raster (auf schmalen Displays untereinander). Jede Karte enthält den
-   Haupt-Chart und eine Zeile Kernaussage, die automatisch aus der Hauptreihe
+4. **Themenkarten:** Bereiche mit Diagrammen zeigen die Karten im 2-Spalten-Raster
+   (auf schmalen Displays untereinander). „Meldungen“ zeigt die Tabelle über die
+   gesamte Breite. Die Diagrammkarten enthalten den Haupt-Chart und eine Zeile
+   Kernaussage, die automatisch aus der Hauptreihe
    entsteht (letzter Wert mit Datum und Veränderung; bei Berichtsperioden wird
    das Vergleichsdatum genannt, damit Lücken sichtbar bleiben). Ohne datierte
    Reihe, bei „Insider-Transaktionen“ oder bei einem Fehler steht dort der erste
    Satz der Methodik-Notiz. Weitere Panels, Tabellen, CSV-Download und
    Notiz liegen eingeklappt unter **Details**.
 
-Die Bereiche führen vom groben Überblick zum Deep Dive:
+Alle drei Ansichten teilen sich Unternehmen, Vergleichswerte, Währung, Renditebasis
+und Zeitraum. Jede merkt sich ihren zuletzt geöffneten Bereich, auch beim Wechsel ins
+Handbuch. Die Nummern 1 bis 29 entsprechen den Themen der Financial-Pipeline-V4.
+Die eigenen Technik-Themen belegen 30 bis 38, die SEC-Meldungen Nummer 39.
 
-1. **Überblick:** Kurs und Quartalsergebnisse, Wachstum und Margen,
-   Cashflow und Investitionen, Vergleich mit dem Markt.
-2. **Kurs & Risiko:** Kurs in Euro, Vergleich ab 100, Monatsrenditen, Drawdown,
-   Rendite/Risiko, Kerzen/Volumen, Reaktion auf Veröffentlichungen.
-3. **Geschäftsmodell:** Quartalscashflow, Cashflow-Überleitung, Gewinnqualität
-   und Segmente.
-4. **Kapital & Bilanz:** Bilanz/Zinsdeckung, ROIC, Kapitalverwendung,
-   Entwicklung je Aktie und Dividende/Deckung.
-5. **Bewertung:** Portal-Multiplikatoren, historisches KGV,
-   Schätzungen/Revisionen und Reverse DCF.
-6. **Marktumfeld:** Analystenkonsens, Zieländerungen, Institutionen,
-   Insider-Transaktionen und Optionen.
+| Ansicht | Bereich | Themen |
+| --- | --- | --- |
+| Technik | Signale | keine (Signalkarte) |
+| Technik | Trend & Marken | 30 |
+| Technik | Momentum | 31, 32, 33 |
+| Technik | Volatilität | 34, 35 |
+| Technik | Volumen | 4, 36, 37, 38 |
+| Technik | Rendite & Risiko | 1, 5, 6, 7, 8, 13 |
+| Fundamental | Geschäft | 10, 9, 3, 29, 22, 28 |
+| Fundamental | Kapital & Bilanz | 20, 21, 23, 24, 14 |
+| Fundamental | Bewertung | 26, 12, 27 |
+| Fundamental | Meldungen | 39 |
+| Fundamental | Innerer Wert | keine (Bewertungsübersicht mit eigener Aktienauswahl, [Doku](VALUATION_OVERVIEW.md)) |
+| Sentiment | Analysten | 15, 16, 25 |
+| Sentiment | Ergebnisse & Erwartungen | 2, 11 |
+| Sentiment | Eigentümer & Insider | 18, 17 |
+| Sentiment | Optionen | 19 |
 
-Jedes der 29 Themen erscheint genau einmal. Der Bereich ist ein Segment-Schalter
+Die Rechenwege erklärt das [Handbuch](../src/portfolio_dashboard/handbook.md): Technik in
+Kapitel 4 und 6.1, Fundamental in 6.2 (Innerer Wert in Kapitel 5) und Sentiment in 6.3.
+
+**Meldungen** zeigt für die gewählte Aktie Einreichungsdatum, Formular, Items, Bezeichnung,
+Kennzeichen und einen Link zum Primärdokument. Unter „Details“ steht der CSV-Download.
+Die Tabelle enthält höchstens 50 Einreichungen, neueste zuerst, vom UTC-Datum des
+Snapshots (`retrieved_at`) bis einschließlich 365 Kalendertage davor. Sie enthält 8-K,
+10-K, 10-Q sowie die zugehörigen verspäteten und geänderten Jahres- und Quartalsberichte.
+Die Einstufung erklärt das [Handbuch](../src/portfolio_dashboard/handbook.md#sec-meldungen).
+
+Der Abruf verwendet [SEC EDGAR Submissions](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+für bestätigte US-Listings mit CIK. Der Client verwendet `SEC_USER_AGENT` und die gemeinsame
+Abrufdrosselung. Der Prozess speichert das Ergebnis jedes Abrufversuchs pro Ticker,
+User-Agent und UTC-Tag in einem begrenzten Cache. Ohne US-Listing oder CIK erscheint „Noch nicht angebunden“
+(`edgar_us_only` bzw. `edgar_cik_not_found`). Als ADR gekennzeichnete Listings zeigen ebenfalls
+„Noch nicht angebunden“ (`edgar_adr_unsupported`). Ohne User-Agent meldet die Karte
+`edgar_user_agent_missing`. Der Demo-Modus zeigt für US-Listings erfundene Einreichungen.
+
+**Signale** ist der erste Bereich von Technik und öffnet beim ersten Besuch. Er zeigt
+unter den Kennzahlen eine Signalkarte der gewählten Aktie mit dreizehn Feldern in fünf
+Zeilen: Trend, Kurs, RSI (14); SMA20, SMA50, SMA200 (je mit dem Abstand des Kurses in %);
+nächste Unterstützung und nächster Widerstand (je mit Stärke und Abstand zum Kurs),
+Abstand zum 52-Wochen-Hoch; Golden/Death Cross, SMA200-Status, Momentum 12–1;
+Boden-Kandidat. Liegt der Kurs auf seinem Höchststand, steht beim Widerstand
+„n. v. – kein Widerstand über dem Kurs“. Die Werte kommen aus denselben
+Funktionen wie die Spalten in Depot und Watchlist (`technicals.technical_signals` für die
+Schlussreihe, `daily_sma200`, `momentum_12_1`, `high_52w_distance` und
+`experimental_bottom_candidate` für abgeschlossene Sitzungen); die Umsetzung steht in
+`exploration/technical_card.py`. Basis sind die splitbereinigten Schlusskurse des
+geladenen Snapshots in Handelswährung, nicht die Währungsauswahl der Steuerleiste;
+„jetzt“ ist der Abrufzeitpunkt des Snapshots, nie die Uhrzeit des Aufrufs. Jedes Feld
+zeigt ein ⓘ mit dem passenden Handbuchabschnitt. Ist ein Wert nicht berechenbar, steht
+**n. v.** mit deutschem Grund, nie 0. Hat die Börse des Titels keinen Sitzungskalender,
+zeigen SMA200-Status, Momentum 12–1, Boden-Kandidat und Abstand zum 52-Wochen-Hoch
+„n. v. (Börsenkalender unvollständig)“; Trend, Durchschnitte, RSI, Unterstützung,
+Widerstand und Kreuzung bleiben sichtbar. Bei weniger als 200 Schlusskursen sind Trend, SMA200,
+Kreuzung und 52-Wochen-Hoch „n. v. (zu kurze Kurshistorie)“.
+
+**Trend & Marken** folgt auf Signale und zeigt Thema **30 („Trend und
+Unterstützungen“)**: den splitbereinigten Schlusskurs im gewählten Zeitraum der
+Steuerleiste in Handelswährung zusammen mit SMA20, SMA50 und SMA200 aus der
+gesamten geladenen Historie (`exploration/calculations.py:trend_moving_averages`).
+Kreuzungen von SMA50 und SMA200 im sichtbaren Fenster werden als „Golden Cross“
+bzw. „Death Cross“ mit Datum im Hover markiert. Die Unterstützungszonen aus
+`technicals.technical_signals` liegen als waagerechte Bänder mit „Stärke n“
+hinter dem Kurs, die nächste Unterstützung (`next_support`) ist hervorgehoben.
+Die Widerstandszonen (`resistance_zones`, Handbuch 4.9) liegen als Bänder in einer
+zweiten Farbe (rot) über dem Kurs, der nächste Widerstand (`next_resistance`) ist
+ebenso hervorgehoben. Die Kernaussage fasst Trendklasse, nächste Unterstützung und
+nächsten Widerstand in einem Satz zusammen; bei weniger als 200 Handelstagen
+entfällt die SMA200-Linie und die Karte nennt „SMA200 n. v. – weniger als 200
+Handelstage“. Das ⓘ der Karte verweist auf die Handbuchabschnitte 4.1, 4.5, 4.9
+und 4.7.
+
+**Momentum** zeigt drei Themen, die Stärke und Richtung der Kursbewegung über die Zeit
+statt nur als letzten Wert darstellen:
+
+- **31 „RSI (14)“:** der Wilder-RSI als Linie im gewählten Zeitraum mit Marken bei 30
+  (überverkauft) und 70 (überkauft). Die Glättung läuft über die gesamte geladene
+  Historie und ist erst danach auf den Zeitraum zugeschnitten
+  (`exploration/calculations.py:rsi_series`); der letzte Wert entspricht auf zwei
+  Nachkommastellen dem RSI der Signalkarte (`technicals.rsi`). Das ⓘ führt zu 4.6.
+- **32 „MACD (12/26/9)“:** MACD (EMA12 − EMA26), Signallinie (EMA9 des MACD) und
+  Histogramm; die EMAs starten beim ersten Schlusskurs der Historie
+  (`calculations.macd_frame`). Marker zeigen, wo der MACD die Signallinie nach oben
+  oder unten kreuzt; die erste Sitzung zählt nie als Kreuzung. Das ⓘ führt zu 4.10.
+- **33 „Relative Stärke zum S&P 500“:** RS = 100 · (P_t / P_0) / (B_t / B_0) mit dem
+  ersten gemeinsamen Handelstag des Zeitraums als Start, dazu ihr SMA50. RS und SMA50
+  werden über die gesamte gemeinsame Historie berechnet und mit demselben Faktor auf
+  Start = 100 umgerechnet (`calculations.relative_strength`). Benchmark ist SPY bei der
+  Renditebasis „Gesamtrendite-Näherung“ und ^GSPC bei „Kursrendite“, umgerechnet wie
+  Thema 13 mit der gewählten Währung (`data.prices`). Fehlt die Benchmark im Snapshot,
+  zeigt nur diese Karte „n. v.“ mit Grund; RSI und MACD bleiben sichtbar. Bei weniger
+  als 50 gemeinsamen Handelstagen entfällt der SMA50. Das ⓘ führt zu 4.11.
+
+Nur die Relative Stärke folgt der Währungs- und der Renditeauswahl; RSI und MACD
+rechnen in Handelswährung. Keines der drei Themen ist eine Anlageempfehlung.
+
+**Volatilität** verwendet die geladene Kurshistorie in Handelswährung. Der Zeitraum
+begrenzt die Anzeige nach der Berechnung.
+
+- **34 „Bollinger-Bänder (20, 2)“** zeigt den Kurs, den SMA20 und die Bänder bei
+  SMA20 ± 2 Populationsstandardabweichungen derselben 20 Schlusskurse.
+  Das zweite Panel unter „Details“ zeigt den Bandabstand als Prozentsatz des
+  SMA20. „Squeeze“ markiert das Minimum über 126 berechenbare Bandbreiten bis
+  einschließlich der jeweiligen Sitzung. Bei weniger als 20 Schlusskursen steht
+  „n. v.“ mit Grund. Das ⓘ führt zu 4.12.
+- **35 „ATR (14) und Stop-Abstand“** startet beim Mittel der ersten 14 True Ranges
+  einschließlich Hoch minus Tief am ersten Tag und glättet danach nach Wilder.
+  Die Karte nennt 2 × ATR in Handelswährung und als Prozentsatz des Schlusskurses.
+  Sie zeichnet den Schlusskurs abzüglich dieses Abstands als gestricheltes
+  Stop-Niveau. Bei weniger als 14 Sitzungen oder ungültigen Hoch-, Tief- oder
+  Schlusskursen steht „n. v.“ mit Grund. Das ⓘ führt zu 4.13.
+
+**Volumen** ergänzt die Kerzen (4) um drei Karten aus der geladenen Tageshistorie.
+Das Volumen wird in Aktien gemessen.
+
+- **36 „Relatives Volumen“** teilt das Tagesvolumen durch den Durchschnitt der 50
+  vorherigen gültigen Volumina. Die Referenzlinie steht bei 1. Das ⓘ führt zu 4.14.
+- **37 „On-Balance-Volume (OBV)“** startet bei 0 und summiert Tagesvolumina mit dem
+  Vorzeichen der Kursänderung seit der vorherigen gültigen Sitzung. Die Kurve steht
+  unter dem Schlusskurs in Handelswährung. Das ⓘ führt zu 4.15.
+- **38 „Volumenprofil“** ordnet die Volumina der jüngsten 252 Sitzungen nach ihrem
+  typischen Preis 24 gleich breiten Stufen zu. Kurs und Profil teilen die Preisachse.
+  Point of Control, 70-%-Value-Area und aktueller Schlusskurs sind markiert.
+  Bei mehr als 20 % fehlendem oder ungültigem Volumen steht „n. v.“ mit Grund.
+  Das ⓘ führt zu 4.16.
+
+Die Themen erscheinen in der jeweiligen Ansicht genau einmal. Der Bereich ist ein Segment-Schalter
 wie auf der Startseite und kein `st.tabs`: so berechnet ein Rerun nur die Themen
 des sichtbaren Bereichs. Mehrere Kennzahlen eines Themas stehen in getrennten
 Panels, niemals auf einer Doppelachse. Die Karten zeigen die Figuren aus
@@ -168,7 +292,15 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
   KGV und Reverse DCF benötigen gleiche Kurs-/Berichtswährung und eine bestätigte
   Aktienbasis; unbestätigte Aktien-/ADR-Zuordnungen bleiben nicht verfügbar.
 - Reverse DCF bleibt ein vereinfachter Eigenkapital-Cashflow-Proxy aus V4.
-  Er ersetzt **nicht** den bestehenden FCFF-Rechenkern unter **Innerer Wert**.
+  Er ersetzt **nicht** den bestehenden FCFF-Rechenkern unter **Fundamental › Innerer Wert**.
+  Bei positivem FCF-Basiswert zeigt er das im Preis implizierte Wachstum
+  (`implied_growth`). Ist der Basiswert null oder negativ (etwa in einer
+  Investitionsphase), ist ein Wachstum darauf nicht definiert; dann zeigt er je
+  Eigenkapitalrendite 8 bis 12 % den im Preis implizierten FCF in Jahr 3
+  (`implied_target_fcf`): linearer Anstieg vom Basiswert bis Jahr 3 (3 Anlaufjahre),
+  danach 5 % Wachstum p. a. bis Jahr 10, danach 2,5 % ewiges Wachstum. Gesucht wird
+  F zwischen 0 und dem Börsenwert (`brentq`); ohne Lösung bleibt der Wert **n. v.**
+  Die Parameter stehen im Hinweis des Themas.
 - Geschäftssegmente zeigen **Noch nicht angebunden**: Yahoo liefert keine
   einheitliche Segmenttabelle. Die feste Microsoft-Berichtstabelle der alten
   Analyse wird nicht für andere Unternehmen angezeigt.
@@ -186,7 +318,7 @@ uv run --locked pytest
 uv run --locked ruff check .
 ```
 
-Tests prüfen die 29 Themen einschließlich ausdrücklich nicht angebundener
+Tests prüfen alle 39 Themen einschließlich ausdrücklich nicht angebundener
 Analysen, Navigation, Rückkehr zum Depot, FX-Richtung/Alter, TTM-Lücken, ROIC,
 Ausschüttungsperioden, KGV-Verfügbarkeit, DCF-Inversion und Quote-Filter.
 Zusätzliche Tests prüfen Sheet-Mappings, Zusammenführung von Depot und Watchlist,

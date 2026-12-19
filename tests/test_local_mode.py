@@ -190,6 +190,36 @@ def test_local_mode_never_reads_hosted_secrets(local_app, monkeypatch):
     assert app.dataframe
 
 
+def test_local_mode_requests_no_index_tab_of_the_sheet(local_app, monkeypatch):
+    from datetime import UTC, datetime
+    from urllib.parse import unquote
+
+    from portfolio_dashboard import start_view, ui
+
+    make_app, _ = local_app
+    session = SyntheticSession()
+    monkeypatch.setattr(
+        local_source, "build_local_coordinator",
+        lambda config: local_source._coordinator(config, session),
+    )
+    monkeypatch.setattr(local_source, "YFinanceProvider", ForbiddenProvider)
+    monkeypatch.setattr(start_view, "cached_quotes", lambda group: (datetime(2033, 5, 18, tzinfo=UTC), ()))
+    app = make_app("127.0.0.1").run()
+    assert not app.exception and app.dataframe
+    # The removed area loaded its Sheet tabs only when opened; a remembered value now
+    # lands on Märkte, which reads no Sheet at all.
+    app.session_state[ui.AREA_KEY] = "Indizes"
+    app.run()
+    assert not app.exception and not app.error
+    assert app.radio(key=ui.AREA_RADIO_KEY).value == "Märkte"
+    # Only the three depot tables are read; no tab of the former Indizes area.
+    assert len(session.calls) == 1
+    requested = unquote(session.calls[0])
+    for name in ("DAX", "MDAX", "Euro Stoxx 50", "STOXX Europe 600", "S&P 500", "Nasdaq 100",
+                 "Dow Jones", "Hang Seng", "Nikkei 225"):
+        assert name not in requested
+
+
 def test_local_mode_builds_the_coordinator_once_per_session(local_app):
     make_app, calls = local_app
     app = make_app("127.0.0.1").run()
