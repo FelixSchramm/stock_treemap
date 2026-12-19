@@ -43,14 +43,14 @@ def compute_signal_card(bundle: dict, currency: str | None = None) -> SignalCard
     """Prepare the card from closing prices in trading currency at retrieval time.
 
     :param bundle: analysis bundle of the selected company
-    :param currency: trading currency label, defaults to the bundle's listing currency
+    :param currency: confirmed trading currency, defaults to the bundle's listing currency
     :return: ordered card fields or the German warning for insufficient input
     """
     try:
-        signals = bundle_signals(bundle)
         if currency is not None:
-            signals = replace(signals, currency=currency)
-        return SignalCardData(card_fields(signals))
+            currencies = (bundle.get("currencies") or {}) | {bundle["symbol"]: currency}
+            bundle = {**bundle, "currencies": currencies}
+        return SignalCardData(card_fields(bundle_signals(bundle)))
     except DATA_ERRORS:
         return SignalCardData((), reason="n. v. – Kursdaten reichen nicht für die Signalkarte.")
 
