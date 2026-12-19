@@ -118,6 +118,9 @@ def test_number_without_any_fact_value_is_unverified(example, bundle):
         ("KGV 31x", [{31.0}]),
         ("8–12 % und 5 bis 7 Mio.", [{8.0, 0.08}, {12.0, 0.12}, {5e6}, {7e6}]),
         ("−2,0 Mrd. Verlust", [{2e9}]),
+        # A hyphenated scale or percent word is an amount, not a name like 10-K.
+        ("ein 40-Milliarden-Programm, ein 30-Prozent-Anteil, ein 3-Mrd.-Deal",
+         [{40e9}, {30.0, 0.3}, {3e9}]),
     ],
 )
 def test_extract_numbers_reads_german_and_english_formats(text, values):
@@ -130,7 +133,8 @@ def test_extract_numbers_reads_german_and_english_formats(text, values):
     [
         "Im Jahr 2025 und 1999",
         "Am 31.12.2025, 2025-12-31, 12/31/2025, 31. Dezember und December 31, 2025",
-        "10-K, 8-K, 10-Q, Q3, FY2025, H1, COVID-19, S-1, 1st, 5G, 2026e",
+        "10-K, 8-K, 10-Q, 20-F, Q3, FY2025, H1, COVID-19, S-1, 1st, 5G, 2026e",
+        "52-Wochen-Hoch und 10-Jahres-Plan",
         "Item 5.02 und Items 2.02",
     ],
 )

@@ -123,7 +123,9 @@ blockiert nicht.
 - Vorzeichen zählen nicht; Verluste stehen im Wortlaut.
 - Keine Zahlen sind Jahre von 1900 bis 2100, Datumsangaben (`31.12.2025`,
   `2025-12-31`, `12/31/2025`, „31. Dezember“, „December 31, 2025“), an Buchstaben
-  geklebte Token (`10-K`, `Q3`, `FY2025`, `COVID-19`, `5G`) und Nummern nach „Item“.
+  geklebte Token (`10-K`, `Q3`, `FY2025`, `COVID-19`, `5G`, „52-Wochen-Hoch“) und
+  Nummern nach „Item“. Ein per Bindestrich angehängtes Skalen- oder Prozentwort bleibt
+  ein Betrag und wird geprüft („40-Milliarden-Programm“, „30-Prozent-Anteil“).
   Alle anderen Zahlen werden geprüft, auch kleine Anzahlen; der Skill verlangt dafür
   Zahlwörter.
 - Ist eine Zahl nicht durch einen Fakt gedeckt, die Aussage aber durch eine gültige

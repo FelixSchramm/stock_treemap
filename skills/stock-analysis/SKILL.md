@@ -124,7 +124,8 @@ A **statement** is `{"text": "...", "fact_ids": [...], "urls": [...]}`:
 - Numbers that only a URL supports are accepted but marked as web-sourced.
 - Not counted as numbers: years 1900 to 2100, dates (`23.10.2026`, `2026-10-23`),
   and tokens glued to letters or after "Item" (`10-K`, `8-K`, `Q3`, `FY2025`,
-  `Item 5.02`).
+  `Item 5.02`). A scale or percent word joined by a hyphen still makes an amount
+  that is checked (`40-Milliarden-Programm`, `30-Prozent-Anteil`).
 - Everything else is a number, including small counts and index names: write
   counts as words ("drei Jahre", "fünf Szenariojahre") and avoid other uncited
   numbers. Do not compute ratios or differences yourself.

@@ -146,11 +146,10 @@ def _tokens(text: str) -> list[_Token]:
             (before and (before[-1].isalnum() or before[-1] == "_"))
             or re.search(r"[A-Za-z]-$", before)  # S-1, COVID-19
             or re.search(r"\bItems?" + _SPACE + "$", before, re.IGNORECASE)
-            or re.match(r"-[A-Za-z]", rest)  # 10-K, 8-K
         )
         percent, factor = False, None
         glued = re.match(r"[A-Za-z]+", rest)
-        spaced = re.match(_SPACE + r"?([A-Za-zÄÖÜäöü]+)", rest)
+        spaced = re.match(rf"(?:{_SPACE}|-)?([A-Za-zÄÖÜäöü]+)", rest)
         if glued:
             factor = _SCALES.get(glued.group().lower())
             excluded = excluded or factor is None  # 1st, 5G, 2026e
@@ -160,6 +159,10 @@ def _tokens(text: str) -> list[_Token]:
             word = spaced.group(1).lower()
             percent = word in _PERCENT_WORDS
             factor = _SPACED_SCALES.get(word)
+        # A hyphen joins a name (10-K, 52-Wochen-Hoch), but an amount stays an
+        # amount (40-Milliarden-Programm, 30-Prozent-Anteil).
+        if re.match(r"-[A-Za-z]", rest) and not percent and factor is None:
+            excluded = True
         tokens.append(_Token(match.group(), start, end, excluded, percent, factor))
     # In a range such as "8–12 %" the first number takes the suffix of the second.
     for index in range(len(tokens) - 2, -1, -1):
@@ -180,7 +183,8 @@ def extract_numbers(text: str) -> Iterator[tuple[str, set[float]]]:
     """Yield each number of a statement text with its possible values.
 
     Years 1900 to 2100, dates and tokens glued to letters (``10-K``, ``Q3``,
-    ``FY2025``) or following ``Item`` are not numbers. Signs are ignored.
+    ``FY2025``) or following ``Item`` are not numbers, unless a hyphen joins a
+    scale or percent word (``40-Milliarden``). Signs are ignored.
 
     :param text: statement text in German or English number format.
     :return: pairs of the token text and its candidate values.
