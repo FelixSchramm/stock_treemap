@@ -321,14 +321,15 @@ Themennummer. Es importiert keine Rechenmodule (`calculations`, `technicals`, `d
 `exploration/data`); ein statischer Test prüft beides. Braucht ein Thema mehr, bekommt
 es eine neue Art, die hier dokumentiert wird.
 
-Stand #216: Zusätzlich zu #195 (1, 3, 9, 10, 12, 14–18, 20–22, 24–26 und 28) laufen
-auch die Themen 2, 4, 6 (Einzel- und Demo-Daten; die Vergleichsüberlagerung bleibt
-bei #209), 11, 19, 23, 27 und 29 über `ThemeData`. Für alle 25 Themen ist
-`build(...)` gleich `render_theme(compute_theme(...))`. Die übrigen Themen zeichnen
-noch eigene Plotly-Figuren (#217, #218) oder sind Vergleichsthemen (#209).
+Stand #217: Für 35 Themen, einschließlich Technik (30–38) und „Meldungen (SEC)“
+(39), ist `build(...)` gleich `render_theme(compute_theme(...))`. Die
+Vergleichsüberlagerung der Themen 5, 6, 7, 8 und 13 folgt in #209, die Signalkarte
+in #218. Die Technik-Indikatoren nutzen weiterhin die reinen Funktionen in
+`exploration/calculations.py` und `technicals.py`.
 
 **Felder.** `ThemeData` hat `number`, `title`, `status` (`ok` oder `unavailable`),
-`reason` (deutscher Grund bei `unavailable`), `note`, `takeaway` und `panels`. Ein
+`reason` (deutscher Grund bei `unavailable`), `note`, `takeaway`, `panels` und
+`source` (Quellenangabe). Ein
 Panel hat `kind`, `title`, `unit`, `x_type` (`date`, `category` oder `number`),
 `x_name`, `series`, `overlays`, die optionalen Zeichenhinweise `x_title`,
 `y_title`, `y2_title`, `height`, `heatmap`, `steps`, `label_type` sowie die
@@ -340,11 +341,13 @@ Bereich, etwa für Volumen) und optional `color`, `kind` (`line`, `bar`, `open`,
 
 **JSON.** Datumswerte stehen als ISO-Text (`2026-10-30`, mit Uhrzeit nur wenn nötig),
 Zahlen als JSON-Zahlen und Lücken als `null`. Exakte Werte (`Decimal`) stehen als Text,
-in Tabellen mit dem Spaltentyp `decimal`. Andere Texte in einer Reihe machen das Thema
-`unavailable`. NaN und Unendlich werden nie geschrieben.
+in Tabellen mit dem Spaltentyp `decimal`. Die SEC-Tabelle speichert das Einreichungsdatum
+als `calendar_date`, die Kritisch-Markierung als `boolean` und Dokument-URLs als `link`.
+Andere Texte in einer Reihe machen das Thema `unavailable`. NaN und Unendlich werden nie
+geschrieben.
 
 **Farben** sind CI-Namen, nie Hex-Werte: `categorical:<i>` (Platz in der Palette),
-`up`, `down`, `neutral` und `axis`. Ohne `color` gilt `categorical:<Position der
+`up`, `down`, `neutral`, `secondary` und `axis`. Ohne `color` gilt `categorical:<Position der
 Reihe im Panel>`. Farbskalen heißen ebenfalls nach ihrem CI-Namen (derzeit
 `diverging_returns`). Die Hex-Werte ordnen nur `design.token_color` und
 `design.color_scale` zu.
@@ -426,7 +429,23 @@ Wertebereich (`zmin`, `zmax`), Mittelpunkt (`zmid`) und Farbskala als Token-Name
            {"label": "Free Cashflow", "value": 66.0, "measure": "total", "text": "66.00"}]}
 ```
 
-`table` – Tabelle ohne Diagramm (Thema 15); `labels` sind die Zeilenbeschriftungen:
+`hbar` – waagerechte Balken mit gemeinsamem Preismaßstab für Schlusskurs und
+Volumenprofil (Thema 38). Die Rollen in `hbar` verweisen auf die Spalten der
+Detailtabelle. Ihre Unter- und Obergrenzen bestimmen Mitte und Breite je Stufe.
+`colors` enthält die bereits zugeordneten Farben für POC, Value Area und übrige
+Stufen. Linien markieren POC und Schlusskurs, eine Zone markiert die Value Area.
+
+```json
+{"kind": "hbar", "title": "Aktien je Preisstufe", "unit": "Aktien",
+ "x_type": "date", "label_type": "number", "x_title": "Aktien", "y_title": "USD",
+ "series": [{"name": "Schlusskurs", "x": ["2026-10-30"], "y": [158.2]}],
+ "hbar": {"name": "Volumenprofil", "value_column": "Volumen",
+          "lower_column": "Untergrenze", "upper_column": "Obergrenze", "colors": ["categorical:6"]},
+ "labels": [1], "columns": ["Untergrenze", "Obergrenze", "Volumen"],
+ "column_types": ["number", "number", "number"], "rows": [[158.0, 159.0, 1234]]}
+```
+
+`table` – Tabelle ohne Diagramm (Themen 15 und 39); `labels` sind die Zeilenbeschriftungen:
 
 ```json
 {"kind": "table", "title": "Anzahl der Empfehlungen", "x_type": "category",
@@ -449,11 +468,12 @@ Wertebereich (`zmin`, `zmax`), Mittelpunkt (`zmid`) und Farbskala als Token-Name
 {"kind": "zone", "low": 160.5, "high": 163.0, "label": "Stärke 3", "color": "up"}
 ```
 
-`band` – Fläche zwischen zwei Reihen desselben Panels, benannt nach `lower` und `upper`,
-etwa für Bollinger-Bänder. Die Fläche hat die Farbe der oberen Reihe:
+`band` – Bereich zwischen zwei Reihen desselben Panels, benannt nach `lower` und
+`upper`. Die Füllung hat die Farbe der oberen Reihe. Mit `fill: false` zeigen die
+Bollinger-Bänder wie bisher nur ihre zwei Grenzlinien (Thema 34):
 
 ```json
-{"kind": "band", "lower": "Unteres Band", "upper": "Oberes Band"}
+{"kind": "band", "lower": "Unteres Band", "upper": "Oberes Band", "fill": false}
 ```
 
 `marker` – einzelner markierter Punkt. Punkte mit gleicher Beschriftung und Farbe

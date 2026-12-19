@@ -25,6 +25,7 @@ from portfolio_dashboard.exploration import theme_data
 from portfolio_dashboard.exploration.theme_data import (
     AnalysisUnavailable,
     Band,
+    HBarData,
     HeatmapData,
     HLine,
     Marker,
@@ -420,6 +421,36 @@ def test_codec_encodes_direct_overlay_and_accepts_defaults_for_empty_collections
     assert raw["panels"][0]["overlays"][0]["y"] == "10.5000"
     del raw["panels"][1]["series"], raw["panels"][1]["overlays"]
     assert ThemeData.from_json(json.dumps(raw)).panels[1] == PanelData("table", "Liste")
+
+
+@pytest.mark.parametrize(
+    "bars, bounds, reason",
+    [
+        (None, (10, 11), "requires interval"),
+        (HBarData("Volumen", "Wert", "fehlt", "Bis", ["axis"]), (10, 11), "requires interval"),
+        (HBarData("Volumen", "Wert", "Von", "Bis", []), (10, 11), "colours must match"),
+        (HBarData("Volumen", "Wert", "Von", "Bis", ["axis"]), (11, 10), "ordered bounds"),
+    ],
+)
+def test_hbar_rejects_inconsistent_interval_data(bars, bounds, reason):
+    """A malformed stored bar profile cannot be drawn with misleading widths or colours."""
+    theme = ThemeData(38, "Profil")
+    theme.add(
+        "Profil", pd.Series([10], index=pd.to_datetime(DAYS[:1]), name="Kurs"),
+        kind="hbar", date_hover=True, hbar=bars,
+        details=pd.DataFrame({"Von": [bounds[0]], "Bis": [bounds[1]], "Wert": [100]}),
+    )
+    with pytest.raises(ValueError, match=reason):
+        render_theme(_round_trip(theme))
+
+
+def test_hbar_codec_rejects_raw_colors():
+    """The snapshot reader accepts only CI tokens for interval bar colours."""
+    theme = ThemeData(38, "Profil", panels=[
+        PanelData("hbar", "Profil", hbar=HBarData("Volumen", "Wert", "Von", "Bis", ["axis"])),
+    ])
+    with pytest.raises(ValueError, match="colour token"):
+        ThemeData.from_json(theme.to_json().replace('"axis"]', '"#123456"]'))
 
 
 @pytest.mark.parametrize("kind", ["chart", "table"])

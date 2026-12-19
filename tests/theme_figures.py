@@ -22,11 +22,15 @@ from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 
 PATH = Path(__file__).with_name("theme_figures.json")
-CONVERTED = (1, 2, 3, 4, 6, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29)
+TECHNIK_SEC = tuple(range(30, 40))
+CONVERTED = (
+    1, 2, 3, 4, 6, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+    *TECHNIK_SEC,
+)
 SYMBOLS = ("MSFT", "SAP.DE", "9988.HK")
 VARIANTS = tuple((currency, total) for currency in ("EUR", "USD") for total in (True, False))
-VARIANT_THEMES = (6,)
-WINDOWS = {1: (6, 12, 36, 60), 2: (6, 12, 36, 60)}
+VARIANT_THEMES = (6, 33)
+WINDOWS = {**dict.fromkeys((1, 2), (6, 12, 36, 60)), **dict.fromkeys(range(30, 38), (6, 12))}
 
 
 def company_bundle(symbol):
@@ -117,10 +121,11 @@ def _matrix(values):
     ]
 
 
-def _trace_summary(trace):
+def _trace_summary(trace, detailed=False):
     """Summarise one Plotly trace according to its type.
 
     :param trace: Plotly trace object
+    :param detailed: include drawing hints for Technik and SEC references
     :return: JSON-ready dict
     """
     if trace.type == "candlestick":
@@ -170,6 +175,18 @@ def _trace_summary(trace):
         summary["yaxis"] = trace.yaxis
     if getattr(trace, "text", None) is not None:
         summary["text"] = [str(item) for item in trace.text]
+    if detailed:
+        summary["hover"] = trace.hovertemplate
+        summary["line"] = trace.line.to_plotly_json() if trace.type == "scatter" else None
+        summary["marker"] = (
+            trace.marker.to_plotly_json() if trace.type == "bar" or trace.mode == "markers" else None
+        )
+        if trace.type == "bar" and trace.orientation == "h":
+            summary.update(
+                orientation=trace.orientation, volume=_y(trace.x), width=_y(trace.width),
+                bounds=_matrix(trace.customdata),
+            )
+            del summary["x"]
     return summary
 
 
@@ -186,10 +203,11 @@ def _cell(value):
     return str(value)
 
 
-def fingerprint(analysis):
+def fingerprint(analysis, detailed=False):
     """Summarise everything a theme shows: figures, tables and texts.
 
     :param analysis: ``Analysis`` returned by ``build``
+    :param detailed: include drawing hints and source for Technik and SEC references
     :return: JSON-ready summary
     """
     panels = []
@@ -211,23 +229,35 @@ def fingerprint(analysis):
                 entry["xaxis"] = fig.layout.xaxis.title.text
             if "yaxis2" in fig.layout and fig.layout.yaxis2.title.text is not None:
                 entry["yaxis2"] = fig.layout.yaxis2.title.text
-            entry["traces"] = [_trace_summary(trace) for trace in fig.data]
+            entry["traces"] = [_trace_summary(trace, detailed) for trace in fig.data]
             entry["hlines"] = [
                 shape.y0 for shape in fig.layout.shapes if shape.type == "line" and shape.y0 == shape.y1
             ]
             entry["annotations"] = [note.text for note in fig.layout.annotations]
+            if detailed:
+                entry.update(
+                    shapes=[shape.to_plotly_json() for shape in fig.layout.shapes],
+                    annotations=[note.to_plotly_json() for note in fig.layout.annotations],
+                    height=fig.layout.height,
+                    hovermode=fig.layout.hovermode,
+                    y_range=list(fig.layout.yaxis.range) if fig.layout.yaxis.range else None,
+                )
         panels.append(entry)
-    return {"note": analysis.note, "takeaway": analysis.takeaway, "panels": panels}
+    result = {"note": analysis.note, "takeaway": analysis.takeaway, "panels": panels}
+    if detailed:
+        result["source"] = analysis.source
+    return result
 
 
-def outcome(make):
+def outcome(make, detailed=False):
     """Fingerprint a theme or record its unavailable reason.
 
     :param make: callable returning an ``Analysis``
+    :param detailed: include drawing hints and source for Technik and SEC references
     :return: fingerprint or ``{"unavailable": reason}``
     """
     try:
-        return fingerprint(make())
+        return fingerprint(make(), detailed)
     except AnalysisUnavailable as exc:
         return {"unavailable": str(exc)}
 
@@ -267,7 +297,8 @@ def write():
         bundle = company_bundle(symbol)
         results = {
             _variant_key(currency, total): outcome(
-                lambda c=currency, t=total: build(number, bundle, c, t, months)
+                lambda c=currency, t=total: build(number, bundle, c, t, months),
+                detailed=number in TECHNIK_SEC,
             )
             for currency, total in VARIANTS
         }

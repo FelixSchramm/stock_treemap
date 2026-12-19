@@ -13,7 +13,10 @@ UP = CI["color"]["finance"]["dark"]["up"]
 DOWN = CI["color"]["finance"]["dark"]["down"]
 FONT = CI["typography"]["font_family"]["stack_css"].replace("'", "")
 # Colour names stored in theme data; only this module knows their hex values.
-COLOR_TOKENS = {"up": UP, "down": DOWN, "neutral": DARK["ink"], "axis": DARK["axis"]}
+COLOR_TOKENS = {
+    "up": UP, "down": DOWN, "neutral": DARK["ink"],
+    "secondary": DARK["ink_secondary"], "axis": DARK["axis"],
+}
 COLOR_SCALES = {"diverging_returns": VALUE_COLORS}
 
 
