@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 154
-current_pr: 263
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
@@ -10,17 +10,17 @@ issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 1
 
 ## Done
 
-- #152 merged via PR #262 (DCF investment phase with a required reason, the detail-view checkbox, and the Reverse DCF for FCF <= 0 via `implied_target_fcf`). The review added `0bdbb4c`, which explains the negative-base mode in the handbook section `reverse-dcf`. 2,399 tests and Ruff passed. No follow-ups.
+- #154 merged via PR #263: `analysis_bundle.build_bundle`/`dumps`, `analysis_output.validate_output` (stdlib only), `skills/stock-analysis/SKILL.md` and `docs/ADHOC_ANALYSIS.md`. The review added `88b0d81`: hyphenated amounts ("40-Milliarden-Programm", "30-Prozent-Anteil") are now checked as numbers, and names like `10-K` or `52-Wochen-Hoch` stay excluded. Ruff passed and 2,463 tests passed. Follow-up: #264 (price facts from an open session bar).
 
 ## In progress
 
-- #154 in PR #263 (`issue-154-analysis-bundle`): `analysis_bundle.build_bundle`/`dumps`, `analysis_output.validate_output` (stdlib only), `skills/stock-analysis/SKILL.md` and `docs/ADHOC_ANALYSIS.md`. 2,461 tests and Ruff passed.
+- None.
 
 ## Next step
 
-- Review PR #263 against AC1 to AC6 of #154. The PR body maps each criterion to its test and lists the decisions to check (fact ids, inputs to `reconciliation`, extra driver bounds, the reverse DCF currency check).
+- None in this run. The orchestrator picks the next issue.
 
 ## Open questions
 
-- Should CI also run for PRs into `agents/analysis-tabs`?
+- Should CI also run for PRs into `agents/analysis-tabs`? `ci.yml` only triggers on `main`, `agents/integration` and `agents/batch-1`.
 - The 390 px visual check of the Technik cards remains open (see `docs/MOBILE_ACCESSIBILITY.md`, section 11).
