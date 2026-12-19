@@ -627,3 +627,32 @@ def test_slice_window_preserves_non_date_label_type():
     cut = slice_window(ThemeData(1, "Thema", panels=[panel]), 6).panels[0]
     assert cut.series[0].x == ["2026-01-02"]
     assert cut.labels == [0, 1] and cut.rows == [[10], [20]]
+
+
+def test_slice_window_filters_series_text_with_points():
+    """Keep per-point hover text aligned when slicing a dated series."""
+    panel = PanelData(
+        "scatter",
+        "Meldungen",
+        series=[SeriesData("S", ["2025-01-02", "2026-01-02"], [1.0, 2.0], text=["old", "new"])],
+    )
+    cut = slice_window(ThemeData(1, "Thema", panels=[panel]), 6).panels[0]
+    assert cut.series[0].x == ["2026-01-02"]
+    assert cut.series[0].y == [2.0]
+    assert cut.series[0].text == ["new"]
+
+
+def test_stack_panel_keeps_stack_barmode_with_x_title():
+    """Setting x_title must not silently switch a stack panel back to grouped bars."""
+    panel = PanelData(
+        "stack",
+        "Stapel",
+        x_title="Periode",
+        series=[
+            SeriesData("A", ["2025"], [1.0]),
+            SeriesData("B", ["2025"], [2.0]),
+        ],
+    )
+    fig = render_theme(ThemeData(1, "Thema", panels=[panel])).panels[0].figure
+    assert fig.layout.barmode == "stack"
+    assert fig.layout.xaxis.title.text == "Periode"

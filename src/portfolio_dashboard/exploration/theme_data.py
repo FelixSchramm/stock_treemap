@@ -679,7 +679,8 @@ def slice_window(theme: ThemeData, months: int) -> ThemeData:
         series = []
         for item in panel.series:
             keep = [stamp >= start for stamp in _dates(item.x)]
-            series.append(replace(item, x=_kept(item.x, keep), y=_kept(item.y, keep)))
+            text = _kept(item.text, keep) if item.text is not None else None
+            series.append(replace(item, x=_kept(item.x, keep), y=_kept(item.y, keep), text=text))
         overlays = [
             item
             for item in panel.overlays
@@ -828,6 +829,8 @@ def _layout(fig, kind, unit, *, x_title="", y_title=None, y2_title="", height=No
     if kind in ("line", "bar", "stack", "scatter") and not x_title:
         settings["hovermode"] = "closest" if kind == "scatter" else "x unified"
         settings["barmode"] = "stack" if kind == "stack" else "group"
+    elif kind == "stack":
+        settings["barmode"] = "stack"
     if x_title:
         settings["xaxis_title"] = x_title
     if kind == "candle":
