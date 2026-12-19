@@ -53,3 +53,7 @@
 - #218 – `SignalCardData` speichert Anzeigetexte, Grundcodes und Handbuchanker zum Abrufzeitpunkt. `compute_signal_card` nutzt die bestätigte Handelswährung auch für die Sitzungskennzahlen. `build` zeichnet alle Themen über `render_theme`.
 - #218 – `SignalCardData` speichert geordnete Anzeigefelder mit Grundcodes und Handbuchankern über den typisierten JSON-Codec. Stichtag ist `retrieved_at`.
 - #218 – Die vorhandenen Vergleichsberechnungen liefern temporäre `ThemeData` an `render_theme`. Das Speicherformat für Vergleichsdaten folgt in #209.
+- #218 – PR #272 wurde in `agents/pi-backend` gemergt und #218 geschlossen. Der fehlende CI-Trigger ist in #273 erfasst.
+- #209 – `ComparisonData` speichert eine Währungs- und Renditevariante pro Unternehmen über den typisierten Codec. Marktvergleiche liegen darin als `ThemeData`-JSON vor.
+- #209 – Thema 8 nutzt je Firma das eigene Kursfenster. Thema 13 übernimmt den vorbereiteten Marktvergleich des Hauptunternehmens.
+- #209 – Die Vergleichskarten teilen die vorbereiteten Varianten innerhalb eines Seitenaufbaus.

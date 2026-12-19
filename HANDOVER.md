@@ -1,21 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 209
-current_pr: null
+current_pr: 274
 integration_branch: agents/pi-backend
 issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 201, 211, 202, 212, 203, 204, 205, 206, 213, 214, 207]
 ---
 
 # HANDOVER
 
-## Done
-
-- PR #272 in `agents/pi-backend` gemergt und #218 geschlossen. Lokal bestanden 2.767 Tests und Ruff. Der fehlende CI-Trigger ist in #273 erfasst.
-
 ## In progress
 
-- #209 steht zur Bearbeitung an.
+- PR #274 setzt #209 um. Lokal bestanden 2.783 Tests und Ruff.
 
 ## Next step
 
-- #209 anhand seiner Akzeptanzkriterien umsetzen.
+- PR #274 anhand von AC1 bis AC4 prüfen.
