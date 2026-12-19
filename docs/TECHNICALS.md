@@ -139,6 +139,7 @@ Der erste Bereich von Technik zeigt dieselben Kennzahlen für die gewählte Akti
 - Ohne Sitzungskalender der Börse (`calendar_incomplete`) sind SMA200-Status, Momentum 12–1, Boden-Kandidat und 52-Wochen-Hoch „n. v.“; die übrigen Felder bleiben sichtbar. Weicht die Zeitzone des Anbieters von der der Börse ab, sind dieselben vier Felder „n. v.“ (`exchange_timezone_mismatch`).
 - Das Kreuzungssignal braucht die SMA200: unter 200 Schlusskursen steht „n. v. (zu kurze Kurshistorie)“, sonst „keines“, wenn in den letzten 20 Handelstagen nichts kreuzte.
 - Fehlende oder nicht endliche Schlusskurse werden verworfen und nie als Preis behandelt.
+- `compute_signal_card` speichert die fertigen Anzeigetexte, Grundcodes und Handbuchanker als `SignalCardData` (siehe [Theme-Daten](EXPLORATION.md#theme-daten)).
 - Tests: `tests/test_technical_card.py` (Handrechnung 1…250, Gleichheit mit `technical_signals`, kurze Historie, fehlender Kalender) und `test_technik_opens_with_the_signal_card_offline` in `tests/test_exploration.py`.
 
 ## Demo

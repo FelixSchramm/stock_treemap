@@ -8,7 +8,6 @@ import pytest
 
 from portfolio_dashboard.exploration.charts import (
     TITLES,
-    Analysis,
     AnalysisUnavailable,
     build,
 )
@@ -21,6 +20,7 @@ from portfolio_dashboard.exploration.summary import (
     key_figures,
     number,
 )
+from portfolio_dashboard.exploration.theme_data import Analysis, ThemeData, render_theme
 
 
 @pytest.fixture
@@ -191,18 +191,18 @@ def test_price_tile_names_the_real_start_of_a_short_history(bundle):
 
 def test_headline_names_the_compared_date_across_gaps():
     index = pd.to_datetime(["2026-03-31", "2026-06-30"])
-    analysis = Analysis("Test")
-    analysis.add("Panel", pd.Series([3.0, 2.0], index=index, name="Käufe"), "Mio. USD", "bar")
-    text = headline(analysis)
+    theme = ThemeData(1, "Test")
+    theme.add("Panel", pd.Series([3.0, 2.0], index=index, name="Käufe"), "Mio. USD", "bar")
+    text = headline(render_theme(theme))
     assert text == "Käufe zuletzt 2,00 Mio. USD (30.06.2026), −33,3 % ggü. 31.03.2026."
 
 
 def test_headline_keeps_small_amounts_readable_and_detects_monthly_series():
     # 60 monthly dividends: more than 40 points, still periodic, not "im gezeigten Zeitraum".
     index = pd.date_range("2021-07-15", periods=60, freq="MS")
-    analysis = Analysis("Test")
-    analysis.add("Panel", pd.Series(0.24, index=index, name="Dividende"), "USD / Aktie", "bar")
-    text = headline(analysis)
+    theme = ThemeData(1, "Test")
+    theme.add("Panel", pd.Series(0.24, index=index, name="Dividende"), "USD / Aktie", "bar")
+    text = headline(render_theme(theme))
     assert "0,24 USD / Aktie" in text
     assert "ggü. 01.06.2026" in text
     assert "gezeigten Zeitraum" not in text

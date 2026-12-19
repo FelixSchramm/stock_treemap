@@ -32,8 +32,9 @@ from .charts import (
 from .data import fetch
 from .demo import demo_bundle
 from .selection import DEFAULT_COMPANIES, Catalog, combine_companies, demo_catalog
+from .signal_card_data import SignalCardData
 from .summary import headline, key_figures, note_sentence
-from .technical_card import bundle_signals, card_fields
+from .technical_card import compute_signal_card
 
 AREAS = (TECHNIK_AREA, FUNDAMENTAL_AREA, SENTIMENT_AREA)
 STATE = "exploration.snapshot"
@@ -297,7 +298,7 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies, sec_u
     if group == SIGNAL_AREA:
         # The card uses the listing's trading currency; the bar's controls stay remembered.
         keep_state(controls)
-        _render_signal_card(bundle)
+        render_signal_card(compute_signal_card(bundle))
         return
     if group == FILINGS_AREA:
         keep_state(controls)
@@ -344,17 +345,16 @@ def _render_key_figures(bundle):
         )
 
 
-def _render_signal_card(bundle):
-    """Render the technical signal card; a failure shows "n. v." instead of a number.
+def render_signal_card(card: SignalCardData) -> None:
+    """Render the stored technical signal fields or their unavailable warning.
 
-    :param bundle: analysis bundle
+    :param card: signal card data
     :return: None
     """
-    try:
-        fields = card_fields(bundle_signals(bundle))
-    except DATA_ERRORS:
-        st.warning("n. v. – Kursdaten reichen nicht für die Signalkarte.")
+    if card.reason is not None:
+        st.warning(card.reason)
         return
+    fields = card.fields
     with st.container(border=True):
         st.markdown("**Technische Signale**")
         for start in range(0, len(fields), 3):
