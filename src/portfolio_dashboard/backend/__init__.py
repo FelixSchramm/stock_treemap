@@ -1,1 +1,1 @@
-"""Offline storage for the portfolio backend."""
+"""Headless portfolio jobs and their SQLite storage."""
