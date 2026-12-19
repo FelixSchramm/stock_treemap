@@ -309,6 +309,136 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
 - Analysten-, Eigentümer- und Optionsdaten sind Snapshots. Meldedatum und
   Abrufdatum sind unterschiedliche Größen; Optionsquotes werden auf Qualität gefiltert.
 
+## Theme-Daten
+
+Ein Thema wird als `ThemeData` gespeichert (`exploration/theme_data.py`). Es enthält
+nur Daten und Zeichenhinweise, die an keine Diagramm-Bibliothek gebunden sind. Der Pi
+rechnet ein Thema einmal (`charts.compute_theme`) und speichert es mit `to_json()`.
+Die App liest es mit `ThemeData.from_json()` und zeichnet es mit `render_theme`
+(Plotly, Farben aus `design.py`). Die geplante Web-App (#208) zeichnet dieselben
+Daten mit SVG. `render_theme` unterscheidet nur Panel- und Overlay-Arten, nie die
+Themennummer. Es importiert keine Rechenmodule (`calculations`, `technicals`, `dcf`,
+`exploration/data`); ein statischer Test prüft beides. Braucht ein Thema mehr, bekommt
+es eine neue Art, die hier dokumentiert wird.
+
+Stand #195: Die Themen 1, 3, 9, 10, 12, 14–18, 20–22, 24–26 und 28 laufen über
+`ThemeData`. Für sie ist `build(...)` gleich `render_theme(compute_theme(...))`. Die
+übrigen Themen zeichnen noch eigene Plotly-Figuren (#216, #217, #218) oder sind
+Vergleichsthemen (#209).
+
+**Felder.** `ThemeData` hat `number`, `title`, `status` (`ok` oder `unavailable`),
+`reason` (deutscher Grund bei `unavailable`), `note`, `takeaway` und `panels`. Ein
+Panel hat `kind`, `title`, `unit`, `x_type` (`date`, `category` oder `number`),
+`x_name`, `series`, `overlays` und die Tabellenfelder `labels`, `columns`,
+`column_types` und `rows`. Eine Reihe hat `name`, `x`, `y`, `axis` (`y` oder `y2`),
+`pane` (0 = Hauptbereich, 1 = unterer Bereich, etwa für Volumen) und optional `color`.
+
+**JSON.** Datumswerte stehen als ISO-Text (`2026-10-30`, mit Uhrzeit nur wenn nötig),
+Zahlen als JSON-Zahlen und Lücken als `null`. Exakte Werte (`Decimal`) stehen als Text
+mit dem Spaltentyp `decimal`. NaN und Unendlich werden nie geschrieben.
+
+**Farben** sind CI-Namen, nie Hex-Werte: `categorical:<i>` (Platz in der Palette),
+`up`, `down` und `neutral`. Ohne `color` gilt `categorical:<Position der Reihe im
+Panel>`. Die Hex-Werte ordnet nur `design.token_color` zu.
+
+**Details.** Bei einem Diagramm bilden die Reihen auch die Detailtabelle: eine Spalte
+je Reihe, Zeilen nach `x`, Indexname `x_name`. Hat ein Diagramm eigene Tabellenfelder,
+zeigen die Details stattdessen diese Zeilen.
+
+### Panel-Arten
+
+Die Beispiele sind gekürzt; Felder mit Standardwert fehlen.
+
+`line` – Linien, eine je Reihe (Thema 1):
+
+```json
+{"kind": "line", "title": "Demo-Unternehmen · unbereinigter Schlusskurs", "unit": "EUR",
+ "x_type": "date",
+ "series": [{"name": "MSFT", "x": ["2026-10-29", "2026-10-30"], "y": [166.36, 166.56],
+             "color": "categorical:1"}]}
+```
+
+`bar` – gruppierte Balken (Thema 3):
+
+```json
+{"kind": "bar", "title": "Einzelperioden", "unit": "Mrd. USD", "x_type": "date",
+ "series": [{"name": "Operativer CF", "x": ["2026-03-31", "2026-06-30"], "y": [24.03, 24.75]},
+            {"name": "Free Cashflow", "x": ["2026-03-31", "2026-06-30"], "y": [16.02, 16.5]}]}
+```
+
+`stack` – gestapelte Balken (Thema 15):
+
+```json
+{"kind": "stack", "title": "Empfehlungsanteile", "unit": "%", "x_type": "category",
+ "x_name": "period",
+ "series": [{"name": "strongBuy", "x": ["-1m", "0m"], "y": [29.03, 31.25]},
+            {"name": "buy", "x": ["-1m", "0m"], "y": [45.16, 50.0]}]}
+```
+
+`scatter` – einzelne Punkte mit Hover je Punkt (Thema 15):
+
+```json
+{"kind": "scatter", "title": "Aktuelle Kursziele und Kurs", "unit": "USD",
+ "x_type": "category",
+ "series": [{"name": "USD", "x": ["high", "current"], "y": [236.05, 181.58]}]}
+```
+
+`table` – Tabelle ohne Diagramm (Thema 15); `labels` sind die Zeilenbeschriftungen:
+
+```json
+{"kind": "table", "title": "Anzahl der Empfehlungen", "x_type": "category",
+ "x_name": "period", "labels": ["-2m", "-1m", "0m"],
+ "columns": ["strongBuy", "buy"], "column_types": ["number", "number"],
+ "rows": [[8, 15], [9, 14], [10, 16]]}
+```
+
+### Overlays
+
+`hline` – waagerechte Linie mit optionaler Beschriftung (Thema 12):
+
+```json
+{"kind": "hline", "value": 12.75, "label": "Historischer Median"}
+```
+
+`zone` – waagerechter Bereich, optional mit Farbe, etwa für eine Unterstützungszone:
+
+```json
+{"kind": "zone", "low": 160.5, "high": 163.0, "label": "Stärke 3", "color": "up"}
+```
+
+`band` – Fläche zwischen zwei Reihen desselben Panels, benannt nach `lower` und `upper`,
+etwa für Bollinger-Bänder. Die Fläche hat die Farbe der oberen Reihe:
+
+```json
+{"kind": "band", "lower": "Unteres Band", "upper": "Oberes Band"}
+```
+
+`marker` – einzelner markierter Punkt. Punkte mit gleicher Beschriftung und Farbe
+bilden einen Legendeneintrag. `up` und `down` zeichnen ein Dreieck nach oben bzw.
+unten, alle anderen eine Raute:
+
+```json
+{"kind": "marker", "x": "2026-09-14", "y": 158.2, "label": "Golden Cross", "color": "up"}
+```
+
+### Steuerung und Zeitraum
+
+`THEME_CONTROLS` nennt je Thema, ob es von der Währung (`currency`), der Renditebasis
+(`total`) und dem Zeitraum (`window`) abhängt. `slice` heißt, dass der Zeitraum nur
+gespeicherte Reihen zuschneidet. `values` heißt, dass er Werte oder Texte ändert.
+`comparison` kennzeichnet die Vergleichsthemen 5, 6, 7, 8 und 13 (#209).
+
+`slice_window(theme, months)` schneidet Reihen, Marker und datierte Tabellenzeilen
+auf die letzten `months` Monate. Das Fenster endet am spätesten Datum aller Reihen,
+wie bei der Berechnung für diesen Zeitraum. Ein gespeichertes Ergebnis für 60 Monate
+genügt so auch für 6, 12 und 36 Monate.
+
+`tests/theme_figures.json` hält fest, was `build(...)` vor der Umstellung gezeichnet
+hat: Spuren, Achsentitel, Linien, Tabellen und Hinweis für drei Demo-Unternehmen. Vor
+dem Umstellen eines weiteren Themas wird es in `tests/theme_figures.py` unter
+`CONVERTED` ergänzt. Danach läuft `uv run --locked python tests/theme_figures.py` auf
+dem noch unveränderten Code.
+
 ## Prüfung und Grenzen
 
 Tests verwenden ausschließlich synthetische Daten und gesperrte IP-Netzwerkzugriffe:
