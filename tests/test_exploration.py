@@ -1,6 +1,7 @@
 """Synthetic end-to-end coverage of every chart and the app navigation."""
 
 import json
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import theme_figures
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import handbook_view
-from portfolio_dashboard.design import DOWN, UP
+from portfolio_dashboard.design import COLORS, DOWN, UP
 from portfolio_dashboard.exploration.calculations import (
     decimal_closes,
     implied_target_fcf,
@@ -306,6 +307,25 @@ def test_sec_theme_explains_unavailable_and_empty_event_resources(resources, rea
     """SEC coverage, configuration and empty states have distinct explanations."""
     with pytest.raises(AnalysisUnavailable, match=reason):
         build(SEC_EVENTS_TOPIC, resources)
+
+
+def test_stored_sec_table_preserves_calendar_dates_links_and_critical_flags():
+    """AC3: each SEC column keeps its meaning when read from the snapshot."""
+    bundle = demo_bundle()
+    theme = ThemeData.from_json(compute_theme(SEC_EVENTS_TOPIC, bundle).to_json())
+    panel, = theme.panels
+    assert panel.kind == "table"
+    assert dict(zip(panel.columns, panel.column_types)) == {
+        "Datum": "calendar_date", "Formular": "text", "Items": "text",
+        "Bezeichnung": "text", "Kritisch": "boolean", "Link": "link",
+    }
+    analysis = render_theme(theme)
+    assert analysis.source == "SEC EDGAR / Submissions"
+    rows = analysis.panels[0].data
+    assert type(rows["Datum"].iloc[0]) is date
+    assert rows["Kritisch"].dtype == bool
+    assert rows["Kritisch"].tolist() == [True, False]
+    assert rows["Link"].tolist() == [event.link for event in bundle["sec_events"]]
 
 
 @pytest.mark.parametrize("legacy_area", ["Analyse", "Unternehmensanalyse"])
@@ -945,10 +965,12 @@ def test_obv_draws_a_marker_for_a_single_session():
 
 
 def test_profile_uses_fixed_window_and_marks_current_price_even_without_volume():
-    """The main chart puts 24 horizontal bars beside price on the same scale."""
+    """AC2: the stored profile draws the same POC and value area beside the closing prices."""
     synthetic = _volume_bundle([10, 11] * 150 + [20], [100] * 300 + [0])
     history = synthetic["prices"]["SYNTH"]
-    analysis = build(38, synthetic, currency="EUR", total=False, months=6)
+    theme = ThemeData.from_json(compute_theme(38, synthetic, currency="EUR", total=False, months=6).to_json())
+    assert theme.panels[0].kind == "hbar"
+    analysis = render_theme(theme)
     panel, = analysis.panels
     price, bars = panel.figure.data
     fig = panel.figure
@@ -958,7 +980,14 @@ def test_profile_uses_fixed_window_and_marks_current_price_even_without_volume()
     assert bars.orientation == "h" and len(bars.x) == 24
     assert sum(bars.x) == 25100
     assert len(set(bars.marker.color)) == 3
-    assert any(shape.type == "rect" for shape in fig.layout.shapes)
+    poc, = [label for label in fig.layout.annotations if label.text == "POC"]
+    assert poc.y == bars.y[16] == 11.0625
+    assert bars.marker.color[16] == COLORS[6]
+    zone, = [shape for shape in fig.layout.shapes if shape.type == "rect"]
+    assert (zone.y0, zone.y1, zone.fillcolor) == (10, 12, COLORS[2])
+    assert [i for i, color in enumerate(bars.marker.color, 1) if color == COLORS[2]] == [
+        i for i in range(9, 25) if i != 17
+    ]
     assert any(shape.y0 == shape.y1 == 20 for shape in fig.layout.shapes)
     assert {label.text for label in fig.layout.annotations} == {"POC", "Kurs"}
     assert "1 von 252 Handelstagen ohne gültiges Volumen ausgelassen" in analysis.takeaway
@@ -1153,6 +1182,7 @@ def test_converted_themes_draw_the_figures_of_the_previous_build(case):
     symbol, number, months = case
     bundle = theme_figures.company_bundle(symbol)
     entry = FROZEN_FIGURES[theme_figures.key(*case)]
+    detailed = number in theme_figures.TECHNIK_SEC
     for currency, total in theme_figures.VARIANTS:
         expected = (
             entry["variants"][theme_figures._variant_key(currency, total)]
@@ -1162,10 +1192,10 @@ def test_converted_themes_draw_the_figures_of_the_previous_build(case):
         theme = compute_theme(number, bundle, currency, total, months)
         stored = ThemeData.from_json(theme.to_json())
         assert stored == theme
-        theme_figures.same(expected, theme_figures.outcome(lambda: render_theme(stored)))
+        theme_figures.same(expected, theme_figures.outcome(lambda: render_theme(stored), detailed))
         theme_figures.same(
             expected,
-            theme_figures.outcome(lambda c=currency, t=total: build(number, bundle, c, t, months)),
+            theme_figures.outcome(lambda c=currency, t=total: build(number, bundle, c, t, months), detailed),
         )
 
 
@@ -1183,7 +1213,7 @@ def test_slice_themes_equal_the_longest_window_cut_to_size(symbol, number):
 
 def test_some_converted_theme_is_a_slice_theme():
     """Keep the direct-versus-sliced comparison from passing on an empty set."""
-    assert SLICE_THEMES == [1]
+    assert SLICE_THEMES == [1, 30, 31, 34, 35]
 
 
 @pytest.mark.parametrize(
@@ -1209,10 +1239,11 @@ def test_theme_controls_cover_every_topic():
     assert not (THEME_CONTROLS[1].currency or THEME_CONTROLS[1].total)
 
 
-def test_topics_with_own_figures_have_no_theme_data_yet(bundle):
-    """Explicitly reject topics awaiting their own stored drawing kinds."""
+@pytest.mark.parametrize("topic", [5, 7, 8, 13])
+def test_remaining_comparison_topics_have_no_theme_data_yet(bundle, topic):
+    """Reject the remaining comparison topics until their data is stored."""
     with pytest.raises(ValueError, match="no ThemeData form"):
-        compute_theme(30, bundle)
+        compute_theme(topic, bundle)
 
 
 def test_theme_4_renders_candles_and_volume_in_two_panes(bundle):

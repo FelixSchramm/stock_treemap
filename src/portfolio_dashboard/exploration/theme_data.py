@@ -20,7 +20,7 @@ from plotly.subplots import make_subplots
 
 from ..design import COLORS, DARK, DOWN, UP, color_scale, style_figure, token_color
 
-CHART_KINDS = ("line", "bar", "stack", "scatter", "candle", "heatmap", "waterfall")
+CHART_KINDS = ("line", "bar", "stack", "scatter", "candle", "heatmap", "waterfall", "hbar")
 SERIES_KINDS = ("line", "bar", "open", "high", "low", "close")
 OHLC_KINDS = ("open", "high", "low", "close")
 WATERFALL_MEASURES = ("absolute", "relative", "total")
@@ -96,6 +96,10 @@ class SeriesData:
     :param kind: optional per-series role (``line``, ``bar``, ``open``, ``high``,
         ``low``, ``close``); ``None`` uses the panel kind
     :param text: optional per-point hover label
+    :param width: optional line width
+    :param dash: optional line style
+    :param single_as_point: draw one finite value as a point
+    :param color_by_sign: use CI up/down colours for nonnegative/negative bars
     """
 
     name: str
@@ -106,6 +110,10 @@ class SeriesData:
     color: str | None = None
     kind: str | None = None
     text: list[str] | None = None
+    width: float | None = None
+    dash: str | None = None
+    single_as_point: bool = False
+    color_by_sign: bool = False
 
     def __post_init__(self):
         """Keep invalid series hints out of stored themes."""
@@ -122,6 +130,14 @@ class SeriesData:
         if self.text is not None and len(self.text) != len(self.x):
             raise ValueError("Series text must have the same length as x.")
 
+    @classmethod
+    def from_series(cls, values: pd.Series, **hints) -> "SeriesData":
+        """Store a pandas series with optional drawing hints."""
+        return cls(
+            str(values.name), _encode_values(values.index),
+            [_encode_number(value) for value in values.tolist()], **hints,
+        )
+
 
 @dataclass
 class HLine:
@@ -129,7 +145,16 @@ class HLine:
 
     value: float
     label: str = ""
+    color: str | None = None
+    dash: str = "dot"
+    width: float | None = None
+    label_position: str | None = None
     kind: str = field(default="hline", init=False)
+
+    def __post_init__(self):
+        """Check the optional CI colour token."""
+        if self.color is not None:
+            token_color(self.color)
 
 
 @dataclass
@@ -140,6 +165,9 @@ class Zone:
     high: float
     label: str = ""
     color: str | None = None
+    opacity: float = 0.10
+    line_width: float | None = None
+    label_position: str = "right"
     kind: str = field(default="zone", init=False)
 
     def __post_init__(self):
@@ -150,10 +178,11 @@ class Zone:
 
 @dataclass
 class Band:
-    """Filled area between two series of the panel, named ``lower`` and ``upper``."""
+    """Band bounded by two named series, optionally filled between them."""
 
     lower: str
     upper: str
+    fill: bool = True
     kind: str = field(default="band", init=False)
 
 
@@ -169,6 +198,8 @@ class Marker:
     label: str = ""
     color: str | None = None
     text: str | None = None
+    size: int = 11
+    hover_name: str | None = None
     kind: str = field(default="marker", init=False)
 
     def __post_init__(self):
@@ -248,6 +279,22 @@ OVERLAYS = {"hline": HLine, "zone": Zone, "band": Band, "marker": Marker}
 
 
 @dataclass
+class HBarData:
+    """Column roles and row colours for horizontal bars on numeric intervals."""
+
+    name: str
+    value_column: str
+    lower_column: str
+    upper_column: str
+    colors: list[str]
+
+    def __post_init__(self):
+        """Resolve the colour tokens early, including when reading stored JSON."""
+        for color in self.colors:
+            token_color(color)
+
+
+@dataclass
 class PanelData:
     """One panel: a chart of series and overlays, or a table.
 
@@ -256,7 +303,7 @@ class PanelData:
     are its series (one column each).
 
     :param kind: ``line``, ``bar``, ``stack``, ``scatter``, ``candle``, ``heatmap``,
-        ``waterfall`` or ``table``
+        ``waterfall``, ``hbar`` or ``table``
     :param title: panel title
     :param unit: y-axis unit
     :param x_type: ``date``, ``category`` or ``number`` for series x, marker x and row labels
@@ -265,7 +312,7 @@ class PanelData:
     :param overlays: ``HLine``, ``Zone``, ``Band`` and ``Marker`` items
     :param labels: row labels
     :param columns: column names
-    :param column_types: ``number``, ``date``, ``decimal`` (exact text) or ``text`` per column
+    :param column_types: number, date, calendar date, decimal, boolean, text or link
     :param rows: cell values per row
     :param x_title: optional x-axis title
     :param y_title: optional y-axis title override when different from ``unit``
@@ -274,6 +321,14 @@ class PanelData:
     :param heatmap: matrix data for a ``heatmap`` panel
     :param steps: ordered steps for a ``waterfall`` panel
     :param label_type: optional row-label type when different from ``x_type``
+    :param hbar: horizontal interval bars drawn beside the panel's price series
+    :param date_hover: show a formatted date with the value and optional unit
+    :param hover_unit: optional unit override for dated hover text
+    :param precision: decimal places for dated hover values
+    :param y_range: optional fixed vertical axis range
+    :param show_legend: optional legend visibility for the whole panel
+    :param pane_heights: relative heights for two stacked panes
+    :param unified_hover: keep a shared hover label even when lines show single points
     """
 
     kind: str
@@ -294,6 +349,14 @@ class PanelData:
     heatmap: HeatmapData | None = None
     steps: list[WaterfallStep] = field(default_factory=list)
     label_type: str | None = None
+    hbar: HBarData | None = None
+    date_hover: bool = False
+    hover_unit: str | None = None
+    precision: int = 2
+    y_range: list[float] | None = None
+    show_legend: bool | None = None
+    pane_heights: list[float] | None = None
+    unified_hover: bool = False
 
 
 @dataclass
@@ -307,8 +370,9 @@ class ThemeData:
     note: str = ""
     takeaway: str = ""
     panels: list[PanelData] = field(default_factory=list)
+    source: str = "Yahoo Finance / yfinance"
 
-    def add(self, title, data, unit="", kind="line", *, colors=None):
+    def add(self, title, data, unit="", kind="line", *, colors=None, details=None, **hints):
         """Append a chart panel with one series per column of ``data``.
 
         :param title: panel title
@@ -316,31 +380,39 @@ class ThemeData:
         :param unit: y-axis unit
         :param kind: ``line``, ``bar``, ``stack`` or ``scatter``
         :param colors: CI colour name per column, default by position
+        :param details: optional detail table distinct from the drawn series
+        :param hints: additional drawing hints for the panel
         :return: the new panel, e.g. for overlays
         """
         data = _clean_frame(title, data)
-        x_type, x = _encode_index(data.index)
+        x_type, _ = _encode_index(data.index)
         series = [
-            SeriesData(
-                str(col), x, [_encode_number(v) for v in data.iloc[:, i].tolist()],
-                color=(colors or {}).get(col),
-            )
+            SeriesData.from_series(data.iloc[:, i], color=(colors or {}).get(col))
             for i, col in enumerate(data.columns)
         ]
-        panel = PanelData(kind, title, unit, x_type, _text(data.index.name), series)
+        table_fields = _encode_table(details) if details is not None else {"x_name": _text(data.index.name)}
+        label_type = table_fields.pop("x_type", x_type)
+        panel = PanelData(
+            kind, title, unit, x_type, series=series,
+            label_type=None if label_type == x_type else label_type, **table_fields, **hints,
+        )
         self.panels.append(panel)
         return panel
 
-    def table(self, title, data):
+    def table(self, title, data, *, links=()):
         """Append a table panel with all rows of ``data``.
 
         :param title: panel title
         :param data: frame; index becomes the row labels
+        :param links: column names whose text cells are document links
         :return: None
         """
         if data.empty:
             raise AnalysisUnavailable(f"{title}: keine Daten.")
-        self.panels.append(PanelData("table", title, **_encode_table(data)))
+        fields = _encode_table(data)
+        for column in links:
+            fields["column_types"][fields["columns"].index(column)] = "link"
+        self.panels.append(PanelData("table", title, **fields))
 
     def candle(
         self,
@@ -571,8 +643,10 @@ class ThemeData:
             heatmap_raw = panel.pop("heatmap", None)
             heatmap = HeatmapData(**heatmap_raw) if heatmap_raw is not None else None
             steps = [WaterfallStep(**item) for item in panel.pop("steps", [])]
+            hbar_raw = panel.pop("hbar", None)
+            hbar = HBarData(**hbar_raw) if hbar_raw is not None else None
             panels.append(
-                PanelData(**panel, series=series, overlays=overlays, heatmap=heatmap, steps=steps)
+                PanelData(**panel, series=series, overlays=overlays, heatmap=heatmap, steps=steps, hbar=hbar)
             )
         return cls(**raw, panels=panels)
 
@@ -638,7 +712,7 @@ def render_theme(theme: ThemeData) -> Analysis:
     """
     if theme.status != "ok":
         raise AnalysisUnavailable(theme.reason)
-    analysis = Analysis(theme.title, theme.note, takeaway=theme.takeaway)
+    analysis = Analysis(theme.title, theme.note, source=theme.source, takeaway=theme.takeaway)
     for panel in theme.panels:
         if panel.kind == "table":
             analysis.panels.append(Panel(panel.title, _table_frame(panel), unit=panel.unit))
@@ -939,6 +1013,64 @@ def _add_candles(fig: go.Figure, panel: PanelData, split: bool) -> list[SeriesDa
     return [item for item in panel.series if item.kind not in OHLC_KINDS]
 
 
+def _series_trace(panel: PanelData, item: SeriesData, x, y, color):
+    """Draw a series with its optional line, point, colour and hover hints."""
+    single = item.single_as_point and sum(value is not None for value in item.y) == 1
+    if panel.date_hover:
+        unit = panel.unit if panel.y_title is None else panel.y_title
+        if item.pane:
+            unit = panel.y2_title
+        elif panel.hover_unit is not None:
+            unit = panel.hover_unit
+        suffix = f" {unit}" if unit else ""
+        hover = f"%{{x|%d.%m.%Y}}<br>{item.name}: %{{y:,.{panel.precision}f}}{suffix}<extra></extra>"
+        if item.kind == "bar":
+            colors = [UP if value >= 0 else DOWN for value in y] if item.color_by_sign else color
+            return go.Bar(x=x, y=y, name=item.name, marker_color=colors, hovertemplate=hover)
+        mode = None if panel.kind == "hbar" else "markers" if single else "lines"
+        return go.Scatter(
+            x=x, y=y, name=item.name, mode=mode, connectgaps=False,
+            line=dict(color=color, width=item.width, dash=item.dash), hovertemplate=hover,
+        )
+    trace = _trace(
+        item.kind or panel.kind, item.name, x, y, panel.unit, color, text=item.text,
+        x_title=panel.x_title, y_title=panel.unit if panel.y_title is None else panel.y_title,
+        explicit_kind=item.kind is not None,
+    )
+    if single:
+        trace.mode = "markers"
+    line = {key: value for key, value in (("width", item.width), ("dash", item.dash)) if value is not None}
+    if line:
+        trace.update(line=line)
+    return trace
+
+
+def _horizontal_bars(panel: PanelData, data: pd.DataFrame):
+    """Draw interval widths, centres and row colours from a horizontal-bar panel's table."""
+    bars = panel.hbar
+    if bars is None or any(
+        col not in data for col in (bars.lower_column, bars.upper_column, bars.value_column)
+    ):
+        raise ValueError("An hbar panel requires interval and value columns.")
+    if len(bars.colors) != len(data):
+        raise ValueError("Horizontal bar colours must match the details rows.")
+    lower, upper = data[bars.lower_column], data[bars.upper_column]
+    if not (np.isfinite(lower) & np.isfinite(upper) & lower.le(upper)).all():
+        raise ValueError("Horizontal bar intervals must have finite, ordered bounds.")
+    unit = f" {panel.y_title}" if panel.y_title else ""
+    return go.Bar(
+        x=data[bars.value_column], y=(lower + upper) / 2, orientation="h",
+        name=bars.name, width=upper - lower, showlegend=False,
+        marker_color=[token_color(color) for color in bars.colors],
+        customdata=np.column_stack((data.index, lower, upper)),
+        hovertemplate=(
+            "Stufe %{customdata[0]:.0f}<br>"
+            f"%{{customdata[1]:,.2f}}–%{{customdata[2]:,.2f}}{unit}<br>"
+            f"%{{x:,.0f}} {panel.unit}<extra></extra>"
+        ),
+    )
+
+
 def _chart(panel: PanelData):
     """Draw a chart panel and rebuild its details table.
 
@@ -950,24 +1082,27 @@ def _chart(panel: PanelData):
     panes = 1 + max((item.pane for item in panel.series), default=0)
     secondary = any(item.axis == "y2" for item in panel.series)
     split = panes > 1 or secondary
-    subplot_args = (
-        dict(row_heights=[0.75, 0.25], vertical_spacing=0.08)
-        if panel.kind == "candle" and panes == 2 and not secondary
-        else {}
-    )
-    fig = (
-        make_subplots(
+    horizontal = panel.kind == "hbar"
+    if horizontal:
+        fig = make_subplots(
+            rows=1, cols=2, shared_yaxes=True, column_widths=[0.62, 0.38], horizontal_spacing=0.06,
+        )
+    elif split:
+        subplot_args = {}
+        if panel.kind == "candle" and panes == 2 and not secondary:
+            subplot_args = dict(row_heights=[0.75, 0.25], vertical_spacing=0.08)
+        elif panel.pane_heights is not None:
+            subplot_args = dict(row_heights=panel.pane_heights, vertical_spacing=0.07)
+        fig = make_subplots(
             rows=panes,
             cols=1,
             shared_xaxes=True,
             specs=[[{"secondary_y": secondary}]] * panes,
             **subplot_args,
         )
-        if split
-        else go.Figure()
-    )
-    main = dict(row=1, col=1) if split else {}
-    y_axis = panel.unit if panel.y_title is None else panel.y_title
+    else:
+        fig = go.Figure()
+    main = dict(row=1, col=1) if split or horizontal else {}
     decoded = []
     if panel.kind == "heatmap":
         fig.add_trace(_heatmap_trace(panel))
@@ -979,34 +1114,42 @@ def _chart(panel: PanelData):
             x, y = _decode_x(item.x, panel.x_type), _numbers(item.y)
             decoded.append((item.name, x, y))
             color = token_color(item.color or f"categorical:{i}")
-            trace = _trace(
-                item.kind or panel.kind,
-                item.name,
-                x,
-                y,
-                panel.unit,
-                color,
-                text=item.text,
-                x_title=panel.x_title,
-                y_title=y_axis,
-                explicit_kind=item.kind is not None,
-            )
+            trace = _series_trace(panel, item, x, y, color)
             if split:
                 fig.add_trace(trace, row=item.pane + 1, col=1, secondary_y=item.axis == "y2")
             else:
-                fig.add_trace(trace)
+                fig.add_trace(trace, **main)
+    if horizontal:
+        details = _table_frame(panel)
+        fig.add_trace(_horizontal_bars(panel, details), row=1, col=2)
     markers = {}
     individual_markers = []
     for overlay in panel.overlays:
         if overlay.kind == "hline":
             label = {"annotation_text": overlay.label} if overlay.label else {}
-            fig.add_hline(y=overlay.value, line_dash="dot", **label, **main)
+            line = dict(dash=overlay.dash, width=overlay.width,
+                        color=token_color(overlay.color) if overlay.color else None)
+            if horizontal:
+                fig.add_hline(y=overlay.value, line=line)
+                if overlay.label:
+                    right = overlay.label_position == "right"
+                    fig.add_annotation(
+                        text=overlay.label, xref="x2 domain" if right else "x domain",
+                        x=1 if right else 0, xanchor="right" if right else "left",
+                        yref="y2" if right else "y", y=overlay.value, yshift=9, showarrow=False,
+                    )
+            else:
+                fig.add_hline(y=overlay.value, line=line, **label, **main)
         elif overlay.kind == "zone":
+            color = token_color(overlay.color or "neutral")
             label = (
                 {
                     "annotation_text": overlay.label,
-                    "annotation_position": "right",
-                    "annotation_font": dict(size=10, color=DARK["ink_secondary"]),
+                    "annotation_position": overlay.label_position,
+                    "annotation_font": dict(
+                        size=11 if overlay.line_width else 10,
+                        color=color if overlay.line_width else DARK["ink_secondary"],
+                    ),
                 }
                 if overlay.label
                 else {}
@@ -1014,15 +1157,18 @@ def _chart(panel: PanelData):
             fig.add_hrect(
                 y0=overlay.low,
                 y1=overlay.high,
-                fillcolor=token_color(overlay.color or "neutral"),
-                opacity=0.10,
-                line_width=0,
+                fillcolor=color,
+                opacity=overlay.opacity,
+                line_width=overlay.line_width or 0,
+                line_color=color if overlay.line_width is not None else None,
                 layer="below",
                 **label,
                 **main,
             )
         elif overlay.kind == "band":
-            fig.add_trace(_band(panel, overlay, fig))
+            band = _band(panel, overlay, fig)
+            if band is not None:
+                fig.add_trace(band)
         elif overlay.kind == "marker":
             if overlay.text is not None and not overlay.label:
                 individual_markers.append(overlay)
@@ -1031,6 +1177,14 @@ def _chart(panel: PanelData):
         else:
             raise ValueError(f"Unknown overlay kind: {overlay.kind!r}")
     for (label, color), points in markers.items():
+        marker = points[0]
+        hover = f"{label}<br>%{{x}}<br>%{{y:,.2f}} {panel.unit}<extra></extra>"
+        if panel.date_hover or marker.hover_name is not None:
+            value = f"{marker.hover_name}: " if marker.hover_name else ""
+            suffix = f" {panel.unit}" if panel.unit else ""
+            hover = (
+                f"{label}<br>%{{x|%d.%m.%Y}}<br>{value}%{{y:,.{panel.precision}f}}{suffix}<extra></extra>"
+            )
         fig.add_trace(
             go.Scatter(
                 x=_decode_x([point.x for point in points], panel.x_type),
@@ -1040,9 +1194,9 @@ def _chart(panel: PanelData):
                 marker=dict(
                     symbol=MARKER_SYMBOLS.get(color, "diamond"),
                     color=token_color(color or "neutral"),
-                    size=11,
+                    size=marker.size,
                 ),
-                hovertemplate=f"{label}<br>%{{x}}<br>%{{y:,.2f}} {panel.unit}<extra></extra>",
+                hovertemplate=hover,
             ),
             **main,
         )
@@ -1063,16 +1217,32 @@ def _chart(panel: PanelData):
             ),
             **main,
         )
+    layout_kind = panel.kind
+    if (
+        panel.kind == "line"
+        and not (panel.date_hover or panel.unified_hover)
+        and any(item.single_as_point for item in panel.series)
+        and all(getattr(trace, "mode", None) == "markers" for trace in fig.data)
+    ):
+        layout_kind = "scatter"
     _layout(
         fig,
-        panel.kind,
+        layout_kind,
         panel.unit,
-        x_title=panel.x_title,
+        x_title="" if horizontal else panel.x_title,
         y_title=panel.y_title,
         y2_title=panel.y2_title,
         height=panel.height,
         split=split,
     )
+    if panel.y_range is not None:
+        fig.update_yaxes(range=panel.y_range)
+    if panel.show_legend is not None:
+        fig.update_traces(showlegend=panel.show_legend)
+    if horizontal:
+        fig.update_xaxes(tickformat="%m.%y", tickangle=0, nticks=3, row=1, col=1)
+        fig.update_xaxes(title_text=panel.x_title, tickformat=".2s", nticks=3, row=1, col=2)
+        return fig, details
     if panel.columns or not decoded:
         return fig, _table_frame(panel)
     data = pd.concat([pd.Series(y, index=x, name=name) for name, x, y in decoded], axis=1)
@@ -1080,13 +1250,13 @@ def _chart(panel: PanelData):
     return fig, data
 
 
-def _band(panel: PanelData, band: Band, fig: go.Figure) -> go.Scatter:
+def _band(panel: PanelData, band: Band, fig: go.Figure) -> go.Scatter | None:
     """Fill the area bounded by two series on their shared axes.
 
     :param panel: chart panel
     :param band: names of the lower and upper series
     :param fig: figure with the panel's series in order
-    :return: filled outline with a break at each gap
+    :return: fill trace with a break at each gap, or None for a band shown by its lines
     """
     names = [item.name for item in panel.series]
     if band.lower not in names or band.upper not in names:
@@ -1096,6 +1266,8 @@ def _band(panel: PanelData, band: Band, fig: go.Figure) -> go.Scatter:
     lower = fig.data[names.index(band.lower)]
     if (upper.xaxis, upper.yaxis) != (lower.xaxis, lower.yaxis):
         raise ValueError("Band series must share an axis and pane.")
+    if not band.fill:
+        return None
     bounds = pd.DataFrame({
         "upper": pd.Series(upper.y, index=upper.x),
         "lower": pd.Series(lower.y, index=lower.x),
@@ -1203,13 +1375,18 @@ def _column_type(values: pd.Series) -> str:
     """Classify a table column for exact decoding.
 
     :param values: column
-    :return: ``date``, ``number``, ``decimal`` or ``text``
+    :return: the column type used by the JSON codec
     """
     if pd.api.types.is_datetime64_any_dtype(values):
         return "date"
+    if pd.api.types.is_bool_dtype(values):
+        return "boolean"
     if pd.api.types.is_numeric_dtype(values):
         return "number"
-    if pd.api.types.infer_dtype(values, skipna=True) in ("date", "datetime"):
+    inferred = pd.api.types.infer_dtype(values, skipna=True)
+    if inferred == "date":
+        return "calendar_date"
+    if inferred == "datetime":
         return "date"
     present = values.dropna()
     if len(present) and all(isinstance(value, Decimal) for value in present):
@@ -1285,9 +1462,13 @@ def _decode_column(values: list, kind: str) -> pd.Series:
         return pd.Series(_numbers(values))
     if kind == "date":
         return pd.Series(_date_index(values))
+    if kind == "calendar_date":
+        return pd.Series([date.fromisoformat(value) if value is not None else None for value in values])
+    if kind == "boolean":
+        return pd.Series(values, dtype="boolean" if None in values else bool)
     if kind == "decimal":
         return pd.Series([None if value is None else Decimal(value) for value in values], dtype=object)
-    if kind == "text":
+    if kind in ("text", "link"):
         return pd.Series(values)
     raise ValueError(f"Unknown column type: {kind!r}")
 

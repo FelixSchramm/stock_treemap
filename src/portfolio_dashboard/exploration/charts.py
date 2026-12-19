@@ -1,4 +1,4 @@
-"""Native Plotly port of Financial Pipeline V4's 29 analysis themes.
+"""Compute analysis themes and draw the remaining comparison topics.
 
 No network or Streamlit imports. Missing resources invalidate only their topic.
 """
@@ -7,17 +7,9 @@ from decimal import Decimal
 
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 
 from portfolio_dashboard import edgar
-from portfolio_dashboard.design import (
-    COLORS,
-    DARK,
-    DOWN,
-    UP,
-    style_figure,
-)
+from portfolio_dashboard.design import COLORS
 from portfolio_dashboard.technicals import (
     INSUFFICIENT_HISTORY,
     RSI_OVERBOUGHT,
@@ -68,11 +60,14 @@ from .data import currency_code, dates, prices, statement
 from .theme_data import (
     Analysis,
     AnalysisUnavailable,
+    Band,
+    HBarData,
     HLine,
     Marker,
-    Panel,
+    SeriesData,
     ThemeData,
     WaterfallStep,
+    Zone,
     render_theme,
 )
 
@@ -166,10 +161,11 @@ CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
 CASH_NOTE = "CFO − absoluter Cash-Capex = FCF. Berichtete Geschäftsjahresperioden; Cash-Capex trennt Erhaltungs- und Wachstumsinvestitionen nicht."
 # Topics in reporting currency; their note names it.
 BUSINESS_TOPICS = {3, 9, 10, 20, 21, 22, 23, 24, 25, 27, 29}
-# Topics computed as ThemeData and drawn by render_theme; the others still draw
-# their own figures in build (#217, #218) or are comparison topics (#209).
+# Topics computed as ThemeData and drawn by render_theme. The remaining
+# comparison topics are handled in #209.
 DATA_THEMES = frozenset({
     1, 2, 3, 4, 6, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+    30, 31, 32, 33, 34, 35, 36, 37, 38, SEC_EVENTS_TOPIC,
 })
 
 
@@ -248,12 +244,12 @@ def _trend_takeaway(signals: TechnicalSignals) -> str:
     return f"{trend_part}; {support_part}; {resistance_part}."
 
 
-def _build_trend_and_supports(
-    analysis: Analysis, bundle: dict, quote_currency: str | None, months: int
+def _compute_trend_and_supports(
+    analysis: ThemeData, bundle: dict, quote_currency: str | None, months: int
 ) -> None:
     """Populate the trend-and-supports theme (30) in trading currency.
 
-    :param analysis: target ``Analysis`` container
+    :param analysis: target theme data
     :param bundle: analysis bundle of the selected company
     :param quote_currency: listing trading currency or None
     :param months: visible window in months from the control bar
@@ -271,89 +267,32 @@ def _build_trend_and_supports(
         raise AnalysisUnavailable("Keine Schlusskurse im gewählten Zeitraum.")
 
     unit = quote_currency or ""
-    suffix = f" {unit}" if unit else ""
-    fig = go.Figure()
-    # Supports below the price in green, resistances above it in the second colour.
+    visible = window.dropna(axis=1, how="all")
+    panel = analysis.add(
+        f"{bundle['name']} · Schlusskurs und gleitende Durchschnitte",
+        visible, unit, details=window, date_hover=True,
+        colors={"Schlusskurs": "neutral", "SMA20": "categorical:1",
+                "SMA50": "categorical:6", "SMA200": "categorical:2"},
+    )
+    for series in panel.series:
+        series.width = 2 if series.name == "Schlusskurs" else 1.5
     for zones, nearest, color in (
-        (signals.zones, signals.next_support, UP),
-        (signals.resistance_zones, signals.next_resistance, DOWN),
+        (signals.zones, signals.next_support, "up"),
+        (signals.resistance_zones, signals.next_resistance, "down"),
     ):
         for zone in zones:
             low, high = support_band_bounds(zone)
             highlighted = zone == nearest
-            fig.add_hrect(
-                y0=low,
-                y1=high,
-                fillcolor=color,
-                opacity=0.25 if highlighted else 0.10,
-                line_width=1.5 if highlighted else 0,
-                line_color=color,
-                layer="below",
-                annotation_text=f"Stärke {zone.strength}",
-                annotation_position="right",
-                annotation_font=dict(
-                    size=11 if highlighted else 10,
-                    color=color if highlighted else DARK["ink_secondary"],
-                ),
-            )
-
-    line_styles = (
-        ("Schlusskurs", DARK["ink"], 2),
-        ("SMA20", COLORS[1], 1.5),
-        ("SMA50", COLORS[6], 1.5),
-        ("SMA200", COLORS[2], 1.5),
-    )
-    for col, color, width in line_styles:
-        series = window[col]
-        if col != "Schlusskurs" and series.dropna().empty:
-            continue
-        fig.add_trace(
-            go.Scatter(
-                x=window.index,
-                y=series,
-                mode="lines",
-                name=col,
-                line=dict(color=color, width=width),
-                connectgaps=False,
-                hovertemplate=f"%{{x|%d.%m.%Y}}<br>{col}: %{{y:,.2f}}{suffix}<extra></extra>",
-            )
+            panel.overlays.append(Zone(
+                low, high, f"Stärke {zone.strength}", color,
+                opacity=0.25 if highlighted else 0.10, line_width=1.5 if highlighted else 0,
+            ))
+    for signal_kind, color in ((CrossSignal.GOLDEN, "up"), (CrossSignal.DEATH, "down")):
+        panel.overlays.extend(
+            Marker(cross.date.isoformat(), cross.price, signal_kind.value, color, hover_name="SMA50")
+            for cross in crosses
+            if cross.signal == signal_kind and window.index[0] <= cross.date <= window.index[-1]
         )
-
-    visible_crosses = [
-        cross for cross in crosses if window.index[0] <= cross.date <= window.index[-1]
-    ]
-    for signal_kind, marker_symbol, color in (
-        (CrossSignal.GOLDEN, "triangle-up", UP),
-        (CrossSignal.DEATH, "triangle-down", DOWN),
-    ):
-        points = [cross for cross in visible_crosses if cross.signal == signal_kind]
-        if not points:
-            continue
-        label = signal_kind.value
-        fig.add_trace(
-            go.Scatter(
-                x=[cross.date for cross in points],
-                y=[cross.price for cross in points],
-                mode="markers",
-                name=label,
-                marker=dict(symbol=marker_symbol, color=color, size=11),
-                hovertemplate=(
-                    f"{label}<br>%{{x|%d.%m.%Y}}<br>"
-                    f"SMA50: %{{y:,.2f}}{suffix}<extra></extra>"
-                ),
-            )
-        )
-
-    fig.update_layout(height=340, hovermode="x unified", yaxis_title=unit)
-    style_figure(fig)
-    analysis.panels.append(
-        Panel(
-            f"{bundle['name']} · Schlusskurs und gleitende Durchschnitte",
-            window,
-            fig,
-            unit,
-        )
-    )
     analysis.takeaway = _trend_takeaway(signals)
     short_note = (
         "SMA200 n. v. – weniger als 200 Handelstage. "
@@ -393,10 +332,10 @@ def _trading_closes(bundle: dict, label: str) -> pd.Series:
     return clean
 
 
-def _build_rsi(analysis: Analysis, bundle: dict, months: int) -> None:
+def _compute_rsi(analysis: ThemeData, bundle: dict, months: int) -> None:
     """Populate the RSI theme (31): Wilder RSI with bands at 30 and 70.
 
-    :param analysis: target ``Analysis`` container
+    :param analysis: target theme data
     :param bundle: analysis bundle of the selected company
     :param months: visible window in months from the control bar
     :return: None
@@ -412,40 +351,18 @@ def _build_rsi(analysis: Analysis, bundle: dict, months: int) -> None:
     window = full.loc[full.index[-1] - pd.DateOffset(months=months) :].rename("RSI (14)")
     window.index.name = "Datum"
     oversold, overbought = float(RSI_OVERSOLD), float(RSI_OVERBOUGHT)
-    fig = go.Figure()
-    for low, high, color, label, position in (
-        (0, oversold, UP, "überverkauft", "inside bottom right"),
-        (overbought, 100, DOWN, "überkauft", "inside top right"),
-    ):
-        fig.add_hrect(
-            y0=low,
-            y1=high,
-            fillcolor=color,
-            opacity=0.10,
-            line_width=0,
-            layer="below",
-            annotation_text=label,
-            annotation_position=position,
-            annotation_font=dict(size=10, color=DARK["ink_secondary"]),
-        )
-    for level in (oversold, overbought):
-        fig.add_hline(y=level, line=dict(color=DARK["ink_secondary"], width=1, dash="dot"))
-    fig.add_trace(
-        go.Scatter(
-            x=window.index,
-            y=window,
-            mode="markers" if window.count() == 1 else "lines",
-            name="RSI (14)",
-            line=dict(color=COLORS[1], width=2),
-            connectgaps=False,
-            hovertemplate="%{x|%d.%m.%Y}<br>RSI (14): %{y:,.2f}<extra></extra>",
-        )
+    panel = analysis.add(
+        f"{bundle['name']} · RSI (14)", window, "RSI", colors={"RSI (14)": "categorical:1"},
+        date_hover=True, hover_unit="", y_range=[0, 100],
     )
-    fig.update_layout(height=340, hovermode="x unified", yaxis_title="RSI", yaxis_range=[0, 100])
-    style_figure(fig)
-    analysis.panels.append(
-        Panel(f"{bundle['name']} · RSI (14)", window.to_frame(), fig, "RSI")
-    )
+    panel.series[0].single_as_point = True
+    panel.series[0].width = 2
+    panel.overlays.extend((
+        Zone(0, oversold, "überverkauft", "up", label_position="inside bottom right"),
+        Zone(overbought, 100, "überkauft", "down", label_position="inside top right"),
+        HLine(oversold, color="secondary", width=1),
+        HLine(overbought, color="secondary", width=1),
+    ))
     analysis.takeaway = (
         f"RSI (14) zuletzt {format_rsi(exact.iloc[-1])} am {window.index[-1]:%d.%m.%Y}; "
         f"Marken bei {RSI_OVERSOLD} und {RSI_OVERBOUGHT}."
@@ -459,12 +376,12 @@ def _build_rsi(analysis: Analysis, bundle: dict, months: int) -> None:
     )
 
 
-def _build_macd(
-    analysis: Analysis, bundle: dict, quote_currency: str | None, months: int
+def _compute_macd(
+    analysis: ThemeData, bundle: dict, quote_currency: str | None, months: int
 ) -> None:
     """Populate the MACD theme (32): MACD, signal line, histogram and crossings.
 
-    :param analysis: target ``Analysis`` container
+    :param analysis: target theme data
     :param bundle: analysis bundle of the selected company
     :param quote_currency: listing trading currency or None
     :param months: visible window in months from the control bar
@@ -479,61 +396,27 @@ def _build_macd(
     unit = quote_currency or ""
     suffix = f" {unit}" if unit else ""
 
-    def hover(name: str) -> str:
-        """Format the hover template of one MACD series.
-
-        :param name: series label
-        :return: Plotly hover template in the listing currency
-        """
-        return f"%{{x|%d.%m.%Y}}<br>{name}: %{{y:,.3f}}{suffix}<extra></extra>"
-
-    fig = go.Figure()
-    histogram = window["Histogramm"]
-    fig.add_trace(
-        go.Bar(
-            x=window.index,
-            y=histogram,
-            name="Histogramm",
-            marker_color=[UP if value >= 0 else DOWN for value in histogram],
-            hovertemplate=hover("Histogramm"),
-        )
+    panel = analysis.add(
+        f"{bundle['name']} · MACD, Signallinie und Histogramm",
+        window[["Histogramm", "MACD", "Signal"]], unit, details=window,
+        colors={"MACD": "categorical:1", "Signal": "categorical:6"},
+        date_hover=True, precision=3,
     )
-    for col, color in (("MACD", COLORS[1]), ("Signal", COLORS[6])):
-        fig.add_trace(
-            go.Scatter(
-                x=window.index,
-                y=window[col],
-                mode="lines",
-                name=col,
-                line=dict(color=color, width=1.5),
-                hovertemplate=hover(col),
-            )
-        )
+    histogram, macd, signal = panel.series
+    histogram.kind, histogram.color_by_sign = "bar", True
+    macd.width = signal.width = 1.5
     crossings = []
-    for cross_dates, marker_symbol, color, direction in (
-        (up_dates, "triangle-up", UP, "aufwärts"),
-        (down_dates, "triangle-down", DOWN, "abwärts"),
+    for cross_dates, color, direction in (
+        (up_dates, "up", "aufwärts"),
+        (down_dates, "down", "abwärts"),
     ):
         visible = window.index.intersection(cross_dates)
-        crossings += [(stamp, direction) for stamp in visible]
-        if visible.empty:
-            continue
-        label = f"MACD kreuzt Signal {direction}"
-        fig.add_trace(
-            go.Scatter(
-                x=visible,
-                y=window.loc[visible, "MACD"],
-                mode="markers",
-                name=label,
-                marker=dict(symbol=marker_symbol, color=color, size=11),
-                hovertemplate=f"{label}<br>%{{x|%d.%m.%Y}}<br>MACD: %{{y:,.3f}}{suffix}<extra></extra>",
-            )
+        crossings.extend((stamp, direction) for stamp in visible)
+        panel.overlays.extend(
+            Marker(stamp.isoformat(), float(window.at[stamp, "MACD"]),
+                   f"MACD kreuzt Signal {direction}", color, hover_name="MACD")
+            for stamp in visible
         )
-    fig.update_layout(height=340, hovermode="x unified", yaxis_title=unit)
-    style_figure(fig)
-    analysis.panels.append(
-        Panel(f"{bundle['name']} · MACD, Signallinie und Histogramm", window, fig, unit)
-    )
     last = window.iloc[-1]
     relation = (
         "über" if last["Histogramm"] > 0 else "unter" if last["Histogramm"] < 0 else "auf"
@@ -556,12 +439,12 @@ def _build_macd(
     )
 
 
-def _build_relative_strength(
-    analysis: Analysis, bundle: dict, currency: str, total: bool, months: int
+def _compute_relative_strength(
+    analysis: ThemeData, bundle: dict, currency: str, total: bool, months: int
 ) -> None:
     """Populate the relative-strength theme (33) against the S&P 500.
 
-    :param analysis: target ``Analysis`` container
+    :param analysis: target theme data
     :param bundle: analysis bundle of the selected company
     :param currency: comparison currency from the control bar
     :param total: True for the total-return approximation (SPY), else price return (^GSPC)
@@ -582,30 +465,15 @@ def _build_relative_strength(
         raise AnalysisUnavailable("n. v. – weniger als zwei gemeinsame Handelstage im Vergleichszeitraum.")
     frame.index.name = "Datum"
     start, end = frame.index[0], frame.index[-1]
-    fig = go.Figure()
-    fig.add_hline(y=100, line=dict(color=DARK["ink_secondary"], width=1, dash="dot"))
-    for col, color, width in (("Relative Stärke", COLORS[1], 2), ("SMA50", COLORS[6], 1.5)):
-        count = frame[col].count()
-        if count == 0:
-            continue
-        fig.add_trace(
-            go.Scatter(
-                x=frame.index,
-                y=frame[col],
-                mode="markers" if count == 1 else "lines",
-                name=col,
-                line=dict(color=color, width=width),
-                connectgaps=False,
-                hovertemplate=f"%{{x|%d.%m.%Y}}<br>{col}: %{{y:,.2f}}<extra></extra>",
-            )
-        )
-    fig.update_layout(height=340, hovermode="x unified", yaxis_title="Start = 100")
-    style_figure(fig)
-    analysis.panels.append(
-        Panel(
-            f"{bundle['name']} gegenüber dem S&P 500", frame, fig, "Start = 100"
-        )
+    panel = analysis.add(
+        f"{bundle['name']} gegenüber dem S&P 500", frame.dropna(axis=1, how="all"),
+        "Start = 100", details=frame, date_hover=True, hover_unit="",
+        colors={"Relative Stärke": "categorical:1", "SMA50": "categorical:6"},
     )
+    for series, width in zip(panel.series, (2, 1.5)):
+        series.single_as_point = True
+        series.width = width
+    panel.overlays.append(HLine(100, color="secondary", width=1))
     last = frame.iloc[-1]
     if pd.isna(last["SMA50"]):
         average = "SMA50 n. v. – weniger als 50 gemeinsame Handelstage"
@@ -631,12 +499,12 @@ def _build_relative_strength(
     )
 
 
-def _build_bollinger(
-    analysis: Analysis, bundle: dict, quote_currency: str | None, months: int
+def _compute_bollinger(
+    analysis: ThemeData, bundle: dict, quote_currency: str | None, months: int
 ) -> None:
     """Draw Bollinger bands and their bandwidth with squeeze markers.
 
-    :param analysis: target ``Analysis`` container
+    :param analysis: target theme data
     :param bundle: analysis bundle of the selected company
     :param quote_currency: listing trading currency or None
     :param months: visible window in months
@@ -654,26 +522,23 @@ def _build_bollinger(
     window = full.loc[full.index[-1] - pd.DateOffset(months=months) :]
     window.index.name = "Datum"
     bands = window[["Schlusskurs", "SMA20", "Oberes Band", "Unteres Band"]]
-    fig = analysis.add(
-        f"{bundle['name']} · Schlusskurs und Bollinger-Bänder",
-        bands,
-        quote_currency or "",
-        colors={"Oberes Band": COLORS[2], "Unteres Band": COLORS[2]},
+    panel = analysis.add(
+        f"{bundle['name']} · Schlusskurs und Bollinger-Bänder", bands, quote_currency or "",
+        colors={"Oberes Band": "categorical:2", "Unteres Band": "categorical:2"}, unified_hover=True,
     )
-    fig.update_traces(mode="markers", selector=lambda trace: bands[trace.name].count() == 1)
+    for series in panel.series:
+        series.single_as_point = True
+    panel.overlays.append(Band("Unteres Band", "Oberes Band", fill=False))
     bandwidth = window["Bandbreite"]
-    fig = analysis.add(
-        "Bandbreite und Squeeze", bandwidth, "%",
-        kind="scatter" if bandwidth.count() == 1 else "line",
+    panel = analysis.add(
+        "Bandbreite und Squeeze", bandwidth, "%", details=window[["Bandbreite", "Squeeze"]],
     )
+    panel.series[0].single_as_point = True
     squeezes = bandwidth[window["Squeeze"].fillna(False)]
-    if not squeezes.empty:
-        fig.add_scatter(
-            x=squeezes.index, y=squeezes, name="Squeeze", mode="markers",
-            marker=dict(symbol="diamond", color=COLORS[6], size=9),
-            hovertemplate="Squeeze<br>%{x|%d.%m.%Y}<br>%{y:,.2f} %<extra></extra>",
-        )
-    analysis.panels[-1].data = window[["Bandbreite", "Squeeze"]]
+    panel.overlays.extend(
+        Marker(stamp.isoformat(), float(value), "Squeeze", "categorical:6", size=9, hover_name="")
+        for stamp, value in squeezes.items()
+    )
     last_squeeze = window["Squeeze"].iloc[-1]
     if pd.isna(last_squeeze):
         squeeze = f"Squeeze n. v. – weniger als {SQUEEZE_PERIOD} Bandbreiten"
@@ -691,12 +556,12 @@ def _build_bollinger(
     )
 
 
-def _build_atr(
-    analysis: Analysis, bundle: dict, quote_currency: str | None, months: int
+def _compute_atr(
+    analysis: ThemeData, bundle: dict, quote_currency: str | None, months: int
 ) -> None:
     """Draw the price and 2×ATR stop line and report the latest stop distance.
 
-    :param analysis: target ``Analysis`` container
+    :param analysis: target theme data
     :param bundle: analysis bundle of the selected company
     :param quote_currency: listing trading currency or None
     :param months: visible window in months
@@ -716,18 +581,14 @@ def _build_atr(
     window.index.name = "Datum"
     unit = quote_currency or ""
     suffix = f" {unit}" if unit else ""
-    fig = analysis.add(
+    panel = analysis.add(
         f"{bundle['name']} · Schlusskurs und Stop-Niveau",
-        window[["Schlusskurs", "Stop-Niveau"]],
-        unit,
-        kind="scatter" if len(window) == 1 else "line",
-        colors={"Stop-Niveau": DOWN},
+        window[["Schlusskurs", "Stop-Niveau"]], unit, details=window,
+        colors={"Stop-Niveau": "down"},
     )
-    fig.update_traces(
-        mode="markers" if window["Stop-Niveau"].count() == 1 else "lines",
-        line_dash="dash", selector=dict(name="Stop-Niveau"),
-    )
-    analysis.panels[-1].data = window
+    for series in panel.series:
+        series.single_as_point = True
+    panel.series[1].dash = "dash"
     last = window.iloc[-1]
     analysis.takeaway = (
         f"ATR ({ATR_PERIOD}) zuletzt {_num(last['ATR (14)'])}{suffix} · "
@@ -742,7 +603,7 @@ def _build_atr(
     )
 
 
-def _build_relative_volume(analysis: Analysis, history: pd.DataFrame, months: int) -> None:
+def _compute_relative_volume(analysis: ThemeData, history: pd.DataFrame, months: int) -> None:
     """Draw relative-volume bars and the baseline on the visible date window.
 
     :param analysis: target analysis card
@@ -759,8 +620,8 @@ def _build_relative_volume(analysis: Analysis, history: pd.DataFrame, months: in
             f"n. v. – im Zeitraum fehlt ein Volumenwert mit {RELATIVE_VOLUME_PERIOD} "
             f"vorherigen gültigen Beobachtungen. {omission}"
         )
-    fig = analysis.add("Relatives Volumen je Handelstag", relative, "Faktor", kind="bar")
-    fig.add_hline(y=1, line_color=DARK["ink_secondary"], line_dash="dot")
+    panel = analysis.add("Relatives Volumen je Handelstag", relative, "Faktor", kind="bar")
+    panel.overlays.append(HLine(1, color="secondary"))
     analysis.takeaway = (
         f"Zuletzt {_num(relative.iloc[-1])}× des Durchschnitts ({relative.index[-1]:%d.%m.%Y}). "
         + omission
@@ -771,8 +632,8 @@ def _build_relative_volume(analysis: Analysis, history: pd.DataFrame, months: in
     )
 
 
-def _build_obv(
-    analysis: Analysis, history: pd.DataFrame, quote_currency: str | None, months: int
+def _compute_obv(
+    analysis: ThemeData, history: pd.DataFrame, quote_currency: str | None, months: int
 ) -> None:
     """Draw OBV under the closing-price chart on a shared date axis.
 
@@ -793,22 +654,13 @@ def _build_obv(
     if obv.empty:
         raise AnalysisUnavailable(f"n. v. – keine gültigen OBV-Beobachtungen im Zeitraum. {omission}")
 
-    fig = make_subplots(
-        rows=2, cols=1, shared_xaxes=True, row_heights=[0.58, 0.42], vertical_spacing=0.07,
+    panel = analysis.add(
+        "Schlusskurs und OBV", close, y_title=quote_currency or "", y2_title="Aktien",
+        details=pd.concat([close, obv], axis=1).sort_index(),
+        date_hover=True, height=390, show_legend=False, pane_heights=[0.58, 0.42],
     )
-    for row, (series, unit) in enumerate(((close, quote_currency or ""), (obv, "Aktien")), 1):
-        fig.add_scatter(
-            x=series.index, y=series, name=series.name,
-            mode="markers" if len(series) == 1 else "lines",
-            line_color=COLORS[row - 1], showlegend=False,
-            hovertemplate=f"%{{x|%d.%m.%Y}}<br>{series.name}: %{{y:,.2f}} {unit}<extra></extra>",
-            row=row, col=1,
-        )
-        fig.update_yaxes(title_text=unit, row=row, col=1)
-    fig.update_layout(height=390, hovermode="x unified")
-    analysis.panels.append(
-        Panel("Schlusskurs und OBV", pd.concat([close, obv], axis=1).sort_index(), style_figure(fig))
-    )
+    panel.series[0].single_as_point = True
+    panel.series.append(SeriesData.from_series(obv, pane=1, single_as_point=True))
     analysis.takeaway = f"OBV zuletzt {_num(obv.iloc[-1], 0)} Aktien ({obv.index[-1]:%d.%m.%Y}). {omission}"
     analysis.note = (
         "Der OBV startet beim ersten gültigen Handelstag der geladenen Historie bei 0. "
@@ -817,8 +669,8 @@ def _build_obv(
     )
 
 
-def _build_volume_profile(
-    analysis: Analysis, history: pd.DataFrame, quote_currency: str | None
+def _compute_volume_profile(
+    analysis: ThemeData, history: pd.DataFrame, quote_currency: str | None
 ) -> None:
     """Draw the price and the fixed-window profile on a shared price axis.
 
@@ -841,42 +693,20 @@ def _build_volume_profile(
     lower, upper = area["Untergrenze"].iloc[0], area["Obergrenze"].iloc[-1]
     current = close.iloc[-1]
     unit = quote_currency or ""
-    fig = make_subplots(
-        rows=1, cols=2, shared_yaxes=True, column_widths=[0.62, 0.38], horizontal_spacing=0.06,
-    )
-    fig.add_scatter(
-        x=close.index, y=close, name="Schlusskurs", line_color=COLORS[0], showlegend=False,
-        hovertemplate=f"%{{x|%d.%m.%Y}}<br>Schlusskurs: %{{y:,.2f}} {unit}<extra></extra>",
-        row=1, col=1,
-    )
-    fig.add_bar(
-        x=steps["Volumen"], y=centres, orientation="h", name="Volumenprofil",
-        width=steps["Obergrenze"] - steps["Untergrenze"], showlegend=False,
-        marker_color=[
-            COLORS[6] if step == profile.poc else COLORS[2] if left <= step <= right else DARK["axis"]
-            for step in steps.index
-        ],
-        customdata=steps.reset_index()[["Preisstufe", "Untergrenze", "Obergrenze"]],
-        hovertemplate=(
-            "Stufe %{customdata[0]:.0f}<br>"
-            f"%{{customdata[1]:,.2f}}–%{{customdata[2]:,.2f}} {unit}<br>"
-            "%{x:,.0f} Aktien<extra></extra>"
+    analysis.add(
+        "Aktien je Preisstufe", close.rename("Schlusskurs"), "Aktien", kind="hbar",
+        details=steps, x_title="Aktien", y_title=unit, date_hover=True, height=390, show_legend=False,
+        hbar=HBarData(
+            "Volumenprofil", "Volumen", "Untergrenze", "Obergrenze",
+            ["categorical:6" if step == profile.poc else "categorical:2" if left <= step <= right else "axis"
+             for step in steps.index],
         ),
-        row=1, col=2,
+        overlays=[
+            Zone(float(lower), float(upper), color="categorical:2", opacity=0.15),
+            HLine(float(centres.loc[profile.poc]), "POC", color="categorical:6", label_position="right"),
+            HLine(float(current), "Kurs", color="categorical:0", dash="dash", label_position="left"),
+        ],
     )
-    fig.add_hrect(y0=lower, y1=upper, fillcolor=COLORS[2], opacity=0.15,
-                  line_width=0, layer="below", row=1, col=1)
-    fig.add_hline(y=centres.loc[profile.poc], line_color=COLORS[6], line_dash="dot")
-    fig.add_hline(y=current, line_color=COLORS[0], line_dash="dash")
-    fig.add_annotation(text="POC", xref="x2 domain", x=1, xanchor="right",
-                       yref="y2", y=centres.loc[profile.poc], yshift=9, showarrow=False)
-    fig.add_annotation(text="Kurs", xref="x domain", x=0, xanchor="left",
-                       yref="y", y=current, yshift=9, showarrow=False)
-    fig.update_yaxes(title_text=unit, row=1, col=1)
-    fig.update_xaxes(tickformat="%m.%y", tickangle=0, nticks=3, row=1, col=1)
-    fig.update_xaxes(title_text="Aktien", tickformat=".2s", nticks=3, row=1, col=2)
-    fig.update_layout(height=390)
-    analysis.panels.append(Panel("Aktien je Preisstufe", steps, style_figure(fig), "Aktien"))
     share = 100 * area["Volumen"].sum() / steps["Volumen"].sum()
     analysis.takeaway = (
         f"POC in Stufe {profile.poc} bei {_num(centres.loc[profile.poc])} {unit}. "
@@ -894,7 +724,7 @@ def _build_volume_profile(
 
 
 def _build_target_fcf(
-    analysis: Analysis, cf: pd.DataFrame, fcf: float, cap: float, rates: np.ndarray
+    analysis: ThemeData, cf: pd.DataFrame, fcf: float, cap: float, rates: np.ndarray
 ) -> None:
     """Populate the Reverse DCF theme (27) for a zero or negative base cash flow.
 
@@ -935,7 +765,7 @@ def _build_target_fcf(
     )
 
 
-def _build_sec_events(bundle: dict) -> Analysis:
+def _compute_sec_events(analysis: ThemeData, bundle: dict) -> None:
     """Build the filing table or report the resource-specific reason."""
     status = bundle.get("errors", {}).get("sec_events")
     if status in {edgar.STATUS_US_ONLY, edgar.STATUS_CIK_NOT_FOUND, edgar.STATUS_ADR_UNSUPPORTED}:
@@ -951,11 +781,8 @@ def _build_sec_events(bundle: dict) -> Analysis:
         raise AnalysisUnavailable("n. v. – SEC-Meldungen fehlen im Snapshot.")
     if not events:
         raise AnalysisUnavailable("Keine passenden SEC-Meldungen in den letzten 365 Tagen zum Abrufstand.")
-    analysis = Analysis(
-        TITLES[SEC_EVENTS_TOPIC],
-        source="SEC EDGAR / Submissions",
-        note="Bis zu 50 Meldungen aus 365 Tagen bis zum Abrufstand. Neueste Einreichung zuerst.",
-    )
+    analysis.source = "SEC EDGAR / Submissions"
+    analysis.note = "Bis zu 50 Meldungen aus 365 Tagen bis zum Abrufstand. Neueste Einreichung zuerst."
     analysis.table(
         "Einreichungen",
         pd.DataFrame(
@@ -969,8 +796,8 @@ def _build_sec_events(bundle: dict) -> Analysis:
             }
             for event in events
         ),
+        links=("Link",),
     )
-    return analysis
 
 
 def _currencies(number, bundle):
@@ -1046,6 +873,9 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
         raise ValueError(f"Topic {number} has no ThemeData form yet.")
     theme = ThemeData(number, TITLES[number])
     try:
+        if number == SEC_EVENTS_TOPIC:
+            _compute_sec_events(theme, bundle)
+            return theme
         money, report_currency = _currencies(number, bundle)
         _compute(theme, number, bundle, currency, total, months)
     except AnalysisUnavailable as exc:
@@ -1715,18 +1545,38 @@ def _compute(a, number, bundle, currency, total, months):
                 "%",
             )
             a.note = f"FCF-Basis: GJ {cf.index[-1].year}. Zehn Jahre Wachstum, danach 2,5 %, konstante Aktienzahl. CFO−Capex als vereinfachter Eigenkapital-CF-Proxy, kein FCFF-Modell und keine Owner Earnings. Kein zusätzlicher Nettoschuldenabzug; getrennt von ‚Innerer Wert‘."
+    elif number == 30:
+        _compute_trend_and_supports(a, bundle, bundle["currencies"].get(symbol), months)
+    elif number == 31:
+        _compute_rsi(a, bundle, months)
+    elif number == 32:
+        _compute_macd(a, bundle, bundle["currencies"].get(symbol), months)
+    elif number == 33:
+        _compute_relative_strength(a, bundle, currency, total, months)
+    elif number == 34:
+        _compute_bollinger(a, bundle, bundle["currencies"].get(symbol), months)
+    elif number == 35:
+        _compute_atr(a, bundle, bundle["currencies"].get(symbol), months)
+    elif number in (36, 37, 38):
+        quote_currency = bundle["currencies"].get(symbol)
+        history = bundle["prices"][symbol].reindex(columns=["High", "Low", "Close", "Volume"]).sort_index()
+        if history.empty:
+            raise AnalysisUnavailable("n. v. – die Handelshistorie fehlt.")
+        if number == 36:
+            _compute_relative_volume(a, history, months)
+        elif number == 37:
+            _compute_obv(a, history, quote_currency, months)
+        else:
+            _compute_volume_profile(a, history, quote_currency)
 
 
 def build(number, bundle, currency="EUR", total=True, months=12):
     """Build one topic from the selected snapshot and display controls."""
-    if number == SEC_EVENTS_TOPIC:
-        return _build_sec_events(bundle)
     if number in DATA_THEMES:
         return render_theme(compute_theme(number, bundle, currency, total, months))
     a = Analysis(TITLES[number])
     symbol, name = bundle["symbol"], bundle["name"]
     tickers, names = bundle["comparison_symbols"], bundle["names"]
-    quote_currency = bundle["currencies"].get(symbol)
     money, report_currency = _currencies(number, bundle)
     if number in {5, 7, 8, 13}:
         history, start, end = comparison_window(bundle, currency, total, months)
@@ -1807,28 +1657,6 @@ def build(number, bundle, currency="EUR", total=True, months=12):
                 "Prozentpunkte",
             )
             a.note += " SPY/QQQ sind bei Gesamtrendite investierbare Index-Näherungen mit Fondskosten und Tracking-Abweichung."
-    elif number == 30:
-        _build_trend_and_supports(a, bundle, quote_currency, months)
-    elif number == 31:
-        _build_rsi(a, bundle, months)
-    elif number == 32:
-        _build_macd(a, bundle, quote_currency, months)
-    elif number == 33:
-        _build_relative_strength(a, bundle, currency, total, months)
-    elif number == 34:
-        _build_bollinger(a, bundle, quote_currency, months)
-    elif number == 35:
-        _build_atr(a, bundle, quote_currency, months)
-    elif number in (36, 37, 38):
-        history = bundle["prices"][symbol].reindex(columns=["High", "Low", "Close", "Volume"]).sort_index()
-        if history.empty:
-            raise AnalysisUnavailable("n. v. – die Handelshistorie fehlt.")
-        if number == 36:
-            _build_relative_volume(a, history, months)
-        elif number == 37:
-            _build_obv(a, history, quote_currency, months)
-        else:
-            _build_volume_profile(a, history, quote_currency)
     else:
         raise AnalysisUnavailable("Unbekanntes Diagrammthema.")
     for panel in a.panels:

@@ -506,7 +506,7 @@ Eine Kreuzung liegt vor, wenn das Histogramm sein Vorzeichen wechselt: aufwärts
 
 Beispiel mit den Schlusskursen 10 und 11: EMA12 = 10 + 2/13 = 10,153846, EMA26 = 10 + 2/27 = 10,074074, MACD = 0,079772, Signallinie = 0,2 · 0,079772 = 0,015954 und Histogramm = 0,063818 ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_macd_matches_hand_computed_second_day)).
 
-**Umsetzung.** `macd_frame` ([exploration/calculations.py](exploration/calculations.py#macd_frame)) rechnet über die gesamte Historie, `_build_macd` ([exploration/charts.py](exploration/charts.py#_build_macd)) schneidet auf den Zeitraum zu und zeichnet das Diagramm unter Technik › Momentum.
+**Umsetzung.** `macd_frame` ([exploration/calculations.py](exploration/calculations.py#macd_frame)) rechnet über die gesamte Historie. `_compute_macd` ([exploration/charts.py](exploration/charts.py#_compute_macd)) schneidet auf den Zeitraum zu und speichert die Diagrammdaten für Technik › Momentum.
 
 <a id="relative-staerke"></a>
 ### 4.11 Relative Stärke zum S&P 500
@@ -525,7 +525,7 @@ Beispiel: Steigt die Aktie von 100 auf 120 und die Benchmark von 100 auf 110, is
 
 **Datenbasis.** Als Benchmark dient bei der Renditebasis „Gesamtrendite-Näherung“ der ETF SPY auf bereinigten Kursen (Fondskosten und Tracking-Abweichung), bei „Kursrendite“ der Index ^GSPC. Beide Reihen kommen aus demselben Snapshot und werden wie in Karte 13 mit früheren Wechselkursen von höchstens 7 Tagen Alter in die gewählte Währung umgerechnet ([exploration/data.py](exploration/data.py#prices)). Anders als die übrigen Kennzahlen dieses Kapitels folgt die Relative Stärke deshalb der Währungs- und der Renditeauswahl. Fehlt die Benchmark im Snapshot, steht „n. v.“ mit Grund; RSI und MACD bleiben davon unberührt.
 
-**Umsetzung.** `relative_strength` ([exploration/calculations.py](exploration/calculations.py#relative_strength)), das Diagramm in `_build_relative_strength` ([exploration/charts.py](exploration/charts.py#_build_relative_strength)).
+**Umsetzung.** `relative_strength` ([exploration/calculations.py](exploration/calculations.py#relative_strength)) berechnet die Reihen. `_compute_relative_strength` ([exploration/charts.py](exploration/charts.py#_compute_relative_strength)) bereitet die Diagrammdaten auf.
 
 <a id="bollinger-baender"></a>
 ### 4.12 Bollinger-Bänder (20, 2)
