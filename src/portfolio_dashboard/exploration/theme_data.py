@@ -18,7 +18,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from ..design import COLORS, DARK, DOWN, UP, color_scale, style_figure, token_color
+from ..design import DARK, DOWN, UP, color_scale, style_figure, token_color
 
 CHART_KINDS = ("line", "bar", "stack", "scatter", "candle", "heatmap", "waterfall", "hbar")
 SERIES_KINDS = ("line", "bar", "open", "high", "low", "close")
@@ -51,36 +51,6 @@ class Analysis:
     panels: list[Panel] = field(default_factory=list)
     source: str = "Yahoo Finance / yfinance"
     takeaway: str = ""
-
-    def add(self, title, data, unit="", kind="line", *, colors=None):
-        """Append a chart panel drawn directly from a frame (themes not yet in ``ThemeData``).
-
-        :param title: panel title
-        :param data: series or frame, one trace per column
-        :param unit: y-axis unit
-        :param kind: ``line``, ``bar``, ``stack`` or ``scatter``
-        :param colors: hex colour per column, default palette by position
-        :return: the Plotly figure for further traces
-        """
-        data = _clean_frame(title, data)
-        fig = go.Figure()
-        for i, col in enumerate(data.columns):
-            color = (colors or {}).get(col, COLORS[i % len(COLORS)])
-            fig.add_trace(_trace(kind, str(col), data.index, data[col], unit, color))
-        _layout(fig, kind, unit)
-        self.panels.append(Panel(title, data, fig, unit))
-        return fig
-
-    def table(self, title, data):
-        """Append a table panel.
-
-        :param title: panel title
-        :param data: non-empty frame
-        :return: None
-        """
-        if data.empty:
-            raise AnalysisUnavailable(f"{title}: keine Daten.")
-        self.panels.append(Panel(title, data))
 
 
 @dataclass

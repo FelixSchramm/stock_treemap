@@ -1,6 +1,7 @@
 """Synthetic end-to-end coverage of every chart and the app navigation."""
 
 import json
+import re
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -36,9 +37,16 @@ from portfolio_dashboard.exploration.charts import (
 from portfolio_dashboard.exploration.data import prices
 from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
+from portfolio_dashboard.exploration.signal_card_data import SignalCardData
 from portfolio_dashboard.exploration.summary import headline
-from portfolio_dashboard.exploration.technical_card import bundle_signals, card_fields
+from portfolio_dashboard.exploration.technical_card import (
+    bundle_signals,
+    card_fields,
+    compute_signal_card,
+)
 from portfolio_dashboard.exploration.theme_data import (
+    CHART_KINDS,
+    OVERLAYS,
     THEME_CONTROLS,
     ThemeData,
     render_theme,
@@ -347,7 +355,12 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     def forbidden(*_):
         raise AssertionError("Demo attempted a provider fetch")
 
+    def stored_card(bundle):
+        """Supply the card to the renderer from JSON, as the snapshot reader will."""
+        return SignalCardData.from_json(compute_signal_card(bundle).to_json())
+
     monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.view.compute_signal_card", stored_card)
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     assert not app.exception and not app.warning
@@ -373,6 +386,18 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     assert not app.exception
     assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
     assert ".st-key-handbook-section-unterstuetzungen" in app.get("html")[0].proto.body
+
+
+def test_render_signal_card_shows_stored_warning():
+    """An unavailable card can render from its stored warning alone."""
+    app = AppTest.from_string(
+        'from portfolio_dashboard.exploration.signal_card_data import SignalCardData\n'
+        'from portfolio_dashboard.exploration.view import render_signal_card\n'
+        'render_signal_card(SignalCardData((), reason="n. v. – Kursdaten fehlen."))\n'
+    ).run()
+    assert not app.exception
+    assert [warning.value for warning in app.warning] == ["n. v. – Kursdaten fehlen."]
+    assert not app.markdown
 
 
 def test_remembered_indices_area_opens_the_depot_in_demo_mode(monkeypatch):
@@ -1166,6 +1191,31 @@ def test_momentum_preserves_company_name(topic):
 
 FROZEN_FIGURES = json.loads(theme_figures.PATH.read_text())
 SLICE_THEMES = sorted(n for n in DATA_THEMES if THEME_CONTROLS[n].window == "slice")
+
+
+def test_theme_data_docs_include_an_example_of_every_panel_and_overlay_kind(bundle):
+    """AC3: each kind has a working theme and a JSON example in Theme-Daten."""
+    panel_topics = {
+        "line": 1, "bar": 3, "stack": 15, "scatter": 15, "candle": 4,
+        "heatmap": 6, "waterfall": 29, "hbar": 38, "table": 39,
+    }
+    overlay_topics = {"hline": 12, "zone": 38, "band": 34, "marker": 2}
+    assert set(panel_topics) == {*CHART_KINDS, "table"}
+    assert set(overlay_topics) == set(OVERLAYS)
+
+    topics = {*panel_topics.values(), *overlay_topics.values()}
+    panels = {topic: compute_theme(topic, bundle).panels for topic in topics}
+    for kind, topic in panel_topics.items():
+        assert kind in {panel.kind for panel in panels[topic]}
+    for kind, topic in overlay_topics.items():
+        assert kind in {overlay.kind for panel in panels[topic] for overlay in panel.overlays}
+
+    doc = (Path(__file__).parents[1] / "docs" / "EXPLORATION.md").read_text()
+    theme_doc = doc.split("## Theme-Daten\n", 1)[1].split("\n## ", 1)[0]
+    for heading, kinds in (("Panel-Arten", panel_topics), ("Overlays", overlay_topics)):
+        section = theme_doc.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
+        examples = re.findall(r"^```json\n(.*?)\n```$", section, flags=re.MULTILINE | re.DOTALL)
+        assert sorted(json.loads(example)["kind"] for example in examples) == sorted(kinds)
 
 
 def test_frozen_figures_cover_exactly_the_converted_themes():

@@ -1,4 +1,4 @@
-"""Compute analysis themes and draw the remaining comparison topics.
+"""Compute analysis themes and pass the results to the shared renderer.
 
 No network or Streamlit imports. Missing resources invalidate only their topic.
 """
@@ -9,7 +9,6 @@ import numpy as np
 import pandas as pd
 
 from portfolio_dashboard import edgar
-from portfolio_dashboard.design import COLORS
 from portfolio_dashboard.technicals import (
     INSUFFICIENT_HISTORY,
     RSI_OVERBOUGHT,
@@ -58,7 +57,6 @@ from .calculations import (
 )
 from .data import currency_code, dates, prices, statement
 from .theme_data import (
-    Analysis,
     AnalysisUnavailable,
     Band,
     HBarData,
@@ -161,8 +159,7 @@ CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
 CASH_NOTE = "CFO − absoluter Cash-Capex = FCF. Berichtete Geschäftsjahresperioden; Cash-Capex trennt Erhaltungs- und Wachstumsinvestitionen nicht."
 # Topics in reporting currency; their note names it.
 BUSINESS_TOPICS = {3, 9, 10, 20, 21, 22, 23, 24, 25, 27, 29}
-# Topics computed as ThemeData and drawn by render_theme. The remaining
-# comparison topics are handled in #209.
+# Topics with a stored form in compute_theme. Comparison storage follows in #209.
 DATA_THEMES = frozenset({
     1, 2, 3, 4, 6, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
     30, 31, 32, 33, 34, 35, 36, 37, 38, SEC_EVENTS_TOPIC,
@@ -867,7 +864,7 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
     :param total: True for the total-return approximation
     :param months: window in months from the control bar
     :return: theme data; an unavailable topic carries its German reason
-    :raises ValueError: for a topic that still draws its own figure in ``build``
+    :raises ValueError: for topics without a stored form
     """
     if number not in DATA_THEMES:
         raise ValueError(f"Topic {number} has no ThemeData form yet.")
@@ -883,22 +880,31 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
     except DATA_ERRORS:
         return ThemeData(number, TITLES[number], status="unavailable", reason=GENERIC_FAILURE)
     if money:
-        theme.note = theme.note.replace("USD", money)
-        for panel in theme.panels:
-            panel.title = panel.title.replace("USD", money)
-            panel.unit = panel.unit.replace("USD", money)
-            panel.x_title = panel.x_title.replace("USD", money)
-            if panel.y_title is not None:
-                panel.y_title = panel.y_title.replace("USD", money)
-            panel.y2_title = panel.y2_title.replace("USD", money)
-            panel.columns = [column.replace("USD", money) for column in panel.columns]
-            if panel.heatmap is not None:
-                panel.heatmap.value_unit = panel.heatmap.value_unit.replace("USD", money)
-            for series in panel.series:
-                series.name = series.name.replace("USD", money)
+        _apply_currency(theme, money)
     if number in BUSINESS_TOPICS:
         theme.note = f"Berichtswährung: {report_currency}. " + theme.note
     return theme
+
+
+def _apply_currency(theme: ThemeData, money: str) -> None:
+    """Localise USD placeholders before drawing panels.
+
+    :param theme: theme data with generic USD labels
+    :param money: relevant currency code
+    """
+    theme.note = theme.note.replace("USD", money)
+    for panel in theme.panels:
+        panel.title = panel.title.replace("USD", money)
+        panel.unit = panel.unit.replace("USD", money)
+        panel.x_title = panel.x_title.replace("USD", money)
+        if panel.y_title is not None:
+            panel.y_title = panel.y_title.replace("USD", money)
+        panel.y2_title = panel.y2_title.replace("USD", money)
+        panel.columns = [column.replace("USD", money) for column in panel.columns]
+        if panel.heatmap is not None:
+            panel.heatmap.value_unit = panel.heatmap.value_unit.replace("USD", money)
+        for series in panel.series:
+            series.name = series.name.replace("USD", money)
 
 
 def _compute(a, number, bundle, currency, total, months):
@@ -1572,113 +1578,103 @@ def _compute(a, number, bundle, currency, total, months):
 
 def build(number, bundle, currency="EUR", total=True, months=12):
     """Build one topic from the selected snapshot and display controls."""
-    if number in DATA_THEMES:
-        return render_theme(compute_theme(number, bundle, currency, total, months))
-    a = Analysis(TITLES[number])
+    if number in {5, 7, 8, 13}:
+        return render_theme(_compute_comparison(number, bundle, currency, total, months))
+    return render_theme(compute_theme(number, bundle, currency, total, months))
+
+
+def _compute_comparison(number, bundle, currency, total, months) -> ThemeData:
+    """Prepare the existing comparison view for drawing until #209 stores comparisons.
+
+    :param number: comparison topic, one of 5, 7, 8 or 13
+    :param bundle: analysis bundle of the selected company and its comparables
+    :param currency: comparison currency from the control bar
+    :param total: True for the total-return approximation
+    :param months: window in months from the control bar
+    :return: transient theme data
+    """
+    a = ThemeData(number, TITLES[number])
     symbol, name = bundle["symbol"], bundle["name"]
     tickers, names = bundle["comparison_symbols"], bundle["names"]
-    money, report_currency = _currencies(number, bundle)
-    if number in {5, 7, 8, 13}:
-        history, start, end = comparison_window(bundle, currency, total, months)
-        recent = history.loc[start:end]
-        common = recent.dropna()
-        colors = {names[t]: COLORS[i] for i, t in enumerate(tickers)}
-        kind = (
-            "Gesamtrendite-Näherung aus bereinigten Kursen"
-            if total
-            else "Kursrendite ohne Dividenden"
+    money, _ = _currencies(number, bundle)
+    history, start, end = comparison_window(bundle, currency, total, months)
+    recent = history.loc[start:end]
+    common = recent.dropna()
+    colors = {names[t]: f"categorical:{i}" for i, t in enumerate(tickers)}
+    kind = (
+        "Gesamtrendite-Näherung aus bereinigten Kursen"
+        if total
+        else "Kursrendite ohne Dividenden"
+    )
+    a.note = f"{currency} · {kind} · {start:%d.%m.%Y}–{end:%d.%m.%Y}. FX nur aus vorherigen Beobachtungen bis 7 Tage; Aktienkurse werden nicht aufgefüllt."
+    if number == 5:
+        a.add(
+            "Gemeinsame Handelstage",
+            (common / common.iloc[0] * 100).rename(columns=names),
+            "Start = 100",
+            colors=colors,
         )
-        a.note = f"{currency} · {kind} · {start:%d.%m.%Y}–{end:%d.%m.%Y}. FX nur aus vorherigen Beobachtungen bis 7 Tage; Aktienkurse werden nicht aufgefüllt."
-        if number == 5:
-            a.add(
-                "Gemeinsame Handelstage",
-                (common / common.iloc[0] * 100).rename(columns=names),
-                "Start = 100",
-                colors=colors,
-            )
-        elif number == 7:
-            a.add(
-                "Hoch aus der gesamten geladenen Historie",
-                drawdown(history).loc[start:end].rename(columns=names),
-                "%",
-                colors=colors,
-            )
-            a.note += " Referenzhoch aus bis zu 10 Jahren vor dem Ausschnitt; kein garantiertes Allzeithoch."
-        elif number == 8:
-            rows = {}
-            for ticker in tickers:
-                series = recent[ticker].dropna()
-                full = history[ticker].dropna()
-                last_peak = full[full.eq(full.max())].index[-1]
-                rows[names[ticker]] = {
-                    "Zeitraum (%)": (series.iloc[-1] / series.iloc[0] - 1) * 100,
-                    "Letzter Handelstag (%)": series.pct_change(fill_method=None).iloc[
-                        -1
-                    ]
-                    * 100,
-                    "Volatilität p. a. (%)": np.log(series / series.shift()).std()
-                    * np.sqrt(252)
-                    * 100,
-                    "Max. Zeitraum-Drawdown (%)": drawdown(series).min(),
-                    "Kalendertage seit 10J-Hoch": (end - last_peak).days,
-                }
-            a.table(
-                "Vergleichbare Zeiträume, native Börsenkalender", pd.DataFrame(rows).T
-            )
-            a.note += " Volatilität: tägliche Log-Renditen × √252. Zeitraum-Drawdown startet am linken Rand, Hoch-Abstand nutzt Vorgeschichte."
-        else:
-            symbols = (symbol, "SPY", "QQQ") if total else (symbol, "^GSPC", "^NDX")
-            bench = (
-                prices(bundle, symbols, currency, total)
-                .loc[start:end]
-                .dropna()
-                .reindex([start, end])
-                .dropna()
-            )
-            if len(bench) != 2:
-                raise AnalysisUnavailable(
-                    "Benchmarks fehlen an gemeinsamen Start-/Endtagen."
-                )
-            bench = prices(bundle, symbols, currency, total).loc[start:end].dropna()
-            idx = bench / bench.iloc[0] * 100
-            a.add(
-                f"{name} und US-Benchmarks",
-                idx,
-                "Start = 100",
-                colors={
-                    symbol: COLORS[1],
-                    symbols[1]: COLORS[0],
-                    symbols[2]: COLORS[2],
-                },
-            )
-            a.add(
-                f"{name} abzüglich US-Benchmark",
-                pd.DataFrame({s: idx[symbol] - idx[s] for s in symbols[1:]}),
-                "Prozentpunkte",
-            )
-            a.note += " SPY/QQQ sind bei Gesamtrendite investierbare Index-Näherungen mit Fondskosten und Tracking-Abweichung."
+    elif number == 7:
+        a.add(
+            "Hoch aus der gesamten geladenen Historie",
+            drawdown(history).loc[start:end].rename(columns=names),
+            "%",
+            colors=colors,
+        )
+        a.note += " Referenzhoch aus bis zu 10 Jahren vor dem Ausschnitt; kein garantiertes Allzeithoch."
+    elif number == 8:
+        rows = {}
+        for ticker in tickers:
+            series = recent[ticker].dropna()
+            full = history[ticker].dropna()
+            last_peak = full[full.eq(full.max())].index[-1]
+            rows[names[ticker]] = {
+                "Zeitraum (%)": (series.iloc[-1] / series.iloc[0] - 1) * 100,
+                "Letzter Handelstag (%)": series.pct_change(fill_method=None).iloc[
+                    -1
+                ]
+                * 100,
+                "Volatilität p. a. (%)": np.log(series / series.shift()).std()
+                * np.sqrt(252)
+                * 100,
+                "Max. Zeitraum-Drawdown (%)": drawdown(series).min(),
+                "Kalendertage seit 10J-Hoch": (end - last_peak).days,
+            }
+        a.table(
+            "Vergleichbare Zeiträume, native Börsenkalender", pd.DataFrame(rows).T
+        )
+        a.note += " Volatilität: tägliche Log-Renditen × √252. Zeitraum-Drawdown startet am linken Rand, Hoch-Abstand nutzt Vorgeschichte."
     else:
-        raise AnalysisUnavailable("Unbekanntes Diagrammthema.")
-    for panel in a.panels:
-        if money:
-            panel.title = panel.title.replace("USD", money)
-            panel.unit = panel.unit.replace("USD", money)
-            panel.data.columns = [
-                str(c).replace("USD", money) for c in panel.data.columns
-            ]
-            if panel.figure is not None:
-                for key in panel.figure.layout:
-                    if key.startswith("yaxis") and panel.figure.layout[key].title.text:
-                        panel.figure.layout[key].title.text = panel.figure.layout[
-                            key
-                        ].title.text.replace("USD", money)
-                for trace in panel.figure.data:
-                    if trace.name:
-                        trace.name = trace.name.replace("USD", money)
-                    if getattr(trace, "hovertemplate", None):
-                        trace.hovertemplate = trace.hovertemplate.replace("USD", money)
+        symbols = (symbol, "SPY", "QQQ") if total else (symbol, "^GSPC", "^NDX")
+        bench = (
+            prices(bundle, symbols, currency, total)
+            .loc[start:end]
+            .dropna()
+            .reindex([start, end])
+            .dropna()
+        )
+        if len(bench) != 2:
+            raise AnalysisUnavailable(
+                "Benchmarks fehlen an gemeinsamen Start-/Endtagen."
+            )
+        bench = prices(bundle, symbols, currency, total).loc[start:end].dropna()
+        idx = bench / bench.iloc[0] * 100
+        a.add(
+            f"{name} und US-Benchmarks",
+            idx,
+            "Start = 100",
+            colors={
+                symbol: "categorical:1",
+                symbols[1]: "categorical:0",
+                symbols[2]: "categorical:2",
+            },
+        )
+        a.add(
+            f"{name} abzüglich US-Benchmark",
+            pd.DataFrame({s: idx[symbol] - idx[s] for s in symbols[1:]}),
+            "Prozentpunkte",
+        )
+        a.note += " SPY/QQQ sind bei Gesamtrendite investierbare Index-Näherungen mit Fondskosten und Tracking-Abweichung."
     if money:
-        a.note = a.note.replace("USD", money)
-    if number in BUSINESS_TOPICS:
-        a.note = f"Berichtswährung: {report_currency}. " + a.note
+        _apply_currency(a, money)
     return a

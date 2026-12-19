@@ -321,11 +321,20 @@ Themennummer. Es importiert keine Rechenmodule (`calculations`, `technicals`, `d
 `exploration/data`); ein statischer Test prüft beides. Braucht ein Thema mehr, bekommt
 es eine neue Art, die hier dokumentiert wird.
 
-Stand #217: Für 35 Themen, einschließlich Technik (30–38) und „Meldungen (SEC)“
-(39), ist `build(...)` gleich `render_theme(compute_theme(...))`. Die
-Vergleichsüberlagerung der Themen 5, 6, 7, 8 und 13 folgt in #209, die Signalkarte
-in #218. Die Technik-Indikatoren nutzen weiterhin die reinen Funktionen in
+`build(...)` zeichnet alle Themen über `render_theme`. Außerhalb der Vergleichsthemen
+reicht es das Ergebnis von `compute_theme` direkt an den Renderer weiter. Das
+veröffentlichbare Format für die Vergleichsüberlagerung der Themen 5, 6, 7, 8 und 13
+folgt in #209. Die Technik-Indikatoren nutzen die reinen Funktionen in
 `exploration/calculations.py` und `technicals.py`.
+
+Die Signalkarte hat ein eigenes Format `SignalCardData`. `compute_signal_card`
+bereitet die Anzeigetexte in Handelswährung zum Stichtag `retrieved_at` vor.
+`to_json()` und `from_json()` verwenden den typisierten Speicher-Codec.
+Jedes Feld in `fields` enthält `label`, `value`, den Handbuchanker `anchor`
+sowie optional `detail` und den Grundcode `reason`. Fehlen die Kursdaten für
+die gesamte Karte, ist `fields` leer und `reason` enthält den deutschen Warntext.
+`render_signal_card` zeichnet die geordneten Felder und die Handbuchlinks oder
+zeigt den Warntext. Ein Test prüft die Anzeige nach der JSON-Rundreise.
 
 **Felder.** `ThemeData` hat `number`, `title`, `status` (`ok` oder `unavailable`),
 `reason` (deutscher Grund bei `unavailable`), `note`, `takeaway`, `panels` und

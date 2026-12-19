@@ -7,7 +7,7 @@ both show the same numbers for the same price series. Session-based results
 ``retrieved_at`` as "now", never the wall clock.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from decimal import Decimal
 
 import numpy as np
@@ -34,17 +34,25 @@ from portfolio_dashboard.treemap import (
     format_sma200,
 )
 
+from .charts import DATA_ERRORS
+from .signal_card_data import CardField, SignalCardData
 from .summary import NA, _reason_text, bundle_history
 
 
-@dataclass(frozen=True, slots=True)
-class CardField:
-    """One value of the card: preformatted German texts plus its handbook section."""
+def compute_signal_card(bundle: dict, currency: str | None = None) -> SignalCardData:
+    """Prepare the card from closing prices in trading currency at retrieval time.
 
-    label: str
-    value: str
-    anchor: str
-    detail: str | None = None
+    :param bundle: analysis bundle of the selected company
+    :param currency: trading currency label, defaults to the bundle's listing currency
+    :return: ordered card fields or the German warning for insufficient input
+    """
+    try:
+        signals = bundle_signals(bundle)
+        if currency is not None:
+            signals = replace(signals, currency=currency)
+        return SignalCardData(card_fields(signals))
+    except DATA_ERRORS:
+        return SignalCardData((), reason="n. v. – Kursdaten reichen nicht für die Signalkarte.")
 
 
 def _closes(bundle) -> tuple[Decimal, ...]:
@@ -150,8 +158,9 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
     short = signals.trend_reason or INSUFFICIENT_HISTORY
 
     def average(label, value):
+        """Format one moving average and its distance from the closing price."""
         if value is None:
-            return CardField(label, _missing(short), "trend")
+            return CardField(label, _missing(short), "trend", reason=short)
         detail = (
             f"Abstand des Kurses: {format_percent((price / value - 1) * 100)}"
             if price is not None and value > 0
@@ -176,17 +185,20 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
             trend.value if trend is not None else _missing(signals.trend_reason),
             "trend",
             f"Regel: {signals.trend_rule}" if trend is not None else None,
+            reason=signals.trend_reason if trend is None else None,
         ),
         CardField(
             "Kurs",
             format_price(price, currency) if price is not None else _missing(signals.trend_reason),
             "trend",
             "letzter Schlusskurs" if price is not None else None,
+            reason=signals.trend_reason if price is None else None,
         ),
         CardField(
             "RSI (14)",
             format_rsi(signals.rsi) if signals.rsi is not None else _missing(signals.rsi_reason),
             "rsi",
+            reason=signals.rsi_reason if signals.rsi is None else None,
         ),
         average("SMA20", signals.sma20),
         average("SMA50", signals.sma50),
@@ -198,6 +210,7 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
             "unterstuetzungen",
             f"{format_percent(signals.support_distance_percent)} zum Kurs, Stärke {support.strength}"
             if support is not None else None,
+            reason=signals.support_reason if support is None else None,
         ),
         CardField(
             "Nächster Widerstand",
@@ -206,6 +219,7 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
             "widerstaende",
             f"{format_percent(signals.resistance_distance_percent)} zum Kurs, Stärke {resistance.strength}"
             if resistance is not None else None,
+            reason=signals.resistance_reason if resistance is None else None,
         ),
         CardField(
             "Abstand zum 52-Wochen-Hoch",
@@ -216,23 +230,30 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
             and high.high_price is not None
             and high.high_date is not None
             else None,
+            reason=high.reason if high.percent is None else None,
         ),
         CardField(
             "Golden/Death Cross", cross, "kreuzungen",
             f"SMA50 gegen SMA200, letzte {CROSS_LOOKBACK} Handelstage",
+            reason=signals.trend_reason if signals.cross is None else None,
         ),
-        CardField("SMA200-Status", format_sma200(signals.daily_sma200), "sma200"),
+        CardField(
+            "SMA200-Status", format_sma200(signals.daily_sma200), "sma200",
+            reason=signals.daily_sma200.reason if signals.daily_sma200.status is None else None,
+        ),
         CardField(
             "Momentum 12–1",
             format_momentum_12_1(momentum),
             "momentum",
             f"Stichtag {momentum.as_of_date:%d.%m.%Y}, jüngster Monat ausgeklammert"
             if momentum.percent is not None and momentum.as_of_date is not None else None,
+            reason=momentum.reason if momentum.percent is None else None,
         ),
         CardField(
             "Boden-Kandidat",
             _bottom_value(signals.bottom_candidate),
             "boden-kandidat",
             "experimentell, keine Anlageempfehlung",
+            reason=signals.bottom_candidate.reason if not signals.bottom_candidate.available else None,
         ),
     )

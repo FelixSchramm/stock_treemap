@@ -1,14 +1,21 @@
 """Technik signal card: same numbers as ``technical_signals``, "n. v." with reasons (#184)."""
 
+import json
 from dataclasses import replace
 from decimal import Decimal
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from portfolio_dashboard.exploration.demo import demo_bundle
+from portfolio_dashboard.exploration.signal_card_data import SignalCardData
 from portfolio_dashboard.exploration.summary import bundle_history, high_52w_from_bundle
-from portfolio_dashboard.exploration.technical_card import bundle_signals, card_fields
+from portfolio_dashboard.exploration.technical_card import (
+    bundle_signals,
+    card_fields,
+    compute_signal_card,
+)
 from portfolio_dashboard.technicals import (
     BottomCandidateResult,
     CrossSignal,
@@ -104,6 +111,60 @@ def test_values_equal_technical_signals_for_the_demo_bundle():
     assert signals.daily_sma200 == expected_daily
     assert signals.momentum_12_1 == expected_momentum
     assert signals.bottom_candidate == expected_bottom
+
+
+def test_demo_signal_card_round_trip_keeps_previous_fields():
+    """AC1: values, details and handbook links match the original card after storage."""
+    bundle = demo_bundle()
+    previous_fields = card_fields(bundle_signals(bundle))
+    stored = SignalCardData.from_json(compute_signal_card(bundle, "USD").to_json())
+    assert stored.reason is None
+    assert [field.reason for field in stored.fields if field.reason] == ["no_resistance_above"]
+    assert tuple(replace(field, reason=None) for field in stored.fields) == tuple(
+        replace(field, reason=None) for field in previous_fields
+    )
+    assert stored.fields[7].value == "n. v. – kein Widerstand über dem Kurs"
+    assert stored.fields[11].detail == "Stichtag 30.10.2026, jüngster Monat ausgeklammert"
+
+
+def test_signal_card_preserves_field_reasons_for_short_history_without_calendar():
+    """Store machine-readable reasons alongside the existing short-history texts."""
+    bundle = synthetic_bundle(range(1, 11), exchange=None)
+    stored = SignalCardData.from_json(compute_signal_card(bundle).to_json())
+    fields = {field.label: field for field in stored.fields}
+    for label in ("Trend", "RSI (14)", "SMA20", "SMA50", "SMA200", "Nächste Unterstützung",
+                  "Nächster Widerstand", "Golden/Death Cross"):
+        assert fields[label].reason == "insufficient_history"
+        assert fields[label].value == f"n. v. ({SHORT})"
+    for label in ("Abstand zum 52-Wochen-Hoch", "SMA200-Status", "Momentum 12–1", "Boden-Kandidat"):
+        assert fields[label].reason == "calendar_incomplete"
+        assert fields[label].value == NO_CALENDAR
+    assert fields["Kurs"].reason is None
+
+
+def test_signal_card_uses_explicit_trading_currency_for_display():
+    """The caller can provide the trading currency if the bundle lacks its label."""
+    bundle = synthetic_bundle(range(1, 21), currency=None)
+    fields = {field.label: field for field in compute_signal_card(bundle, "EUR").fields}
+    assert fields["Kurs"].value == "20,00 EUR"
+    assert fields["SMA20"].value == "10,50 EUR"
+
+
+def test_signal_card_without_close_column_stores_card_warning():
+    """A missing close frame keeps the same warning after loading the card."""
+    bundle = synthetic_bundle([])
+    bundle["prices"]["TST"] = pd.DataFrame()
+    stored = SignalCardData.from_json(compute_signal_card(bundle).to_json())
+    assert stored.fields == ()
+    assert stored.reason == "n. v. – Kursdaten reichen nicht für die Signalkarte."
+
+
+def test_signal_card_json_rejects_malformed_field_values():
+    """The stored card cannot load a non-text value as display text."""
+    raw = json.loads(compute_signal_card(demo_bundle()).to_json())
+    raw["fields"][0]["value"] = 123
+    with pytest.raises(TypeError):
+        SignalCardData.from_json(json.dumps(raw))
 
 
 def test_price_at_its_high_shows_no_resistance_instead_of_a_number():

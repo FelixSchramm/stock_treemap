@@ -538,7 +538,7 @@ def headline(analysis, focus=()):
     the shown range (daily series). Without a dated, unit-labelled series, or
     for topics whose main series would be one-sided, the topic note is used.
 
-    :param analysis: ``charts.Analysis``
+    :param analysis: ``theme_data.Analysis``
     :param focus: symbol and name of the selected company
     :return: one-line takeaway
     """
