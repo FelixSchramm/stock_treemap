@@ -285,7 +285,9 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
 - TTM erfordert vier aufeinanderfolgende Quartale. FCF wird gegen CFO minus
   absoluten Cash-Capex geprüft. Fehlende Felder werden nicht als null interpretiert.
 - Drawdown-Linie nutzt die geladene Vorgeschichte, die Risikoübersicht unterscheidet
-  Zeitraum-Drawdown und Abstand zum Zehnjahreshoch.
+  Zeitraum-Drawdown und Abstand zum Zehnjahreshoch. Jede Zeile der Risikoübersicht
+  nutzt das eigene Kursfenster bis zum letzten verfügbaren Handelstag des Unternehmens.
+  Bei einem späteren Börsenstart beginnt nur die betroffene Zeile später.
 - KGV verwendet bekannte Quartals-EPS erst ab dem Folgetag; fehlende Quartale
   unterbrechen die TTM-Basis. Median ist ausdrücklich kein fairer Wert. KGV und
   Earnings-Reaktionen sind nur für die geprüften US-Handelsplätze angebunden.
@@ -321,11 +323,27 @@ Themennummer. Es importiert keine Rechenmodule (`calculations`, `technicals`, `d
 `exploration/data`); ein statischer Test prüft beides. Braucht ein Thema mehr, bekommt
 es eine neue Art, die hier dokumentiert wird.
 
-`build(...)` zeichnet alle Themen über `render_theme`. Außerhalb der Vergleichsthemen
-reicht es das Ergebnis von `compute_theme` direkt an den Renderer weiter. Das
-veröffentlichbare Format für die Vergleichsüberlagerung der Themen 5, 6, 7, 8 und 13
-folgt in #209. Die Technik-Indikatoren nutzen die reinen Funktionen in
-`exploration/calculations.py` und `technicals.py`.
+`build(...)` zeichnet alle Themen über `render_theme`. Für die Vergleichsthemen
+5, 6, 7, 8 und 13 bereitet `comparison_data` pro Unternehmen und Variante
+(EUR/USD × Kurs-/Gesamtrendite) ein `ComparisonData` vor. Das Format speichert
+konvertierte Tageskurse, Drawdowns seit dem Hoch der geladenen Historie, die
+letzten zwölf vollständigen Monatsrenditen sowie Risikozeilen und Marktvergleiche
+für 6, 12, 36 und 60 Monate. Der typisierte Codec speichert die Reihen mit
+ISO-Daten und expliziten Lücken. Jeder Marktvergleich steckt als `ThemeData`-JSON
+in der Variante. Die Vergleichskarten teilen die vorbereiteten Varianten
+innerhalb eines Seitenaufbaus.
+
+`render_comparison` bringt gespeicherte Varianten ohne Streamlit in `ThemeData`-Form.
+Thema 5 setzt die Kurse an den gemeinsamen Handelstagen auf Start = 100. Thema 7
+zeigt die gespeicherten Drawdowns auf den nativen Handelstagen innerhalb der
+gemeinsamen Fenstergrenzen. Die Themen 6 und 8 stellen die vorbereiteten Zeilen
+untereinander. Für Thema 13 steht das Hauptunternehmen an erster Stelle der
+Auswahl. Seine beiden US-Benchmarks müssen an dessen Start- und Endhandelstag
+vorliegen.
+
+Außerhalb der Vergleichsthemen reicht `build(...)` das Ergebnis von
+`compute_theme` direkt an den Renderer weiter. Die Technik-Indikatoren nutzen
+die reinen Funktionen in `exploration/calculations.py` und `technicals.py`.
 
 Die Signalkarte hat ein eigenes Format `SignalCardData`. `compute_signal_card`
 bereitet die Anzeigetexte in Handelswährung zum Stichtag `retrieved_at` vor.

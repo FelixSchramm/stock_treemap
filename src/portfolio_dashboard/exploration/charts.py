@@ -37,12 +37,10 @@ from .calculations import (
     atr_frame,
     bollinger_frame,
     dividend_yield,
-    drawdown,
     equity_value,
     implied_growth,
     implied_target_fcf,
     macd_frame,
-    monthly_returns,
     on_balance_volume,
     positive_observations,
     relative_strength,
@@ -54,6 +52,12 @@ from .calculations import (
     trend_moving_averages,
     valid_calls,
     volume_profile,
+)
+from .comparison import (
+    COMPARISON_TITLES,
+    ComparisonData,
+    comparison_data,
+    render_comparison,
 )
 from .data import currency_code, dates, prices, statement
 from .theme_data import (
@@ -118,15 +122,15 @@ TITLES = {
     2: "Kurs und Quartalsergebnisse",
     3: "Cashflow je Quartal",
     4: "Kerzen und Volumen",
-    5: "Was wurde aus 100?",
-    6: "Monatsrenditen",
-    7: "Verlust seit dem Hoch",
-    8: "Rendite und Kursrisiko",
+    5: COMPARISON_TITLES[5],
+    6: COMPARISON_TITLES[6],
+    7: COMPARISON_TITLES[7],
+    8: COMPARISON_TITLES[8],
     9: "Cashflow und Investitionen",
     10: "Wachstum und Margen",
     11: "Reaktion auf Quartalszahlen",
     12: "Historisches KGV",
-    13: "Vergleich mit dem Markt",
+    13: COMPARISON_TITLES[13],
     14: "Dividende und Deckung",
     15: "Analysten-Konsens",
     16: "Kurszieländerungen",
@@ -159,7 +163,7 @@ CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
 CASH_NOTE = "CFO − absoluter Cash-Capex = FCF. Berichtete Geschäftsjahresperioden; Cash-Capex trennt Erhaltungs- und Wachstumsinvestitionen nicht."
 # Topics in reporting currency; their note names it.
 BUSINESS_TOPICS = {3, 9, 10, 20, 21, 22, 23, 24, 25, 27, 29}
-# Topics with a stored form in compute_theme. Comparison storage follows in #209.
+# Topics supported by compute_theme, including the existing topic 6 entry point.
 DATA_THEMES = frozenset({
     1, 2, 3, 4, 6, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
     30, 31, 32, 33, 34, 35, 36, 37, 38, SEC_EVENTS_TOPIC,
@@ -191,18 +195,6 @@ def pe_series(bundle):
     # Reindex with method keeps explicit missing EPS windows missing.
     known = ttm.reindex(close.index, method="ffill")
     return (close / known.where(known > 0)).rename("KGV")
-
-
-def comparison_window(bundle, currency, total, months):
-    history = prices(bundle, currency=currency, total=total)
-    common = history.dropna()
-    if len(common) < 2:
-        raise AnalysisUnavailable("Keine gemeinsamen Vergleichstage.")
-    end = common.index[-1]
-    common = common.loc[end - pd.DateOffset(months=months) : end]
-    if len(common) < 2:
-        raise AnalysisUnavailable("Zu wenige Kurse im Vergleichszeitraum.")
-    return history.loc[:end], common.index[0], end
 
 
 def _trend_takeaway(signals: TechnicalSignals) -> str:
@@ -870,6 +862,8 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
         raise ValueError(f"Topic {number} has no ThemeData form yet.")
     theme = ThemeData(number, TITLES[number])
     try:
+        if number == 6:
+            return _comparison_theme(number, bundle, currency, total, months)
         if number == SEC_EVENTS_TOPIC:
             _compute_sec_events(theme, bundle)
             return theme
@@ -1336,36 +1330,6 @@ def _compute(a, number, bundle, currency, total, months):
             "bar",
         )
         a.note = "Bruttozahlungen; keine vollständige Cashflow-Überleitung. Rückkäufe zusammen mit Verwässerung beurteilen."
-    elif number == 6:
-        names = bundle["names"]
-        history, start, end = comparison_window(bundle, currency, total, months)
-        kind = (
-            "Gesamtrendite-Näherung aus bereinigten Kursen"
-            if total
-            else "Kursrendite ohne Dividenden"
-        )
-        returns = (
-            monthly_returns(history, bundle["retrieved_at"]).rename(columns=names).T
-        )
-        returns.columns = returns.columns.strftime("%m/%Y")
-        a.heatmap(
-            "Letzte zwölf vollständige Monate",
-            returns,
-            text=returns.map(
-                lambda x: "n. v." if pd.isna(x) else f"{x:+.1f}%"
-            ).to_numpy(),
-            zmin=-10,
-            zmax=10,
-            zmid=0,
-            colorbar_title="Rendite %",
-            colorbar_suffix="%",
-            height=390,
-        )
-        a.note = (
-            f"{currency} · {kind} · {start:%d.%m.%Y}–{end:%d.%m.%Y}. "
-            "FX nur aus vorherigen Beobachtungen bis 7 Tage; Aktienkurse werden nicht aufgefüllt. "
-            "Unabhängig vom Zeitraumfilter: 12 vollständige Monate; Farbe bei ±10 % gesättigt, exakter Wert im Hover."
-        )
     elif number == 2:
         close = prices(bundle, (symbol,), "EUR", False)[symbol].dropna()
         close = close.loc[close.index[-1] - pd.DateOffset(months=months) :]
@@ -1576,105 +1540,26 @@ def _compute(a, number, bundle, currency, total, months):
             _compute_volume_profile(a, history, quote_currency)
 
 
-def build(number, bundle, currency="EUR", total=True, months=12):
-    """Build one topic from the selected snapshot and display controls."""
-    if number in {5, 7, 8, 13}:
-        return render_theme(_compute_comparison(number, bundle, currency, total, months))
-    return render_theme(compute_theme(number, bundle, currency, total, months))
+def _comparison_theme(number, bundle, currency, total, months, variants=None) -> ThemeData:
+    """Prepare the selected comparison variants for the current bundle-based app."""
+    symbols = (bundle["symbol"],) if number == 13 else bundle["comparison_symbols"]
+    if variants is None:
+        variants = {}
+    for symbol in symbols:
+        if symbol not in variants:
+            variants[symbol] = comparison_data(bundle, symbol, currency, total)
+    return render_comparison(number, [variants[symbol] for symbol in symbols], months)
 
 
-def _compute_comparison(number, bundle, currency, total, months) -> ThemeData:
-    """Prepare the existing comparison view for drawing until #209 stores comparisons.
+def build(
+    number, bundle, currency="EUR", total=True, months=12, *,
+    comparison_variants: dict[str, ComparisonData] | None = None,
+):
+    """Build one topic from the selected snapshot and display controls.
 
-    :param number: comparison topic, one of 5, 7, 8 or 13
-    :param bundle: analysis bundle of the selected company and its comparables
-    :param currency: comparison currency from the control bar
-    :param total: True for the total-return approximation
-    :param months: window in months from the control bar
-    :return: transient theme data
+    :param comparison_variants: optional per-symbol data shared by cards for the
+        same bundle, currency and return basis during one page render
     """
-    a = ThemeData(number, TITLES[number])
-    symbol, name = bundle["symbol"], bundle["name"]
-    tickers, names = bundle["comparison_symbols"], bundle["names"]
-    money, _ = _currencies(number, bundle)
-    history, start, end = comparison_window(bundle, currency, total, months)
-    recent = history.loc[start:end]
-    common = recent.dropna()
-    colors = {names[t]: f"categorical:{i}" for i, t in enumerate(tickers)}
-    kind = (
-        "Gesamtrendite-Näherung aus bereinigten Kursen"
-        if total
-        else "Kursrendite ohne Dividenden"
-    )
-    a.note = f"{currency} · {kind} · {start:%d.%m.%Y}–{end:%d.%m.%Y}. FX nur aus vorherigen Beobachtungen bis 7 Tage; Aktienkurse werden nicht aufgefüllt."
-    if number == 5:
-        a.add(
-            "Gemeinsame Handelstage",
-            (common / common.iloc[0] * 100).rename(columns=names),
-            "Start = 100",
-            colors=colors,
-        )
-    elif number == 7:
-        a.add(
-            "Hoch aus der gesamten geladenen Historie",
-            drawdown(history).loc[start:end].rename(columns=names),
-            "%",
-            colors=colors,
-        )
-        a.note += " Referenzhoch aus bis zu 10 Jahren vor dem Ausschnitt; kein garantiertes Allzeithoch."
-    elif number == 8:
-        rows = {}
-        for ticker in tickers:
-            series = recent[ticker].dropna()
-            full = history[ticker].dropna()
-            last_peak = full[full.eq(full.max())].index[-1]
-            rows[names[ticker]] = {
-                "Zeitraum (%)": (series.iloc[-1] / series.iloc[0] - 1) * 100,
-                "Letzter Handelstag (%)": series.pct_change(fill_method=None).iloc[
-                    -1
-                ]
-                * 100,
-                "Volatilität p. a. (%)": np.log(series / series.shift()).std()
-                * np.sqrt(252)
-                * 100,
-                "Max. Zeitraum-Drawdown (%)": drawdown(series).min(),
-                "Kalendertage seit 10J-Hoch": (end - last_peak).days,
-            }
-        a.table(
-            "Vergleichbare Zeiträume, native Börsenkalender", pd.DataFrame(rows).T
-        )
-        a.note += " Volatilität: tägliche Log-Renditen × √252. Zeitraum-Drawdown startet am linken Rand, Hoch-Abstand nutzt Vorgeschichte."
-    else:
-        symbols = (symbol, "SPY", "QQQ") if total else (symbol, "^GSPC", "^NDX")
-        bench = (
-            prices(bundle, symbols, currency, total)
-            .loc[start:end]
-            .dropna()
-            .reindex([start, end])
-            .dropna()
-        )
-        if len(bench) != 2:
-            raise AnalysisUnavailable(
-                "Benchmarks fehlen an gemeinsamen Start-/Endtagen."
-            )
-        bench = prices(bundle, symbols, currency, total).loc[start:end].dropna()
-        idx = bench / bench.iloc[0] * 100
-        a.add(
-            f"{name} und US-Benchmarks",
-            idx,
-            "Start = 100",
-            colors={
-                symbol: "categorical:1",
-                symbols[1]: "categorical:0",
-                symbols[2]: "categorical:2",
-            },
-        )
-        a.add(
-            f"{name} abzüglich US-Benchmark",
-            pd.DataFrame({s: idx[symbol] - idx[s] for s in symbols[1:]}),
-            "Prozentpunkte",
-        )
-        a.note += " SPY/QQQ sind bei Gesamtrendite investierbare Index-Näherungen mit Fondskosten und Tracking-Abweichung."
-    if money:
-        _apply_currency(a, money)
-    return a
+    if number in COMPARISON_TITLES:
+        return render_theme(_comparison_theme(number, bundle, currency, total, months, comparison_variants))
+    return render_theme(compute_theme(number, bundle, currency, total, months))
