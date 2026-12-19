@@ -50,3 +50,5 @@
 - #216 – Thema 6 behält für die eingefrorenen Referenzen vorerst den bestehenden Quirk, dass `money` in `note` „USD“ ersetzt; #209 ersetzt dies durch die Vergleichsüberlagerung.
 - #216 – PR #270 stellt acht Themen auf `ThemeData` um. `slice_window` schneidet die Punkttexte mit, und gestapelte Balken behalten ihren Darstellungsmodus bei beschrifteter X-Achse.
 - #217 – Die Bollinger-Bänder behalten ihre beiden Grenzlinien mit `Band(fill=False)`. Das Volumenprofil speichert POC und Value Area als Zeichenhinweise auf der gemeinsamen Preisachse. Die SEC-Tabelle speichert Einreichungsdatum, Kritisch-Markierung und Dokumentlink als `calendar_date`, `boolean` und `link`.
+- #218 – `SignalCardData` speichert geordnete Anzeigefelder mit Grundcodes und Handbuchankern über den typisierten JSON-Codec. Stichtag ist `retrieved_at`.
+- #218 – Die vorhandenen Vergleichsberechnungen liefern temporäre `ThemeData` an `render_theme`. Das Speicherformat für Vergleichsdaten folgt in #209.
