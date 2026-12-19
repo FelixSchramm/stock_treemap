@@ -1,26 +1,33 @@
 ---
-next_role: DONE
-current_issue: null
+next_role: WORKER
+current_issue: 192
 current_pr: null
-integration_branch: agents/analysis-tabs
-issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
+integration_branch: agents/pi-backend
+issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 201, 211, 202, 212, 203, 204, 205, 206, 213, 214, 207]
 ---
 
 # HANDOVER
 
+Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
+Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
+
 ## Done
 
-- #154 merged via PR #263: `analysis_bundle.build_bundle`/`dumps`, `analysis_output.validate_output` (stdlib only), `skills/stock-analysis/SKILL.md` and `docs/ADHOC_ANALYSIS.md`. The review added `88b0d81`: hyphenated amounts ("40-Milliarden-Programm", "30-Prozent-Anteil") are now checked as numbers, and names like `10-K` or `52-Wochen-Hoch` stay excluded. Ruff passed and 2,463 tests passed. Follow-up: #264 (price facts from an open session bar).
+- (nothing yet — relay initialized)
 
 ## In progress
 
-- None.
+- (nothing)
 
 ## Next step
 
-- None in this run. The orchestrator picks the next issue.
+- Start with issue **#192** as `WORKER`.
 
-## Open questions
+## Open questions / decisions taken
 
-- Should CI also run for PRs into `agents/analysis-tabs`? `ci.yml` only triggers on `main`, `agents/integration` and `agents/batch-1`.
-- The 390 px visual check of the Technik cards remains open (see `docs/MOBILE_ACCESSIBILITY.md`, section 11).
+- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+
+## Known pitfalls
+
+- Never force-push `agents/pi-backend`.
+- Issue PRs target `agents/pi-backend`, not the default branch; the reviewer closes issues manually after merging.
