@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 154
-current_pr: null
+current_pr: 263
 integration_branch: agents/analysis-tabs
 issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 151, 152, 154]
 ---
@@ -14,11 +14,11 @@ issues: [180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 149, 150, 215, 1
 
 ## In progress
 
-- Nothing.
+- #154 in PR #263 (`issue-154-analysis-bundle`): `analysis_bundle.build_bundle`/`dumps`, `analysis_output.validate_output` (stdlib only), `skills/stock-analysis/SKILL.md` and `docs/ADHOC_ANALYSIS.md`. 2,461 tests and Ruff passed.
 
 ## Next step
 
-- Implement #154 (analysis fact bundle, stock-analysis skill and validator for the LLM answer) on a branch off `agents/analysis-tabs`. Read the issue and `docs/specs/adhoc-analysis.md` first.
+- Review PR #263 against AC1 to AC6 of #154. The PR body maps each criterion to its test and lists the decisions to check (fact ids, inputs to `reconciliation`, extra driver bounds, the reverse DCF currency check).
 
 ## Open questions
 

@@ -36,3 +36,7 @@
 - #152 – `investment_phase_reason` steht im Codec nur bei gesetzter Investitionsphase (wie `report_source`); `CODEC_VERSION` bleibt 1, ältere Annahmen lesen sich als „aus“.
 - #152 – Mit einem Historienjahr EBIT ≤ 0 greift die Investitionsphase nicht; dann bleibt neben `historical_ebit_not_positive` auch `historical_fcff_not_positive` stehen.
 - #152 – Reverse DCF bei FCF ≤ 0 zeigt je Eigenkapitalrendite 8–12 % den implizierten FCF in Jahr 3 (Mrd., Balken); die Übersicht beschriftet die Modellgrenze `investment_phase_negative_history` ebenfalls.
+- #154 – Fakt-IDs der Geschäftsjahre heißen `FY<Endjahr>`. Enden zwei Jahre im selben Kalenderjahr (52/53 Wochen), trägt der ganze Abschnitt das volle Enddatum (`FY2022-01-01`). Stichtage tragen das Datum.
+- #154 – Das Faktenbündel liest nur eine Positivliste. Es übernimmt nur die Anbieterbelege des Report-Satzes, nie manuelle Ergänzungen, Eingabeversionen, Szenariotexte oder Sheet-Bezeichnungen. Der Name stammt aus den Yahoo-Metadaten.
+- #154 – `reconciliation` nimmt `SourceMismatch` und `RestatementHint`; `None` heißt, dass kein Abgleich lief. Der Reverse DCF folgt Thema 27 und verlangt gleiche Währung für Cashflow und Börsenwert.
+- #154 – Der Zahlenabgleich rechnet relativ zum zitierten Fakt und ignoriert Vorzeichen. Mehrdeutige Tausender zählen in beiden Lesarten. Zusätzlich zum Issue gelten Steuerquote in [0, 1), D&A und Capex ≥ 0 sowie Umsatzwachstum > −1 (DCF-Eingabevertrag). Die Begründung darf eigene Treiberwerte wiederholen.
