@@ -16,7 +16,6 @@ from portfolio_dashboard.design import (
     DARK,
     DOWN,
     UP,
-    VALUE_COLORS,
     style_figure,
 )
 from portfolio_dashboard.technicals import (
@@ -70,8 +69,10 @@ from .theme_data import (
     Analysis,
     AnalysisUnavailable,
     HLine,
+    Marker,
     Panel,
     ThemeData,
+    WaterfallStep,
     render_theme,
 )
 
@@ -166,8 +167,10 @@ CASH_NOTE = "CFO − absoluter Cash-Capex = FCF. Berichtete Geschäftsjahresperi
 # Topics in reporting currency; their note names it.
 BUSINESS_TOPICS = {3, 9, 10, 20, 21, 22, 23, 24, 25, 27, 29}
 # Topics computed as ThemeData and drawn by render_theme; the others still draw
-# their own figures in build (#216, #217, #218) or are comparison topics (#209).
-DATA_THEMES = frozenset({1, 3, 9, 10, 12, 14, 15, 16, 17, 18, 20, 21, 22, 24, 25, 26, 28})
+# their own figures in build (#217, #218) or are comparison topics (#209).
+DATA_THEMES = frozenset({
+    1, 2, 3, 4, 6, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+})
 
 
 def cash(bundle, quarterly=False):
@@ -1044,7 +1047,7 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
     theme = ThemeData(number, TITLES[number])
     try:
         money, report_currency = _currencies(number, bundle)
-        _compute(theme, number, bundle, months)
+        _compute(theme, number, bundle, currency, total, months)
     except AnalysisUnavailable as exc:
         return ThemeData(number, TITLES[number], status="unavailable", reason=str(exc))
     except DATA_ERRORS:
@@ -1054,7 +1057,13 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
         for panel in theme.panels:
             panel.title = panel.title.replace("USD", money)
             panel.unit = panel.unit.replace("USD", money)
+            panel.x_title = panel.x_title.replace("USD", money)
+            if panel.y_title is not None:
+                panel.y_title = panel.y_title.replace("USD", money)
+            panel.y2_title = panel.y2_title.replace("USD", money)
             panel.columns = [column.replace("USD", money) for column in panel.columns]
+            if panel.heatmap is not None:
+                panel.heatmap.value_unit = panel.heatmap.value_unit.replace("USD", money)
             for series in panel.series:
                 series.name = series.name.replace("USD", money)
     if number in BUSINESS_TOPICS:
@@ -1062,12 +1071,14 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
     return theme
 
 
-def _compute(a, number, bundle, months):
+def _compute(a, number, bundle, currency, total, months):
     """Fill panels and note of a topic in ``DATA_THEMES``.
 
     :param a: target theme data
     :param number: topic number
     :param bundle: analysis bundle of the selected company
+    :param currency: comparison currency from the control bar
+    :param total: True for the total-return approximation
     :param months: window in months
     :return: None
     """
@@ -1439,6 +1450,271 @@ def _compute(a, number, bundle, months):
             ).sort_index()
             a.add(name, series.rename(name), "×")
         a.note = "Portal-KGV und rekonstruiertes Earnings-KGV können abweichen. Forward P/E enthält Schätzungen; EV/EBITDA berücksichtigt Cash-Investitionen nicht."
+    elif number == 29:
+        cf = cash(bundle)
+        a.note = CASH_NOTE
+        row = cf.iloc[-1] / 1e9
+        values = [row[CF[0]], -row[CF[1]], row[CF[2]]]
+        steps = [
+            WaterfallStep(label, float(value), measure, f"{value:,.2f}")
+            for label, value, measure in zip(
+                ("Operativer CF", "Cash-Capex", "Free Cashflow"),
+                values,
+                ("absolute", "relative", "total"),
+            )
+        ]
+        a.waterfall(
+            f"Geschäftsjahr bis {cf.index[-1]:%d.%m.%Y}",
+            cf.tail(1).rename(columns=CF_NAMES) / 1e9,
+            steps,
+            unit="Mrd. USD",
+            height=390,
+        )
+    elif number == 23:
+        uses = [
+            "Repurchase Of Capital Stock",
+            "Cash Dividends Paid",
+            "Purchase Of Business",
+        ]
+        funding = ["Issuance Of Debt", "Repayment Of Debt"]
+        cf = statement(bundle, "cash", uses + funding + [CF[2]])
+        frame = (
+            cf[uses]
+            .abs()
+            .rename(
+                columns=dict(zip(uses, ["Rückkäufe", "Dividenden", "Akquisitionen"]))
+            )
+            / 1e9
+        )
+        frame["FCF nach Capex"] = cf[CF[2]] / 1e9
+        panel = a.add("Kapitalverwendung nach Capex", frame, "Mrd. USD", "stack")
+        panel.series[-1].color = "neutral"
+        panel.series[-1].kind = "line"
+        a.add(
+            "Finanzierung separat",
+            cf[funding]
+            .abs()
+            .rename(columns=dict(zip(funding, ["Schuldenaufnahme", "Tilgung"])))
+            / 1e9,
+            "Mrd. USD",
+            "bar",
+        )
+        a.note = "Bruttozahlungen; keine vollständige Cashflow-Überleitung. Rückkäufe zusammen mit Verwässerung beurteilen."
+    elif number == 6:
+        names = bundle["names"]
+        history, start, end = comparison_window(bundle, currency, total, months)
+        kind = (
+            "Gesamtrendite-Näherung aus bereinigten Kursen"
+            if total
+            else "Kursrendite ohne Dividenden"
+        )
+        returns = (
+            monthly_returns(history, bundle["retrieved_at"]).rename(columns=names).T
+        )
+        returns.columns = returns.columns.strftime("%m/%Y")
+        a.heatmap(
+            "Letzte zwölf vollständige Monate",
+            returns,
+            text=returns.map(
+                lambda x: "n. v." if pd.isna(x) else f"{x:+.1f}%"
+            ).to_numpy(),
+            zmin=-10,
+            zmax=10,
+            zmid=0,
+            colorbar_title="Rendite %",
+            colorbar_suffix="%",
+            height=390,
+        )
+        a.note = (
+            f"{currency} · {kind} · {start:%d.%m.%Y}–{end:%d.%m.%Y}. "
+            "FX nur aus vorherigen Beobachtungen bis 7 Tage; Aktienkurse werden nicht aufgefüllt. "
+            "Unabhängig vom Zeitraumfilter: 12 vollständige Monate; Farbe bei ±10 % gesättigt, exakter Wert im Hover."
+        )
+    elif number == 2:
+        close = prices(bundle, (symbol,), "EUR", False)[symbol].dropna()
+        close = close.loc[close.index[-1] - pd.DateOffset(months=months) :]
+        panel = a.add(
+            f"{name} · unbereinigter Schlusskurs",
+            close.rename(symbol),
+            "EUR",
+            colors={symbol: "categorical:1"},
+        )
+        a.note = "USD-Schlusskurs mit Tages-FX in EUR, ohne Dividenden."
+        eps = bundle["earnings"].dropna(subset=["Reported EPS", "EPS Estimate"])
+        events = []
+        for stamp, row in eps.iterrows():
+            date = pd.Timestamp(stamp).tz_localize(None).normalize()
+            if (
+                close.index[0] <= date <= close.index[-1]
+                and row["EPS Estimate"] > 0
+            ):
+                surprise = (row["Reported EPS"] / row["EPS Estimate"] - 1) * 100
+                events.append((date, close.asof(date), surprise))
+        for date, value, surprise in events:
+            panel.overlays.append(
+                Marker(
+                    date.date().isoformat(),
+                    float(value),
+                    color="up" if surprise >= 0 else "down",
+                    text=f"EPS vs. Schätzung: {surprise:+.2f}%",
+                )
+            )
+        if events:
+            a.table(
+                "Ereignisse",
+                pd.DataFrame(
+                    events, columns=["Datum", "Kurs EUR", "EPS-Abweichung (%)"]
+                ),
+            )
+        a.note += " EPS-Abweichung ist kein Gewinnwachstum; Marker am Berichtstag, nicht am Reaktionstag."
+    elif number == 4:
+        full = bundle["prices"][symbol]
+        frame = full.copy()
+        for n in (20, 50):
+            frame[f"SMA {n}"] = full.Close.rolling(n).mean()
+        frame = frame.tail(60)
+        a.candle(
+            "Letzte 60 Handelstage",
+            frame,
+            ohlc_name="OHLC USD",
+            price_unit="USD",
+            volume=frame.Volume / 1e6,
+            volume_name="Volumen (Mio.)",
+            volume_unit="Mio. Aktien",
+            lines=("SMA 20", "SMA 50"),
+            height=550,
+        )
+        a.note = "Hohl: Schluss ≥ Eröffnung. Gefüllt: Schluss < Eröffnung. Nicht die Vortagsveränderung. SMA aus Vorgeschichte berechnet."
+    elif number == 11:
+        close = prices(bundle, (symbol, "SPY"), "USD", True).dropna()
+        rows = []
+        for stamp, row in (
+            bundle["earnings"]
+            .dropna(subset=["Reported EPS", "EPS Estimate"])
+            .iterrows()
+        ):
+            local = pd.Timestamp(stamp)
+            if local.tzinfo is not None:
+                local = local.tz_convert("America/New_York")
+            date = local.tz_localize(None).normalize()
+            p = close.index.searchsorted(date)
+            before = (local.hour, local.minute) < (9, 30)
+            base, after = (p - 1, p) if before else (p, p + 1)
+            if (
+                base < 0
+                or after >= len(close)
+                or close.index[p] != date
+                or row["EPS Estimate"] <= 0
+            ):
+                continue
+            ret = (close.iloc[after] / close.iloc[base] - 1) * 100
+            rows.append(
+                {
+                    "Datum": date,
+                    "EPS-Abweichung (%)": (
+                        row["Reported EPS"] / row["EPS Estimate"] - 1
+                    )
+                    * 100,
+                    f"{symbol} (%)": ret[symbol],
+                    f"{symbol} − SPY (pp)": ret[symbol] - ret.SPY,
+                }
+            )
+        data = pd.DataFrame(rows).set_index("Datum")
+        labels = data.index.strftime("%d.%m.%Y").tolist()
+        for col in [f"{symbol} (%)", f"{symbol} − SPY (pp)"]:
+            a.scatter(
+                col,
+                [("", data["EPS-Abweichung (%)"].tolist(), data[col].tolist(), "categorical:1", labels)],
+                data,
+                x_title="EPS über/unter Schätzung (%)",
+                y_title=col,
+                height=350,
+            )
+        a.note = "Erste Sitzung nach Veröffentlichung; vor 09:30 New York zählt die Berichtssitzung. Bereinigte USD-Renditen; einfache SPY-Renditedifferenz, keine Prognose."
+    elif number == 19:
+        spot = bundle["prices"][symbol].Close.iloc[-1]
+        now = pd.Timestamp(bundle["retrieved_at"])
+        groups = []
+        tables = []
+        for i, (expiry, raw) in enumerate(bundle["options"].items()):
+            valid = valid_calls(raw, spot, now).copy()
+            if valid.empty:
+                continue
+            valid["Verfall"] = expiry
+            tables.append(valid)
+            groups.append(
+                (
+                    expiry,
+                    (valid.strike / spot).tolist(),
+                    (valid.impliedVolatility * 100).tolist(),
+                    f"categorical:{i}",
+                    None,
+                )
+            )
+        if not tables:
+            raise AnalysisUnavailable(
+                "Keine Optionsquotes erfüllen die Qualitätsfilter."
+            )
+        a.scatter(
+            "Gefilterte Calls",
+            groups,
+            pd.concat(tables),
+            x_title="Strike / letzter Kurs",
+            y_title="IV p. a. (%)",
+            height=400,
+        )
+        a.note = "±20 % vom Spot; Bid > 0; Ask ≥ Bid; Spread ≤20 % der Mitte; OI ≥10; letzter Trade ≤3 Tage; IV 1–300 %. Einzelpunkte, keine geglättete Kurve. Trade-Alter garantiert keine aktuelle Quote."
+    elif number == 27:
+        cf = cash(bundle)
+        fcf = cf[CF[2]].iloc[-1]
+        cap, shares = bundle["info"]["marketCap"], bundle["info"]["sharesOutstanding"]
+        spot = bundle["prices"][symbol].Close.iloc[-1]
+        # A zero or negative FCF (investment phase) is valid input for the ramp model.
+        if not np.isfinite(fcf) or not all(
+            np.isfinite(x) and x > 0 for x in (cap, shares, spot)
+        ):
+            raise AnalysisUnavailable(
+                "Reverse DCF braucht einen endlichen FCF sowie positive, endliche Marktwerte."
+            )
+        if abs(cap / (shares * spot) - 1) > 0.05:
+            raise AnalysisUnavailable(
+                "Marktkapitalisierung, Aktienzahl und Kurs weichen um mehr als 5 % ab."
+            )
+        rates = np.array([0.08, 0.09, 0.10, 0.11, 0.12])
+        if fcf <= 0:
+            _build_target_fcf(a, cf, fcf, cap, rates)
+        else:
+            growths = np.array([0, 0.05, 0.10, 0.15, 0.20, 0.25])
+            values = np.array(
+                [[equity_value(fcf, g, r) / shares for g in growths] for r in rates]
+            )
+            diff = (values / spot - 1) * 100
+            limit = max(1, np.nanmax(abs(diff)))
+            a.heatmap(
+                "Szenariowert USD je Aktie",
+                pd.DataFrame(values, index=rates * 100, columns=growths * 100),
+                z=diff,
+                text=values,
+                zmin=-limit,
+                zmax=limit,
+                zmid=0,
+                colorbar_title="Abstand %",
+                text_format=".0f",
+                value_unit="USD",
+                x_title="FCF-Wachstum p. a. (%)",
+                y_title="Geforderte Eigenkapitalrendite (%)",
+                height=400,
+            )
+            a.add(
+                "Im Preis impliziertes Wachstum",
+                pd.Series(
+                    [implied_growth(fcf, cap, r) * 100 for r in rates],
+                    index=rates * 100,
+                    name="FCF-Wachstum",
+                ),
+                "%",
+            )
+            a.note = f"FCF-Basis: GJ {cf.index[-1].year}. Zehn Jahre Wachstum, danach 2,5 %, konstante Aktienzahl. CFO−Capex als vereinfachter Eigenkapital-CF-Proxy, kein FCFF-Modell und keine Owner Earnings. Kein zusätzlicher Nettoschuldenabzug; getrennt von ‚Innerer Wert‘."
 
 
 def build(number, bundle, currency="EUR", total=True, months=12):
@@ -1452,71 +1728,7 @@ def build(number, bundle, currency="EUR", total=True, months=12):
     tickers, names = bundle["comparison_symbols"], bundle["names"]
     quote_currency = bundle["currencies"].get(symbol)
     money, report_currency = _currencies(number, bundle)
-    if number == 29:
-        cf = cash(bundle)
-        a.note = CASH_NOTE
-        row = cf.iloc[-1] / 1e9
-        values = [row[CF[0]], -row[CF[1]], row[CF[2]]]
-        fig = go.Figure(
-            go.Waterfall(
-                x=["Operativer CF", "Cash-Capex", "Free Cashflow"],
-                y=values,
-                measure=["absolute", "relative", "total"],
-                increasing=dict(marker_color=UP),
-                decreasing=dict(marker_color=DOWN),
-                totals=dict(marker_color=COLORS[2]),
-                text=[f"{x:,.2f}" for x in values],
-                hovertemplate="%{x}: %{y:,.2f} Mrd. USD<extra></extra>",
-            )
-        )
-        fig.update_layout(height=390, yaxis_title="Mrd. USD")
-        a.panels.append(
-            Panel(
-                f"Geschäftsjahr bis {cf.index[-1]:%d.%m.%Y}",
-                cf.tail(1).rename(columns=CF_NAMES) / 1e9,
-                style_figure(fig),
-            )
-        )
-    elif number == 23:
-        uses = [
-            "Repurchase Of Capital Stock",
-            "Cash Dividends Paid",
-            "Purchase Of Business",
-        ]
-        funding = ["Issuance Of Debt", "Repayment Of Debt"]
-        cf = statement(bundle, "cash", uses + funding + [CF[2]])
-        fig = a.add(
-            "Kapitalverwendung nach Capex",
-            cf[uses]
-            .abs()
-            .rename(
-                columns=dict(zip(uses, ["Rückkäufe", "Dividenden", "Akquisitionen"]))
-            )
-            / 1e9,
-            "Mrd. USD",
-            "stack",
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=cf.index,
-                y=cf[CF[2]] / 1e9,
-                name="FCF nach Capex",
-                line_color=DARK["ink"],
-                hovertemplate="FCF: %{y:,.2f} Mrd. USD<extra></extra>",
-            )
-        )
-        a.panels[-1].data["FCF nach Capex"] = cf[CF[2]] / 1e9
-        a.add(
-            "Finanzierung separat",
-            cf[funding]
-            .abs()
-            .rename(columns=dict(zip(funding, ["Schuldenaufnahme", "Tilgung"])))
-            / 1e9,
-            "Mrd. USD",
-            "bar",
-        )
-        a.note = "Bruttozahlungen; keine vollständige Cashflow-Überleitung. Rückkäufe zusammen mit Verwässerung beurteilen."
-    elif number in {5, 6, 7, 8, 13}:
+    if number in {5, 7, 8, 13}:
         history, start, end = comparison_window(bundle, currency, total, months)
         recent = history.loc[start:end]
         common = recent.dropna()
@@ -1534,35 +1746,6 @@ def build(number, bundle, currency="EUR", total=True, months=12):
                 "Start = 100",
                 colors=colors,
             )
-        elif number == 6:
-            returns = (
-                monthly_returns(history, bundle["retrieved_at"]).rename(columns=names).T
-            )
-            returns.columns = returns.columns.strftime("%m/%Y")
-            fig = go.Figure(
-                go.Heatmap(
-                    z=returns.to_numpy(),
-                    x=returns.columns,
-                    y=returns.index,
-                    colorscale=VALUE_COLORS,
-                    zmin=-10,
-                    zmax=10,
-                    zmid=0,
-                    text=returns.map(
-                        lambda x: "n. v." if pd.isna(x) else f"{x:+.1f}%"
-                    ).to_numpy(),
-                    texttemplate="%{text}",
-                    textfont_color="white",
-                    hoverongaps=False,
-                    hovertemplate="%{y} · %{x}<br>%{z:+.2f}%<extra></extra>",
-                    colorbar=dict(title="Rendite %", ticksuffix="%"),
-                )
-            )
-            fig.update_layout(height=390)
-            a.panels.append(
-                Panel("Letzte zwölf vollständige Monate", returns, style_figure(fig))
-            )
-            a.note += " Unabhängig vom Zeitraumfilter: 12 vollständige Monate; Farbe bei ±10 % gesättigt, exakter Wert im Hover."
         elif number == 7:
             a.add(
                 "Hoch aus der gesamten geladenen Historie",
@@ -1624,249 +1807,6 @@ def build(number, bundle, currency="EUR", total=True, months=12):
                 "Prozentpunkte",
             )
             a.note += " SPY/QQQ sind bei Gesamtrendite investierbare Index-Näherungen mit Fondskosten und Tracking-Abweichung."
-    elif number == 2:
-        close = prices(bundle, (symbol,), "EUR", False)[symbol].dropna()
-        close = close.loc[close.index[-1] - pd.DateOffset(months=months) :]
-        fig = a.add(
-            f"{name} · unbereinigter Schlusskurs",
-            close.rename(symbol),
-            "EUR",
-            colors={symbol: COLORS[1]},
-        )
-        a.note = "USD-Schlusskurs mit Tages-FX in EUR, ohne Dividenden."
-        eps = bundle["earnings"].dropna(subset=["Reported EPS", "EPS Estimate"])
-        events = []
-        for stamp, row in eps.iterrows():
-            date = pd.Timestamp(stamp).tz_localize(None).normalize()
-            if (
-                close.index[0] <= date <= close.index[-1]
-                and row["EPS Estimate"] > 0
-            ):
-                surprise = (row["Reported EPS"] / row["EPS Estimate"] - 1) * 100
-                events.append((date, close.asof(date), surprise))
-        for date, value, surprise in events:
-            fig.add_trace(
-                go.Scatter(
-                    x=[date],
-                    y=[value],
-                    mode="markers",
-                    showlegend=False,
-                    marker=dict(
-                        symbol="triangle-up" if surprise >= 0 else "triangle-down",
-                        color=UP if surprise >= 0 else DOWN,
-                        size=12,
-                    ),
-                    text=[f"EPS vs. Schätzung: {surprise:+.2f}%"],
-                    hovertemplate="%{x}<br>%{text}<extra></extra>",
-                )
-            )
-        if events:
-            a.table(
-                "Ereignisse",
-                pd.DataFrame(
-                    events, columns=["Datum", "Kurs EUR", "EPS-Abweichung (%)"]
-                ),
-            )
-        a.note += " EPS-Abweichung ist kein Gewinnwachstum; Marker am Berichtstag, nicht am Reaktionstag."
-    elif number == 4:
-        full = bundle["prices"][symbol]
-        frame = full.copy()
-        for n in (20, 50):
-            frame[f"SMA {n}"] = full.Close.rolling(n).mean()
-        frame = frame.tail(60)
-        fig = make_subplots(
-            rows=2,
-            cols=1,
-            shared_xaxes=True,
-            row_heights=[0.75, 0.25],
-            vertical_spacing=0.08,
-        )
-        fig.add_trace(
-            go.Candlestick(
-                x=frame.index,
-                open=frame.Open,
-                high=frame.High,
-                low=frame.Low,
-                close=frame.Close,
-                name="OHLC USD",
-                increasing=dict(line_color=UP, fillcolor=DARK["surface"]),
-                decreasing=dict(line_color=DOWN, fillcolor=DOWN),
-            ),
-            row=1,
-            col=1,
-        )
-        for i, n in enumerate((20, 50)):
-            fig.add_trace(
-                go.Scatter(
-                    x=frame.index,
-                    y=frame[f"SMA {n}"],
-                    name=f"SMA {n}",
-                    line_color=COLORS[i + 1],
-                ),
-                row=1,
-                col=1,
-            )
-        fig.add_trace(
-            go.Bar(
-                x=frame.index,
-                y=frame.Volume / 1e6,
-                name="Volumen (Mio.)",
-                marker_color=DARK["axis"],
-            ),
-            row=2,
-            col=1,
-        )
-        fig.update_layout(height=550, xaxis_rangeslider_visible=False)
-        fig.update_yaxes(title_text="USD", row=1, col=1)
-        fig.update_yaxes(title_text="Mio. Aktien", row=2, col=1)
-        a.panels.append(Panel("Letzte 60 Handelstage", frame, style_figure(fig)))
-        a.note = "Hohl: Schluss ≥ Eröffnung. Gefüllt: Schluss < Eröffnung. Nicht die Vortagsveränderung. SMA aus Vorgeschichte berechnet."
-    elif number == 11:
-        close = prices(bundle, (symbol, "SPY"), "USD", True).dropna()
-        rows = []
-        for stamp, row in (
-            bundle["earnings"]
-            .dropna(subset=["Reported EPS", "EPS Estimate"])
-            .iterrows()
-        ):
-            local = pd.Timestamp(stamp)
-            if local.tzinfo is not None:
-                local = local.tz_convert("America/New_York")
-            date = local.tz_localize(None).normalize()
-            p = close.index.searchsorted(date)
-            before = (local.hour, local.minute) < (9, 30)
-            base, after = (p - 1, p) if before else (p, p + 1)
-            if (
-                base < 0
-                or after >= len(close)
-                or close.index[p] != date
-                or row["EPS Estimate"] <= 0
-            ):
-                continue
-            ret = (close.iloc[after] / close.iloc[base] - 1) * 100
-            rows.append(
-                {
-                    "Datum": date,
-                    "EPS-Abweichung (%)": (
-                        row["Reported EPS"] / row["EPS Estimate"] - 1
-                    )
-                    * 100,
-                    f"{symbol} (%)": ret[symbol],
-                    f"{symbol} − SPY (pp)": ret[symbol] - ret.SPY,
-                }
-            )
-        data = pd.DataFrame(rows).set_index("Datum")
-        for col in [f"{symbol} (%)", f"{symbol} − SPY (pp)"]:
-            fig = go.Figure(
-                go.Scatter(
-                    x=data["EPS-Abweichung (%)"],
-                    y=data[col],
-                    mode="markers",
-                    text=data.index.strftime("%d.%m.%Y"),
-                    marker=dict(color=COLORS[1], size=9),
-                    hovertemplate="%{text}<br>EPS: %{x:+.2f}%<br>Reaktion: %{y:+.2f}<extra></extra>",
-                )
-            )
-            fig.update_layout(
-                height=350, xaxis_title="EPS über/unter Schätzung (%)", yaxis_title=col
-            )
-            a.panels.append(Panel(col, data, style_figure(fig)))
-        a.note = "Erste Sitzung nach Veröffentlichung; vor 09:30 New York zählt die Berichtssitzung. Bereinigte USD-Renditen; einfache SPY-Renditedifferenz, keine Prognose."
-    elif number == 19:
-        spot = bundle["prices"][symbol].Close.iloc[-1]
-        now = pd.Timestamp(bundle["retrieved_at"])
-        fig = go.Figure()
-        tables = []
-        for i, (expiry, raw) in enumerate(bundle["options"].items()):
-            valid = valid_calls(raw, spot, now).copy()
-            if valid.empty:
-                continue
-            valid["Verfall"] = expiry
-            tables.append(valid)
-            fig.add_trace(
-                go.Scatter(
-                    x=valid.strike / spot,
-                    y=valid.impliedVolatility * 100,
-                    mode="markers",
-                    name=expiry,
-                    marker=dict(color=COLORS[i], size=8),
-                    hovertemplate="Strike/Kurs: %{x:.2f}<br>IV: %{y:.2f}%<extra>%{fullData.name}</extra>",
-                )
-            )
-        if not tables:
-            raise AnalysisUnavailable(
-                "Keine Optionsquotes erfüllen die Qualitätsfilter."
-            )
-        fig.update_layout(
-            height=400, xaxis_title="Strike / letzter Kurs", yaxis_title="IV p. a. (%)"
-        )
-        a.panels.append(Panel("Gefilterte Calls", pd.concat(tables), style_figure(fig)))
-        a.note = "±20 % vom Spot; Bid > 0; Ask ≥ Bid; Spread ≤20 % der Mitte; OI ≥10; letzter Trade ≤3 Tage; IV 1–300 %. Einzelpunkte, keine geglättete Kurve. Trade-Alter garantiert keine aktuelle Quote."
-    elif number == 27:
-        cf = cash(bundle)
-        fcf = cf[CF[2]].iloc[-1]
-        cap, shares = bundle["info"]["marketCap"], bundle["info"]["sharesOutstanding"]
-        spot = bundle["prices"][symbol].Close.iloc[-1]
-        # A zero or negative FCF (investment phase) is valid input for the ramp model.
-        if not np.isfinite(fcf) or not all(
-            np.isfinite(x) and x > 0 for x in (cap, shares, spot)
-        ):
-            raise AnalysisUnavailable(
-                "Reverse DCF braucht einen endlichen FCF sowie positive, endliche Marktwerte."
-            )
-        if abs(cap / (shares * spot) - 1) > 0.05:
-            raise AnalysisUnavailable(
-                "Marktkapitalisierung, Aktienzahl und Kurs weichen um mehr als 5 % ab."
-            )
-        rates = np.array([0.08, 0.09, 0.10, 0.11, 0.12])
-        if fcf <= 0:
-            _build_target_fcf(a, cf, fcf, cap, rates)
-        else:
-            growths = np.array([0, 0.05, 0.10, 0.15, 0.20, 0.25])
-            values = np.array(
-                [[equity_value(fcf, g, r) / shares for g in growths] for r in rates]
-            )
-            diff = (values / spot - 1) * 100
-            limit = max(1, np.nanmax(abs(diff)))
-            fig = go.Figure(
-                go.Heatmap(
-                    x=growths * 100,
-                    y=rates * 100,
-                    z=diff,
-                    customdata=values,
-                    colorscale=VALUE_COLORS,
-                    zmin=-limit,
-                    zmax=limit,
-                    zmid=0,
-                    text=values,
-                    texttemplate="%{text:.0f}",
-                    textfont_color="white",
-                    hovertemplate="Wachstum %{x:.0f}% · Rendite %{y:.0f}%<br>Wert: %{customdata:.2f} USD<br>Abstand zum Kurs: %{z:+.1f}%<extra></extra>",
-                    colorbar=dict(title="Abstand %"),
-                )
-            )
-            fig.update_layout(
-                height=400,
-                xaxis_title="FCF-Wachstum p. a. (%)",
-                yaxis_title="Geforderte Eigenkapitalrendite (%)",
-            )
-            a.panels.append(
-                Panel(
-                    "Szenariowert USD je Aktie",
-                    pd.DataFrame(values, index=rates * 100, columns=growths * 100),
-                    style_figure(fig),
-                )
-            )
-            a.add(
-                "Im Preis impliziertes Wachstum",
-                pd.Series(
-                    [implied_growth(fcf, cap, r) * 100 for r in rates],
-                    index=rates * 100,
-                    name="FCF-Wachstum",
-                ),
-                "%",
-            )
-            a.note = f"FCF-Basis: GJ {cf.index[-1].year}. Zehn Jahre Wachstum, danach 2,5 %, konstante Aktienzahl. CFO−Capex als vereinfachter Eigenkapital-CF-Proxy, kein FCFF-Modell und keine Owner Earnings. Kein zusätzlicher Nettoschuldenabzug; getrennt von ‚Innerer Wert‘."
     elif number == 30:
         _build_trend_and_supports(a, bundle, quote_currency, months)
     elif number == 31:
