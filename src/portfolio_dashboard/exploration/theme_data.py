@@ -223,7 +223,10 @@ class ThemeData:
         data = _clean_frame(title, data)
         x_type, x = _encode_index(data.index)
         series = [
-            SeriesData(str(col), x, _encode_values(data.iloc[:, i]), color=(colors or {}).get(col))
+            SeriesData(
+                str(col), x, [_encode_number(v) for v in data.iloc[:, i].tolist()],
+                color=(colors or {}).get(col),
+            )
             for i, col in enumerate(data.columns)
         ]
         panel = PanelData(kind, title, unit, x_type, _text(data.index.name), series)
@@ -337,7 +340,7 @@ def render_theme(theme: ThemeData) -> Analysis:
 def slice_window(theme: ThemeData, months: int) -> ThemeData:
     """Cut date series, markers and date-labelled rows to the last ``months`` months.
 
-    The window ends at the latest date among series and table row labels.
+    The latest series or row date ends the window. A marker-only theme uses its last marker.
 
     :param theme: theme data computed for a longer window
     :param months: window in months
@@ -346,6 +349,8 @@ def slice_window(theme: ThemeData, months: int) -> ThemeData:
     dated = [panel for panel in theme.panels if panel.x_type == "date"]
     stamps = [stamp for panel in dated for item in panel.series for stamp in _dates(item.x)]
     stamps.extend(stamp for panel in dated for stamp in _dates(panel.labels))
+    if not any(pd.notna(stamp) for stamp in stamps):
+        stamps = _dates([item.x for panel in dated for item in panel.overlays if isinstance(item, Marker)])
     end = max((stamp for stamp in stamps if pd.notna(stamp)), default=None)
     if end is None:
         return replace(theme)
@@ -362,7 +367,7 @@ def slice_window(theme: ThemeData, months: int) -> ThemeData:
         overlays = [
             item
             for item in panel.overlays
-            if not isinstance(item, Marker) or _dates([item.x])[0] >= start
+            if not isinstance(item, Marker) or start <= _dates([item.x])[0] <= end
         ]
         keep = [stamp >= start for stamp in _dates(panel.labels)]
         panels.append(
@@ -533,7 +538,7 @@ def _chart(panel: PanelData):
             **main,
         )
     _layout(fig, panel.kind, panel.unit)
-    if panel.columns:
+    if panel.columns or not decoded:
         return fig, _table_frame(panel)
     data = pd.concat([pd.Series(y, index=x, name=name) for name, x, y in decoded], axis=1)
     data.index.name = panel.x_name
@@ -622,6 +627,19 @@ def _encode(value):
     return value
 
 
+def _encode_number(value):
+    """Encode one chart value; text or other provider data never reaches a series.
+
+    :param value: cell of a chart column
+    :return: JSON number, exact text for a ``Decimal``, or None for a gap
+    :raises ValueError: for a value that is not a number
+    """
+    encoded = _encode(value)
+    if encoded is None or isinstance(value, Decimal) or isinstance(encoded, (int, float)):
+        return encoded
+    raise ValueError(f"Expected a numeric chart value, got {type(value).__name__}.")
+
+
 def _encode_values(values: pd.Series | pd.Index) -> list:
     """Convert a column or index to JSON values.
 
@@ -637,7 +655,7 @@ def _encode_index(index: pd.Index) -> tuple[str, list]:
     :param index: pandas index
     :return: x type and JSON values
     """
-    if isinstance(index, pd.DatetimeIndex) or index.inferred_type == "date":
+    if isinstance(index, pd.DatetimeIndex) or index.inferred_type in ("date", "datetime"):
         kind = "date"
     elif pd.api.types.is_numeric_dtype(index):
         kind = "number"
@@ -656,6 +674,8 @@ def _column_type(values: pd.Series) -> str:
         return "date"
     if pd.api.types.is_numeric_dtype(values):
         return "number"
+    if pd.api.types.infer_dtype(values, skipna=True) in ("date", "datetime"):
+        return "date"
     present = values.dropna()
     if len(present) and all(isinstance(value, Decimal) for value in present):
         return "decimal"
@@ -687,7 +707,11 @@ def _numbers(values: list) -> np.ndarray:
     :param values: JSON numbers or None
     :return: numeric array
     """
-    return pd.to_numeric(pd.Series(values, dtype=object)).to_numpy()
+    # Exact amounts are stored as decimal text. An integer alongside a gap
+    # also needs an object array to avoid rounding through float64.
+    dtype = object if None in values and any(isinstance(v, int) for v in values) else None
+    numbers = [Decimal(v) if isinstance(v, str) else v for v in values]
+    return np.array([np.nan if v is None else v for v in numbers], dtype=dtype)
 
 
 def _date_index(values: list) -> pd.Index:

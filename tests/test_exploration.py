@@ -1234,3 +1234,12 @@ def test_card_keeps_resource_status_when_stored_theme_is_incomplete():
     assert not app.exception
     assert [warning.value for warning in app.warning] == [GENERIC_FAILURE]
     assert [expander.label for expander in app.expander] == ["Datenstatus"]
+
+
+@pytest.mark.parametrize("target", ["unbekannt", "inf"])
+def test_malformed_price_target_stores_unavailable_status(bundle, target):
+    """An unusable provider value marks the snapshot before any app tries to draw it."""
+    bundle["targets"]["mean"] = target
+    stored = ThemeData.from_json(compute_theme(15, bundle).to_json())
+    assert (stored.status, stored.reason, stored.panels) == ("unavailable", GENERIC_FAILURE, [])
+

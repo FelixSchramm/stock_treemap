@@ -399,3 +399,59 @@ def test_codec_encodes_direct_overlay_and_accepts_defaults_for_empty_collections
     assert raw["panels"][0]["overlays"][0]["y"] == "10.5000"
     del raw["panels"][1]["series"], raw["panels"][1]["overlays"]
     assert ThemeData.from_json(json.dumps(raw)).panels[1] == PanelData("table", "Liste")
+
+
+@pytest.mark.parametrize("kind", ["chart", "table"])
+def test_nullable_integer_keeps_every_digit_in_details(kind):
+    """Missing counts must not force adjacent integers through float64."""
+    count = 2**53 + 1
+    frame = pd.DataFrame({"Anzahl": pd.array([count, None], dtype="Int64")})
+    theme = ThemeData(1, "Thema")
+    if kind == "chart":
+        theme.add("Anzahl", frame)
+    else:
+        theme.table("Anzahl", frame)
+    panel = render_theme(_round_trip(theme)).panels[0]
+    assert int(panel.data.iloc[0, 0]) == count
+    assert pd.isna(panel.data.iloc[1, 0])
+
+
+def test_exact_chart_amount_keeps_precision_in_details():
+    """Chart details and CSV export retain the stored decimal scale."""
+    amount = Decimal("1234567890.010000000001")
+    theme = ThemeData(1, "Thema")
+    theme.add("Betrag", pd.Series([amount, None], name="EUR"))
+    assert str(render_theme(_round_trip(theme)).panels[0].data.iloc[0, 0]) == str(amount)
+
+
+def test_marker_only_panel_renders_without_detail_series():
+    """An overlay can be the only trace in a panel."""
+    panel = PanelData("scatter", "Meldung", overlays=[Marker(DAYS[0], 5, "Ereignis")])
+    drawn = render_theme(_round_trip(ThemeData(1, "Thema", panels=[panel]))).panels[0]
+    assert drawn.data.empty
+    assert list(drawn.figure.data[0].y) == [5]
+
+
+def test_slice_excludes_markers_after_the_last_data_point():
+    """Markers outside either end of the visible window are omitted."""
+    panel = PanelData("line", "Kurs", series=[SeriesData("Kurs", DAYS, [1, 2, 3])],
+                      overlays=[Marker("2026-01-07", 5)])
+    assert slice_window(ThemeData(1, "Thema", panels=[panel]), 6).panels[0].overlays == []
+
+
+def test_mixed_offset_object_dates_keep_date_semantics():
+    """A frame assembled from offset-bearing timestamps still has dated rows."""
+    dates = [pd.Timestamp("2025-03-29T10:00:00+01:00"), pd.Timestamp("2025-09-30T10:00:00+02:00")]
+    theme = ThemeData(1, "Thema")
+    theme.table("Meldungen", pd.DataFrame({"Datum": dates}, index=dates))
+    stored = _round_trip(theme)
+    panel = slice_window(stored, 6).panels[0]
+    assert panel.labels == [dates[-1].isoformat()]
+    assert render_theme(stored).panels[0].data["Datum"].tolist() == dates
+
+
+def test_marker_only_window_ends_at_last_marker():
+    """When markers supply the only dates, slice relative to the latest marker."""
+    old, new = Marker("2024-01-02", 1), Marker("2026-01-02", 2)
+    theme = ThemeData(1, "Thema", panels=[PanelData("scatter", "Meldungen", overlays=[old, new])])
+    assert slice_window(theme, 6).panels[0].overlays == [new]

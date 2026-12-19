@@ -334,8 +334,9 @@ Panel hat `kind`, `title`, `unit`, `x_type` (`date`, `category` oder `number`),
 `pane` (0 = Hauptbereich, 1 = unterer Bereich, etwa für Volumen) und optional `color`.
 
 **JSON.** Datumswerte stehen als ISO-Text (`2026-10-30`, mit Uhrzeit nur wenn nötig),
-Zahlen als JSON-Zahlen und Lücken als `null`. Exakte Werte (`Decimal`) stehen als Text
-mit dem Spaltentyp `decimal`. NaN und Unendlich werden nie geschrieben.
+Zahlen als JSON-Zahlen und Lücken als `null`. Exakte Werte (`Decimal`) stehen als Text,
+in Tabellen mit dem Spaltentyp `decimal`. Andere Texte in einer Reihe machen das Thema
+`unavailable`. NaN und Unendlich werden nie geschrieben.
 
 **Farben** sind CI-Namen, nie Hex-Werte: `categorical:<i>` (Platz in der Palette),
 `up`, `down` und `neutral`. Ohne `color` gilt `categorical:<Position der Reihe im
@@ -430,7 +431,8 @@ gespeicherte Reihen zuschneidet. `values` heißt, dass er Werte oder Texte ände
 
 `slice_window(theme, months)` schneidet Reihen, Marker und datierte Tabellenzeilen
 auf die letzten `months` Monate. Das Fenster endet am jüngsten Datum der Reihen und
-datierten Zeilenbeschriftungen. Ein gespeichertes Ergebnis für 60 Monate
+datierten Zeilenbeschriftungen. Liefern nur Marker ein Datum, endet das Fenster am
+jüngsten Marker. Ein gespeichertes Ergebnis für 60 Monate
 genügt so auch für 6, 12 und 36 Monate.
 
 `tests/theme_figures.json` hält fest, was `build(...)` vor der Umstellung gezeichnet
