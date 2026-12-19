@@ -429,8 +429,8 @@ gespeicherte Reihen zuschneidet. `values` heißt, dass er Werte oder Texte ände
 `comparison` kennzeichnet die Vergleichsthemen 5, 6, 7, 8 und 13 (#209).
 
 `slice_window(theme, months)` schneidet Reihen, Marker und datierte Tabellenzeilen
-auf die letzten `months` Monate. Das Fenster endet am spätesten Datum aller Reihen,
-wie bei der Berechnung für diesen Zeitraum. Ein gespeichertes Ergebnis für 60 Monate
+auf die letzten `months` Monate. Das Fenster endet am jüngsten Datum der Reihen und
+datierten Zeilenbeschriftungen. Ein gespeichertes Ergebnis für 60 Monate
 genügt so auch für 6, 12 und 36 Monate.
 
 `tests/theme_figures.json` hält fest, was `build(...)` vor der Umstellung gezeichnet

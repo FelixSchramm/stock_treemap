@@ -34,19 +34,10 @@ from portfolio_dashboard.treemap import _MARKET_FAILURE_LABELS, _TECH_REASON_LAB
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from .calculations import dividend_yield
-from .charts import TITLES, AnalysisUnavailable, build
+from .charts import DATA_ERRORS, GENERIC_FAILURE, TITLES, AnalysisUnavailable, build
 from .data import currency_code, dates
 
 NA = "n. v."
-DATA_ERRORS = (
-    AnalysisUnavailable,
-    KeyError,
-    ValueError,
-    IndexError,
-    TypeError,
-    AttributeError,
-    ZeroDivisionError,
-)
 # Statement series have at most a few dozen points; daily prices have hundreds.
 PERIODIC_MAX_POINTS = 40
 # Main series would show only one side (insider purchases without sales).
@@ -119,7 +110,7 @@ def _periodic(bundle, topic, panel, column, label, unit, help_text, missing):
     try:
         raw = build(topic, bundle).panels[panel].data[column]
     except DATA_ERRORS as exc:
-        reason = str(exc) if isinstance(exc, AnalysisUnavailable) else NA
+        reason = str(exc) if isinstance(exc, AnalysisUnavailable) and str(exc) != GENERIC_FAILURE else NA
         return KeyFigure(label, help=f"{help_text} {reason}")
     raw = raw.replace([np.inf, -np.inf], np.nan)
     if raw.empty:

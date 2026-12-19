@@ -20,6 +20,7 @@ from portfolio_dashboard.exploration.calculations import (
 from portfolio_dashboard.exploration.charts import (
     DATA_THEMES,
     FILINGS_AREA,
+    GENERIC_FAILURE,
     SEC_EVENTS_TOPIC,
     SIGNAL_AREA,
     TAB_GROUPS,
@@ -1202,3 +1203,31 @@ def test_theme_controls_cover_every_topic():
 def test_topics_with_own_figures_have_no_theme_data_yet(bundle):
     with pytest.raises(ValueError, match="no ThemeData form"):
         compute_theme(2, bundle)
+
+
+def test_missing_resource_discards_partial_panels_and_stores_the_ui_reason(bundle):
+    """An incomplete snapshot keeps the user-facing failure without provider details."""
+    del bundle["eps_trend"]  # several panels of theme 25 have already been calculated
+    stored = ThemeData.from_json(compute_theme(25, bundle).to_json())
+    assert (stored.status, stored.reason, stored.panels) == ("unavailable", GENERIC_FAILURE, [])
+    with pytest.raises(AnalysisUnavailable) as raised:
+        render_theme(stored)
+    assert str(raised.value) == GENERIC_FAILURE
+
+
+def test_card_keeps_resource_status_when_stored_theme_is_incomplete():
+    """A failed converted theme still exposes the resource status in the UI."""
+    def card():
+        """Render a synthetic incomplete card."""
+        from portfolio_dashboard.exploration.demo import demo_bundle
+        from portfolio_dashboard.exploration.view import _render_card
+
+        bundle = demo_bundle()
+        del bundle["targets"]
+        bundle["errors"] = {"targets": "Anbieterressource nicht verfügbar."}
+        _render_card(15, bundle, True)
+
+    app = AppTest.from_function(card, default_timeout=30).run()
+    assert not app.exception
+    assert [warning.value for warning in app.warning] == [GENERIC_FAILURE]
+    assert [expander.label for expander in app.expander] == ["Datenstatus"]

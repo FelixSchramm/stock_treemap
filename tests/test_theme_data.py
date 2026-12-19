@@ -1,8 +1,10 @@
 """Stored theme data: JSON round trip, drawing hints and the renderer's import boundary."""
 
 import ast
+import json
 import subprocess
 import sys
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -54,11 +56,13 @@ def _render_violations(source):
         else:
             parts = set()
         found += [f"line {node.lineno}: imports {part}" for part in sorted(parts & FORBIDDEN_IMPORTS)]
+        if isinstance(node, ast.Attribute) and node.attr == "number":
+            found.append(f"line {node.lineno}: reads the theme number")
         if isinstance(node, (ast.Compare, ast.Match)):
             names = {
-                item.attr if isinstance(item, ast.Attribute) else item.id
+                item.id
                 for item in ast.walk(node)
-                if isinstance(item, (ast.Attribute, ast.Name))
+                if isinstance(item, ast.Name)
             }
             if "number" in names:
                 found.append(f"line {node.lineno}: compares the theme number")
@@ -97,7 +101,7 @@ def test_static_check_catches_number_branches_and_calculation_imports():
     assert sorted(_render_violations(source)) == [
         "line 1: imports calculations",
         "line 2: imports dcf",
-        "line 4: compares the theme number",
+        "line 4: reads the theme number",
         "line 6: compares the theme number",
     ]
 
@@ -259,8 +263,6 @@ def test_lower_pane_and_secondary_axis_get_their_own_axes():
     "panel, message",
     [
         (PanelData("candle", "Kerzen"), "panel kind"),
-        (PanelData("line", "Kurs", series=[SeriesData("Kurs", DAYS, [1, 2, 3], axis="y3")]), "axis"),
-        (PanelData("line", "Kurs", series=[SeriesData("Kurs", DAYS, [1, 2, 3], color="#3A8A47")]), "colour token"),
         (PanelData("line", "Kurs", series=[SeriesData("Kurs", DAYS, [1, 2, 3])], overlays=[Band("a", "b")]), "Band series"),
         (PanelData("line", "Kurs", "", "time", series=[SeriesData("Kurs", DAYS, [1, 2, 3])]), "x type"),
         (PanelData("table", "Liste", labels=["a"], columns=["c"], column_types=["money"], rows=[[1]]), "column type"),
@@ -299,3 +301,89 @@ def test_slice_window_cuts_series_markers_and_dated_rows_only():
     assert cut.panels[2] == labels and cut.note == "Hinweis"
     assert theme.to_json() == stored
     assert slice_window(ThemeData(2, "Thema", panels=[labels]), 6).panels == [labels]
+
+
+@pytest.mark.parametrize(
+    "hint, value", [("axis", "y3"), ("pane", -1), ("pane", 2), ("color", "#123456")]
+)
+def test_invalid_series_hint_is_rejected_by_codec(hint, value):
+    """Malformed hints cannot enter a theme through the JSON reader."""
+    theme = ThemeData(1, "Thema")
+    theme.add("Kurs", pd.Series([1]))
+    raw = json.loads(theme.to_json())
+    raw["panels"][0]["series"][0][hint] = value
+    with pytest.raises(ValueError):
+        ThemeData.from_json(json.dumps(raw))
+
+
+def test_series_rejects_unpaired_coordinates():
+    """Every stored point has both coordinates, including gaps."""
+    with pytest.raises(ValueError, match="same length"):
+        SeriesData("Kurs", DAYS, [10])
+
+
+@pytest.mark.parametrize("overlay", [Zone, Marker])
+def test_overlay_rejects_raw_colour(overlay):
+    """A colour override is always a library-neutral token."""
+    with pytest.raises(ValueError, match="colour token"):
+        overlay(1, 2, color="#123456")
+
+
+def test_slice_window_of_table_only_theme_uses_dated_row_labels():
+    """Use the latest table date when a theme contains no chart."""
+    theme = ThemeData(2, "Ereignisse")
+    theme.table("Liste", pd.DataFrame(
+        {"Wert": [1, 2, 3]},
+        index=[date(2024, 2, 28), date(2024, 2, 29), date(2024, 8, 31)],
+    ))
+    panel, = slice_window(_round_trip(theme), 6).panels
+    assert panel.labels == ["2024-02-29", "2024-08-31"]
+    assert panel.rows == [[2], [3]]
+
+
+def test_mixed_utc_offsets_keep_local_times_in_series_tables_and_windows():
+    """The ISO codec retains offsets and slices by the local calendar."""
+    # March 30 is the inclusive six-month cutoff, before the offset changes that day.
+    dates = pd.to_datetime(["2025-03-29", "2025-03-30", "2025-09-30"]).tz_localize("Europe/Berlin")
+    theme = ThemeData(1, "Thema")
+    theme.add("Kurs", pd.Series([1, 2, 3], index=dates))
+    theme.table("Meldungen", pd.DataFrame({"Datum": dates}, index=dates))
+    stored = _round_trip(theme)
+    panels = render_theme(stored).panels
+    assert [stamp.isoformat() for stamp in panels[0].data.index] == [d.isoformat() for d in dates]
+    assert [stamp.isoformat() for stamp in panels[1].data["Datum"]] == [d.isoformat() for d in dates]
+    cut = slice_window(stored, 6)
+    assert cut.panels[0].series[0].y == [2, 3]
+    assert cut.panels[1].labels == [d.isoformat() for d in dates[1:]]
+
+
+def test_band_respects_secondary_axis_and_gaps_in_either_boundary():
+    """Never fill across a missing boundary or between different axes."""
+    panel = PanelData(
+        "line", "Korridor", x_type="number",
+        series=[
+            SeriesData("Tief", [1, 2, 3, 4], [1, None, 2, 3], axis="y2"),
+            SeriesData("Hoch", [1, 2, 3, 4], [3, 5, 6, 8], axis="y2"),
+        ],
+        overlays=[Band("Tief", "Hoch")],
+    )
+    theme = ThemeData(1, "Thema", panels=[panel])
+    band = render_theme(theme).panels[0].figure.data[-1]
+    assert band.yaxis == "y2"
+    assert list(band.x) == [1, 1, None, 3, 4, 4, 3]
+    assert list(band.y) == [3, 1, None, 6, 8, 3, 2]
+    panel.series[0].axis = "y"
+    with pytest.raises(ValueError, match="share an axis"):
+        render_theme(theme)
+
+
+def test_codec_encodes_direct_overlay_and_accepts_defaults_for_empty_collections():
+    """Direct drawing hints use the same ISO date and exact decimal encoding as tables."""
+    day = date(2026, 1, 2)
+    panel = PanelData("line", "Kurs", overlays=[Marker(day, Decimal("10.5000"))])
+    theme = ThemeData(1, "Thema", panels=[panel, PanelData("table", "Liste")])
+    raw = json.loads(theme.to_json())
+    assert raw["panels"][0]["overlays"][0]["x"] == "2026-01-02"
+    assert raw["panels"][0]["overlays"][0]["y"] == "10.5000"
+    del raw["panels"][1]["series"], raw["panels"][1]["overlays"]
+    assert ThemeData.from_json(json.dumps(raw)).panels[1] == PanelData("table", "Liste")

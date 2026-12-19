@@ -99,6 +99,17 @@ class SeriesData:
     pane: int = 0
     color: str | None = None
 
+    def __post_init__(self):
+        """Keep invalid series hints out of stored themes."""
+        if len(self.x) != len(self.y):
+            raise ValueError("Series x and y must have the same length.")
+        if self.axis not in ("y", "y2"):
+            raise ValueError("Series axis must be 'y' or 'y2'.")
+        if type(self.pane) is not int or self.pane not in (0, 1):
+            raise ValueError("Series pane must be 0 or 1.")
+        if self.color is not None:
+            token_color(self.color)
+
 
 @dataclass
 class HLine:
@@ -119,6 +130,11 @@ class Zone:
     color: str | None = None
     kind: str = field(default="zone", init=False)
 
+    def __post_init__(self):
+        """Check the optional CI colour token."""
+        if self.color is not None:
+            token_color(self.color)
+
 
 @dataclass
 class Band:
@@ -138,6 +154,11 @@ class Marker:
     label: str = ""
     color: str | None = None
     kind: str = field(default="marker", init=False)
+
+    def __post_init__(self):
+        """Check the optional CI colour token."""
+        if self.color is not None:
+            token_color(self.color)
 
 
 OVERLAYS = {"hline": HLine, "zone": Zone, "band": Band, "marker": Marker}
@@ -225,7 +246,7 @@ class ThemeData:
 
         :return: JSON text
         """
-        return json.dumps(asdict(self), ensure_ascii=False, allow_nan=False)
+        return json.dumps(asdict(self), default=_encode, ensure_ascii=False, allow_nan=False)
 
     @classmethod
     def from_json(cls, text: str) -> "ThemeData":
@@ -237,8 +258,8 @@ class ThemeData:
         raw = json.loads(text)
         panels = []
         for panel in raw.pop("panels"):
-            series = [SeriesData(**item) for item in panel.pop("series")]
-            overlays = [_overlay(item) for item in panel.pop("overlays")]
+            series = [SeriesData(**item) for item in panel.pop("series", [])]
+            overlays = [_overlay(item) for item in panel.pop("overlays", [])]
             panels.append(PanelData(**panel, series=series, overlays=overlays))
         return cls(**raw, panels=panels)
 
@@ -316,8 +337,7 @@ def render_theme(theme: ThemeData) -> Analysis:
 def slice_window(theme: ThemeData, months: int) -> ThemeData:
     """Cut date series, markers and date-labelled rows to the last ``months`` months.
 
-    The window ends at the latest date of all series, as when the theme is
-    computed for that window.
+    The window ends at the latest date among series and table row labels.
 
     :param theme: theme data computed for a longer window
     :param months: window in months
@@ -325,9 +345,11 @@ def slice_window(theme: ThemeData, months: int) -> ThemeData:
     """
     dated = [panel for panel in theme.panels if panel.x_type == "date"]
     stamps = [stamp for panel in dated for item in panel.series for stamp in _dates(item.x)]
-    if not stamps:
+    stamps.extend(stamp for panel in dated for stamp in _dates(panel.labels))
+    end = max((stamp for stamp in stamps if pd.notna(stamp)), default=None)
+    if end is None:
         return replace(theme)
-    start = max(stamps) - pd.DateOffset(months=months)
+    start = end - pd.DateOffset(months=months)
     panels = []
     for panel in theme.panels:
         if panel.x_type != "date":
@@ -361,7 +383,8 @@ def _dates(values: list) -> list[pd.Timestamp]:
     :param values: ISO texts
     :return: timestamps
     """
-    return list(pd.to_datetime(values, format="ISO8601"))
+    # Calendar windows follow the displayed local dates, including across DST.
+    return [pd.Timestamp(stamp).tz_localize(None) for stamp in values]
 
 
 def _kept(values: list, keep: list[bool]) -> list:
@@ -441,8 +464,6 @@ def _chart(panel: PanelData):
     """
     if panel.kind not in CHART_KINDS:
         raise ValueError(f"Unknown panel kind: {panel.kind!r}")
-    if any(item.axis not in ("y", "y2") for item in panel.series):
-        raise ValueError("Series axis must be 'y' or 'y2'.")
     panes = 1 + max((item.pane for item in panel.series), default=0)
     secondary = any(item.axis == "y2" for item in panel.series)
     split = panes > 1 or secondary
@@ -490,7 +511,7 @@ def _chart(panel: PanelData):
                 **main,
             )
         elif overlay.kind == "band":
-            fig.add_trace(_band(panel, overlay, decoded), **main)
+            fig.add_trace(_band(panel, overlay, fig))
         elif overlay.kind == "marker":
             markers.setdefault((overlay.label, overlay.color), []).append(overlay)
         else:
@@ -519,24 +540,37 @@ def _chart(panel: PanelData):
     return fig, data
 
 
-def _band(panel: PanelData, band: Band, decoded: list) -> go.Scatter:
-    """Fill the area between two series of the panel, skipping gaps.
+def _band(panel: PanelData, band: Band, fig: go.Figure) -> go.Scatter:
+    """Fill the area bounded by two series on their shared axes.
 
     :param panel: chart panel
-    :param band: band overlay
-    :param decoded: name, x and y of each series in panel order
-    :return: closed, filled outline without hover
+    :param band: names of the lower and upper series
+    :param fig: figure with the panel's series in order
+    :return: filled outline with a break at each gap
     """
-    names = [name for name, _, _ in decoded]
+    names = [item.name for item in panel.series]
     if band.lower not in names or band.upper not in names:
         raise ValueError(f"Band series missing: {band.lower!r}, {band.upper!r}")
     position = names.index(band.upper)
-    _, upper_x, upper_y = decoded[position]
-    _, lower_x, lower_y = decoded[names.index(band.lower)]
-    upper, lower = ~np.isnan(upper_y.astype(float)), ~np.isnan(lower_y.astype(float))
+    upper = fig.data[position]
+    lower = fig.data[names.index(band.lower)]
+    if (upper.xaxis, upper.yaxis) != (lower.xaxis, lower.yaxis):
+        raise ValueError("Band series must share an axis and pane.")
+    bounds = pd.DataFrame({
+        "upper": pd.Series(upper.y, index=upper.x),
+        "lower": pd.Series(lower.y, index=lower.x),
+    })
+    # Each missing boundary point ends one polygon and starts a new one.
+    segment = bounds.isna().any(axis=1).cumsum()
+    x, y = [], []
+    for _, run in bounds.dropna().groupby(segment, sort=False):
+        if x:
+            x.append(None)
+            y.append(None)
+        x.extend([*run.index, *run.index[::-1]])
+        y.extend([*run.upper, *run.lower[::-1]])
     return go.Scatter(
-        x=[*upper_x[upper], *lower_x[lower][::-1]],
-        y=[*upper_y[upper], *lower_y[lower][::-1]],
+        x=x, y=y, xaxis=upper.xaxis, yaxis=upper.yaxis,
         fill="toself",
         fillcolor=token_color(panel.series[position].color or f"categorical:{position}"),
         opacity=0.15,
@@ -576,7 +610,7 @@ def _encode(value):
     if value is None or isinstance(value, str):
         return value
     if isinstance(value, Decimal):
-        return None if value.is_nan() else str(value)
+        return str(value) if value.is_finite() else None
     if pd.api.types.is_scalar(value) and pd.isna(value):
         return None
     if isinstance(value, (datetime, date, np.datetime64)):
@@ -603,7 +637,7 @@ def _encode_index(index: pd.Index) -> tuple[str, list]:
     :param index: pandas index
     :return: x type and JSON values
     """
-    if isinstance(index, pd.DatetimeIndex):
+    if isinstance(index, pd.DatetimeIndex) or index.inferred_type == "date":
         kind = "date"
     elif pd.api.types.is_numeric_dtype(index):
         kind = "number"
@@ -656,6 +690,15 @@ def _numbers(values: list) -> np.ndarray:
     return pd.to_numeric(pd.Series(values, dtype=object)).to_numpy()
 
 
+def _date_index(values: list) -> pd.Index:
+    """Decode ISO dates while preserving local times on both sides of a DST change.
+
+    :param values: ISO dates or timestamps, optionally with UTC offsets
+    :return: datetime index, or an object index for mixed offsets
+    """
+    return pd.Index([pd.Timestamp(value) for value in values]) if values else pd.DatetimeIndex([])
+
+
 def _decode_x(values: list, x_type: str) -> pd.Index:
     """Read stored x values or row labels.
 
@@ -664,7 +707,7 @@ def _decode_x(values: list, x_type: str) -> pd.Index:
     :return: pandas index
     """
     if x_type == "date":
-        return pd.DatetimeIndex(pd.to_datetime(values, format="ISO8601"))
+        return _date_index(values)
     if x_type == "number":
         return pd.Index(_numbers(values))
     if x_type == "category":
@@ -682,7 +725,7 @@ def _decode_column(values: list, kind: str) -> pd.Series:
     if kind == "number":
         return pd.Series(_numbers(values))
     if kind == "date":
-        return pd.Series(pd.to_datetime(pd.Series(values, dtype=object), format="ISO8601"))
+        return pd.Series(_date_index(values))
     if kind == "decimal":
         return pd.Series([None if value is None else Decimal(value) for value in values], dtype=object)
     if kind == "text":

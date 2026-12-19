@@ -75,6 +75,19 @@ from .theme_data import (
     render_theme,
 )
 
+DATA_ERRORS = (
+    KeyError,
+    ValueError,
+    IndexError,
+    TypeError,
+    AttributeError,
+    ZeroDivisionError,
+)
+GENERIC_FAILURE = (
+    "n. v. – Yahoo liefert für diese Analyse keine ausreichenden oder zueinander "
+    "passenden Daten. Fehlende Zahlen werden nicht ersetzt."
+)
+
 TECHNIK_AREA = "Technik"
 FUNDAMENTAL_AREA = "Fundamental"
 SENTIMENT_AREA = "Sentiment"
@@ -1034,6 +1047,8 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
         _compute(theme, number, bundle, months)
     except AnalysisUnavailable as exc:
         return ThemeData(number, TITLES[number], status="unavailable", reason=str(exc))
+    except DATA_ERRORS:
+        return ThemeData(number, TITLES[number], status="unavailable", reason=GENERIC_FAILURE)
     if money:
         theme.note = theme.note.replace("USD", money)
         for panel in theme.panels:
