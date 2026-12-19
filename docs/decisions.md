@@ -41,3 +41,4 @@
 - #154 – `reconciliation` nimmt `SourceMismatch` und `RestatementHint`; `None` heißt, dass kein Abgleich lief. Der Reverse DCF folgt Thema 27 und verlangt gleiche Währung für Cashflow und Börsenwert.
 - #154 – Der Zahlenabgleich rechnet relativ zum zitierten Fakt und ignoriert Vorzeichen. Mehrdeutige Tausender zählen in beiden Lesarten. Zusätzlich zum Issue gelten Steuerquote in [0, 1), D&A und Capex ≥ 0 sowie Umsatzwachstum > −1 (DCF-Eingabevertrag). Die Begründung darf eigene Treiberwerte wiederholen.
 - #154 – Ein per Bindestrich angehängtes Skalen- oder Prozentwort bleibt ein Betrag und wird geprüft („40-Milliarden-Programm“); andere Bindestrich-Wörter (`10-K`, „52-Wochen-Hoch“) gelten als Name.
+- #192 – Ein Abrufversuch ist durch Schlüssel, Datensatzname und UTC-Zeitpunkt bestimmt. Der Aufrufer fasst Datenstand und Abrufprotokoll in einer SQLite-Transaktion zusammen.
