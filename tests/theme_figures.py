@@ -174,12 +174,15 @@ def same(expected, actual, path="$"):
 
 
 def write():
-    """Freeze the current ``build`` output of every case into the fixture file.
+    """Freeze the current ``build`` output for cases without a pre-conversion reference.
 
     :return: None
     """
-    frozen = {}
+    frozen = json.loads(PATH.read_text()) if PATH.exists() else {}
     for symbol, number, months in cases():
+        name = key(symbol, number, months)
+        if name in frozen:
+            continue
         bundle = company_bundle(symbol)
         results = [
             outcome(lambda c=currency, t=total: build(number, bundle, c, t, months))
@@ -187,7 +190,7 @@ def write():
         ]
         for other in results[1:]:
             same(results[0], other)
-        frozen[key(symbol, number, months)] = results[0]
+        frozen[name] = results[0]
     lines = [
         f"{json.dumps(name)}: {json.dumps(frozen[name], ensure_ascii=False, sort_keys=True)}"
         for name in sorted(frozen)

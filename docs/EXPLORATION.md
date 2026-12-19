@@ -439,7 +439,7 @@ genügt so auch für 6, 12 und 36 Monate.
 hat: Spuren, Achsentitel, Linien, Tabellen und Hinweis für drei Demo-Unternehmen. Vor
 dem Umstellen eines weiteren Themas wird es in `tests/theme_figures.py` unter
 `CONVERTED` ergänzt. Danach läuft `uv run --locked python tests/theme_figures.py` auf
-dem noch unveränderten Code.
+dem noch unveränderten Code. Der Befehl ergänzt nur fehlende Referenzfälle.
 
 ## Prüfung und Grenzen
 

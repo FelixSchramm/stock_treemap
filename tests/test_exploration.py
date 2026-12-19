@@ -1243,3 +1243,15 @@ def test_malformed_price_target_stores_unavailable_status(bundle, target):
     stored = ThemeData.from_json(compute_theme(15, bundle).to_json())
     assert (stored.status, stored.reason, stored.panels) == ("unavailable", GENERIC_FAILURE, [])
 
+
+def test_freezing_new_topics_preserves_the_preconversion_reference(tmp_path, monkeypatch):
+    """Adding a topic cannot replace an existing reference with a converted figure."""
+    path = tmp_path / "figures.json"
+    frozen = {"MSFT|28|12": {"unavailable": "Früherer Hinweis"}}
+    path.write_text(json.dumps(frozen))
+    monkeypatch.setattr(theme_figures, "PATH", path)
+    monkeypatch.setattr(theme_figures, "cases", lambda: [("MSFT", 28, 12), ("SAP.DE", 28, 12)])
+    theme_figures.write()
+    result = json.loads(path.read_text())
+    assert result["MSFT|28|12"] == frozen["MSFT|28|12"]
+    assert result["SAP.DE|28|12"] == FROZEN_FIGURES["SAP.DE|28|12"]
