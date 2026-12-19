@@ -46,3 +46,5 @@
 - #193 – Bei einem gemeinsamen Yahoo-Schlüssel hat die Depot-Zuordnung Vorrang, gefolgt von Watchlist und Standardauswahl. Ein Watchlist-Eintrag erhält seine Firmenregistrierung mit bestätigtem Anbieterkurs.
 - #195 – Das Zeitfenster gespeicherter Themen endet am jüngsten lokalen Datum der Reihen und datierten Tabellenzeilen, ohne solche Daten am jüngsten Marker. So lassen sich auch reine Tabellen zuschneiden.
 - #195 – Eine Reihe in `ThemeData` enthält nur Zahlen, Lücken oder exakte `Decimal`-Texte. Andere Anbieterwerte speichern das Thema als `unavailable`, nicht als `ok` mit Fehler erst beim Zeichnen.
+- #216 – `THEME_CONTROLS[2]` steht auf `values`, weil die Tabelle „Ereignisse“ zeilennummeriert (`0..n-1`) ist und die Ereignisgrenzen vom ersten Handelstag im Fenster abhängen.
+- #216 – Thema 6 behält für die eingefrorenen Referenzen vorerst den bestehenden Quirk, dass `money` in `note` „USD“ ersetzt; #209 ersetzt dies durch die Vergleichsüberlagerung.
