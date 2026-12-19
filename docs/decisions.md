@@ -48,3 +48,5 @@
 - #195 – Eine Reihe in `ThemeData` enthält nur Zahlen, Lücken oder exakte `Decimal`-Texte. Andere Anbieterwerte speichern das Thema als `unavailable`, nicht als `ok` mit Fehler erst beim Zeichnen.
 - #216 – `THEME_CONTROLS[2]` steht auf `values`, weil die Tabelle „Ereignisse“ zeilennummeriert (`0..n-1`) ist und die Ereignisgrenzen vom ersten Handelstag im Fenster abhängen.
 - #216 – Thema 6 behält für die eingefrorenen Referenzen vorerst den bestehenden Quirk, dass `money` in `note` „USD“ ersetzt; #209 ersetzt dies durch die Vergleichsüberlagerung.
+- #216 – PR #270 stellt acht Themen auf `ThemeData` um. `slice_window` schneidet die Punkttexte mit, und gestapelte Balken behalten ihren Darstellungsmodus bei beschrifteter X-Achse.
+- #217 – Die Bollinger-Bänder behalten ihre beiden Grenzlinien mit `Band(fill=False)`. Das Volumenprofil speichert POC und Value Area als Zeichenhinweise auf der gemeinsamen Preisachse.
