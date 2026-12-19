@@ -184,3 +184,13 @@ def test_invalid_attempts_and_retention(db):
     with pytest.raises(ValueError, match="retention"):
         store.prune_fetches(db, -1)
     assert store.prune_fetches(db) == 0
+
+
+def test_reader_can_open_during_write(tmp_path):
+    """Opening a current WAL store reads the last commit during a pending write."""
+    path = tmp_path / "master.db"
+    alert = store.Alert("demo", DAY)
+    with closing(store.open_store(path)) as writer, writer:
+        store.upsert_alert(writer, alert)
+        with closing(store.open_store(path)) as reader:
+            assert store.get_alert(reader, alert.kind, DAY) is None

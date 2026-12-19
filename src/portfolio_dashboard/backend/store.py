@@ -134,14 +134,15 @@ def open_store(path: str | Path) -> sqlite3.Connection:
     db = sqlite3.connect(path)
     try:
         db.execute("PRAGMA journal_mode=WAL")
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if not 0 <= version <= len(_MIGRATIONS):
-                raise ValueError(f"Unsupported master database version {version}")
-            for target, migrate in enumerate(_MIGRATIONS[version:], start=version + 1):
-                migrate(db)
-                db.execute(f"PRAGMA user_version={target}")
+        if db.execute("PRAGMA user_version").fetchone()[0] != len(_MIGRATIONS):
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                if not 0 <= version <= len(_MIGRATIONS):
+                    raise ValueError(f"Unsupported master database version {version}")
+                for target, migrate in enumerate(_MIGRATIONS[version:], start=version + 1):
+                    migrate(db)
+                    db.execute(f"PRAGMA user_version={target}")
         db.row_factory = sqlite3.Row
         # A caller's transaction must also cover reads before its first write.
         db.autocommit = False
