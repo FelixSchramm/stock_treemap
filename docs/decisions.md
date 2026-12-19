@@ -44,4 +44,5 @@
 - #192 – Ein Abrufversuch ist durch Schlüssel, Datensatzname und UTC-Zeitpunkt bestimmt. Der Aufrufer fasst Datenstand und Abrufprotokoll in einer SQLite-Transaktion zusammen.
 - #193 – Der Tageslauf speichert Depot- und Watchlist-Snapshots je Bereich und Kalendertag in Europe/Berlin. Aktuelle Bündel, Snapshots, Firmeneinträge und Abschlussstatus werden gemeinsam geschrieben.
 - #193 – Bei einem gemeinsamen Yahoo-Schlüssel hat die Depot-Zuordnung Vorrang, gefolgt von Watchlist und Standardauswahl. Ein Watchlist-Eintrag erhält seine Firmenregistrierung mit bestätigtem Anbieterkurs.
-- #195 – Das Zeitfenster gespeicherter Themen endet am jüngsten lokalen Datum der Reihen und datierten Tabellenzeilen. So lassen sich auch reine Tabellen zuschneiden.
+- #195 – Das Zeitfenster gespeicherter Themen endet am jüngsten lokalen Datum der Reihen und datierten Tabellenzeilen, ohne solche Daten am jüngsten Marker. So lassen sich auch reine Tabellen zuschneiden.
+- #195 – Eine Reihe in `ThemeData` enthält nur Zahlen, Lücken oder exakte `Decimal`-Texte. Andere Anbieterwerte speichern das Thema als `unavailable`, nicht als `ok` mit Fehler erst beim Zeichnen.
