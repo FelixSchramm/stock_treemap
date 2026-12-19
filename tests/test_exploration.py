@@ -1,11 +1,13 @@
 """Synthetic end-to-end coverage of every chart and the app navigation."""
 
+import json
 from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+import theme_figures
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import handbook_view
@@ -16,7 +18,9 @@ from portfolio_dashboard.exploration.calculations import (
     support_band_bounds,
 )
 from portfolio_dashboard.exploration.charts import (
+    DATA_THEMES,
     FILINGS_AREA,
+    GENERIC_FAILURE,
     SEC_EVENTS_TOPIC,
     SIGNAL_AREA,
     TAB_GROUPS,
@@ -25,6 +29,7 @@ from portfolio_dashboard.exploration.charts import (
     AnalysisUnavailable,
     build,
     cash,
+    compute_theme,
     pe_series,
 )
 from portfolio_dashboard.exploration.data import prices
@@ -32,6 +37,12 @@ from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.exploration.summary import headline
 from portfolio_dashboard.exploration.technical_card import bundle_signals, card_fields
+from portfolio_dashboard.exploration.theme_data import (
+    THEME_CONTROLS,
+    ThemeData,
+    render_theme,
+    slice_window,
+)
 from portfolio_dashboard.exploration.view import (
     COMPANY_KEY,
     COMPARE_KEY,
@@ -1122,3 +1133,125 @@ def test_momentum_preserves_company_name(topic):
     bundle = _trend_bundle(_sine_closes(), currency="EUR")
     bundle["name"] = "USD Synthetik"
     assert bundle["name"] in build(topic, bundle).panels[0].title
+
+
+FROZEN_FIGURES = json.loads(theme_figures.PATH.read_text())
+SLICE_THEMES = sorted(n for n in DATA_THEMES if THEME_CONTROLS[n].window == "slice")
+
+
+def test_frozen_figures_cover_exactly_the_converted_themes():
+    """Require a frozen reference for each supported company, topic and window."""
+    assert set(theme_figures.CONVERTED) == DATA_THEMES
+    assert set(FROZEN_FIGURES) == {theme_figures.key(*case) for case in theme_figures.cases()}
+
+
+@pytest.mark.parametrize(
+    "case", theme_figures.cases(), ids=lambda case: theme_figures.key(*case)
+)
+def test_converted_themes_draw_the_figures_of_the_previous_build(case):
+    """AC1: stored, read back and drawn, every variant matches the frozen build."""
+    symbol, number, months = case
+    bundle = theme_figures.company_bundle(symbol)
+    expected = FROZEN_FIGURES[theme_figures.key(*case)]
+    for currency, total in theme_figures.VARIANTS:
+        theme = compute_theme(number, bundle, currency, total, months)
+        stored = ThemeData.from_json(theme.to_json())
+        assert stored == theme
+        theme_figures.same(expected, theme_figures.outcome(lambda: render_theme(stored)))
+    # The app's entry point draws the same stored form.
+    theme_figures.same(expected, theme_figures.outcome(lambda: build(number, bundle, months=months)))
+
+
+@pytest.mark.parametrize("symbol", theme_figures.SYMBOLS)
+@pytest.mark.parametrize("number", SLICE_THEMES)
+def test_slice_themes_equal_the_longest_window_cut_to_size(symbol, number):
+    """AC2: one stored 60-month result serves every shorter window."""
+    bundle = theme_figures.company_bundle(symbol)
+    longest = compute_theme(number, bundle, months=60)
+    stored = longest.to_json()
+    for months in (6, 12, 36):
+        assert slice_window(longest, months) == compute_theme(number, bundle, months=months)
+    assert longest.to_json() == stored
+
+
+def test_some_converted_theme_is_a_slice_theme():
+    """Keep the direct-versus-sliced comparison from passing on an empty set."""
+    assert SLICE_THEMES == [1]
+
+
+@pytest.mark.parametrize(
+    "symbol, number", [("MSFT", 28), ("SAP.DE", 12), ("9988.HK", 17)]
+)
+def test_unavailable_theme_keeps_its_german_reason_through_storage(symbol, number):
+    """AC3: the reason survives the JSON round trip and is shown as before."""
+    bundle = theme_figures.company_bundle(symbol)
+    reason = FROZEN_FIGURES[theme_figures.key(symbol, number, 12)]["unavailable"]
+    stored = ThemeData.from_json(compute_theme(number, bundle).to_json())
+    assert (stored.status, stored.reason, stored.panels) == ("unavailable", reason, [])
+    with pytest.raises(AnalysisUnavailable) as raised:
+        render_theme(stored)
+    assert str(raised.value) == reason
+
+
+def test_theme_controls_cover_every_topic():
+    """AC5: every topic says which controls change its stored result."""
+    assert set(THEME_CONTROLS) == set(TITLES)
+    assert {n for n, c in THEME_CONTROLS.items() if c.comparison} == {5, 6, 7, 8, 13}
+    assert {c.window for c in THEME_CONTROLS.values()} == {None, "slice", "values"}
+    # Topic 1 is always drawn in EUR without dividends, whatever the control bar says.
+    assert not (THEME_CONTROLS[1].currency or THEME_CONTROLS[1].total)
+
+
+def test_topics_with_own_figures_have_no_theme_data_yet(bundle):
+    """Explicitly reject topics awaiting their own stored drawing kinds."""
+    with pytest.raises(ValueError, match="no ThemeData form"):
+        compute_theme(2, bundle)
+
+
+def test_missing_resource_discards_partial_panels_and_stores_the_ui_reason(bundle):
+    """An incomplete snapshot keeps the user-facing failure without provider details."""
+    del bundle["eps_trend"]  # several panels of theme 25 have already been calculated
+    stored = ThemeData.from_json(compute_theme(25, bundle).to_json())
+    assert (stored.status, stored.reason, stored.panels) == ("unavailable", GENERIC_FAILURE, [])
+    with pytest.raises(AnalysisUnavailable) as raised:
+        render_theme(stored)
+    assert str(raised.value) == GENERIC_FAILURE
+
+
+def test_card_keeps_resource_status_when_stored_theme_is_incomplete():
+    """A failed converted theme still exposes the resource status in the UI."""
+    def card():
+        """Render a synthetic incomplete card."""
+        from portfolio_dashboard.exploration.demo import demo_bundle
+        from portfolio_dashboard.exploration.view import _render_card
+
+        bundle = demo_bundle()
+        del bundle["targets"]
+        bundle["errors"] = {"targets": "Anbieterressource nicht verfügbar."}
+        _render_card(15, bundle, True)
+
+    app = AppTest.from_function(card, default_timeout=30).run()
+    assert not app.exception
+    assert [warning.value for warning in app.warning] == [GENERIC_FAILURE]
+    assert [expander.label for expander in app.expander] == ["Datenstatus"]
+
+
+@pytest.mark.parametrize("target", ["unbekannt", "inf"])
+def test_malformed_price_target_stores_unavailable_status(bundle, target):
+    """An unusable provider value marks the snapshot before any app tries to draw it."""
+    bundle["targets"]["mean"] = target
+    stored = ThemeData.from_json(compute_theme(15, bundle).to_json())
+    assert (stored.status, stored.reason, stored.panels) == ("unavailable", GENERIC_FAILURE, [])
+
+
+def test_freezing_new_topics_preserves_the_preconversion_reference(tmp_path, monkeypatch):
+    """Adding a topic cannot replace an existing reference with a converted figure."""
+    path = tmp_path / "figures.json"
+    frozen = {"MSFT|28|12": {"unavailable": "Früherer Hinweis"}}
+    path.write_text(json.dumps(frozen))
+    monkeypatch.setattr(theme_figures, "PATH", path)
+    monkeypatch.setattr(theme_figures, "cases", lambda: [("MSFT", 28, 12), ("SAP.DE", 28, 12)])
+    theme_figures.write()
+    result = json.loads(path.read_text())
+    assert result["MSFT|28|12"] == frozen["MSFT|28|12"]
+    assert result["SAP.DE|28|12"] == FROZEN_FIGURES["SAP.DE|28|12"]

@@ -15,8 +15,10 @@ import streamlit as st
 from .. import handbook_view
 from ..widget_state import keep_state
 from .charts import (
+    DATA_ERRORS,
     FILINGS_AREA,
     FUNDAMENTAL_AREA,
+    GENERIC_FAILURE,
     SEC_EVENTS_TOPIC,
     SENTIMENT_AREA,
     SIGNAL_AREA,
@@ -30,7 +32,7 @@ from .charts import (
 from .data import fetch
 from .demo import demo_bundle
 from .selection import DEFAULT_COMPANIES, Catalog, combine_companies, demo_catalog
-from .summary import DATA_ERRORS, headline, key_figures, note_sentence
+from .summary import headline, key_figures, note_sentence
 from .technical_card import bundle_signals, card_fields
 
 AREAS = (TECHNIK_AREA, FUNDAMENTAL_AREA, SENTIMENT_AREA)
@@ -69,10 +71,6 @@ HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
 CARD_HEIGHT = 280
 RETURN_BASES = ("Gesamtrendite-Näherung", "Kursrendite")
 MONTHS = (6, 12, 36, 60)
-GENERIC_FAILURE = (
-    "n. v. – Yahoo liefert für diese Analyse keine ausreichenden oder zueinander "
-    "passenden Daten. Fehlende Zahlen werden nicht ersetzt."
-)
 PLOTLY_CONFIG = {"displaylogo": False, "scrollZoom": False}
 
 
@@ -461,12 +459,10 @@ def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12):
             st.markdown(f"**{TITLES[topic]}**")
         try:
             analysis = build(topic, bundle, currency, total, months)
-        except AnalysisUnavailable as exc:
-            st.warning(str(exc))
-            return
-        except DATA_ERRORS:
-            st.warning(GENERIC_FAILURE)
-            if bundle.get("errors"):
+        except DATA_ERRORS as exc:
+            reason = str(exc) if isinstance(exc, AnalysisUnavailable) else GENERIC_FAILURE
+            st.warning(reason)
+            if reason == GENERIC_FAILURE and bundle.get("errors"):
                 with st.expander("Datenstatus"):
                     for resource, reason in bundle["errors"].items():
                         st.write(f"{resource}: {reason}")
