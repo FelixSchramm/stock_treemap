@@ -100,3 +100,6 @@
 - #202 – `tests/conftest.py` entfernt `TELEGRAM_BOT_TOKEN` und `TELEGRAM_CHAT_ID` aus der Testumgebung, damit auf dem Pi gesetzte Host-Variablen keine Tests gegen `pytest-socket` fehlschlagen lassen.
 - #212 – `verify` prüft die 30-Stunden-Frist streng gegen `now` ohne Demo-Ausnahme; `export_demo` nutzt weiterhin den festen `DEMO_TIMESTAMP`, sodass der Demo-Test gegen `DEMO_TIMESTAMP + 1h` prüft und ein zweiter Test einen aktuellen Snapshot gegen die echte Uhrzeit.
 - #212 – PR #287 wurde als `7aaeea4` in `agents/pi-backend` gemergt und Issue #212 geschlossen; Review-Fix (`09e5639`) fängt `EOFError` und `zlib.error` beim Lesen beschädigter Kerndateien in `verify.py` ab (`3163 passed`, Ruff grün).
+- #201 – PR #284 wurde als `11da04e` in `agents/pi-backend` gemergt und Issue #201 geschlossen.
+- #202 – PR #286 wurde als `641970d` in `agents/pi-backend` gemergt und Issue #202 geschlossen.
+- #203 – Das Banner zählt für die Alterswarnung 24 Stunden auf Berliner Kalendertagen mit Handel an Xetra oder NYSE und zeigt den jüngsten verwendbaren Datenstand in UTC.
