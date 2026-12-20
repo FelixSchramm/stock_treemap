@@ -48,7 +48,7 @@ Die Ansichten zeigen den Stand des letzten Laufs, „Heute“ bis zu 15 Minuten 
 
 Umgesetzt wurden:
 
-- Das Pi-Backend (`python -m portfolio_dashboard.backend`) mit den Befehlen `daily`, `live`, `poll`, `export` (inkl. `export --demo`), `publish` und `verify` sowie der SQLite-Hauptdatenbank, Prozesssperre (`flock`), Telegram-Warnungen (`alerts.py`), Systemd-User-Units (`deploy/systemd/`), Update- und Installationsskripten (`scripts/backend_update.sh`, `scripts/install_backend.sh`) und dem Szenario-Import (`scripts/import_scenarios.py`).
+- Das Pi-Backend (`python -m portfolio_dashboard.backend`) mit den Befehlen `daily`, `live`, `poll`, `export` (inkl. `export --demo`), `publish`, `verify` und `alert` sowie der SQLite-Hauptdatenbank, Prozesssperre (`flock`), Telegram-Warnungen (`alerts.py`), Systemd-User-Units (`deploy/systemd/`), Update- und Installationsskripten (`scripts/backend_update.sh`, `scripts/install_backend.sh`) und dem Szenario-Import (`scripts/import_scenarios.py`).
 - R2-Veröffentlichung unter `data/` (Manifest zuletzt, Objektnamen mit Inhalts-Hash, `SNAPSHOT_SCHEMA`, die zwei jüngsten Manifestgenerationen), Auftrags- und Annahmenqueue unter `inputs/` mit Status unter `data/status/<id>.json` sowie tägliche Sicherungen unter `backup/` (mit `results` und `live_quotes` absichtlich geleert).
 - Die Streamlit-App liest ausschließlich den Snapshot (R2 im Modus `production`, Verzeichnis im Modus `local`, `src/portfolio_dashboard/demo_snapshot/` im Modus `demo`). Die bisherigen Live-Abruf- und Berechnungspfade der App wurden entfernt; das Secret `[r2]` ersetzt das bisherige Servicekonto-Secret in der App.
 

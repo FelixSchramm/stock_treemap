@@ -31,7 +31,7 @@ Unternehmensauswahl, Vergleiche und Zeitraum, jede Ansicht gliedert ihre Themen 
 
 ## Startseite vor dem Login
 
-Ohne Anmeldung zeigt die Live-App die Anmeldeseite mit Google-Login und dem Hinweis „Marktdaten sind zurzeit nicht verfügbar“; sie liest vor dem Login weder Secrets noch R2 oder Yahoo Finance. Nach dem Login mit Besitzerprüfung zeigt der Bereich **Märkte** den vom Pi-Backend vorberechneten Marktstand (im Demo-Modus mit synthetischen Daten). Der Marktstand umfasst die **Börsenuhr** (Tokio, Hongkong, Frankfurt, London, New York mit Status offen, Mittagspause oder geschlossen), **Nächste Termine USA & Europa** (siehe [Wirtschaftstermine](docs/ECONOMIC_CALENDAR.md)), die **Marktbreite**, gleich große Kacheln für **Weltindizes**, **Branchen USA** und **Branchen Europa** im Zeitraum Heute, Woche, Monat oder Jahr sowie Verlaufskacheln für **DAX, S&P 500, EUR/USD, Gold, Brent und Bitcoin**. Ein Klick auf eine Indexkachel öffnet die bis zu **50 größten Unternehmen** des Index aus `index_members.csv` (Stand 14.11.2026) mit Indexstand, Kennzahlen, Treemap nach Marktkapitalisierung und Liste; der URL-Parameter `?index=DAX` hält die Ansicht. Die Daten werden vollständig im [Pi-Backend](docs/PI_BACKEND.md) geladen und berechnet und über den Snapshot bereitgestellt.
+Ohne Anmeldung zeigt die Live-App die Anmeldeseite mit Google-Login und dem Hinweis „Marktdaten sind zurzeit nicht verfügbar“; sie liest vor dem Login weder Secrets noch R2 oder Yahoo Finance. Nach dem Login mit Besitzerprüfung zeigt der Bereich **Märkte** den vom Pi-Backend vorberechneten Marktstand (nicht im Demo-Modus). Der Marktstand umfasst die **Börsenuhr** (Tokio, Hongkong, Frankfurt, London, New York mit Status offen, Mittagspause oder geschlossen), **Nächste Termine USA & Europa** (siehe [Wirtschaftstermine](docs/ECONOMIC_CALENDAR.md)), die **Marktbreite**, gleich große Kacheln für **Weltindizes**, **Branchen USA** und **Branchen Europa** im Zeitraum Heute, Woche, Monat oder Jahr sowie Verlaufskacheln für **DAX, S&P 500, EUR/USD, Gold, Brent und Bitcoin**. Ein Klick auf eine Indexkachel öffnet die bis zu **50 größten Unternehmen** des Index aus `index_members.csv` (Stand 14.11.2026) mit Indexstand, Kennzahlen, Treemap nach Marktkapitalisierung und Liste; der URL-Parameter `?index=DAX` hält die Ansicht. Die Daten werden vollständig im [Pi-Backend](docs/PI_BACKEND.md) geladen und berechnet und über den Snapshot bereitgestellt.
 
 ## Technik, Fundamental und Sentiment
 
@@ -158,7 +158,7 @@ flowchart LR
 
 ## Datenmodell im Google Sheet
 
-Das Sheet wird wie eine kleine Datenbank geführt: ein Blatt pro Tabelle, Spaltennamen in Zeile 1, keine Formeln oder Summen in Eingabeblättern. Beschlossen und umgesetzt in [ADR 0012](docs/adr/0012-sheet-datenmodell.md): Die App liest `Instrumente`, `Transaktionen` und `Kurse_manuell` in einem Abruf.
+Das Sheet wird wie eine kleine Datenbank geführt: ein Blatt pro Tabelle, Spaltennamen in Zeile 1, keine Formeln oder Summen in Eingabeblättern. Beschlossen und umgesetzt in [ADR 0012](docs/adr/0012-sheet-datenmodell.md): Das Pi-Backend liest `Instrumente`, `Transaktionen` und `Kurse_manuell` in einem Abruf.
 
 ```mermaid
 erDiagram
@@ -207,9 +207,9 @@ erDiagram
 ```
 
 - **Schlüssel:** Die ISIN identifiziert das Wertpapier, die `txn_id` die Transaktion. Positionen haben keine eigene ID, sie sind die Summe der Transaktionen je ISIN.
-- **Abgeleitet statt gepflegt:** Stückzahl und Einstand der verbleibenden Stücke (FIFO) berechnet die App aus dem Journal; den realisierten Gewinn/Verlust rechnet das Journal mit, angezeigt wird er noch nicht. Ein Umtausch ist eine Ausbuchung plus eine verknüpfte Einbuchung, die den Einstand übernimmt.
+- **Abgeleitet statt gepflegt:** Stückzahl und Einstand der verbleibenden Stücke (FIFO) berechnet das Pi-Backend aus dem Journal; den realisierten Gewinn/Verlust rechnet das Journal mit, angezeigt wird er noch nicht. Ein Umtausch ist eine Ausbuchung plus eine verknüpfte Einbuchung, die den Einstand übernimmt.
 - **Geprüfte Kurszuordnung:** Live-Kurse gibt es nur für Instrumente, bei denen der Besitzer `geprueft` gesetzt hat. Der Abgleich gegen die Antwort des Kursanbieters bleibt bestehen.
-- **Ansichten:** Das bisherige Depotblatt bleibt als Formelansicht für den Menschen und wird von der App nicht gelesen. `Kurse_manuell` darf GOOGLEFINANCE-Formeln als Ersatzkurs enthalten. Die Agenten-Blätter hängen ebenfalls über die ISIN an `Instrumente`.
+- **Ansichten:** Das bisherige Depotblatt bleibt als Formelansicht für den Menschen und wird vom Pi-Backend nicht gelesen. `Kurse_manuell` darf GOOGLEFINANCE-Formeln als Ersatzkurs enthalten. Die Agenten-Blätter hängen ebenfalls über die ISIN an `Instrumente`.
 
 ## Stand und Grenzen
 
