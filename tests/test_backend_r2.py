@@ -6,8 +6,8 @@ import io
 import json
 import logging
 import sqlite3
-from contextlib import closing
-from datetime import timedelta
+from contextlib import closing, contextmanager
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import ANY, Mock
 
@@ -259,13 +259,17 @@ def test_local_mirror_matches_bucket_and_prunes_old_objects(setup, tmp_path, mon
         assert order[-1] == "manifest.json" and "manifest.json" not in order[:-1]
 
 
-def test_mirror_can_be_enabled_after_a_published_generation(setup, tmp_path):
-    """Hydrate a missing local cache entry from intact R2 data when enabling the mirror."""
+@pytest.mark.parametrize("cache_missing", [True, False])
+def test_mirror_can_be_enabled_after_a_published_generation(setup, tmp_path, cache_missing):
+    """Hydrate a missing or damaged cache entry from intact R2 data."""
     path, db, client, publisher = setup
     publisher.publish_snapshot(db, path)
     old = _analysis_key(client).removeprefix("data/")
     cache = path.with_name(path.name + ".snapshot")
-    (cache / old).unlink()
+    if cache_missing:
+        (cache / old).unlink()
+    else:
+        (cache / old).write_bytes(b"synthetic damaged cache")
     _change(db, "synthetic v2")
     publisher.mirror = tmp_path / "mirror"
     publisher.publish_snapshot(db, path)
@@ -341,6 +345,25 @@ def test_backup_rejects_symlink(setup, tmp_path, monkeypatch):
     assert not client.operations
 
 
+def test_snapshot_upload_failure_still_keeps_local_backup(setup, tmp_path, monkeypatch):
+    """A failed remote publication must leave the day's valid local backup available."""
+    path, db, client, publisher = setup
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    put = Mock(side_effect=OSError("synthetic transport failure"))
+    monkeypatch.setattr(client, "put_object", put)
+
+    with pytest.raises(OSError, match="synthetic transport failure"):
+        publisher.publish(db, path, DAY)
+
+    archive = tmp_path / f".local/share/depot-backend/backups/master-{DAY}.sqlite.gz"
+    snapshot, backup = put.call_args_list
+    assert snapshot.kwargs["Key"].startswith("data/")
+    assert backup.kwargs["Key"] == f"backup/{archive.name}"
+    with closing(sqlite3.connect(":memory:")) as copy:
+        copy.deserialize(gzip.decompress(archive.read_bytes()))
+        assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
 @pytest.mark.parametrize("missing", SETTINGS)
 def test_configuration_rejects_missing_settings(monkeypatch, missing):
     """Name the unavailable setting without initializing an S3 client."""
@@ -373,6 +396,31 @@ def test_publish_cli_uses_only_db_and_r2_configuration(setup, tmp_path, monkeypa
     assert main(["publish"]) == 0
     assert MANIFEST in client.objects
     assert len([key for key in client.objects if key.startswith("backup/")]) == 1
+
+
+def test_publish_dates_backup_after_lock_acquisition(setup, monkeypatch):
+    """Use the Berlin date at run start even when the lock wait crosses midnight."""
+    path, _, _, publisher = setup
+    next_day = DAY + timedelta(days=1)
+    clock = Mock()
+    clock.now.side_effect = lambda tz: datetime.combine(DAY, time(23, 59), tz)
+
+    @contextmanager
+    def wait_across_midnight(*args, **kwargs):
+        """Simulate acquiring the backend lock just after midnight in Berlin."""
+        clock.now.side_effect = lambda tz: datetime.combine(next_day, time(), tz)
+        yield
+
+    publish = Mock()
+    monkeypatch.setenv("DEPOT_DB_PATH", str(path))
+    monkeypatch.setattr(r2, "load_publisher", Mock(return_value=publisher))
+    monkeypatch.setattr(r2, "backend_lock", wait_across_midnight)
+    monkeypatch.setattr(r2, "datetime", clock)
+    monkeypatch.setattr(publisher, "publish", publish)
+
+    assert main(["publish"]) == 0
+    publish.assert_called_once_with(ANY, path, next_day)
+    assert clock.now.call_args.args[0].key == "Europe/Berlin"
 
 
 def test_publish_cli_missing_db_and_sanitized_errors(tmp_path, monkeypatch, capsys):

@@ -199,7 +199,9 @@ nach den Datenobjekten atomar ersetzt.
 
 Die tägliche Sicherung liegt unter
 `~/.local/share/depot-backend/backups/master-<YYYY-MM-DD>.sqlite.gz` und in R2
-unter `backup/` mit demselben Namen. Das Datum richtet sich nach Europe/Berlin.
+unter `backup/` mit demselben Namen. Für das Datum gilt der Laufbeginn nach
+Erwerb der Backend-Sperre in Europe/Berlin. Die Sicherung wird auch nach einem
+Fehler bei der Snapshot-Veröffentlichung versucht.
 Die komprimierte SQLite-Datei enthält die Tabellen `results` und `live_quotes`
 ohne Zeilen. Beide werden in einer temporären Kopie geleert, aus der
 `VACUUM INTO` die kompakte Sicherungsdatei erzeugt. Lokal bleiben die 14

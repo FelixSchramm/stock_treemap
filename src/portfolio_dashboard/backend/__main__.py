@@ -4,9 +4,7 @@ import argparse
 import logging
 import sqlite3
 import sys
-from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -60,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "publish":
         try:
-            publish_from_path(load_db_path(), datetime.now(ZoneInfo("Europe/Berlin")).date())
+            publish_from_path(load_db_path())
         except (ConfigurationError, TimeoutError) as exc:
             print(exc, file=sys.stderr)
             return 1

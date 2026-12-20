@@ -12,9 +12,10 @@ import tempfile
 from collections.abc import Mapping, Set
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import boto3
 from botocore.config import Config
@@ -30,6 +31,7 @@ _LOG = logging.getLogger(__name__)
 _MANIFEST = "data/manifest.json"
 _SNAPSHOT_OBJECT = re.compile(r"(?:core|analysis/[A-Za-z0-9._-]+)-[0-9a-f]{12}\.sqlite\.gz")
 _BACKUP_FILE = re.compile(r"master-\d{4}-\d{2}-\d{2}\.sqlite\.gz")
+_BERLIN = ZoneInfo("Europe/Berlin")
 
 
 def _files(manifest: dict) -> dict[str, tuple[int, str]]:
@@ -157,10 +159,14 @@ class Publisher:
                 path = self.mirror / name
                 if path.resolve() == db_path:
                     raise ValueError("Snapshot mirror would overwrite the master database")
-                source = cache / name
-                data = source.read_bytes() if source.exists() else self._get(f"data/{name}", metadata[0])
+                try:
+                    data = (cache / name).read_bytes()
+                except FileNotFoundError:
+                    data = b""
                 if not _matches(data, metadata):
-                    raise ValueError("Invalid snapshot mirror source")
+                    data = self._get(f"data/{name}", metadata[0])
+                    if not _matches(data, metadata):
+                        raise ValueError("Invalid snapshot mirror source")
                 _write_atomic(path, data)
             if (self.mirror / "manifest.json").resolve() == db_path:
                 raise ValueError("Snapshot mirror would overwrite the master database")
@@ -215,9 +221,16 @@ class Publisher:
                     old.unlink()
 
     def publish(self, db: sqlite3.Connection, db_path: Path, day: date) -> None:
-        """Publish the current snapshot and back up the database under the caller's lock."""
-        self.publish_snapshot(db, db_path)
-        self.backup(db_path, day)
+        """Publish the snapshot and attempt the database backup under the caller's lock.
+
+        :param db: Open master database connection.
+        :param db_path: Path to the master database.
+        :param day: Backup date in Europe/Berlin.
+        """
+        try:
+            self.publish_snapshot(db, db_path)
+        finally:
+            self.backup(db_path, day)
 
 
 def load_publisher(values: Mapping[str, str] | None = None) -> Publisher:
@@ -242,10 +255,14 @@ def load_publisher(values: Mapping[str, str] | None = None) -> Publisher:
     return Publisher(client, bucket, Path(mirror).expanduser().resolve() if mirror else None)
 
 
-def publish_from_path(db_path: Path, day: date) -> None:
-    """Run a standalone publication under the same lock as the daily command."""
+def publish_from_path(db_path: Path) -> None:
+    """Run a standalone publication under the same lock as the daily command.
+
+    :param db_path: Path to the existing master database.
+    """
     publisher = load_publisher()
     with backend_lock(db_path, wait_seconds=600):
+        day = datetime.now(_BERLIN).date()
         if not db_path.is_file():
             raise FileNotFoundError("Master database not found")
         with closing(store.open_store(db_path)) as db:
