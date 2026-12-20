@@ -38,6 +38,7 @@ from portfolio_dashboard.snapshot_source import (
 )
 from portfolio_dashboard.ui import (
     AREA_RADIO_KEY,
+    COURSE_PERIOD_KEY,
     REFRESH_BUTTON_KEY,
     WATCHLIST_BUNDLE_KEY,
 )
@@ -55,10 +56,12 @@ def _copy_demo_snapshot(tmp_path: Path) -> Path:
 
 
 def _load_manifest(directory: Path) -> dict:
+    """Read the manifest of a synthetic snapshot."""
     return json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
 
 
 def _write_manifest(directory: Path, manifest: dict) -> None:
+    """Write stable JSON for the synthetic manifest."""
     (directory / "manifest.json").write_text(
         json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8"
     )
@@ -213,21 +216,25 @@ class FakeR2Client:
     """In-memory read-only S3 client modeling Cloudflare R2 under ``data/``."""
 
     def __init__(self, objects: dict[str, bytes], *, error_code: str = "NoSuchKey") -> None:
+        """Start with a fixed set of synthetic R2 objects."""
         self._objects = dict(objects)
         self._error_code = error_code
         self.calls: list[tuple[str, str]] = []
 
     def get_object(self, *, Bucket: str, Key: str) -> dict:
+        """Record reads and return an in-memory object stream."""
         self.calls.append((Bucket, Key))
         if Key not in self._objects:
             raise ClientError({"Error": {"Code": self._error_code}}, "GetObject")
         return {"Body": io.BytesIO(self._objects[Key])}
 
     def put_object(self, *args, **kwargs):
+        """Fail if the read-only reader attempts to publish."""
         raise AssertionError("Snapshot reader must never write to R2")
 
 
 def _r2_objects_from_dir(directory: Path) -> dict[str, bytes]:
+    """Mirror the synthetic snapshot under the R2 data prefix."""
     return {
         f"data/{path.relative_to(directory).as_posix()}": path.read_bytes()
         for path in directory.rglob("*")
@@ -236,6 +243,7 @@ def _r2_objects_from_dir(directory: Path) -> dict[str, bytes]:
 
 
 def _configure_local_dir(monkeypatch, directory: Path) -> None:
+    """Configure AppTest for a loopback-only fixture."""
     for name in tuple(os.environ):
         if name.startswith("PORTFOLIO_"):
             monkeypatch.delenv(name)
@@ -253,6 +261,7 @@ def _configure_local_dir(monkeypatch, directory: Path) -> None:
 
 
 def test_import_snapshot_source_leaves_streamlit_and_yfinance_out_of_sys_modules():
+    """Check the reader's imports in a clean Python process."""
     code = (
         "import sys; "
         "import portfolio_dashboard.snapshot_source; "
@@ -266,6 +275,7 @@ def test_import_snapshot_source_leaves_streamlit_and_yfinance_out_of_sys_modules
 
 
 def test_local_config_accepts_snapshot_dir_without_sheet_settings_and_demo_ignores_it():
+    """Check that only local mode reads the snapshot directory setting."""
     cfg = load_config({"PORTFOLIO_MODE": "local", "PORTFOLIO_SNAPSHOT_DIR": "/synthetic/snap"}, snapshot=True)
     assert cfg.mode is Mode.LOCAL
     assert cfg.source.kind is SourceKind.SNAPSHOT
@@ -283,6 +293,7 @@ def test_local_config_accepts_snapshot_dir_without_sheet_settings_and_demo_ignor
 
 
 def test_local_mode_without_snapshot_dir_stops_with_safe_message(monkeypatch):
+    """Show the missing setting before trying to open a local snapshot."""
     for name in tuple(os.environ):
         if name.startswith("PORTFOLIO_"):
             monkeypatch.delenv(name)
@@ -312,12 +323,14 @@ def test_local_mode_without_snapshot_dir_stops_with_safe_message(monkeypatch):
     ],
 )
 def test_validate_r2_settings_rejects_invalid_values_without_leaking_secrets(settings):
+    """Keep invalid credential values out of the error message."""
     with pytest.raises(ConfigurationError) as exc:
         validate_r2_settings(settings)
     assert "synthetic-secret" not in str(exc.value)
 
 
 def test_validate_r2_settings_hides_credentials_in_repr():
+    """Keep credential values out of the configuration representation."""
     cfg = validate_r2_settings({
         "endpoint": "https://example.r2.cloudflarestorage.com",
         "bucket": "synthetic-bucket",
@@ -332,11 +345,13 @@ def test_validate_r2_settings_hides_credentials_in_repr():
 
 
 def test_manifest_cache_respects_60s_ttl_and_refresh_flag(tmp_path):
+    """Refetch an expired or explicitly refreshed manifest."""
     snap = _copy_demo_snapshot(tmp_path)
     now = [datetime(2026, 10, 23, 13, 0, tzinfo=UTC)]
     reads = []
 
     def read_daily(name):
+        """Record reads for cache assertions."""
         reads.append(name)
         return (snap / name).read_bytes() if (snap / name).is_file() else None
 
@@ -355,9 +370,11 @@ def test_manifest_cache_respects_60s_ttl_and_refresh_flag(tmp_path):
 
 
 def test_object_cache_evicts_least_recently_used_entry():
+    """Keep recently read objects within the configured cache size."""
     reads = []
 
     def make_entry(payload: bytes) -> dict:
+        """Produce the metadata for one synthetic object."""
         digest = hashlib.sha256(payload).hexdigest()
         return {"object": f"core-{digest[:12]}.sqlite.gz", "sha256": digest, "size": len(payload)}
 
@@ -373,6 +390,7 @@ def test_object_cache_evicts_least_recently_used_entry():
     }
 
     def read_daily(name):
+        """Record reads for cache assertions."""
         reads.append(name)
         return raw_by_name[name]
 
@@ -387,7 +405,19 @@ def test_object_cache_evicts_least_recently_used_entry():
     assert len(reads) == 4
 
 
+def test_cached_object_still_matches_manifest_metadata():
+    """Reject revised metadata for a previously verified object name."""
+    data = b"synthetic object"
+    digest = hashlib.sha256(data).hexdigest()
+    entry = {"object": f"core-{digest[:12]}.sqlite.gz", "sha256": digest, "size": len(data)}
+    source = SnapshotSource("dir", lambda name: data, lambda name: None)
+    assert source.read_object(entry) == data
+    with pytest.raises(SnapshotError):
+        source.read_object({**entry, "size": len(data) + 1})
+
+
 def test_r2_source_reads_prefix_and_handles_missing_live_and_errors(tmp_path):
+    """Exercise the R2 paths and both optional and required reads."""
     snap = _copy_demo_snapshot(tmp_path)
     client = FakeR2Client(_r2_objects_from_dir(snap))
     source = SnapshotSource.from_r2(client, "synthetic-bucket")
@@ -423,6 +453,7 @@ def test_r2_transport_failure_for_optional_live_manifest_keeps_the_daily_bundle(
 
 
 def test_dir_source_rejects_symlink_and_corrupt_objects(tmp_path):
+    """Report unsafe or damaged local snapshot objects."""
     snap = _copy_demo_snapshot(tmp_path)
     outside = tmp_path / "outside.json"
     outside.write_text("{}", encoding="utf-8")
@@ -438,6 +469,7 @@ def test_dir_source_rejects_symlink_and_corrupt_objects(tmp_path):
 
 
 def test_build_r2_source_and_core_decode_use_no_temp_files(tmp_path, monkeypatch):
+    """Open the downloaded core from memory."""
     import tempfile
 
     snap = _copy_demo_snapshot(tmp_path)
@@ -461,6 +493,7 @@ def test_build_r2_source_and_core_decode_use_no_temp_files(tmp_path, monkeypatch
 
 
 def test_read_selection_and_missing_core_sections(tmp_path):
+    """Serve stored selections and handle absent optional bundles."""
     snap = _copy_demo_snapshot(tmp_path)
     coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap))
     snapshot, mappings = coordinator.read_selection()
@@ -486,11 +519,13 @@ def test_read_selection_and_missing_core_sections(tmp_path):
 
 
 def test_dir_demo_snapshot_renders_depot_watchlist_and_markets_offline(tmp_path, monkeypatch):
+    """Render all three areas from the directory and display the stored total."""
     snap = _copy_demo_snapshot(tmp_path)
     _configure_local_dir(monkeypatch, snap)
     expected = SnapshotCoordinator(SnapshotSource.from_dir(snap)).load().valuation.total_eur
 
     def forbidden(*args, **kwargs):
+        """Fail when the private area attempts a legacy market-data call."""
         raise AssertionError("Snapshot app attempted external Yahoo fetch")
 
     monkeypatch.setattr(start_view, "cached_quotes", forbidden)
@@ -528,6 +563,7 @@ def test_dir_demo_snapshot_renders_depot_watchlist_and_markets_offline(tmp_path,
 
 
 def test_newer_live_file_updates_today_and_banner_while_older_is_ignored(tmp_path, monkeypatch):
+    """Match Today values and the banner to the newest applicable data."""
     snap = _copy_demo_snapshot(tmp_path)
     base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))
     daily_at = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
@@ -552,6 +588,7 @@ def test_newer_live_file_updates_today_and_banner_while_older_is_ignored(tmp_pat
 
     # Newer live file updates Depot, Watchlist, Märkte and the banner timestamp.
     newer_payloads = _build_live_payloads(base_coord, newer_at)
+    newer_payloads["watchlist"][1]["observed_at"] = newer_at - timedelta(minutes=15)
     _write_live_snapshot(snap, newer_at, newer_payloads)
     newer_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: newer_at)
     banner = newer_coord.status()
@@ -560,11 +597,14 @@ def test_newer_live_file_updates_today_and_banner_while_older_is_ignored(tmp_pat
     depot = newer_coord.load()
     assert depot.valuation.total_eur == Decimal("2100")
     assert depot.performances_for("Kursentwicklung", "Heute")[0].percent == Decimal("9.50")
+    assert depot.performances_for("Kursentwicklung", "Heute")[0].reference_date is None
     watchlist = newer_coord.watchlist_bundle()
     assert watchlist.entries[0].period("Heute").percent == Decimal("7.77")
     assert watchlist.entries[0].status is WatchlistEntryStatus.LIVE
     assert watchlist.entries[1].period("Heute").origin is WatchlistOrigin.NONE
     assert watchlist.entries[1].status is WatchlistEntryStatus.CACHED
+    assert watchlist.entries[1].age_text == "vor 15 Min."
+    assert watchlist.entries[0].period("Heute").reference_date is None
     world = newer_coord.markets_bundle().groups["Weltindizes"]
     assert world.entries[0].quote.percent("Heute") == Decimal("4.44")
     assert world.breadth["Heute"].up == 1
@@ -580,8 +620,70 @@ def test_newer_live_file_updates_today_and_banner_while_older_is_ignored(tmp_pat
     assert app.metric[2].value == "+9,50 %"
     assert any("23.10.2026, 12:15 UTC" in item.value for item in (*app.caption, *app.warning))
 
+    # The purchase returns are daily figures, so the values alongside them must
+    # come from the same bundle.
+    app.session_state[COURSE_PERIOD_KEY] = "Seit Kauf"
+    app.run()
+    assert not app.exception
+    assert app.metric[0].value == "2.000,00 EUR"
+
+
+def test_refresh_uses_one_manifest_for_banner_and_depot(tmp_path, monkeypatch):
+    """Keep the rendered bundle on the version selected for the banner."""
+    snap = _copy_demo_snapshot(tmp_path)
+    _configure_local_dir(monkeypatch, snap)
+    newer_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    payloads = _build_live_payloads(coordinator, newer_at)
+    read = SnapshotSource.read_live_manifest
+
+    def publish_after_read(self, *, refresh=False):
+        """Simulate publication while the app renders the previous version."""
+        manifest = read(self, refresh=refresh)
+        if refresh and manifest is None:
+            _write_live_snapshot(snap, newer_at, payloads)
+        return manifest
+
+    monkeypatch.setattr(SnapshotSource, "read_live_manifest", publish_after_read)
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    app.button(key=REFRESH_BUTTON_KEY).click().run()
+    assert not app.exception
+    assert app.warning[0].value.startswith("Datenstand: 23.10.2026, 12:00 UTC")
+    assert app.metric[0].value == "2.000,00 EUR"
+
+    app.button(key=REFRESH_BUTTON_KEY).click().run()
+    assert app.warning[0].value.startswith("Datenstand: 23.10.2026, 12:15 UTC")
+    assert app.metric[0].value == "2.100,00 EUR"
+
+
+def test_live_object_can_recover_with_unchanged_manifest(tmp_path):
+    """Retry a temporarily unavailable area and invalidate its cached UI bundle."""
+    snap = _copy_demo_snapshot(tmp_path)
+    newer_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    clock = [newer_at]
+    coordinator = SnapshotCoordinator(
+        SnapshotSource.from_dir(snap, clock=lambda: clock[0]), clock=lambda: clock[0]
+    )
+    manifest = _write_live_snapshot(
+        snap, newer_at, _build_live_payloads(coordinator, newer_at)
+    )
+    watch_object = snap / "live" / manifest["files"]["watchlist"]["object"]
+    content = watch_object.read_bytes()
+    watch_object.unlink()
+    before = coordinator.status(refresh=True)
+    assert before.effective_at == newer_at
+    assert coordinator.watchlist_bundle().entries[0].period("Heute").percent != Decimal("7.77")
+
+    watch_object.write_bytes(content)
+    clock[0] += timedelta(seconds=60)
+    after = coordinator.status()
+    assert after.effective_at == newer_at
+    assert after.version != before.version
+    assert coordinator.watchlist_bundle().entries[0].period("Heute").percent == Decimal("7.77")
+
 
 def test_invalid_or_incompatible_live_manifest_is_ignored(tmp_path):
+    """Keep the usable daily data when an optional live file fails."""
     snap = _copy_demo_snapshot(tmp_path)
     base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))
     newer_at = datetime(2026, 10, 23, 12, 30, tzinfo=UTC)
@@ -607,6 +709,7 @@ def test_invalid_or_incompatible_live_manifest_is_ignored(tmp_path):
 
 
 def test_schema_n_minus_1_renders_and_n_minus_2_blocks_tabs(tmp_path, monkeypatch):
+    """Render the previous schema and block the older schema in AppTest."""
     snap_ok = _copy_demo_snapshot(tmp_path / "n_minus_1")
     _rewrite_core(snap_ok, lambda conn: None, schema=SNAPSHOT_SCHEMA - 1)
     _configure_local_dir(monkeypatch, snap_ok)
@@ -629,6 +732,7 @@ def test_schema_n_minus_1_renders_and_n_minus_2_blocks_tabs(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("bad_schema", [SNAPSHOT_SCHEMA + 1, True, "1", None])
 def test_other_unsupported_schemas_show_mismatch_message(tmp_path, bad_schema):
+    """Use the compatibility message for unsupported schema values."""
     snap = _copy_demo_snapshot(tmp_path)
     manifest = _load_manifest(snap)
     manifest["snapshot_schema"] = bad_schema
@@ -643,6 +747,7 @@ def test_other_unsupported_schemas_show_mismatch_message(tmp_path, bad_schema):
 
 def test_staleness_wednesday_30h_warns_but_monday_after_friday_does_not():
     # Wednesday 2026-12-16 14:00 CET, manifest 30 h old (Tuesday 08:00 CET).
+    """Count trading days across weekdays, weekends and holidays."""
     wed_now = datetime(2026, 12, 16, 14, 0, tzinfo=BERLIN).astimezone(UTC)
     wed_gen = wed_now - timedelta(hours=30)
     assert trading_day_elapsed(wed_gen, wed_now) == timedelta(hours=30)
@@ -669,6 +774,7 @@ def test_staleness_wednesday_30h_warns_but_monday_after_friday_does_not():
 
 
 def test_banner_reports_failed_daily_run_and_rechecks_staleness_on_clock_advance(tmp_path):
+    """Recheck data age and surface a failed daily run recorded in the core."""
     snap = _copy_demo_snapshot(tmp_path)
     fri_gen = datetime(2026, 12, 11, 23, 15, tzinfo=BERLIN).astimezone(UTC)
     manifest = _load_manifest(snap)
@@ -714,6 +820,7 @@ def test_banner_reports_failed_daily_run_and_rechecks_staleness_on_clock_advance
 
 
 def test_banner_with_newer_live_and_stale_daily_names_both():
+    """Show a newer live timestamp alongside the stale daily baseline."""
     daily_at = datetime(2026, 12, 15, 2, 0, tzinfo=UTC)
     live_at = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
     now = datetime(2026, 12, 16, 12, 5, tzinfo=UTC)
@@ -730,6 +837,7 @@ def test_banner_with_newer_live_and_stale_daily_names_both():
 
 
 def test_venue_clocks_derives_open_break_closed_and_unknown_from_stored_sessions():
+    """Resolve venue-local clock labels against the stored session windows."""
     berlin = ZoneInfo("Europe/Berlin")
     tokyo = ZoneInfo("Asia/Tokyo")
     d = date(2026, 12, 16)
@@ -766,6 +874,7 @@ def test_venue_clocks_derives_open_break_closed_and_unknown_from_stored_sessions
 
 
 def test_app_refreshes_watchlist_when_live_manifest_changes(tmp_path, monkeypatch):
+    """Show new Watchlist values in an existing session."""
     snap = _copy_demo_snapshot(tmp_path)
     _configure_local_dir(monkeypatch, snap)
     base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))

@@ -190,6 +190,7 @@ def local(monkeypatch, tmp_path):
     state = {"dir": None}
 
     def use(bundle_or_loader, *, missing=False):
+        """Choose the synthetic Watchlist payload for the next app run."""
         target = tmp_path / f"snap-{len(list(tmp_path.iterdir()))}"
         if missing:
             _write_snapshot_watchlist(target, None)
@@ -421,6 +422,7 @@ def test_local_mode_without_a_range_shows_a_hint_instead_of_an_error(local):
     assert app.dataframe and app.subheader[0].value == "Kursentwicklung · Heute"
 
     def unconfigured():
+        """Render the standalone Watchlist configuration hint."""
         from portfolio_dashboard import ui
 
         ui.render_watchlist(None, refresh_clicked=False, demo=False)
@@ -455,6 +457,7 @@ def test_watchlist_is_loaded_once_per_session_and_refreshed_on_request(local):
 
 
 def test_a_new_calendar_day_rebuilds_the_loader_and_loads_again():
+    """Replace the session loader when the calendar day changes."""
     from portfolio_dashboard.watchlist_session import session_loader
 
     state = {}
@@ -462,6 +465,7 @@ def test_a_new_calendar_day_rebuilds_the_loader_and_loads_again():
     built = []
 
     def factory():
+        """Record when the session rebuilds the Watchlist loader."""
         built.append(True)
         return loader
 
@@ -564,6 +568,7 @@ def test_mixed_origins_are_visible_per_period_in_the_table_and_details(local):
 
 
 def test_error_text_of_a_failing_credential_build_is_the_safe_message(local, monkeypatch, tmp_path):
+    """Render the safe unavailable message for a missing snapshot directory."""
     missing_dir = tmp_path / "missing-snapshot"
     monkeypatch.setenv("PORTFOLIO_MODE", "local")
     monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(missing_dir))

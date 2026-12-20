@@ -119,6 +119,7 @@ def test_local_coordinator_values_the_sheet_with_verified_remaining_cost(monkeyp
 
 @pytest.fixture
 def local_app(monkeypatch, tmp_path):
+    """Provide an AppTest configured with a synthetic local snapshot."""
     snap = tmp_path / "snapshot"
     import shutil
 
@@ -132,6 +133,7 @@ def local_app(monkeypatch, tmp_path):
     real_shared = snapshot_source.shared_dir_source
 
     def track_source(directory):
+        """Track the local source created through the app entry point."""
         calls.append(str(Path(directory).resolve()))
         return real_shared(directory)
 
@@ -198,6 +200,7 @@ def test_local_mode_requests_no_index_tab_of_the_sheet(local_app, monkeypatch):
     make_app, _, _ = local_app
 
     def forbidden(*args, **kwargs):
+        """Fail if app startup accesses a prohibited source."""
         raise AssertionError("Snapshot mode must not fetch Yahoo or Sheets")
 
     monkeypatch.setattr(local_source, "build_local_coordinator", forbidden)
@@ -226,6 +229,7 @@ def test_local_mode_shows_only_the_safe_credential_message(local_app, monkeypatc
     make_app, _, _ = local_app
 
     def failing(directory):
+        """Simulate an unavailable snapshot source."""
         raise snapshot_source.SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
 
     monkeypatch.setattr(snapshot_source, "shared_dir_source", failing)

@@ -136,6 +136,7 @@ def protected_app(monkeypatch):
     calls = []
 
     def own_r2_source(settings):
+        """Provide the synthetic snapshot behind the owner gate."""
         snapshot_source.validate_r2_settings(settings)
         calls.append("build_r2_source")
         return snapshot_source.SnapshotSource.from_dir(DEMO_SNAPSHOT_DIR)
@@ -266,6 +267,7 @@ def test_owner_session_builds_own_data_once_from_the_secret_sections(protected_a
     seen = []
 
     def record(settings):
+        """Record the authorized settings passed to the source builder."""
         seen.append(dict(settings))
         return own(settings)
 
@@ -288,6 +290,7 @@ def test_owner_session_builds_own_data_once_from_the_secret_sections(protected_a
 
 @pytest.mark.parametrize("section", [None, {"endpoint": "http://bad.example.invalid", "secret_access_key": "synthetic-secret"}])
 def test_missing_or_invalid_r2_secret_shows_only_the_safe_message(protected_app, monkeypatch, section):
+    """Show fixed R2 configuration errors after owner authorization."""
     make_app, calls = protected_app
     monkeypatch.setattr(snapshot_source, "build_r2_source", real_build_r2_source)
     app = make_app(owner_claims())

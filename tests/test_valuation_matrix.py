@@ -655,6 +655,7 @@ def test_ac4_ui_renders_2x2_matrix_above_overview_and_follows_filters(monkeypatc
 
 
 def test_ac2_local_mode_wires_depot_bundle_technical_signals_into_matrix(monkeypatch, tmp_path):
+    """Display the technical signals stored with the local depot bundle."""
     from contextlib import closing
 
     from portfolio_dashboard.backend import export, store

@@ -36,7 +36,7 @@ from portfolio_dashboard.snapshot_source import (
 from portfolio_dashboard.ui import render_dashboard
 from portfolio_dashboard.valuation_demo import demo_valuation_source
 from portfolio_dashboard.valuation_view import private_source
-from portfolio_dashboard.valuations import value_portfolio
+from portfolio_dashboard.valuations import PortfolioValuation
 
 OWN_COORDINATOR_KEY = "own.coordinator"
 DEMO_COORDINATOR_KEY = "demo.coordinator"
@@ -90,7 +90,7 @@ def render_own_portfolio(build_coordinator, build_fundamentals) -> None:
     render_dashboard(
         empty,
         None,
-        value_portfolio(empty, ()),
+        PortfolioValuation(empty, (), (), None),
         lambda view, period: (),
         coordinator=coordinator,
         demo=False,
@@ -140,7 +140,7 @@ empty_demo = PortfolioSnapshot(datetime.now(UTC), SnapshotStatus.COMPLETE)
 render_dashboard(
     empty_demo,
     None,
-    value_portfolio(empty_demo, ()),
+    PortfolioValuation(empty_demo, (), (), None),
     lambda view, period: (),
     coordinator=demo_coordinator,
     demo=True,

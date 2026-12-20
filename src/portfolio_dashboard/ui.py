@@ -1147,7 +1147,7 @@ def render_dashboard(
         refresh_clicked = st.button("Aktualisieren", key=REFRESH_BUTTON_KEY)
 
     if isinstance(coordinator, SnapshotCoordinator):
-        snapshot_banner = coordinator.status(refresh=refresh_clicked)
+        snapshot_banner = coordinator.status(refresh=refresh_clicked, pin=True)
         if not snapshot_banner.available:
             st.error(snapshot_banner.message)
             return
@@ -1258,6 +1258,11 @@ def render_dashboard(
         else:
             active_bundle = st.session_state[BUNDLE_STATE_KEY]
 
+        if (
+            isinstance(coordinator, SnapshotCoordinator)
+            and st.session_state.get(COURSE_PERIOD_KEY) == SINCE_PURCHASE
+        ):
+            active_bundle = coordinator.load(daily=True)
         snapshot = active_bundle.snapshot
         valuation = active_bundle.valuation
         returns = active_bundle.returns

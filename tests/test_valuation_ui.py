@@ -96,6 +96,7 @@ class FakeFundamentals:
 
 @pytest.fixture
 def local(monkeypatch, tmp_path):
+    """Configure the valuation view with a synthetic local depot snapshot."""
     from contextlib import closing
 
     from portfolio_dashboard.backend import export, store

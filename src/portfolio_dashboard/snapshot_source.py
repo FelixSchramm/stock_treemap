@@ -43,11 +43,16 @@ from portfolio_dashboard.backend.verify import (
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.economic_calendar import EconomicEvent
 from portfolio_dashboard.indices import IndexBundle
-from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
+from portfolio_dashboard.instruments import (
+    VerifiedListing,
+    _validate_registry,
+    resolve_listing,
+)
 from portfolio_dashboard.market_overview import Breadth, MarketQuote
 from portfolio_dashboard.models import (
     DataWarning,
     PortfolioSnapshot,
+    PositionActivity,
     Provenance,
     QuoteUnit,
     SnapshotStatus,
@@ -135,7 +140,7 @@ class SnapshotBanner:
     failed_run: RunStatus | None
     reason: str | None
     message: str
-    version: tuple[str | None, str | None]
+    version: tuple[str | None, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +153,7 @@ class _R2Settings:
     secret_access_key: str
 
     def __repr__(self) -> str:
+        """Identify the endpoint and bucket without credentials."""
         return f"_R2Settings(endpoint={self.endpoint!r}, bucket={self.bucket!r})"
 
 
@@ -155,6 +161,7 @@ class _ManifestCache:
     """Thread-safe TTL cache storing raw manifest bytes (or ``None`` when absent)."""
 
     def __init__(self) -> None:
+        """Start with no cached manifests."""
         self._lock = threading.Lock()
         self._entries: dict[str, tuple[datetime, bytes | None]] = {}
 
@@ -184,14 +191,15 @@ class _ObjectCache:
     """Thread-safe LRU cache for verified, content-hashed snapshot objects."""
 
     def __init__(self, max_entries: int = DEFAULT_OBJECT_CACHE_SIZE) -> None:
+        """Set the maximum number of retained objects."""
         if max_entries < 1:
             raise ValueError("max_entries must be at least 1")
         self._max_entries = max_entries
         self._lock = threading.Lock()
-        self._entries: OrderedDict[str, bytes] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, object, object], bytes] = OrderedDict()
 
-    def get(self, key: str, loader: Callable[[], bytes]) -> bytes:
-        """Return cached object bytes by name, evicting least-recently-used entries."""
+    def get(self, key: tuple[str, object, object], loader: Callable[[], bytes]) -> bytes:
+        """Return bytes verified against the same manifest metadata."""
         with self._lock:
             cached = self._entries.get(key)
             if cached is not None:
@@ -509,12 +517,18 @@ def _overlay_depot(
             weight_fraction = decode(Decimal | None, live_group.get("weight_fraction"))
             today = decode(Decimal | None, live_group.get("today"))
             today_reason = live_group.get("today_reason")
-            ref_date = daily_today_perfs[idx].reference_date
+            first = next(
+                (m for m in members if m.position.activity is PositionActivity.ACTIVE),
+                members[0],
+            )
+            # The live file carries the return but no date for its reference close.
+            live_source = pos_updates.get(first.position.source_row, {}).get("source")
+            reference = daily_today_perfs[idx] if live_source == "daily" else Performance(None)
             updated_groups.append(
                 ValuationGroup(members, amount_eur, weight_fraction)
             )
             today_perfs.append(
-                Performance(today, ref_date, daily_today_perfs[idx].warnings)
+                replace(reference, percent=today)
             )
             today_reasons.append(today_reason if isinstance(today_reason, str) else None)
     except (TypeError, ValueError, KeyError, IndexError, InvalidOperation, OverflowError):
@@ -565,14 +579,12 @@ def _overlay_watchlist(
             today = decode(Decimal | None, row.get("today"))
             raw_reason = row.get("today_reason")
             reason = raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None
-            old_today = entry.periods[0]
             if today is None:
                 new_today = WatchlistPeriodValue(
                     "Heute",
                     None,
                     WatchlistOrigin.NONE,
                     reason or "quote_unavailable",
-                    old_today.reference_date,
                 )
             else:
                 new_today = WatchlistPeriodValue(
@@ -580,7 +592,6 @@ def _overlay_watchlist(
                     today,
                     WatchlistOrigin.CACHED_PROVIDER if cached else WatchlistOrigin.PROVIDER,
                     reason,
-                    old_today.reference_date,
                 )
             price = decode(Decimal | None, row.get("price"))
             unit = decode(QuoteUnit | None, row.get("unit"))
@@ -601,6 +612,7 @@ def _overlay_watchlist(
                     price_origin=price_origin,
                     current_date=current_date or entry.current_date,
                     retrieved_at=observed_at or entry.retrieved_at,
+                    age_text=format_snapshot_age(observed_at, live_at) if cached and observed_at else None,
                 )
             )
     except (TypeError, ValueError, KeyError, InvalidOperation, OverflowError):
@@ -829,6 +841,7 @@ class SnapshotSource:
         max_entries: int = DEFAULT_OBJECT_CACHE_SIZE,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        """Configure the daily and live readers and their independent cache entries."""
         self.name = name
         self._read_daily = read_daily
         self._read_live = read_live
@@ -851,6 +864,7 @@ class SnapshotSource:
         live_root = root / "live"
 
         def read_live(relative_name: str) -> bytes | None:
+            """Read from a live directory under the same snapshot root."""
             if live_root.is_symlink():
                 return None
             return _read_local_object(live_root, relative_name)
@@ -933,10 +947,12 @@ class SnapshotSource:
     def read_object(self, entry: Mapping[str, object], *, live: bool = False) -> bytes:
         """Fetch and verify a content-hashed object, caching its bytes by object name."""
         object_name = str(entry["object"])
-        cache_key = f"live/{object_name}" if live else object_name
+        path = f"live/{object_name}" if live else object_name
+        cache_key = path, entry["sha256"], entry.get("size")
         reader = self._read_live if live else self._read_daily
 
         def load() -> bytes:
+            """Read and verify bytes before making them reusable."""
             data = reader(object_name)
             if data is None:
                 raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
@@ -997,6 +1013,7 @@ class SnapshotWatchlistLoader:
     """Watchlist loader facade backed by a ``SnapshotCoordinator``."""
 
     def __init__(self, coordinator: "SnapshotCoordinator") -> None:
+        """Use the same snapshot state as the Depot."""
         self._coordinator = coordinator
 
     def load(self, *, refresh: bool = False) -> WatchlistBundle:
@@ -1012,6 +1029,7 @@ class SnapshotMarketsLoader:
     """Märkte loader facade serving precomputed quotes, indices, events and sessions."""
 
     def __init__(self, coordinator: "SnapshotCoordinator") -> None:
+        """Use the same snapshot state as the other areas."""
         self._coordinator = coordinator
 
     def load_quotes(self, group: str) -> tuple[datetime, tuple[MarketQuote, ...]]:
@@ -1063,14 +1081,16 @@ class SnapshotMarketsLoader:
 class _LoadedSnapshot:
     """Decoded snapshot state cached until the manifest or live-manifest digest changes."""
 
-    version: tuple[str | None, str | None]
+    version: tuple[str | None, ...]
     daily_manifest: SnapshotManifest
     live_manifest: SnapshotManifest | None
     runs: tuple[RunStatus, ...]
     depot: DashboardBundle
+    daily_depot: DashboardBundle
     listings: tuple[VerifiedListing, ...]
     watchlist: WatchlistBundle | None
     markets: MarketBundle | None
+    retry_live_at: datetime | None
 
 
 class SnapshotCoordinator:
@@ -1083,13 +1103,17 @@ class SnapshotCoordinator:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         demo: bool = False,
     ) -> None:
+        """Keep decoded state for this source and reference clock."""
         self._source = source
         self._clock = clock
         self._demo = demo
         self._cached: _LoadedSnapshot | None = None
+        self._pinned: _LoadedSnapshot | None = None
 
     def _load_state(self, *, refresh: bool = False) -> _LoadedSnapshot:
         """Read manifests, reuse decoded state if unchanged, and apply newer live data."""
+        if self._pinned is not None:
+            return self._pinned
         daily_manifest = self._source.read_manifest(refresh=refresh)
         live_manifest = self._source.read_live_manifest(refresh=refresh)
         live_active = (
@@ -1101,10 +1125,17 @@ class SnapshotCoordinator:
             daily_manifest.digest,
             effective_live.digest if effective_live is not None else None,
         )
-        if not refresh and self._cached is not None and self._cached.version == version:
-            return self._cached
+        cached = self._cached
+        now = self._clock()
+        if (
+            not refresh and cached is not None and cached.version[:2] == version
+            and (cached.retry_live_at is None or now < cached.retry_live_at)
+        ):
+            return cached
         core_bytes = self._source.read_object(daily_manifest.files["core"])
         depot, listings, watchlist, markets, runs = _decode_core(core_bytes)
+        daily_depot = depot
+        retry_live_at = None
         if effective_live is not None:
             live_at = effective_live.generated_at
             live_depot = _overlay_depot(depot, self._source.read_live_json(effective_live, "depot"), live_at)
@@ -1114,16 +1145,33 @@ class SnapshotCoordinator:
             live_markets = markets if markets is None else _overlay_markets(
                 markets, self._source.read_live_json(effective_live, "markets"), live_at
             )
-            if live_depot is depot and live_watchlist is watchlist and live_markets is markets:
+            applied = tuple(
+                area
+                for area, before, after in (
+                    ("depot", depot, live_depot),
+                    ("watchlist", watchlist, live_watchlist),
+                    ("markets", markets, live_markets),
+                )
+                if after is not before
+            )
+            if any(
+                area in effective_live.files and before is not None and area not in applied
+                for area, before in (("depot", depot), ("watchlist", watchlist), ("markets", markets))
+            ):
+                retry_live_at = now + timedelta(seconds=MANIFEST_TTL_SECONDS)
+            version = (*version, *applied)
+            if not applied:
                 effective_live = None
             depot, watchlist, markets = live_depot, live_watchlist, live_markets
         self._cached = _LoadedSnapshot(
-            version, daily_manifest, effective_live, runs, depot, listings, watchlist, markets
+            version, daily_manifest, effective_live, runs, depot, daily_depot, listings, watchlist, markets,
+            retry_live_at,
         )
         return self._cached
 
-    def status(self, *, refresh: bool = False) -> SnapshotBanner:
-        """Return the banner state above the tabs without leaking internal errors."""
+    def status(self, *, refresh: bool = False, pin: bool = False) -> SnapshotBanner:
+        """Return the banner and optionally hold that version until the next status call."""
+        self._pinned = None
         try:
             state = self._load_state(refresh=refresh)
         except SnapshotSchemaError:
@@ -1153,13 +1201,17 @@ class SnapshotCoordinator:
                 message=message,
                 version=(None, None),
             )
-        return build_banner(
+        if pin:
+            self._pinned = state
+        banner = build_banner(
             state.daily_manifest, state.live_manifest, state.runs, self._clock(), demo=self._demo,
         )
+        return replace(banner, version=state.version)
 
-    def load(self, *, refresh: bool = False) -> DashboardBundle:
-        """Return the decoded ``DashboardBundle`` with newer live Today values applied."""
-        return self._load_state(refresh=refresh).depot
+    def load(self, *, refresh: bool = False, daily: bool = False) -> DashboardBundle:
+        """Return the daily bundle or its version with newer live Today values applied."""
+        state = self._load_state(refresh=refresh)
+        return state.daily_depot if daily else state.depot
 
     @property
     def listings(self) -> tuple[VerifiedListing, ...]:
@@ -1200,9 +1252,16 @@ class SnapshotCoordinator:
     def read_selection(self) -> tuple[PortfolioSnapshot, Mapping[int, VerifiedListing]]:
         """Expose Depot positions and verified listings for the exploration catalog."""
         state = self._load_state()
+        _validate_registry(state.listings)
+        by_key = {
+            (listing.instrument.instrument_id, listing.instrument.trading_venue): listing
+            for listing in state.listings
+        }
         mappings = {}
         for position in state.depot.snapshot.positions:
-            listing = resolve_listing(position.instrument, state.listings)
+            instrument = position.instrument
+            candidate = by_key.get((instrument.instrument_id, instrument.trading_venue))
+            listing = resolve_listing(instrument, (candidate,)) if candidate is not None else None
             if listing is not None and listing.instrument.provider_mapping is not None:
                 mappings[position.source_row] = listing
         return state.depot.snapshot, mappings
