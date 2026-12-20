@@ -12,6 +12,14 @@ from . import analysis_codec, store
 _PRICE_COLUMNS = ("Open", "High", "Low", "Close", "Adj Close", "Volume")
 
 
+def selected_companies(db, only, limit):
+    """Apply the daily analysis filters in stable company-key order."""
+    companies = tuple(c for c in store.list_companies(db) if only is None or c.key == only)[:limit]
+    if only is not None and not companies:
+        raise ValueError("Unknown company key")
+    return companies
+
+
 def save_dataset(db, key, name, value, day, stamp):
     """Store a good analysis dataset and log the successful attempt."""
     store.upsert_dataset(db, store.Dataset(key, name, day, stamp, analysis_codec.pack(value)))

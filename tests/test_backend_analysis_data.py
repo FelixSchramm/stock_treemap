@@ -133,12 +133,17 @@ class FakeYahoo:
         return Ticker()
 
 
-@pytest.fixture
-def settings(tmp_path):
+def make_settings(tmp_path):
     """Use a private temporary master database and synthetic settings."""
     return BackendSettings(tmp_path / "master.sqlite", AppConfig(
         Mode.LOCAL, SourceConfig(), Provider.YFINANCE, CacheTTLs(), LoginConfig(),
     ))
+
+
+@pytest.fixture
+def settings(tmp_path):
+    """Provide fresh backend settings to each test."""
+    return make_settings(tmp_path)
 
 
 def register(settings, *keys, exchange="GER", currency="EUR", scale=Decimal(1), equity_form="share"):
@@ -157,26 +162,33 @@ def run(settings, clock, yahoo, **kwargs):
     return daily.run_daily(settings, clock=clock, sleep=clock.sleep, ticker_factory=yahoo.ticker, **kwargs)
 
 
-def test_demo_bundle_round_trip(settings):
-    """AC1: rebuild every demo value, including full pandas axes and SEC events."""
-    expected = demo_bundle()
+def store_demo_bundle(settings, expected):
+    """Seed the analysis store with all datasets of the synthetic demo company."""
+    key = expected["symbol"]
     stamp = datetime.fromisoformat(expected["retrieved_at"])
+    register(settings, key, exchange=expected["exchange"], currency=expected["currencies"][key])
     metadata = {k: v for k, v in expected.items() if k not in {
         *data.DATASET_NAMES, "info", "options", "segments", "sec_events", "prices",
     }} | {"price_keys": {symbol: symbol for symbol in expected["prices"]}}
     with closing(store.open_store(settings.db_path)) as db, db:
-        save_dataset(db, "demo", "bundle", metadata, stamp.date(), stamp)
+        save_dataset(db, key, "bundle", metadata, stamp.date(), stamp)
         for name in expected.keys() - metadata.keys() - {"prices"}:
-            save_dataset(db, "demo", name, expected[name], stamp.date(), stamp)
+            save_dataset(db, key, name, expected[name], stamp.date(), stamp)
         for symbol, frame in expected["prices"].items():
             save_dataset(db, symbol, "prices", frame, frame.index[-1].date(), stamp)
-        encoded = store.get_dataset(db, "demo", "earnings", None).payload["frame"]
+
+def test_demo_bundle_round_trip(settings):
+    """AC1: rebuild every demo value, including full pandas axes and SEC events."""
+    expected = demo_bundle()
+    store_demo_bundle(settings, expected)
+    key = expected["symbol"]
+    with closing(store.open_store(settings.db_path)) as db:
+        encoded = store.get_dataset(db, key, "earnings", None).payload["frame"]
         assert encoded["index"]["tz"] == "America/New_York"
         assert encoded["split"] == expected["earnings"].to_json(
             orient="split", date_format="iso", date_unit="ns", double_precision=15,
         )
-    with closing(store.open_store(settings.db_path)) as db:
-        actual = bundle_from_store(db, "demo")
+        actual = bundle_from_store(db, key)
     assert actual.keys() == expected.keys()
     for key, value in expected.items():
         if isinstance(value, pd.DataFrame):

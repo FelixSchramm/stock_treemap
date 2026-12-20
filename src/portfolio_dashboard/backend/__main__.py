@@ -24,9 +24,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m portfolio_dashboard.backend")
     commands = parser.add_subparsers(dest="command", required=True)
     daily = commands.add_parser("daily", help="Tagesstand aktualisieren")
-    daily.add_argument("step", nargs="?", choices=("depot-watchlist", "analysis-data"))
-    daily.add_argument("--only", metavar="UNTERNEHMENSSCHLÜSSEL", help="Analyseabruf für ein Unternehmen")
-    daily.add_argument("--limit", type=_positive_limit, metavar="N", help="Analyseabruf auf N Unternehmen begrenzen")
+    daily.add_argument("step", nargs="?", choices=("depot-watchlist", "analysis-data", "analysis-results"))
+    daily.add_argument("--only", metavar="UNTERNEHMENSSCHLÜSSEL", help="Analyse auf ein Unternehmen begrenzen")
+    daily.add_argument("--limit", type=_positive_limit, metavar="N", help="Analyse auf N Unternehmen begrenzen")
     args = parser.parse_args(argv)
 
     try:

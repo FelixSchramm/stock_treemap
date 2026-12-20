@@ -9,11 +9,13 @@ Kursabrufe gelten dieselben Zuordnungen und Qualitätsregeln wie im Dashboard.
 uv run --locked python -m portfolio_dashboard.backend daily
 uv run --locked python -m portfolio_dashboard.backend daily depot-watchlist
 uv run --locked python -m portfolio_dashboard.backend daily analysis-data
+uv run --locked python -m portfolio_dashboard.backend daily analysis-results
 ```
 
 `--only <Unternehmensschlüssel>` und `--limit N` mit positivem `N` begrenzen
-den Analyseabruf. Der Schritt `depot-watchlist` verarbeitet den gesamten Depot-
-und Watchlist-Stand. `analysis-data` allein nutzt die vorhandene Firmenliste.
+den Analyseabruf und die Ergebnisberechnung. Der Schritt `depot-watchlist`
+verarbeitet den gesamten Depot- und Watchlist-Stand. `analysis-data` und
+`analysis-results` können mit der vorhandenen Firmenliste einzeln laufen.
 Bei einer Datenbank aus Version 1 liefert `depot-watchlist` die für den
 Analyseabruf erforderlichen geprüften Kursmetadaten nach.
 
@@ -68,7 +70,33 @@ einschließlich der vollständigen Kursrahmen im pandas-JSON-Format `split`
 mit Indexzeitzone. Fehlgeschlagene Abrufe lassen die letzte erfolgreiche
 Fassung samt Abrufzeitpunkt erhalten. `bundle_from_store` liest diesen
 Stand aus SQLite für nachfolgende Berechnungen. Der Analyselauf entfernt
-Abrufversuche, die bei Laufbeginn älter als 90 Tage sind.
+Abrufversuche, die bei Laufbeginn älter als 90 Tage sind, direkt nach dem
+Analyseabruf.
+
+## Analyseergebnisse
+
+`analysis-results` folgt im Tageslauf auf `analysis-data` und liest
+ausschließlich die gespeicherten Datensätze. Die Tabelle `results` speichert
+unter `scope="analysis"` und dem Unternehmensschlüssel diese Einträge:
+
+- `theme:<Nummer>:<Variante>` enthält `ThemeData` als JSON-Text. Die Variante
+  setzt sich aus den laut `THEME_CONTROLS` benötigten Teilen zusammen, etwa
+  `EUR:total:12`. Bei `values` gehören die Fenster 6, 12, 36 und 60 Monate
+  zur Variante. Bei `slice` wird einmal mit 60 Monaten gerechnet und später
+  zugeschnitten. Ohne einen solchen Variantenbestandteil lautet die Variante
+  `default`.
+- `comparison:<EUR|USD>:<total|price>` enthält `ComparisonData` als
+  JSON-Text. Aus diesen vier Varianten entstehen die Vergleichsthemen des
+  einzelnen Unternehmens. Die Vergleichsdaten bleiben für die spätere
+  Überlagerung mit anderen Unternehmen verfügbar.
+- `signal_card` enthält `SignalCardData` als JSON-Text. `key_figures` enthält
+  die vorbereiteten Kopfkennzahlen als typisierten JSON-Datensatz.
+
+Fehlende Daten ergeben Einträge mit einem Grund. Die Ergebnisvarianten
+eines Unternehmens werden gemeinsam ersetzt. Ihr `as_of` ist der Berliner
+Tag des Rechenlaufs. Der Abrufstand bleibt an den Quelldatensätzen erhalten.
+Der Schritt `depot-watchlist` entfernt die Analyseergebnisse ausgetragener
+Unternehmen zusammen mit deren Einträgen in der Firmenliste.
 
 ## Ergebnisse und Laufstatus
 

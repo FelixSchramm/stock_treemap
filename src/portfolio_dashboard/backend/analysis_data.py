@@ -22,7 +22,13 @@ from portfolio_dashboard.fundamentals_provider import (
 )
 
 from . import store
-from .analysis_store import bundle_metadata, load_dataset, save_dataset, save_history
+from .analysis_store import (
+    bundle_metadata,
+    load_dataset,
+    save_dataset,
+    save_history,
+    selected_companies,
+)
 
 _LOG = logging.getLogger(__name__)
 _BERLIN = ZoneInfo("Europe/Berlin")
@@ -216,9 +222,7 @@ def refresh_analysis_data(db, started, *, ticker_factory=None, sleep=time.sleep,
         finally:
             yf.config.debug.hide_exceptions = previous
 
-    companies = tuple(c for c in store.list_companies(db) if only is None or c.key == only)[:limit]
-    if only is not None and not companies:
-        raise ValueError("Unknown company key")
+    companies = selected_companies(db, only, limit)
     if not companies:
         return True
     day = started.astimezone(_BERLIN).date()
