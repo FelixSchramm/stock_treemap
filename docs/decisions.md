@@ -103,3 +103,6 @@
 - #201 – PR #284 wurde als `11da04e` in `agents/pi-backend` gemergt und Issue #201 geschlossen.
 - #202 – PR #286 wurde als `641970d` in `agents/pi-backend` gemergt und Issue #202 geschlossen.
 - #203 – Das Banner zählt für die Alterswarnung 24 Stunden auf Berliner Kalendertagen mit Handel an Xetra oder NYSE und zeigt den jüngsten verwendbaren Datenstand in UTC.
+- #203 – PR #288 wurde als `5dbb164` gemergt. Für `5e9bf77` bestanden `uv run --locked pytest` mit 3.197 Tests und 997 Warnungen sowie `uv run --locked ruff check .`. Die CI-Trigger für `agents/pi-backend` sind in #273 erfasst.
+- #203 – Banner und Ansichten verwenden pro Render denselben Snapshot. Ein fehlendes Live-Objekt wird erneut gelesen. Bewertung und Rendite für „Seit Kauf“ stammen aus demselben Tagesstand.
+- #203 – Folgeissues erfassen den Status fehlgeschlagener Veröffentlichungen (#289), das Referenzdatum von Live-Renditen (#290) und die Zuordnung von Live-Dateien zum Tagesstand (#291).
