@@ -70,7 +70,8 @@ einschließlich der vollständigen Kursrahmen im pandas-JSON-Format `split`
 mit Indexzeitzone. Fehlgeschlagene Abrufe lassen die letzte erfolgreiche
 Fassung samt Abrufzeitpunkt erhalten. `bundle_from_store` liest diesen
 Stand aus SQLite für nachfolgende Berechnungen. Der Analyselauf entfernt
-Abrufversuche, die bei Laufbeginn älter als 90 Tage sind.
+Abrufversuche, die bei Laufbeginn älter als 90 Tage sind, direkt nach dem
+Analyseabruf.
 
 ## Analyseergebnisse
 
@@ -94,6 +95,8 @@ unter `scope="analysis"` und dem Unternehmensschlüssel diese Einträge:
 Fehlende Daten ergeben Einträge mit einem Grund. Die Ergebnisvarianten
 eines Unternehmens werden gemeinsam ersetzt. Ihr `as_of` ist der Berliner
 Tag des Rechenlaufs. Der Abrufstand bleibt an den Quelldatensätzen erhalten.
+Der Schritt `depot-watchlist` entfernt die Analyseergebnisse ausgetragener
+Unternehmen zusammen mit deren Einträgen in der Firmenliste.
 
 ## Ergebnisse und Laufstatus
 

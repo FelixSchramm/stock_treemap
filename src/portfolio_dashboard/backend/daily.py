@@ -151,7 +151,9 @@ def _register_companies(
         if company.key in previous and previous[company.key] != company.yahoo_symbol:
             raise _DailyError(_COMPANY_KEY_CONFLICT)
         store.upsert_company(db, company)
-    db.executemany("DELETE FROM companies WHERE key = ?", ((key,) for key in previous.keys() - companies.keys()))
+    removed = [(key,) for key in previous.keys() - companies.keys()]
+    db.executemany("DELETE FROM results WHERE scope = 'analysis' AND key = ?", removed)
+    db.executemany("DELETE FROM companies WHERE key = ?", removed)
 
 
 def run_daily(
@@ -195,14 +197,14 @@ def run_daily(
                     only=only, limit=limit, **kwargs,
                 ):
                     reasons.append("Analysedaten sind unvollständig.")
+                with db:
+                    store.prune_fetches(db, now=started)
             if step in (None, "analysis-results"):
                 failure = "Die Analyseergebnisse konnten nicht gespeichert werden."
                 refresh_analysis_results(db, day, only=only, limit=limit)
             result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
                              error=" ".join(reasons) or None)
             with db:
-                if step in (None, "analysis-data"):
-                    store.prune_fetches(db, now=started)
                 store.upsert_run(db, result)
             return result
         except Exception as exc:

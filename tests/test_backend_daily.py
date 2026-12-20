@@ -246,6 +246,8 @@ def test_disabling_watchlist_clears_current_state_and_keeps_history(settings, so
     """Removing the last Watchlist source must retire its result and companies."""
     sheet, _, _ = sources
     assert main(["daily", "depot-watchlist"]) == 0
+    assert main(["daily", "analysis-results", "--only", "SYN2.DE"]) == 0
+    assert main(["daily", "analysis-results", "--only", "SAP.DE"]) == 0
     monkeypatch.delenv("PORTFOLIO_WATCHLIST_RANGE")
     sheet()
     monkeypatch.setattr(
@@ -258,6 +260,21 @@ def test_disabling_watchlist_clears_current_state_and_keeps_history(settings, so
         assert store.get_snapshot(db, DAY, "watchlist", WatchlistBundle) is not None
         assert store.get_company(db, "SYN2.DE") is None
         assert store.get_company(db, "SAP.DE").sources == ("depot", "default")
+        analysis_keys = db.execute("SELECT DISTINCT key FROM results WHERE scope='analysis'")
+        assert {key for (key,) in analysis_keys} == {"SAP.DE"}
+
+
+def test_failed_results_step_still_prunes_old_fetches(settings, sources, monkeypatch):
+    """Apply the fetch retention policy even if the later result phase fails."""
+    old = NOW - timedelta(days=91)
+    with closing(store.open_store(settings.db_path)) as db, db:
+        store.record_fetch_failure(db, "SYN1.DE", "prices", old, "provider_error")
+    monkeypatch.setattr(daily, "refresh_analysis_data", Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock(side_effect=RuntimeError))
+    assert main(["daily"]) == 1
+    with closing(store.open_store(settings.db_path)) as db:
+        assert _runs(db)[0].status == "failed"
+        assert not store.get_fetches(db, "SYN1.DE", "prices")
 
 
 def test_daily_without_watchlist_and_with_berlin_day(settings, sources, monkeypatch):

@@ -24,7 +24,12 @@ from test_backend_analysis_data import (
 from portfolio_dashboard.backend import daily, store
 from portfolio_dashboard.backend.__main__ import main
 from portfolio_dashboard.backend.analysis_store import bundle_from_store
-from portfolio_dashboard.exploration.charts import TITLES, AnalysisUnavailable, build
+from portfolio_dashboard.exploration.charts import (
+    GENERIC_FAILURE,
+    TITLES,
+    AnalysisUnavailable,
+    build,
+)
 from portfolio_dashboard.exploration.comparison import ComparisonData, comparison_data
 from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.key_figures_data import KeyFiguresData
@@ -156,6 +161,30 @@ def test_demo_results_fit_gzip_budget_without_network(demo_results):
     assert len(gzip.compress(payload.encode(), mtime=0)) < 3_000_000
 
 
+def test_invalid_adjusted_prices_leave_other_results_available(settings):
+    """Store unavailable total-return variants if adjusted closes are supplied as text."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+
+    def adjusted_close_as_text(frame):
+        """Keep valid unadjusted prices alongside the incompatible adjusted closes."""
+        return frame.assign(**{"Adj Close": frame["Adj Close"].astype(str)})
+
+    yahoo = FakeYahoo(clock, {(A, "prices"): adjusted_close_as_text})
+    assert run(settings, clock, yahoo).status == "ok"
+    result = run(settings, clock, yahoo, step="analysis-results")
+    assert result.status == "ok", result.error
+    with closing(store.open_store(settings.db_path)) as db:
+        total = store.get_result(db, "analysis", A, "comparison:EUR:total", str).payload
+        price = store.get_result(db, "analysis", A, "comparison:EUR:price", str).payload
+        total_theme = store.get_result(db, "analysis", A, "theme:5:EUR:total:6", str).payload
+        price_theme = store.get_result(db, "analysis", A, "theme:1:default", str).payload
+    assert ComparisonData.from_json(total).reason == GENERIC_FAILURE
+    assert ComparisonData.from_json(price).daily
+    assert ThemeData.from_json(total_theme).reason == GENERIC_FAILURE
+    assert ThemeData.from_json(price_theme).status == "ok"
+
+
 def test_results_step_cli_filters_and_stores_missing_history(settings, monkeypatch):
     """Apply both filters without fetching and persist a complete unavailable company."""
     register(settings, B, A)
@@ -202,3 +231,20 @@ def test_result_write_failure_keeps_previous_company_results(settings, monkeypat
     assert result.error == "Die Analyseergebnisse konnten nicht gespeichert werden."
     with closing(store.open_store(settings.db_path)) as db:
         assert list(map(tuple, db.execute("SELECT * FROM results ORDER BY name"))) == before
+
+
+def test_refresh_replaces_obsolete_variants_only_for_selected_company(settings):
+    """Drop obsolete result names while honoring the company and scope boundaries."""
+    register(settings, A, B)
+    obsolete = "theme:1:12"
+    with closing(store.open_store(settings.db_path)) as db, db:
+        for scope, key in (("analysis", A), ("analysis", B), ("valuation", A)):
+            store.upsert_result(db, store.Result(scope, key, obsolete, WEDNESDAY.date(), "old"))
+
+    result = daily.run_daily(settings, step="analysis-results", only=A, clock=FakeClock(WEDNESDAY))
+    assert result.status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_result(db, "analysis", A, obsolete, str) is None
+        assert store.get_result(db, "analysis", A, "theme:1:default", str) is not None
+        assert store.get_result(db, "analysis", B, obsolete, str).payload == "old"
+        assert store.get_result(db, "valuation", A, obsolete, str).payload == "old"

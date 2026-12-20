@@ -2,9 +2,14 @@
 
 from itertools import product
 
-from portfolio_dashboard.exploration.charts import compute_theme
+from portfolio_dashboard.exploration.charts import (
+    DATA_ERRORS,
+    GENERIC_FAILURE,
+    compute_theme,
+)
 from portfolio_dashboard.exploration.comparison import (
     COMPARISON_WINDOWS,
+    ComparisonData,
     comparison_data,
     render_comparison,
 )
@@ -23,8 +28,13 @@ _WINDOWS = {"slice": (max(COMPARISON_WINDOWS),), "values": COMPARISON_WINDOWS}
 def _results(bundle):
     """Yield the result names and payloads for a single analysis bundle."""
     comparisons = {}
+    symbol = bundle["symbol"]
     for currency, total in product(_CURRENCIES, _RETURN_BASES):
-        variant = comparison_data(bundle, bundle["symbol"], currency, total)
+        try:
+            variant = comparison_data(bundle, symbol, currency, total)
+        except DATA_ERRORS:
+            name = bundle["names"].get(symbol, symbol)
+            variant = ComparisonData(symbol, name, currency, total, reason=GENERIC_FAILURE)
         comparisons[currency, total] = variant
         yield f"comparison:{currency}:{_RETURN_BASES[total]}", variant.to_json()
 
@@ -56,5 +66,6 @@ def refresh_analysis_results(db, day, *, only=None, limit=None):
     for company in selected_companies(db, only, limit):
         with db:
             bundle = bundle_from_store(db, company.key)
+            db.execute("DELETE FROM results WHERE scope = 'analysis' AND key = ?", (company.key,))
             for name, payload in _results(bundle):
                 store.upsert_result(db, store.Result("analysis", company.key, name, day, payload))
