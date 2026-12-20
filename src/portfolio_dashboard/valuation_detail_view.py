@@ -555,24 +555,20 @@ def _result_metrics(label: str, value: str, target: str, terminal_share: str) ->
     columns[2].metric("Terminalwertanteil", terminal_share)
 
 
-def _calculation_basis(draft, unsaved: bool) -> str:
-    """Label of the calculation path; an unconfirmed scenario is never a saved value."""
+def _calculation_basis(draft) -> str:
+    """Label of the unsaved preview calculation path."""
     if draft.confirmed_at is None:
         return (
-            "Vorschau ("
-            + ("nicht gespeichert, " if unsaved else "")
-            + "rechnerisch als bestätigt behandelt; gespeichert kein Wert in der Übersicht)"
+            "Vorschau (nicht gespeichert, rechnerisch als bestätigt behandelt; "
+            "gespeichert kein Wert in der Übersicht)"
         )
-    if unsaved:
-        return "Vorschau (nicht gespeichert, rechnerisch als bestätigt behandelt)"
-    return "gespeicherter Stand, unverändert"
+    return "Vorschau (nicht gespeichert, rechnerisch als bestätigt behandelt)"
 
 
 def _render_calculation(
     doc: ScenarioDocument,
     scenario: Scenario,
     draft,
-    unsaved: bool,
 ) -> None:
     """Preview an unsaved draft with ``dcf``; never recomputes stored results."""
     from portfolio_dashboard.dcf import LIMIT_INVESTMENT_PHASE
@@ -585,7 +581,7 @@ def _render_calculation(
             "Der Rechenweg erscheint, sobald ein Szenario vollständig und gültig eingetragen ist."
         )
         return
-    basis = _calculation_basis(draft, unsaved)
+    basis = _calculation_basis(draft)
     calc = vd.preview_calculation(doc, draft)
     st.caption(
         f"Szenario „{vd.SCENARIO_LABELS[scenario]}“ – {basis}. Alle Beträge in Mio. {currency}, "
@@ -754,7 +750,7 @@ def _render_snapshot_detail(ctx: DetailContext, detail: ValuationDetail) -> None
         scenario, draft, unsaved = _pick_scenario(), None, False
     saved = next((item for item in detail.scenarios if item.saved.assumptions.scenario is scenario), None)
     if unsaved:
-        _render_calculation(doc, scenario, draft, unsaved)
+        _render_calculation(doc, scenario, draft)
         if saved is not None:
             st.caption(
                 f"Gespeichert (Revision {detail.revision}): Wert je Aktie "

@@ -532,7 +532,11 @@ def test_investment_phase_values_negative_history_and_shows_the_reason(demo):
     app.text_area(key=PHASE_REASON).set_value("Rechenzentrumsausbau").run()
     assert not app.exception
     assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
-    assert any("Investitionsphase" in i.value for i in app.info)
+    assert (
+        "Investitionsphase: negativer historischer Cashflow zugelassen. "
+        "Grund: Rechenzentrumsausbau"
+    ) in [i.value for i in app.info]
+    assert "FCFF in einem Historienjahr nicht positiv" not in text(app)
 
 
 def test_the_scenario_choice_survives_a_save(demo):
