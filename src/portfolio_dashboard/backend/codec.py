@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from functools import cache
@@ -33,6 +33,8 @@ def encode(obj: object) -> object:
         return _aware(obj).isoformat()
     if isinstance(obj, date):
         return obj.isoformat()
+    if isinstance(obj, timedelta):
+        return obj // timedelta(microseconds=1)
     if isinstance(obj, Decimal):
         return str(obj)
     if is_dataclass(obj) and not isinstance(obj, type):
@@ -101,6 +103,8 @@ def decode[T](cls: type[T], data: object) -> T:
         return _aware(datetime.fromisoformat(data))
     if cls is date and isinstance(data, str):
         return date.fromisoformat(data)
+    if cls is timedelta and type(data) is int:
+        return timedelta(microseconds=data)
     if cls is type(data) and cls in (NoneType, str, bool, int, float):
         return encode(data)
     raise TypeError(f"Unsupported type or incompatible value for {cls!r}")

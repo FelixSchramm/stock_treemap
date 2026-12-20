@@ -132,6 +132,33 @@ Unter **Ansicht** zuerst **Fundamental** wählen, dann unter **Bereich** auf **I
   `OverviewSource.clock` (Produktiv UTC-Jetzt, Demo fester Zeitpunkt). Technische Hinweisgrenzen für Kurs und
   Wechselkurs: `MAX_PRICE_AGE`/`MAX_FX_AGE` je 4 Tage (offene Besitzerfrage 1 aus #78, siehe unten).
 
+## Vorberechnung im Pi-Backend (#197)
+
+`python -m portfolio_dashboard.backend daily` berechnet „Innerer Wert“ nach dem
+Depot- und Watchlist-Schritt mit denselben Regeln für Identität, Kursvergleich und
+SMA200. `daily valuation` verwendet die bereits gespeicherten Bündel und die
+geprüfte Depot-Registry. Bei einer bestehenden Hauptdatenbank zuerst
+`daily depot-watchlist` ausführen, um diese Registry zu speichern.
+
+Der Lauf liest `PORTFOLIO_FUNDAMENTALS_FILE` und die aktuelle Szenario-Revision aus
+der separaten SQLite-Ablage unter `PORTFOLIO_PRIVATE_DATA_DIR`. Sonntags und am
+Tag nach einem gespeicherten Ergebnistermin wird der jeweilige Lader aufgerufen.
+An anderen Tagen gilt der letzte verwertbare Berichtssatz. Fehlt er, kann ein
+vorhandenes Szenario seinen ursprünglichen Berichtssatz liefern, wenn er zur
+aktuellen Zuordnung, zum bestätigten Geschäftsjahresende und zu den
+Bestätigungen passt. Scheitert ein Abruf, bleiben der letzte verwertbare
+Berichtssatz und sein Abrufdatum sichtbar. Ein Konflikt zwischen geprüfter
+Identität und gespeicherten Annahmen betrifft nur die jeweilige Aktie.
+
+Die Hauptdatenbank speichert unter `results` im Bereich `valuation` die Zeilen,
+Kennzahlen (einschließlich ausgeschlossener Produktarten), Matrix und Hinweise
+als `overview`. Der tägliche Übersichtsstand bleibt in `snapshots` erhalten.
+Unter `detail` je geprüfter Instrument-ID stehen die historischen Tabellen,
+Quellen, gespeicherten Szenarien samt Revision, Kursvergleich, Rechenweg und
+Sensitivität für die angebotenen WACC- und Wachstumsschritte. Modellwerte und
+Kursvergleiche behalten ihre exakten Dezimalwerte. Neue Berichtssätze zeigen
+die historischen Zahlen, bis der Besitzer die daran gebundenen Annahmen überprüft.
+
 ## Zuordnung der Watchlist: Abweichung vom Issue-Text und Grenzen
 
 Der Issue-Text verlangte, „Watchlist hinzufügen/entfernen über M8-06 anzubinden“. Nach der Besitzerentscheidung vom

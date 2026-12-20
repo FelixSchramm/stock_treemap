@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from numbers import Integral, Real
+from pathlib import Path
 from typing import Protocol
 
 from portfolio_dashboard.edgar import EdgarFetch
@@ -396,6 +397,11 @@ class PrivateFundamentalsStore:
 
     def __init__(self, database: PrivateDatabase):
         self._database = database
+
+    @classmethod
+    def for_backend(cls, directory: str | Path) -> "PrivateFundamentalsStore":
+        """Use the backend process's explicitly configured private directory."""
+        return cls(PrivateDatabase.for_backend(directory))
 
     def require_access(self) -> None:
         """Owner (production) or loopback (local); demo and others are refused."""

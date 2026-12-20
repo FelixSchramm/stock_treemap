@@ -143,12 +143,15 @@ def test_daily_persists_bundles_and_verified_companies(settings, sources):
 
 def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkeypatch):
     """The full command registers companies and computes results after the partial fetch."""
+    monkeypatch.delenv("PORTFOLIO_FUNDAMENTALS_FILE")
+
     def analysis(db, started, **kwargs):
         """Check the inputs passed to the analysis step during a full run."""
         assert started == NOW
         assert store.get_company(db, "SYN1.DE").scale == 1
         assert store.get_company(db, "SYN1.DE").equity_form == "share"
         assert store.get_company(db, "SYN2.DE").scale == 1
+        assert store.get_result(db, "valuation", "", "overview", None) is not None
         assert kwargs["pause"] == 1
         results.assert_not_called()
         return False
@@ -266,6 +269,7 @@ def test_disabling_watchlist_clears_current_state_and_keeps_history(settings, so
 
 def test_failed_results_step_still_prunes_old_fetches(settings, sources, monkeypatch):
     """Apply the fetch retention policy even if the later result phase fails."""
+    monkeypatch.delenv("PORTFOLIO_FUNDAMENTALS_FILE")
     old = NOW - timedelta(days=91)
     with closing(store.open_store(settings.db_path)) as db, db:
         store.record_fetch_failure(db, "SYN1.DE", "prices", old, "provider_error")

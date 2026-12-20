@@ -1,6 +1,5 @@
-"""Refresh and persist the daily Depot, Watchlist and analysis state."""
+"""Refresh and persist the daily Depot, Watchlist, valuation and analysis state."""
 
-import re
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -31,8 +30,10 @@ from portfolio_dashboard.watchlist_refresh import build_local_watchlist_coordina
 from . import store
 from .analysis_data import refresh_analysis_data
 from .analysis_results import refresh_analysis_results
+from .analysis_store import company_key
 from .lock import backend_lock
 from .settings import BackendSettings
+from .valuation import PARTIAL_MESSAGE, refresh_valuation
 
 _BERLIN = ZoneInfo("Europe/Berlin")
 _WAIT_SECONDS = 600
@@ -95,7 +96,7 @@ def _register_companies(
         exchange: str | None, source: str, scale: Decimal | None, equity_form: str | None = None,
     ) -> None:
         """Merge sources while keeping the first source's listing metadata."""
-        key = re.sub(r"[^A-Za-z0-9._-]", "_", symbol)
+        key = company_key(symbol)
         company = companies.get(key)
         if company is None:
             companies[key] = store.Company(
@@ -188,6 +189,11 @@ def run_daily(
                             store.upsert_result(db, store.Result(scope, "", "bundle", day, bundle))
                             store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, written_at))
                     _register_companies(db, depot, watchlist, listings)
+                    store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
+            if step in (None, "valuation"):
+                failure = "Innerer Wert konnte nicht vorbereitet werden. Depot- und Bewertungsdaten prüfen."
+                if not refresh_valuation(db, settings, day, clock):
+                    reasons.append(PARTIAL_MESSAGE)
             if step in (None, "analysis-data"):
                 failure = "Die Analysedaten konnten nicht verarbeitet werden."
                 kwargs = {"sleep": sleep} if sleep is not None else {}

@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import streamlit as st
 from private_probe import RECORD, ProbeStore
 
 import portfolio_dashboard.auth as auth
@@ -168,11 +169,11 @@ def test_runtime_defaults_fetch_current_streamlit_identity_and_address(
     # dependencies rather than replacing an already bound default argument.
     monkeypatch.setenv("PORTFOLIO_MODE", "production")
     monkeypatch.setattr(storage, "load_config", lambda **kwargs: current)
-    monkeypatch.setattr(storage.st, "secrets", {"auth": {}})
-    monkeypatch.setattr(storage.st, "user", claims())
+    monkeypatch.setattr(st, "secrets", {"auth": {}})
+    monkeypatch.setattr(st, "user", claims())
     repo = ProbeStore(PrivateDatabase())
     assert repo.list() == ()
-    monkeypatch.setattr(storage.st, "user", {})
+    monkeypatch.setattr(st, "user", {})
     with pytest.raises(PrivateStorageError, match="Besitzerzugriff"):
         repo.list()
 
@@ -211,8 +212,8 @@ def inline_production_runtime(tmp_path, monkeypatch):
         "sheets_service_account": {"type": "service_account", "synthetic": True},
         "listing": [],
     })
-    monkeypatch.setattr(storage.st, "secrets", secrets)
-    monkeypatch.setattr(storage.st, "user", claims())
+    monkeypatch.setattr(st, "secrets", secrets)
+    monkeypatch.setattr(st, "user", claims())
     monkeypatch.setattr(auth.time, "time", lambda: NOW)
     return tmp_path / "private"
 
@@ -252,7 +253,7 @@ def test_runtime_inline_production_rechecks_owner_before_every_private_access(
     if existing:
         repo.add(RECORD)
     supplied = claims() | bad_claims if bad_claims else {}
-    monkeypatch.setattr(storage.st, "user", supplied)
+    monkeypatch.setattr(st, "user", supplied)
 
     def forbidden(*args):
         raise AssertionError("unauthorized filesystem access")
