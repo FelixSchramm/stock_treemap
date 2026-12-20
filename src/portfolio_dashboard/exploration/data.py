@@ -6,7 +6,6 @@ from importlib.metadata import version
 
 import pandas as pd
 
-from .. import edgar
 from ..local_source import US_VENUE_HOURS
 from .selection import Company
 
@@ -52,6 +51,8 @@ def currency_code(value):
 
 def sec_coverage_status(bundle: dict) -> str | None:
     """Return the SEC coverage reason for the listing in a live or demo snapshot."""
+    from .. import edgar
+
     if bundle["exchange"] not in US_VENUE_HOURS:
         return edgar.STATUS_US_ONLY
     if bundle["equity_form"] == "adr":
@@ -210,6 +211,8 @@ def fetch(company: Company, comparisons=(), *, sec_user_agent: str | None = None
         return bundle
     status = sec_coverage_status(bundle)
     if status is None:
+        from .. import edgar
+
         events, status = request(lambda: edgar.filing_events(company.symbol, sec_user_agent, now=now))
         if status is None:
             bundle["sec_events"] = events

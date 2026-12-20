@@ -6,10 +6,13 @@ previous bundle is retained with its age so mixed half-finished states never
 appear. Without a prior valid state, failures report "Daten nicht verfügbar".
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
 from portfolio_dashboard.market_data import (
@@ -38,7 +41,6 @@ from portfolio_dashboard.quote_cache import (
     supports_period_return,
 )
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
-from portfolio_dashboard.sheets_adapter import JournalReadResult, SheetsReadResult
 from portfolio_dashboard.technicals import (
     BottomCandidateResult,
     High52wResult,
@@ -52,6 +54,9 @@ from portfolio_dashboard.technicals import (
     technical_signals,
     unavailable_signals,
 )
+
+if TYPE_CHECKING:
+    from portfolio_dashboard.sheets_adapter import JournalReadResult, SheetsReadResult
 from portfolio_dashboard.treemap import (
     SHEET_UNKNOWN_QUOTE_STATUS,
     Performance,
@@ -386,6 +391,13 @@ class PortfolioRefreshCoordinator:
                     ),
                 ),
             )
+        if isinstance(result, PortfolioSnapshot):
+            return result
+        from portfolio_dashboard.sheets_adapter import (
+            JournalReadResult,
+            SheetsReadResult,
+        )
+
         if isinstance(result, (SheetsReadResult, JournalReadResult)):
             return result.snapshot
         return result

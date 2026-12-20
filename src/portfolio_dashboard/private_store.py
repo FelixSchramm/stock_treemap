@@ -102,7 +102,7 @@ def runtime_config() -> AppConfig:
             raise ConfigurationError(
                 "Produktivkonfiguration fehlt oder ist ungültig: auth."
             ) from None
-    return load_config(auth_settings=auth, snapshot=True)
+    return load_config(auth_settings=auth)
 
 
 def _runtime_user() -> Mapping[str, object]:

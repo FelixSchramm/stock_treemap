@@ -149,16 +149,20 @@ def load_config(
     values: Mapping[str, str] | None = None,
     *,
     auth_settings: Mapping[str, object] | None = None,
-    snapshot: bool = False,
 ) -> AppConfig:
-    """Load exported settings; do not read .env or any credential file.
+    """Load exported app settings; do not read .env or any credential file.
 
     ``values`` permits deterministic callers and tests. Secrets/source settings
     are ignored in demo mode, even if inherited from the process environment.
-    Production OIDC settings must come from Streamlit's server-side [auth]
-    section, which its supported login/callback implementation also uses.
+    Local and production modes always select the snapshot source without Sheet
+    settings; the backend validates its own Sheet settings in
+    ``portfolio_dashboard.backend.settings``. Production OIDC settings must come
+    from Streamlit's server-side [auth] section, which its supported
+    login/callback implementation also uses.
 
-    :param snapshot: Select app snapshot sources instead of legacy Sheet sources.
+    :param values: Environment mapping to read; defaults to ``os.environ``.
+    :param auth_settings: Server-side ``[auth]`` secret mapping for production.
+    :return: Validated immutable ``AppConfig``.
     """
     values = os.environ if values is None else values
     try:
@@ -187,10 +191,7 @@ def load_config(
     ):
         raise ConfigurationError("Konfiguration ungültig: SEC_USER_AGENT.")
 
-    if snapshot:
-        source = SourceConfig(kind=SourceKind.SNAPSHOT)
-    else:
-        source = _sheet_source(values)
+    source = SourceConfig(kind=SourceKind.SNAPSHOT)
     if mode is Mode.LOCAL:
         fundamentals_file = _text(values, "PORTFOLIO_FUNDAMENTALS_FILE") or None
         if fundamentals_file is not None and (
@@ -199,13 +200,9 @@ def load_config(
             raise ConfigurationError(
                 "Lokale Konfiguration ungültig: PORTFOLIO_FUNDAMENTALS_FILE."
             )
-        snapshot_dir = None
-        if snapshot:
-            snapshot_dir = _text(values, "PORTFOLIO_SNAPSHOT_DIR") or None
-            if snapshot_dir is not None and (snapshot_dir.startswith("<") or snapshot_dir == "CHANGE_ME"):
-                raise ConfigurationError("Lokale Konfiguration ungültig: PORTFOLIO_SNAPSHOT_DIR.")
-        else:
-            source = replace(source, credentials_file=_required(values, "PORTFOLIO_SHEETS_CREDENTIALS_FILE"))
+        snapshot_dir = _text(values, "PORTFOLIO_SNAPSHOT_DIR") or None
+        if snapshot_dir is not None and (snapshot_dir.startswith("<") or snapshot_dir == "CHANGE_ME"):
+            raise ConfigurationError("Lokale Konfiguration ungültig: PORTFOLIO_SNAPSHOT_DIR.")
         source = replace(source, fundamentals_file=fundamentals_file)
         return AppConfig(
             mode, source, Provider.YFINANCE, ttls, LoginConfig(), private_data_dir,
@@ -250,18 +247,3 @@ def load_config(
     return AppConfig(
         mode, source, Provider.YFINANCE, ttls, login, private_data_dir, sec_user_agent
     )
-
-
-def _sheet_source(values: Mapping[str, str]) -> SourceConfig:
-    """Validate the source settings used by the legacy builders and backend."""
-    if _text(values, "PORTFOLIO_SOURCE", SourceKind.GOOGLE_SHEETS) != SourceKind.GOOGLE_SHEETS:
-        raise ConfigurationError("Nicht unterstützte Quelle: PORTFOLIO_SOURCE.")
-    if _text(values, "PORTFOLIO_PROVIDER", Provider.YFINANCE) != Provider.YFINANCE:
-        raise ConfigurationError("Nicht unterstützter Provider: PORTFOLIO_PROVIDER.")
-    sheet_id = _required(values, "PORTFOLIO_SHEET_ID")
-    watchlist_range = _text(values, "PORTFOLIO_WATCHLIST_RANGE") or None
-    if watchlist_range is not None:
-        if watchlist_range.startswith("<") or watchlist_range == "CHANGE_ME":
-            raise ConfigurationError("Konfiguration ungültig: PORTFOLIO_WATCHLIST_RANGE.")
-        parse_watchlist_range(watchlist_range)
-    return SourceConfig(SourceKind.GOOGLE_SHEETS, sheet_id, watchlist_range=watchlist_range)

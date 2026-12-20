@@ -8,7 +8,6 @@ from decimal import Decimal
 import numpy as np
 import pandas as pd
 
-from portfolio_dashboard import edgar
 from portfolio_dashboard.technicals import (
     INSUFFICIENT_HISTORY,
     RSI_OVERBOUGHT,
@@ -756,6 +755,8 @@ def _build_target_fcf(
 
 def _compute_sec_events(analysis: ThemeData, bundle: dict) -> None:
     """Build the filing table or report the resource-specific reason."""
+    from portfolio_dashboard import edgar
+
     status = bundle.get("errors", {}).get("sec_events")
     if status in {edgar.STATUS_US_ONLY, edgar.STATUS_CIK_NOT_FOUND, edgar.STATUS_ADR_UNSUPPORTED}:
         raise AnalysisUnavailable(f"Noch nicht angebunden ({status}).")

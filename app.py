@@ -50,7 +50,7 @@ try:
             auth_settings = st.secrets.get("auth", {})
         except Exception:
             raise ConfigurationError("Produktivkonfiguration fehlt oder ist ungültig: auth.") from None
-    config = load_config(auth_settings=auth_settings, snapshot=True)
+    config = load_config(auth_settings=auth_settings)
 except ConfigurationError as exc:
     st.error(str(exc))
     st.stop()
