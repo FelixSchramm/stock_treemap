@@ -78,6 +78,7 @@
 - #199 – `generated_at` folgt dem jüngsten exportierten Lauf- oder Schreibzeitpunkt, damit auch das Manifest bei gleichem Datenstand bytegleich bleibt.
 - #199 – Das 400-Tage-Fenster schließt den jüngsten gespeicherten Tag ein. Registrierte Yahoo-Unternehmen ohne berechnete Ergebnisse erhalten eine leere Analysedatei.
 - #199 – `export --dir` benötigt als Quellkonfiguration nur `DEPOT_DB_PATH`. Der Demo-Export lädt seine synthetische Konfiguration unabhängig von der Umgebung.
+- #210 – `daily` und `publish` schreiben das R2-Snapshot-Manifest zuletzt, behalten die Objekte der letzten beiden Manifeste und versuchen auch bei einem Veröffentlichungsfehler die tägliche SQLite-Sicherung. Die 14-tägige R2-Aufbewahrung richtet der Besitzer für `backup/` ein.
 - #199 – PR #280 wurde als `bdd52d0` gemergt und #199 geschlossen. Für `e01834e` bestanden 3.003 Tests und Ruff.
 - #210 – Der Publisher speichert die beiden jüngsten veröffentlichten Manifeste samt ETags in der Hauptdatenbank und hält die Exportdateien zur Wiederherstellung in einem privaten lokalen Cache.
 - #210 – Der vollständige Tageslauf und `publish` sichern die Hauptdatenbank pro Berliner Kalendertag. Läufe am selben Tag verwenden die vorhandene Sicherung wieder.
