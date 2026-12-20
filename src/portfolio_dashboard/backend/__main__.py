@@ -4,11 +4,13 @@ import argparse
 import logging
 import sqlite3
 import sys
+from pathlib import Path
 
 from portfolio_dashboard.config import ConfigurationError
 
 from .daily import run_daily
-from .settings import load_settings
+from .export import export_demo, export_from_path
+from .settings import load_db_path, load_settings
 
 
 def _positive_limit(text: str) -> int:
@@ -30,7 +32,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     daily.add_argument("--only", metavar="UNTERNEHMENSSCHLÜSSEL", help="Analyse auf ein Unternehmen begrenzen")
     daily.add_argument("--limit", type=_positive_limit, metavar="N", help="Analyse auf N Unternehmen begrenzen")
+    export = commands.add_parser("export", help="Snapshot in ein Verzeichnis exportieren")
+    target = export.add_mutually_exclusive_group(required=True)
+    target.add_argument("--dir", type=Path, metavar="PFAD", help="Zielverzeichnis für den Snapshot")
+    target.add_argument("--demo", type=Path, metavar="PFAD", help="Synthetischen Demo-Snapshot erzeugen")
     args = parser.parse_args(argv)
+
+    if args.command == "export":
+        try:
+            if args.demo is not None:
+                export_demo(args.demo)
+            else:
+                export_from_path(load_db_path(), args.dir)
+        except (ConfigurationError, TimeoutError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        except (OSError, RuntimeError, sqlite3.Error, ValueError):
+            print("Snapshot-Export fehlgeschlagen.", file=sys.stderr)
+            return 1
+        return 0
 
     try:
         run = run_daily(load_settings(), step=args.step, only=args.only, limit=args.limit)
