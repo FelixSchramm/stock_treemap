@@ -4,9 +4,10 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from importlib.metadata import version
+from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -162,6 +163,7 @@ def _register_companies(
 def run_daily(
     settings: BackendSettings, *, step: str | None = None, only: str | None = None,
     limit: int | None = None, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    publish: Callable[[sqlite3.Connection, Path, date], None] | None = None,
     ticker_factory=None, sleep=None,
 ) -> store.Run:
     """Run the selected daily steps in order under one lock and run record."""
@@ -218,6 +220,9 @@ def run_daily(
                              error=" ".join(reasons) or None)
             with db:
                 store.upsert_run(db, result)
+            if step is None and publish is not None:
+                failure = "Snapshot-Veröffentlichung oder Sicherung fehlgeschlagen."
+                publish(db, settings.db_path, day)
             return result
         except Exception as exc:
             if isinstance(exc, (_DailyError, SheetsCredentialError)):

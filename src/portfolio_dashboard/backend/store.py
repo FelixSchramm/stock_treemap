@@ -134,7 +134,16 @@ def _schema_v2(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE companies ADD COLUMN equity_form TEXT")
 
 
-_MIGRATIONS = (_schema_v1, _schema_v2)
+def _schema_v3(db: sqlite3.Connection) -> None:
+    """Keep the current, previous and in-flight R2 publications."""
+    db.execute(
+        """CREATE TABLE snapshot_publications (
+        slot INTEGER PRIMARY KEY CHECK(slot IN (0,1,2)),
+        manifest BLOB NOT NULL, etags TEXT NOT NULL)"""
+    )
+
+
+_MIGRATIONS = (_schema_v1, _schema_v2, _schema_v3)
 
 
 def open_store(path: str | Path) -> sqlite3.Connection:

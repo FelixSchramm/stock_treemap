@@ -2,9 +2,9 @@
 
 Der Besitzer führt den Tageslauf mit dem leseberechtigten Google-Servicekonto aus.
 Der Prozess liest das Depot-Journal und bei eingerichtetem Bereich die Watchlist.
-Danach aktualisiert er die Analysedaten der registrierten Unternehmen und bereitet
-die Marktübersicht vor. Für die Kursabrufe gelten dieselben Zuordnungen und
-Qualitätsregeln wie im Dashboard.
+Danach aktualisiert er die Analysedaten der registrierten Unternehmen, bereitet
+die Marktübersicht vor, veröffentlicht den Snapshot und sichert die Hauptdatenbank.
+Für die Kursabrufe gelten dieselben Zuordnungen und Qualitätsregeln wie im Dashboard.
 
 ```sh
 uv run --locked python -m portfolio_dashboard.backend daily
@@ -20,6 +20,8 @@ verarbeitet den gesamten Depot- und Watchlist-Stand. `analysis-data` und
 `analysis-results` können mit der vorhandenen Firmenliste einzeln laufen.
 Bei einer Datenbank aus Version 1 liefert `depot-watchlist` die für den
 Analyseabruf erforderlichen geprüften Kursmetadaten nach.
+Die einzelnen Schritte enden nach ihrer jeweiligen Berechnung. Veröffentlichung
+und Sicherung gehören zum vollständigen `daily`-Lauf.
 
 ## Umgebung
 
@@ -31,6 +33,10 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 |---|---|---|
 | `DEPOT_DB_PATH` | Ja | Pfad zur SQLite-Hauptdatenbank, etwa `<privates Verzeichnis>/master.sqlite`. |
 | `DEPOT_FETCH_PAUSE` | Nein | Sekunden zwischen einzelnen Yahoo-Abrufen im Analyseschritt. Standard ist 1. |
+| `R2_ACCOUNT_ID` | Für `daily` und `publish` | Cloudflare-Konto für den S3-Endpunkt `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Für `daily` und `publish` | Zugangsdaten mit Schreib- und Leserechten für den privaten R2-Bucket. |
+| `R2_BUCKET` | Für `daily` und `publish` | Name des privaten Buckets. |
+| `DEPOT_SNAPSHOT_DIR` | Nein | Privates Zielverzeichnis für den lokalen Spiegel, mit `manifest.json` direkt im Verzeichnis. |
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
 | `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:J300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
@@ -156,9 +162,8 @@ Alle Dateien werden über temporäre Nachbardateien mit `fsync` und atomarem
 Umbenennen geschrieben; `manifest.json` wird zuletzt geschrieben. Exakte Zahlen
 (`Decimal`) bleiben als `TEXT` erhalten. Die SQLite-Dateien nutzen eine feste
 Reihenfolge und `gzip` mit `mtime=0`, sodass ein unveränderter Stand identische
-Objektnamen und Bytes liefert. Frühere Hash-Dateien bleiben für Leser mit
-älterem Manifest verfügbar. Die Aufbewahrung im veröffentlichten Snapshot und
-seinem lokalen Spiegel regelt #210.
+Objektnamen und Bytes liefert. Beim reinen Verzeichnisexport bleiben frühere
+Hash-Dateien erhalten.
 
 **Schemaregel:** Jede Änderung an den exportierten Tabellen oder Nutzdaten
 (einschließlich `ThemeData`, `ComparisonData`, `MarketBundle` und der übrigen
@@ -174,6 +179,38 @@ festem Zeitstempel. Der eingecheckte Stand liegt unter
 uv run --locked python -m portfolio_dashboard.backend export --dir <Snapshot-Verzeichnis>
 uv run --locked python -m portfolio_dashboard.backend export --demo src/portfolio_dashboard/demo_snapshot
 ```
+
+## Veröffentlichung und Sicherung
+
+`uv run --locked python -m portfolio_dashboard.backend publish` wiederholt Export,
+Veröffentlichung und Sicherung mit der vorhandenen Hauptdatenbank. Der Befehl
+benötigt `DEPOT_DB_PATH` und die R2-Konfiguration.
+
+Der Prozess schreibt die Snapshot-Objekte unter `data/` in den privaten Bucket
+und danach `data/manifest.json`. Die Hauptdatenbank hält die beiden jüngsten
+veröffentlichten Manifeste mit den ETags fest. Vor der Veröffentlichung prüft
+der Prozess ETag und Größe der Objekte des letzten Manifests. Die Exportdateien
+im privaten Verzeichnis `<Datenbankdatei>.snapshot` dienen zur Wiederherstellung.
+Ein wiederhergestelltes Objekt erzeugt den Protokolleintrag `restored`.
+Nach dem Manifestwechsel entfernt der Prozess die Snapshot-Dateien, die in
+keinem der beiden Manifeste stehen. Bei gesetztem `DEPOT_SNAPSHOT_DIR` erhält
+der lokale Spiegel dieselben Snapshot-Dateien. Auch dort wird das Manifest
+nach den Datenobjekten atomar ersetzt.
+
+Die tägliche Sicherung liegt unter
+`~/.local/share/depot-backend/backups/master-<YYYY-MM-DD>.sqlite.gz` und in R2
+unter `backup/` mit demselben Namen. Das Datum richtet sich nach Europe/Berlin.
+Die komprimierte SQLite-Datei enthält die Tabellen `results` und `live_quotes`
+ohne Zeilen. Beide werden in einer temporären Kopie geleert, aus der
+`VACUUM INTO` die kompakte Sicherungsdatei erzeugt. Lokal bleiben die 14
+neuesten Sicherungen. Ein weiterer Lauf am selben Tag verwendet die vorhandene
+Datei und lädt sie bei einem fehlenden R2-Objekt erneut hoch.
+
+Der Besitzer richtet im Cloudflare-Dashboard für `backup/` eine Lifecycle-Regel
+zum Löschen nach 14 Tagen und eine Bucket-Lock-Regel mit 14 Tagen Mindestaufbewahrung
+ein. Die Regeln gelten nur für diesen Präfix, damit der Manifestwechsel und die
+Snapshot-Bereinigung unter `data/` möglich bleiben.
+[Cloudflare-Dokumentation zu Bucket Locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/)
 
 ## Ergebnisse und Laufstatus
 
@@ -193,6 +230,8 @@ uv run --locked python -m portfolio_dashboard.backend export --demo src/portfoli
   `failed` liefert Exitcode 1. Ein fehlgeschlagener Depot- oder
   Watchlist-Schritt behält den letzten gemeinsamen Stand. Bereits erfolgreich
   gespeicherte Analysedatensätze bleiben auch bei einem späteren Fehler erhalten.
+  Ein Fehler bei Veröffentlichung oder Sicherung beendet den Tageslauf mit
+  `failed`. `publish` kann die Schritte mit den gespeicherten Daten wiederholen.
 - Die gemeinsame Prozesssperre liegt als `<Datenbankdatei>.lock` neben der
   Hauptdatenbank. `daily` wartet bis zu 600 Sekunden. Bei Ablauf beendet sich der
   Prozess mit Exitcode 1, bevor er die Datenbank öffnet.

@@ -208,7 +208,7 @@ def export_snapshot(
     :return: The manifest dictionary written to ``manifest.json``.
     """
     version_num = db.execute("PRAGMA user_version").fetchone()[0]
-    if version_num != len(store._MIGRATIONS):
+    if not 2 <= version_num <= len(store._MIGRATIONS):
         raise ValueError(f"Unsupported master database version {version_num}")
 
     db_filename = db.execute("SELECT file FROM pragma_database_list WHERE name = 'main'").fetchone()[0]
