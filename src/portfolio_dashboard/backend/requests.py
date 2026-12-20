@@ -410,11 +410,21 @@ def _load_subjects() -> tuple[dict[str, object], str | None]:
     )
 
 
+def _protected_receipt(db, status_id: str) -> bool:
+    """Return whether a queue receipt already owns status_id for another or completed job."""
+    receipt = db.execute(
+        "SELECT kind, run_id, finished_at FROM request_queue WHERE id = ?", (status_id,),
+    ).fetchone()
+    return receipt is not None and (
+        receipt["kind"] != "valuation" or bool(receipt["run_id"] or receipt["finished_at"])
+    )
+
+
 def _scan_assumptions(
     db, files: _Files, now: datetime,
 ) -> tuple[dict[str, tuple[datetime, str]], set[str]]:
     """Validate and apply assumption submissions before dispatching valuation requests."""
-    grouped: dict[str, list[tuple[_Entry, _Assumption]]] = {}
+    grouped: dict[str, list[tuple[_Entry, str, _Assumption]]] = {}
     rejected_ids: set[str] = set()
     with ExitStack() as stack:
         for entry in files.assumption_entries(stack):
@@ -428,13 +438,14 @@ def _scan_assumptions(
                     continue
                 parsed = _parse_assumption(raw, identity_key, requested_at)
             except _Rejected as error:
-                status_id = error.request_id or fallback_id
-                _reject_entries(files, status_id, [entry], error, now)
-                if error.request_id is not None:
+                if error.request_id is not None and not _protected_receipt(db, error.request_id):
+                    _reject_entries(files, error.request_id, [entry], error, now)
                     rejected_ids.add(error.request_id)
+                else:
+                    _reject_entries(files, fallback_id, [entry], error, now)
                 continue
             status_id = parsed.request_id or fallback_id
-            grouped.setdefault(status_id, []).append((entry, parsed))
+            grouped.setdefault(status_id, []).append((entry, fallback_id, parsed))
 
         accepted: dict[str, tuple[datetime, str]] = {}
         if not grouped:
@@ -444,11 +455,21 @@ def _scan_assumptions(
         repository: ScenarioRepository | None = None
         ordered = sorted(
             grouped.items(),
-            key=lambda item: (min(p.requested_at for _, p in item[1]), item[0]),
+            key=lambda item: (min(p.requested_at for _, _, p in item[1]), item[0]),
         )
         for status_id, items in ordered:
-            entries = [entry for entry, _ in items]
-            unique = {(p.identity_key, p.base_revision, p.document) for _, p in items}
+            entries = [entry for entry, _, _ in items]
+            if status_id in rejected_ids:
+                for entry, entry_fallback, _ in items:
+                    files.remove(entry, f"{entry_fallback}.json")
+                continue
+            receipt = db.execute("SELECT * FROM request_queue WHERE id = ?", (status_id,)).fetchone()
+            if receipt is not None and receipt["kind"] != "valuation":
+                error = _Rejected("Annahmen-ID gehört bereits zu einer anderen Auftragsart.", code="invalid")
+                for entry, entry_fallback, _ in items:
+                    _reject_entries(files, entry_fallback, [entry], error, now)
+                continue
+            unique = {(p.identity_key, p.base_revision, p.document) for _, _, p in items}
             if len(unique) != 1:
                 _reject_entries(
                     files, status_id, entries,
@@ -456,16 +477,8 @@ def _scan_assumptions(
                 )
                 rejected_ids.add(status_id)
                 continue
-            parsed = items[0][1]
-            receipt = db.execute("SELECT * FROM request_queue WHERE id = ?", (status_id,)).fetchone()
+            parsed = items[0][2]
             if receipt is not None:
-                if receipt["kind"] != "valuation":
-                    _reject_entries(
-                        files, status_id, entries,
-                        _Rejected("Annahmen-ID gehört bereits zu einer anderen Auftragsart.", code="invalid"), now,
-                    )
-                    rejected_ids.add(status_id)
-                    continue
                 if receipt["run_id"] or receipt["finished_at"]:
                     for entry in entries:
                         files.remove(entry)

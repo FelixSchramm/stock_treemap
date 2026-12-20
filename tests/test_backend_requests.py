@@ -851,3 +851,104 @@ def test_assumptions_completed_receipt_cleans_up_without_conflict(assumptions_qu
     assert target not in bucket.objects
     assert not bucket.statuses
     assert repository.get(owners[0].identity).revision == 3
+
+
+def test_assumptions_valid_and_invalid_share_id_rejects_without_saving(assumptions_queue, monkeypatch):
+    """A valid copy must not save or overwrite rejected status when another copy with the same id failed."""
+    bucket, _, inputs, _, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    owner = owners[0]
+    key = store_key(owner.fetch_key)
+    request_id = str(uuid4())
+    candidate = save_scenario(
+        doc,
+        replace(
+            base_assumptions,
+            inputs=InputReference.from_report_set(reports[owner]),
+            version="synthetic-v4",
+            safety_margin=Decimal("0.4"),
+        ),
+        bucket.now,
+    )
+    valid_bytes = _assumption_bytes(candidate, base_revision=3, request_id=request_id)
+    invalid_bytes = json.dumps({
+        "id": request_id, "version": 1, "document": {}, "base_revision": -1,
+    }).encode("utf-8")
+    valid_target = _submit_assumption(bucket, key, valid_bytes, stamp=bucket.now)
+    invalid_target = _submit_assumption(
+        bucket, key, invalid_bytes, stamp=bucket.now + timedelta(seconds=1), local=inputs,
+    )
+    paired = _submit(bucket, kind="valuation", at=bucket.now, request_id=request_id)
+
+    assert cli.main(["poll"]) == 0
+    assert repository.get(owner.identity).revision == 3
+    assert valid_target not in bucket.objects
+    assert not invalid_target.exists()
+    assert f"inputs/requests/{request_id}.json" not in bucket.objects
+    assert paired
+    rejected, = _history(bucket, request_id)
+    assert rejected["status"] == "rejected"
+    assert rejected["code"] == "invalid"
+    assert (inputs / "rejected" / f"{request_id}.json").read_bytes() == invalid_bytes
+    rejected_r2 = [v for k, v in bucket.objects.items() if k.startswith("inputs/rejected/")]
+    assert rejected_r2 == [valid_bytes]
+
+
+def test_assumptions_do_not_overwrite_protected_receipt_status(assumptions_queue):
+    """Assumptions reusing an existing non-valuation or finished valuation id use fallback rejection ids."""
+    bucket, publisher, _, settings, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    owner = owners[0]
+    key = store_key(owner.fetch_key)
+    full_id = str(uuid4())
+    done_id = str(uuid4())
+    with closing(store.open_store(settings.db_path)) as db, db:
+        db.execute(
+            "INSERT INTO request_queue (id, kind, queued_at, finished_at) VALUES (?, 'full', ?, ?)",
+            (full_id, bucket.now.isoformat(), bucket.now.isoformat()),
+        )
+        db.execute(
+            "INSERT INTO request_queue (id, kind, queued_at, finished_at) VALUES (?, 'valuation', ?, ?)",
+            (done_id, bucket.now.isoformat(), bucket.now.isoformat()),
+        )
+    publisher._put(
+        f"data/status/{full_id}.json",
+        json.dumps({"id": full_id, "status": "done"}).encode("utf-8"),
+        ContentType="application/json",
+    )
+    publisher._put(
+        f"data/status/{done_id}.json",
+        json.dumps({"id": done_id, "status": "done"}).encode("utf-8"),
+        ContentType="application/json",
+    )
+    candidate = save_scenario(
+        doc,
+        replace(
+            base_assumptions,
+            inputs=InputReference.from_report_set(reports[owner]),
+            version="synthetic-v4",
+            safety_margin=Decimal("0.4"),
+        ),
+        bucket.now,
+    )
+    _submit_assumption(bucket, key, _assumption_bytes(candidate, base_revision=3, request_id=full_id), stamp=bucket.now)
+    _submit_assumption(
+        bucket, key,
+        json.dumps({"id": full_id, "version": 1, "document": {}, "base_revision": -1}).encode("utf-8"),
+        stamp=bucket.now + timedelta(seconds=1),
+    )
+    _submit_assumption(
+        bucket, key,
+        json.dumps({"id": done_id, "version": 1, "document": {}, "base_revision": -1}).encode("utf-8"),
+        stamp=bucket.now + timedelta(seconds=2),
+    )
+
+    assert cli.main(["poll"]) == 0
+    assert repository.get(owner.identity).revision == 3
+    assert json.loads(bucket.objects[f"data/status/{full_id}.json"])["status"] == "done"
+    assert json.loads(bucket.objects[f"data/status/{done_id}.json"])["status"] == "done"
+    fallback_statuses = [
+        json.loads(value) for name, value in bucket.objects.items()
+        if name.startswith("data/status/") and name not in {f"data/status/{full_id}.json", f"data/status/{done_id}.json"}
+    ]
+    assert len(fallback_statuses) == 3
+    assert all(s["status"] == "rejected" and s["code"] == "invalid" for s in fallback_statuses)

@@ -37,7 +37,7 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Zugangsdaten mit Schreib- und Leserechten für den privaten R2-Bucket. |
 | `R2_BUCKET` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Name des privaten Buckets. |
 | `DEPOT_SNAPSHOT_DIR` | Nein | Privates Zielverzeichnis für den lokalen Spiegel, mit `manifest.json` direkt im Verzeichnis. |
-| `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge. |
+| `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge und `assumptions/` für DCF-Annahmen. |
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
 | `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:J300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
@@ -207,6 +207,21 @@ eines abgeschlossenen Laufs. Ein unterbrochener Lauf erhält `failed`.
 Statusdateien bleiben sieben Tage verfügbar. Ab 09:00 Uhr (Europe/Berlin)
 ruft `poll` einmal täglich den Einstieg für die Stale-Data-Prüfung auf.
 Prüflogik und Benachrichtigung folgen in #202.
+
+Zusätzlich verarbeitet `poll` vor der Auftragsausführung
+`inputs/assumptions/<Identität>/<ISO-Zeit>.json` in R2 sowie optional unter
+`DEPOT_INPUTS_DIR/assumptions/`. `<Identität>` ist der opake
+Speicherschlüssel (`fundamentals_cache.store_key(subject.fetch_key)`), der
+Dateiname enthält einen ISO-Zeitpunkt mit Zeitzone. Erwartet wird UTF-8-JSON
+mit höchstens 64 KiB, den `scenario_codec`-Feldern `version` und `document`,
+`base_revision` sowie optional einer kanonischen UUID4 `id` passend zu einem
+begleitenden `valuation`-Auftrag. Nach Prüfung von Format, Identität und
+`base_revision` wird die nächste Revision in der privaten Szenario-Ablage
+gespeichert und anschließend eine `valuation`-Aktualisierung veröffentlicht.
+Ablehnungen landen in `inputs/rejected/` bzw. `rejected/` mit Status
+`rejected`, Grund und Code (`invalid`, `unknown_identity` oder `conflict`).
+Bestehende Statusdateien anderer Auftragsarten oder bereits laufender bzw.
+abgeschlossener Aufträge werden dabei nicht überschrieben.
 
 ## Snapshot-Export
 
