@@ -341,8 +341,10 @@ def test_ac2_verified_listing_attribution_does_not_mix_venues_or_unverified_entr
         registry,
         portfolio_signals=fra_missing_signals,
     )
+    from test_valuation_overview import load_fundamentals
+
     loader = demo_fundamentals_loader()
-    loaded = view.load_fundamentals(source, loader, subjects, refresh=False)
+    loaded = load_fundamentals(source, loader, subjects, refresh=False)
     rows = build_rows(
         subjects,
         EvaluationContext(

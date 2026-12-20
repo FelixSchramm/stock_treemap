@@ -7,7 +7,9 @@ Expected figures are derived by hand from the synthetic example in
 docs/INTRINSIC_VALUE.md (model values 106,98 / 135,15 / 192,86 per share).
 """
 
-from dataclasses import replace
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -29,7 +31,11 @@ from portfolio_dashboard.fundamentals_demo import (
     demo_registry,
     demo_subjects,
 )
-from portfolio_dashboard.fundamentals_loader import FetchGate, FundamentalsLoader
+from portfolio_dashboard.fundamentals_loader import (
+    FetchGate,
+    FundamentalsLoader,
+    FundamentalsStatus,
+)
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
 from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.models import (
@@ -38,7 +44,8 @@ from portfolio_dashboard.models import (
     ProviderMapping,
     QuoteUnit,
 )
-from portfolio_dashboard.scenarios import SavedScenario
+from portfolio_dashboard.private_store import PrivateStorageError
+from portfolio_dashboard.scenarios import SavedScenario, ScenarioDocument
 from portfolio_dashboard.sheet_parser import NumberLocale
 from portfolio_dashboard.valuation_demo import (
     demo_overview_valuation,
@@ -63,17 +70,50 @@ from portfolio_dashboard.valuation_overview import (
     build_rows,
     collect_subjects,
     coverage,
+    entry_for,
     filter_rows,
     sort_rows,
     verified_instruments,
 )
-from portfolio_dashboard.valuation_view import load_fundamentals
 from portfolio_dashboard.watchlist_quotes import demo_entry, sheet_entry
 from portfolio_dashboard.watchlist_sheet import (
     BASIC_HEADERS,
     OPTIONAL_HEADERS,
     parse_watchlist_rows,
 )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class LoadedFundamentals:
+    """Test helper holding fundamentals and stored scenarios loaded once."""
+
+    instruments: frozenset
+    bundle: object | None
+    error: str | None = None
+    documents: Mapping[str, ScenarioDocument | None] = dataclass_field(default_factory=dict)
+
+
+def load_fundamentals(source, loader, subjects, *, refresh: bool) -> LoadedFundamentals:
+    """Load fundamentals and stored scenarios for pure module tests."""
+    instruments = verified_instruments(subjects)
+    try:
+        bundle = loader.load(instruments, refresh=refresh)
+        documents: dict[str, ScenarioDocument | None] = {}
+        for subject in subjects:
+            entry = entry_for(subject, bundle)
+            if (
+                subject.key is None
+                or entry is None
+                or entry.identity is None
+                or entry.report_set is None
+                or entry.status
+                in (FundamentalsStatus.UNMAPPED, FundamentalsStatus.UNSUPPORTED)
+            ):
+                continue
+            documents[subject.key] = source.scenario_reader(entry.identity)
+    except PrivateStorageError as exc:
+        return LoadedFundamentals(frozenset(instruments), None, str(exc))
+    return LoadedFundamentals(frozenset(instruments), bundle, None, documents)
 
 D = Decimal
 AS_OF = DEMO_TIMESTAMP

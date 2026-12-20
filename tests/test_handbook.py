@@ -265,7 +265,7 @@ def test_analysis_hint_returns_to_the_same_topic_group(demo, monkeypatch):
     def forbidden():
         raise AssertionError("Demo attempted a provider fetch")
 
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.data.fetch", forbidden)
     demo.run()
     tab = exploration_view.FUNDAMENTAL_AREA
     demo.radio(key=AREA_RADIO_KEY).set_value(tab).run()

@@ -471,9 +471,17 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch, company):
 
     monkeypatch.setattr("portfolio_dashboard.snapshot_source.shared_demo_source",
                         lambda: SnapshotSource.from_dir(DEMO_SNAPSHOT_DIR))
-    for name in ("fetch", "demo_bundle", "build", "compute_key_figures", "compute_signal_card"):
-        monkeypatch.setattr(f"portfolio_dashboard.exploration.view.{name}", forbidden)
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.render_comparison", forbidden)
+    for target in (
+        "portfolio_dashboard.exploration.data.fetch",
+        "portfolio_dashboard.exploration.demo.demo_bundle",
+        "portfolio_dashboard.exploration.charts.build",
+        "portfolio_dashboard.exploration.summary.compute_key_figures",
+        "portfolio_dashboard.exploration.technical_card.compute_signal_card",
+        "portfolio_dashboard.fundamentals_loader.FundamentalsLoader.load",
+        "portfolio_dashboard.technicals.technical_signals",
+        "portfolio_dashboard.exploration.view.render_comparison",
+    ):
+        monkeypatch.setattr(target, forbidden)
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "app.py"), default_timeout=30
     ).run()
@@ -717,8 +725,9 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     def forbidden(*_):
         raise AssertionError("Demo attempted a provider fetch")
 
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.compute_signal_card", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.data.fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.technical_card.compute_signal_card", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.technicals.technical_signals", forbidden)
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     assert not app.exception and not app.warning
@@ -839,32 +848,31 @@ def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, tmp_
 
 
 def test_failed_live_refresh_preserves_old_snapshot(monkeypatch):
+    """A failing snapshot read warns without throwing and keeps the selected company."""
     from portfolio_dashboard.exploration import view
+    from portfolio_dashboard.snapshot_source import SnapshotError
 
-    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: {"prices": {}, "errors": {}})
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(DEMO_SNAPSHOT_DIR))
+
+    def fail(key):
+        """Simulate an unreadable analysis object."""
+        raise SnapshotError("n. v. – Snapshot vorübergehend nicht lesbar.")
+
+    monkeypatch.setattr(coordinator, "analysis_results", fail)
 
     def wrapper():
         import streamlit as st
 
         from portfolio_dashboard.exploration import view
-        from portfolio_dashboard.exploration.demo import demo_bundle
-        from portfolio_dashboard.exploration.selection import Catalog, demo_catalog
 
-        company = demo_catalog().companies[0]
-        st.session_state[view.COMPANY_KEY] = repr(company.key)
-        st.session_state[view.COMPARE_KEY] = []
-        st.session_state[view.CATALOG_KEY + ".live"] = Catalog(depot=(company,))
-        st.session_state[view.STATE + ".live"] = {(company, ()): demo_bundle(company)}
-        view.render(
-            demo=False, refresh_clicked=True, load_companies=lambda previous: previous
-        )
+        view.render(demo=False, snapshot=st.session_state["snapshot"])
 
-    app = AppTest.from_function(wrapper).run()
+    app = AppTest.from_function(wrapper)
+    app.session_state["snapshot"] = coordinator
+    app.run()
     assert not app.exception
-    assert any("vorhandener Stand" in w.value for w in app.warning)
-    held = app.session_state[view.STATE + ".live"]
-    assert len(held) == 1
-    assert next(iter(held.values()))["retrieved_at"] == demo_bundle()["retrieved_at"]
+    assert any("vorübergehend nicht lesbar" in w.value for w in app.warning)
+    assert app.selectbox(key=view.COMPANY_KEY).value is not None
 
 
 def _trend_bundle(closes, *, currency="USD", symbol="SYNTH", start="2024-01-02"):
@@ -1727,16 +1735,18 @@ def test_missing_resource_discards_partial_panels_and_stores_the_ui_reason(bundl
 
 
 def test_card_keeps_resource_status_when_stored_theme_is_incomplete():
-    """A failed converted theme still exposes the resource status in the UI."""
+    """A failed card load still exposes the resource status in the UI."""
     def card():
         """Render a synthetic incomplete card."""
-        from portfolio_dashboard.exploration.demo import demo_bundle
-        from portfolio_dashboard.exploration.view import _render_card
+        from portfolio_dashboard.exploration.view import _draw_card
 
-        bundle = demo_bundle()
-        del bundle["targets"]
-        bundle["errors"] = {"targets": "Anbieterressource nicht verfügbar."}
-        _render_card(15, bundle, True)
+        def broken():
+            raise KeyError("targets")
+
+        _draw_card(
+            15, True, broken, lambda analysis: "",
+            errors={"targets": "Anbieterressource nicht verfügbar."},
+        )
 
     app = AppTest.from_function(card, default_timeout=30).run()
     assert not app.exception
