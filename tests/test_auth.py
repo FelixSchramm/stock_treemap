@@ -479,8 +479,8 @@ def test_exploration_catalog_is_owner_only_and_revocation_hides_cached_names(pro
         raise AssertionError("Analysis must read the published snapshot")
 
     monkeypatch.setattr(snapshot_source.SnapshotCoordinator, "analysis_results", track)
-    monkeypatch.setattr(ui, "load_catalog", forbidden)
-    monkeypatch.setattr(view, "fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.selection.load_catalog", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.data.fetch", forbidden)
     app = make_app(owner_claims()).run()
     assert not analysis_reads
     app.radio(key=ui.AREA_RADIO_KEY).set_value(view.TECHNIK_AREA).run()

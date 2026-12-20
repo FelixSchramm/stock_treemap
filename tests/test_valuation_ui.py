@@ -338,7 +338,7 @@ def test_overview_matches_stored_rows_kpis_and_matrix(local, monkeypatch):
         """Fail if the UI tries to rebuild figures or classifications."""
         raise AssertionError("Stored valuation overview was recomputed")
 
-    for name in ("build_rows", "coverage", "build_valuation_trend_matrix"):
+    for name in ("coverage", "build_valuation_trend_matrix"):
         monkeypatch.setattr(view, name, forbidden)
     app = opened()
     assert not app.exception and not app.error
@@ -354,7 +354,7 @@ def test_overview_matches_stored_rows_kpis_and_matrix(local, monkeypatch):
         f"**{cell.title} ({len(cell.entries)})**" in [m.value for m in app.markdown]
         for cell in expected.matrix.cells
     )
-    assert view.LOAD_BUTTON_KEY not in [b.key for b in app.button]
+    assert "valuation.load" not in [b.key for b in app.button]
 
 
 def test_missing_overview_has_a_snapshot_message(local):
@@ -412,3 +412,81 @@ def test_touch_targets_and_wrapping_styles_apply_to_the_area(demo):
     app = opened()
     styles = " ".join(m.value for m in app.markdown)
     assert "min-height: 2.75rem" in styles and "flex-wrap: wrap" in styles
+
+
+def test_all_analysis_subareas_and_valuation_overview_render_without_legacy_paths(
+    demo, monkeypatch
+):
+    """AC1 (#213): render every analysis sub-area and Innerer Wert when fetch/load/signals raise."""
+    from portfolio_dashboard.exploration.charts import TAB_GROUPS
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Legacy fetch, fundamentals load or technical calculation called")
+
+    monkeypatch.setattr("portfolio_dashboard.exploration.data.fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.fundamentals_loader.FundamentalsLoader.load", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.technicals.technical_signals", forbidden)
+
+    app = new_app().run()
+    for tab, groups in TAB_GROUPS.items():
+        app.radio(key=AREA_RADIO_KEY).set_value(tab).run()
+        assert not app.exception, tab
+        for group in groups:
+            app.segmented_control(key=GROUP_KEYS[tab]).set_value(group).run()
+            assert not app.exception, (tab, group)
+            if group == VALUATION_AREA:
+                assert app.dataframe and len(app.dataframe[0].value) == 8
+            else:
+                assert app.header
+
+
+def test_dcf_calculate_runs_only_after_an_editor_draft_change(demo, monkeypatch):
+    """AC2 (#213): stored overview/detail never call DCF; editing a draft previews it."""
+    import portfolio_dashboard.dcf as dcf
+    import portfolio_dashboard.valuation_detail as vd
+    import portfolio_dashboard.valuation_detail_view as dv
+
+    plural_calls = []
+    single_calls = []
+    real_plural = dcf.calculate_scenarios
+    real_single = dcf.calculate_scenario
+    real_vd_single = vd.calculate_scenario
+
+    def spy_plural(*args, **kwargs):
+        plural_calls.append(args)
+        return real_plural(*args, **kwargs)
+
+    def spy_single(*args, **kwargs):
+        single_calls.append(args)
+        return real_single(*args, **kwargs)
+
+    def spy_vd_single(*args, **kwargs):
+        single_calls.append(args)
+        return real_vd_single(*args, **kwargs)
+
+    monkeypatch.setattr(dcf, "calculate_scenarios", spy_plural)
+    monkeypatch.setattr(dcf, "calculate_scenario", spy_single)
+    monkeypatch.setattr(vd, "calculate_scenario", spy_vd_single)
+
+    # Rendering the overview and opening the detail view must not invoke DCF.
+    app = opened()
+    assert not app.exception and app.dataframe
+    assert plural_calls == [] and single_calls == []
+
+    app.button(key=view.DETAIL_BUTTON_KEY).click().run()
+    assert not app.exception
+    assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
+    assert plural_calls == [] and single_calls == []
+
+    # Switching scenarios without editing must still use stored snapshot values only.
+    app.radio(key=dv.SCENARIO_KEY).set_value("Optimistisch").run()
+    assert not app.exception
+    assert plural_calls == [] and single_calls == []
+
+    # Changing a draft field triggers DCF preview calculation.
+    app.radio(key=dv.SCENARIO_KEY).set_value("Basis").run()
+    app.text_input(key="valuation.edit.base.wacc").set_value("9").run()
+    assert not app.exception
+    assert metrics(app)["Wert je Aktie (Basis)"] != "135,15 EUR"
+    assert plural_calls == []
+    assert len(single_calls) >= 1

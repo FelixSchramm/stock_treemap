@@ -725,7 +725,7 @@ def test_render_watchlist_calls_snapshot_factory_without_session_loader(monkeypa
     def forbidden_session_loader(*args, **kwargs):
         raise AssertionError("render_watchlist must not use session_loader")
 
-    monkeypatch.setattr(ui, "session_loader", forbidden_session_loader)
+    monkeypatch.setattr("portfolio_dashboard.watchlist_session.session_loader", forbidden_session_loader)
 
     def run_view():
         import streamlit as st
