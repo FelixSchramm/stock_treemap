@@ -86,3 +86,4 @@
 - #200 – Der Live-Lauf teilt Yahoo-Sammelabrufe über Depot, Watchlist und Marktgruppen. Die EUR-Bewertung verwendet FX-Kurse aus dem Tagesstand.
 - #200 – Rund um die Uhr gehandelte Marktsymbole werden während eines aktiven Laufs mit abgerufen. Ein unvollständiger Referenzschlusskurs ergibt „n. v.“ für „Heute“.
 - #200 – Das Live-Manifest liegt unter `data/live/` und nutzt den Publisher von #210 mit eigenem Wiederherstellungsstand und lokalem Spiegel.
+- #200 – Der Live-Lauf bewahrt neuere Tageskurse vor verspäteten Quotes, verwendet gespeicherte Referenzkurse nur mit passender Listing-Zuordnung und hält die letzten 50 Live-Laufprotokolle.
