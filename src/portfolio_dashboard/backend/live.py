@@ -14,7 +14,11 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from portfolio_dashboard import market_overview
-from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
+from portfolio_dashboard.instruments import (
+    VerifiedListing,
+    _validate_registry,
+    resolve_listing,
+)
 from portfolio_dashboard.market_data import PriceObservation
 from portfolio_dashboard.models import Instrument, PositionActivity, QuoteUnit
 from portfolio_dashboard.price_periods import price_change_percent
@@ -26,7 +30,7 @@ from portfolio_dashboard.watchlist_sheet import EXCHANGES, WatchlistRowStatus
 from . import store
 from .analysis_store import company_key
 from .codec import encode
-from .export import SNAPSHOT_SCHEMA, _write_atomic, _write_object
+from .export import LAST_RUNS_LIMIT, SNAPSHOT_SCHEMA, _write_atomic, _write_object
 from .live_data import DailyCloses, ListingKey, checked_quote, yahoo_quotes
 from .lock import backend_lock
 from .markets import GroupBreadth, MarketBundle, TradingSession, VenueSessions
@@ -101,16 +105,12 @@ def _session(venue: VenueSessions | None, now: datetime) -> TradingSession | Non
 def _close_from_prices(db: sqlite3.Connection, listing: LiveListing, day: date) -> Decimal | None:
     """Read the exact unrounded Close from a compatible stored price series."""
     venue, symbol, unit = listing.key
-    key = company_key(symbol)
-    company = store.get_company(db, key)
-    if company is not None:
-        if (company.yahoo_symbol, company.exchange, company.currency, company.scale) != (
-            symbol, venue, unit.currency, unit.scale_to_currency,
-        ):
-            return None
-    elif key != symbol:
+    company = store.get_company(db, company_key(symbol))
+    if company is None or (company.yahoo_symbol, company.exchange, company.currency, company.scale) != (
+        symbol, venue, unit.currency, unit.scale_to_currency,
+    ):
         return None
-    price = store.get_price(db, key, day)
+    price = store.get_price(db, company.key, day)
     value = price.close if price is not None else None
     return value if value is not None and value.is_finite() and value >= 0 else None
 
@@ -315,12 +315,23 @@ def _run(
     depot = depot_result.payload if depot_result is not None else None
     watchlist = watch_result.payload if watch_result is not None else None
     verified = registry.payload if registry is not None else ()
-    depot_listings = {}
+    _validate_registry(verified)
+    by_listing = {
+        (listing.instrument.instrument_id, listing.instrument.trading_venue): listing for listing in verified
+    }
+    depot_listings, daily_observations = {}, {}
     for position in depot.snapshot.positions if depot is not None else ():
         if position.activity is PositionActivity.ACTIVE:
-            verified_listing = resolve_listing(position.instrument, verified)
+            instrument = position.instrument
+            candidate = by_listing.get((instrument.instrument_id, instrument.trading_venue))
+            verified_listing = resolve_listing(instrument, (candidate,)) if candidate is not None else None
             if verified_listing is not None and (listing := _listing(verified_listing.instrument)) is not None:
                 depot_listings[position.source_row] = listing
+                valuation = position.valuation
+                if valuation is not None and valuation.provenance.provider == "yfinance":
+                    observed = valuation.provenance.observed_at
+                    if observed is not None:
+                        daily_observations[listing] = max(observed, daily_observations.get(listing, observed))
     watch_listings = {}
     for entry in watchlist.entries if watchlist is not None else ():
         if entry.item.status is WatchlistRowStatus.MAPPED:
@@ -350,6 +361,11 @@ def _run(
     run = store.Run(uuid4().hex, "live", started, None, "running", version("portfolio-dashboard"))
     with db:
         store.upsert_run(db, run)
+        db.execute(
+            "DELETE FROM runs WHERE kind = 'live' AND id NOT IN ("
+            "SELECT id FROM runs WHERE kind = 'live' ORDER BY rowid DESC LIMIT ?)",
+            (LAST_RUNS_LIMIT,),
+        )
 
     try:
         try:
@@ -370,6 +386,7 @@ def _run(
                 observed = observation.valuation.provenance.observed_at if observation is not None else None
                 session = _session(venues[listing], started)
                 if (observed is None or (cutoff is not None and observed < cutoff)
+                        or observed < daily_observations.get(listing, observed)
                         or (session is not None and not _in_session(session, observed))
                         or (prior is not None and prior.observed_at > observed)
                         or (session is None and observed.astimezone(ZoneInfo(listing.timezone)).date()

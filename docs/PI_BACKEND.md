@@ -155,7 +155,8 @@ Bei noch unvollständigem Referenzschlusskurs erscheint „Heute“ als „n. v.
 Die Depotbewertung verwendet die zuletzt gespeicherten FX-Kurse. Fehlerhafte
 oder verspätete Anbieterkurse lassen den letzten gültigen Wert samt Kurszeit
 stehen. Tageswerte ohne belegte Uhrzeit behalten ihr Kursdatum, sofern es
-vorliegt. Der Tageslauf räumt ältere Zeilen in `live_quotes` auf.
+vorliegt. Der Tageslauf räumt ältere Zeilen in `live_quotes` auf. Die
+Hauptdatenbank behält die 50 jüngsten Live-Laufprotokolle.
 
 R2 erhält unter `data/live/` je eine komprimierte JSON-Datei für `depot`,
 `watchlist` und `markets` sowie zuletzt die `manifest.json`. Exakte Zahlen

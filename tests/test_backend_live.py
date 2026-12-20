@@ -4,6 +4,7 @@ import gzip
 import json
 import signal
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
@@ -108,6 +109,8 @@ def _seed_depot(db):
     store.upsert_result(db, store.Result("depot", "", "bundle", PREVIOUS, depot))
     store.upsert_result(db, store.Result("depot", "", "listings", PREVIOUS, verified))
     # Exercise both input paths. Adj Close differs on purpose.
+    store.upsert_company(db, store.Company(NMS, NMS, None, "Synthetic company", "stock",
+                                          "USD", "NMS", ("depot",), Decimal(1), "share"))
     store.upsert_price(db, store.Price(NMS, PREVIOUS, None, None, None, Decimal(50), Decimal(9), None))
     german = instruments[0]
     history = PriceHistory(
@@ -264,6 +267,15 @@ def test_ac5_held_lock_skips_without_loading_publisher(backend):
     load.assert_not_called()
 
 
+def test_live_selection_only_checks_one_candidate_per_holding(backend, monkeypatch):
+    """Resolving each holding should not scan the full registry."""
+    _, _, _, _, _, start = backend
+    resolve = Mock(wraps=live.resolve_listing)
+    monkeypatch.setattr(live, "resolve_listing", resolve)
+    assert start(AFTERNOON) == 0
+    assert [len(call.args[1]) for call in resolve.call_args_list] == [1, 1]
+
+
 def test_watchlist_and_market_levels_share_the_quote_batch(backend):
     """Share the Depot quote with the Watchlist and include levels but skip index members."""
     path, client, _, _, fetch, start = backend
@@ -332,6 +344,53 @@ def test_new_daily_baseline_removes_stale_live_quotes(backend):
     assert (german["price"], german["source"], german["quote_reason"]) == ("100", "daily", "quote_fetch_failed")
     with closing(store.open_store(path)) as db:
         assert db.execute("SELECT COUNT(*) FROM live_quotes WHERE key LIKE 'quote:%'").fetchone()[0] == 0
+
+
+def test_stale_quote_preserves_newer_daily_observation(backend):
+    """A delayed session quote cannot roll back a newer daily price."""
+    path, client, _, _, _, start = backend
+    observed = MORNING - timedelta(minutes=2)
+    with closing(store.open_store(path)) as db, db:
+        result = store.get_result(db, "depot", "", "bundle", DashboardBundle)
+        bundle = result.payload
+        german, american = bundle.snapshot.positions
+        valuation = replace(german.valuation, provenance=replace(
+            german.valuation.provenance, observed_at=observed, retrieved_at=observed,
+        ))
+        snapshot = replace(bundle.snapshot, positions=(replace(german, valuation=valuation), american))
+        store.upsert_result(db, replace(result, payload=replace(bundle, snapshot=snapshot)))
+    delayed = _metadata(GER, "GER", "EUR", 90, MORNING - timedelta(minutes=5))
+    assert start(MORNING, quotes=[delayed]) == 0
+    german = _file(client, "depot")["positions"][0]
+    assert (german["price"], german["observed_at"], german["source"], german["quote_reason"]) == (
+        "100", observed.isoformat(), "daily", "quote_fetch_failed",
+    )
+
+
+def test_unregistered_price_series_cannot_supply_a_reference_close(backend):
+    """An orphaned close has no evidence of the listing's venue or quote unit."""
+    path, client, _, _, _, start = backend
+    with closing(store.open_store(path)) as db, db:
+        db.execute("DELETE FROM companies WHERE key = ?", (NMS,))
+    assert start(AFTERNOON) == 0
+    american = _file(client, "depot")["positions"][1]
+    assert (american["today"], american["today_reason"], Decimal(american["amount_eur"])) == (
+        None, "missing_reference_close", 88,
+    )
+
+
+def test_live_run_history_is_bounded(backend):
+    """Keep recent live runs and retain old daily runs."""
+    path, _, _, _, _, start = backend
+    with closing(store.open_store(path)) as db, db:
+        for i in range(50):
+            stamp = DAILY + timedelta(minutes=i)
+            store.upsert_run(db, store.Run(f"old-{i}", "live", stamp, stamp, "ok", "synthetic"))
+    assert start(MORNING) == 0
+    with closing(store.open_store(path)) as db:
+        rows = dict(db.execute("SELECT kind, COUNT(*) FROM runs GROUP BY kind"))
+        assert rows == {"daily": 1, "live": 50}
+        assert db.execute("SELECT id FROM runs WHERE id = 'old-0'").fetchone() is None
 
 
 @pytest.mark.parametrize(("close", "reason"), [(None, "missing_reference_close"), (Decimal(0), "zero_reference")])
