@@ -467,13 +467,14 @@ def render_snapshot_overview(snapshot: SnapshotCoordinator, *, demo: bool) -> No
         if overview is None:
             st.info("Bewertungsdaten fehlen im Snapshot.")
             return
+        valuation_at = snapshot.valuation_at
         opened = open_detail_key(st.session_state)
         if opened is not None:
             row = next((row for row in overview.rows if row.detail_key == opened), None)
             detail = snapshot.valuation_detail(opened) if row is not None else None
             if detail is not None:
                 valuation_detail_view.render_detail(valuation_detail_view.DetailContext(
-                    None, row, detail.fundamentals, detail.document, snapshot.daily_at,
+                    None, row, detail.fundamentals, detail.document, valuation_at or snapshot.daily_at,
                     lambda: None, lambda: close_detail(st.session_state),
                     stored=detail, demo=demo,
                 ))
@@ -488,7 +489,8 @@ def render_snapshot_overview(snapshot: SnapshotCoordinator, *, demo: bool) -> No
         return
     with handbook_view.hinted("dcf", key="valuation-model"):
         st.caption(EXPLAIN_TEXT, width="content")
-    st.caption(f"Bewertungsstand: {_format_timestamp(snapshot.daily_at)}")
+    stamp = _format_timestamp(valuation_at) if valuation_at is not None else "n. v. – Zeitstempel fehlt im Snapshot."
+    st.caption(f"Bewertungsstand: {stamp}")
     _draw_overview(overview.rows, overview.notes, figures=overview.kpis, matrix=overview.matrix)
 
 

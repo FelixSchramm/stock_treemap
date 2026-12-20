@@ -14,6 +14,8 @@ Technik, Fundamental und Sentiment laden die Unternehmensliste, Kennzahlen und S
 aus der Kerndatei. Themen und Vergleichsreihen liegen in den Analysedateien der ausgewählten
 Unternehmen. Innerer Wert verwendet die gespeicherte Übersicht, Matrix und Detailansicht.
 Nur ein gültiger, geänderter DCF-Entwurf wird in der App berechnet.
+Der Bewertungsstand zeigt den Zeitpunkt der gespeicherten Bewertung. Ein neuer
+Backend-Lauf für einen anderen Bereich verschiebt diesen Zeitpunkt nicht.
 
 Snapshot-Schema 2 ergänzt den Szenariostand für den Editor mit den gespeicherten manuellen
 Ergänzungen. In Schema 1 bleiben die gespeicherten Ergebnisse sichtbar. Bei bereits

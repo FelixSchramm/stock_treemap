@@ -249,20 +249,28 @@ def test_changing_an_assumption_updates_the_preview_but_stores_nothing(demo, mon
     """AC4: a valid changed draft is calculated without an object read or write."""
     from portfolio_dashboard.snapshot_source import SnapshotSource
 
+    build = vd.build_assumptions
     calculate = vd.preview_calculation
+    builds = []
     calls = []
+
+    def build_draft(form, *args, **kwargs):
+        """Track whether the editor rebuilds assumptions from a saved form."""
+        builds.append(form.text("wacc"))
+        return build(form, *args, **kwargs)
 
     def preview(document, draft):
         """Detect recalculation of an unchanged stored scenario."""
         calls.append(draft.wacc)
         return calculate(document, draft)
 
+    monkeypatch.setattr(vd, "build_assumptions", build_draft)
     monkeypatch.setattr(vd, "preview_calculation", preview)
     app = open_detail(opened())
     coordinator = app.session_state["demo.coordinator"]
     before = coordinator.valuation_detail(DEMO_VALUED_ID)
     assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
-    assert calls == []
+    assert builds == calls == []
 
     def forbidden(*args, **kwargs):
         """A draft edit must never load another object."""
@@ -275,11 +283,36 @@ def test_changing_an_assumption_updates_the_preview_but_stores_nothing(demo, mon
     assert value != "135,15 EUR"
     assert "Nicht gespeicherte Änderungen" in text(app)
     assert "Vorschau (nicht gespeichert" in text(app)
+    assert builds == ["9"]
     assert calls == [Decimal("0.09")]
     assert coordinator.valuation_detail(DEMO_VALUED_ID) == before
     assert SAVE not in [b.key for b in app.button]
     grid = base_table(app, "WACC 9,00 %")
     assert grid.loc["WACC 9,00 %", "g 2,00 %"].startswith(value.split(" ")[0])
+
+
+def test_unrelated_publication_preserves_the_valuation_stand(tmp_path, monkeypatch):
+    """Keep the saved data timestamp and draft basis when an unrelated run publishes."""
+    from test_snapshot_source import (
+        _configure_local_dir,
+        _copy_demo_snapshot,
+        _load_manifest,
+        _write_manifest,
+    )
+
+    clean_environment(monkeypatch)
+    directory = _copy_demo_snapshot(tmp_path)
+    _configure_local_dir(monkeypatch, directory)
+    manifest = _load_manifest(directory)
+    manifest["generated_at"] = "2027-01-03T08:00:00+00:00"
+    _write_manifest(directory, manifest)
+
+    app = opened()
+    assert "Bewertungsstand: 23.10.2026, 12:00 UTC" in text(app)
+    app = open_detail(app)
+    assert "Bewertungsstichtag (t = 0): 23.10.2026" in text(app)
+    app.text_input(key=WACC).set_value("9").run()
+    assert metrics(app)["Wert je Aktie (Basis)"] != "135,15 EUR"
 
 
 def test_previous_schema_keeps_stored_detail_visible(tmp_path, monkeypatch):

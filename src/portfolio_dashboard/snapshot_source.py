@@ -36,7 +36,6 @@ from portfolio_dashboard.backend.markets import (
     VenueSessions,
 )
 from portfolio_dashboard.backend.r2 import _LIVE_OBJECT, _SNAPSHOT_OBJECT
-from portfolio_dashboard.backend.valuation import ValuationDetail, ValuationOverview
 from portfolio_dashboard.backend.verify import (
     _HEX64,
     _parse_generated_at,
@@ -70,6 +69,7 @@ from portfolio_dashboard.refresh import (
     format_snapshot_age,
 )
 from portfolio_dashboard.treemap import Performance
+from portfolio_dashboard.valuation_snapshot import ValuationDetail, ValuationOverview
 from portfolio_dashboard.valuations import EurValuationStatus, ValuationGroup
 from portfolio_dashboard.watchlist_quotes import (
     WatchlistBundle,
@@ -414,6 +414,7 @@ def _decode_core(
     tuple[RunStatus, ...],
     tuple[store.Company, ...],
     dict[tuple[str, str, str], str],
+    datetime | None,
 ]:
     """Read core bundles and retain analysis and valuation results for lazy decoding."""
     with closing(_open_snapshot_db(compressed_bytes)) as conn:
@@ -432,9 +433,15 @@ def _decode_core(
                     "SELECT scope, key, name, payload FROM results WHERE scope IN ('analysis', 'valuation')"
                 )
             }
+            valuation_stamp = conn.execute(
+                "SELECT snapshots.written_at FROM snapshots JOIN results ON snapshots.day = results.as_of "
+                "WHERE snapshots.kind = 'valuation' AND results.scope = 'valuation' "
+                "AND results.key = '' AND results.name = 'overview'"
+            ).fetchone()
         except (sqlite3.Error, TypeError, ValueError, KeyError, InvalidOperation, RecursionError):
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
-    return depot, listings, watchlist, markets, runs, companies, results
+    valuation_at = _parse_generated_at(valuation_stamp[0]) if valuation_stamp is not None else None
+    return depot, listings, watchlist, markets, runs, companies, results, valuation_at
 
 
 def _overlay_depot(
@@ -1120,6 +1127,7 @@ class _LoadedSnapshot:
     retry_live_at: datetime | None
     companies: tuple[store.Company, ...]
     results: dict[tuple[str, str, str], str]
+    valuation_at: datetime | None
 
 
 class SnapshotCoordinator:
@@ -1163,7 +1171,7 @@ class SnapshotCoordinator:
         ):
             return cached
         core_bytes = self._source.read_object(daily_manifest.files["core"])
-        depot, listings, watchlist, markets, runs, companies, results = _decode_core(core_bytes)
+        depot, listings, watchlist, markets, runs, companies, results, valuation_at = _decode_core(core_bytes)
         daily_depot = depot
         retry_live_at = None
         if effective_live is not None:
@@ -1195,7 +1203,7 @@ class SnapshotCoordinator:
             depot, watchlist, markets = live_depot, live_watchlist, live_markets
         self._cached = _LoadedSnapshot(
             version, daily_manifest, effective_live, runs, depot, daily_depot, listings, watchlist, markets,
-            retry_live_at, companies, results,
+            retry_live_at, companies, results, valuation_at,
         )
         return self._cached
 
@@ -1266,6 +1274,11 @@ class SnapshotCoordinator:
     def daily_at(self) -> datetime:
         """Return the data stand of the core file, independent of live prices."""
         return self._load_state().daily_manifest.generated_at
+
+    @property
+    def valuation_at(self) -> datetime | None:
+        """Return the time when the published valuation overview was calculated."""
+        return self._load_state().valuation_at
 
     def analysis_results(self, key: str) -> Mapping[str, str]:
         """Load a company's stored variants once per content-hashed object name."""

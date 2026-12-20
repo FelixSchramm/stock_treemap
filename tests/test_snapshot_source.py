@@ -48,6 +48,16 @@ APP_PATH = Path(__file__).parents[1] / "app.py"
 BERLIN = ZoneInfo("Europe/Berlin")
 
 
+def test_snapshot_app_imports_valuation_results_without_backend_worker():
+    """Keep the valuation producer and its provider wiring out of the reader."""
+    code = (
+        "import sys, portfolio_dashboard.ui\n"
+        "assert 'portfolio_dashboard.backend.valuation' not in sys.modules\n"
+        "assert 'yfinance' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
 def _copy_demo_snapshot(tmp_path: Path) -> Path:
     """Copy the bundled synthetic demo snapshot into an isolated directory."""
     target = tmp_path / "snapshot"

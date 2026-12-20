@@ -22,7 +22,6 @@ import streamlit as st
 
 from portfolio_dashboard import handbook_view
 from portfolio_dashboard import valuation_detail as vd
-from portfolio_dashboard.backend.valuation import ScenarioDetail, ValuationDetail
 from portfolio_dashboard.fundamentals_loader import (
     NOTE_DEFERRED,
     FundamentalsEntry,
@@ -33,6 +32,7 @@ from portfolio_dashboard.private_store import PrivateStorageError
 from portfolio_dashboard.scenarios import ScenarioConflict, ScenarioDocument
 from portfolio_dashboard.valuation_detail import markdown_text
 from portfolio_dashboard.valuation_overview import OverviewRow, OverviewSource
+from portfolio_dashboard.valuation_snapshot import ScenarioDetail, ValuationDetail
 
 EDIT_PREFIX = "valuation.edit."
 MANUAL_PREFIX = "valuation.manual."
@@ -598,9 +598,14 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
         )
     seed = _seed_scenario(scenario, doc, ctx.now)
     attempted = bool(st.session_state.get(_attempted_key(scenario)))
-    version = vd.next_assumptions_version(doc)
     form = _form(scenario)
-    built = vd.build_assumptions(form, scenario, doc, now=ctx.now, version=version)
+    validate_draft = ctx.stored is None or form != seed
+    if validate_draft:
+        built = vd.build_assumptions(
+            form, scenario, doc, now=ctx.now, version=vd.next_assumptions_version(doc)
+        )
+    else:
+        built = vd.Built(saved.assumptions if saved is not None else None)
     errors = built.errors
 
     st.markdown("**Prognosezeitraum**")
@@ -656,7 +661,7 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
                 f"nötige Netto-Reinvestition = NOPAT × g ÷ ROIC = {vd.format_money(help_.net_reinvestment, 4)} "
                 f"Mio. {currency}, also Capex + ΔNWC − D&A."
             )
-        else:
+        elif validate_draft or saved is None:
             st.caption(
                 "Sobald EBIT und Steuersatz von Jahr 5 sowie g und ROIC gültig eingetragen sind, "
                 "erscheinen hier NOPAT des Folgejahres und die nötige Netto-Reinvestition."
@@ -698,7 +703,7 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
         st.markdown(f":red[**Fehler:** {markdown_text(errors[vd.FORM_ERROR_KEY])}]")
 
     # Status of the draft against the stored scenario.
-    unsaved = built.assumptions is not None and (ctx.stored is None or form != seed) and (
+    unsaved = validate_draft and built.assumptions is not None and (
         saved is None
         or vd.content_key(saved.assumptions) != vd.content_key(built.assumptions)
     )
