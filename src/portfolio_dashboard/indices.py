@@ -14,7 +14,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
-from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
 from portfolio_dashboard.local_source import venue_calendars
 from portfolio_dashboard.market_data import YFinanceProvider, drop_broken_yahoo_cookie
 from portfolio_dashboard.sheet_parser import NumberLocale
@@ -241,6 +240,8 @@ class IndicesLoader:
             if previous is not None:
                 return replace(previous, warning="Aktualisierung fehlgeschlagen · letzter geladener Stand bleibt sichtbar.")
             return IndexBundle(name, (), now, available=False, warning=str(exc))
+        from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
+
         calendars = venue_calendars(now.date())
         # Yahoo may log private symbols/URLs. Keep its logging disabled throughout
         # this bounded batch; workers do not mutate Streamlit state or log flags.

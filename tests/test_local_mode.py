@@ -12,11 +12,11 @@ from streamlit.testing.v1 import AppTest
 import portfolio_dashboard.local_source as local_source
 import portfolio_dashboard.snapshot_source as snapshot_source
 from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
+from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import (
     ConfigurationError,
     LoginConfig,
     Mode,
-    load_config,
 )
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
@@ -78,8 +78,15 @@ class SyntheticSession:
         return SyntheticResponse(TABLES)
 
 
+def backend_local(extra: dict[str, str] | None = None):
+    values = LOCAL | {"DEPOT_DB_PATH": "/synthetic/depot.sqlite3"}
+    if extra:
+        values = values | extra
+    return load_settings(values).app_config
+
+
 def test_local_config_reads_source_without_login_or_auth_secrets():
-    config = load_config(LOCAL)
+    config = backend_local()
     assert config.mode is Mode.LOCAL
     assert config.source.spreadsheet_id == "synthetic-source-id"
     assert config.source.credentials_file == LOCAL["PORTFOLIO_SHEETS_CREDENTIALS_FILE"]
@@ -95,20 +102,22 @@ def test_local_config_reads_source_without_login_or_auth_secrets():
 )
 def test_local_config_requires_every_source_setting(field):
     with pytest.raises(ConfigurationError, match=field) as error:
-        load_config(LOCAL | {field: "<PLACEHOLDER>"})
+        backend_local({field: "<PLACEHOLDER>"})
     assert "PLACEHOLDER" not in str(error.value)
 
 
 def test_local_coordinator_values_the_sheet_with_verified_remaining_cost(monkeypatch):
+    from portfolio_dashboard import sheets_session
+
     session = SyntheticSession()
 
     def readonly_session(path):
         assert path == LOCAL["PORTFOLIO_SHEETS_CREDENTIALS_FILE"]
         return session
 
-    monkeypatch.setattr(local_source, "build_readonly_session", readonly_session)
+    monkeypatch.setattr(sheets_session, "build_readonly_session", readonly_session)
     monkeypatch.setattr(local_source, "YFinanceProvider", ForbiddenProvider)
-    bundle = local_source.build_local_coordinator(load_config(LOCAL)).load()
+    bundle = local_source.build_local_coordinator(backend_local()).load()
 
     assert bundle.available
     assert len(session.calls) == 1

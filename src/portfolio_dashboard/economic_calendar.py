@@ -23,8 +23,6 @@ from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
-
 EVENTS_FILE = Path(__file__).with_name("economic_events.csv")
 SOURCE_DATE = "15.11.2026"
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -170,6 +168,8 @@ def load_yahoo_events(start: date, end: date, *, fetch: Callable | None = None) 
     fetch = fetch or _default_fetch
     events = []
     try:
+        from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
+
         with _quiet_provider_logs():
             for page in range(MAX_PAGES):
                 frame = fetch(start, end, page * PAGE_SIZE)

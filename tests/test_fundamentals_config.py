@@ -311,7 +311,7 @@ def test_snapshot_app_leaves_the_configured_mapping_to_the_backend(local_app, mo
     monkeypatch.setattr(
         provider_module.YFinanceFundamentalsProvider, "fetch", forbidden
     )
-    held = loader_module.build_local_fundamentals_loader(load_config(snapshot=True))
+    held = loader_module.build_local_fundamentals_loader(load_config())
     assert isinstance(held, loader_module.FundamentalsLoader)
     monkeypatch.setattr(loader_module, "build_local_fundamentals_loader", forbidden)
     app = AppTest.from_file(str(APP_PATH)).run().run()
@@ -325,7 +325,7 @@ def test_snapshot_app_keeps_working_with_a_broken_mapping(local_app, monkeypatch
     path.write_text("[[fundamental]]\nisin = 'synthetic-secret'\n")
     monkeypatch.setenv("PORTFOLIO_FUNDAMENTALS_FILE", str(path))
     with pytest.raises(FundamentalsConfigError, match="Eintrag 1") as error:
-        loader_module.build_local_fundamentals_loader(load_config(snapshot=True))
+        loader_module.build_local_fundamentals_loader(load_config())
     assert "secret" not in str(error.value)
     app = AppTest.from_file(str(APP_PATH)).run()
     assert not app.exception and not app.error

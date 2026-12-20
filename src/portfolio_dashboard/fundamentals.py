@@ -765,3 +765,19 @@ class FundamentalRegistry:
             (r for r in self.report_sets if r.identity.data_key == identity.data_key),
             None,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class SourceMismatch:
+    """EDGAR and yfinance differ by more than the tolerance for one field and period."""
+
+    field: FundamentalField
+    period: FlowPeriod | InstantPeriod | CurrentSharesPeriod  # The EDGAR period.
+    edgar_value: Decimal
+    yfinance_value: Decimal
+    deviation: Decimal  # Relative to the larger absolute value.
+
+    @property
+    def code(self) -> str:
+        """:return: ``source_mismatch_<field>``."""
+        return f"source_mismatch_{self.field.value}"

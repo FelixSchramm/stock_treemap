@@ -313,18 +313,18 @@ def test_import_snapshot_source_leaves_streamlit_and_yfinance_out_of_sys_modules
 
 def test_local_config_accepts_snapshot_dir_without_sheet_settings_and_demo_ignores_it():
     """Check that only local mode reads the snapshot directory setting."""
-    cfg = load_config({"PORTFOLIO_MODE": "local", "PORTFOLIO_SNAPSHOT_DIR": "/synthetic/snap"}, snapshot=True)
+    cfg = load_config({"PORTFOLIO_MODE": "local", "PORTFOLIO_SNAPSHOT_DIR": "/synthetic/snap"})
     assert cfg.mode is Mode.LOCAL
     assert cfg.source.kind is SourceKind.SNAPSHOT
     assert cfg.snapshot_dir == "/synthetic/snap"
     assert "/synthetic/snap" not in repr(cfg)
 
-    demo_cfg = load_config({"PORTFOLIO_MODE": "demo", "PORTFOLIO_SNAPSHOT_DIR": "/synthetic/snap"}, snapshot=True)
+    demo_cfg = load_config({"PORTFOLIO_MODE": "demo", "PORTFOLIO_SNAPSHOT_DIR": "/synthetic/snap"})
     assert demo_cfg.mode is Mode.DEMO
     assert demo_cfg.snapshot_dir is None
 
     with pytest.raises(ConfigurationError) as exc:
-        load_config({"PORTFOLIO_MODE": "local", "PORTFOLIO_SNAPSHOT_DIR": "<SECRET_PATH>"}, snapshot=True)
+        load_config({"PORTFOLIO_MODE": "local", "PORTFOLIO_SNAPSHOT_DIR": "<SECRET_PATH>"})
     assert "PORTFOLIO_SNAPSHOT_DIR" in str(exc.value)
     assert "SECRET_PATH" not in str(exc.value)
 

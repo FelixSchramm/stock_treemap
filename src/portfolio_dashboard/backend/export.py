@@ -15,7 +15,6 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import store
-from .analysis_store import company_key
 from .lock import backend_lock
 
 SNAPSHOT_SCHEMA = 2
@@ -51,6 +50,8 @@ def _safe_key(key: str, symbol: str) -> str:
     :param symbol: Verified Yahoo symbol recorded with the key.
     :return: The validated key.
     """
+    from .analysis_store import company_key
+
     if not key or key in (".", "..") or company_key(symbol) != key:
         raise ValueError("Invalid company key for snapshot export")
     return key
@@ -409,6 +410,8 @@ def _populate_demo_store(db: sqlite3.Connection) -> None:
         for key, detail_payload in details.items():
             store.upsert_result(db, store.Result("valuation", key, "detail", day, detail_payload))
         store.upsert_result(db, store.Result("markets", "", "bundle", day, market_bundle))
+        from .analysis_store import company_key
+
         for company in DEFAULT_COMPANIES:
             key = company_key(company.symbol)
             store.upsert_company(
