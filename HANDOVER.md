@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 212
-current_pr: null
+current_pr: 287
 integration_branch: agents/pi-backend
 issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 201, 211, 202, 212, 203, 204, 205, 206, 213, 214, 207]
 ---
@@ -16,9 +16,15 @@ issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 2
 
 ## In progress
 
-- Keine offenen PRs.
+- Issue #212: PR #287 (`issue-212-backend-verify` -> `agents/pi-backend`) offen für Review.
+  - Neu: `src/portfolio_dashboard/backend/verify.py`, CLI `verify [--dir <path>]` (Default R2) in `src/portfolio_dashboard/backend/__main__.py`, `scripts/import_scenarios.py`, Abschnitt `Snapshot-Prüfung` und `Umstellung` (inkl. DCF-Szenario-Import) in `docs/PI_BACKEND.md`, `tests/test_backend_verify.py`.
+  - Prüfungen: `uv run --locked ruff check .` (`All checks passed!`) und `uv run --locked pytest -q` (`3163 passed, 997 warnings in 582.24s`).
 
 ## Next step
 
-- Issue #212 bearbeiten.
+- PR #287 (Issue #212) reviewen.
 - Hinweis für #205: Der Editor nutzt `store_key(subject.fetch_key)` als `<identity key>` und optionales UUID4-`id` im JSON-Umschlag (siehe `docs/decisions.md`).
+
+## Open questions / assumptions
+
+- `export_demo` schreibt `generated_at = DEMO_TIMESTAMP` (`2026-10-23T12:00:00+00:00`). Konservative Annahme: `verify` prüft die 30-Stunden-Regel ohne Demo-Ausnahme streng gegen `now`; AC1 prüft den Demo-Export gegen `DEMO_TIMESTAMP + 1h` und zusätzlich einen aktuellen Snapshot gegen die echte Uhrzeit (`test_verify_dir_passes_with_wall_clock_now`).
