@@ -1,21 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 200
-current_pr: null
+current_pr: 282
 integration_branch: agents/pi-backend
 issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 201, 211, 202, 212, 203, 204, 205, 206, 213, 214, 207]
 ---
 
 # HANDOVER
 
-## Done
-
-- #210 ist abgeschlossen. PR #281 wurde als `0039c07` in `agents/pi-backend` gemergt.
-
 ## In progress
 
-- #200 ist für den nächsten WORKER-Lauf bereit.
+- #200 liegt zur Prüfung in [PR #282](https://github.com/FelixSchramm/stock_treemap/pull/282). 3.059 Tests und Ruff bestanden.
 
 ## Next step
 
-- #200 lesen und den Live-Kurslauf während der Handelszeiten umsetzen.
+- PR #282 anhand der Akzeptanzkriterien von #200 prüfen.

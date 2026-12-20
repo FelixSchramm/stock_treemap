@@ -82,3 +82,7 @@
 - #199 – PR #280 wurde als `bdd52d0` gemergt und #199 geschlossen. Für `e01834e` bestanden 3.003 Tests und Ruff.
 - #210 – Der Publisher speichert die beiden jüngsten veröffentlichten Manifeste samt ETags in der Hauptdatenbank und hält die Exportdateien zur Wiederherstellung in einem privaten lokalen Cache.
 - #210 – Der vollständige Tageslauf und `publish` sichern die Hauptdatenbank pro Berliner Kalendertag. Läufe am selben Tag verwenden die vorhandene Sicherung wieder.
+- #210 – PR #281 wurde als `0039c07` in `agents/pi-backend` gemergt.
+- #200 – Der Live-Lauf teilt Yahoo-Sammelabrufe über Depot, Watchlist und Marktgruppen. Die EUR-Bewertung verwendet FX-Kurse aus dem Tagesstand.
+- #200 – Rund um die Uhr gehandelte Marktsymbole werden während eines aktiven Laufs mit abgerufen. Ein unvollständiger Referenzschlusskurs ergibt „n. v.“ für „Heute“.
+- #200 – Das Live-Manifest liegt unter `data/live/` und nutzt den Publisher von #210 mit eigenem Wiederherstellungsstand und lokalem Spiegel.
