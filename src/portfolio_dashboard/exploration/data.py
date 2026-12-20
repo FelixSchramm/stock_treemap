@@ -125,16 +125,20 @@ def dataset_calls(stock):
 
 def fetch_options(stock, now, request=lambda read: read()):
     """Read expiries and the nearest distinct call chains for 7, 30 and 90 days."""
-    today = pd.Timestamp(now).tz_convert("UTC").tz_localize(None).normalize()
-    available = {d: (pd.Timestamp(d) - today).days for d in request(lambda: stock.options)}
-    available = {d: days for d, days in available.items() if days >= 7}
+    stamp = pd.Timestamp(now).tz_convert("UTC").tz_localize(None)
+    today = stamp.normalize()
+    available = [expiry for expiry in request(lambda: stock.options)
+                 if (pd.Timestamp(expiry) - today).days >= 7]
     chains = {}
     for horizon in (7, 30, 90):
         if not available:
             break
-        expiry = min(available, key=lambda d: abs(available[d] - horizon))
-        del available[expiry]
-        chains[expiry] = _dataset_value("options", lambda: request(lambda: stock.option_chain(expiry).calls))
+        expiry = min(available, key=lambda d: abs((pd.Timestamp(d) - stamp).days - horizon))
+        available.remove(expiry)
+        calls = request(lambda: stock.option_chain(expiry).calls)
+        if calls is None:
+            raise DatasetUnavailable("provider_empty")
+        chains[expiry] = calls
     return chains
 
 

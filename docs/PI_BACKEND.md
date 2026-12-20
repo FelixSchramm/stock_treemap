@@ -67,7 +67,8 @@ Grundcode gespeichert. Die Protokollzeile je Unternehmen nennt geladene,
 einschließlich der vollständigen Kursrahmen im pandas-JSON-Format `split`
 mit Indexzeitzone. Fehlgeschlagene Abrufe lassen die letzte erfolgreiche
 Fassung samt Abrufzeitpunkt erhalten. `bundle_from_store` liest diesen
-Stand aus SQLite für nachfolgende Berechnungen.
+Stand aus SQLite für nachfolgende Berechnungen. Der Analyselauf entfernt
+Abrufversuche, die bei Laufbeginn älter als 90 Tage sind.
 
 ## Ergebnisse und Laufstatus
 

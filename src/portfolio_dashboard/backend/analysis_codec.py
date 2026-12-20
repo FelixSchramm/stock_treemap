@@ -78,7 +78,8 @@ def pack(value):
     if isinstance(value, pd.Series):
         return {"series": _pack_frame(value.to_frame()), "name": value.name}
     if isinstance(value, dict):
-        return {"mapping": {key: pack(item) for key, item in value.items()}}
+        # The store sorts JSON object keys. Option expiries must keep their selection order.
+        return {"mapping": [(key, pack(item)) for key, item in value.items()]}
     if isinstance(value, (tuple, list)):
         return {"tuple" if isinstance(value, tuple) else "list": [pack(item) for item in value]}
     if isinstance(value, (FilingEvent, EdgarFundamentals)):
@@ -103,7 +104,7 @@ def unpack(value):
     if "series" in value:
         return _unpack_frame(value["series"]).iloc[:, 0].rename(value["name"])
     if "mapping" in value:
-        return {key: unpack(item) for key, item in value["mapping"].items()}
+        return {key: unpack(item) for key, item in dict(value["mapping"]).items()}
     if "tuple" in value:
         return tuple(unpack(item) for item in value["tuple"])
     if "list" in value:

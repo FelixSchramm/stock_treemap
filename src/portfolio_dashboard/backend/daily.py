@@ -197,6 +197,8 @@ def run_daily(
             result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
                              error=" ".join(reasons) or None)
             with db:
+                if step in (None, "analysis-data"):
+                    store.prune_fetches(db, now=started)
                 store.upsert_run(db, result)
             return result
         except Exception as exc:

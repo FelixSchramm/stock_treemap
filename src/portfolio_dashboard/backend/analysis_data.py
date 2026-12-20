@@ -93,9 +93,9 @@ def _due_for_weekly(db, key, day):
     )
 
 
-def _sec_events(symbol, user_agent, now):
+def _sec_events(symbol, user_agent, request):
     """Load submissions using the existing SEC filing events loader."""
-    events, status = edgar.filing_events(symbol, user_agent, now=now)
+    events, status = edgar.filing_events(symbol, user_agent, now=request.clock(), require_access=request.check_time)
     if status is not None:
         raise data.DatasetUnavailable(status)
     return events
@@ -187,7 +187,7 @@ def _refresh_company(db, company, *, ticker_factory, request, day, user_agent, s
         calls = {name: partial(request, read) for name, read in data.dataset_calls(stock).items()}
         calls["options"] = lambda: data.fetch_options(stock, request.clock(), request)
         if user_agent and "sec_events" not in metadata["errors"]:
-            calls["sec_events"] = lambda: request(lambda: _sec_events(symbol, user_agent, request.clock()))
+            calls["sec_events"] = lambda: request(lambda: _sec_events(symbol, user_agent, request))
             calls["edgar_fundamentals"] = lambda: request(lambda: _sec_fundamentals(sec_client, symbol))
         for name, read in calls.items():
             if name in _WEEKLY and not weekly:

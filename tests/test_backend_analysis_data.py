@@ -1,5 +1,6 @@
 """Offline coverage of the daily analysis step and its SQLite data contract."""
 
+import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -200,6 +201,37 @@ def test_split_frame_preserves_timezone_and_nanosecond_cells():
     assert_frame_equal(analysis_codec.unpack(analysis_codec.pack(frame)), frame)
 
 
+def test_option_expiry_order_survives_storage(settings):
+    """Keep the existing time-of-day selection and valid empty call frames."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    expiries = ("2026-12-23", "2027-01-14", "2027-01-15", "2027-01-16")
+    yahoo = FakeYahoo(clock, {"options": lambda _: expiries, expiries[0]: lambda frame: frame.iloc[:0]})
+    assert run(settings, clock, yahoo).status == "ok"
+    expected_order = [expiries[0], expiries[3], expiries[2]]
+    assert [name for symbol, name, _ in yahoo.calls if symbol == A and name in expiries] == expected_order
+    with closing(store.open_store(settings.db_path)) as db:
+        chains = bundle_from_store(db, A)["options"]
+        assert list(chains) == expected_order
+        assert_frame_equal(chains[expiries[0]], FRAME.iloc[:0])
+
+
+def test_daily_analysis_prunes_attempts_without_removing_last_good_data(settings):
+    """Apply the store's 90-day attempt retention during the command that writes attempts."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    cutoff = WEDNESDAY - timedelta(days=90)
+    old = cutoff - timedelta(seconds=1)
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, A, "income", FRAME, old.date(), old)
+        store.record_fetch_failure(db, A, "income", cutoff, "provider_error")
+    assert run(settings, clock, FakeYahoo(clock)).status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        assert [f.attempted_at for f in store.get_fetches(db, A, "income")] == [cutoff]
+        assert_frame_equal(bundle_from_store(db, A)["income"], FRAME)
+        assert store.get_dataset(db, A, "income", None).fetched_at == old
+
+
 def test_income_failure_preserves_last_good_and_daily_run_is_partial(settings, caplog):
     """AC2: retain B's old income and commit A's independent datasets and prices."""
     register(settings, A, B)
@@ -244,14 +276,17 @@ def test_berlin_run_calendar_and_local_earnings_date(settings, earnings):
     """AC3: Wednesday refreshes weekly datasets only after A's prior local earnings day."""
     register(settings, A, B)
     now = WEDNESDAY.replace(hour=0) - timedelta(minutes=30)  # Tuesday UTC, Wednesday Berlin.
-    clock, expected = FakeClock(now), {(A, "income")} if earnings and "12-15" in earnings else set()
+    clock = FakeClock(now)
+    weekly = {"income", "quarter_income", "balance", "cash", "quarter_cash", "earnings", "dividends",
+              "estimates", "revenue_estimates", "eps_trend", "eps_revisions", "valuation"}
+    expected = {(A, name) for name in weekly} if earnings and "12-15" in earnings else set()
     if earnings is not None:
         frame = pd.DataFrame({"Reported EPS": [None]}, index=pd.DatetimeIndex([earnings], tz="America/New_York"))
         with closing(store.open_store(settings.db_path)) as db, db:
             save_dataset(db, A, "earnings", frame, BAR_DAY, now - timedelta(days=1))
     yahoo = FakeYahoo(clock)
     assert run(settings, clock, yahoo).status == "ok"
-    assert {(symbol, name) for symbol, name, _ in yahoo.calls if name == "income"} == expected
+    assert {(symbol, name) for symbol, name, _ in yahoo.calls if name in weekly} == expected
 
 
 def test_five_throttles_stop_the_phase(settings, caplog):
@@ -366,6 +401,28 @@ def test_deadline_during_shared_price_fetch_keeps_company_data(settings):
         assert set(bundle["prices"]) == {A}
         assert all(store.latest_fetch(db, symbol, "prices").status == "rate_limited"
                    for symbol in data.extra_symbols(("EUR",)))
+
+
+def test_sec_filings_stop_before_second_request_at_deadline(settings, monkeypatch):
+    """The SEC loader must check the phase budget between its two HTTP calls."""
+    register(settings, A, B, exchange="NMS", currency="USD")
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock, exchange="NMS", currency="USD")
+    settings = replace(settings, app_config=replace(settings.app_config, sec_user_agent="Synthetic Agent"))
+    calls = []
+
+    def fetch(url, headers):
+        """Consume the budget while resolving the synthetic company's CIK."""
+        calls.append(url)
+        clock.now = WEDNESDAY + timedelta(hours=3)
+        return json.dumps({"0": {"ticker": A, "cik_str": int(CIK)}}).encode()
+
+    monkeypatch.setattr(edgar, "_http_get", fetch)
+    monkeypatch.setattr(edgar._PROCESS_THROTTLE, "wait", Mock())
+    assert run(settings, clock, yahoo).status == "partial"
+    assert calls == [edgar.TICKERS_URL]
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.latest_fetch(db, B, "analysis-data").reason == "analysis_time_budget"
 
 
 def test_sec_loader_results_and_last_good_on_error(settings, monkeypatch):
