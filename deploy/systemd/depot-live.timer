@@ -1,0 +1,9 @@
+[Unit]
+Description=Depot-Backend Live-Kurse-Timer
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08..21:00/15 Europe/Berlin
+OnCalendar=Mon..Fri *-*-* 22:00,15 Europe/Berlin
+
+[Install]
+WantedBy=timers.target

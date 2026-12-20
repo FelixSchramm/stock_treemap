@@ -1,0 +1,9 @@
+[Unit]
+Description=Depot-Backend Tageslauf-Timer
+
+[Timer]
+OnCalendar=*-*-* 23:15 Europe/Berlin
+Persistent=true
+
+[Install]
+WantedBy=timers.target
