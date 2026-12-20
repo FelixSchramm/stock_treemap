@@ -76,6 +76,10 @@ def _market_theme(item, company_name, prices, start, end) -> ThemeData:
     """Prepare both market panels for the company's window and benchmark calendar."""
     theme = ThemeData(13, COMPARISON_TITLES[13])
     window = prices.loc[start:end].dropna()
+    if not window.index.is_unique:
+        theme.status = "unavailable"
+        theme.reason = "Mehrere Benchmark-Kurswerte für denselben Handelstag."
+        return theme
     if len(window) < 2 or window.index[0] != start or window.index[-1] != end:
         theme.status = "unavailable"
         theme.reason = "Benchmarks fehlen an gemeinsamen Start-/Endtagen."
@@ -115,7 +119,7 @@ def comparison_data(bundle: dict, symbol: str, currency: str, total: bool) -> Co
 
     name = bundle.get("names", {}).get(symbol, symbol)
     try:
-        daily = prices(bundle, (symbol,), currency, total)[symbol].sort_index()
+        daily = prices(bundle, (symbol,), currency, total)[symbol].astype(float).sort_index()
         observed = daily.dropna()
     except KeyError:
         return ComparisonData(symbol, name, currency, total, reason=f"n. v. – Kurs- oder FX-Reihe für {name} fehlt.")
@@ -134,7 +138,7 @@ def comparison_data(bundle: dict, symbol: str, currency: str, total: bool) -> Co
     benchmarks = ("SPY", "QQQ") if total else ("^GSPC", "^NDX")
     try:
         benchmark_prices = prices(bundle, benchmarks, currency, total)
-    except KeyError:
+    except (KeyError, TypeError):
         benchmark_prices = pd.DataFrame(columns=benchmarks, dtype=float)
     market_prices = pd.concat([daily, benchmark_prices], axis=1, sort=False).sort_index()
     company_name = name.removesuffix(f" ({symbol})")
@@ -194,7 +198,7 @@ def render_comparison(number: int, items: list[ComparisonData], months: int) -> 
                 raise AnalysisUnavailable("Währung oder Renditebasis der Vergleichsdaten stimmen nicht überein.")
         theme.note = _comparison_note(main)
         if number == 6:
-            returns = _overlay(items, "monthly").T
+            returns = _overlay(items, "monthly").tail(12).T
             returns.columns = returns.columns.strftime("%m/%Y")
             theme.heatmap(
                 "Letzte zwölf vollständige Monate", returns,
@@ -206,12 +210,16 @@ def render_comparison(number: int, items: list[ComparisonData], months: int) -> 
                 "Farbe bei ±10 % gesättigt, exakter Wert im Hover."
             )
         elif number == 8:
-            for item in items:
-                if months not in item.risk:
-                    raise AnalysisUnavailable(f"Zu wenige Kurse im Vergleichszeitraum für {item.name}.")
+            missing = [item.name for item in items if months not in item.risk]
+            if missing:
+                reason = f"Zu wenige Kurse im Vergleichszeitraum für {', '.join(missing)}."
+                if len(missing) == len(items):
+                    raise AnalysisUnavailable(reason)
+                theme.note += f" n. v. – {reason}"
+            empty_row = (None,) * len(RISK_COLUMNS)
             rows = pd.DataFrame(
-                [item.risk[months] for item in items],
-                index=[item.name for item in items], columns=RISK_COLUMNS,
+                [item.risk.get(months, empty_row) for item in items],
+                index=[item.name for item in items], columns=RISK_COLUMNS, dtype=float,
             )
             theme.table("Vergleichbare Zeiträume, native Börsenkalender", rows)
             theme.note += (

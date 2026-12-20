@@ -219,17 +219,26 @@ def test_missing_company_data_has_a_stored_reason(bundle, missing_series):
     assert render_comparison(13, [main, peer], 6) == render_comparison(13, [main], 6)
 
 
-@pytest.mark.parametrize("missing", ["series", "endpoint"])
-def test_missing_benchmark_only_affects_market_theme(bundle, missing):
+@pytest.mark.parametrize("problem", ["series", "endpoint", "invalid_price", "conflicting_prices"])
+def test_unusable_benchmark_only_affects_market_theme(bundle, problem):
     """Preserve the market reason without discarding other comparison data."""
-    if missing == "series":
+    reason = "Benchmarks fehlen an gemeinsamen Start-/Endtagen."
+    if problem == "series":
         del bundle["prices"]["QQQ"]
+    elif problem == "invalid_price":
+        bundle["prices"]["QQQ"]["Adj Close"] = "ungültig"
+    elif problem == "conflicting_prices":
+        history = bundle["prices"]["QQQ"]
+        conflict = history.iloc[-1:].copy()
+        conflict["Adj Close"] *= 2
+        bundle["prices"]["QQQ"] = pd.concat([history, conflict])
+        reason = "Mehrere Benchmark-Kurswerte für denselben Handelstag."
     else:
         bundle["prices"]["QQQ"] = bundle["prices"]["QQQ"].iloc[:-1]
     main = comparison_data(bundle, bundle["symbol"], "USD", True)
     theme = render_comparison(13, [main], 6)
     assert theme.status == "unavailable"
-    assert theme.reason == "Benchmarks fehlen an gemeinsamen Start-/Endtagen."
+    assert theme.reason == reason
     assert render_comparison(5, [main], 6).status == "ok"
 
 
@@ -248,6 +257,38 @@ def test_comparison_months_keep_gaps_and_ignore_the_selected_window(bundle):
     assert pd.notna(panel.data.loc[peer, "09/2026"])
 
 
+def test_comparison_months_align_snapshots_from_different_months(bundle):
+    """Keep the latest twelve columns when an independently refreshed peer is stale."""
+    main = comparison_data(bundle, bundle["symbol"], "USD", False)
+    stale = comparison_data(bundle | {"retrieved_at": "2026-09-30T23:59:59+00:00"}, "ORCL", "USD", False)
+    stored = [ComparisonData.from_json(item.to_json()) for item in (main, stale)]
+
+    [panel] = render_theme(render_comparison(6, stored, 6)).panels
+    assert len(panel.data.columns) == 12
+    assert panel.data.columns[-1] == "09/2026"
+    assert pd.notna(panel.data.loc[main.name, "09/2026"])
+    assert pd.notna(panel.data.loc[stale.name, "08/2026"])
+    assert pd.isna(panel.data.loc[stale.name, "09/2026"])
+
+
+def test_comparison_round_trip_preserves_nullable_price_gaps(bundle):
+    """Preserve nullable pandas prices as gaps in stored and rendered drawdowns."""
+    peer = "ORCL"
+    history = bundle["prices"][peer]
+    gap = history.index[-10]
+    history["Close"] = history["Close"].astype("Float64")
+    history.loc[gap, "Close"] = pd.NA
+
+    main = comparison_data(bundle, bundle["symbol"], "USD", False)
+    item = ComparisonData.from_json(comparison_data(bundle, peer, "USD", False).to_json())
+    assert item.daily[gap.isoformat()] is None
+    [rebased] = render_theme(render_comparison(5, [main, item], 6)).panels
+    assert gap not in rebased.data.index
+    [drawdowns] = render_theme(render_comparison(7, [main, item], 6)).panels
+    assert pd.isna(drawdowns.data.loc[gap, peer])
+    assert pd.notna(drawdowns.data.loc[gap, main.name])
+
+
 @pytest.mark.parametrize("days, reason", [
     (["2026-10-29"], "Keine gemeinsamen Vergleichstage."),
     (["2025-01-03", "2026-10-29"], "Zu wenige Kurse im Vergleichszeitraum."),
@@ -258,8 +299,23 @@ def test_comparison_requires_two_common_days_in_the_window(bundle, days, reason)
     bundle["prices"][peer] = bundle["prices"][peer].loc[pd.to_datetime(days)]
     items = [comparison_data(bundle, s, "USD", False) for s in (bundle["symbol"], peer)]
     assert render_comparison(5, items, 6).reason == reason
-    assert render_comparison(8, items, 6).reason.endswith(f"für {peer}.")
     assert render_comparison(13, items[1:], 6).reason == "Zu wenige Kurse im Vergleichszeitraum."
+
+
+def test_comparison_risk_keeps_valid_rows_when_a_peer_has_one_price(bundle):
+    """A one-session listing leaves only its own risk row unavailable."""
+    peer = "ORCL"
+    bundle["prices"][peer] = bundle["prices"][peer].iloc[-1:]
+    main, short = [comparison_data(bundle, s, "USD", False) for s in (bundle["symbol"], peer)]
+    reason = f"Zu wenige Kurse im Vergleichszeitraum für {peer}."
+
+    analysis = render_theme(render_comparison(8, [main, short], 6))
+    [panel] = analysis.panels
+    [single] = render_theme(render_comparison(8, [main], 6)).panels
+    pd.testing.assert_series_equal(panel.data.loc[main.name], single.data.loc[main.name])
+    assert panel.data.loc[peer].isna().all()
+    assert reason in analysis.note
+    assert render_comparison(8, [short], 6).reason == reason
 
 
 def test_comparison_rejects_empty_and_mixed_variants():

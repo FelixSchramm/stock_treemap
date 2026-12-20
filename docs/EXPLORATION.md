@@ -287,7 +287,8 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
 - Drawdown-Linie nutzt die geladene Vorgeschichte, die Risikoübersicht unterscheidet
   Zeitraum-Drawdown und Abstand zum Zehnjahreshoch. Jede Zeile der Risikoübersicht
   nutzt das eigene Kursfenster bis zum letzten verfügbaren Handelstag des Unternehmens.
-  Bei einem späteren Börsenstart beginnt nur die betroffene Zeile später.
+  Bei einem späteren Börsenstart beginnt nur die betroffene Zeile später. Fehlt
+  dieser Zeile ein zweiter Kurs im Fenster, bleiben ihre Werte mit Grund offen.
 - KGV verwendet bekannte Quartals-EPS erst ab dem Folgetag; fehlende Quartale
   unterbrechen die TTM-Basis. Median ist ausdrücklich kein fairer Wert. KGV und
   Earnings-Reaktionen sind nur für die geprüften US-Handelsplätze angebunden.
@@ -337,9 +338,11 @@ innerhalb eines Seitenaufbaus.
 Thema 5 setzt die Kurse an den gemeinsamen Handelstagen auf Start = 100. Thema 7
 zeigt die gespeicherten Drawdowns auf den nativen Handelstagen innerhalb der
 gemeinsamen Fenstergrenzen. Die Themen 6 und 8 stellen die vorbereiteten Zeilen
-untereinander. Für Thema 13 steht das Hauptunternehmen an erster Stelle der
-Auswahl. Seine beiden US-Benchmarks müssen an dessen Start- und Endhandelstag
-vorliegen.
+untereinander. Bei unterschiedlichen Abrufmonaten zeigt Thema 6 die zwölf
+Monate bis zum jüngsten gespeicherten Monatsende. Für Thema 13 steht das
+Hauptunternehmen an erster Stelle der Auswahl. Seine beiden US-Benchmarks
+müssen an dessen Start- und Endhandelstag vorliegen. Kurstage mit mehreren
+Werten machen den Marktvergleich ungültig.
 
 Außerhalb der Vergleichsthemen reicht `build(...)` das Ergebnis von
 `compute_theme` direkt an den Renderer weiter. Die Technik-Indikatoren nutzen

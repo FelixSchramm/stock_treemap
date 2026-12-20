@@ -10,3 +10,8 @@
 4. Die Referenzen nach der JSON-Rundreise vergleichen. Kürzere Historien,
    Lücken, fehlende Benchmarks und die Importgrenze gezielt prüfen.
 5. `uv run --locked ruff check .` und `uv run --locked pytest` ausführen.
+
+Im Review die eingefrorenen Referenzen gegen den Basisbranch prüfen. Die
+Regressionsfälle für versetzte Abrufmonate, explizite Kurslücken, ein Unternehmen
+mit nur einem Kurs und ungültige Benchmark-Kurse vor und nach der Korrektur
+ausführen.
