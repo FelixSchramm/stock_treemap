@@ -1,0 +1,226 @@
+"""Prepare the public market tab and its synthetic equivalent for snapshot storage."""
+
+import sqlite3
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from portfolio_dashboard import economic_calendar, index_members, market_overview
+from portfolio_dashboard.demo import DEMO_TIMESTAMP, demo_watchlist_entries
+from portfolio_dashboard.economic_calendar import BERLIN, EconomicEvent
+from portfolio_dashboard.indices import (
+    Constituent,
+    IndexBundle,
+    IndexMarketData,
+    IndexPeriodKpis,
+    IndexRow,
+    IndexTile,
+    IndicesLoader,
+    index_period_kpis,
+    index_tiles,
+)
+from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol
+from portfolio_dashboard.price_periods import SessionCalendar, shift_months
+from portfolio_dashboard.watchlist_quotes import PERIODS
+
+from . import store
+
+_GROUPS = {**market_overview.GROUPS, market_overview.ASSETS_GROUP: market_overview.ASSETS}
+PARTIAL_MESSAGE = "Marktdaten sind unvollständig."
+
+
+@dataclass(frozen=True)
+class MarketEntry:
+    """A market symbol with its display status and the curve matching its annual return."""
+
+    quote: MarketQuote
+    status: str
+    reason: str | None
+    year_curve: tuple[tuple[date, Decimal], ...]
+
+
+@dataclass(frozen=True)
+class GroupBreadth:
+    """Breadth counts and references to the strongest and weakest symbols."""
+
+    up: int
+    down: int
+    quoted: int
+    total: int
+    best: str | None
+    worst: str | None
+
+
+@dataclass(frozen=True)
+class MarketGroup:
+    """Quotes in display order and breadth for each period."""
+
+    entries: tuple[MarketEntry, ...]
+    breadth: dict[str, GroupBreadth]
+
+
+@dataclass(frozen=True)
+class MarketIndex:
+    """Member detail, market-cap and return KPIs, and treemap inputs."""
+
+    bundle: IndexBundle
+    cap_currency: str | None
+    total_cap: Decimal | None
+    cap_count: int
+    member_count: int
+    periods: dict[str, IndexPeriodKpis]
+    tiles: tuple[IndexTile, ...]
+
+
+@dataclass(frozen=True)
+class TradingSession:
+    """Regular open and close, with the optional midday break."""
+
+    opens: datetime
+    closes: datetime
+    break_start: datetime | None
+    break_end: datetime | None
+
+
+@dataclass(frozen=True)
+class VenueSessions:
+    """Known dates of one venue. A null session means a scheduled closure."""
+
+    label: str
+    key: str
+    timezone: str
+    days: dict[date, TradingSession | None]
+
+
+@dataclass(frozen=True)
+class MarketBundle:
+    """Complete daily market result, using exact numbers and dated series."""
+
+    fetched_at: datetime
+    groups: dict[str, MarketGroup]
+    indices: dict[str, MarketIndex]
+    sessions: tuple[VenueSessions, ...]
+    events: tuple[EconomicEvent, ...]
+    yahoo_events_available: bool
+
+
+def _market_entry(quote: MarketQuote) -> MarketEntry:
+    """Keep the price-period engine's reasons and explain any remaining gaps."""
+    reason = (quote.reasons.get("Heute") or "quote_unavailable") if quote.price is None else None
+    reasons = {period: quote.reasons.get(period) or reason or "period_unavailable"
+               for period in PERIODS if quote.percent(period) is None}
+    return MarketEntry(
+        replace(quote, reasons=reasons), "NA" if reason else "ok", reason,
+        market_overview.period_curve(quote, "Jahr"),
+    )
+
+
+def _market_group(quotes: tuple[MarketQuote, ...]) -> MarketGroup:
+    """Store period breadth with symbol references into the group's entries."""
+    periods = {}
+    for period in PERIODS:
+        row = market_overview.breadth(quotes, period)
+        periods[period] = GroupBreadth(
+            row.up, row.down, row.quoted, row.total,
+            row.best.item.symbol if row.best else None,
+            row.worst.item.symbol if row.worst else None,
+        )
+    return MarketGroup(tuple(map(_market_entry, quotes)), periods)
+
+
+def _market_index(bundle: IndexBundle) -> MarketIndex:
+    """Use the same member KPIs and tile rules as the existing index detail."""
+    return MarketIndex(
+        bundle, bundle.cap_currency, bundle.total_cap,
+        sum(row.market_cap is not None for row in bundle.rows), len(bundle.rows),
+        {period: index_period_kpis(bundle, period) for period in PERIODS},
+        index_tiles(bundle),
+    )
+
+
+def _venue_sessions(day: date, calendars: dict[str, SessionCalendar]) -> tuple[VenueSessions, ...]:
+    """Prepare a week of exchange-local times, keeping unknown dates absent."""
+    venues = []
+    for label, key, timezone in market_overview.CLOCK:
+        calendar = calendars.get(key)
+        zone = ZoneInfo(timezone)
+        sessions = {}
+        if calendar is not None:
+            for offset in range(7):
+                current = day + timedelta(days=offset)
+                if not calendar.first_day <= current <= calendar.last_day:
+                    continue
+                sessions[current] = None
+                if current in calendar.sessions:
+                    sessions[current] = TradingSession(
+                        datetime.combine(current, calendar.open_time, zone),
+                        datetime.combine(current, calendar.close_time, zone),
+                        datetime.combine(current, calendar.break_start, zone) if calendar.break_start else None,
+                        datetime.combine(current, calendar.break_end, zone) if calendar.break_end else None,
+                    )
+        venues.append(VenueSessions(label, key, timezone, sessions))
+    return tuple(venues)
+
+
+def refresh_markets(db: sqlite3.Connection, now: datetime, *, ticker_factory=None) -> bool:
+    """Collect and atomically store the current market view. Return whether it is complete."""
+    day = now.astimezone(BERLIN).date()
+    calendars = market_overview.market_calendars(day)
+    ticker = {"ticker_factory": ticker_factory} if ticker_factory is not None else {}
+    groups = {
+        group: _market_group(market_overview.load_quotes(symbols, now, calendars=calendars, **ticker))
+        for group, symbols in _GROUPS.items()
+    }
+    loader = IndicesLoader(
+        index_members.FixedIndexReader(), IndexMarketData(cache_info=True, **ticker), clock=lambda: now,
+    )
+    indices = {name: _market_index(loader.load(name)) for name in loader.list_indices()}
+    events, yahoo_available = economic_calendar.load_events(day)
+    until = now + timedelta(days=14)
+    upcoming = tuple(event for event in events if now <= event.when <= until)
+    bundle = MarketBundle(now, groups, indices, _venue_sessions(day, calendars), upcoming, yahoo_available)
+    with db:
+        store.upsert_result(db, store.Result("markets", "", "bundle", day, bundle))
+    return (
+        yahoo_available
+        and all(entry.reason is None for group in groups.values() for entry in group.entries)
+        and all(index.bundle.available and any(kpi.quoted for kpi in index.periods.values())
+                for index in indices.values())
+    )
+
+
+def _demo_quote(item: MarketSymbol, index: int, day: date) -> MarketQuote:
+    """Compute an internally consistent series and returns from invented closes."""
+    starts = dict(zip(PERIODS, (
+        day - timedelta(days=1), day - timedelta(days=7), shift_months(day, 1), shift_months(day, 12),
+    ), strict=True))
+    base = Decimal(100 + index)
+    move = Decimal(1 if index % 2 == 0 else -1)
+    closes = {start: base - move * (i + 1) for i, start in enumerate(starts.values())}
+    return MarketQuote(
+        item, {period: (base - closes[start]) / closes[start] * 100 for period, start in starts.items()},
+        base, day, False, (*sorted(closes.items()), (day, base)), starts,
+    )
+
+
+def demo_markets() -> MarketBundle:
+    """Build the demo snapshot input from synthetic quotes, members and events."""
+    day = DEMO_TIMESTAMP.astimezone(BERLIN).date()
+    groups = {
+        group: _market_group(tuple(_demo_quote(item, i, day) for i, item in enumerate(symbols)))
+        for group, symbols in _GROUPS.items()
+    }
+    rows = tuple(
+        IndexRow(Constituent(entry.item.name, entry.item.ticker), entry,
+                 Decimal(10 - i) * 1_000_000_000, "EUR")
+        for i, entry in enumerate(demo_watchlist_entries())
+    )
+    indices = {
+        name: _market_index(IndexBundle(name, rows, DEMO_TIMESTAMP)) for name in index_members.members()
+    }
+    events = (EconomicEvent("us_cpi", DEMO_TIMESTAMP + timedelta(days=7)),)
+    return MarketBundle(
+        DEMO_TIMESTAMP, groups, indices, _venue_sessions(day, market_overview.market_calendars(day)),
+        events, False,
+    )

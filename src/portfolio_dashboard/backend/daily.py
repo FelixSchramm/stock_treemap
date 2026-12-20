@@ -1,4 +1,4 @@
-"""Refresh and persist the daily Depot, Watchlist, valuation and analysis state."""
+"""Refresh and persist the daily Depot, Watchlist, valuation, analysis and market state."""
 
 import sqlite3
 from collections.abc import Callable
@@ -32,6 +32,8 @@ from .analysis_data import refresh_analysis_data
 from .analysis_results import refresh_analysis_results
 from .analysis_store import company_key
 from .lock import backend_lock
+from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
+from .markets import refresh_markets
 from .settings import BackendSettings
 from .valuation import PARTIAL_MESSAGE, refresh_valuation
 
@@ -208,6 +210,10 @@ def run_daily(
             if step in (None, "analysis-results"):
                 failure = "Die Analyseergebnisse konnten nicht gespeichert werden."
                 refresh_analysis_results(db, day, only=only, limit=limit)
+            if step in (None, "markets"):
+                failure = "Der Marktstand konnte nicht gespeichert werden."
+                if not refresh_markets(db, started, ticker_factory=ticker_factory):
+                    reasons.append(MARKETS_PARTIAL_MESSAGE)
             result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
                              error=" ".join(reasons) or None)
             with db:

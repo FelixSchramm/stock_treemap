@@ -37,7 +37,12 @@ from portfolio_dashboard.indices import (
     IndexRow,
     IndicesLoader,
 )
-from portfolio_dashboard.market_overview import MarketQuote, breadth, market_clock
+from portfolio_dashboard.market_overview import (
+    ASSETS_GROUP,
+    MarketQuote,
+    breadth,
+    market_clock,
+)
 from portfolio_dashboard.treemap import _german, color_for, color_scale, format_percent
 from portfolio_dashboard.watchlist_quotes import PERIODS, WatchlistEntryStatus
 
@@ -55,7 +60,6 @@ UNAVAILABLE_SHARE = 0.1
 # Closing prices settle a little after the bell before a closed market is cached
 # until its next session.
 SETTLE = timedelta(minutes=20)
-ASSETS_GROUP = "Devisen & Rohstoffe"
 GROUP_KEY = "start.group"
 PERIOD_KEY = "start.period"
 TREEMAP_KEY = "start.treemap"
@@ -272,11 +276,7 @@ def _period_curve(quote: MarketQuote, period: str) -> list[float] | None:
     :param period: ``Woche``, ``Monat`` or ``Jahr``.
     :return: Values oldest first, or None if the period has no change.
     """
-    start = quote.start(period)
-    if start is None or quote.price is None or quote.current_date is None:
-        return None
-    closes = [float(close) for day, close in quote.closes if start <= day < quote.current_date]
-    return [*closes, float(quote.price)]
+    return [float(close) for _, close in market_overview.period_curve(quote, period)] or None
 
 
 def _render_clock(now: datetime) -> None:

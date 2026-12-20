@@ -2,14 +2,16 @@
 
 Der Besitzer führt den Tageslauf mit dem leseberechtigten Google-Servicekonto aus.
 Der Prozess liest das Depot-Journal und bei eingerichtetem Bereich die Watchlist.
-Danach aktualisiert er die Analysedaten der registrierten Unternehmen. Für die
-Kursabrufe gelten dieselben Zuordnungen und Qualitätsregeln wie im Dashboard.
+Danach aktualisiert er die Analysedaten der registrierten Unternehmen und bereitet
+die Marktübersicht vor. Für die Kursabrufe gelten dieselben Zuordnungen und
+Qualitätsregeln wie im Dashboard.
 
 ```sh
 uv run --locked python -m portfolio_dashboard.backend daily
 uv run --locked python -m portfolio_dashboard.backend daily depot-watchlist
 uv run --locked python -m portfolio_dashboard.backend daily analysis-data
 uv run --locked python -m portfolio_dashboard.backend daily analysis-results
+uv run --locked python -m portfolio_dashboard.backend daily markets
 ```
 
 `--only <Unternehmensschlüssel>` und `--limit N` mit positivem `N` begrenzen
@@ -97,6 +99,33 @@ eines Unternehmens werden gemeinsam ersetzt. Ihr `as_of` ist der Berliner
 Tag des Rechenlaufs. Der Abrufstand bleibt an den Quelldatensätzen erhalten.
 Der Schritt `depot-watchlist` entfernt die Analyseergebnisse ausgetragener
 Unternehmen zusammen mit deren Einträgen in der Firmenliste.
+
+## Marktübersicht
+
+`markets` kann einzeln laufen und liest öffentliche Marktdaten. Im vollständigen
+Tageslauf folgt der Schritt auf die Analyseergebnisse. Er schreibt den
+gesamten Marktstand als typisiertes JSON nach `results` mit
+`scope="markets"`, `key=""` und `name="bundle"`. Der Stichtag ist das
+Berliner Datum beim Laufbeginn.
+
+- Die Weltindizes, Branchen USA und Europa sowie Devisen und Rohstoffe
+  enthalten Kurse, vier Zeiträume und die Marktbreite. Die Tagesschlusskurse
+  bilden die Jahreskurve im Indexdetail. Die separate Kachelkurve reicht vom
+  Referenzschlusskurs bis zum angezeigten Stand. Ein fehlender Kurs erhält
+  `NA` mit Grund. Fehlende Zeiträume tragen ebenfalls einen Grund.
+- Die festen Indizes enthalten jeweils bis zu 50 Mitglieder, Kennzahlen pro
+  Zeitraum und Kachelgrößen. Vergleichbare Marktkapitalisierungen bestimmen
+  die Fläche. Fehlt eine gemeinsame Währung, sind die Kacheln gleich groß.
+- Die Börsenuhr erhält die regulären Öffnungs-, Schluss- und Pausenzeiten ab
+  dem Stichtag für sieben Kalendertage. Eine belegte Schließung steht als
+  `null` im Ergebnis. Unbekannte Tage fehlen. Verkürzte Sitzungen verwenden
+  die regulären Zeiten wie in [PRICE_PERIODS.md](PRICE_PERIODS.md).
+- Der Wirtschaftskalender enthält Ereignistyp und Zeitpunkt vom Laufbeginn
+  bis einschließlich 14 Tage danach. Die Verfügbarkeit der Yahoo-Termine
+  steht separat im Marktstand.
+
+`demo_markets()` liefert dieselbe Datenstruktur für den Demo-Snapshot.
+Kurse, Unternehmen und Termine für diese Ausgabe sind synthetisch.
 
 ## Ergebnisse und Laufstatus
 

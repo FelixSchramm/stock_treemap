@@ -12,7 +12,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from portfolio_dashboard.design import style_figure
-from portfolio_dashboard.indices import IndexBundle
+from portfolio_dashboard.indices import IndexBundle, index_period_kpis, index_tiles
 from portfolio_dashboard.treemap import color_for, color_scale, format_percent
 
 
@@ -38,20 +38,20 @@ def build_figure(bundle: IndexBundle, period: str) -> go.Figure:
     :param period: Price period that colors the tiles.
     :return: Plotly figure.
     """
-    weighted = bundle.total_cap is not None
-    rows = [row for row in bundle.rows if not weighted or row.market_cap is not None]
+    tiles = index_tiles(bundle)
+    rows = [bundle.rows[tile.row] for tile in tiles]
     scale, _ = color_scale([row.percent(period) for row in rows])
     figure = go.Figure(go.Treemap(
         ids=[str(i) for i in range(len(rows))],
         labels=[escape(row.constituent.name) for row in rows],
         parents=[""] * len(rows),
-        values=[float(row.market_cap) if weighted else 1 for row in rows],
+        values=[float(tile.size) for tile in tiles],
         customdata=[[
             escape(row.constituent.symbol or "NA"),
             _percent(row.percent(period)),
             _money(row.market_cap, row.currency),
-            _percent(row.market_cap / bundle.total_cap * 100).lstrip("+") if weighted else "Gleiche Kachelgröße",
-        ] for row in rows],
+            _percent(tile.share).lstrip("+") if tile.share is not None else "Gleiche Kachelgröße",
+        ] for row, tile in zip(rows, tiles, strict=True)],
         marker=dict(colors=[color_for(row.percent(period), scale) for row in rows], line=dict(width=2)),
         texttemplate="<b>%{label}</b><br>%{customdata[1]}",
         hovertemplate=(
@@ -106,26 +106,23 @@ def render_bundle(bundle: IndexBundle, period: str) -> None:
     :param bundle: Loaded index with its constituent rows.
     :param period: Price period shown, one of ``watchlist_quotes.PERIODS``.
     """
-    gains = [row for row in bundle.rows if row.percent(period) is not None and row.percent(period) > 0]
-    losses = [row for row in bundle.rows if row.percent(period) is not None and row.percent(period) < 0]
-    winner = max(gains, key=lambda row: row.percent(period), default=None)
-    loser = min(losses, key=lambda row: row.percent(period), default=None)
+    kpis = index_period_kpis(bundle, period)
+    winner, loser = kpis.winner, kpis.loser
     covered = sum(row.market_cap is not None for row in bundle.rows)
-    quoted = sum(row.percent(period) is not None for row in bundle.rows)
     columns = st.columns(4)
     with columns[0]:
         st.metric("Marktkapitalisierung", _money(bundle.total_cap, bundle.cap_currency),
                   help="Summe verfügbarer Unternehmenswerte. Keine offizielle Indexgewichtung.")
         st.caption(f"{covered}/{len(bundle.rows)} Werte verfügbar" if bundle.cap_currency else "Keine gemeinsame Kapitalisierungswährung verfügbar")
     with columns[1]:
-        st.metric("Größter Gewinner", _percent(winner.percent(period)) if winner else "NA")
-        st.caption(winner.constituent.name if winner else "Keine positive Kursentwicklung verfügbar")
+        st.metric("Größter Gewinner", _percent(winner.percent) if winner else "NA")
+        st.caption(winner.name if winner else "Keine positive Kursentwicklung verfügbar")
     with columns[2]:
-        st.metric("Größter Verlierer", _percent(loser.percent(period)) if loser else "NA")
-        st.caption(loser.constituent.name if loser else "Keine negative Kursentwicklung verfügbar")
+        st.metric("Größter Verlierer", _percent(loser.percent) if loser else "NA")
+        st.caption(loser.name if loser else "Keine negative Kursentwicklung verfügbar")
     with columns[3]:
         st.metric("Unternehmen", str(len(bundle.rows)), help="Unternehmen in der angezeigten Liste; keine Depotpositionen.")
-        st.caption(f"{quoted}/{len(bundle.rows)} mit Kursentwicklung ({period})")
+        st.caption(f"{kpis.quoted}/{len(bundle.rows)} mit Kursentwicklung ({period})")
 
     st.plotly_chart(build_figure(bundle, period), width="stretch", key="indices.treemap")
     st.caption("Grün: Gewinn · Rot: Verlust · Grau: NA · Kursentwicklung ohne Dividenden, in Handelswährung.")

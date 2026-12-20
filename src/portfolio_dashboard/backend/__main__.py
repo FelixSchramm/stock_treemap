@@ -25,7 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     daily = commands.add_parser("daily", help="Tagesstand aktualisieren")
     daily.add_argument(
-        "step", nargs="?", choices=("depot-watchlist", "valuation", "analysis-data", "analysis-results")
+        "step", nargs="?",
+        choices=("depot-watchlist", "valuation", "analysis-data", "analysis-results", "markets"),
     )
     daily.add_argument("--only", metavar="UNTERNEHMENSSCHLÜSSEL", help="Analyse auf ein Unternehmen begrenzen")
     daily.add_argument("--limit", type=_positive_limit, metavar="N", help="Analyse auf N Unternehmen begrenzen")
