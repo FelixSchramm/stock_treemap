@@ -385,8 +385,7 @@ def _render_index(
     st.caption(f"Die bis zu {index_members.TOP_N} größten Mitglieder nach Marktkapitalisierung "
                f"(Wikipedia und Yahoo, Stand {index_members.SOURCE_DATE}) · "
                "Kurse und Marktkapitalisierung: Yahoo Finance · "
-               f"Stand: {bundle.fetched_at:%d.%m.%Y, %H:%M} UTC; während der Handelszeit bis zu "
-               "15 Minuten, sonst bis zur nächsten Sitzung zwischengespeichert.")
+               f"Stand: {bundle.fetched_at:%d.%m.%Y, %H:%M} UTC.")
     render_index_level(name, period, load=load)
     index_detail.render_bundle(bundle, period)
 
@@ -474,5 +473,4 @@ def render_markets(
     _render_sparklines(world)
     if assets:
         _render_assets(assets)
-    st.caption(f"Stand: {fetched_at:%d.%m.%Y, %H:%M} UTC, für alle Besucher bis zu 15 Minuten zwischengespeichert. "
-               "Keine Anlageberatung.")
+    st.caption(f"Stand: {fetched_at:%d.%m.%Y, %H:%M} UTC. Keine Anlageberatung.")

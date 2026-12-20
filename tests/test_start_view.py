@@ -437,7 +437,18 @@ def test_index_view_shows_companies_and_returns_to_the_overview(requests):
 
 
 def test_index_view_without_index_loader_shows_notice_without_fetching(monkeypatch):
-    """Index detail without an index loader shows the neutral notice."""
+    """Index detail without an index loader shows the neutral notice without fetching."""
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Index detail must not fetch external data or calendars")
+
+    from portfolio_dashboard.indices import IndicesLoader
+
+    monkeypatch.setattr(market_overview, "load_quotes", forbidden)
+    monkeypatch.setattr(market_overview, "market_calendars", forbidden)
+    monkeypatch.setattr(economic_calendar, "load_events", forbidden)
+    monkeypatch.setattr(economic_calendar, "load_fixed_events", forbidden)
+    monkeypatch.setattr(IndicesLoader, "load", forbidden)
+
     app = _make_app(
         load=None,
         index_loader=None,

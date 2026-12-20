@@ -1224,8 +1224,8 @@ def render_dashboard(
     :param coordinator: Optional SnapshotCoordinator serving the atomic bundle.
     :param period_reasons: Optional callback returning period reason codes per group.
     :param demo: False when ``coordinator`` delivers the owner's own data.
-    :param watchlist: Builds the Watchlist loader once per session and day; ``None`` or
-        a factory returning ``None`` shows the "PORTFOLIO_WATCHLIST_RANGE" notice.
+    :param watchlist: Returns the snapshot Watchlist loader; ``None`` or a factory
+        returning ``None`` shows the configuration notice.
     :param markets: Optional factory returning a snapshot Märkte loader.
     :param overview: Wiring of the «Innerer Wert» area (registry, scenario reader,
         clock). Without it, Fundamental offers only the analysis sub-areas.
