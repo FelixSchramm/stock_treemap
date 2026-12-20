@@ -61,3 +61,6 @@
 - #209 – PR #274 wurde in `agents/pi-backend` gemergt und #209 geschlossen. 2.788 Tests und Ruff bestanden.
 - #194 – Historische Bewertungskennzahlen und EDGAR-Fundamentaldaten folgen dem Wochen- und Ergebnisterminrhythmus. Yahoo- und SEC-Meldungen sind täglich vorgesehen.
 - #194 – Der Depot- und Watchlist-Schritt ergänzt bei Firmen aus Datenbankversion 1 die geprüfte Kursskalierung und die bekannte Aktienform.
+- #194 – Optionsdaten behalten die bisherige Verfallsauswahl und deren Reihenfolge im SQLite-Rundlauf.
+- #194 – Der SEC-Meldungsabruf prüft das Zeitbudget vor jeder Anfrage.
+- #194 – Der Analyselauf wendet die 90-Tage-Aufbewahrungsfrist für Abrufversuche an und hält die letzten erfolgreichen Datensätze vor.
