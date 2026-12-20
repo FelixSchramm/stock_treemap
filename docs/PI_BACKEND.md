@@ -36,6 +36,8 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `R2_ACCOUNT_ID` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Cloudflare-Konto für den S3-Endpunkt `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Zugangsdaten mit Schreib- und Leserechten für den privaten R2-Bucket. |
 | `R2_BUCKET` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Name des privaten Buckets. |
+| `TELEGRAM_BOT_TOKEN` | Nein | Token des Telegram-Bots für Betriebswarnungen, etwa `<Telegram-Bot-Token>`. |
+| `TELEGRAM_CHAT_ID` | Nein | Ziel-Chat für Betriebswarnungen, etwa `<Telegram-Chat-ID>`. |
 | `DEPOT_SNAPSHOT_DIR` | Nein | Privates Zielverzeichnis für den lokalen Spiegel, mit `manifest.json` direkt im Verzeichnis. |
 | `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge und `assumptions/` für DCF-Annahmen. |
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
@@ -142,8 +144,9 @@ uv run --locked python -m portfolio_dashboard.backend live
 
 Der vorgesehene Timer startet den Befehl montags bis freitags von 08:00 bis
 22:15 Uhr (Europe/Berlin) alle 15 Minuten. Der Lauf richtet sich nach den
-gespeicherten regulären Sitzungen und Mittagspausen. Damit liegen Teile der
-asiatischen Sitzungen außerhalb des Timerfensters. Bei belegter Backend-Sperre
+gespeicherten regulären Sitzungen und Mittagspausen. Asiatische Handelsplätze
+liegen ganz oder teilweise außerhalb dieses Timerfensters und werden deshalb
+nicht live aktualisiert; ihre Stände kommen aus dem Tageslauf. Bei belegter Backend-Sperre
 oder ohne offene Sitzung endet der Befehl sofort mit Status 0. Ein aktiver
 Lauf hat ein Zeitlimit von vier Minuten.
 
@@ -205,8 +208,10 @@ Erst nach erfolgreicher Statusmeldung entfernt `poll` den Eingabeauftrag.
 Wenn die Statusmeldung ausfällt, wiederholt der nächste Aufruf die Meldung
 eines abgeschlossenen Laufs. Ein unterbrochener Lauf erhält `failed`.
 Statusdateien bleiben sieben Tage verfügbar. Ab 09:00 Uhr (Europe/Berlin)
-ruft `poll` einmal täglich den Einstieg für die Stale-Data-Prüfung auf.
-Prüflogik und Benachrichtigung folgen in #202.
+prüft `poll` einmal täglich über `backend/alerts.py`, ob nach dem Vortag
+(sofern dieser an `GER` oder `NYQ` ein Handelstag war) seit 23:15 Uhr ein
+erfolgreicher `daily`-Lauf (`ok` oder `partial`) vorliegt. Fehlt er, sendet
+das Backend die Telegram-Warnung „Depot-Daten veraltet“.
 
 Zusätzlich verarbeitet `poll` vor der Auftragsausführung
 `inputs/assumptions/<Identität>/<ISO-Zeit>.json` in R2 sowie optional unter
@@ -327,3 +332,155 @@ Snapshot-Bereinigung unter `data/` möglich bleiben.
 - Die gemeinsame Prozesssperre liegt als `<Datenbankdatei>.lock` neben der
   Hauptdatenbank. `daily` wartet bis zu 600 Sekunden. Bei Ablauf beendet sich der
   Prozess mit Exitcode 1, bevor er die Datenbank öffnet.
+
+## Betrieb auf dem Raspberry Pi
+
+### R2-Bucket und Zugangsdaten
+
+Die gesamte Kommunikation zwischen Pi und App läuft über einen privaten
+Cloudflare-R2-Bucket mit den drei Präfixen `data/`, `inputs/` und `backup/`.
+Für die Trennung legt der Besitzer zwei getrennte API-Tokens an:
+
+1. **Pi-Token (Backend):** Lese- und Schreibrechte für den privaten Bucket
+   (schreibt `data/` und `backup/`, liest und löscht verarbeitete Aufträge in
+   `inputs/`).
+2. **App-Token (Streamlit / Web-App):** Leserechte für den Bucket zum Laden von
+   `data/` und Schreibrechte für das Einlegen von Aufträgen und Annahmen unter
+   `inputs/`.
+
+Die Lifecycle-Regel zum Löschen nach 14 Tagen und die Bucket-Lock-Regel mit
+14 Tagen Mindestaufbewahrung werden im Cloudflare-Dashboard ausschließlich für
+`backup/` eingerichtet (siehe Abschnitt „Veröffentlichung und Sicherung“).
+
+### Env-Vorlage
+
+Die Laufzeitkonfiguration liegt ausschließlich auf dem Pi unter
+`~/.config/depot-backend.env` mit Zugriffsrechten `0600`. Alle Werte im
+folgenden Muster sind Platzhalter:
+
+```dotenv
+DEPOT_DB_PATH=<Pfad-zur-master.sqlite>
+DEPOT_FETCH_PAUSE=<Sekunden-zwischen-Abrufen>
+R2_ACCOUNT_ID=<R2-Konto-ID>
+R2_ACCESS_KEY_ID=<R2-Zugriffsschluessel-ID>
+R2_SECRET_ACCESS_KEY=<R2-Geheimschluessel>
+R2_BUCKET=<R2-Bucket-Name>
+DEPOT_SNAPSHOT_DIR=<Optionaler-lokaler-Snapshot-Spiegel>
+DEPOT_INPUTS_DIR=<Optionales-lokales-Eingabeverzeichnis>
+PORTFOLIO_SHEET_ID=<Google-Sheet-ID>
+PORTFOLIO_SHEETS_CREDENTIALS_FILE=<Pfad-zur-Servicekonto-JSON>
+PORTFOLIO_WATCHLIST_RANGE=<Optionaler-Watchlist-A1-Bereich>
+PORTFOLIO_PRIVATE_DATA_DIR=<Optionales-privates-Datenverzeichnis>
+PORTFOLIO_FUNDAMENTALS_FILE=<Pfad-zur-Identitaets-TOML>
+SEC_USER_AGENT=<SEC-Kontaktkennung>
+TELEGRAM_BOT_TOKEN=<Telegram-Bot-Token>
+TELEGRAM_CHAT_ID=<Telegram-Chat-ID>
+```
+
+### Installation und Timer
+
+Voraussetzungen auf dem Pi sind `uv`, `git`, `linger` für den Benutzer
+(`loginctl show-user "$USER" | grep Linger=yes`), ein Klon unter
+`~/.local/share/depot-backend/repo` (bzw. ein initiales Release unter
+`~/.local/share/depot-backend/current`) sowie die Env-Datei mit Modus `0600`.
+
+```sh
+chmod 600 ~/.config/depot-backend.env
+./scripts/install_backend.sh
+```
+
+`scripts/install_backend.sh` prüft Existenz und Modus `0600` von
+`~/.config/depot-backend.env`, kopiert alle Units aus `deploy/systemd/` nach
+`~/.config/systemd/user/`, lädt systemd neu und aktiviert die Timer:
+
+- `depot-daily.timer`: täglich 23:15 Europe/Berlin (`Persistent=true`).
+  `depot-daily.service` startet vorab `depot-update.service` per
+  `ExecStartPre=-/usr/bin/systemctl --user start depot-update.service`, sodass
+  ein fehlgeschlagenes Code-Update den Tageslauf auf der bisherigen Version
+  nicht blockiert.
+- `depot-live.timer`: montags bis freitags 08:00–22:15 Europe/Berlin alle
+  15 Minuten. Asiatische Handelsplätze liegen außerhalb dieses Fensters und
+  werden nicht live abgerufen.
+- `depot-poll.timer`: jede Minute.
+
+Alle Services setzen `EnvironmentFile=%h/.config/depot-backend.env`,
+`UMask=0077` und `WorkingDirectory=%h/.local/share/depot-backend/current`.
+
+### Geprüftes Code-Update
+
+```sh
+./scripts/backend_update.sh [--ref <git-ref>]
+```
+
+Ohne `--ref` verwendet das Skript `origin/main`. Es holt den angegebenen
+Stand nach `~/.local/share/depot-backend/releases/<sha>`, führt dort
+`uv sync --frozen` und `uv run --frozen pytest -q` aus und schaltet den
+Symlink `~/.local/share/depot-backend/current` erst bei grünen Tests atomar um.
+Danach ruft es bei vorhandener Datenbank einmalig `publish` auf (Export inkl.
+möglicherweise neuer `SNAPSHOT_SCHEMA`-Version, R2-Upload, Spiegel und
+Sicherung), behält die drei jüngsten Releases und startet `depot-web.service`
+neu, falls die Unit installiert ist. Schlägt ein Schritt vor dem Umschalten
+fehl, bleibt `current` unverändert, das unfertige Release wird entfernt und das
+Skript sendet eine Telegram-Warnung (`update_failed`).
+
+### Telegram-Warnungen
+
+`src/portfolio_dashboard/backend/alerts.py` sendet deutsche Hinweise ohne
+Bestände, Symbole, Beträge oder rohe Fehlertexte über `TELEGRAM_BOT_TOKEN` und
+`TELEGRAM_CHAT_ID`:
+
+- `run_failed`: fehlgeschlagener `daily`-, `live`- oder `request`-Lauf.
+- `update_failed`: fehlgeschlagenes Code-Update.
+- `stale_data`: ab 09:00 Uhr Europe/Berlin durch `poll`, wenn der Vortag an
+  `GER` oder `NYQ` ein Handelstag war und seit 23:15 Uhr kein erfolgreicher
+  `daily`-Lauf (`ok` oder `partial`) vorliegt („Depot-Daten veraltet“).
+
+Die Tabelle `alerts` begrenzt jede Warnungsart auf höchstens eine Nachricht pro
+Berliner Kalendertag. Ohne gesetzte Zugangsdaten (oder mit Platzhaltern) bleibt
+der Versand aus.
+
+### Protokolle
+
+```sh
+journalctl --user -u 'depot-*'
+journalctl --user -u depot-daily.service -n 100
+journalctl --user -u depot-update.service -n 100
+systemctl --user list-timers 'depot-*'
+```
+
+### Wiederherstellung aus einer Sicherung
+
+Die täglichen Sicherungen enthalten `runs`, `companies`, `prices`, `datasets`,
+`fetches`, `snapshots`, `alerts`, `request_queue` und die Publikationsstände;
+`results` und `live_quotes` werden bei der Sicherung absichtlich geleert und
+durch den nächsten `daily`-Lauf neu aufgebaut.
+
+```sh
+systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer
+gunzip -c ~/.local/share/depot-backend/backups/master-<YYYY-MM-DD>.sqlite.gz > /tmp/restore.sqlite
+install -m 0600 /tmp/restore.sqlite "$DEPOT_DB_PATH"
+rm -f /tmp/restore.sqlite "${DEPOT_DB_PATH}-wal" "${DEPOT_DB_PATH}-shm"
+systemctl --user start depot-daily.service
+systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer
+```
+
+Liegt die Sicherung nur noch in R2, wird sie zuvor unter
+`backup/master-<YYYY-MM-DD>.sqlite.gz` heruntergeladen.
+
+### Umzug von `DEPOT_DB_PATH` auf die SSD
+
+```sh
+systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer
+mkdir -p <SSD-Verzeichnis>
+chmod 0700 <SSD-Verzeichnis>
+python3 -c 'import sqlite3, sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' \
+  "<alter-Pfad>/master.sqlite" "<SSD-Verzeichnis>/master.sqlite"
+chmod 0600 "<SSD-Verzeichnis>/master.sqlite"
+# DEPOT_DB_PATH in ~/.config/depot-backend.env auf <SSD-Verzeichnis>/master.sqlite ändern
+systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer
+```
+
+Nach einem erfolgreichen Tageslauf auf dem neuen Pfad kann die alte Datei
+archiviert oder entfernt werden. Die zugehörigen Verzeichnisse
+`<Datenbankdatei>.snapshot` und `<Datenbankdatei>.live` werden beim nächsten
+Export und Live-Lauf am neuen Ziel automatisch neu angelegt.
