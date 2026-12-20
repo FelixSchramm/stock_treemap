@@ -456,10 +456,13 @@ Die täglichen Sicherungen enthalten `runs`, `companies`, `prices`, `datasets`,
 durch den nächsten `daily`-Lauf neu aufgebaut.
 
 ```sh
-systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer
-gunzip -c ~/.local/share/depot-backend/backups/master-<YYYY-MM-DD>.sqlite.gz > /tmp/restore.sqlite
-install -m 0600 /tmp/restore.sqlite "$DEPOT_DB_PATH"
-rm -f /tmp/restore.sqlite "${DEPOT_DB_PATH}-wal" "${DEPOT_DB_PATH}-shm"
+systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer depot-daily.service depot-live.service depot-poll.service
+umask 077
+tmp_restore="$(mktemp "$(dirname "$DEPOT_DB_PATH")/.restore.XXXXXX")"
+gunzip -c ~/.local/share/depot-backend/backups/master-<YYYY-MM-DD>.sqlite.gz > "$tmp_restore"
+mv -f "$tmp_restore" "$DEPOT_DB_PATH"
+chmod 0600 "$DEPOT_DB_PATH"
+rm -f "${DEPOT_DB_PATH}-wal" "${DEPOT_DB_PATH}-shm"
 systemctl --user start depot-daily.service
 systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer
 ```
@@ -470,9 +473,10 @@ Liegt die Sicherung nur noch in R2, wird sie zuvor unter
 ### Umzug von `DEPOT_DB_PATH` auf die SSD
 
 ```sh
-systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer
+systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer depot-daily.service depot-live.service depot-poll.service
 mkdir -p <SSD-Verzeichnis>
 chmod 0700 <SSD-Verzeichnis>
+umask 077
 python3 -c 'import sqlite3, sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' \
   "<alter-Pfad>/master.sqlite" "<SSD-Verzeichnis>/master.sqlite"
 chmod 0600 "<SSD-Verzeichnis>/master.sqlite"

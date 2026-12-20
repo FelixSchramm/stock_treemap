@@ -216,6 +216,47 @@ def test_backend_update_switches_publishes_and_keeps_three_releases(tmp_path: Pa
     assert log_file.read_text(encoding="utf-8") == ""
 
 
+def test_backend_update_alerts_from_new_release_when_publish_fails(tmp_path: Path):
+    """A post-switch publish failure keeps current on the new release and alerts from it."""
+    home, upstream, _sha1 = _init_repo(tmp_path)
+    base = home / ".local" / "share" / "depot-backend"
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "uv.log"
+    db_file = tmp_path / "master.sqlite"
+    db_file.write_bytes(b"")
+    _write_fake_uv(bin_dir, log_file, fail_pytest=False)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "DEPOT_DB_PATH": str(db_file),
+    }
+
+    first = subprocess.run(["bash", str(UPDATE_SCRIPT)], env=env, capture_output=True, text=True)
+    assert first.returncode == 0, first.stderr
+
+    sha2 = _commit(upstream, "v2")
+    uv = bin_dir / "uv"
+    uv.write_text(
+        f"""#!/usr/bin/env bash
+echo "$(pwd -P) :: $*" >> "{log_file}"
+case "$*" in
+    *"publish"*) exit 1 ;;
+    *) exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    uv.chmod(0o755)
+    log_file.write_text("", encoding="utf-8")
+
+    failed = subprocess.run(["bash", str(UPDATE_SCRIPT)], env=env, capture_output=True, text=True)
+    assert failed.returncode != 0
+    assert (base / "current").resolve() == (base / "releases" / sha2).resolve()
+    alert_lines = [line for line in log_file.read_text(encoding="utf-8").splitlines() if "alert update-failed" in line]
+    assert alert_lines == [f"{(base / 'releases' / sha2).resolve()} :: run --frozen python -m portfolio_dashboard.backend alert update-failed"]
+
+
 @pytest.mark.parametrize("args", [["--unknown"], ["--ref"], ["--ref="]])
 def test_backend_update_rejects_invalid_arguments(tmp_path: Path, args: list[str]):
     """Invalid CLI flags fail fast before touching any directory."""

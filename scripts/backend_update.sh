@@ -58,7 +58,11 @@ on_failure() {
         if [ "$SWITCHED" -eq 0 ] && [ -n "$STAGE_DIR" ] && [ "$STAGE_DIR" != "$PREV_TARGET" ]; then
             rm -rf "$STAGE_DIR"
         fi
-        send_update_alert "${PREV_TARGET:-$CURRENT_LINK}"
+        if [ "$SWITCHED" -eq 1 ]; then
+            send_update_alert "$CURRENT_LINK"
+        else
+            send_update_alert "${PREV_TARGET:-$CURRENT_LINK}"
+        fi
     fi
     exit "$status"
 }

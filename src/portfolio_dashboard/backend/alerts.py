@@ -80,7 +80,7 @@ def send_telegram(token: str, chat_id: str, text: str) -> bool:
         payload = response.json()
     except (requests.RequestException, ValueError):
         return False
-    return not (isinstance(payload, dict) and payload.get("ok") is False)
+    return isinstance(payload, dict) and payload.get("ok") is True
 
 
 def send_alert(
@@ -133,7 +133,10 @@ def notify_run_failed(
     :return: ``True`` if a new alert was delivered and recorded.
     """
     day = when.astimezone(_BERLIN).date()
-    return send_alert(db, ALERT_RUN_FAILED, run_failed_message(run_kind), day, env=env, sender=sender)
+    try:
+        return send_alert(db, ALERT_RUN_FAILED, run_failed_message(run_kind), day, env=env, sender=sender)
+    except sqlite3.Error:
+        return False
 
 
 def notify_update_failed(

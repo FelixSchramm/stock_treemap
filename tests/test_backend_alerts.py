@@ -1,5 +1,6 @@
 """Tests for Telegram alerting, daily deduplication and stale-data checks."""
 
+import sqlite3
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -162,11 +163,23 @@ def test_http_errors_and_rejected_payloads_do_not_mark_alert(db, monkeypatch):
     monkeypatch.setattr(http_requests, "post", lambda *a, **kw: _fake_response(body={"ok": False}))
     assert alerts.send_alert(db, alerts.ALERT_RUN_FAILED, "msg", day, env=ENV) is False
 
+    for malformed in ({}, []):
+        monkeypatch.setattr(http_requests, "post", lambda *a, body=malformed, **kw: _fake_response(body=body))
+        assert alerts.send_alert(db, alerts.ALERT_RUN_FAILED, "msg", day, env=ENV) is False
+    assert store.get_alert(db, alerts.ALERT_RUN_FAILED, day) is None
+
     def boom(*_args, **_kwargs):
         raise http_requests.ConnectionError("secret-token")
 
     monkeypatch.setattr(http_requests, "post", boom)
     assert alerts.send_telegram("secret-token", "123", "msg") is False
+
+
+def test_notify_run_failed_swallows_sqlite_errors(monkeypatch):
+    """A transient DB lock error during failure alerting must not abort the caller."""
+    monkeypatch.setattr(alerts, "send_alert", Mock(side_effect=sqlite3.OperationalError("database is locked")))
+    when = datetime(2026, 12, 22, 10, 0, tzinfo=BERLIN)
+    assert alerts.notify_run_failed(Mock(), "daily", when, env=ENV) is False
 
 
 def test_has_recent_daily_success_ignores_naive_and_invalid_timestamps(db):
