@@ -71,3 +71,5 @@
 - #196 – Fehlerhafte Kursdaten einer Vergleichsvariante erhalten den bisherigen „n. v.“-Grund. Die übrigen Ergebnisse werden weiter berechnet.
 - #197 – Der eigenständige Bewertungsschritt nutzt die mit dem Depot-Bündel gespeicherte Listing-Registry; die Bewertung behält bei Abruffehlern den letzten verwertbaren Berichtssatz samt Datum.
 - #197 – Die Szenario-Revisionen bleiben in der geschützten SQLite-Ablage. Die Bewertungsergebnisse enthalten den Rechenweg und die Sensitivität je angebotener Schrittweitenkombination.
+- #197 – Gespeicherte Berichte werden gegen das aktuelle Geschäftsjahresende geprüft. Ein Konflikt zwischen geprüfter Identität und gespeicherten Annahmen betrifft nur die jeweilige Aktie.
+- #197 – PR #277 wurde als `cc1aab2` gemergt. Für den geprüften Stand `668f26a` bestanden 2.978 Tests und Ruff. Der fehlende CI-Trigger ist in #273 erfasst.
