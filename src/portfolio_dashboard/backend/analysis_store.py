@@ -1,5 +1,7 @@
 """Persist analysis datasets and reconstruct their offline bundle."""
 
+import re
+from datetime import timedelta
 from decimal import Decimal
 from importlib.metadata import version
 
@@ -10,6 +12,22 @@ from portfolio_dashboard.exploration import data
 from . import analysis_codec, store
 
 _PRICE_COLUMNS = ("Open", "High", "Low", "Close", "Adj Close", "Volume")
+
+
+def company_key(symbol: str) -> str:
+    """Return the master database key for a verified Yahoo symbol."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", symbol)
+
+
+def weekly_refresh_due(db, key, day):
+    """Use the Berlin run day and the provider's local earnings calendar date."""
+    if day.weekday() == 6:
+        return True
+    earnings = load_dataset(db, key, "earnings")
+    yesterday = day - timedelta(days=1)
+    return earnings is not None and any(
+        pd.notna(stamp) and stamp.date() == yesterday for stamp in earnings.index
+    )
 
 
 def selected_companies(db, only, limit):

@@ -231,18 +231,21 @@ class FundamentalsEntry:
     @property
     def latest_period_end(self) -> date | None:
         """End of the newest delivered fiscal year; None stays unknown, never now."""
-        if self.normalized is None:
+        if self.normalized is None and self.report_set is None:
             return None
+        basis = self.normalized if self.normalized is not None else self.report_set
         ends = [
             o.period.end
-            for o in self.normalized.observations
+            for o in basis.observations
             if isinstance(o.period, FlowPeriod) and o.status is ValueStatus.AVAILABLE
         ]
         return max(ends, default=None)
 
     @property
     def bridge_date(self) -> date | None:
-        return None if self.normalized is None else self.normalized.bridge_date
+        """Report or normalization bridge date, when either exists."""
+        basis = self.normalized if self.normalized is not None else self.report_set
+        return None if basis is None else basis.bridge_date
 
     def issues_at(self, valuation_at: datetime) -> tuple[QualityIssue, ...]:
         """Structural and age gate of the report set at the valuation time.

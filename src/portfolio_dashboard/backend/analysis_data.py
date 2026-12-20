@@ -24,10 +24,10 @@ from portfolio_dashboard.fundamentals_provider import (
 from . import store
 from .analysis_store import (
     bundle_metadata,
-    load_dataset,
     save_dataset,
     save_history,
     selected_companies,
+    weekly_refresh_due,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -86,17 +86,6 @@ class _Requests:
                     self.throttles = 0
                     self.check_time()
                     return value
-
-
-def _due_for_weekly(db, key, day):
-    """Use the Berlin run day and the provider's local earnings calendar date."""
-    if day.weekday() == 6:
-        return True
-    earnings = load_dataset(db, key, "earnings")
-    yesterday = day - timedelta(days=1)
-    return earnings is not None and any(
-        pd.notna(stamp) and stamp.date() == yesterday for stamp in earnings.index
-    )
 
 
 def _sec_events(symbol, user_agent, request):
@@ -165,7 +154,7 @@ def _refresh_company(db, company, *, ticker_factory, request, day, user_agent, s
     fetched, failed = [], []
     planned = ("info", "prices", *data.DATASET_NAMES, "options", "sec_events", "edgar_fundamentals")
     record = partial(_record, db, key, day=day, clock=request.clock)
-    weekly = _due_for_weekly(db, key, day)
+    weekly = weekly_refresh_due(db, key, day)
     stock = None
 
     def info():

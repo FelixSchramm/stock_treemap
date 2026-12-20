@@ -58,6 +58,14 @@ def test_exact_decimal_and_offset():
     assert restored == stamp and restored.utcoffset() == stamp.utcoffset()
 
 
+def test_duration_preserves_signed_microseconds():
+    """Keep the original age exactly, including values beyond float precision."""
+    duration = timedelta(days=-365_000, microseconds=19)
+    assert decode(timedelta, encode(duration)) == duration
+    with pytest.raises(TypeError):
+        decode(timedelta, True)
+
+
 def test_dataclass_unions_and_typed_keys():
     """Select union members by tag even inside collections and optionals."""
     hint = Mapping[tuple[date, int], list[Optional[Union[EconomicEvent, TechnicalSignals]]]]
