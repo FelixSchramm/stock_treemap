@@ -310,10 +310,8 @@ class YFinanceProvider:
             raise _Unavailable("unknown_exchange_timezone") from None
         return frame, metadata, timezone
 
-    def _quote(
-        self, mapping: ProviderMapping, venue: str, unit: QuoteUnit
-    ) -> PriceObservation:
-        _, metadata, timezone = self._read(mapping, venue, unit, period="5d")
+    def _quote_from_metadata(self, metadata: Mapping, timezone: ZoneInfo, unit: QuoteUnit) -> PriceObservation:
+        """Parse the regular-session quote from checked Yahoo metadata."""
         price = _number(metadata.get("regularMarketPrice"))
         timestamp = metadata.get("regularMarketTime")
         # yfinance format_history_metadata converts Yahoo's Unix seconds into an
@@ -338,6 +336,13 @@ class YFinanceProvider:
             Valuation(price, ValueStatus.AVAILABLE, provenance, unit),
             AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
         )
+
+    def _quote(
+        self, mapping: ProviderMapping, venue: str, unit: QuoteUnit
+    ) -> PriceObservation:
+        """Read a regular-market quote from the chart metadata."""
+        _, metadata, timezone = self._read(mapping, venue, unit, period="5d")
+        return self._quote_from_metadata(metadata, timezone, unit)
 
     def latest_quote(self, instrument: Instrument) -> PriceObservation:
         try:

@@ -92,6 +92,7 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 def _write_object(
     directory: Path, prefix: str, data: bytes, as_of: str | None, source_path: Path | None,
+    *, suffix: str = ".sqlite.gz",
 ) -> dict[str, object]:
     """Write a content-addressed object and return its manifest metadata.
 
@@ -100,10 +101,11 @@ def _write_object(
     :param data: Final serialized bytes.
     :param as_of: Latest ISO date covered by the object, or None if empty.
     :param source_path: Master database path, if backed by a file.
+    :param suffix: File extension for the compressed object.
     :return: Manifest entry mapping.
     """
     digest = hashlib.sha256(data).hexdigest()
-    object_name = f"{prefix}-{digest[:12]}.sqlite.gz"
+    object_name = f"{prefix}-{digest[:12]}{suffix}"
     path = directory / object_name
     if path.parent.resolve() / path.name == source_path:
         raise ValueError("Snapshot export would overwrite the master database")

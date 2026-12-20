@@ -12,7 +12,11 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
-from portfolio_dashboard.market_data import PriceObservation, VerifiedFxPair
+from portfolio_dashboard.market_data import (
+    PriceHistory,
+    PriceObservation,
+    VerifiedFxPair,
+)
 from portfolio_dashboard.models import (
     DataWarning,
     Instrument,
@@ -347,6 +351,10 @@ class PortfolioRefreshCoordinator:
     def listings(self) -> tuple[VerifiedListing, ...]:
         """The verified listing registry belonging to the latest holdings read."""
         return self._listings_source()
+
+    def price_histories(self) -> dict[Instrument, PriceHistory]:
+        """Expose the checked data already loaded for the current depot."""
+        return self._cache.price_histories()
 
     @property
     def last_bundle(self) -> DashboardBundle | None:

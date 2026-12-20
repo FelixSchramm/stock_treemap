@@ -130,7 +130,7 @@ def test_reader_bounds_members_and_incomparable_caps_use_equal_tiles(monkeypatch
     assert index_tiles(bundle) == tuple(markets.IndexTile(i, Decimal(1), None) for i in range(3))
 
 
-def test_daily_persists_seven_calendar_days_and_regular_trading_hours(market_run):
+def test_daily_persists_seven_calendar_days_and_regular_trading_hours(market_run, settings):
     """AC3. Frankfurt's holiday closures and Tokyo's break survive the SQLite round trip."""
     schedules = {venue.key: venue for venue in market_run.sessions}
     assert schedules.keys() == {key for _, key, _ in market_overview.CLOCK}
@@ -145,6 +145,11 @@ def test_daily_persists_seven_calendar_days_and_regular_trading_hours(market_run
     assert session.break_start is session.break_end is None
     tokyo = schedules["JPX"].days[DAY + timedelta(days=1)]
     assert tokyo.break_start.time() == time(11, 30) and tokyo.break_end.time() == time(12, 30)
+    with closing(store.open_store(settings.db_path)) as db:
+        live = store.get_result(db, "live", "", "sessions", tuple[markets.VenueSessions, ...])
+        live_schedules = {venue.key: venue for venue in live.payload}
+        assert live_schedules["NMS"].days[DAY - timedelta(days=1)].opens.time() == time(9, 30)
+        assert live_schedules["FRA"].days[DAY].closes.time() == time(22)
 
 
 def test_missing_calendar_dates_remain_unknown():

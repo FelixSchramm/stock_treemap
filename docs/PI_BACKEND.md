@@ -33,9 +33,9 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 |---|---|---|
 | `DEPOT_DB_PATH` | Ja | Pfad zur SQLite-Hauptdatenbank, etwa `<privates Verzeichnis>/master.sqlite`. |
 | `DEPOT_FETCH_PAUSE` | Nein | Sekunden zwischen einzelnen Yahoo-Abrufen im Analyseschritt. Standard ist 1. |
-| `R2_ACCOUNT_ID` | Für `daily` und `publish` | Cloudflare-Konto für den S3-Endpunkt `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. |
-| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Für `daily` und `publish` | Zugangsdaten mit Schreib- und Leserechten für den privaten R2-Bucket. |
-| `R2_BUCKET` | Für `daily` und `publish` | Name des privaten Buckets. |
+| `R2_ACCOUNT_ID` | Für `daily`, `publish` und aktive `live`-Läufe | Cloudflare-Konto für den S3-Endpunkt `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Für `daily`, `publish` und aktive `live`-Läufe | Zugangsdaten mit Schreib- und Leserechten für den privaten R2-Bucket. |
+| `R2_BUCKET` | Für `daily`, `publish` und aktive `live`-Läufe | Name des privaten Buckets. |
 | `DEPOT_SNAPSHOT_DIR` | Nein | Privates Zielverzeichnis für den lokalen Spiegel, mit `manifest.json` direkt im Verzeichnis. |
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
@@ -132,6 +132,36 @@ Berliner Datum beim Laufbeginn.
 
 `demo_markets()` liefert dieselbe Datenstruktur für den Demo-Snapshot.
 Kurse, Unternehmen und Termine für diese Ausgabe sind synthetisch.
+
+## Live-Kurse
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend live
+```
+
+Der vorgesehene Timer startet den Befehl montags bis freitags von 08:00 bis
+22:15 Uhr (Europe/Berlin) alle 15 Minuten. Der Lauf richtet sich nach den
+gespeicherten regulären Sitzungen und Mittagspausen. Damit liegen Teile der
+asiatischen Sitzungen außerhalb des Timerfensters. Bei belegter Backend-Sperre
+oder ohne offene Sitzung endet der Befehl sofort mit Status 0. Ein aktiver
+Lauf hat ein Zeitlimit von vier Minuten.
+
+Depot, Watchlist und Marktgruppen einschließlich Indexständen teilen sich den
+Yahoo-Sammelabruf für offene Handelsplätze. Rund um die Uhr gehandelte
+Marktsymbole werden während eines aktiven Laufs mit abgerufen. Indexmitglieder
+und Kurshistorien kommen weiterhin aus dem Tageslauf. Der Referenzschlusskurs
+für „Heute“ stammt aus den gespeicherten Tagesdaten oder aus `prices`.
+Bei noch unvollständigem Referenzschlusskurs erscheint „Heute“ als „n. v.“.
+Die Depotbewertung verwendet die zuletzt gespeicherten FX-Kurse. Fehlerhafte
+oder verspätete Anbieterkurse lassen den letzten gültigen Wert samt Kurszeit
+stehen. Tageswerte ohne belegte Uhrzeit behalten ihr Kursdatum, sofern es
+vorliegt. Der Tageslauf räumt ältere Zeilen in `live_quotes` auf.
+
+R2 erhält unter `data/live/` je eine komprimierte JSON-Datei für `depot`,
+`watchlist` und `markets` sowie zuletzt die `manifest.json`. Exakte Zahlen
+stehen als Dezimaltexte in den Dateien. Die beiden jüngsten Objektgenerationen
+bleiben lesbar. Ein konfigurierter lokaler Spiegel enthält dieselben Dateien
+unter `DEPOT_SNAPSHOT_DIR/live/`.
 
 ## Snapshot-Export
 

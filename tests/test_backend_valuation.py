@@ -114,7 +114,7 @@ def backend(tmp_path, monkeypatch):
     )
     portfolio = value_portfolio(snapshot, listings)
     bundle = DashboardBundle(True, snapshot, portfolio, portfolio_returns(portfolio), {}, {}, SUNDAY)
-    monkeypatch.setattr(daily, "_load_bundles", Mock(return_value=(bundle, None, listings)))
+    monkeypatch.setattr(daily, "_load_bundles", Mock(return_value=(bundle, None, listings, {})))
     assert daily.run_daily(settings, step="depot-watchlist", clock=lambda: SUNDAY).status == "ok"
 
     def fake_load(instruments, *, refresh):

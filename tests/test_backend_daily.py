@@ -18,6 +18,7 @@ from portfolio_dashboard import local_source, watchlist_refresh
 from portfolio_dashboard.backend import __main__ as backend_cli
 from portfolio_dashboard.backend import daily, lock, store
 from portfolio_dashboard.backend.__main__ import main
+from portfolio_dashboard.backend.live_data import DailyCloses
 from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import ConfigurationError, Mode, parse_watchlist_range
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
@@ -140,6 +141,9 @@ def test_daily_persists_bundles_and_verified_companies(settings, sources):
         assert both.sources == ("depot", "watchlist", "default")
         assert both.isin == "XX0000000022"
         assert store.get_company(db, "SYN2.DE").sources == ("watchlist",)
+        closes = store.get_result(db, "live", "", "closes", DailyCloses).payload
+        assert {symbol for _, symbol, _ in closes} == set(DEPOT_SYMBOLS + WATCHLIST_SYMBOLS)
+        assert all(DAY not in days and DAY - timedelta(days=1) in days for days in closes.values())
 
 
 @pytest.mark.parametrize("publication_fails", [False, True])
