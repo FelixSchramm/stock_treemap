@@ -1,9 +1,13 @@
 """Exercise the polling CLI, transport validation and recovery with synthetic inputs."""
 
+import gzip
 import json
 import os
+import sqlite3
 from contextlib import closing
-from datetime import timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from unittest.mock import ANY, Mock, call
@@ -15,11 +19,38 @@ from test_backend_daily import NOW
 from test_backend_daily import settings as settings
 from test_backend_daily import sources as sources
 from test_backend_r2 import SETTINGS, FakeS3
+from test_dcf import AT, flat_case
+from test_fundamentals_config import entry as config_entry
 
 from portfolio_dashboard.backend import __main__ as cli
-from portfolio_dashboard.backend import daily, requests, store
+from portfolio_dashboard.backend import daily, requests, store, valuation
 from portfolio_dashboard.backend.lock import backend_lock
 from portfolio_dashboard.backend.r2 import Publisher
+from portfolio_dashboard.backend.settings import load_settings
+from portfolio_dashboard.fundamentals_cache import store_key
+from portfolio_dashboard.fundamentals_config import load_fundamental_subjects
+from portfolio_dashboard.fundamentals_loader import (
+    FundamentalsBundle,
+    FundamentalsEntry,
+    FundamentalsStatus,
+)
+from portfolio_dashboard.intrinsic_models import InputReference
+from portfolio_dashboard.models import (
+    PortfolioSnapshot,
+    Position,
+    Provenance,
+    SnapshotStatus,
+    Valuation,
+    ValuationSource,
+    ValueStatus,
+)
+from portfolio_dashboard.private_store import PrivateDatabase
+from portfolio_dashboard.refresh import DashboardBundle
+from portfolio_dashboard.returns import portfolio_returns
+from portfolio_dashboard.scenario_codec import encode_document
+from portfolio_dashboard.scenarios import ScenarioRepository
+from portfolio_dashboard.valuation_detail import new_document, save_scenario
+from portfolio_dashboard.valuations import value_portfolio
 
 
 class RequestS3(FakeS3):
@@ -391,3 +422,432 @@ def test_disappearing_input_and_non_uuid_filename(queue, monkeypatch):
     assert rejected["status"] == "rejected"
     assert f"inputs/rejected/{rejected['id']}.json" in bucket.objects
     assert not phases.mock_calls
+
+
+@pytest.fixture
+def assumptions_queue(tmp_path, monkeypatch):
+    """Build a synthetic valuation backend with revision 3 saved in the private store."""
+    config = tmp_path / "fundamentals.toml"
+    proof_dates = {"verified_at": AT, "class_count_verified_at": AT}
+    values = (
+        config_entry(**proof_dates),
+        config_entry(isin="XX0000000002", symbol="SYN.B", share_class_id="synthetic-class-b", **proof_dates),
+    )
+    config.write_text("".join(
+        "[[fundamental]]\n" + "".join(
+            f"{key} = {json.dumps(value.isoformat() if isinstance(value, datetime) else value)}\n"
+            for key, value in item.items()
+        ) for item in values
+    ), encoding="utf-8")
+    private_dir = tmp_path / "private"
+    env = {
+        "DEPOT_DB_PATH": str(tmp_path / "master.sqlite"),
+        "PORTFOLIO_SHEET_ID": "synthetic-source",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/synthetic/key.json",
+        "PORTFOLIO_PRIVATE_DATA_DIR": str(private_dir),
+        "PORTFOLIO_FUNDAMENTALS_FILE": str(config),
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("PORTFOLIO_WATCHLIST_RANGE", raising=False)
+    monkeypatch.delenv("DEPOT_INPUTS_DIR", raising=False)
+    settings = load_settings(env)
+    owners = load_fundamental_subjects(str(config)).subjects
+    listings = tuple(owner.identity.listing for owner in owners)
+    source, base_assumptions = flat_case()
+    entries = {}
+    reports = {}
+    for owner in owners:
+        identity = owner.identity
+        report_identity = replace(source.report, issuer_id=identity.issuer_id)
+        report = replace(
+            source, identity=identity, report=report_identity,
+            input_version=f"{source.input_version}/{owner.owner_digest()}",
+            capital_structure=owner.capital_structure(source.shares_period.as_of),
+            observations=tuple(
+                replace(o, report=report_identity, provenance=replace(o.provenance, source=identity.source))
+                for o in source.observations
+            ),
+        )
+        reports[owner] = report
+        entries[identity.listing.instrument] = FundamentalsEntry(
+            FundamentalsStatus.CURRENT, identity, report_set=report,
+            retrieved_at=AT, last_checked_at=AT,
+        )
+    first_owner, second_owner = owners
+    first_report = reports[first_owner]
+    repository = ScenarioRepository(PrivateDatabase.for_backend(private_dir))
+    doc = new_document(first_report, AT)
+    for rev in (1, 2, 3):
+        updated = replace(
+            base_assumptions,
+            inputs=InputReference.from_report_set(first_report),
+            version=f"synthetic-v{rev}",
+            safety_margin=Decimal("0.1") * rev,
+        )
+        doc = repository.save(save_scenario(doc, updated, AT + timedelta(minutes=rev)))
+    assert doc.revision == 3
+
+    snapshot = PortfolioSnapshot(
+        AT, SnapshotStatus.COMPLETE,
+        tuple(Position(
+            f"Synthetic stock {n}", Decimal(1), listing.instrument, None, n, AT,
+            valuation=Valuation(
+                Decimal(80), ValueStatus.AVAILABLE,
+                Provenance(ValuationSource.PROVIDER, AT, AT, "yfinance"), listing.instrument.quote_unit,
+            ),
+        ) for n, listing in enumerate(listings, 1)),
+    )
+    portfolio = value_portfolio(snapshot, listings)
+    bundle = DashboardBundle(True, snapshot, portfolio, portfolio_returns(portfolio), {}, {}, AT)
+    monkeypatch.setattr(daily, "_load_bundles", Mock(return_value=(bundle, None, listings, {})))
+    assert daily.run_daily(settings, step="depot-watchlist", clock=lambda: AT).status == "ok"
+
+    def fake_load(instruments, *, refresh):
+        """Return synthetic fundamentals without network access."""
+        assert refresh
+        return FundamentalsBundle({instrument: entries[instrument] for instrument in instruments}, AT)
+
+    loader = Mock()
+    loader.load.side_effect = fake_load
+    monkeypatch.setattr(valuation, "_build_loader", Mock(return_value=loader))
+    assert daily.run_daily(settings, step="valuation", clock=lambda: AT + timedelta(minutes=5)).status == "ok"
+
+    bucket = RequestS3()
+    bucket.now = AT + timedelta(minutes=10)
+    inputs = tmp_path / "inputs"
+    (inputs / "assumptions").mkdir(parents=True)
+    (inputs / "requests").mkdir(parents=True)
+    publisher = Publisher(bucket, SETTINGS["R2_BUCKET"], tmp_path / "mirror")
+    monkeypatch.setattr(requests, "load_publisher", Mock(return_value=publisher))
+    monkeypatch.setattr(cli, "run_poll", partial(requests.run_poll, clock=lambda: bucket.now))
+    return bucket, publisher, inputs, settings, repository, owners, reports, doc, base_assumptions
+
+
+def _assumption_bytes(doc, *, base_revision, request_id=None, extra=None):
+    """Build an assumption submission matching the scenario_codec wire format."""
+    body = json.loads(encode_document(doc))
+    body["base_revision"] = base_revision
+    if request_id is not None:
+        body["id"] = request_id
+    if extra:
+        body.update(extra)
+    return json.dumps(body).encode("utf-8")
+
+
+def _submit_assumption(
+    bucket, identity_key, payload: bytes, *, stamp=None, name=None, local: Path | None = None,
+):
+    """Write an assumption submission under inputs/assumptions/<identity key>/<ISO time>.json."""
+    filename = name or f"{(stamp or bucket.now).isoformat()}.json"
+    rel = f"{identity_key}/{filename}" if identity_key is not None else filename
+    if local is None:
+        key = f"inputs/assumptions/{rel}"
+        bucket.objects[key] = payload
+        return key
+    target = local / "assumptions" / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
+    return target
+
+
+def _published_detail(bucket, tmp_path, instrument_id):
+    """Decode the published ValuationDetail directly from the R2 core snapshot."""
+    core_name = bucket.manifest()["files"]["core"]["object"]
+    core_path = tmp_path / f"{core_name}.sqlite"
+    core_path.write_bytes(gzip.decompress(bucket.objects[f"data/{core_name}"]))
+    with closing(sqlite3.connect(core_path)) as db:
+        db.row_factory = sqlite3.Row
+        return store.get_result(db, "valuation", instrument_id, "detail", valuation.ValuationDetail).payload
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_assumptions_ac1_base_revision_3_becomes_4_and_publishes(assumptions_queue, tmp_path, monkeypatch, local):
+    """AC1: revision 3 with base_revision 3 becomes revision 4 and appears in published valuation."""
+    bucket, _, inputs, _, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    if local:
+        monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    owner = owners[0]
+    identity_key = store_key(owner.fetch_key)
+    updated_assumptions = replace(
+        base_assumptions,
+        inputs=InputReference.from_report_set(reports[owner]),
+        version="synthetic-v4",
+        safety_margin=Decimal("0.4"),
+    )
+    candidate = save_scenario(doc, updated_assumptions, bucket.now)
+    request_id = str(uuid4())
+    payload = _assumption_bytes(candidate, base_revision=3, request_id=request_id)
+    submitted = _submit_assumption(bucket, identity_key, payload, local=inputs if local else None)
+    _submit(bucket, kind="valuation", at=bucket.now, request_id=request_id, local=inputs if local else None)
+
+    assert cli.main(["poll"]) == 0
+    saved = repository.get(owner.identity)
+    assert saved.revision == 4
+    assert saved.scenarios[0].assumptions.safety_margin == Decimal("0.4")
+    published = _published_detail(bucket, tmp_path, owner.identity.listing.instrument.instrument_id)
+    assert published.revision == 4
+    assert published.scenarios[0].saved.assumptions.safety_margin == Decimal("0.4")
+    history = _history(bucket, request_id)
+    assert [entry["status"] for entry in history] == ["queued", "running", "done"]
+    if local:
+        assert not submitted.exists()
+        assert not (inputs / "requests" / f"{request_id}.json").exists()
+    else:
+        assert submitted not in bucket.objects
+        assert f"inputs/requests/{request_id}.json" not in bucket.objects
+
+
+def test_assumptions_without_request_file_or_id_publishes(assumptions_queue, tmp_path):
+    """An assumption file without an explicit id still saves, runs valuation and reports done."""
+    bucket, _, _, _, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    owner = owners[0]
+    updated_assumptions = replace(
+        base_assumptions,
+        inputs=InputReference.from_report_set(reports[owner]),
+        version="synthetic-v4",
+        safety_margin=Decimal("0.25"),
+    )
+    candidate = save_scenario(doc, updated_assumptions, bucket.now)
+    _submit_assumption(bucket, store_key(owner.fetch_key), _assumption_bytes(candidate, base_revision=3))
+
+    assert cli.main(["poll"]) == 0
+    assert repository.get(owner.identity).revision == 4
+    assert _published_detail(bucket, tmp_path, owner.identity.listing.instrument.instrument_id).revision == 4
+    assert [entry["status"] for entry in bucket.statuses] == ["queued", "running", "done"]
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_assumptions_ac2_stale_base_revision_rejected_conflict(assumptions_queue, monkeypatch, local):
+    """AC2: base_revision 2 while store has 3 is rejected with conflict and leaves store unchanged."""
+    bucket, _, inputs, _, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    if local:
+        monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    owner = owners[0]
+    updated_assumptions = replace(
+        base_assumptions,
+        inputs=InputReference.from_report_set(reports[owner]),
+        version="synthetic-stale",
+        safety_margin=Decimal("0.45"),
+    )
+    stale = replace(save_scenario(doc, updated_assumptions, bucket.now), revision=2)
+    request_id = str(uuid4())
+    payload = _assumption_bytes(stale, base_revision=2, request_id=request_id)
+    submitted = _submit_assumption(bucket, store_key(owner.fetch_key), payload, local=inputs if local else None)
+    _submit(bucket, kind="valuation", at=bucket.now, request_id=request_id, local=inputs if local else None)
+
+    assert cli.main(["poll"]) == 0
+    assert repository.get(owner.identity).revision == 3
+    rejected, = _history(bucket, request_id)
+    assert rejected["status"] == "rejected"
+    assert rejected["code"] == "conflict"
+    assert rejected["reason"]
+    assert "data/manifest.json" not in bucket.objects
+    if local:
+        assert not submitted.exists()
+        assert (inputs / "rejected" / f"{request_id}.json").read_bytes() == payload
+        assert not (inputs / "requests" / f"{request_id}.json").exists()
+    else:
+        assert submitted not in bucket.objects
+        assert bucket.objects[f"inputs/rejected/{request_id}.json"] == payload
+        assert f"inputs/requests/{request_id}.json" not in bucket.objects
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_assumptions_ac3_unknown_identity_and_70kb_rejected(assumptions_queue, monkeypatch, local):
+    """AC3: unknown identity and 70 KB assumption files are rejected with their reasons."""
+    bucket, _, inputs, _, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    if local:
+        monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    owner = owners[0]
+    unknown_id = str(uuid4())
+    unknown_payload = _assumption_bytes(doc, base_revision=3, request_id=unknown_id)
+    unknown_target = _submit_assumption(
+        bucket, "unknown-identity-key", unknown_payload,
+        stamp=bucket.now, local=inputs if local else None,
+    )
+    big_payload = b" " * 70_000
+    big_key = store_key(owner.fetch_key)
+    big_target = _submit_assumption(
+        bucket, big_key, big_payload,
+        stamp=bucket.now + timedelta(seconds=1), local=inputs if local else None,
+    )
+
+    assert cli.main(["poll"]) == 0
+    assert repository.get(owner.identity).revision == 3
+    unknown_status, = _history(bucket, unknown_id)
+    assert unknown_status["status"] == "rejected"
+    assert unknown_status["code"] == "unknown_identity"
+    assert unknown_status["reason"]
+    big_status, = [entry for entry in bucket.statuses if entry["id"] != unknown_id]
+    assert big_status["status"] == "rejected"
+    assert big_status["code"] == "invalid"
+    assert "64 KiB" in big_status["reason"]
+    if local:
+        assert not unknown_target.exists()
+        assert not big_target.exists()
+        assert (inputs / "rejected" / f"{unknown_id}.json").read_bytes() == unknown_payload
+        assert (inputs / "rejected" / f"{big_status['id']}.json").read_bytes() == big_payload
+    else:
+        assert unknown_target not in bucket.objects
+        assert big_target not in bucket.objects
+        assert big_target not in bucket.downloads
+        assert bucket.objects[f"inputs/rejected/{unknown_id}.json"] == unknown_payload
+        assert bucket.objects[f"inputs/rejected/{big_status['id']}.json"] == big_payload
+
+
+@pytest.mark.parametrize("identity_key,name,payload", [
+    (None, "stray.json", b"{}"),
+    ("nested/path", "2026-12-20T10:00:00+00:00.json", b"{}"),
+    ("abc", "not-a-date.json", b"{}"),
+    ("abc", "2026-12-20.json", b"{}"),
+    ("abc", "2026-12-20T10:00:00+00:00.json", b"{"),
+    ("abc", "2026-12-20T10:00:00+00:00.json", b'{"version":1,"version":1}'),
+    ("abc", "2026-12-20T10:00:00+00:00.json", b'{"version":1,"document":NaN,"base_revision":0}'),
+    ("abc", "2026-12-20T10:00:00+00:00.json", b'{"version":1,"document":{},"base_revision":0,"extra":1}'),
+    ("abc", "2026-12-20T10:00:00+00:00.json", b'{"id":"bad","version":1,"document":{},"base_revision":0}'),
+    ("abc", "2026-12-20T10:00:00+00:00.json", b'{"version":1,"document":{},"base_revision":true}'),
+    ("abc", "2026-12-20T10:00:00+00:00.json", b'{"version":1,"document":{},"base_revision":-1}'),
+    ("abc", "2026-12-20T10:00:00+00:00.json", b'{"version":99,"document":{},"base_revision":0}'),
+])
+def test_assumptions_rejects_invalid_paths_and_payloads(assumptions_queue, identity_key, name, payload):
+    """Malformed assumption paths and envelopes are quarantined as invalid without touching the store."""
+    bucket, _, _, _, repository, owners, _, _, _ = assumptions_queue
+    target = _submit_assumption(bucket, identity_key, payload, name=name)
+
+    assert cli.main(["poll"]) == 0
+    assert repository.get(owners[0].identity).revision == 3
+    rejected, = bucket.statuses
+    assert rejected["status"] == "rejected"
+    assert rejected["code"] == "invalid"
+    assert target not in bucket.objects
+    assert bucket.objects[f"inputs/rejected/{rejected['id']}.json"] == payload
+
+
+def test_assumptions_rejects_identity_mismatch_revision_mismatch_and_bad_version(assumptions_queue):
+    """Reject a document whose identity, revision or version violates store invariants."""
+    bucket, _, _, _, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    first_owner, second_owner = owners
+    second_key = store_key(second_owner.fetch_key)
+
+    # First owner's document placed under second owner's path.
+    mismatch_id = str(uuid4())
+    _submit_assumption(
+        bucket, second_key, _assumption_bytes(doc, base_revision=3, request_id=mismatch_id),
+        stamp=bucket.now,
+    )
+    # Envelope base_revision disagrees with embedded document.revision.
+    rev_mismatch_id = str(uuid4())
+    _submit_assumption(
+        bucket, store_key(first_owner.fetch_key),
+        _assumption_bytes(doc, base_revision=2, request_id=rev_mismatch_id),
+        stamp=bucket.now + timedelta(seconds=1),
+    )
+    # Reused version with different safety_margin fails Repository._versions.
+    bad_version_id = str(uuid4())
+    reused = save_scenario(
+        doc,
+        replace(
+            base_assumptions,
+            inputs=InputReference.from_report_set(reports[first_owner]),
+            version="synthetic-v3",
+            safety_margin=Decimal("0.5"),
+        ),
+        bucket.now + timedelta(seconds=2),
+    )
+    _submit_assumption(
+        bucket, store_key(first_owner.fetch_key),
+        _assumption_bytes(reused, base_revision=3, request_id=bad_version_id),
+        stamp=bucket.now + timedelta(seconds=2),
+    )
+
+    assert cli.main(["poll"]) == 0
+    assert repository.get(first_owner.identity).revision == 3
+    for request_id in (mismatch_id, rev_mismatch_id, bad_version_id):
+        rejected, = _history(bucket, request_id)
+        assert rejected["status"] == "rejected"
+        assert rejected["code"] == "invalid"
+
+
+def test_assumptions_local_symlinks_quarantined_without_reading_target(assumptions_queue, monkeypatch, tmp_path):
+    """Symlinks in local assumptions/ are moved to rejected/ without following them."""
+    bucket, _, inputs, _, repository, owners, _, doc, _ = assumptions_queue
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(_assumption_bytes(doc, base_revision=3))
+    link_top = inputs / "assumptions" / "link.json"
+    link_top.symlink_to(outside)
+    sub = inputs / "assumptions" / store_key(owners[0].fetch_key)
+    sub.mkdir(parents=True)
+    link_nested = sub / f"{bucket.now.isoformat()}.json"
+    link_nested.symlink_to(outside)
+
+    assert cli.main(["poll"]) == 0
+    assert repository.get(owners[0].identity).revision == 3
+    assert len(bucket.statuses) == 2
+    assert all(s["status"] == "rejected" and s["code"] == "invalid" for s in bucket.statuses)
+    assert not link_top.exists()
+    assert not link_nested.exists()
+    assert outside.is_file()
+
+
+def test_assumptions_duplicate_id_conflict_and_agreement(assumptions_queue, monkeypatch):
+    """Conflicting copies with one id are rejected; identical copies apply once."""
+    bucket, _, inputs, _, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    owner = owners[0]
+    key = store_key(owner.fetch_key)
+    v4_a = save_scenario(
+        doc,
+        replace(
+            base_assumptions,
+            inputs=InputReference.from_report_set(reports[owner]),
+            version="synthetic-v4a",
+            safety_margin=Decimal("0.4"),
+        ),
+        bucket.now,
+    )
+    v4_b = save_scenario(
+        doc,
+        replace(
+            base_assumptions,
+            inputs=InputReference.from_report_set(reports[owner]),
+            version="synthetic-v4b",
+            safety_margin=Decimal("0.45"),
+        ),
+        bucket.now,
+    )
+    bad_id = str(uuid4())
+    _submit_assumption(bucket, key, _assumption_bytes(v4_a, base_revision=3, request_id=bad_id))
+    _submit_assumption(bucket, key, _assumption_bytes(v4_b, base_revision=3, request_id=bad_id), local=inputs)
+    assert cli.main(["poll"]) == 0
+    assert repository.get(owner.identity).revision == 3
+    assert _history(bucket, bad_id)[-1]["code"] == "invalid"
+
+    good_id = str(uuid4())
+    same = _assumption_bytes(v4_a, base_revision=3, request_id=good_id)
+    _submit_assumption(bucket, key, same)
+    _submit_assumption(bucket, key, same, local=inputs)
+    assert cli.main(["poll"]) == 0
+    assert repository.get(owner.identity).revision == 4
+    assert [entry["status"] for entry in _history(bucket, good_id)] == ["queued", "running", "done"]
+
+
+def test_assumptions_completed_receipt_cleans_up_without_conflict(assumptions_queue):
+    """A leftover assumption file whose request_id already finished is cleaned up."""
+    bucket, _, _, settings, repository, owners, _, doc, _ = assumptions_queue
+    request_id = str(uuid4())
+    with closing(store.open_store(settings.db_path)) as db, db:
+        db.execute(
+            "INSERT INTO request_queue (id, kind, queued_at, finished_at) VALUES (?, 'valuation', ?, ?)",
+            (request_id, bucket.now.isoformat(), bucket.now.isoformat()),
+        )
+    target = _submit_assumption(
+        bucket, store_key(owners[0].fetch_key),
+        _assumption_bytes(doc, base_revision=3, request_id=request_id),
+    )
+
+    assert cli.main(["poll"]) == 0
+    assert target not in bucket.objects
+    assert not bucket.statuses
+    assert repository.get(owners[0].identity).revision == 3

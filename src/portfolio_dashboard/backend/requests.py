@@ -14,6 +14,19 @@ from zoneinfo import ZoneInfo
 
 from botocore.exceptions import ClientError
 
+from portfolio_dashboard.fundamentals_cache import store_key
+from portfolio_dashboard.fundamentals_config import (
+    FundamentalSubjects,
+    load_fundamental_subjects,
+)
+from portfolio_dashboard.private_store import PrivateDatabase, PrivateStorageError
+from portfolio_dashboard.scenario_codec import decode_document
+from portfolio_dashboard.scenarios import (
+    ScenarioConflict,
+    ScenarioDocument,
+    ScenarioRepository,
+)
+
 from . import store
 from .daily import new_run, run_steps
 from .export import _write_atomic
@@ -22,9 +35,12 @@ from .r2 import Publisher, load_publisher
 from .settings import load_settings
 
 _INBOX = "inputs/requests/"
+_ASSUMPTIONS = "inputs/assumptions/"
 _REJECTED = "inputs/rejected/"
 _STATUS = "data/status/"
 _MAX_BYTES = 4096
+_ASSUMPTION_MAX_BYTES = 64 * 1024
+_ASSUMPTION_OVERSIZED = "Annahmen-Datei ist größer als 64 KiB."
 _RETENTION = timedelta(days=7)
 _BERLIN = ZoneInfo("Europe/Berlin")
 _STEPS = {
@@ -37,7 +53,13 @@ _MISSING = {"404", "NoSuchKey", "NotFound"}
 
 
 class _Rejected(ValueError):
-    """Validation failure with a reason safe to expose to the app."""
+    """Validation failure with a reason and optional code safe to expose to the app."""
+
+    def __init__(self, reason: str, code: str | None = None, request_id: str | None = None) -> None:
+        """Store the public reason, optional rejection code and validated request ID."""
+        super().__init__(reason)
+        self.code = code
+        self.request_id = request_id
 
 
 def _uuid_name(name: str, *, v4_only: bool = True) -> str | None:
@@ -59,6 +81,86 @@ def _unique_fields(pairs: list[tuple]) -> dict:
     if len(fields) != len(pairs):
         raise ValueError
     return fields
+
+
+def _no_constant(value: str) -> None:
+    """Reject non-standard NaN and Infinity JSON constants."""
+    raise ValueError
+
+
+def _iso_utc(value: object, message: str, *, code: str | None = None) -> datetime:
+    """Parse a timezone-aware ISO 8601 timestamp and normalize it to UTC."""
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            raise ValueError
+        return stamp.astimezone(UTC)
+    except (TypeError, ValueError, OverflowError):
+        raise _Rejected(message, code=code) from None
+
+
+def _assumption_path(rel: str) -> tuple[str, datetime]:
+    """Validate `<identity key>/<ISO time>.json` and return key and UTC timestamp."""
+    parts = rel.split("/")
+    if len(parts) != 2:
+        raise _Rejected("Dateipfad der Annahmen entspricht nicht <Identität>/<ISO-Zeit>.json.", code="invalid")
+    identity_key, name = parts
+    if (
+        not identity_key or identity_key in {".", ".."}
+        or not re.fullmatch(r"[A-Za-z0-9._-]+", identity_key)
+        or not name.endswith(".json")
+    ):
+        raise _Rejected("Dateipfad der Annahmen entspricht nicht <Identität>/<ISO-Zeit>.json.", code="invalid")
+    stamp = _iso_utc(
+        name[:-5], "Dateiname der Annahmen braucht einen ISO-Zeitpunkt mit Zeitzone.", code="invalid",
+    )
+    return identity_key, stamp
+
+
+@dataclass(frozen=True)
+class _Assumption:
+    """A decoded assumption submission awaiting identity and revision checks."""
+
+    request_id: str | None
+    identity_key: str
+    base_revision: int
+    document: ScenarioDocument
+    requested_at: datetime
+
+
+def _parse_assumption(raw: bytes, identity_key: str, requested_at: datetime) -> _Assumption:
+    """Validate the assumption envelope and decode the embedded ScenarioDocument."""
+    if len(raw) > _ASSUMPTION_MAX_BYTES:
+        raise _Rejected(_ASSUMPTION_OVERSIZED, code="invalid")
+    try:
+        body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        raise _Rejected("Annahmen-Datei enthält ungültiges JSON.", code="invalid") from None
+    if type(body) is not dict:
+        raise _Rejected("Annahmen-Datei hat ungültige Felder.", code="invalid")
+    if body.keys() not in ({"version", "document", "base_revision"}, {"id", "version", "document", "base_revision"}):
+        raise _Rejected("Annahmen-Datei hat ungültige Felder.", code="invalid")
+    request_id = None
+    if "id" in body:
+        raw_id = body["id"]
+        if type(raw_id) is not str or _uuid_name(f"{raw_id}.json") != raw_id:
+            raise _Rejected("Annahmen-ID ist keine gültige UUID4.", code="invalid")
+        request_id = raw_id
+    base_revision = body["base_revision"]
+    if type(base_revision) is not int or base_revision < 0:
+        raise _Rejected("base_revision muss eine nicht negative ganze Zahl sein.", code="invalid", request_id=request_id)
+    try:
+        encoded = json.dumps({"version": body["version"], "document": body["document"]}, allow_nan=False)
+        document = decode_document(encoded)
+    except (PrivateStorageError, TypeError, ValueError, RecursionError):
+        raise _Rejected(
+            "Annahmen-Datei enthält kein gültiges Szenario-Dokument.", code="invalid", request_id=request_id,
+        ) from None
+    if document.revision != base_revision:
+        raise _Rejected(
+            "Annahmen-Revision stimmt nicht mit base_revision überein.", code="invalid", request_id=request_id,
+        )
+    return _Assumption(request_id, identity_key, base_revision, document, requested_at)
 
 
 @dataclass(frozen=True)
@@ -93,13 +195,9 @@ def _parse(raw: bytes, request_id: str, db) -> _Request:
             raise _Rejected("Unbekannter Unternehmensschlüssel.")
     elif key is not None:
         raise _Rejected("Diese Auftragsart erwartet keinen Unternehmensschlüssel.")
-    try:
-        stamp = datetime.fromisoformat(body["requested_at"])
-        if stamp.tzinfo is None:
-            raise ValueError
-        requested_at = stamp.astimezone(UTC)
-    except (TypeError, ValueError, OverflowError):
-        raise _Rejected("Auftragszeitpunkt braucht ein ISO-Datum mit Zeitzone.") from None
+    requested_at = _iso_utc(
+        body["requested_at"], "Auftragszeitpunkt braucht ein ISO-Datum mit Zeitzone.",
+    )
     return _Request(kind, key, requested_at)
 
 
@@ -110,6 +208,10 @@ class _Entry:
     name: str
     local: bool
     size: int = 0
+    prefix: str = _INBOX
+    rel: str | None = None
+    dir_fd: int | None = None
+    is_dir: bool = False
 
 
 @dataclass
@@ -120,6 +222,7 @@ class _Files:
     db_path: Path
     local_root: int | None
     local_requests: int | None
+    local_assumptions: int | None = None
 
     def entries(self) -> Iterator[_Entry]:
         """Enumerate both sources, skipping local temporary writes."""
@@ -132,33 +235,71 @@ class _Files:
                 if name.endswith(".json"):
                     yield _Entry(name, True)
 
-    def read(self, entry: _Entry) -> bytes:
-        """Bound reads and refuse to follow local links or open special files."""
-        if not entry.local:
-            if entry.size > _MAX_BYTES:
-                raise _Rejected("Auftrag ist größer als 4 KiB.")
+    def assumption_entries(self, stack: ExitStack) -> Iterator[_Entry]:
+        """Enumerate assumption submissions without following local symlinks."""
+        for item in self.publisher._list(_ASSUMPTIONS):
+            rel = item["Key"].removeprefix(_ASSUMPTIONS)
+            if rel:
+                yield _Entry(rel, False, item["Size"], prefix=_ASSUMPTIONS, rel=rel)
+        if self.local_assumptions is None:
+            return
+        for top in sorted(os.listdir(self.local_assumptions)):
             try:
-                return self.publisher._get(_INBOX + entry.name, _MAX_BYTES)
+                sub_fd = os.open(top, _DIR_FLAGS, dir_fd=self.local_assumptions)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                try:
+                    info = os.stat(top, dir_fd=self.local_assumptions, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if top.endswith(".json") or stat.S_ISLNK(info.st_mode):
+                    yield _Entry(top, True, prefix=_ASSUMPTIONS, rel=top, dir_fd=self.local_assumptions)
+                continue
+            stack.callback(os.close, sub_fd)
+            for name in sorted(os.listdir(sub_fd)):
+                try:
+                    info = os.stat(name, dir_fd=sub_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if name.endswith(".json") or stat.S_ISLNK(info.st_mode):
+                    yield _Entry(
+                        name, True, prefix=_ASSUMPTIONS, rel=f"{top}/{name}",
+                        dir_fd=sub_fd, is_dir=stat.S_ISDIR(info.st_mode),
+                    )
+
+    def read(self, entry: _Entry, *, max_bytes: int = _MAX_BYTES, oversized: str = "Auftrag ist größer als 4 KiB.") -> bytes:
+        """Bound reads and refuse to follow local links or open special files."""
+        code = "invalid" if entry.prefix == _ASSUMPTIONS else None
+        if entry.is_dir:
+            raise _Rejected("Annahmen-Datei ist keine reguläre Datei.", code=code)
+        if not entry.local:
+            if entry.size > max_bytes:
+                raise _Rejected(oversized, code=code)
+            key = entry.prefix + (entry.rel if entry.rel is not None else entry.name)
+            try:
+                return self.publisher._get(key, max_bytes)
             except ClientError as error:
                 if error.response["Error"]["Code"] in _MISSING:
                     raise FileNotFoundError from None
                 raise
-        info = os.stat(entry.name, dir_fd=self.local_requests, follow_symlinks=False)
+        src_fd = entry.dir_fd if entry.dir_fd is not None else self.local_requests
+        info = os.stat(entry.name, dir_fd=src_fd, follow_symlinks=False)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise _Rejected("Auftrag ist keine reguläre Datei.")
-        fd = os.open(
-            entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.local_requests,
-        )
+            message = "Annahmen-Datei ist keine reguläre Datei." if code else "Auftrag ist keine reguläre Datei."
+            raise _Rejected(message, code=code)
+        fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src_fd)
         with os.fdopen(fd, "rb") as source:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise _Rejected("Auftrag ist keine reguläre Datei.")
-            return source.read(_MAX_BYTES + 1)
+                message = "Annahmen-Datei ist keine reguläre Datei." if code else "Auftrag ist keine reguläre Datei."
+                raise _Rejected(message, code=code)
+            return source.read(max_bytes + 1)
 
     def remove(self, entry: _Entry, rejected_as: str | None = None) -> None:
         """Delete a processed input or move it to the quarantine."""
         if not entry.local:
-            key = _INBOX + entry.name
+            key = entry.prefix + (entry.rel if entry.rel is not None else entry.name)
             client, bucket = self.publisher.client, self.publisher.bucket
             if rejected_as is not None:
                 try:
@@ -172,9 +313,12 @@ class _Files:
                     return
             client.delete_object(Bucket=bucket, Key=key)
             return
+        if entry.is_dir:
+            return
+        src_fd = entry.dir_fd if entry.dir_fd is not None else self.local_requests
         try:
             if rejected_as is None:
-                os.unlink(entry.name, dir_fd=self.local_requests)
+                os.unlink(entry.name, dir_fd=src_fd)
             else:
                 try:
                     os.mkdir("rejected", mode=0o700, dir_fd=self.local_root)
@@ -182,7 +326,7 @@ class _Files:
                     pass
                 target = os.open("rejected", _DIR_FLAGS, dir_fd=self.local_root)
                 try:
-                    os.replace(entry.name, rejected_as, src_dir_fd=self.local_requests, dst_dir_fd=target)
+                    os.replace(entry.name, rejected_as, src_dir_fd=src_fd, dst_dir_fd=target)
                 finally:
                     os.close(target)
         except FileNotFoundError:
@@ -245,8 +389,154 @@ def _finish(files: _Files, request_id: str, entries: list[_Entry], receipt, run:
         files.remove(entry)
 
 
-def _scan(db, files: _Files, now: datetime):
+def _reject_entries(
+    files: _Files, status_id: str, entries: list[_Entry], error: _Rejected, now: datetime,
+) -> None:
+    """Publish rejection status with optional code and quarantine the input files."""
+    extra = {"code": error.code} if error.code is not None else {}
+    files.status(status_id, "rejected", finished_at=now.isoformat(), reason=str(error), **extra)
+    for entry in entries:
+        files.remove(entry, f"{status_id}.json")
+
+
+def _load_subjects() -> tuple[dict[str, object], str | None]:
+    """Load verified fundamental subjects keyed by opaque store key."""
+    settings = load_settings()
+    path = settings.app_config.source.fundamentals_file
+    owners = load_fundamental_subjects(path) if path else FundamentalSubjects()
+    return (
+        {store_key(subject.fetch_key): subject for subject in owners.subjects},
+        settings.app_config.private_data_dir,
+    )
+
+
+def _scan_assumptions(
+    db, files: _Files, now: datetime,
+) -> tuple[dict[str, tuple[datetime, str]], set[str]]:
+    """Validate and apply assumption submissions before dispatching valuation requests."""
+    grouped: dict[str, list[tuple[_Entry, _Assumption]]] = {}
+    rejected_ids: set[str] = set()
+    with ExitStack() as stack:
+        for entry in files.assumption_entries(stack):
+            rel = entry.rel if entry.rel is not None else entry.name
+            fallback_id = str(uuid5(NAMESPACE_URL, f"assumptions:{entry.local}:{rel!a}"))
+            try:
+                identity_key, requested_at = _assumption_path(rel)
+                try:
+                    raw = files.read(entry, max_bytes=_ASSUMPTION_MAX_BYTES, oversized=_ASSUMPTION_OVERSIZED)
+                except FileNotFoundError:
+                    continue
+                parsed = _parse_assumption(raw, identity_key, requested_at)
+            except _Rejected as error:
+                status_id = error.request_id or fallback_id
+                _reject_entries(files, status_id, [entry], error, now)
+                if error.request_id is not None:
+                    rejected_ids.add(error.request_id)
+                continue
+            status_id = parsed.request_id or fallback_id
+            grouped.setdefault(status_id, []).append((entry, parsed))
+
+        accepted: dict[str, tuple[datetime, str]] = {}
+        if not grouped:
+            return accepted, rejected_ids
+
+        subjects_cache: tuple[dict[str, object], str | None] | None = None
+        repository: ScenarioRepository | None = None
+        ordered = sorted(
+            grouped.items(),
+            key=lambda item: (min(p.requested_at for _, p in item[1]), item[0]),
+        )
+        for status_id, items in ordered:
+            entries = [entry for entry, _ in items]
+            unique = {(p.identity_key, p.base_revision, p.document) for _, p in items}
+            if len(unique) != 1:
+                _reject_entries(
+                    files, status_id, entries,
+                    _Rejected("Mehrere Annahmen-Dateien verwenden dieselbe ID.", code="invalid"), now,
+                )
+                rejected_ids.add(status_id)
+                continue
+            parsed = items[0][1]
+            receipt = db.execute("SELECT * FROM request_queue WHERE id = ?", (status_id,)).fetchone()
+            if receipt is not None:
+                if receipt["kind"] != "valuation":
+                    _reject_entries(
+                        files, status_id, entries,
+                        _Rejected("Annahmen-ID gehört bereits zu einer anderen Auftragsart.", code="invalid"), now,
+                    )
+                    rejected_ids.add(status_id)
+                    continue
+                if receipt["run_id"] or receipt["finished_at"]:
+                    for entry in entries:
+                        files.remove(entry)
+                    continue
+                accepted[status_id] = (parsed.requested_at, receipt["queued_at"])
+                for entry in entries:
+                    files.remove(entry)
+                continue
+
+            if subjects_cache is None:
+                subjects_cache = _load_subjects()
+            subjects, directory = subjects_cache
+            subject = subjects.get(parsed.identity_key)
+            try:
+                if subject is None:
+                    raise _Rejected("Unbekannte Wertpapier-Identität.", code="unknown_identity")
+                if store_key(parsed.document.originals.identity.data_key) != parsed.identity_key:
+                    raise _Rejected("Annahmen-Identität stimmt nicht mit dem Pfad überein.", code="invalid")
+                if directory is None:
+                    raise PrivateStorageError("path")
+                if repository is None:
+                    repository = ScenarioRepository(PrivateDatabase.for_backend(directory))
+                try:
+                    current = repository.get(subject.identity)
+                except ScenarioConflict:
+                    raise _Rejected(
+                        "Konflikt: Gespeicherte Revision stimmt nicht mit base_revision überein.",
+                        code="conflict",
+                    ) from None
+                expected = 0 if current is None else current.revision
+                if parsed.base_revision != expected:
+                    raise _Rejected(
+                        "Konflikt: Gespeicherte Revision stimmt nicht mit base_revision überein.",
+                        code="conflict",
+                    )
+                try:
+                    repository.save(parsed.document)
+                except ScenarioConflict:
+                    raise _Rejected(
+                        "Konflikt: Gespeicherte Revision stimmt nicht mit base_revision überein.",
+                        code="conflict",
+                    ) from None
+                except PrivateStorageError:
+                    raise
+                except ValueError:
+                    raise _Rejected("Annahmen-Version oder Änderungszeitpunkt ist ungültig.", code="invalid") from None
+            except _Rejected as error:
+                _reject_entries(files, status_id, entries, error, now)
+                rejected_ids.add(status_id)
+                continue
+
+            queued_at = now.isoformat()
+            with db:
+                db.execute(
+                    "INSERT OR IGNORE INTO request_queue (id, kind, queued_at) VALUES (?, 'valuation', ?)",
+                    (status_id, queued_at),
+                )
+            for entry in entries:
+                files.remove(entry)
+            accepted[status_id] = (parsed.requested_at, queued_at)
+        return accepted, rejected_ids
+
+
+def _scan(
+    db, files: _Files, now: datetime,
+    accepted_assumptions: dict[str, tuple[datetime, str]] | None = None,
+    rejected_assumption_ids: set[str] | None = None,
+):
     """Collect valid pending requests and finish any interrupted queue cleanup."""
+    accepted_assumptions = accepted_assumptions or {}
+    rejected_assumption_ids = rejected_assumption_ids or set()
     by_id: dict[str, list[_Entry]] = {}
     for entry in files.entries():
         request_id = _uuid_name(entry.name) or str(uuid5(NAMESPACE_URL, f"{entry.local}:{entry.name!a}"))
@@ -254,6 +544,10 @@ def _scan(db, files: _Files, now: datetime):
 
     pending = {}
     for request_id, entries in by_id.items():
+        if request_id in rejected_assumption_ids:
+            for entry in entries:
+                files.remove(entry)
+            continue
         receipt = db.execute("SELECT * FROM request_queue WHERE id = ?", (request_id,)).fetchone()
         if receipt is not None and (receipt["run_id"] or receipt["finished_at"]):
             run = store.get_run(db, receipt["run_id"]) if receipt["run_id"] else None
@@ -284,12 +578,18 @@ def _scan(db, files: _Files, now: datetime):
             if len(requests) != 1:
                 raise _Rejected("Mehrere Aufträge verwenden dieselbe ID.")
         except _Rejected as error:
-            files.status(request_id, "rejected", finished_at=now.isoformat(), reason=str(error))
-            for entry in entries:
-                files.remove(entry, f"{request_id}.json")
+            if request_id in accepted_assumptions:
+                for entry in entries:
+                    files.remove(entry)
+                continue
+            _reject_entries(files, request_id, entries, error, now)
             continue
 
         request, = requests
+        if request_id in accepted_assumptions and (request.kind != "valuation" or request.key is not None):
+            for entry in entries:
+                files.remove(entry)
+            continue
         queued_at = receipt["queued_at"] if receipt else now.isoformat()
         with db:
             db.execute(
@@ -298,6 +598,10 @@ def _scan(db, files: _Files, now: datetime):
             )
         files.status(request_id, "queued", queued_at=queued_at)
         pending[request_id] = (request, available, queued_at)
+    for request_id, (requested_at, queued_at) in accepted_assumptions.items():
+        if request_id not in pending:
+            files.status(request_id, "queued", queued_at=queued_at)
+            pending[request_id] = (_Request("valuation", None, requested_at), [], queued_at)
     return pending
 
 
@@ -391,10 +695,14 @@ def run_poll(
         db = stack.enter_context(closing(store.open_store(db_path)))
         root = _open_local(stack, inputs_dir) if inputs_dir is not None else None
         requests = _open_local(stack, "requests", parent=root) if root is not None else None
-        files = _Files(publisher, db_path, root, requests)
+        assumptions = _open_local(stack, "assumptions", parent=root) if root is not None else None
+        files = _Files(publisher, db_path, root, requests, assumptions)
         now = clock().astimezone(UTC)
         _check_once(db, now)
-        failed = _dispatch(db, files, _scan(db, files, now), clock)
+        accepted_assumptions, rejected_assumption_ids = _scan_assumptions(db, files, now)
+        failed = _dispatch(
+            db, files, _scan(db, files, now, accepted_assumptions, rejected_assumption_ids), clock,
+        )
         cutoff = now - _RETENTION
         files.prune(cutoff)
         with db:
