@@ -87,3 +87,7 @@
 - #200 – Rund um die Uhr gehandelte Marktsymbole werden während eines aktiven Laufs mit abgerufen. Ein unvollständiger Referenzschlusskurs ergibt „n. v.“ für „Heute“.
 - #200 – Das Live-Manifest liegt unter `data/live/` und nutzt den Publisher von #210 mit eigenem Wiederherstellungsstand und lokalem Spiegel.
 - #200 – Der Live-Lauf bewahrt neuere Tageskurse vor verspäteten Quotes, verwendet gespeicherte Referenzkurse nur mit passender Listing-Zuordnung und hält die letzten 50 Live-Laufprotokolle.
+- #200 – PR #282 wurde als `d8f294d` in `agents/pi-backend` gemergt. Issue #200 ist geschlossen.
+- #201 – Beide Eingänge verwenden die UUID4 als Dateinamen und einen ISO-Zeitstempel mit Zeitzone. Das Tageslimit zählt gestartete Vollaktualisierungen je Berliner Kalendertag.
+- #201 – SQLite hält die Zuordnung zwischen Auftrags-ID und Lauf sieben Tage vor, damit `poll` eine ausstehende Abschlussmeldung nachholen kann.
+- #201 – Der tägliche Einstieg für die Stale-Data-Prüfung läuft ab 09:00 Uhr (Europe/Berlin). Die Prüflogik und Benachrichtigung folgen in #202.
