@@ -20,12 +20,12 @@ In der Google Cloud Console:
 
 ## 3. Secrets eintragen
 
-Unter **Settings → Secrets** stehen die `PORTFOLIO_*`-Werte, `[auth]` und `[r2]` wie in [`secrets.example.toml`](../.streamlit/secrets.example.toml). Der R2-Abschnitt verweist auf den privaten Bucket mit dem veröffentlichten [Snapshot](SNAPSHOT_SOURCE.md).
+Unter **Settings → Secrets** stehen die `PORTFOLIO_*`-Werte, `[auth]` und `[r2]` wie in [`secrets.example.toml`](../.streamlit/secrets.example.toml). Ein Google-Servicekonto wird in der App nicht mehr benötigt; das Google Sheet liest ausschließlich das [Pi-Backend](PI_BACKEND.md). Der R2-Abschnitt verweist auf den privaten Bucket mit dem veröffentlichten [Snapshot](SNAPSHOT_SOURCE.md) (Lesezugriff auf `data/`, Schreibzugriff auf `inputs/`).
 
 ## 4. Prüfen
 
 - Anonymes Fenster: Streamlit verlangt die eingeladene Anmeldung; ohne sie kein Zugang.
-- Vor dem App-Login: Startseite **Märkte im Überblick** mit öffentlichen Marktdaten, keine Depotdaten.
+- Vor dem App-Login: Anmeldeseite mit **Login** und Hinweis „Marktdaten sind zurzeit nicht verfügbar“; weder R2- noch Yahoo-Abrufe und keine Depotdaten.
 - Eigenes Konto, **Login** rechts oben: eigenes Depot mit Datenstand, Live-Kurse für zugeordnete Positionen.
 - **Von dieser App abmelden**, neu laden: wieder nur die Startseite.
 - Fehlender oder ungültiger R2-Zugang führt zu einem Konfigurations- oder Snapshot-Hinweis ohne Zugangsdaten.

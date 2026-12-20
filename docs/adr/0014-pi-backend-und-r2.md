@@ -1,7 +1,7 @@
 # ADR 0014: Pi-Backend rechnet vorab, Cloudflare R2 als einzige Datenquelle der App
 
 - **Datum:** 2026-12-18
-- **Status:** Angenommen; Umsetzung geplant in Epic #191 (#192–#207, #209–#214, #216–#218), nach Epic #179
+- **Status:** Umgesetzt in Epic #191 (#192–#207, #209–#214, #216–#218) auf Branch `agents/pi-backend`
 - **Herkunft:** Besitzerentscheidungen vom 18.12.2026 (Pi statt GitHub-Cron, Takt, Umfang, R2 mit einem Bucket, App nur R2, Betrieb); Dateiformate, Schema und Prüfregeln technisch.
 - **Ersetzt teilweise:** [0004](0004-google-sheets.md) (die App liest das Sheet nicht mehr selbst), [0005](0005-instrumente-und-kursdaten.md) (Kursabruf und Cache in der App), [0009](0009-betrieb-und-qualitaet.md) (Betrieb um den Pi ergänzt)
 
@@ -41,5 +41,20 @@ Die Ansichten zeigen den Stand des letzten Laufs, „Heute“ bis zu 15 Minuten 
 
 ## Referenzen
 
-- Epic #191, Spec `docs/specs/pi-backend.md` (Branch `agents/pi-backend`); künftiges Betriebshandbuch `docs/PI_BACKEND.md` (#202)
+- Epic #191, Spec `docs/specs/pi-backend.md` (Branch `agents/pi-backend`); Betriebshandbuch [PI_BACKEND.md](../PI_BACKEND.md)
 - [0013](0013-analyse-tabs.md)
+
+## Nachtrag (Umsetzung Epic #191)
+
+Umgesetzt wurden:
+
+- Das Pi-Backend (`python -m portfolio_dashboard.backend`) mit den Befehlen `daily`, `live`, `poll`, `export` (inkl. `export --demo`), `publish` und `verify` sowie der SQLite-Hauptdatenbank, Prozesssperre (`flock`), Telegram-Warnungen (`alerts.py`), Systemd-User-Units (`deploy/systemd/`), Update- und Installationsskripten (`scripts/backend_update.sh`, `scripts/install_backend.sh`) und dem Szenario-Import (`scripts/import_scenarios.py`).
+- R2-Veröffentlichung unter `data/` (Manifest zuletzt, Objektnamen mit Inhalts-Hash, `SNAPSHOT_SCHEMA`, die zwei jüngsten Manifestgenerationen), Auftrags- und Annahmenqueue unter `inputs/` mit Status unter `data/status/<id>.json` sowie tägliche Sicherungen unter `backup/` (mit `results` und `live_quotes` absichtlich geleert).
+- Die Streamlit-App liest ausschließlich den Snapshot (R2 im Modus `production`, Verzeichnis im Modus `local`, `src/portfolio_dashboard/demo_snapshot/` im Modus `demo`). Die bisherigen Live-Abruf- und Berechnungspfade der App wurden entfernt; das Secret `[r2]` ersetzt das bisherige Servicekonto-Secret in der App.
+
+Abweichungen bzw. Konkretisierungen gegenüber dem ursprünglichen Entwurf:
+
+- Vor dem Login zeigt die App keine öffentlichen Marktdaten mehr, sondern nur Google-Login und den Hinweis „Marktdaten sind zurzeit nicht verfügbar“ (kein Yahoo- und kein R2-Zugriff vor Login).
+- Der Live-Timer (`depot-live.timer`) läuft montags bis freitags 08:00–22:15 Europe/Berlin alle 15 Minuten; asiatische Handelsplätze außerhalb dieses Fensters werden nur im Tageslauf aktualisiert.
+- `poll` prüft ab 09:00 Uhr Europe/Berlin zusätzlich auf veraltete Daten nach einem Handelstag an `GER` oder `NYQ` und sendet höchstens einmal täglich die Warnung `stale_data`.
+- `export` legt für die Demo einen eingecheckten synthetischen Snapshot unter `src/portfolio_dashboard/demo_snapshot/` ab.
