@@ -69,3 +69,5 @@
 - #196 – Analyseergebnisse werden je Unternehmen gemeinsam ersetzt. Ihr `as_of` ist der Berliner Tag des Rechenlaufs. Der Abrufstand bleibt an den Quelldatensätzen erhalten.
 - #196 – Die Firmenregistrierung entfernt die aktuellen Analyseergebnisse ausgetragener Unternehmen in derselben Transaktion.
 - #196 – Fehlerhafte Kursdaten einer Vergleichsvariante erhalten den bisherigen „n. v.“-Grund. Die übrigen Ergebnisse werden weiter berechnet.
+- #197 – Der eigenständige Bewertungsschritt nutzt die mit dem Depot-Bündel gespeicherte Listing-Registry; die Bewertung behält bei Abruffehlern den letzten verwertbaren Berichtssatz samt Datum.
+- #197 – Die Szenario-Revisionen bleiben in der geschützten SQLite-Ablage. Die Bewertungsergebnisse enthalten den Rechenweg und die Sensitivität je angebotener Schrittweitenkombination.
