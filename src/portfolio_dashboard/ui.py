@@ -28,7 +28,6 @@ from portfolio_dashboard.models import PortfolioSnapshot, SnapshotStatus
 from portfolio_dashboard.refresh import (
     DATA_UNAVAILABLE_TEXT,
     DashboardBundle,
-    PortfolioRefreshCoordinator,
     format_snapshot_age,
 )
 from portfolio_dashboard.request_client import (
@@ -917,26 +916,15 @@ def render_watchlist(
     refresh_clicked: bool,
     demo: bool,
 ) -> None:
-    """Render the Watchlist area: bundle, period, KPIs, filters, table and status.
+    """Render the Watchlist area from its snapshot loader facade.
 
-    The loader is built once per session and calendar day (``session_loader``) and
-    called behind a spinner, never unguarded: a cold start with 200+ rows takes minutes.
-
-    :param factory: Builds the loader; ``None`` or a factory returning ``None`` shows
-        the configuration notice (``PORTFOLIO_WATCHLIST_RANGE`` missing).
+    :param factory: Returns the snapshot Watchlist loader; ``None`` or a factory
+        returning ``None`` shows the configuration notice.
     :param refresh_clicked: Whether "Aktualisieren" was pressed in this run.
     :param demo: Whether the loader serves synthetic data.
     """
     st.divider()
-    loader = None
-    if factory is not None:
-        try:
-            loader, rebuilt = session_loader(st.session_state, factory, _today())
-        except (SheetsConfigurationError, SheetsCredentialError) as exc:
-            st.error(str(exc))
-            return
-        if rebuilt:  # New calendar window and cache: the old bundle no longer applies.
-            st.session_state.pop(WATCHLIST_BUNDLE_KEY, None)
+    loader = factory() if factory is not None else None
     if loader is None:
         st.info(WATCHLIST_NOT_CONFIGURED_TEXT)
         return
@@ -1031,7 +1019,7 @@ def _valuation_watchlist(
 def render_valuation_area(
     source: OverviewSource,
     *,
-    coordinator: PortfolioRefreshCoordinator | None,
+    coordinator: SnapshotCoordinator | None,
     watchlist: Callable[[], WatchlistLoader | None] | None,
     refresh_clicked: bool,
     demo: bool,
@@ -1207,7 +1195,7 @@ def render_dashboard(
     performances: Callable[[str, str], Sequence[Performance]],
     *,
     returns: PortfolioReturns | None = None,
-    coordinator: PortfolioRefreshCoordinator | None = None,
+    coordinator: SnapshotCoordinator | None = None,
     period_reasons: Callable[[str, str], Sequence[str | None]] | None = None,
     demo: bool = True,
     watchlist: Callable[[], WatchlistLoader | None] | None = None,
@@ -1233,11 +1221,11 @@ def render_dashboard(
     :param valuation: Portfolio valuation derived from ``snapshot``.
     :param performances: Callback returning one Performance per group in ``valuation.groups``.
     :param returns: Optional precomputed PortfolioReturns for the personal view.
-    :param coordinator: Optional PortfolioRefreshCoordinator for live/cached refreshes.
+    :param coordinator: Optional SnapshotCoordinator serving the atomic bundle.
     :param period_reasons: Optional callback returning period reason codes per group.
     :param demo: False when ``coordinator`` delivers the owner's own data.
-    :param watchlist: Builds the Watchlist loader once per session and day; ``None`` or
-        a factory returning ``None`` shows the "PORTFOLIO_WATCHLIST_RANGE" notice.
+    :param watchlist: Returns the snapshot Watchlist loader; ``None`` or a factory
+        returning ``None`` shows the configuration notice.
     :param markets: Optional factory returning a snapshot Märkte loader.
     :param overview: Wiring of the «Innerer Wert» area (registry, scenario reader,
         clock). Without it, Fundamental offers only the analysis sub-areas.

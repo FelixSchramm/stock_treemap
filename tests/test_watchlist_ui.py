@@ -714,3 +714,31 @@ def test_heatmap_escapes_sheet_provided_text_in_labels_and_tooltips(local):
     trace = heatmap(app)
     assert "<img" not in trace["text"][0] and "&lt;img" in trace["text"][0]
     assert "<img" not in trace["hovertext"][0] and "&lt;img" in trace["hovertext"][0]
+
+
+def test_render_watchlist_calls_snapshot_factory_without_session_loader(monkeypatch):
+    """render_watchlist reads directly from the snapshot loader factory."""
+    called = []
+    bundle = WatchlistBundle(True, snapshot_of(sheet_rows(1)), entries()[:1], STAMP)
+    loader = FakeLoader(bundle)
+
+    def forbidden_session_loader(*args, **kwargs):
+        raise AssertionError("render_watchlist must not use session_loader")
+
+    monkeypatch.setattr(ui, "session_loader", forbidden_session_loader)
+
+    def run_view():
+        import streamlit as st
+
+        from portfolio_dashboard import ui as dashboard_ui
+
+        factory = st.session_state["_test.factory"]
+        dashboard_ui.render_watchlist(factory, refresh_clicked=False, demo=False)
+
+    app = AppTest.from_function(run_view, default_timeout=30)
+    app.session_state["_test.factory"] = lambda: called.append(True) or loader
+    app.run()
+    assert not app.exception and not app.error
+    assert called == [True] and loader.calls == [False]
+    assert len(table(app)) == 1
+

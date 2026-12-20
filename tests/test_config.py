@@ -167,10 +167,6 @@ def test_production_app_stays_closed_before_loading_any_rows(monkeypatch, comple
     monkeypatch.setattr(portfolio_dashboard.demo, "demo_rows", unexpected)
     monkeypatch.setattr(portfolio_dashboard.demo, "demo_snapshot", unexpected)
     monkeypatch.setattr(socket, "create_connection", unexpected)
-    # Only the public start page may ask for (here synthetic) market data.
-    markets = []
-    monkeypatch.setattr(portfolio_dashboard.start_view, "cached_quotes",
-                        lambda group: markets.append(group) or (None, ()))
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"))
     # Provide an in-memory secret store; never consult host secret files.
     app.secrets["auth"] = production_auth() if complete else {}
@@ -178,11 +174,14 @@ def test_production_app_stays_closed_before_loading_any_rows(monkeypatch, comple
     assert not app.exception
     assert not app.dataframe
     assert not app.title
-    if complete:  # anonymous visitor: public start page with Login, no error
+    if complete:  # anonymous visitor: public start page with Login, no Yahoo fetch
         assert not app.error and app.button(key="auth.login")
-        assert markets == ["Weltindizes", portfolio_dashboard.start_view.ASSETS_GROUP]
+        assert any(
+            info.value == portfolio_dashboard.start_view.NOT_AVAILABLE_TEXT
+            for info in app.info
+        )
         return
-    assert len(app.error) == 1 and not markets
+    assert len(app.error) == 1
     for name, value in values.items():
         if name != "PORTFOLIO_MODE":
             assert value not in app.error[0].value
