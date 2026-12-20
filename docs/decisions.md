@@ -74,3 +74,4 @@
 - #197 – Gespeicherte Berichte werden gegen das aktuelle Geschäftsjahresende geprüft. Ein Konflikt zwischen geprüfter Identität und gespeicherten Annahmen betrifft nur die jeweilige Aktie.
 - #197 – PR #277 wurde als `cc1aab2` gemergt. Für den geprüften Stand `668f26a` bestanden 2.978 Tests und Ruff. Der fehlende CI-Trigger ist in #273 erfasst.
 - #198 – Der Marktstand liegt als typisiertes Bündel in `results` unter `markets`. Die Börsenuhr deckt sieben Tage ab dem Berliner Stichtag ab, der Wirtschaftskalender 14 Tage ab Laufbeginn.
+- #199 – `export` liest die Hauptdatenbank schreibgeschützt unter der Backend-Sperre, schreibt `core-<sha12>.sqlite.gz`, je Firma `analysis/<key>-<sha12>.sqlite.gz` (mit `gzip mtime=0` und `PRAGMA user_version = SNAPSHOT_SCHEMA`) sowie zuletzt atomar `manifest.json`; `runs` enthält die letzten 50 Läufe plus den jüngsten je Laufart, `snapshots` die letzten 400 Tage ab dem jüngsten gespeicherten Tag.
