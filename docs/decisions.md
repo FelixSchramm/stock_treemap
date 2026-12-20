@@ -106,3 +106,5 @@
 - #203 – PR #288 wurde als `5dbb164` gemergt. Für `5e9bf77` bestanden `uv run --locked pytest` mit 3.197 Tests und 997 Warnungen sowie `uv run --locked ruff check .`. Die CI-Trigger für `agents/pi-backend` sind in #273 erfasst.
 - #203 – Banner und Ansichten verwenden pro Render denselben Snapshot. Ein fehlendes Live-Objekt wird erneut gelesen. Bewertung und Rendite für „Seit Kauf“ stammen aus demselben Tagesstand.
 - #203 – Folgeissues erfassen den Status fehlgeschlagener Veröffentlichungen (#289), das Referenzdatum von Live-Renditen (#290) und die Zuordnung von Live-Dateien zum Tagesstand (#291).
+- #204 – Die App liest die Unternehmensliste aus der Kerndatei und hält Analysedateien nach ihrem Inhaltsnamen im Sitzungscache. Ohne Vergleichsauswahl zeichnet sie das gespeicherte Thema.
+- #204 – Snapshot-Schema 2 enthält den Szenariostand für lokale DCF-Entwürfe. Gespeicherte Bewertungsergebnisse aus Schema 1 bleiben lesbar.
