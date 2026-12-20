@@ -142,7 +142,7 @@ def test_daily_persists_bundles_and_verified_companies(settings, sources):
 
 
 def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkeypatch):
-    """The full command registers companies first and carries through a partial phase."""
+    """The full command registers companies and computes results after the partial fetch."""
     def analysis(db, started, **kwargs):
         """Check the inputs passed to the analysis step during a full run."""
         assert started == NOW
@@ -150,16 +150,21 @@ def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkey
         assert store.get_company(db, "SYN1.DE").equity_form == "share"
         assert store.get_company(db, "SYN2.DE").scale == 1
         assert kwargs["pause"] == 1
+        results.assert_not_called()
         return False
 
     phase = Mock(side_effect=analysis)
     monkeypatch.setattr(daily, "refresh_analysis_data", phase)
+    results = Mock(wraps=daily.refresh_analysis_results)
+    monkeypatch.setattr(daily, "refresh_analysis_results", results)
     assert main(["daily"]) == 0
     phase.assert_called_once()
+    results.assert_called_once()
     with closing(store.open_store(settings.db_path)) as db:
         run, = _runs(db)
         assert run.status == "partial" and run.error == "Analysedaten sind unvollständig."
         assert store.get_snapshot(db, DAY, "depot", DashboardBundle) is not None
+        assert store.get_result(db, "analysis", "SYN1.DE", "theme:19:default", str) is not None
 
 
 @pytest.mark.parametrize("failure", ["depot", "watchlist", "sqlite"])

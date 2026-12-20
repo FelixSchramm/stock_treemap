@@ -34,7 +34,7 @@ from .data import fetch
 from .demo import demo_bundle
 from .selection import DEFAULT_COMPANIES, Catalog, combine_companies, demo_catalog
 from .signal_card_data import SignalCardData
-from .summary import headline, key_figures, note_sentence
+from .summary import compute_key_figures, headline, note_sentence
 from .technical_card import compute_signal_card
 
 AREAS = (TECHNIK_AREA, FUNDAMENTAL_AREA, SENTIMENT_AREA)
@@ -333,11 +333,11 @@ def _render_key_figures(bundle):
     :param bundle: analysis bundle
     :return: None
     """
-    try:
-        figures = key_figures(bundle)
-    except DATA_ERRORS:
-        st.caption("Kennzahlen: n. v. – Kursdaten reichen nicht für die Kopfzeile.")
+    header = compute_key_figures(bundle)
+    if header.reason is not None:
+        st.caption(header.reason)
         return
+    figures = header.figures
     for column, figure in zip(st.columns(len(figures)), figures):
         column.metric(
             figure.label,

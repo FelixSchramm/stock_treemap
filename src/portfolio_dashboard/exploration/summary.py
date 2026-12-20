@@ -5,7 +5,6 @@ the KPI tiles apply exactly the same currency, listing and data checks as the
 corresponding topic charts; a failed check shows "n. v." with its reason.
 """
 
-from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from zoneinfo import ZoneInfo
@@ -36,24 +35,12 @@ from portfolio_dashboard.watchlist_sheet import EXCHANGES
 from .calculations import dividend_yield
 from .charts import DATA_ERRORS, GENERIC_FAILURE, TITLES, AnalysisUnavailable, build
 from .data import currency_code, dates
+from .key_figures_data import NA, KeyFigure, KeyFiguresData
 
-NA = "n. v."
 # Statement series have at most a few dozen points; daily prices have hundreds.
 PERIODIC_MAX_POINTS = 40
 # Main series would show only one side (insider purchases without sales).
 NOTE_ONLY = {TITLES[17]}
-
-
-@dataclass
-class KeyFigure:
-    """One KPI tile: preformatted texts plus an optional sparkline."""
-
-    label: str
-    value: str = NA
-    delta: str | None = None
-    chart: list[float] | None = None
-    chart_type: str = "line"
-    help: str = ""
 
 
 def number(value, places=1, sign=False):
@@ -438,6 +425,14 @@ def key_figures(bundle, *, sessions=None, now: datetime | None = None):
         ),
         _dividend(bundle),
     ]
+
+
+def compute_key_figures(bundle) -> KeyFiguresData:
+    """Prepare the analysis header, including the caption for missing prices."""
+    try:
+        return KeyFiguresData(tuple(key_figures(bundle)))
+    except DATA_ERRORS:
+        return KeyFiguresData((), "Kennzahlen: n. v. – Kursdaten reichen nicht für die Kopfzeile.")
 
 
 def _dividend(bundle):

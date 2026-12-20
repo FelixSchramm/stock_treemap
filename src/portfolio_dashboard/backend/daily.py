@@ -30,6 +30,7 @@ from portfolio_dashboard.watchlist_refresh import build_local_watchlist_coordina
 
 from . import store
 from .analysis_data import refresh_analysis_data
+from .analysis_results import refresh_analysis_results
 from .lock import backend_lock
 from .settings import BackendSettings
 
@@ -194,6 +195,9 @@ def run_daily(
                     only=only, limit=limit, **kwargs,
                 ):
                     reasons.append("Analysedaten sind unvollständig.")
+            if step in (None, "analysis-results"):
+                failure = "Die Analyseergebnisse konnten nicht gespeichert werden."
+                refresh_analysis_results(db, day, only=only, limit=limit)
             result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
                              error=" ".join(reasons) or None)
             with db:
