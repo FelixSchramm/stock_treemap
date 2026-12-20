@@ -11,7 +11,8 @@ Alle Kennzahlen entstehen in reinen Python-Modulen ohne Oberfläche und ohne Sys
 
 **Datenbasis.**
 
-- Positionen, Stückzahlen und Einstände liest `parse_sheet_rows` aus dem Google Sheet ([sheet_parser.py](sheet_parser.py#parse_sheet_rows)). Der Demo-Modus ersetzt sie durch erfundene Werte.
+- Alle angezeigten Werte werden vom [Pi-Backend](../../docs/PI_BACKEND.md) vorab berechnet, als Snapshot nach Cloudflare R2 veröffentlicht und zum jeweils angezeigten Datenstand dargestellt. Die App selbst ruft weder das Sheet noch Kursanbieter ab (Ausnahme ohne Netzabruf: ungespeicherte Entwürfe im DCF-Editor und die Überlagerung frei gewählter Vergleichsfirmen aus gespeicherten Vergleichsdaten).
+- Positionen, Stückzahlen und Einstände liest `parse_sheet_rows` im Backend aus dem Google Sheet ([sheet_parser.py](sheet_parser.py#parse_sheet_rows)). Der Demo-Modus ersetzt sie durch den mitgelieferten synthetischen Snapshot.
 - Kurse und Tageshistorien liefert Yahoo über `yfinance` im `YFinanceProvider` ([market_data.py](market_data.py#YFinanceProvider)). Der `QuoteCache` hält sie zwischen den Abrufen ([quote_cache.py](quote_cache.py#QuoteCache)).
 - Ein Tagespunkt `HistoryPoint` enthält nur Sitzungsdatum, Schlusskurs und Split-Faktor ([market_data.py](market_data.py#HistoryPoint)). Die Kurse sind splitbereinigt, aber nicht um Dividenden bereinigt ([market_data.py](market_data.py#AdjustmentBasis)). Hoch, Tief und Volumen gehen in keine Depot-Kennzahl ein.
 - Reguläre Handelstage je Börse beschreibt ein `SessionCalendar` aus der Bibliothek `exchange_calendars` ([price_periods.py](price_periods.py#SessionCalendar)). Feiertage zählen so nicht als fehlende Daten.

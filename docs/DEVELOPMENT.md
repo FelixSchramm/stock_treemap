@@ -58,6 +58,22 @@ uv run --locked streamlit run app.py --server.address 127.0.0.1
 
 Ein privates Snapshot-Verzeichnis gehört außerhalb des Repositorys. Für Hosting gilt der Produktivmodus mit Login.
 
+#### Backend lokal gegen ein Verzeichnis ausführen
+
+Um einen lokalen Snapshot mit dem Backend zu erzeugen und zu prüfen, werden `export --dir` und `verify --dir` genutzt (ausführlich in [PI_BACKEND.md](PI_BACKEND.md)):
+
+```bash
+export DEPOT_DB_PATH='<Pfad zur lokalen master.sqlite>'
+uv run --locked python -m portfolio_dashboard.backend export --dir '<Snapshot-Verzeichnis>'
+uv run --locked python -m portfolio_dashboard.backend verify --dir '<Snapshot-Verzeichnis>'
+```
+
+Der eingecheckte synthetische Demo-Snapshot unter `src/portfolio_dashboard/demo_snapshot/` wird ohne Zugangsdaten oder Netzwerk neu erzeugt mit:
+
+```bash
+uv run --locked python -m portfolio_dashboard.backend export --demo src/portfolio_dashboard/demo_snapshot
+```
+
 ### Produktivmodus mit Login
 
 `PORTFOLIO_MODE=production` zeigt Depot, Watchlist und Märkte aus dem privaten R2-Bucket. Die App liest das serverseitige Secret `[r2]` nach bestandener Besitzerprüfung und prüft den Zugriff vor jedem erneuten Rendern. Die Listing-Registry liegt im Snapshot. Die Vorlage steht in [`secrets.example.toml`](../.streamlit/secrets.example.toml), die Einrichtung in [Community Cloud](COMMUNITY_CLOUD.md).

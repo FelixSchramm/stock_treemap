@@ -1,6 +1,6 @@
 # Pi-Backend
 
-Der Besitzer führt den Tageslauf mit dem leseberechtigten Google-Servicekonto aus.
+Betriebshandbuch zum [Depot-Dashboard](../README.md). Der Besitzer führt den Tageslauf mit dem leseberechtigten Google-Servicekonto aus.
 Der Prozess liest das Depot-Journal und bei eingerichtetem Bereich die Watchlist.
 Danach aktualisiert er die Analysedaten der registrierten Unternehmen, bereitet
 die Marktübersicht vor, veröffentlicht den Snapshot und sichert die Hauptdatenbank.
