@@ -27,7 +27,7 @@ from portfolio_dashboard.valuations import value_portfolio
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.watchlist_sheet import EXCHANGES, WatchlistRowStatus
 
-from . import store
+from . import alerts, store
 from .analysis_store import company_key
 from .codec import encode
 from .export import LAST_RUNS_LIMIT, SNAPSHOT_SCHEMA, _write_atomic, _write_object
@@ -416,6 +416,8 @@ def _run(
     result = replace(run, finished_at=clock(), status=status, error=error)
     with db:
         store.upsert_run(db, result)
+    if result.status == "failed":
+        alerts.notify_run_failed(db, result.kind, result.finished_at)
     return result
 
 

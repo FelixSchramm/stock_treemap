@@ -30,7 +30,7 @@ from portfolio_dashboard.sheets_session import (
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle, WatchlistOrigin
 from portfolio_dashboard.watchlist_refresh import build_local_watchlist_coordinator
 
-from . import store
+from . import alerts, store
 from .analysis_data import refresh_analysis_data
 from .analysis_results import refresh_analysis_results
 from .analysis_store import company_key
@@ -268,4 +268,5 @@ def run_steps(
         result = replace(run, finished_at=clock(), status="failed", error=failure)
         with db:
             store.upsert_run(db, result)
+        alerts.notify_run_failed(db, result.kind, result.finished_at)
         return result

@@ -6,12 +6,15 @@ import os
 import signal
 import sqlite3
 import sys
+from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from portfolio_dashboard.config import ConfigurationError
 
+from . import alerts, store
 from .daily import run_daily
 from .export import export_demo, export_from_path
 from .live import LiveTimeout, run_live
@@ -81,7 +84,24 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("publish", help="Snapshot veröffentlichen und Hauptdatenbank sichern")
     commands.add_parser("live", help="Kurse während der Handelszeiten aktualisieren")
     commands.add_parser("poll", help="Aktualisierungsaufträge verarbeiten")
+    alert = commands.add_parser("alert", help="Betriebswarnung über Telegram senden")
+    alert.add_argument("kind", choices=("update-failed",), help="Art der Warnung")
     args = parser.parse_args(argv)
+
+    if args.command == "alert":
+        try:
+            raw_db = os.environ.get("DEPOT_DB_PATH", "").strip()
+            db_path = Path(raw_db).expanduser().resolve() if raw_db and not raw_db.startswith("<") and raw_db != "CHANGE_ME" else None
+            when = datetime.now(UTC)
+            if db_path is not None and db_path.is_file():
+                with closing(store.open_store(db_path)) as db:
+                    alerts.notify_update_failed(db, when)
+            else:
+                alerts.notify_update_failed(None, when)
+            return 0
+        except (OSError, sqlite3.Error, ValueError):
+            print("Warnung konnte nicht gesendet werden.", file=sys.stderr)
+            return 1
 
     if args.command == "live":
         return _live_command()

@@ -1,0 +1,13 @@
+[Unit]
+Description=Depot-Backend Tageslauf
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/depot-backend.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+WorkingDirectory=%h/.local/share/depot-backend/current
+ExecStartPre=-/usr/bin/systemctl --user start depot-update.service
+ExecStart=/usr/bin/env uv run --frozen python -m portfolio_dashboard.backend daily

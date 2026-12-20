@@ -27,7 +27,7 @@ from portfolio_dashboard.scenarios import (
     ScenarioRepository,
 )
 
-from . import store
+from . import alerts, store
 from .daily import new_run, run_steps
 from .export import _write_atomic
 from .lock import backend_lock
@@ -669,7 +669,8 @@ def _dispatch(db, files: _Files, pending: dict, clock: Callable[[], datetime]) -
 
 
 def check_stale_data(db, day: date) -> None:
-    """Provide the daily hook for the stale-data check implemented in #202."""
+    """Alert once via Telegram when no successful daily run followed the last trading day."""
+    alerts.check_stale_data(db, day)
 
 
 def _check_once(db, now: datetime) -> None:
