@@ -27,6 +27,7 @@ from portfolio_dashboard import (
     index_members,
     market_overview,
 )
+from portfolio_dashboard.backend.markets import VenueSessions
 from portfolio_dashboard.design import DARK, DOWN, UP, dashboard_css, style_figure
 from portfolio_dashboard.economic_calendar import BERLIN, EconomicEvent
 from portfolio_dashboard.index_members import FixedIndexReader
@@ -39,7 +40,9 @@ from portfolio_dashboard.indices import (
 )
 from portfolio_dashboard.market_overview import (
     ASSETS_GROUP,
+    Breadth,
     MarketQuote,
+    VenueClock,
     breadth,
     market_clock,
 )
@@ -279,8 +282,41 @@ def _period_curve(quote: MarketQuote, period: str) -> list[float] | None:
     return [float(close) for _, close in market_overview.period_curve(quote, period)] or None
 
 
-def _render_clock(now: datetime) -> None:
-    clocks = market_clock(now, cached_calendars(now.date()))
+def venue_clocks(sessions: tuple[VenueSessions, ...], now: datetime) -> tuple[VenueClock, ...]:
+    """Derive ``VenueClock`` states directly from stored snapshot ``VenueSessions``."""
+    result = []
+    for venue in sessions:
+        local = now.astimezone(ZoneInfo(venue.timezone))
+        day = local.date()
+        if day not in venue.days:
+            status = "unbekannt"
+        else:
+            session = venue.days[day]
+            if session is None:
+                status = "geschlossen"
+            elif (
+                session.break_start is not None
+                and session.break_end is not None
+                and session.break_start <= local < session.break_end
+            ):
+                status = "Mittagspause"
+            elif session.opens <= local < session.closes:
+                status = "offen"
+            else:
+                status = "geschlossen"
+        result.append(VenueClock(venue.label, local, status))
+    return tuple(result)
+
+
+def _render_clock(now: datetime, *, sessions: tuple[VenueSessions, ...] | None = None) -> None:
+    """Render the market clocks from stored sessions or the public page calendar."""
+    clocks = (
+        venue_clocks(sessions, now)
+        if sessions is not None
+        else market_clock(now, cached_calendars(now.date()))
+    )
+    if not clocks:
+        return
     for column, clock in zip(st.columns(len(clocks)), clocks, strict=True):
         color = _STATUS_COLORS.get(clock.status, DARK["ink_muted"])
         column.markdown(
@@ -324,10 +360,10 @@ def _event_html(event: EconomicEvent, now: datetime, *, released: bool = False) 
             f'<span class="meta">{escape(" · ".join(meta))}</span></div>')
 
 
-def _render_events(now: datetime) -> None:
+def _render_events(now: datetime, *, events_loader: Callable | None = None) -> None:
     """Next releases for the USA and Europe below the market clock."""
     try:
-        events, yahoo_ok = cached_events(now.date())
+        events, yahoo_ok = (events_loader or cached_events)(now.date())
     except Exception:
         st.info(EVENTS_NOT_AVAILABLE)
         return
@@ -349,14 +385,15 @@ def _render_events(now: datetime) -> None:
              "etwa vier Wochen im Voraus, ohne Prognosen."]
     if not yahoo_ok:
         notes.append("Yahoo-Termine und Vorwerte sind zurzeit nicht verfügbar; es fehlen Termine außerhalb der Liste.")
-    ends = economic_calendar.list_ends(economic_calendar.load_fixed_events(), now)
-    if ends is not None:
-        notes.append(f"Terminliste nur bis {ends:%d.%m.%Y}.")
+    if events_loader is None:
+        ends = economic_calendar.list_ends(economic_calendar.load_fixed_events(), now)
+        if ends is not None:
+            notes.append(f"Terminliste nur bis {ends:%d.%m.%Y}.")
     st.caption(" ".join(notes))
 
 
-def _render_breadth(quotes: tuple[MarketQuote, ...], period: str, group: str) -> None:
-    result = breadth(quotes, period)
+def _render_breadth(result: Breadth, period: str, group: str) -> None:
+    """Display market breadth counts and the strongest and weakest values."""
     first, second, third = st.columns(3)
     first.metric("Im Plus", f"{result.up} von {result.total}",
                  help=f"{group}, {period}: Werte mit positiver Entwicklung; NA zählt nicht.")
@@ -441,7 +478,7 @@ def _close_index() -> None:
     st.query_params.pop(INDEX_PARAM, None)
 
 
-def render_index_level(name: str, period: str) -> None:
+def render_index_level(name: str, period: str, *, load: Callable | None = None) -> None:
     """Index level, its own change and a one-year curve; same cache as the start page.
 
     Public market data only (``market_overview.WORLD_INDICES``); an index without a
@@ -449,9 +486,10 @@ def render_index_level(name: str, period: str) -> None:
 
     :param name: world-index name.
     :param period: ``Heute``, ``Woche``, ``Monat`` or ``Jahr``; the change shown.
+    :param load: Optional quote loader replacing ``cached_quotes``.
     """
     try:
-        _, quotes = cached_quotes("Weltindizes")
+        _, quotes = (load or cached_quotes)("Weltindizes")
     except Exception:
         return
     quote = next((q for q in quotes if q.item.name == name), None)
@@ -469,7 +507,13 @@ def render_index_level(name: str, period: str) -> None:
     )
 
 
-def _render_index(name: str, now: datetime) -> None:
+def _render_index(
+    name: str,
+    now: datetime,
+    *,
+    load: Callable | None = None,
+    index_loader: Callable[[str], IndexBundle | None] | None = None,
+) -> None:
     """Companies of one world index: breadcrumb, back button, picker, level, KPIs, treemap, table."""
     back, path = st.columns((1, 3), vertical_alignment="center")
     back.button("← Zurück zur Übersicht", key="start.back", on_click=_close_index)
@@ -483,8 +527,15 @@ def _render_index(name: str, now: datetime) -> None:
         period = st.segmented_control("Zeitraum", PERIODS, default="Heute", key=PERIOD_KEY) or "Heute"
     try:
         with st.spinner(f"{name}: Unternehmen, Kurse und Marktkapitalisierungen werden geladen …"):
-            bundle = cached_index(name, now)
+            bundle = (
+                index_loader(name)
+                if index_loader is not None
+                else cached_index(name, now)
+            )
     except Exception:
+        st.info(NOT_AVAILABLE_TEXT)
+        return
+    if bundle is None:
         st.info(NOT_AVAILABLE_TEXT)
         return
     st.subheader(f"{name} · {period}", anchor=False)
@@ -497,7 +548,7 @@ def _render_index(name: str, now: datetime) -> None:
                "Kurse und Marktkapitalisierung: Yahoo Finance · "
                f"Stand: {bundle.fetched_at:%d.%m.%Y, %H:%M} UTC; während der Handelszeit bis zu "
                "15 Minuten, sonst bis zur nächsten Sitzung zwischengespeichert.")
-    render_index_level(name, period)
+    render_index_level(name, period, load=load)
     index_detail.render_bundle(bundle, period)
 
 
@@ -515,17 +566,25 @@ def render(login_button: Callable[[], None], *, load: Callable | None = None,
     render_markets(load=load, clock=clock)
 
 
-def render_markets(*, load: Callable | None = None, clock: Callable[[], datetime] | None = None) -> None:
+def render_markets(
+    *,
+    load: Callable | None = None,
+    clock: Callable[[], datetime] | None = None,
+    events_loader: Callable | None = None,
+    index_loader: Callable[[str], IndexBundle | None] | None = None,
+    breadth_loader: Callable[[str, str], Breadth | None] | None = None,
+    sessions: tuple[VenueSessions, ...] | None = None,
+) -> None:
     """Market clock, breadth, treemap, curves and tiles: start page and «Märkte» area."""
     load = load or cached_quotes
     now = (clock or (lambda: datetime.now(UTC)))()
     st.markdown(START_CSS, unsafe_allow_html=True)
-    _render_clock(now)
+    _render_clock(now, sessions=sessions)
     selected = st.query_params.get(INDEX_PARAM)
     if selected in index_members.members():
-        _render_index(selected, now)
+        _render_index(selected, now, load=load, index_loader=index_loader)
         return
-    _render_events(now)
+    _render_events(now, events_loader=events_loader)
 
     controls = st.columns((3, 2))
     with controls[0]:
@@ -544,7 +603,9 @@ def render_markets(*, load: Callable | None = None, clock: Callable[[], datetime
     if not quotes:
         st.info(NOT_AVAILABLE_TEXT)
         return
-    _render_breadth(quotes, period, group)
+    summary = breadth_loader(group, period) if breadth_loader is not None else breadth(quotes, period)
+    if summary is not None:
+        _render_breadth(summary, period, group)
     st.plotly_chart(build_market_figure(quotes, period), width="stretch", key=TREEMAP_KEY,
                     config={"displayModeBar": False}, on_select=_open_index, selection_mode="points")
     st.caption("Grün: Gewinn · Rot: Verlust · Grau: NA · gleiche Kachelgrößen, keine Gewichtung. "

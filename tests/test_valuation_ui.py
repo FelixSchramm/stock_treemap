@@ -14,7 +14,6 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import portfolio_dashboard.fundamentals_loader as fundamentals_loader
-import portfolio_dashboard.local_source as local_source
 import portfolio_dashboard.valuation_view as view
 from portfolio_dashboard.demo import demo_snapshot
 from portfolio_dashboard.exploration.view import (
@@ -26,8 +25,6 @@ from portfolio_dashboard.exploration.view import (
 from portfolio_dashboard.fundamentals_demo import DEMO_VALUED_ID
 from portfolio_dashboard.fundamentals_loader import FundamentalsBundle
 from portfolio_dashboard.private_store import PrivateStorageError
-from portfolio_dashboard.quote_cache import QuoteCache
-from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
 from portfolio_dashboard.ui import AREA_KEY, AREA_RADIO_KEY, COURSE_PERIOD_KEY
 from portfolio_dashboard.valuation_demo import demo_valuation_source
 from portfolio_dashboard.valuation_overview import (
@@ -98,17 +95,35 @@ class FakeFundamentals:
 
 
 @pytest.fixture
-def local(monkeypatch):
+def local(monkeypatch, tmp_path):
+    from contextlib import closing
+
+    from portfolio_dashboard.backend import export, store
+    from portfolio_dashboard.refresh import DashboardBundle
+    from portfolio_dashboard.returns import portfolio_returns
+    from portfolio_dashboard.valuations import value_portfolio
+
     clean_environment(monkeypatch)
-    for key, value in LOCAL.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setattr(
-        local_source,
-        "build_local_coordinator",
-        lambda config: PortfolioRefreshCoordinator(
-            lambda attempted_at: demo_snapshot(), QuoteCache(ForbiddenProvider())
-        ),
+    snap = demo_snapshot()
+    val = value_portfolio(snap, ())
+    bundle = DashboardBundle(
+        available=True,
+        snapshot=snap,
+        valuation=val,
+        returns=portfolio_returns(val),
+        course_performances={},
+        period_reasons={},
+        last_attempt_at=snap.attempted_at,
     )
+    snap_dir = tmp_path / "snapshot"
+    with closing(store.open_store(":memory:")) as db:
+        with db:
+            store.upsert_run(db, store.Run("test", "daily", snap.attempted_at, snap.attempted_at, "ok", "0.1.0"))
+            store.upsert_result(db, store.Result("depot", "", "bundle", snap.attempted_at.date(), bundle))
+            store.upsert_result(db, store.Result("depot", "", "listings", snap.attempted_at.date(), ()))
+        export.export_snapshot(db, snap_dir)
+    monkeypatch.setenv("PORTFOLIO_MODE", "local")
+    monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(snap_dir))
     original = st.get_option
     monkeypatch.setattr(
         st,

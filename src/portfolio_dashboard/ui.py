@@ -34,6 +34,11 @@ from portfolio_dashboard.refresh import (
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
 from portfolio_dashboard.sheets_adapter import SheetsConfigurationError
 from portfolio_dashboard.sheets_session import SheetsCredentialError
+from portfolio_dashboard.snapshot_source import (
+    SnapshotCoordinator,
+    SnapshotError,
+    SnapshotMarketsLoader,
+)
 from portfolio_dashboard.technicals import Sma200Status, TechnicalSignals
 from portfolio_dashboard.treemap import (
     ALL_FILTER,
@@ -105,6 +110,7 @@ FILTER_CATEGORY_KEY = "dashboard.filter_category"
 SORT_FIELD_KEY = "dashboard.sort_field"
 REFRESH_BUTTON_KEY = "dashboard.refresh"
 BUNDLE_STATE_KEY = "dashboard.bundle"
+SNAPSHOT_VERSION_KEY = "_dashboard.snapshot_version"
 
 # Top-level Ansicht. "Kursentwicklung" and "Meine Entwicklung" stay derived from the
 # Zeitraum inside the Depot; the Watchlist is a second area with its own state.
@@ -919,7 +925,11 @@ def render_watchlist(
 
     if refresh_clicked or WATCHLIST_BUNDLE_KEY not in st.session_state:
         with st.spinner(WATCHLIST_SPINNER_TEXT):
-            st.session_state[WATCHLIST_BUNDLE_KEY] = loader.load(refresh=refresh_clicked)
+            try:
+                st.session_state[WATCHLIST_BUNDLE_KEY] = loader.load(refresh=refresh_clicked)
+            except SnapshotError as exc:
+                st.error(str(exc))
+                return
     bundle: WatchlistBundle = st.session_state[WATCHLIST_BUNDLE_KEY]
 
     st.caption(
@@ -1094,6 +1104,7 @@ def render_dashboard(
     period_reasons: Callable[[str, str], Sequence[str | None]] | None = None,
     demo: bool = True,
     watchlist: Callable[[], WatchlistLoader | None] | None = None,
+    markets: Callable[[], SnapshotMarketsLoader] | None = None,
     overview: OverviewSource | None = None,
     technical_signals: Sequence[TechnicalSignals] | None = None,
     sec_user_agent: str | None = None,
@@ -1119,6 +1130,7 @@ def render_dashboard(
     :param demo: False when ``coordinator`` delivers the owner's own data.
     :param watchlist: Builds the Watchlist loader once per session and day; ``None`` or
         a factory returning ``None`` shows the "PORTFOLIO_WATCHLIST_RANGE" notice.
+    :param markets: Optional factory returning a snapshot Märkte loader.
     :param overview: Wiring of the «Innerer Wert» area (registry, scenario reader,
         clock). Without it, Fundamental offers only the analysis sub-areas.
     :param technical_signals: Technical signals aligned with ``valuation.groups`` when no
@@ -1134,8 +1146,22 @@ def render_dashboard(
     with header_cols[1]:
         refresh_clicked = st.button("Aktualisieren", key=REFRESH_BUTTON_KEY)
 
+    if isinstance(coordinator, SnapshotCoordinator):
+        snapshot_banner = coordinator.status(refresh=refresh_clicked)
+        if not snapshot_banner.available:
+            st.error(snapshot_banner.message)
+            return
+        if snapshot_banner.stale or snapshot_banner.failed_run is not None:
+            st.warning(snapshot_banner.message)
+        else:
+            st.caption(snapshot_banner.message)
+        if st.session_state.get(SNAPSHOT_VERSION_KEY) != snapshot_banner.version:
+            st.session_state[SNAPSHOT_VERSION_KEY] = snapshot_banner.version
+            st.session_state.pop(BUNDLE_STATE_KEY, None)
+            st.session_state.pop(WATCHLIST_BUNDLE_KEY, None)
+
     areas = (*AREAS, *exploration_view.AREAS)
-    if not demo:  # live public market data; the demo stays fully synthetic
+    if not demo:
         areas = (*areas, start_view.AREA)
     areas = (*areas, handbook_view.AREA)
     current = st.session_state.get(AREA_KEY)
@@ -1173,7 +1199,22 @@ def render_dashboard(
     if selected == start_view.AREA:
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
         st.divider()
-        start_view.render_markets()
+        if markets is not None:
+            try:
+                markets_loader = markets()
+                sessions = markets_loader.sessions()
+            except SnapshotError as exc:
+                st.error(str(exc))
+                return
+            start_view.render_markets(
+                load=markets_loader.load_quotes,
+                events_loader=markets_loader.load_events,
+                index_loader=markets_loader.load_index,
+                breadth_loader=markets_loader.load_breadth,
+                sessions=sessions,
+            )
+        else:
+            start_view.render_markets()
         return
     if selected in exploration_view.AREAS:
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
@@ -1208,7 +1249,11 @@ def render_dashboard(
     if coordinator is not None:
         if refresh_clicked or BUNDLE_STATE_KEY not in st.session_state:
             with st.spinner("Bestands- und Kursdaten werden aktualisiert …"):
-                active_bundle = coordinator.load(refresh=refresh_clicked)
+                try:
+                    active_bundle = coordinator.load(refresh=refresh_clicked)
+                except SnapshotError as exc:
+                    st.error(str(exc))
+                    return
                 st.session_state[BUNDLE_STATE_KEY] = active_bundle
         else:
             active_bundle = st.session_state[BUNDLE_STATE_KEY]
@@ -1225,7 +1270,9 @@ def render_dashboard(
     else:
         st.caption(f"Eigenes Depot · {len(snapshot.positions)} Positionen")
     timestamp = snapshot.attempted_at.strftime("%d.%m.%Y, %H:%M %Z")
-    if active_bundle is not None:
+    if demo:
+        st.caption(f"Datenstand (synthetisch): {timestamp}")
+    elif active_bundle is not None:
         st.caption(f"Datenstand: {active_bundle.age_label()}")
     else:
         st.caption(f"Datenstand (synthetisch): {timestamp}")
@@ -1242,6 +1289,8 @@ def render_dashboard(
             return
         if active_bundle.using_cached_stand and active_bundle.status_message:
             st.warning(active_bundle.status_message)
+        elif demo and refresh_clicked:
+            st.caption(f"Synthetischer Demo-Stand geprüft ({timestamp}).")
         elif refresh_clicked and active_bundle.status_message:
             st.caption(active_bundle.status_message)
     elif snapshot.status is SnapshotStatus.FAILED:

@@ -10,21 +10,20 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import portfolio_dashboard.local_source as local_source
+import portfolio_dashboard.snapshot_source as snapshot_source
+from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.config import (
     ConfigurationError,
     LoginConfig,
     Mode,
     load_config,
 )
-from portfolio_dashboard.demo import demo_snapshot
-from portfolio_dashboard.quote_cache import QuoteCache
-from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
     PRICE_COLUMNS,
     TRANSACTION_COLUMNS,
 )
-from portfolio_dashboard.sheets_session import SheetsCredentialError
+from portfolio_dashboard.snapshot_source import SNAPSHOT_UNAVAILABLE_MESSAGE
 
 APP_PATH = Path(__file__).parents[1] / "app.py"
 LOCAL = {
@@ -119,21 +118,24 @@ def test_local_coordinator_values_the_sheet_with_verified_remaining_cost(monkeyp
 
 
 @pytest.fixture
-def local_app(monkeypatch):
+def local_app(monkeypatch, tmp_path):
+    snap = tmp_path / "snapshot"
+    import shutil
+
+    shutil.copytree(DEMO_SNAPSHOT_DIR, snap)
     for name in tuple(os.environ):
         if name.startswith("PORTFOLIO_"):
             monkeypatch.delenv(name)
-    for key, value in LOCAL.items():
-        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("PORTFOLIO_MODE", "local")
+    monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(snap))
     calls = []
+    real_shared = snapshot_source.shared_dir_source
 
-    def fake_coordinator(config):
-        calls.append(config.mode)
-        return PortfolioRefreshCoordinator(
-            lambda attempted_at: demo_snapshot(), QuoteCache(ForbiddenProvider(()))
-        )
+    def track_source(directory):
+        calls.append(str(Path(directory).resolve()))
+        return real_shared(directory)
 
-    monkeypatch.setattr(local_source, "build_local_coordinator", fake_coordinator)
+    monkeypatch.setattr(snapshot_source, "shared_dir_source", track_source)
     original_get_option = st.get_option
 
     def make_app(address):
@@ -144,16 +146,16 @@ def local_app(monkeypatch):
                 address if key == "server.address" else original_get_option(key)
             ),
         )
-        return AppTest.from_file(str(APP_PATH))
+        return AppTest.from_file(str(APP_PATH), default_timeout=30)
 
-    return make_app, calls
+    return make_app, calls, snap
 
 
 @pytest.mark.parametrize("address", [None, "", "0.0.0.0", "192.0.2.10"])
 def test_local_mode_refuses_non_loopback_address_before_reading_the_sheet(
     local_app, address
 ):
-    make_app, calls = local_app
+    make_app, calls, _ = local_app
     app = make_app(address).run()
     assert not app.exception
     assert "127.0.0.1" in app.error[0].value
@@ -163,10 +165,10 @@ def test_local_mode_refuses_non_loopback_address_before_reading_the_sheet(
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "localhost", "::1"])
 def test_local_mode_renders_own_data_without_demo_notices(local_app, address):
-    make_app, calls = local_app
+    make_app, calls, snap = local_app
     app = make_app(address).run()
     assert not app.exception
-    assert calls == [Mode.LOCAL]
+    assert calls == [str(snap.resolve())]
     assert app.title[0].value == "Depot-Dashboard"
     assert not any("synthetische" in info.value for info in app.info)
     assert any(caption.value.startswith("Eigenes Depot") for caption in app.caption)
@@ -174,7 +176,7 @@ def test_local_mode_renders_own_data_without_demo_notices(local_app, address):
 
 
 def test_local_mode_never_reads_hosted_secrets(local_app, monkeypatch):
-    make_app, calls = local_app
+    make_app, calls, snap = local_app
 
     class Forbidden:
         def __getattr__(self, name):
@@ -186,58 +188,48 @@ def test_local_mode_never_reads_hosted_secrets(local_app, monkeypatch):
     monkeypatch.setattr(st, "secrets", Forbidden())
     app = make_app("127.0.0.1").run()
     assert not app.exception
-    assert calls == [Mode.LOCAL]
+    assert calls == [str(snap.resolve())]
     assert app.dataframe
 
 
 def test_local_mode_requests_no_index_tab_of_the_sheet(local_app, monkeypatch):
-    from datetime import UTC, datetime
-    from urllib.parse import unquote
-
     from portfolio_dashboard import start_view, ui
 
-    make_app, _ = local_app
-    session = SyntheticSession()
-    monkeypatch.setattr(
-        local_source, "build_local_coordinator",
-        lambda config: local_source._coordinator(config, session),
-    )
-    monkeypatch.setattr(local_source, "YFinanceProvider", ForbiddenProvider)
-    monkeypatch.setattr(start_view, "cached_quotes", lambda group: (datetime(2033, 5, 18, tzinfo=UTC), ()))
+    make_app, _, _ = local_app
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Snapshot mode must not fetch Yahoo or Sheets")
+
+    monkeypatch.setattr(local_source, "build_local_coordinator", forbidden)
+    monkeypatch.setattr(start_view, "cached_quotes", forbidden)
+    monkeypatch.setattr(start_view, "cached_index", forbidden)
+    monkeypatch.setattr(start_view, "cached_events", forbidden)
     app = make_app("127.0.0.1").run()
     assert not app.exception and app.dataframe
-    # The removed area loaded its Sheet tabs only when opened; a remembered value now
-    # lands on Märkte, which reads no Sheet at all.
+    # A remembered Indizes area lands on Märkte served purely from the snapshot.
     app.session_state[ui.AREA_KEY] = "Indizes"
     app.run()
     assert not app.exception and not app.error
     assert app.radio(key=ui.AREA_RADIO_KEY).value == "Märkte"
-    # Only the three depot tables are read; no tab of the former Indizes area.
-    assert len(session.calls) == 1
-    requested = unquote(session.calls[0])
-    for name in ("DAX", "MDAX", "Euro Stoxx 50", "STOXX Europe 600", "S&P 500", "Nasdaq 100",
-                 "Dow Jones", "Hang Seng", "Nikkei 225"):
-        assert name not in requested
+    assert any(m.label == "Im Plus" for m in app.metric)
 
 
 def test_local_mode_builds_the_coordinator_once_per_session(local_app):
-    make_app, calls = local_app
+    make_app, calls, snap = local_app
     app = make_app("127.0.0.1").run()
     app.run()
     assert not app.exception
-    assert calls == [Mode.LOCAL]
+    assert calls == [str(snap.resolve())]
 
 
 def test_local_mode_shows_only_the_safe_credential_message(local_app, monkeypatch):
-    make_app, _ = local_app
+    make_app, _, _ = local_app
 
-    def failing(config):
-        raise SheetsCredentialError(
-            "Service-Account-Schlüssel fehlt oder ist ungültig."
-        )
+    def failing(directory):
+        raise snapshot_source.SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
 
-    monkeypatch.setattr(local_source, "build_local_coordinator", failing)
+    monkeypatch.setattr(snapshot_source, "shared_dir_source", failing)
     app = make_app("127.0.0.1").run()
     assert not app.exception
-    assert app.error[0].value == "Service-Account-Schlüssel fehlt oder ist ungültig."
+    assert app.error[0].value == SNAPSHOT_UNAVAILABLE_MESSAGE
     assert not app.title

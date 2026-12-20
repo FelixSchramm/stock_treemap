@@ -24,7 +24,6 @@ import streamlit as st
 from test_price_comparison import AS_OF, EUR, PENCE, POLICY, SHARE_ID, USD, model
 from test_valuation_overview import by_name, evaluate, watchlist_items
 from test_valuation_ui import (
-    LOCAL,
     clean_environment,
     expander_labels,
     new_app,
@@ -32,7 +31,6 @@ from test_valuation_ui import (
 )
 
 import portfolio_dashboard.fundamentals_loader as fundamentals_loader
-import portfolio_dashboard.local_source as local_source
 import portfolio_dashboard.valuation_view as view
 from portfolio_dashboard.dcf import ScenarioCalculation
 from portfolio_dashboard.demo import DEMO_TIMESTAMP, demo_watchlist_entries
@@ -55,19 +53,16 @@ from portfolio_dashboard.market_data import (
 from portfolio_dashboard.models import (
     Instrument,
     InstrumentType,
-    PortfolioSnapshot,
     Provenance,
     ProviderMapping,
     QuoteUnit,
-    SnapshotStatus,
     Valuation,
     ValuationSource,
     ValueStatus,
 )
 from portfolio_dashboard.price_comparison import compare_to_price
 from portfolio_dashboard.price_periods import SessionCalendar
-from portfolio_dashboard.quote_cache import QuoteCache
-from portfolio_dashboard.refresh import DashboardBundle, PortfolioRefreshCoordinator
+from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.scenarios import SavedScenario
 from portfolio_dashboard.technicals import (
@@ -659,10 +654,12 @@ def test_ac4_ui_renders_2x2_matrix_above_overview_and_follows_filters(monkeypatc
     assert "Sicherheitsabschlag erreicht · über SMA200 (0)" in wl_markdown
 
 
-def test_ac2_local_mode_wires_depot_bundle_technical_signals_into_matrix(monkeypatch):
+def test_ac2_local_mode_wires_depot_bundle_technical_signals_into_matrix(monkeypatch, tmp_path):
+    from contextlib import closing
+
+    from portfolio_dashboard.backend import export, store
+
     clean_environment(monkeypatch)
-    for key, value in LOCAL.items():
-        monkeypatch.setenv(key, value)
 
     valuation = demo_overview_valuation()
     signals = demo_overview_signals()
@@ -686,22 +683,16 @@ def test_ac2_local_mode_wires_depot_bundle_technical_signals_into_matrix(monkeyp
         technical_signals=signals,
     )
 
-    class StubCoordinator(PortfolioRefreshCoordinator):
-        def __init__(self) -> None:
-            super().__init__(
-                lambda attempted_at: PortfolioSnapshot(
-                    attempted_at, SnapshotStatus.COMPLETE
-                ),
-                QuoteCache(object()),
-                listings=registry,
-            )
+    snap_dir = tmp_path / "snapshot"
+    with closing(store.open_store(":memory:")) as db:
+        with db:
+            store.upsert_run(db, store.Run("test", "daily", DEMO_TIMESTAMP, DEMO_TIMESTAMP, "ok", "0.1.0"))
+            store.upsert_result(db, store.Result("depot", "", "bundle", DEMO_TIMESTAMP.date(), bundle))
+            store.upsert_result(db, store.Result("depot", "", "listings", DEMO_TIMESTAMP.date(), registry))
+        export.export_snapshot(db, snap_dir)
 
-        def load(self, *, refresh: bool = False) -> DashboardBundle:
-            return bundle
-
-    monkeypatch.setattr(
-        local_source, "build_local_coordinator", lambda config: StubCoordinator()
-    )
+    monkeypatch.setenv("PORTFOLIO_MODE", "local")
+    monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(snap_dir))
     monkeypatch.setattr(
         fundamentals_loader,
         "build_local_fundamentals_loader",

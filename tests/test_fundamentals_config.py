@@ -265,36 +265,13 @@ APP_PATH = Path(__file__).parents[1] / "app.py"
 
 @pytest.fixture
 def local_app(monkeypatch, tmp_path):
-    import portfolio_dashboard.local_source as local_source
-    from portfolio_dashboard.demo import demo_snapshot
-    from portfolio_dashboard.quote_cache import QuoteCache
-    from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
+    from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 
     for name in tuple(os.environ):
         if name.startswith("PORTFOLIO_"):
             monkeypatch.delenv(name)
-    env = {
-        "PORTFOLIO_MODE": "local",
-        "PORTFOLIO_SHEET_ID": "synthetic-source-id",
-        "PORTFOLIO_SHEET_RANGE": "'Synthetic tab'!A1:M10",
-        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/nonexistent/key.json",
-    }
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-
-    class Silent:
-        def quote(self, *args, **kwargs):
-            raise AssertionError("no quote expected")
-
-        history = fx = quote
-
-    monkeypatch.setattr(
-        local_source,
-        "build_local_coordinator",
-        lambda config: PortfolioRefreshCoordinator(
-            lambda attempted_at: demo_snapshot(), QuoteCache(Silent())
-        ),
-    )
+    monkeypatch.setenv("PORTFOLIO_MODE", "local")
+    monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(DEMO_SNAPSHOT_DIR))
     original = st.get_option
     monkeypatch.setattr(
         st,
