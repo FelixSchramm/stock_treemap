@@ -20,7 +20,6 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import pytest
-import streamlit as st
 from test_price_comparison import AS_OF, EUR, PENCE, POLICY, SHARE_ID, USD, model
 from test_valuation_overview import by_name, evaluate, watchlist_items
 from test_valuation_ui import (
@@ -30,7 +29,6 @@ from test_valuation_ui import (
     opened,
 )
 
-import portfolio_dashboard.fundamentals_loader as fundamentals_loader
 import portfolio_dashboard.valuation_view as view
 from portfolio_dashboard.dcf import ScenarioCalculation
 from portfolio_dashboard.demo import DEMO_TIMESTAMP, demo_watchlist_entries
@@ -40,8 +38,6 @@ from portfolio_dashboard.fundamentals_demo import (
     DEMO_MATRIX_REACHED_ABOVE_ID,
     DEMO_VALUED_ID,
     demo_fundamentals_loader,
-    demo_registry,
-    demo_scenario_document,
 )
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
 from portfolio_dashboard.intrinsic_models import Scenario
@@ -62,8 +58,6 @@ from portfolio_dashboard.models import (
 )
 from portfolio_dashboard.price_comparison import compare_to_price
 from portfolio_dashboard.price_periods import SessionCalendar
-from portfolio_dashboard.refresh import DashboardBundle
-from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.scenarios import SavedScenario
 from portfolio_dashboard.technicals import (
     Sma200Result,
@@ -71,8 +65,6 @@ from portfolio_dashboard.technicals import (
     daily_sma200,
 )
 from portfolio_dashboard.valuation_demo import (
-    demo_overview_signals,
-    demo_overview_valuation,
     demo_valuation_source,
 )
 from portfolio_dashboard.valuation_overview import (
@@ -654,70 +646,21 @@ def test_ac4_ui_renders_2x2_matrix_above_overview_and_follows_filters(monkeypatc
     assert "Sicherheitsabschlag erreicht · über SMA200 (0)" in wl_markdown
 
 
-def test_ac2_local_mode_wires_depot_bundle_technical_signals_into_matrix(monkeypatch, tmp_path):
-    """Display the technical signals stored with the local depot bundle."""
-    from contextlib import closing
-
-    from portfolio_dashboard.backend import export, store
+def test_ac2_local_mode_displays_stored_valuation_matrix(monkeypatch, tmp_path):
+    """Show the stored matrix from the directory snapshot with the Depot filter."""
+    from test_snapshot_source import _configure_local_dir, _copy_demo_snapshot
 
     clean_environment(monkeypatch)
+    directory = _copy_demo_snapshot(tmp_path)
+    _configure_local_dir(monkeypatch, directory)
 
-    valuation = demo_overview_valuation()
-    signals = demo_overview_signals()
-    registry = demo_registry()
-    loader = demo_fundamentals_loader()
+    def forbidden(*args, **kwargs):
+        """Detect recalculation of the published matrix from the Depot bundle."""
+        raise AssertionError("The directory snapshot already contains the matrix")
 
-    def scenario_reader(identity):
-        entry = loader.load([identity.listing.instrument]).entry(
-            identity.listing.instrument
-        )
-        return None if entry.report_set is None else demo_scenario_document(entry.report_set)
-
-    bundle = DashboardBundle(
-        available=True,
-        snapshot=valuation.snapshot,
-        valuation=valuation,
-        returns=portfolio_returns(valuation),
-        course_performances={},
-        period_reasons={},
-        last_attempt_at=DEMO_TIMESTAMP,
-        technical_signals=signals,
-    )
-
-    snap_dir = tmp_path / "snapshot"
-    with closing(store.open_store(":memory:")) as db:
-        with db:
-            store.upsert_run(db, store.Run("test", "daily", DEMO_TIMESTAMP, DEMO_TIMESTAMP, "ok", "0.1.0"))
-            store.upsert_result(db, store.Result("depot", "", "bundle", DEMO_TIMESTAMP.date(), bundle))
-            store.upsert_result(db, store.Result("depot", "", "listings", DEMO_TIMESTAMP.date(), registry))
-        export.export_snapshot(db, snap_dir)
-
-    monkeypatch.setenv("PORTFOLIO_MODE", "local")
-    monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(snap_dir))
-    monkeypatch.setattr(
-        fundamentals_loader,
-        "build_local_fundamentals_loader",
-        lambda config: loader,
-    )
-    monkeypatch.setattr(
-        view,
-        "private_source",
-        lambda listings: view.OverviewSource(
-            listings, scenario_reader, lambda: DEMO_TIMESTAMP
-        ),
-    )
-    original = st.get_option
-    monkeypatch.setattr(
-        st,
-        "get_option",
-        lambda key: "127.0.0.1" if key == "server.address" else original(key),
-    )
-
+    monkeypatch.setattr(view, "build_valuation_trend_matrix", forbidden)
     app = opened(new_app().run())
-    # Before explicit load: fundamentals not loaded -> all 4 stocks unassigned.
-    assert "Nicht zugeordnete Titel (4)" in expander_labels(app)
-    # After explicit load: Depot bundle's technical_signals feed all 4 cells!
-    app.button(key=view.LOAD_BUTTON_KEY).click().run()
+    app.radio(key=view.SCOPE_KEY).set_value(SCOPE_PORTFOLIO).run()
     assert not app.exception and not app.error
     assert "Nicht zugeordnete Titel (0)" in expander_labels(app)
     text = "\n".join(m.value for m in app.markdown)
@@ -725,12 +668,11 @@ def test_ac2_local_mode_wires_depot_bundle_technical_signals_into_matrix(monkeyp
     assert "Sicherheitsabschlag erreicht · auf/unter SMA200 (1)" in text
     assert "Sicherheitsabschlag nicht erreicht · über SMA200 (1)" in text
     assert "Sicherheitsabschlag nicht erreicht · auf/unter SMA200 (1)" in text
-    # Verify IDs exported for demo remain distinct and verified.
-    assert len(
-        {
-            DEMO_VALUED_ID,
-            DEMO_MATRIX_REACHED_ABOVE_ID,
-            DEMO_MATRIX_EQUAL_ID,
-            DEMO_MATRIX_NOT_REACHED_BELOW_ID,
-        }
-    ) == 4
+    coordinator = app.session_state["own.coordinator"]
+    matrix = coordinator.valuation_overview().matrix
+    assert {entry.row.key for cell in matrix.cells for entry in cell.entries} == {
+        DEMO_VALUED_ID,
+        DEMO_MATRIX_REACHED_ABOVE_ID,
+        DEMO_MATRIX_EQUAL_ID,
+        DEMO_MATRIX_NOT_REACHED_BELOW_ID,
+    }

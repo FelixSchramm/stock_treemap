@@ -1,6 +1,7 @@
 """Synthetic end-to-end coverage of every chart and the app navigation."""
 
 import ast
+import base64
 import hashlib
 import json
 import re
@@ -10,11 +11,13 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import pytest
 import theme_figures
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import handbook_view
+from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.design import COLORS, DOWN, UP
 from portfolio_dashboard.exploration import comparison
 from portfolio_dashboard.exploration.calculations import (
@@ -46,13 +49,7 @@ from portfolio_dashboard.exploration.comparison import (
 from portfolio_dashboard.exploration.data import prices
 from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
-from portfolio_dashboard.exploration.signal_card_data import SignalCardData
 from portfolio_dashboard.exploration.summary import headline
-from portfolio_dashboard.exploration.technical_card import (
-    bundle_signals,
-    card_fields,
-    compute_signal_card,
-)
 from portfolio_dashboard.exploration.theme_data import (
     CHART_KINDS,
     OVERLAYS,
@@ -70,6 +67,12 @@ from portfolio_dashboard.exploration.view import (
     MONTHS_KEY,
     RETURN_KEY,
     TECHNIK_AREA,
+    _stored_theme,
+)
+from portfolio_dashboard.snapshot_source import (
+    SNAPSHOT_UNAVAILABLE_MESSAGE,
+    SnapshotCoordinator,
+    SnapshotSource,
 )
 from portfolio_dashboard.technicals import rsi, technical_signals
 from portfolio_dashboard.treemap import format_price, format_rsi
@@ -79,6 +82,19 @@ from portfolio_dashboard.ui import AREA_KEY, AREA_RADIO_KEY
 @pytest.fixture
 def bundle():
     return demo_bundle()
+
+
+def _replace_demo_theme(monkeypatch, topic, theme, variant="default"):
+    """Replace one stored theme while keeping the other demo data intact."""
+    read = SnapshotCoordinator.analysis_results
+
+    def patched(self, key):
+        """Return the changed theme only for the main demo company."""
+        results = read(self, key)
+        name = f"theme:{topic}:{variant}"
+        return {**results, name: theme.to_json()} if key == "MSFT" else results
+
+    monkeypatch.setattr(SnapshotCoordinator, "analysis_results", patched)
 
 
 @pytest.mark.parametrize("number", sorted(TITLES))
@@ -444,27 +460,33 @@ def test_groups_cover_every_topic_exactly_once():
     assert 19 in TAB_GROUPS["Sentiment"]["Optionen"]
 
 
-def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
+@pytest.mark.parametrize("company", DEFAULT_COMPANIES, ids=lambda c: c.symbol)
+def test_ui_all_topics_offline_and_return_to_depot(monkeypatch, company):
+    """AC1: render all available themes and stored reasons through the directory source."""
     monkeypatch.setenv("PORTFOLIO_MODE", "demo")
 
-    def forbidden():
-        raise AssertionError("Demo attempted a provider fetch")
+    def forbidden(*args, **kwargs):
+        """Fail if the dashboard calls any legacy analysis logic."""
+        raise AssertionError("Demo attempted to compute or fetch analysis data")
 
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.snapshot_source.shared_demo_source",
+                        lambda: SnapshotSource.from_dir(DEMO_SNAPSHOT_DIR))
+    for name in ("fetch", "demo_bundle", "build", "compute_key_figures", "compute_signal_card"):
+        monkeypatch.setattr(f"portfolio_dashboard.exploration.view.{name}", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.view.render_comparison", forbidden)
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "app.py"), default_timeout=30
     ).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.selectbox(key=COMPANY_KEY).set_value(repr(company.key)).run()
+    app.multiselect(key=COMPARE_KEY).set_value([]).run()
     assert not app.exception
-    assert app.header[0].value == "Microsoft"
-    assert [m.label for m in app.metric] == [
-        "Kurs in USD · 1 Jahr",
-        "Abstand zum Hoch",
-        "KGV",
-        "FCF-Marge",
-        "ROIC",
-        "Dividendenrendite",
-    ]
+    assert app.header[0].value == company.name
+    coordinator = app.session_state["demo.coordinator"]
+    figures, signal = coordinator.analysis_header(company.symbol)
+    assert [(m.label, m.value) for m in app.metric] == [(f.label, f.value) for f in figures.figures]
+    assert all(f"**{field.value}**" in [m.value for m in app.markdown] for field in signal.fields)
+    variants = coordinator.analysis_results(company.symbol)
     assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == SIGNAL_AREA
     for tab, groups in TAB_GROUPS.items():
         app.radio(key=AREA_RADIO_KEY).set_value(tab).run()
@@ -485,21 +507,20 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
             for topic in topics:
                 assert f"**{TITLES[topic]}**" in titles, (group, topic)
             details = [e for e in app.expander if e.label == "Details"]
-            expected = len(topics) - (28 in topics)
+            themes = [ThemeData.from_json(variants[
+                f"theme:{topic}:{THEME_CONTROLS[topic].variant('EUR', True, 12)}"
+            ]) for topic in topics]
+            expected = sum(theme.status == "ok" for theme in themes)
             assert len(details) == expected, group
-            assert len(app.get("plotly_chart")) >= expected - (SEC_EVENTS_TOPIC in topics), group
+            assert len(app.get("plotly_chart")) >= sum(
+                any(panel.kind != "table" for panel in theme.panels) for theme in themes
+            ), group
             assert [e.label for e in app.expander][-3:] == [
                 "Glossar – Kennzahlen",
                 "Glossar – Diagramme",
                 "Glossar – Datenquellen",
             ]
-            if 28 in topics:
-                assert len(app.warning) == 1, group
-                assert "nicht angebunden" in app.warning[0].value
-            else:
-                assert not app.warning, group
-    app.segmented_control(key=MONTHS_KEY).set_value(60).run()
-    assert not app.exception
+            assert [w.value for w in app.warning] == [t.reason for t in themes if t.status != "ok"]
     app.radio(key=AREA_RADIO_KEY).set_value("Depot").run()
     assert not app.exception
     assert app.dataframe[0].value["Instrument"].tolist() == [
@@ -537,6 +558,109 @@ def test_filing_events_demo_renders_table_link_csv_and_xetra_coverage(monkeypatc
     assert not app.exception
     assert [warning.value for warning in app.warning] == ["Noch nicht angebunden (edgar_us_only)."]
     assert not app.dataframe
+
+
+def test_snapshot_controls_reuse_company_files_and_overlay_common_days(monkeypatch):
+    """AC2/AC3: each chosen file is read once and the plotted lines align at 100."""
+    from collections import Counter
+
+    reads = Counter()
+
+    class CountingSource(SnapshotSource):
+        """Record every object lookup before the source's byte cache."""
+
+        def read_object(self, entry, *, live=False):
+            """Record the request and serve the synthetic directory object."""
+            reads[entry["object"]] += 1
+            return super().read_object(entry, live=live)
+
+    source = CountingSource.from_dir(DEMO_SNAPSHOT_DIR)
+    monkeypatch.setattr("portfolio_dashboard.snapshot_source.shared_demo_source", lambda: source)
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    assert sum(count for name, count in reads.items() if name.startswith("analysis/")) == 1
+    app.multiselect(key=COMPARE_KEY).set_value([repr(c.key) for c in DEFAULT_COMPANIES[1:3]]).run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Rendite & Risiko").run()
+
+    def comparison_plot():
+        """Read the three visible series from the rendered comparison plot."""
+        assert not app.exception and not app.warning
+        chart = next(chart for chart in app.get("plotly_chart") if chart.proto.id.endswith("exploration.5.0"))
+        traces = go.Figure(json.loads(chart.proto.spec)).data
+        assert len(traces) == 3
+        assert len({trace.x[0] for trace in traces}) == 1
+        for trace in traces:
+            values = np.frombuffer(base64.b64decode(trace.y["bdata"]), dtype=trace.y["dtype"])
+            assert values[0] == 100
+        frame = next(df.value for df in app.dataframe if list(df.value.columns) == [t.name for t in traces])
+        np.testing.assert_allclose(frame.iloc[0], 100)
+        return frame
+
+    annual_eur = comparison_plot()
+    app.segmented_control(key=CURRENCY_KEY).set_value("USD").run()
+    annual_usd = comparison_plot()
+    assert not annual_eur.equals(annual_usd)
+    app.segmented_control(key=MONTHS_KEY).set_value(36).run()
+    assert len(comparison_plot()) > len(annual_usd)
+    app.segmented_control(key=RETURN_KEY).set_value("Kursrendite").run()
+    comparison_plot()
+    manifest = source.read_manifest()
+    assert {name: count for name, count in reads.items() if name.startswith("analysis/")} == {
+        manifest.files[f"analysis/{company.symbol}"]["object"]: 1 for company in DEFAULT_COMPANIES[:3]
+    }
+
+
+def test_missing_comparison_file_keeps_the_main_company_available(monkeypatch):
+    """Explain a missing peer and still draw the selected company's stored theme."""
+    read_results = SnapshotCoordinator.analysis_results
+    peer = DEFAULT_COMPANIES[1]
+    monkeypatch.setattr(SnapshotCoordinator, "analysis_results",
+                        lambda self, key: {} if key == peer.symbol else read_results(self, key))
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.multiselect(key=COMPARE_KEY).set_value([repr(peer.key)]).run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Rendite & Risiko").run()
+    assert not app.exception
+    assert any(f"Vergleichsdaten für {peer.name} fehlen" in w.value for w in app.warning)
+    app.multiselect(key=COMPARE_KEY).set_value([]).run()
+    assert not app.exception and not app.warning
+    assert any(chart.proto.id.endswith("exploration.5.0") for chart in app.get("plotly_chart"))
+
+
+def test_missing_stored_theme_has_an_explicit_reason():
+    """An incomplete analysis file can omit just one theme variant."""
+    with pytest.raises(AnalysisUnavailable, match="Thema fehlt im Snapshot"):
+        _stored_theme(5, {}, [], "EUR", True, 12)
+
+
+@pytest.mark.parametrize("state", ["empty-registry", "missing-header", "invalid-signal-card"])
+def test_analysis_header_handles_incomplete_core_results(monkeypatch, tmp_path, state):
+    """Report missing core data or an invalid card through the analysis entry point."""
+    from test_snapshot_source import _copy_demo_snapshot, _rewrite_core
+
+    updates = {
+        "empty-registry": "DELETE FROM companies",
+        "missing-header": "DELETE FROM results WHERE scope = 'analysis'",
+        "invalid-signal-card": "UPDATE results SET payload = '\"invalid card\"' WHERE name = 'signal_card'",
+    }
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(directory, lambda conn: conn.execute(updates[state]))
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    monkeypatch.setattr("portfolio_dashboard.snapshot_source.shared_demo_source",
+                        lambda: SnapshotSource.from_dir(directory))
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    assert not app.exception and not app.metric
+    if state == "empty-registry":
+        assert not app.selectbox
+        assert "Keine Unternehmen im Snapshot verfügbar." in [item.value for item in app.info]
+    elif state == "missing-header":
+        assert "n. v. – Kennzahlen fehlen im Snapshot." in [item.value for item in app.caption]
+        assert "n. v. – Technische Signale fehlen im Snapshot." in [item.value for item in app.warning]
+    else:
+        assert [item.value for item in app.warning] == [SNAPSHOT_UNAVAILABLE_MESSAGE]
 
 
 @pytest.mark.parametrize(
@@ -593,12 +717,8 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     def forbidden(*_):
         raise AssertionError("Demo attempted a provider fetch")
 
-    def stored_card(bundle):
-        """Supply the card to the renderer from JSON, as the snapshot reader will."""
-        return SignalCardData.from_json(compute_signal_card(bundle).to_json())
-
     monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.compute_signal_card", stored_card)
+    monkeypatch.setattr("portfolio_dashboard.exploration.view.compute_signal_card", forbidden)
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     assert not app.exception and not app.warning
@@ -606,7 +726,8 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     assert not app.get("plotly_chart")
     texts = [m.value for m in app.markdown]
     assert "**Technische Signale**" in texts
-    fields = card_fields(bundle_signals(demo_bundle(DEFAULT_COMPANIES[0])))
+    _, card = app.session_state["demo.coordinator"].analysis_header("MSFT")
+    fields = card.fields
     assert len(fields) == 13
     for field in fields:
         assert field.label in texts and f"**{field.value}**" in texts
@@ -679,25 +800,34 @@ def test_tabs_share_controls_and_remember_their_sub_area(monkeypatch):
     assert app.selectbox(key=COMPANY_KEY).value == company
 
 
-@pytest.mark.parametrize("missing_bundle", [False, True], ids=["unavailable-company", "missing-bundle"])
-def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, missing_bundle):
+@pytest.mark.parametrize("missing_object", [False, True], ids=["missing-entry", "missing-object"])
+def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, tmp_path, missing_object):
     """A missing analysis must not discard the tab's last sub-area."""
-    from portfolio_dashboard.exploration.selection import demo_catalog
+    from test_snapshot_source import (
+        _copy_demo_snapshot,
+        _load_manifest,
+        _write_manifest,
+    )
 
+    directory = _copy_demo_snapshot(tmp_path)
+    manifest = _load_manifest(directory)
+    if missing_object:
+        (directory / manifest["files"]["analysis/ORCL"]["object"]).unlink()
+    else:
+        manifest["files"].pop("analysis/ORCL")
+        _write_manifest(directory, manifest)
     monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    monkeypatch.setattr("portfolio_dashboard.snapshot_source.shared_demo_source",
+                        lambda: SnapshotSource.from_dir(directory))
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
     app.multiselect(key=COMPARE_KEY).set_value([]).run()
     app.segmented_control(key=GROUP_KEYS[FUNDAMENTAL_AREA]).set_value("Bewertung").run()
     app.segmented_control(key=MONTHS_KEY).set_value(36).run()
     company = app.selectbox(key=COMPANY_KEY).value
-    if missing_bundle:
-        monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", lambda *_: {})
-        app.selectbox(key=COMPANY_KEY).select_index(1).run()
-    else:
-        unavailable = next(c for c in demo_catalog().companies if c.reason)
-        app.selectbox(key=COMPANY_KEY).set_value(repr(unavailable.key)).run()
+    app.selectbox(key=COMPANY_KEY).set_value(repr(DEFAULT_COMPANIES[1].key)).run()
     assert not app.exception
+    assert any("Analysedaten noch nicht berechnet · Letzter Lauf: 23.10.2026, 12:00 UTC" in i.value for i in app.info)
     assert [control.key for control in app.segmented_control] == [GROUP_KEYS[FUNDAMENTAL_AREA]]
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     app.selectbox(key=COMPANY_KEY).set_value(company).run()
@@ -1125,7 +1255,7 @@ def test_technik_momentum_shows_n_v_for_rs_only_when_the_benchmark_is_missing(mo
         del stripped["prices"]["SPY"]
         return stripped
 
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", without_spy)
+    _replace_demo_theme(monkeypatch, 33, compute_theme(33, without_spy(), "EUR", True, 12), "EUR:total:12")
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Momentum").run()
@@ -1293,7 +1423,7 @@ def test_technik_volume_keeps_other_cards_and_handbook_hints_when_profile_is_una
         history.loc[history.index[-252:-176], "Volume"] = 0
         return synthetic
 
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", missing_volume)
+    _replace_demo_theme(monkeypatch, 38, compute_theme(38, missing_volume()))
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Volumen").run()

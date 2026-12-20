@@ -1146,8 +1146,10 @@ def render_dashboard(
     with header_cols[1]:
         refresh_clicked = st.button("Aktualisieren", key=REFRESH_BUTTON_KEY)
 
-    if isinstance(coordinator, SnapshotCoordinator):
-        snapshot_banner = coordinator.status(refresh=refresh_clicked, pin=True)
+    snapshot_coordinator = coordinator if isinstance(coordinator, SnapshotCoordinator) else None
+    has_valuation = snapshot_coordinator is not None or overview is not None
+    if snapshot_coordinator is not None:
+        snapshot_banner = snapshot_coordinator.status(refresh=refresh_clicked, pin=True)
         if not snapshot_banner.available:
             st.error(snapshot_banner.message)
             return
@@ -1172,7 +1174,7 @@ def render_dashboard(
         st.session_state[AREA_KEY] = exploration_view.TECHNIK_AREA
     elif requested == VALUATION_AREA:
         st.session_state[AREA_KEY] = fundamental
-        if overview is not None:
+        if has_valuation:
             st.session_state[fundamental_group] = VALUATION_AREA
     elif requested == INDICES_AREA:
         # Märkte shows the same indices; the demo has no Märkte and opens the Depot.
@@ -1181,7 +1183,7 @@ def render_dashboard(
         st.session_state[AREA_KEY] = requested
     selected = render_area_control(areas)
     showing_valuation = (
-        selected == fundamental and overview is not None
+        selected == fundamental and has_valuation
         and st.session_state.get(fundamental_group) == VALUATION_AREA
     )
     if not showing_valuation:
@@ -1228,7 +1230,9 @@ def render_dashboard(
             return load_catalog(coordinator, loader, previous)
 
         render_valuation = None
-        if selected == fundamental and overview is not None:
+        if selected == fundamental and snapshot_coordinator is not None:
+            render_valuation = partial(valuation_view.render_snapshot_overview, snapshot_coordinator, demo=demo)
+        elif selected == fundamental and overview is not None:
             render_valuation = partial(
                 render_valuation_area, overview, coordinator=coordinator, watchlist=watchlist,
                 refresh_clicked=refresh_clicked, demo=demo,
@@ -1236,7 +1240,7 @@ def render_dashboard(
         exploration_view.render(
             tab=selected, demo=demo, refresh_clicked=refresh_clicked,
             load_companies=read_companies, valuation=render_valuation,
-            sec_user_agent=sec_user_agent,
+            sec_user_agent=sec_user_agent, snapshot=snapshot_coordinator,
         )
         return
     if selected == WATCHLIST_AREA:

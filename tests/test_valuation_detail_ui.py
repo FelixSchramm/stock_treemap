@@ -1,14 +1,14 @@
 """Detail view «Innerer Wert» (#80): AppTests with invented data, offline.
 
-The demo entry point runs through ``app.py``; its scenario store is the real
-``ScenarioRepository`` on a temporary database, so editing, saving, versions and
-conflicts behave as in real operation. IP sockets are blocked.
+The app reads the demo snapshot. Legacy persistence tests exercise the
+retained renderer with a temporary scenario repository. IP sockets are blocked.
 """
 
 from dataclasses import replace
 from decimal import Decimal
 
 import pytest
+from streamlit.testing.v1 import AppTest
 from test_valuation_ui import clean_environment, names, opened
 
 import portfolio_dashboard.valuation_detail as vd
@@ -38,8 +38,33 @@ def stored(app, instrument_id=DEMO_VALUED_ID):
     return app.session_state[DEMO_REPOSITORY_KEY].get(identity(instrument_id))
 
 
+def _legacy_demo():
+    """Exercise the legacy scenario write path independently of app.py."""
+    import streamlit as st
+
+    from portfolio_dashboard.demo import (
+        DemoWatchlist,
+        demo_course_performances,
+        demo_snapshot,
+        demo_valuation,
+    )
+    from portfolio_dashboard.fundamentals_demo import demo_fundamentals_loader
+    from portfolio_dashboard.fundamentals_loader import LOADER_STATE_KEY
+    from portfolio_dashboard.ui import render_dashboard
+    from portfolio_dashboard.valuation_demo import demo_valuation_source
+
+    if LOADER_STATE_KEY not in st.session_state:
+        st.session_state[LOADER_STATE_KEY] = demo_fundamentals_loader()
+    snapshot = demo_snapshot()
+    render_dashboard(
+        snapshot, None, demo_valuation(snapshot), lambda view, period: demo_course_performances(period),
+        watchlist=DemoWatchlist, overview=demo_valuation_source(),
+    )
+
+
 def open_detail(app=None, label="Demo-Aktie A"):
-    app = app or opened()
+    if app is None:
+        app = opened(AppTest.from_function(_legacy_demo, default_timeout=30).run())
     select = app.selectbox(key=view.DETAIL_SELECT_KEY)
     index = next(i for i, o in enumerate(select.options) if o.startswith(label))
     select.select_index(index)
@@ -97,7 +122,7 @@ def test_detail_opens_from_the_overview_and_consumes_the_requested_key(demo):
 
 def test_open_detail_keeps_draft_across_sub_area_and_tab_changes(demo):
     """Navigating through analysis and Depot retains the open security and its draft."""
-    app = open_detail()
+    app = open_detail(opened())
     app.text_input(key=WACC).set_value("9").run()
     group_key = "exploration.group.fundamental"
     app.segmented_control(key=group_key).set_value("Geschäft").run()
@@ -110,7 +135,7 @@ def test_open_detail_keeps_draft_across_sub_area_and_tab_changes(demo):
 
 
 def test_back_returns_to_the_overview_and_drops_unsaved_input(demo):
-    app = open_detail()
+    app = open_detail(opened())
     app.text_input(key=WACC).set_value("9").run()
     assert WACC in app.session_state
     app.button(key=dv.BACK_KEY).click().run()
@@ -122,7 +147,7 @@ def test_back_returns_to_the_overview_and_drops_unsaved_input(demo):
 
 
 def test_demo_detail_says_that_everything_is_invented(demo):
-    app = open_detail()
+    app = open_detail(opened())
     assert "erfunden (synthetisch)" in text(app)
     assert "kein Kauf- oder Verkaufssignal" in text(app)
     assert "Konfidenzintervall" in text(app)
@@ -132,7 +157,7 @@ def test_demo_detail_says_that_everything_is_invented(demo):
 
 
 def test_history_sources_and_future_assumptions_are_separate_sections(demo):
-    app = open_detail()
+    app = open_detail(opened())
     history = base_table(app, "EBIT")
     assert list(history.columns) == [
         "GJ bis 31.12.2022",
@@ -158,7 +183,7 @@ def test_history_sources_and_future_assumptions_are_separate_sections(demo):
 
 
 def test_calculation_path_matches_the_documented_reference(demo):
-    app = open_detail()
+    app = open_detail(opened())
     assert metrics(app) == {
         "Wert je Aktie (Basis)": "135,15 EUR",
         "Zielpreis": "108,12 EUR",
@@ -183,7 +208,7 @@ def test_calculation_path_matches_the_documented_reference(demo):
 
 
 def test_other_scenarios_calculate_their_own_documented_values(demo):
-    app = open_detail()
+    app = open_detail(opened())
     for label, expected in (
         ("Vorsichtig", "106,98 EUR"),
         ("Optimistisch", "192,86 EUR"),
@@ -193,7 +218,7 @@ def test_other_scenarios_calculate_their_own_documented_values(demo):
 
 
 def test_terminal_dominance_and_model_limits_are_visible(demo):
-    app = open_detail()
+    app = open_detail(opened())
     app.radio(key=dv.SCENARIO_KEY).set_value("Optimistisch").run()
     assert metrics(app)["Terminalwertanteil"] == "80,58 %"
     assert any("Terminalwertdominanz" in w.value for w in app.warning)
@@ -204,7 +229,7 @@ def test_terminal_dominance_and_model_limits_are_visible(demo):
 
 
 def test_sensitivity_is_compact_and_explains_invalid_combinations(demo):
-    app = open_detail()
+    app = open_detail(opened())
     grid = base_table(app, "WACC 10,00 %")
     assert grid.shape == (5, 5)
     assert grid.loc["WACC 10,00 %", "g 2,00 %"] == "135,15 ●"
@@ -220,17 +245,65 @@ def test_sensitivity_is_compact_and_explains_invalid_combinations(demo):
 # --- editing: preview, save, versions ----------------------------------------------------
 
 
-def test_changing_an_assumption_updates_the_preview_but_stores_nothing(demo):
-    app = open_detail()
+def test_changing_an_assumption_updates_the_preview_but_stores_nothing(demo, monkeypatch):
+    """AC4: a valid changed draft is calculated without an object read or write."""
+    from portfolio_dashboard.snapshot_source import SnapshotSource
+
+    calculate = vd.preview_calculation
+    calls = []
+
+    def preview(document, draft):
+        """Detect recalculation of an unchanged stored scenario."""
+        calls.append(draft.wacc)
+        return calculate(document, draft)
+
+    monkeypatch.setattr(vd, "preview_calculation", preview)
+    app = open_detail(opened())
+    coordinator = app.session_state["demo.coordinator"]
+    before = coordinator.valuation_detail(DEMO_VALUED_ID)
+    assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
+    assert calls == []
+
+    def forbidden(*args, **kwargs):
+        """A draft edit must never load another object."""
+        raise AssertionError("Draft edit attempted a snapshot object read")
+
+    monkeypatch.setattr(SnapshotSource, "read_object", forbidden)
     app.text_input(key=WACC).set_value("9").run()
     assert not app.exception
     value = metrics(app)["Wert je Aktie (Basis)"]
     assert value != "135,15 EUR"
     assert "Nicht gespeicherte Änderungen" in text(app)
     assert "Vorschau (nicht gespeichert" in text(app)
-    assert stored(app).revision == 1  # nothing was written
+    assert calls == [Decimal("0.09")]
+    assert coordinator.valuation_detail(DEMO_VALUED_ID) == before
+    assert SAVE not in [b.key for b in app.button]
     grid = base_table(app, "WACC 9,00 %")
     assert grid.loc["WACC 9,00 %", "g 2,00 %"].startswith(value.split(" ")[0])
+
+
+def test_previous_schema_keeps_stored_detail_visible(tmp_path, monkeypatch):
+    """Render a schema-1 result whose editor document was never exported."""
+    from test_snapshot_source import (
+        _configure_local_dir,
+        _copy_demo_snapshot,
+        _rewrite_core,
+    )
+
+    clean_environment(monkeypatch)
+    directory = _copy_demo_snapshot(tmp_path)
+    _configure_local_dir(monkeypatch, directory)
+    _rewrite_core(directory, lambda conn: conn.execute(
+        "UPDATE results SET payload = json_remove(payload, '$.document', "
+        "'$.scenarios[0].target_price', '$.scenarios[1].target_price', '$.scenarios[2].target_price') "
+        "WHERE scope = 'valuation' AND key = ? AND name = 'detail'",
+        (DEMO_VALUED_ID,),
+    ), schema=1)
+    app = open_detail(opened())
+    assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
+    assert metrics(app)["Zielpreis"] == "108,12 EUR"
+    assert not app.text_input
+    assert any("Editor benötigt einen aktuellen Szenariostand" in item.value for item in app.info)
 
 
 def test_explicit_save_creates_a_new_revision_and_reopening_keeps_it(demo):
@@ -417,17 +490,17 @@ def test_the_scenario_choice_survives_a_save(demo):
 
 
 def test_invalid_draft_still_shows_the_stored_states_model_limits(demo):
-    app = open_detail()
+    app = open_detail(opened())
     app.radio(key=dv.SCENARIO_KEY).set_value("Optimistisch").run()
     assert any("Terminalwertdominanz" in c.value for c in app.markdown)
     app.text_input(key="valuation.edit.optimistic.wacc").set_value("abc").run()
-    assert not app.metric  # no preview for the invalid draft
+    assert metrics(app)["Wert je Aktie (Optimistisch)"] == "192,86 EUR"
     assert any("Terminalwertdominanz" in c.value for c in app.markdown)
 
 
 def test_sensitivity_steps_do_not_trigger_the_widget_default_warning(demo, caplog):
     caplog.set_level("WARNING")
-    app = open_detail()
+    app = open_detail(opened())
     app.selectbox(key=dv.SENS_WACC_KEY).select_index(2).run()
     assert not app.exception
     assert app.selectbox(key=dv.SENS_WACC_KEY).index == 2
@@ -435,7 +508,7 @@ def test_sensitivity_steps_do_not_trigger_the_widget_default_warning(demo, caplo
 
 
 def test_capex_helper_inserts_a_value_the_form_accepts(demo):
-    app = open_detail()
+    app = open_detail(opened())
     app.text_input(key="valuation.edit.base.y5.ebit").set_value("100")
     app.text_input(key="valuation.edit.base.y5.tax").set_value("20")
     app.text_input(key=GROWTH).set_value("2")
@@ -561,22 +634,21 @@ def test_provider_suggestions_are_hints_and_never_adopted(demo):
 
 
 def test_security_without_assumptions_starts_empty_and_never_invents_values(demo):
-    app = open_detail(label="Demo-Aktie US")
+    app = open_detail(opened(), label="Demo-Aktie US")
     shown = text(app)
-    assert "noch nichts gespeichert" in shown
     assert "noch keine Annahmen gespeichert" in shown
     assert not app.metric
     assert app.text_input(key=WACC).value == ""
     assert "Die Vorschau erscheint, sobald alle Pflichtangaben gültig sind" in shown
     # The open data points are named, not hidden.
-    assert "Offene Punkte der Datenbasis" in " ".join(e.label for e in app.expander)
+    assert "Offene Punkte und Hinweise zur Datenbasis" in " ".join(e.label for e in app.expander)
     opened_points = next(e for e in app.expander if e.label.startswith("Offene Punkte"))
     points = " ".join(m.value for m in opened_points.markdown)
     assert "Operativer Steuersatz" in points
     assert "EBIT-Definition noch nicht bestätigt" in " ".join(
         m.value for m in opened_points.markdown
     )
-    assert stored(app, "DEMO-FUNDAMENTALS-C") is None
+    assert not app.session_state["demo.coordinator"].valuation_detail("DEMO-FUNDAMENTALS-C").scenarios
 
 
 def test_first_save_for_a_new_security_creates_revision_one_with_a_gap_state(demo):
@@ -635,7 +707,7 @@ def _base_values():
 
 
 def test_unsupported_security_explains_why_there_is_no_editor(demo):
-    app = open_detail(label="Demo-Aktie NYSE")
+    app = open_detail(opened(), label="Demo-Aktie NYSE")
     assert any("keine verwertbaren Fundamentaldaten" in w.value for w in app.warning)
     assert not app.text_input
 
@@ -659,7 +731,7 @@ def test_private_texts_never_reach_logs_or_output(demo, caplog, capsys):
 
 
 def test_editor_uses_only_native_labelled_keyboard_widgets_with_units(demo):
-    app = open_detail()
+    app = open_detail(opened())
     assert not app.get("plotly_chart") and not app.get("html")
     labels = [w.label for w in app.text_input]
     assert "WACC (Kapitalkostensatz) (%)" in labels
@@ -699,7 +771,6 @@ def test_production_wiring_saves_through_the_protected_store_only_on_loopback(
     monkeypatch, tmp_path
 ):
     import streamlit as st
-    from test_valuation_ui import LOCAL
 
     from portfolio_dashboard.fundamentals_demo import (
         demo_fundamentals_loader,
@@ -708,7 +779,12 @@ def test_production_wiring_saves_through_the_protected_store_only_on_loopback(
     from portfolio_dashboard.private_store import PrivateStorageError
 
     clean_environment(monkeypatch)
-    for key, value in LOCAL.items():
+    for key, value in {
+        "PORTFOLIO_MODE": "local",
+        "PORTFOLIO_SHEET_ID": "synthetic-source-id",
+        "PORTFOLIO_SHEET_RANGE": "'Synthetic tab'!A1:M10",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/nonexistent/synthetic-credential.json",
+    }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setenv("PORTFOLIO_PRIVATE_DATA_DIR", str(tmp_path / "private"))
     address = {"value": "127.0.0.1"}

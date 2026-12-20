@@ -30,7 +30,6 @@ from portfolio_dashboard.config import LoginConfig
 APP_PATH = Path(__file__).parents[1] / "app.py"
 real_production_coordinator = local_source.build_production_coordinator
 real_production_watchlist = watchlist_refresh.build_production_watchlist_coordinator
-real_production_fundamentals = fundamentals_loader.build_production_fundamentals_loader
 real_build_r2_source = snapshot_source.build_r2_source
 R2_SECRET = {
     "endpoint": "https://r2.example.invalid",
@@ -155,8 +154,8 @@ def protected_app(monkeypatch):
         watchlist_refresh, "build_production_watchlist_coordinator", own_watchlist
     )
     def own_fundamentals(*args, **kwargs):
-        calls.append("build_production_fundamentals_loader")
-        return real_production_fundamentals(*args, **kwargs)
+        """Detect provider wiring in authorized and denied sessions."""
+        raise AssertionError("Production must read stored fundamentals")
 
     monkeypatch.setattr(
         fundamentals_loader, "build_production_fundamentals_loader", own_fundamentals
@@ -234,7 +233,6 @@ def test_owner_access_and_revocation_are_checked_on_each_run(protected_app, monk
     assert not app.exception
     assert calls == [
         "build_r2_source",
-        "build_production_fundamentals_loader",
         "render_dashboard",
     ]
     assert app.dataframe
@@ -257,7 +255,6 @@ def test_native_streamlit_user_mapping_reaches_the_same_owner_gate(protected_app
     assert not app.exception and app.dataframe
     assert calls == [
         "build_r2_source",
-        "build_production_fundamentals_loader",
         "render_dashboard",
     ]
 
@@ -280,7 +277,6 @@ def test_owner_session_builds_own_data_once_from_the_secret_sections(protected_a
     assert not app.exception and app.dataframe
     assert calls == [
         "build_r2_source",
-        "build_production_fundamentals_loader",
         "render_dashboard",
         "render_dashboard",
     ]
@@ -465,7 +461,6 @@ def test_production_watchlist_uses_the_service_account_secret_after_the_gate(pro
     app = make_app(owner_claims()).run()
     assert calls == [
         "build_r2_source",
-        "build_production_fundamentals_loader",
         "render_dashboard",
     ]
     app.radio(key=ui.AREA_RADIO_KEY).set_value("Watchlist").run()
@@ -476,37 +471,38 @@ def test_production_watchlist_uses_the_service_account_secret_after_the_gate(pro
 
 
 def test_exploration_catalog_is_owner_only_and_revocation_hides_cached_names(protected_app, monkeypatch):
-    from decimal import Decimal
-
     from portfolio_dashboard.exploration import view
-    from portfolio_dashboard.exploration.selection import Catalog, Company
-    from portfolio_dashboard.instruments import EquityForm
 
     make_app, calls = protected_app
-    catalog_reads = []
-    market_reads = []
-    company = Company("Synthetic Protected Company", "SYNTHETIC.DE", "GER", "EUR",
-                      ("Depot",), "depot:2", Decimal(1), EquityForm.SHARE)
-    def catalog(*args):
-        catalog_reads.append(True)
-        return Catalog(depot=(company,))
-    monkeypatch.setattr(ui, "load_catalog", catalog)
-    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: market_reads.append(True))
+    analysis_reads = []
+    read = snapshot_source.SnapshotCoordinator.analysis_results
+
+    def track(self, key):
+        """Record analysis reads made through the protected dashboard."""
+        analysis_reads.append(key)
+        return read(self, key)
+
+    def forbidden(*args, **kwargs):
+        """Fail on any company catalog or provider access outside the snapshot."""
+        raise AssertionError("Analysis must read the published snapshot")
+
+    monkeypatch.setattr(snapshot_source.SnapshotCoordinator, "analysis_results", track)
+    monkeypatch.setattr(ui, "load_catalog", forbidden)
+    monkeypatch.setattr(view, "fetch", forbidden)
     app = make_app(owner_claims()).run()
-    assert not catalog_reads and not market_reads
+    assert not analysis_reads
     app.radio(key=ui.AREA_RADIO_KEY).set_value(view.TECHNIK_AREA).run()
     assert not app.exception
-    assert catalog_reads == [True] and market_reads == [True]
-    app.selectbox(key=view.COMPANY_KEY).set_value(repr(company.key)).run()
-    assert not app.exception and market_reads == [True, True]
-    assert any("Synthetic Protected Company" in text.value for text in app.header)
+    assert analysis_reads == ["MSFT"]
+    app.selectbox(key=view.COMPANY_KEY).select_index(1).run()
+    assert not app.exception and analysis_reads == ["MSFT", "ORCL"]
+    assert app.header[0].value == "Oracle"
     calls.clear()
-    monkeypatch.setattr(st, "user", owner_claims() | {"sub":"synthetic-revoked"})
+    monkeypatch.setattr(st, "user", owner_claims() | {"sub": "synthetic-revoked"})
     app.run()
     assert_closed(app, calls)
-    assert catalog_reads == [True] and market_reads == [True, True]
-    assert not any("Synthetic Protected Company" in text.value
-                   for text in (*app.markdown, *app.header))
+    assert analysis_reads == ["MSFT", "ORCL"]
+    assert not app.header
 
 
 def test_remembered_indices_area_opens_markets_without_an_index_loader(protected_app, monkeypatch):

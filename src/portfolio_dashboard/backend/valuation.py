@@ -96,6 +96,7 @@ class ScenarioDetail:
     calculation_path: detail.CalculationPath | None
     sensitivity: tuple[SensitivityVariant, ...]
     limitations: tuple[str, ...]
+    target_price: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,7 @@ class ValuationDetail:
     sources: tuple[str, ...]
     data_notes: tuple[str, ...]
     scenarios: tuple[ScenarioDetail, ...]
+    document: ScenarioDocument | None = None
 
 
 def _build_loader(
@@ -226,8 +228,10 @@ def _scenario_detail(saved, row, document, effective) -> ScenarioDetail:
         ))
         for wacc in detail.WACC_STEPS for growth in detail.GROWTH_STEPS
     )
-    return ScenarioDetail(saved, view.value, comparison, _comparison_labels(comparison), path,
-                          variants, calculation.limitations)
+    return ScenarioDetail(
+        saved, view.value, comparison, _comparison_labels(comparison), path, variants,
+        calculation.limitations, calculation.result.target_price if view.value is not None else None,
+    )
 
 
 def _stock_detail(entry, owner, document, row, as_of) -> ValuationDetail:
@@ -253,7 +257,7 @@ def _stock_detail(entry, owner, document, row, as_of) -> ValuationDetail:
             for saved in document.scenarios
         )
     return ValuationDetail(entry, owner.owner_digest(), revision, history, bridge,
-                           sources, data_notes, scenarios)
+                           sources, data_notes, scenarios, document)
 
 
 def _request_due(db, subject: Subject, day: date) -> bool:

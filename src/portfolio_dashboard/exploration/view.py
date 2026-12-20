@@ -6,6 +6,7 @@ fixed control bar and all topics of the chosen area as cards in a 2-column grid.
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
@@ -13,6 +14,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from .. import handbook_view
+from ..refresh import _format_timestamp
+from ..snapshot_source import SnapshotCoordinator, SnapshotError
 from ..widget_state import keep_state
 from .charts import (
     DATA_ERRORS,
@@ -30,12 +33,20 @@ from .charts import (
     build,
 )
 from .comparison import COMPARISON_WINDOWS as MONTHS
+from .comparison import ComparisonData, render_comparison
 from .data import fetch
 from .demo import demo_bundle
-from .selection import DEFAULT_COMPANIES, Catalog, combine_companies, demo_catalog
+from .selection import (
+    DEFAULT_COMPANIES,
+    Catalog,
+    Company,
+    combine_companies,
+    demo_catalog,
+)
 from .signal_card_data import SignalCardData
 from .summary import compute_key_figures, headline, note_sentence
 from .technical_card import compute_signal_card
+from .theme_data import THEME_CONTROLS, ThemeData, render_theme, slice_window
 
 AREAS = (TECHNIK_AREA, FUNDAMENTAL_AREA, SENTIMENT_AREA)
 STATE = "exploration.snapshot"
@@ -79,6 +90,7 @@ def render(
     *, tab=TECHNIK_AREA, demo=True, refresh_clicked=False, load_companies=None,
     valuation: Callable[[], None] | None = None,
     sec_user_agent: str | None = None,
+    snapshot: SnapshotCoordinator | None = None,
 ):
     """Render the analysis area below the dashboard header.
 
@@ -88,6 +100,7 @@ def render(
     :param load_companies: callable reading the Sheet catalog, or None
     :param valuation: optional renderer for Fundamental’s valuation sub-area
     :param sec_user_agent: SEC User-Agent for live snapshots
+    :param snapshot: optional published snapshot for company and chart data
     :return: None
     """
     groups = tuple(g for g in TAB_GROUPS[tab] if g != VALUATION_AREA or valuation is not None)
@@ -101,10 +114,13 @@ def render(
         valuation()
         return
 
-    _render_analysis(
-        tab=tab, group=group, demo=demo, refresh_clicked=refresh_clicked,
-        load_companies=load_companies, sec_user_agent=sec_user_agent,
-    )
+    if snapshot is not None:
+        _render_snapshot_analysis(snapshot, tab, group, demo)
+    else:
+        _render_analysis(
+            tab=tab, group=group, demo=demo, refresh_clicked=refresh_clicked,
+            load_companies=load_companies, sec_user_agent=sec_user_agent,
+        )
     st.divider()
     glossary = Path(__file__).with_name("glossary.md").read_text(encoding="utf-8")
     for section in ("\n" + glossary).split("\n## ")[1:]:
@@ -293,7 +309,7 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies, sec_u
         st.warning(
             "Dieser Snapshot ist älter als eine Stunde. ‚Aktualisieren‘ lädt einen neuen Stand."
         )
-    _render_key_figures(bundle)
+    _render_key_figures(compute_key_figures(bundle))
     st.divider()
     if group == SIGNAL_AREA:
         # The card uses the listing's trading currency; the bar's controls stay remembered.
@@ -305,16 +321,116 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies, sec_u
         _render_card(SEC_EVENTS_TOPIC, bundle, demo)
         return
     currency, total, months = _render_controls()
-    topics = TAB_GROUPS[tab][group]
     comparison_variants = {}
+    _render_cards(
+        TAB_GROUPS[tab][group],
+        partial(
+            _render_card, bundle=bundle, demo=demo, currency=currency, total=total,
+            months=months, comparison_variants=comparison_variants,
+        ),
+    )
+
+
+def _render_snapshot_analysis(snapshot: SnapshotCoordinator, tab: str, group: str, demo: bool) -> None:
+    """Draw the selected company's stored views and load peers for comparison cards."""
+    origin_labels = {"default": "Standardauswahl", "depot": "Depot", "watchlist": "Watchlist"}
+    preferred = {company.symbol: i for i, company in enumerate(DEFAULT_COMPANIES)}
+    stored = sorted(snapshot.companies, key=lambda company: preferred.get(company.yahoo_symbol, len(preferred)))
+    companies = {}
+    for item in stored:
+        company = Company(
+            item.name, item.yahoo_symbol, item.exchange, item.currency,
+            tuple(origin_labels.get(origin, origin) for origin in item.sources), item.key, item.scale,
+        )
+        companies[repr(company.key)] = company
+    controls = (CURRENCY_KEY, RETURN_KEY, MONTHS_KEY)
+    if not companies:
+        keep_state((*controls, COMPANY_KEY, COMPARE_KEY))
+        st.info("Keine Unternehmen im Snapshot verfügbar.")
+        return
+    heading, pickers = st.columns((3, 2), vertical_alignment="center")
+    with pickers:
+        company, comparisons = _pick_companies(companies)
+    with heading:
+        st.header(company.name, anchor=False)
+        st.caption(" · ".join(item for item in (tab, company.symbol, company.currency) if item))
+    if demo:
+        st.info("Nur synthetische Beispieldaten.")
+    try:
+        results = snapshot.analysis_results(company.row_key)
+        if not results:
+            keep_state(controls)
+            st.info(
+                f"Analysedaten noch nicht berechnet · Letzter Lauf: {_format_timestamp(snapshot.last_run_at)}"
+            )
+            return
+        figures, signal = snapshot.analysis_header(company.row_key)
+    except SnapshotError as exc:
+        keep_state(controls)
+        st.warning(str(exc))
+        return
+    if figures is not None and (figures.figures or figures.reason):
+        _render_key_figures(figures)
+    else:
+        st.caption("n. v. – Kennzahlen fehlen im Snapshot.")
+    st.divider()
+    if group == SIGNAL_AREA:
+        keep_state(controls)
+        render_signal_card(signal or SignalCardData((), "n. v. – Technische Signale fehlen im Snapshot."))
+        return
+    if group == FILINGS_AREA:
+        keep_state(controls)
+        currency, total, months = "EUR", True, 12
+    else:
+        currency, total, months = _render_controls()
+
+    topics = TAB_GROUPS[tab][group]
+    comparison_data = []
+    if comparisons and any(THEME_CONTROLS[topic].comparison for topic in topics):
+        name = f"comparison:{currency}:{'total' if total else 'price'}"
+        for item in (company, *comparisons):
+            try:
+                variants = results if item is company else snapshot.analysis_results(item.row_key)
+                comparison_data.append(ComparisonData.from_json(variants[name]))
+            except (SnapshotError, KeyError, TypeError, ValueError, RecursionError):
+                comparison_data.append(ComparisonData(
+                    item.symbol, item.name, currency, total,
+                    reason=f"n. v. – Vergleichsdaten für {item.name} fehlen oder sind ungültig.",
+                ))
+
+    def draw(topic):
+        """Draw one stored theme with the current controls."""
+        _draw_card(
+            topic, demo,
+            lambda: _stored_theme(topic, results, comparison_data, currency, total, months),
+            lambda analysis: analysis.takeaway or note_sentence(analysis.note),
+        )
+
+    if group == FILINGS_AREA:
+        draw(SEC_EVENTS_TOPIC)
+    else:
+        _render_cards(topics, draw)
+
+
+def _stored_theme(topic, results, comparisons, currency, total, months):
+    """Select and render a stored variant or assemble the requested comparison."""
+    controls = THEME_CONTROLS[topic]
+    if controls.comparison and comparisons:
+        return render_theme(render_comparison(topic, comparisons, months))
+    name = f"theme:{topic}:{controls.variant(currency, total, months)}"
+    if name not in results:
+        raise AnalysisUnavailable("n. v. – Thema fehlt im Snapshot.")
+    theme = ThemeData.from_json(results[name])
+    return render_theme(slice_window(theme, months) if controls.window == "slice" else theme)
+
+
+def _render_cards(topics, draw):
+    """Arrange topic cards and the control legend in the shared grid."""
     for start in range(0, len(topics), 2):
         columns = st.columns(2)
         for column, topic in zip(columns, topics[start : start + 2]):
             with column:
-                _render_card(
-                    topic, bundle, demo, currency=currency, total=total, months=months,
-                    comparison_variants=comparison_variants,
-                )
+                draw(topic)
     with st.expander("Bedienung und Einordnung"):
         st.markdown(
             "Hover zeigt Einzelwerte. Ziehen zoomt in den Chart; Doppelklick setzt den Ausschnitt zurück. Ein Klick auf einen Legendeneintrag blendet die Reihe aus. Weitere Panels, alle Werte als Tabelle und der CSV-Download stehen in jeder Karte unter ‚Details‘."
@@ -327,13 +443,12 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies, sec_u
         )
 
 
-def _render_key_figures(bundle):
+def _render_key_figures(header):
     """Render the KPI row; any failure leaves the tiles at "n. v.".
 
-    :param bundle: analysis bundle
+    :param header: prepared key figures
     :return: None
     """
-    header = compute_key_figures(bundle)
     if header.reason is not None:
         st.caption(header.reason)
         return
@@ -454,6 +569,17 @@ def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12, 
     :param comparison_variants: per-company variants for the current page render
     :return: None
     """
+    symbol = bundle["symbol"]
+    _draw_card(
+        topic, demo,
+        lambda: build(topic, bundle, currency, total, months, comparison_variants=comparison_variants),
+        lambda analysis: headline(analysis, (symbol, bundle.get("names", {}).get(symbol))),
+        bundle.get("errors"),
+    )
+
+
+def _draw_card(topic, demo, load, takeaway_text, errors=None):
+    """Draw a prepared chart or table with its takeaway and details."""
     with st.container(border=True):
         if topic in HANDBOOK_SECTIONS:
             sections = HANDBOOK_SECTIONS[topic]
@@ -463,13 +589,13 @@ def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12, 
         else:
             st.markdown(f"**{TITLES[topic]}**")
         try:
-            analysis = build(topic, bundle, currency, total, months, comparison_variants=comparison_variants)
-        except DATA_ERRORS as exc:
+            analysis = load()
+        except (*DATA_ERRORS, RecursionError) as exc:
             reason = str(exc) if isinstance(exc, AnalysisUnavailable) else GENERIC_FAILURE
             st.warning(reason)
-            if reason == GENERIC_FAILURE and bundle.get("errors"):
+            if reason == GENERIC_FAILURE and errors:
                 with st.expander("Datenstatus"):
-                    for resource, reason in bundle["errors"].items():
+                    for resource, reason in errors.items():
                         st.write(f"{resource}: {reason}")
             return
         table_options = {}
@@ -488,9 +614,8 @@ def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12, 
             _chart(analysis.panels[main].figure, f"exploration.{topic}.{main}")
         else:
             st.dataframe(analysis.panels[0].data, width="stretch", height=CARD_HEIGHT, **table_options)
-        symbol = bundle["symbol"]
         try:
-            takeaway = headline(analysis, (symbol, bundle.get("names", {}).get(symbol)))
+            takeaway = takeaway_text(analysis)
         except DATA_ERRORS:
             takeaway = note_sentence(analysis.note)
         st.caption(takeaway)

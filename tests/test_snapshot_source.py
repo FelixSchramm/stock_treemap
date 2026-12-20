@@ -67,6 +67,33 @@ def _write_manifest(directory: Path, manifest: dict) -> None:
     )
 
 
+def test_analysis_cache_reloads_named_object_and_retries_invalid_content(tmp_path):
+    """Keep the original data pinned until a new manifest is selected."""
+    directory = _copy_demo_snapshot(tmp_path)
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(directory))
+    assert coordinator.status(pin=True).available
+    before = coordinator.analysis_results("MSFT")
+    assert before
+
+    manifest = _load_manifest(directory)
+    entry = manifest["files"]["analysis/MSFT"]
+    original = (directory / entry["object"]).read_bytes()
+    changed = gzip.compress(gzip.decompress(original), compresslevel=1, mtime=0)
+    digest = hashlib.sha256(changed).hexdigest()
+    entry.update(object=f"analysis/MSFT-{digest[:12]}.sqlite.gz", sha256=digest, size=len(changed))
+    published = directory / entry["object"]
+    published.write_bytes(b"corrupt")
+    _write_manifest(directory, manifest)
+    assert coordinator.analysis_results("MSFT") is before
+
+    assert coordinator.status(refresh=True, pin=True).available
+    with pytest.raises(SnapshotError, match="Snapshot fehlt oder ist ungültig"):
+        coordinator.analysis_results("MSFT")
+    published.write_bytes(changed)
+    after = coordinator.analysis_results("MSFT")
+    assert after == before and after is not before
+
+
 def _rewrite_core(directory: Path, mutate, *, schema: int | None = None) -> dict:
     """Rewrite the core SQLite file inside ``directory``, updating manifest hash and size."""
     manifest = _load_manifest(directory)

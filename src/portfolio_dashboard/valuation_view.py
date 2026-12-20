@@ -8,7 +8,7 @@ rerun. No buy/sell signal is drawn and no missing value is shown as zero.
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import streamlit as st
 
@@ -21,7 +21,9 @@ from portfolio_dashboard.fundamentals_loader import (
 from portfolio_dashboard.instruments import VerifiedListing
 from portfolio_dashboard.models import Instrument
 from portfolio_dashboard.private_store import PrivateStorageError
+from portfolio_dashboard.refresh import _format_timestamp
 from portfolio_dashboard.scenarios import ScenarioDocument
+from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotError
 from portfolio_dashboard.technicals import TechnicalSignals
 from portfolio_dashboard.valuation_overview import (
     EXCLUDED_EXPLANATION,
@@ -33,6 +35,7 @@ from portfolio_dashboard.valuation_overview import (
     SHOW_OPTIONS,
     SORT_BY_NAME,
     SORT_FIELDS,
+    Coverage,
     EvaluationContext,
     FundamentalsState,
     MarginStatus,
@@ -40,6 +43,7 @@ from portfolio_dashboard.valuation_overview import (
     OverviewSource,
     Status,
     Subject,
+    ValuationTrendMatrix,
     build_rows,
     build_valuation_trend_matrix,
     collect_subjects,
@@ -262,9 +266,8 @@ def render_filters() -> tuple[str, str, str, str, bool, str]:
     return scope, query, show, sort_by, order == SORT_DESC, layout
 
 
-def render_kpis(rows: Sequence[OverviewRow]) -> None:
+def render_kpis(figures: Coverage) -> None:
     """Coverage of the computable stocks relative to the stocks of the filter."""
-    figures = coverage(rows)
     columns = st.columns(4)
     with columns[0]:
         st.metric("Betrachtete Aktien", str(figures.considered))
@@ -291,13 +294,13 @@ def render_kpis(rows: Sequence[OverviewRow]) -> None:
         st.caption(f"Ausgeschlossene Produktarten (nicht gezählt): {kinds}.")
 
 
-def render_matrix(rows: Sequence[OverviewRow]) -> None:
+def render_matrix(matrix: ValuationTrendMatrix) -> None:
     """Render the 2x2 DCF safety-margin vs. daily SMA200 matrix above the table.
 
     Uses only native Streamlit layout containers and Markdown so desktop renders
     a 2x2 grid and narrow screens stack each self-labelled quadrant cleanly.
 
-    :param rows: Considered overview rows in the current filter and sort order.
+    :param matrix: Matrix in the current filter and sort order.
     """
     with handbook_view.hinted("matrix", key="valuation-matrix"):
         st.subheader("DCF-Sicherheitsabschlag und SMA200-Status", width="content")
@@ -307,10 +310,9 @@ def render_matrix(rows: Sequence[OverviewRow]) -> None:
         "Spalten: letzter abgeschlossener Schlusskurs gegenüber SMA200 "
         "(„über SMA200“ vs. „auf/unter SMA200“)."
     )
-    if not rows:
+    if not matrix.considered_count:
         st.caption("Keine betrachteten Aktien für die aktuelle Filterauswahl.")
         return
-    matrix = build_valuation_trend_matrix(rows)
     for margin_status in MATRIX_ROW_ORDER:
         columns = st.columns(2)
         for column, trend_band in zip(columns, MATRIX_COLUMN_ORDER, strict=True):
@@ -454,6 +456,59 @@ def close_detail(state) -> None:
     state.pop(DETAIL_OPEN_KEY, None)
 
 
+def render_snapshot_overview(snapshot: SnapshotCoordinator, *, demo: bool) -> None:
+    """Draw the stored valuation overview or the selected stored security detail."""
+    st.divider()
+    st.subheader("Innerer Wert")
+    if demo:
+        st.info("Nur synthetische Beispieldaten.")
+    try:
+        overview = snapshot.valuation_overview()
+        if overview is None:
+            st.info("Bewertungsdaten fehlen im Snapshot.")
+            return
+        opened = open_detail_key(st.session_state)
+        if opened is not None:
+            row = next((row for row in overview.rows if row.detail_key == opened), None)
+            detail = snapshot.valuation_detail(opened) if row is not None else None
+            if detail is not None:
+                valuation_detail_view.render_detail(valuation_detail_view.DetailContext(
+                    None, row, detail.fundamentals, detail.document, snapshot.daily_at,
+                    lambda: None, lambda: close_detail(st.session_state),
+                    stored=detail, demo=demo,
+                ))
+                return
+            close_detail(st.session_state)
+            valuation_detail_view.clear_drafts()
+            st.warning("Bewertungsdetails fehlen im Snapshot.")
+    except SnapshotError as exc:
+        close_detail(st.session_state)
+        valuation_detail_view.clear_drafts()
+        st.warning(str(exc))
+        return
+    with handbook_view.hinted("dcf", key="valuation-model"):
+        st.caption(EXPLAIN_TEXT, width="content")
+    st.caption(f"Bewertungsstand: {_format_timestamp(snapshot.daily_at)}")
+    _draw_overview(overview.rows, overview.notes, figures=overview.kpis, matrix=overview.matrix)
+
+
+def _filter_matrix(matrix: ValuationTrendMatrix, rows: Sequence[OverviewRow]) -> ValuationTrendMatrix:
+    """Select and order already classified entries using the visible row indices."""
+    order = {row.index: i for i, row in enumerate(rows)}
+
+    def visible(entries):
+        """Return the visible matrix entries in the chosen table order."""
+        return tuple(sorted(
+            (entry for entry in entries if entry.row.index in order),
+            key=lambda entry: order[entry.row.index],
+        ))
+
+    return ValuationTrendMatrix(
+        tuple(replace(cell, entries=visible(cell.entries)) for cell in matrix.cells),
+        visible(matrix.unassigned),
+    )
+
+
 def render_overview(
     source: OverviewSource,
     *,
@@ -503,17 +558,22 @@ def render_overview(
         st.caption(stamp)
     if state.error:
         st.error(state.error)
+    _draw_overview(rows, () if state.configured else (NOT_CONFIGURED_TEXT,))
+
+
+def _draw_overview(rows, notes, *, figures=None, matrix=None):
+    """Apply display filters and draw the valuation results."""
     scope, query, show, sort_by, descending, layout = render_filters()
     visible = filter_rows(rows, scope=scope, query=query, show=show)
     ordered = sort_rows(visible, sort_by, descending=descending)
     if not rows:
         st.info("Weder im Depot noch auf der Watchlist gibt es Einträge.")
         return
-    render_kpis(visible)
+    render_kpis(figures if figures is not None and len(visible) == len(rows) else coverage(visible))
     with handbook_view.hinted("kursvergleich", "zielpreis", key="valuation-measures"):
         st.caption(MEASURES_TEXT, width="content")
     considered = [r for r in ordered if r.considered]
-    render_matrix(considered)
+    render_matrix(build_valuation_trend_matrix(considered) if matrix is None else _filter_matrix(matrix, considered))
     st.subheader("Bewertungsübersicht")
     shown = (
         f"{len(considered)} Aktien sichtbar"
@@ -528,6 +588,5 @@ def render_overview(
     else:
         st.info("Keine Aktien für die aktuelle Filterauswahl.")
     render_excluded([r for r in ordered if not r.considered])
-    notes = [] if state.configured else [NOT_CONFIGURED_TEXT]
     render_notes(ordered, notes)
     render_detail_entry(considered)

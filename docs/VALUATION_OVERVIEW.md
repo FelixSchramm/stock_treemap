@@ -1,5 +1,10 @@
 # Bewertungsübersicht «Innerer Wert»
 
+Im Snapshot-Betrieb liest die App die veröffentlichten Zeilen, Abdeckungszahlen und
+Matrixfelder aus der Kerndatei. Die Filter wählen aus diesen Ergebnissen aus.
+Die Detailansicht lädt den zugehörigen Rechenweg und die gespeicherte Sensitivität.
+Die nachfolgende Beschreibung der Abruflogik gehört zum älteren Einstieg.
+
 Umsetzung von Issue #79 (M8-10, Epic #69) nach [ADR 0010](adr/0010-innerer-wert-fcff.md),
 [ADR 0011](adr/0011-watchlist.md) und [ADR 0008](adr/0008-treemap-und-bedienung.md). Die
 Ansicht macht die Modellwerte aus [DCF_CALCULATION.md](DCF_CALCULATION.md), den Kursvergleich aus

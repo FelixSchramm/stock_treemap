@@ -18,7 +18,7 @@ from . import store
 from .analysis_store import company_key
 from .lock import backend_lock
 
-SNAPSHOT_SCHEMA = 1
+SNAPSHOT_SCHEMA = 2
 SNAPSHOT_DAYS = 400
 LAST_RUNS_LIMIT = 50
 _WAIT_SECONDS = 600

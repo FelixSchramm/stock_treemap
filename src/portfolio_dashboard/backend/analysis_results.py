@@ -43,14 +43,7 @@ def _results(bundle):
         bases = _RETURN_BASES if controls.total else (True,)
         windows = _WINDOWS.get(controls.window, (12,))
         for currency, total, months in product(currencies, bases, windows):
-            parts = []
-            if controls.currency:
-                parts.append(currency)
-            if controls.total:
-                parts.append(_RETURN_BASES[total])
-            if controls.window == "values":
-                parts.append(str(months))
-            label = ":".join(parts) or "default"
+            label = controls.variant(currency, total, months)
             if controls.comparison:
                 theme = render_comparison(number, [comparisons[currency, total]], months)
             else:

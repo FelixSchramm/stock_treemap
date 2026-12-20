@@ -1,8 +1,6 @@
 """Area «Innerer Wert» (#79): AppTests with invented data, offline.
 
-The demo entry point runs through ``app.py`` with the invented loader and scenario
-reader; local mode gets a fake depot coordinator and, where stated, a fake
-fundamentals loader that records every call. IP sockets are blocked.
+The demo and local entry points read synthetic snapshots. IP sockets are blocked.
 """
 
 import os
@@ -10,12 +8,10 @@ import socket
 from pathlib import Path
 
 import pytest
-import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import portfolio_dashboard.fundamentals_loader as fundamentals_loader
 import portfolio_dashboard.valuation_view as view
-from portfolio_dashboard.demo import demo_snapshot
 from portfolio_dashboard.exploration.view import (
     COMPANY_KEY,
     FUNDAMENTAL_AREA,
@@ -23,10 +19,7 @@ from portfolio_dashboard.exploration.view import (
     VALUATION_AREA,
 )
 from portfolio_dashboard.fundamentals_demo import DEMO_VALUED_ID
-from portfolio_dashboard.fundamentals_loader import FundamentalsBundle
-from portfolio_dashboard.private_store import PrivateStorageError
 from portfolio_dashboard.ui import AREA_KEY, AREA_RADIO_KEY, COURSE_PERIOD_KEY
-from portfolio_dashboard.valuation_demo import demo_valuation_source
 from portfolio_dashboard.valuation_overview import (
     SCOPE_PORTFOLIO,
     SCOPE_WATCHLIST,
@@ -35,12 +28,6 @@ from portfolio_dashboard.valuation_overview import (
 )
 
 APP_PATH = Path(__file__).parents[1] / "app.py"
-LOCAL = {
-    "PORTFOLIO_MODE": "local",
-    "PORTFOLIO_SHEET_ID": "synthetic-source-id",
-    "PORTFOLIO_SHEET_RANGE": "'Synthetic tab'!A1:M10",
-    "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/nonexistent/synthetic-credential.json",
-}
 COLUMNS = [
     "Name",
     "Ticker",
@@ -75,71 +62,21 @@ def demo(monkeypatch):
     monkeypatch.setenv("PORTFOLIO_WATCHLIST_RANGE", "Synthetic!A1:J400")
 
 
-class ForbiddenProvider:
-    def __getattr__(self, name):
-        raise AssertionError("Depot stand-in requested market data")
-
-
-class FakeFundamentals:
-    """Records every load; raises the given storage error when set."""
-
-    def __init__(self, error=None):
-        self.error = error
-        self.calls = []
-
-    def load(self, instruments, *, refresh=False):
-        self.calls.append((tuple(instruments), refresh))
-        if self.error is not None:
-            raise self.error
-        return FundamentalsBundle({}, demo_valuation_source().clock(), 0)
-
-
 @pytest.fixture
 def local(monkeypatch, tmp_path):
-    """Configure the valuation view with a synthetic local depot snapshot."""
-    from contextlib import closing
-
-    from portfolio_dashboard.backend import export, store
-    from portfolio_dashboard.refresh import DashboardBundle
-    from portfolio_dashboard.returns import portfolio_returns
-    from portfolio_dashboard.valuations import value_portfolio
+    """Use a synthetic snapshot directory and fail on any provider initialization."""
+    from test_snapshot_source import _configure_local_dir, _copy_demo_snapshot
 
     clean_environment(monkeypatch)
-    snap = demo_snapshot()
-    val = value_portfolio(snap, ())
-    bundle = DashboardBundle(
-        available=True,
-        snapshot=snap,
-        valuation=val,
-        returns=portfolio_returns(val),
-        course_performances={},
-        period_reasons={},
-        last_attempt_at=snap.attempted_at,
-    )
-    snap_dir = tmp_path / "snapshot"
-    with closing(store.open_store(":memory:")) as db:
-        with db:
-            store.upsert_run(db, store.Run("test", "daily", snap.attempted_at, snap.attempted_at, "ok", "0.1.0"))
-            store.upsert_result(db, store.Result("depot", "", "bundle", snap.attempted_at.date(), bundle))
-            store.upsert_result(db, store.Result("depot", "", "listings", snap.attempted_at.date(), ()))
-        export.export_snapshot(db, snap_dir)
-    monkeypatch.setenv("PORTFOLIO_MODE", "local")
-    monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(snap_dir))
-    original = st.get_option
-    monkeypatch.setattr(
-        st,
-        "get_option",
-        lambda key: "127.0.0.1" if key == "server.address" else original(key),
-    )
+    directory = _copy_demo_snapshot(tmp_path)
+    _configure_local_dir(monkeypatch, directory)
 
-    def use(loader):
-        monkeypatch.setattr(
-            fundamentals_loader,
-            "build_local_fundamentals_loader",
-            lambda config: loader,
-        )
+    def forbidden(*args, **kwargs):
+        """Guard the obsolete fundamentals loader on the local entry point."""
+        raise AssertionError("Snapshot app attempted to initialize a provider")
 
-    return use
+    monkeypatch.setattr(fundamentals_loader, "build_local_fundamentals_loader", forbidden)
+    return directory
 
 
 def new_app():
@@ -199,11 +136,8 @@ def test_area_is_offered_and_shows_the_synthetic_overview(demo):
     assert any("Nur synthetische Beispieldaten" in i.value for i in app.info)
     captions = " ".join(c.value for c in app.caption)
     assert "kein Kauf- oder Verkaufssignal" in captions
-    assert "(synthetisch)" in captions  # data stand of the invented sources
-    assert "Fundamentaldaten: letzter Abruf 23.10.2026" in captions
+    assert "Bewertungsstand: 23.10.2026, 12:00 UTC" in captions
     assert "bezieht sich auf den Basiswert" in captions
-    # #79 review hints: refresh scope and the not-rolled-forward model value are stated.
-    assert "lädt in dieser Ansicht nur die Fundamentaldaten neu" in captions
     assert "nicht auf heute fortgeschrieben" in captions
     assert "bezieht sich auf den Kurs" in captions
 
@@ -390,60 +324,88 @@ def test_valuation_area_uses_only_native_keyboard_operable_widgets(demo):
     assert not app.get("plotly_chart") and not app.get("html")
 
 
-# --- local mode: explicit loading, fixed storage messages --------------------------------
+# --- directory snapshot --------------------------------------------------------------
 
 
-def test_without_a_fundamentals_mapping_the_area_explains_it_and_loads_nothing(local):
-    local(None)
+def test_overview_matches_stored_rows_kpis_and_matrix(local, monkeypatch):
+    """AC4: display the published valuation overview, KPIs and matrix."""
+    from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
+    from portfolio_dashboard.valuation_overview import sort_rows
+
+    expected = SnapshotCoordinator(SnapshotSource.from_dir(local)).valuation_overview()
+
+    def forbidden(*args, **kwargs):
+        """Fail if the UI tries to rebuild figures or classifications."""
+        raise AssertionError("Stored valuation overview was recomputed")
+
+    for name in ("build_rows", "coverage", "build_valuation_trend_matrix"):
+        monkeypatch.setattr(view, name, forbidden)
     app = opened()
     assert not app.exception and not app.error
-    assert not [b for b in app.button if b.key == view.LOAD_BUTTON_KEY]
-    table = app.dataframe[0].value
-    assert table["Status"].tolist() == ["Zuordnung fehlt"]  # unverified depot stock
-    notes = next(e for e in app.expander if e.label.startswith("Datenstatus"))
-    assert any(
-        "keine private Fundamentaldaten-Zuordnung" in m.value for m in notes.markdown
+    rows = [row for row in sort_rows(expected.rows) if row.considered]
+    assert app.dataframe[0].value.to_dict("records") == [row.to_display_dict() for row in rows]
+    assert metrics(app) == {
+        "Betrachtete Aktien": str(expected.kpis.considered),
+        "Mit Modellwert": expected.kpis.coverage_label,
+        "Alle drei Szenarien": str(expected.kpis.complete),
+        "Ohne Modellwert": str(expected.kpis.without),
+    }
+    assert all(
+        f"**{cell.title} ({len(cell.entries)})**" in [m.value for m in app.markdown]
+        for cell in expected.matrix.cells
     )
+    assert view.LOAD_BUTTON_KEY not in [b.key for b in app.button]
 
 
-def test_fundamentals_load_only_on_the_explicit_action_and_stay_in_the_session(local):
-    loader = FakeFundamentals()
-    local(loader)
+def test_missing_overview_has_a_snapshot_message(local):
+    """Keep Fundamental usable before valuation results have been published."""
+    from test_snapshot_source import _rewrite_core
+
+    _rewrite_core(local, lambda conn: conn.execute("DELETE FROM results WHERE scope = 'valuation'"))
     app = opened()
-    assert loader.calls == []  # opening the area and every rerun retrieve nothing
-    button = app.button(key=view.LOAD_BUTTON_KEY)
-    assert button.label == view.LOAD_LABEL_FIRST
-    assert app.dataframe[0].value["Status"].tolist() == ["Zuordnung fehlt"]
-    button.click().run()
-    assert loader.calls == [((), False)]
-    app.run()
-    app.text_input(key=view.QUERY_KEY).set_value("a").run()
-    assert len(loader.calls) == 1
-    assert app.button(key=view.LOAD_BUTTON_KEY).label == view.LOAD_LABEL_AGAIN
-    app.button(key=view.LOAD_BUTTON_KEY).click().run()
-    assert loader.calls[-1] == ((), True) and len(loader.calls) == 2
+    assert not app.exception and not app.error and not app.dataframe
+    assert "Bewertungsdaten fehlen im Snapshot." in [i.value for i in app.info]
 
 
-def test_the_global_refresh_button_is_an_explicit_action_in_this_area(local):
-    loader = FakeFundamentals()
-    local(loader)
+def test_missing_detail_returns_to_the_stored_overview(local):
+    """Allow another selection when the stored row has no matching detail payload."""
+    from test_snapshot_source import _rewrite_core
+
+    _rewrite_core(local, lambda conn: conn.execute(
+        "DELETE FROM results WHERE scope = 'valuation' AND name = 'detail'",
+    ))
     app = opened()
+    app.button(key=view.DETAIL_BUTTON_KEY).click().run()
+    assert not app.exception and app.dataframe
+    assert view.DETAIL_OPEN_KEY not in app.session_state
+    assert "Bewertungsdetails fehlen im Snapshot." in [item.value for item in app.warning]
+
+
+def test_the_global_refresh_button_rereads_the_directory_snapshot(local):
+    """Use the next published overview after the existing snapshot refresh."""
+    from test_snapshot_source import _rewrite_core
+
+    app = opened()
+    assert app.dataframe
+    _rewrite_core(local, lambda conn: conn.execute("DELETE FROM results WHERE scope = 'valuation'"))
     app.button(key="dashboard.refresh").click().run()
-    assert len(loader.calls) == 1
+    assert not app.exception and not app.dataframe
+    assert "Bewertungsdaten fehlen im Snapshot." in [i.value for i in app.info]
 
 
-def test_a_storage_error_is_shown_as_its_fixed_message(local):
-    error = PrivateStorageError("path")
-    loader = FakeFundamentals(error)
-    local(loader)
+def test_invalid_valuation_payload_shows_a_safe_message(local):
+    """Report a corrupt stored result without exposing payload content."""
+    from test_snapshot_source import _rewrite_core
+
+    from portfolio_dashboard.snapshot_source import SNAPSHOT_UNAVAILABLE_MESSAGE
+
+    _rewrite_core(local, lambda conn: conn.execute(
+        "UPDATE results SET payload = 'synthetic-private-text' WHERE scope = 'valuation' AND name = 'overview'"
+    ))
     app = opened()
-    app.button(key=view.LOAD_BUTTON_KEY).click().run()
-    assert not app.exception
-    assert [e.value for e in app.error] == [str(error)]
-    assert app.dataframe[0].value["Status"].tolist() == ["Zuordnung fehlt"]
-    assert len(loader.calls) == 1
-    app.run()
-    assert len(loader.calls) == 1  # a rerun does not retry
+    assert not app.exception and not app.dataframe
+    assert SNAPSHOT_UNAVAILABLE_MESSAGE in [w.value for w in app.warning]
+    assert all("synthetic-private-text" not in w.value for w in app.warning)
 
 
 def test_touch_targets_and_wrapping_styles_apply_to_the_area(demo):
