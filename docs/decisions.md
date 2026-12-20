@@ -64,3 +64,6 @@
 - #194 – Optionsdaten behalten die bisherige Verfallsauswahl und deren Reihenfolge im SQLite-Rundlauf.
 - #194 – Der SEC-Meldungsabruf prüft das Zeitbudget vor jeder Anfrage.
 - #194 – Der Analyselauf wendet die 90-Tage-Aufbewahrungsfrist für Abrufversuche an und hält die letzten erfolgreichen Datensätze vor.
+- #194 – PR #275 wurde in `agents/pi-backend` gemergt und #194 geschlossen. 2.814 Tests und Ruff bestanden.
+- #196 – Vergleichsthemen entstehen aus den vier vorberechneten Varianten des jeweiligen Unternehmens. Themen mit `slice` werden einmal mit 60 Monaten gespeichert.
+- #196 – Analyseergebnisse werden je Unternehmen gemeinsam ersetzt. Ihr `as_of` ist der Berliner Tag des Rechenlaufs. Der Abrufstand bleibt an den Quelldatensätzen erhalten.
