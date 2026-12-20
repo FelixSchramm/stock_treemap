@@ -160,9 +160,19 @@ def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkey
     monkeypatch.setattr(daily, "refresh_analysis_data", phase)
     results = Mock(wraps=daily.refresh_analysis_results)
     monkeypatch.setattr(daily, "refresh_analysis_results", results)
+
+    def markets(db, started, **kwargs):
+        """Check that the full daily command reaches markets after analysis."""
+        assert started == NOW
+        results.assert_called_once()
+        return True
+
+    market_phase = Mock(side_effect=markets)
+    monkeypatch.setattr(daily, "refresh_markets", market_phase)
     assert main(["daily"]) == 0
     phase.assert_called_once()
     results.assert_called_once()
+    market_phase.assert_called_once()
     with closing(store.open_store(settings.db_path)) as db:
         run, = _runs(db)
         assert run.status == "partial" and run.error == "Analysedaten sind unvollständig."

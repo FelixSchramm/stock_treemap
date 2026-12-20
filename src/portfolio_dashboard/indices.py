@@ -77,6 +77,54 @@ class IndexBundle:
         return sum((r.market_cap for r in self.rows if r.market_cap is not None), Decimal(0))
 
 
+@dataclass(frozen=True)
+class IndexMove:
+    """The member name and return shown for an index extreme."""
+
+    name: str
+    percent: Decimal
+
+
+@dataclass(frozen=True)
+class IndexPeriodKpis:
+    """Constituent coverage and extremes for one period."""
+
+    quoted: int
+    winner: IndexMove | None
+    loser: IndexMove | None
+
+
+@dataclass(frozen=True)
+class IndexTile:
+    """A treemap input referencing a member by position in the bundle."""
+
+    row: int
+    size: Decimal
+    share: Decimal | None
+
+
+def index_period_kpis(bundle: IndexBundle, period: str) -> IndexPeriodKpis:
+    """Count quoted members and select the largest gain and loss, if any."""
+    moves = [IndexMove(row.constituent.name, percent) for row in bundle.rows
+             if (percent := row.percent(period)) is not None]
+    return IndexPeriodKpis(
+        len(moves),
+        max((move for move in moves if move.percent > 0), key=lambda move: move.percent, default=None),
+        min((move for move in moves if move.percent < 0), key=lambda move: move.percent, default=None),
+    )
+
+
+def index_tiles(bundle: IndexBundle) -> tuple[IndexTile, ...]:
+    """Size by comparable market caps, or assign equal sizes without them."""
+    total = bundle.total_cap
+    if total is None:
+        return tuple(IndexTile(i, Decimal(1), None) for i in range(len(bundle.rows)))
+    return tuple(
+        IndexTile(i, row.market_cap, row.market_cap / total * 100)
+        for i, row in enumerate(bundle.rows) if row.market_cap is not None
+    )
+
+
 def _positive(value) -> Decimal | None:
     if isinstance(value, (str, bool)) or value is None:
         return None
