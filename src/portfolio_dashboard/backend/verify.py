@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import zlib
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -257,7 +258,7 @@ def _verify_snapshot(
     if core_bytes is not None:
         try:
             company_keys = _read_company_keys(core_bytes)
-        except (OSError, sqlite3.Error, ValueError):
+        except (EOFError, OSError, sqlite3.Error, ValueError, zlib.error):
             errors.append(f"Kerndatei {core_object_name} kann nicht gelesen werden.")
         else:
             for key in company_keys:

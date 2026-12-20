@@ -258,18 +258,19 @@ def test_verify_checks_freshness_company_coverage_and_edge_cases(demo_export_dir
     assert missing_company.ok is False
     assert any("SAP.DE" in err and "Analysedatei fehlt" in err for err in missing_company.errors)
 
-    # Corrupt core object fails with German message naming core object.
+    # Corrupt core objects (non-gzip, truncated gzip -> EOFError, corrupt deflate -> zlib.error)
+    # fail cleanly with a German message naming the core object.
     corrupt_dir = _copy_demo(demo_export_dir, tmp_path / "corrupt")
-    manifest = _read_manifest(corrupt_dir)
-    corrupt_core = b"not-gzip"
-    core_obj = manifest["files"]["core"]["object"]
-    (corrupt_dir / core_obj).write_bytes(corrupt_core)
-    manifest["files"]["core"]["sha256"] = hashlib.sha256(corrupt_core).hexdigest()
-    manifest["files"]["core"]["size"] = len(corrupt_core)
-    _write_manifest(corrupt_dir, manifest)
-    unreadable = verify.verify_directory(corrupt_dir, now=DEMO_TIMESTAMP + timedelta(hours=1))
-    assert unreadable.ok is False
-    assert any(core_obj in err and "nicht gelesen" in err for err in unreadable.errors)
+    for payload in (b"not-gzip", b"\x1f\x8b\x08\x00", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff"):
+        manifest = _read_manifest(corrupt_dir)
+        core_obj = manifest["files"]["core"]["object"]
+        (corrupt_dir / core_obj).write_bytes(payload)
+        manifest["files"]["core"]["sha256"] = hashlib.sha256(payload).hexdigest()
+        manifest["files"]["core"]["size"] = len(payload)
+        _write_manifest(corrupt_dir, manifest)
+        unreadable = verify.verify_directory(corrupt_dir, now=DEMO_TIMESTAMP + timedelta(hours=1))
+        assert unreadable.ok is False
+        assert any(core_obj in err and "nicht gelesen" in err for err in unreadable.errors)
 
     # Invalid JSON manifest and missing directory.
     (corrupt_dir / "manifest.json").write_text("{broken", encoding="utf-8")
