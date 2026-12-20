@@ -275,6 +275,27 @@ uv run --locked python -m portfolio_dashboard.backend export --dir <Snapshot-Ver
 uv run --locked python -m portfolio_dashboard.backend export --demo src/portfolio_dashboard/demo_snapshot
 ```
 
+## Snapshot-Prüfung
+
+`verify` liest das Manifest eines lokalen Verzeichnisses (`--dir <Pfad>`) oder
+ohne Option direkt aus R2 (`data/manifest.json`) und prüft:
+
+- `snapshot_schema` entspricht `SNAPSHOT_SCHEMA` aus dem Code.
+- `generated_at` ist ein gültiger ISO-Zeitstempel mit Zeitzone, liegt nicht in
+  der Zukunft und ist jünger als 30 Stunden.
+- Jedes im Manifest genannte Objekt existiert mit passender Dateigröße und
+  passendem `sha256`-Hash.
+- Jedes Unternehmen aus der Kerndatei (`companies` mit `yahoo_symbol`) besitzt
+  eine Analysedatei im Manifest.
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend verify
+uv run --locked python -m portfolio_dashboard.backend verify --dir <Snapshot-Verzeichnis>
+```
+
+Der Befehl gibt eine deutsche Zusammenfassung aus und endet bei jedem Fehler
+mit Exitcode `1`.
+
 ## Veröffentlichung und Sicherung
 
 `uv run --locked python -m portfolio_dashboard.backend publish` wiederholt Export,
@@ -488,3 +509,75 @@ Nach einem erfolgreichen Tageslauf auf dem neuen Pfad kann die alte Datei
 archiviert oder entfernt werden. Die zugehörigen Verzeichnisse
 `<Datenbankdatei>.snapshot` und `<Datenbankdatei>.live` werden beim nächsten
 Export und Live-Lauf am neuen Ziel automatisch neu angelegt.
+
+## Umstellung
+
+Die Umstellung erfolgt in dieser Reihenfolge durch den Besitzer:
+
+1. **R2 und Env-Datei einrichten:** Privaten R2-Bucket mit getrennten
+   API-Tokens für Pi und App sowie Lifecycle-/Bucket-Lock-Regel für `backup/`
+   anlegen (siehe „R2-Bucket und Zugangsdaten“). `~/.config/depot-backend.env`
+   mit Modus `0600` nach der Env-Vorlage anlegen; falls bereits DCF-Szenarien
+   vorliegen, vorab gemäß Abschnitt „DCF-Szenarien übernehmen“ importieren.
+2. **Backend-Release holen und testen:**
+   ```sh
+   ./scripts/backend_update.sh --ref agents/pi-backend
+   ./scripts/install_backend.sh
+   ```
+3. **Ersten Tageslauf ausführen:**
+   ```sh
+   set -a && source ~/.config/depot-backend.env && set +a
+   cd ~/.local/share/depot-backend/current
+   uv run --frozen python -m portfolio_dashboard.backend daily
+   ```
+4. **Veröffentlichten Snapshot in R2 prüfen:**
+   ```sh
+   uv run --frozen python -m portfolio_dashboard.backend verify
+   ```
+   Erst fortfahren, wenn Exitcode `0` und „Snapshot-Prüfung bestanden“ erscheinen.
+5. **App lokal gegen R2 starten und prüfen:** Alle Bereiche (Depot, Watchlist,
+   Märkte, Technik, Fundamental, Sentiment, Innerer Wert) mit lokal gesetzten
+   R2-Zugangsdaten gegen den veröffentlichten Snapshot kontrollieren.
+6. **Streamlit-Secrets `[r2]` setzen:** In den Streamlit-Secrets das
+   App-Token (Lesezugriff auf `data/`, Schreibzugriff auf `inputs/`) hinterlegen.
+   Alle Werte im Muster sind Platzhalter:
+   ```toml
+   [r2]
+   account_id = "<R2-Konto-ID>"
+   access_key_id = "<App-Zugriffsschluessel-ID>"
+   secret_access_key = "<App-Geheimschluessel>"
+   bucket = "<R2-Bucket-Name>"
+   ```
+7. **In `main` mergen:** Erst nach erfolgreicher Prüfung in Schritt 4–6 den
+   Branch `agents/pi-backend` in `main` übernehmen und den regulären Betrieb
+   auf `--ref origin/main` belassen.
+
+### DCF-Szenarien übernehmen
+
+Der Produktionsspeicher der bisherigen Streamlit-App auf Community Cloud ist
+flüchtig ([VALUATION_DETAIL.md](VALUATION_DETAIL.md)). Bestehende Szenarien
+werden deshalb vor der Umstellung gesichert und in die private Ablage des Pi
+(`PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3`) übernommen:
+
+1. **Export aus der bisherigen App:**
+   - Aus einer lokalen Installation: die Datei
+     `<PORTFOLIO_PRIVATE_DATA_DIR>/private.sqlite3` konsistent kopieren
+     (z. B. mit `sqlite3 "$PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3" ".backup /pfad/export-private.sqlite3"`).
+   - Aus der laufenden Community-Cloud-Instanz: solange der Container noch läuft,
+     die Datei `private.sqlite3` aus dem konfigurierten
+     `PORTFOLIO_PRIVATE_DATA_DIR` über eine private Sitzung sichern; ist die
+     Instanz bereits neu gestartet, existieren dort keine gespeicherten Szenarien
+     mehr und sie werden nach der Umstellung im Editor neu angelegt.
+2. **Import auf den Pi:**
+   ```sh
+   set -a && source ~/.config/depot-backend.env && set +a
+   chmod 600 /pfad/export-private.sqlite3
+   uv run --frozen python scripts/import_scenarios.py /pfad/export-private.sqlite3
+   ```
+   Das Skript öffnet die Exportdatei schreibgeschützt, prüft Schema und
+   Dokumente, kopiert alle fehlenden Revisionen unverändert in einer Transaktion
+   und überspringt bereits identisch vorhandene Revisionen. Ein erneuter Lauf
+   mit derselben Datei verändert nichts; abweichende Inhalte für eine bereits
+   vorhandene Revision brechen den Import ohne Änderungen ab.
+3. **Exportdatei sicher entfernen**, sobald der Import und ein anschließender
+   `daily`- oder `valuation`-Lauf die übernommenen Annahmen bestätigen.

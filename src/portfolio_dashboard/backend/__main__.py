@@ -21,6 +21,7 @@ from .live import LiveTimeout, run_live
 from .r2 import load_publisher, publish_from_path
 from .requests import run_poll
 from .settings import load_db_path, load_settings
+from .verify import verify_directory, verify_r2
 
 _LIVE_TIMEOUT_SECONDS = 240
 
@@ -82,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--dir", type=Path, metavar="PFAD", help="Zielverzeichnis für den Snapshot")
     target.add_argument("--demo", type=Path, metavar="PFAD", help="Synthetischen Demo-Snapshot erzeugen")
     commands.add_parser("publish", help="Snapshot veröffentlichen und Hauptdatenbank sichern")
+    verify = commands.add_parser("verify", help="Veröffentlichten Snapshot prüfen")
+    verify.add_argument("--dir", type=Path, metavar="PFAD", help="Lokales Snapshot-Verzeichnis statt R2 prüfen")
     commands.add_parser("live", help="Kurse während der Handelszeiten aktualisieren")
     commands.add_parser("poll", help="Aktualisierungsaufträge verarbeiten")
     alert = commands.add_parser("alert", help="Betriebswarnung über Telegram senden")
@@ -140,6 +143,22 @@ def main(argv: list[str] | None = None) -> int:
             print("Snapshot-Veröffentlichung oder Sicherung fehlgeschlagen.", file=sys.stderr)
             return 1
         return 0
+
+    if args.command == "verify":
+        try:
+            if args.dir is not None:
+                result = verify_directory(args.dir)
+            else:
+                publisher = load_publisher()
+                result = verify_r2(publisher.client, publisher.bucket)
+        except ConfigurationError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        except (BotoCoreError, ClientError, OSError, ValueError):
+            print("Snapshot-Prüfung konnte nicht durchgeführt werden.", file=sys.stderr)
+            return 1
+        print(result.format_summary(), file=sys.stdout if result.ok else sys.stderr)
+        return 0 if result.ok else 1
 
     try:
         settings = load_settings()
