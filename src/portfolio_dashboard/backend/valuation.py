@@ -2,9 +2,8 @@
 
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import date, datetime
-from decimal import Decimal
 
 from portfolio_dashboard import valuation_detail as detail
 from portfolio_dashboard.dcf import calculate_scenario
@@ -36,24 +35,26 @@ from portfolio_dashboard.price_comparison import PriceComparison
 from portfolio_dashboard.private_store import PrivateDatabase, PrivateStorageError
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.scenarios import (
-    SavedScenario,
     ScenarioConflict,
     ScenarioDocument,
     ScenarioRepository,
 )
 from portfolio_dashboard.treemap import _german
 from portfolio_dashboard.valuation_overview import (
-    Coverage,
     EvaluationContext,
     FundamentalsState,
-    OverviewRow,
     Status,
     Subject,
-    ValuationTrendMatrix,
     build_rows,
     build_valuation_trend_matrix,
     collect_subjects,
     coverage,
+)
+from portfolio_dashboard.valuation_snapshot import (
+    ScenarioDetail,
+    SensitivityVariant,
+    ValuationDetail,
+    ValuationOverview,
 )
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 
@@ -64,52 +65,6 @@ from .settings import BackendSettings
 _SCOPE = "valuation"
 _MISSING_CONFIG = "Es ist keine private Fundamentaldaten-Zuordnung eingerichtet."
 PARTIAL_MESSAGE = "Bewertungsdaten sind unvollständig oder konnten nicht aktualisiert werden."
-
-
-@dataclass(frozen=True)
-class ValuationOverview:
-    """Unfiltered rows, KPIs (including excluded kinds), matrix and global notes."""
-
-    rows: tuple[OverviewRow, ...]
-    kpis: Coverage
-    matrix: ValuationTrendMatrix
-    notes: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class SensitivityVariant:
-    """Precomputed grid for one pair of step widths from the detail view."""
-
-    wacc_step: Decimal
-    growth_step: Decimal
-    view: detail.SensitivityView
-
-
-@dataclass(frozen=True)
-class ScenarioDetail:
-    """Saved assumptions and their result at the overview's comparison time."""
-
-    saved: SavedScenario
-    value_per_share: Decimal | None
-    comparison: PriceComparison | None
-    comparison_labels: tuple[str, ...]
-    calculation_path: detail.CalculationPath | None
-    sensitivity: tuple[SensitivityVariant, ...]
-    limitations: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class ValuationDetail:
-    """Presentation data and the selected report retained between refresh days."""
-
-    fundamentals: FundamentalsEntry
-    owner_digest: str
-    revision: int | None
-    history: detail.TableData | None
-    bridge: detail.TableData | None
-    sources: tuple[str, ...]
-    data_notes: tuple[str, ...]
-    scenarios: tuple[ScenarioDetail, ...]
 
 
 def _build_loader(
@@ -226,8 +181,10 @@ def _scenario_detail(saved, row, document, effective) -> ScenarioDetail:
         ))
         for wacc in detail.WACC_STEPS for growth in detail.GROWTH_STEPS
     )
-    return ScenarioDetail(saved, view.value, comparison, _comparison_labels(comparison), path,
-                          variants, calculation.limitations)
+    return ScenarioDetail(
+        saved, view.value, comparison, _comparison_labels(comparison), path, variants,
+        calculation.limitations, calculation.result.target_price if view.value is not None else None,
+    )
 
 
 def _stock_detail(entry, owner, document, row, as_of) -> ValuationDetail:
@@ -253,7 +210,7 @@ def _stock_detail(entry, owner, document, row, as_of) -> ValuationDetail:
             for saved in document.scenarios
         )
     return ValuationDetail(entry, owner.owner_digest(), revision, history, bridge,
-                           sources, data_notes, scenarios)
+                           sources, data_notes, scenarios, document)
 
 
 def _request_due(db, subject: Subject, day: date) -> bool:

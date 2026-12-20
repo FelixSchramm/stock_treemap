@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from portfolio_dashboard.backend import store
 from portfolio_dashboard.backend.alerts import is_trading_day
 from portfolio_dashboard.backend.codec import decode
 from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR, SNAPSHOT_SCHEMA
@@ -42,6 +43,8 @@ from portfolio_dashboard.backend.verify import (
 )
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.economic_calendar import EconomicEvent
+from portfolio_dashboard.exploration.key_figures_data import KeyFiguresData
+from portfolio_dashboard.exploration.signal_card_data import SignalCardData
 from portfolio_dashboard.indices import IndexBundle
 from portfolio_dashboard.instruments import (
     VerifiedListing,
@@ -66,6 +69,7 @@ from portfolio_dashboard.refresh import (
     format_snapshot_age,
 )
 from portfolio_dashboard.treemap import Performance
+from portfolio_dashboard.valuation_snapshot import ValuationDetail, ValuationOverview
 from portfolio_dashboard.valuations import EurValuationStatus, ValuationGroup
 from portfolio_dashboard.watchlist_quotes import (
     WatchlistBundle,
@@ -78,6 +82,7 @@ from portfolio_dashboard.watchlist_sheet import WatchlistSnapshot
 
 MANIFEST_TTL_SECONDS = 60
 DEFAULT_OBJECT_CACHE_SIZE = 32
+ANALYSIS_CACHE_SIZE = 8
 MAX_TRADING_AGE = timedelta(hours=24)
 SUPPORTED_SCHEMAS = (SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA - 1)
 
@@ -95,6 +100,10 @@ _R2_REQUIRED_FIELDS = ("endpoint", "bucket", "access_key_id", "secret_access_key
 
 class SnapshotError(RuntimeError):
     """Safe German error raised when snapshot metadata or objects cannot be used."""
+
+
+class _SnapshotObjectMissing(SnapshotError):
+    """Distinguish a missing object from invalid data or a transport failure."""
 
 
 class SnapshotSchemaError(SnapshotError):
@@ -314,14 +323,15 @@ def _decompress_gzip(data: bytes) -> bytes:
         raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
 
 
-def _open_core_db(compressed_bytes: bytes) -> sqlite3.Connection:
-    """Open a compressed core SQLite database purely in memory via ``deserialize``."""
+def _open_snapshot_db(compressed_bytes: bytes) -> sqlite3.Connection:
+    """Open an exported SQLite database in memory with read-only queries."""
     raw = _decompress_gzip(compressed_bytes)
     conn = sqlite3.connect(":memory:")
     try:
         conn.deserialize(raw)
         conn.execute("PRAGMA trusted_schema = OFF")
         conn.execute("PRAGMA query_only = ON")
+        conn.row_factory = sqlite3.Row
         user_version = conn.execute("PRAGMA user_version").fetchone()[0]
     except (sqlite3.Error, ValueError):
         conn.close()
@@ -381,10 +391,15 @@ def _decode_result[T](conn: sqlite3.Connection, scope: str, name: str, payload_t
         ).fetchone()
     except sqlite3.Error:
         raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
-    if row is None:
+    return _decode_payload(payload_type, None if row is None else row[0])
+
+
+def _decode_payload[T](payload_type: type[T], raw: str | None) -> T | None:
+    """Decode an optional stored result without exposing its contents on failure."""
+    if raw is None:
         return None
     try:
-        return decode(payload_type, json.loads(row[0]))
+        return decode(payload_type, json.loads(raw))
     except (TypeError, ValueError, KeyError, InvalidOperation, OverflowError, RecursionError):
         raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
 
@@ -397,9 +412,12 @@ def _decode_core(
     WatchlistBundle | None,
     MarketBundle | None,
     tuple[RunStatus, ...],
+    tuple[store.Company, ...],
+    dict[tuple[str, str, str], str],
+    datetime | None,
 ]:
-    """Decode depot, listings, watchlist, markets and runs from the core DB bytes."""
-    with closing(_open_core_db(compressed_bytes)) as conn:
+    """Read core bundles and retain analysis and valuation results for lazy decoding."""
+    with closing(_open_snapshot_db(compressed_bytes)) as conn:
         depot = _decode_result(conn, "depot", "bundle", DashboardBundle)
         if depot is None:
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
@@ -407,7 +425,23 @@ def _decode_core(
         watchlist = _decode_result(conn, "watchlist", "bundle", WatchlistBundle)
         markets = _decode_result(conn, "markets", "bundle", MarketBundle)
         runs = _read_runs(conn)
-    return depot, listings, watchlist, markets, runs
+        try:
+            companies = store.list_companies(conn)
+            results = {
+                (scope, key, name): payload
+                for scope, key, name, payload in conn.execute(
+                    "SELECT scope, key, name, payload FROM results WHERE scope IN ('analysis', 'valuation')"
+                )
+            }
+            valuation_stamp = conn.execute(
+                "SELECT snapshots.written_at FROM snapshots JOIN results ON snapshots.day = results.as_of "
+                "WHERE snapshots.kind = 'valuation' AND results.scope = 'valuation' "
+                "AND results.key = '' AND results.name = 'overview'"
+            ).fetchone()
+        except (sqlite3.Error, TypeError, ValueError, KeyError, InvalidOperation, RecursionError):
+            raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
+    valuation_at = _parse_generated_at(valuation_stamp[0]) if valuation_stamp is not None else None
+    return depot, listings, watchlist, markets, runs, companies, results, valuation_at
 
 
 def _overlay_depot(
@@ -955,7 +989,7 @@ class SnapshotSource:
             """Read and verify bytes before making them reusable."""
             data = reader(object_name)
             if data is None:
-                raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
+                raise _SnapshotObjectMissing(SNAPSHOT_UNAVAILABLE_MESSAGE)
             return _verify_object(data, entry)
 
         return self._object_cache.get(cache_key, load)
@@ -1091,10 +1125,13 @@ class _LoadedSnapshot:
     watchlist: WatchlistBundle | None
     markets: MarketBundle | None
     retry_live_at: datetime | None
+    companies: tuple[store.Company, ...]
+    results: dict[tuple[str, str, str], str]
+    valuation_at: datetime | None
 
 
 class SnapshotCoordinator:
-    """Serve Depot, Watchlist and Märkte views from a ``SnapshotSource``."""
+    """Serve dashboard views from a pinned version of a ``SnapshotSource``."""
 
     def __init__(
         self,
@@ -1109,6 +1146,7 @@ class SnapshotCoordinator:
         self._demo = demo
         self._cached: _LoadedSnapshot | None = None
         self._pinned: _LoadedSnapshot | None = None
+        self._analysis: OrderedDict[tuple[object, object, object], dict[str, str]] = OrderedDict()
 
     def _load_state(self, *, refresh: bool = False) -> _LoadedSnapshot:
         """Read manifests, reuse decoded state if unchanged, and apply newer live data."""
@@ -1133,7 +1171,7 @@ class SnapshotCoordinator:
         ):
             return cached
         core_bytes = self._source.read_object(daily_manifest.files["core"])
-        depot, listings, watchlist, markets, runs = _decode_core(core_bytes)
+        depot, listings, watchlist, markets, runs, companies, results, valuation_at = _decode_core(core_bytes)
         daily_depot = depot
         retry_live_at = None
         if effective_live is not None:
@@ -1165,7 +1203,7 @@ class SnapshotCoordinator:
             depot, watchlist, markets = live_depot, live_watchlist, live_markets
         self._cached = _LoadedSnapshot(
             version, daily_manifest, effective_live, runs, depot, daily_depot, listings, watchlist, markets,
-            retry_live_at,
+            retry_live_at, companies, results, valuation_at,
         )
         return self._cached
 
@@ -1217,6 +1255,77 @@ class SnapshotCoordinator:
     def listings(self) -> tuple[VerifiedListing, ...]:
         """Return the verified listing registry stored with the current core snapshot."""
         return self._load_state().listings
+
+    @property
+    def companies(self) -> tuple[store.Company, ...]:
+        """Return the company registry stored in the core file."""
+        return self._load_state().companies
+
+    @property
+    def last_run_at(self) -> datetime:
+        """Return the latest recorded run time or the manifest's publication timestamp."""
+        state = self._load_state()
+        return max(
+            (run.finished_at or run.started_at for run in state.runs),
+            default=state.daily_manifest.generated_at,
+        )
+
+    @property
+    def daily_at(self) -> datetime:
+        """Return the data stand of the core file, independent of live prices."""
+        return self._load_state().daily_manifest.generated_at
+
+    @property
+    def valuation_at(self) -> datetime | None:
+        """Return the time when the published valuation overview was calculated."""
+        return self._load_state().valuation_at
+
+    def analysis_results(self, key: str) -> Mapping[str, str]:
+        """Load a company's stored variants once per content-hashed object name."""
+        entry = self._load_state().daily_manifest.files.get(f"analysis/{key}")
+        if entry is None:
+            return {}
+        cache_key = entry["object"], entry["sha256"], entry.get("size")
+        if cache_key not in self._analysis:
+            try:
+                with closing(_open_snapshot_db(self._source.read_object(entry))) as conn:
+                    self._analysis[cache_key] = {
+                        variant: decode(str, json.loads(raw))
+                        for variant, raw in conn.execute(
+                            "SELECT name, payload FROM results WHERE scope = 'analysis' AND key = ?",
+                            (key,),
+                        )
+                    }
+            except _SnapshotObjectMissing:
+                return {}
+            except (sqlite3.Error, TypeError, ValueError, RecursionError):
+                raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
+            if len(self._analysis) > ANALYSIS_CACHE_SIZE:
+                self._analysis.popitem(last=False)
+        self._analysis.move_to_end(cache_key)
+        return self._analysis[cache_key]
+
+    def analysis_header(self, key: str) -> tuple[KeyFiguresData | None, SignalCardData | None]:
+        """Read stored KPI tiles and the signal card from the core file."""
+        results = self._load_state().results
+        figures = _decode_payload(KeyFiguresData, results.get(("analysis", key, "key_figures")))
+        raw_card = _decode_payload(str, results.get(("analysis", key, "signal_card")))
+        try:
+            return figures, None if raw_card is None else SignalCardData.from_json(raw_card)
+        except (TypeError, ValueError, KeyError, RecursionError):
+            raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
+
+    def valuation_overview(self) -> ValuationOverview | None:
+        """Read stored rows, KPIs and matrix from the core file."""
+        return _decode_payload(
+            ValuationOverview, self._load_state().results.get(("valuation", "", "overview")),
+        )
+
+    def valuation_detail(self, key: str) -> ValuationDetail | None:
+        """Read stored detail for one security from the core file."""
+        return _decode_payload(
+            ValuationDetail, self._load_state().results.get(("valuation", key, "detail")),
+        )
 
     def watchlist_bundle(self, *, refresh: bool = False) -> WatchlistBundle:
         """Return the decoded ``WatchlistBundle``, or an unavailable bundle if absent."""

@@ -14,7 +14,7 @@ save and when another revision is loaded.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -32,6 +32,7 @@ from portfolio_dashboard.private_store import PrivateStorageError
 from portfolio_dashboard.scenarios import ScenarioConflict, ScenarioDocument
 from portfolio_dashboard.valuation_detail import markdown_text
 from portfolio_dashboard.valuation_overview import OverviewRow, OverviewSource
+from portfolio_dashboard.valuation_snapshot import ScenarioDetail, ValuationDetail
 
 EDIT_PREFIX = "valuation.edit."
 MANUAL_PREFIX = "valuation.manual."
@@ -84,13 +85,15 @@ STEP_GROWTH_LABEL = "Schrittweite Wachstum g"
 class DetailContext:
     """What the detail view needs from the overview run."""
 
-    source: OverviewSource
+    source: OverviewSource | None
     row: OverviewRow
     entry: FundamentalsEntry | None
     document: ScenarioDocument | None
     now: datetime
     on_saved: Callable[[], None]
     on_close: Callable[[], None]
+    stored: ValuationDetail | None = None
+    demo: bool = False
 
 
 # --- state ---------------------------------------------------------------------------
@@ -150,16 +153,19 @@ def _mark_attempted(scenario: Scenario) -> None:
     st.session_state[_attempted_key(scenario)] = True
 
 
-def _seed_scenario(scenario: Scenario, doc: ScenarioDocument, now: datetime) -> None:
+def _seed_scenario(scenario: Scenario, doc: ScenarioDocument, now: datetime) -> vd.ScenarioForm:
+    """Seed missing widgets and return the form as published for this scenario."""
     today = now.astimezone(timezone.utc).date()
     base = vd.form_from_saved(doc.scenario(scenario), doc, today)
-    for field_id in vd.FIELD_IDS:
-        st.session_state.setdefault(_key(scenario, field_id), base.text(field_id))
+    values = {field_id: base.text(field_id) for field_id in vd.FIELD_IDS}
+    for field_id, value in values.items():
+        st.session_state.setdefault(_key(scenario, field_id), value)
     st.session_state.setdefault(_key(scenario, "first_year_end"), base.first_year_end)
     st.session_state.setdefault(_key(scenario, "confirmed"), base.confirmed)
     st.session_state.setdefault(
         _key(scenario, "investment_phase"), base.investment_phase
     )
+    return replace(base, values=values)
 
 
 def _form(scenario: Scenario) -> vd.ScenarioForm:
@@ -310,20 +316,29 @@ def _render_open_points(doc: ScenarioDocument, now: datetime) -> None:
 
 
 def _render_history(doc: ScenarioDocument) -> None:
-    st.subheader("Historische Geschäftszahlen")
+    """Prepare history tables for the legacy detail view."""
     effective = doc.effective_report_set()
-    currency = effective.currency
+    _draw_history(
+        effective.currency, vd.history_table(effective), vd.bridge_table(effective),
+        vd.source_lines(doc, effective),
+    )
+
+
+def _draw_history(currency: str, history: vd.TableData | None, bridge: vd.TableData | None, sources) -> None:
+    """Draw already prepared historical numbers and provenance."""
+    st.subheader("Historische Geschäftszahlen")
     st.caption(
         f"Anbieterwerte je Geschäftsjahr in Mio. {currency} (Steuersatz in Prozent); ein Stern (*) kennzeichnet einen "
         "bestätigten manuellen Wert, „fehlt“ eine Lücke. ΔNWC und FCFF sind aus den Angaben "
         "abgeleitet (EBIT × (1 − Steuersatz) + D&A − Capex − ΔNWC); die Rechnung selbst steht im Rechenweg."
     )
-    _table(vd.history_table(effective))
+    if history is not None:
+        _table(history)
     st.caption(
         f"Kapitalbrücke in Mio. {currency}, Aktienzahl in Mio. Stück; * = bestätigter manueller Wert:"
     )
-    _table(vd.bridge_table(effective))
-    sources = vd.source_lines(doc, effective)
+    if bridge is not None:
+        _table(bridge)
     with st.expander(
         f"Quellen und Perioden aller Werte ({len(sources)})", expanded=False
     ):
@@ -550,6 +565,14 @@ def _copy_capex(scenario: Scenario) -> None:
         )
 
 
+def _pick_scenario() -> Scenario:
+    """Keep the selected scenario stable while drawing its editor or stored result."""
+    labels = {s: vd.SCENARIO_LABELS[s] for s in vd.SCENARIO_ORDER}
+    st.session_state.setdefault(SCENARIO_KEY, labels[Scenario.BASE])
+    chosen = st.radio("Szenario", list(labels.values()), key=SCENARIO_KEY, horizontal=True)
+    return next(s for s, label in labels.items() if label == chosen)
+
+
 def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
     """The scenario editor; returns (scenario, built assumptions or None, show_saved)."""
     st.subheader("Zukunftsannahmen")
@@ -562,12 +585,8 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
         + LEAVE_TEXT
     )
     _render_field_help(currency)
-    labels = {s: vd.SCENARIO_LABELS[s] for s in vd.SCENARIO_ORDER}
-    st.session_state.setdefault(SCENARIO_KEY, labels[Scenario.BASE])
-    chosen = st.radio(
-        "Szenario", list(labels.values()), key=SCENARIO_KEY, horizontal=True
-    )
-    scenario = next(s for s, label in labels.items() if label == chosen)
+    scenario = _pick_scenario()
+    chosen = vd.SCENARIO_LABELS[scenario]
     saved = doc.scenario(scenario)
     if saved is None:
         st.info(f"Für „{chosen}“ sind noch keine Annahmen gespeichert.")
@@ -577,12 +596,16 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
             "bis sie hier geprüft und erneut gespeichert werden. Die Felder zeigen die früheren Zahlen "
             "als Ausgangspunkt; die Bestätigung muss neu gegeben werden."
         )
-    _seed_scenario(scenario, doc, ctx.now)
+    seed = _seed_scenario(scenario, doc, ctx.now)
     attempted = bool(st.session_state.get(_attempted_key(scenario)))
-    version = vd.next_assumptions_version(doc)
-    built = vd.build_assumptions(
-        _form(scenario), scenario, doc, now=ctx.now, version=version
-    )
+    form = _form(scenario)
+    validate_draft = ctx.stored is None or form != seed
+    if validate_draft:
+        built = vd.build_assumptions(
+            form, scenario, doc, now=ctx.now, version=vd.next_assumptions_version(doc)
+        )
+    else:
+        built = vd.Built(saved.assumptions if saved is not None else None)
     errors = built.errors
 
     st.markdown("**Prognosezeitraum**")
@@ -638,7 +661,7 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
                 f"nötige Netto-Reinvestition = NOPAT × g ÷ ROIC = {vd.format_money(help_.net_reinvestment, 4)} "
                 f"Mio. {currency}, also Capex + ΔNWC − D&A."
             )
-        else:
+        elif validate_draft or saved is None:
             st.caption(
                 "Sobald EBIT und Steuersatz von Jahr 5 sowie g und ROIC gültig eingetragen sind, "
                 "erscheinen hier NOPAT des Folgejahres und die nötige Netto-Reinvestition."
@@ -680,7 +703,7 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
         st.markdown(f":red[**Fehler:** {markdown_text(errors[vd.FORM_ERROR_KEY])}]")
 
     # Status of the draft against the stored scenario.
-    unsaved = built.assumptions is not None and (
+    unsaved = validate_draft and built.assumptions is not None and (
         saved is None
         or vd.content_key(saved.assumptions) != vd.content_key(built.assumptions)
     )
@@ -702,7 +725,7 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
         st.caption(
             f"Gespeichert: Revision {doc.revision}, Annahmenversion {saved.assumptions.version}."
         )
-    if built.assumptions is not None:
+    if built.assumptions is not None and (ctx.stored is None or unsaved):
         gaps = vd.blocking_texts(
             built.assumptions.issues_for(doc.effective_report_set())
         )
@@ -711,6 +734,9 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
                 "Beim Speichern in diesem Stand liefert das Szenario in der Übersicht keinen Wert, weil:"
             )
             _lines(gaps)
+    if ctx.stored is not None:
+        st.caption("Entwürfe gelten für diese Sitzung.")
+        return scenario, built.assumptions, saved, unsaved
     can_save = editable and ctx.source.scenario_saver is not None
     if not can_save:
         st.caption(
@@ -736,20 +762,12 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
     return scenario, built.assumptions, saved, unsaved
 
 
-def _result_metrics(result, currency: str, label: str) -> None:
+def _result_metrics(label: str, value: str, target: str, terminal_share: str) -> None:
+    """Show the three model results for the active scenario."""
     columns = st.columns(3)
-    with columns[0]:
-        st.metric(
-            f"Wert je Aktie ({label})",
-            vd.format_per_share(result.value_per_share, currency),
-        )
-    with columns[1]:
-        st.metric("Zielpreis", vd.format_per_share(result.target_price, currency))
-    with columns[2]:
-        st.metric(
-            "Terminalwertanteil",
-            vd.format_percent(result.terminal_value_share),
-        )
+    columns[0].metric(f"Wert je Aktie ({label})", value)
+    columns[1].metric("Zielpreis", target)
+    columns[2].metric("Terminalwertanteil", terminal_share)
 
 
 def _calculation_basis(draft, unsaved: bool) -> str:
@@ -811,28 +829,16 @@ def _render_calculation(
     if blocking:
         st.warning("In diesem Stand ergibt sich kein Wert je Aktie, weil:")
         _lines(blocking)
-    _result_metrics(result, currency, vd.SCENARIO_LABELS[scenario])
+    _result_metrics(
+        vd.SCENARIO_LABELS[scenario], vd.format_per_share(result.value_per_share, currency),
+        vd.format_per_share(result.target_price, currency), vd.format_percent(result.terminal_value_share),
+    )
     if LIMIT_INVESTMENT_PHASE in calc.limitations:
         st.info(
             "Investitionsphase: negativer historischer Cashflow zugelassen. Grund: "
             + markdown_text(assumptions.investment_phase_reason)
         )
-    path = vd.calculation_path(assumptions, result, calc.limitations)
-    st.markdown("**1. FCFF-Prognose und Barwerte**")
-    _table(path.years)
-    st.markdown("**2. Restwert und operativer Wert**")
-    _table(path.terminal)
-    st.markdown(f"**Terminalwertanteil** am operativen Wert: {path.terminal_share}")
-    if path.dominance_hint:
-        st.warning(path.dominance_hint)
-    st.markdown("**3. Eigenkapitalbrücke**")
-    _table(path.bridge)
-    st.markdown("**4. Aktienzahl und Wert je Aktie**")
-    _table(path.value_lines)
-    st.caption(
-        "Der Zielpreis ist ein persönlicher Abschlag auf den Modellwert; er verändert den DCF-Wert nicht "
-        "und ist keine Empfehlung."
-    )
+    _draw_calculation_path(vd.calculation_path(assumptions, result, calc.limitations))
     if saved is not None:
         stored = calculate_scenario(doc.effective_report_set(), saved.assumptions)
         extra = vd.blocking_texts(doc.issues_for(scenario))
@@ -849,7 +855,27 @@ def _render_calculation(
     _render_sensitivity(doc, assumptions)
 
 
-def _render_sensitivity(doc: ScenarioDocument, assumptions) -> None:
+def _draw_calculation_path(path: vd.CalculationPath) -> None:
+    """Draw the prepared tables for the four calculation steps."""
+    st.markdown("**1. FCFF-Prognose und Barwerte**")
+    _table(path.years)
+    st.markdown("**2. Restwert und operativer Wert**")
+    _table(path.terminal)
+    st.markdown(f"**Terminalwertanteil** am operativen Wert: {path.terminal_share}")
+    if path.dominance_hint:
+        st.warning(path.dominance_hint)
+    st.markdown("**3. Eigenkapitalbrücke**")
+    _table(path.bridge)
+    st.markdown("**4. Aktienzahl und Wert je Aktie**")
+    _table(path.value_lines)
+    st.caption(
+        "Der Zielpreis ist ein persönlicher Abschlag auf den Modellwert; er verändert den DCF-Wert nicht "
+        "und ist keine Empfehlung."
+    )
+
+
+def _sensitivity_steps():
+    """Render the common selectors for stored and draft sensitivity grids."""
     with handbook_view.hinted("szenarien", key="detail-sensitivity"):
         st.subheader("Sensitivität: WACC und Wachstum", width="content")
     st.caption(
@@ -874,12 +900,18 @@ def _render_sensitivity(doc: ScenarioDocument, assumptions) -> None:
             format_func=lambda s: f"{vd.format_step(s)} Prozentpunkte",
             key=SENS_GROWTH_KEY,
         )
-    view = vd.sensitivity_view(
-        doc.effective_report_set(),
-        vd.preview_assumptions(assumptions),
-        wacc_step,
-        growth_step,
-    )
+    return wacc_step, growth_step
+
+
+def _render_sensitivity(doc: ScenarioDocument, assumptions) -> None:
+    """Compute a sensitivity grid for the current editor preview."""
+    steps = _sensitivity_steps()
+    view = vd.sensitivity_view(doc.effective_report_set(), vd.preview_assumptions(assumptions), *steps)
+    _draw_sensitivity(view, doc.originals.currency)
+
+
+def _draw_sensitivity(view: vd.SensitivityView, currency: str) -> None:
+    """Draw a prepared sensitivity grid and the reasons for unavailable cells."""
     if view.table is None:
         st.warning("Die Sensitivität ist nicht berechenbar, weil:")
         _lines(view.blocked)
@@ -889,7 +921,7 @@ def _render_sensitivity(doc: ScenarioDocument, assumptions) -> None:
         st.caption("Nicht berechenbare Kombinationen (n. v.):")
         _lines(view.notes)
     st.caption(
-        f"Währung: {doc.originals.currency} je Aktie. Liegt der WACC über dem nachhaltigen ROIC, "
+        f"Währung: {currency} je Aktie. Liegt der WACC über dem nachhaltigen ROIC, "
         "senkt höheres Wachstum den Wert, weil die nötige Reinvestition mehr kostet, als sie erbringt."
     )
 
@@ -926,6 +958,74 @@ def _render_adopt(ctx: DetailContext, doc: ScenarioDocument) -> None:
         )
 
 
+def _draw_stored_scenario(scenario: Scenario, saved: ScenarioDetail | None, currency: str) -> None:
+    """Render the saved model result, path and selected sensitivity variant."""
+    with handbook_view.hinted("dcf", "zielpreis", key="detail-calculation"):
+        st.subheader("Rechenweg", width="content")
+    if saved is None or saved.calculation_path is None:
+        st.caption("n. v. – Kein Rechenweg für dieses Szenario im Snapshot.")
+        return
+    path = saved.calculation_path
+    target = saved.target_price
+    if target is None and saved.value_per_share is not None and saved.comparison is not None:
+        # Schema 1 stored the target as part of the price comparison.
+        target = saved.comparison.calculation.result.target_price
+    st.caption(f"Szenario „{vd.SCENARIO_LABELS[scenario]}“ – gespeicherter Stand, unverändert.")
+    _result_metrics(
+        vd.SCENARIO_LABELS[scenario],
+        vd.format_per_share(saved.value_per_share, currency),
+        vd.format_per_share(target, currency),
+        path.terminal_share,
+    )
+    _draw_calculation_path(path)
+    if saved.sensitivity:
+        steps = _sensitivity_steps()
+        selected = next(
+            (variant.view for variant in saved.sensitivity if (variant.wacc_step, variant.growth_step) == steps),
+            None,
+        )
+        if selected is not None:
+            _draw_sensitivity(selected, currency)
+
+
+def _render_snapshot_detail(ctx: DetailContext, detail: ValuationDetail) -> None:
+    """Use stored detail except when the user has entered a valid changed draft."""
+    report = detail.fundamentals.report_set
+    if report is None:
+        st.warning("Für diese Aktie liegen keine verwertbaren Fundamentaldaten vor.")
+        _lines(ctx.row.reasons)
+        return
+    if detail.data_notes:
+        with st.expander("Offene Punkte und Hinweise zur Datenbasis"):
+            _lines(detail.data_notes)
+    _draw_history(report.currency, detail.history, detail.bridge, detail.sources)
+    doc = detail.document
+    compatible = doc is not None and doc.originals.input_version == report.input_version
+    if compatible or detail.revision is None:
+        doc = doc if compatible else vd.new_document(report, ctx.now)
+        _seed(doc)
+        if doc.manual_values:
+            st.subheader("Manuelle Ergänzungen und Normalisierungen")
+            _lines(text for _, text in vd.manual_lines(doc))
+        scenario, draft, _, unsaved = _render_editor(ctx, doc, editable=False)
+    else:
+        st.info("Der Editor benötigt einen aktuellen Szenariostand im Snapshot.")
+        scenario, draft, unsaved = _pick_scenario(), None, False
+    saved = next((item for item in detail.scenarios if item.saved.assumptions.scenario is scenario), None)
+    if unsaved:
+        _render_calculation(ctx, doc, scenario, draft, None, unsaved)
+        if saved is not None:
+            st.caption(
+                f"Gespeichert (Revision {detail.revision}): Wert je Aktie "
+                f"{vd.format_per_share(saved.value_per_share, report.currency)}"
+            )
+        limitations = st.session_state.pop("valuation.limitations", ())
+    else:
+        _draw_stored_scenario(scenario, saved, report.currency)
+        limitations = saved.limitations if saved is not None else ()
+    _render_limits(limitations)
+
+
 # --- entry point ---------------------------------------------------------------------
 
 
@@ -942,6 +1042,12 @@ def render_detail(ctx: DetailContext) -> None:
     if notice:
         st.success(notice)
     st.caption(INTRO_TEXT)
+    if ctx.stored is not None:
+        if ctx.demo:
+            st.info("Demo: Alle Annahmen, manuellen Werte und Zahlen sind erfunden (synthetisch).")
+        _render_summary(ctx)
+        _render_snapshot_detail(ctx, ctx.stored)
+        return
     if ctx.source.demo:
         st.info(DEMO_TEXT)
     conflict = st.session_state.get(CONFLICT_KEY)

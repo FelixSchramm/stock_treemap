@@ -19,43 +19,20 @@ Unter **Ansicht** beispielsweise **Technik** auswählen. Standardmäßig läuft 
 Dashboard vollständig offline mit deutlich markierten synthetischen Beispielen.
 Bekannte Symbole im Demo-Modus stehen **nicht** für echte Marktdaten.
 
-Im bereits eingerichteten lokalen bzw. produktiven Modus bleibt der bestehende
-Loopback-/Besitzerschutz des App-Einstiegs aktiv. Beim ersten Öffnen einer der drei Ansichten
-werden die Unternehmensliste und die Analysedaten automatisch geladen:
+Im lokalen und produktiven Modus gilt der Loopback- bzw. Besitzerschutz.
+Die Unternehmensauswahl stammt aus der Kerndatei des veröffentlichten Snapshots.
+Sie enthält die vom Pi registrierten Unternehmen aus Standardauswahl, Depot und Watchlist.
+Microsoft (MSFT) ist in der Demo die Startauswahl, Oracle (ORCL), Alibaba (9988.HK)
+und SAP (SAP.DE) sind als Vergleiche vorausgewählt.
 
-1. **Microsoft (MSFT)** ist die Startauswahl, **Oracle (ORCL)**,
-   **Alibaba (9988.HK)** und **SAP (SAP.DE)** sind die drei Vergleiche.
-   Diese vier öffentlichen Standardwerte sind unabhängig vom privaten Sheet verfügbar.
-2. Die vorhandenen Sheet-Quellen von **Depot** und **Watchlist** ergänzen die
-   Auswahl automatisch beim ersten Öffnen in der Sitzung. Es werden keine
-   Marktkurse für das gesamte Depot geladen.
-3. Unter **Unternehmen** und **Vergleichsunternehmen** lässt sich die Auswahl
-   ändern. Eine neue Auswahl lädt ihre Analysedaten, Benchmark- und FX-Reihen
-   automatisch. Bis zu drei weitere Aktien können verglichen werden.
-4. Der vorhandene **Aktualisieren**-Button oben liest die Sheet-Liste und die
-   aktuelle Analyse erneut. Separate Sheet- und Analysedaten-Ladebuttons entfallen.
-
-Hover, Filter, Themenwechsel und bereits geladene Auswahlen verwenden den
-Sitzungscache. **Aktualisieren** wiederholt fehlgeschlagene Sheet- und Yahoo-Abrufe.
-Für SEC-Meldungen gilt der unten beschriebene Tagescache.
-
-Die vier Standardwerte haben explizite Yahoo-Listings. Für zusätzliche Unternehmen
-werden vorhandene Zuordnungen aus der Listing-Konfiguration oder den unterstützten
-Mapping-Spalten im Sheet verwendet. Anzeigenamen und freie Ticker werden
-nicht automatisch als Mapping interpretiert. ETFs und fehlende Zuordnungen bleiben
-mit **n. v.** und einer Erklärung sichtbar. Identische Listings aus Standardauswahl,
-Depot und Watchlist werden zusammengeführt; verschiedene Handelsplätze bleiben getrennt.
-Yahoo-Metadaten müssen Symbol, Aktienart, Handelsplatz und Währung bestätigen.
-Das Sheet wird nicht verändert. Bestände, Gewichte und Einstandswerte werden
-nicht für die Unternehmensanalyse übernommen.
-
-Snapshots liegen pro Auswahl ausschließlich in der Streamlit-Sitzung, maximal
-acht gleichzeitig. Beim Unternehmenswechsel erscheint kein fremder Datenstand.
-Nach einer Stunde wird das Alter markiert; Aktualisierung erfolgt ausdrücklich.
-Bei fehlgeschlagenem Abruf bleibt nur ein vorhandener Stand derselben Auswahl mit
-ursprünglichem Zeitstempel erhalten. Scheitert das Lesen einer Sheet-Quelle,
-bleibt deren zuvor geladene Liste erhalten und wird entsprechend gekennzeichnet.
-Einzelne fehlende Yahoo-Ressourcen sperren nur die betroffenen Analysen.
+Die App lädt die Analysedatei beim ersten Aufruf eines Unternehmens. Für Vergleichsthemen
+lädt sie auch die Dateien der gewählten Vergleichswerte. Sie hält die Dateien nach ihrem
+Inhaltsnamen in einem begrenzten Cache. Änderungen an Währung, Renditebasis und Zeitraum
+verwenden die gespeicherten Varianten oder schneiden gespeicherte Zeitreihen zu.
+Ohne Vergleichsauswahl zeichnet die App die gespeicherte Variante des Hauptunternehmens.
+Der Titel „Analysedaten noch nicht berechnet“ erscheint bei einer fehlenden oder leeren
+Datei zusammen mit dem Zeitpunkt des letzten Laufs. **Aktualisieren** liest den
+veröffentlichten Stand erneut.
 
 Am Seitenende stehen drei getrennte aufklappbare Bereiche: **Glossar – Kennzahlen**,
 **Glossar – Diagramme** und **Glossar – Datenquellen**. Sie bleiben auch bei
@@ -68,7 +45,7 @@ Die Seite ist wie die Startseite **Märkte im Überblick** aufgebaut und zeigt
 mehrere Grafiken gleichzeitig:
 
 1. **Kopf:** Unternehmensname als Überschrift, rechts daneben **Unternehmen** und
-   **Vergleichswerte (max. 3)**. Abrufstand und Listenstände stehen in einer Zeile darunter.
+   **Vergleichswerte (max. 3)**. Symbol und Handelswährung stehen darunter. Der Datenstand steht im Banner.
 2. **Kennzahlen:** sechs Kacheln mit Kurs (1 Jahr, Sparkline), Abstand zum
    52-Wochen-Hoch, KGV, FCF-Marge, ROIC und Dividendenrendite. KGV, FCF-Marge, ROIC
    und Dividendenrendite werden über dieselbe Themenberechnung wie die Charts

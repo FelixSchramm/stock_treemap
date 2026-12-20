@@ -649,6 +649,17 @@ class ThemeControls:
     window: str | None = None
     comparison: bool = False
 
+    def variant(self, currency: str, total: bool, months: int) -> str:
+        """Return the snapshot variant name for the relevant control values."""
+        parts = []
+        if self.currency:
+            parts.append(currency)
+        if self.total:
+            parts.append("total" if total else "price")
+        if self.window == "values":
+            parts.append(str(months))
+        return ":".join(parts) or "default"
+
 
 _SLICE = ThemeControls(window="slice")
 _VALUES = ThemeControls(window="values")
