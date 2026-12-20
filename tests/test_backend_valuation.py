@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import Mock
 
 import pandas as pd
@@ -208,6 +209,93 @@ def test_post_earnings_failure_keeps_last_good_report(backend):
         assert overview.rows[0].has_model_value
         assert "04.01.2026" in " ".join(overview.rows[0].stand_lines)
         assert _read(db, second)[1].fundamentals.last_checked_at == SUNDAY
+
+
+def test_failed_refresh_does_not_restore_an_older_cached_report(backend):
+    """A failed refresh can carry an older provider-cache success."""
+    settings, _, _, entries, _, _ = backend
+    first = next(iter(entries))
+    assert daily.run_daily(settings, step="valuation", clock=lambda: SUNDAY).status == "ok"
+    next_sunday = SUNDAY + timedelta(days=7)
+    entry = entries[first]
+    entries[first] = replace(
+        entry,
+        status=FundamentalsStatus.CACHED,
+        report_set=replace(entry.report_set, input_version="synthetic-older-report"),
+        retrieved_at=AT - timedelta(days=1),
+        last_checked_at=SUNDAY - timedelta(days=1),
+        last_attempt_at=next_sunday,
+        failures=("annual_income_timeout",),
+    )
+    assert daily.run_daily(settings, step="valuation", clock=lambda: next_sunday).status == "partial"
+    with closing(store.open_store(settings.db_path)) as db:
+        overview, detail = _read(db, first)
+    assert overview.rows[0].has_model_value
+    assert detail.fundamentals.report_set == entry.report_set
+    assert detail.fundamentals.retrieved_at == AT
+    assert detail.fundamentals.last_checked_at == SUNDAY
+    assert detail.fundamentals.last_attempt_at == next_sunday
+    assert detail.fundamentals.failures == ("annual_income_timeout",)
+
+
+def test_saved_scenario_supplies_report_after_an_unavailable_run(backend):
+    """An empty previous entry cannot hide a report from a newly saved scenario."""
+    settings, saved, repository, entries, _, factory = backend
+    _, second = entries
+    report = entries[second].report_set
+    entries[second] = FundamentalsEntry(FundamentalsStatus.UNAVAILABLE, report.identity)
+    assert daily.run_daily(settings, step="valuation", clock=lambda: SUNDAY).status == "partial"
+    assumptions = replace(saved.scenarios[0].assumptions, inputs=InputReference.from_report_set(report))
+    repository.save(save_scenario(new_document(report, AT), assumptions, AT))
+    factory.reset_mock()
+    assert daily.run_daily(settings, step="valuation", clock=lambda: WEDNESDAY).status == "ok"
+    factory.assert_not_called()
+    with closing(store.open_store(settings.db_path)) as db:
+        overview, detail = _read(db, second)
+    assert overview.rows[1].has_model_value
+    assert detail.fundamentals.report_set == report
+
+
+def test_stored_report_must_match_current_fiscal_year_end(backend):
+    """Neither stored copy is eligible after the owner changes the fiscal year end."""
+    settings, _, _, entries, _, factory = backend
+    first = next(iter(entries))
+    assert daily.run_daily(settings, step="valuation", clock=lambda: SUNDAY).status == "ok"
+    configuration = Path(settings.app_config.source.fundamentals_file)
+    original = configuration.read_text(encoding="utf-8")
+    configuration.write_text(original.replace('fiscal_year_end = "12-31"', 'fiscal_year_end = "06-30"'),
+                             encoding="utf-8")
+    factory.reset_mock()
+    for now in (WEDNESDAY, WEDNESDAY + timedelta(days=1)):
+        assert daily.run_daily(settings, step="valuation", clock=lambda: now).status == "ok"
+        with closing(store.open_store(settings.db_path)) as db:
+            overview, detail = _read(db, first)
+        assert overview.rows[0].status is Status.NO_DATA
+        assert detail.fundamentals.report_set is None
+    factory.assert_not_called()
+
+
+def test_scenario_identity_conflict_only_blocks_the_affected_stock(backend):
+    """A changed issuer assignment must not publish the former issuer's assumptions."""
+    settings, _, _, entries, _, factory = backend
+    first, second = entries
+    assert daily.run_daily(settings, step="valuation", clock=lambda: SUNDAY).status == "ok"
+    configuration = Path(settings.app_config.source.fundamentals_file)
+    original = configuration.read_text(encoding="utf-8")
+    configuration.write_text(original.replace('"synthetic-issuer-a"', '"synthetic-new-issuer"', 1),
+                             encoding="utf-8")
+    factory.reset_mock()
+    result = daily.run_daily(settings, step="valuation", clock=lambda: WEDNESDAY)
+    assert result.status == "partial"
+    factory.assert_not_called()
+    with closing(store.open_store(settings.db_path)) as db:
+        overview, detail = _read(db, first)
+        _, second_detail = _read(db, second)
+    assert overview.rows[0].status is Status.UNSUPPORTED
+    assert "widerspricht der geprüften Identität" in overview.rows[0].reasons[0]
+    assert detail.scenarios == ()
+    assert overview.rows[1].status is Status.ASSUMPTIONS_MISSING
+    assert second_detail.fundamentals.report_set == entries[second].report_set
 
 
 def test_changed_report_keeps_revision_and_blocks_old_value(backend):

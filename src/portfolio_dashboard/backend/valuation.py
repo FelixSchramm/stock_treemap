@@ -9,6 +9,11 @@ from decimal import Decimal
 from portfolio_dashboard import valuation_detail as detail
 from portfolio_dashboard.dcf import calculate_scenario
 from portfolio_dashboard.edgar import EdgarClient
+from portfolio_dashboard.fundamentals import (
+    FlowPeriod,
+    FundamentalReportSet,
+    PeriodKind,
+)
 from portfolio_dashboard.fundamentals_cache import PrivateFundamentalsStore
 from portfolio_dashboard.fundamentals_config import (
     FundamentalSubject,
@@ -24,6 +29,7 @@ from portfolio_dashboard.fundamentals_loader import (
     FundamentalsLoader,
     FundamentalsStatus,
 )
+from portfolio_dashboard.fundamentals_normalization import _fiscal_year_end_matches
 from portfolio_dashboard.fundamentals_provider import YFinanceFundamentalsProvider
 from portfolio_dashboard.instruments import VerifiedListing
 from portfolio_dashboard.price_comparison import PriceComparison
@@ -31,6 +37,7 @@ from portfolio_dashboard.private_store import PrivateDatabase, PrivateStorageErr
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.scenarios import (
     SavedScenario,
+    ScenarioConflict,
     ScenarioDocument,
     ScenarioRepository,
 )
@@ -56,7 +63,7 @@ from .settings import BackendSettings
 
 _SCOPE = "valuation"
 _MISSING_CONFIG = "Es ist keine private Fundamentaldaten-Zuordnung eingerichtet."
-PARTIAL_MESSAGE = "Fundamentaldaten sind unvollständig oder konnten nicht aktualisiert werden."
+PARTIAL_MESSAGE = "Bewertungsdaten sind unvollständig oder konnten nicht aktualisiert werden."
 
 
 @dataclass(frozen=True)
@@ -129,10 +136,23 @@ def _prior_entry(db, key: str, owner: FundamentalSubject) -> FundamentalsEntry |
     if (
         entry.identity == owner.identity
         and prior.owner_digest == owner.owner_digest()
-        and (entry.report_set is None or entry.report_set.currency == owner.expectation.reporting_currency)
+        and (entry.report_set is None or _matches_owner(entry.report_set, owner))
     ):
         return entry
     return None
+
+
+def _matches_owner(report: FundamentalReportSet, owner: FundamentalSubject) -> bool:
+    """Revalidate a stored report against the current identity and fiscal expectations."""
+    return (
+        report.identity == owner.identity
+        and report.currency == owner.expectation.reporting_currency
+        and all(
+            _fiscal_year_end_matches(period.end, owner.expectation)
+            for observation in report.observations
+            if isinstance(period := observation.period, FlowPeriod) and period.kind is PeriodKind.FISCAL_YEAR
+        )
+    )
 
 
 def _select_entry(
@@ -143,10 +163,10 @@ def _select_entry(
     if owner.identity.issues:
         return FundamentalsEntry(FundamentalsStatus.UNSUPPORTED, owner.identity,
                                  notes=tuple(i.code for i in owner.identity.issues))
-    if prior is None and document is not None:
+    if (prior is None or prior.report_set is None) and document is not None:
         report = document.originals
         if (
-            report.currency == owner.expectation.reporting_currency
+            _matches_owner(report, owner)
             and report.input_version.endswith(f"/{owner.owner_digest()}")
         ):
             retrieved = max(
@@ -160,6 +180,10 @@ def _select_entry(
     if prior is not None and prior.report_set is not None and (
         fresh.report_set is None
         or (fresh.edgar_status is not None and prior.report_set.report_source is not None)
+        or (
+            fresh.failures and prior.last_checked_at is not None
+            and (fresh.last_checked_at is None or fresh.last_checked_at < prior.last_checked_at)
+        )
     ):
         return replace(
             prior, status=FundamentalsStatus.CACHED, last_attempt_at=fresh.last_attempt_at,
@@ -283,7 +307,15 @@ def refresh_valuation(
             if due else {}
         )
         for key, (instrument, owner) in resolved.items():
-            document = repository.get(owner.identity)
+            try:
+                document = repository.get(owner.identity)
+            except ScenarioConflict as exc:
+                documents[key] = None
+                entries[instrument] = FundamentalsEntry(
+                    FundamentalsStatus.UNSUPPORTED, owner.identity, notes=(str(exc),),
+                )
+                complete = False
+                continue
             documents[key] = document
             entry = _select_entry(fresh.get(instrument), _prior_entry(db, key, owner), document, owner)
             entries[instrument] = entry

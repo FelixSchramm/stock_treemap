@@ -143,10 +143,12 @@ geprüfte Depot-Registry. Bei einer bestehenden Hauptdatenbank zuerst
 Der Lauf liest `PORTFOLIO_FUNDAMENTALS_FILE` und die aktuelle Szenario-Revision aus
 der separaten SQLite-Ablage unter `PORTFOLIO_PRIVATE_DATA_DIR`. Sonntags und am
 Tag nach einem gespeicherten Ergebnistermin wird der jeweilige Lader aufgerufen.
-An anderen Tagen gilt der letzte verwertbare Berichtssatz. Beim ersten Lauf kann
-ein vorhandenes Szenario seinen ursprünglichen Berichtssatz liefern, wenn er zur
-aktuellen Zuordnung und ihren Bestätigungen passt. Scheitert ein Abruf, bleiben
-der frühere Berichtssatz und sein Abrufdatum sichtbar.
+An anderen Tagen gilt der letzte verwertbare Berichtssatz. Fehlt er, kann ein
+vorhandenes Szenario seinen ursprünglichen Berichtssatz liefern, wenn er zur
+aktuellen Zuordnung, zum bestätigten Geschäftsjahresende und zu den
+Bestätigungen passt. Scheitert ein Abruf, bleiben der letzte verwertbare
+Berichtssatz und sein Abrufdatum sichtbar. Ein Konflikt zwischen geprüfter
+Identität und gespeicherten Annahmen betrifft nur die jeweilige Aktie.
 
 Die Hauptdatenbank speichert unter `results` im Bereich `valuation` die Zeilen,
 Kennzahlen (einschließlich ausgeschlossener Produktarten), Matrix und Hinweise
