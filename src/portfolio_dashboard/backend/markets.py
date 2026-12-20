@@ -193,7 +193,7 @@ def refresh_markets(db: sqlite3.Connection, now: datetime, *, ticker_factory=Non
 def _demo_quote(item: MarketSymbol, index: int, day: date) -> MarketQuote:
     """Compute an internally consistent series and returns from invented closes."""
     starts = dict(zip(PERIODS, (
-        day - timedelta(days=1), day - timedelta(days=7), shift_months(day, -1), shift_months(day, -12),
+        day - timedelta(days=1), day - timedelta(days=7), shift_months(day, 1), shift_months(day, 12),
     ), strict=True))
     base = Decimal(100 + index)
     move = Decimal(1 if index % 2 == 0 else -1)

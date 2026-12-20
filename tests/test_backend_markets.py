@@ -175,6 +175,15 @@ def test_demo_markets_is_complete_and_round_trips_without_providers(monkeypatch)
     for name, group in bundle.groups.items():
         assert tuple(entry.quote.item for entry in group.entries) == GROUPS[name]
         assert all(entry.quote.price is not None and entry.year_curve for entry in group.entries)
+        for entry in group.entries:
+            quote = entry.quote
+            dates = [point[0] for point in quote.closes]
+            assert dates == sorted(dates) and len(set(dates)) == len(dates)
+            assert quote.starts["Jahr"] < quote.starts["Monat"] < quote.starts["Woche"] < quote.starts["Heute"]
+            assert quote.starts["Heute"] < quote.current_date == dates[-1]
+            assert entry.year_curve[0][0] == quote.starts["Jahr"]
+            assert entry.year_curve[-1] == (quote.current_date, quote.price)
+            assert len(entry.year_curve) == 5
         assert group.breadth["Jahr"].quoted == len(group.entries)
     assert bundle.indices.keys() == index_members.members().keys()
     assert all(index.bundle.rows and index.tiles for index in bundle.indices.values())
