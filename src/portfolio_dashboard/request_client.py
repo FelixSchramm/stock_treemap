@@ -44,6 +44,10 @@ FULL_REFRESH_NOTE = "Depot, Watchlist, Märkte und Innerer Wert – dauert einig
 DEMO_DISABLED_NOTE = "Demo-Modus: Aktualisieren und Speichern sind deaktiviert."
 DEMO_SAVE_DISABLED_NOTE = "Demo-Modus: Speichern ist deaktiviert."
 REQUEST_ERROR_TEXT = "Auftrag konnte nicht an den Server gesendet werden."
+PARTIAL_SAVE_ERROR_TEXT = (
+    "Annahmen wurden hochgeladen, aber der Bewertungsauftrag konnte nicht "
+    "gesendet werden – bitte später neu laden."
+)
 STATUS_ERROR_TEXT = "Auftragsstatus konnte nicht gelesen werden."
 
 
@@ -276,7 +280,10 @@ class RequestClient:
         # Write assumptions before the request so the backend never sees the request alone.
         assumption_key = f"{ASSUMPTIONS_PREFIX}{identity_key}/{submitted_at.isoformat()}.json"
         self._put_json(assumption_key, payload)
-        return self.submit_refresh("valuation", request_id=normalized_id)
+        try:
+            return self.submit_refresh("valuation", request_id=normalized_id)
+        except RequestError:
+            raise RequestError(PARTIAL_SAVE_ERROR_TEXT) from None
 
     def read_status(self, request_id: str) -> dict[str, object] | None:
         """Read ``data/status/<id>.json`` or return ``None`` if absent or unreadable.

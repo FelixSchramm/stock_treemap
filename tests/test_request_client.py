@@ -29,6 +29,8 @@ from portfolio_dashboard.request_client import (
     ASSUMPTIONS_PREFIX,
     CONFLICT_TEXT,
     NIGHTLY_NOTE,
+    PARTIAL_SAVE_ERROR_TEXT,
+    REQUEST_ERROR_TEXT,
     REQUESTS_PREFIX,
     STATUS_PREFIX,
     TIMEOUT_TEXT,
@@ -355,6 +357,53 @@ def test_read_status_and_put_error_handling():
     assert "secret" not in str(write_exc.value)
 
 
+def test_submit_assumptions_reports_partial_write_when_request_upload_fails(monkeypatch):
+    """Distinguish partial upload from total failure when the paired request fails."""
+    report_set, _ = flat_case()
+    doc = vd.new_document(report_set, AT)
+
+    class FailSecondWriteR2(InMemoryR2):
+        """Succeed for assumptions upload, fail for the paired request upload."""
+
+        def put_object(self, *, Bucket: str, Key: str, Body: bytes, **kwargs) -> dict:
+            """Fail when writing under ``inputs/requests/``."""
+            if Key.startswith(REQUESTS_PREFIX):
+                raise OSError("network dropped")
+            return super().put_object(Bucket=Bucket, Key=Key, Body=Body, **kwargs)
+
+    r2 = FailSecondWriteR2()
+    client = RequestClient(r2, BUCKET, clock=lambda: NOW)
+    with pytest.raises(RequestError, match=PARTIAL_SAVE_ERROR_TEXT):
+        client.submit_assumptions(doc, base_revision=0)
+    assert len(r2.assumption_writes()) == 1
+    assert not r2.request_writes()
+
+    # The UI helper must not prepend "Nicht gespeichert:" to the partial-upload message.
+    errors: list[str] = []
+    app_r2 = FailSecondWriteR2(_make_r2_objects())
+    app_client = RequestClient(app_r2, BUCKET, clock=lambda: NOW)
+    monkeypatch.setattr(st, "error", errors.append)
+    ui._submit_assumptions_request(app_client, doc, 0)
+    assert errors == [PARTIAL_SAVE_ERROR_TEXT]
+
+
+def test_refresh_write_error_displays_immediately(monkeypatch):
+    """Show a refresh submission error on the click rerun itself."""
+    r2 = InMemoryR2(_make_r2_objects())
+    clock = [NOW]
+    app = _open_r2_app(r2, clock)
+
+    def fail_put(**kwargs):
+        """Raise an OS-level write failure."""
+        raise OSError("network down")
+
+    monkeypatch.setattr(r2, "put_object", fail_put)
+    app.button(key=ui.REFRESH_BUTTON_KEY).click().run()
+    assert not app.exception
+    assert REQUEST_ERROR_TEXT in [e.value for e in app.error]
+    assert app.session_state.get(ui.PENDING_REQUEST_KEY) is None
+
+
 # --- AppTest acceptance criteria -------------------------------------------------------
 
 
@@ -481,6 +530,27 @@ def test_ac3_dcf_save_writes_encoded_document_and_shows_conflict():
     app.run()
     assert not app.exception
     assert CONFLICT_TEXT in _all_text(app)
+    assert len([e for e in app.error if e.value == CONFLICT_TEXT]) == 2
+    assert app.button(key=dv.CONFLICT_RELOAD_KEY) is not None
+
+    # A different security must not inherit the conflict banner/reload action.
+    other_keys = [
+        row.detail_key
+        for row in app.session_state["_test.coordinator"].valuation_overview().rows
+        if row.detail_key != DEMO_VALUED_ID
+        and app.session_state["_test.coordinator"].valuation_detail(row.detail_key) is not None
+    ]
+    assert other_keys
+    app.session_state[vv.DETAIL_OPEN_KEY] = other_keys[0]
+    app.run()
+    assert not app.exception
+    assert len([e for e in app.error if e.value == CONFLICT_TEXT]) == 1
+    assert dv.CONFLICT_RELOAD_KEY not in [b.key for b in app.button]
+    app.session_state[vv.DETAIL_OPEN_KEY] = DEMO_VALUED_ID
+    app.run()
+    assert not app.exception
+    assert len([e for e in app.error if e.value == CONFLICT_TEXT]) == 2
+
     app.button(key=dv.CONFLICT_RELOAD_KEY).click().run()
     assert not app.exception
     assert CONFLICT_TEXT not in _all_text(app)

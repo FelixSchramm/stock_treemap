@@ -36,6 +36,7 @@ from portfolio_dashboard.request_client import (
     DEMO_DISABLED_NOTE,
     FULL_REFRESH_NOTE,
     NIGHTLY_NOTE,
+    PARTIAL_SAVE_ERROR_TEXT,
     POLL_INTERVAL_SECONDS,
     STATUS_ERROR_TEXT,
     TIMEOUT_TEXT,
@@ -127,7 +128,7 @@ SNAPSHOT_VERSION_KEY = "_dashboard.snapshot_version"
 PENDING_REQUEST_KEY = "dashboard.pending_request"
 REQUEST_STATUS_KEY = "dashboard.request_status"
 REQUEST_RELOAD_KEY = "dashboard.request_reload"
-REQUEST_ERROR_KEY = "dashboard.request_error"
+REQUEST_DETAIL_KEY = "dashboard.request_detail"
 
 # Top-level Ansicht. "Kursentwicklung" and "Meine Entwicklung" stay derived from the
 # Zeitraum inside the Depot; the Watchlist is a second area with its own state.
@@ -1162,11 +1163,11 @@ def _submit_refresh_request(
     try:
         pending = request_client.submit_refresh(kind, key)
     except (RequestError, ValueError) as exc:
-        st.session_state[REQUEST_ERROR_KEY] = str(exc)
+        st.error(str(exc))
         return False
     st.session_state[PENDING_REQUEST_KEY] = pending
     st.session_state.pop(REQUEST_STATUS_KEY, None)
-    st.session_state.pop(REQUEST_ERROR_KEY, None)
+    st.session_state.pop(REQUEST_DETAIL_KEY, None)
     st.rerun()
     return True
 
@@ -1182,11 +1183,20 @@ def _submit_assumptions_request(
             document, base_revision=base_revision
         )
     except (RequestError, ValueError) as exc:
-        st.error(f"Nicht gespeichert: {exc}")
+        message = str(exc)
+        st.error(
+            message
+            if message == PARTIAL_SAVE_ERROR_TEXT
+            else f"Nicht gespeichert: {message}"
+        )
         return
     st.session_state[PENDING_REQUEST_KEY] = pending
     st.session_state.pop(REQUEST_STATUS_KEY, None)
-    st.session_state.pop(REQUEST_ERROR_KEY, None)
+    detail_key = valuation_view.open_detail_key(st.session_state)
+    if detail_key is not None:
+        st.session_state[REQUEST_DETAIL_KEY] = detail_key
+    else:
+        st.session_state.pop(REQUEST_DETAIL_KEY, None)
     st.rerun()
 
 
@@ -1267,8 +1277,6 @@ def render_dashboard(
             _poll_pending_request(active_request_client)
         elif (last_status := st.session_state.get(REQUEST_STATUS_KEY)) is not None:
             _render_status_message(last_status)
-        if (request_error := st.session_state.pop(REQUEST_ERROR_KEY, None)) is not None:
-            st.error(request_error)
 
     local_refresh = refresh_clicked and active_request_client is None
     snapshot_coordinator = coordinator if isinstance(coordinator, SnapshotCoordinator) else None
@@ -1379,12 +1387,15 @@ def render_dashboard(
         render_valuation = None
         if selected == fundamental and snapshot_coordinator is not None:
             last_status = st.session_state.get(REQUEST_STATUS_KEY)
+            opened_detail = valuation_view.open_detail_key(st.session_state)
             conflict_text = (
                 CONFLICT_TEXT
                 if (
                     active_request_client is not None
                     and last_status is not None
                     and last_status.state == "conflict"
+                    and opened_detail is not None
+                    and st.session_state.get(REQUEST_DETAIL_KEY) == opened_detail
                 )
                 else None
             )
@@ -1392,6 +1403,7 @@ def render_dashboard(
             def reload_after_conflict() -> None:
                 """Clear conflict state and reload the latest snapshot."""
                 st.session_state.pop(REQUEST_STATUS_KEY, None)
+                st.session_state.pop(REQUEST_DETAIL_KEY, None)
                 st.session_state[REQUEST_RELOAD_KEY] = "conflict-reload"
 
             render_valuation = partial(
