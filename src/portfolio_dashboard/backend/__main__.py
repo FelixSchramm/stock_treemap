@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import os
 import signal
 import sqlite3
 import sys
@@ -15,6 +16,7 @@ from .daily import run_daily
 from .export import export_demo, export_from_path
 from .live import LiveTimeout, run_live
 from .r2 import load_publisher, publish_from_path
+from .requests import run_poll
 from .settings import load_db_path, load_settings
 
 _LIVE_TIMEOUT_SECONDS = 240
@@ -78,10 +80,21 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--demo", type=Path, metavar="PFAD", help="Synthetischen Demo-Snapshot erzeugen")
     commands.add_parser("publish", help="Snapshot veröffentlichen und Hauptdatenbank sichern")
     commands.add_parser("live", help="Kurse während der Handelszeiten aktualisieren")
+    commands.add_parser("poll", help="Aktualisierungsaufträge verarbeiten")
     args = parser.parse_args(argv)
 
     if args.command == "live":
         return _live_command()
+
+    if args.command == "poll":
+        try:
+            inputs = os.environ.get("DEPOT_INPUTS_DIR", "").strip()
+            return run_poll(load_db_path(), Path(inputs).expanduser() if inputs else None)
+        except ConfigurationError as exc:
+            print(exc, file=sys.stderr)
+        except (BotoCoreError, ClientError, OSError, RuntimeError, sqlite3.Error, ValueError):
+            print("Aktualisierungsaufträge konnten nicht verarbeitet werden.", file=sys.stderr)
+        return 1
 
     if args.command == "export":
         try:

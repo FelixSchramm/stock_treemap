@@ -153,7 +153,16 @@ def _schema_v4(db: sqlite3.Connection) -> None:
     )
 
 
-_MIGRATIONS = (_schema_v1, _schema_v2, _schema_v3, _schema_v4)
+def _schema_v5(db: sqlite3.Connection) -> None:
+    """Keep refresh requests tied to their run until status retention expires."""
+    db.execute(
+        """CREATE TABLE request_queue (
+        id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, queued_at TEXT NOT NULL,
+        run_id TEXT REFERENCES runs(id), finished_at TEXT)"""
+    )
+
+
+_MIGRATIONS = (_schema_v1, _schema_v2, _schema_v3, _schema_v4, _schema_v5)
 
 
 def open_store(path: str | Path) -> sqlite3.Connection:

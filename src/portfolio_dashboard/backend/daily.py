@@ -176,67 +176,96 @@ def run_daily(
     with backend_lock(settings.db_path, wait_seconds=_WAIT_SECONDS), closing(
         store.open_store(settings.db_path)
     ) as db:
-        started = clock()
-        day = started.astimezone(_BERLIN).date()
-        run = store.Run(uuid4().hex, "daily", started, None, "running", version("portfolio-dashboard"))
+        run = new_run("daily", clock())
         with db:
             store.upsert_run(db, run)
+        steps = (step,) if step is not None else (
+            "depot-watchlist", "valuation", "analysis-data", "analysis-results", "markets",
+        )
+        return run_steps(
+            db, settings.db_path, run, steps, settings_loader=lambda: settings, clock=clock,
+            only=only, limit=limit, publish=publish if step is None else None,
+            ticker_factory=ticker_factory, sleep=sleep,
+        )
 
-        failure = "Depot und Watchlist konnten nicht geladen werden."
-        try:
-            reasons = []
-            if step in (None, "depot-watchlist"):
-                depot, watchlist, listings, histories = _load_bundles(settings.app_config)
-                if _partial(depot, watchlist):
-                    reasons.append("Sheet- oder Kursdaten sind unvollständig.")
-                failure = "Der Tagesstand konnte nicht gespeichert werden."
-                written_at = clock()
-                with db:
-                    for scope, bundle in (("depot", depot), ("watchlist", watchlist)):
-                        if bundle is None:
-                            db.execute("DELETE FROM results WHERE scope = ? AND key = '' AND name = 'bundle'", (scope,))
-                        else:
-                            store.upsert_result(db, store.Result(scope, "", "bundle", day, bundle))
-                            store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, written_at))
-                    _register_companies(db, depot, watchlist, listings)
-                    store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
-                    save_daily_closes(db, day, histories)
-                    store.prune_live_quotes(db, started)
-            if step in (None, "valuation"):
-                failure = "Innerer Wert konnte nicht vorbereitet werden. Depot- und Bewertungsdaten prüfen."
-                if not refresh_valuation(db, settings, day, clock):
-                    reasons.append(PARTIAL_MESSAGE)
-            if step in (None, "analysis-data"):
-                failure = "Die Analysedaten konnten nicht verarbeitet werden."
-                kwargs = {"sleep": sleep} if sleep is not None else {}
-                if not refresh_analysis_data(
-                    db, started, clock=clock, pause=settings.fetch_pause,
-                    sec_user_agent=settings.app_config.sec_user_agent, ticker_factory=ticker_factory,
-                    only=only, limit=limit, **kwargs,
-                ):
-                    reasons.append("Analysedaten sind unvollständig.")
-                with db:
-                    store.prune_fetches(db, now=started)
-            if step in (None, "analysis-results"):
-                failure = "Die Analyseergebnisse konnten nicht gespeichert werden."
-                refresh_analysis_results(db, day, only=only, limit=limit)
-            if step in (None, "markets"):
-                failure = "Der Marktstand konnte nicht gespeichert werden."
-                if not refresh_markets(db, started, ticker_factory=ticker_factory):
-                    reasons.append(MARKETS_PARTIAL_MESSAGE)
-            result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
-                             error=" ".join(reasons) or None)
-            with db:
-                store.prune_live_quotes(db, started)
-                store.upsert_run(db, result)
-            if step is None and publish is not None:
-                failure = "Snapshot-Veröffentlichung oder Sicherung fehlgeschlagen."
-                publish(db, settings.db_path, day)
-            return result
-        except Exception as exc:
-            if isinstance(exc, (_DailyError, SheetsCredentialError)):
-                failure = str(exc)
-            result = replace(run, finished_at=clock(), status="failed", error=failure)
-            with db:
-                store.upsert_run(db, result)
-            return result
+
+def new_run(kind: str, started: datetime) -> store.Run:
+    """Create the run record before refreshing any data."""
+    return store.Run(uuid4().hex, kind, started, None, "running", version("portfolio-dashboard"))
+
+
+def run_steps(
+    db: sqlite3.Connection, db_path: Path, run: store.Run, steps: tuple[str, ...], *,
+    settings_loader: Callable[[], BackendSettings], clock: Callable[[], datetime],
+    only: str | None = None, limit: int | None = None,
+    publish: Callable[[sqlite3.Connection, Path, date], None] | None = None,
+    ticker_factory=None, sleep=None,
+) -> store.Run:
+    """Refresh selected phases and optionally publish under the caller's lock."""
+    started = run.started_at
+    day = started.astimezone(_BERLIN).date()
+    failure = "Backend-Konfiguration konnte nicht geladen werden."
+    try:
+        settings = settings_loader()
+        reasons = []
+        for step in steps:
+            match step:
+                case "depot-watchlist":
+                    failure = "Depot und Watchlist konnten nicht geladen werden."
+                    depot, watchlist, listings, histories = _load_bundles(settings.app_config)
+                    if _partial(depot, watchlist):
+                        reasons.append("Sheet- oder Kursdaten sind unvollständig.")
+                    failure = "Der Tagesstand konnte nicht gespeichert werden."
+                    written_at = clock()
+                    with db:
+                        for scope, bundle in (("depot", depot), ("watchlist", watchlist)):
+                            if bundle is None:
+                                db.execute("DELETE FROM results WHERE scope = ? AND key = '' AND name = 'bundle'", (scope,))
+                            else:
+                                store.upsert_result(db, store.Result(scope, "", "bundle", day, bundle))
+                                store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, written_at))
+                        _register_companies(db, depot, watchlist, listings)
+                        store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
+                        save_daily_closes(db, day, histories)
+                        store.prune_live_quotes(db, started)
+                case "valuation":
+                    failure = "Innerer Wert konnte nicht vorbereitet werden. Depot- und Bewertungsdaten prüfen."
+                    if not refresh_valuation(db, settings, day, clock):
+                        reasons.append(PARTIAL_MESSAGE)
+                case "analysis-data":
+                    failure = "Die Analysedaten konnten nicht verarbeitet werden."
+                    kwargs = {"sleep": sleep} if sleep is not None else {}
+                    if not refresh_analysis_data(
+                        db, started, clock=clock, pause=settings.fetch_pause,
+                        sec_user_agent=settings.app_config.sec_user_agent, ticker_factory=ticker_factory,
+                        only=only, limit=limit, **kwargs,
+                    ):
+                        reasons.append("Analysedaten sind unvollständig.")
+                    with db:
+                        store.prune_fetches(db, now=started)
+                case "analysis-results":
+                    failure = "Die Analyseergebnisse konnten nicht gespeichert werden."
+                    refresh_analysis_results(db, day, only=only, limit=limit)
+                case "markets":
+                    failure = "Der Marktstand konnte nicht gespeichert werden."
+                    if not refresh_markets(db, started, ticker_factory=ticker_factory):
+                        reasons.append(MARKETS_PARTIAL_MESSAGE)
+        result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
+                         error=" ".join(reasons) or None)
+        with db:
+            store.prune_live_quotes(db, started)
+            store.upsert_run(db, result)
+        if publish is not None:
+            failure = (
+                "Snapshot-Veröffentlichung oder Sicherung fehlgeschlagen." if run.kind == "daily"
+                else "Snapshot-Veröffentlichung fehlgeschlagen."
+            )
+            publish(db, db_path, day)
+        return result
+    except Exception as exc:
+        if isinstance(exc, (_DailyError, SheetsCredentialError)):
+            failure = str(exc)
+        result = replace(run, finished_at=clock(), status="failed", error=failure)
+        with db:
+            store.upsert_run(db, result)
+        return result
