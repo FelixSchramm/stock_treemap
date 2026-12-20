@@ -67,3 +67,5 @@
 - #194 – PR #275 wurde in `agents/pi-backend` gemergt und #194 geschlossen. 2.814 Tests und Ruff bestanden.
 - #196 – Vergleichsthemen entstehen aus den vier vorberechneten Varianten des jeweiligen Unternehmens. Themen mit `slice` werden einmal mit 60 Monaten gespeichert.
 - #196 – Analyseergebnisse werden je Unternehmen gemeinsam ersetzt. Ihr `as_of` ist der Berliner Tag des Rechenlaufs. Der Abrufstand bleibt an den Quelldatensätzen erhalten.
+- #196 – Die Firmenregistrierung entfernt die aktuellen Analyseergebnisse ausgetragener Unternehmen in derselben Transaktion.
+- #196 – Fehlerhafte Kursdaten einer Vergleichsvariante erhalten den bisherigen „n. v.“-Grund. Die übrigen Ergebnisse werden weiter berechnet.
