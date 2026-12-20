@@ -131,26 +131,34 @@ Kurse, Unternehmen und Termine für diese Ausgabe sind synthetisch.
 
 `export --dir <Pfad>` liest ausschließlich die Hauptdatenbank (unter der
 gemeinsamen Prozesssperre und im Nur-Lese-Modus) und schreibt den Snapshot in
-das Zielverzeichnis:
+das Zielverzeichnis. Der Befehl benötigt nur `DEPOT_DB_PATH` als
+Quellkonfiguration.
 
 - `core-<sha12>.sqlite.gz`: Firmenliste (`companies`), Ergebnisse aus den
   Bereichen `depot`, `watchlist`, `valuation` (inkl. gespeicherter Annahmen in
   den Details) und `markets`, die Analyse-Zusammenfassungen (`signal_card`,
   `key_figures`), die letzten Läufe (`runs`, letzte 50 sowie der jeweils letzte
   Lauf pro Laufart) und Tagesstände (`snapshots`) der letzten 400 Tage ab dem
-  jüngsten gespeicherten Tag.
+  jüngsten gespeicherten Tag einschließlich.
 - `analysis/<key>-<sha12>.sqlite.gz`: Themen- (`theme:*`) und Vergleichsdaten
   (`comparison:*`) je Unternehmen. `<key>` ist das geprüfte Yahoo-Symbol mit
-  Zeichen außerhalb `[A-Za-z0-9._-]` als `_`.
+  Zeichen außerhalb `[A-Za-z0-9._-]` als `_`. Für registrierte Unternehmen
+  ohne Analyseergebnisse ist die Ergebnistabelle leer und `as_of` ist `null`.
 - `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `1`),
   `generated_at`, `code_version` sowie pro logischer Datei Objektname
   (`object`), `sha256`, Dateigröße (`size`) und Stichtag (`as_of`).
+  `generated_at` ist der jüngste Abschluss- oder Startzeitpunkt der
+  exportierten Läufe oder der jüngste Schreibzeitpunkt der exportierten
+  Tagesstände, je nachdem, welcher später liegt. Fehlen beide, steht dort
+  `1970-01-01T00:00:00+00:00`.
 
 Alle Dateien werden über temporäre Nachbardateien mit `fsync` und atomarem
 Umbenennen geschrieben; `manifest.json` wird zuletzt geschrieben. Exakte Zahlen
 (`Decimal`) bleiben als `TEXT` erhalten. Die SQLite-Dateien nutzen eine feste
 Reihenfolge und `gzip` mit `mtime=0`, sodass ein unveränderter Stand identische
-Objektnamen und Bytes liefert.
+Objektnamen und Bytes liefert. Frühere Hash-Dateien bleiben für Leser mit
+älterem Manifest verfügbar. Die Aufbewahrung im veröffentlichten Snapshot und
+seinem lokalen Spiegel regelt #210.
 
 **Schemaregel:** Jede Änderung an den exportierten Tabellen oder Nutzdaten
 (einschließlich `ThemeData`, `ComparisonData`, `MarketBundle` und der übrigen

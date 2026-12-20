@@ -10,7 +10,7 @@ from portfolio_dashboard.config import ConfigurationError
 
 from .daily import run_daily
 from .export import export_demo, export_from_path
-from .settings import load_settings
+from .settings import load_db_path, load_settings
 
 
 def _positive_limit(text: str) -> int:
@@ -43,11 +43,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.demo is not None:
                 export_demo(args.demo)
             else:
-                export_from_path(load_settings().db_path, args.dir)
-        except (ConfigurationError, FileNotFoundError, TimeoutError, ValueError) as exc:
+                export_from_path(load_db_path(), args.dir)
+        except (ConfigurationError, TimeoutError) as exc:
             print(exc, file=sys.stderr)
             return 1
-        except (OSError, RuntimeError, sqlite3.Error):
+        except (OSError, RuntimeError, sqlite3.Error, ValueError):
             print("Snapshot-Export fehlgeschlagen.", file=sys.stderr)
             return 1
         return 0

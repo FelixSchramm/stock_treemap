@@ -6,10 +6,11 @@ import json
 import os
 import sqlite3
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
 from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
+from itertools import chain
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -43,14 +44,15 @@ _RUNS_DDL = """CREATE TABLE runs (
     code_version TEXT NOT NULL, error TEXT)"""
 
 
-def _safe_key(key: str) -> str:
+def _safe_key(key: str, symbol: str) -> str:
     """Validate that a stored company key is safe to embed in an object path.
 
     :param key: Company key from the master database.
+    :param symbol: Verified Yahoo symbol recorded with the key.
     :return: The validated key.
     """
-    if not key or key in (".", "..") or company_key(key) != key:
-        raise ValueError(f"Invalid company key for snapshot export: {key!r}")
+    if not key or key in (".", "..") or company_key(symbol) != key:
+        raise ValueError("Invalid company key for snapshot export")
     return key
 
 
@@ -88,37 +90,32 @@ def _write_atomic(path: Path, data: bytes) -> None:
         raise
 
 
-def _file_entry(object_name: str, data: bytes, as_of: str | None) -> dict[str, object]:
-    """Build the manifest metadata entry for one exported object.
+def _write_object(
+    directory: Path, prefix: str, data: bytes, as_of: str | None, source_path: Path | None,
+) -> dict[str, object]:
+    """Write a content-addressed object and return its manifest metadata.
 
-    :param object_name: Relative object path below the snapshot directory.
-    :param data: Final serialized bytes written for the object.
+    :param directory: Snapshot directory.
+    :param prefix: Relative object path before the hash and extension.
+    :param data: Final serialized bytes.
     :param as_of: Latest ISO date covered by the object, or None if empty.
+    :param source_path: Master database path, if backed by a file.
     :return: Manifest entry mapping.
     """
-    return {
-        "object": object_name,
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "size": len(data),
-        "as_of": as_of,
-    }
+    digest = hashlib.sha256(data).hexdigest()
+    object_name = f"{prefix}-{digest[:12]}.sqlite.gz"
+    path = directory / object_name
+    if path.parent.resolve() / path.name == source_path:
+        raise ValueError("Snapshot export would overwrite the master database")
+    _write_atomic(path, data)
+    return {"object": object_name, "sha256": digest, "size": len(data), "as_of": as_of}
 
 
-def _max_date(*values: str | None) -> str | None:
-    """Return the latest non-empty ISO date string among the inputs.
-
-    :param values: Candidate ISO date strings or None.
-    :return: Maximum date string or None if all inputs are absent.
-    """
-    present = [value for value in values if value is not None]
-    return max(present) if present else None
-
-
-def _export_core(db: sqlite3.Connection) -> tuple[str, bytes, str | None]:
+def _export_core(db: sqlite3.Connection) -> tuple[bytes, str | None, datetime]:
     """Serialize the core snapshot database from the master DB.
 
     :param db: Open master SQLite connection.
-    :return: Tuple of ``(object_name, gzip_bytes, as_of)``.
+    :return: Compressed bytes, latest data date and latest stored run or write time.
     """
     companies = db.execute(
         "SELECT key, yahoo_symbol, isin, name, kind, currency, exchange, sources, scale, equity_form "
@@ -135,7 +132,7 @@ def _export_core(db: sqlite3.Connection) -> tuple[str, bytes, str | None]:
 
     max_snapshot_day = db.execute("SELECT MAX(day) FROM snapshots").fetchone()[0]
     if max_snapshot_day is not None:
-        cutoff = (date.fromisoformat(max_snapshot_day) - timedelta(days=SNAPSHOT_DAYS)).isoformat()
+        cutoff = (date.fromisoformat(max_snapshot_day) - timedelta(days=SNAPSHOT_DAYS - 1)).isoformat()
         snapshots = db.execute(
             "SELECT day, kind, payload, written_at FROM snapshots "
             "WHERE day >= ? ORDER BY day, kind",
@@ -158,6 +155,7 @@ def _export_core(db: sqlite3.Connection) -> tuple[str, bytes, str | None]:
     ).fetchall()
 
     def build(conn: sqlite3.Connection) -> None:
+        """Insert the selected core rows in a deterministic order."""
         for ddl in (_COMPANIES_DDL, _RESULTS_DDL, _SNAPSHOTS_DDL, _RUNS_DDL):
             conn.execute(ddl)
         conn.executemany(
@@ -167,79 +165,72 @@ def _export_core(db: sqlite3.Connection) -> tuple[str, bytes, str | None]:
         conn.executemany("INSERT INTO snapshots VALUES (?, ?, ?, ?)", snapshots)
         conn.executemany("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?)", runs)
 
-    data = _compress_db(build)
-    digest = hashlib.sha256(data).hexdigest()
-    result_as_of = max((row[3] for row in results), default=None)
-    snapshot_as_of = max((row[0] for row in snapshots), default=None)
-    return f"core-{digest[:12]}.sqlite.gz", data, _max_date(result_as_of, snapshot_as_of)
+    as_of = max(chain((row[3] for row in results), (row[0] for row in snapshots)), default=None)
+    timestamps = chain((row[3] or row[2] for row in runs), (row[3] for row in snapshots))
+    generated_at = max(map(datetime.fromisoformat, timestamps), default=datetime(1970, 1, 1, tzinfo=UTC))
+    return _compress_db(build), as_of, generated_at.astimezone(UTC)
 
 
-def _export_analysis(db: sqlite3.Connection) -> list[tuple[str, str, bytes, str | None]]:
-    """Serialize one analysis SQLite database per company with theme or comparison results.
+def _export_analysis(
+    db: sqlite3.Connection, keys: list[str],
+) -> Iterator[tuple[str, bytes, str | None]]:
+    """Serialize each registered company's analysis separately to bound memory use.
 
     :param db: Open master SQLite connection.
-    :return: List of ``(key, object_name, gzip_bytes, as_of)`` ordered by key.
+    :param keys: Validated company keys in sorted order.
+    :return: Iterator of company keys, compressed bytes and latest result dates.
     """
-    keys = [
-        row[0]
-        for row in db.execute(
-            "SELECT DISTINCT key FROM results "
-            "WHERE scope = 'analysis' AND (name LIKE 'theme:%' OR name LIKE 'comparison:%') "
-            "ORDER BY key"
-        ).fetchall()
-    ]
-    exported = []
-    for raw_key in keys:
-        key = _safe_key(raw_key)
+    for key in keys:
         rows = db.execute(
             "SELECT scope, key, name, as_of, payload FROM results "
             "WHERE scope = 'analysis' AND key = ? AND (name LIKE 'theme:%' OR name LIKE 'comparison:%') "
             "ORDER BY name",
-            (raw_key,),
+            (key,),
         ).fetchall()
 
-        def build(conn: sqlite3.Connection, _rows=rows) -> None:
+        def build(conn: sqlite3.Connection) -> None:
+            """Insert this company's already ordered analysis rows."""
             conn.execute(_RESULTS_DDL)
-            conn.executemany("INSERT INTO results VALUES (?, ?, ?, ?, ?)", _rows)
+            conn.executemany("INSERT INTO results VALUES (?, ?, ?, ?, ?)", rows)
 
-        data = _compress_db(build)
-        digest = hashlib.sha256(data).hexdigest()
         as_of = max((row[3] for row in rows), default=None)
-        exported.append((key, f"analysis/{key}-{digest[:12]}.sqlite.gz", data, as_of))
-    return exported
+        yield key, _compress_db(build), as_of
 
 
 def export_snapshot(
     db: sqlite3.Connection,
     target_dir: str | Path,
-    *,
-    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, object]:
     """Export the master DB snapshot into ``target_dir``, writing ``manifest.json`` last.
 
     :param db: Open master SQLite connection (read only).
     :param target_dir: Destination directory for the snapshot files.
-    :param clock: Callable returning a timezone-aware generation timestamp.
     :return: The manifest dictionary written to ``manifest.json``.
     """
     version_num = db.execute("PRAGMA user_version").fetchone()[0]
     if version_num != len(store._MIGRATIONS):
         raise ValueError(f"Unsupported master database version {version_num}")
 
-    out_dir = Path(target_dir)
-    core_name, core_data, core_as_of = _export_core(db)
-    analyses = _export_analysis(db)
+    db_filename = db.execute("SELECT file FROM pragma_database_list WHERE name = 'main'").fetchone()[0]
+    source_path = Path(db_filename).resolve() if db_filename else None
+    out_dir = Path(target_dir).resolve()
+    manifest_path = out_dir / "manifest.json"
+    if manifest_path == source_path:
+        raise ValueError("Snapshot export would overwrite the master database")
+
+    keys = [
+        _safe_key(key, symbol)
+        for key, symbol in db.execute(
+            "SELECT key, yahoo_symbol FROM companies WHERE yahoo_symbol IS NOT NULL ORDER BY key"
+        )
+    ]
+    core_data, core_as_of, generated_at = _export_core(db)
 
     # Write data objects first so readers never observe a manifest referencing missing files.
-    files: dict[str, dict[str, object]] = {"core": _file_entry(core_name, core_data, core_as_of)}
-    _write_atomic(out_dir / core_name, core_data)
-    for key, obj_name, data, as_of in analyses:
-        _write_atomic(out_dir / obj_name, data)
-        files[f"analysis/{key}"] = _file_entry(obj_name, data, as_of)
-
-    generated_at = clock()
-    if generated_at.utcoffset() is None:
-        raise ValueError("clock must return a timezone-aware datetime")
+    files = {"core": _write_object(out_dir, "core", core_data, core_as_of, source_path)}
+    for key, data, as_of in _export_analysis(db, keys):
+        prefix = f"analysis/{key}"
+        files[prefix] = _write_object(out_dir, prefix, data, as_of, source_path)
 
     manifest: dict[str, object] = {
         "snapshot_schema": SNAPSHOT_SCHEMA,
@@ -248,32 +239,29 @@ def export_snapshot(
         "files": files,
     }
     manifest_bytes = (json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    _write_atomic(out_dir / "manifest.json", manifest_bytes)
+    _write_atomic(manifest_path, manifest_bytes)
     return manifest
 
 
 def export_from_path(
     db_path: str | Path,
     target_dir: str | Path,
-    *,
-    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, object]:
     """Acquire the backend lock, open the master DB read-only and export a snapshot.
 
     :param db_path: Path to the master SQLite database.
     :param target_dir: Destination directory for the snapshot files.
-    :param clock: Callable returning a timezone-aware generation timestamp.
     :return: The manifest dictionary written to ``manifest.json``.
     """
-    path = Path(db_path)
+    path = Path(db_path).resolve()
     with backend_lock(path, wait_seconds=_WAIT_SECONDS):
         if not path.exists():
-            raise FileNotFoundError(f"Master database not found: {path}")
-        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            raise FileNotFoundError("Master database not found")
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
             # PEP 249 mode keeps all reads inside one consistent snapshot transaction.
             db.autocommit = False
             try:
-                return export_snapshot(db, target_dir, clock=clock)
+                return export_snapshot(db, target_dir)
             finally:
                 db.rollback()
 
@@ -285,6 +273,7 @@ def _populate_demo_store(db: sqlite3.Connection) -> None:
     """
     from decimal import Decimal
 
+    from portfolio_dashboard.config import load_config
     from portfolio_dashboard.demo import (
         DEMO_TIMESTAMP,
         demo_course_performances,
@@ -348,7 +337,7 @@ def _populate_demo_store(db: sqlite3.Connection) -> None:
     owners = demo_subjects()
     loader = demo_fundamentals_loader()
 
-    with closing(PrivateDatabase()) as private_db:
+    with closing(PrivateDatabase(lambda: load_config({}))) as private_db:
         scenario_source = DemoScenarioSource(loader, ScenarioRepository(private_db))
         subjects = collect_subjects(
             overview_portfolio, watchlist.entries, registry, portfolio_signals=overview_signals
@@ -449,8 +438,6 @@ def export_demo(target_dir: str | Path) -> dict[str, object]:
     :param target_dir: Destination directory for the demo snapshot.
     :return: The manifest dictionary written to ``manifest.json``.
     """
-    from portfolio_dashboard.demo import DEMO_TIMESTAMP
-
     with closing(store.open_store(":memory:")) as db:
         _populate_demo_store(db)
-        return export_snapshot(db, target_dir, clock=lambda: DEMO_TIMESTAMP)
+        return export_snapshot(db, target_dir)

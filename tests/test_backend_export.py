@@ -20,7 +20,6 @@ from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR, SNAPSHOT_SCHEM
 from portfolio_dashboard.demo import DEMO_TIMESTAMP
 
 NOW = datetime(2026, 10, 23, 22, 15, tzinfo=UTC)
-LATER = datetime(2026, 10, 24, 6, 0, tzinfo=UTC)
 DAY = date(2026, 10, 23)
 
 
@@ -76,41 +75,32 @@ def test_export_twice_produces_identical_object_names_and_bytes(tmp_path):
     _seed_store(db_path)
     out_a = tmp_path / "out_a"
     out_b = tmp_path / "out_b"
-    out_c = tmp_path / "out_c"
 
-    export.export_from_path(db_path, out_a, clock=lambda: NOW)
-    export.export_from_path(db_path, out_b, clock=lambda: NOW)
-    files_a = _snapshot_bytes(out_a)
-    assert files_a == _snapshot_bytes(out_b)
-
-    # Advancing only the export clock must keep data object names and bytes identical.
-    export.export_from_path(db_path, out_c, clock=lambda: LATER)
-    files_c = _snapshot_bytes(out_c)
-    assert files_a.keys() == files_c.keys()
-    for name in files_a:
-        if name != "manifest.json":
-            assert files_a[name] == files_c[name]
-    assert files_a["manifest.json"] != files_c["manifest.json"]
+    export.export_from_path(db_path, out_a)
+    export.export_from_path(db_path, out_b)
+    assert _snapshot_bytes(out_a) == _snapshot_bytes(out_b)
 
 
 def test_changing_one_company_changes_only_affected_objects(tmp_path):
     """AC2: mutating one company's theme affects only its analysis file and manifest."""
     db_path = tmp_path / "master.sqlite"
     _seed_store(db_path)
-    first = export.export_from_path(db_path, tmp_path / "first", clock=lambda: NOW)
+    first = export.export_from_path(db_path, tmp_path / "first")
 
     with closing(store.open_store(db_path)) as db, db:
         store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", DAY, '{"v":2}'))
-    second = export.export_from_path(db_path, tmp_path / "second", clock=lambda: NOW)
+    second = export.export_from_path(db_path, tmp_path / "second")
 
+    assert second != first
     assert second["files"]["core"]["object"] == first["files"]["core"]["object"]
     assert second["files"]["analysis/BRK_B"]["object"] == first["files"]["analysis/BRK_B"]["object"]
     assert second["files"]["analysis/AAA"]["object"] != first["files"]["analysis/AAA"]["object"]
 
     with closing(store.open_store(db_path)) as db, db:
         store.upsert_result(db, store.Result("analysis", "AAA", "signal_card", DAY, '{"s":2}'))
-    third = export.export_from_path(db_path, tmp_path / "third", clock=lambda: NOW)
+    third = export.export_from_path(db_path, tmp_path / "third")
 
+    assert third != second
     assert third["files"]["core"]["object"] != second["files"]["core"]["object"]
     assert third["files"]["analysis/AAA"]["object"] == second["files"]["analysis/AAA"]["object"]
     assert third["files"]["analysis/BRK_B"]["object"] == second["files"]["analysis/BRK_B"]["object"]
@@ -126,11 +116,12 @@ def test_manifest_hashes_match_and_manifest_is_written_last(tmp_path, monkeypatc
     real_write = export._write_atomic
 
     def spy_write(path: Path, data: bytes) -> None:
+        """Record each object before delegating to the real atomic write."""
         written.append(path.relative_to(out_dir).as_posix())
         real_write(path, data)
 
     monkeypatch.setattr(export, "_write_atomic", spy_write)
-    manifest = export.export_from_path(db_path, out_dir, clock=lambda: NOW)
+    manifest = export.export_from_path(db_path, out_dir)
 
     assert written[-1] == "manifest.json"
     assert set(written[:-1]) == {entry["object"] for entry in manifest["files"].values()}
@@ -160,6 +151,12 @@ def test_manifest_hashes_match_and_manifest_is_written_last(tmp_path, monkeypatc
                     for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 }
                 assert tables == {"companies", "results", "snapshots", "runs"}
+                assert set(conn.execute("SELECT scope, key, name FROM results")) == {
+                    ("depot", "", "bundle"), ("depot", "", "listings"), ("watchlist", "", "bundle"),
+                    ("valuation", "", "overview"), ("valuation", "AAA", "detail"), ("markets", "", "bundle"),
+                    ("analysis", "AAA", "signal_card"), ("analysis", "AAA", "key_figures"),
+                    ("analysis", "BRK_B", "signal_card"), ("analysis", "BRK_B", "key_figures"),
+                }
             else:
                 names = {row[0] for row in conn.execute("SELECT name FROM results")}
                 assert names == {"theme:1:default", "comparison:EUR:total"}
@@ -178,12 +175,12 @@ def test_core_keeps_400_day_snapshots_and_bounded_runs_per_kind(tmp_path):
             snap_day = DAY - timedelta(days=offset)
             store.upsert_snapshot(db, store.Snapshot(snap_day, "depot", {"d": offset}, NOW))
 
-    manifest = export.export_from_path(db_path, tmp_path / "out", clock=lambda: NOW)
+    manifest = export.export_from_path(db_path, tmp_path / "out")
     core_path = tmp_path / "out" / manifest["files"]["core"]["object"]
     with closing(_read_gz_sqlite(core_path)) as conn:
         days = [row[0] for row in conn.execute("SELECT day FROM snapshots ORDER BY day")]
-        assert len(days) == 401
-        assert days[0] == (DAY - timedelta(days=400)).isoformat()
+        assert len(days) == 400
+        assert days[0] == (DAY - timedelta(days=399)).isoformat()
         assert days[-1] == DAY.isoformat()
 
         run_ids = [row[0] for row in conn.execute("SELECT id FROM runs")]
@@ -193,36 +190,106 @@ def test_core_keeps_400_day_snapshots_and_bounded_runs_per_kind(tmp_path):
         assert "live-09" not in run_ids
 
 
+def test_export_includes_company_without_results(tmp_path):
+    """A daily run limited to another company still exports an empty analysis file."""
+    db_path = tmp_path / "master.sqlite"
+    _seed_store(db_path)
+    with closing(store.open_store(db_path)) as db, db:
+        db.execute("DELETE FROM results WHERE scope='analysis' AND key='BRK_B'")
+
+    out_dir = tmp_path / "snapshot"
+    manifest = export.export_from_path(db_path, out_dir)
+    entry = manifest["files"]["analysis/BRK_B"]
+    assert entry["as_of"] is None
+    with closing(_read_gz_sqlite(out_dir / entry["object"])) as db:
+        assert db.execute("SELECT count(*) FROM results").fetchone()[0] == 0
+
+
 def test_export_rejects_unsafe_company_key_and_missing_db(tmp_path):
     """Fail cleanly before writing files for invalid keys, missing DB or wrong version."""
     bad_db = tmp_path / "bad.sqlite"
     out_dir = tmp_path / "out"
     with closing(store.open_store(bad_db)) as db, db:
-        store.upsert_result(db, store.Result("analysis", "../escape", "theme:1:default", DAY, "{}"))
+        store.upsert_company(
+            db, store.Company("../escape", "../escape", None, "Synthetic", "stock", "USD", None, ()),
+        )
     with pytest.raises(ValueError, match="Invalid company key"):
-        export.export_from_path(bad_db, out_dir, clock=lambda: NOW)
+        export.export_from_path(bad_db, out_dir)
     assert not out_dir.exists()
 
     old_db = tmp_path / "old.sqlite"
     with closing(store.open_store(old_db)) as db, db:
         db.execute("PRAGMA user_version=1")
     with pytest.raises(ValueError, match="Unsupported master database version"):
-        export.export_from_path(old_db, out_dir, clock=lambda: NOW)
+        export.export_from_path(old_db, out_dir)
 
     with pytest.raises(FileNotFoundError):
-        export.export_from_path(tmp_path / "missing.sqlite", out_dir, clock=lambda: NOW)
+        export.export_from_path(tmp_path / "missing.sqlite", out_dir)
 
 
-def test_export_cli_dir_reads_only_and_cleans_up_temp_on_failure(tmp_path, monkeypatch):
-    """CLI export --dir reads the DB read-only and leaves no temp file on failure."""
+def test_empty_master_exports_only_core(tmp_path):
+    """An initialized master without runs or data has stable manifest metadata."""
+    db_path = tmp_path / "master.sqlite"
+    store.open_store(db_path).close()
+
+    manifest = export.export_from_path(db_path, tmp_path / "out")
+    assert manifest["generated_at"] == "1970-01-01T00:00:00+00:00"
+    assert set(manifest["files"]) == {"core"}
+    assert manifest["files"]["core"]["as_of"] is None
+
+
+@pytest.mark.parametrize("logical_name", ["manifest.json", "core", "analysis/AAA"])
+def test_export_cannot_replace_master_named_as_export_file(tmp_path, logical_name):
+    """The selected output directory must never let export overwrite its source."""
+    seed = tmp_path / "seed.sqlite"
+    _seed_store(seed)
+    manifest = export.export_from_path(seed, tmp_path / "initial")
+    target = tmp_path / "target"
+    db_path = target / (logical_name if logical_name == "manifest.json" else manifest["files"][logical_name]["object"])
+    db_path.parent.mkdir(parents=True)
+    seed.rename(db_path)
+    original = db_path.read_bytes()
+
+    with pytest.raises(ValueError, match="overwrite the master database"):
+        export.export_from_path(db_path, target)
+    assert db_path.read_bytes() == original
+
+
+def test_failed_export_preserves_previous_manifest_and_objects(tmp_path, monkeypatch):
+    """An interrupted export leaves every object in the published manifest readable."""
+    db_path = tmp_path / "master.sqlite"
+    out_dir = tmp_path / "snapshot"
+    _seed_store(db_path)
+    export.export_from_path(db_path, out_dir)
+    previous_files = _snapshot_bytes(out_dir)
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", DAY, '{"v":2}'))
+
+    write_atomic = export._write_atomic
+
+    def fail_on_manifest(path, data):
+        """Simulate a failure after writing the new data objects."""
+        if path.name == "manifest.json":
+            raise OSError("disk full")
+        write_atomic(path, data)
+
+    monkeypatch.setattr(export, "_write_atomic", fail_on_manifest)
+    with pytest.raises(OSError, match="disk full"):
+        export.export_from_path(db_path, out_dir)
+    assert {name: (out_dir / name).read_bytes() for name in previous_files} == previous_files
+
+
+def test_export_cli_dir_reads_only_and_handles_lock_timeout(tmp_path, monkeypatch):
+    """CLI export --dir uses just the DB path and reports a busy lock."""
     db_path = tmp_path / "master.sqlite"
     out_dir = tmp_path / "out"
     _seed_store(db_path)
     before = db_path.read_bytes()
 
     monkeypatch.setenv("DEPOT_DB_PATH", str(db_path))
-    monkeypatch.setenv("PORTFOLIO_SHEET_ID", "synthetic-sheet-id")
-    monkeypatch.setenv("PORTFOLIO_SHEETS_CREDENTIALS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.delenv("PORTFOLIO_SHEET_ID", raising=False)
+    monkeypatch.delenv("PORTFOLIO_SHEETS_CREDENTIALS_FILE", raising=False)
+    monkeypatch.setenv("DEPOT_FETCH_PAUSE", "invalid")
     assert main(["export", "--dir", str(out_dir)]) == 0
     assert (out_dir / "manifest.json").exists()
     assert db_path.read_bytes() == before
@@ -257,8 +324,9 @@ def test_backend_export_imports_without_streamlit():
     assert result.returncode == 0
 
 
-def test_demo_snapshot_matches_regenerated_decompressed_content(tmp_path):
+def test_demo_snapshot_matches_regenerated_decompressed_content(tmp_path, monkeypatch):
     """AC4: regenerating the demo snapshot matches the committed decompressed SQLite files."""
+    monkeypatch.setenv("PORTFOLIO_MODE", "production")
     regen_dir = tmp_path / "demo_snapshot"
     assert main(["export", "--demo", str(regen_dir)]) == 0
 
