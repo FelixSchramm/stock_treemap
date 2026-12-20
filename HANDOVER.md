@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 214
-current_pr: null
+current_pr: 296
 integration_branch: agents/pi-backend
 issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 201, 211, 202, 212, 203, 204, 205, 206, 213, 214, 207]
 ---
@@ -14,7 +14,7 @@ issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 2
 
 ## In progress
 
-- Kein laufendes PR. Nächster Schritt ist Issue #214 (Konfiguration und Runtime-Import-Guard).
+- PR #296 (`issue-214-app-config-runtime-guard`) für Issue #214 ist offen und bereit zum Review (Konfiguration ohne Sheet-Einstellungen, verschobene Runtime-Imports, Subprocess-Import-Guard und Socket-blockierter Tab-Test).
 
 ## Open questions
 
@@ -22,4 +22,4 @@ issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 2
 
 ## Next step
 
-- Issue #214 umsetzen (branch off `agents/pi-backend`).
+- PR #296 (Issue #214) prüfen und nach Freigabe in `agents/pi-backend` mergen.
