@@ -16,7 +16,6 @@ from portfolio_dashboard.exploration import view as exploration_view
 from portfolio_dashboard.ui import (
     AREA_RADIO_KEY,
     COURSE_PERIOD_KEY,
-    REFRESH_BUTTON_KEY,
     WATCHLIST_FILTER_QUERY_KEY,
 )
 
@@ -252,7 +251,7 @@ def test_hint_jumps_to_the_section_and_back_keeps_the_depot_state(demo):
     assert demo.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
     assert ".st-key-handbook-section-rsi" in demo.get("html")[0].proto.body
     assert demo.button(key="handbook-back").label == "Zurück zu Depot"
-    demo.button(key=REFRESH_BUTTON_KEY).click().run()  # any later run keeps the way back
+    demo.run()  # any later run keeps the way back
     assert not demo.get("html")
     assert demo.button(key="handbook-back").label == "Zurück zu Depot"
     demo.button(key="handbook-back").click().run()

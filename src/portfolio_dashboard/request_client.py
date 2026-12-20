@@ -1,0 +1,320 @@
+"""Write refresh requests and DCF assumption submissions to R2 and poll status.
+
+Kept free of Streamlit and provider imports so both the dashboard and tests can
+exercise request validation, encoding and status transitions deterministically.
+"""
+
+import json
+import re
+from collections.abc import Callable, Mapping
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from typing import Any
+from uuid import UUID, uuid4
+
+from botocore.exceptions import BotoCoreError, ClientError
+
+from portfolio_dashboard.config import ConfigurationError
+from portfolio_dashboard.fundamentals_cache import store_key
+from portfolio_dashboard.scenario_codec import encode_document
+from portfolio_dashboard.scenarios import ScenarioDocument
+from portfolio_dashboard.snapshot_source import (
+    _build_s3_client,
+    _R2Settings,
+    validate_r2_settings,
+)
+
+REQUESTS_PREFIX = "inputs/requests/"
+ASSUMPTIONS_PREFIX = "inputs/assumptions/"
+STATUS_PREFIX = "data/status/"
+ASSUMPTION_MAX_BYTES = 64 * 1024
+POLL_INTERVAL_SECONDS = 10
+POLL_TIMEOUT = timedelta(minutes=30)
+
+VALID_KINDS = ("full", "company", "valuation")
+_KEY_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+_MISSING_CODES = {"404", "NoSuchKey", "NotFound"}
+
+CONFLICT_TEXT = "Annahmen wurden inzwischen geändert – bitte neu laden"
+TIMEOUT_TEXT = "Status unbekannt – später neu laden"
+NIGHTLY_NOTE = "Analysedaten aller Unternehmen werden nachts aktualisiert."
+FULL_REFRESH_NOTE = "Depot, Watchlist, Märkte und Innerer Wert – dauert einige Minuten."
+DEMO_DISABLED_NOTE = "Demo-Modus: Aktualisieren und Speichern sind deaktiviert."
+DEMO_SAVE_DISABLED_NOTE = "Demo-Modus: Speichern ist deaktiviert."
+REQUEST_ERROR_TEXT = "Auftrag konnte nicht an den Server gesendet werden."
+STATUS_ERROR_TEXT = "Auftragsstatus konnte nicht gelesen werden."
+
+
+class RequestError(RuntimeError):
+    """Safe German error raised when writing a request or reading its status fails."""
+
+
+@dataclass(frozen=True, slots=True)
+class PendingRequest:
+    """In-flight backend request tracked in the user session."""
+
+    id: str
+    kind: str
+    key: str | None
+    submitted_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RequestStatusView:
+    """User-facing interpretation of one status poll."""
+
+    state: str
+    label: str
+    reason: str | None
+    code: str | None
+    is_final: bool
+    should_reload: bool
+
+
+def _normalize_request_id(request_id: str | None) -> str:
+    """Return a canonical UUID4 string, generating one when omitted."""
+    if request_id is None:
+        return str(uuid4())
+    if not isinstance(request_id, str):
+        raise ValueError("Auftrags-ID ist keine gültige UUID4.")
+    try:
+        parsed = UUID(request_id)
+    except ValueError:
+        raise ValueError("Auftrags-ID ist keine gültige UUID4.") from None
+    if parsed.version != 4 or str(parsed) != request_id:
+        raise ValueError("Auftrags-ID ist keine gültige UUID4.")
+    return request_id
+
+
+def _validate_safe_key(value: object, label: str) -> str:
+    """Restrict object path segments to the backend's safe character set."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in {".", ".."}
+        or not _KEY_PATTERN.fullmatch(value)
+    ):
+        raise ValueError(f"Ungültiger {label}.")
+    return value
+
+
+def interpret_status(
+    pending: PendingRequest,
+    payload: Mapping[str, object] | None,
+    now: datetime,
+) -> RequestStatusView:
+    """Translate a raw status JSON payload and elapsed time into UI state.
+
+    :param pending: Pending request currently tracked in the session.
+    :param payload: Decoded JSON object from ``data/status/<id>.json`` or ``None``.
+    :param now: Current timezone-aware clock timestamp.
+    :return: Interpreted status view with German display label and finality flags.
+    """
+    raw_status = payload.get("status") if isinstance(payload, Mapping) else None
+    raw_reason = payload.get("reason") if isinstance(payload, Mapping) else None
+    reason = raw_reason.strip() if isinstance(raw_reason, str) and raw_reason.strip() else None
+    raw_code = payload.get("code") if isinstance(payload, Mapping) else None
+    code = raw_code if isinstance(raw_code, str) else None
+
+    if raw_status == "done":
+        return RequestStatusView(
+            state="done",
+            label="fertig",
+            reason=reason,
+            code=code,
+            is_final=True,
+            should_reload=True,
+        )
+    if raw_status == "rejected" and code == "conflict":
+        return RequestStatusView(
+            state="conflict",
+            label=CONFLICT_TEXT,
+            reason=reason,
+            code=code,
+            is_final=True,
+            should_reload=False,
+        )
+    if raw_status in ("failed", "rejected", "rate_limited"):
+        label = f"fehlgeschlagen: {reason}" if reason else "fehlgeschlagen"
+        return RequestStatusView(
+            state="failed",
+            label=label,
+            reason=reason,
+            code=code,
+            is_final=True,
+            should_reload=False,
+        )
+    if now.astimezone(UTC) - pending.submitted_at.astimezone(UTC) >= POLL_TIMEOUT:
+        return RequestStatusView(
+            state="timeout",
+            label=TIMEOUT_TEXT,
+            reason=None,
+            code=None,
+            is_final=True,
+            should_reload=False,
+        )
+    if raw_status == "running":
+        return RequestStatusView(
+            state="running",
+            label="läuft",
+            reason=reason,
+            code=code,
+            is_final=False,
+            should_reload=False,
+        )
+    return RequestStatusView(
+        state="queued",
+        label="wartet",
+        reason=reason,
+        code=code,
+        is_final=False,
+        should_reload=False,
+    )
+
+
+class RequestClient:
+    """Minimal S3/R2 writer for ``inputs/`` and status reader for ``data/status/``."""
+
+    def __init__(
+        self,
+        client: Any,
+        bucket: str,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        """Store the S3-compatible client, target bucket and reference clock."""
+        self._client = client
+        self._bucket = bucket
+        self._clock = clock
+
+    def now(self) -> datetime:
+        """Return the current reference timestamp normalized to UTC."""
+        return self._clock().astimezone(UTC)
+
+    def _put_json(self, object_key: str, data: bytes) -> None:
+        """Write UTF-8 JSON bytes to R2, translating transport errors safely."""
+        try:
+            self._client.put_object(
+                Bucket=self._bucket,
+                Key=object_key,
+                Body=data,
+                ContentType="application/json",
+            )
+        except (ClientError, BotoCoreError, OSError):
+            raise RequestError(REQUEST_ERROR_TEXT) from None
+
+    def submit_refresh(
+        self,
+        kind: str,
+        key: str | None = None,
+        *,
+        request_id: str | None = None,
+    ) -> PendingRequest:
+        """Upload one refresh request JSON under ``inputs/requests/<uuid4>.json``.
+
+        :param kind: One of ``"full"``, ``"company"`` or ``"valuation"``.
+        :param key: Verified company key when ``kind == "company"``, otherwise ``None``.
+        :param request_id: Optional canonical UUID4 string (used to pair valuation runs).
+        :return: ``PendingRequest`` describing the written object.
+        """
+        if kind not in VALID_KINDS:
+            raise ValueError("Unbekannte Auftragsart.")
+        if kind == "company":
+            validated_key: str | None = _validate_safe_key(key, "Unternehmensschlüssel")
+        elif key is not None:
+            raise ValueError("Diese Auftragsart erwartet keinen Unternehmensschlüssel.")
+        else:
+            validated_key = None
+
+        normalized_id = _normalize_request_id(request_id)
+        submitted_at = self.now()
+        payload = json.dumps(
+            {
+                "id": normalized_id,
+                "kind": kind,
+                "key": validated_key,
+                "requested_at": submitted_at.isoformat(),
+            },
+            allow_nan=False,
+        ).encode("utf-8")
+        self._put_json(f"{REQUESTS_PREFIX}{normalized_id}.json", payload)
+        return PendingRequest(normalized_id, kind, validated_key, submitted_at)
+
+    def submit_assumptions(
+        self,
+        document: ScenarioDocument,
+        *,
+        base_revision: int,
+        request_id: str | None = None,
+    ) -> PendingRequest:
+        """Upload a DCF assumption document and file a paired ``valuation`` request.
+
+        :param document: Scenario document carrying the updated assumptions.
+        :param base_revision: Revision the editor was opened with; must match ``document.revision``.
+        :param request_id: Optional canonical UUID4 string for status correlation.
+        :return: ``PendingRequest`` tracking the paired valuation job.
+        """
+        if type(base_revision) is not int or base_revision < 0:
+            raise ValueError("base_revision muss eine nicht negative ganze Zahl sein.")
+        if document.revision != base_revision:
+            raise ValueError("Annahmen-Revision stimmt nicht mit base_revision überein.")
+
+        identity_key = _validate_safe_key(
+            store_key(document.originals.identity.data_key), "Wertpapier-Schlüssel"
+        )
+        normalized_id = _normalize_request_id(request_id)
+        submitted_at = self.now()
+        body = json.loads(encode_document(document))
+        body["base_revision"] = base_revision
+        body["id"] = normalized_id
+        payload = json.dumps(body, allow_nan=False).encode("utf-8")
+        if len(payload) > ASSUMPTION_MAX_BYTES:
+            raise ValueError("Annahmen-Datei ist größer als 64 KiB.")
+
+        # Write assumptions before the request so the backend never sees the request alone.
+        assumption_key = f"{ASSUMPTIONS_PREFIX}{identity_key}/{submitted_at.isoformat()}.json"
+        self._put_json(assumption_key, payload)
+        return self.submit_refresh("valuation", request_id=normalized_id)
+
+    def read_status(self, request_id: str) -> dict[str, object] | None:
+        """Read ``data/status/<id>.json`` or return ``None`` if absent or unreadable.
+
+        :param request_id: Canonical UUID4 request identifier.
+        :return: Decoded status mapping, or ``None`` when no status object exists yet.
+        """
+        normalized_id = _normalize_request_id(request_id)
+        try:
+            response = self._client.get_object(
+                Bucket=self._bucket,
+                Key=f"{STATUS_PREFIX}{normalized_id}.json",
+            )
+            with closing(response["Body"]) as body:
+                raw = body.read()
+        except ClientError as error:
+            if error.response["Error"]["Code"] in _MISSING_CODES:
+                return None
+            raise RequestError(STATUS_ERROR_TEXT) from None
+        except (BotoCoreError, OSError):
+            raise RequestError(STATUS_ERROR_TEXT) from None
+        try:
+            decoded = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            return None
+        return decoded if isinstance(decoded, dict) else None
+
+
+def build_r2_request_client(settings: object) -> RequestClient:
+    """Validate ``[r2]`` secrets and return a cached ``RequestClient``."""
+    return _r2_request_client(validate_r2_settings(settings))
+
+
+@lru_cache(maxsize=4)
+def _r2_request_client(config: _R2Settings) -> RequestClient:
+    """Reuse the S3 client for one validated R2 configuration."""
+    try:
+        client = _build_s3_client(config)
+    except (BotoCoreError, ValueError):
+        raise ConfigurationError("Produktivkonfiguration ungültig: r2.") from None
+    return RequestClient(client, config.bucket)

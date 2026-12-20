@@ -286,7 +286,8 @@ def test_changing_an_assumption_updates_the_preview_but_stores_nothing(demo, mon
     assert builds == ["9"]
     assert calls == [Decimal("0.09")]
     assert coordinator.valuation_detail(DEMO_VALUED_ID) == before
-    assert SAVE not in [b.key for b in app.button]
+    assert app.button(key=SAVE).disabled is True
+    assert "Demo-Modus" in text(app)
     grid = base_table(app, "WACC 9,00 %")
     assert grid.loc["WACC 9,00 %", "g 2,00 %"].startswith(value.split(" ")[0])
 
@@ -782,7 +783,7 @@ def test_editor_uses_only_native_labelled_keyboard_widgets_with_units(demo):
     assert app.date_input and app.date_input[0].label.startswith(
         "Das erste Prognosejahr"
     )
-    assert all(not w.disabled for w in app.button if w.key == SAVE)
+    assert all(w.disabled for w in app.button if w.key == SAVE)
 
 
 def test_ui_text_has_no_buy_sell_or_analyst_target_wording(demo):

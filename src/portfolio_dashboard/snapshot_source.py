@@ -1023,21 +1023,26 @@ def build_r2_source(settings: object) -> SnapshotSource:
     return _r2_source(validate_r2_settings(settings))
 
 
-@lru_cache(maxsize=4)
-def _r2_source(config: _R2Settings) -> SnapshotSource:
-    """Reuse the read-only client and caches for one R2 configuration."""
+def _build_s3_client(config: _R2Settings) -> Any:
+    """Create a boto3 S3 client configured for Cloudflare R2."""
     import boto3
     from botocore.config import Config
 
+    return boto3.client(
+        "s3",
+        endpoint_url=config.endpoint,
+        region_name="auto",
+        aws_access_key_id=config.access_key_id,
+        aws_secret_access_key=config.secret_access_key,
+        config=Config(request_checksum_calculation="when_required"),
+    )
+
+
+@lru_cache(maxsize=4)
+def _r2_source(config: _R2Settings) -> SnapshotSource:
+    """Reuse the read-only client and caches for one R2 configuration."""
     try:
-        client = boto3.client(
-            "s3",
-            endpoint_url=config.endpoint,
-            region_name="auto",
-            aws_access_key_id=config.access_key_id,
-            aws_secret_access_key=config.secret_access_key,
-            config=Config(request_checksum_calculation="when_required"),
-        )
+        client = _build_s3_client(config)
     except (BotoCoreError, ValueError):
         raise ConfigurationError("Produktivkonfiguration ungültig: r2.") from None
     return SnapshotSource.from_r2(client, config.bucket)
