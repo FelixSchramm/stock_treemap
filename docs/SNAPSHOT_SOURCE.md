@@ -2,7 +2,26 @@
 
 Im Demo-Modus liest die App den mitgelieferten synthetischen Snapshot. Lokal verwendet sie `PORTFOLIO_SNAPSHOT_DIR` mit `manifest.json` und den dazugehörigen Dateien. Im Produktivmodus liest sie den privaten R2-Bucket nach der Besitzerprüfung. Im Streamlit-Abschnitt `[r2]` stehen `endpoint` (HTTPS), `bucket`, `access_key_id` und `secret_access_key`.
 
-Der Reader speichert das Tages- und Live-Manifest je Quelle für 60 Sekunden zwischen. Die Antwort auf **Aktualisieren** enthält den verfügbaren veröffentlichten Stand. Der separate Pi-Auftrag folgt mit #205. Dateien mit Inhalts-Hash im Namen liegen in einem begrenzten Cache. Die App prüft die Integrität der Objekte und öffnet die Kerndatei im Arbeitsspeicher. Sie akzeptiert das aktuelle und das unmittelbar vorherige Snapshot-Schema.
+Der Reader speichert das Tages- und Live-Manifest je Quelle für 60 Sekunden zwischen.
+Dateien mit Inhalts-Hash im Namen liegen in einem begrenzten Cache. Die App prüft die
+Integrität der Objekte und öffnet die Kerndatei im Arbeitsspeicher. Sie akzeptiert das
+aktuelle und das unmittelbar vorherige Snapshot-Schema.
+
+Im Produktivmodus (nach Login und Besitzerprüfung) legt **Aktualisieren** einen Auftrag
+unter `inputs/requests/<uuid4>.json` an: auf Depot, Watchlist, Märkte und Innerer Wert als
+`full` (dauert einige Minuten), auf den Analyse-Tabs als `company` mit dem Schlüssel des
+gezeigten Unternehmens. Die Analysedaten aller Unternehmen werden nachts aktualisiert.
+Solange ein Auftrag offen ist, verhindert die App einen zweiten Auftrag und fragt alle
+10 Sekunden `data/status/<id>.json` ab („wartet“, „läuft“, „fertig“ oder
+„fehlgeschlagen“ mit Grund). Nach `fertig` lädt die App den Snapshot genau einmal neu.
+Nach 30 Minuten ohne Endstatus erscheint „Status unbekannt – später neu laden“.
+
+Im DCF-Editor schreibt Speichern eine Annahmen-Datei unter
+`inputs/assumptions/<Identität>/<ISO-Zeit>.json` mit der Basisrevision und stellt einen
+gekoppelten `valuation`-Auftrag ein. Bei einem Revisionskonflikt (`conflict`) zeigt die App
+„Annahmen wurden inzwischen geändert – bitte neu laden“. Im Demo-Modus sind beide
+Schaltflächen mit Hinweis deaktiviert; es wird nichts geschrieben. Im lokalen Modus ohne
+R2 lädt **Aktualisieren** direkt den lokalen Snapshot neu.
 
 Depot, Watchlist und Märkte verwenden die gespeicherten Tageswerte. Ein jüngerer Live-Stand ergänzt Kurse, EUR-Bewertung und die entsprechenden Werte für **Heute**. Für **Seit Kauf** stammen Bewertung und Rendite aus demselben Tagesstand. Fehlt bei einem Live-Kurs das Referenzdatum, erscheint es als „n. v.“. Börsenuhr, Wirtschaftstermine und Indexdetails stammen ebenfalls aus dem Snapshot.
 

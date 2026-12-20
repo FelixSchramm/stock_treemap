@@ -31,6 +31,20 @@ from portfolio_dashboard.refresh import (
     PortfolioRefreshCoordinator,
     format_snapshot_age,
 )
+from portfolio_dashboard.request_client import (
+    CONFLICT_TEXT,
+    DEMO_DISABLED_NOTE,
+    FULL_REFRESH_NOTE,
+    NIGHTLY_NOTE,
+    PARTIAL_SAVE_ERROR_TEXT,
+    POLL_INTERVAL_SECONDS,
+    STATUS_ERROR_TEXT,
+    TIMEOUT_TEXT,
+    RequestClient,
+    RequestError,
+    RequestStatusView,
+    interpret_status,
+)
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
 from portfolio_dashboard.sheets_adapter import SheetsConfigurationError
 from portfolio_dashboard.sheets_session import SheetsCredentialError
@@ -111,6 +125,10 @@ SORT_FIELD_KEY = "dashboard.sort_field"
 REFRESH_BUTTON_KEY = "dashboard.refresh"
 BUNDLE_STATE_KEY = "dashboard.bundle"
 SNAPSHOT_VERSION_KEY = "_dashboard.snapshot_version"
+PENDING_REQUEST_KEY = "dashboard.pending_request"
+REQUEST_STATUS_KEY = "dashboard.request_status"
+REQUEST_RELOAD_KEY = "dashboard.request_reload"
+REQUEST_DETAIL_KEY = "dashboard.request_detail"
 
 # Top-level Ansicht. "Kursentwicklung" and "Meine Entwicklung" stay derived from the
 # Zeitraum inside the Depot; the Watchlist is a second area with its own state.
@@ -1093,6 +1111,95 @@ def render_valuation_area(
     )
 
 
+def _render_status_message(view: RequestStatusView) -> None:
+    """Display one interpreted request status using the required German phrasing."""
+    if view.state == "queued":
+        st.info("Aktualisierung wartet auf Verarbeitung …")
+    elif view.state == "running":
+        st.info("Aktualisierung läuft …")
+    elif view.state == "done":
+        st.success("Aktualisierung fertig.")
+    elif view.state == "conflict":
+        st.error(CONFLICT_TEXT)
+    elif view.state == "timeout":
+        st.warning(TIMEOUT_TEXT)
+    else:
+        st.error(f"Aktualisierung {view.label}.")
+
+
+@st.fragment(run_every=POLL_INTERVAL_SECONDS)
+def _poll_pending_request(request_client: RequestClient) -> None:
+    """Poll ``data/status/<id>.json`` every 10 s until final state or 30 min timeout."""
+    pending = st.session_state.get(PENDING_REQUEST_KEY)
+    if pending is None:
+        return
+    now = request_client.now()
+    try:
+        payload = request_client.read_status(pending.id)
+    except RequestError:
+        timeout_view = interpret_status(pending, None, now)
+        if timeout_view.is_final:
+            st.session_state.pop(PENDING_REQUEST_KEY, None)
+            st.session_state[REQUEST_STATUS_KEY] = timeout_view
+            st.rerun(scope="app")
+        st.warning(STATUS_ERROR_TEXT)
+        return
+    view = interpret_status(pending, payload, now)
+    if view.is_final:
+        st.session_state.pop(PENDING_REQUEST_KEY, None)
+        st.session_state[REQUEST_STATUS_KEY] = view
+        if view.should_reload:
+            st.session_state[REQUEST_RELOAD_KEY] = pending.id
+        st.rerun(scope="app")
+    _render_status_message(view)
+
+
+def _submit_refresh_request(
+    request_client: RequestClient, kind: str, key: str | None
+) -> bool:
+    """Submit a refresh request only when no other request is currently pending."""
+    if st.session_state.get(PENDING_REQUEST_KEY) is not None:
+        return False
+    try:
+        pending = request_client.submit_refresh(kind, key)
+    except (RequestError, ValueError) as exc:
+        st.error(str(exc))
+        return False
+    st.session_state[PENDING_REQUEST_KEY] = pending
+    st.session_state.pop(REQUEST_STATUS_KEY, None)
+    st.session_state.pop(REQUEST_DETAIL_KEY, None)
+    st.rerun()
+    return True
+
+
+def _submit_assumptions_request(
+    request_client: RequestClient, document, base_revision: int
+) -> None:
+    """Upload edited DCF assumptions and queue a paired valuation request."""
+    if st.session_state.get(PENDING_REQUEST_KEY) is not None:
+        return
+    try:
+        pending = request_client.submit_assumptions(
+            document, base_revision=base_revision
+        )
+    except (RequestError, ValueError) as exc:
+        message = str(exc)
+        st.error(
+            message
+            if message == PARTIAL_SAVE_ERROR_TEXT
+            else f"Nicht gespeichert: {message}"
+        )
+        return
+    st.session_state[PENDING_REQUEST_KEY] = pending
+    st.session_state.pop(REQUEST_STATUS_KEY, None)
+    detail_key = valuation_view.open_detail_key(st.session_state)
+    if detail_key is not None:
+        st.session_state[REQUEST_DETAIL_KEY] = detail_key
+    else:
+        st.session_state.pop(REQUEST_DETAIL_KEY, None)
+    st.rerun()
+
+
 def render_dashboard(
     snapshot: PortfolioSnapshot,
     rows: list[dict[str, str | float]] | None,
@@ -1108,6 +1215,7 @@ def render_dashboard(
     overview: OverviewSource | None = None,
     technical_signals: Sequence[TechnicalSignals] | None = None,
     sec_user_agent: str | None = None,
+    request_client: RequestClient | None = None,
 ) -> None:
     """Render the shell, refresh action, KPIs, filters, treemap, table and data status.
 
@@ -1136,20 +1244,47 @@ def render_dashboard(
     :param technical_signals: Technical signals aligned with ``valuation.groups`` when no
         ``coordinator`` supplies them (demo); ``None`` hides the numeric technical columns.
     :param sec_user_agent: SEC User-Agent from authorized live configuration.
+    :param request_client: Optional R2 writer for backend refresh and assumption requests.
     """
     _ = rows
     render_accessibility_styles()
     st.markdown(dashboard_css(), unsafe_allow_html=True)
+    active_request_client = request_client if not demo else None
+    pending = (
+        st.session_state.get(PENDING_REQUEST_KEY)
+        if active_request_client is not None
+        else None
+    )
+    reload_after_done = (
+        st.session_state.pop(REQUEST_RELOAD_KEY, None) is not None
+        if active_request_client is not None
+        else False
+    )
     header_cols = st.columns((4, 1))
     with header_cols[0]:
         st.title("Depot-Dashboard – Demo" if demo else "Depot-Dashboard")
     with header_cols[1]:
-        refresh_clicked = st.button("Aktualisieren", key=REFRESH_BUTTON_KEY)
+        refresh_clicked = st.button(
+            "Aktualisieren",
+            key=REFRESH_BUTTON_KEY,
+            disabled=demo or pending is not None,
+            help=DEMO_DISABLED_NOTE if demo else None,
+        )
+    if demo:
+        st.caption(DEMO_DISABLED_NOTE)
+    elif active_request_client is not None:
+        if pending is not None:
+            _poll_pending_request(active_request_client)
+        elif (last_status := st.session_state.get(REQUEST_STATUS_KEY)) is not None:
+            _render_status_message(last_status)
 
+    local_refresh = refresh_clicked and active_request_client is None
     snapshot_coordinator = coordinator if isinstance(coordinator, SnapshotCoordinator) else None
     has_valuation = snapshot_coordinator is not None or overview is not None
     if snapshot_coordinator is not None:
-        snapshot_banner = snapshot_coordinator.status(refresh=refresh_clicked, pin=True)
+        snapshot_banner = snapshot_coordinator.status(
+            refresh=reload_after_done or local_refresh, pin=True
+        )
         if not snapshot_banner.available:
             st.error(snapshot_banner.message)
             return
@@ -1157,7 +1292,10 @@ def render_dashboard(
             st.warning(snapshot_banner.message)
         else:
             st.caption(snapshot_banner.message)
-        if st.session_state.get(SNAPSHOT_VERSION_KEY) != snapshot_banner.version:
+        if (
+            reload_after_done
+            or st.session_state.get(SNAPSHOT_VERSION_KEY) != snapshot_banner.version
+        ):
             st.session_state[SNAPSHOT_VERSION_KEY] = snapshot_banner.version
             st.session_state.pop(BUNDLE_STATE_KEY, None)
             st.session_state.pop(WATCHLIST_BUNDLE_KEY, None)
@@ -1186,6 +1324,23 @@ def render_dashboard(
         selected == fundamental and has_valuation
         and st.session_state.get(fundamental_group) == VALUATION_AREA
     )
+    if active_request_client is not None:
+        on_analysis = selected in exploration_view.AREAS and not showing_valuation
+        if on_analysis:
+            st.caption(NIGHTLY_NOTE)
+        elif selected in (DEPOT_AREA, WATCHLIST_AREA, start_view.AREA) or showing_valuation:
+            st.caption(f"{FULL_REFRESH_NOTE} {NIGHTLY_NOTE}")
+        if refresh_clicked:
+            if on_analysis and snapshot_coordinator is not None:
+                company_key = exploration_view.selected_company_key(
+                    snapshot_coordinator, st.session_state
+                )
+                if company_key is not None:
+                    _submit_refresh_request(active_request_client, "company", company_key)
+                else:
+                    st.warning("Kein Unternehmen für die Aktualisierung ausgewählt.")
+            else:
+                _submit_refresh_request(active_request_client, "full", None)
     if not showing_valuation:
         _keep_state(valuation_view.WIDGET_KEYS)
         valuation_detail_view.retain_drafts()
@@ -1231,30 +1386,64 @@ def render_dashboard(
 
         render_valuation = None
         if selected == fundamental and snapshot_coordinator is not None:
-            render_valuation = partial(valuation_view.render_snapshot_overview, snapshot_coordinator, demo=demo)
+            last_status = st.session_state.get(REQUEST_STATUS_KEY)
+            opened_detail = valuation_view.open_detail_key(st.session_state)
+            conflict_text = (
+                CONFLICT_TEXT
+                if (
+                    active_request_client is not None
+                    and last_status is not None
+                    and last_status.state == "conflict"
+                    and opened_detail is not None
+                    and st.session_state.get(REQUEST_DETAIL_KEY) == opened_detail
+                )
+                else None
+            )
+
+            def reload_after_conflict() -> None:
+                """Clear conflict state and reload the latest snapshot."""
+                st.session_state.pop(REQUEST_STATUS_KEY, None)
+                st.session_state.pop(REQUEST_DETAIL_KEY, None)
+                st.session_state[REQUEST_RELOAD_KEY] = "conflict-reload"
+
+            render_valuation = partial(
+                valuation_view.render_snapshot_overview,
+                snapshot_coordinator,
+                demo=demo,
+                on_submit_assumptions=(
+                    partial(_submit_assumptions_request, active_request_client)
+                    if active_request_client is not None
+                    else None
+                ),
+                save_disabled=pending is not None,
+                conflict_text=conflict_text,
+                on_conflict_reload=(
+                    reload_after_conflict if conflict_text is not None else None
+                ),
+            )
         elif selected == fundamental and overview is not None:
             render_valuation = partial(
                 render_valuation_area, overview, coordinator=coordinator, watchlist=watchlist,
-                refresh_clicked=refresh_clicked, demo=demo,
+                refresh_clicked=local_refresh, demo=demo,
             )
         exploration_view.render(
-            tab=selected, demo=demo, refresh_clicked=refresh_clicked,
+            tab=selected, demo=demo, refresh_clicked=local_refresh,
             load_companies=read_companies, valuation=render_valuation,
             sec_user_agent=sec_user_agent, snapshot=snapshot_coordinator,
         )
         return
     if selected == WATCHLIST_AREA:
         _keep_state(_DEPOT_WIDGET_KEYS)
-        render_watchlist(watchlist, refresh_clicked=refresh_clicked, demo=demo)
+        render_watchlist(watchlist, refresh_clicked=local_refresh, demo=demo)
         return
     _keep_state(_WATCHLIST_WIDGET_KEYS)
 
     active_bundle: DashboardBundle | None = None
     if coordinator is not None:
-        if refresh_clicked or BUNDLE_STATE_KEY not in st.session_state:
+        if local_refresh or BUNDLE_STATE_KEY not in st.session_state:
             with st.spinner("Bestands- und Kursdaten werden aktualisiert …"):
                 try:
-                    active_bundle = coordinator.load(refresh=refresh_clicked)
+                    active_bundle = coordinator.load(refresh=local_refresh)
                 except SnapshotError as exc:
                     st.error(str(exc))
                     return

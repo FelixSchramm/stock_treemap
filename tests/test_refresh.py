@@ -738,10 +738,7 @@ def test_refresh_button_in_demo_dashboard_runs_cleanly_offline():
     app_path = Path(__file__).parents[1] / "app.py"
     app = AppTest.from_file(str(app_path)).run()
     assert not app.exception
-    app.button(key=REFRESH_BUTTON_KEY).click().run()
-    assert not app.exception
-    assert any(
-        "Synthetischer Demo-Stand geprüft" in c.value for c in app.caption
-    )
+    assert app.button(key=REFRESH_BUTTON_KEY).disabled is True
+    assert any("Demo-Modus" in c.value for c in app.caption)
     _ = render_dashboard
     _ = _sample_calendar

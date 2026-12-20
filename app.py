@@ -17,6 +17,7 @@ from portfolio_dashboard.config import (
     load_config,
 )
 from portfolio_dashboard.models import PortfolioSnapshot, SnapshotStatus
+from portfolio_dashboard.request_client import build_r2_request_client
 from portfolio_dashboard.snapshot_source import (
     SnapshotCoordinator,
     SnapshotError,
@@ -28,6 +29,7 @@ from portfolio_dashboard.ui import render_dashboard
 from portfolio_dashboard.valuations import PortfolioValuation
 
 OWN_COORDINATOR_KEY = "own.coordinator"
+OWN_REQUEST_CLIENT_KEY = "own.request_client"
 DEMO_COORDINATOR_KEY = "demo.coordinator"
 
 mode_setting = os.environ.get("PORTFOLIO_MODE", "demo").strip()
@@ -54,15 +56,22 @@ except ConfigurationError as exc:
     st.stop()
 
 
-def render_own_portfolio(build_coordinator) -> None:
+def render_own_portfolio(build_coordinator, *, r2_settings=None) -> None:
     """Build the owner's snapshot coordinator once per session, then render and stop."""
     if OWN_COORDINATOR_KEY not in st.session_state:
         try:
-            st.session_state[OWN_COORDINATOR_KEY] = build_coordinator()
+            coordinator = build_coordinator()
+            st.session_state[OWN_COORDINATOR_KEY] = coordinator
+            st.session_state[OWN_REQUEST_CLIENT_KEY] = (
+                build_r2_request_client(r2_settings)
+                if r2_settings is not None and coordinator._source.name == "r2"
+                else None
+            )
         except (ConfigurationError, SnapshotError) as exc:
             st.error(str(exc))
             st.stop()
     coordinator = st.session_state[OWN_COORDINATOR_KEY]
+    request_client = st.session_state.get(OWN_REQUEST_CLIENT_KEY)
     # The coordinator replaces these placeholders with its atomic bundle.
     empty = PortfolioSnapshot(datetime.now(UTC), SnapshotStatus.COMPLETE)
     render_dashboard(
@@ -74,6 +83,7 @@ def render_own_portfolio(build_coordinator) -> None:
         demo=False,
         watchlist=coordinator.watchlist_loader,
         markets=coordinator.markets_loader,
+        request_client=request_client,
     )
     st.stop()
 
@@ -94,7 +104,11 @@ if config.mode is Mode.PRODUCTION:
     # Never cache an authorization decision. Anonymous visitors only get the
     # public start page: fixed market symbols, no secrets, no R2 access.
     require_owner(config.login, landing=start_view.render)
-    render_own_portfolio(lambda: SnapshotCoordinator(build_r2_source(st.secrets.get("r2"))))
+    r2_settings = st.secrets.get("r2")
+    render_own_portfolio(
+        lambda: SnapshotCoordinator(build_r2_source(r2_settings)),
+        r2_settings=r2_settings,
+    )
 
 # Only demo reaches this point: synthetic snapshot data without secrets or login.
 if DEMO_COORDINATOR_KEY not in st.session_state:

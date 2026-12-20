@@ -29,6 +29,7 @@ from portfolio_dashboard.fundamentals_loader import (
 )
 from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.private_store import PrivateStorageError
+from portfolio_dashboard.request_client import DEMO_SAVE_DISABLED_NOTE
 from portfolio_dashboard.scenarios import ScenarioConflict, ScenarioDocument
 from portfolio_dashboard.valuation_detail import markdown_text
 from portfolio_dashboard.valuation_overview import OverviewRow, OverviewSource
@@ -41,6 +42,7 @@ DRAFT_PREFIXES = (EDIT_PREFIX, MANUAL_PREFIX, SENS_PREFIX)
 SEED_KEY = "valuation.draft_seed"
 NOTICE_KEY = "valuation.notice"
 CONFLICT_KEY = "valuation.conflict"
+CONFLICT_RELOAD_KEY = "valuation.conflict_reload"
 BACK_KEY = "valuation.detail_back"
 SCENARIO_KEY = EDIT_PREFIX + "scenario"
 ACTION_PREFIX = "valuation.act."
@@ -94,6 +96,10 @@ class DetailContext:
     on_close: Callable[[], None]
     stored: ValuationDetail | None = None
     demo: bool = False
+    on_submit_assumptions: Callable[[ScenarioDocument, int], None] | None = None
+    save_disabled: bool = False
+    conflict_text: str | None = None
+    on_conflict_reload: Callable[[], None] | None = None
 
 
 # --- state ---------------------------------------------------------------------------
@@ -735,7 +741,36 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
             )
             _lines(gaps)
     if ctx.stored is not None:
-        st.caption("Entwürfe gelten für diese Sitzung.")
+        if ctx.demo:
+            st.button(
+                f"Szenario „{chosen}“ speichern",
+                key=SAVE_KEY,
+                disabled=True,
+                help=DEMO_SAVE_DISABLED_NOTE,
+            )
+            st.caption(DEMO_SAVE_DISABLED_NOTE)
+            return scenario, built.assumptions, saved, unsaved
+        if ctx.on_submit_assumptions is None:
+            st.caption("Entwürfe gelten für diese Sitzung.")
+            return scenario, built.assumptions, saved, unsaved
+        can_save = editable and not ctx.save_disabled
+        if st.button(
+            f"Szenario „{chosen}“ speichern",
+            key=SAVE_KEY,
+            disabled=not can_save,
+            on_click=_mark_attempted,
+            args=(scenario,),
+        ):
+            if built.assumptions is None:
+                st.error(
+                    "Nicht gespeichert: Bitte die markierten Felder korrigieren. "
+                    "Es wurden keine Teilwerte gespeichert."
+                )
+            else:
+                ctx.on_submit_assumptions(
+                    vd.save_scenario(doc, built.assumptions, ctx.now),
+                    doc.revision,
+                )
         return scenario, built.assumptions, saved, unsaved
     can_save = editable and ctx.source.scenario_saver is not None
     if not can_save:
@@ -1007,7 +1042,9 @@ def _render_snapshot_detail(ctx: DetailContext, detail: ValuationDetail) -> None
         if doc.manual_values:
             st.subheader("Manuelle Ergänzungen und Normalisierungen")
             _lines(text for _, text in vd.manual_lines(doc))
-        scenario, draft, _, unsaved = _render_editor(ctx, doc, editable=False)
+        scenario, draft, _, unsaved = _render_editor(
+            ctx, doc, editable=ctx.on_submit_assumptions is not None
+        )
     else:
         st.info("Der Editor benötigt einen aktuellen Szenariostand im Snapshot.")
         scenario, draft, unsaved = _pick_scenario(), None, False
@@ -1045,6 +1082,14 @@ def render_detail(ctx: DetailContext) -> None:
     if ctx.stored is not None:
         if ctx.demo:
             st.info("Demo: Alle Annahmen, manuellen Werte und Zahlen sind erfunden (synthetisch).")
+        if ctx.conflict_text:
+            st.error(ctx.conflict_text)
+            if ctx.on_conflict_reload is not None and st.button(
+                "Gespeicherten Stand neu laden", key=CONFLICT_RELOAD_KEY
+            ):
+                clear_drafts()
+                ctx.on_conflict_reload()
+                st.rerun()
         _render_summary(ctx)
         _render_snapshot_detail(ctx, ctx.stored)
         return

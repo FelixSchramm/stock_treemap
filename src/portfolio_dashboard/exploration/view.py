@@ -4,7 +4,7 @@ Layout follows the start page: company heading with pickers, a KPI row, one
 fixed control bar and all topics of the chosen area as cards in a 2-column grid.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -331,8 +331,12 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies, sec_u
     )
 
 
-def _render_snapshot_analysis(snapshot: SnapshotCoordinator, tab: str, group: str, demo: bool) -> None:
-    """Draw the selected company's stored views and load peers for comparison cards."""
+def stored_companies(snapshot: SnapshotCoordinator) -> dict[str, Company]:
+    """Return stored companies with default picks first, keyed by ``repr(key)``.
+
+    :param snapshot: Snapshot coordinator exposing stored companies.
+    :return: Ordered mapping from widget key string to ``Company``.
+    """
     origin_labels = {"default": "Standardauswahl", "depot": "Depot", "watchlist": "Watchlist"}
     preferred = {company.symbol: i for i, company in enumerate(DEFAULT_COMPANIES)}
     stored = sorted(snapshot.companies, key=lambda company: preferred.get(company.yahoo_symbol, len(preferred)))
@@ -343,6 +347,28 @@ def _render_snapshot_analysis(snapshot: SnapshotCoordinator, tab: str, group: st
             tuple(origin_labels.get(origin, origin) for origin in item.sources), item.key, item.scale,
         )
         companies[repr(company.key)] = company
+    return companies
+
+
+def selected_company_key(snapshot: SnapshotCoordinator, state: Mapping[str, object]) -> str | None:
+    """Return the backend row key of the company currently shown on analysis tabs.
+
+    :param snapshot: Snapshot coordinator exposing stored companies.
+    :param state: Streamlit session state mapping.
+    :return: Safe company key string, or ``None`` if no companies are available.
+    """
+    companies = stored_companies(snapshot)
+    if not companies:
+        return None
+    selected = state.get(COMPANY_KEY)
+    if selected not in companies:
+        selected = next(iter(companies))
+    return companies[selected].row_key
+
+
+def _render_snapshot_analysis(snapshot: SnapshotCoordinator, tab: str, group: str, demo: bool) -> None:
+    """Draw the selected company's stored views and load peers for comparison cards."""
+    companies = stored_companies(snapshot)
     controls = (CURRENCY_KEY, RETURN_KEY, MONTHS_KEY)
     if not companies:
         keep_state((*controls, COMPANY_KEY, COMPARE_KEY))

@@ -456,7 +456,15 @@ def close_detail(state) -> None:
     state.pop(DETAIL_OPEN_KEY, None)
 
 
-def render_snapshot_overview(snapshot: SnapshotCoordinator, *, demo: bool) -> None:
+def render_snapshot_overview(
+    snapshot: SnapshotCoordinator,
+    *,
+    demo: bool,
+    on_submit_assumptions: Callable[[ScenarioDocument, int], None] | None = None,
+    save_disabled: bool = False,
+    conflict_text: str | None = None,
+    on_conflict_reload: Callable[[], None] | None = None,
+) -> None:
     """Draw the stored valuation overview or the selected stored security detail."""
     st.divider()
     st.subheader("Innerer Wert")
@@ -477,6 +485,10 @@ def render_snapshot_overview(snapshot: SnapshotCoordinator, *, demo: bool) -> No
                     None, row, detail.fundamentals, detail.document, valuation_at or snapshot.daily_at,
                     lambda: None, lambda: close_detail(st.session_state),
                     stored=detail, demo=demo,
+                    on_submit_assumptions=on_submit_assumptions,
+                    save_disabled=save_disabled,
+                    conflict_text=conflict_text,
+                    on_conflict_reload=on_conflict_reload,
                 ))
                 return
             close_detail(st.session_state)
