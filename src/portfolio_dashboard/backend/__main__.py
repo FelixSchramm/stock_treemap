@@ -6,10 +6,13 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from portfolio_dashboard.config import ConfigurationError
 
 from .daily import run_daily
 from .export import export_demo, export_from_path
+from .r2 import load_publisher, publish_from_path
 from .settings import load_db_path, load_settings
 
 
@@ -36,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     target = export.add_mutually_exclusive_group(required=True)
     target.add_argument("--dir", type=Path, metavar="PFAD", help="Zielverzeichnis für den Snapshot")
     target.add_argument("--demo", type=Path, metavar="PFAD", help="Synthetischen Demo-Snapshot erzeugen")
+    commands.add_parser("publish", help="Snapshot veröffentlichen und Hauptdatenbank sichern")
     args = parser.parse_args(argv)
 
     if args.command == "export":
@@ -52,13 +56,26 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
+    if args.command == "publish":
+        try:
+            publish_from_path(load_db_path())
+        except (ConfigurationError, TimeoutError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        except (BotoCoreError, ClientError, OSError, RuntimeError, sqlite3.Error, ValueError):
+            print("Snapshot-Veröffentlichung oder Sicherung fehlgeschlagen.", file=sys.stderr)
+            return 1
+        return 0
+
     try:
-        run = run_daily(load_settings(), step=args.step, only=args.only, limit=args.limit)
+        settings = load_settings()
+        publish = load_publisher().publish if args.step is None else None
+        run = run_daily(settings, step=args.step, only=args.only, limit=args.limit, publish=publish)
     except (ConfigurationError, TimeoutError) as exc:
         print(exc, file=sys.stderr)
         return 1
-    except (OSError, RuntimeError, sqlite3.Error, ValueError):
-        print("Zugriff auf Backend-Sperre oder Hauptdatenbank fehlgeschlagen.", file=sys.stderr)
+    except (BotoCoreError, ClientError, OSError, RuntimeError, sqlite3.Error, ValueError):
+        print("Tageslauf konnte nicht gestartet werden.", file=sys.stderr)
         return 1
     if run.error:
         print(run.error, file=sys.stderr)
@@ -69,5 +86,6 @@ if __name__ == "__main__":
     # Provider diagnostics can contain portfolio symbols and raw responses.
     logging.getLogger("yfinance").disabled = True
     logging.getLogger("portfolio_dashboard.backend.analysis_data").setLevel(logging.INFO)
+    logging.getLogger("portfolio_dashboard.backend.r2").setLevel(logging.INFO)
     logging.basicConfig(level=logging.WARNING)
     sys.exit(main())

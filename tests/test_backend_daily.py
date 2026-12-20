@@ -15,6 +15,7 @@ from test_refresh import _sheet_payload
 from test_watchlist_refresh import FakeYahoo, Response, Session, payload, row
 
 from portfolio_dashboard import local_source, watchlist_refresh
+from portfolio_dashboard.backend import __main__ as backend_cli
 from portfolio_dashboard.backend import daily, lock, store
 from portfolio_dashboard.backend.__main__ import main
 from portfolio_dashboard.backend.settings import load_settings
@@ -141,7 +142,8 @@ def test_daily_persists_bundles_and_verified_companies(settings, sources):
         assert store.get_company(db, "SYN2.DE").sources == ("watchlist",)
 
 
-def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkeypatch):
+@pytest.mark.parametrize("publication_fails", [False, True])
+def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkeypatch, publication_fails):
     """The full command registers companies and computes results after the partial fetch."""
     monkeypatch.delenv("PORTFOLIO_FUNDAMENTALS_FILE")
 
@@ -169,13 +171,31 @@ def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkey
 
     market_phase = Mock(side_effect=markets)
     monkeypatch.setattr(daily, "refresh_markets", market_phase)
-    assert main(["daily"]) == 0
+
+    def publish(db, path, day):
+        """Check that the completed run and results are visible under the same lock."""
+        assert day == DAY and path == settings.db_path
+        market_phase.assert_called_once()
+        assert _runs(db)[0].status == "partial"
+        with pytest.raises(TimeoutError), lock.backend_lock(path):
+            pytest.fail("daily released the lock before publishing")
+        if publication_fails:
+            raise OSError("synthetic transport failure")
+
+    publisher = Mock()
+    publisher.publish.side_effect = publish
+    monkeypatch.setattr(backend_cli, "load_publisher", Mock(return_value=publisher))
+    assert main(["daily"]) == int(publication_fails)
     phase.assert_called_once()
     results.assert_called_once()
     market_phase.assert_called_once()
+    publisher.publish.assert_called_once()
     with closing(store.open_store(settings.db_path)) as db:
         run, = _runs(db)
-        assert run.status == "partial" and run.error == "Analysedaten sind unvollständig."
+        if publication_fails:
+            assert run.status == "failed" and run.error == "Snapshot-Veröffentlichung oder Sicherung fehlgeschlagen."
+        else:
+            assert run.status == "partial" and run.error == "Analysedaten sind unvollständig."
         assert store.get_snapshot(db, DAY, "depot", DashboardBundle) is not None
         assert store.get_result(db, "analysis", "SYN1.DE", "theme:19:default", str) is not None
 
@@ -285,7 +305,10 @@ def test_failed_results_step_still_prunes_old_fetches(settings, sources, monkeyp
         store.record_fetch_failure(db, "SYN1.DE", "prices", old, "provider_error")
     monkeypatch.setattr(daily, "refresh_analysis_data", Mock(return_value=True))
     monkeypatch.setattr(daily, "refresh_analysis_results", Mock(side_effect=RuntimeError))
+    publisher = Mock()
+    monkeypatch.setattr(backend_cli, "load_publisher", Mock(return_value=publisher))
     assert main(["daily"]) == 1
+    publisher.publish.assert_not_called()
     with closing(store.open_store(settings.db_path)) as db:
         assert _runs(db)[0].status == "failed"
         assert not store.get_fetches(db, "SYN1.DE", "prices")

@@ -238,6 +238,22 @@ def test_empty_master_exports_only_core(tmp_path):
     assert manifest["files"]["core"]["as_of"] is None
 
 
+def test_v2_master_can_still_export_and_migrate(tmp_path):
+    """Keep local export read-only on a pre-publication master before upgrading it."""
+    path = tmp_path / "master.sqlite"
+    _seed_store(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP TABLE snapshot_publications")
+        db.execute("PRAGMA user_version=2")
+    export.export_from_path(path, tmp_path / "snapshot")
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+    with closing(store.open_store(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert store.get_company(db, "AAA") is not None
+        assert db.execute("SELECT COUNT(*) FROM snapshot_publications").fetchone()[0] == 0
+
+
 @pytest.mark.parametrize("logical_name", ["manifest.json", "core", "analysis/AAA"])
 def test_export_cannot_replace_master_named_as_export_file(tmp_path, logical_name):
     """The selected output directory must never let export overwrite its source."""
