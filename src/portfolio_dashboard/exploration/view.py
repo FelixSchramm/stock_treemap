@@ -29,6 +29,7 @@ from .charts import (
     AnalysisUnavailable,
     build,
 )
+from .comparison import COMPARISON_WINDOWS as MONTHS
 from .data import fetch
 from .demo import demo_bundle
 from .selection import DEFAULT_COMPANIES, Catalog, combine_companies, demo_catalog
@@ -71,7 +72,6 @@ HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
 
 CARD_HEIGHT = 280
 RETURN_BASES = ("Gesamtrendite-Näherung", "Kursrendite")
-MONTHS = (6, 12, 36, 60)
 PLOTLY_CONFIG = {"displaylogo": False, "scrollZoom": False}
 
 
@@ -306,11 +306,15 @@ def _render_analysis(*, tab, group, demo, refresh_clicked, load_companies, sec_u
         return
     currency, total, months = _render_controls()
     topics = TAB_GROUPS[tab][group]
+    comparison_variants = {}
     for start in range(0, len(topics), 2):
         columns = st.columns(2)
         for column, topic in zip(columns, topics[start : start + 2]):
             with column:
-                _render_card(topic, bundle, demo, currency=currency, total=total, months=months)
+                _render_card(
+                    topic, bundle, demo, currency=currency, total=total, months=months,
+                    comparison_variants=comparison_variants,
+                )
     with st.expander("Bedienung und Einordnung"):
         st.markdown(
             "Hover zeigt Einzelwerte. Ziehen zoomt in den Chart; Doppelklick setzt den Ausschnitt zurück. Ein Klick auf einen Legendeneintrag blendet die Reihe aus. Weitere Panels, alle Werte als Tabelle und der CSV-Download stehen in jeder Karte unter ‚Details‘."
@@ -438,7 +442,7 @@ def _render_controls():
     return currency, basis == RETURN_BASES[0], months
 
 
-def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12):
+def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12, comparison_variants=None):
     """Render one topic: main chart, takeaway and collapsed details.
 
     :param topic: topic number in ``TITLES``
@@ -447,6 +451,7 @@ def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12):
     :param total: True for the total-return approximation
     :param months: comparison window in months
     :param demo: label the source as synthetic
+    :param comparison_variants: per-company variants for the current page render
     :return: None
     """
     with st.container(border=True):
@@ -458,7 +463,7 @@ def _render_card(topic, bundle, demo, *, currency="EUR", total=True, months=12):
         else:
             st.markdown(f"**{TITLES[topic]}**")
         try:
-            analysis = build(topic, bundle, currency, total, months)
+            analysis = build(topic, bundle, currency, total, months, comparison_variants=comparison_variants)
         except DATA_ERRORS as exc:
             reason = str(exc) if isinstance(exc, AnalysisUnavailable) else GENERIC_FAILURE
             st.warning(reason)

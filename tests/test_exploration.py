@@ -1,5 +1,7 @@
 """Synthetic end-to-end coverage of every chart and the app navigation."""
 
+import ast
+import hashlib
 import json
 import re
 from datetime import date
@@ -14,6 +16,7 @@ from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import handbook_view
 from portfolio_dashboard.design import COLORS, DOWN, UP
+from portfolio_dashboard.exploration import comparison
 from portfolio_dashboard.exploration.calculations import (
     decimal_closes,
     implied_target_fcf,
@@ -33,6 +36,12 @@ from portfolio_dashboard.exploration.charts import (
     cash,
     compute_theme,
     pe_series,
+)
+from portfolio_dashboard.exploration.comparison import (
+    COMPARISON_WINDOWS,
+    ComparisonData,
+    comparison_data,
+    render_comparison,
 )
 from portfolio_dashboard.exploration.data import prices
 from portfolio_dashboard.exploration.demo import demo_bundle
@@ -93,6 +102,235 @@ def test_comparison_choices_have_identical_rebased_start(bundle, currency, total
     frame = build(5, bundle, currency, total, 36).panels[0].data
     np.testing.assert_allclose(frame.iloc[0], 100)
     assert len(frame) > 500
+
+
+def _comparison_signature(analysis, number):
+    """Fingerprint the comparison traces or table rows, independent of the notes."""
+    if number == 8:
+        [panel] = analysis.panels
+        return {
+            "companies": list(panel.data.index),
+            "columns": list(panel.data.columns),
+            "cells": panel.data.to_numpy().tolist(),
+        }
+    traces = []
+    for panel in analysis.panels:
+        for trace in panel.figure.data:
+            if trace.type == "heatmap":
+                traces.append((
+                    trace.type, list(trace.x), list(trace.y),
+                    theme_figures._matrix(np.round(trace.z, 8)), trace.text,
+                ))
+            else:
+                traces.append((
+                    trace.type, trace.name, theme_figures._x(trace.x),
+                    theme_figures._y(np.round(trace.y, 8)),
+                ))
+    return hashlib.sha256(json.dumps(traces).encode()).hexdigest()
+
+
+@pytest.mark.parametrize(("currency", "total"), theme_figures.VARIANTS)
+def test_stored_comparison_preserves_demo_traces_and_risk_rows(bundle, currency, total):
+    """AC1 and AC2: match the pre-change figures for every control setting."""
+    frozen = json.loads(Path(__file__).with_name("comparison_figures.json").read_text())
+    items = [
+        comparison_data(bundle, symbol, currency, total)
+        for symbol in bundle["comparison_symbols"]
+    ]
+    stored = [ComparisonData.from_json(item.to_json()) for item in items]
+    assert stored == items
+    main = next(item for item in stored if item.symbol == bundle["symbol"])
+    for months in COMPARISON_WINDOWS:
+        expected = frozen[f"{currency}|{total}|{months}"]
+        for number in (5, 6, 7, 8, 13):
+            selection = [main, *(item for item in stored if item is not main)] if number == 13 else stored
+            rendered = render_theme(render_comparison(number, selection, months))
+            theme_figures.same(expected[str(number)], _comparison_signature(rendered, number))
+            assert rendered.note.startswith(f"{currency} ·")
+            if months == 12:
+                analysis = build(number, bundle, currency, total, months)
+                theme_figures.same(expected[str(number)], _comparison_signature(analysis, number))
+
+
+def test_comparison_risk_uses_each_company_window(bundle):
+    """AC2: a later listing only shortens its own risk row."""
+    peer = "MSFT"
+    original = build(8, bundle, "USD", False, 6).panels[0].data
+    short_history = bundle["prices"][peer].iloc[-60:-5]
+    bundle["prices"][peer] = short_history
+    analysis = build(8, bundle, "USD", False, 6)
+    [panel] = analysis.panels
+    pd.testing.assert_frame_equal(panel.data.drop(peer), original.drop(peer))
+    expected = (short_history.Close.iloc[-1] / short_history.Close.iloc[0] - 1) * 100
+    assert panel.data.loc[peer, "Zeitraum (%)"] == pytest.approx(expected)
+    assert panel.data.loc[peer, "Zeitraum (%)"] != pytest.approx(original.loc[peer, "Zeitraum (%)"])
+    assert "eigene Kursfenster" in analysis.note
+
+
+def test_comparison_cards_share_prepared_data_within_a_page_render(bundle, monkeypatch):
+    """Prepare a variant only once per company while drawing a group of cards."""
+    calls = []
+
+    def prepare(bundle, symbol, currency, total):
+        """Record calls to the per-company calculator."""
+        calls.append(symbol)
+        return comparison_data(bundle, symbol, currency, total)
+
+    monkeypatch.setattr("portfolio_dashboard.exploration.charts.comparison_data", prepare)
+    variants = {}
+    for number in (5, 6, 7, 8, 13):
+        analysis = build(number, bundle, comparison_variants=variants)
+        assert analysis.panels
+    assert tuple(calls) == bundle["comparison_symbols"]
+
+
+def test_render_comparison_has_no_calculation_imports():
+    """AC3: forbid calculation imports and calls outside comparison_data."""
+    module = ast.parse(Path(comparison.__file__).read_text())
+    module.body = [
+        node for node in module.body
+        if not (isinstance(node, ast.FunctionDef) and node.name == "comparison_data")
+    ]
+    forbidden = {"calculations", "technicals", "dcf", "data", "streamlit"}
+    for node in ast.walk(module):
+        if isinstance(node, ast.Import):
+            assert not forbidden.intersection(part for name in node.names for part in name.name.split("."))
+        if isinstance(node, ast.ImportFrom):
+            parts = (node.module or "").split(".") + [alias.name for alias in node.names]
+            assert not forbidden.intersection(parts)
+        if isinstance(node, ast.Name):
+            assert node.id != "comparison_data"
+
+
+@pytest.mark.parametrize("missing_series", [False, True])
+def test_missing_company_data_has_a_stored_reason(bundle, missing_series):
+    """Missing or unusable prices survive storage as an explicit reason."""
+    main = comparison_data(bundle, bundle["symbol"], "USD", False)
+    peer = "ORCL"
+    if missing_series:
+        del bundle["prices"][peer]
+        reason = "Kurs- oder FX-Reihe für ORCL fehlt"
+    else:
+        bundle["prices"][peer]["Close"] = np.nan
+        reason = "Keine gültigen Kurse für ORCL"
+    peer = ComparisonData.from_json(comparison_data(bundle, peer, "USD", False).to_json())
+    assert reason in render_comparison(5, [main, peer], 6).reason
+    assert reason in render_comparison(13, [peer], 6).reason
+    assert render_comparison(13, [main, peer], 6) == render_comparison(13, [main], 6)
+
+
+@pytest.mark.parametrize("problem", ["series", "endpoint", "invalid_price", "conflicting_prices"])
+def test_unusable_benchmark_only_affects_market_theme(bundle, problem):
+    """Preserve the market reason without discarding other comparison data."""
+    reason = "Benchmarks fehlen an gemeinsamen Start-/Endtagen."
+    if problem == "series":
+        del bundle["prices"]["QQQ"]
+    elif problem == "invalid_price":
+        bundle["prices"]["QQQ"]["Adj Close"] = "ungültig"
+    elif problem == "conflicting_prices":
+        history = bundle["prices"]["QQQ"]
+        conflict = history.iloc[-1:].copy()
+        conflict["Adj Close"] *= 2
+        bundle["prices"]["QQQ"] = pd.concat([history, conflict])
+        reason = "Mehrere Benchmark-Kurswerte für denselben Handelstag."
+    else:
+        bundle["prices"]["QQQ"] = bundle["prices"]["QQQ"].iloc[:-1]
+    main = comparison_data(bundle, bundle["symbol"], "USD", True)
+    theme = render_comparison(13, [main], 6)
+    assert theme.status == "unavailable"
+    assert theme.reason == reason
+    assert render_comparison(5, [main], 6).status == "ok"
+
+
+def test_comparison_months_keep_gaps_and_ignore_the_selected_window(bundle):
+    """Incomplete history preserves gaps in the company's monthly return row."""
+    peer = "ORCL"
+    history = bundle["prices"][peer]
+    bundle["prices"][peer] = history[history.index.to_period("M") != pd.Period("2026-07", freq="M")]
+    items = [comparison_data(bundle, s, "EUR", False) for s in (bundle["symbol"], peer)]
+    short = render_comparison(6, items, 6)
+    assert short == render_comparison(6, items, 60)
+    [panel] = render_theme(short).panels
+    assert len(panel.data.columns) == 12
+    assert panel.data.columns[-1] == "09/2026"
+    assert panel.data.loc[peer, ["07/2026", "08/2026"]].isna().all()
+    assert pd.notna(panel.data.loc[peer, "09/2026"])
+
+
+def test_comparison_months_align_snapshots_from_different_months(bundle):
+    """Keep the latest twelve columns when an independently refreshed peer is stale."""
+    main = comparison_data(bundle, bundle["symbol"], "USD", False)
+    stale = comparison_data(bundle | {"retrieved_at": "2026-09-30T23:59:59+00:00"}, "ORCL", "USD", False)
+    stored = [ComparisonData.from_json(item.to_json()) for item in (main, stale)]
+
+    [panel] = render_theme(render_comparison(6, stored, 6)).panels
+    assert len(panel.data.columns) == 12
+    assert panel.data.columns[-1] == "09/2026"
+    assert pd.notna(panel.data.loc[main.name, "09/2026"])
+    assert pd.notna(panel.data.loc[stale.name, "08/2026"])
+    assert pd.isna(panel.data.loc[stale.name, "09/2026"])
+
+
+def test_comparison_round_trip_preserves_nullable_price_gaps(bundle):
+    """Preserve nullable pandas prices as gaps in stored and rendered drawdowns."""
+    peer = "ORCL"
+    history = bundle["prices"][peer]
+    gap = history.index[-10]
+    history["Close"] = history["Close"].astype("Float64")
+    history.loc[gap, "Close"] = pd.NA
+
+    main = comparison_data(bundle, bundle["symbol"], "USD", False)
+    item = ComparisonData.from_json(comparison_data(bundle, peer, "USD", False).to_json())
+    assert item.daily[gap.isoformat()] is None
+    [rebased] = render_theme(render_comparison(5, [main, item], 6)).panels
+    assert gap not in rebased.data.index
+    [drawdowns] = render_theme(render_comparison(7, [main, item], 6)).panels
+    assert pd.isna(drawdowns.data.loc[gap, peer])
+    assert pd.notna(drawdowns.data.loc[gap, main.name])
+
+
+@pytest.mark.parametrize("days, reason", [
+    (["2026-10-29"], "Keine gemeinsamen Vergleichstage."),
+    (["2025-01-03", "2026-10-29"], "Zu wenige Kurse im Vergleichszeitraum."),
+])
+def test_comparison_requires_two_common_days_in_the_window(bundle, days, reason):
+    """Do not show a rebased comparison with an empty or single-point overlap."""
+    peer = "ORCL"
+    bundle["prices"][peer] = bundle["prices"][peer].loc[pd.to_datetime(days)]
+    items = [comparison_data(bundle, s, "USD", False) for s in (bundle["symbol"], peer)]
+    assert render_comparison(5, items, 6).reason == reason
+    assert render_comparison(13, items[1:], 6).reason == "Zu wenige Kurse im Vergleichszeitraum."
+
+
+def test_comparison_risk_keeps_valid_rows_when_a_peer_has_one_price(bundle):
+    """A one-session listing leaves only its own risk row unavailable."""
+    peer = "ORCL"
+    bundle["prices"][peer] = bundle["prices"][peer].iloc[-1:]
+    main, short = [comparison_data(bundle, s, "USD", False) for s in (bundle["symbol"], peer)]
+    reason = f"Zu wenige Kurse im Vergleichszeitraum für {peer}."
+
+    analysis = render_theme(render_comparison(8, [main, short], 6))
+    [panel] = analysis.panels
+    [single] = render_theme(render_comparison(8, [main], 6)).panels
+    pd.testing.assert_series_equal(panel.data.loc[main.name], single.data.loc[main.name])
+    assert panel.data.loc[peer].isna().all()
+    assert reason in analysis.note
+    assert render_comparison(8, [short], 6).reason == reason
+
+
+def test_comparison_rejects_empty_and_mixed_variants():
+    """A comparison needs a selection with a shared currency and return basis."""
+    assert render_comparison(5, [], 6).reason == "Keine Vergleichsunternehmen verfügbar."
+    items = [ComparisonData("A", "A", "USD", False), ComparisonData("B", "B", "EUR", False)]
+    assert render_comparison(5, items, 6).reason.startswith("Währung oder Renditebasis")
+
+
+def test_comparison_json_validates_variant_types():
+    """The snapshot codec rejects incompatible field types."""
+    stored = json.loads(ComparisonData("A", "A", "EUR", True).to_json())
+    stored["total"] = "true"
+    with pytest.raises(TypeError, match="incompatible value"):
+        ComparisonData.from_json(json.dumps(stored))
 
 
 def test_fx_is_directional_and_never_uses_future_or_stale_rates():
@@ -1242,6 +1480,9 @@ def test_converted_themes_draw_the_figures_of_the_previous_build(case):
         theme = compute_theme(number, bundle, currency, total, months)
         stored = ThemeData.from_json(theme.to_json())
         assert stored == theme
+        if number == 6:
+            # The month rows now come from independent company snapshots.
+            expected = {**expected, "note": theme.note}
         theme_figures.same(expected, theme_figures.outcome(lambda: render_theme(stored), detailed))
         theme_figures.same(
             expected,
@@ -1290,8 +1531,8 @@ def test_theme_controls_cover_every_topic():
 
 
 @pytest.mark.parametrize("topic", [5, 7, 8, 13])
-def test_remaining_comparison_topics_have_no_theme_data_yet(bundle, topic):
-    """Reject the remaining comparison topics until their data is stored."""
+def test_comparison_topics_use_per_company_storage(bundle, topic):
+    """The ordinary compute_theme entry point only retains topic 6 for compatibility."""
     with pytest.raises(ValueError, match="no ThemeData form"):
         compute_theme(topic, bundle)
 
