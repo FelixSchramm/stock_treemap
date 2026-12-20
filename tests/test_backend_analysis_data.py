@@ -1,0 +1,503 @@
+"""Offline coverage of the daily analysis step and its SQLite data contract."""
+
+import json
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pandas as pd
+import pytest
+from pandas.testing import assert_frame_equal, assert_series_equal
+from test_edgar import CIK, companyfacts, fact, instant
+from yfinance.exceptions import YFRateLimitError
+
+from portfolio_dashboard import edgar
+from portfolio_dashboard.backend import analysis_codec, analysis_data, daily, store
+from portfolio_dashboard.backend.__main__ import main
+from portfolio_dashboard.backend.analysis_store import (
+    bundle_from_store,
+    save_dataset,
+)
+from portfolio_dashboard.backend.settings import BackendSettings, load_settings
+from portfolio_dashboard.config import (
+    AppConfig,
+    CacheTTLs,
+    ConfigurationError,
+    LoginConfig,
+    Mode,
+    Provider,
+    SourceConfig,
+)
+from portfolio_dashboard.exploration import data
+from portfolio_dashboard.exploration.demo import demo_bundle
+
+WEDNESDAY = datetime(2026, 12, 16, 10, tzinfo=UTC)
+BERLIN_SUNDAY = datetime(2026, 12, 19, 23, 30, tzinfo=UTC)
+BAR_DAY = date(2026, 12, 15)
+A, B, C = "SYNTH-A", "SYNTH-B", "SYNTH-C"
+FRAME = pd.DataFrame({"row": [1.25]})
+HISTORY = pd.DataFrame(
+    {"Open": [2.67], "High": [3.25], "Low": [2.1], "Close": [3.12], "Adj Close": [3.01], "Volume": [120]},
+    index=pd.DatetimeIndex([BAR_DAY], name="Date", tz="America/New_York"),
+)
+
+
+class FakeClock:
+    """Advance only when a scripted request or sleep moves the clock."""
+
+    def __init__(self, now):
+        """Start at an explicit aware instant."""
+        self.now = now
+        self.sleeps = []
+
+    def __call__(self):
+        """Return the current UTC time."""
+        return self.now
+
+    def sleep(self, seconds):
+        """Record and simulate the requested wait."""
+        self.sleeps.append(seconds)
+        self.now += timedelta(seconds=seconds)
+
+
+class FakeYahoo:
+    """Provide independent resources and log each provider operation."""
+
+    def __init__(self, clock, faults=None, *, exchange="GER", currency="EUR"):
+        """Use optional per-resource fault callbacks."""
+        self.clock = clock
+        self.faults = faults or {}
+        self.calls = []
+        self.exchange, self.currency = exchange, currency
+
+    def ticker(self, symbol):
+        """Build a synthetic ticker of the requested symbol."""
+        def read(name, value):
+            """Record one provider call and apply its scripted behavior."""
+            self.calls.append((symbol, name, self.clock()))
+            callback = self.faults.get((symbol, name), self.faults.get(name))
+            return value if callback is None else callback(value)
+
+        class Ticker:
+            """Supply the provider attributes used by exploration."""
+
+            @property
+            def info(self_):
+                """Read the listing verification data."""
+                return read("info", {"symbol": symbol, "exchange": self.exchange,
+                                     "currency": self.currency, "quoteType": "EQUITY"})
+
+            def history(self_, *, period, auto_adjust, timeout):
+                """Read the unadjusted ten-year daily bars."""
+                assert (period, auto_adjust, timeout) == ("10y", False, 15)
+                return read("prices", HISTORY)
+
+            def get_earnings_dates(self_, *, limit):
+                """Return a dated earnings observation."""
+                assert limit == 48
+                return read("earnings", pd.DataFrame({"Reported EPS": [1.25]},
+                            index=pd.DatetimeIndex(["2026-12-15 17:00"], tz="America/New_York")))
+
+            def get_valuation_measures(self_, *, periods):
+                """Return provider valuation history."""
+                assert periods is None
+                return read("valuation", FRAME)
+
+            def option_chain(self_, expiry):
+                """Read the calls for one expiry."""
+                return SimpleNamespace(calls=read(expiry, FRAME))
+
+            def __getattr__(self_, name):
+                """Cover the remaining lazy ticker properties."""
+                resource = {
+                    "income_stmt": "income", "quarterly_income_stmt": "quarter_income",
+                    "balance_sheet": "balance", "cashflow": "cash", "quarterly_cashflow": "quarter_cash",
+                    "analyst_price_targets": "targets", "upgrades_downgrades": "actions",
+                    "insider_transactions": "insiders", "institutional_holders": "holders",
+                    "major_holders": "major", "earnings_estimate": "estimates",
+                    "revenue_estimate": "revenue_estimates", "sec_filings": "filings",
+                }.get(name, name)
+                value = {
+                    "dividends": pd.Series(dtype=float, name="Dividends"),
+                    "targets": {"mean": 3.25},
+                    "filings": [{"date": BAR_DAY, "form": "10-K"}],
+                    "options": ("2026-12-23", "2026-12-26", "2027-01-15", "2027-03-16"),
+                }.get(resource, FRAME)
+                return read(resource, value)
+
+        return Ticker()
+
+
+@pytest.fixture
+def settings(tmp_path):
+    """Use a private temporary master database and synthetic settings."""
+    return BackendSettings(tmp_path / "master.sqlite", AppConfig(
+        Mode.LOCAL, SourceConfig(), Provider.YFINANCE, CacheTTLs(), LoginConfig(),
+    ))
+
+
+def register(settings, *keys, exchange="GER", currency="EUR", scale=Decimal(1), equity_form="share"):
+    """Write verified synthetic companies to the registry."""
+    with closing(store.open_store(settings.db_path)) as db, db:
+        for key in keys:
+            store.upsert_company(db, store.Company(
+                key, key, None, f"Synthetic {key}", "stock", currency, exchange,
+                ("default",), scale, equity_form,
+            ))
+
+
+def run(settings, clock, yahoo, **kwargs):
+    """Execute a real run using the fake clock and provider."""
+    kwargs.setdefault("step", "analysis-data")
+    return daily.run_daily(settings, clock=clock, sleep=clock.sleep, ticker_factory=yahoo.ticker, **kwargs)
+
+
+def test_demo_bundle_round_trip(settings):
+    """AC1: rebuild every demo value, including full pandas axes and SEC events."""
+    expected = demo_bundle()
+    stamp = datetime.fromisoformat(expected["retrieved_at"])
+    metadata = {k: v for k, v in expected.items() if k not in {
+        *data.DATASET_NAMES, "info", "options", "segments", "sec_events", "prices",
+    }} | {"price_keys": {symbol: symbol for symbol in expected["prices"]}}
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, "demo", "bundle", metadata, stamp.date(), stamp)
+        for name in expected.keys() - metadata.keys() - {"prices"}:
+            save_dataset(db, "demo", name, expected[name], stamp.date(), stamp)
+        for symbol, frame in expected["prices"].items():
+            save_dataset(db, symbol, "prices", frame, frame.index[-1].date(), stamp)
+        encoded = store.get_dataset(db, "demo", "earnings", None).payload["frame"]
+        assert encoded["index"]["tz"] == "America/New_York"
+        assert encoded["split"] == expected["earnings"].to_json(
+            orient="split", date_format="iso", date_unit="ns", double_precision=15,
+        )
+    with closing(store.open_store(settings.db_path)) as db:
+        actual = bundle_from_store(db, "demo")
+    assert actual.keys() == expected.keys()
+    for key, value in expected.items():
+        if isinstance(value, pd.DataFrame):
+            assert_frame_equal(actual[key], value)
+        elif isinstance(value, pd.Series):
+            assert_series_equal(actual[key], value)
+        elif key in {"prices", "options"}:
+            assert actual[key].keys() == value.keys()
+            for name, frame in value.items():
+                assert_frame_equal(actual[key][name], frame)
+        else:
+            assert actual[key] == value
+
+
+def test_split_frame_preserves_timezone_and_nanosecond_cells():
+    """Round-trip timestamps across an offset change and preserve their precision."""
+    index = pd.DatetimeIndex(
+        ["2026-03-08T06:59:59.123456789Z", "2026-03-08T07:00:00.987654321Z"],
+        dtype="datetime64[ns, UTC]",
+    ).tz_convert("America/New_York")
+    frame = pd.DataFrame({"timestamp": index}, index=index)
+    assert_frame_equal(analysis_codec.unpack(analysis_codec.pack(frame)), frame)
+
+
+def test_option_expiry_order_survives_storage(settings):
+    """Keep the existing time-of-day selection and valid empty call frames."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    expiries = ("2026-12-23", "2027-01-14", "2027-01-15", "2027-01-16")
+    yahoo = FakeYahoo(clock, {"options": lambda _: expiries, expiries[0]: lambda frame: frame.iloc[:0]})
+    assert run(settings, clock, yahoo).status == "ok"
+    expected_order = [expiries[0], expiries[3], expiries[2]]
+    assert [name for symbol, name, _ in yahoo.calls if symbol == A and name in expiries] == expected_order
+    with closing(store.open_store(settings.db_path)) as db:
+        chains = bundle_from_store(db, A)["options"]
+        assert list(chains) == expected_order
+        assert_frame_equal(chains[expiries[0]], FRAME.iloc[:0])
+
+
+def test_daily_analysis_prunes_attempts_without_removing_last_good_data(settings):
+    """Apply the store's 90-day attempt retention during the command that writes attempts."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    cutoff = WEDNESDAY - timedelta(days=90)
+    old = cutoff - timedelta(seconds=1)
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, A, "income", FRAME, old.date(), old)
+        store.record_fetch_failure(db, A, "income", cutoff, "provider_error")
+    assert run(settings, clock, FakeYahoo(clock)).status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        assert [f.attempted_at for f in store.get_fetches(db, A, "income")] == [cutoff]
+        assert_frame_equal(bundle_from_store(db, A)["income"], FRAME)
+        assert store.get_dataset(db, A, "income", None).fetched_at == old
+
+
+def test_income_failure_preserves_last_good_and_daily_run_is_partial(settings, caplog):
+    """AC2: retain B's old income and commit A's independent datasets and prices."""
+    register(settings, A, B)
+    clock = FakeClock(BERLIN_SUNDAY)
+    before = clock() - timedelta(days=7)
+    old = pd.DataFrame({"row": [17.25]})
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, B, "income", old, before.date(), before)
+    yahoo = FakeYahoo(clock, {(B, "income"): Mock(side_effect=RuntimeError("private synthetic response"))})
+    with caplog.at_level("INFO", logger=analysis_data.__name__):
+        result = run(settings, clock, yahoo)
+    assert result.status == "partial"
+    assert "private synthetic response" not in caplog.text
+    assert len(caplog.records) == 2
+    assert "fehlgeschlagen=income" in caplog.text
+    assert B not in caplog.text
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_run(db, result.id) == result
+        bundle = bundle_from_store(db, A)
+        assert_frame_equal(bundle["income"], FRAME)
+        assert_series_equal(bundle["dividends"], pd.Series(dtype=float, name="Dividends"))
+        assert bundle["filings"] == [{"date": BAR_DAY, "form": "10-K"}]
+        assert set(bundle["options"]) == {"2026-12-26", "2027-01-15", "2027-03-16"}
+        assert set(bundle["prices"]) == {A, *data.BENCHMARKS, "EURUSD=X"}
+        assert store.get_price(db, A, BAR_DAY) == store.Price(
+            A, BAR_DAY, Decimal("2.67"), Decimal("3.25"), Decimal("2.1"),
+            Decimal("3.12"), Decimal("3.01"), 120,
+        )
+        assert_frame_equal(bundle_from_store(db, B)["income"], old)
+        assert store.get_dataset(db, B, "income", None).fetched_at == before
+        failure = store.latest_fetch(db, B, "income")
+        assert (failure.status, failure.reason) == ("failed", "provider_error")
+    calls = Counter((symbol, name) for symbol, name, _ in yahoo.calls)
+    assert calls[B, "income"] == 1
+    assert {s: calls[s, "prices"] for s in data.extra_symbols(("EUR",))} == dict.fromkeys(data.extra_symbols(("EUR",)), 1)
+    for (prior, _, t1), (symbol, _, t2) in zip(yahoo.calls, yahoo.calls[1:]):
+        assert (t2 - t1).total_seconds() >= (2 if prior == A and symbol == B else 1)
+
+
+@pytest.mark.parametrize("earnings", [None, "2026-12-14 17:00", "2026-12-15 23:30"])
+def test_berlin_run_calendar_and_local_earnings_date(settings, earnings):
+    """AC3: Wednesday refreshes weekly datasets only after A's prior local earnings day."""
+    register(settings, A, B)
+    now = WEDNESDAY.replace(hour=0) - timedelta(minutes=30)  # Tuesday UTC, Wednesday Berlin.
+    clock = FakeClock(now)
+    weekly = {"income", "quarter_income", "balance", "cash", "quarter_cash", "earnings", "dividends",
+              "estimates", "revenue_estimates", "eps_trend", "eps_revisions", "valuation"}
+    expected = {(A, name) for name in weekly} if earnings and "12-15" in earnings else set()
+    if earnings is not None:
+        frame = pd.DataFrame({"Reported EPS": [None]}, index=pd.DatetimeIndex([earnings], tz="America/New_York"))
+        with closing(store.open_store(settings.db_path)) as db, db:
+            save_dataset(db, A, "earnings", frame, BAR_DAY, now - timedelta(days=1))
+    yahoo = FakeYahoo(clock)
+    assert run(settings, clock, yahoo).status == "ok"
+    assert {(symbol, name) for symbol, name, _ in yahoo.calls if name in weekly} == expected
+
+
+def test_five_throttles_stop_the_phase(settings, caplog):
+    """AC4: count both attempts, stop immediately on the fifth and mark the remaining companies."""
+    register(settings, A, B, C, "SYNTH-D")
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock, {"info": Mock(side_effect=YFRateLimitError())})
+    with caplog.at_level("INFO", logger=analysis_data.__name__):
+        assert run(settings, clock, yahoo).status == "partial"
+    assert [(s, n) for s, n, _ in yahoo.calls] == [(A, "info")] * 2 + [(B, "info")] * 2 + [(C, "info")]
+    assert clock.sleeps == [60, 2, 60, 2]
+    assert clock() - WEDNESDAY < timedelta(minutes=3)
+    assert len(caplog.records) == 4
+    with closing(store.open_store(settings.db_path)) as db:
+        for key in (C, "SYNTH-D"):
+            attempt = store.latest_fetch(db, key, "analysis-data")
+            assert (attempt.status, attempt.reason) == ("rate_limited", "yahoo_throttle_limit")
+        assert store.latest_fetch(db, B, "info").reason == "yahoo_rate_limited"
+        assert bundle_from_store(db, C)["errors"]["analysis-data"] == "yahoo_throttle_limit"
+
+
+@pytest.mark.parametrize("operation_time", [10_800, 10_760])
+def test_three_hour_budget_checks_request_and_caps_backoff(settings, operation_time):
+    """AC5: stop after a slow request or when its retry would exceed the phase budget."""
+    register(settings, A, B)
+    clock = FakeClock(WEDNESDAY)
+
+    def slow(value):
+        """Move time forward without sleeping outside the fake clock."""
+        clock.now += timedelta(seconds=operation_time)
+        if operation_time < 10_800:
+            raise YFRateLimitError()
+        return value
+
+    yahoo = FakeYahoo(clock, {"info": slow})
+    assert run(settings, clock, yahoo).status == "partial"
+    assert len(yahoo.calls) == 1
+    assert clock() - WEDNESDAY == timedelta(hours=3)
+    assert clock.sleeps == ([] if operation_time == 10_800 else [40])
+    with closing(store.open_store(settings.db_path)) as db:
+        for key in (A, B):
+            attempt = store.latest_fetch(db, key, "analysis-data")
+            assert (attempt.status, attempt.reason) == ("rate_limited", "analysis_time_budget")
+
+
+def test_throttle_recovers_without_restarting_options(settings):
+    """Pace each individual chain and retry only the failed chain; successes reset the streak."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock, {name: Mock(side_effect=[YFRateLimitError(), FRAME]) for name in
+                             ("2026-12-23", "2027-01-15", "2027-03-16", "recommendations", "holders")})
+    assert run(settings, clock, yahoo).status == "ok"
+    options = [name for s, name, _ in yahoo.calls if s == A and (name == "options" or name.startswith("20"))]
+    assert options == ["options", "2026-12-23", "2026-12-23", "2027-01-15", "2027-01-15", "2027-03-16", "2027-03-16"]
+    assert clock.sleeps.count(60) == 5
+
+
+def test_invalid_earnings_and_price_updates_keep_last_valid_data(settings):
+    """Malformed inputs cannot replace good history or break the next earnings schedule."""
+    register(settings, A)
+    clock = FakeClock(BERLIN_SUNDAY)
+    assert run(settings, clock, FakeYahoo(clock)).status == "ok"
+    clock.now += timedelta(days=7)
+    invalid = HISTORY.assign(Close=95, Volume=-1)
+    yahoo = FakeYahoo(clock, {(A, "prices"): lambda value: invalid, "earnings": lambda value: FRAME})
+    assert run(settings, clock, yahoo).status == "partial"
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = bundle_from_store(db, A)
+        assert_frame_equal(bundle["prices"][A], data.dates(HISTORY))
+        assert isinstance(bundle["earnings"].index, pd.DatetimeIndex)
+        assert store.get_price(db, A, BAR_DAY).close == Decimal("3.12")
+        for name in ("prices", "earnings"):
+            assert store.latest_fetch(db, A, name).reason == "provider_unexpected_schema"
+
+
+def test_default_yahoo_factory_exposes_throttling_and_restores_configuration(settings, monkeypatch):
+    """The live entry point requests exceptions without persisting global yfinance changes."""
+    import yfinance as yf
+
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    initial = yf.config.debug.hide_exceptions
+
+    def factory(symbol):
+        """Check exception propagation at the point where real tickers would be created."""
+        assert yf.config.debug.hide_exceptions is False
+        return yahoo.ticker(symbol)
+
+    yahoo = FakeYahoo(clock, {"options": lambda value: ()})
+    monkeypatch.setattr(yf, "Ticker", factory)
+    result = daily.run_daily(settings, step="analysis-data", clock=clock, sleep=clock.sleep)
+    assert result.status == "ok"
+    assert yf.config.debug.hide_exceptions == initial
+    with closing(store.open_store(settings.db_path)) as db:
+        assert bundle_from_store(db, A)["options"] == {}
+
+
+def test_deadline_during_shared_price_fetch_keeps_company_data(settings):
+    """An unfinished benchmark phase has the same limit and leaves good company data stored."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+
+    def slow(frame):
+        """Reach the phase deadline during the first shared history request."""
+        clock.now = WEDNESDAY + timedelta(hours=3)
+        return frame
+
+    yahoo = FakeYahoo(clock, {("EURUSD=X", "prices"): slow})
+    assert run(settings, clock, yahoo).status == "partial"
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = bundle_from_store(db, A)
+        assert set(bundle["prices"]) == {A}
+        assert all(store.latest_fetch(db, symbol, "prices").status == "rate_limited"
+                   for symbol in data.extra_symbols(("EUR",)))
+
+
+def test_sec_filings_stop_before_second_request_at_deadline(settings, monkeypatch):
+    """The SEC loader must check the phase budget between its two HTTP calls."""
+    register(settings, A, B, exchange="NMS", currency="USD")
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock, exchange="NMS", currency="USD")
+    settings = replace(settings, app_config=replace(settings.app_config, sec_user_agent="Synthetic Agent"))
+    calls = []
+
+    def fetch(url, headers):
+        """Consume the budget while resolving the synthetic company's CIK."""
+        calls.append(url)
+        clock.now = WEDNESDAY + timedelta(hours=3)
+        return json.dumps({"0": {"ticker": A, "cik_str": int(CIK)}}).encode()
+
+    monkeypatch.setattr(edgar, "_http_get", fetch)
+    monkeypatch.setattr(edgar._PROCESS_THROTTLE, "wait", Mock())
+    assert run(settings, clock, yahoo).status == "partial"
+    assert calls == [edgar.TICKERS_URL]
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.latest_fetch(db, B, "analysis-data").reason == "analysis_time_budget"
+
+
+def test_sec_loader_results_and_last_good_on_error(settings, monkeypatch):
+    """Persist normalized company facts and submissions using the existing loaders."""
+    register(settings, A, exchange="NMS", currency="USD")
+    clock = FakeClock(BERLIN_SUNDAY)
+    yahoo = FakeYahoo(clock, exchange="NMS", currency="USD")
+    settings = replace(settings, app_config=replace(settings.app_config, sec_user_agent="Synthetic Agent"))
+    facts = companyfacts(OperatingIncomeLoss=[fact(100, "2026-01-31")],
+                         LongTermDebtCurrent=[instant(25, "2026-01-31")])
+    result = edgar.EdgarFetch(clock(), cik=CIK, facts=facts)
+    client = Mock(spec=edgar.EdgarClient)
+    client.fetch.side_effect = [result, edgar.EdgarFetch(clock(), status=edgar.STATUS_CIK_NOT_FOUND)]
+    events = demo_bundle()["sec_events"]
+    loader = Mock(side_effect=[(events, None), ((), edgar.STATUS_CIK_NOT_FOUND)])
+    monkeypatch.setattr(edgar, "EdgarClient", Mock(return_value=client))
+    monkeypatch.setattr(edgar, "filing_events", loader)
+    assert run(settings, clock, yahoo).status == "ok"
+    clock.now += timedelta(days=7)
+    assert run(settings, clock, yahoo).status == "partial"
+    assert loader.call_args.args == (A, "Synthetic Agent")
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = bundle_from_store(db, A)
+        assert bundle["sec_events"] == events
+        normalized = bundle["edgar_fundamentals"]
+        assert normalized == edgar.normalize_company_facts(
+            result, issuer_id=f"SEC:{CIK}", consolidation_scope="SEC company facts",
+        )
+        assert normalized.observations
+        assert store.latest_fetch(db, A, "edgar_fundamentals").reason == edgar.STATUS_CIK_NOT_FOUND
+
+
+@pytest.mark.parametrize("scale,metadata,reason", [
+    (None, {}, "unverified_listing"),
+    (Decimal(1), {"currency": "JPY"}, "metadata_mismatch"),
+])
+def test_invalid_listing_never_fetches_company_history(settings, scale, metadata, reason):
+    """Reject unverified and mismatched mappings before requesting analysis history."""
+    register(settings, A, scale=scale)
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock, {"info": lambda info: info | metadata})
+    assert run(settings, clock, yahoo).status == "partial"
+    assert not any(s == A and name == "prices" for s, name, _ in yahoo.calls)
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.latest_fetch(db, A, "info").reason == reason
+
+
+@pytest.mark.parametrize("pause", ["-1", "inf", "nan", "bad"])
+def test_pause_setting_rejects_invalid_values(settings, pause):
+    """Reject unusable delays without revealing configuration values."""
+    with pytest.raises(ConfigurationError, match="DEPOT_FETCH_PAUSE"):
+        load_settings({"DEPOT_DB_PATH": str(settings.db_path), "DEPOT_FETCH_PAUSE": pause})
+
+
+def test_cli_selects_analysis_step_and_company(settings, monkeypatch):
+    """Accept operator filters through the CLI and avoid Sheet reads for this step."""
+    register(settings, A, B)
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock)
+    monkeypatch.setattr("portfolio_dashboard.backend.__main__.load_settings", lambda: settings)
+    monkeypatch.setattr("portfolio_dashboard.backend.__main__.run_daily", lambda s, **kwargs: run(s, clock, yahoo, **kwargs))
+    reader = Mock(side_effect=AssertionError("Unexpected Sheet read"))
+    monkeypatch.setattr(daily, "_load_bundles", reader)
+    assert main(["daily", "analysis-data", "--only", B, "--limit", "1"]) == 0
+    assert {s for s, _, _ in yahoo.calls} == {B, *data.extra_symbols(("EUR",))}
+    reader.assert_not_called()
+
+
+def test_store_migrates_existing_company_with_unknown_quote_unit(settings):
+    """Keep v1 companies and require their quote metadata to be refreshed."""
+    with closing(sqlite3.connect(settings.db_path)) as db, db:
+        store._schema_v1(db)
+        db.execute("PRAGMA user_version=1")
+        db.execute("INSERT INTO companies VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   (A, A, None, "Synthetic", "stock", "EUR", "GER", '["watchlist"]'))
+    with closing(store.open_store(settings.db_path)) as db:
+        company, = store.list_companies(db)
+        assert company.key == A and company.scale is None and company.equity_form is None

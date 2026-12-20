@@ -1,4 +1,4 @@
-"""Refresh and persist the Depot and Watchlist daily state."""
+"""Refresh and persist the daily Depot, Watchlist and analysis state."""
 
 import re
 import sqlite3
@@ -6,6 +6,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from importlib.metadata import version
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -28,6 +29,7 @@ from portfolio_dashboard.watchlist_quotes import WatchlistBundle, WatchlistOrigi
 from portfolio_dashboard.watchlist_refresh import build_local_watchlist_coordinator
 
 from . import store
+from .analysis_data import refresh_analysis_data
 from .lock import backend_lock
 from .settings import BackendSettings
 
@@ -89,19 +91,23 @@ def _register_companies(
 
     def add(
         symbol: str, isin: str | None, name: str, currency: str | None,
-        exchange: str | None, source: str,
+        exchange: str | None, source: str, scale: Decimal | None, equity_form: str | None = None,
     ) -> None:
         """Merge sources while keeping the first source's listing metadata."""
         key = re.sub(r"[^A-Za-z0-9._-]", "_", symbol)
         company = companies.get(key)
         if company is None:
             companies[key] = store.Company(
-                key, symbol, isin, name, InstrumentType.STOCK.value, currency, exchange, (source,)
+                key, symbol, isin, name, InstrumentType.STOCK.value, currency, exchange,
+                (source,), scale, equity_form,
             )
         elif symbol != company.yahoo_symbol:
             raise _DailyError(_COMPANY_KEY_CONFLICT)
         elif source not in company.sources:
-            companies[key] = replace(company, sources=company.sources + (source,))
+            companies[key] = replace(
+                company, sources=company.sources + (source,),
+                equity_form=company.equity_form or equity_form,
+            )
 
     by_listing = {
         (listing.instrument.instrument_id, listing.instrument.trading_venue): listing
@@ -119,7 +125,8 @@ def _register_companies(
         ):
             add(
                 mapping.symbol, listing.isin, position.name, listing.instrument.quote_unit.currency,
-                instrument.trading_venue, "depot",
+                instrument.trading_venue, "depot", listing.instrument.quote_unit.scale_to_currency,
+                listing.equity_form.value,
             )
 
     if watchlist is not None:
@@ -131,11 +138,13 @@ def _register_companies(
                 and entry.price_origin in {WatchlistOrigin.PROVIDER, WatchlistOrigin.CACHED_PROVIDER}
             ):
                 add(
-                    mapping.symbol, None, entry.item.name, mapping.currency, mapping.exchange, "watchlist",
+                    mapping.symbol, None, entry.item.name, mapping.currency, mapping.exchange,
+                    "watchlist", Decimal(1),
                 )
 
     for company in DEFAULT_COMPANIES:
-        add(company.symbol, None, company.name, company.currency, company.exchange, "default")
+        add(company.symbol, None, company.name, company.currency, company.exchange,
+            "default", company.scale, company.equity_form.value)
     previous = dict(db.execute("SELECT key, yahoo_symbol FROM companies"))
     for company in companies.values():
         if company.key in previous and previous[company.key] != company.yahoo_symbol:
@@ -145,9 +154,11 @@ def _register_companies(
 
 
 def run_daily(
-    settings: BackendSettings, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    settings: BackendSettings, *, step: str | None = None, only: str | None = None,
+    limit: int | None = None, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ticker_factory=None, sleep=None,
 ) -> store.Run:
-    """Log the run and atomically replace the current bundles and today's snapshots."""
+    """Run the selected daily steps in order under one lock and run record."""
     with backend_lock(settings.db_path, wait_seconds=_WAIT_SECONDS), closing(
         store.open_store(settings.db_path)
     ) as db:
@@ -159,24 +170,35 @@ def run_daily(
 
         failure = "Depot und Watchlist konnten nicht geladen werden."
         try:
-            depot, watchlist, listings = _load_bundles(settings.app_config)
-            partial = _partial(depot, watchlist)
-            finished = clock()
-            result = replace(
-                run,
-                finished_at=finished,
-                status="partial" if partial else "ok",
-                error="Sheet- oder Kursdaten sind unvollständig." if partial else None,
-            )
-            failure = "Der Tagesstand konnte nicht gespeichert werden."
+            reasons = []
+            if step in (None, "depot-watchlist"):
+                depot, watchlist, listings = _load_bundles(settings.app_config)
+                if _partial(depot, watchlist):
+                    reasons.append("Sheet- oder Kursdaten sind unvollständig.")
+                failure = "Der Tagesstand konnte nicht gespeichert werden."
+                written_at = clock()
+                with db:
+                    for scope, bundle in (("depot", depot), ("watchlist", watchlist)):
+                        if bundle is None:
+                            db.execute("DELETE FROM results WHERE scope = ? AND key = '' AND name = 'bundle'", (scope,))
+                        else:
+                            store.upsert_result(db, store.Result(scope, "", "bundle", day, bundle))
+                            store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, written_at))
+                    _register_companies(db, depot, watchlist, listings)
+            if step in (None, "analysis-data"):
+                failure = "Die Analysedaten konnten nicht verarbeitet werden."
+                kwargs = {"sleep": sleep} if sleep is not None else {}
+                if not refresh_analysis_data(
+                    db, started, clock=clock, pause=settings.fetch_pause,
+                    sec_user_agent=settings.app_config.sec_user_agent, ticker_factory=ticker_factory,
+                    only=only, limit=limit, **kwargs,
+                ):
+                    reasons.append("Analysedaten sind unvollständig.")
+            result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
+                             error=" ".join(reasons) or None)
             with db:
-                for scope, bundle in (("depot", depot), ("watchlist", watchlist)):
-                    if bundle is None:
-                        db.execute("DELETE FROM results WHERE scope = ? AND key = '' AND name = 'bundle'", (scope,))
-                    else:
-                        store.upsert_result(db, store.Result(scope, "", "bundle", day, bundle))
-                        store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, finished))
-                _register_companies(db, depot, watchlist, listings)
+                if step in (None, "analysis-data"):
+                    store.prune_fetches(db, now=started)
                 store.upsert_run(db, result)
             return result
         except Exception as exc:

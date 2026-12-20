@@ -141,11 +141,32 @@ def test_daily_persists_bundles_and_verified_companies(settings, sources):
         assert store.get_company(db, "SYN2.DE").sources == ("watchlist",)
 
 
+def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkeypatch):
+    """The full command registers companies first and carries through a partial phase."""
+    def analysis(db, started, **kwargs):
+        """Check the inputs passed to the analysis step during a full run."""
+        assert started == NOW
+        assert store.get_company(db, "SYN1.DE").scale == 1
+        assert store.get_company(db, "SYN1.DE").equity_form == "share"
+        assert store.get_company(db, "SYN2.DE").scale == 1
+        assert kwargs["pause"] == 1
+        return False
+
+    phase = Mock(side_effect=analysis)
+    monkeypatch.setattr(daily, "refresh_analysis_data", phase)
+    assert main(["daily"]) == 0
+    phase.assert_called_once()
+    with closing(store.open_store(settings.db_path)) as db:
+        run, = _runs(db)
+        assert run.status == "partial" and run.error == "Analysedaten sind unvollständig."
+        assert store.get_snapshot(db, DAY, "depot", DashboardBundle) is not None
+
+
 @pytest.mark.parametrize("failure", ["depot", "watchlist", "sqlite"])
 def test_daily_failure_keeps_previous_results_and_snapshots(settings, sources, monkeypatch, capsys, failure):
     """AC2: a failed read or late write leaves the previous daily data intact."""
     sheet, _, _ = sources
-    assert main(["daily"]) == 0
+    assert main(["daily", "depot-watchlist"]) == 0
     with closing(store.open_store(settings.db_path)) as db:
         tables = ("results", "snapshots", "companies")
         before = {table: [tuple(r) for r in db.execute(f"SELECT * FROM {table}")] for table in tables}
@@ -158,7 +179,7 @@ def test_daily_failure_keeps_previous_results_and_snapshots(settings, sources, m
     else:
         # A changed depot result would expose a half-write after a Watchlist failure.
         sources[1].specs["SYN1.DE"]["quote"] = 321.0
-    assert main(["daily"]) == 1
+    assert main(["daily", "depot-watchlist"]) == 1
     assert "synthetic private detail" not in capsys.readouterr().err
     with closing(store.open_store(settings.db_path)) as db:
         runs = _runs(db)
@@ -172,7 +193,7 @@ def test_one_failing_quote_is_partial_with_missing_reason(settings, sources):
     """AC3: a failing quote retains the position and the existing reason codes."""
     _, yahoo, _ = sources
     yahoo.rejected.add("SYN1.DE")
-    assert main(["daily"]) == 0
+    assert main(["daily", "depot-watchlist"]) == 0
     with closing(store.open_store(settings.db_path)) as db:
         run, = _runs(db)
         assert run.status == "partial" and run.error
@@ -188,7 +209,7 @@ def test_watchlist_metadata_mismatch_is_partial_and_excludes_company(settings, s
     """A contradictory provider response cannot register a Watchlist listing."""
     _, yahoo, _ = sources
     yahoo.specs["SYN2.DE"]["symbol"] = "SYN-OTHER.DE"
-    assert main(["daily"]) == 0
+    assert main(["daily", "depot-watchlist"]) == 0
     with closing(store.open_store(settings.db_path)) as db:
         assert _runs(db)[0].status == "partial"
         assert store.get_company(db, "SYN2.DE") is None
@@ -208,7 +229,7 @@ def test_company_key_collision_fails_without_replacing_data(settings, sources, m
             )
         companies = companies[1:]
     monkeypatch.setattr(daily, "DEFAULT_COMPANIES", companies)
-    assert main(["daily"]) == 1
+    assert main(["daily", "depot-watchlist"]) == 1
     with closing(store.open_store(settings.db_path)) as db:
         assert _runs(db)[0].status == "failed"
         assert store.get_result(db, "depot", "", "bundle", DashboardBundle) is None
@@ -219,14 +240,14 @@ def test_company_key_collision_fails_without_replacing_data(settings, sources, m
 def test_disabling_watchlist_clears_current_state_and_keeps_history(settings, sources, monkeypatch):
     """Removing the last Watchlist source must retire its result and companies."""
     sheet, _, _ = sources
-    assert main(["daily"]) == 0
+    assert main(["daily", "depot-watchlist"]) == 0
     monkeypatch.delenv("PORTFOLIO_WATCHLIST_RANGE")
     sheet()
     monkeypatch.setattr(
         "portfolio_dashboard.backend.__main__.run_daily",
         partial(daily.run_daily, clock=lambda: NOW + timedelta(days=1)),
     )
-    assert main(["daily"]) == 0
+    assert main(["daily", "depot-watchlist"]) == 0
     with closing(store.open_store(settings.db_path)) as db:
         assert store.get_result(db, "watchlist", "", "bundle", WatchlistBundle) is None
         assert store.get_snapshot(db, DAY, "watchlist", WatchlistBundle) is not None
@@ -242,7 +263,7 @@ def test_daily_without_watchlist_and_with_berlin_day(settings, sources, monkeypa
         "portfolio_dashboard.backend.__main__.run_daily",
         partial(daily.run_daily, clock=lambda: after_midnight),
     )
-    assert main(["daily"]) == 0
+    assert main(["daily", "depot-watchlist"]) == 0
     with closing(store.open_store(settings.db_path)) as db:
         assert store.get_snapshot(db, DAY + timedelta(days=1), "depot", DashboardBundle)
         assert store.get_result(db, "watchlist", "", "bundle", WatchlistBundle) is None
@@ -269,7 +290,7 @@ def get(*args, **kwargs):
     logging.getLogger("yfinance").error("synthetic private provider detail")
     return response
 sheets_session.build_readonly_session = Mock(return_value=Mock(get=get))
-sys.argv = ["portfolio_dashboard.backend", "daily"]
+sys.argv = ["portfolio_dashboard.backend", "daily", "depot-watchlist"]
 try:
     runpy.run_module("portfolio_dashboard.backend", run_name="__main__")
 except SystemExit as result:
@@ -313,7 +334,7 @@ with backend_lock(Path(sys.argv[1])):
     ) as other:
         try:
             assert other.stdout.readline().strip() == "locked"
-            assert main(["daily"]) == 1
+            assert main(["daily", "depot-watchlist"]) == 1
             assert now[0] == 600
             assert "Backend-Sperre belegt" in capsys.readouterr().err
             open_db.assert_not_called()
@@ -357,7 +378,7 @@ def test_backend_settings_reuse_local_validation(settings):
 def test_missing_db_path_returns_failure(monkeypatch, capsys):
     """Report the invalid setting by name before opening a database."""
     monkeypatch.delenv("DEPOT_DB_PATH", raising=False)
-    assert main(["daily"]) == 1
+    assert main(["daily", "depot-watchlist"]) == 1
     assert "DEPOT_DB_PATH" in capsys.readouterr().err
 
 

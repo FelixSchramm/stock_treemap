@@ -31,6 +31,8 @@ class Company:
     currency: str | None
     exchange: str | None
     sources: tuple[str, ...]
+    scale: Decimal | None = None
+    equity_form: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,7 +128,13 @@ def _schema_v1(db: sqlite3.Connection) -> None:
         db.execute(statement)
 
 
-_MIGRATIONS = (_schema_v1,)
+def _schema_v2(db: sqlite3.Connection) -> None:
+    """Keep the original listing verification fields alongside the company."""
+    db.execute("ALTER TABLE companies ADD COLUMN scale TEXT")
+    db.execute("ALTER TABLE companies ADD COLUMN equity_form TEXT")
+
+
+_MIGRATIONS = (_schema_v1, _schema_v2)
 
 
 def open_store(path: str | Path) -> sqlite3.Connection:
@@ -176,7 +184,9 @@ def _unpack(cls, row: sqlite3.Row, payload_type: type | None = None):
         value = row[name]
         if name in ("sources", "payload"):
             value = json.loads(value)
-        values[name] = decode(payload_type if name == "payload" else hint, value)
+        values[name] = value if name == "payload" and payload_type is None else decode(
+            payload_type if name == "payload" else hint, value
+        )
     return cls(**values)
 
 
@@ -209,6 +219,11 @@ def get_company(db: sqlite3.Connection, key: str) -> Company | None:
     return _get(db, "companies", Company, key=key)
 
 
+def list_companies(db: sqlite3.Connection) -> tuple[Company, ...]:
+    """Read the registered companies in stable key order."""
+    return tuple(_unpack(Company, row) for row in db.execute("SELECT * FROM companies ORDER BY key"))
+
+
 def upsert_price(db: sqlite3.Connection, price: Price) -> None:
     """Store an exact price bar for one trading day."""
     _upsert(db, "prices", ("key", "day"), price)
@@ -234,17 +249,25 @@ def upsert_dataset[T](db: sqlite3.Connection, dataset: Dataset[T]) -> None:
     _record_fetch(db, dataset.key, dataset.name, dataset.fetched_at, "ok", None)
 
 
-def get_dataset[T](db: sqlite3.Connection, key: str, name: str, payload_type: type[T]) -> Dataset[T] | None:
-    """Return the last good payload together with its dates."""
+def get_dataset[T](db: sqlite3.Connection, key: str, name: str, payload_type: type[T] | None) -> Dataset[T] | None:
+    """Return the last good payload and dates, with None selecting native JSON."""
     return _get(db, "datasets", Dataset, payload_type, key=key, name=name)
 
 
 def record_fetch_failure(db: sqlite3.Connection, key: str, name: str, attempted_at: datetime,
-                         reason: str) -> None:
+                         reason: str, *, rate_limited: bool = False) -> None:
     """Record a failed attempt while retaining the last good dataset."""
     if not reason.strip():
         raise ValueError("fetch failure requires a reason")
-    _record_fetch(db, key, name, attempted_at, "failed", reason)
+    _record_fetch(db, key, name, attempted_at, "rate_limited" if rate_limited else "failed", reason)
+
+
+def latest_fetch(db: sqlite3.Connection, key: str, name: str) -> Fetch | None:
+    """Read the latest attempt without loading its history."""
+    row = db.execute(
+        "SELECT * FROM fetches WHERE key=? AND name=? ORDER BY attempted_at DESC LIMIT 1", (key, name)
+    ).fetchone()
+    return None if row is None else _unpack(Fetch, row)
 
 
 def get_fetches(db: sqlite3.Connection, key: str, name: str) -> tuple[Fetch, ...]:

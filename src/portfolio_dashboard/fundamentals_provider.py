@@ -87,11 +87,17 @@ def classify_error(error: BaseException) -> str:
     """Map an exception to a sanitized class by type name and status only."""
     names = {cls.__name__ for cls in type(error).__mro__}
     status = getattr(getattr(error, "response", None), "status_code", None)
-    if names & _ACCESS_ERRORS or status in _ACCESS_STATUS:
+    if is_rate_limited(error) or status in _ACCESS_STATUS:
         return FAILURE_ACCESS_RESTRICTED
     if names & _TIMEOUT_ERRORS:
         return FAILURE_TIMEOUT
     return FAILURE_PROVIDER_ERROR
+
+
+def is_rate_limited(error: BaseException) -> bool:
+    """Recognize throttling separately from other access restrictions."""
+    names = {cls.__name__ for cls in type(error).__mro__}
+    return bool(names & _ACCESS_ERRORS) or getattr(getattr(error, "response", None), "status_code", None) == 429
 
 
 @contextmanager
