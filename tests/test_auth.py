@@ -8,7 +8,6 @@ import builtins
 import os
 import socket
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -130,8 +129,6 @@ def protected_app(monkeypatch):
     monkeypatch.setattr(builtins, "open", guard_open)
     monkeypatch.setattr(Path, "open", guard_path_open)
     monkeypatch.setattr(socket, "create_connection", unexpected)
-    # The public start page's market data is synthetic here (and never private).
-    monkeypatch.setattr(start_view, "cached_quotes", lambda group: (datetime(2033, 5, 18, tzinfo=UTC), ()))
     calls = []
 
     def own_r2_source(settings):
@@ -423,11 +420,6 @@ def test_valuation_area_is_owner_only_and_opens_without_any_loading(protected_ap
 
 def test_markets_area_shows_public_data_without_private_loaders(protected_app, monkeypatch):
     make_app, calls = protected_app
-    monkeypatch.setattr(
-        start_view,
-        "cached_quotes",
-        lambda group: (_ for _ in ()).throw(AssertionError("Märkte must use snapshot")),
-    )
     app = make_app(owner_claims()).run()
     calls.clear()
     app.radio(key=ui.AREA_RADIO_KEY).set_value("Märkte").run()

@@ -195,7 +195,9 @@ def test_local_mode_never_reads_hosted_secrets(local_app, monkeypatch):
 
 
 def test_local_mode_requests_no_index_tab_of_the_sheet(local_app, monkeypatch):
-    from portfolio_dashboard import start_view, ui
+    from portfolio_dashboard import economic_calendar, market_overview, ui
+    from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
+    from portfolio_dashboard.watchlist_refresh import WatchlistRefreshCoordinator
 
     make_app, _, _ = local_app
 
@@ -204,9 +206,10 @@ def test_local_mode_requests_no_index_tab_of_the_sheet(local_app, monkeypatch):
         raise AssertionError("Snapshot mode must not fetch Yahoo or Sheets")
 
     monkeypatch.setattr(local_source, "build_local_coordinator", forbidden)
-    monkeypatch.setattr(start_view, "cached_quotes", forbidden)
-    monkeypatch.setattr(start_view, "cached_index", forbidden)
-    monkeypatch.setattr(start_view, "cached_events", forbidden)
+    monkeypatch.setattr(PortfolioRefreshCoordinator, "load", forbidden)
+    monkeypatch.setattr(WatchlistRefreshCoordinator, "load", forbidden)
+    monkeypatch.setattr(market_overview, "load_quotes", forbidden)
+    monkeypatch.setattr(economic_calendar, "load_events", forbidden)
     app = make_app("127.0.0.1").run()
     assert not app.exception and app.dataframe
     # A remembered Indizes area lands on Märkte served purely from the snapshot.

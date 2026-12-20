@@ -556,20 +556,23 @@ def test_read_selection_and_missing_core_sections(tmp_path):
 
 
 def test_dir_demo_snapshot_renders_depot_watchlist_and_markets_offline(tmp_path, monkeypatch):
-    """Render all three areas from the directory and display the stored total."""
+    """Render all three areas from the directory with legacy loaders raising (AC1)."""
+    from portfolio_dashboard import economic_calendar, market_overview
+    from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
+    from portfolio_dashboard.watchlist_refresh import WatchlistRefreshCoordinator
+
     snap = _copy_demo_snapshot(tmp_path)
     _configure_local_dir(monkeypatch, snap)
     expected = SnapshotCoordinator(SnapshotSource.from_dir(snap)).load().valuation.total_eur
 
     def forbidden(*args, **kwargs):
-        """Fail when the private area attempts a legacy market-data call."""
-        raise AssertionError("Snapshot app attempted external Yahoo fetch")
+        """Fail when the app attempts a legacy Sheet or Yahoo load."""
+        raise AssertionError("Snapshot app attempted legacy Sheet or Yahoo fetch")
 
-    monkeypatch.setattr(start_view, "cached_quotes", forbidden)
-    monkeypatch.setattr(start_view, "cached_index", forbidden)
-    monkeypatch.setattr(start_view, "cached_events", forbidden)
-    monkeypatch.setattr(start_view, "cached_calendars", forbidden)
-    monkeypatch.setattr(start_view, "breadth", forbidden)
+    monkeypatch.setattr(PortfolioRefreshCoordinator, "load", forbidden)
+    monkeypatch.setattr(WatchlistRefreshCoordinator, "load", forbidden)
+    monkeypatch.setattr(market_overview, "load_quotes", forbidden)
+    monkeypatch.setattr(economic_calendar, "load_events", forbidden)
 
     app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception
