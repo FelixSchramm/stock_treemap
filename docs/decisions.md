@@ -58,3 +58,6 @@
 - #209 – `ComparisonData` speichert eine Währungs- und Renditevariante pro Unternehmen über den typisierten Codec. Marktvergleiche liegen darin als `ThemeData`-JSON vor.
 - #209 – Thema 8 nutzt je Firma das eigene Kursfenster. Thema 13 übernimmt den vorbereiteten Marktvergleich des Hauptunternehmens.
 - #209 – Die Vergleichskarten teilen die vorbereiteten Varianten innerhalb eines Seitenaufbaus.
+- #209 – PR #274 wurde in `agents/pi-backend` gemergt und #209 geschlossen. 2.788 Tests und Ruff bestanden.
+- #194 – Historische Bewertungskennzahlen und EDGAR-Fundamentaldaten folgen dem Wochen- und Ergebnisterminrhythmus. Yahoo- und SEC-Meldungen sind täglich vorgesehen.
+- #194 – Der Depot- und Watchlist-Schritt ergänzt bei Firmen aus Datenbankversion 1 die geprüfte Kursskalierung und die bekannte Aktienform.

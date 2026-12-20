@@ -1,21 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 194
-current_pr: null
+current_pr: 275
 integration_branch: agents/pi-backend
 issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 201, 211, 202, 212, 203, 204, 205, 206, 213, 214, 207]
 ---
 
 # HANDOVER
 
-## Done
-
-- #209 über PR #274 in `agents/pi-backend` gemergt und geschlossen. 2.788 Tests und Ruff bestanden.
-
 ## In progress
 
-- Keine laufende Arbeit.
+- #194 steht in PR #275 zur Prüfung bereit. 2.811 Tests und Ruff bestanden.
 
 ## Next step
 
-- #194 im WORKER-Lauf bearbeiten.
+- PR #275 im REVIEWER-Lauf anhand von AC1–AC6 prüfen.
