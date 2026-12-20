@@ -244,14 +244,16 @@ def test_v2_master_can_still_export_and_migrate(tmp_path):
     _seed_store(path)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("DROP TABLE snapshot_publications")
+        db.execute("DROP TABLE live_publications")
         db.execute("PRAGMA user_version=2")
     export.export_from_path(path, tmp_path / "snapshot")
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 2
     with closing(store.open_store(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert store.get_company(db, "AAA") is not None
         assert db.execute("SELECT COUNT(*) FROM snapshot_publications").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM live_publications").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("logical_name", ["manifest.json", "core", "analysis/AAA"])

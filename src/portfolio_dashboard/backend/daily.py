@@ -15,7 +15,9 @@ from portfolio_dashboard.config import AppConfig
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
 from portfolio_dashboard.local_source import build_local_coordinator
+from portfolio_dashboard.market_data import PriceHistory
 from portfolio_dashboard.models import (
+    Instrument,
     InstrumentType,
     PositionActivity,
     SnapshotStatus,
@@ -32,6 +34,7 @@ from . import store
 from .analysis_data import refresh_analysis_data
 from .analysis_results import refresh_analysis_results
 from .analysis_store import company_key
+from .live_data import save_daily_closes
 from .lock import backend_lock
 from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
 from .markets import refresh_markets
@@ -49,7 +52,7 @@ class _DailyError(RuntimeError):
 
 def _load_bundles(
     config: AppConfig,
-) -> tuple[DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...]]:
+) -> tuple[DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...], dict[Instrument, PriceHistory]]:
     """Refresh both configured sources using one authenticated read-only session."""
     with closing(build_readonly_session(config.source.credentials_file)) as session:
         coordinator = build_local_coordinator(config, session=session)
@@ -60,7 +63,10 @@ def _load_bundles(
         watchlist = watchlist_coordinator.load(refresh=True) if watchlist_coordinator else None
         if watchlist is not None and (not watchlist.available or watchlist.using_cached_stand):
             raise _DailyError("Watchlist-Daten konnten nicht aktualisiert werden.")
-    return depot, watchlist, coordinator.listings
+    histories = coordinator.price_histories()
+    if watchlist_coordinator is not None:
+        histories.update(watchlist_coordinator.price_histories())
+    return depot, watchlist, coordinator.listings, histories
 
 
 def _partial(depot: DashboardBundle, watchlist: WatchlistBundle | None) -> bool:
@@ -180,7 +186,7 @@ def run_daily(
         try:
             reasons = []
             if step in (None, "depot-watchlist"):
-                depot, watchlist, listings = _load_bundles(settings.app_config)
+                depot, watchlist, listings, histories = _load_bundles(settings.app_config)
                 if _partial(depot, watchlist):
                     reasons.append("Sheet- oder Kursdaten sind unvollständig.")
                 failure = "Der Tagesstand konnte nicht gespeichert werden."
@@ -194,6 +200,8 @@ def run_daily(
                             store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, written_at))
                     _register_companies(db, depot, watchlist, listings)
                     store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
+                    save_daily_closes(db, day, histories)
+                    store.prune_live_quotes(db, started)
             if step in (None, "valuation"):
                 failure = "Innerer Wert konnte nicht vorbereitet werden. Depot- und Bewertungsdaten prüfen."
                 if not refresh_valuation(db, settings, day, clock):
@@ -219,6 +227,7 @@ def run_daily(
             result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
                              error=" ".join(reasons) or None)
             with db:
+                store.prune_live_quotes(db, started)
                 store.upsert_run(db, result)
             if step is None and publish is not None:
                 failure = "Snapshot-Veröffentlichung oder Sicherung fehlgeschlagen."

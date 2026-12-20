@@ -9,7 +9,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Mapping, Set
+from collections.abc import Callable, Mapping, Set
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -28,19 +28,19 @@ from .export import _write_atomic, export_snapshot
 from .lock import backend_lock
 
 _LOG = logging.getLogger(__name__)
-_MANIFEST = "data/manifest.json"
 _SNAPSHOT_OBJECT = re.compile(r"(?:core|analysis/[A-Za-z0-9._-]+)-[0-9a-f]{12}\.sqlite\.gz")
+_LIVE_OBJECT = re.compile(r"(?:depot|watchlist|markets)-[0-9a-f]{12}\.json\.gz")
 _BACKUP_FILE = re.compile(r"master-\d{4}-\d{2}-\d{2}\.sqlite\.gz")
 _BERLIN = ZoneInfo("Europe/Berlin")
 
 
-def _files(manifest: dict) -> dict[str, tuple[int, str]]:
+def _files(manifest: dict, pattern: re.Pattern, suffix: str) -> dict[str, tuple[int, str]]:
     """Index exporter metadata by validated relative object name."""
     files = {}
     for entry in manifest["files"].values():
         name, size, digest = entry["object"], entry["size"], entry["sha256"]
-        if (not _SNAPSHOT_OBJECT.fullmatch(name) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                or not name.endswith(f"-{digest[:12]}.sqlite.gz") or type(size) is not int or size < 1):
+        if (not pattern.fullmatch(name) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not name.endswith(f"-{digest[:12]}{suffix}") or type(size) is not int or size < 1):
             raise ValueError("Invalid snapshot object metadata")
         files[name] = (size, digest)
     return files
@@ -51,20 +51,21 @@ def _matches(data: bytes, metadata: tuple[int, str]) -> bool:
     return (len(data), hashlib.sha256(data).hexdigest()) == metadata
 
 
-def _promote(db: sqlite3.Connection) -> None:
+def _promote(db: sqlite3.Connection, table: str) -> None:
     """Commit the in-flight publication and retain its immediate predecessor."""
     with db:
-        db.execute("DELETE FROM snapshot_publications WHERE slot = 2")
-        db.execute("UPDATE snapshot_publications SET slot = 2 WHERE slot = 1")
-        db.execute("UPDATE snapshot_publications SET slot = 1 WHERE slot = 0")
+        db.execute(f"DELETE FROM {table} WHERE slot = 2")
+        db.execute(f"UPDATE {table} SET slot = 2 WHERE slot = 1")
+        db.execute(f"UPDATE {table} SET slot = 1 WHERE slot = 0")
 
 
-def _prune_dir(directory: Path, keep: Set[str], db_path: Path) -> None:
+def _prune_dir(directory: Path, keep: Set[str], db_path: Path, pattern: re.Pattern, paths: tuple[str, ...]) -> None:
     """Remove obsolete managed files from a cache or mirror directory."""
-    for path in (*directory.glob("core-*.sqlite.gz"), *directory.glob("analysis/*.sqlite.gz")):
-        name = path.relative_to(directory).as_posix()
-        if _SNAPSHOT_OBJECT.fullmatch(name) and name not in keep and path.resolve() != db_path:
-            path.unlink()
+    for glob in paths:
+        for path in directory.glob(glob):
+            name = path.relative_to(directory).as_posix()
+            if pattern.fullmatch(name) and name not in keep and path.resolve() != db_path:
+                path.unlink()
 
 
 @dataclass(repr=False)
@@ -94,10 +95,10 @@ class Publisher:
         return self.client.put_object(Bucket=self.bucket, Key=key, Body=body, **options)
 
     def _ensure_object(
-        self, cache: Path, name: str, metadata: tuple[int, str], last_etag: str | None,
+        self, cache: Path, prefix: str, name: str, metadata: tuple[int, str], last_etag: str | None,
     ) -> str:
         """Reuse a verified object or upload verified cache bytes over a missing or changed copy."""
-        key = f"data/{name}"
+        key = prefix + name
         size, _ = metadata
         head = self._head(key)
         if head is not None and head["ContentLength"] == size:
@@ -112,51 +113,71 @@ class Publisher:
             _LOG.info("restored snapshot object")
         return etag
 
-    def _prune_remote(self, keep: Set[str]) -> None:
+    def _prune_remote(self, keep: Set[str], prefix: str, pattern: re.Pattern) -> None:
         """Remove obsolete snapshot objects without touching other R2 data."""
         stale = set()
         options = {}
         while True:
-            page = self.client.list_objects_v2(Bucket=self.bucket, Prefix="data/", **options)
+            page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix, **options)
             for item in page.get("Contents", ()):
-                name = item["Key"].removeprefix("data/")
-                if _SNAPSHOT_OBJECT.fullmatch(name) and name not in keep:
+                name = item["Key"].removeprefix(prefix)
+                if pattern.fullmatch(name) and name not in keep:
                     stale.add(name)
             if not page.get("IsTruncated"):
                 break
             options = {"ContinuationToken": page["NextContinuationToken"]}
         for name in sorted(stale):
-            self.client.delete_object(Bucket=self.bucket, Key=f"data/{name}")
+            self.client.delete_object(Bucket=self.bucket, Key=prefix + name)
 
     def publish_snapshot(self, db: sqlite3.Connection, db_path: Path) -> None:
         """Export, repair, publish manifest last and retain one older generation."""
-        cache = db_path.with_name(f"{db_path.name}.snapshot")
-        if self.mirror == cache or cache.is_symlink() or (cache / "analysis").is_symlink():
+        self._publish(db, db_path, lambda target: export_snapshot(db, target))
+
+    def publish_live(self, db: sqlite3.Connection, db_path: Path, export: Callable[[Path], dict]) -> None:
+        """Publish the live manifest and its objects in the R2 and mirror live subdirectories."""
+        self._publish(db, db_path, export, live=True)
+
+    def _publish(
+        self, db: sqlite3.Connection, db_path: Path, export: Callable[[Path], dict], *, live: bool = False,
+    ) -> None:
+        """Commit a manifest generation with verified objects and interruptible retries."""
+        if live:
+            table, prefix, suffix = "live_publications", "data/live/", ".json.gz"
+            pattern, paths = _LIVE_OBJECT, ("*.json.gz",)
+            cache = db_path.with_name(f"{db_path.name}.live")
+            mirror = self.mirror / "live" if self.mirror is not None else None
+        else:
+            table, prefix, suffix = "snapshot_publications", "data/", ".sqlite.gz"
+            pattern, paths = _SNAPSHOT_OBJECT, ("core-*.sqlite.gz", "analysis/*.sqlite.gz")
+            cache = db_path.with_name(f"{db_path.name}.snapshot")
+            mirror = self.mirror
+        manifest_key = prefix + "manifest.json"
+        if (mirror == cache or cache.is_symlink() or (cache / "analysis").is_symlink()
+                or (mirror is not None and (mirror.is_symlink() or (mirror / "analysis").is_symlink()))):
             raise ValueError("Invalid snapshot cache or mirror directory")
         cache.mkdir(mode=0o700, exist_ok=True)
-        pending = db.execute("SELECT manifest FROM snapshot_publications WHERE slot = 0").fetchone()
+        pending = db.execute(f"SELECT manifest FROM {table} WHERE slot = 0").fetchone()
         if pending is not None:
             # The PUT may have succeeded even if its acknowledgment was lost.
-            head = self._head(_MANIFEST)
+            head = self._head(manifest_key)
             raw = pending[0]
-            if head is not None and head["ContentLength"] == len(raw) and self._get(_MANIFEST, len(raw)) == raw:
-                _promote(db)
-        current = db.execute("SELECT manifest, etags FROM snapshot_publications WHERE slot = 1").fetchone()
-        last, last_etags = (_files(json.loads(current[0])), json.loads(current[1])) if current else ({}, {})
-        previous = db.execute("SELECT manifest FROM snapshot_publications WHERE slot = 2").fetchone()
-        _prune_dir(cache, last.keys() | (_files(json.loads(previous[0])).keys() if previous else set()), db_path)
-        files = _files(export_snapshot(db, cache))
+            if head is not None and head["ContentLength"] == len(raw) and self._get(manifest_key, len(raw)) == raw:
+                _promote(db, table)
+        current = db.execute(f"SELECT manifest, etags FROM {table} WHERE slot = 1").fetchone()
+        last, last_etags = (_files(json.loads(current[0]), pattern, suffix), json.loads(current[1])) if current else ({}, {})
+        previous = db.execute(f"SELECT manifest FROM {table} WHERE slot = 2").fetchone()
+        older = _files(json.loads(previous[0]), pattern, suffix).keys() if previous else set()
+        _prune_dir(cache, last.keys() | older, db_path, pattern, paths)
+        files = _files(export(cache), pattern, suffix)
         manifest = (cache / "manifest.json").read_bytes()
         objects = last | files
         tags = {
-            name: self._ensure_object(cache, name, metadata, last_etags.get(name))
+            name: self._ensure_object(cache, prefix, name, metadata, last_etags.get(name))
             for name, metadata in objects.items()
         }
-        if self.mirror is not None:
-            if (self.mirror / "analysis").is_symlink():
-                raise ValueError("Snapshot mirror analysis directory must not be a symlink")
+        if mirror is not None:
             for name, metadata in objects.items():
-                path = self.mirror / name
+                path = mirror / name
                 if path.resolve() == db_path:
                     raise ValueError("Snapshot mirror would overwrite the master database")
                 try:
@@ -164,23 +185,23 @@ class Publisher:
                 except FileNotFoundError:
                     data = b""
                 if not _matches(data, metadata):
-                    data = self._get(f"data/{name}", metadata[0])
+                    data = self._get(prefix + name, metadata[0])
                     if not _matches(data, metadata):
                         raise ValueError("Invalid snapshot mirror source")
                 _write_atomic(path, data)
-            if (self.mirror / "manifest.json").resolve() == db_path:
+            if (mirror / "manifest.json").resolve() == db_path:
                 raise ValueError("Snapshot mirror would overwrite the master database")
 
         with db:
-            db.execute("INSERT OR REPLACE INTO snapshot_publications VALUES (0, ?, ?)",
+            db.execute(f"INSERT OR REPLACE INTO {table} VALUES (0, ?, ?)",
                        (manifest, json.dumps({name: tags[name] for name in files})))
-        self._put(_MANIFEST, manifest, ContentType="application/json")
-        _promote(db)
-        if self.mirror is not None:
-            _write_atomic(self.mirror / "manifest.json", manifest)
-            _prune_dir(self.mirror, objects.keys(), db_path)
-        self._prune_remote(objects.keys())
-        _prune_dir(cache, objects.keys(), db_path)
+        self._put(manifest_key, manifest, ContentType="application/json")
+        _promote(db, table)
+        if mirror is not None:
+            _write_atomic(mirror / "manifest.json", manifest)
+            _prune_dir(mirror, objects.keys(), db_path, pattern, paths)
+        self._prune_remote(objects.keys(), prefix, pattern)
+        _prune_dir(cache, objects.keys(), db_path, pattern, paths)
 
     def backup(self, db_path: Path, day: date) -> None:
         """Keep the day's compact local backup and upload it once per R2 key."""

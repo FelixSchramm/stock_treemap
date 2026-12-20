@@ -143,7 +143,17 @@ def _schema_v3(db: sqlite3.Connection) -> None:
     )
 
 
-_MIGRATIONS = (_schema_v1, _schema_v2, _schema_v3)
+
+def _schema_v4(db: sqlite3.Connection) -> None:
+    """Track in-flight and retained live manifests independently of the daily snapshot."""
+    db.execute(
+        """CREATE TABLE live_publications (
+        slot INTEGER PRIMARY KEY CHECK(slot IN (0,1,2)),
+        manifest BLOB NOT NULL, etags TEXT NOT NULL)"""
+    )
+
+
+_MIGRATIONS = (_schema_v1, _schema_v2, _schema_v3, _schema_v4)
 
 
 def open_store(path: str | Path) -> sqlite3.Connection:
@@ -326,6 +336,17 @@ def upsert_live_quote[T](db: sqlite3.Connection, quote: LiveQuote[T]) -> None:
 def get_live_quote[T](db: sqlite3.Connection, key: str, payload_type: type[T]) -> LiveQuote[T] | None:
     """Read the last live quote and its observation time."""
     return _get(db, "live_quotes", LiveQuote, payload_type, key=key)
+
+
+def prune_live_quotes(db: sqlite3.Connection, cutoff: datetime) -> None:
+    """Remove live data whose observation predates the new daily baseline."""
+    rows = db.execute(
+        "SELECT key, observed_at FROM live_quotes WHERE julianday(observed_at) <= julianday(?)",
+        (cutoff.isoformat(),),
+    ).fetchall()
+    db.executemany("DELETE FROM live_quotes WHERE key = ?", (
+        (key,) for key, observed in rows if datetime.fromisoformat(observed) < cutoff
+    ))
 
 
 def upsert_alert(db: sqlite3.Connection, alert: Alert) -> None:

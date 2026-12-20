@@ -503,6 +503,11 @@ class WatchlistRefreshCoordinator:
     def last_bundle(self) -> WatchlistBundle | None:
         return self._last_bundle
 
+    def price_histories(self) -> dict[Instrument, PriceHistory]:
+        """Expose the checked data already loaded for the current watchlist."""
+        with self._lock:
+            return self._cache.price_histories()
+
     def _fetch(self, attempted_at: datetime) -> WatchlistSnapshot:
         try:
             return self._read(attempted_at)

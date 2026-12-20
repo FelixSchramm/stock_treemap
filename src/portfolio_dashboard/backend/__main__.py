@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import signal
 import sqlite3
 import sys
 from pathlib import Path
@@ -12,8 +13,44 @@ from portfolio_dashboard.config import ConfigurationError
 
 from .daily import run_daily
 from .export import export_demo, export_from_path
+from .live import LiveTimeout, run_live
 from .r2 import load_publisher, publish_from_path
 from .settings import load_db_path, load_settings
+
+_LIVE_TIMEOUT_SECONDS = 240
+
+
+def _live_timeout(_signum, _frame) -> None:
+    """Interrupt the live command when its wall-clock budget expires."""
+    raise LiveTimeout
+
+
+def _publish_live(db, db_path, export) -> None:
+    """Load R2 settings only when there is a live result to publish."""
+    load_publisher().publish_live(db, db_path, export)
+
+
+def _live_command() -> int:
+    """Run the live command within its wall-clock budget and report sanitized errors."""
+    handler = signal.signal(signal.SIGALRM, _live_timeout)
+    signal.alarm(_LIVE_TIMEOUT_SECONDS)
+    try:
+        run = run_live(load_db_path(), publish=_publish_live)
+    except LiveTimeout:
+        print("Zeitlimit für den Live-Lauf erreicht.", file=sys.stderr)
+        return 1
+    except ConfigurationError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError, sqlite3.Error, ValueError):
+        print("Live-Lauf konnte nicht gestartet werden.", file=sys.stderr)
+        return 1
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, handler)
+    if run is not None and run.error:
+        print(run.error, file=sys.stderr)
+    return int(run is not None and run.status == "failed")
 
 
 def _positive_limit(text: str) -> int:
@@ -40,7 +77,11 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--dir", type=Path, metavar="PFAD", help="Zielverzeichnis für den Snapshot")
     target.add_argument("--demo", type=Path, metavar="PFAD", help="Synthetischen Demo-Snapshot erzeugen")
     commands.add_parser("publish", help="Snapshot veröffentlichen und Hauptdatenbank sichern")
+    commands.add_parser("live", help="Kurse während der Handelszeiten aktualisieren")
     args = parser.parse_args(argv)
+
+    if args.command == "live":
+        return _live_command()
 
     if args.command == "export":
         try:

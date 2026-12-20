@@ -30,12 +30,12 @@ def test_schema_and_reopen(tmp_path):
         schema = list(db.execute("SELECT name, sql FROM sqlite_schema ORDER BY name"))
         assert {name for name, _ in schema if not name.startswith("sqlite_")} == {
             "runs", "companies", "prices", "datasets", "fetches", "results",
-            "snapshots", "live_quotes", "alerts", "snapshot_publications",
+            "snapshots", "live_quotes", "alerts", "snapshot_publications", "live_publications",
         }
         version = db.execute("PRAGMA schema_version").fetchone()[0]
         store.upsert_alert(db, store.Alert("demo", DAY))
     with closing(store.open_store(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         assert db.execute("PRAGMA schema_version").fetchone()[0] == version
         assert list(db.execute("SELECT name, sql FROM sqlite_schema ORDER BY name")) == schema
@@ -51,10 +51,10 @@ def test_migration_rollback_and_newer_version(tmp_path):
             store.open_store(path)
         assert db.execute("SELECT name FROM sqlite_schema").fetchall() == [("prices",)]
         assert db.execute("PRAGMA user_version").fetchone()[0] == 0
-        db.execute("PRAGMA user_version=4")
+        db.execute("PRAGMA user_version=5")
         with pytest.raises(ValueError, match="version"):
             store.open_store(path)
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 def test_failed_fetch_keeps_last_good_dataset(db):

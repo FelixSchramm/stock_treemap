@@ -23,10 +23,15 @@ from portfolio_dashboard.indices import (
 from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol
 from portfolio_dashboard.price_periods import SessionCalendar, shift_months
 from portfolio_dashboard.watchlist_quotes import PERIODS
+from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from . import store
 
 _GROUPS = {**market_overview.GROUPS, market_overview.ASSETS_GROUP: market_overview.ASSETS}
+_LIVE_VENUES = {
+    **{key: (label, key, timezone) for label, key, timezone in market_overview.CLOCK},
+    **{key: (key, key, timezone) for key, (timezone, _, _) in EXCHANGES.items()},
+}
 PARTIAL_MESSAGE = "Marktdaten sind unvollständig."
 
 
@@ -139,15 +144,17 @@ def _market_index(bundle: IndexBundle) -> MarketIndex:
     )
 
 
-def _venue_sessions(day: date, calendars: dict[str, SessionCalendar]) -> tuple[VenueSessions, ...]:
-    """Prepare a week of exchange-local times, keeping unknown dates absent."""
-    venues = []
-    for label, key, timezone in market_overview.CLOCK:
+def _venue_sessions(
+    day: date, calendars: dict[str, SessionCalendar], *, venues=market_overview.CLOCK, days: int = 7,
+) -> tuple[VenueSessions, ...]:
+    """Prepare exchange-local times, keeping unknown dates absent."""
+    results = []
+    for label, key, timezone in venues:
         calendar = calendars.get(key)
         zone = ZoneInfo(timezone)
         sessions = {}
         if calendar is not None:
-            for offset in range(7):
+            for offset in range(days):
                 current = day + timedelta(days=offset)
                 if not calendar.first_day <= current <= calendar.last_day:
                     continue
@@ -159,8 +166,8 @@ def _venue_sessions(day: date, calendars: dict[str, SessionCalendar]) -> tuple[V
                         datetime.combine(current, calendar.break_start, zone) if calendar.break_start else None,
                         datetime.combine(current, calendar.break_end, zone) if calendar.break_end else None,
                     )
-        venues.append(VenueSessions(label, key, timezone, sessions))
-    return tuple(venues)
+        results.append(VenueSessions(label, key, timezone, sessions))
+    return tuple(results)
 
 
 def refresh_markets(db: sqlite3.Connection, now: datetime, *, ticker_factory=None) -> bool:
@@ -182,6 +189,8 @@ def refresh_markets(db: sqlite3.Connection, now: datetime, *, ticker_factory=Non
     bundle = MarketBundle(now, groups, indices, _venue_sessions(day, calendars), upcoming, yahoo_available)
     with db:
         store.upsert_result(db, store.Result("markets", "", "bundle", day, bundle))
+        sessions = _venue_sessions(day - timedelta(days=14), calendars, venues=_LIVE_VENUES.values(), days=21)
+        store.upsert_result(db, store.Result("live", "", "sessions", day, sessions))
     return (
         yahoo_available
         and all(entry.reason is None for group in groups.values() for entry in group.entries)
