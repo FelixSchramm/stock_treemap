@@ -35,6 +35,10 @@ with closing(store.open_store(path)) as db, db:
   `live_quotes` den letzten Kurs je Schlüssel und `alerts` eine Markierung je
   Warnungsart und Tag. Ein erneuter Snapshot für denselben Tag und dieselbe
   Art ersetzt genau diesen Tagesstand. Alle anderen Tagesstände bleiben erhalten.
+- `request_queue` hält Auftrags-ID, Art, Zeitpunkte und die gemeinsame Lauf-ID
+  zusammengefasster Aktualisierungsaufträge. Damit kann `poll` eine ausstehende
+  Statusmeldung nachholen und die gestarteten Vollaktualisierungen des Tages
+  zählen. Die Zuordnungen laufen nach sieben Tagen ab.
 
 Die Payload-Spalten enthalten JSON mit sortierten Objektschlüsseln. Beim Lesen
 gibt der Aufrufer den erwarteten Python-Typ an. Der Codec rekonstruiert

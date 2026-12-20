@@ -9,7 +9,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable, Mapping, Set
+from collections.abc import Callable, Iterator, Mapping, Set
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -113,19 +113,22 @@ class Publisher:
             _LOG.info("restored snapshot object")
         return etag
 
-    def _prune_remote(self, keep: Set[str], prefix: str, pattern: re.Pattern) -> None:
-        """Remove obsolete snapshot objects without touching other R2 data."""
-        stale = set()
+    def _list(self, prefix: str) -> Iterator[dict]:
+        """List every object under the requested prefix."""
         options = {}
         while True:
             page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix, **options)
-            for item in page.get("Contents", ()):
-                name = item["Key"].removeprefix(prefix)
-                if pattern.fullmatch(name) and name not in keep:
-                    stale.add(name)
+            yield from page.get("Contents", ())
             if not page.get("IsTruncated"):
                 break
             options = {"ContinuationToken": page["NextContinuationToken"]}
+
+    def _prune_remote(self, keep: Set[str], prefix: str, pattern: re.Pattern) -> None:
+        """Remove obsolete snapshot objects without touching other R2 data."""
+        stale = {
+            name for item in self._list(prefix)
+            if pattern.fullmatch(name := item["Key"].removeprefix(prefix)) and name not in keep
+        }
         for name in sorted(stale):
             self.client.delete_object(Bucket=self.bucket, Key=prefix + name)
 

@@ -33,10 +33,11 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 |---|---|---|
 | `DEPOT_DB_PATH` | Ja | Pfad zur SQLite-Hauptdatenbank, etwa `<privates Verzeichnis>/master.sqlite`. |
 | `DEPOT_FETCH_PAUSE` | Nein | Sekunden zwischen einzelnen Yahoo-Abrufen im Analyseschritt. Standard ist 1. |
-| `R2_ACCOUNT_ID` | Für `daily`, `publish` und aktive `live`-Läufe | Cloudflare-Konto für den S3-Endpunkt `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. |
-| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Für `daily`, `publish` und aktive `live`-Läufe | Zugangsdaten mit Schreib- und Leserechten für den privaten R2-Bucket. |
-| `R2_BUCKET` | Für `daily`, `publish` und aktive `live`-Läufe | Name des privaten Buckets. |
+| `R2_ACCOUNT_ID` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Cloudflare-Konto für den S3-Endpunkt `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Zugangsdaten mit Schreib- und Leserechten für den privaten R2-Bucket. |
+| `R2_BUCKET` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Name des privaten Buckets. |
 | `DEPOT_SNAPSHOT_DIR` | Nein | Privates Zielverzeichnis für den lokalen Spiegel, mit `manifest.json` direkt im Verzeichnis. |
+| `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge. |
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
 | `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:J300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
@@ -163,6 +164,49 @@ R2 erhält unter `data/live/` je eine komprimierte JSON-Datei für `depot`,
 stehen als Dezimaltexte in den Dateien. Die beiden jüngsten Objektgenerationen
 bleiben lesbar. Ein konfigurierter lokaler Spiegel enthält dieselben Dateien
 unter `DEPOT_SNAPSHOT_DIR/live/`.
+
+## Aktualisierungsaufträge
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend poll
+```
+
+Der vorgesehene Minutentimer startet `poll`. Bei belegter Backend-Sperre
+endet der Befehl sofort mit Exitcode 0. Er liest `inputs/requests/<uuid4>.json`
+in R2 und optional `DEPOT_INPUTS_DIR/requests/<uuid4>.json`. Beide Eingänge
+erwarten UTF-8-JSON mit höchstens 4 KiB und den Feldern `id`, `kind`,
+`key` und `requested_at`. Die UUID4 entspricht dem Dateinamen.
+`requested_at` ist ein ISO-Zeitstempel mit Zeitzone. Lokale Schreiber legen
+die Dateien atomar unter dem endgültigen Namen ab.
+
+| `kind` | `key` | Ablauf |
+| --- | --- | --- |
+| `full` | `null` | Depot und Watchlist, Märkte, Bewertung |
+| `company` | Registrierter Unternehmensschlüssel | Analysedaten und Analyseergebnisse für dieses Unternehmen |
+| `valuation` | `null` | Bewertung |
+
+Der älteste gültige Auftrag bestimmt den Lauf. Alle ausstehenden Aufträge
+derselben Art mit demselben Schlüssel teilen sich einen Lauf. Danach folgt
+der Snapshot-Export mit Veröffentlichung. Pro Berliner Kalendertag starten
+höchstens sechs `full`-Läufe, einschließlich fehlgeschlagener Läufe. Darüber
+hinaus erhalten Aufträge `rate_limited`.
+
+Der Status steht in R2 unter `data/status/<id>.json` und bei konfiguriertem
+Spiegel unter `DEPOT_SNAPSHOT_DIR/status/<id>.json`. Die Datei enthält
+`id` und `status` sowie je nach Phase `queued_at`, `started_at`, `finished_at`,
+`run_id` und einen Grund in `reason`. Auf `queued` und `running` folgt
+`done` oder `failed`. Ein veröffentlichter Teilstand erhält `done` mit
+dem Grund aus dem Laufprotokoll. Ungültige Aufträge werden mit Grund als
+`rejected` gemeldet und nach `inputs/rejected/` in R2 bzw. `rejected/`
+im lokalen Eingabeverzeichnis verschoben. Bei ungültigem Dateinamen
+erhalten Status und Quarantänedatei eine abgeleitete ID.
+
+Erst nach erfolgreicher Statusmeldung entfernt `poll` den Eingabeauftrag.
+Wenn die Statusmeldung ausfällt, wiederholt der nächste Aufruf die Meldung
+eines abgeschlossenen Laufs. Ein unterbrochener Lauf erhält `failed`.
+Statusdateien bleiben sieben Tage verfügbar. Ab 09:00 Uhr (Europe/Berlin)
+ruft `poll` einmal täglich den Einstieg für die Stale-Data-Prüfung auf.
+Prüflogik und Benachrichtigung folgen in #202.
 
 ## Snapshot-Export
 
