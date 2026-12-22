@@ -366,7 +366,60 @@ def test_demo_snapshot_matches_regenerated_decompressed_content(tmp_path, monkey
         assert hashlib.sha256(committed_raw).hexdigest() == committed_entry["sha256"]
         assert len(committed_raw) == committed_entry["size"]
         assert committed_entry["as_of"] == regen_entry["as_of"]
-        assert gzip.decompress(committed_raw) == gzip.decompress(regen_path.read_bytes())
+        _assert_same_snapshot_content(
+            gzip.decompress(committed_raw), gzip.decompress(regen_path.read_bytes()), logical
+        )
+
+
+def _snapshot_rows(raw: bytes) -> dict[str, list[tuple]]:
+    """Return every table of a serialized SQLite file as primary-key ordered rows."""
+    conn = sqlite3.connect(":memory:")
+    conn.deserialize(raw)
+    with closing(conn):
+        names = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        return {name: conn.execute(f'SELECT * FROM "{name}" ORDER BY 1, 2, 3').fetchall() for name in names}
+
+
+def _decode_payload(value):
+    """Decode JSON text, also JSON nested in a JSON string, so nested values can be compared."""
+    while isinstance(value, str) and value[:1] in '{["':
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            return value
+        if decoded == value:
+            return value
+        value = decoded
+    return value
+
+
+def _approx_payload(value):
+    """Wrap every float of a decoded value in ``pytest.approx`` for tolerant comparison."""
+    if isinstance(value, float):
+        return pytest.approx(value, rel=1e-9, abs=1e-12)
+    if isinstance(value, dict):
+        return {key: _approx_payload(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_approx_payload(item) for item in value]
+    return value
+
+
+def _assert_same_snapshot_content(committed: bytes, regenerated: bytes, logical: str) -> None:
+    """Compare two snapshot SQLite files row by row, tolerating last-digit float noise.
+
+    Floats from numpy/libm differ in the last bits between ARM (where the committed
+    snapshot was generated) and x86 CI runners, so a byte comparison is too strict.
+    Mismatches are reported per row to keep the assertion message small.
+    """
+    expected, actual = _snapshot_rows(committed), _snapshot_rows(regenerated)
+    assert expected.keys() == actual.keys(), logical
+    for table, rows in expected.items():
+        assert len(rows) == len(actual[table]), f"{logical}:{table} row count"
+        for want, got in zip(rows, actual[table], strict=True):
+            location = f"{logical}:{table}:{want[:2]}"
+            assert want[:2] == got[:2], location
+            decoded = [_decode_payload(item) for item in got]
+            assert decoded == [_approx_payload(_decode_payload(item)) for item in want], location
 
 
 def test_demo_snapshot_contains_only_synthetic_fixtures():
