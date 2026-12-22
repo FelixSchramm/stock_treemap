@@ -393,15 +393,38 @@ def _decode_payload(value):
     return value
 
 
-def _approx_payload(value):
-    """Wrap every float of a decoded value in ``pytest.approx`` for tolerant comparison."""
-    if isinstance(value, float):
-        return pytest.approx(value, rel=1e-9, abs=1e-12)
-    if isinstance(value, dict):
-        return {key: _approx_payload(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_approx_payload(item) for item in value]
-    return value
+def _first_difference(want, got, path="$"):
+    """Return a short description of the first mismatch, or None when both match.
+
+    Floats match with ``rel=1e-9``: the committed snapshot is generated on ARM (hal)
+    and x86 CI runners differ in the last bits. Reporting only the first mismatch keeps
+    pytest from rendering a diff of the whole payload, which ran past the CI timeout.
+    """
+    if isinstance(want, float) or isinstance(got, float):
+        if isinstance(want, (int, float)) and isinstance(got, (int, float)) and got == pytest.approx(
+            want, rel=1e-9, abs=1e-12
+        ):
+            return None
+        return f"{path}: expected {want!r}, got {got!r}"
+    if isinstance(want, dict) and isinstance(got, dict):
+        if want.keys() != got.keys():
+            return f"{path}: keys differ, missing {sorted(want.keys() - got.keys())[:5]}, extra {sorted(got.keys() - want.keys())[:5]}"
+        for key in want:
+            found = _first_difference(want[key], got[key], f"{path}.{key}")
+            if found:
+                return found
+        return None
+    if isinstance(want, (list, tuple)) and isinstance(got, (list, tuple)):
+        if len(want) != len(got):
+            return f"{path}: length {len(want)} != {len(got)}"
+        for index, (left, right) in enumerate(zip(want, got, strict=True)):
+            found = _first_difference(left, right, f"{path}[{index}]")
+            if found:
+                return found
+        return None
+    if want != got:
+        return f"{path}: expected {str(want)[:80]!r}, got {str(got)[:80]!r}"
+    return None
 
 
 def _assert_same_snapshot_content(committed: bytes, regenerated: bytes, logical: str) -> None:
@@ -418,8 +441,10 @@ def _assert_same_snapshot_content(committed: bytes, regenerated: bytes, logical:
         for want, got in zip(rows, actual[table], strict=True):
             location = f"{logical}:{table}:{want[:2]}"
             assert want[:2] == got[:2], location
-            decoded = [_decode_payload(item) for item in got]
-            assert decoded == [_approx_payload(_decode_payload(item)) for item in want], location
+            difference = _first_difference(
+                [_decode_payload(item) for item in want], [_decode_payload(item) for item in got], location
+            )
+            assert difference is None, difference
 
 
 def test_demo_snapshot_contains_only_synthetic_fixtures():
@@ -471,4 +496,5 @@ def test_demo_snapshot_contains_only_synthetic_fixtures():
                 row[0]: json.loads(row[1])
                 for row in conn.execute("SELECT name, payload FROM results ORDER BY name")
             }
-        assert actual_rows == expected_rows
+        difference = _first_difference(expected_rows, actual_rows, key)
+        assert difference is None, difference
