@@ -396,13 +396,15 @@ def _decode_payload(value):
 def _first_difference(want, got, path="$"):
     """Return a short description of the first mismatch, or None when both match.
 
-    Floats match with ``rel=1e-9``: the committed snapshot is generated on ARM (hal)
-    and x86 CI runners differ in the last bits. Reporting only the first mismatch keeps
+    Floats match with ``rel=1e-7``: the committed snapshot is generated on ARM (hal)
+    and x86 CI runners differ in the last bits (seen up to ~1e-8 relative). JSON text,
+    also nested inside payloads, is decoded first. Reporting only the first mismatch keeps
     pytest from rendering a diff of the whole payload, which ran past the CI timeout.
     """
+    want, got = _decode_payload(want), _decode_payload(got)
     if isinstance(want, float) or isinstance(got, float):
         if isinstance(want, (int, float)) and isinstance(got, (int, float)) and got == pytest.approx(
-            want, rel=1e-9, abs=1e-12
+            want, rel=1e-7, abs=1e-12
         ):
             return None
         return f"{path}: expected {want!r}, got {got!r}"

@@ -265,13 +265,16 @@ def outcome(make, detailed=False):
 def same(expected, actual, path="$"):
     """Compare two fingerprints, numbers with a relative tolerance.
 
+    The frozen figures come from ARM (hal); x86 CI runners differ in the last
+    bits, seen up to ~1e-8 relative, hence ``rel_tol=1e-7``.
+
     :param expected: frozen fingerprint
     :param actual: new fingerprint
     :param path: location for the failure message
     :return: None; raises AssertionError on the first difference
     """
     if isinstance(expected, float) and isinstance(actual, (int, float)):
-        assert math.isclose(expected, actual, rel_tol=1e-9, abs_tol=1e-9), f"{path}: {expected} != {actual}"
+        assert math.isclose(expected, actual, rel_tol=1e-7, abs_tol=1e-9), f"{path}: {expected} != {actual}"
     elif isinstance(expected, dict) and isinstance(actual, dict):
         assert expected.keys() == actual.keys(), f"{path}: {sorted(expected)} != {sorted(actual)}"
         for name in expected:
