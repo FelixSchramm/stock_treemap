@@ -91,14 +91,15 @@ export function valuationView() {
     }
     // A slow answer must not replace the choice made after it.
     if (request !== latest) return;
-    if (data.available && !head.children.length) {
+    if (data.available) {
+      // Redrawn with every answer: a newer snapshot brings its own time.
       head.replaceChildren(
         ...(data.demo_note ? [el("p", { class: "notice" }, data.demo_note)] : []),
         note(data.explain.text),
         handbookLinks(data.explain.hints),
         note(data.stand),
       );
-      if (!data.empty_note) {
+      if (!data.empty_note && !filters.children.length) {
         const { scope: scopes, show: shows, sort: sorts, order: orders } = data.filters;
         filters.append(
           searchField(choice, "Name, Ticker, Kategorie", load),

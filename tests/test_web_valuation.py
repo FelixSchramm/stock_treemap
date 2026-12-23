@@ -299,3 +299,24 @@ def test_filters_request_the_chosen_rows_and_keep_their_fields():
         "searched": ["Demo-Aktie US"],
         "kept": True,
     }
+
+
+def test_an_answer_from_a_newer_snapshot_updates_the_valuation_stand():
+    """The time above the filters belongs to the rows below them, not to the first answer."""
+    query = {"scope": "Alle", "show": SHOW_UNVALUED, "sort": "Name", "order": "Aufsteigend"}
+
+    shown = _browser(
+        f"""
+        const search = all(view, "input")[0];
+        answers[{json.dumps(f"/api/valuation?{urlencode(query)}")}].stand = "Bewertungsstand: neu";
+        select(view, "Anzeige", {json.dumps(SHOW_UNVALUED)});
+        await tick();
+        console.log(JSON.stringify({{
+          stands: all(view, "p").map(text).filter((line) => line.startsWith("Bewertungsstand")),
+          kept: all(view, "input").length === 1 && all(view, "input")[0] === search,
+        }}));
+        """,
+        query,
+    )
+
+    assert shown == {"stands": ["Bewertungsstand: neu"], "kept": True}
