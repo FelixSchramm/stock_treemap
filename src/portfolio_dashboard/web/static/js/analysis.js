@@ -1,5 +1,5 @@
 /**
- * Shared company picker and sub-area navigation, plus the stored signals and trend themes.
+ * Shared company picker and sub-area navigation, plus the stored signals and Technik themes.
  */
 import {
   analysisHash, analysisPath, CURRENCIES, MAX_COMPARISONS, RETURN_BASES, WINDOWS,
@@ -10,6 +10,9 @@ import { el } from "./dom.js";
 import { handbookLinks } from "./positions.js";
 import { renderTheme } from "./theme.js";
 import { filterSelect, note, searchField } from "./view.js";
+
+// Technik sub-areas whose themes the renderer can draw; the other sub-areas follow later.
+const TECHNIK_THEMES = new Set(["trend-marken", "momentum", "volatilitaet", "volumen"]);
 
 /** Render the fields in snapshot order, including their details and handbook links. */
 function signalCard({ fields, reason, note: caption }) {
@@ -124,7 +127,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
     const { subs } = navigation.tabs.find(({ key }) => key === tab);
     const area = subs.find(({ key }) => key === sub) ?? subs[0];
     const signals = area.special === "signals";
-    const trend = tab === "technik" && area.key === "trend-marken";
+    const themed = tab === "technik" && TECHNIK_THEMES.has(area.key);
     const nav = el("nav", { class: "analysis-nav", "aria-label": "Unterbereiche" });
     const content = el("div");
     let latest = 0;
@@ -160,7 +163,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
     function change() {
       if (!updateRoute(area.key, choice)) return;
       linkAreas();
-      if (signals || trend) showAnalysis();
+      if (signals || themed) showAnalysis();
     }
 
     if (!catalog.available) {
@@ -173,7 +176,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
     if (!updateRoute(area.key, choice)) return;
     linkAreas();
     view.replaceChildren(analysisControls(catalog, choice, change), nav, content);
-    if (signals || trend) showAnalysis();
+    if (signals || themed) showAnalysis();
     else content.replaceChildren(note("Diese Ansicht folgt in einem späteren Schritt."));
   }
 
