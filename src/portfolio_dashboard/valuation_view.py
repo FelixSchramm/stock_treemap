@@ -28,6 +28,7 @@ from portfolio_dashboard.valuation_overview import (
     MATRIX_ROW_ORDER,
     MATRIX_TITLE,
     MEASURES_TEXT,
+    MISSING_DETAIL_MESSAGE,
     MISSING_OVERVIEW_MESSAGE,
     MISSING_STAMP_TEXT,
     NO_EXCLUDED_NOTE,
@@ -298,7 +299,7 @@ def render_snapshot_overview(
                 return
             close_detail(st.session_state)
             valuation_detail_view.clear_drafts()
-            st.warning("Bewertungsdetails fehlen im Snapshot.")
+            st.warning(MISSING_DETAIL_MESSAGE)
     except SnapshotError as exc:
         close_detail(st.session_state)
         valuation_detail_view.clear_drafts()

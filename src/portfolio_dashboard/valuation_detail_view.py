@@ -21,17 +21,17 @@ import streamlit as st
 
 from portfolio_dashboard import handbook_view
 from portfolio_dashboard import valuation_detail as vd
-from portfolio_dashboard.fundamentals_loader import (
-    NOTE_DEFERRED,
-    FundamentalsEntry,
-    FundamentalsStatus,
-)
+from portfolio_dashboard.fundamentals_loader import FundamentalsEntry
 from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.request_client import DEMO_SAVE_DISABLED_NOTE
 from portfolio_dashboard.scenarios import ScenarioDocument
 from portfolio_dashboard.valuation_detail import markdown_text
 from portfolio_dashboard.valuation_overview import OverviewRow
-from portfolio_dashboard.valuation_snapshot import ScenarioDetail, ValuationDetail
+from portfolio_dashboard.valuation_snapshot import (
+    ScenarioDetail,
+    ValuationDetail,
+    source_check_lines,
+)
 
 EDIT_PREFIX = "valuation.edit."
 SENS_PREFIX = "valuation.sens."
@@ -47,17 +47,9 @@ COPY_CAPEX_KEY = ACTION_PREFIX + "copy_capex"
 SENS_WACC_KEY = SENS_PREFIX + "wacc_step"
 SENS_GROWTH_KEY = SENS_PREFIX + "growth_step"
 
-INTRO_TEXT = (
-    "Modellschätzung aus einem FCFF-DCF mit Ihren eigenen Annahmen: kein Kauf- oder "
-    "Verkaufssignal, kein Konfidenzintervall, keine Prognose. Beträge stehen in Millionen "
-    "der Berichtswährung (Mio.), Raten in Prozent, der Wert je Aktie in der Berichtswährung. "
-    "Fehlende Werte erscheinen als „fehlt“ oder „n. v.“, nie als 0."
-)
 LEAVE_TEXT = (
     "Nicht gespeicherte Eingaben gehen beim Verlassen der Detailansicht verloren."
 )
-STEP_WACC_LABEL = "Schrittweite WACC"
-STEP_GROWTH_LABEL = "Schrittweite Wachstum g"
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -201,59 +193,28 @@ def _render_summary(ctx: DetailContext) -> None:
 
 def _render_source_check(entry: FundamentalsEntry | None) -> None:
     """Show the current reconciliation even when the saved report is older."""
-    if entry is None:
-        return
-    if entry.edgar_status is not None:
-        if entry.edgar_status == NOTE_DEFERRED:
-            st.caption("SEC EDGAR wird beim nächsten Laden erneut berücksichtigt.")
-        else:
-            basis = "yfinance" if entry.report_set is not None else "n. v."
-            st.caption(
-                f"SEC EDGAR nicht verfügbar ({entry.edgar_status}). Datenbasis {basis}."
-            )
-    if entry.report_set is None or entry.report_set.report_source is None:
-        return
-    control = {
-        FundamentalsStatus.CURRENT: "Vergleichswerte von yfinance.",
-        FundamentalsStatus.CACHED: "Vergleichswerte aus einem früheren yfinance-Abruf.",
-    }.get(entry.control_status, "yfinance-Vergleichsdaten fehlen.")
-    st.caption(f"Datenbasis SEC EDGAR. {control}")
-    if entry.source_mismatches:
+    notes, mismatches = source_check_lines(entry)
+    for note in notes:
+        st.caption(note)
+    if mismatches:
         st.markdown("**Abweichungen über 1 %**")
-    for mismatch in entry.source_mismatches:
-        unit = vd.unit_hint(mismatch.field, entry.report_set.currency)
-        _lines(
-            (
-                f"{vd.FIELD_NAMES[mismatch.field]} · {vd.period_label(mismatch.period)} · "
-                f"EDGAR {vd.format_money(mismatch.edgar_value)} {unit} · "
-                f"yfinance {vd.format_money(mismatch.yfinance_value)} {unit} · "
-                f"{vd.format_percent(mismatch.deviation)} ({mismatch.code})",
-            )
-        )
+    for mismatch in mismatches:
+        _lines((mismatch,))
 
 
 def _draw_history(currency: str, history: vd.TableData | None, bridge: vd.TableData | None, sources) -> None:
     """Draw already prepared historical numbers and provenance."""
     st.subheader("Historische Geschäftszahlen")
-    st.caption(
-        f"Anbieterwerte je Geschäftsjahr in Mio. {currency} (Steuersatz in Prozent); ein Stern (*) kennzeichnet einen "
-        "bestätigten manuellen Wert, „fehlt“ eine Lücke. ΔNWC und FCFF sind aus den Angaben "
-        "abgeleitet (EBIT × (1 − Steuersatz) + D&A − Capex − ΔNWC); die Rechnung selbst steht im Rechenweg."
-    )
+    st.caption(vd.history_caption(currency))
     if history is not None:
         _table(history)
-    st.caption(
-        f"Kapitalbrücke in Mio. {currency}, Aktienzahl in Mio. Stück; * = bestätigter manueller Wert:"
-    )
+    st.caption(vd.bridge_caption(currency))
     if bridge is not None:
         _table(bridge)
     with st.expander(
         f"Quellen und Perioden aller Werte ({len(sources)})", expanded=False
     ):
-        st.caption(
-            "Je Wert: Periode, Quelle und Abruf bzw. die Herkunft der manuellen Ergänzung. "
-            "Veröffentlichungsdaten stehen bei den Werten, für die sie vorliegen."
-        )
+        st.caption(vd.SOURCES_CAPTION)
         _lines(sources)
 
 
@@ -621,36 +582,29 @@ def _draw_calculation_path(path: vd.CalculationPath) -> None:
     _table(path.bridge)
     st.markdown("**4. Aktienzahl und Wert je Aktie**")
     _table(path.value_lines)
-    st.caption(
-        "Der Zielpreis ist ein persönlicher Abschlag auf den Modellwert; er verändert den DCF-Wert nicht "
-        "und ist keine Empfehlung."
-    )
+    st.caption(vd.TARGET_NOTE)
 
 
 def _sensitivity_steps():
     """Render the common selectors for stored and draft sensitivity grids."""
     with handbook_view.hinted("szenarien", key="detail-sensitivity"):
         st.subheader("Sensitivität: WACC und Wachstum", width="content")
-    st.caption(
-        "Wert je Aktie bei abweichendem WACC (Zeilen) und Wachstum g (Spalten) um die Werte des "
-        "Szenarios (● = das Szenario selbst). Jede Zelle wird einschließlich der nötigen Reinvestition "
-        "neu gerechnet. Die Schrittweiten sind reine Anzeigeparameter, keine Annahmen."
-    )
+    st.caption(vd.SENSITIVITY_TEXT)
     st.session_state.setdefault(SENS_WACC_KEY, vd.WACC_STEPS[1])
     st.session_state.setdefault(SENS_GROWTH_KEY, vd.GROWTH_STEPS[1])
     columns = st.columns(2)
     with columns[0]:
         wacc_step = st.selectbox(
-            STEP_WACC_LABEL,
+            vd.STEP_WACC_LABEL,
             vd.WACC_STEPS,
-            format_func=lambda s: f"{vd.format_step(s)} Prozentpunkte",
+            format_func=vd.step_label,
             key=SENS_WACC_KEY,
         )
     with columns[1]:
         growth_step = st.selectbox(
-            STEP_GROWTH_LABEL,
+            vd.STEP_GROWTH_LABEL,
             vd.GROWTH_STEPS,
-            format_func=lambda s: f"{vd.format_step(s)} Prozentpunkte",
+            format_func=vd.step_label,
             key=SENS_GROWTH_KEY,
         )
     return wacc_step, growth_step
@@ -673,24 +627,12 @@ def _draw_sensitivity(view: vd.SensitivityView, currency: str) -> None:
     if view.notes:
         st.caption("Nicht berechenbare Kombinationen (n. v.):")
         _lines(view.notes)
-    st.caption(
-        f"Währung: {currency} je Aktie. Liegt der WACC über dem nachhaltigen ROIC, "
-        "senkt höheres Wachstum den Wert, weil die nötige Reinvestition mehr kostet, als sie erbringt."
-    )
+    st.caption(vd.sensitivity_footnote(currency))
 
 
 def _render_limits(limitations) -> None:
     st.subheader("Modellgrenzen")
-    texts = list(vd.limitation_texts(limitations or ()))
-    texts.append(
-        "Die Spanne zwischen vorsichtigem und optimistischem Szenario zeigt nur, wie stark die Annahmen "
-        "wirken; sie ist keine sichere Prognose und kein Konfidenzintervall."
-    )
-    texts.append(
-        "Analystenziele und Marktpreise fließen nicht in den inneren Wert ein; es gibt kein Kauf- oder "
-        "Verkaufsurteil."
-    )
-    _lines(dict.fromkeys(texts))
+    _lines(vd.model_limit_lines(limitations or ()))
 
 
 def _draw_stored_scenario(scenario: Scenario, saved: ScenarioDetail | None, currency: str) -> None:
@@ -698,13 +640,10 @@ def _draw_stored_scenario(scenario: Scenario, saved: ScenarioDetail | None, curr
     with handbook_view.hinted("dcf", "zielpreis", key="detail-calculation"):
         st.subheader("Rechenweg", width="content")
     if saved is None or saved.calculation_path is None:
-        st.caption("n. v. – Kein Rechenweg für dieses Szenario im Snapshot.")
+        st.caption(vd.NO_PATH_TEXT)
         return
     path = saved.calculation_path
-    target = saved.target_price
-    if target is None and saved.value_per_share is not None and saved.comparison is not None:
-        # Schema 1 stored the target as part of the price comparison.
-        target = saved.comparison.calculation.result.target_price
+    target = saved.shown_target_price
     st.caption(f"Szenario „{vd.SCENARIO_LABELS[scenario]}“ – gespeicherter Stand, unverändert.")
     _result_metrics(
         vd.SCENARIO_LABELS[scenario],
@@ -727,7 +666,7 @@ def _render_snapshot_detail(ctx: DetailContext, detail: ValuationDetail) -> None
     """Use stored detail except when the user has entered a valid changed draft."""
     report = detail.fundamentals.report_set
     if report is None:
-        st.warning("Für diese Aktie liegen keine verwertbaren Fundamentaldaten vor.")
+        st.warning(vd.NO_REPORT_TEXT)
         _lines(ctx.row.reasons)
         return
     if detail.data_notes:
@@ -778,7 +717,7 @@ def render_detail(ctx: DetailContext) -> None:
     notice = st.session_state.pop(NOTICE_KEY, None)
     if notice:
         st.success(notice)
-    st.caption(INTRO_TEXT)
+    st.caption(vd.INTRO_TEXT)
     if ctx.demo:
         st.info("Demo: Alle Annahmen, manuellen Werte und Zahlen sind erfunden (synthetisch).")
     if ctx.conflict_text:

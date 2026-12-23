@@ -203,6 +203,17 @@ _REASON_TEXT = {
     ComparisonReason.FX_TIME_AFTER_AS_OF: "Wechselkurs nach dem Vergleichszeitpunkt",
     ComparisonReason.ARITHMETIC_ERROR: "Rechenfehler im Vergleich",
 }
+
+
+def comparison_reason_text(comparison: PriceComparison) -> str:
+    """Name why a price comparison has no percentages.
+
+    :param comparison: Comparison that is not comparable.
+    :return: German reasons, comma separated.
+    """
+    return ", ".join(_REASON_TEXT[r] for r in comparison.comparison_reasons)
+
+
 _POSITION_TEXT = {
     PricePosition.BELOW_MODEL_VALUE: "Kurs liegt unter dem Basiswert",
     PricePosition.AT_MODEL_VALUE: "Kurs entspricht dem Basiswert",
@@ -1266,9 +1277,7 @@ def _evaluate(index: int, subject: Subject, context: EvaluationContext) -> Overv
             )
             position_text = _POSITION_TEXT[base_cmp.position]
         else:
-            comparison_text = "Kein Kursvergleich: " + ", ".join(
-                _REASON_TEXT[r] for r in base_cmp.comparison_reasons
-            )
+            comparison_text = f"Kein Kursvergleich: {comparison_reason_text(base_cmp)}"
     base_scenario = document.scenario(Scenario.BASE)
     target = margin = None
     target_currency = None
@@ -1554,8 +1563,7 @@ def safety_margin_status(
     if comparison is None:
         return None, "Basisszenario fehlt"
     if not comparison.comparable:
-        reasons = ", ".join(_REASON_TEXT[r] for r in comparison.comparison_reasons)
-        return None, f"Kein gültiger Kursvergleich: {reasons}"
+        return None, f"Kein gültiger Kursvergleich: {comparison_reason_text(comparison)}"
     if safety_margin is None:
         return None, "Sicherheitsabschlag im Basisszenario fehlt"
     compared_target = _compared_target_price(comparison)
@@ -1741,6 +1749,7 @@ MATRIX_EMPTY_NOTE = "Keine betrachteten Aktien für die aktuelle Filterauswahl."
 MATRIX_CELL_EMPTY_NOTE = "Keine zugeordneten Titel."
 ALL_ASSIGNED_NOTE = "Alle betrachteten Aktien konnten einem Feld zugeordnet werden."
 MISSING_OVERVIEW_MESSAGE = "Bewertungsdaten fehlen im Snapshot."
+MISSING_DETAIL_MESSAGE = "Bewertungsdetails fehlen im Snapshot."
 DEMO_VIEW_NOTE = "Nur synthetische Beispieldaten."
 MISSING_STAMP_TEXT = "n. v. – Zeitstempel fehlt im Snapshot."
 NO_ROWS_NOTE = "Weder im Depot noch auf der Watchlist gibt es Einträge."
