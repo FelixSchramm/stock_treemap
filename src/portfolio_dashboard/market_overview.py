@@ -35,10 +35,14 @@ from portfolio_dashboard.price_periods import (
     session_calendar,
 )
 from portfolio_dashboard.refresh import PERIOD_KEY_TO_ENUM
+from portfolio_dashboard.treemap import NOT_AVAILABLE, _german
 from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_refresh import session_running
 
 NY, BERLIN = "America/New_York", "Europe/Berlin"
+NOT_AVAILABLE_TEXT = "Marktdaten sind zurzeit nicht verfügbar. Später erneut versuchen."
+SECTOR_NOTE = "Branchen über Sektor-ETFs (Select Sector SPDR bzw. iShares STOXX Europe 600) als Näherung."
+INDEX_NOTE = "Indexstände in Punkten, ohne Währungsumrechnung."
 
 
 @dataclass(frozen=True)
@@ -271,6 +275,17 @@ def period_curve(quote: MarketQuote, period: str) -> tuple[tuple[date, Decimal],
         *((day, close) for day, close in quote.closes if start <= day < quote.current_date),
         (quote.current_date, quote.price),
     )
+
+
+def price_label(quote: MarketQuote) -> str:
+    """Current value as the market tiles show it: index points or the price in its currency."""
+    if quote.price is None:
+        return NOT_AVAILABLE
+    symbol = quote.item.symbol
+    if symbol.startswith("^"):  # every world index, no other symbol
+        return f"{_german(quote.price, 2)} Pkt."
+    unit = "" if symbol == "EURUSD=X" else f" {quote.item.currency}"
+    return _german(quote.price, {"EURUSD=X": 4, "BTC-EUR": 0}.get(symbol, 2)) + unit
 
 
 def market_clock(now: datetime, calendars: dict[str, SessionCalendar]) -> tuple[VenueClock, ...]:

@@ -144,6 +144,29 @@ h2 { font-size: 20px; }
 .position summary, .data-status summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
 .data-status { font-size: 13px; }
 
+/* Märkte: clock, calendar and symbol tables. */
+.clock, .events { margin: 0; padding: 0; list-style: none; }
+.clock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
+.venue { font-weight: 700; }
+/* The dot only supports the status, which is always written out. */
+.venue::before {
+  content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%;
+  background: var(--neutral-ink-secondary);
+}
+[data-status="offen"] .venue::before { background: var(--finance-up); }
+[data-status="Mittagspause"] .venue::before { background: var(--status-warning); }
+.event-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-m); align-items: start; }
+.events { display: grid; gap: var(--space-s); margin-top: var(--space-s); }
+.event { padding-left: var(--space-s); border-left: 3px solid var(--neutral-axis); }
+.event.rate { border-left-color: var(--status-warning); }
+.event-name { font-weight: 700; }
+/* Its rows open nothing; an index with a detail view is a link in the name column. */
+.table-scroll.symbols tbody tr { cursor: auto; }
+.table-scroll.symbols tr > :first-child { min-width: 32vw; }
+/* The link fills the cell, so the whole 44px of the row height can be tapped. */
+.table-scroll th a { display: block; margin: -12px 0; padding: 12px 0; }
+.treemap a:focus-visible rect { stroke: var(--accent); stroke-width: 4px; }
+
 /* Tab bar: eight areas in two rows, so every area stays one tap away on a 390 px screen. */
 #tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 3;
@@ -195,6 +218,9 @@ body:has(#sheet[open]) { overflow: hidden; }
   .filters .switch { grid-column: auto; align-self: end; }
   .list-controls { grid-template-columns: repeat(3, minmax(0, 240px)); }
   .list-controls .search { grid-column: auto; }
+  .clock { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .event-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .table-scroll.symbols tr > :first-child { min-width: 14em; }
 
   #tabbar {
     top: 0; right: auto; width: var(--side); display: flex; flex-direction: column;

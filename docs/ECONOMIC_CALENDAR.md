@@ -5,8 +5,9 @@ wann die nächsten marktbewegenden Daten erscheinen, jeweils in Berliner Zeit,
 mit Abstand („morgen“, „in 5 Tagen“) und, wenn bekannt, dem Vorwert. Prognosen
 zeigt er nicht.
 
-Code: `src/portfolio_dashboard/economic_calendar.py` (Fachlogik, ohne Streamlit),
-Anzeige in `start_view._render_events`.
+Code: `src/portfolio_dashboard/economic_calendar.py` (Fachlogik, ohne Streamlit;
+`event_texts` formuliert die Zeilen eines Termins), Anzeige in `start_view._render_events`
+und in der [Märkte-Ansicht der Web-App](MARKETS_VIEW.md#web-app).
 
 ## Quellen
 
