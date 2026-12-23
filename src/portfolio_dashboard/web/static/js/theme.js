@@ -10,10 +10,10 @@ const CHART_KINDS = new Set(["line", "bar", "stack", "scatter", "candle", "heatm
 const CANDLE_SWATCH = "linear-gradient(90deg, var(--finance-up) 50%, var(--finance-down) 50%)";
 const CANDLE_PARTS = new Set(["high", "low", "close"]);
 
-/** Use the server's display text, with the original URL for linked cells. */
+/** Use the server's display text; a linked document opens in a new tab without access to the app. */
 function detailValue(cell, type) {
   return type === "link" && cell.value != null
-    ? el("a", { href: cell.value }, cell.display)
+    ? el("a", { href: cell.value, target: "_blank", rel: "noopener" }, cell.display)
     : renderCell(cell);
 }
 

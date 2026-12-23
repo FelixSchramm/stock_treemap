@@ -15,6 +15,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from portfolio_dashboard.exploration.charts import (
     DATA_ERRORS,
     GENERIC_FAILURE,
+    SEC_EVENTS_TOPIC,
     SIGNAL_AREA,
     TAB_GROUPS,
     TITLES,
@@ -365,6 +366,12 @@ def _theme_view(theme: ThemeData) -> dict:
     """Keep the stored drawing hints and add web-only presentation data."""
     data = json.loads(theme.to_json())
     data["panel_views"] = [_panel_view(panel) for panel in data["panels"]]
+    if theme.number == SEC_EVENTS_TOPIC:
+        # As in Streamlit: the running number of a filing says nothing.
+        for view in data["panel_views"]:
+            details = view["details"]
+            for line in (details["columns"], details["types"], *details["rows"]):
+                del line[0]
     return data
 
 

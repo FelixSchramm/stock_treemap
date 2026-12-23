@@ -6,6 +6,7 @@ import pytest
 from test_web_analysis import _analysis, _patch_results
 from test_web_shell import _client, _run
 
+from portfolio_dashboard.exploration.charts import TAB_GROUPS, TITLES
 from portfolio_dashboard.exploration.theme_data import ThemeData, Zone
 
 CATALOG = {
@@ -133,6 +134,74 @@ def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch, tmp_p
         f"/api/analysis/MSFT?tab=technik&sub=trend-marken&currency=EUR&total=true&months={months}&compare="
         for months in [36, 12]
     ]
+
+
+def _cards(demo, tmp_path, company, sub):
+    """Open a Fundamental sub-area with the demo answer of a company and read its theme cards."""
+    payload = _analysis(demo, company, tab="fundamental", sub=sub)
+    payload_file = tmp_path / "fundamental.json"
+    payload_file.write_text(json.dumps(payload), encoding="utf-8")
+    cards = _browser(
+        demo,
+        f"""
+        document.createElement("div").constructor.prototype.clientWidth = 350;
+        globalThis.ResizeObserver = class {{
+          constructor(draw) {{ this.draw = draw; }}
+          observe() {{ this.draw(); }}
+        }};
+        await show("#/fundamental/{sub}?c={company}");
+        console.log(JSON.stringify(all(view, "article").map((card) => ({{
+          title: text(all(card, "h2")[0]),
+          panels: all(card, "section").map((panel) => all(panel, "svg").length + all(panel, "table").length),
+          notices: all(card, "p").filter((node) => node.attributes.class === "notice").map(text),
+          columns: all(card, "th").filter((node) => node.attributes.scope === "col").map(text),
+          links: all(card, "a").map(({{ attributes }}) => [attributes.href, attributes.target, attributes.rel]),
+        }}))));
+        """,
+        catalog=demo.get("/api/companies").json(),
+        payload_file=payload_file,
+    )
+    return payload["themes"], cards
+
+
+@pytest.mark.parametrize(("sub", "area"), [
+    ("geschaeft", "Geschäft"),
+    ("kapital-bilanz", "Kapital & Bilanz"),
+    ("bewertung", "Bewertung"),
+    ("meldungen", "Meldungen"),
+])
+def test_fundamental_sub_areas_draw_every_theme_of_the_demo_company(demo, tmp_path, sub, area):
+    """#234 AC1: each theme has its card with a drawing per panel, or the stored reason."""
+    themes, cards = _cards(demo, tmp_path, "MSFT", sub)
+
+    assert [card["title"] for card in cards] == [TITLES[number] for number in TAB_GROUPS["Fundamental"][area]]
+    for theme, card in zip(themes, cards, strict=True):
+        if theme["number"] == 28:  # The only theme without a source; any other must be drawn.
+            assert (card["panels"], card["notices"]) == ([], [theme["reason"]])
+        else:
+            assert theme["panels"] and card["panels"] == [1] * len(theme["panels"]), card["title"]
+            assert card["notices"] == []
+
+
+def test_filings_table_opens_documents_in_a_new_tab_without_row_numbers(demo, tmp_path):
+    """#234 scope: the SEC table has the columns of Streamlit and links with ``rel=noopener``."""
+    _, [card] = _cards(demo, tmp_path, "MSFT", "meldungen")
+
+    assert card["columns"] == ["Datum", "Formular", "Items", "Bezeichnung", "Kritisch", "Link"]
+    assert card["links"] == [
+        [f"https://example.invalid/sec/{name}.htm", "_blank", "noopener"]
+        for name in ("fuehrungswechsel", "quartalsbericht")
+    ]
+
+
+def test_filings_of_a_non_us_company_show_the_stored_reason(demo, tmp_path):
+    """#234 AC2: SEC filings are not connected for a company outside the US."""
+    _, cards = _cards(demo, tmp_path, "SAP.DE", "meldungen")
+
+    assert cards == [{
+        "title": "Meldungen (SEC)", "panels": [], "columns": [], "links": [],
+        "notices": ["Noch nicht angebunden (edgar_us_only)."],
+    }]
 
 
 def test_company_and_controls_follow_tabs_and_each_tab_remembers_its_area(demo):
