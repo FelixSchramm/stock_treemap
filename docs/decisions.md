@@ -161,3 +161,4 @@
 - #232 – PR #320 wurde als `03469e9` in `agents/web-app` gemergt (Review-Fix in `3f0e32b`: Die Beschriftung „POC“ endet am Kursteil, weil sie auf dem stets längsten Balken kaum lesbar war) und #232 geschlossen; für `3f0e32b` bestanden 3.594 Tests und Ruff. GitHub meldete für diesen Commit keine Checks (#301).
 - #233 – Zelltexte und Ablesungen der Heatmap liefert die Analyse-API; sind die Spalten zu schmal, tauscht das Kit Zeilen und Spalten. Der Wasserfall wird im Rahmen von `kit/line.js` gezeichnet und folgt der laufenden Summe wie Plotly.
 - #233 – Gleitkommazahlen in Thementabellen zeigen wie in Streamlit höchstens vier Nachkommastellen; Werte unter 0,0001, exakte Dezimalwerte und CSV bleiben ungekürzt.
+- #233 – PR #321 wurde als `3288f44` in `agents/web-app` gemergt (ohne Review-Fix) und #233 geschlossen; für `56acef7` bestanden 3.611 Tests und Ruff. GitHub meldete für diesen Commit keine Checks (#301).

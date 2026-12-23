@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 233
-current_pr: 321
+next_role: WORKER
+current_issue: 234
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -10,15 +10,15 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## Done
 
-- #232 – PR #320 merged into `agents/web-app` and the issue is closed. Technik › Momentum, Volatilität and Volumen draw their themes, including candles and the volume profile.
+- #233 – PR #321 merged into `agents/web-app` and the issue is closed. The kit draws heatmaps and waterfalls; Technik › Rendite & Risiko shows its themes with comparison companies, so every Technik sub-area is drawn.
 
 ## In progress
 
-- #233 – PR #321 (`issue-233-heatmap-waterfall`) waits for review: heatmap and waterfall kinds, Technik › Rendite & Risiko with comparison companies, and theme table floats at most four decimals (separate commit).
+- Nothing.
 
 ## Next step
 
-- `REVIEWER` reviews PR #321 against #233. The waterfall and the numeric heatmap are only reachable through the kit until #234.
+- `WORKER` starts #234 (Fundamental sub-areas). The waterfall (theme 29) and the numeric heatmap (theme 27) are already drawn by the renderer; `themed` in `web/static/js/analysis.js` still limits themes to Technik.
 - For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
