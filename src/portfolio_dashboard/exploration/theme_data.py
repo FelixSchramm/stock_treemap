@@ -684,11 +684,6 @@ THEME_CONTROLS = dict.fromkeys(range(1, 40), ThemeControls()) | {
 }
 
 
-# Themes whose zones cover the whole history: they must not stretch the axis (#251). Decided when
-# drawing, so the stored format stays unchanged and the axis follows ``slice_window``.
-FIT_Y_THEMES = frozenset({30})
-
-
 def render_theme(theme: ThemeData) -> Analysis:
     """Draw stored theme data with Plotly.
 
@@ -703,7 +698,7 @@ def render_theme(theme: ThemeData) -> Analysis:
         if panel.kind == "table":
             analysis.panels.append(Panel(panel.title, _table_frame(panel), unit=panel.unit))
         else:
-            figure, data = _chart(panel, fit_y=theme.number in FIT_Y_THEMES)
+            figure, data = _chart(panel)
             analysis.panels.append(Panel(panel.title, data, figure, panel.unit))
     return analysis
 
@@ -1057,11 +1052,10 @@ def _horizontal_bars(panel: PanelData, data: pd.DataFrame):
     )
 
 
-def _chart(panel: PanelData, fit_y: bool = False):
+def _chart(panel: PanelData):
     """Draw a chart panel and rebuild its details table.
 
     :param panel: chart panel
-    :param fit_y: fit the vertical axis to the series instead of including the zones
     :return: figure and details frame
     """
     if panel.kind not in CHART_KINDS:
@@ -1222,11 +1216,10 @@ def _chart(panel: PanelData, fit_y: bool = False):
         height=panel.height,
         split=split,
     )
-    y_range = (
-        panel.y_range
-        if panel.y_range is not None
-        else _series_y_range(decoded) if fit_y else None
-    )
+    y_range = panel.y_range
+    if y_range is None and panel.kind == "line" and any(isinstance(item, Zone) for item in panel.overlays):
+        # Zones may lie far outside the visible window and must not stretch the axis (#251).
+        y_range = _series_y_range(decoded)
     if y_range is not None:
         fig.update_yaxes(range=y_range)
     if panel.show_legend is not None:

@@ -689,20 +689,20 @@ def test_stack_panel_keeps_stack_barmode_with_x_title():
     assert fig.layout.xaxis.title.text == "Periode"
 
 
-def test_trend_theme_axis_ignores_zones_and_refits_on_slice():
-    """Theme 30 fits its axis to the visible series, also for stored and sliced data (#251)."""
+def test_line_axis_ignores_zones_and_refits_on_slice():
+    """Zones do not stretch a line chart's axis, also for stored and sliced data (#251)."""
     def panel(**hints):
         return PanelData(
             "line", "Kurs", "EUR",
             series=[SeriesData("Kurs", ["2025-01-02", "2026-01-02", "2026-01-05"], [300.0, 100.0, 110.0])],
-            overlays=[Zone(295.0, 305.0, "Stärke 1", "down")], **hints,
+            **{"overlays": [Zone(295.0, 305.0, "Stärke 1", "down")], **hints},
         )
 
     def axis(theme):
         return render_theme(theme).panels[0].figure.layout.yaxis.range
 
-    stored = _round_trip(ThemeData(30, "Thema", panels=[panel()]))
+    stored = _round_trip(ThemeData(1, "Thema", panels=[panel()]))
     assert list(axis(slice_window(stored, 6))) == pytest.approx([99.5, 110.5])
-    # An explicit range wins; other themes keep Plotly's autorange.
-    assert list(axis(ThemeData(30, "Thema", panels=[panel(y_range=[0.0, 200.0])]))) == [0.0, 200.0]
-    assert axis(ThemeData(1, "Thema", panels=[panel()])) is None
+    # An explicit range wins; without zones Plotly's autorange stays.
+    assert list(axis(ThemeData(1, "Thema", panels=[panel(y_range=[0.0, 200.0])]))) == [0.0, 200.0]
+    assert axis(ThemeData(1, "Thema", panels=[panel(overlays=[])])) is None
