@@ -13,6 +13,12 @@ mit Stop-Niveau), „Volumen“ (Kerzen, relatives Volumen, OBV, Volumenprofil) 
 Unter „Fundamental“ gilt das für „Geschäft“, „Kapital & Bilanz“, „Bewertung“ und
 „Meldungen“. „Innerer Wert“ folgt in einem späteren Schritt.
 
+Unter „Sentiment“ zeigen „Analysten“, „Ergebnisse & Erwartungen“, „Eigentümer &
+Insider“ und „Optionen“ ihre Themen ebenso. Analysten- und Optionsdaten sind
+Momentaufnahmen, keine Zeitreihe; ihr Datum ist wie in der Streamlit-App der
+„Datenstand“ in der Statusleiste. Ein Thema ohne passende Daten, etwa die
+Optionsvolatilität ohne Optionsketten, zeigt den gespeicherten Grund.
+
 ## Meldungen
 
 „Meldungen“ zeigt die SEC-Einreichungen als Tabelle, wie in der Streamlit-App ohne
@@ -61,6 +67,8 @@ Der Renderer unter `web/static/js/theme.js` liest Titel, Kernaussage, Hinweis un
 Quelle aus `ThemeData`. Das SVG-Kit zeichnet Linien, Balken, gestapelte Balken,
 Punktwolken, Kerzen, Volumenprofile, Heatmaps und Wasserfälle mit der jeweils
 hinterlegten Datums-, Zahlen- oder Kategorieachse.
+Ein Kategoriename an der Achse (etwa Analystenhaus oder Eigentümer), der den
+vorherigen überdecken würde, entfällt; die Ablesung und die Tabelle nennen ihn.
 Die gespeicherten CI-Farbnamen gelten in beiden Farbschemata. Tabellen erscheinen
 direkt in der Karte. Bei einem Diagramm öffnet „Details“ die Tabelle mit den
 gespeicherten Zeilen oder den Werten der gezeichneten Reihen. „CSV herunterladen“

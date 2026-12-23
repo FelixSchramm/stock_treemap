@@ -6,7 +6,8 @@ import pytest
 from test_web_analysis import _analysis, _patch_results
 from test_web_shell import _client, _run
 
-from portfolio_dashboard.exploration.charts import TAB_GROUPS, TITLES
+from portfolio_dashboard.exploration.charts import TAB_GROUPS, TITLES, compute_theme
+from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.theme_data import ThemeData, Zone
 
 CATALOG = {
@@ -136,10 +137,10 @@ def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch, tmp_p
     ]
 
 
-def _cards(demo, tmp_path, company, sub):
-    """Open a Fundamental sub-area with the demo answer of a company and read its theme cards."""
-    payload = _analysis(demo, company, tab="fundamental", sub=sub)
-    payload_file = tmp_path / "fundamental.json"
+def _cards(demo, tmp_path, company, sub, *, tab="fundamental"):
+    """Open a themed sub-area with the demo answer of a company and read its theme cards."""
+    payload = _analysis(demo, company, tab=tab, sub=sub)
+    payload_file = tmp_path / f"{tab}.json"
     payload_file.write_text(json.dumps(payload), encoding="utf-8")
     cards = _browser(
         demo,
@@ -149,7 +150,7 @@ def _cards(demo, tmp_path, company, sub):
           constructor(draw) {{ this.draw = draw; }}
           observe() {{ this.draw(); }}
         }};
-        await show("#/fundamental/{sub}?c={company}");
+        await show("#/{tab}/{sub}?c={company}");
         console.log(JSON.stringify(all(view, "article").map((card) => ({{
           title: text(all(card, "h2")[0]),
           panels: all(card, "section").map((panel) => all(panel, "svg").length + all(panel, "table").length),
@@ -201,6 +202,35 @@ def test_filings_of_a_non_us_company_show_the_stored_reason(demo, tmp_path):
     assert cards == [{
         "title": "Meldungen (SEC)", "panels": [], "columns": [], "links": [],
         "notices": ["Noch nicht angebunden (edgar_us_only)."],
+    }]
+
+
+@pytest.mark.parametrize(("sub", "area"), [
+    ("analysten", "Analysten"),
+    ("ergebnisse-erwartungen", "Ergebnisse & Erwartungen"),
+    ("eigentuemer-insider", "Eigentümer & Insider"),
+    ("optionen", "Optionen"),
+])
+def test_sentiment_sub_areas_draw_every_theme_of_the_demo_company(demo, tmp_path, sub, area):
+    """#235 AC1: each theme has its card with a drawing per panel."""
+    themes, cards = _cards(demo, tmp_path, "MSFT", sub, tab="sentiment")
+
+    assert [card["title"] for card in cards] == [TITLES[number] for number in TAB_GROUPS["Sentiment"][area]]
+    for theme, card in zip(themes, cards, strict=True):
+        assert theme["panels"] and card["panels"] == [1] * len(theme["panels"]), card["title"]
+        assert card["notices"] == []
+
+
+def test_company_without_options_shows_the_stored_reason(demo, monkeypatch, tmp_path):
+    """#235 AC2: theme 19 computed without any option chain keeps its reason on the card."""
+    stored = compute_theme(19, {**demo_bundle(), "options": {}})
+    _patch_results(monkeypatch, "MSFT", lambda results: {**results, "theme:19:default": stored.to_json()})
+
+    _, cards = _cards(demo, tmp_path, "MSFT", "optionen", tab="sentiment")
+
+    assert cards == [{
+        "title": "Optionsvolatilität", "panels": [], "columns": [], "links": [],
+        "notices": ["Keine Optionsquotes erfüllen die Qualitätsfilter."],
     }]
 
 
