@@ -1,0 +1,164 @@
+"""FastAPI server of the Depot web app, reading only the published snapshot.
+
+Data comes solely through ``snapshot_source`` (manifest, content-hashed objects,
+``backend.codec``-decoded bundles); the server never opens the master database,
+calls Yahoo or reads the Sheet. Static files from ``web/static/`` are served with
+ETag revalidation, ``Cache-Control: no-cache`` and gzip. See ADR 0015.
+"""
+
+import os
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
+from importlib.metadata import version as package_version
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.responses import Response
+from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
+
+from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class _RevalidatedStaticFiles(StaticFiles):
+    """Static files a browser must revalidate by ETag before every reuse."""
+
+    def file_response(
+        self,
+        full_path: str | os.PathLike[str],
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        """Return the file or ``304 Not Modified``, both marked ``Cache-Control: no-cache``.
+
+        Files keep their names across deploys (no build step, no hashed names), so
+        the browser must ask every time; the ETag keeps that a body-less ``304``.
+
+        :param full_path: Resolved file path inside the static directory.
+        :param stat_result: ``os.stat`` result of that file.
+        :param scope: ASGI request scope with the conditional request headers.
+        :param status_code: HTTP status of a full response.
+        :return: File response or ``304`` response.
+        """
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+def _utc_now() -> datetime:
+    """Return the current aware UTC time."""
+    return datetime.now(UTC)
+
+
+def _iso(moment: datetime | None) -> str | None:
+    """Format an aware timestamp as ISO 8601 in UTC, keeping ``None``."""
+    return None if moment is None else moment.astimezone(UTC).isoformat()
+
+
+def snapshot_status(coordinator: SnapshotCoordinator, now: datetime) -> dict[str, object]:
+    """Describe data age and quality of the served snapshot for ``/api/status``.
+
+    ``stale`` follows the Streamlit banner (#203): it is true whenever the app must
+    not show the data without a warning (older than one trading day, last run
+    failed, unsupported ``snapshot_schema`` or no usable snapshot), and ``reason``
+    then names the cause in German. ``age_minutes`` refers to the newest data
+    stand, i.e. the live file when it is newer than the daily manifest.
+
+    :param coordinator: Coordinator of the served snapshot; this call pins the
+        version it reports until the next ``status`` call.
+    :param now: Reference time for the data age.
+    :return: JSON-ready status mapping.
+    """
+    # Pinned, so banner, schema and last run all describe one snapshot version.
+    banner = coordinator.status(pin=True)
+    if not banner.available:
+        return {
+            "generated_at": None,
+            "live_at": None,
+            "age_minutes": None,
+            "snapshot_schema": None,
+            "last_run": None,
+            "stale": True,
+            "reason": banner.reason,
+            "message": banner.message,
+        }
+    last_run = coordinator.last_run
+    age_seconds = (now - banner.effective_at).total_seconds()
+    return {
+        "generated_at": _iso(banner.daily_at),
+        "live_at": _iso(banner.live_at),
+        "age_minutes": max(0, int(age_seconds // 60)),
+        "snapshot_schema": coordinator.snapshot_schema,
+        "last_run": None if last_run is None else {
+            "kind": last_run.kind,
+            "status": last_run.status,
+            "started_at": _iso(last_run.started_at),
+            "finished_at": _iso(last_run.finished_at),
+        },
+        "stale": banner.stale or banner.failed_run is not None,
+        "reason": banner.reason,
+        "message": banner.message,
+    }
+
+
+def static_modified_at(directory: Path) -> datetime:
+    """Return the newest modification time of ``directory`` and everything below it.
+
+    Directory times count too, so deleting a file also registers as a change.
+
+    :param directory: Static file directory.
+    :return: Aware UTC timestamp of the newest change.
+    """
+    newest = max(path.stat().st_mtime for path in (directory, *directory.rglob("*")))
+    return datetime.fromtimestamp(newest, UTC)
+
+
+def create_app(
+    source: SnapshotSource, *, clock: Callable[[], datetime] = _utc_now
+) -> FastAPI:
+    """Build the web app serving status, version and static files for one snapshot.
+
+    Only the bundled demo source (``SnapshotSource.from_demo()``) is treated as
+    synthetic data without staleness warnings; a flag could hide warnings on real data.
+
+    :param source: Snapshot source the server reads from.
+    :param clock: Reference clock for data age and staleness.
+    :return: Configured FastAPI application.
+    """
+    coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
+    # The coordinator holds mutable cached and pinned state, and FastAPI runs
+    # sync routes in a thread pool.
+    coordinator_lock = threading.Lock()
+    code_version = package_version("portfolio-dashboard")
+    static_files = _RevalidatedStaticFiles(directory=STATIC_DIR)
+
+    # No interactive API docs: they load external scripts and widen the surface.
+    app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(GZipMiddleware)
+
+    @app.get("/api/status")
+    def status() -> dict[str, object]:
+        """Return data age, schema, last run and staleness of the served snapshot."""
+        with coordinator_lock:
+            return snapshot_status(coordinator, clock())
+
+    @app.get("/api/version")
+    def version() -> dict[str, str]:
+        """Return the code version and the newest static file time, so open apps notice a deploy."""
+        return {
+            "code_version": code_version,
+            "static_modified_at": static_modified_at(STATIC_DIR).isoformat(),
+        }
+
+    @app.get("/")
+    async def index(request: Request) -> Response:
+        """Serve ``index.html`` with the same revalidation and compression as ``/static``."""
+        return await static_files.get_response("index.html", request.scope)
+
+    app.mount("/static", static_files, name="static")
+    return app
