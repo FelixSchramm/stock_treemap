@@ -64,6 +64,7 @@ from portfolio_dashboard.treemap import (
     TECH_SUPPORT,
     TECH_SUPPORT_DISTANCE,
     TECH_TREND,
+    TECHNICAL_SECTIONS,
     TECHNICALS_NOTE,
     TILE_TEXT_COLOR,
     TYPE_FILTER_OPTIONS,
@@ -168,18 +169,6 @@ WATCHLIST_SPINNER_TEXT = (
     "Watchlist-Kurse werden abgerufen … Der erste Abruf kann bei vielen Einträgen "
     "mehrere Minuten dauern."
 )
-
-TECHNICAL_SECTIONS = (
-    "trend",
-    "sma200",
-    "momentum",
-    "hoch-52w",
-    "unterstuetzungen",
-    "rsi",
-    "kreuzungen",
-    "boden-kandidat",
-)
-"""Handbook sections behind the technical columns and details of the positions table."""
 
 MOBILE_ACCESSIBILITY_CSS = """
 <style>

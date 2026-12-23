@@ -84,6 +84,18 @@ TECHNICAL_FIELDS = (
     TECH_RSI,
     TECH_HIGH_DISTANCE,
 )
+TECHNICAL_SECTIONS = (
+    "trend",
+    "sma200",
+    "momentum",
+    "hoch-52w",
+    "unterstuetzungen",
+    "rsi",
+    "kreuzungen",
+    "boden-kandidat",
+)
+"""Handbook sections behind the technical columns and details of the positions table."""
+
 TECHNICALS_NOTE = (
     "Technische Kennzahlen aus Tagesschlusskursen in Handelswährung. "
     "Keine Anlageempfehlung."
@@ -1729,6 +1741,16 @@ def sort_table_rows(
     return tuple(ordered)
 
 
+def import_warning_note(warning: DataWarning) -> str:
+    """Word one import warning, naming its sheet row when it has one.
+
+    :param warning: Warning of the snapshot import.
+    :return: German status note.
+    """
+    row_prefix = f"Zeile {warning.source_row}: " if warning.source_row is not None else ""
+    return f"Import-Hinweis ({warning.code}): {row_prefix}{warning.message}"
+
+
 def build_status_notes(
     valuation: PortfolioValuation,
     performances: Sequence[Performance],
@@ -1746,16 +1768,7 @@ def build_status_notes(
     :param period_reasons: Optional period reason codes aligned with ``valuation.groups``.
     :return: Tuple of human-readable German status messages.
     """
-    notes: list[str] = []
-    for warning in valuation.snapshot.warnings:
-        row_prefix = (
-            f"Zeile {warning.source_row}: "
-            if warning.source_row is not None
-            else ""
-        )
-        entry = f"Import-Hinweis ({warning.code}): {row_prefix}{warning.message}"
-        if entry not in notes:
-            notes.append(entry)
+    notes = list(dict.fromkeys(map(import_warning_note, valuation.snapshot.warnings)))
 
     rows = build_table_rows(
         valuation,

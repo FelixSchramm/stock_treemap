@@ -9,11 +9,13 @@ the entry of ``fields`` to sort by, except "Name", which stands for the position
 a text column has no ``value`` and sorts by ``display``. ``scale`` holds the ends of the
 colour scale a position needs on its own; the widest one among the visible tiles is the
 scale Streamlit's ``color_scale`` yields for them, so the browser needs no rule or format.
+``hints`` names the handbook sections Streamlit explains next to the same figures.
 """
 
 from collections.abc import Sequence
 from decimal import Decimal
 
+from portfolio_dashboard import handbook
 from portfolio_dashboard.models import SnapshotStatus
 from portfolio_dashboard.refresh import (
     DATA_UNAVAILABLE_TEXT,
@@ -36,6 +38,7 @@ from portfolio_dashboard.treemap import (
     TECH_SUPPORT,
     TECH_SUPPORT_DISTANCE,
     TECH_TREND,
+    TECHNICAL_SECTIONS,
     TECHNICALS_NOTE,
     TYPE_FILTER_OPTIONS,
     WEIGHT_COLUMN_LABEL,
@@ -57,6 +60,7 @@ from portfolio_dashboard.treemap import (
     format_rsi,
     format_sma200,
     group_categories,
+    import_warning_note,
     personal_performances,
     sort_table_rows,
     technical_detail_lines,
@@ -234,6 +238,7 @@ def _position(
     ).tiles
     categories = group_categories(group)
     scale, _ = color_scale((performance.percent,))
+    sheet_rows = {member.position.source_row for member in group.members}
     return {
         "id": row.source_row,
         "name": row.name,
@@ -250,6 +255,11 @@ def _position(
             "high": _cell(format_percent(scale), scale, signed=True),
         },
         "tooltip": list(tiles[0].tooltip) if tiles else [],
+        # Import warnings about this position; those without a row stay in ``data_status``.
+        "warnings": list(dict.fromkeys(
+            import_warning_note(warning) for warning in valuation.snapshot.warnings
+            if warning.source_row in sheet_rows
+        )),
         # Column order and set of the Streamlit table.
         "fields": [{"label": label, **cells[label]} for label in row.to_display_dict()],
         "technical_lines": [
@@ -258,6 +268,19 @@ def _position(
             *(technical_detail_lines(row.technicals) if row.technicals is not None else ()),
         ],
     }
+
+
+def _hints(*anchors: str) -> list[dict[str, str]]:
+    """Name the handbook sections a Streamlit hint links to.
+
+    :param anchors: Section anchors in ``handbook.md``.
+    :return: Anchor and link label per section.
+    """
+    book = handbook.load()
+    return [
+        {"anchor": anchor, "label": handbook.summary(book.section(anchor)).label}
+        for anchor in anchors
+    ]
 
 
 def _kpi(label: str, cell: dict[str, object], note: str | None = None) -> dict[str, object]:
@@ -425,7 +448,21 @@ def depot_view(bundle: DashboardBundle, period: str) -> dict[str, object]:
             )
             for row in sort_table_rows(rows)
         ],
+        "table_captions": {
+            "weight": (
+                f"Spalte „{WEIGHT_COLUMN_LABEL}“ bezieht sich auch bei aktiven Filtern "
+                "auf den gesamten bewerteten Depotbestand."
+            ),
+            "periods": (
+                "Alle Zeiträume nebeneinander, unabhängig von der Zeitraum-Auswahl. "
+                "Seit Kauf: Rendite in EUR; Jahr bis Heute: Kursentwicklung in Handelswährung."
+            ),
+        },
         "table_notes": list(notes if signals is None else (TECHNICALS_NOTE, *notes)),
+        "hints": {
+            "period": _hints("rendite-seit-kauf" if personal else "kursperioden"),
+            "technical": _hints(*TECHNICAL_SECTIONS),
+        },
         "data_status": {
             "label": "Datenstatus & Hinweise",
             "notes": list(build_status_notes(
