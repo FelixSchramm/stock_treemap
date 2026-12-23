@@ -5,10 +5,12 @@ import { depotView } from "./depot.js";
 import { el } from "./dom.js";
 import { indexView, marketsView } from "./markets.js";
 import { parseRoute, TABS } from "./router.js";
+import { startView } from "./start.js";
 import { watchlistView } from "./watchlist.js";
 
 // View builder per tab id, given the second part of the route; the other tabs get theirs with later issues.
 const VIEWS = {
+  start: startView,
   depot: depotView,
   watchlist: watchlistView,
   maerkte: (sub) => (sub === null ? marketsView() : indexView(sub)),

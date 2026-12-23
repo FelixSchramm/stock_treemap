@@ -77,7 +77,7 @@ function indexContent(data) {
 }
 
 /** Address of the index detail, `null` for a symbol without one. */
-function detailHref({ name, detail }) {
+export function detailHref({ name, detail }) {
   return detail ? `#/maerkte/${encodeURIComponent(name)}` : null;
 }
 
@@ -111,7 +111,7 @@ function eventList(events) {
 }
 
 /** Build the calendar: upcoming releases per column, the last released ones collapsed. */
-function calendar({ title, columns, notes, empty_note: emptyNote, released_label: releasedLabel }) {
+export function calendar({ title, columns, notes, empty_note: emptyNote, released_label: releasedLabel }) {
   return [
     el("h2", null, title),
     el(

@@ -68,6 +68,24 @@ def _scale(percent: Decimal | None) -> dict[str, object]:
     }
 
 
+def _quote_cells(entry: MarketEntry) -> tuple[dict[str, object], dict[str, dict[str, object]]]:
+    """Build price and period cells of one stored quote.
+
+    :param entry: Stored quote of the symbol.
+    :return: Price cell, and one change cell per Zeitraum label.
+    """
+    quote = entry.quote
+    percents = {
+        period: _cell(
+            format_percent(quote.percent(period)), quote.percent(period),
+            reason=_reason(quote.reasons.get(period)), signed=True,
+        )
+        for period in PERIOD_LABELS
+    }
+    price = _cell(market_overview.price_label(quote), quote.price, reason=_reason(entry.reason))
+    return price, percents
+
+
 def _symbol(
     entry: MarketEntry, label: str, details: Collection[str], *, tag: str | None = None
 ) -> dict[str, object]:
@@ -81,14 +99,7 @@ def _symbol(
     """
     quote = entry.quote
     name = quote.item.name
-    percents = {
-        period: _cell(
-            format_percent(quote.percent(period)), quote.percent(period),
-            reason=_reason(quote.reasons.get(period)), signed=True,
-        )
-        for period in PERIOD_LABELS
-    }
-    price = _cell(market_overview.price_label(quote), quote.price, reason=_reason(entry.reason))
+    price, percents = _quote_cells(entry)
     return {
         "name": name,
         "detail": name in details,
@@ -204,6 +215,18 @@ def _events(bundle: MarketBundle, now: datetime) -> dict[str, object]:
     }
 
 
+def _stand(bundle: MarketBundle) -> str:
+    """Name source and age of the market state.
+
+    :param bundle: Stored market state.
+    :return: Source line of the view.
+    """
+    return (
+        "Kurse: Yahoo Finance, teils verzögert · "
+        f"Stand: {bundle.fetched_at.astimezone(UTC):%d.%m.%Y, %H:%M} UTC. Keine Anlageberatung."
+    )
+
+
 def markets_view(bundle: MarketBundle | None, period: str, now: datetime) -> dict[str, object]:
     """Build everything the Märkte view shows for one Zeitraum.
 
@@ -235,10 +258,7 @@ def markets_view(bundle: MarketBundle | None, period: str, now: datetime) -> dic
             "title": assets,
             "symbols": [_symbol(entry, label, ()) for entry in bundle.groups[assets].entries],
         },
-        "stand": (
-            "Kurse: Yahoo Finance, teils verzögert · "
-            f"Stand: {bundle.fetched_at.astimezone(UTC):%d.%m.%Y, %H:%M} UTC. Keine Anlageberatung."
-        ),
+        "stand": _stand(bundle),
         "hints": {
             "clock": _hints("boersenuhr"),
             "groups": _hints("marktbreite", "weltindizes"),

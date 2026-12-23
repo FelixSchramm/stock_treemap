@@ -34,6 +34,7 @@ from portfolio_dashboard.web.views.depot import (
     unavailable,
 )
 from portfolio_dashboard.web.views.markets import index_view, markets_view
+from portfolio_dashboard.web.views.start import start_view
 from portfolio_dashboard.web.views.watchlist import PERIODS as COURSE_PERIODS
 from portfolio_dashboard.web.views.watchlist import watchlist_view
 
@@ -193,6 +194,17 @@ def create_app(
             "code_version": code_version,
             "static_modified_at": static_modified_at(STATIC_DIR).isoformat(),
         }
+
+    @app.get("/api/start")
+    def start() -> dict[str, object]:
+        """Return the Start view model with all periods; "heute" includes a newer live file (#203)."""
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            bundle = coordinator.markets_bundle()
+        return start_view(bundle, clock())
 
     @app.get("/api/depot")
     def depot(period: str = DEFAULT_PERIOD) -> dict[str, object]:
