@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 235
-current_pr: 323
+next_role: WORKER
+current_issue: 236
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -10,15 +10,15 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## Done
 
-- #234 – PR #322 merged into `agents/web-app` and the issue is closed. Fundamental › Geschäft, Kapital & Bilanz, Bewertung and Meldungen show their themes, and SEC documents open in a new tab. „Innerer Wert“ stays a placeholder until #236.
+- #235 – PR #323 merged into `agents/web-app` and the issue is closed. All four Sentiment sub-areas show their themes. The SVG kit leaves out category names that would overlap, including names in capitals. „Innerer Wert“ stays a placeholder until #236.
 
 ## In progress
 
-- #235 – PR #323 (branch `issue-235-sentiment-themes`) is open against `agents/web-app`: the four Sentiment sub-areas show their themes, and the SVG kit leaves out category names that would overlap.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER` reviews PR #323.
+- `WORKER` starts issue #236 („Innerer Wert“: overview, KPIs and matrix) on a new branch from `agents/web-app`.
 - For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
