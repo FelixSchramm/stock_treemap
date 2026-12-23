@@ -41,3 +41,75 @@
 - #154 – `reconciliation` nimmt `SourceMismatch` und `RestatementHint`; `None` heißt, dass kein Abgleich lief. Der Reverse DCF folgt Thema 27 und verlangt gleiche Währung für Cashflow und Börsenwert.
 - #154 – Der Zahlenabgleich rechnet relativ zum zitierten Fakt und ignoriert Vorzeichen. Mehrdeutige Tausender zählen in beiden Lesarten. Zusätzlich zum Issue gelten Steuerquote in [0, 1), D&A und Capex ≥ 0 sowie Umsatzwachstum > −1 (DCF-Eingabevertrag). Die Begründung darf eigene Treiberwerte wiederholen.
 - #154 – Ein per Bindestrich angehängtes Skalen- oder Prozentwort bleibt ein Betrag und wird geprüft („40-Milliarden-Programm“); andere Bindestrich-Wörter (`10-K`, „52-Wochen-Hoch“) gelten als Name.
+- #192 – Ein Abrufversuch ist durch Schlüssel, Datensatzname und UTC-Zeitpunkt bestimmt. Der Aufrufer fasst Datenstand und Abrufprotokoll in einer SQLite-Transaktion zusammen.
+- #193 – Der Tageslauf speichert Depot- und Watchlist-Snapshots je Bereich und Kalendertag in Europe/Berlin. Aktuelle Bündel, Snapshots, Firmeneinträge und Abschlussstatus werden gemeinsam geschrieben.
+- #193 – Bei einem gemeinsamen Yahoo-Schlüssel hat die Depot-Zuordnung Vorrang, gefolgt von Watchlist und Standardauswahl. Ein Watchlist-Eintrag erhält seine Firmenregistrierung mit bestätigtem Anbieterkurs.
+- #195 – Das Zeitfenster gespeicherter Themen endet am jüngsten lokalen Datum der Reihen und datierten Tabellenzeilen, ohne solche Daten am jüngsten Marker. So lassen sich auch reine Tabellen zuschneiden.
+- #195 – Eine Reihe in `ThemeData` enthält nur Zahlen, Lücken oder exakte `Decimal`-Texte. Andere Anbieterwerte speichern das Thema als `unavailable`, nicht als `ok` mit Fehler erst beim Zeichnen.
+- #216 – `THEME_CONTROLS[2]` steht auf `values`, weil die Tabelle „Ereignisse“ zeilennummeriert (`0..n-1`) ist und die Ereignisgrenzen vom ersten Handelstag im Fenster abhängen.
+- #216 – Thema 6 behält für die eingefrorenen Referenzen vorerst den bestehenden Quirk, dass `money` in `note` „USD“ ersetzt; #209 ersetzt dies durch die Vergleichsüberlagerung.
+- #216 – PR #270 stellt acht Themen auf `ThemeData` um. `slice_window` schneidet die Punkttexte mit, und gestapelte Balken behalten ihren Darstellungsmodus bei beschrifteter X-Achse.
+- #217 – Die Bollinger-Bänder behalten ihre beiden Grenzlinien mit `Band(fill=False)`. Das Volumenprofil speichert POC und Value Area als Zeichenhinweise auf der gemeinsamen Preisachse. Die SEC-Tabelle speichert Einreichungsdatum, Kritisch-Markierung und Dokumentlink als `calendar_date`, `boolean` und `link`.
+- #218 – `SignalCardData` speichert Anzeigetexte, Grundcodes und Handbuchanker zum Abrufzeitpunkt. `compute_signal_card` nutzt die bestätigte Handelswährung auch für die Sitzungskennzahlen. `build` zeichnet alle Themen über `render_theme`.
+- #218 – `SignalCardData` speichert geordnete Anzeigefelder mit Grundcodes und Handbuchankern über den typisierten JSON-Codec. Stichtag ist `retrieved_at`.
+- #218 – Die vorhandenen Vergleichsberechnungen liefern temporäre `ThemeData` an `render_theme`. Das Speicherformat für Vergleichsdaten folgt in #209.
+- #209 – `ComparisonData` speichert Vergleichsdaten je Unternehmen, Währung und Renditebasis. Thema 6 richtet die zwölf Monate am jüngsten gespeicherten Monatsende aus, Thema 8 nutzt je Firma das eigene Kursfenster und Thema 13 übernimmt den Marktvergleich des Hauptunternehmens.
+- #218 – PR #272 wurde in `agents/pi-backend` gemergt und #218 geschlossen. Der fehlende CI-Trigger ist in #273 erfasst.
+- #209 – `ComparisonData` speichert eine Währungs- und Renditevariante pro Unternehmen über den typisierten Codec. Marktvergleiche liegen darin als `ThemeData`-JSON vor.
+- #209 – Thema 8 nutzt je Firma das eigene Kursfenster. Thema 13 übernimmt den vorbereiteten Marktvergleich des Hauptunternehmens.
+- #209 – Die Vergleichskarten teilen die vorbereiteten Varianten innerhalb eines Seitenaufbaus.
+- #209 – PR #274 wurde in `agents/pi-backend` gemergt und #209 geschlossen. 2.788 Tests und Ruff bestanden.
+- #194 – Historische Bewertungskennzahlen und EDGAR-Fundamentaldaten folgen dem Wochen- und Ergebnisterminrhythmus. Yahoo- und SEC-Meldungen sind täglich vorgesehen.
+- #194 – Der Depot- und Watchlist-Schritt ergänzt bei Firmen aus Datenbankversion 1 die geprüfte Kursskalierung und die bekannte Aktienform.
+- #194 – Optionsdaten behalten die bisherige Verfallsauswahl und deren Reihenfolge im SQLite-Rundlauf.
+- #194 – Der SEC-Meldungsabruf prüft das Zeitbudget vor jeder Anfrage.
+- #194 – Der Analyselauf wendet die 90-Tage-Aufbewahrungsfrist für Abrufversuche an und hält die letzten erfolgreichen Datensätze vor.
+- #194 – PR #275 wurde in `agents/pi-backend` gemergt und #194 geschlossen. 2.814 Tests und Ruff bestanden.
+- #196 – Vergleichsthemen entstehen aus den vier vorberechneten Varianten des jeweiligen Unternehmens. Themen mit `slice` werden einmal mit 60 Monaten gespeichert.
+- #196 – Analyseergebnisse werden je Unternehmen gemeinsam ersetzt. Ihr `as_of` ist der Berliner Tag des Rechenlaufs. Der Abrufstand bleibt an den Quelldatensätzen erhalten.
+- #196 – Die Firmenregistrierung entfernt die aktuellen Analyseergebnisse ausgetragener Unternehmen in derselben Transaktion.
+- #196 – Fehlerhafte Kursdaten einer Vergleichsvariante erhalten den bisherigen „n. v.“-Grund. Die übrigen Ergebnisse werden weiter berechnet.
+- #197 – Der eigenständige Bewertungsschritt nutzt die mit dem Depot-Bündel gespeicherte Listing-Registry; die Bewertung behält bei Abruffehlern den letzten verwertbaren Berichtssatz samt Datum.
+- #197 – Die Szenario-Revisionen bleiben in der geschützten SQLite-Ablage. Die Bewertungsergebnisse enthalten den Rechenweg und die Sensitivität je angebotener Schrittweitenkombination.
+- #197 – Gespeicherte Berichte werden gegen das aktuelle Geschäftsjahresende geprüft. Ein Konflikt zwischen geprüfter Identität und gespeicherten Annahmen betrifft nur die jeweilige Aktie.
+- #197 – PR #277 wurde als `cc1aab2` gemergt. Für den geprüften Stand `668f26a` bestanden 2.978 Tests und Ruff. Der fehlende CI-Trigger ist in #273 erfasst.
+- #198 – Der Marktstand liegt als typisiertes Bündel in `results` unter `markets`. Die Börsenuhr deckt sieben Tage ab dem Berliner Stichtag ab, der Wirtschaftskalender 14 Tage ab Laufbeginn.
+- #199 – `export` liest die Hauptdatenbank schreibgeschützt unter der Backend-Sperre, schreibt `core-<sha12>.sqlite.gz`, je Firma `analysis/<key>-<sha12>.sqlite.gz` (mit `gzip mtime=0` und `PRAGMA user_version = SNAPSHOT_SCHEMA`) sowie zuletzt atomar `manifest.json`; `runs` enthält die letzten 50 Läufe plus den jüngsten je Laufart, `snapshots` die letzten 400 Tage ab dem jüngsten gespeicherten Tag.
+- #199 – `generated_at` folgt dem jüngsten exportierten Lauf- oder Schreibzeitpunkt, damit auch das Manifest bei gleichem Datenstand bytegleich bleibt.
+- #199 – Das 400-Tage-Fenster schließt den jüngsten gespeicherten Tag ein. Registrierte Yahoo-Unternehmen ohne berechnete Ergebnisse erhalten eine leere Analysedatei.
+- #199 – `export --dir` benötigt als Quellkonfiguration nur `DEPOT_DB_PATH`. Der Demo-Export lädt seine synthetische Konfiguration unabhängig von der Umgebung.
+- #210 – `daily` und `publish` schreiben das R2-Snapshot-Manifest zuletzt, behalten die Objekte der letzten beiden Manifeste und versuchen auch bei einem Veröffentlichungsfehler die tägliche SQLite-Sicherung. Die 14-tägige R2-Aufbewahrung richtet der Besitzer für `backup/` ein.
+- #199 – PR #280 wurde als `bdd52d0` gemergt und #199 geschlossen. Für `e01834e` bestanden 3.003 Tests und Ruff.
+- #210 – Der Publisher speichert die beiden jüngsten veröffentlichten Manifeste samt ETags in der Hauptdatenbank und hält die Exportdateien zur Wiederherstellung in einem privaten lokalen Cache.
+- #210 – Der vollständige Tageslauf und `publish` sichern die Hauptdatenbank pro Berliner Kalendertag. Läufe am selben Tag verwenden die vorhandene Sicherung wieder.
+- #210 – PR #281 wurde als `0039c07` in `agents/pi-backend` gemergt.
+- #200 – Der Live-Lauf teilt Yahoo-Sammelabrufe über Depot, Watchlist und Marktgruppen. Die EUR-Bewertung verwendet FX-Kurse aus dem Tagesstand.
+- #200 – Rund um die Uhr gehandelte Marktsymbole werden während eines aktiven Laufs mit abgerufen. Ein unvollständiger Referenzschlusskurs ergibt „n. v.“ für „Heute“.
+- #200 – Das Live-Manifest liegt unter `data/live/` und nutzt den Publisher von #210 mit eigenem Wiederherstellungsstand und lokalem Spiegel.
+- #200 – Der Live-Lauf bewahrt neuere Tageskurse vor verspäteten Quotes, verwendet gespeicherte Referenzkurse nur mit passender Listing-Zuordnung und hält die letzten 50 Live-Laufprotokolle.
+- #200 – PR #282 wurde als `d8f294d` in `agents/pi-backend` gemergt. Issue #200 ist geschlossen.
+- #201 – Beide Eingänge verwenden die UUID4 als Dateinamen und einen ISO-Zeitstempel mit Zeitzone. Das Tageslimit zählt gestartete Vollaktualisierungen je Berliner Kalendertag.
+- #201 – SQLite hält die Zuordnung zwischen Auftrags-ID und Lauf sieben Tage vor, damit `poll` eine ausstehende Abschlussmeldung nachholen kann.
+- #201 – Der tägliche Einstieg für die Stale-Data-Prüfung läuft ab 09:00 Uhr (Europe/Berlin). Die Prüflogik und Benachrichtigung folgen in #202.
+- #211 – `inputs/assumptions/<identity key>/<ISO time>.json` nutzt `fundamentals_cache.store_key(subject.fetch_key)` als Pfadsegment (keine ISIN/Symbole in Objektpfaden), akzeptiert maximal 64 KiB mit `version`, `document`, `base_revision` und optionaler UUID4-`id` für die gekoppelte `valuation`-Anfrage.
+- #211 – Ablehnungen von Annahmen melden `status: "rejected"`, `code` (`invalid`, `unknown_identity`, `conflict`) und einen deutschen Grund in `data/status/<id>.json`; eine gepaarte `inputs/requests/<id>.json` wird bei Ablehnung verworfen, damit der Status nicht überschrieben wird.
+- #211 – PR #285 wurde als `4fc88e4` in `agents/pi-backend` gemergt und Issue #211 geschlossen; bestehende Quittungsstatus (andere Auftragsart oder bereits laufende bzw. abgeschlossene Aufträge) sowie gemischte gültige/ungültige Kopien derselben ID sind geschützt (`7b31ae3`).
+- #202 – `depot-daily.service` startet `depot-update.service` per `ExecStartPre=-/usr/bin/systemctl --user start depot-update.service`, sodass ein fehlgeschlagenes Update warnt und den Tageslauf auf der bisherigen `current`-Version nicht blockiert.
+- #202 – `scripts/backend_update.sh` nutzt `git archive` direkt nach `releases/<sha>` (ohne `.git`, `.venv`-Shebangs bleiben gültig), ruft nach dem Umschalten bei vorhandener Datenbank einmal `backend publish` auf (Export + R2 + Spiegel + Sicherung) und behält die drei jüngsten Releases.
+- #202 – Die Stale-Data-Prüfung prüft ab 09:00 Europe/Berlin, ob der Vortag an `GER` oder `NYQ` ein Handelstag war und seit 23:15 Uhr ein `daily`-Lauf (`ok` oder `partial`) vorliegt; Telegram-Warnungen (`run_failed`, `update_failed`, `stale_data`) werden je Art und Berliner Tag über `alerts` dedupliziert.
+- #202 – `tests/conftest.py` entfernt `TELEGRAM_BOT_TOKEN` und `TELEGRAM_CHAT_ID` aus der Testumgebung, damit auf dem Pi gesetzte Host-Variablen keine Tests gegen `pytest-socket` fehlschlagen lassen.
+- #212 – `verify` prüft die 30-Stunden-Frist streng gegen `now` ohne Demo-Ausnahme; `export_demo` nutzt weiterhin den festen `DEMO_TIMESTAMP`, sodass der Demo-Test gegen `DEMO_TIMESTAMP + 1h` prüft und ein zweiter Test einen aktuellen Snapshot gegen die echte Uhrzeit.
+- #212 – PR #287 wurde als `7aaeea4` in `agents/pi-backend` gemergt und Issue #212 geschlossen; Review-Fix (`09e5639`) fängt `EOFError` und `zlib.error` beim Lesen beschädigter Kerndateien in `verify.py` ab (`3163 passed`, Ruff grün).
+- #201 – PR #284 wurde als `11da04e` in `agents/pi-backend` gemergt und Issue #201 geschlossen.
+- #202 – PR #286 wurde als `641970d` in `agents/pi-backend` gemergt und Issue #202 geschlossen.
+- #203 – Das Banner zählt für die Alterswarnung 24 Stunden auf Berliner Kalendertagen mit Handel an Xetra oder NYSE und zeigt den jüngsten verwendbaren Datenstand in UTC.
+- #203 – PR #288 wurde als `5dbb164` gemergt. Für `5e9bf77` bestanden `uv run --locked pytest` mit 3.197 Tests und 997 Warnungen sowie `uv run --locked ruff check .`. Die CI-Trigger für `agents/pi-backend` sind in #273 erfasst.
+- #203 – Banner und Ansichten verwenden pro Render denselben Snapshot. Ein fehlendes Live-Objekt wird erneut gelesen. Bewertung und Rendite für „Seit Kauf“ stammen aus demselben Tagesstand.
+- #203 – Folgeissues erfassen den Status fehlgeschlagener Veröffentlichungen (#289), das Referenzdatum von Live-Renditen (#290) und die Zuordnung von Live-Dateien zum Tagesstand (#291).
+- #204 – Die App liest die Unternehmensliste aus der Kerndatei und hält Analysedateien nach ihrem Inhaltsnamen im Sitzungscache. Ohne Vergleichsauswahl zeichnet sie das gespeicherte Thema.
+- #204 – Snapshot-Schema 2 enthält den Szenariostand für lokale DCF-Entwürfe. Gespeicherte Bewertungsergebnisse aus Schema 1 bleiben lesbar.
+- #204 – PR #292 wurde als `5cc584d` in `agents/pi-backend` gemergt (Review-Fixes in `29839f8`) und Issue #204 geschlossen; Bewertungszeitpunkt und Entwurfsbasis stammen aus dem gespeicherten Bewertungslauf, gespeicherte Szenarien öffnen ohne erneute Entwurfsvalidierung, und der Snapshot-Leser importiert die geteilten Ergebnistypen ohne Backend-Worker. Laut Review-Kommentar bestanden für `29839f8` `uv run --locked pytest` (3.211 Tests) und `uv run --locked ruff check .`.
+- #205 – `request_client.py` bleibt getrennt vom schreibgeschützten `SnapshotSource` und ohne Streamlit-Import; die App baut `RequestClient` nur im Produktivmodus nach `require_owner` bei einer `r2`-Quelle, während der lokale Modus ohne R2 direkt den lokalen Snapshot neu lädt und der Demo-Modus beide Schaltflächen mit Hinweis deaktiviert.
+- #205 – Beim Speichern im DCF-Editor schreibt die App zuerst `inputs/assumptions/<Identität>/<ISO-Zeit>.json` mit `base_revision` und UUID4-`id` und danach den gekoppelten `valuation`-Auftrag mit derselben `id`, damit `backend/requests.py` Konflikte und Statusdateien eindeutig zuordnet.
+- #206 – `start_view.py` entfernt alle Yahoo-, Kalender-, Index-Abrufe und Streamlit-Caches und zeigt ohne injizierte Snapshot-Loader (z. B. auf der anonymen Startseite vor dem Login) nur den neutralen Nicht-verfügbar-Hinweis; `ui.render_watchlist` ruft die Snapshot-Factory direkt ohne `session_loader` oder Sheet-Fehlerbehandlung auf.
+- #206 – PR #294 wurde als `149f10d` in `agents/pi-backend` gemergt (Review-Fixes in `54aad48`) und Issue #206 geschlossen; veraltete Cache-Hinweise in `start_view.py` und `ui.py` wurden entfernt und `test_index_view_without_index_loader_shows_notice_without_fetching` blockiert explizit alle Alt-Abrufe. Für `54aad48` bestanden `uv run --locked ruff check .` und `uv run --locked pytest -q` (3.244 Tests, Netto-Testanzahl `+2`).

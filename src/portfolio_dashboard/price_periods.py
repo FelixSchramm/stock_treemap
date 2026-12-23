@@ -308,11 +308,16 @@ def _live_quote(history, quote, sessions, local):
     return observed.date(), quote.valuation.price, None
 
 
+def price_change_percent(current: Decimal, reference: Decimal) -> Decimal:
+    """Return the percentage change against a nonzero reference close."""
+    return (current - reference) / reference * 100
+
+
 def _period(period, unit, running, current_date, current, closes, sessions):
     def result(reason=None, *, reference_date=None, reference=None, target=None):
         percent = None
         if reason is None:
-            percent = (current - reference) / reference * 100
+            percent = price_change_percent(current, reference)
         return PeriodReturn(
             period,
             percent,

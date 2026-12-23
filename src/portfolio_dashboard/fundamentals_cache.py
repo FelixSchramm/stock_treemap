@@ -16,6 +16,8 @@ Retrieval times are the evidence for the *age of the last retrieval*; they say
 nothing about how old the business reports are (``issues_at`` judges that).
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import math
@@ -25,15 +27,18 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from numbers import Integral, Real
-from typing import Protocol
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
-from portfolio_dashboard.edgar import EdgarFetch
 from portfolio_dashboard.fundamentals_normalization import (
     INFO_KEYS,
     ProviderStatements,
     StatementTable,
 )
 from portfolio_dashboard.private_store import PrivateDatabase, PrivateStorageError
+
+if TYPE_CHECKING:
+    from portfolio_dashboard.edgar import EdgarFetch
 
 CODEC_VERSION = 1
 CODE_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -380,6 +385,8 @@ def _decode_edgar(payload: str) -> StoredEdgarFetch:
         )
         if type(data["codec"]) is not int or data["codec"] != CODEC_VERSION:
             raise ValueError("unsupported codec")
+        from portfolio_dashboard.edgar import EdgarFetch
+
         fetch = EdgarFetch(
             _moment(data["retrieved_at"]), data["cik"], data["facts"], data["status"]
         )
@@ -396,6 +403,11 @@ class PrivateFundamentalsStore:
 
     def __init__(self, database: PrivateDatabase):
         self._database = database
+
+    @classmethod
+    def for_backend(cls, directory: str | Path) -> "PrivateFundamentalsStore":
+        """Use the backend process's explicitly configured private directory."""
+        return cls(PrivateDatabase.for_backend(directory))
 
     def require_access(self) -> None:
         """Owner (production) or loopback (local); demo and others are refused."""

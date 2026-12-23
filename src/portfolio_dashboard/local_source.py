@@ -29,11 +29,6 @@ from portfolio_dashboard.price_periods import SessionCalendar, session_calendar
 from portfolio_dashboard.quote_cache import QuoteCache
 from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
 from portfolio_dashboard.sheet_parser import NumberLocale
-from portfolio_dashboard.sheets_adapter import JournalSheetsReader
-from portfolio_dashboard.sheets_session import (
-    build_readonly_session,
-    build_readonly_session_from_info,
-)
 
 # Owner decision: the Sheet uses German number formatting.
 SHEET_NUMBER_LOCALE = NumberLocale.GERMAN
@@ -223,9 +218,13 @@ def _library_sessions(factory: type, first: date, last: date) -> tuple[frozenset
 DEPOT_VENUES = {venue: "EUR" for venue in VENUE_HOURS}
 
 
-def build_local_coordinator(config: AppConfig) -> PortfolioRefreshCoordinator:
-    """Local mode: read-only key from the configured credentials file."""
-    return _coordinator(config, build_readonly_session(config.source.credentials_file))
+def build_local_coordinator(config: AppConfig, session=None) -> PortfolioRefreshCoordinator:
+    """Local mode: reuse a read-only session or load the configured key file."""
+    if session is None:
+        from portfolio_dashboard.sheets_session import build_readonly_session
+
+        session = build_readonly_session(config.source.credentials_file)
+    return _coordinator(config, session)
 
 
 def build_production_coordinator(
@@ -236,11 +235,15 @@ def build_production_coordinator(
     Listings come from the Sheet tab Instrumente (ADR 0012); ``[[listing]]``
     secrets are no longer read.
     """
+    from portfolio_dashboard.sheets_session import build_readonly_session_from_info
+
     return _coordinator(config, build_readonly_session_from_info(service_account))
 
 
 def _coordinator(config: AppConfig, session) -> PortfolioRefreshCoordinator:
     """Holdings, cost basis and verified listings from one journal read."""
+    from portfolio_dashboard.sheets_adapter import JournalSheetsReader
+
     reader = JournalSheetsReader(config.source, session, DEPOT_VENUES)
     state: dict[str, tuple[VerifiedListing, ...]] = {"listings": ()}
 

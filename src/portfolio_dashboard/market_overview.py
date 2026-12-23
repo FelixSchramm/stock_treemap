@@ -17,7 +17,6 @@ from zoneinfo import ZoneInfo
 
 from exchange_calendars.exchange_calendar_xlon import XLONExchangeCalendar
 
-from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
 from portfolio_dashboard.local_source import _library_sessions, venue_calendars
 from portfolio_dashboard.market_data import YFinanceProvider, _ticker
@@ -101,6 +100,7 @@ GROUPS = {
     "Branchen USA": US_SECTORS,
     "Branchen Europa": EUROPE_SECTORS,
 }
+ASSETS_GROUP = "Devisen & Rohstoffe"
 # Currencies, commodities and crypto trade around the clock: change to the prior daily bar.
 ASSETS = (
     MarketSymbol("EUR/USD", "EURUSD=X", "Devisen", "CCY", "USD", "Europe/London", None),
@@ -130,6 +130,7 @@ class MarketQuote:
     closes: tuple[tuple[date, Decimal], ...] = ()  # daily closes of the last year
     # period label -> date of the close the percent compares with, None = NA
     starts: dict[str, date | None] = field(default_factory=dict)
+    reasons: dict[str, str] = field(default_factory=dict)
 
     def percent(self, period: str) -> Decimal | None:
         return self.percents.get(period)
@@ -240,6 +241,7 @@ def _fetch(item, now, calendars, ticker_factory) -> MarketQuote:
             today.market_open,
             _last_year(closes, starts),
             starts,
+            {label: result.reason for label, result in periods.items() if result.reason},
         )
     except Exception:
         return empty
@@ -253,9 +255,22 @@ def load_quotes(
     calendars: dict[str, SessionCalendar] | None = None,
 ) -> tuple[MarketQuote, ...]:
     """One bounded request batch; a failing symbol becomes NA, never an error."""
+    from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
+
     calendars = calendars if calendars is not None else market_calendars(now.date())
     with _quiet_provider_logs(), ThreadPoolExecutor(max_workers=8) as pool:
         return tuple(pool.map(lambda item: _fetch(item, now, calendars, ticker_factory), symbols))
+
+
+def period_curve(quote: MarketQuote, period: str) -> tuple[tuple[date, Decimal], ...]:
+    """Return dated closes from the period reference to the displayed quote."""
+    start = quote.start(period)
+    if start is None or quote.price is None or quote.current_date is None:
+        return ()
+    return (
+        *((day, close) for day, close in quote.closes if start <= day < quote.current_date),
+        (quote.current_date, quote.price),
+    )
 
 
 def market_clock(now: datetime, calendars: dict[str, SessionCalendar]) -> tuple[VenueClock, ...]:

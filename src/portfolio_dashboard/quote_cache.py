@@ -370,6 +370,14 @@ class QuoteCache:
             outdated=outdated,
         )
 
+    def price_histories(self) -> dict[Instrument, PriceHistory]:
+        """Return the successful histories already loaded by this coordinator."""
+        return {
+            key[1]: entry.success
+            for key, entry in self._entries.items()
+            if key[0] == "history" and entry.success is not None
+        }
+
     def holdings(
         self, load: Callable[[], PortfolioSnapshot], *, refresh: bool = False
     ) -> PortfolioSnapshot:

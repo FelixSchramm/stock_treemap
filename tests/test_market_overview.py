@@ -175,6 +175,7 @@ def test_empty_newest_bar_is_filled_only_from_the_same_sessions_quote(stamp, exp
     assert quote.price == expected
     if expected is None:  # the session's close stays missing: NA, not the previous close
         assert quote.percent("Heute") is None and quote.current_date == date(2026, 10, 28)
+        assert quote.reasons["Heute"] == "missing_current_close"
     else:
         assert quote.percent("Jahr") is not None and date(2026, 9, 1) not in dict(quote.closes)
 

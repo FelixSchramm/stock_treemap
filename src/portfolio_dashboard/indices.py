@@ -14,7 +14,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
-from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
 from portfolio_dashboard.local_source import venue_calendars
 from portfolio_dashboard.market_data import YFinanceProvider, drop_broken_yahoo_cookie
 from portfolio_dashboard.sheet_parser import NumberLocale
@@ -75,6 +74,54 @@ class IndexBundle:
         if self.cap_currency is None:
             return None
         return sum((r.market_cap for r in self.rows if r.market_cap is not None), Decimal(0))
+
+
+@dataclass(frozen=True)
+class IndexMove:
+    """The member name and return shown for an index extreme."""
+
+    name: str
+    percent: Decimal
+
+
+@dataclass(frozen=True)
+class IndexPeriodKpis:
+    """Constituent coverage and extremes for one period."""
+
+    quoted: int
+    winner: IndexMove | None
+    loser: IndexMove | None
+
+
+@dataclass(frozen=True)
+class IndexTile:
+    """A treemap input referencing a member by position in the bundle."""
+
+    row: int
+    size: Decimal
+    share: Decimal | None
+
+
+def index_period_kpis(bundle: IndexBundle, period: str) -> IndexPeriodKpis:
+    """Count quoted members and select the largest gain and loss, if any."""
+    moves = [IndexMove(row.constituent.name, percent) for row in bundle.rows
+             if (percent := row.percent(period)) is not None]
+    return IndexPeriodKpis(
+        len(moves),
+        max((move for move in moves if move.percent > 0), key=lambda move: move.percent, default=None),
+        min((move for move in moves if move.percent < 0), key=lambda move: move.percent, default=None),
+    )
+
+
+def index_tiles(bundle: IndexBundle) -> tuple[IndexTile, ...]:
+    """Size by comparable market caps, or assign equal sizes without them."""
+    total = bundle.total_cap
+    if total is None:
+        return tuple(IndexTile(i, Decimal(1), None) for i in range(len(bundle.rows)))
+    return tuple(
+        IndexTile(i, row.market_cap, row.market_cap / total * 100)
+        for i, row in enumerate(bundle.rows) if row.market_cap is not None
+    )
 
 
 def _positive(value) -> Decimal | None:
@@ -193,6 +240,8 @@ class IndicesLoader:
             if previous is not None:
                 return replace(previous, warning="Aktualisierung fehlgeschlagen · letzter geladener Stand bleibt sichtbar.")
             return IndexBundle(name, (), now, available=False, warning=str(exc))
+        from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
+
         calendars = venue_calendars(now.date())
         # Yahoo may log private symbols/URLs. Keep its logging disabled throughout
         # this bounded batch; workers do not mutate Streamlit state or log flags.

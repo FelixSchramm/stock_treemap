@@ -63,4 +63,4 @@ class FixedIndexReader:
         """:param name: Index name from ``list_indices``.
         :return: Members of that index.
         """
-        return members()[name]
+        return members()[name][:TOP_N]

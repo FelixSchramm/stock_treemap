@@ -19,43 +19,20 @@ Unter **Ansicht** beispielsweise **Technik** auswählen. Standardmäßig läuft 
 Dashboard vollständig offline mit deutlich markierten synthetischen Beispielen.
 Bekannte Symbole im Demo-Modus stehen **nicht** für echte Marktdaten.
 
-Im bereits eingerichteten lokalen bzw. produktiven Modus bleibt der bestehende
-Loopback-/Besitzerschutz des App-Einstiegs aktiv. Beim ersten Öffnen einer der drei Ansichten
-werden die Unternehmensliste und die Analysedaten automatisch geladen:
+Im lokalen und produktiven Modus gilt der Loopback- bzw. Besitzerschutz.
+Die Unternehmensauswahl stammt aus der Kerndatei des veröffentlichten Snapshots.
+Sie enthält die vom Pi registrierten Unternehmen aus Standardauswahl, Depot und Watchlist.
+Microsoft (MSFT) ist in der Demo die Startauswahl, Oracle (ORCL), Alibaba (9988.HK)
+und SAP (SAP.DE) sind als Vergleiche vorausgewählt.
 
-1. **Microsoft (MSFT)** ist die Startauswahl, **Oracle (ORCL)**,
-   **Alibaba (9988.HK)** und **SAP (SAP.DE)** sind die drei Vergleiche.
-   Diese vier öffentlichen Standardwerte sind unabhängig vom privaten Sheet verfügbar.
-2. Die vorhandenen Sheet-Quellen von **Depot** und **Watchlist** ergänzen die
-   Auswahl automatisch beim ersten Öffnen in der Sitzung. Es werden keine
-   Marktkurse für das gesamte Depot geladen.
-3. Unter **Unternehmen** und **Vergleichsunternehmen** lässt sich die Auswahl
-   ändern. Eine neue Auswahl lädt ihre Analysedaten, Benchmark- und FX-Reihen
-   automatisch. Bis zu drei weitere Aktien können verglichen werden.
-4. Der vorhandene **Aktualisieren**-Button oben liest die Sheet-Liste und die
-   aktuelle Analyse erneut. Separate Sheet- und Analysedaten-Ladebuttons entfallen.
-
-Hover, Filter, Themenwechsel und bereits geladene Auswahlen verwenden den
-Sitzungscache. **Aktualisieren** wiederholt fehlgeschlagene Sheet- und Yahoo-Abrufe.
-Für SEC-Meldungen gilt der unten beschriebene Tagescache.
-
-Die vier Standardwerte haben explizite Yahoo-Listings. Für zusätzliche Unternehmen
-werden vorhandene Zuordnungen aus der Listing-Konfiguration oder den unterstützten
-Mapping-Spalten im Sheet verwendet. Anzeigenamen und freie Ticker werden
-nicht automatisch als Mapping interpretiert. ETFs und fehlende Zuordnungen bleiben
-mit **n. v.** und einer Erklärung sichtbar. Identische Listings aus Standardauswahl,
-Depot und Watchlist werden zusammengeführt; verschiedene Handelsplätze bleiben getrennt.
-Yahoo-Metadaten müssen Symbol, Aktienart, Handelsplatz und Währung bestätigen.
-Das Sheet wird nicht verändert. Bestände, Gewichte und Einstandswerte werden
-nicht für die Unternehmensanalyse übernommen.
-
-Snapshots liegen pro Auswahl ausschließlich in der Streamlit-Sitzung, maximal
-acht gleichzeitig. Beim Unternehmenswechsel erscheint kein fremder Datenstand.
-Nach einer Stunde wird das Alter markiert; Aktualisierung erfolgt ausdrücklich.
-Bei fehlgeschlagenem Abruf bleibt nur ein vorhandener Stand derselben Auswahl mit
-ursprünglichem Zeitstempel erhalten. Scheitert das Lesen einer Sheet-Quelle,
-bleibt deren zuvor geladene Liste erhalten und wird entsprechend gekennzeichnet.
-Einzelne fehlende Yahoo-Ressourcen sperren nur die betroffenen Analysen.
+Die App lädt die Analysedatei beim ersten Aufruf eines Unternehmens. Für Vergleichsthemen
+lädt sie auch die Dateien der gewählten Vergleichswerte. Sie hält die Dateien nach ihrem
+Inhaltsnamen in einem begrenzten Cache. Änderungen an Währung, Renditebasis und Zeitraum
+verwenden die gespeicherten Varianten oder schneiden gespeicherte Zeitreihen zu.
+Ohne Vergleichsauswahl zeichnet die App die gespeicherte Variante des Hauptunternehmens.
+Der Titel „Analysedaten noch nicht berechnet“ erscheint bei einer fehlenden oder leeren
+Datei zusammen mit dem Zeitpunkt des letzten Laufs. **Aktualisieren** liest den
+veröffentlichten Stand erneut.
 
 Am Seitenende stehen drei getrennte aufklappbare Bereiche: **Glossar – Kennzahlen**,
 **Glossar – Diagramme** und **Glossar – Datenquellen**. Sie bleiben auch bei
@@ -68,7 +45,7 @@ Die Seite ist wie die Startseite **Märkte im Überblick** aufgebaut und zeigt
 mehrere Grafiken gleichzeitig:
 
 1. **Kopf:** Unternehmensname als Überschrift, rechts daneben **Unternehmen** und
-   **Vergleichswerte (max. 3)**. Abrufstand und Listenstände stehen in einer Zeile darunter.
+   **Vergleichswerte (max. 3)**. Symbol und Handelswährung stehen darunter. Der Datenstand steht im Banner.
 2. **Kennzahlen:** sechs Kacheln mit Kurs (1 Jahr, Sparkline), Abstand zum
    52-Wochen-Hoch, KGV, FCF-Marge, ROIC und Dividendenrendite. KGV, FCF-Marge, ROIC
    und Dividendenrendite werden über dieselbe Themenberechnung wie die Charts
@@ -285,7 +262,10 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
 - TTM erfordert vier aufeinanderfolgende Quartale. FCF wird gegen CFO minus
   absoluten Cash-Capex geprüft. Fehlende Felder werden nicht als null interpretiert.
 - Drawdown-Linie nutzt die geladene Vorgeschichte, die Risikoübersicht unterscheidet
-  Zeitraum-Drawdown und Abstand zum Zehnjahreshoch.
+  Zeitraum-Drawdown und Abstand zum Zehnjahreshoch. Jede Zeile der Risikoübersicht
+  nutzt das eigene Kursfenster bis zum letzten verfügbaren Handelstag des Unternehmens.
+  Bei einem späteren Börsenstart beginnt nur die betroffene Zeile später. Fehlt
+  dieser Zeile ein zweiter Kurs im Fenster, bleiben ihre Werte mit Grund offen.
 - KGV verwendet bekannte Quartals-EPS erst ab dem Folgetag; fehlende Quartale
   unterbrechen die TTM-Basis. Median ist ausdrücklich kein fairer Wert. KGV und
   Earnings-Reaktionen sind nur für die geprüften US-Handelsplätze angebunden.
@@ -308,6 +288,230 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
   Marktvergleiche mit SPY/QQQ bzw. S&P 500/Nasdaq-100 sind ausdrücklich US-Referenzen.
 - Analysten-, Eigentümer- und Optionsdaten sind Snapshots. Meldedatum und
   Abrufdatum sind unterschiedliche Größen; Optionsquotes werden auf Qualität gefiltert.
+
+## Theme-Daten
+
+Ein Thema wird als `ThemeData` gespeichert (`exploration/theme_data.py`). Es enthält
+nur Daten und Zeichenhinweise, die an keine Diagramm-Bibliothek gebunden sind. Der Pi
+rechnet ein Thema einmal (`charts.compute_theme`) und speichert es mit `to_json()`.
+Die App liest es mit `ThemeData.from_json()` und zeichnet es mit `render_theme`
+(Plotly, Farben aus `design.py`). Die geplante Web-App (#208) zeichnet dieselben
+Daten mit SVG. `render_theme` unterscheidet nur Panel- und Overlay-Arten, nie die
+Themennummer. Es importiert keine Rechenmodule (`calculations`, `technicals`, `dcf`,
+`exploration/data`); ein statischer Test prüft beides. Braucht ein Thema mehr, bekommt
+es eine neue Art, die hier dokumentiert wird.
+
+`build(...)` zeichnet alle Themen über `render_theme`. Für die Vergleichsthemen
+5, 6, 7, 8 und 13 bereitet `comparison_data` pro Unternehmen und Variante
+(EUR/USD × Kurs-/Gesamtrendite) ein `ComparisonData` vor. Das Format speichert
+konvertierte Tageskurse, Drawdowns seit dem Hoch der geladenen Historie, die
+letzten zwölf vollständigen Monatsrenditen sowie Risikozeilen und Marktvergleiche
+für 6, 12, 36 und 60 Monate. Der typisierte Codec speichert die Reihen mit
+ISO-Daten und expliziten Lücken. Jeder Marktvergleich steckt als `ThemeData`-JSON
+in der Variante. Die Vergleichskarten teilen die vorbereiteten Varianten
+innerhalb eines Seitenaufbaus.
+
+`render_comparison` bringt gespeicherte Varianten ohne Streamlit in `ThemeData`-Form.
+Thema 5 setzt die Kurse an den gemeinsamen Handelstagen auf Start = 100. Thema 7
+zeigt die gespeicherten Drawdowns auf den nativen Handelstagen innerhalb der
+gemeinsamen Fenstergrenzen. Die Themen 6 und 8 stellen die vorbereiteten Zeilen
+untereinander. Bei unterschiedlichen Abrufmonaten zeigt Thema 6 die zwölf
+Monate bis zum jüngsten gespeicherten Monatsende. Für Thema 13 steht das
+Hauptunternehmen an erster Stelle der Auswahl. Seine beiden US-Benchmarks
+müssen an dessen Start- und Endhandelstag vorliegen. Kurstage mit mehreren
+Werten machen den Marktvergleich ungültig.
+
+Außerhalb der Vergleichsthemen reicht `build(...)` das Ergebnis von
+`compute_theme` direkt an den Renderer weiter. Die Technik-Indikatoren nutzen
+die reinen Funktionen in `exploration/calculations.py` und `technicals.py`.
+
+Die Signalkarte hat ein eigenes Format `SignalCardData`. `compute_signal_card`
+bereitet die Anzeigetexte in Handelswährung zum Stichtag `retrieved_at` vor.
+`to_json()` und `from_json()` verwenden den typisierten Speicher-Codec.
+Jedes Feld in `fields` enthält `label`, `value`, den Handbuchanker `anchor`
+sowie optional `detail` und den Grundcode `reason`. Fehlen die Kursdaten für
+die gesamte Karte, ist `fields` leer und `reason` enthält den deutschen Warntext.
+`render_signal_card` zeichnet die geordneten Felder und die Handbuchlinks oder
+zeigt den Warntext. Ein Test prüft die Anzeige nach der JSON-Rundreise.
+
+**Felder.** `ThemeData` hat `number`, `title`, `status` (`ok` oder `unavailable`),
+`reason` (deutscher Grund bei `unavailable`), `note`, `takeaway`, `panels` und
+`source` (Quellenangabe). Ein
+Panel hat `kind`, `title`, `unit`, `x_type` (`date`, `category` oder `number`),
+`x_name`, `series`, `overlays`, die optionalen Zeichenhinweise `x_title`,
+`y_title`, `y2_title`, `height`, `heatmap`, `steps`, `label_type` sowie die
+Tabellenfelder `labels`, `columns`, `column_types` und `rows`. Eine Reihe hat
+`name`, `x`, `y`, `axis` (`y` oder `y2`), `pane` (0 = Hauptbereich, 1 = unterer
+Bereich, etwa für Volumen) und optional `color`, `kind` (`line`, `bar`, `open`,
+`high`, `low`, `close` für gemischte Panels wie Thema 4 und 23) und `text`
+(Hover-Text je Punkt).
+
+**JSON.** Datumswerte stehen als ISO-Text (`2026-10-30`, mit Uhrzeit nur wenn nötig),
+Zahlen als JSON-Zahlen und Lücken als `null`. Exakte Werte (`Decimal`) stehen als Text,
+in Tabellen mit dem Spaltentyp `decimal`. Die SEC-Tabelle speichert das Einreichungsdatum
+als `calendar_date`, die Kritisch-Markierung als `boolean` und Dokument-URLs als `link`.
+Andere Texte in einer Reihe machen das Thema `unavailable`. NaN und Unendlich werden nie
+geschrieben.
+
+**Farben** sind CI-Namen, nie Hex-Werte: `categorical:<i>` (Platz in der Palette),
+`up`, `down`, `neutral`, `secondary` und `axis`. Ohne `color` gilt `categorical:<Position der
+Reihe im Panel>`. Farbskalen heißen ebenfalls nach ihrem CI-Namen (derzeit
+`diverging_returns`). Die Hex-Werte ordnen nur `design.token_color` und
+`design.color_scale` zu.
+
+**Details.** Bei einem Diagramm bilden die Reihen auch die Detailtabelle: eine Spalte
+je Reihe, Zeilen nach `x`, Indexname `x_name`. Hat ein Diagramm eigene Tabellenfelder,
+zeigen die Details stattdessen diese Zeilen.
+
+### Panel-Arten
+
+Die Beispiele sind gekürzt; Felder mit Standardwert fehlen.
+
+`line` – Linien, eine je Reihe (Thema 1):
+
+```json
+{"kind": "line", "title": "Demo-Unternehmen · unbereinigter Schlusskurs", "unit": "EUR",
+ "x_type": "date",
+ "series": [{"name": "MSFT", "x": ["2026-10-29", "2026-10-30"], "y": [166.36, 166.56],
+             "color": "categorical:1"}]}
+```
+
+`bar` – gruppierte Balken (Thema 3):
+
+```json
+{"kind": "bar", "title": "Einzelperioden", "unit": "Mrd. USD", "x_type": "date",
+ "series": [{"name": "Operativer CF", "x": ["2026-03-31", "2026-06-30"], "y": [24.03, 24.75]},
+            {"name": "Free Cashflow", "x": ["2026-03-31", "2026-06-30"], "y": [16.02, 16.5]}]}
+```
+
+`stack` – gestapelte Balken (Thema 15):
+
+```json
+{"kind": "stack", "title": "Empfehlungsanteile", "unit": "%", "x_type": "category",
+ "x_name": "period",
+ "series": [{"name": "strongBuy", "x": ["-1m", "0m"], "y": [29.03, 31.25]},
+            {"name": "buy", "x": ["-1m", "0m"], "y": [45.16, 50.0]}]}
+```
+
+`scatter` – einzelne Punkte mit Hover je Punkt (Themen 11, 15, 19); optionale
+`text`-Listen liefern die Hover-Texte, `x_title`/`y_title` benennen die Achsen und
+`label_type` erhält bei numerischer x-Achse einen Datumsindex der Detailtabelle:
+
+```json
+{"kind": "scatter", "title": "Aktuelle Kursziele und Kurs", "unit": "USD",
+ "x_type": "category",
+ "series": [{"name": "USD", "x": ["high", "current"], "y": [236.05, 181.58]}]}
+```
+
+`candle` – OHLC-Kerzen (`kind`: `open`, `high`, `low`, `close`) mit optionalen
+Linien auf `pane` 0 und Volumenbalken auf `pane` 1 (Thema 4):
+
+```json
+{"kind": "candle", "title": "Letzte 60 Handelstage", "x_type": "date",
+ "y_title": "USD", "y2_title": "Mio. Aktien", "height": 550,
+ "series": [{"name": "OHLC USD", "x": ["2026-10-30"], "y": [180.0], "kind": "open"},
+            {"name": "Volumen (Mio.)", "x": ["2026-10-30"], "y": [12.3], "pane": 1,
+             "color": "axis", "kind": "bar"}]}
+```
+
+`heatmap` – Matrix mit `x`/`y`-Beschriftungen, `z`-Werten, Zelltexten,
+Wertebereich (`zmin`, `zmax`), Mittelpunkt (`zmid`) und Farbskala als Token-Name
+(Themen 6 und 27):
+
+```json
+{"kind": "heatmap", "title": "Letzte zwölf vollständige Monate", "height": 390,
+ "heatmap": {"x": ["10/2025"], "y": ["MSFT"], "z": [[1.5]], "text": [["+1.5%"]],
+             "zmin": -10, "zmax": 10, "zmid": 0, "colorscale": "diverging_returns",
+             "colorbar_title": "Rendite %", "colorbar_suffix": "%"}}
+```
+
+`waterfall` – geordnete Schritte mit Beschriftung, Wert und `measure`
+(`absolute`, `relative` oder `total`, Thema 29):
+
+```json
+{"kind": "waterfall", "title": "Geschäftsjahr bis 30.06.2026", "y_title": "Mrd. USD",
+ "height": 390,
+ "steps": [{"label": "Operativer CF", "value": 99.0, "measure": "absolute", "text": "99.00"},
+           {"label": "Cash-Capex", "value": -33.0, "measure": "relative", "text": "-33.00"},
+           {"label": "Free Cashflow", "value": 66.0, "measure": "total", "text": "66.00"}]}
+```
+
+`hbar` – waagerechte Balken mit gemeinsamem Preismaßstab für Schlusskurs und
+Volumenprofil (Thema 38). Die Rollen in `hbar` verweisen auf die Spalten der
+Detailtabelle. Ihre Unter- und Obergrenzen bestimmen Mitte und Breite je Stufe.
+`colors` enthält die bereits zugeordneten Farben für POC, Value Area und übrige
+Stufen. Linien markieren POC und Schlusskurs, eine Zone markiert die Value Area.
+
+```json
+{"kind": "hbar", "title": "Aktien je Preisstufe", "unit": "Aktien",
+ "x_type": "date", "label_type": "number", "x_title": "Aktien", "y_title": "USD",
+ "series": [{"name": "Schlusskurs", "x": ["2026-10-30"], "y": [158.2]}],
+ "hbar": {"name": "Volumenprofil", "value_column": "Volumen",
+          "lower_column": "Untergrenze", "upper_column": "Obergrenze", "colors": ["categorical:6"]},
+ "labels": [1], "columns": ["Untergrenze", "Obergrenze", "Volumen"],
+ "column_types": ["number", "number", "number"], "rows": [[158.0, 159.0, 1234]]}
+```
+
+`table` – Tabelle ohne Diagramm (Themen 15 und 39); `labels` sind die Zeilenbeschriftungen:
+
+```json
+{"kind": "table", "title": "Anzahl der Empfehlungen", "x_type": "category",
+ "x_name": "period", "labels": ["-2m", "-1m", "0m"],
+ "columns": ["strongBuy", "buy"], "column_types": ["number", "number"],
+ "rows": [[8, 15], [9, 14], [10, 16]]}
+```
+
+### Overlays
+
+`hline` – waagerechte Linie mit optionaler Beschriftung (Thema 12):
+
+```json
+{"kind": "hline", "value": 12.75, "label": "Historischer Median"}
+```
+
+`zone` – waagerechter Bereich, optional mit Farbe, etwa für eine Unterstützungszone:
+
+```json
+{"kind": "zone", "low": 160.5, "high": 163.0, "label": "Stärke 3", "color": "up"}
+```
+
+`band` – Bereich zwischen zwei Reihen desselben Panels, benannt nach `lower` und
+`upper`. Die Füllung hat die Farbe der oberen Reihe. Mit `fill: false` zeigen die
+Bollinger-Bänder wie bisher nur ihre zwei Grenzlinien (Thema 34):
+
+```json
+{"kind": "band", "lower": "Unteres Band", "upper": "Oberes Band", "fill": false}
+```
+
+`marker` – einzelner markierter Punkt. Punkte mit gleicher Beschriftung und Farbe
+bilden einen Legendeneintrag. Namenlose Marker mit `text` bleiben einzelne
+Hover-Punkte ohne Legendeneintrag (Thema 2). `up` und `down` zeichnen ein Dreieck
+nach oben bzw. unten, alle anderen eine Raute:
+
+```json
+{"kind": "marker", "x": "2026-09-14", "y": 158.2, "label": "Golden Cross", "color": "up"}
+```
+
+### Steuerung und Zeitraum
+
+`THEME_CONTROLS` nennt je Thema, ob es von der Währung (`currency`), der Renditebasis
+(`total`) und dem Zeitraum (`window`) abhängt. `slice` heißt, dass der Zeitraum nur
+gespeicherte Reihen zuschneidet. `values` heißt, dass er Werte oder Texte ändert.
+`comparison` kennzeichnet die Vergleichsthemen 5, 6, 7, 8 und 13 (#209). Thema 2
+steht bis zur Umstellung seiner Tabelle „Ereignisse“ auf einen Datumsindex auf
+`values`.
+
+`slice_window(theme, months)` schneidet Reihen, Marker und datierte Tabellenzeilen
+auf die letzten `months` Monate. Das Fenster endet am jüngsten Datum der Reihen und
+datierten Zeilenbeschriftungen. Liefern nur Marker ein Datum, endet das Fenster am
+jüngsten Marker. Ein gespeichertes Ergebnis für 60 Monate
+genügt so auch für 6, 12 und 36 Monate.
+
+`tests/theme_figures.json` hält fest, was `build(...)` vor der Umstellung gezeichnet
+hat: Spuren, Achsentitel, Linien, Tabellen und Hinweis für drei Demo-Unternehmen. Vor
+dem Umstellen eines weiteren Themas wird es in `tests/theme_figures.py` unter
+`CONVERTED` ergänzt. Danach läuft `uv run --locked python tests/theme_figures.py` auf
+dem noch unveränderten Code. Der Befehl ergänzt nur fehlende Referenzfälle.
 
 ## Prüfung und Grenzen
 

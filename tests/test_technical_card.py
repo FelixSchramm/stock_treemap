@@ -1,14 +1,21 @@
 """Technik signal card: same numbers as ``technical_signals``, "n. v." with reasons (#184)."""
 
+import json
 from dataclasses import replace
 from decimal import Decimal
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from portfolio_dashboard.exploration.demo import demo_bundle
+from portfolio_dashboard.exploration.signal_card_data import CardField, SignalCardData
 from portfolio_dashboard.exploration.summary import bundle_history, high_52w_from_bundle
-from portfolio_dashboard.exploration.technical_card import bundle_signals, card_fields
+from portfolio_dashboard.exploration.technical_card import (
+    bundle_signals,
+    card_fields,
+    compute_signal_card,
+)
 from portfolio_dashboard.technicals import (
     BottomCandidateResult,
     CrossSignal,
@@ -104,6 +111,79 @@ def test_values_equal_technical_signals_for_the_demo_bundle():
     assert signals.daily_sma200 == expected_daily
     assert signals.momentum_12_1 == expected_momentum
     assert signals.bottom_candidate == expected_bottom
+
+
+def test_demo_signal_card_round_trip_keeps_previous_fields():
+    """AC1: values, details and handbook links match the original card after storage."""
+    # Freeze the pre-storage output so a shared formatting change fails this test.
+    expected = SignalCardData((
+        CardField(
+            "Trend", "Aufwärtstrend", "trend",
+            "Regel: Kurs > SMA50 > SMA200 und SMA200 höher als vor 20 Handelstagen",
+        ),
+        CardField("Kurs", "181,58 USD", "trend", "letzter Schlusskurs"),
+        CardField("RSI (14)", "100,00 (überkauft)", "rsi"),
+        CardField("SMA20", "178,95 USD", "trend", "Abstand des Kurses: +1,47 %"),
+        CardField("SMA50", "174,73 USD", "trend", "Abstand des Kurses: +3,92 %"),
+        CardField("SMA200", "162,65 USD", "trend", "Abstand des Kurses: +11,63 %"),
+        CardField("Nächste Unterstützung", "175,05 USD", "unterstuetzungen", "-3,59 % zum Kurs, Stärke 2"),
+        CardField(
+            "Nächster Widerstand", "n. v. – kein Widerstand über dem Kurs", "widerstaende",
+            reason="no_resistance_above",
+        ),
+        CardField("Abstand zum 52-Wochen-Hoch", "0,00 %", "hoch-52w", "Hoch 181,58 USD am 30.10.2026"),
+        CardField("Golden/Death Cross", "keines", "kreuzungen", "SMA50 gegen SMA200, letzte 20 Handelstage"),
+        CardField("SMA200-Status", "Über SMA200", "sma200"),
+        CardField("Momentum 12–1", "+2,85 %", "momentum", "Stichtag 30.10.2026, jüngster Monat ausgeklammert"),
+        CardField(
+            "Boden-Kandidat", "nicht erfüllt (1/3)", "boden-kandidat",
+            "experimentell, keine Anlageempfehlung",
+        ),
+    ))
+    stored = SignalCardData.from_json(compute_signal_card(demo_bundle(), "USD").to_json())
+    assert stored == expected
+
+
+def test_signal_card_preserves_field_reasons_for_short_history_without_calendar():
+    """Store machine-readable reasons alongside the existing short-history texts."""
+    bundle = synthetic_bundle(range(1, 11), exchange=None)
+    stored = SignalCardData.from_json(compute_signal_card(bundle).to_json())
+    fields = {field.label: field for field in stored.fields}
+    for label in ("Trend", "RSI (14)", "SMA20", "SMA50", "SMA200", "Nächste Unterstützung",
+                  "Nächster Widerstand", "Golden/Death Cross"):
+        assert fields[label].reason == "insufficient_history"
+        assert fields[label].value == f"n. v. ({SHORT})"
+    for label in ("Abstand zum 52-Wochen-Hoch", "SMA200-Status", "Momentum 12–1", "Boden-Kandidat"):
+        assert fields[label].reason == "calendar_incomplete"
+        assert fields[label].value == NO_CALENDAR
+    assert fields["Kurs"].reason is None
+
+
+def test_signal_card_uses_explicit_trading_currency_for_session_signals():
+    """The supplied currency recovers session signals when the bundle lacks a unit."""
+    bundle = demo_bundle()
+    expected = compute_signal_card(bundle)
+    symbol = bundle["symbol"]
+    currency = bundle["currencies"].pop(symbol)
+    assert compute_signal_card(bundle, currency) == expected
+    assert symbol not in bundle["currencies"]
+
+
+def test_signal_card_without_close_column_stores_card_warning():
+    """A missing close frame keeps the same warning after loading the card."""
+    bundle = synthetic_bundle([])
+    bundle["prices"]["TST"] = pd.DataFrame()
+    stored = SignalCardData.from_json(compute_signal_card(bundle).to_json())
+    assert stored.fields == ()
+    assert stored.reason == "n. v. – Kursdaten reichen nicht für die Signalkarte."
+
+
+def test_signal_card_json_rejects_malformed_field_values():
+    """The stored card cannot load a non-text value as display text."""
+    raw = json.loads(compute_signal_card(demo_bundle()).to_json())
+    raw["fields"][0]["value"] = 123
+    with pytest.raises(TypeError):
+        SignalCardData.from_json(json.dumps(raw))
 
 
 def test_price_at_its_high_shows_no_resistance_instead_of_a_number():

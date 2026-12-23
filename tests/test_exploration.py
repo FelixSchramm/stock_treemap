@@ -1,22 +1,34 @@
 """Synthetic end-to-end coverage of every chart and the app navigation."""
 
+import ast
+import base64
+import hashlib
+import json
+import re
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import pytest
+import theme_figures
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import handbook_view
-from portfolio_dashboard.design import DOWN, UP
+from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
+from portfolio_dashboard.design import COLORS, DOWN, UP
+from portfolio_dashboard.exploration import comparison
 from portfolio_dashboard.exploration.calculations import (
     decimal_closes,
     implied_target_fcf,
     support_band_bounds,
 )
 from portfolio_dashboard.exploration.charts import (
+    DATA_THEMES,
     FILINGS_AREA,
+    GENERIC_FAILURE,
     SEC_EVENTS_TOPIC,
     SIGNAL_AREA,
     TAB_GROUPS,
@@ -25,13 +37,27 @@ from portfolio_dashboard.exploration.charts import (
     AnalysisUnavailable,
     build,
     cash,
+    compute_theme,
     pe_series,
+)
+from portfolio_dashboard.exploration.comparison import (
+    COMPARISON_WINDOWS,
+    ComparisonData,
+    comparison_data,
+    render_comparison,
 )
 from portfolio_dashboard.exploration.data import prices
 from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.exploration.summary import headline
-from portfolio_dashboard.exploration.technical_card import bundle_signals, card_fields
+from portfolio_dashboard.exploration.theme_data import (
+    CHART_KINDS,
+    OVERLAYS,
+    THEME_CONTROLS,
+    ThemeData,
+    render_theme,
+    slice_window,
+)
 from portfolio_dashboard.exploration.view import (
     COMPANY_KEY,
     COMPARE_KEY,
@@ -41,6 +67,12 @@ from portfolio_dashboard.exploration.view import (
     MONTHS_KEY,
     RETURN_KEY,
     TECHNIK_AREA,
+    _stored_theme,
+)
+from portfolio_dashboard.snapshot_source import (
+    SNAPSHOT_UNAVAILABLE_MESSAGE,
+    SnapshotCoordinator,
+    SnapshotSource,
 )
 from portfolio_dashboard.technicals import rsi, technical_signals
 from portfolio_dashboard.treemap import format_price, format_rsi
@@ -50,6 +82,19 @@ from portfolio_dashboard.ui import AREA_KEY, AREA_RADIO_KEY
 @pytest.fixture
 def bundle():
     return demo_bundle()
+
+
+def _replace_demo_theme(monkeypatch, topic, theme, variant="default"):
+    """Replace one stored theme while keeping the other demo data intact."""
+    read = SnapshotCoordinator.analysis_results
+
+    def patched(self, key):
+        """Return the changed theme only for the main demo company."""
+        results = read(self, key)
+        name = f"theme:{topic}:{variant}"
+        return {**results, name: theme.to_json()} if key == "MSFT" else results
+
+    monkeypatch.setattr(SnapshotCoordinator, "analysis_results", patched)
 
 
 @pytest.mark.parametrize("number", sorted(TITLES))
@@ -73,6 +118,235 @@ def test_comparison_choices_have_identical_rebased_start(bundle, currency, total
     frame = build(5, bundle, currency, total, 36).panels[0].data
     np.testing.assert_allclose(frame.iloc[0], 100)
     assert len(frame) > 500
+
+
+def _comparison_signature(analysis, number):
+    """Fingerprint the comparison traces or table rows, independent of the notes."""
+    if number == 8:
+        [panel] = analysis.panels
+        return {
+            "companies": list(panel.data.index),
+            "columns": list(panel.data.columns),
+            "cells": panel.data.to_numpy().tolist(),
+        }
+    traces = []
+    for panel in analysis.panels:
+        for trace in panel.figure.data:
+            if trace.type == "heatmap":
+                traces.append((
+                    trace.type, list(trace.x), list(trace.y),
+                    theme_figures._matrix(np.round(trace.z, 8)), trace.text,
+                ))
+            else:
+                traces.append((
+                    trace.type, trace.name, theme_figures._x(trace.x),
+                    theme_figures._y(np.round(trace.y, 8)),
+                ))
+    return hashlib.sha256(json.dumps(traces).encode()).hexdigest()
+
+
+@pytest.mark.parametrize(("currency", "total"), theme_figures.VARIANTS)
+def test_stored_comparison_preserves_demo_traces_and_risk_rows(bundle, currency, total):
+    """AC1 and AC2: match the pre-change figures for every control setting."""
+    frozen = json.loads(Path(__file__).with_name("comparison_figures.json").read_text())
+    items = [
+        comparison_data(bundle, symbol, currency, total)
+        for symbol in bundle["comparison_symbols"]
+    ]
+    stored = [ComparisonData.from_json(item.to_json()) for item in items]
+    assert stored == items
+    main = next(item for item in stored if item.symbol == bundle["symbol"])
+    for months in COMPARISON_WINDOWS:
+        expected = frozen[f"{currency}|{total}|{months}"]
+        for number in (5, 6, 7, 8, 13):
+            selection = [main, *(item for item in stored if item is not main)] if number == 13 else stored
+            rendered = render_theme(render_comparison(number, selection, months))
+            theme_figures.same(expected[str(number)], _comparison_signature(rendered, number))
+            assert rendered.note.startswith(f"{currency} ·")
+            if months == 12:
+                analysis = build(number, bundle, currency, total, months)
+                theme_figures.same(expected[str(number)], _comparison_signature(analysis, number))
+
+
+def test_comparison_risk_uses_each_company_window(bundle):
+    """AC2: a later listing only shortens its own risk row."""
+    peer = "MSFT"
+    original = build(8, bundle, "USD", False, 6).panels[0].data
+    short_history = bundle["prices"][peer].iloc[-60:-5]
+    bundle["prices"][peer] = short_history
+    analysis = build(8, bundle, "USD", False, 6)
+    [panel] = analysis.panels
+    pd.testing.assert_frame_equal(panel.data.drop(peer), original.drop(peer))
+    expected = (short_history.Close.iloc[-1] / short_history.Close.iloc[0] - 1) * 100
+    assert panel.data.loc[peer, "Zeitraum (%)"] == pytest.approx(expected)
+    assert panel.data.loc[peer, "Zeitraum (%)"] != pytest.approx(original.loc[peer, "Zeitraum (%)"])
+    assert "eigene Kursfenster" in analysis.note
+
+
+def test_comparison_cards_share_prepared_data_within_a_page_render(bundle, monkeypatch):
+    """Prepare a variant only once per company while drawing a group of cards."""
+    calls = []
+
+    def prepare(bundle, symbol, currency, total):
+        """Record calls to the per-company calculator."""
+        calls.append(symbol)
+        return comparison_data(bundle, symbol, currency, total)
+
+    monkeypatch.setattr("portfolio_dashboard.exploration.charts.comparison_data", prepare)
+    variants = {}
+    for number in (5, 6, 7, 8, 13):
+        analysis = build(number, bundle, comparison_variants=variants)
+        assert analysis.panels
+    assert tuple(calls) == bundle["comparison_symbols"]
+
+
+def test_render_comparison_has_no_calculation_imports():
+    """AC3: forbid calculation imports and calls outside comparison_data."""
+    module = ast.parse(Path(comparison.__file__).read_text())
+    module.body = [
+        node for node in module.body
+        if not (isinstance(node, ast.FunctionDef) and node.name == "comparison_data")
+    ]
+    forbidden = {"calculations", "technicals", "dcf", "data", "streamlit"}
+    for node in ast.walk(module):
+        if isinstance(node, ast.Import):
+            assert not forbidden.intersection(part for name in node.names for part in name.name.split("."))
+        if isinstance(node, ast.ImportFrom):
+            parts = (node.module or "").split(".") + [alias.name for alias in node.names]
+            assert not forbidden.intersection(parts)
+        if isinstance(node, ast.Name):
+            assert node.id != "comparison_data"
+
+
+@pytest.mark.parametrize("missing_series", [False, True])
+def test_missing_company_data_has_a_stored_reason(bundle, missing_series):
+    """Missing or unusable prices survive storage as an explicit reason."""
+    main = comparison_data(bundle, bundle["symbol"], "USD", False)
+    peer = "ORCL"
+    if missing_series:
+        del bundle["prices"][peer]
+        reason = "Kurs- oder FX-Reihe für ORCL fehlt"
+    else:
+        bundle["prices"][peer]["Close"] = np.nan
+        reason = "Keine gültigen Kurse für ORCL"
+    peer = ComparisonData.from_json(comparison_data(bundle, peer, "USD", False).to_json())
+    assert reason in render_comparison(5, [main, peer], 6).reason
+    assert reason in render_comparison(13, [peer], 6).reason
+    assert render_comparison(13, [main, peer], 6) == render_comparison(13, [main], 6)
+
+
+@pytest.mark.parametrize("problem", ["series", "endpoint", "invalid_price", "conflicting_prices"])
+def test_unusable_benchmark_only_affects_market_theme(bundle, problem):
+    """Preserve the market reason without discarding other comparison data."""
+    reason = "Benchmarks fehlen an gemeinsamen Start-/Endtagen."
+    if problem == "series":
+        del bundle["prices"]["QQQ"]
+    elif problem == "invalid_price":
+        bundle["prices"]["QQQ"]["Adj Close"] = "ungültig"
+    elif problem == "conflicting_prices":
+        history = bundle["prices"]["QQQ"]
+        conflict = history.iloc[-1:].copy()
+        conflict["Adj Close"] *= 2
+        bundle["prices"]["QQQ"] = pd.concat([history, conflict])
+        reason = "Mehrere Benchmark-Kurswerte für denselben Handelstag."
+    else:
+        bundle["prices"]["QQQ"] = bundle["prices"]["QQQ"].iloc[:-1]
+    main = comparison_data(bundle, bundle["symbol"], "USD", True)
+    theme = render_comparison(13, [main], 6)
+    assert theme.status == "unavailable"
+    assert theme.reason == reason
+    assert render_comparison(5, [main], 6).status == "ok"
+
+
+def test_comparison_months_keep_gaps_and_ignore_the_selected_window(bundle):
+    """Incomplete history preserves gaps in the company's monthly return row."""
+    peer = "ORCL"
+    history = bundle["prices"][peer]
+    bundle["prices"][peer] = history[history.index.to_period("M") != pd.Period("2026-07", freq="M")]
+    items = [comparison_data(bundle, s, "EUR", False) for s in (bundle["symbol"], peer)]
+    short = render_comparison(6, items, 6)
+    assert short == render_comparison(6, items, 60)
+    [panel] = render_theme(short).panels
+    assert len(panel.data.columns) == 12
+    assert panel.data.columns[-1] == "09/2026"
+    assert panel.data.loc[peer, ["07/2026", "08/2026"]].isna().all()
+    assert pd.notna(panel.data.loc[peer, "09/2026"])
+
+
+def test_comparison_months_align_snapshots_from_different_months(bundle):
+    """Keep the latest twelve columns when an independently refreshed peer is stale."""
+    main = comparison_data(bundle, bundle["symbol"], "USD", False)
+    stale = comparison_data(bundle | {"retrieved_at": "2026-09-30T23:59:59+00:00"}, "ORCL", "USD", False)
+    stored = [ComparisonData.from_json(item.to_json()) for item in (main, stale)]
+
+    [panel] = render_theme(render_comparison(6, stored, 6)).panels
+    assert len(panel.data.columns) == 12
+    assert panel.data.columns[-1] == "09/2026"
+    assert pd.notna(panel.data.loc[main.name, "09/2026"])
+    assert pd.notna(panel.data.loc[stale.name, "08/2026"])
+    assert pd.isna(panel.data.loc[stale.name, "09/2026"])
+
+
+def test_comparison_round_trip_preserves_nullable_price_gaps(bundle):
+    """Preserve nullable pandas prices as gaps in stored and rendered drawdowns."""
+    peer = "ORCL"
+    history = bundle["prices"][peer]
+    gap = history.index[-10]
+    history["Close"] = history["Close"].astype("Float64")
+    history.loc[gap, "Close"] = pd.NA
+
+    main = comparison_data(bundle, bundle["symbol"], "USD", False)
+    item = ComparisonData.from_json(comparison_data(bundle, peer, "USD", False).to_json())
+    assert item.daily[gap.isoformat()] is None
+    [rebased] = render_theme(render_comparison(5, [main, item], 6)).panels
+    assert gap not in rebased.data.index
+    [drawdowns] = render_theme(render_comparison(7, [main, item], 6)).panels
+    assert pd.isna(drawdowns.data.loc[gap, peer])
+    assert pd.notna(drawdowns.data.loc[gap, main.name])
+
+
+@pytest.mark.parametrize("days, reason", [
+    (["2026-10-29"], "Keine gemeinsamen Vergleichstage."),
+    (["2025-01-03", "2026-10-29"], "Zu wenige Kurse im Vergleichszeitraum."),
+])
+def test_comparison_requires_two_common_days_in_the_window(bundle, days, reason):
+    """Do not show a rebased comparison with an empty or single-point overlap."""
+    peer = "ORCL"
+    bundle["prices"][peer] = bundle["prices"][peer].loc[pd.to_datetime(days)]
+    items = [comparison_data(bundle, s, "USD", False) for s in (bundle["symbol"], peer)]
+    assert render_comparison(5, items, 6).reason == reason
+    assert render_comparison(13, items[1:], 6).reason == "Zu wenige Kurse im Vergleichszeitraum."
+
+
+def test_comparison_risk_keeps_valid_rows_when_a_peer_has_one_price(bundle):
+    """A one-session listing leaves only its own risk row unavailable."""
+    peer = "ORCL"
+    bundle["prices"][peer] = bundle["prices"][peer].iloc[-1:]
+    main, short = [comparison_data(bundle, s, "USD", False) for s in (bundle["symbol"], peer)]
+    reason = f"Zu wenige Kurse im Vergleichszeitraum für {peer}."
+
+    analysis = render_theme(render_comparison(8, [main, short], 6))
+    [panel] = analysis.panels
+    [single] = render_theme(render_comparison(8, [main], 6)).panels
+    pd.testing.assert_series_equal(panel.data.loc[main.name], single.data.loc[main.name])
+    assert panel.data.loc[peer].isna().all()
+    assert reason in analysis.note
+    assert render_comparison(8, [short], 6).reason == reason
+
+
+def test_comparison_rejects_empty_and_mixed_variants():
+    """A comparison needs a selection with a shared currency and return basis."""
+    assert render_comparison(5, [], 6).reason == "Keine Vergleichsunternehmen verfügbar."
+    items = [ComparisonData("A", "A", "USD", False), ComparisonData("B", "B", "EUR", False)]
+    assert render_comparison(5, items, 6).reason.startswith("Währung oder Renditebasis")
+
+
+def test_comparison_json_validates_variant_types():
+    """The snapshot codec rejects incompatible field types."""
+    stored = json.loads(ComparisonData("A", "A", "EUR", True).to_json())
+    stored["total"] = "true"
+    with pytest.raises(TypeError, match="incompatible value"):
+        ComparisonData.from_json(json.dumps(stored))
 
 
 def test_fx_is_directional_and_never_uses_future_or_stale_rates():
@@ -165,7 +439,7 @@ def test_pe_only_uses_known_consecutive_earnings_and_invalidates_gaps():
 def test_missing_optional_resource_does_not_affect_other_topics(bundle):
     del bundle["options"]
     assert build(9, bundle).panels
-    with pytest.raises(KeyError):
+    with pytest.raises(AnalysisUnavailable, match="keine ausreichenden"):
         build(19, bundle)
 
 
@@ -186,27 +460,41 @@ def test_groups_cover_every_topic_exactly_once():
     assert 19 in TAB_GROUPS["Sentiment"]["Optionen"]
 
 
-def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
+@pytest.mark.parametrize("company", DEFAULT_COMPANIES, ids=lambda c: c.symbol)
+def test_ui_all_topics_offline_and_return_to_depot(monkeypatch, company):
+    """AC1: render all available themes and stored reasons through the directory source."""
     monkeypatch.setenv("PORTFOLIO_MODE", "demo")
 
-    def forbidden():
-        raise AssertionError("Demo attempted a provider fetch")
+    def forbidden(*args, **kwargs):
+        """Fail if the dashboard calls any legacy analysis logic."""
+        raise AssertionError("Demo attempted to compute or fetch analysis data")
 
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.snapshot_source.shared_demo_source",
+                        lambda: SnapshotSource.from_dir(DEMO_SNAPSHOT_DIR))
+    for target in (
+        "portfolio_dashboard.exploration.data.fetch",
+        "portfolio_dashboard.exploration.demo.demo_bundle",
+        "portfolio_dashboard.exploration.charts.build",
+        "portfolio_dashboard.exploration.summary.compute_key_figures",
+        "portfolio_dashboard.exploration.technical_card.compute_signal_card",
+        "portfolio_dashboard.fundamentals_loader.FundamentalsLoader.load",
+        "portfolio_dashboard.technicals.technical_signals",
+        "portfolio_dashboard.exploration.view.render_comparison",
+    ):
+        monkeypatch.setattr(target, forbidden)
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "app.py"), default_timeout=30
     ).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.selectbox(key=COMPANY_KEY).set_value(repr(company.key)).run()
+    app.multiselect(key=COMPARE_KEY).set_value([]).run()
     assert not app.exception
-    assert app.header[0].value == "Microsoft"
-    assert [m.label for m in app.metric] == [
-        "Kurs in USD · 1 Jahr",
-        "Abstand zum Hoch",
-        "KGV",
-        "FCF-Marge",
-        "ROIC",
-        "Dividendenrendite",
-    ]
+    assert app.header[0].value == company.name
+    coordinator = app.session_state["demo.coordinator"]
+    figures, signal = coordinator.analysis_header(company.symbol)
+    assert [(m.label, m.value) for m in app.metric] == [(f.label, f.value) for f in figures.figures]
+    assert all(f"**{field.value}**" in [m.value for m in app.markdown] for field in signal.fields)
+    variants = coordinator.analysis_results(company.symbol)
     assert app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).value == SIGNAL_AREA
     for tab, groups in TAB_GROUPS.items():
         app.radio(key=AREA_RADIO_KEY).set_value(tab).run()
@@ -227,21 +515,20 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch):
             for topic in topics:
                 assert f"**{TITLES[topic]}**" in titles, (group, topic)
             details = [e for e in app.expander if e.label == "Details"]
-            expected = len(topics) - (28 in topics)
+            themes = [ThemeData.from_json(variants[
+                f"theme:{topic}:{THEME_CONTROLS[topic].variant('EUR', True, 12)}"
+            ]) for topic in topics]
+            expected = sum(theme.status == "ok" for theme in themes)
             assert len(details) == expected, group
-            assert len(app.get("plotly_chart")) >= expected - (SEC_EVENTS_TOPIC in topics), group
+            assert len(app.get("plotly_chart")) >= sum(
+                any(panel.kind != "table" for panel in theme.panels) for theme in themes
+            ), group
             assert [e.label for e in app.expander][-3:] == [
                 "Glossar – Kennzahlen",
                 "Glossar – Diagramme",
                 "Glossar – Datenquellen",
             ]
-            if 28 in topics:
-                assert len(app.warning) == 1, group
-                assert "nicht angebunden" in app.warning[0].value
-            else:
-                assert not app.warning, group
-    app.segmented_control(key=MONTHS_KEY).set_value(60).run()
-    assert not app.exception
+            assert [w.value for w in app.warning] == [t.reason for t in themes if t.status != "ok"]
     app.radio(key=AREA_RADIO_KEY).set_value("Depot").run()
     assert not app.exception
     assert app.dataframe[0].value["Instrument"].tolist() == [
@@ -281,6 +568,109 @@ def test_filing_events_demo_renders_table_link_csv_and_xetra_coverage(monkeypatc
     assert not app.dataframe
 
 
+def test_snapshot_controls_reuse_company_files_and_overlay_common_days(monkeypatch):
+    """AC2/AC3: each chosen file is read once and the plotted lines align at 100."""
+    from collections import Counter
+
+    reads = Counter()
+
+    class CountingSource(SnapshotSource):
+        """Record every object lookup before the source's byte cache."""
+
+        def read_object(self, entry, *, live=False):
+            """Record the request and serve the synthetic directory object."""
+            reads[entry["object"]] += 1
+            return super().read_object(entry, live=live)
+
+    source = CountingSource.from_dir(DEMO_SNAPSHOT_DIR)
+    monkeypatch.setattr("portfolio_dashboard.snapshot_source.shared_demo_source", lambda: source)
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    assert sum(count for name, count in reads.items() if name.startswith("analysis/")) == 1
+    app.multiselect(key=COMPARE_KEY).set_value([repr(c.key) for c in DEFAULT_COMPANIES[1:3]]).run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Rendite & Risiko").run()
+
+    def comparison_plot():
+        """Read the three visible series from the rendered comparison plot."""
+        assert not app.exception and not app.warning
+        chart = next(chart for chart in app.get("plotly_chart") if chart.proto.id.endswith("exploration.5.0"))
+        traces = go.Figure(json.loads(chart.proto.spec)).data
+        assert len(traces) == 3
+        assert len({trace.x[0] for trace in traces}) == 1
+        for trace in traces:
+            values = np.frombuffer(base64.b64decode(trace.y["bdata"]), dtype=trace.y["dtype"])
+            assert values[0] == 100
+        frame = next(df.value for df in app.dataframe if list(df.value.columns) == [t.name for t in traces])
+        np.testing.assert_allclose(frame.iloc[0], 100)
+        return frame
+
+    annual_eur = comparison_plot()
+    app.segmented_control(key=CURRENCY_KEY).set_value("USD").run()
+    annual_usd = comparison_plot()
+    assert not annual_eur.equals(annual_usd)
+    app.segmented_control(key=MONTHS_KEY).set_value(36).run()
+    assert len(comparison_plot()) > len(annual_usd)
+    app.segmented_control(key=RETURN_KEY).set_value("Kursrendite").run()
+    comparison_plot()
+    manifest = source.read_manifest()
+    assert {name: count for name, count in reads.items() if name.startswith("analysis/")} == {
+        manifest.files[f"analysis/{company.symbol}"]["object"]: 1 for company in DEFAULT_COMPANIES[:3]
+    }
+
+
+def test_missing_comparison_file_keeps_the_main_company_available(monkeypatch):
+    """Explain a missing peer and still draw the selected company's stored theme."""
+    read_results = SnapshotCoordinator.analysis_results
+    peer = DEFAULT_COMPANIES[1]
+    monkeypatch.setattr(SnapshotCoordinator, "analysis_results",
+                        lambda self, key: {} if key == peer.symbol else read_results(self, key))
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    app.multiselect(key=COMPARE_KEY).set_value([repr(peer.key)]).run()
+    app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Rendite & Risiko").run()
+    assert not app.exception
+    assert any(f"Vergleichsdaten für {peer.name} fehlen" in w.value for w in app.warning)
+    app.multiselect(key=COMPARE_KEY).set_value([]).run()
+    assert not app.exception and not app.warning
+    assert any(chart.proto.id.endswith("exploration.5.0") for chart in app.get("plotly_chart"))
+
+
+def test_missing_stored_theme_has_an_explicit_reason():
+    """An incomplete analysis file can omit just one theme variant."""
+    with pytest.raises(AnalysisUnavailable, match="Thema fehlt im Snapshot"):
+        _stored_theme(5, {}, [], "EUR", True, 12)
+
+
+@pytest.mark.parametrize("state", ["empty-registry", "missing-header", "invalid-signal-card"])
+def test_analysis_header_handles_incomplete_core_results(monkeypatch, tmp_path, state):
+    """Report missing core data or an invalid card through the analysis entry point."""
+    from test_snapshot_source import _copy_demo_snapshot, _rewrite_core
+
+    updates = {
+        "empty-registry": "DELETE FROM companies",
+        "missing-header": "DELETE FROM results WHERE scope = 'analysis'",
+        "invalid-signal-card": "UPDATE results SET payload = '\"invalid card\"' WHERE name = 'signal_card'",
+    }
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(directory, lambda conn: conn.execute(updates[state]))
+    monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    monkeypatch.setattr("portfolio_dashboard.snapshot_source.shared_demo_source",
+                        lambda: SnapshotSource.from_dir(directory))
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
+    app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
+    assert not app.exception and not app.metric
+    if state == "empty-registry":
+        assert not app.selectbox
+        assert "Keine Unternehmen im Snapshot verfügbar." in [item.value for item in app.info]
+    elif state == "missing-header":
+        assert "n. v. – Kennzahlen fehlen im Snapshot." in [item.value for item in app.caption]
+        assert "n. v. – Technische Signale fehlen im Snapshot." in [item.value for item in app.warning]
+    else:
+        assert [item.value for item in app.warning] == [SNAPSHOT_UNAVAILABLE_MESSAGE]
+
+
 @pytest.mark.parametrize(
     "resources,reason",
     [
@@ -295,6 +685,25 @@ def test_sec_theme_explains_unavailable_and_empty_event_resources(resources, rea
     """SEC coverage, configuration and empty states have distinct explanations."""
     with pytest.raises(AnalysisUnavailable, match=reason):
         build(SEC_EVENTS_TOPIC, resources)
+
+
+def test_stored_sec_table_preserves_calendar_dates_links_and_critical_flags():
+    """AC3: each SEC column keeps its meaning when read from the snapshot."""
+    bundle = demo_bundle()
+    theme = ThemeData.from_json(compute_theme(SEC_EVENTS_TOPIC, bundle).to_json())
+    panel, = theme.panels
+    assert panel.kind == "table"
+    assert dict(zip(panel.columns, panel.column_types)) == {
+        "Datum": "calendar_date", "Formular": "text", "Items": "text",
+        "Bezeichnung": "text", "Kritisch": "boolean", "Link": "link",
+    }
+    analysis = render_theme(theme)
+    assert analysis.source == "SEC EDGAR / Submissions"
+    rows = analysis.panels[0].data
+    assert type(rows["Datum"].iloc[0]) is date
+    assert rows["Kritisch"].dtype == bool
+    assert rows["Kritisch"].tolist() == [True, False]
+    assert rows["Link"].tolist() == [event.link for event in bundle["sec_events"]]
 
 
 @pytest.mark.parametrize("legacy_area", ["Analyse", "Unternehmensanalyse"])
@@ -316,7 +725,9 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     def forbidden(*_):
         raise AssertionError("Demo attempted a provider fetch")
 
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.data.fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.technical_card.compute_signal_card", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.technicals.technical_signals", forbidden)
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     assert not app.exception and not app.warning
@@ -324,7 +735,8 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     assert not app.get("plotly_chart")
     texts = [m.value for m in app.markdown]
     assert "**Technische Signale**" in texts
-    fields = card_fields(bundle_signals(demo_bundle(DEFAULT_COMPANIES[0])))
+    _, card = app.session_state["demo.coordinator"].analysis_header("MSFT")
+    fields = card.fields
     assert len(fields) == 13
     for field in fields:
         assert field.label in texts and f"**{field.value}**" in texts
@@ -342,6 +754,18 @@ def test_technik_opens_with_the_signal_card_offline(monkeypatch):
     assert not app.exception
     assert app.radio(key=AREA_RADIO_KEY).value == handbook_view.AREA
     assert ".st-key-handbook-section-unterstuetzungen" in app.get("html")[0].proto.body
+
+
+def test_render_signal_card_shows_stored_warning():
+    """An unavailable card can render from its stored warning alone."""
+    app = AppTest.from_string(
+        'from portfolio_dashboard.exploration.signal_card_data import SignalCardData\n'
+        'from portfolio_dashboard.exploration.view import render_signal_card\n'
+        'render_signal_card(SignalCardData((), reason="n. v. – Kursdaten fehlen."))\n'
+    ).run()
+    assert not app.exception
+    assert [warning.value for warning in app.warning] == ["n. v. – Kursdaten fehlen."]
+    assert not app.markdown
 
 
 def test_remembered_indices_area_opens_the_depot_in_demo_mode(monkeypatch):
@@ -385,25 +809,34 @@ def test_tabs_share_controls_and_remember_their_sub_area(monkeypatch):
     assert app.selectbox(key=COMPANY_KEY).value == company
 
 
-@pytest.mark.parametrize("missing_bundle", [False, True], ids=["unavailable-company", "missing-bundle"])
-def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, missing_bundle):
+@pytest.mark.parametrize("missing_object", [False, True], ids=["missing-entry", "missing-object"])
+def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, tmp_path, missing_object):
     """A missing analysis must not discard the tab's last sub-area."""
-    from portfolio_dashboard.exploration.selection import demo_catalog
+    from test_snapshot_source import (
+        _copy_demo_snapshot,
+        _load_manifest,
+        _write_manifest,
+    )
 
+    directory = _copy_demo_snapshot(tmp_path)
+    manifest = _load_manifest(directory)
+    if missing_object:
+        (directory / manifest["files"]["analysis/ORCL"]["object"]).unlink()
+    else:
+        manifest["files"].pop("analysis/ORCL")
+        _write_manifest(directory, manifest)
     monkeypatch.setenv("PORTFOLIO_MODE", "demo")
+    monkeypatch.setattr("portfolio_dashboard.snapshot_source.shared_demo_source",
+                        lambda: SnapshotSource.from_dir(directory))
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(FUNDAMENTAL_AREA).run()
     app.multiselect(key=COMPARE_KEY).set_value([]).run()
     app.segmented_control(key=GROUP_KEYS[FUNDAMENTAL_AREA]).set_value("Bewertung").run()
     app.segmented_control(key=MONTHS_KEY).set_value(36).run()
     company = app.selectbox(key=COMPANY_KEY).value
-    if missing_bundle:
-        monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", lambda *_: {})
-        app.selectbox(key=COMPANY_KEY).select_index(1).run()
-    else:
-        unavailable = next(c for c in demo_catalog().companies if c.reason)
-        app.selectbox(key=COMPANY_KEY).set_value(repr(unavailable.key)).run()
+    app.selectbox(key=COMPANY_KEY).set_value(repr(DEFAULT_COMPANIES[1].key)).run()
     assert not app.exception
+    assert any("Analysedaten noch nicht berechnet · Letzter Lauf: 23.10.2026, 12:00 UTC" in i.value for i in app.info)
     assert [control.key for control in app.segmented_control] == [GROUP_KEYS[FUNDAMENTAL_AREA]]
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     app.selectbox(key=COMPANY_KEY).set_value(company).run()
@@ -415,32 +848,31 @@ def test_tab_remembers_sub_area_when_a_company_has_no_analysis(monkeypatch, miss
 
 
 def test_failed_live_refresh_preserves_old_snapshot(monkeypatch):
+    """A failing snapshot read warns without throwing and keeps the selected company."""
     from portfolio_dashboard.exploration import view
+    from portfolio_dashboard.snapshot_source import SnapshotError
 
-    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: {"prices": {}, "errors": {}})
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(DEMO_SNAPSHOT_DIR))
+
+    def fail(key):
+        """Simulate an unreadable analysis object."""
+        raise SnapshotError("n. v. – Snapshot vorübergehend nicht lesbar.")
+
+    monkeypatch.setattr(coordinator, "analysis_results", fail)
 
     def wrapper():
         import streamlit as st
 
         from portfolio_dashboard.exploration import view
-        from portfolio_dashboard.exploration.demo import demo_bundle
-        from portfolio_dashboard.exploration.selection import Catalog, demo_catalog
 
-        company = demo_catalog().companies[0]
-        st.session_state[view.COMPANY_KEY] = repr(company.key)
-        st.session_state[view.COMPARE_KEY] = []
-        st.session_state[view.CATALOG_KEY + ".live"] = Catalog(depot=(company,))
-        st.session_state[view.STATE + ".live"] = {(company, ()): demo_bundle(company)}
-        view.render(
-            demo=False, refresh_clicked=True, load_companies=lambda previous: previous
-        )
+        view.render(demo=False, snapshot=st.session_state["snapshot"])
 
-    app = AppTest.from_function(wrapper).run()
+    app = AppTest.from_function(wrapper)
+    app.session_state["snapshot"] = coordinator
+    app.run()
     assert not app.exception
-    assert any("vorhandener Stand" in w.value for w in app.warning)
-    held = app.session_state[view.STATE + ".live"]
-    assert len(held) == 1
-    assert next(iter(held.values()))["retrieved_at"] == demo_bundle()["retrieved_at"]
+    assert any("vorübergehend nicht lesbar" in w.value for w in app.warning)
+    assert app.selectbox(key=view.COMPANY_KEY).value is not None
 
 
 def _trend_bundle(closes, *, currency="USD", symbol="SYNTH", start="2024-01-02"):
@@ -831,7 +1263,7 @@ def test_technik_momentum_shows_n_v_for_rs_only_when_the_benchmark_is_missing(mo
         del stripped["prices"]["SPY"]
         return stripped
 
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", without_spy)
+    _replace_demo_theme(monkeypatch, 33, compute_theme(33, without_spy(), "EUR", True, 12), "EUR:total:12")
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Momentum").run()
@@ -934,10 +1366,12 @@ def test_obv_draws_a_marker_for_a_single_session():
 
 
 def test_profile_uses_fixed_window_and_marks_current_price_even_without_volume():
-    """The main chart puts 24 horizontal bars beside price on the same scale."""
+    """AC2: the stored profile draws the same POC and value area beside the closing prices."""
     synthetic = _volume_bundle([10, 11] * 150 + [20], [100] * 300 + [0])
     history = synthetic["prices"]["SYNTH"]
-    analysis = build(38, synthetic, currency="EUR", total=False, months=6)
+    theme = ThemeData.from_json(compute_theme(38, synthetic, currency="EUR", total=False, months=6).to_json())
+    assert theme.panels[0].kind == "hbar"
+    analysis = render_theme(theme)
     panel, = analysis.panels
     price, bars = panel.figure.data
     fig = panel.figure
@@ -947,7 +1381,14 @@ def test_profile_uses_fixed_window_and_marks_current_price_even_without_volume()
     assert bars.orientation == "h" and len(bars.x) == 24
     assert sum(bars.x) == 25100
     assert len(set(bars.marker.color)) == 3
-    assert any(shape.type == "rect" for shape in fig.layout.shapes)
+    poc, = [label for label in fig.layout.annotations if label.text == "POC"]
+    assert poc.y == bars.y[16] == 11.0625
+    assert bars.marker.color[16] == COLORS[6]
+    zone, = [shape for shape in fig.layout.shapes if shape.type == "rect"]
+    assert (zone.y0, zone.y1, zone.fillcolor) == (10, 12, COLORS[2])
+    assert [i for i, color in enumerate(bars.marker.color, 1) if color == COLORS[2]] == [
+        i for i in range(9, 25) if i != 17
+    ]
     assert any(shape.y0 == shape.y1 == 20 for shape in fig.layout.shapes)
     assert {label.text for label in fig.layout.annotations} == {"POC", "Kurs"}
     assert "1 von 252 Handelstagen ohne gültiges Volumen ausgelassen" in analysis.takeaway
@@ -990,7 +1431,7 @@ def test_technik_volume_keeps_other_cards_and_handbook_hints_when_profile_is_una
         history.loc[history.index[-252:-176], "Volume"] = 0
         return synthetic
 
-    monkeypatch.setattr("portfolio_dashboard.exploration.view.demo_bundle", missing_volume)
+    _replace_demo_theme(monkeypatch, 38, compute_theme(38, missing_volume()))
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     app.radio(key=AREA_RADIO_KEY).set_value(TECHNIK_AREA).run()
     app.segmented_control(key=GROUP_KEYS[TECHNIK_AREA]).set_value("Volumen").run()
@@ -1122,3 +1563,213 @@ def test_momentum_preserves_company_name(topic):
     bundle = _trend_bundle(_sine_closes(), currency="EUR")
     bundle["name"] = "USD Synthetik"
     assert bundle["name"] in build(topic, bundle).panels[0].title
+
+
+FROZEN_FIGURES = json.loads(theme_figures.PATH.read_text())
+SLICE_THEMES = sorted(n for n in DATA_THEMES if THEME_CONTROLS[n].window == "slice")
+
+
+def test_theme_data_docs_include_an_example_of_every_panel_and_overlay_kind(bundle):
+    """AC3: each kind has a working theme and a JSON example in Theme-Daten."""
+    panel_topics = {
+        "line": 1, "bar": 3, "stack": 15, "scatter": 15, "candle": 4,
+        "heatmap": 6, "waterfall": 29, "hbar": 38, "table": 39,
+    }
+    overlay_topics = {"hline": 12, "zone": 38, "band": 34, "marker": 2}
+    assert set(panel_topics) == {*CHART_KINDS, "table"}
+    assert set(overlay_topics) == set(OVERLAYS)
+
+    topics = {*panel_topics.values(), *overlay_topics.values()}
+    panels = {topic: compute_theme(topic, bundle).panels for topic in topics}
+    for kind, topic in panel_topics.items():
+        assert kind in {panel.kind for panel in panels[topic]}
+    for kind, topic in overlay_topics.items():
+        assert kind in {overlay.kind for panel in panels[topic] for overlay in panel.overlays}
+
+    doc = (Path(__file__).parents[1] / "docs" / "EXPLORATION.md").read_text()
+    theme_doc = doc.split("## Theme-Daten\n", 1)[1].split("\n## ", 1)[0]
+    for heading, kinds in (("Panel-Arten", panel_topics), ("Overlays", overlay_topics)):
+        section = theme_doc.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
+        examples = re.findall(r"^```json\n(.*?)\n```$", section, flags=re.MULTILINE | re.DOTALL)
+        assert sorted(json.loads(example)["kind"] for example in examples) == sorted(kinds)
+
+
+def test_frozen_figures_cover_exactly_the_converted_themes():
+    """Require a frozen reference for each supported company, topic and window."""
+    assert set(theme_figures.CONVERTED) == DATA_THEMES
+    assert set(FROZEN_FIGURES) == {theme_figures.key(*case) for case in theme_figures.cases()}
+
+
+@pytest.mark.parametrize(
+    "case", theme_figures.cases(), ids=lambda case: theme_figures.key(*case)
+)
+def test_converted_themes_draw_the_figures_of_the_previous_build(case):
+    """AC1: stored, read back and drawn, every variant matches the frozen build."""
+    symbol, number, months = case
+    bundle = theme_figures.company_bundle(symbol)
+    entry = FROZEN_FIGURES[theme_figures.key(*case)]
+    detailed = number in theme_figures.TECHNIK_SEC
+    for currency, total in theme_figures.VARIANTS:
+        expected = (
+            entry["variants"][theme_figures._variant_key(currency, total)]
+            if "variants" in entry
+            else entry
+        )
+        theme = compute_theme(number, bundle, currency, total, months)
+        stored = ThemeData.from_json(theme.to_json())
+        assert stored == theme
+        if number == 6:
+            # The month rows now come from independent company snapshots.
+            expected = {**expected, "note": theme.note}
+        theme_figures.same(expected, theme_figures.outcome(lambda: render_theme(stored), detailed))
+        theme_figures.same(
+            expected,
+            theme_figures.outcome(lambda c=currency, t=total: build(number, bundle, c, t, months), detailed),
+        )
+
+
+@pytest.mark.parametrize("symbol", theme_figures.SYMBOLS)
+@pytest.mark.parametrize("number", SLICE_THEMES)
+def test_slice_themes_equal_the_longest_window_cut_to_size(symbol, number):
+    """AC2: one stored 60-month result serves every shorter window."""
+    bundle = theme_figures.company_bundle(symbol)
+    longest = compute_theme(number, bundle, months=60)
+    stored = longest.to_json()
+    for months in (6, 12, 36):
+        assert slice_window(longest, months) == compute_theme(number, bundle, months=months)
+    assert longest.to_json() == stored
+
+
+def test_some_converted_theme_is_a_slice_theme():
+    """Keep the direct-versus-sliced comparison from passing on an empty set."""
+    assert SLICE_THEMES == [1, 30, 31, 34, 35]
+
+
+@pytest.mark.parametrize(
+    "symbol, number", [("MSFT", 28), ("SAP.DE", 12), ("9988.HK", 17)]
+)
+def test_unavailable_theme_keeps_its_german_reason_through_storage(symbol, number):
+    """AC3: the reason survives the JSON round trip and is shown as before."""
+    bundle = theme_figures.company_bundle(symbol)
+    reason = FROZEN_FIGURES[theme_figures.key(symbol, number, 12)]["unavailable"]
+    stored = ThemeData.from_json(compute_theme(number, bundle).to_json())
+    assert (stored.status, stored.reason, stored.panels) == ("unavailable", reason, [])
+    with pytest.raises(AnalysisUnavailable) as raised:
+        render_theme(stored)
+    assert str(raised.value) == reason
+
+
+def test_theme_controls_cover_every_topic():
+    """AC5: every topic says which controls change its stored result."""
+    assert set(THEME_CONTROLS) == set(TITLES)
+    assert {n for n, c in THEME_CONTROLS.items() if c.comparison} == {5, 6, 7, 8, 13}
+    assert {c.window for c in THEME_CONTROLS.values()} == {None, "slice", "values"}
+    # Topic 1 is always drawn in EUR without dividends, whatever the control bar says.
+    assert not (THEME_CONTROLS[1].currency or THEME_CONTROLS[1].total)
+
+
+@pytest.mark.parametrize("topic", [5, 7, 8, 13])
+def test_comparison_topics_use_per_company_storage(bundle, topic):
+    """The ordinary compute_theme entry point only retains topic 6 for compatibility."""
+    with pytest.raises(ValueError, match="no ThemeData form"):
+        compute_theme(topic, bundle)
+
+
+def test_theme_4_renders_candles_and_volume_in_two_panes(bundle):
+    """AC2: theme 4 puts OHLC candles and SMAs in pane 0 and volume bars in pane 1."""
+    stored = ThemeData.from_json(compute_theme(4, bundle).to_json())
+    fig = render_theme(stored).panels[0].figure
+    candle, sma20, sma50, volume = fig.data
+    assert (candle.type, sma20.type, sma50.type, volume.type) == (
+        "candlestick",
+        "scatter",
+        "scatter",
+        "bar",
+    )
+    assert candle.xaxis == sma20.xaxis == sma50.xaxis == "x"
+    assert candle.yaxis == sma20.yaxis == sma50.yaxis == "y"
+    assert volume.xaxis == "x2" and volume.yaxis == "y2"
+    assert fig.layout.xaxis.rangeslider.visible is False
+
+
+def test_theme_29_keeps_waterfall_step_order_and_totals(bundle):
+    """AC2: theme 29 preserves step labels, measures and exact arithmetic total."""
+    stored = ThemeData.from_json(compute_theme(29, bundle).to_json())
+    [trace] = render_theme(stored).panels[0].figure.data
+    assert trace.type == "waterfall"
+    assert list(trace.x) == ["Operativer CF", "Cash-Capex", "Free Cashflow"]
+    assert list(trace.measure) == ["absolute", "relative", "total"]
+    np.testing.assert_allclose(trace.y[0] + trace.y[1], trace.y[2])
+
+
+def test_theme_27_heatmap_keeps_value_range_and_midpoint(bundle):
+    """AC3: theme 27 retains symmetric zmin/zmax bounds and zmid=0 after JSON round trip."""
+    theme = compute_theme(27, bundle)
+    stored = ThemeData.from_json(theme.to_json())
+    panel = render_theme(stored).panels[0]
+    [trace] = panel.figure.data
+    assert trace.type == "heatmap"
+    assert trace.zmid == 0
+    assert trace.zmin == -trace.zmax
+    expected_limit = max(1, np.nanmax(np.abs(np.array(trace.z, dtype=float))))
+    assert trace.zmax == pytest.approx(expected_limit)
+
+
+def test_theme_2_controls_mark_values_because_table_is_row_numbered(bundle):
+    """Theme 2 stays a values theme until its Ereignisse table is date-indexed."""
+    assert THEME_CONTROLS[2].window == "values"
+    theme = compute_theme(2, bundle, months=6)
+    drawn = render_theme(ThemeData.from_json(theme.to_json()))
+    assert [p.title for p in drawn.panels] == ["Demo-Unternehmen · unbereinigter Schlusskurs", "Ereignisse"]
+    assert len(drawn.panels[0].figure.data) == 1 + len(drawn.panels[1].data)
+
+
+def test_missing_resource_discards_partial_panels_and_stores_the_ui_reason(bundle):
+    """An incomplete snapshot keeps the user-facing failure without provider details."""
+    del bundle["eps_trend"]  # several panels of theme 25 have already been calculated
+    stored = ThemeData.from_json(compute_theme(25, bundle).to_json())
+    assert (stored.status, stored.reason, stored.panels) == ("unavailable", GENERIC_FAILURE, [])
+    with pytest.raises(AnalysisUnavailable) as raised:
+        render_theme(stored)
+    assert str(raised.value) == GENERIC_FAILURE
+
+
+def test_card_keeps_resource_status_when_stored_theme_is_incomplete():
+    """A failed card load still exposes the resource status in the UI."""
+    def card():
+        """Render a synthetic incomplete card."""
+        from portfolio_dashboard.exploration.view import _draw_card
+
+        def broken():
+            raise KeyError("targets")
+
+        _draw_card(
+            15, True, broken, lambda analysis: "",
+            errors={"targets": "Anbieterressource nicht verfügbar."},
+        )
+
+    app = AppTest.from_function(card, default_timeout=30).run()
+    assert not app.exception
+    assert [warning.value for warning in app.warning] == [GENERIC_FAILURE]
+    assert [expander.label for expander in app.expander] == ["Datenstatus"]
+
+
+@pytest.mark.parametrize("target", ["unbekannt", "inf"])
+def test_malformed_price_target_stores_unavailable_status(bundle, target):
+    """An unusable provider value marks the snapshot before any app tries to draw it."""
+    bundle["targets"]["mean"] = target
+    stored = ThemeData.from_json(compute_theme(15, bundle).to_json())
+    assert (stored.status, stored.reason, stored.panels) == ("unavailable", GENERIC_FAILURE, [])
+
+
+def test_freezing_new_topics_preserves_the_preconversion_reference(tmp_path, monkeypatch):
+    """Adding a topic cannot replace an existing reference with a converted figure."""
+    path = tmp_path / "figures.json"
+    frozen = {"MSFT|28|12": {"unavailable": "Früherer Hinweis"}}
+    path.write_text(json.dumps(frozen))
+    monkeypatch.setattr(theme_figures, "PATH", path)
+    monkeypatch.setattr(theme_figures, "cases", lambda: [("MSFT", 28, 12), ("SAP.DE", 28, 12)])
+    theme_figures.write()
+    result = json.loads(path.read_text())
+    assert result["MSFT|28|12"] == frozen["MSFT|28|12"]
+    assert result["SAP.DE|28|12"] == FROZEN_FIGURES["SAP.DE|28|12"]

@@ -11,7 +11,7 @@
 - **Problem:** Broker-Apps zeigen Positionen als Liste. Klumpenrisiken und die Verteilung von Gewinnen und Verlusten im Depot sind darin schwer zu erkennen.
 - **Lösung:** Die Kachelfläche entspricht dem EUR-Wert der eigenen Position, die Farbe der Entwicklung im gewählten Zeitraum (Heute, Woche, Monat, Jahr, Seit Kauf). Kennzahlen, Tabelle und Datenstatus ergänzen die Karte.
 - **Fachlicher Anspruch:** Jede Zahl ist auf eine dokumentierte Rechenregel zurückführbar. Fehlende Kurse, Wechselkurse oder Einstände werden nie stillschweigend zu null, sondern als „n. v.“ mit Grund ausgewiesen.
-- **Technische Umsetzung:** Python 3.12, Streamlit und Plotly. Die Fachlogik liegt in reinen, UI-unabhängigen Modulen und ist durch über 1.100 automatisierte Tests mit synthetischen Daten abgesichert.
+- **Technische Umsetzung:** Python 3.12, Streamlit und Plotly auf Basis eines vorab rechnenden [Pi-Backends](docs/PI_BACKEND.md), das alle Ergebnisse in einen privaten Cloudflare-R2-Bucket veröffentlicht. Die App liest ausschließlich den Snapshot (oder lokal ein Verzeichnis bzw. in der Demo den mitgelieferten synthetischen Snapshot). Die Fachlogik liegt in reinen, UI-unabhängigen Modulen und ist durch automatisierte Tests mit synthetischen Daten abgesichert.
 - **Datenschutz:** Echte Depotdaten werden erst nach Google-Login und serverseitiger Besitzerprüfung geladen. Repository, Tests und Demo enthalten keine realen Daten.
 
 ## Navigation
@@ -31,48 +31,7 @@ Unternehmensauswahl, Vergleiche und Zeitraum, jede Ansicht gliedert ihre Themen 
 
 ## Startseite vor dem Login
 
-Ohne Anmeldung zeigt die Live-App **Märkte im Überblick**; rechts oben führt
-**Login** zum Google-Login mit Besitzerprüfung. Die Seite enthält eine
-**Börsenuhr** (Tokio, Hongkong, Frankfurt, London, New York mit Status offen,
-Mittagspause oder geschlossen), darunter **Nächste Termine USA & Europa**
-(Zinsentscheide von Fed und EZB, Inflation, Arbeitsmarkt und Konjunktur mit Datum,
-Uhrzeit und Vorwert, siehe [Wirtschaftstermine](docs/ECONOMIC_CALENDAR.md)), die **Marktbreite** (Werte im Plus, stärkster und
-schwächster Wert), eine kleine **Treemap** mit gleich großen Kacheln für
-**Weltindizes** (15 Indizes, gruppiert nach Europa, Amerika und Asien),
-**Branchen USA** (Select Sector SPDR) und **Branchen Europa** (iShares STOXX Europe 600)
-im Zeitraum Heute, Woche, Monat oder Jahr sowie Verlaufskacheln für **DAX, S&P 500,
-EUR/USD, Gold, Brent und Bitcoin**. Jede Kachel zeigt den Tagestrend als Pfeil, darunter
-die Entwicklung über ein Jahr und die Jahreskurve; bei Devisen, Rohstoffen und Bitcoin
-wird der Jahreswert aus den Tagesschlusskursen berechnet.
-Branchen-ETFs dienen als Näherung, weil Yahoo die Sektorindizes nicht verlässlich
-führt. Die Symbolliste steht fest im Code (`market_overview.py`); die Seite liest
-keine Secrets, kein Sheet und keine Depotdaten. Kurse kommen von Yahoo Finance und
-werden für alle Besucher bis zu 15 Minuten gemeinsam zwischengespeichert.
-Ein Klick auf eine Indexkachel (DAX, MDAX, Euro Stoxx 50, CAC 40, SMI, S&P 500,
-Nasdaq 100, Dow Jones, Nikkei 225, Hang Seng, Nifty 50) oder die Auswahl **Index öffnen**
-unter der Treemap zeigt dessen bis zu **50 größte Unternehmen** (nach Marktkapitalisierung
-am Stand-Datum) mit dem **Indexstand** samt Veränderung im gewählten Zeitraum und
-Jahreskurve, Kennzahlen, Treemap nach Marktkapitalisierung und Liste. Die Auswahl **Index**
-im Detail wechselt zu einem anderen Index; **← Zurück zur Übersicht** und die Pfadzeile
-führen zurück, der URL-Parameter `?index=DAX` hält die Ansicht. Fehlt der Indexstand,
-entfällt nur diese Kachel. Die Zusammensetzung
-steht fest in `index_members.csv` (Wikipedia, Stand 14.11.2026); nach
-Indexanpassungen erzeugt `uv run --locked --with lxml python scripts/build_index_members.py`
-die Datei neu, lässt Ticker weg, die die App nicht bepreisen kann (Börse nicht
-angebunden, z. B. Brüssel und Helsinki, oder Symbolformat wie `M&M.NS`), prüft jeden
-übrigen Ticker einmal bei Yahoo und behält je Index die 50 größten. So lädt ein Klick
-höchstens 50 Unternehmen statt bis zu 500, was das Anfragelimit schont, das auch das
-Depot auf demselben Server träfe. Abgerufen wird erst beim Klick, höchstens sechs
-Anfragen parallel und ein Index zur Zeit. Kennung und Marktkapitalisierung werden
-pro Tag zwischengespeichert, aber nur nach bestandener Prüfung; Kurse während der
-Handelszeit 15 Minuten, bei geschlossener Börse bis zur nächsten Sitzung. FTSE 100,
-STOXX Europe 600, Russell 2000 und KOSPI haben keine Einzelwerte (London nicht
-angebunden bzw. keine freie Liste). Ein Klick auf eine Region zoomt hinein, die
-Pfadzeile zoomt wieder heraus. Indizes
-und ETFs nutzen dieselben Börsenkalender und dieselbe Kursperioden-Logik wie die
-Watchlist; Werte bleiben in Indexpunkten bzw. Handelswährung. Nach dem Login steht
-derselbe Inhalt als Bereich **Märkte** zur Verfügung (nicht im Demo-Modus, der nur
-synthetische Daten zeigt).
+Ohne Anmeldung zeigt die Live-App die Anmeldeseite mit Google-Login und dem Hinweis „Marktdaten sind zurzeit nicht verfügbar“; sie liest vor dem Login weder Secrets noch R2 oder Yahoo Finance. Nach dem Login mit Besitzerprüfung zeigt der Bereich **Märkte** den vom Pi-Backend vorberechneten Marktstand (nicht im Demo-Modus). Der Marktstand umfasst die **Börsenuhr** (Tokio, Hongkong, Frankfurt, London, New York mit Status offen, Mittagspause oder geschlossen), **Nächste Termine USA & Europa** (siehe [Wirtschaftstermine](docs/ECONOMIC_CALENDAR.md)), die **Marktbreite**, gleich große Kacheln für **Weltindizes**, **Branchen USA** und **Branchen Europa** im Zeitraum Heute, Woche, Monat oder Jahr sowie Verlaufskacheln für **DAX, S&P 500, EUR/USD, Gold, Brent und Bitcoin**. Ein Klick auf eine Indexkachel öffnet die bis zu **50 größten Unternehmen** des Index aus `index_members.csv` (Stand 14.11.2026) mit Indexstand, Kennzahlen, Treemap nach Marktkapitalisierung und Liste; der URL-Parameter `?index=DAX` hält die Ansicht. Die Daten werden vollständig im [Pi-Backend](docs/PI_BACKEND.md) geladen und berechnet und über den Snapshot bereitgestellt.
 
 ## Technik, Fundamental und Sentiment
 
@@ -177,23 +136,29 @@ Jede Position trägt einen Status, etwa *Kurs fehlt*, *FX-Kurs fehlt*, *Instrume
 
 ```mermaid
 flowchart LR
-    S[Google Sheet: Instrumente, Transaktionen, Kurse] --> P[Parser, Journal und FIFO]
-    Q[Kursanbieter: Kurse, Historie, FX] --> C[Cache mit Zeitstempeln]
-    P --> V[Bewertung und Renditen]
-    C --> V
-    V --> U[Streamlit: Treemap, Kennzahlen, Tabelle]
+    S[Google Sheet: Instrumente, Transaktionen, Kurse] --> B[Pi-Backend: daily, live, poll]
+    Q[Yahoo Finance & SEC EDGAR] --> B
+    B --> DB[(SQLite-Hauptdatenbank)]
+    DB --> R2[(Cloudflare R2: data/, inputs/, backup/)]
+    R2 -->|Snapshot & Live-Daten| U[Streamlit-App]
+    U -->|Aufträge & DCF-Annahmen| R2
     L[Google-Login und Besitzerprüfung] --> U
 ```
 
-- **Trennung von Fachlogik und Oberfläche:** Die Module unter `src/portfolio_dashboard` importieren weder Streamlit noch Datenanbieter. Ein Test prüft das in einem frischen Prozess mit gesperrtem Netzwerk.
-- **Tests:** über 1.100 Pytest-Fälle, darunter Regressionstests mit festen Abnahmewerten. Netzwerkzugriffe sind in der Testumgebung gesperrt.
-- **CI:** GitHub Actions führt bei jedem Pull Request gesperrte Installation (`uv.lock`), Ruff und Pytest aus.
-- **Nachvollziehbare Entscheidungen:** zwölf [Architecture Decision Records](docs/adr/README.md) dokumentieren Produktumfang, Datenquellen, Rechenregeln, Zugriff und Betrieb.
-- **Sicherheit:** OIDC-Login über Streamlit/Authlib. Vor jedem Datenzugriff prüft der Server erneut Issuer, Subject, Audience und Tokenlaufzeit. Secrets liegen ausschließlich in der Secret-Verwaltung des Hosts.
+- **Pi-Backend → R2 → App:** Das [Pi-Backend](docs/PI_BACKEND.md) läuft auf dem Raspberry Pi (`daily`, `live`, `poll`), hält die SQLite-Hauptdatenbank und veröffentlicht versionierte Snapshots (`data/manifest.json`, `core-<sha12>.sqlite.gz`, `analysis/<key>-<sha12>.sqlite.gz`, `data/live/`) in einen privaten Cloudflare-R2-Bucket. Die Streamlit-App lädt ausschließlich diese vorberechneten Daten und legt Aufträge sowie gespeicherte DCF-Annahmen unter `inputs/` ab.
+- **Betriebsmodi:**
+  - `demo` (Standard): liest den mitgelieferten synthetischen Snapshot (`src/portfolio_dashboard/demo_snapshot/`), ohne Netzwerk, Secrets oder Login.
+  - `local`: liest ein lokales Snapshot-Verzeichnis (`PORTFOLIO_SNAPSHOT_DIR`) auf Loopback ohne Login.
+  - `production`: lädt den Snapshot nach Google-Login und serverseitiger Besitzerprüfung aus R2 (`[r2]`-Secret).
+- **Protokolle und Laufstatus:** Backend-Protokolle auf dem Pi über `journalctl --user -u 'depot-*'` (`depot-daily.service`, `depot-live.service`, `depot-poll.service`, `depot-update.service`); Timer über `systemctl --user list-timers 'depot-*'`. Auftragsstatus liegt unter `data/status/<id>.json` in R2, Warnungen sendet das Backend per Telegram. Details: [Pi-Backend](docs/PI_BACKEND.md).
+- **Trennung von Fachlogik und Oberfläche:** Die Fachmodule unter `src/portfolio_dashboard` importieren weder Streamlit noch Datenanbieter. Ein Test prüft das in einem frischen Prozess mit gesperrtem Netzwerk.
+- **Tests und CI:** GitHub Actions führt bei jedem Pull Request gesperrte Installation (`uv.lock`), Ruff und Pytest aus. Netzwerkzugriffe sind in der Testumgebung gesperrt (`pytest-socket`).
+- **Nachvollziehbare Entscheidungen:** Vierzehn [Architecture Decision Records](docs/adr/README.md) dokumentieren Produktumfang, Datenquellen, Rechenregeln, Zugriff und Betrieb (zuletzt [ADR 0014](docs/adr/0014-pi-backend-und-r2.md)).
+- **Sicherheit:** OIDC-Login über Streamlit/Authlib. Vor jedem Datenzugriff prüft der Server erneut Issuer, Subject, Audience und Tokenlaufzeit. Secrets liegen ausschließlich in `~/.config/depot-backend.env` auf dem Pi bzw. in den Streamlit-Secrets.
 
 ## Datenmodell im Google Sheet
 
-Das Sheet wird wie eine kleine Datenbank geführt: ein Blatt pro Tabelle, Spaltennamen in Zeile 1, keine Formeln oder Summen in Eingabeblättern. Beschlossen und umgesetzt in [ADR 0012](docs/adr/0012-sheet-datenmodell.md): Die App liest `Instrumente`, `Transaktionen` und `Kurse_manuell` in einem Abruf.
+Das Sheet wird wie eine kleine Datenbank geführt: ein Blatt pro Tabelle, Spaltennamen in Zeile 1, keine Formeln oder Summen in Eingabeblättern. Beschlossen und umgesetzt in [ADR 0012](docs/adr/0012-sheet-datenmodell.md): Das Pi-Backend liest `Instrumente`, `Transaktionen` und `Kurse_manuell` in einem Abruf.
 
 ```mermaid
 erDiagram
@@ -242,9 +207,9 @@ erDiagram
 ```
 
 - **Schlüssel:** Die ISIN identifiziert das Wertpapier, die `txn_id` die Transaktion. Positionen haben keine eigene ID, sie sind die Summe der Transaktionen je ISIN.
-- **Abgeleitet statt gepflegt:** Stückzahl und Einstand der verbleibenden Stücke (FIFO) berechnet die App aus dem Journal; den realisierten Gewinn/Verlust rechnet das Journal mit, angezeigt wird er noch nicht. Ein Umtausch ist eine Ausbuchung plus eine verknüpfte Einbuchung, die den Einstand übernimmt.
+- **Abgeleitet statt gepflegt:** Stückzahl und Einstand der verbleibenden Stücke (FIFO) berechnet das Pi-Backend aus dem Journal; den realisierten Gewinn/Verlust rechnet das Journal mit, angezeigt wird er noch nicht. Ein Umtausch ist eine Ausbuchung plus eine verknüpfte Einbuchung, die den Einstand übernimmt.
 - **Geprüfte Kurszuordnung:** Live-Kurse gibt es nur für Instrumente, bei denen der Besitzer `geprueft` gesetzt hat. Der Abgleich gegen die Antwort des Kursanbieters bleibt bestehen.
-- **Ansichten:** Das bisherige Depotblatt bleibt als Formelansicht für den Menschen und wird von der App nicht gelesen. `Kurse_manuell` darf GOOGLEFINANCE-Formeln als Ersatzkurs enthalten. Die Agenten-Blätter hängen ebenfalls über die ISIN an `Instrumente`.
+- **Ansichten:** Das bisherige Depotblatt bleibt als Formelansicht für den Menschen und wird vom Pi-Backend nicht gelesen. `Kurse_manuell` darf GOOGLEFINANCE-Formeln als Ersatzkurs enthalten. Die Agenten-Blätter hängen ebenfalls über die ISIN an `Instrumente`.
 
 ## Stand und Grenzen
 
@@ -274,6 +239,8 @@ uv run --locked pytest
 ## Weiterführende Dokumentation
 
 - [Entwicklung, Betrieb und Konfiguration](docs/DEVELOPMENT.md): Betriebsmodi, Umgebungsvariablen, Kurszuordnung, Login, PR-Ablauf
+- [Pi-Backend](docs/PI_BACKEND.md): Tageslauf, Live-Kurse, Aufträge, Snapshot-Export, R2-Veröffentlichung, Systemd-Betrieb und Protokolle
+- [Snapshot-Quelle](docs/SNAPSHOT_SOURCE.md): wie die App den veröffentlichten Snapshot liest
 - [Umsetzungsplan](PROJECT_PLAN.md) und [Backlog](docs/backlog/README.md)
 - [Architekturentscheidungen](docs/adr/README.md)
 - Datenvertrag: [Importschema](docs/DATA_SOURCE.md), [Fachmodelle](docs/DOMAIN_MODELS.md), [Sheet-Parser](docs/SHEET_PARSER.md), [Sheets-Adapter](docs/SHEETS_ADAPTER.md), [Instrumentzuordnung](docs/INSTRUMENT_MAPPING.md)

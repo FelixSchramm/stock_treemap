@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import (
     ConfigurationError,
     Mode,
@@ -23,13 +24,19 @@ def production_settings() -> dict[str, str]:
         "PORTFOLIO_MODE": "production",
         "PORTFOLIO_OWNER_ISSUER": "https://accounts.google.com",
         "PORTFOLIO_OWNER_SUBJECT": "synthetic-owner-subject",
-        "PORTFOLIO_SHEET_ID": "synthetic-source-id",
     }
 
 
 def local_settings() -> dict[str, str]:
     return {
         "PORTFOLIO_MODE": "local",
+        "PORTFOLIO_SNAPSHOT_DIR": "/synthetic/snapshot",
+    }
+
+
+def backend_settings() -> dict[str, str]:
+    return {
+        "DEPOT_DB_PATH": "/synthetic/depot.sqlite3",
         "PORTFOLIO_SHEET_ID": "synthetic-source-id",
         "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/nonexistent/synthetic-local-file.json",
     }
@@ -108,20 +115,33 @@ def test_production_requires_explicit_nonplaceholder_settings(field):
         load_config(values, auth_settings=production_auth())
 
 
-def test_production_never_takes_a_key_file_path():
-    # The Sheet key comes from the server-side [sheets_service_account] secret.
-    values = production_settings() | {
+def test_app_modes_ignore_sheet_id_and_key_file_path():
+    extra = {
+        "PORTFOLIO_SHEET_ID": "synthetic-source-id",
         "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/nonexistent/synthetic-file.json",
     }
-    config = load_config(values, auth_settings=production_auth())
-    assert config.source.credentials_file is None
+    prod = load_config(production_settings() | extra, auth_settings=production_auth())
+    local = load_config(local_settings() | extra)
+    for config in (prod, local):
+        assert config.source.kind is SourceKind.SNAPSHOT
+        assert config.source.spreadsheet_id is None
+        assert config.source.credentials_file is None
 
 
-@pytest.mark.parametrize("field", ["PORTFOLIO_MODE", "PORTFOLIO_SOURCE", "PORTFOLIO_PROVIDER", "PORTFOLIO_LOGIN_PROVIDER", "PORTFOLIO_OWNER_ISSUER"])
+@pytest.mark.parametrize("field", ["PORTFOLIO_MODE", "PORTFOLIO_LOGIN_PROVIDER", "PORTFOLIO_OWNER_ISSUER"])
 def test_unsupported_settings_do_not_echo_values(field):
     values = production_settings() | {field: "synthetic-private-value"}
     with pytest.raises(ConfigurationError) as caught:
         load_config(values, auth_settings=production_auth())
+    assert "synthetic-private-value" not in str(caught.value)
+    assert field in str(caught.value)
+
+
+@pytest.mark.parametrize("field", ["PORTFOLIO_SOURCE", "PORTFOLIO_PROVIDER"])
+def test_backend_rejects_unsupported_source_or_provider_without_echoing_values(field):
+    values = backend_settings() | {field: "synthetic-private-value"}
+    with pytest.raises(ConfigurationError) as caught:
+        load_settings(values)
     assert "synthetic-private-value" not in str(caught.value)
     assert field in str(caught.value)
 
@@ -142,7 +162,7 @@ def test_config_representations_hide_private_values():
     values = production_settings()
     config = load_config(values, auth_settings=production_auth())
     assert config.mode is Mode.PRODUCTION
-    assert config.source.kind is SourceKind.GOOGLE_SHEETS
+    assert config.source.kind is SourceKind.SNAPSHOT
     assert config.provider is Provider.YFINANCE
     assert config.login.enabled
     for item in (config, config.source, config.login):
@@ -167,10 +187,6 @@ def test_production_app_stays_closed_before_loading_any_rows(monkeypatch, comple
     monkeypatch.setattr(portfolio_dashboard.demo, "demo_rows", unexpected)
     monkeypatch.setattr(portfolio_dashboard.demo, "demo_snapshot", unexpected)
     monkeypatch.setattr(socket, "create_connection", unexpected)
-    # Only the public start page may ask for (here synthetic) market data.
-    markets = []
-    monkeypatch.setattr(portfolio_dashboard.start_view, "cached_quotes",
-                        lambda group: markets.append(group) or (None, ()))
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"))
     # Provide an in-memory secret store; never consult host secret files.
     app.secrets["auth"] = production_auth() if complete else {}
@@ -178,11 +194,14 @@ def test_production_app_stays_closed_before_loading_any_rows(monkeypatch, comple
     assert not app.exception
     assert not app.dataframe
     assert not app.title
-    if complete:  # anonymous visitor: public start page with Login, no error
+    if complete:  # anonymous visitor: public start page with Login, no Yahoo fetch
         assert not app.error and app.button(key="auth.login")
-        assert markets == ["Weltindizes", portfolio_dashboard.start_view.ASSETS_GROUP]
+        assert any(
+            info.value == portfolio_dashboard.start_view.NOT_AVAILABLE_TEXT
+            for info in app.info
+        )
         return
-    assert len(app.error) == 1 and not markets
+    assert len(app.error) == 1
     for name, value in values.items():
         if name != "PORTFOLIO_MODE":
             assert value not in app.error[0].value
@@ -243,7 +262,8 @@ def test_local_private_path_is_explicit_without_loading_it():
     values = local_settings() | {"PORTFOLIO_PRIVATE_DATA_DIR": "/synthetic-private-runtime"}
     config = load_config(values)
     assert config.private_data_dir == "/synthetic-private-runtime"
-    assert config.source.credentials_file == values["PORTFOLIO_SHEETS_CREDENTIALS_FILE"]
+    assert config.source.kind is SourceKind.SNAPSHOT
+    assert config.source.credentials_file is None
     assert not config.login.enabled
 
 

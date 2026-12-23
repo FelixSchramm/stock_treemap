@@ -5,6 +5,12 @@ erklärt den Modellwert einer geprüften Aktie und lässt den Besitzer seine Ann
 Geschäftszahlen kontrolliert pflegen. Sie ist eine Modellschätzung aus eigenen Annahmen: kein Kauf- oder
 Verkaufssignal, kein Konfidenzintervall, kein Analystenziel. Es gibt keine Vorgabewerte für echte Aktien.
 
+Die Snapshot-App zeigt historische Tabellen, Kurse, Modellwerte, Rechenwege und
+Sensitivität aus dem veröffentlichten Datensatz. Der Editor berechnet gültige,
+geänderte Annahmen lokal als Entwurf. Die Entwürfe gelten für die Sitzung.
+Das Speichern über den Pi folgt in #205. Die bisherige Ablagelogik ist nachfolgend
+für den älteren Einstieg dokumentiert.
+
 ## Einstieg und Aufbau
 
 Unter **Fundamental › Innerer Wert** in der [Bewertungsübersicht](VALUATION_OVERVIEW.md) eine Aktie wählen und **Detail- und Annahmenansicht öffnen** anklicken. Der

@@ -5,7 +5,6 @@ the KPI tiles apply exactly the same currency, listing and data checks as the
 corresponding topic charts; a failed check shows "n. v." with its reason.
 """
 
-from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from zoneinfo import ZoneInfo
@@ -34,35 +33,14 @@ from portfolio_dashboard.treemap import _MARKET_FAILURE_LABELS, _TECH_REASON_LAB
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from .calculations import dividend_yield
-from .charts import TITLES, AnalysisUnavailable, build
+from .charts import DATA_ERRORS, GENERIC_FAILURE, TITLES, AnalysisUnavailable, build
 from .data import currency_code, dates
+from .key_figures_data import NA, KeyFigure, KeyFiguresData
 
-NA = "n. v."
-DATA_ERRORS = (
-    AnalysisUnavailable,
-    KeyError,
-    ValueError,
-    IndexError,
-    TypeError,
-    AttributeError,
-    ZeroDivisionError,
-)
 # Statement series have at most a few dozen points; daily prices have hundreds.
 PERIODIC_MAX_POINTS = 40
 # Main series would show only one side (insider purchases without sales).
 NOTE_ONLY = {TITLES[17]}
-
-
-@dataclass
-class KeyFigure:
-    """One KPI tile: preformatted texts plus an optional sparkline."""
-
-    label: str
-    value: str = NA
-    delta: str | None = None
-    chart: list[float] | None = None
-    chart_type: str = "line"
-    help: str = ""
 
 
 def number(value, places=1, sign=False):
@@ -119,7 +97,7 @@ def _periodic(bundle, topic, panel, column, label, unit, help_text, missing):
     try:
         raw = build(topic, bundle).panels[panel].data[column]
     except DATA_ERRORS as exc:
-        reason = str(exc) if isinstance(exc, AnalysisUnavailable) else NA
+        reason = str(exc) if isinstance(exc, AnalysisUnavailable) and str(exc) != GENERIC_FAILURE else NA
         return KeyFigure(label, help=f"{help_text} {reason}")
     raw = raw.replace([np.inf, -np.inf], np.nan)
     if raw.empty:
@@ -449,6 +427,14 @@ def key_figures(bundle, *, sessions=None, now: datetime | None = None):
     ]
 
 
+def compute_key_figures(bundle) -> KeyFiguresData:
+    """Prepare the analysis header, including the caption for missing prices."""
+    try:
+        return KeyFiguresData(tuple(key_figures(bundle)))
+    except DATA_ERRORS:
+        return KeyFiguresData((), "Kennzahlen: n. v. – Kursdaten reichen nicht für die Kopfzeile.")
+
+
 def _dividend(bundle):
     """Dividend yield over the prior twelve months, as in topic 14.
 
@@ -547,7 +533,7 @@ def headline(analysis, focus=()):
     the shown range (daily series). Without a dated, unit-labelled series, or
     for topics whose main series would be one-sided, the topic note is used.
 
-    :param analysis: ``charts.Analysis``
+    :param analysis: ``theme_data.Analysis``
     :param focus: symbol and name of the selected company
     :return: one-line takeaway
     """

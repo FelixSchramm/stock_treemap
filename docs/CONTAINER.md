@@ -29,14 +29,14 @@ Das Image installiert mit `uv sync --locked --no-dev --no-editable` exakt die Ve
 - Streamlit benötigt WebSocket-Weiterleitung (`Upgrade`/`Connection`-Header) für `/_stcore/stream` und lange Leerlauf-Timeouts.
 - Der Proxy muss den originalen `Host`-Header durchreichen (nicht auf die Upstream-Adresse umschreiben, nginx: `proxy_set_header Host $host;`); sonst lehnt Streamlit die WebSocket-Verbindung ab. Alternativ `STREAMLIT_BROWSER_SERVER_ADDRESS` auf den öffentlichen Hostnamen setzen.
 - XSRF-Schutz bleibt aktiv; ihn zur Fehlerbehebung abzuschalten oder den Login zu umgehen ist nicht zulässig (ADR 0009).
-- Ausgehend sind HTTPS-Aufrufe zu Google (Sheets, OIDC) und zum Kursanbieter erforderlich.
+- Ausgehend sind HTTPS-Aufrufe zu Google (OIDC) und Cloudflare R2 erforderlich.
 
 ## Secret-Injektion (Produktion)
 
 Es gibt keine Secrets im Image und keine im Build-Kontext. Der Host injiziert zur Laufzeit:
 
 - `PORTFOLIO_*`-Variablen als Umgebungsvariablen über seine Secret-Verwaltung (nicht in Kommandozeilen oder Logs).
-- Die Streamlit-Abschnitte `[auth]`, `[sheets_service_account]` und optional `[[fundamental]]` als schreibgeschützte Datei `/app/.streamlit/secrets.toml` (Vorlage: [`secrets.example.toml`](../.streamlit/secrets.example.toml)). Der Produktivmodus liest den Sheet-Schlüssel nur aus diesem Abschnitt, nicht aus `PORTFOLIO_SHEETS_CREDENTIALS_FILE`.
+- Die Streamlit-Abschnitte `[auth]`, `[r2]` und optional `[[fundamental]]` als schreibgeschützte Datei `/app/.streamlit/secrets.toml` (Vorlage: [`secrets.example.toml`](../.streamlit/secrets.example.toml)). Sheet-ID und Servicekonto liegen ausschließlich im [Pi-Backend](PI_BACKEND.md), nicht in der App.
 
 Das Image enthält keine private Datenbank und erzeugt kein persistentes Volume. Für die
 optionale private Ablage (Szenarien) muss der Besitzer zur Laufzeit einen eigenen persistenten

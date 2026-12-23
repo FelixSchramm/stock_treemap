@@ -11,7 +11,8 @@ Alle Kennzahlen entstehen in reinen Python-Modulen ohne Oberfläche und ohne Sys
 
 **Datenbasis.**
 
-- Positionen, Stückzahlen und Einstände liest `parse_sheet_rows` aus dem Google Sheet ([sheet_parser.py](sheet_parser.py#parse_sheet_rows)). Der Demo-Modus ersetzt sie durch erfundene Werte.
+- Alle angezeigten Werte werden vom [Pi-Backend](../../docs/PI_BACKEND.md) vorab berechnet, als Snapshot nach Cloudflare R2 veröffentlicht und zum jeweils angezeigten Datenstand dargestellt. Die App selbst ruft weder das Sheet noch Kursanbieter ab (Ausnahme ohne Netzabruf: ungespeicherte Entwürfe im DCF-Editor und die Überlagerung frei gewählter Vergleichsfirmen aus gespeicherten Vergleichsdaten).
+- Positionen, Stückzahlen und Einstände liest `parse_sheet_rows` im Backend aus dem Google Sheet ([sheet_parser.py](sheet_parser.py#parse_sheet_rows)). Der Demo-Modus ersetzt sie durch den mitgelieferten synthetischen Snapshot.
 - Kurse und Tageshistorien liefert Yahoo über `yfinance` im `YFinanceProvider` ([market_data.py](market_data.py#YFinanceProvider)). Der `QuoteCache` hält sie zwischen den Abrufen ([quote_cache.py](quote_cache.py#QuoteCache)).
 - Ein Tagespunkt `HistoryPoint` enthält nur Sitzungsdatum, Schlusskurs und Split-Faktor ([market_data.py](market_data.py#HistoryPoint)). Die Kurse sind splitbereinigt, aber nicht um Dividenden bereinigt ([market_data.py](market_data.py#AdjustmentBasis)). Hoch, Tief und Volumen gehen in keine Depot-Kennzahl ein.
 - Reguläre Handelstage je Börse beschreibt ein `SessionCalendar` aus der Bibliothek `exchange_calendars` ([price_periods.py](price_periods.py#SessionCalendar)). Feiertage zählen so nicht als fehlende Daten.
@@ -506,7 +507,7 @@ Eine Kreuzung liegt vor, wenn das Histogramm sein Vorzeichen wechselt: aufwärts
 
 Beispiel mit den Schlusskursen 10 und 11: EMA12 = 10 + 2/13 = 10,153846, EMA26 = 10 + 2/27 = 10,074074, MACD = 0,079772, Signallinie = 0,2 · 0,079772 = 0,015954 und Histogramm = 0,063818 ([tests/test_exploration_calculations.py](../../tests/test_exploration_calculations.py#test_macd_matches_hand_computed_second_day)).
 
-**Umsetzung.** `macd_frame` ([exploration/calculations.py](exploration/calculations.py#macd_frame)) rechnet über die gesamte Historie, `_build_macd` ([exploration/charts.py](exploration/charts.py#_build_macd)) schneidet auf den Zeitraum zu und zeichnet das Diagramm unter Technik › Momentum.
+**Umsetzung.** `macd_frame` ([exploration/calculations.py](exploration/calculations.py#macd_frame)) rechnet über die gesamte Historie. `_compute_macd` ([exploration/charts.py](exploration/charts.py#_compute_macd)) schneidet auf den Zeitraum zu und speichert die Diagrammdaten für Technik › Momentum.
 
 <a id="relative-staerke"></a>
 ### 4.11 Relative Stärke zum S&P 500
@@ -525,7 +526,7 @@ Beispiel: Steigt die Aktie von 100 auf 120 und die Benchmark von 100 auf 110, is
 
 **Datenbasis.** Als Benchmark dient bei der Renditebasis „Gesamtrendite-Näherung“ der ETF SPY auf bereinigten Kursen (Fondskosten und Tracking-Abweichung), bei „Kursrendite“ der Index ^GSPC. Beide Reihen kommen aus demselben Snapshot und werden wie in Karte 13 mit früheren Wechselkursen von höchstens 7 Tagen Alter in die gewählte Währung umgerechnet ([exploration/data.py](exploration/data.py#prices)). Anders als die übrigen Kennzahlen dieses Kapitels folgt die Relative Stärke deshalb der Währungs- und der Renditeauswahl. Fehlt die Benchmark im Snapshot, steht „n. v.“ mit Grund; RSI und MACD bleiben davon unberührt.
 
-**Umsetzung.** `relative_strength` ([exploration/calculations.py](exploration/calculations.py#relative_strength)), das Diagramm in `_build_relative_strength` ([exploration/charts.py](exploration/charts.py#_build_relative_strength)).
+**Umsetzung.** `relative_strength` ([exploration/calculations.py](exploration/calculations.py#relative_strength)) berechnet die Reihen. `_compute_relative_strength` ([exploration/charts.py](exploration/charts.py#_compute_relative_strength)) bereitet die Diagrammdaten auf.
 
 <a id="bollinger-baender"></a>
 ### 4.12 Bollinger-Bänder (20, 2)

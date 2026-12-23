@@ -49,6 +49,7 @@ from portfolio_dashboard.fundamentals import (
     InstantPeriod,
     PeriodKind,
     ReportIdentity,
+    SourceMismatch,
     UnitKind,
 )
 from portfolio_dashboard.fundamentals_normalization import (
@@ -469,9 +470,11 @@ def _parse_filing_events(
 
 def _load_filing_events(
     symbol: str, user_agent: str | None, snapshot_date: date, fetcher: Fetcher | None = None,
+    require_access: Callable[[], None] = lambda: None,
 ) -> tuple[tuple[FilingEvent, ...], str | None]:
     """Reuse the throttled SEC client and return events or a sanitized status."""
-    client = EdgarClient(user_agent, fetcher=fetcher if fetcher is not None else _http_get)
+    client = EdgarClient(user_agent, fetcher=fetcher if fetcher is not None else _http_get,
+                         require_access=require_access)
     result = client._fetch(symbol, SUBMISSIONS_URL)
     if result.status is not None:
         return (), result.status
@@ -489,6 +492,8 @@ def filing_events(
     user_agent: str | None,
     fetcher: Fetcher | None = None,
     now: datetime | None = None,
+    *,
+    require_access: Callable[[], None] | None = None,
 ) -> tuple[tuple[FilingEvent, ...], str | None]:
     """Retrieve filing events independently of company facts.
 
@@ -496,12 +501,15 @@ def filing_events(
     :param user_agent: configured SEC User-Agent.
     :param fetcher: optional transport for callers that manage their own retrieval.
     :param now: snapshot time, defaulting to the current time; the window uses UTC.
+    :param require_access: optional check before each SEC request, bypassing the daily cache.
     :return: newest events first and a status for failures; an empty tuple of events
         with no status means no matching filings.
     """
     now = datetime.now(UTC) if now is None else now
     _aware(now, "now")
     snapshot_date = now.astimezone(UTC).date()
+    if require_access is not None:
+        return _load_filing_events(symbol, user_agent, snapshot_date, fetcher, require_access)
     if fetcher is not None:
         return _load_filing_events(symbol, user_agent, snapshot_date, fetcher)
     return _daily_filing_events(symbol, user_agent, snapshot_date)
@@ -1096,22 +1104,6 @@ def normalize_company_facts(
         tuple(restatements),
         tuple(dict.fromkeys(notes)),
     )
-
-
-@dataclass(frozen=True, slots=True)
-class SourceMismatch:
-    """EDGAR and yfinance differ by more than the tolerance for one field and period."""
-
-    field: FundamentalField
-    period: FlowPeriod | InstantPeriod | CurrentSharesPeriod  # The EDGAR period.
-    edgar_value: Decimal
-    yfinance_value: Decimal
-    deviation: Decimal  # Relative to the larger absolute value.
-
-    @property
-    def code(self) -> str:
-        """:return: ``source_mismatch_<field>``."""
-        return f"source_mismatch_{self.field.value}"
 
 
 def _period_end(period: FlowPeriod | InstantPeriod | CurrentSharesPeriod) -> date:

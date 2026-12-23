@@ -5,6 +5,7 @@ description = "Portfolio dashboard scaffold with an offline synthetic demo"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "boto3>=1.45.5",
     "exchange-calendars>=4.13",
     "google-auth>=2.62.0",
     "numpy>=1.26",
@@ -34,6 +35,8 @@ packages = ["src/portfolio_dashboard"]
 testpaths = ["tests"]
 # Streamlit's asyncio loop uses local Unix sockets; IP sockets stay blocked.
 addopts = "--disable-socket --allow-unix-socket"
+# Dump tracebacks of a test that runs longer than three minutes (CI hang diagnosis).
+faulthandler_timeout = 180
 
 [tool.ruff]
 target-version = "py312"

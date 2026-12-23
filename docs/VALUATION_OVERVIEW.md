@@ -1,5 +1,10 @@
 # Bewertungsübersicht «Innerer Wert»
 
+Im Snapshot-Betrieb liest die App die veröffentlichten Zeilen, Abdeckungszahlen und
+Matrixfelder aus der Kerndatei. Die Filter wählen aus diesen Ergebnissen aus.
+Die Detailansicht lädt den zugehörigen Rechenweg und die gespeicherte Sensitivität.
+Die nachfolgende Beschreibung der Abruflogik gehört zum älteren Einstieg.
+
 Umsetzung von Issue #79 (M8-10, Epic #69) nach [ADR 0010](adr/0010-innerer-wert-fcff.md),
 [ADR 0011](adr/0011-watchlist.md) und [ADR 0008](adr/0008-treemap-und-bedienung.md). Die
 Ansicht macht die Modellwerte aus [DCF_CALCULATION.md](DCF_CALCULATION.md), den Kursvergleich aus
@@ -131,6 +136,33 @@ Unter **Ansicht** zuerst **Fundamental** wählen, dann unter **Bereich** auf **I
 - Alle Berechnungen laufen bei jedem Rerun aus dem gehaltenen Stand (reine Funktionen, keine Abrufe); die Uhr ist
   `OverviewSource.clock` (Produktiv UTC-Jetzt, Demo fester Zeitpunkt). Technische Hinweisgrenzen für Kurs und
   Wechselkurs: `MAX_PRICE_AGE`/`MAX_FX_AGE` je 4 Tage (offene Besitzerfrage 1 aus #78, siehe unten).
+
+## Vorberechnung im Pi-Backend (#197)
+
+`python -m portfolio_dashboard.backend daily` berechnet „Innerer Wert“ nach dem
+Depot- und Watchlist-Schritt mit denselben Regeln für Identität, Kursvergleich und
+SMA200. `daily valuation` verwendet die bereits gespeicherten Bündel und die
+geprüfte Depot-Registry. Bei einer bestehenden Hauptdatenbank zuerst
+`daily depot-watchlist` ausführen, um diese Registry zu speichern.
+
+Der Lauf liest `PORTFOLIO_FUNDAMENTALS_FILE` und die aktuelle Szenario-Revision aus
+der separaten SQLite-Ablage unter `PORTFOLIO_PRIVATE_DATA_DIR`. Sonntags und am
+Tag nach einem gespeicherten Ergebnistermin wird der jeweilige Lader aufgerufen.
+An anderen Tagen gilt der letzte verwertbare Berichtssatz. Fehlt er, kann ein
+vorhandenes Szenario seinen ursprünglichen Berichtssatz liefern, wenn er zur
+aktuellen Zuordnung, zum bestätigten Geschäftsjahresende und zu den
+Bestätigungen passt. Scheitert ein Abruf, bleiben der letzte verwertbare
+Berichtssatz und sein Abrufdatum sichtbar. Ein Konflikt zwischen geprüfter
+Identität und gespeicherten Annahmen betrifft nur die jeweilige Aktie.
+
+Die Hauptdatenbank speichert unter `results` im Bereich `valuation` die Zeilen,
+Kennzahlen (einschließlich ausgeschlossener Produktarten), Matrix und Hinweise
+als `overview`. Der tägliche Übersichtsstand bleibt in `snapshots` erhalten.
+Unter `detail` je geprüfter Instrument-ID stehen die historischen Tabellen,
+Quellen, gespeicherten Szenarien samt Revision, Kursvergleich, Rechenweg und
+Sensitivität für die angebotenen WACC- und Wachstumsschritte. Modellwerte und
+Kursvergleiche behalten ihre exakten Dezimalwerte. Neue Berichtssätze zeigen
+die historischen Zahlen, bis der Besitzer die daran gebundenen Annahmen überprüft.
 
 ## Zuordnung der Watchlist: Abweichung vom Issue-Text und Grenzen
 

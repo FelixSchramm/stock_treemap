@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 DOCKERIGNORE = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
@@ -73,6 +75,12 @@ def test_git_ignores_private_database_sidecars_backups_and_lists():
         "src/portfolio_dashboard/synthetic-watchlist.csv",
         "src/portfolio_dashboard/synthetic-watchlist.txt",
     ]
+    inside = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], cwd=ROOT, text=True, capture_output=True,
+    )
+    if inside.returncode != 0:
+        # Pi releases are `git archive` extracts without .git (scripts/backend_update.sh).
+        pytest.skip("not a git work tree")
     result = subprocess.run(
         ["git", "check-ignore", "--no-index", "--stdin"], input="\n".join(paths) + "\n",
         cwd=ROOT, text=True, capture_output=True, check=True,

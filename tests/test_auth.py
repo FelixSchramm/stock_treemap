@@ -8,7 +8,6 @@ import builtins
 import os
 import socket
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -20,17 +19,23 @@ import portfolio_dashboard.auth as auth
 import portfolio_dashboard.demo as demo
 import portfolio_dashboard.fundamentals_loader as fundamentals_loader
 import portfolio_dashboard.local_source as local_source
+import portfolio_dashboard.snapshot_source as snapshot_source
 import portfolio_dashboard.start_view as start_view
 import portfolio_dashboard.ui as ui
 import portfolio_dashboard.watchlist_refresh as watchlist_refresh
+from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.config import LoginConfig
-from portfolio_dashboard.quote_cache import QuoteCache
-from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
 
 APP_PATH = Path(__file__).parents[1] / "app.py"
 real_production_coordinator = local_source.build_production_coordinator
 real_production_watchlist = watchlist_refresh.build_production_watchlist_coordinator
-real_production_fundamentals = fundamentals_loader.build_production_fundamentals_loader
+real_build_r2_source = snapshot_source.build_r2_source
+R2_SECRET = {
+    "endpoint": "https://r2.example.invalid",
+    "bucket": "synthetic-bucket",
+    "access_key_id": "synthetic-key-id",
+    "secret_access_key": "synthetic-secret-key",
+}
 NOW = 2_000_000_000
 LOGIN = LoginConfig(
     enabled=True, owner_issuer="https://accounts.google.com",
@@ -95,8 +100,6 @@ def protected_app(monkeypatch):
     values = {
         "PORTFOLIO_MODE": "production", "PORTFOLIO_OWNER_ISSUER": LOGIN.owner_issuer,
         "PORTFOLIO_OWNER_SUBJECT": LOGIN.owner_subject,
-        "PORTFOLIO_SHEET_ID": "synthetic-source-id",
-        "PORTFOLIO_SHEET_RANGE": "synthetic-source-range",
         "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/nonexistent/synthetic-credential.json",
     }
     for key, value in values.items():
@@ -126,37 +129,30 @@ def protected_app(monkeypatch):
     monkeypatch.setattr(builtins, "open", guard_open)
     monkeypatch.setattr(Path, "open", guard_path_open)
     monkeypatch.setattr(socket, "create_connection", unexpected)
-    # The public start page's market data is synthetic here (and never private).
-    monkeypatch.setattr(start_view, "cached_quotes", lambda group: (datetime(2033, 5, 18, tzinfo=UTC), ()))
     calls = []
-    snapshot = demo.demo_snapshot
 
-    class ForbiddenProvider:
-        def latest_quote(self, *args, **kwargs):
-            raise AssertionError("Synthetic positions without listings requested a quote")
+    def own_r2_source(settings):
+        """Provide the synthetic snapshot behind the owner gate."""
+        snapshot_source.validate_r2_settings(settings)
+        calls.append("build_r2_source")
+        return snapshot_source.SnapshotSource.from_dir(DEMO_SNAPSHOT_DIR)
 
-        history = fx = latest_quote
+    monkeypatch.setattr(snapshot_source, "build_r2_source", own_r2_source)
 
     def own_coordinator(config, service_account):
-        # Synthetic stand-in for the owner's Sheet; real builders stay unreached.
-        calls.append("build_production_coordinator")
-        return PortfolioRefreshCoordinator(
-            lambda attempted_at: snapshot(), QuoteCache(ForbiddenProvider())
-        )
+        raise AssertionError("Production must read R2 snapshot, not Sheet coordinator")
 
     monkeypatch.setattr(local_source, "build_production_coordinator", own_coordinator)
 
     def own_watchlist(config, service_account, session=None):
-        # The real builder returns None without a range and never opens a session then.
-        calls.append("build_production_watchlist_coordinator")
-        return real_production_watchlist(config, service_account, session)
+        raise AssertionError("Production must read R2 snapshot, not Sheet watchlist")
 
     monkeypatch.setattr(
         watchlist_refresh, "build_production_watchlist_coordinator", own_watchlist
     )
     def own_fundamentals(*args, **kwargs):
-        calls.append("build_production_fundamentals_loader")
-        return real_production_fundamentals(*args, **kwargs)
+        """Detect provider wiring in authorized and denied sessions."""
+        raise AssertionError("Production must read stored fundamentals")
 
     monkeypatch.setattr(
         fundamentals_loader, "build_production_fundamentals_loader", own_fundamentals
@@ -184,7 +180,7 @@ def protected_app(monkeypatch):
             "redirect_uri": "https://dashboard.example.invalid/oauth2callback",
             "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration",
         }
-        app.secrets["sheets_service_account"] = {"type": "service_account", "synthetic": True}
+        app.secrets["r2"] = dict(R2_SECRET)
         app.secrets["listing"] = []
         return app
 
@@ -233,8 +229,7 @@ def test_owner_access_and_revocation_are_checked_on_each_run(protected_app, monk
     app = make_app(owner_claims()).run()
     assert not app.exception
     assert calls == [
-        "build_production_coordinator",
-        "build_production_fundamentals_loader",
+        "build_r2_source",
         "render_dashboard",
     ]
     assert app.dataframe
@@ -256,8 +251,7 @@ def test_native_streamlit_user_mapping_reaches_the_same_owner_gate(protected_app
     app.run()
     assert not app.exception and app.dataframe
     assert calls == [
-        "build_production_coordinator",
-        "build_production_fundamentals_loader",
+        "build_r2_source",
         "render_dashboard",
     ]
 
@@ -266,48 +260,47 @@ def test_owner_session_builds_own_data_once_from_the_secret_sections(protected_a
     make_app, calls = protected_app
     seen = []
 
-    def record(config, service_account):
-        seen.append(dict(service_account))
-        return own(config, service_account)
+    def record(settings):
+        """Record the authorized settings passed to the source builder."""
+        seen.append(dict(settings))
+        return own(settings)
 
-    own = local_source.build_production_coordinator
-    monkeypatch.setattr(local_source, "build_production_coordinator", record)
+    own = snapshot_source.build_r2_source
+    monkeypatch.setattr(snapshot_source, "build_r2_source", record)
     app = make_app(owner_claims())
     app.secrets["listing"] = [{"isin": "DE000SYN0001"}]
     app.run()
     app.run()
     assert not app.exception and app.dataframe
     assert calls == [
-        "build_production_coordinator",
-        "build_production_fundamentals_loader",
+        "build_r2_source",
         "render_dashboard",
         "render_dashboard",
     ]
-    # [[listing]] secrets are no longer read (ADR 0012); listings come from the Sheet.
-    assert seen == [{"type": "service_account", "synthetic": True}]
+    # [[listing]] secrets are no longer read (ADR 0012); listings come from the snapshot.
+    assert seen == [R2_SECRET]
 
 
-@pytest.mark.parametrize("section", [None, {"type": "authorized_user", "secret": "synthetic-secret"}])
-def test_missing_or_invalid_sheet_key_secret_shows_only_the_safe_message(protected_app, monkeypatch, section):
+@pytest.mark.parametrize("section", [None, {"endpoint": "http://bad.example.invalid", "secret_access_key": "synthetic-secret"}])
+def test_missing_or_invalid_r2_secret_shows_only_the_safe_message(protected_app, monkeypatch, section):
+    """Show fixed R2 configuration errors after owner authorization."""
     make_app, calls = protected_app
-    monkeypatch.setattr(
-        local_source, "build_production_coordinator", real_production_coordinator
-    )
+    monkeypatch.setattr(snapshot_source, "build_r2_source", real_build_r2_source)
     app = make_app(owner_claims())
     if section is None:
-        del app.secrets["sheets_service_account"]
+        del app.secrets["r2"]
     else:
-        app.secrets["sheets_service_account"] = section
+        app.secrets["r2"] = section
     app.run()
     assert not app.exception
     # str(app) would include AppTest's own secret store; check the rendered output.
-    assert [error.value for error in app.error] == [
-        "Service-Account-Schlüssel fehlt oder ist ungültig."
-    ]
+    assert len(app.error) == 1
+    assert "r2" in app.error[0].value
+    assert "synthetic-secret" not in app.error[0].value
     assert calls == [] and not app.dataframe and not app.title
 
 
-@pytest.mark.parametrize("missing", ["PORTFOLIO_OWNER_SUBJECT", "PORTFOLIO_SHEET_ID", "auth"])
+@pytest.mark.parametrize("missing", ["PORTFOLIO_OWNER_SUBJECT", "PORTFOLIO_OWNER_ISSUER", "auth"])
 def test_valid_owner_cannot_bypass_incomplete_server_configuration(protected_app, monkeypatch, missing):
     make_app, calls = protected_app
     app = make_app(owner_claims())
@@ -397,13 +390,11 @@ def test_watchlist_loader_is_built_only_for_the_owner_and_only_when_opened(prote
     make_app, calls = protected_app
     app = make_app(owner_claims()).run()
     assert not app.exception
-    assert "build_production_watchlist_coordinator" not in calls  # Depot view only
+    assert ui.WATCHLIST_BUNDLE_KEY not in app.session_state  # Depot view only
     app.radio(key=ui.AREA_RADIO_KEY).set_value("Watchlist").run()
     app.run()
     assert not app.exception and not app.error
-    # No PORTFOLIO_WATCHLIST_RANGE: a configuration notice, no credential access.
-    assert [info.value for info in app.info] == [ui.WATCHLIST_NOT_CONFIGURED_TEXT]
-    assert calls.count("build_production_watchlist_coordinator") == 1
+    assert len(app.dataframe[0].value) == 6
     calls.clear()
     monkeypatch.setenv("PORTFOLIO_OWNER_SUBJECT", "synthetic-revoked-owner")
     app.run()
@@ -420,8 +411,6 @@ def test_valuation_area_is_owner_only_and_opens_without_any_loading(protected_ap
     app.session_state["exploration.group.fundamental"] = "Innerer Wert"
     app.radio(key=ui.AREA_RADIO_KEY).set_value("Fundamental").run()
     assert not app.exception and not app.error
-    # No Watchlist range and no fundamentals mapping: nothing is built or fetched.
-    assert "build_production_watchlist_coordinator" not in calls
     assert [s.value for s in app.subheader][:1] == ["Innerer Wert"]
     monkeypatch.setenv("PORTFOLIO_OWNER_SUBJECT", "synthetic-revoked-owner")
     calls.clear()
@@ -434,9 +423,9 @@ def test_markets_area_shows_public_data_without_private_loaders(protected_app, m
     app = make_app(owner_claims()).run()
     calls.clear()
     app.radio(key=ui.AREA_RADIO_KEY).set_value("Märkte").run()
-    assert not app.exception and not app.error and not app.dataframe
-    assert calls == ["render_dashboard"]  # no Sheet, Watchlist or index loader
-    assert [info.value for info in app.info] == [start_view.NOT_AVAILABLE_TEXT]
+    assert not app.exception and not app.error
+    assert calls == ["render_dashboard"]  # no Sheet, Watchlist, Yahoo or index loader
+    assert any(m.label == "Im Plus" for m in app.metric)
     assert not any(button.key == "auth.login" for button in app.button)
     monkeypatch.setenv("PORTFOLIO_OWNER_SUBJECT", "synthetic-revoked-owner")
     calls.clear()
@@ -460,73 +449,52 @@ def test_detail_view_state_opens_nothing_for_a_revoked_owner(protected_app, monk
 
 
 def test_production_watchlist_uses_the_service_account_secret_after_the_gate(protected_app, monkeypatch):
-    from datetime import UTC, datetime
-
-    from portfolio_dashboard.sheet_parser import NumberLocale
-    from portfolio_dashboard.watchlist_quotes import WatchlistBundle, sheet_entry
-    from portfolio_dashboard.watchlist_sheet import BASIC_HEADERS, parse_watchlist_rows
-
     make_app, calls = protected_app
-    monkeypatch.setenv("PORTFOLIO_WATCHLIST_RANGE", "Synthetic!A1:J400")
-    now = datetime(2026, 10, 28, 9, 0, tzinfo=UTC)
-    snapshot = parse_watchlist_rows(
-        BASIC_HEADERS, [["Synthetik AG", "12,50", "1,5", "0,18"]],
-        imported_at=now, number_locale=NumberLocale.GERMAN,
-    ).snapshot
-    bundle = WatchlistBundle(True, snapshot, tuple(sheet_entry(i) for i in snapshot.items), now)
-    seen = []
-
-    class Loader:
-        def load(self, *, refresh=False):
-            return bundle
-
-    def build(config, service_account, session=None):
-        seen.append((config.source.watchlist_range, dict(service_account)))
-        return Loader()
-
-    monkeypatch.setattr(watchlist_refresh, "build_production_watchlist_coordinator", build)
     app = make_app(owner_claims()).run()
+    assert calls == [
+        "build_r2_source",
+        "render_dashboard",
+    ]
     app.radio(key=ui.AREA_RADIO_KEY).set_value("Watchlist").run()
     assert not app.exception and not app.error
-    assert app.dataframe[0].value["Name"].tolist() == ["Synthetik AG"]
-    assert len(seen) == 1 and seen[0][1] == {"type": "service_account", "synthetic": True}
-    assert seen[0][0] is not None
+    assert len(app.dataframe[0].value) == 6
     app.run()
-    assert len(seen) == 1  # once per session
+    assert calls.count("build_r2_source") == 1  # once per session
 
 
 def test_exploration_catalog_is_owner_only_and_revocation_hides_cached_names(protected_app, monkeypatch):
-    from decimal import Decimal
-
     from portfolio_dashboard.exploration import view
-    from portfolio_dashboard.exploration.selection import Catalog, Company
-    from portfolio_dashboard.instruments import EquityForm
 
     make_app, calls = protected_app
-    catalog_reads = []
-    market_reads = []
-    company = Company("Synthetic Protected Company", "SYNTHETIC.DE", "GER", "EUR",
-                      ("Depot",), "depot:2", Decimal(1), EquityForm.SHARE)
-    def catalog(*args):
-        catalog_reads.append(True)
-        return Catalog(depot=(company,))
-    monkeypatch.setattr(ui, "load_catalog", catalog)
-    monkeypatch.setattr(view, "fetch", lambda *args, **kwargs: market_reads.append(True))
+    analysis_reads = []
+    read = snapshot_source.SnapshotCoordinator.analysis_results
+
+    def track(self, key):
+        """Record analysis reads made through the protected dashboard."""
+        analysis_reads.append(key)
+        return read(self, key)
+
+    def forbidden(*args, **kwargs):
+        """Fail on any company catalog or provider access outside the snapshot."""
+        raise AssertionError("Analysis must read the published snapshot")
+
+    monkeypatch.setattr(snapshot_source.SnapshotCoordinator, "analysis_results", track)
+    monkeypatch.setattr("portfolio_dashboard.exploration.selection.load_catalog", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.data.fetch", forbidden)
     app = make_app(owner_claims()).run()
-    assert not catalog_reads and not market_reads
+    assert not analysis_reads
     app.radio(key=ui.AREA_RADIO_KEY).set_value(view.TECHNIK_AREA).run()
     assert not app.exception
-    assert catalog_reads == [True] and market_reads == [True]
-    app.selectbox(key=view.COMPANY_KEY).set_value(repr(company.key)).run()
-    assert not app.exception and market_reads == [True, True]
-    assert any("Synthetic Protected Company" in text.value for text in app.header)
+    assert analysis_reads == ["MSFT"]
+    app.selectbox(key=view.COMPANY_KEY).select_index(1).run()
+    assert not app.exception and analysis_reads == ["MSFT", "ORCL"]
+    assert app.header[0].value == "Oracle"
     calls.clear()
-    monkeypatch.setattr(st, "user", owner_claims() | {"sub":"synthetic-revoked"})
+    monkeypatch.setattr(st, "user", owner_claims() | {"sub": "synthetic-revoked"})
     app.run()
     assert_closed(app, calls)
-    assert catalog_reads == [True] and market_reads == [True, True]
-    assert not any("Synthetic Protected Company" in text.value
-                   for text in (*app.markdown, *app.header))
+    assert analysis_reads == ["MSFT", "ORCL"]
+    assert not app.header
 
 
 def test_remembered_indices_area_opens_markets_without_an_index_loader(protected_app, monkeypatch):
@@ -538,7 +506,7 @@ def test_remembered_indices_area_opens_markets_without_an_index_loader(protected
     assert not app.exception and not app.error
     assert app.radio(key=ui.AREA_RADIO_KEY).value == "Märkte"
     assert calls == ["render_dashboard"]  # no Sheet, Watchlist or index loader is built
-    assert [info.value for info in app.info] == [start_view.NOT_AVAILABLE_TEXT]
+    assert any(m.label == "Im Plus" for m in app.metric)
     monkeypatch.setenv("PORTFOLIO_OWNER_SUBJECT", "synthetic-revoked-owner")
     calls.clear()
     app.run()

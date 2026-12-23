@@ -13,12 +13,15 @@ data are missing or contradict the Sheet, show the labelled Sheet value for
 returns in trading currency: no FX, no EUR valuation, no link to the depot.
 """
 
+from __future__ import annotations
+
 import re
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -64,19 +67,6 @@ from portfolio_dashboard.refresh import (
     format_snapshot_age,
 )
 from portfolio_dashboard.sheet_parser import NumberLocale
-from portfolio_dashboard.sheets_adapter import (
-    SheetsConfigurationError,
-    SheetsSession,
-    _failed,
-    _http_failure,
-    _private_transport_diagnostics,
-    _reject_constant,
-    _timeout,
-)
-from portfolio_dashboard.sheets_session import (
-    build_readonly_session,
-    build_readonly_session_from_info,
-)
 from portfolio_dashboard.technicals import (
     daily_sma200,
     high_52w_distance,
@@ -99,6 +89,9 @@ from portfolio_dashboard.watchlist_sheet import (
     WatchlistSnapshot,
     parse_watchlist_rows,
 )
+
+if TYPE_CHECKING:
+    from portfolio_dashboard.sheets_adapter import SheetsSession
 
 # Safety bound on rows requested per refresh. PORTFOLIO_WATCHLIST_RANGE enforces
 # no row limit (ADR 0011); a larger range is clipped here and reported as PARTIAL.
@@ -162,6 +155,11 @@ class WatchlistSheetsReader:
     _clipped: bool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        from portfolio_dashboard.sheets_adapter import (
+            SheetsConfigurationError,
+            _timeout,
+        )
+
         source_id = self.source.spreadsheet_id if isinstance(self.source, SourceConfig) else None
         if (
             not isinstance(self.source, SourceConfig)
@@ -196,6 +194,13 @@ class WatchlistSheetsReader:
 
     def read(self, attempted_at: datetime) -> WatchlistSnapshot:
         """Fetch once and parse; failures yield a FAILED snapshot without items."""
+        from portfolio_dashboard.sheets_adapter import (
+            _failed,
+            _http_failure,
+            _private_transport_diagnostics,
+            _reject_constant,
+        )
+
         WatchlistSnapshot(attempted_at, SnapshotStatus.COMPLETE)  # validates the clock
         try:
             with _private_transport_diagnostics():
@@ -278,6 +283,8 @@ class WatchlistSheetsReader:
 
     @staticmethod
     def _invalid(attempted_at: datetime) -> WatchlistSnapshot:
+        from portfolio_dashboard.sheets_adapter import _failed
+
         return _failed_snapshot(
             attempted_at,
             _failed(
@@ -502,6 +509,11 @@ class WatchlistRefreshCoordinator:
     @property
     def last_bundle(self) -> WatchlistBundle | None:
         return self._last_bundle
+
+    def price_histories(self) -> dict[Instrument, PriceHistory]:
+        """Expose the checked data already loaded for the current watchlist."""
+        with self._lock:
+            return self._cache.price_histories()
 
     def _fetch(self, attempted_at: datetime) -> WatchlistSnapshot:
         try:
@@ -746,12 +758,11 @@ def build_local_watchlist_coordinator(
     """
     if config.source.watchlist_range is None:
         return None
-    return _coordinator(
-        config,
-        session
-        if session is not None
-        else build_readonly_session(config.source.credentials_file),
-    )
+    if session is None:
+        from portfolio_dashboard.sheets_session import build_readonly_session
+
+        session = build_readonly_session(config.source.credentials_file)
+    return _coordinator(config, session)
 
 
 def build_production_watchlist_coordinator(
@@ -760,9 +771,8 @@ def build_production_watchlist_coordinator(
     """Production: same ``[sheets_service_account]`` secret, after owner login."""
     if config.source.watchlist_range is None:
         return None
-    return _coordinator(
-        config,
-        session
-        if session is not None
-        else build_readonly_session_from_info(service_account),
-    )
+    if session is None:
+        from portfolio_dashboard.sheets_session import build_readonly_session_from_info
+
+        session = build_readonly_session_from_info(service_account)
+    return _coordinator(config, session)

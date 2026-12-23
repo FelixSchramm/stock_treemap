@@ -25,6 +25,8 @@ or background service. The loader
   ``latest_period_end`` judge the reports).
 """
 
+from __future__ import annotations
+
 import importlib.metadata
 import json
 import threading
@@ -36,21 +38,6 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from portfolio_dashboard.config import AppConfig, CacheTTLs
-from portfolio_dashboard.edgar import (
-    CURRENCY as EDGAR_CURRENCY,
-)
-from portfolio_dashboard.edgar import (
-    NOTE_FILED_AFTER_RETRIEVAL,
-    EdgarClient,
-    EdgarFetch,
-    EdgarFundamentals,
-    SourceMismatch,
-    normalize_company_facts,
-    reconcile_sources,
-)
-from portfolio_dashboard.edgar import (
-    PROVIDER as EDGAR_PROVIDER,
-)
 from portfolio_dashboard.fundamentals import (
     EvidenceKind,
     FieldProvenance,
@@ -61,6 +48,7 @@ from portfolio_dashboard.fundamentals import (
     FundamentalSource,
     InstantPeriod,
     QualityIssue,
+    SourceMismatch,
     VerifiedFundamentalIdentity,
 )
 from portfolio_dashboard.fundamentals_cache import (
@@ -94,6 +82,11 @@ from portfolio_dashboard.local_source import US_VENUE_HOURS
 from portfolio_dashboard.models import Instrument, ValueStatus
 
 if TYPE_CHECKING:
+    from portfolio_dashboard.edgar import (
+        EdgarClient,
+        EdgarFetch,
+        EdgarFundamentals,
+    )
     from portfolio_dashboard.fundamentals_provider import FundamentalsProvider
 
 LOADER_STATE_KEY = "own.fundamentals_loader"
@@ -231,18 +224,21 @@ class FundamentalsEntry:
     @property
     def latest_period_end(self) -> date | None:
         """End of the newest delivered fiscal year; None stays unknown, never now."""
-        if self.normalized is None:
+        if self.normalized is None and self.report_set is None:
             return None
+        basis = self.normalized if self.normalized is not None else self.report_set
         ends = [
             o.period.end
-            for o in self.normalized.observations
+            for o in basis.observations
             if isinstance(o.period, FlowPeriod) and o.status is ValueStatus.AVAILABLE
         ]
         return max(ends, default=None)
 
     @property
     def bridge_date(self) -> date | None:
-        return None if self.normalized is None else self.normalized.bridge_date
+        """Report or normalization bridge date, when either exists."""
+        basis = self.normalized if self.normalized is not None else self.report_set
+        return None if basis is None else basis.bridge_date
 
     def issues_at(self, valuation_at: datetime) -> tuple[QualityIssue, ...]:
         """Structural and age gate of the report set at the valuation time.
@@ -468,6 +464,14 @@ class FundamentalsLoader:
         self, subject: FundamentalSubject, ticker: str, allow_fetch: bool
     ) -> tuple[StoredEdgarFetch | None, int]:
         """Return the response for this UTC day, including failures."""
+        from portfolio_dashboard.edgar import (
+            NOTE_FILED_AFTER_RETRIEVAL,
+            EdgarFetch,
+        )
+        from portfolio_dashboard.edgar import (
+            PROVIDER as EDGAR_PROVIDER,
+        )
+
         source = FundamentalSource(EDGAR_PROVIDER, ticker)
         key = store_key(replace(subject.identity, source=source).data_key)
         with self._gate.lock:
@@ -554,6 +558,8 @@ class FundamentalsLoader:
         subject: FundamentalSubject, fetch: EdgarFetch
     ) -> EdgarFundamentals:
         """Select EDGAR periods for the verified issuer and consolidation scope."""
+        from portfolio_dashboard.edgar import normalize_company_facts
+
         identity = subject.identity
         return normalize_company_facts(
             fetch,
@@ -569,6 +575,13 @@ class FundamentalsLoader:
         control: FundamentalsEntry,
     ) -> FundamentalsEntry:
         """Select a complete source for the report set and keep yfinance as a control."""
+        from portfolio_dashboard.edgar import (
+            CURRENCY as EDGAR_CURRENCY,
+        )
+        from portfolio_dashboard.edgar import (
+            reconcile_sources,
+        )
+
         edgar = self._normalize_edgar(subject, stored.fetch)
         if edgar.status is not None:
             return replace(control, edgar_status=edgar.status)
@@ -719,6 +732,8 @@ def _edgar_basis(
             provenance=manual,
         )
     )
+    from portfolio_dashboard.edgar import CURRENCY as EDGAR_CURRENCY
+
     return NormalizedFundamentals(
         subject.identity,
         edgar.report,
@@ -739,6 +754,7 @@ def _edgar_basis(
 
 def _loader(config: AppConfig, subjects: FundamentalSubjects) -> FundamentalsLoader:
     """Build the two read-only providers with the protected cache."""
+    from portfolio_dashboard.edgar import EdgarClient
     from portfolio_dashboard.fundamentals_provider import YFinanceFundamentalsProvider
     from portfolio_dashboard.private_store import PrivateDatabase
 

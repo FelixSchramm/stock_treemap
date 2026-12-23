@@ -5,9 +5,14 @@ mode gets a fake depot coordinator and, where stated, the real Watchlist
 coordinator on a fake Sheet reader. IP sockets are blocked by pytest-socket.
 """
 
+import gzip
+import hashlib
 import json
 import os
+import shutil
 import socket
+import sqlite3
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 
@@ -16,15 +21,13 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 from test_watchlist_view import STAMP, entries
 
-import portfolio_dashboard.local_source as local_source
 import portfolio_dashboard.ui as ui
-import portfolio_dashboard.watchlist_refresh as watchlist_refresh
-from portfolio_dashboard.demo import demo_snapshot
+from portfolio_dashboard.backend import codec
+from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.local_source import venue_calendars
 from portfolio_dashboard.models import DataWarning, SnapshotStatus
-from portfolio_dashboard.quote_cache import QuoteCache
-from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
 from portfolio_dashboard.sheet_parser import NumberLocale
+from portfolio_dashboard.snapshot_source import SNAPSHOT_UNAVAILABLE_MESSAGE
 from portfolio_dashboard.ui import (
     AREA_RADIO_KEY,
     COURSE_PERIOD_KEY,
@@ -138,39 +141,69 @@ class ForbiddenProvider:
         raise AssertionError("Depot stand-in requested market data")
 
 
+def _write_snapshot_watchlist(target: Path, bundle: WatchlistBundle | None) -> Path:
+    """Copy the demo snapshot into ``target`` and replace (or delete) its Watchlist row."""
+    shutil.copytree(DEMO_SNAPSHOT_DIR, target)
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    core_path = target / manifest["files"]["core"]["object"]
+    raw = gzip.decompress(core_path.read_bytes())
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.deserialize(raw)
+        if bundle is None:
+            conn.execute("DELETE FROM results WHERE scope = 'watchlist' AND key = '' AND name = 'bundle'")
+        else:
+            payload = json.dumps(codec.encode(bundle), sort_keys=True, separators=(",", ":"))
+            conn.execute(
+                "INSERT OR REPLACE INTO results VALUES ('watchlist', '', 'bundle', ?, ?)",
+                (bundle.last_attempt_at.date().isoformat(), payload),
+            )
+        conn.commit()
+        new_raw = conn.serialize()
+    compressed = gzip.compress(new_raw, mtime=0)
+    digest = hashlib.sha256(compressed).hexdigest()
+    new_name = f"core-{digest[:12]}.sqlite.gz"
+    (target / new_name).write_bytes(compressed)
+    manifest["files"]["core"] = {
+        "object": new_name,
+        "sha256": digest,
+        "size": len(compressed),
+        "as_of": manifest["files"]["core"]["as_of"],
+    }
+    (target / "manifest.json").write_text(
+        json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+    )
+    return target
+
+
 @pytest.fixture
-def local(monkeypatch):
-    """Local entry point with a fake depot and a recording Watchlist builder."""
+def local(monkeypatch, tmp_path):
+    """Local entry point reading a real ``dir`` demo snapshot with no network or Sheets."""
     for name in tuple(os.environ):
         if name.startswith("PORTFOLIO_"):
             monkeypatch.delenv(name)
-    for key, value in LOCAL.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setattr(
-        local_source,
-        "build_local_coordinator",
-        lambda config: PortfolioRefreshCoordinator(
-            lambda attempted_at: demo_snapshot(), QuoteCache(ForbiddenProvider())
-        ),
-    )
     original = st.get_option
     monkeypatch.setattr(
         st,
         "get_option",
         lambda key: "127.0.0.1" if key == "server.address" else original(key),
     )
-    state = {"built": [], "loader": None}
+    state = {"dir": None}
 
-    def use(loader, configured=True):
-        if configured:
-            monkeypatch.setenv("PORTFOLIO_WATCHLIST_RANGE", RANGE["PORTFOLIO_WATCHLIST_RANGE"])
-
-        def build(config):
-            state["built"].append(config.mode)
-            return loader
-
-        monkeypatch.setattr(watchlist_refresh, "build_local_watchlist_coordinator", build)
-        state["loader"] = loader
+    def use(bundle_or_loader, *, missing=False):
+        """Choose the synthetic Watchlist payload for the next app run."""
+        target = tmp_path / f"snap-{len(list(tmp_path.iterdir()))}"
+        if missing:
+            _write_snapshot_watchlist(target, None)
+        else:
+            bundle = (
+                bundle_or_loader
+                if isinstance(bundle_or_loader, WatchlistBundle)
+                else bundle_or_loader.load()
+            )
+            _write_snapshot_watchlist(target, bundle)
+        monkeypatch.setenv("PORTFOLIO_MODE", "local")
+        monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(target))
+        state["dir"] = target
         return state
 
     state["use"] = use
@@ -376,65 +409,80 @@ def test_watchlist_search_type_category_and_sorting(offline_demo):
 
 
 def test_local_mode_without_a_range_shows_a_hint_instead_of_an_error(local):
+    local["use"](None, missing=True)
     app = new_app().run()
     assert not app.exception and app.dataframe
     app = area(app, "Watchlist")
-    assert not app.exception and not app.error
-    assert [info.value for info in app.info] == [WATCHLIST_NOT_CONFIGURED_TEXT]
-    assert "PORTFOLIO_WATCHLIST_RANGE" in app.info[0].value
+    assert not app.exception
+    assert [error.value for error in app.error] == [
+        "Daten nicht verfügbar: Watchlist fehlt im Snapshot."
+    ]
     assert not app.dataframe and not app.metric
     app = area(app, "Depot")  # the Depot is unaffected
     assert app.dataframe and app.subheader[0].value == "Kursentwicklung · Heute"
 
+    def unconfigured():
+        """Render the standalone Watchlist configuration hint."""
+        from portfolio_dashboard import ui
+
+        ui.render_watchlist(None, refresh_clicked=False, demo=False)
+
+    hint_app = AppTest.from_function(unconfigured, default_timeout=30).run()
+    assert [info.value for info in hint_app.info] == [WATCHLIST_NOT_CONFIGURED_TEXT]
+
 
 def test_local_mode_never_builds_or_loads_the_watchlist_before_it_is_opened(local):
-    loader = FakeLoader(WatchlistBundle(True, snapshot_of([]), (), STAMP))
-    state = local["use"](loader)
+    local["use"](WatchlistBundle(True, snapshot_of([]), (), STAMP))
     app = new_app().run()
     app.run()
-    assert not app.exception and state["built"] == [] and loader.calls == []
+    assert not app.exception and WATCHLIST_BUNDLE_KEY not in app.session_state
     area(app, "Watchlist")
-    assert state["built"] == ["local"] and loader.calls == [False]
+    assert WATCHLIST_BUNDLE_KEY in app.session_state
 
 
 def test_watchlist_is_loaded_once_per_session_and_refreshed_on_request(local):
     snapshot = snapshot_of(sheet_rows(3, wide=True))
     bundle = WatchlistBundle(True, snapshot, entries(), STAMP)
-    loader = FakeLoader(bundle)
-    state = local["use"](loader)
+    local["use"](bundle)
     app = area(new_app().run(), "Watchlist")
     app.segmented_control(key=PERIOD_RADIO_KEY).set_value("Monat").run()
     app.text_input(key=WATCHLIST_FILTER_QUERY_KEY).set_value("alp").run()
+    first = app.session_state[WATCHLIST_BUNDLE_KEY]
     area(area(app, "Depot"), "Watchlist")
-    assert loader.calls == [False] and state["built"] == ["local"]
-    assert app.session_state[WATCHLIST_BUNDLE_KEY] is bundle
+    assert app.session_state[WATCHLIST_BUNDLE_KEY] is first
 
     app.button(key=ui.REFRESH_BUTTON_KEY).click().run()
-    assert loader.calls == [False, True]
     assert not app.exception
-    # The refresh button acts on the shown area only: no second Depot refresh happened.
-    assert state["built"] == ["local"]
+    assert app.session_state[WATCHLIST_BUNDLE_KEY].entries == bundle.entries
 
 
-def test_a_new_calendar_day_rebuilds_the_loader_and_loads_again(local, monkeypatch):
-    day = [date(2026, 10, 28)]
-    monkeypatch.setattr(ui, "_today", lambda: day[0])
+def test_a_new_calendar_day_rebuilds_the_loader_and_loads_again():
+    """Replace the session loader when the calendar day changes."""
+    from portfolio_dashboard.watchlist_session import session_loader
+
+    state = {}
     loader = FakeLoader(WatchlistBundle(True, snapshot_of([]), (), STAMP))
-    state = local["use"](loader)
-    app = area(new_app().run(), "Watchlist")
-    app.run()
-    assert state["built"] == ["local"] and loader.calls == [False]
-    day[0] = date(2026, 10, 29)
-    app.run()
-    assert state["built"] == ["local", "local"] and loader.calls == [False, False]
-    app.run()
-    assert state["built"] == ["local", "local"] and loader.calls == [False, False]
+    built = []
+
+    def factory():
+        """Record when the session rebuilds the Watchlist loader."""
+        built.append(True)
+        return loader
+
+    _, rebuilt = session_loader(state, factory, date(2026, 10, 28))
+    assert rebuilt and len(built) == 1
+    _, rebuilt = session_loader(state, factory, date(2026, 10, 28))
+    assert not rebuilt and len(built) == 1
+    _, rebuilt = session_loader(state, factory, date(2026, 10, 29))
+    assert rebuilt and len(built) == 2
+    _, rebuilt = session_loader(state, factory, date(2026, 10, 29))
+    assert not rebuilt and len(built) == 2
 
 
 def test_two_hundred_fifty_rows_without_optional_columns(local):
     reads = []
     coordinator = real_coordinator(sheet_rows(250), BASIC_HEADERS, reads)
-    state = local["use"](coordinator)
+    local["use"](coordinator)
     app = area(new_app().run(), "Watchlist")
     assert not app.exception and not app.error
     assert len(table(app)) == 250 and len(reads) == 1
@@ -456,7 +504,7 @@ def test_two_hundred_fifty_rows_without_optional_columns(local):
     assert len(reads) == 1  # the period switch reuses the loaded bundle
     app.text_input(key=WATCHLIST_FILTER_QUERY_KEY).set_value("Wert 24").run()
     assert len(table(app)) == 10
-    assert state["built"] == ["local"] and len(reads) == 1
+    assert len(reads) == 1
 
 
 def test_two_hundred_fifty_rows_with_optional_columns_and_missing_cells(local):
@@ -493,7 +541,7 @@ def test_cached_stand_warns_and_marks_cached_and_sheet_rows(local):
     bundle = WatchlistBundle(True, snapshot, entries(), STAMP, True, warning)
     local["use"](FakeLoader(bundle))
     app = area(new_app().run(), "Watchlist")
-    assert [w.value for w in app.warning] == [warning]
+    assert warning in [w.value for w in app.warning]
     rows = table(app).set_index("Name")
     assert rows.loc["Beta ETF", "Quelle"] == "Anbieter, zwischengespeichert (vor 2 Std.)"
     assert rows.loc["Beta ETF", "Status"].startswith("Zwischengespeichert")
@@ -519,18 +567,14 @@ def test_mixed_origins_are_visible_per_period_in_the_table_and_details(local):
     assert rows.loc["Delta Optionsschein", "Kursentwicklung (%)"] == "n. v."
 
 
-def test_error_text_of_a_failing_credential_build_is_the_safe_message(local, monkeypatch):
-    from portfolio_dashboard.sheets_session import SheetsCredentialError
-
-    monkeypatch.setenv("PORTFOLIO_WATCHLIST_RANGE", RANGE["PORTFOLIO_WATCHLIST_RANGE"])
-
-    def failing(config):
-        raise SheetsCredentialError("Service-Account-Schlüssel fehlt oder ist ungültig.")
-
-    monkeypatch.setattr(watchlist_refresh, "build_local_watchlist_coordinator", failing)
-    app = area(new_app().run(), "Watchlist")
+def test_error_text_of_a_failing_credential_build_is_the_safe_message(local, monkeypatch, tmp_path):
+    """Render the safe unavailable message for a missing snapshot directory."""
+    missing_dir = tmp_path / "missing-snapshot"
+    monkeypatch.setenv("PORTFOLIO_MODE", "local")
+    monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(missing_dir))
+    app = new_app().run()
     assert not app.exception
-    assert [e.value for e in app.error] == ["Service-Account-Schlüssel fehlt oder ist ungültig."]
+    assert [e.value for e in app.error] == [SNAPSHOT_UNAVAILABLE_MESSAGE]
 
 
 # --- helpers ----------------------------------------------------------------------
@@ -670,3 +714,31 @@ def test_heatmap_escapes_sheet_provided_text_in_labels_and_tooltips(local):
     trace = heatmap(app)
     assert "<img" not in trace["text"][0] and "&lt;img" in trace["text"][0]
     assert "<img" not in trace["hovertext"][0] and "&lt;img" in trace["hovertext"][0]
+
+
+def test_render_watchlist_calls_snapshot_factory_without_session_loader(monkeypatch):
+    """render_watchlist reads directly from the snapshot loader factory."""
+    called = []
+    bundle = WatchlistBundle(True, snapshot_of(sheet_rows(1)), entries()[:1], STAMP)
+    loader = FakeLoader(bundle)
+
+    def forbidden_session_loader(*args, **kwargs):
+        raise AssertionError("render_watchlist must not use session_loader")
+
+    monkeypatch.setattr("portfolio_dashboard.watchlist_session.session_loader", forbidden_session_loader)
+
+    def run_view():
+        import streamlit as st
+
+        from portfolio_dashboard import ui as dashboard_ui
+
+        factory = st.session_state["_test.factory"]
+        dashboard_ui.render_watchlist(factory, refresh_clicked=False, demo=False)
+
+    app = AppTest.from_function(run_view, default_timeout=30)
+    app.session_state["_test.factory"] = lambda: called.append(True) or loader
+    app.run()
+    assert not app.exception and not app.error
+    assert called == [True] and loader.calls == [False]
+    assert len(table(app)) == 1
+

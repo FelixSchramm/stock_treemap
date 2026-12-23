@@ -16,9 +16,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import streamlit as st
-
-from portfolio_dashboard.auth import owner_is_authorized
 from portfolio_dashboard.config import (
     LOOPBACK_ADDRESSES,
     AppConfig,
@@ -98,12 +95,28 @@ def runtime_config() -> AppConfig:
     auth = None
     if os.environ.get("PORTFOLIO_MODE", "demo").strip() == Mode.PRODUCTION:
         try:
+            import streamlit as st
+
             auth = st.secrets.get("auth", {})
         except Exception:
             raise ConfigurationError(
                 "Produktivkonfiguration fehlt oder ist ungültig: auth."
             ) from None
     return load_config(auth_settings=auth)
+
+
+def _runtime_user() -> Mapping[str, object]:
+    """Read the identity validated by Streamlit for the current app session."""
+    import streamlit as st
+
+    return st.user
+
+
+def _runtime_server_address() -> object:
+    """Read the current app's server address for the local-mode check."""
+    import streamlit as st
+
+    return st.get_option("server.address")
 
 
 def _private_regular(path: Path) -> None:
@@ -229,17 +242,29 @@ class PrivateDatabase:
         self,
         config: Callable[[], AppConfig] = runtime_config,
         *,
-        user: Callable[[], Mapping[str, object]] = lambda: st.user,
-        server_address: Callable[[], object] = lambda: st.get_option("server.address"),
+        user: Callable[[], Mapping[str, object]] = _runtime_user,
+        server_address: Callable[[], object] = _runtime_server_address,
     ):
         self._config = config
         self._user = user
         self._server_address = server_address
         self._temporary: TemporaryDirectory | None = None
         self._closed = False
+        self._backend_directory: str | Path | None = None
+
+    @classmethod
+    def for_backend(cls, directory: str | Path) -> "PrivateDatabase":
+        """Use an explicit owner-operated path with the usual filesystem checks."""
+        if not directory:
+            raise PrivateStorageError("path")
+        database = cls()
+        database._backend_directory = directory
+        return database
 
     def _authorize(self, config: AppConfig) -> None:
         if config.mode is Mode.PRODUCTION:
+            from portfolio_dashboard.auth import owner_is_authorized
+
             if not owner_is_authorized(self._user(), config.login):
                 raise PrivateStorageError("access")
         elif config.mode is Mode.LOCAL:
@@ -256,9 +281,12 @@ class PrivateDatabase:
         offline. Nothing is cached; callers repeat the check before each use and
         no filesystem access happens here.
         """
-        self._authorize(self._config())
+        if self._backend_directory is None:
+            self._authorize(self._config())
 
     def _directory(self) -> str | Path:
+        if self._backend_directory is not None:
+            return self._backend_directory
         config = self._config()
         if config.mode is Mode.DEMO:
             if self._temporary is None:

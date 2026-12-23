@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
 from html import escape
@@ -20,20 +20,32 @@ from portfolio_dashboard import (
 )
 from portfolio_dashboard.design import dashboard_css, style_figure
 from portfolio_dashboard.exploration import view as exploration_view
-from portfolio_dashboard.exploration.selection import load_catalog
-from portfolio_dashboard.fundamentals_loader import (
-    LOADER_STATE_KEY as FUNDAMENTALS_LOADER_KEY,
-)
 from portfolio_dashboard.models import PortfolioSnapshot, SnapshotStatus
 from portfolio_dashboard.refresh import (
     DATA_UNAVAILABLE_TEXT,
     DashboardBundle,
-    PortfolioRefreshCoordinator,
     format_snapshot_age,
 )
+from portfolio_dashboard.request_client import (
+    CONFLICT_TEXT,
+    DEMO_DISABLED_NOTE,
+    FULL_REFRESH_NOTE,
+    NIGHTLY_NOTE,
+    PARTIAL_SAVE_ERROR_TEXT,
+    POLL_INTERVAL_SECONDS,
+    STATUS_ERROR_TEXT,
+    TIMEOUT_TEXT,
+    RequestClient,
+    RequestError,
+    RequestStatusView,
+    interpret_status,
+)
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
-from portfolio_dashboard.sheets_adapter import SheetsConfigurationError
-from portfolio_dashboard.sheets_session import SheetsCredentialError
+from portfolio_dashboard.snapshot_source import (
+    SnapshotCoordinator,
+    SnapshotError,
+    SnapshotMarketsLoader,
+)
 from portfolio_dashboard.technicals import Sma200Status, TechnicalSignals
 from portfolio_dashboard.treemap import (
     ALL_FILTER,
@@ -76,10 +88,9 @@ from portfolio_dashboard.treemap import (
     sort_table_rows,
     trend_label_for_rank,
 )
-from portfolio_dashboard.valuation_overview import OverviewSource, collect_subjects
 from portfolio_dashboard.valuations import PortfolioValuation
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle, WatchlistEntry
-from portfolio_dashboard.watchlist_session import WatchlistLoader, session_loader
+from portfolio_dashboard.watchlist_session import WatchlistLoader
 from portfolio_dashboard.widget_state import keep_state as _keep_state
 
 COURSE_VIEW = "Kursentwicklung"
@@ -105,6 +116,11 @@ FILTER_CATEGORY_KEY = "dashboard.filter_category"
 SORT_FIELD_KEY = "dashboard.sort_field"
 REFRESH_BUTTON_KEY = "dashboard.refresh"
 BUNDLE_STATE_KEY = "dashboard.bundle"
+SNAPSHOT_VERSION_KEY = "_dashboard.snapshot_version"
+PENDING_REQUEST_KEY = "dashboard.pending_request"
+REQUEST_STATUS_KEY = "dashboard.request_status"
+REQUEST_RELOAD_KEY = "dashboard.request_reload"
+REQUEST_DETAIL_KEY = "dashboard.request_detail"
 
 # Top-level Ansicht. "Kursentwicklung" and "Meine Entwicklung" stay derived from the
 # Zeitraum inside the Depot; the Watchlist is a second area with its own state.
@@ -154,11 +170,6 @@ WATCHLIST_SPINNER_TEXT = (
     "Watchlist-Kurse werden abgerufen … Der erste Abruf kann bei vielen Einträgen "
     "mehrere Minuten dauern."
 )
-
-
-def _today() -> date:
-    """Local calendar day; replaced in tests."""
-    return date.today()
 
 TECHNICAL_SECTIONS = (
     "trend",
@@ -893,33 +904,26 @@ def render_watchlist(
     refresh_clicked: bool,
     demo: bool,
 ) -> None:
-    """Render the Watchlist area: bundle, period, KPIs, filters, table and status.
+    """Render the Watchlist area from its snapshot loader facade.
 
-    The loader is built once per session and calendar day (``session_loader``) and
-    called behind a spinner, never unguarded: a cold start with 200+ rows takes minutes.
-
-    :param factory: Builds the loader; ``None`` or a factory returning ``None`` shows
-        the configuration notice (``PORTFOLIO_WATCHLIST_RANGE`` missing).
+    :param factory: Returns the snapshot Watchlist loader; ``None`` or a factory
+        returning ``None`` shows the configuration notice.
     :param refresh_clicked: Whether "Aktualisieren" was pressed in this run.
     :param demo: Whether the loader serves synthetic data.
     """
     st.divider()
-    loader = None
-    if factory is not None:
-        try:
-            loader, rebuilt = session_loader(st.session_state, factory, _today())
-        except (SheetsConfigurationError, SheetsCredentialError) as exc:
-            st.error(str(exc))
-            return
-        if rebuilt:  # New calendar window and cache: the old bundle no longer applies.
-            st.session_state.pop(WATCHLIST_BUNDLE_KEY, None)
+    loader = factory() if factory is not None else None
     if loader is None:
         st.info(WATCHLIST_NOT_CONFIGURED_TEXT)
         return
 
     if refresh_clicked or WATCHLIST_BUNDLE_KEY not in st.session_state:
         with st.spinner(WATCHLIST_SPINNER_TEXT):
-            st.session_state[WATCHLIST_BUNDLE_KEY] = loader.load(refresh=refresh_clicked)
+            try:
+                st.session_state[WATCHLIST_BUNDLE_KEY] = loader.load(refresh=refresh_clicked)
+            except SnapshotError as exc:
+                st.error(str(exc))
+                return
     bundle: WatchlistBundle = st.session_state[WATCHLIST_BUNDLE_KEY]
 
     st.caption(
@@ -976,111 +980,93 @@ def render_watchlist(
     render_watchlist_status(notes)
 
 
-def _valuation_watchlist(
-    factory: Callable[[], WatchlistLoader | None] | None, *, load: bool
-) -> WatchlistBundle | None:
-    """The Watchlist bundle of the session; loaded only when ``load`` is set.
-
-    The bundle held by the Watchlist area is reused as it is. A cold start with
-    200+ rows takes minutes, so it happens only on an explicit action, behind the
-    same spinner as in the Watchlist area.
-    """
-    held: WatchlistBundle | None = st.session_state.get(WATCHLIST_BUNDLE_KEY)
-    if held is not None or not load or factory is None:
-        return held
-    try:
-        loader, _ = session_loader(st.session_state, factory, _today())
-    except (SheetsConfigurationError, SheetsCredentialError) as exc:
-        st.error(str(exc))
-        return None
-    if loader is None:
-        return None
-    with st.spinner(WATCHLIST_SPINNER_TEXT):
-        st.session_state[WATCHLIST_BUNDLE_KEY] = loader.load()
-    return st.session_state[WATCHLIST_BUNDLE_KEY]
-
-
-def render_valuation_area(
-    source: OverviewSource,
-    *,
-    coordinator: PortfolioRefreshCoordinator | None,
-    watchlist: Callable[[], WatchlistLoader | None] | None,
-    refresh_clicked: bool,
-    demo: bool,
-) -> None:
-    """The «Innerer Wert» area: shared data stand, explicit loading, overview.
-
-    Depot and Watchlist prices are those of their own areas (same bundles, same
-    stand); fundamentals come from the shared loader (#74) and are loaded and
-    refreshed only by the load button or «Aktualisieren». The demo loads its
-    invented data without a click. Storage errors are shown as their fixed message.
-    """
-    st.divider()
-    st.subheader(VALUATION_AREA)
-    if demo:
-        st.info("Nur synthetische Beispieldaten. Kein Zugriff auf echte Depot- oder Kursdaten.")
-    loader = st.session_state.get(FUNDAMENTALS_LOADER_KEY)
-    loaded_before = valuation_view.LOADED_STATE_KEY in st.session_state
-    clicked = valuation_view.render_load_button(
-        loaded=loaded_before, configured=loader is not None
-    )
-    explicit = clicked or refresh_clicked
-    stamps: list[str] = []
-
-    portfolio = source.portfolio
-    portfolio_signals: Sequence[TechnicalSignals] = source.portfolio_signals
-    if portfolio is None and coordinator is not None:
-        depot = st.session_state.get(BUNDLE_STATE_KEY)
-        if depot is None:
-            with st.spinner("Bestands- und Kursdaten werden aktualisiert …"):
-                depot = coordinator.load()
-                st.session_state[BUNDLE_STATE_KEY] = depot
-        if depot.available:
-            portfolio = depot.valuation
-            portfolio_signals = depot.technical_signals
-            stamps.append(f"Kurse Depot: {depot.age_label()}")
-        else:
-            st.warning(depot.status_message or f"{DATA_UNAVAILABLE_TEXT}: Keine gültigen Depotdaten.")
-    elif portfolio is not None and demo:
-        stamps.append(f"Kurse Depot (synthetisch): {portfolio.snapshot.attempted_at:%d.%m.%Y, %H:%M %Z}")
-
-    bundle = _valuation_watchlist(watchlist, load=explicit or demo)
-    entries = ()
-    if bundle is None:
-        stamps.append("Kurse Watchlist: noch nicht geladen oder nicht eingerichtet.")
-    elif not bundle.available:
-        stamps.append(bundle.status_message or "Watchlist-Daten nicht verfügbar.")
+def _render_status_message(view: RequestStatusView) -> None:
+    """Display one interpreted request status using the required German phrasing."""
+    if view.state == "queued":
+        st.info("Aktualisierung wartet auf Verarbeitung …")
+    elif view.state == "running":
+        st.info("Aktualisierung läuft …")
+    elif view.state == "done":
+        st.success("Aktualisierung fertig.")
+    elif view.state == "conflict":
+        st.error(CONFLICT_TEXT)
+    elif view.state == "timeout":
+        st.warning(TIMEOUT_TEXT)
     else:
-        entries = bundle.entries
-        stamp = bundle.last_attempt_at.strftime("%d.%m.%Y, %H:%M %Z")
-        if demo:
-            stamps.append(f"Kurse Watchlist (synthetisch): {stamp}")
-        else:
-            age = format_snapshot_age(bundle.last_attempt_at, datetime.now(UTC))
-            stamps.append(f"Kurse Watchlist: {stamp} (Alter: {age})")
+        st.error(f"Aktualisierung {view.label}.")
 
-    subjects = collect_subjects(
-        portfolio, entries, source.registry(), portfolio_signals=portfolio_signals
-    )
-    state, loaded = valuation_view.current_state(
-        source, loader, subjects, explicit=explicit, auto=demo
-    )
-    if loaded is not None and loaded.bundle is not None:
-        checked = [e.last_checked_at for e in loaded.bundle.entries.values() if e.last_checked_at]
-        if checked:
-            stamps.append(
-                f"Fundamentaldaten: letzter Abruf {max(checked):%d.%m.%Y, %H:%M %Z} "
-                "(Abrufalter; das fachliche Alter der Abschlüsse steht je Aktie)"
-            )
-    valuation_view.render_overview(
-        source,
-        portfolio=portfolio,
-        entries=entries,
-        state=state,
-        loaded=loaded,
-        stamps=stamps,
-        portfolio_signals=portfolio_signals,
-    )
+
+@st.fragment(run_every=POLL_INTERVAL_SECONDS)
+def _poll_pending_request(request_client: RequestClient) -> None:
+    """Poll ``data/status/<id>.json`` every 10 s until final state or 30 min timeout."""
+    pending = st.session_state.get(PENDING_REQUEST_KEY)
+    if pending is None:
+        return
+    now = request_client.now()
+    try:
+        payload = request_client.read_status(pending.id)
+    except RequestError:
+        timeout_view = interpret_status(pending, None, now)
+        if timeout_view.is_final:
+            st.session_state.pop(PENDING_REQUEST_KEY, None)
+            st.session_state[REQUEST_STATUS_KEY] = timeout_view
+            st.rerun(scope="app")
+        st.warning(STATUS_ERROR_TEXT)
+        return
+    view = interpret_status(pending, payload, now)
+    if view.is_final:
+        st.session_state.pop(PENDING_REQUEST_KEY, None)
+        st.session_state[REQUEST_STATUS_KEY] = view
+        if view.should_reload:
+            st.session_state[REQUEST_RELOAD_KEY] = pending.id
+        st.rerun(scope="app")
+    _render_status_message(view)
+
+
+def _submit_refresh_request(
+    request_client: RequestClient, kind: str, key: str | None
+) -> bool:
+    """Submit a refresh request only when no other request is currently pending."""
+    if st.session_state.get(PENDING_REQUEST_KEY) is not None:
+        return False
+    try:
+        pending = request_client.submit_refresh(kind, key)
+    except (RequestError, ValueError) as exc:
+        st.error(str(exc))
+        return False
+    st.session_state[PENDING_REQUEST_KEY] = pending
+    st.session_state.pop(REQUEST_STATUS_KEY, None)
+    st.session_state.pop(REQUEST_DETAIL_KEY, None)
+    st.rerun()
+    return True
+
+
+def _submit_assumptions_request(
+    request_client: RequestClient, document, base_revision: int
+) -> None:
+    """Upload edited DCF assumptions and queue a paired valuation request."""
+    if st.session_state.get(PENDING_REQUEST_KEY) is not None:
+        return
+    try:
+        pending = request_client.submit_assumptions(
+            document, base_revision=base_revision
+        )
+    except (RequestError, ValueError) as exc:
+        message = str(exc)
+        st.error(
+            message
+            if message == PARTIAL_SAVE_ERROR_TEXT
+            else f"Nicht gespeichert: {message}"
+        )
+        return
+    st.session_state[PENDING_REQUEST_KEY] = pending
+    st.session_state.pop(REQUEST_STATUS_KEY, None)
+    detail_key = valuation_view.open_detail_key(st.session_state)
+    if detail_key is not None:
+        st.session_state[REQUEST_DETAIL_KEY] = detail_key
+    else:
+        st.session_state.pop(REQUEST_DETAIL_KEY, None)
+    st.rerun()
 
 
 def render_dashboard(
@@ -1090,13 +1076,13 @@ def render_dashboard(
     performances: Callable[[str, str], Sequence[Performance]],
     *,
     returns: PortfolioReturns | None = None,
-    coordinator: PortfolioRefreshCoordinator | None = None,
+    coordinator: SnapshotCoordinator | None = None,
     period_reasons: Callable[[str, str], Sequence[str | None]] | None = None,
     demo: bool = True,
     watchlist: Callable[[], WatchlistLoader | None] | None = None,
-    overview: OverviewSource | None = None,
+    markets: Callable[[], SnapshotMarketsLoader] | None = None,
     technical_signals: Sequence[TechnicalSignals] | None = None,
-    sec_user_agent: str | None = None,
+    request_client: RequestClient | None = None,
 ) -> None:
     """Render the shell, refresh action, KPIs, filters, treemap, table and data status.
 
@@ -1114,28 +1100,72 @@ def render_dashboard(
     :param valuation: Portfolio valuation derived from ``snapshot``.
     :param performances: Callback returning one Performance per group in ``valuation.groups``.
     :param returns: Optional precomputed PortfolioReturns for the personal view.
-    :param coordinator: Optional PortfolioRefreshCoordinator for live/cached refreshes.
+    :param coordinator: Optional SnapshotCoordinator serving the atomic bundle.
     :param period_reasons: Optional callback returning period reason codes per group.
     :param demo: False when ``coordinator`` delivers the owner's own data.
-    :param watchlist: Builds the Watchlist loader once per session and day; ``None`` or
-        a factory returning ``None`` shows the "PORTFOLIO_WATCHLIST_RANGE" notice.
-    :param overview: Wiring of the «Innerer Wert» area (registry, scenario reader,
-        clock). Without it, Fundamental offers only the analysis sub-areas.
+    :param watchlist: Returns the snapshot Watchlist loader; ``None`` or a factory
+        returning ``None`` shows the configuration notice.
+    :param markets: Optional factory returning a snapshot Märkte loader.
     :param technical_signals: Technical signals aligned with ``valuation.groups`` when no
         ``coordinator`` supplies them (demo); ``None`` hides the numeric technical columns.
-    :param sec_user_agent: SEC User-Agent from authorized live configuration.
+    :param request_client: Optional R2 writer for backend refresh and assumption requests.
     """
     _ = rows
     render_accessibility_styles()
     st.markdown(dashboard_css(), unsafe_allow_html=True)
+    active_request_client = request_client if not demo else None
+    pending = (
+        st.session_state.get(PENDING_REQUEST_KEY)
+        if active_request_client is not None
+        else None
+    )
+    reload_after_done = (
+        st.session_state.pop(REQUEST_RELOAD_KEY, None) is not None
+        if active_request_client is not None
+        else False
+    )
     header_cols = st.columns((4, 1))
     with header_cols[0]:
         st.title("Depot-Dashboard – Demo" if demo else "Depot-Dashboard")
     with header_cols[1]:
-        refresh_clicked = st.button("Aktualisieren", key=REFRESH_BUTTON_KEY)
+        refresh_clicked = st.button(
+            "Aktualisieren",
+            key=REFRESH_BUTTON_KEY,
+            disabled=demo or pending is not None,
+            help=DEMO_DISABLED_NOTE if demo else None,
+        )
+    if demo:
+        st.caption(DEMO_DISABLED_NOTE)
+    elif active_request_client is not None:
+        if pending is not None:
+            _poll_pending_request(active_request_client)
+        elif (last_status := st.session_state.get(REQUEST_STATUS_KEY)) is not None:
+            _render_status_message(last_status)
+
+    local_refresh = refresh_clicked and active_request_client is None
+    snapshot_coordinator = coordinator if isinstance(coordinator, SnapshotCoordinator) else None
+    has_valuation = snapshot_coordinator is not None
+    if snapshot_coordinator is not None:
+        snapshot_banner = snapshot_coordinator.status(
+            refresh=reload_after_done or local_refresh, pin=True
+        )
+        if not snapshot_banner.available:
+            st.error(snapshot_banner.message)
+            return
+        if snapshot_banner.stale or snapshot_banner.failed_run is not None:
+            st.warning(snapshot_banner.message)
+        else:
+            st.caption(snapshot_banner.message)
+        if (
+            reload_after_done
+            or st.session_state.get(SNAPSHOT_VERSION_KEY) != snapshot_banner.version
+        ):
+            st.session_state[SNAPSHOT_VERSION_KEY] = snapshot_banner.version
+            st.session_state.pop(BUNDLE_STATE_KEY, None)
+            st.session_state.pop(WATCHLIST_BUNDLE_KEY, None)
 
     areas = (*AREAS, *exploration_view.AREAS)
-    if not demo:  # live public market data; the demo stays fully synthetic
+    if not demo:
         areas = (*areas, start_view.AREA)
     areas = (*areas, handbook_view.AREA)
     current = st.session_state.get(AREA_KEY)
@@ -1146,7 +1176,7 @@ def render_dashboard(
         st.session_state[AREA_KEY] = exploration_view.TECHNIK_AREA
     elif requested == VALUATION_AREA:
         st.session_state[AREA_KEY] = fundamental
-        if overview is not None:
+        if has_valuation:
             st.session_state[fundamental_group] = VALUATION_AREA
     elif requested == INDICES_AREA:
         # Märkte shows the same indices; the demo has no Märkte and opens the Depot.
@@ -1155,9 +1185,26 @@ def render_dashboard(
         st.session_state[AREA_KEY] = requested
     selected = render_area_control(areas)
     showing_valuation = (
-        selected == fundamental and overview is not None
+        selected == fundamental and has_valuation
         and st.session_state.get(fundamental_group) == VALUATION_AREA
     )
+    if active_request_client is not None:
+        on_analysis = selected in exploration_view.AREAS and not showing_valuation
+        if on_analysis:
+            st.caption(NIGHTLY_NOTE)
+        elif selected in (DEPOT_AREA, WATCHLIST_AREA, start_view.AREA) or showing_valuation:
+            st.caption(f"{FULL_REFRESH_NOTE} {NIGHTLY_NOTE}")
+        if refresh_clicked:
+            if on_analysis and snapshot_coordinator is not None:
+                company_key = exploration_view.selected_company_key(
+                    snapshot_coordinator, st.session_state
+                )
+                if company_key is not None:
+                    _submit_refresh_request(active_request_client, "company", company_key)
+                else:
+                    st.warning("Kein Unternehmen für die Aktualisierung ausgewählt.")
+            else:
+                _submit_refresh_request(active_request_client, "full", None)
     if not showing_valuation:
         _keep_state(valuation_view.WIDGET_KEYS)
         valuation_detail_view.retain_drafts()
@@ -1173,46 +1220,92 @@ def render_dashboard(
     if selected == start_view.AREA:
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
         st.divider()
-        start_view.render_markets()
+        if markets is not None:
+            try:
+                markets_loader = markets()
+                sessions = markets_loader.sessions()
+            except SnapshotError as exc:
+                st.error(str(exc))
+                return
+            start_view.render_markets(
+                load=markets_loader.load_quotes,
+                events_loader=markets_loader.load_events,
+                index_loader=markets_loader.load_index,
+                breadth_loader=markets_loader.load_breadth,
+                sessions=sessions,
+            )
+        else:
+            start_view.render_markets()
         return
     if selected in exploration_view.AREAS:
         _keep_state(_DEPOT_WIDGET_KEYS + _WATCHLIST_WIDGET_KEYS)
-        def read_companies(previous):
-            loader = None
-            if watchlist is not None:
-                try:
-                    loader, _ = session_loader(st.session_state, watchlist, _today())
-                except (SheetsConfigurationError, SheetsCredentialError):
-                    st.warning("Watchlist-Konfiguration nicht verfügbar; die Depot-Auswahl bleibt nutzbar.")
-            return load_catalog(coordinator, loader, previous)
-
         render_valuation = None
-        if selected == fundamental and overview is not None:
+        if selected == fundamental and snapshot_coordinator is not None:
+            last_status = st.session_state.get(REQUEST_STATUS_KEY)
+            opened_detail = valuation_view.open_detail_key(st.session_state)
+            conflict_text = (
+                CONFLICT_TEXT
+                if (
+                    active_request_client is not None
+                    and last_status is not None
+                    and last_status.state == "conflict"
+                    and opened_detail is not None
+                    and st.session_state.get(REQUEST_DETAIL_KEY) == opened_detail
+                )
+                else None
+            )
+
+            def reload_after_conflict() -> None:
+                """Clear conflict state and reload the latest snapshot."""
+                st.session_state.pop(REQUEST_STATUS_KEY, None)
+                st.session_state.pop(REQUEST_DETAIL_KEY, None)
+                st.session_state[REQUEST_RELOAD_KEY] = "conflict-reload"
+
             render_valuation = partial(
-                render_valuation_area, overview, coordinator=coordinator, watchlist=watchlist,
-                refresh_clicked=refresh_clicked, demo=demo,
+                valuation_view.render_snapshot_overview,
+                snapshot_coordinator,
+                demo=demo,
+                on_submit_assumptions=(
+                    partial(_submit_assumptions_request, active_request_client)
+                    if active_request_client is not None
+                    else None
+                ),
+                save_disabled=pending is not None,
+                conflict_text=conflict_text,
+                on_conflict_reload=(
+                    reload_after_conflict if conflict_text is not None else None
+                ),
             )
         exploration_view.render(
-            tab=selected, demo=demo, refresh_clicked=refresh_clicked,
-            load_companies=read_companies, valuation=render_valuation,
-            sec_user_agent=sec_user_agent,
+            tab=selected, demo=demo,
+            valuation=render_valuation,
+            snapshot=snapshot_coordinator,
         )
         return
     if selected == WATCHLIST_AREA:
         _keep_state(_DEPOT_WIDGET_KEYS)
-        render_watchlist(watchlist, refresh_clicked=refresh_clicked, demo=demo)
+        render_watchlist(watchlist, refresh_clicked=local_refresh, demo=demo)
         return
     _keep_state(_WATCHLIST_WIDGET_KEYS)
 
     active_bundle: DashboardBundle | None = None
     if coordinator is not None:
-        if refresh_clicked or BUNDLE_STATE_KEY not in st.session_state:
+        if local_refresh or BUNDLE_STATE_KEY not in st.session_state:
             with st.spinner("Bestands- und Kursdaten werden aktualisiert …"):
-                active_bundle = coordinator.load(refresh=refresh_clicked)
+                try:
+                    active_bundle = coordinator.load(refresh=local_refresh)
+                except SnapshotError as exc:
+                    st.error(str(exc))
+                    return
                 st.session_state[BUNDLE_STATE_KEY] = active_bundle
         else:
             active_bundle = st.session_state[BUNDLE_STATE_KEY]
 
+        if (
+            isinstance(coordinator, SnapshotCoordinator)
+            and st.session_state.get(COURSE_PERIOD_KEY) == SINCE_PURCHASE
+        ):
+            active_bundle = coordinator.load(daily=True)
         snapshot = active_bundle.snapshot
         valuation = active_bundle.valuation
         returns = active_bundle.returns
@@ -1225,7 +1318,9 @@ def render_dashboard(
     else:
         st.caption(f"Eigenes Depot · {len(snapshot.positions)} Positionen")
     timestamp = snapshot.attempted_at.strftime("%d.%m.%Y, %H:%M %Z")
-    if active_bundle is not None:
+    if demo:
+        st.caption(f"Datenstand (synthetisch): {timestamp}")
+    elif active_bundle is not None:
         st.caption(f"Datenstand: {active_bundle.age_label()}")
     else:
         st.caption(f"Datenstand (synthetisch): {timestamp}")
@@ -1242,6 +1337,8 @@ def render_dashboard(
             return
         if active_bundle.using_cached_stand and active_bundle.status_message:
             st.warning(active_bundle.status_message)
+        elif demo and refresh_clicked:
+            st.caption(f"Synthetischer Demo-Stand geprüft ({timestamp}).")
         elif refresh_clicked and active_bundle.status_message:
             st.caption(active_bundle.status_message)
     elif snapshot.status is SnapshotStatus.FAILED:

@@ -156,7 +156,7 @@ def test_narrow_screen_workflow_view_switch_filters_refresh_and_non_hover_detail
     app.selectbox(key=FILTER_TYPE_KEY).set_value("Aktie").run()
     app.selectbox(key=FILTER_CATEGORY_KEY).set_value("Demo").run()
     app.selectbox(key=SORT_FIELD_KEY).set_value("Name").run()
-    app.button(key=REFRESH_BUTTON_KEY).click().run()
+    assert app.button(key=REFRESH_BUTTON_KEY).disabled is True
 
     assert not app.exception
     assert app.dataframe[0].value["Instrument"].tolist() == ["Demo-Aktie A"]
