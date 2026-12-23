@@ -52,12 +52,13 @@ function linearScale(low, high, from, to) {
  * Round tick values (1, 2 or 5 times a power of ten) that enclose a range.
  *
  * @param {number} low Smallest value.
- * @param {number} high Largest value; equal to `low` gets 1 % of room on both sides.
+ * @param {number} high Largest value; equal to `low` up to rounding noise gets 1 % of room on both sides.
  * @param {number} count Wanted number of steps.
  * @returns {number[]} Ascending ticks; the first is at most `low`, the last at least `high`.
  */
 export function niceTicks(low, high, count) {
-  const pad = low === high ? Math.abs(low) / 100 || 1 : 0;
+  // A step of the size of the noise would be lost when added to the value, and the loop would not end.
+  const pad = high - low <= Math.abs(low) * 1e-9 ? Math.abs(low) / 100 || 1 : 0;
   const raw = (high - low + 2 * pad) / count;
   const base = 10 ** Math.floor(Math.log10(raw));
   const step = base * [1, 2, 5, 10].find((factor) => base * factor >= raw);

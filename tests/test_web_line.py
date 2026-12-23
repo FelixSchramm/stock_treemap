@@ -327,12 +327,17 @@ def test_ticks_are_round_and_enclose_the_values(low, high, expected):
     assert _line(f"console.log(JSON.stringify(niceTicks({low}, {high}, 5)));") == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("value", [0, 250, -3])
-def test_ticks_of_one_value_leave_room_around_it(value):
+@pytest.mark.parametrize(
+    ("low", "high"),
+    # The last pair is one ratio computed twice: rounding noise must not become the scale.
+    [(0, 0), (250, 250), (-3, -3), (23.33333333333333, 23.333333333333336)],
+)
+def test_ticks_of_one_value_leave_room_around_it(low, high):
     """A flat series sits inside its axis instead of on a degenerate one."""
-    ticks = _line(f"console.log(JSON.stringify(niceTicks({value}, {value}, 4)));")
+    ticks = _line(f"console.log(JSON.stringify(niceTicks({low}, {high}, 4)));")
 
-    assert ticks[0] < value < ticks[-1]
+    assert ticks[0] < low <= high < ticks[-1]
+    assert len(ticks) <= 7
 
 
 def test_readout_starts_at_the_last_point_and_follows_finger_and_arrow_keys():
