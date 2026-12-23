@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 236
-current_pr: 324
+next_role: WORKER
+current_issue: 237
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -10,15 +10,15 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## Done
 
-- #235 – PR #323 merged into `agents/web-app` and the issue is closed. All four Sentiment sub-areas show their themes. The SVG kit leaves out category names that would overlap, including names in capitals.
+- #236 – PR #324 merged into `agents/web-app` and the issue is closed. „Innerer Wert“ shows KPIs, matrix and the filtered table. Review fix: „Bewertungsstand“ follows every answer.
 
 ## In progress
 
-- #236 – PR #324 (branch `issue-236-web-valuation-overview`) waits for review. „Innerer Wert“ shows KPIs, matrix and the filtered table. 3,644 tests and ruff passed; checked in headless Chromium, not on an iPhone.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER` reviews PR #324.
+- `WORKER` starts #237 (stored DCF detail of a stock). The rows of `/api/valuation` do not carry `OverviewRow.detail_key` yet; a tap on a row opens its text lines in the detail sheet.
 - For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
