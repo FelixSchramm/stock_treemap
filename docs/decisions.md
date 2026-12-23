@@ -162,3 +162,4 @@
 - #233 – Zelltexte und Ablesungen der Heatmap liefert die Analyse-API; sind die Spalten zu schmal, tauscht das Kit Zeilen und Spalten. Der Wasserfall wird im Rahmen von `kit/line.js` gezeichnet und folgt der laufenden Summe wie Plotly.
 - #233 – Gleitkommazahlen in Thementabellen zeigen wie in Streamlit höchstens vier Nachkommastellen; Werte unter 0,0001, exakte Dezimalwerte und CSV bleiben ungekürzt.
 - #233 – PR #321 wurde als `3288f44` in `agents/web-app` gemergt (ohne Review-Fix) und #233 geschlossen; für `56acef7` bestanden 3.611 Tests und Ruff. GitHub meldete für diesen Commit keine Checks (#301).
+- #234 – Die SEC-Tabelle der Web-App zeigt wie Streamlit keine laufende Nummer (auch nicht im CSV); die Spalte entfällt im View-Modell, der Browser-Renderer fragt weiterhin keine Themennummern ab.

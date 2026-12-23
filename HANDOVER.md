@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 234
-current_pr: null
+current_pr: 322
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -14,13 +14,14 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## In progress
 
-- Nothing.
+- #234 – PR #322 (`issue-234-fundamental-themes`) awaits review: the four Fundamental sub-areas show their themes, and SEC documents open in a new tab. Test evidence and the Chromium check are in the PR body.
 
 ## Next step
 
-- `WORKER` starts #234 (Fundamental sub-areas). The waterfall (theme 29) and the numeric heatmap (theme 27) are already drawn by the renderer; `themed` in `web/static/js/analysis.js` still limits themes to Technik.
+- `REVIEWER` reviews PR #322.
 - For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
 
 - Handbook links on theme cards remain open.
+- The web analysis tabs do not draw the key-figure row Streamlit shows above the themes, although `/api/analysis` sends `key_figures`; no issue of the epic seems to cover it.
