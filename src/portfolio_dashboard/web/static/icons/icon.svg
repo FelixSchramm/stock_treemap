@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Depot icon in CI colours: a small treemap, inside the safe zone of round icon masks.
+       The PNGs next to this file are renderings of it (192, 512 and 180 px). -->
+  <rect width="512" height="512" fill="#2E5A2E"/>
+  <rect x="112" y="112" width="166" height="288" rx="8" fill="#EDEFEA"/>
+  <rect x="290" y="112" width="110" height="178" rx="8" fill="#8EBC91"/>
+  <rect x="290" y="302" width="110" height="98" rx="8" fill="#BB6135"/>
+</svg>

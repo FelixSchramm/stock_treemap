@@ -23,6 +23,8 @@ Die Streamlit-App rechnet bei jedem Klick das ganze Skript neu, wirkt auf dem Ha
 
 **Auslieferung.** `/` liefert `index.html`, `/static/…` die Dateien unter `web/static/`. Gzip, wenn der Browser es annimmt; `ETag` und `304` auf `If-None-Match`; `Cache-Control: no-cache`, weil die Dateinamen ohne Build-Schritt über Deploys gleich bleiben und der Browser daher jedes Mal nachfragen muss. Die automatische API-Dokumentation (`/docs`) ist abgeschaltet, sie lüde fremde Skripte.
 
+**Rahmen der App.** `/static/tokens.css` (CSS-Variablen; dunkel ist die Vorgabe, hell gilt unter `data-theme="light"`) und `/manifest.webmanifest` erzeugt der Server aus `ci.json`, mit denselben Regeln für `ETag` und `no-cache`. Die Theme-Wahl liegt in `localStorage`, `?theme=light|dark` überschreibt sie (für Screenshots). Auf dem Handy steht die Tableiste mit den acht Bereichen in zwei Reihen unten, damit jeder Bereich mit einem Tipp erreichbar ist, ab 1024 px als Seitenleiste links. Das Detail-Sheet ist ein natives modales `<dialog>`.
+
 **Zugriff.** Nur über das Tailnet, ohne Login. Schreibende Endpunkte (`POST`) nehmen nur Anfragen von `100.64.0.0/10` oder `127.0.0.1` an; Anfragen mit `Forwarded`, `X-Forwarded-For` oder `X-Real-IP` erhalten 403 (#238). uvicorn übernimmt deshalb keine Proxy-Header als Client-Adresse. Aufträge und DCF-Annahmen schreibt der Server nach `DEPOT_INPUTS_DIR`, wo `poll` sie liest (#201, #211). Nach einem Code-Update startet `backend_update.sh` den Dienst `depot-web.service` neu (#202, #241).
 
 **Streamlit bleibt** parallel in Betrieb; seine Ablösung ist eine eigene Entscheidung.

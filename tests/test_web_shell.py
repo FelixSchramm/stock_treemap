@@ -1,0 +1,505 @@
+"""Tests for the app shell: routes, theme, status bar, reload on deploy, sheet and tokens."""
+
+import json
+import re
+import struct
+from datetime import UTC, datetime
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from js_runtime import run_js
+
+from portfolio_dashboard.exploration.charts import TAB_GROUPS
+from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.web.server import STATIC_DIR, create_app
+from portfolio_dashboard.web.tokens import CI
+
+FAKE_DOM = Path(__file__).resolve().parent / "fake_dom.mjs"
+
+
+def _run(body: str) -> object:
+    """Run ``body`` with the fake DOM and ``load("<module>")`` for files in ``static/js``."""
+    static_js = json.dumps((STATIC_DIR / "js").as_uri())
+    return run_js(
+        f"await import({json.dumps(FAKE_DOM.as_uri())});\n"
+        f"const load = (name) => import({static_js} + '/' + name);\n"
+        f"{body}"
+    )
+
+
+def _client() -> TestClient:
+    """Create a test client of the demo snapshot."""
+    now = datetime(2026, 10, 23, 13, 0, tzinfo=UTC)
+    return TestClient(create_app(SnapshotSource.from_demo(), clock=lambda: now))
+
+
+def test_router_reads_tabs_and_sub_areas_and_opens_start_for_anything_else():
+    """AC1: known routes select tab and sub-area; unknown ones open Start."""
+    expected = {
+        "#/fundamental/innerer-wert": ["fundamental", "innerer-wert"],
+        "#/technik": ["technik", None],
+        "#/maerkte/DAX": ["maerkte", "DAX"],
+        "#/handbuch/kursvergleich": ["handbuch", "kursvergleich"],
+        "#/xyz": ["start", None],
+        "": ["start", None],
+        "#/": ["start", None],
+        "#/depot/xyz": ["start", None],
+        "#/fundamental/xyz": ["start", None],
+        # An inherited object property is not a sub-area.
+        "#/technik/constructor": ["start", None],
+        "#/fundamental/innerer-wert/extra": ["start", None],
+    }
+
+    result = _run(
+        f"""
+        const {{ parseRoute }} = await load("router.js");
+        const hashes = {json.dumps(list(expected))};
+        console.log(JSON.stringify(hashes.map((hash) => {{
+          const {{ tab, sub }} = parseRoute(hash);
+          return [tab.id, sub];
+        }})));
+        """
+    )
+
+    assert dict(zip(expected, result, strict=True)) == expected
+
+
+def test_router_lists_the_tabs_of_the_app_with_the_streamlit_sub_areas():
+    """Every tab has its route, and the sub-areas carry the names the Streamlit tabs use."""
+    tabs = _run(
+        """
+        const { TABS, parseRoute } = await load("router.js");
+        console.log(JSON.stringify(TABS.map((tab) => ({
+          id: tab.id,
+          subs: Object.values(tab.subs ?? {}),
+          routed: parseRoute(`#/${tab.id}`).tab === tab,
+        }))));
+        """
+    )
+
+    assert [tab["id"] for tab in tabs] == [
+        "start", "depot", "watchlist", "maerkte", "technik", "fundamental", "sentiment", "handbuch",
+    ]
+    assert all(tab["routed"] for tab in tabs)
+    assert {tab["id"].capitalize(): tab["subs"] for tab in tabs if tab["subs"]} == {
+        area: list(groups) for area, groups in TAB_GROUPS.items()
+    }
+
+
+def test_shell_marks_the_current_tab_and_names_the_sub_area():
+    """AC1: the route selects the tab in the bar and shows the sub-area in the view."""
+    result = _run(
+        """
+        const { showRoute } = await load("shell.js");
+        const tabbar = document.createElement("nav");
+        const view = document.createElement("main");
+        let first;
+        const show = (hash) => {
+          showRoute(hash, tabbar, view);
+          first ??= tabbar.children[0];
+          return {
+            sameLinks: first === tabbar.children[0],
+            current: tabbar.children.filter((link) => link.attributes["aria-current"] === "page")
+              .map((link) => [link.attributes.href, link.children[0].data]),
+            links: tabbar.children.length,
+            view: JSON.stringify(view),
+          };
+        };
+        console.log(JSON.stringify([show("#/fundamental/innerer-wert"), show("#/xyz"), show("#/maerkte/DAX")]));
+        """
+    )
+    valuation, unknown, index = result
+
+    assert valuation["current"] == [["#/fundamental", "Fundamental"]]
+    assert valuation["links"] == 8
+    # The bar is built once, so keyboard focus survives a route change.
+    assert all(step["sameLinks"] for step in result)
+    assert "Innerer Wert" in valuation["view"]
+    assert unknown["current"] == [["#/start", "Start"]]
+    assert "sub-area" not in unknown["view"]
+    # The part after an open tab is data of its view, not a sub-area name.
+    assert index["current"] == [["#/maerkte", "Märkte"]]
+    assert "sub-area" not in index["view"]
+
+
+def test_theme_override_beats_the_stored_choice_and_dark_is_the_default():
+    """``?theme=`` wins over ``localStorage``; unknown values and blocked storage fall back."""
+    cases = [
+        ["", None],
+        ["", "light"],
+        ["?theme=dark", "light"],
+        ["?theme=light", None],
+        ["?theme=blau", "light"],
+        ["", "blau"],
+        ["", "blocked"],
+        ["?theme=light", "blocked"],
+    ]
+
+    themes = _run(
+        f"""
+        const themes = [];
+        for (const [index, [search, stored]] of {json.dumps(cases)}.entries()) {{
+          document.documentElement = {{ dataset: {{}} }};
+          globalThis.location = {{ search }};
+          const getItem = () => {{
+            if (stored === "blocked") throw new Error("SecurityError");
+            return stored;
+          }};
+          Object.defineProperty(globalThis, "localStorage", {{ value: {{ getItem }}, configurable: true }});
+          await load(`boot.js?case=${{index}}`);
+          themes.push(document.documentElement.dataset.theme);
+        }}
+        console.log(JSON.stringify(themes));
+        """
+    )
+
+    assert themes == ["dark", "light", "dark", "light", "light", "dark", "dark", "light"]
+
+
+def test_theme_toggle_switches_and_remembers_even_with_blocked_storage():
+    """The toggle flips the theme and stores it; blocked storage does not break it."""
+    result = _run(
+        """
+        const { toggleTheme } = await load("shell.js");
+        document.documentElement = { dataset: { theme: "dark" } };
+        const stored = [];
+        let blocked = false;
+        const setItem = (key, value) => {
+          if (blocked) throw new Error("QuotaExceededError");
+          stored.push([key, value]);
+        };
+        Object.defineProperty(globalThis, "localStorage", { value: { setItem }, configurable: true });
+        const themes = [];
+        for (blocked of [false, false, true]) {
+          toggleTheme();
+          themes.push(document.documentElement.dataset.theme);
+        }
+        console.log(JSON.stringify({ themes, stored }));
+        """
+    )
+
+    assert result == {
+        "themes": ["light", "dark", "light"],
+        "stored": [["theme", "light"], ["theme", "dark"]],
+    }
+
+
+def test_status_bar_shows_the_server_text_and_refreshes_every_minute():
+    """The bar shows stand, stale reason or fetch error, and rewrites only on a change."""
+    result = _run(
+        """
+        const { watchStatus } = await load("status.js");
+        const answers = [
+          { message: "Datenstand: A", stale: false },
+          { message: "Datenstand: A", stale: false },
+          { message: "Datenstand: A · Alter: 2 Tage · Grund: alt", stale: true },
+          null,
+          { message: "Datenstand: B", stale: false },
+        ];
+        globalThis.fetch = async () => {
+          const body = answers.shift();
+          if (!body) throw new TypeError("offline");
+          return { ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify(body) };
+        };
+        let tick;
+        let every;
+        globalThis.setInterval = (callback, interval) => { tick = callback; every = interval; };
+        let text = "";
+        let writes = 0;
+        const node = {
+          className: "",
+          get textContent() { return text; },
+          set textContent(value) { text = value; writes += 1; },
+        };
+        const seen = [];
+        const note = () => seen.push([text, node.className, writes]);
+        await watchStatus(node);
+        note();
+        while (answers.length) {
+          await tick();
+          note();
+        }
+        console.log(JSON.stringify({ seen, every }));
+        """
+    )
+
+    assert result == {
+        "every": 60_000,
+        "seen": [
+            ["Datenstand: A", "", 1],
+            ["Datenstand: A", "", 1],
+            ["Datenstand: A · Alter: 2 Tage · Grund: alt", "stale", 2],
+            ["Der Server ist nicht erreichbar.", "stale", 3],
+            ["Datenstand: B", "", 4],
+        ],
+    }
+
+
+# Fake timers and a fake /api/version for ``watchVersion``: ``tick`` fires the interval once.
+VERSION_HARNESS = """
+const { watchVersion } = await load("version.js");
+let callback = null;
+let every;
+globalThis.setInterval = (run, interval) => { callback = run; every = interval; return 7; };
+const cleared = [];
+globalThis.clearInterval = (timer) => { cleared.push(timer); callback = null; };
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const tick = async () => { await callback?.(); await flush(); };
+const response = (version) => (
+  { ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify({ code_version: version }) }
+);
+let reloads = 0;
+"""
+
+
+def test_changed_version_reloads_exactly_once():
+    """AC3: an unchanged version keeps the page, a changed one reloads it once."""
+    result = _run(
+        VERSION_HARNESS
+        + """
+        // The server is down for the first and third request.
+        const answers = [null, "1", null, "1", "2", "3"];
+        globalThis.fetch = async () => {
+          const version = answers.shift();
+          if (version === null) throw new TypeError("offline");
+          return response(version);
+        };
+        watchVersion(() => { reloads += 1; });
+        await flush();
+        const counts = [reloads];
+        for (let i = 0; i < 6; i += 1) {
+          await tick();
+          counts.push(reloads);
+        }
+        console.log(JSON.stringify({ counts, every, cleared, unused: answers }));
+        """
+    )
+
+    assert result == {
+        "counts": [0, 0, 0, 0, 1, 1, 1],
+        "every": 60_000,
+        "cleared": [7],
+        "unused": ["3"],
+    }
+
+
+def test_two_slow_version_answers_reload_only_once():
+    """Requests that overlap and both see the new version still reload once."""
+    result = _run(
+        VERSION_HARNESS
+        + """
+        const open = [];
+        globalThis.fetch = () => new Promise((resolve) => open.push((v) => resolve(response(v))));
+        watchVersion(() => { reloads += 1; });
+        open.shift()("1");
+        await flush();
+        const run = callback;
+        const pending = [run(), run()];
+        for (const answer of open) answer("2");
+        await Promise.all(pending);
+        console.log(JSON.stringify(reloads));
+        """
+    )
+
+    assert result == 1
+
+
+def test_sheet_opens_once_replaces_its_content_and_closes():
+    """The sheet shows title and nodes; opening an open sheet only replaces them."""
+    result = _run(
+        """
+        const { openSheet, closeSheet } = await load("sheet.js");
+        const calls = [];
+        const sheet = {
+          open: false,
+          showModal() { calls.push("show"); this.open = true; },
+          close() { calls.push("close"); this.open = false; },
+        };
+        const title = { textContent: "" };
+        const body = document.createElement("div");
+        document.getElementById = (id) => ({ sheet, "sheet-title": title, "sheet-body": body })[id];
+        openSheet("Erste", "alt");
+        openSheet("Zweite", "neu", "noch eins");
+        const shown = [title.textContent, body.children.map((node) => node.data)];
+        closeSheet();
+        console.log(JSON.stringify({ shown, calls }));
+        """
+    )
+
+    assert result == {"shown": ["Zweite", ["neu", "noch eins"]], "calls": ["show", "close"]}
+
+
+def test_app_routes_link_taps_without_reload_and_wires_sheet_and_theme():
+    """Internal links use ``pushState`` (iOS home screen), back re-renders, the backdrop closes."""
+    result = _run(
+        """
+        const listeners = {};
+        const on = (owner) => (type, listener) => { listeners[`${owner} ${type}`] = listener; };
+        const element = (tag, id) => {
+          const node = document.createElement(tag);
+          node.addEventListener = on(id);
+          return node;
+        };
+        const parts = Object.fromEntries(
+          [["nav", "tabbar"], ["main", "view"], ["p", "status"], ["button", "theme-toggle"], ["dialog", "sheet"]]
+            .map(([tag, id]) => [id, element(tag, id)]),
+        );
+        let closed = 0;
+        parts.sheet.close = () => { closed += 1; };
+        const meta = {};
+        document.getElementById = (id) => parts[id];
+        document.querySelector = () => meta;
+        document.addEventListener = on("document");
+        document.documentElement = { dataset: { theme: "dark" } };
+        globalThis.addEventListener = on("window");
+        globalThis.getComputedStyle = () => ({
+          getPropertyValue: () => (document.documentElement.dataset.theme === "dark" ? " #000" : " #fff"),
+        });
+        globalThis.location = { hash: "#/depot" };
+        const pushed = [];
+        globalThis.history = { pushState: (state, title, url) => { pushed.push(url); location.hash = url; } };
+        globalThis.scrollTo = () => {};
+        Object.defineProperty(globalThis, "localStorage", { value: { setItem() {} }, configurable: true });
+        globalThis.fetch = () => new Promise(() => {});
+        globalThis.setInterval = () => 1;
+        await load("app.js");
+
+        const current = () => parts.tabbar.children.find((link) => link.attributes["aria-current"]).attributes.href;
+        const tap = (href, keys = {}) => {
+          let prevented = false;
+          const link = href && { getAttribute: () => href };
+          listeners["document click"]({
+            target: { closest: () => link }, preventDefault: () => { prevented = true; }, ...keys,
+          });
+          return prevented;
+        };
+        const steps = [["start", current(), meta.content]];
+        steps.push(["outside a link", tap(null)]);
+        steps.push(["with a modifier key", tap("#/technik", { metaKey: true }), current()]);
+        steps.push(["tap", tap("#/technik"), current()]);
+        steps.push(["same tab again", tap("#/technik"), current()]);
+        location.hash = "#/sentiment";
+        listeners["window popstate"]();
+        steps.push(["back", current()]);
+        closed = 0;
+        listeners["sheet click"]({ target: {} });
+        listeners["sheet click"]({ target: parts.sheet });
+        steps.push(["backdrop", closed]);
+        listeners["theme-toggle click"]();
+        steps.push(["toggle", document.documentElement.dataset.theme, meta.content]);
+        console.log(JSON.stringify({ steps, pushed }));
+        """
+    )
+
+    assert result == {
+        "steps": [
+            ["start", "#/depot", "#000"],
+            ["outside a link", False],
+            ["with a modifier key", False, "#/depot"],
+            ["tap", True, "#/technik"],
+            ["same tab again", True, "#/technik"],
+            ["back", "#/sentiment"],
+            ["backdrop", 1],
+            ["toggle", "light", "#fff"],
+        ],
+        "pushed": ["#/technik"],
+    }
+
+
+def _ci_colours(node: object, path: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], str]]:
+    """List every colour string of ``ci.json`` with the keys leading to it."""
+    if isinstance(node, str):
+        return [(path, node)] if node.startswith(("#", "rgb")) else []
+    items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else []
+    return [found for key, child in items for found in _ci_colours(child, (*path, str(key)))]
+
+
+def _token_blocks(css: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Split ``tokens.css`` into the variables of the dark and the light block."""
+    blocks = dict(re.findall(r"^(:root[^ ]*) \{\n(.*?)\n\}", css, re.MULTILINE | re.DOTALL))
+    assert list(blocks) == [":root", ':root[data-theme="light"]']
+    dark, light = (dict(re.findall(r"--([\w-]+): (.+);", body)) for body in blocks.values())
+    return dark, light
+
+
+def test_tokens_css_has_every_ci_colour_in_a_dark_and_a_light_block():
+    """AC2: each colour of ``ci.json`` is a variable in the block(s) of its mode."""
+    response = _client().get("/static/tokens.css")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/css")
+    dark, light = _token_blocks(response.text)
+
+    colours = _ci_colours(CI["color"])
+    for mode, block, other in (("dark", dark, "light"), ("light", light, "dark")):
+        wanted = [value for path, value in colours if not {other, f"returns_{other}"} & set(path)]
+        counts = [value for name, value in block.items() if value.startswith(("#", "rgb"))]
+        assert sorted(counts) == sorted(wanted), mode
+    # Both blocks offer the same names; only the accent for dark surfaces has no light twin.
+    colour_names = [
+        {name for name, value in block.items() if value.startswith(("#", "rgb"))}
+        for block in (dark, light)
+    ]
+    assert colour_names[0] - colour_names[1] == {"neutral-forest-on-dark"}
+    assert colour_names[1] <= colour_names[0]
+
+    neutral = CI["color"]["neutral"]
+    assert dark["neutral-page"] == neutral["dark"]["page"]
+    assert light["neutral-page"] == neutral["light"]["page"]
+    assert dark["categorical-1"] == CI["color"]["categorical"]["dark"][0]["hex"]
+    assert light["diverging-returns-1"] == CI["color"]["diverging"]["returns_light"][0]
+    # ``forest_dark`` is a darker green of the brand, not the dark-mode value of ``forest``.
+    assert light["brand-forest-dark"] == CI["color"]["brand"]["forest_dark"]["hex"]
+
+
+def test_stylesheet_uses_only_defined_variables():
+    """A misspelled ``var(--…)`` would silently drop the colour in the browser."""
+    css = (STATIC_DIR / "app.css").read_text(encoding="utf-8")
+    dark, _ = _token_blocks(_client().get("/static/tokens.css").text)
+    defined = set(dark) | set(re.findall(r"--([\w-]+):", css))
+
+    assert set(re.findall(r"var\(--([\w-]+)", css)) - defined == set()
+
+
+def test_manifest_names_depot_standalone_with_existing_icons():
+    """AC4: name "Depot", standalone, theme colours from ``ci.json`` and 192/512 icons."""
+    client = _client()
+    response = client.get("/manifest.webmanifest")
+    assert response.headers["content-type"].startswith("application/manifest+json")
+    manifest = response.json()
+
+    assert manifest["name"] == manifest["short_name"] == "Depot"
+    assert manifest["display"] == "standalone"
+    page = CI["color"]["neutral"]["dark"]["page"]
+    assert manifest["theme_color"] == manifest["background_color"] == page
+    icons = {icon["sizes"]: icon["src"] for icon in manifest["icons"]}
+    assert set(icons) == {"any", "192x192", "512x512"}
+    assert client.get(icons["any"]).headers["content-type"].startswith("image/svg+xml")
+    for size, source in [(192, icons["192x192"]), (512, icons["512x512"]),
+                         (180, "/static/icons/apple-touch-icon.png")]:
+        png = client.get(source)
+        assert png.status_code == 200 and png.content[:8] == b"\x89PNG\r\n\x1a\n"
+        assert struct.unpack(">II", png.content[16:24]) == (size, size)
+
+
+def test_index_links_resolve_and_repeat_the_dark_page_colour():
+    """Every file the page loads exists; the static ``theme-color`` follows ``ci.json``."""
+    client = _client()
+    html = client.get("/").text
+
+    links = re.findall(r'(?:href|src)="(/[^"]+)"', html)
+    assert "/static/tokens.css" in links and "/manifest.webmanifest" in links
+    assert {link: client.get(link).status_code for link in links} == dict.fromkeys(links, 200)
+    assert f'<meta name="theme-color" content="{CI["color"]["neutral"]["dark"]["page"]}">' in html
+
+
+def test_generated_documents_revalidate_like_static_files():
+    """``tokens.css`` and the manifest answer 304 to their ``ETag`` and are never reused blindly."""
+    client = _client()
+    for path in ("/static/tokens.css", "/manifest.webmanifest"):
+        first = client.get(path)
+        etag = first.headers["etag"]
+        second = client.get(path, headers={"If-None-Match": etag})
+
+        assert first.headers["cache-control"] == second.headers["cache-control"] == "no-cache"
+        assert (second.status_code, second.content) == (304, b"")
+        assert client.get(path, headers={"If-None-Match": '"old"'}).status_code == 200
