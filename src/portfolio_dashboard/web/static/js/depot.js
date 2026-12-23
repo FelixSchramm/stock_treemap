@@ -143,7 +143,10 @@ function depotContent(data) {
       null,
       filter.label,
       el("select", { onchange },
-        filter.options.map((option) => el("option", { selected: option === choice[key] }, option))),
+        // Without a value the browser reports the text with its inner spaces collapsed.
+        filter.options.map((option) => (
+          el("option", { value: option, selected: option === choice[key] }, option)
+        ))),
     );
   }
 

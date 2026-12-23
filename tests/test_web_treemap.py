@@ -462,6 +462,26 @@ def test_filters_and_switch_redraw_the_map_and_survive_a_tab_change():
     assert steps["category gone"]["names"] == [first, second]
 
 
+def test_category_with_inner_spaces_still_filters():
+    """Without a ``value`` the browser reports an option's text with its spaces collapsed."""
+    body = _body(category="Tech  Growth")
+
+    result = _view(
+        {_path("heute"): body},
+        """
+        const view = depotView();
+        await flush();
+        const select = all(view, "select")[1];
+        const option = all(select, "option").find((one) => text(one).startsWith("Tech"));
+        const value = option.attributes.value ?? text(option).trim().replace(/\\s+/g, " ");
+        select.listeners.change({ target: { value } });
+        console.log(JSON.stringify(names(view)));
+        """,
+    )
+
+    assert result == ["Demo-Fonds B (DEMO-B)"]
+
+
 def test_scale_follows_the_visible_tiles():
     """The widest visible percentage sets both ends; below 1 % the scale stays at ±1 %."""
     result = _view(
