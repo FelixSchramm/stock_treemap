@@ -198,7 +198,7 @@ h1 + .depot { margin-top: var(--space-m); }
 .sparkline polyline { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
 .tile-periods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-xs); margin: 0; font-size: 13px; }
 .tile-periods dt { color: var(--neutral-ink-secondary); }
-.tile-periods dd { margin: 0; }
+.tile-periods dd { margin: 0; overflow-wrap: anywhere; } /* a long reason stays in its column */
 .tile .segments { margin-top: var(--space-xs); }
 
 /* Tab bar: eight areas in two rows, so every area stays one tap away on a 390 px screen. */
