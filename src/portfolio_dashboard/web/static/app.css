@@ -6,8 +6,15 @@
   --accent: var(--neutral-forest-on-dark);
   --side: 220px;
   --tabs: 96px; /* height of the two tab rows including the border */
+  --up: var(--finance-up);
+  --down: var(--finance-down);
 }
-:root[data-theme="light"] { --accent: var(--brand-forest); }
+/* The light finance red is a fill colour: as text it has less than 3:1 on the surface. */
+:root[data-theme="light"] {
+  --accent: var(--brand-forest);
+  --up: var(--diverging-returns-9);
+  --down: var(--diverging-returns-1);
+}
 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -53,6 +60,57 @@ h2 { font-size: 20px; }
 .sub-area { margin-top: var(--space-m); font-size: 20px; font-weight: 700; }
 .placeholder { margin-top: var(--space-m); color: var(--neutral-ink-secondary); }
 
+/* Value cells: the sign is part of the text, colour only supports it. */
+.tone-up { color: var(--up); }
+.tone-down { color: var(--down); }
+.tone-na { color: var(--neutral-ink-secondary); }
+.cell summary { cursor: pointer; list-style: none; text-decoration: underline dotted; text-underline-offset: 4px; }
+.cell summary::-webkit-details-marker { display: none; }
+.cell-reason { display: block; font-size: 13px; font-weight: 400; }
+
+/* Depot: every grid column may shrink below its content, so nothing widens a 390 px page. */
+.depot { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-m); }
+.segments + .depot { margin-top: var(--space-m); }
+.depot[aria-busy] { opacity: 0.5; }
+.note { font-size: 13px; color: var(--neutral-ink-secondary); }
+.notice { padding: var(--space-s) var(--space-m); border-left: 4px solid var(--status-warning); background: var(--neutral-surface); }
+.segments { display: flex; margin-top: var(--space-m); border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); overflow: hidden; }
+.segments:empty { display: none; }
+.segments button {
+  flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 0 var(--space-xs);
+  border: 0; border-left: 1px solid var(--neutral-axis); background: none; font-size: 13px;
+}
+.segments button:first-child { border-left: 0; }
+.segments button:focus-visible { outline-offset: -2px; }
+.segments button[aria-pressed="true"] { background: var(--brand-forest); color: var(--diverging-label); font-weight: 700; }
+.kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
+.kpi { padding: var(--space-s) 12px; border: 1px solid var(--neutral-border); border-radius: var(--radius-l); background: var(--neutral-surface); }
+.kpi-label, .kpi-note { font-size: 13px; color: var(--neutral-ink-secondary); }
+.kpi-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kpi .cell { display: block; font-size: 19px; font-weight: 700; overflow-wrap: anywhere; }
+.filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
+.filters label { font-size: 13px; color: var(--neutral-ink-secondary); }
+/* 16 px: iOS zooms the page when a smaller field gets the focus. */
+.filters select {
+  display: block; width: 100%; min-height: 44px; margin-top: var(--space-xs); padding: 0 var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m);
+  background: var(--neutral-surface); color: var(--neutral-ink); font: inherit; font-size: 16px;
+}
+.filters .switch { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
+.switch input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--brand-forest); }
+
+/* Treemap (static/kit/treemap.js), drawn at the size of its container. */
+.treemap { height: 480px; overflow: hidden; border-radius: var(--radius-m); }
+.treemap > svg { display: block; }
+.treemap rect { stroke: var(--neutral-page); stroke-width: 2px; }
+.treemap text { fill: var(--diverging-label); }
+.treemap-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s); font-size: 12px; }
+.treemap-scale {
+  flex: 1; min-width: 80px; height: 12px; border-radius: 6px;
+  background: linear-gradient(to right, var(--diverging-returns-1), var(--diverging-returns-5), var(--diverging-returns-9));
+}
+.treemap-missing { padding: 2px var(--space-s); border-radius: var(--radius-s); background: var(--diverging-missing); color: var(--diverging-label); }
+
 /* Tab bar: eight areas in two rows, so every area stays one tap away on a 390 px screen. */
 #tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 3;
@@ -97,6 +155,11 @@ body:has(#sheet[open]) { overflow: hidden; }
   .statusbar, #view { margin-left: var(--side); }
   .statusbar { padding-left: var(--space-xl); padding-right: var(--space-xl); }
   #view { max-width: 1320px; margin-right: 0; padding: var(--space-xl); }
+
+  .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .segments { max-width: 480px; }
+  .filters { grid-template-columns: repeat(2, minmax(0, 240px)) minmax(0, 1fr); }
+  .filters .switch { grid-column: auto; align-self: end; }
 
   #tabbar {
     top: 0; right: auto; width: var(--side); display: flex; flex-direction: column;

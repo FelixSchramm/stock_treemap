@@ -1,0 +1,135 @@
+/**
+ * Treemap of the SVG kit: squarified layout, colour scale, drawing and legend.
+ *
+ * Colours are the CI tokens of `tokens.css`, mixed by the browser, so they follow the theme and equal
+ * `treemap.color_for` of the Streamlit app.
+ */
+import { el, svg } from "../js/dom.js";
+
+// Tile text in px. CHAR is the width per character of a percentage in a wide sans-serif (DejaVu Sans),
+// so a tile never cuts off part of a number; an unusually wide name is clipped by its tile.
+const FONT = 12;
+const CHAR = 0.62 * FONT;
+const LINE = 15;
+const PAD = 5;
+
+/**
+ * Arrange items as a squarified treemap (Bruls, Huizing, van Wijk 2000): rows along the shorter side
+ * of the free area, each filled as long as its worst aspect ratio does not get worse.
+ *
+ * @param {{value: number}[]} items Items with a positive `value`, in any order.
+ * @param {number} width Width of the area.
+ * @param {number} height Height of the area.
+ * @returns {{x: number, y: number, width: number, height: number}[]} One rectangle per item, in the
+ *   order of `items`; areas are proportional to the values and fill the whole area.
+ */
+export function layout(items, width, height) {
+  const total = items.reduce((sum, item) => sum + item.value, 0);
+  const area = (index) => (items[index].value / total) * width * height;
+  const order = items.map((_, index) => index).sort((a, b) => items[b].value - items[a].value);
+  const boxes = [];
+  const free = { x: 0, y: 0, width, height };
+  for (let start = 0, end; start < order.length; start = end) {
+    const side = Math.min(free.width, free.height);
+    const largest = area(order[start]);
+    // Sorted by size, so the first item of a row is its largest and the last one its smallest.
+    const worst = (sum, smallest) => Math.max((side ** 2 * largest) / sum ** 2, sum ** 2 / (side ** 2 * smallest));
+    let sum = largest;
+    for (end = start + 1; end < order.length; end += 1) {
+      const next = area(order[end]);
+      if (worst(sum + next, next) > worst(sum, area(order[end - 1]))) break;
+      sum += next;
+    }
+    const upright = free.width > free.height;
+    const depth = sum / side;
+    let offset = 0;
+    for (const index of order.slice(start, end)) {
+      const length = area(index) / depth;
+      boxes[index] = upright
+        ? { x: free.x, y: free.y + offset, width: depth, height: length }
+        : { x: free.x + offset, y: free.y, width: length, height: depth };
+      offset += length;
+    }
+    if (upright) {
+      free.x += depth;
+      free.width -= depth;
+    } else {
+      free.y += depth;
+      free.height -= depth;
+    }
+  }
+  return boxes;
+}
+
+/**
+ * Colour of one tile: grey at zero, towards the red or green end of the scale, grey without a value.
+ *
+ * @param {?number} percent Shown percentage; beyond `scale` it gets the end colour.
+ * @param {number} scale Positive percentage at which both ends of the scale lie.
+ * @returns {string} CSS colour.
+ */
+export function tileColor(percent, scale) {
+  if (percent === null) return "var(--diverging-missing)";
+  const share = Math.min(Math.abs(percent) / scale, 1) * 100;
+  const end = percent < 0 ? 1 : 9;
+  return `color-mix(in srgb, var(--diverging-returns-${end}) ${share}%, var(--diverging-returns-5))`;
+}
+
+/**
+ * Draw one tile; name and percentage appear only when the whole percentage fits.
+ */
+function drawTile({ name, percent, tooltip }, box, scale) {
+  const chars = Math.floor((box.width - 2 * PAD) / CHAR);
+  const labelled = percent.display.length <= chars && box.height >= 2 * (LINE + PAD);
+  // A nested <svg> clips its content, which <g> would not.
+  return svg(
+    "svg",
+    { ...box, role: "img" },
+    svg("title", null, tooltip.join("\n")),
+    svg("rect", { width: "100%", height: "100%", style: `fill: ${tileColor(percent.value, scale)}` }),
+    labelled && [
+      svg("text", { x: PAD, y: LINE, "font-weight": 700 },
+        name.length > chars ? `${name.slice(0, chars - 1).trimEnd()}…` : name),
+      svg("text", { x: PAD, y: 2 * LINE }, percent.display),
+    ],
+  );
+}
+
+/**
+ * Draw a treemap.
+ *
+ * @param {{value: number, name: string, percent: {display: string, value: ?number}, tooltip: string[]}[]} tiles
+ *   Tiles with a positive `value` for the size, the value cell for text and colour, and tooltip lines.
+ * @param {number} width Width in px.
+ * @param {number} height Height in px.
+ * @param {number} scale Positive percentage at which the colour scale ends.
+ * @param {string} label Accessible name of the map.
+ * @returns {Element} `<svg>` of exactly that size.
+ */
+export function render(tiles, width, height, scale, label) {
+  const boxes = layout(tiles, width, height);
+  return svg(
+    "svg",
+    { width, height, viewBox: `0 0 ${width} ${height}`, "font-size": FONT, role: "group", "aria-label": label },
+    tiles.map((tile, index) => drawTile(tile, boxes[index], scale)),
+  );
+}
+
+/**
+ * Draw the legend of the colour scale.
+ *
+ * @param {{low: {display: string}, high: {display: string}}} scale Value cells of both ends.
+ * @returns {Element} Legend with both ends and the grey of a missing value.
+ */
+export function legend({ low, high }) {
+  return el(
+    "div",
+    { class: "treemap-legend", role: "group", "aria-label": "Farblegende der Treemap" },
+    el("span", null, "Verlust"),
+    el("span", null, low.display),
+    el("span", { class: "treemap-scale" }),
+    el("span", null, high.display),
+    el("span", null, "Gewinn"),
+    el("span", { class: "treemap-missing" }, "n. v. (keine Kennzahl)"),
+  );
+}

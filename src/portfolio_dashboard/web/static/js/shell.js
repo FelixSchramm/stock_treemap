@@ -1,11 +1,15 @@
 /**
  * The frame around the views: tab bar, view heading and theme toggle.
  */
+import { depotView } from "./depot.js";
 import { el } from "./dom.js";
 import { parseRoute, TABS } from "./router.js";
 
+// View builder per tab id; the other tabs get theirs with later issues.
+const VIEWS = { depot: depotView };
+
 /**
- * Draw the tab bar and the view of one route. The views themselves arrive with later issues.
+ * Draw the tab bar and the view of one route.
  *
  * @param {string} hash `location.hash`.
  * @param {Element} tabbar Navigation element.
@@ -23,7 +27,7 @@ export function showRoute(hash, tabbar, view) {
   });
   view.replaceChildren(
     el("h1", null, tab.name),
-    el(
+    VIEWS[tab.id]?.() ?? el(
       "div",
       null,
       sub !== null && tab.subs && el("p", { class: "sub-area" }, tab.subs[sub]),
