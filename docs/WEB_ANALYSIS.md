@@ -11,13 +11,31 @@ mit Stop-Niveau), „Volumen“ (Kerzen, relatives Volumen, OBV, Volumenprofil) 
 „Rendite & Risiko“ zeigen ihre Themen auf dieselbe Weise.
 
 Unter „Fundamental“ gilt das für „Geschäft“, „Kapital & Bilanz“, „Bewertung“ und
-„Meldungen“. „Innerer Wert“ folgt in einem späteren Schritt.
+„Meldungen“. „Innerer Wert“ ist eine eigene Ansicht, siehe unten.
 
 Unter „Sentiment“ zeigen „Analysten“, „Ergebnisse & Erwartungen“, „Eigentümer &
 Insider“ und „Optionen“ ihre Themen ebenso. Analysten- und Optionsdaten sind
 Momentaufnahmen, keine Zeitreihe; ihr Datum ist wie in der Streamlit-App der
 „Datenstand“ in der Statusleiste. Ein Thema ohne passende Daten, etwa die
 Optionsvolatilität ohne Optionsketten, zeigt den gespeicherten Grund.
+
+## Innerer Wert
+
+„Fundamental › Innerer Wert“ zeigt wie die Streamlit-App die gespeicherte
+[Bewertungsübersicht](VALUATION_OVERVIEW.md): Kennzahlen zur Abdeckung, die
+2×2-Matrix, die Tabelle mit denselben Spalten, ausgeschlossene Produktarten und
+Datenstatus. Unternehmensauswahl und Analyse-Steuerleiste gibt es hier nicht.
+
+`GET /api/valuation` nimmt `scope` (Bestand), `q` (Suche), `show` (Anzeige),
+`sort` und `order` (Reihenfolge) mit den Werten der Streamlit-Auswahlfelder. Der
+Server filtert und sortiert selbst, weil Kennzahlen und Matrix der Auswahl folgen
+und der Browser nichts formatiert. Ein anderer Wert ergibt 422; ohne
+Bewertungsdaten antwortet der Endpunkt mit `available: false` und `message`.
+
+Statt der Streamlit-Auswahl „Darstellung“ öffnet ein Tipp auf eine Tabellenzeile
+das Detail-Blatt mit allen Angaben als Text. Die Kennzahl „Mit Modellwert“ ist in
+der Zeile darunter erklärt. Matrixfelder stehen ab 1024 px zu zweit nebeneinander.
+Die Detail- und Annahmenansicht folgt mit #237 und #239.
 
 ## Meldungen
 

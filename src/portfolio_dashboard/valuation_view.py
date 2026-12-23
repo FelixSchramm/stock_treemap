@@ -7,7 +7,6 @@ missing value is shown as zero.
 """
 
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 
 import streamlit as st
 
@@ -16,24 +15,49 @@ from portfolio_dashboard.refresh import _format_timestamp
 from portfolio_dashboard.scenarios import ScenarioDocument
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotError
 from portfolio_dashboard.valuation_overview import (
+    ALL_ASSIGNED_NOTE,
+    ALL_VALUED_NOTE,
+    COVERAGE_CAPTION,
+    DEMO_VIEW_NOTE,
     EXCLUDED_EXPLANATION,
+    EXPLAIN_TEXT,
+    MATRIX_CAPTION,
+    MATRIX_CELL_EMPTY_NOTE,
     MATRIX_COLUMN_ORDER,
+    MATRIX_EMPTY_NOTE,
     MATRIX_ROW_ORDER,
+    MATRIX_TITLE,
+    MEASURES_TEXT,
+    MISSING_OVERVIEW_MESSAGE,
+    MISSING_STAMP_TEXT,
+    NO_EXCLUDED_NOTE,
+    NO_ROWS_NOTE,
+    NO_VISIBLE_NOTE,
     SCOPE_ALL,
     SCOPE_OPTIONS,
     SHOW_ALL,
     SHOW_OPTIONS,
+    SORT_ASC,
     SORT_BY_NAME,
+    SORT_DESC,
     SORT_FIELDS,
+    SORT_ORDER_OPTIONS,
     Coverage,
-    MarginStatus,
     OverviewRow,
-    Status,
     ValuationTrendMatrix,
     build_valuation_trend_matrix,
     coverage,
+    excluded_kinds_caption,
+    excluded_text,
+    filter_matrix,
     filter_rows,
+    matrix_entry_texts,
+    matrix_summary,
+    open_rows,
     sort_rows,
+    status_note,
+    table_caption,
+    unassigned_texts,
 )
 
 SCOPE_KEY = "valuation.scope"
@@ -61,24 +85,6 @@ WIDGET_KEYS = (
 LAYOUT_TABLE = "Tabelle"
 LAYOUT_COMPACT = "Kompakt (Karten)"
 LAYOUT_OPTIONS = (LAYOUT_TABLE, LAYOUT_COMPACT)
-SORT_DESC = "Absteigend"
-SORT_ASC = "Aufsteigend"
-SORT_ORDER_OPTIONS = (SORT_ASC, SORT_DESC)
-
-EXPLAIN_TEXT = (
-    "Modellschätzung aus einem FCFF-DCF mit eigenen Annahmen, kein Kauf- oder "
-    "Verkaufssignal und kein Konfidenzintervall. Der Modellwert gilt zum Stichtag der "
-    "Annahmen und wird nicht auf heute fortgeschrieben; Annahmen-Stichtag und überschrittene "
-    "Altersgrenzen der Daten stehen in Status und Datenstand. n. v. = nicht verfügbar; "
-    "fehlende Werte erscheinen nie als 0."
-)
-MEASURES_TEXT = (
-    "Zwei Bezugsgrößen, nicht verwechseln: „Kurs-Abschlag zum Basiswert“ = (1 − Kurs ÷ "
-    "Basiswert) und bezieht sich auf den Basiswert; „Basiswert über Kurs“ = (Basiswert ÷ "
-    "Kurs − 1) und bezieht sich auf den Kurs. Beispiel: Kurs 80, Basiswert 100 ergibt 20 % "
-    "Abschlag und 25 % über Kurs; liegt der Kurs über dem Basiswert, sind beide negativ. "
-    "Der Zielpreis ist Basiswert × (1 − persönlicher Sicherheitsabschlag)."
-)
 
 
 markdown_text = valuation_detail.markdown_text
@@ -125,16 +131,10 @@ def render_kpis(figures: Coverage) -> None:
         st.metric("Alle drei Szenarien", str(figures.complete))
     with columns[3]:
         st.metric("Ohne Modellwert", str(figures.without))
-    st.caption(
-        "Abdeckung = Aktien mit mindestens einem Szenariowert ÷ im Filter betrachtete "
-        "Aktien (Zuordnung fehlt, Annahmen fehlen oder Modell nicht unterstützt zählen "
-        "im Nenner; ETFs und Derivate sind ausgeschlossen)."
-    )
-    if figures.excluded:
-        kinds = ", ".join(
-            f"{kind}: {count}" for kind, count in figures.excluded_by_kind
-        )
-        st.caption(f"Ausgeschlossene Produktarten (nicht gezählt): {kinds}.")
+    st.caption(COVERAGE_CAPTION)
+    excluded = excluded_kinds_caption(figures)
+    if excluded:
+        st.caption(excluded)
 
 
 def render_matrix(matrix: ValuationTrendMatrix) -> None:
@@ -146,15 +146,10 @@ def render_matrix(matrix: ValuationTrendMatrix) -> None:
     :param matrix: Matrix in the current filter and sort order.
     """
     with handbook_view.hinted("matrix", key="valuation-matrix"):
-        st.subheader("DCF-Sicherheitsabschlag und SMA200-Status", width="content")
-    st.caption(
-        "Zeilen: persönlicher Sicherheitsabschlag im DCF-Basisszenario "
-        "(erreicht bei Kurs ≤ Zielpreis bzw. Kurs-Abschlag ≥ Vorgabe) · "
-        "Spalten: letzter abgeschlossener Schlusskurs gegenüber SMA200 "
-        "(„über SMA200“ vs. „auf/unter SMA200“)."
-    )
+        st.subheader(MATRIX_TITLE, width="content")
+    st.caption(MATRIX_CAPTION)
     if not matrix.considered_count:
-        st.caption("Keine betrachteten Aktien für die aktuelle Filterauswahl.")
+        st.caption(MATRIX_EMPTY_NOTE)
         return
     for margin_status in MATRIX_ROW_ORDER:
         columns = st.columns(2)
@@ -164,52 +159,28 @@ def render_matrix(matrix: ValuationTrendMatrix) -> None:
                 with st.container(border=True):
                     st.markdown(f"**{markdown_text(cell.title)} ({len(cell.entries)})**")
                     if not cell.entries:
-                        st.caption("Keine zugeordneten Titel.")
+                        st.caption(MATRIX_CELL_EMPTY_NOTE)
                         continue
                     lines = []
                     for item in cell.entries:
-                        operator = (
-                            "≤" if item.margin_status is MarginStatus.REACHED else ">"
-                        )
-                        eur_hint = " (über EUR)" if item.compared_via_eur else ""
-                        ticker = f" ({item.row.ticker})" if item.row.ticker else ""
-                        listing = (
-                            f" · Listing: {item.listing_label}"
-                            if item.listing_label
-                            else ""
-                        )
+                        heading, listing, comparison, stand = matrix_entry_texts(item)
                         lines.append(
-                            f"- **{markdown_text(item.row.name)}{markdown_text(ticker)}**"
-                            f"{markdown_text(listing)}  \n"
-                            f"  Kurs {markdown_text(item.compared_price_label)} {operator} "
-                            f"Zielpreis {markdown_text(item.compared_target_label)}{eur_hint} "
-                            f"(Abschlag {markdown_text(item.discount_label)} / "
-                            f"Vorgabe {markdown_text(item.margin_label)}) · "
-                            f"{markdown_text(item.sma200_label)}  \n"
-                            f"  {markdown_text(item.price_stand_label)} · "
-                            f"{markdown_text(item.valuation_stand_label)}"
+                            f"- **{markdown_text(heading)}**{markdown_text(listing)}  \n"
+                            f"  {markdown_text(comparison)}  \n"
+                            f"  {markdown_text(stand)}"
                         )
                     st.markdown("\n".join(lines))
-    st.caption(
-        f"Zugeordnet: {matrix.assigned_count} von {matrix.considered_count} "
-        f"betrachteten Aktien · Nicht zugeordnet: {len(matrix.unassigned)}."
-    )
+    st.caption(matrix_summary(matrix))
     with st.expander(
         f"Nicht zugeordnete Titel ({len(matrix.unassigned)})", expanded=False
     ):
         if not matrix.unassigned:
-            st.caption("Alle betrachteten Aktien konnten einem Feld zugeordnet werden.")
+            st.caption(ALL_ASSIGNED_NOTE)
         else:
             st.markdown(
                 "\n".join(
-                    f"- **{markdown_text(item.row.name)}**"
-                    + (
-                        f" ({markdown_text(item.row.listing_label)})"
-                        if item.row.listing_label
-                        else ""
-                    )
-                    + f": {markdown_text('; '.join(item.reasons))}"
-                    for item in matrix.unassigned
+                    f"- **{markdown_text(name)}**{markdown_text(rest)}"
+                    for name, rest in map(unassigned_texts, matrix.unassigned)
                 )
             )
 
@@ -239,31 +210,22 @@ def render_excluded(rows: Sequence[OverviewRow]) -> None:
     with st.expander(f"Ausgeschlossene Produktarten ({len(rows)})", expanded=False):
         st.caption(EXCLUDED_EXPLANATION)
         if not rows:
-            st.caption("Im aktuellen Filter gibt es keine ausgeschlossenen Einträge.")
+            st.caption(NO_EXCLUDED_NOTE)
         else:
-            st.markdown(
-                "\n".join(
-                    f"- {markdown_text(r.name)} ({markdown_text(r.product)}, {r.membership})"
-                    for r in rows
-                )
-            )
+            st.markdown("\n".join(f"- {markdown_text(excluded_text(r))}" for r in rows))
 
 
 def render_notes(rows: Sequence[OverviewRow], global_notes: Sequence[str]) -> None:
     """Row-referenced reasons for every stock without (full) model value."""
-    open_rows = [r for r in rows if r.considered and r.status is not Status.VALUED]
-    count = len(open_rows) + len(global_notes)
+    incomplete = open_rows(rows)
+    count = len(incomplete) + len(global_notes)
     with st.expander(f"Datenstatus & Hinweise ({count})", expanded=False):
         if not count:
-            st.caption(
-                "Alle betrachteten Aktien sind mit allen drei Szenarien bewertet."
-            )
+            st.caption(ALL_VALUED_NOTE)
         lines = [f"- {markdown_text(n)}" for n in global_notes]
-        for row in open_rows:
-            reasons = "; ".join(row.reasons) or row.status.value
-            lines.append(
-                f"- **{markdown_text(row.name)}**: {markdown_text(row.status_text)} – {markdown_text(reasons)}"
-            )
+        lines.extend(
+            f"- **{markdown_text(row.name)}**: {markdown_text(status_note(row))}" for row in incomplete
+        )
         if lines:
             st.markdown("\n".join(lines))
 
@@ -312,11 +274,11 @@ def render_snapshot_overview(
     st.divider()
     st.subheader("Innerer Wert")
     if demo:
-        st.info("Nur synthetische Beispieldaten.")
+        st.info(DEMO_VIEW_NOTE)
     try:
         overview = snapshot.valuation_overview()
         if overview is None:
-            st.info("Bewertungsdaten fehlen im Snapshot.")
+            st.info(MISSING_OVERVIEW_MESSAGE)
             return
         valuation_at = snapshot.valuation_at
         opened = open_detail_key(st.session_state)
@@ -344,26 +306,9 @@ def render_snapshot_overview(
         return
     with handbook_view.hinted("dcf", key="valuation-model"):
         st.caption(EXPLAIN_TEXT, width="content")
-    stamp = _format_timestamp(valuation_at) if valuation_at is not None else "n. v. – Zeitstempel fehlt im Snapshot."
+    stamp = _format_timestamp(valuation_at) if valuation_at is not None else MISSING_STAMP_TEXT
     st.caption(f"Bewertungsstand: {stamp}")
     _draw_overview(overview.rows, overview.notes, figures=overview.kpis, matrix=overview.matrix)
-
-
-def _filter_matrix(matrix: ValuationTrendMatrix, rows: Sequence[OverviewRow]) -> ValuationTrendMatrix:
-    """Select and order already classified entries using the visible row indices."""
-    order = {row.index: i for i, row in enumerate(rows)}
-
-    def visible(entries):
-        """Return the visible matrix entries in the chosen table order."""
-        return tuple(sorted(
-            (entry for entry in entries if entry.row.index in order),
-            key=lambda entry: order[entry.row.index],
-        ))
-
-    return ValuationTrendMatrix(
-        tuple(replace(cell, entries=visible(cell.entries)) for cell in matrix.cells),
-        visible(matrix.unassigned),
-    )
 
 
 def _draw_overview(rows, notes, *, figures=None, matrix=None):
@@ -372,26 +317,19 @@ def _draw_overview(rows, notes, *, figures=None, matrix=None):
     visible = filter_rows(rows, scope=scope, query=query, show=show)
     ordered = sort_rows(visible, sort_by, descending=descending)
     if not rows:
-        st.info("Weder im Depot noch auf der Watchlist gibt es Einträge.")
+        st.info(NO_ROWS_NOTE)
         return
     render_kpis(figures if figures is not None and len(visible) == len(rows) else coverage(visible))
     with handbook_view.hinted("kursvergleich", "zielpreis", key="valuation-measures"):
         st.caption(MEASURES_TEXT, width="content")
     considered = [r for r in ordered if r.considered]
-    render_matrix(build_valuation_trend_matrix(considered) if matrix is None else _filter_matrix(matrix, considered))
+    render_matrix(build_valuation_trend_matrix(considered) if matrix is None else filter_matrix(matrix, considered))
     st.subheader("Bewertungsübersicht")
-    shown = (
-        f"{len(considered)} Aktien sichtbar"
-        if len(visible) != len(rows)
-        else f"Alle {len(considered)} Aktien"
-    )
-    st.caption(
-        f"{shown} · Modellwerte je Aktie in Berichtswährung · Kurs in Handelswährung."
-    )
+    st.caption(table_caption(len(considered), filtered=len(visible) != len(rows)))
     if considered:
         render_table(considered, layout)
     else:
-        st.info("Keine Aktien für die aktuelle Filterauswahl.")
+        st.info(NO_VISIBLE_NOTE)
     render_excluded([r for r in ordered if not r.considered])
     render_notes(ordered, notes)
     render_detail_entry(considered)
