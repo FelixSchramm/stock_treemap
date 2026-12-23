@@ -129,3 +129,4 @@
 - #223 – PR #307 wurde als `ff1b510` in `agents/web-app` gemergt (Review-Fix in `2f12960`: Kategorien mit doppelten Leerzeichen filtern richtig) und #223 geschlossen; für `2f12960` bestanden 3.349 Tests und Ruff.
 - #224 – Die Positionsliste folgt den Filtern für Typ und Kategorie, nicht dem Kursentwicklungs-Schalter; `table_notes` und „Datenstatus & Hinweise“ stehen unter der Liste.
 - #224 – `/api/depot` liefert auch `warnings` je Position, `table_captions` und `hints` (Handbuchanker), damit der Browser keine Texte oder Regeln selbst bildet; `TECHNICAL_SECTIONS` liegt deshalb in `treemap.py`.
+- #224 – PR #309 wurde als `02c0da4` in `agents/web-app` gemergt (Review-Fix in `53909e4`: `warnings` je Position enthält nur Hinweise zu Zeilen der Tabelle `instrumente`, nicht gleich nummerierte Zeilen aus Journal oder Kurstabelle) und #224 geschlossen; für `53909e4` bestanden 3.358 Tests und Ruff.
