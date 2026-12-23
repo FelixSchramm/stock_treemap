@@ -430,6 +430,31 @@ def test_a_scenario_without_a_value_names_the_reason_of_the_row():
     assert variant["table"] is None and variant["blocked"] == ["Grund der Sperre"]
 
 
+@pytest.mark.parametrize(("blocked", "target_reason"), [
+    (False, "Kein Sicherheitsabschlag eingetragen"),
+    (True, "gesperrt"),
+])
+def test_a_missing_safety_margin_is_named_even_in_a_blocked_scenario(blocked, target_reason):
+    """The margin is empty because nobody entered it, not because the scenario has no value."""
+    row, detail = _stored()
+    if blocked:
+        row = replace(row, scenarios=tuple(
+            replace(view, value=None, reason="gesperrt", comparison=None) if view.scenario is Scenario.BASE else view
+            for view in row.scenarios
+        ))
+    base = next(item for item in detail.scenarios if item.saved.assumptions.scenario is Scenario.BASE)
+    lines = base.calculation_path.value_lines
+    emptied = tuple((label, "n. v.") for label, _ in lines.rows)
+    path = replace(base.calculation_path, value_lines=replace(lines, rows=emptied))
+
+    body = detail_view(row, _with_base(detail, calculation_path=path), demo=False)
+
+    (margin_label, margin), (target_label, target) = _scenarios(body)["Basis"]["calculation"]["steps"][3]["table"]["rows"][-2:]
+    assert margin_label.startswith("Sicherheitsabschlag") and target_label.startswith("Zielpreis")
+    assert margin["reason"] == "Kein Sicherheitsabschlag eingetragen"
+    assert target["reason"] == target_reason
+
+
 def test_a_grid_cell_without_a_value_opens_its_numbered_reason():
     """The number in the cell points at the reason below the grid."""
     row, detail = _stored()

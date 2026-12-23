@@ -33,9 +33,10 @@ und der Browser nichts formatiert. Ein anderer Wert ergibt 422; ohne
 Bewertungsdaten antwortet der Endpunkt mit `available: false` und `message`.
 
 Statt der Streamlit-Auswahl „Darstellung“ öffnet ein Tipp auf eine Tabellenzeile
-das Detail-Blatt mit allen Angaben als Text. Die Kennzahl „Mit Modellwert“ ist in
+das Detail-Blatt mit der gespeicherten [Bewertung](VALUATION_DETAIL.md#web-app-237)
+und allen Angaben der Zeile als Text. Die Kennzahl „Mit Modellwert“ ist in
 der Zeile darunter erklärt. Matrixfelder stehen ab 1024 px zu zweit nebeneinander.
-Die Detail- und Annahmenansicht folgt mit #237 und #239.
+Das Bearbeiten der Annahmen folgt mit #239.
 
 ## Meldungen
 

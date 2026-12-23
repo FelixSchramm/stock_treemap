@@ -207,11 +207,9 @@ def _calculation(view: ScenarioView, saved: ScenarioDetail | None, cells: Mappin
         return {**section, "empty_note": vd.NO_PATH_TEXT}
     path = saved.calculation_path
     missing = view.reason or _NO_STEP_VALUE
-    # The last two lines are empty without a safety margin, not because of the calculation.
-    margin = (
-        {label: _NO_MARGIN for label, _ in path.value_lines.rows[-2:]}
-        if saved.saved.assumptions.safety_margin is None and view.value is not None else None
-    )
+    # The last two lines are margin and target price; both are also empty without a safety margin.
+    margin_label, target_label = (label for label, _ in path.value_lines.rows[-2:])
+    margin = {margin_label: _NO_MARGIN, target_label: missing if view.value is None else _NO_MARGIN}
     share_line = f"Terminalwertanteil am operativen Wert: {path.terminal_share}"
     # Title, stored table, own reasons by row, line and warning below.
     steps = (
