@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 225
-current_pr: null
+current_pr: 310
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -17,17 +17,18 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. #225 has not been started.
+- #225 – PR #310 (branch `issue-225-web-watchlist`, head `cb9288f`) is open for review. Ruff was clean and all 3384 tests passed on that commit.
 
 ## Next step
 
-- `WORKER`: implement #225 (Watchlist: API and view with treemap, list, periods, search and filters) on a branch from `agents/web-app`; reuse `positions.js`, `kit/treemap.js` and `sheet.js` where they fit.
+- `REVIEWER`: review PR #310 against #225. `24de7c6` only moves the parts Depot and Watchlist share into `web/static/js/view.js`; `cb9288f` adds the Watchlist.
 
 ## Open questions / decisions taken
 
 - The JSON API sends no `ETag`, so the cache in `api()` is unused until #303 (follow-up, not in the relay queue) is done.
 - `/api/depot` does not serve the Streamlit count of positions above their SMA200, and #223 does not show it; #242 decides.
-- The app shell, the position list and the sheet were checked in headless Chromium only, not on an iPhone or as a home-screen app.
+- The app shell, the position list, the sheet and the Watchlist were checked in headless Chromium only, not on an iPhone or as a home-screen app.
+- The web Watchlist differs from Streamlit in four points (own Zeitraum choice, fixed heatmap height, no column header sort, no ticker on the tile; `docs/WATCHLIST_VIEW.md`); #242 decides whether parity needs them.
 - #242 takes screenshots with `chromium`, which is not installed on the Pi. Playwright's `chrome-headless-shell` in `~/.cache/ms-playwright` works with `LD_LIBRARY_PATH=~/.local/lib/chromium-deps/root/usr/lib/aarch64-linux-gnu`; #242 has to decide what to use.
 
 ## Known pitfalls
@@ -39,3 +40,4 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Import warnings carry the row of their own table (`DataWarning.field`); only `instrumente` rows identify a position.
 - Split by function, `test_sensitivity_steps_do_not_trigger_the_widget_default_warning` can fail although nothing is broken: it needs an earlier test of its file (#308, not in the relay queue). Confirm with a run of the whole file `tests/test_valuation_detail_ui.py`.
 - A relay CLI call is cut off after 1800 seconds, which ended the first #224 attempt before its push. Push early and run the split tests in the background.
+- `gh pr edit` fails on this repo (GraphQL "Projects (classic)" error); change a PR body with `gh api -X PATCH repos/FelixSchramm/stock_treemap/pulls/<n> -F body=@<file>`.
