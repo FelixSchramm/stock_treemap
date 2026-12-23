@@ -4,9 +4,10 @@
 import { depotView } from "./depot.js";
 import { el } from "./dom.js";
 import { parseRoute, TABS } from "./router.js";
+import { watchlistView } from "./watchlist.js";
 
 // View builder per tab id; the other tabs get theirs with later issues.
-const VIEWS = { depot: depotView };
+const VIEWS = { depot: depotView, watchlist: watchlistView };
 
 /**
  * Draw the tab bar and the view of one route.

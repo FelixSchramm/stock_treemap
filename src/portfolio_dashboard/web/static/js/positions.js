@@ -6,16 +6,18 @@ import { el } from "./dom.js";
 import { openSheet } from "./sheet.js";
 
 /**
- * Keep the positions whose name or ticker contains the query, ignoring case.
+ * Keep the positions whose name or ticker contains the query, ignoring case. A position with its own
+ * `search` texts (Watchlist) is matched against those instead.
  *
- * @param {{name: string, ticker: ?string}[]} positions Positions of the view model.
+ * @param {{name: string, ticker: ?string, search: (string[]|undefined)}[]} positions Positions of the
+ *   view model.
  * @param {string} query Typed text.
  * @returns {object[]} Matching positions in their order.
  */
 export function searchPositions(positions, query) {
   const needle = query.trim().toLowerCase();
-  return positions.filter(({ name, ticker }) =>
-    [name, ticker ?? ""].some((text) => text.toLowerCase().includes(needle)));
+  return positions.filter(({ name, ticker, search }) =>
+    (search ?? [name, ticker ?? ""]).some((text) => text.toLowerCase().includes(needle)));
 }
 
 /**
@@ -52,12 +54,12 @@ export function sortPositions(positions, column, ascending) {
 }
 
 /** Build one line of text per entry. */
-function lines(entries) {
+export function lines(entries) {
   return el("ul", { class: "facts" }, entries.map((entry) => el("li", null, entry)));
 }
 
 /** Build the links into the handbook sections that explain the figures above. */
-function handbookLinks(hints) {
+export function handbookLinks(hints) {
   return el(
     "p",
     { class: "hints" },
@@ -108,9 +110,10 @@ export function openPosition(position, { title, hints }) {
  *
  * @param {object[]} positions Positions to list, at least one.
  * @param {function(object): void} open Opens the sheet of a position.
+ * @param {string} [label] Accessible name of the table.
  * @returns {Element} Scrollable table.
  */
-export function positionTable(positions, open) {
+export function positionTable(positions, open, label = "Positionsübersicht") {
   const [instrument, ...columns] = positions[0].fields.map((field) => field.label);
   const row = (position) => {
     // A tap on "n. v." shows its reason instead of the sheet.
@@ -128,7 +131,7 @@ export function positionTable(positions, open) {
   return el(
     "div",
     // Focusable, so a keyboard user can scroll to the columns off screen.
-    { class: "table-scroll", role: "region", "aria-label": "Positionsübersicht", tabindex: "0" },
+    { class: "table-scroll", role: "region", "aria-label": label, tabindex: "0" },
     el(
       "table",
       null,

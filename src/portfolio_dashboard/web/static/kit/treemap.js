@@ -76,10 +76,11 @@ export function tileColor(percent, scale) {
 }
 
 /**
- * Draw one tile; name and percentage appear only when the whole percentage fits.
+ * Draw one tile; name and percentage appear only when the whole percentage fits, the tag only below them.
  */
-function drawTile({ name, percent, tooltip, onclick }, box, scale) {
+function drawTile({ name, percent, tag, tooltip, onclick }, box, scale) {
   const chars = Math.floor((box.width - 2 * PAD) / CHAR);
+  const fit = (line) => (line.length > chars ? `${line.slice(0, chars - 1).trimEnd()}…` : line);
   const labelled = percent.display.length <= chars && box.height >= 2 * (LINE + PAD);
   const onkeydown = onclick && ((event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -94,9 +95,9 @@ function drawTile({ name, percent, tooltip, onclick }, box, scale) {
     svg("title", null, tooltip.join("\n")),
     svg("rect", { width: "100%", height: "100%", style: `fill: ${tileColor(percent.value, scale)}` }),
     labelled && [
-      svg("text", { x: PAD, y: LINE, "font-weight": 700 },
-        name.length > chars ? `${name.slice(0, chars - 1).trimEnd()}…` : name),
+      svg("text", { x: PAD, y: LINE, "font-weight": 700 }, fit(name)),
       svg("text", { x: PAD, y: 2 * LINE }, percent.display),
+      tag && box.height >= 3 * LINE + PAD && svg("text", { x: PAD, y: 3 * LINE }, fit(tag)),
     ],
   );
 }
@@ -104,9 +105,10 @@ function drawTile({ name, percent, tooltip, onclick }, box, scale) {
 /**
  * Draw a treemap.
  *
- * @param {{value: number, name: string, percent: {display: string, value: ?number}, tooltip: string[],
- *   onclick: (function(): void|undefined)}[]} tiles Tiles with a positive `value` for the size, the value
- *   cell for text and colour, tooltip lines and, for a tile to tap, what it opens.
+ * @param {{value: number, name: string, percent: {display: string, value: ?number}, tag: (?string|undefined),
+ *   tooltip: string[], onclick: (function(): void|undefined)}[]} tiles Tiles with a positive `value` for the
+ *   size, the value cell for text and colour, an optional third line, tooltip lines and, for a tile to tap,
+ *   what it opens.
  * @param {number} width Width in px.
  * @param {number} height Height in px.
  * @param {number} scale Positive percentage at which the colour scale ends.
