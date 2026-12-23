@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 228
-current_pr: 314
+next_role: WORKER
+current_issue: 229
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -13,15 +13,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #227 – PR #313 merged as `7a5f995`: line kit `web/static/kit/line.js`, `GET /api/markets/index/<name>` and view `#/maerkte/<index>`. The review fixed markers stored with a time (one day early in Berlin) and an endless tick loop for values equal but for rounding noise; all 470 stored demo line panels with a date axis now pass through the kit. For `46393e6`, 3499 tests passed and ruff was clean.
+- #228 – PR #314 merged as `89d764b`: `GET /api/start`, view `#/start` and `web/static/kit/sparkline.js`. The review fixed the "Heute" sparkline, which started one session too early with a live file of a new trading day, and long reasons running over the neighbouring column. For `2a7b489`, 3519 tests passed (split run) and ruff was clean.
 
 ## In progress
 
-- #228 – PR #314 (`issue-228-web-start`, head `b4ce972`): `GET /api/start`, view `#/start` and `web/static/kit/sparkline.js`. For `b4ce972`, 3517 tests passed (split run) and ruff was clean.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER`: review PR #314 (#228).
+- `WORKER`: implement #229 (analysis API: companies, navigation and themes with variants, window and comparison).
 
 ## Open questions / decisions taken
 
@@ -30,6 +30,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - The snapshot keeps events from the daily run to 14 days later only, so "Zuletzt veröffentlicht" stays empty in Streamlit and the web app and a later rate decision is missing. A fix changes the backend job, which the epic excludes; the owner decides on #312 (not in the relay queue).
 - The web Märkte view has no trend curves for DAX, S&P 500, currencies and commodities (they are on `#/start` since #228) and no region nesting in the treemap (`docs/MARKETS_VIEW.md`); #242 decides whether parity needs them.
 - #228 asks for a Zeitraum per tile, but the Streamlit tiles show a fixed year; the web tiles default to "Jahr" and keep the line with all periods. The other differences (line instead of area, no hover values, releases below the tiles) are in `docs/START_VIEW.md`; #242 decides whether parity needs a change.
+- With a live file, Woche, Monat and Jahr of a market keep the change of the daily run while price and curve are live, in Streamlit and the web app; the owner decides on #315 (not in the relay queue).
 - The web index detail has no index picker, no column sort and no area sparkline (`docs/MARKETS_VIEW.md`); #242 decides whether parity needs them.
 - The line kit draws no legend (not in the scope of #227); the first chart with several series needs one.
 - The app shell, Start, the position list, the sheet, the Watchlist, Märkte and the index detail were checked in headless Chromium only, not on an iPhone or as a home-screen app.
