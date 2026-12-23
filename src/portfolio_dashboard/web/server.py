@@ -3,9 +3,13 @@
 Data comes solely through ``snapshot_source`` (manifest, content-hashed objects,
 ``backend.codec``-decoded bundles); the server never opens the master database,
 calls Yahoo or reads the Sheet. Static files from ``web/static/`` are served with
-ETag revalidation, ``Cache-Control: no-cache`` and gzip. See ADR 0015.
+ETag revalidation, ``Cache-Control: no-cache`` and gzip; ``/static/tokens.css``
+and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules.
+See ADR 0015.
 """
 
+import hashlib
+import json
 import os
 import threading
 from collections.abc import Callable
@@ -20,6 +24,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
+from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -48,6 +53,21 @@ class _RevalidatedStaticFiles(StaticFiles):
         response = super().file_response(full_path, stat_result, scope, status_code)
         response.headers["Cache-Control"] = "no-cache"
         return response
+
+
+def _revalidated(request: Request, body: str, media_type: str) -> Response:
+    """Answer with a generated document that revalidates like the static files.
+
+    :param request: Incoming request with the conditional headers.
+    :param body: Document text.
+    :param media_type: Content type of the document.
+    :return: Full response, or ``304`` when the browser's ``ETag`` still matches.
+    """
+    etag = f'"{hashlib.sha256(body.encode()).hexdigest()[:32]}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if etag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type=media_type, headers=headers)
 
 
 def _utc_now() -> datetime:
@@ -121,7 +141,7 @@ def static_modified_at(directory: Path) -> datetime:
 def create_app(
     source: SnapshotSource, *, clock: Callable[[], datetime] = _utc_now
 ) -> FastAPI:
-    """Build the web app serving status, version and static files for one snapshot.
+    """Build the web app serving status, version, design tokens and static files.
 
     Only the bundled demo source (``SnapshotSource.from_demo()``) is treated as
     synthetic data without staleness warnings; a flag could hide warnings on real data.
@@ -136,6 +156,8 @@ def create_app(
     coordinator_lock = threading.Lock()
     code_version = package_version("portfolio-dashboard")
     static_files = _RevalidatedStaticFiles(directory=STATIC_DIR)
+    stylesheet = tokens_css(CI)
+    manifest = json.dumps(web_manifest(CI), ensure_ascii=False)
 
     # No interactive API docs: they load external scripts and widen the surface.
     app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None)
@@ -154,6 +176,17 @@ def create_app(
             "code_version": code_version,
             "static_modified_at": static_modified_at(STATIC_DIR).isoformat(),
         }
+
+    # Registered before the mount, which would otherwise look for a file of that name.
+    @app.get("/static/tokens.css")
+    async def tokens(request: Request) -> Response:
+        """Serve the CSS variables generated from ``ci.json``."""
+        return _revalidated(request, stylesheet, "text/css")
+
+    @app.get("/manifest.webmanifest")
+    async def web_app_manifest(request: Request) -> Response:
+        """Serve the manifest at the root, so its scope covers the whole app."""
+        return _revalidated(request, manifest, "application/manifest+json")
 
     @app.get("/")
     async def index(request: Request) -> Response:

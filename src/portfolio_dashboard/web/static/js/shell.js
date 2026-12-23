@@ -1,0 +1,47 @@
+/**
+ * The frame around the views: tab bar, view heading and theme toggle.
+ */
+import { el } from "./dom.js";
+import { parseRoute, TABS } from "./router.js";
+
+/**
+ * Draw the tab bar and the view of one route. The views themselves arrive with later issues.
+ *
+ * @param {string} hash `location.hash`.
+ * @param {Element} tabbar Navigation element.
+ * @param {Element} view Main element.
+ */
+export function showRoute(hash, tabbar, view) {
+  const { tab, sub } = parseRoute(hash);
+  // Built once and only re-marked afterwards, so a keyboard user keeps the focus on the tab.
+  if (!tabbar.children.length) {
+    tabbar.replaceChildren(...TABS.map((entry) => el("a", { href: `#/${entry.id}` }, entry.name)));
+  }
+  TABS.forEach((entry, index) => {
+    if (entry === tab) tabbar.children[index].setAttribute("aria-current", "page");
+    else tabbar.children[index].removeAttribute("aria-current");
+  });
+  view.replaceChildren(
+    el("h1", null, tab.name),
+    el(
+      "div",
+      null,
+      sub !== null && tab.subs && el("p", { class: "sub-area" }, tab.subs[sub]),
+      el("p", { class: "placeholder" }, "Diese Ansicht folgt in einem späteren Schritt."),
+    ),
+  );
+}
+
+/**
+ * Switch between dark and light and remember the choice.
+ */
+export function toggleTheme() {
+  const root = document.documentElement;
+  const theme = root.dataset.theme === "light" ? "dark" : "light";
+  root.dataset.theme = theme;
+  try {
+    localStorage.setItem("theme", theme);
+  } catch {
+    // Storage blocked: the choice lasts until the next reload.
+  }
+}

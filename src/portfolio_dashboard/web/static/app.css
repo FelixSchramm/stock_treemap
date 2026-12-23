@@ -1,0 +1,121 @@
+/* Depot web app shell. Colours, font and spacing come from the generated tokens.css (ci.json).
+   Phone first: tab bar at the bottom and a sheet that slides up; from 1024 px a sidebar and a
+   panel on the right (patterns of swiss-jobs-monitor dashboard/web_v3). */
+
+:root {
+  --accent: var(--neutral-forest-on-dark);
+  --side: 220px;
+  --tabs: 96px; /* height of the two tab rows including the border */
+}
+:root[data-theme="light"] { --accent: var(--brand-forest); }
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--neutral-page);
+  color: var(--neutral-ink);
+  font: 400 15px/1.45 var(--font-family);
+  font-variant-numeric: tabular-nums;
+}
+a { color: var(--accent); }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 28px; line-height: 1.15; padding-bottom: var(--space-s); border-bottom: 2px solid var(--accent); }
+h2 { font-size: 20px; }
+
+/* Status bar */
+.statusbar {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
+  padding: calc(env(safe-area-inset-top) + var(--space-s)) var(--space-m) var(--space-s);
+  background: var(--neutral-page); border-bottom: 1px solid var(--neutral-border);
+  font-size: 13px; color: var(--neutral-ink-secondary);
+}
+/* Stale data: icon and text, never colour alone (ci.json status note). */
+.statusbar .stale { color: var(--neutral-ink); }
+.statusbar .stale::before {
+  content: "!"; display: inline-block; width: 1.4em; margin-right: var(--space-s); border-radius: 50%;
+  background: var(--status-warning); color: #000; font-weight: 700; text-align: center;
+}
+#theme-toggle { flex: none; width: 36px; height: 36px; padding: 0; border: 0; background: none; }
+#theme-toggle::before {
+  content: ""; display: block; width: 18px; height: 18px; margin: auto; border: 2px solid currentColor;
+  border-radius: 50%; background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+
+/* View */
+#view {
+  max-width: 720px; margin: 0 auto; outline: none;
+  padding: var(--space-l) var(--space-m) calc(env(safe-area-inset-bottom) + var(--tabs) + var(--space-l));
+}
+.sub-area { margin-top: var(--space-m); font-size: 20px; font-weight: 700; }
+.placeholder { margin-top: var(--space-m); color: var(--neutral-ink-secondary); }
+
+/* Tab bar: eight areas in two rows, so every area stays one tap away on a 390 px screen. */
+#tabbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 3;
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  padding-bottom: env(safe-area-inset-bottom);
+  background: var(--neutral-surface); border-top: 1px solid var(--neutral-axis);
+}
+#tabbar a {
+  display: flex; align-items: center; justify-content: center; min-height: 47px;
+  font-size: 12px; color: var(--neutral-ink-secondary); text-decoration: none;
+}
+/* Underline the label itself: a bar at a cell edge would look like it belongs to the other row. */
+#tabbar a[aria-current="page"] {
+  color: var(--neutral-ink); font-weight: 700;
+  text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 3px; text-underline-offset: 7px;
+}
+
+/* Detail sheet: a native modal dialog, so focus, Escape and the backdrop need no script. */
+#sheet {
+  width: 100%; max-width: 720px; max-height: calc(100% - 48px); margin: auto auto 0; padding: 0;
+  border: 0; border-top: 4px solid var(--accent); border-radius: var(--radius-l) var(--radius-l) 0 0;
+  background: var(--neutral-surface); color: var(--neutral-ink);
+}
+#sheet[open] { animation: sheet-up 0.25s ease-out; }
+#sheet::backdrop { background: rgba(0, 0, 0, 0.45); }
+body:has(#sheet[open]) { overflow: hidden; }
+/* Covers the dialog completely: only a click on the backdrop hits the dialog itself. */
+.sheet-box { padding: 0 var(--space-m) calc(env(safe-area-inset-bottom) + var(--space-l)); }
+.sheet-head {
+  position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
+  padding: var(--space-m) 0 var(--space-s); background: var(--neutral-surface);
+}
+.sheet-head button {
+  flex: none; min-height: 36px; padding: 0 var(--space-m);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: none;
+}
+#sheet-body { margin-top: var(--space-s); }
+@keyframes sheet-up { from { transform: translateY(100%); } }
+@keyframes sheet-in { from { transform: translateX(100%); } }
+
+@media (min-width: 1024px) {
+  .statusbar, #view { margin-left: var(--side); }
+  .statusbar { padding-left: var(--space-xl); padding-right: var(--space-xl); }
+  #view { max-width: 1320px; margin-right: 0; padding: var(--space-xl); }
+
+  #tabbar {
+    top: 0; right: auto; width: var(--side); display: flex; flex-direction: column;
+    padding: var(--space-l) 0; border-top: 0; border-right: 1px solid var(--neutral-axis);
+  }
+  #tabbar::before { content: "Depot"; padding: 0 var(--space-l) var(--space-l); font-size: 24px; font-weight: 700; }
+  #tabbar a {
+    justify-content: flex-start; min-height: 42px; padding: 0 var(--space-l);
+    border-left: 3px solid transparent; font-size: 15px;
+  }
+  #tabbar a[aria-current="page"] { border-color: var(--accent); text-decoration: none; }
+
+  #sheet {
+    width: min(560px, 50vw); max-width: none; height: 100%; max-height: 100%; margin: 0 0 0 auto;
+    border-top: 0; border-left: 4px solid var(--accent); border-radius: 0;
+  }
+  #sheet[open] { animation-name: sheet-in; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #sheet[open] { animation: none; }
+}

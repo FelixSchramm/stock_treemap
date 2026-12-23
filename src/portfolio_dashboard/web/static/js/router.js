@@ -1,0 +1,63 @@
+/**
+ * Hash routes `#/<tab>` and `#/<tab>/<sub-area>`; anything unknown opens Start.
+ *
+ * `subs` lists the fixed sub-areas of an analysis tab (the same names as in Streamlit). `open` tabs take
+ * any second part, which their view reads itself (`#/maerkte/<index>`, `#/handbuch/<anchor>`).
+ */
+
+export const TABS = [
+  { id: "start", name: "Start" },
+  { id: "depot", name: "Depot" },
+  { id: "watchlist", name: "Watchlist" },
+  { id: "maerkte", name: "Märkte", open: true },
+  {
+    id: "technik",
+    name: "Technik",
+    subs: {
+      "signale": "Signale",
+      "trend-marken": "Trend & Marken",
+      "momentum": "Momentum",
+      "volatilitaet": "Volatilität",
+      "volumen": "Volumen",
+      "rendite-risiko": "Rendite & Risiko",
+    },
+  },
+  {
+    id: "fundamental",
+    name: "Fundamental",
+    subs: {
+      "geschaeft": "Geschäft",
+      "kapital-bilanz": "Kapital & Bilanz",
+      "bewertung": "Bewertung",
+      "meldungen": "Meldungen",
+      "innerer-wert": "Innerer Wert",
+    },
+  },
+  {
+    id: "sentiment",
+    name: "Sentiment",
+    subs: {
+      "analysten": "Analysten",
+      "ergebnisse-erwartungen": "Ergebnisse & Erwartungen",
+      "eigentuemer-insider": "Eigentümer & Insider",
+      "optionen": "Optionen",
+    },
+  },
+  { id: "handbuch", name: "Handbuch", open: true },
+];
+
+/**
+ * Read a location hash.
+ *
+ * @param {string} hash `location.hash`, for example `#/fundamental/innerer-wert`.
+ * @returns {{tab: object, sub: ?string}} Entry of `TABS` and the second part, `null` without one.
+ */
+export function parseRoute(hash) {
+  const [, id, sub = null] = /^#\/([^/]+)(?:\/([^/]+))?$/.exec(hash) ?? [];
+  const tab = TABS.find((candidate) => candidate.id === id);
+  // hasOwn: `#/technik/constructor` must not pass as a sub-area.
+  if (!tab || (sub !== null && !tab.open && !Object.hasOwn(tab.subs ?? {}, sub))) {
+    return { tab: TABS[0], sub: null };
+  }
+  return { tab, sub };
+}

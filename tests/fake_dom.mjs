@@ -24,12 +24,21 @@ class Element {
     this.attributes[name] = String(value);
   }
 
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
+
   addEventListener(type, listener) {
     this.listeners[type] = listener;
   }
 
   append(...nodes) {
     this.children.push(...nodes.map((node) => (typeof node === "object" ? node : new Text(String(node)))));
+  }
+
+  replaceChildren(...nodes) {
+    this.children = [];
+    this.append(...nodes);
   }
 
   toJSON() {
