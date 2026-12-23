@@ -4,7 +4,9 @@ Pure functions: a ``DashboardBundle`` in, a JSON-ready mapping out. Numbers, tex
 reasons come from the ``treemap`` functions Streamlit uses, so both apps show the same
 text. Every figure is a value cell ``{display, value, tone}``; a cell showing "n. v."
 also carries a German ``reason``. Names, labels and notes are plain strings. The browser
-filters and sorts the delivered positions itself and formats nothing.
+filters and sorts the delivered positions itself and formats nothing. A sort option names
+the entry of ``fields`` to sort by, except "Name", which stands for the position's ``name``;
+a text column has no ``value`` and sorts by ``display``.
 """
 
 from collections.abc import Sequence

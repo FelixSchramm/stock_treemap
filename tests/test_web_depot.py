@@ -323,6 +323,54 @@ def test_every_missing_value_carries_a_reason(tmp_path, period):
     assert fields["SMA200"]["reason"] == "kein aktueller Kurs"
 
 
+def test_weight_without_a_positive_total_names_the_cause():
+    """Valued positions of a worthless depot have no share, though their price is known."""
+    body = depot_view(
+        _revalued(
+            _demo_bundle(),
+            lambda position: replace(
+                position, valuation=replace(position.valuation, price=Decimal(0))
+            ),
+        ),
+        "heute",
+    )
+
+    first = body["positions"][0]
+    assert first["value_eur"]["display"] == "0,00 EUR"
+    assert first["weight"] == {
+        "display": "n. v.", "value": None, "tone": "na",
+        "reason": "Ohne positiven Gesamtwert gibt es keinen Anteil",
+    }
+
+
+def test_hidden_positions_are_counted_as_in_streamlit(tmp_path, monkeypatch):
+    """The switch names number and value of the positions without a course return."""
+
+    def without_second_return(bundle: DashboardBundle) -> DashboardBundle:
+        """Remove today's return of the second synthetic position."""
+        first, second = bundle.course_performances["Heute"]
+        today = (first, replace(second, percent=None))
+        return replace(
+            bundle, course_performances={**bundle.course_performances, "Heute": today}
+        )
+
+    directory = _snapshot_dir(tmp_path, without_second_return)
+    note = _depot(SnapshotSource.from_dir(directory), "heute")["hide_missing"]["note"]
+    _configure_local_dir(monkeypatch, directory)
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+
+    assert note == "1 Positionen (800,00 EUR) ohne Kursentwicklung ausgeblendet"
+    assert note in [caption.value for caption in app.caption]
+
+
+def test_every_sort_option_names_a_field_or_the_position_name():
+    """The browser finds the sort key of each option without a table of its own."""
+    body = _depot(SnapshotSource.from_demo(), "heute")
+
+    labels = {field["label"] for field in body["positions"][0]["fields"]}
+    assert set(body["filters"]["sort"]["options"]) - labels == {"Name"}
+
+
 def test_without_technical_signals_the_technical_columns_are_left_out():
     """Like Streamlit, a bundle without signals shows no technical columns or their note."""
     body = depot_view(replace(_demo_bundle(), technical_signals=()), "heute")
