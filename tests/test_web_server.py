@@ -49,13 +49,13 @@ def _update_manifest(directory: Path, **fields: object) -> dict:
     return manifest
 
 
-def _fail_runs(directory: Path) -> None:
-    """Mark every stored run of the synthetic core file as failed with a reason."""
+def _change_runs(directory: Path, statement: str) -> None:
+    """Apply one SQL statement to the stored runs of the synthetic core file."""
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     core = manifest["files"]["core"]
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.deserialize(gzip.decompress((directory / core["object"]).read_bytes()))
-        conn.execute("UPDATE runs SET status = 'failed', error = 'Testfehler'")
+        conn.execute(statement)
         conn.commit()
         compressed = gzip.compress(conn.serialize(), mtime=0)
     digest = hashlib.sha256(compressed).hexdigest()
@@ -137,7 +137,7 @@ def test_status_marks_real_data_older_than_a_trading_day_as_stale(tmp_path):
 def test_status_marks_failed_last_run_as_stale(tmp_path):
     """A failed run warns even when the data is young, as the Streamlit banner does."""
     directory = _copy_demo_snapshot(tmp_path)
-    _fail_runs(directory)
+    _change_runs(directory, "UPDATE runs SET status = 'failed', error = 'Testfehler'")
     now = datetime(2026, 10, 23, 13, 0, tzinfo=UTC)
 
     body = _client(SnapshotSource.from_dir(directory), now).get("/api/status").json()
@@ -145,6 +145,26 @@ def test_status_marks_failed_last_run_as_stale(tmp_path):
     assert body["stale"] is True
     assert body["reason"] == "Letzter Tageslauf fehlgeschlagen (Testfehler)"
     assert body["last_run"]["status"] == "failed"
+
+
+def test_status_without_recorded_runs_reports_no_last_run(tmp_path):
+    """A snapshot without stored runs is usable and reports ``last_run`` as ``null``."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _change_runs(directory, "DELETE FROM runs")
+
+    body = _client(SnapshotSource.from_dir(directory), DEMO_GENERATED_AT).get("/api/status").json()
+
+    assert body["last_run"] is None
+    assert body["generated_at"] == DEMO_GENERATED_AT.isoformat()
+    assert body["stale"] is False
+
+
+def test_status_age_is_never_negative():
+    """A clock behind the snapshot stand reports age 0 instead of a negative age."""
+    now = datetime(2026, 10, 23, 11, 0, tzinfo=UTC)
+    body = _client(SnapshotSource.from_demo(), now).get("/api/status").json()
+
+    assert body["age_minutes"] == 0
 
 
 def test_status_reports_newer_live_file_and_its_age(tmp_path):
