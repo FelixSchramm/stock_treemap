@@ -1,13 +1,19 @@
 /**
- * Depot view `#/depot`: Zeitraum, KPIs, filters and treemap of `GET /api/depot`.
+ * Depot view `#/depot`: Zeitraum, KPIs, filters, treemap and position list of `GET /api/depot`.
  */
 import { legend, render } from "../kit/treemap.js";
 import { api } from "./api.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
+import { openPosition, positionTable, searchPositions, sortPositions } from "./positions.js";
 
 // Lives as long as the page, so changing tabs keeps the choices; a new start begins with "Heute".
-const choice = { period: "heute", instrument_type: null, category: null, hideMissing: null };
+const choice = {
+  period: "heute", instrument_type: null, category: null, hideMissing: null,
+  search: "", sort: null, order: null,
+};
+// Streamlit's "Sortierung" descends; a click on its column headers also ascends.
+const ORDERS = ["Absteigend", "Aufsteigend"];
 
 /**
  * Build the view and load its data.
@@ -76,7 +82,8 @@ function kpiTile(kpi) {
 }
 
 /**
- * Build everything below the Zeitraum. Filters redraw only the map; KPIs always describe the whole depot.
+ * Build everything below the Zeitraum. Filters redraw only the map and the list; KPIs always describe
+ * the whole depot.
  *
  * @param {object} data Available view model of `/api/depot`.
  * @returns {Node[]} Nodes of the view.
@@ -85,7 +92,9 @@ function depotContent(data) {
   const { instrument_type: type, category } = data.filters;
   const hide = data.hide_missing; // null for "Seit Kauf", which always shows every tile
   const map = el("div", { class: "treemap" });
-  const mapArea = el("div", { class: "depot" });
+  const mapArea = el("div", { class: "depot map-area" });
+  const list = el("div", { class: "depot" });
+  let selected = []; // positions that pass type and category
   let tiles = [];
   let scale;
 
@@ -97,9 +106,27 @@ function depotContent(data) {
     );
   }
 
+  /** List the selected positions that match the search, in the chosen order. */
+  function updateList() {
+    const shown = sortPositions(
+      searchPositions(selected, choice.search), choice.sort, choice.order === ORDERS[1],
+    );
+    const total = data.positions.length;
+    list.replaceChildren(
+      note(
+        (shown.length < total
+          ? `${shown.length} von ${total} aktiven Positionen sichtbar`
+          : `Alle ${total} aktiven Positionen inkl. Datenlücken`) + ` · ${data.table_captions.weight}`,
+      ),
+      shown.length
+        ? positionTable(shown, (position) => openPosition(position, data))
+        : note("Keine Positionen für die aktuelle Filterauswahl."),
+    );
+  }
+
   /** Apply filters and switch. */
   function update() {
-    const selected = data.positions.filter(
+    selected = data.positions.filter(
       (position) =>
         (choice.instrument_type === type.options[0] || position.kind === choice.instrument_type) &&
         (choice.category === category.options[0] || position.categories.includes(choice.category)),
@@ -107,9 +134,13 @@ function depotContent(data) {
     const valued = selected.filter((position) => position.value_eur.value > 0);
     const hiding = hide && choice.hideMissing;
     const visible = valued.filter((position) => !hiding || position.period.value !== null);
-    tiles = visible.map(({ name, value_eur, period, tooltip }) => (
-      { name, value: value_eur.value, percent: period, tooltip }
-    ));
+    tiles = visible.map((position) => ({
+      name: position.name,
+      value: position.value_eur.value,
+      percent: position.period,
+      tooltip: position.tooltip,
+      onclick: () => openPosition(position, data),
+    }));
     scale = visible.map((position) => position.scale)
       .reduce((widest, own) => (own.high.value > widest.high.value ? own : widest), visible[0]?.scale);
     const capped = visible.some(({ period }) => Math.abs(period.value) > scale.high.value);
@@ -129,6 +160,7 @@ function depotContent(data) {
       ...(omitted ? [note(`${omitted} Position(en) ohne positiven EUR-Wert: keine Kachel.`)] : []),
     );
     draw();
+    updateList();
   }
 
   /** Build one select; a remembered option the data no longer has falls back to the default. */
@@ -165,6 +197,21 @@ function depotContent(data) {
     );
   }
 
+  /** Build the search field of the list. */
+  function searchField() {
+    const oninput = (event) => {
+      choice.search = event.target.value;
+      updateList();
+    };
+    return el(
+      "label",
+      { class: "search" },
+      "Suche",
+      el("input", { type: "search", value: choice.search, placeholder: "Name oder Ticker", oninput }),
+    );
+  }
+
+  const { label: statusLabel, notes: statusNotes, empty_note: emptyNote } = data.data_status;
   const nodes = [
     ...(data.message ? [el("p", { class: "notice" }, data.message)] : []),
     el("h2", null, data.title),
@@ -179,6 +226,25 @@ function depotContent(data) {
       hide && hideSwitch(),
     ),
     mapArea,
+    el("h2", null, "Positionsübersicht"),
+    note(data.table_captions.periods),
+    el(
+      "div",
+      { class: "filters list-controls" },
+      searchField(),
+      filterSelect(data.filters.sort, "sort"),
+      filterSelect({ label: "Reihenfolge", options: ORDERS }, "order"),
+    ),
+    list,
+    ...data.table_notes.map(note),
+    el(
+      "details",
+      { class: "data-status" },
+      el("summary", null, `${statusLabel} (${statusNotes.length})`),
+      statusNotes.length
+        ? el("ul", { class: "facts" }, statusNotes.map((entry) => el("li", null, entry)))
+        : note(emptyNote),
+    ),
   ];
   update();
   // Draws once the view has a size, and again when the phone turns or the window changes.

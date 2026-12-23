@@ -78,13 +78,19 @@ export function tileColor(percent, scale) {
 /**
  * Draw one tile; name and percentage appear only when the whole percentage fits.
  */
-function drawTile({ name, percent, tooltip }, box, scale) {
+function drawTile({ name, percent, tooltip, onclick }, box, scale) {
   const chars = Math.floor((box.width - 2 * PAD) / CHAR);
   const labelled = percent.display.length <= chars && box.height >= 2 * (LINE + PAD);
+  const onkeydown = onclick && ((event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault(); // Space would scroll the page
+    onclick();
+  });
   // A nested <svg> clips its content, which <g> would not.
   return svg(
     "svg",
-    { ...box, role: "img" },
+    // A tile that opens something is a button, for the keyboard too.
+    { ...box, role: onclick ? "button" : "img", tabindex: onclick && "0", onclick, onkeydown },
     svg("title", null, tooltip.join("\n")),
     svg("rect", { width: "100%", height: "100%", style: `fill: ${tileColor(percent.value, scale)}` }),
     labelled && [
@@ -98,8 +104,9 @@ function drawTile({ name, percent, tooltip }, box, scale) {
 /**
  * Draw a treemap.
  *
- * @param {{value: number, name: string, percent: {display: string, value: ?number}, tooltip: string[]}[]} tiles
- *   Tiles with a positive `value` for the size, the value cell for text and colour, and tooltip lines.
+ * @param {{value: number, name: string, percent: {display: string, value: ?number}, tooltip: string[],
+ *   onclick: (function(): void|undefined)}[]} tiles Tiles with a positive `value` for the size, the value
+ *   cell for text and colour, tooltip lines and, for a tile to tap, what it opens.
  * @param {number} width Width in px.
  * @param {number} height Height in px.
  * @param {number} scale Positive percentage at which the colour scale ends.

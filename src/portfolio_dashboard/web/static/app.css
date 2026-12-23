@@ -17,7 +17,9 @@
 }
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+/* The open sheet hides the page scrollbar; keeping its gutter avoids a redraw of the treemap, which
+   would take the focus from the tile that opened the sheet. */
+html { -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
 body {
   margin: 0;
   background: var(--neutral-page);
@@ -91,17 +93,20 @@ h2 { font-size: 20px; }
 .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
 .filters label { font-size: 13px; color: var(--neutral-ink-secondary); }
 /* 16 px: iOS zooms the page when a smaller field gets the focus. */
-.filters select {
+.filters select, .filters input[type="search"] {
   display: block; width: 100%; min-height: 44px; margin-top: var(--space-xs); padding: 0 var(--space-s);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m);
   background: var(--neutral-surface); color: var(--neutral-ink); font: inherit; font-size: 16px;
 }
+.filters .search { grid-column: 1 / -1; }
 .filters .switch { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
 .switch input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--brand-forest); }
 
 /* Treemap (static/kit/treemap.js), drawn at the size of its container. */
 .treemap { height: 480px; overflow: hidden; border-radius: var(--radius-m); }
 .treemap > svg { display: block; }
+.treemap [role="button"] { cursor: pointer; }
+.treemap [role="button"]:focus-visible rect { stroke: var(--accent); stroke-width: 4px; }
 .treemap rect { stroke: var(--neutral-page); stroke-width: 2px; }
 .treemap text { fill: var(--diverging-label); }
 .treemap-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s); font-size: 12px; }
@@ -110,6 +115,34 @@ h2 { font-size: 20px; }
   background: linear-gradient(to right, var(--diverging-returns-1), var(--diverging-returns-5), var(--diverging-returns-9));
 }
 .treemap-missing { padding: 2px var(--space-s); border-radius: var(--radius-s); background: var(--diverging-missing); color: var(--diverging-label); }
+
+/* Position list: the columns of the Streamlit table, scrolled sideways; the name stays in view. */
+.table-scroll { overflow-x: auto; border: 1px solid var(--neutral-border); border-radius: var(--radius-m); }
+.table-scroll table { border-collapse: collapse; font-size: 13px; }
+.table-scroll th, .table-scroll td {
+  padding: 12px var(--space-s); border-bottom: 1px solid var(--neutral-border); /* rows of 44px to tap */
+  line-height: 20px; text-align: left; vertical-align: top; white-space: nowrap;
+}
+.table-scroll thead th { color: var(--neutral-ink-secondary); font-weight: 400; }
+.table-scroll tbody tr { cursor: pointer; }
+.table-scroll tr > :first-child { position: sticky; left: 0; background: var(--neutral-page); white-space: normal; }
+.table-scroll th button {
+  display: block; width: 30vw; max-width: 220px; padding: 0; border: 0; background: none;
+  color: var(--accent); font-weight: 700; line-height: inherit; text-align: left; overflow-wrap: anywhere;
+}
+.table-scroll .cell-reason { min-width: 12em; white-space: normal; }
+
+/* Detail sheet of a position, and the data status below the list. */
+.position { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); overflow-wrap: anywhere; }
+.position h3 { margin-top: var(--space-s); font-size: 15px; }
+.facts { margin: 0; padding-left: var(--space-m); }
+.hints { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-m); font-size: 13px; }
+.hints a { display: inline-flex; align-items: center; min-height: 44px; }
+.position dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-xs) var(--space-m); margin: var(--space-s) 0 0; }
+.position dt { color: var(--neutral-ink-secondary); }
+.position dd { margin: 0; }
+.position summary, .data-status summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
+.data-status { font-size: 13px; }
 
 /* Tab bar: eight areas in two rows, so every area stays one tap away on a 390 px screen. */
 #tabbar {
@@ -160,6 +193,8 @@ body:has(#sheet[open]) { overflow: hidden; }
   .segments { max-width: 480px; }
   .filters { grid-template-columns: repeat(2, minmax(0, 240px)) minmax(0, 1fr); }
   .filters .switch { grid-column: auto; align-self: end; }
+  .list-controls { grid-template-columns: repeat(3, minmax(0, 240px)); }
+  .list-controls .search { grid-column: auto; }
 
   #tabbar {
     top: 0; right: auto; width: var(--side); display: flex; flex-direction: column;
