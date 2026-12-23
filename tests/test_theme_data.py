@@ -694,8 +694,11 @@ def test_line_axis_ignores_zones_and_refits_on_slice():
     def panel(**hints):
         return PanelData(
             "line", "Kurs", "EUR",
-            series=[SeriesData("Kurs", ["2025-01-02", "2026-01-02", "2026-01-05"], [300.0, 100.0, 110.0])],
-            **{"overlays": [Zone(295.0, 305.0, "Stärke 1", "down")], **hints},
+            **{
+                "series": [SeriesData("Kurs", ["2025-01-02", "2026-01-02", "2026-01-05"], [300.0, 100.0, 110.0])],
+                "overlays": [Zone(295.0, 305.0, "Stärke 1", "down")],
+                **hints,
+            },
         )
 
     def axis(theme):
@@ -706,3 +709,5 @@ def test_line_axis_ignores_zones_and_refits_on_slice():
     # An explicit range wins; without zones Plotly's autorange stays.
     assert list(axis(ThemeData(1, "Thema", panels=[panel(y_range=[0.0, 200.0])]))) == [0.0, 200.0]
     assert axis(ThemeData(1, "Thema", panels=[panel(overlays=[])])) is None
+    flat = panel(series=[SeriesData("Kurs", DAYS, [100.0, 100.0, 100.0])])
+    assert list(axis(ThemeData(1, "Thema", panels=[flat]))) == [95.0, 105.0]
