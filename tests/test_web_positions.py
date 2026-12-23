@@ -271,7 +271,8 @@ def test_sheet_shows_technical_lines_status_and_handbook_links():
 def test_position_without_a_tile_shows_its_values_and_import_warnings():
     """An unvalued position has no tooltip: all values are open and its warnings named."""
     warnings = (
-        DataWarning("synthetic_gap", "Synthetischer Hinweis.", source_row=2),
+        DataWarning("synthetic_gap", "Synthetischer Hinweis.", "instrumente", 2),
+        DataWarning("synthetic_txn", "Synthetischer Journalhinweis.", "transaktionen", 2),
         DataWarning("synthetic_note", "Synthetischer Gesamthinweis."),
     )
     bundle = _demo_bundle()
@@ -299,8 +300,10 @@ def test_position_without_a_tile_shows_its_values_and_import_warnings():
 
     note = "Import-Hinweis (synthetic_gap): Zeile 2: Synthetischer Hinweis."
     assert [position["warnings"] for position in body["positions"]] == [[], [note]]
-    # A warning without a row belongs to no position, only to the data status of the view.
-    assert any("Gesamthinweis" in entry for entry in body["data_status"]["notes"])
+    # A warning without a row, or with a row of another table, belongs to no position; it stays in
+    # the data status of the view.
+    for text in ("Gesamthinweis", "Journalhinweis"):
+        assert any(text in entry for entry in body["data_status"]["notes"])
     assert result["title"] == "Demo-Fonds B (DEMO-B)"
     assert note in result["lines"]
     assert result["open"]

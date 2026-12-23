@@ -255,10 +255,11 @@ def _position(
             "high": _cell(format_percent(scale), scale, signed=True),
         },
         "tooltip": list(tiles[0].tooltip) if tiles else [],
-        # Import warnings about this position; those without a row stay in ``data_status``.
+        # Import warnings about this position. A position is numbered by its row in the table
+        # "instrumente"; the same row of the journal or price table is about another product.
         "warnings": list(dict.fromkeys(
             import_warning_note(warning) for warning in valuation.snapshot.warnings
-            if warning.source_row in sheet_rows
+            if warning.field == "instrumente" and warning.source_row in sheet_rows
         )),
         # Column order and set of the Streamlit table.
         "fields": [{"label": label, **cells[label]} for label in row.to_display_dict()],
