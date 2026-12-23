@@ -107,28 +107,46 @@ def _validate_registry(listings: tuple[VerifiedListing, ...]) -> None:
             provider_keys.add(provider_key)
 
 
-def _resolve_listing(
-    instrument: Instrument, listings: tuple[VerifiedListing, ...]
+def _index_listings(
+    listings: tuple[VerifiedListing, ...],
+) -> dict[tuple[str, str], VerifiedListing]:
+    """Validate listings once and index them by ID and trading venue.
+
+    :param listings: Tuple of verified listings to validate and index.
+    :return: Mapping from ``(instrument_id, trading_venue)`` to listing.
+    """
+    _validate_registry(listings)
+    return {
+        (listing.instrument.instrument_id, listing.instrument.trading_venue): listing
+        for listing in listings
+    }
+
+
+def _resolve_indexed_listing(
+    instrument: Instrument, index: dict[tuple[str, str], VerifiedListing]
 ) -> VerifiedListing | None:
-    for listing in listings:
-        candidate = listing.instrument
-        if (
-            instrument.instrument_id != candidate.instrument_id
-            or instrument.trading_venue != candidate.trading_venue
-            or instrument.instrument_type is not candidate.instrument_type
-        ):
-            continue
-        # Existing contradictory metadata must never be silently overwritten.
-        if instrument.quote_unit is not None and (
-            instrument.quote_unit != candidate.quote_unit
-        ):
-            return None
-        if instrument.provider_mapping is not None and (
-            instrument.provider_mapping != candidate.provider_mapping
-        ):
-            return None
-        return listing
-    return None
+    """Resolve one instrument against a pre-validated ID/venue registry index.
+
+    :param instrument: Instrument metadata carried by a position or query.
+    :param index: Pre-validated mapping built by :func:`_index_listings`.
+    :return: The matching verified listing, or None on miss or conflict.
+    """
+    listing = index.get((instrument.instrument_id, instrument.trading_venue))
+    if listing is None:
+        return None
+    candidate = listing.instrument
+    if instrument.instrument_type is not candidate.instrument_type:
+        return None
+    # Existing contradictory metadata must never be silently overwritten.
+    if instrument.quote_unit is not None and (
+        instrument.quote_unit != candidate.quote_unit
+    ):
+        return None
+    if instrument.provider_mapping is not None and (
+        instrument.provider_mapping != candidate.provider_mapping
+    ):
+        return None
+    return listing
 
 
 def resolve_listing(
@@ -141,8 +159,7 @@ def resolve_listing(
     """
     if not isinstance(instrument, Instrument):
         raise TypeError("instrument must be Instrument")
-    _validate_registry(listings)
-    return _resolve_listing(instrument, listings)
+    return _resolve_indexed_listing(instrument, _index_listings(listings))
 
 
 def lookup_provider_mapping(
@@ -151,6 +168,37 @@ def lookup_provider_mapping(
     """Return only an explicitly verified association, otherwise None."""
     listing = resolve_listing(instrument, listings)
     return None if listing is None else listing.instrument.provider_mapping
+
+
+def _group_with_listings(
+    positions: tuple[Position, ...], listings: tuple[VerifiedListing, ...]
+) -> tuple[tuple[tuple[Position, ...], ...], tuple[VerifiedListing | None, ...]]:
+    """Validate once, group verified securities, and return matched listings.
+
+    :param positions: Tuple of positions to validate, resolve, and group.
+    :param listings: Tuple of verified listings to validate and index once.
+    :return: Pair of ``(groups, resolved_listings)`` aligned with ``positions``.
+    """
+    if not isinstance(positions, tuple) or not all(
+        isinstance(position, Position) for position in positions
+    ):
+        raise TypeError("positions must be a tuple of Position")
+    index = _index_listings(listings)
+    resolved = tuple(
+        _resolve_indexed_listing(position.instrument, index) for position in positions
+    )
+    groups: list[list[Position]] = []
+    verified_groups: dict[str, int] = {}
+    for position, listing in zip(positions, resolved, strict=True):
+        if listing is None:
+            groups.append([position])
+            continue
+        instrument_id = listing.instrument.instrument_id
+        if instrument_id not in verified_groups:
+            verified_groups[instrument_id] = len(groups)
+            groups.append([])
+        groups[verified_groups[instrument_id]].append(position)
+    return tuple(tuple(group) for group in groups), resolved
 
 
 def group_positions(
@@ -162,21 +210,5 @@ def group_positions(
     match. No quantities, prices, categories, cost bases or timestamps are merged.
     Group order follows first occurrence; member order follows input order.
     """
-    if not isinstance(positions, tuple) or not all(
-        isinstance(position, Position) for position in positions
-    ):
-        raise TypeError("positions must be a tuple of Position")
-    _validate_registry(listings)
-    groups: list[list[Position]] = []
-    verified_groups: dict[str, int] = {}
-    for position in positions:
-        listing = _resolve_listing(position.instrument, listings)
-        if listing is None:
-            groups.append([position])
-            continue
-        instrument_id = listing.instrument.instrument_id
-        if instrument_id not in verified_groups:
-            verified_groups[instrument_id] = len(groups)
-            groups.append([])
-        groups[verified_groups[instrument_id]].append(position)
-    return tuple(tuple(group) for group in groups)
+    groups, _ = _group_with_listings(positions, listings)
+    return groups

@@ -21,7 +21,7 @@ from enum import Enum
 
 from portfolio_dashboard.instruments import (
     VerifiedListing,
-    group_positions,
+    _group_with_listings,
     resolve_listing,
 )
 from portfolio_dashboard.models import (
@@ -176,20 +176,18 @@ def unit_price_status(
     return None
 
 
-def value_position(
+def _value_position(
     position: Position,
-    listings: tuple[VerifiedListing, ...],
+    listing: VerifiedListing | None,
     fx_rate: FxRate | None = None,
 ) -> PositionValuation:
-    """Value one active Long position; unavailable inputs remain unavailable.
+    """Value one position using an already resolved verified listing.
 
-    Provider prices require the verified listing's provider and quote unit.
-    Explicit Sheet units are authoritative for Sheet prices, including EUR
-    fallbacks for foreign listings or instruments without provider coverage.
-    Exact arithmetic exceeding Decimal's representable range raises rather than
-    publishing a rounded, infinite or silently underflowed valuation.
+    :param position: Position to value.
+    :param listing: Pre-resolved verified listing for ``position.instrument``.
+    :param fx_rate: Optional explicit directed FX rate to EUR.
+    :return: Valuation result preserving status and source metadata.
     """
-    listing = resolve_listing(position.instrument, listings)
     if fx_rate is not None and not isinstance(fx_rate, FxRate):
         raise TypeError("fx_rate must be FxRate or None")
 
@@ -216,6 +214,23 @@ def value_position(
         factors += (fx_rate.rate,)
     amount = _product(factors)
     return PositionValuation(position, amount, EurValuationStatus.AVAILABLE, applied_fx)
+
+
+def value_position(
+    position: Position,
+    listings: tuple[VerifiedListing, ...],
+    fx_rate: FxRate | None = None,
+) -> PositionValuation:
+    """Value one active Long position; unavailable inputs remain unavailable.
+
+    Provider prices require the verified listing's provider and quote unit.
+    Explicit Sheet units are authoritative for Sheet prices, including EUR
+    fallbacks for foreign listings or instruments without provider coverage.
+    Exact arithmetic exceeding Decimal's representable range raises rather than
+    publishing a rounded, infinite or silently underflowed valuation.
+    """
+    listing = resolve_listing(position.instrument, listings)
+    return _value_position(position, listing, fx_rate)
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,17 +292,17 @@ def value_portfolio(
     exponent range and no display rounding. A zero or unavailable total has no
     defined weights. Unrepresentable arithmetic raises, as in value_position.
     """
-    groups = group_positions(snapshot.positions, listings)
+    groups, resolved = _group_with_listings(snapshot.positions, listings)
     rates = {} if fx_rates is None else fx_rates
     values = tuple(
-        value_position(
+        _value_position(
             position,
-            listings,
+            listing,
             rates.get(position.valuation.unit.currency)
             if position.valuation is not None and position.valuation.unit is not None
             else None,
         )
-        for position in snapshot.positions
+        for position, listing in zip(snapshot.positions, resolved, strict=True)
     )
     total = _total(
         tuple(value.amount_eur for value in values if value.amount_eur is not None)
