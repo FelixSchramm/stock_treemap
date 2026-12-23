@@ -117,3 +117,4 @@
 - #219 – Die Web-App liest `PORTFOLIO_SNAPSHOT_DIR` (wie Issue und lokaler Streamlit-Modus); die Spec nennt `DEPOT_SNAPSHOT_DIR`, den Spiegelpfad des Backends – auf dem Pi zeigen beide auf dasselbe Verzeichnis.
 - #219 – `/api/status` setzt `stale: true`, sobald das Streamlit-Banner warnt (älter als ein Handelstag, letzter Lauf fehlgeschlagen) oder einen Fehler zeigt (Schema passt nicht, kein Snapshot); `reason` trägt dann den deutschen Bannergrund. Demo gilt nur bei `SnapshotSource.from_demo()` (Quellname `demo`), nie per Schalter.
 - #219 – Statische Dateien liegen unter `/static/…`, `/` liefert `index.html`; beide mit gzip, `ETag`/`304` und `Cache-Control: no-cache`. FastAPI-`/docs` und `/openapi.json` sind abgeschaltet, uvicorn läuft mit `proxy_headers=False`.
+- #219 – PR #300 wurde als `fa590ce` in `agents/web-app` gemergt und #219 geschlossen. Für `f45d819` bestanden 3.268 Tests und Ruff. Der fehlende CI-Trigger für `agents/web-app` ist in #301 erfasst.
