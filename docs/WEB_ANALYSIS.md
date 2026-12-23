@@ -10,6 +10,16 @@ lassen sich einzelne Tage ablesen.
 mit Stop-Niveau), „Volumen“ (Kerzen, relatives Volumen, OBV, Volumenprofil) und
 „Rendite & Risiko“ zeigen ihre Themen auf dieselbe Weise.
 
+Unter „Fundamental“ gilt das für „Geschäft“, „Kapital & Bilanz“, „Bewertung“ und
+„Meldungen“. „Innerer Wert“ folgt in einem späteren Schritt.
+
+## Meldungen
+
+„Meldungen“ zeigt die SEC-Einreichungen als Tabelle, wie in der Streamlit-App ohne
+laufende Nummer (auch im CSV). „Dokument öffnen“ lädt das Dokument in einem neuen
+Tab (`rel=noopener`). Für ein Unternehmen außerhalb der USA zeigt die Karte den
+gespeicherten Grund „Noch nicht angebunden“.
+
 ## Rendite, Risiko und Vergleichsfirmen
 
 „Rendite & Risiko“ zeigt den Kurs in Euro, den indexierten Vergleich (Start = 100),

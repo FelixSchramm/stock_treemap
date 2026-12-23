@@ -1,5 +1,6 @@
 /**
- * Shared company picker and sub-area navigation, plus the stored signals and Technik themes.
+ * Shared company picker and sub-area navigation, plus the stored signals and the Technik and
+ * Fundamental themes.
  */
 import {
   analysisHash, analysisPath, CURRENCIES, MAX_COMPARISONS, RETURN_BASES, WINDOWS,
@@ -124,7 +125,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
     const { subs } = navigation.tabs.find(({ key }) => key === tab);
     const area = subs.find(({ key }) => key === sub) ?? subs[0];
     const signals = area.special === "signals";
-    const themed = tab === "technik" && !area.special; // Fundamental and Sentiment follow later
+    const themed = tab !== "sentiment" && !area.special; // Sentiment follows later
     const nav = el("nav", { class: "analysis-nav", "aria-label": "Unterbereiche" });
     const content = el("div");
     let latest = 0;
