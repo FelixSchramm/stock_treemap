@@ -13,6 +13,7 @@ from datetime import datetime
 
 from portfolio_dashboard import market_overview
 from portfolio_dashboard.backend.markets import MarketBundle, MarketEntry
+from portfolio_dashboard.market_overview import MarketQuote
 from portfolio_dashboard.web.views.depot import unavailable
 from portfolio_dashboard.web.views.markets import _events, _quote_cells, _stand
 from portfolio_dashboard.web.views.watchlist import PERIODS
@@ -24,6 +25,21 @@ TILE_NOTE = (
     "Stand; Kurve aus Tagesschlusskursen von Yahoo Finance. Heute: Veränderung zum vorherigen "
     "Handelstag bzw. Tagesbalken."
 )
+
+
+def _curve(quote: MarketQuote, label: str) -> list[float]:
+    """Return the values of one sparkline, from the reference close to the shown value.
+
+    :param quote: Stored quote, possibly with a newer live value.
+    :param label: Zeitraum label.
+    :return: Values oldest first, empty without a curve.
+    """
+    points = market_overview.period_curve(quote, label)
+    if label == "Heute":
+        # On a new trading day the live change compares with the last close, but the stored
+        # reference date is still that of the daily run, one session earlier.
+        points = points[-2:] if quote.percent(label) is not None else ()
+    return [float(close) for _, close in points]
 
 
 def _tile(entry: MarketEntry, details: Collection[str]) -> dict[str, object]:
@@ -42,7 +58,7 @@ def _tile(entry: MarketEntry, details: Collection[str]) -> dict[str, object]:
         "periods": {
             key: {
                 "change": percents[label],
-                "curve": [float(close) for _, close in market_overview.period_curve(quote, label)],
+                "curve": _curve(quote, label),
             }
             for key, label in PERIODS.items()
         },

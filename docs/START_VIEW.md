@@ -24,9 +24,10 @@ Von oben nach unten (`web/static/js/start.js`):
 
 `web/static/kit/sparkline.js` zeichnet `market_overview.period_curve`, also wie Streamlit die
 gespeicherten Tagesschlusskurse vom Vergleichskurs des Zeitraums bis zum angezeigten Stand. Die
-Punkte liegen in gleichem Abstand, die Farbe folgt dem Vorzeichen der Veränderung. Mit weniger als
-zwei Punkten steht „Keine Kurve für diesen Zeitraum“; das betrifft bei Devisen, Rohstoffen und
-Bitcoin `Heute`, weil der Marktlauf dort keinen Vergleichstag speichert.
+Punkte liegen in gleichem Abstand, die Farbe folgt dem Vorzeichen der Veränderung. `Heute` verbindet
+den letzten Schlusskurs davor mit dem angezeigten Stand, auch wenn eine Live-Datei schon den nächsten
+Handelstag zeigt. Mit weniger als zwei Punkten steht „Keine Kurve für diesen Zeitraum“; das betrifft
+bei Devisen, Rohstoffen und Bitcoin `Heute`, weil der Marktlauf dort keinen Vergleichstag speichert.
 
 ## Abweichungen von Streamlit
 

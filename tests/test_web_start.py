@@ -9,6 +9,7 @@ import json
 import re
 from dataclasses import replace
 from datetime import timedelta
+from decimal import Decimal
 from functools import lru_cache
 
 import pytest
@@ -194,6 +195,22 @@ def test_live_file_reaches_the_tiles(tmp_path):
     dax = _tiles(body)["DAX"]
     assert dax["periods"]["heute"]["change"] != _tiles(_body())["DAX"]["periods"]["heute"]["change"]
     assert dax["periods"]["heute"]["curve"][-1] == float(_quotes(live)["DAX"].price)
+
+
+@pytest.mark.parametrize(("today", "curve"), [(Decimal("-0.5"), [100, 99.5]), (None, [])])
+def test_today_curve_of_a_new_trading_day_starts_at_the_last_close(tmp_path, today, curve):
+    """The live change compares with the close of the daily run (100), not with the one before it (99)."""
+    directory = _copy_demo_snapshot(tmp_path)
+    live_at = DAILY_AT + timedelta(days=1)
+    payloads = _build_live_payloads(SnapshotCoordinator(SnapshotSource.from_dir(directory)), live_at)
+    (row,) = payloads["markets"]["Weltindizes"]["entries"]
+    row.update(price=Decimal("99.5"), today=today, today_reason=None if today else "missing_reference_close")
+    _write_live_snapshot(directory, live_at, payloads)
+
+    shown = _tiles(_get(SnapshotSource.from_dir(directory)))["DAX"]["periods"]["heute"]
+
+    assert shown["change"]["display"] == format_percent(today)
+    assert shown["curve"] == curve
 
 
 def test_unusable_snapshot_and_missing_market_data(tmp_path):
