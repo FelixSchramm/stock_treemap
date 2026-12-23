@@ -83,7 +83,9 @@ uv run --locked python -m portfolio_dashboard.web --demo
 PORTFOLIO_SNAPSHOT_DIR='<Verzeichnis mit manifest.json>' uv run --locked python -m portfolio_dashboard.web
 ```
 
-Bisher gibt es `GET /api/status` (Tagesstand `generated_at`, `live_at`, `age_minutes`, `snapshot_schema`, `last_run`, `stale` mit deutschem `reason` nach der Regel des Streamlit-Banners), `GET /api/version` (Code-Version und jüngste Änderungszeit unter `web/static/`) sowie `/` und `/static/…` mit gzip, `ETag`/`304` und `Cache-Control: no-cache`. Betrieb auf dem Pi folgt in `docs/WEB_APP.md` (#241).
+Bisher gibt es `GET /api/status` (Tagesstand `generated_at`, `live_at`, `age_minutes`, `snapshot_schema`, `last_run`, `stale` mit deutschem `reason` nach der Regel des Streamlit-Banners), `GET /api/version` (Code-Version und jüngste Änderungszeit unter `web/static/`), `GET /api/depot?period=heute|woche|monat|jahr|seit-kauf` (View-Model des Depots, siehe unten) sowie `/` und `/static/…` mit gzip, `ETag`/`304` und `Cache-Control: no-cache`. Betrieb auf dem Pi folgt in `docs/WEB_APP.md` (#241).
+
+`GET /api/depot` (#222) liefert, was die Streamlit-Ansicht „Depot“ zeigt: KPIs, Filter- und Sortieroptionen, Positionen (Wertzellen, Tooltip, Tabellenspalten, Technikzeilen) und Datenstatus. Jede Zahl ist eine Wertzelle `{display, value, tone}` mit dem Text der Streamlit-Formatierer; „n. v.“ trägt zusätzlich `reason`. Der Browser filtert und sortiert selbst. „Heute“ (Vorgabe) nutzt eine neuere Live-Datei, „Seit Kauf“ immer den Tagesstand. Ein anderer `period` ergibt 422, ohne nutzbaren Snapshot antwortet der Endpunkt mit `available: false` und `message`.
 
 ### Produktivmodus mit Login
 
