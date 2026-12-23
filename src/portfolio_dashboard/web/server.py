@@ -24,8 +24,25 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from portfolio_dashboard import index_members
-from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
+from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
+from portfolio_dashboard.exploration.selection import stored_companies
+from portfolio_dashboard.refresh import _format_timestamp
+from portfolio_dashboard.snapshot_source import (
+    SnapshotCoordinator,
+    SnapshotError,
+    SnapshotSource,
+)
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
+from portfolio_dashboard.web.views.analysis import (
+    AREAS,
+    CURRENCIES,
+    MAX_COMPARISONS,
+    analysis_view,
+    companies_view,
+    navigation_view,
+    needs_comparisons,
+    sub_area_themes,
+)
 from portfolio_dashboard.web.views.depot import (
     DEFAULT_PERIOD,
     PERIODS,
@@ -45,6 +62,15 @@ UNKNOWN_COURSE_PERIOD_MESSAGE = (
     f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(COURSE_PERIODS)}."
 )
 UNKNOWN_INDEX_MESSAGE = "Für diesen Index sind keine Mitglieder hinterlegt."
+UNKNOWN_AREA_MESSAGE = "Unbekannter Bereich. Die Bereiche nennt /api/analysis/navigation."
+ANALYSIS_MONTHS = tuple(map(str, COMPARISON_WINDOWS))
+ANALYSIS_RETURN_BASES = {"true": True, "false": False}
+UNKNOWN_CONTROLS_MESSAGE = (
+    f"Unbekannte Auswahl. Erlaubt sind die Währungen {', '.join(CURRENCIES)} "
+    f"und die Zeiträume {', '.join(ANALYSIS_MONTHS)} Monate. "
+    "Für die Renditebasis gilt total=true für Gesamtrendite und total=false für Kursrendite."
+)
+TOO_MANY_COMPARISONS_MESSAGE = "Es sind höchstens drei Vergleichsfirmen möglich."
 
 
 class _RevalidatedStaticFiles(StaticFiles):
@@ -259,6 +285,79 @@ def create_app(
                 return unavailable(banner.message)
             bundle = coordinator.markets_bundle()
         return index_view(bundle, name, period)
+
+    @app.get("/api/companies")
+    def companies() -> dict[str, object]:
+        """Return the companies of the analysis tabs with their picker group."""
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            registry = coordinator.companies
+        return companies_view(stored_companies(registry).values())
+
+    # Registered before the company route, which would otherwise take it for a key.
+    @app.get("/api/analysis/navigation")
+    def analysis_navigation() -> dict[str, object]:
+        """Return tabs, sub-areas and theme numbers, which do not depend on the snapshot."""
+        return navigation_view()
+
+    @app.get("/api/analysis/{key}")
+    def analysis(
+        key: str,
+        tab: str = next(iter(AREAS)),
+        sub: str | None = None,
+        currency: str = CURRENCIES[0],
+        total: str = "true",
+        months: str = "12",
+        compare: str = "",
+    ) -> dict[str, object]:
+        """Return one sub-area of a company; without ``sub`` it is the first one of the tab."""
+        if tab not in AREAS or (sub is not None and sub not in AREAS[tab]):
+            raise HTTPException(status_code=422, detail=UNKNOWN_AREA_MESSAGE)
+        if currency not in CURRENCIES or months not in ANALYSIS_MONTHS or total not in ANALYSIS_RETURN_BASES:
+            raise HTTPException(status_code=422, detail=UNKNOWN_CONTROLS_MESSAGE)
+        compared = [peer for peer in compare.split(",") if peer]
+        if len(compared) > MAX_COMPARISONS:
+            raise HTTPException(status_code=422, detail=TOO_MANY_COMPARISONS_MESSAGE)
+        sub = sub or next(iter(AREAS[tab]))
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            registry = {
+                company.row_key: company
+                for company in stored_companies(coordinator.companies).values()
+            }
+            try:
+                results = coordinator.analysis_results(key) if key in registry else {}
+                if not results:
+                    last_run = _format_timestamp(coordinator.last_run_at)
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Analysedaten noch nicht berechnet · Letzter Lauf: {last_run}",
+                    )
+                figures, signals = coordinator.analysis_header(key)
+            except SnapshotError as exc:
+                return unavailable(str(exc))
+            peers = []
+            if needs_comparisons(sub_area_themes(tab, sub)):
+                # A link may still compare with the company it now shows.
+                for peer in dict.fromkeys(name for name in compared if name != key):
+                    try:
+                        stored = coordinator.analysis_results(peer)
+                    except SnapshotError:
+                        stored = {}
+                    known = registry.get(peer)
+                    # An unknown key stays visible as the reason of the comparison themes.
+                    symbol, name = (known.symbol, known.name) if known else (peer, peer)
+                    peers.append((symbol, name, stored))
+        return analysis_view(
+            registry[key], results, figures, signals, peers, tab, sub,
+            currency=currency, total=ANALYSIS_RETURN_BASES[total], months=int(months), demo=source.name == "demo",
+        )
 
     # Registered before the mount, which would otherwise look for a file of that name.
     @app.get("/static/tokens.css")
