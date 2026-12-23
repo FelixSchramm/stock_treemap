@@ -39,7 +39,7 @@ $$
 <a id="markt-und-makro"></a>
 ## 1 Markt und Makro
 
-Märkte, vor dem Login die Startseite, ordnet den Handelstag ein, bevor das Depot ins Spiel kommt: Welche Börsen offen sind, wie breit der Markt steigt, wo Indizes und Sektoren stehen und welche Termine anstehen. Alle Werte kommen aus öffentlichen Yahoo-Daten.
+Die Ansicht **Märkte** erscheint nach dem Login und im lokalen Modus, nicht in der Demo. Sie ordnet den Handelstag ein, bevor das Depot ins Spiel kommt: Welche Börsen offen sind, wie breit der Markt steigt, wo Indizes und Sektoren stehen und welche Termine anstehen. Die Marktdaten lädt das Pi-Backend aus öffentlichen Quellen (Kurse von Yahoo Finance, Termine zusätzlich aus einer gepflegten Liste) und stellt sie über den Snapshot bereit.
 
 <a id="boersenuhr"></a>
 ### 1.1 Börsenuhr
