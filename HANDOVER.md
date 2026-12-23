@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 219
-current_pr: null
+current_pr: 300
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -17,15 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- #219 – PR #300 (`issue-219-fastapi-skeleton`): ADR 0015, FastAPI skeleton with `/api/status`, `/api/version` and static files. Full suite 3266 passed, ruff clean.
 
 ## Next step
 
-- Start with issue **#219** as `WORKER`.
+- `REVIEWER`: review and merge PR #300 into `agents/web-app`, close #219, then hand #220 to `WORKER`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- `main` (#179, #191) was merged into `agents/web-app` before #219 (commit a966564), as the epic plans; see `docs/decisions.md`.
 
 ## Known pitfalls
 
