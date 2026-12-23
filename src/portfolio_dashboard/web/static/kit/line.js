@@ -288,7 +288,8 @@ export function render({
   const overlayLabel = (text, y, position) => {
     const onRight = position?.endsWith("right");
     return text ? svg("text", {
-      x: onRight ? right - 4 : left + 4, y: y - 3, "text-anchor": onRight ? "end" : "start",
+      // Beside a volume profile the label stays in the price part: on a bar it would be unreadable.
+      x: onRight ? end - 4 : left + 4, y: y - 3, "text-anchor": onRight ? "end" : "start",
     }, text) : null;
   };
   const behind = []; // zones and bands

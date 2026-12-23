@@ -17,7 +17,7 @@ from portfolio_dashboard.exploration.theme_data import (
 )
 from portfolio_dashboard.web.views.analysis import _theme_view
 
-# Three days: a gain, a loss and a day without a low, which must leave a gap.
+# Four days: a gain, a loss, a day without a low, which must leave a gap, and a day without a move.
 DAYS = ["2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"]
 PRICES = {"open": [10, 14, 12, 12], "high": [15, 16, 13, 13], "low": [9, 11, None, 11], "close": [14, 12, 12, 12]}
 
@@ -162,6 +162,7 @@ def test_volume_profile_marks_poc_and_value_area_from_the_stored_data():
           barsFrom: n(bars[0], "x"), lineTo: n(poc, "x2"),
           line: [n(poc, "y1"), n(bars[1], "y") + (n(bars[1], "height") + 1) / 2, poc.attributes.style],
           labels: all(chart, "text").map(text),
+          pocLabel: n(all(chart, "text").find((node) => text(node) === "POC"), "x"),
           readout: readout(),
         }));
         """,
@@ -175,6 +176,7 @@ def test_volume_profile_marks_poc_and_value_area_from_the_stored_data():
     top, height, right = result["zone"]
     assert [top, top + height] == pytest.approx(result["area"])
     assert right < result["barsFrom"] < result["lineTo"]
+    assert result["pocLabel"] < right  # beside the bars: the POC bar would hide its label
     assert result["line"][0] == pytest.approx(result["line"][1])
     assert result["line"][2] == "stroke: var(--categorical-7)"
     assert {"POC", "0", "2\xa0Mio. Aktien"} <= set(result["labels"])
