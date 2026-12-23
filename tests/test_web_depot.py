@@ -210,6 +210,32 @@ def test_demo_positions_carry_cells_tooltip_and_technical_lines():
     assert body["periods"][-1] == {"key": "seit-kauf", "label": "Seit Kauf"}
 
 
+@pytest.mark.parametrize(
+    ("percent", "low", "high"),
+    [
+        ("-12.34", "-12,34 %", "+12,34 %"),
+        ("0.4", "-1,00 %", "+1,00 %"),
+        ("72.4", "-50,00 %", "+50,00 %"),
+        (None, "-1,00 %", "+1,00 %"),
+    ],
+)
+def test_position_names_the_colour_scale_it_needs(percent, low, high):
+    """Both ends follow Streamlit's limits of 1 % and 50 % and are symmetric around zero (#223)."""
+    bundle = _demo_bundle()
+    today = tuple(
+        replace(performance, percent=None if percent is None else Decimal(percent))
+        for performance in bundle.course_performances["Heute"]
+    )
+
+    scale = depot_view(
+        replace(bundle, course_performances={**bundle.course_performances, "Heute": today}),
+        "heute",
+    )["positions"][0]["scale"]
+
+    assert (scale["low"]["display"], scale["high"]["display"]) == (low, high)
+    assert scale["low"]["value"] == -scale["high"]["value"]
+
+
 def test_default_period_is_today():
     """Without a query parameter the endpoint answers for "Heute"."""
     body = _client(SnapshotSource.from_demo()).get("/api/depot").json()
