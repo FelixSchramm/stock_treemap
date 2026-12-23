@@ -26,7 +26,7 @@ CATALOG = {
         ]
     ],
 }
-SIGNALS = {"available": True, "signals": {"fields": [], "reason": None, "note": "Test"}}
+SIGNALS = {"available": True, "signals": {"fields": [], "reason": None, "note": "Test"}, "themes": []}
 
 
 @pytest.fixture(scope="module")
@@ -163,6 +163,24 @@ def test_company_and_controls_follow_tabs_and_each_tab_remembers_its_area(demo):
     assert f"#/technik/signale?{query}" in result["writes"]
     assert result["technique"] == f"#/technik/volumen?{query}"
     assert result["sentimentTab"] == f"#/sentiment/optionen?{query}"
+
+
+@pytest.mark.parametrize("sub", ["momentum", "volatilitaet", "volumen", "rendite-risiko"])
+def test_technik_sub_areas_load_their_themes_except_returns_and_risk(demo, sub):
+    """#232 AC3: the finished sub-areas ask for their themes; Rendite & Risiko follows later."""
+    result = _browser(
+        demo,
+        f"""
+        await show("#/technik/{sub}?c=A");
+        console.log(JSON.stringify({{ requests: requests.slice(2), text: text(view) }}));
+        """,
+        payload={"available": False, "message": "Antwort der API"},
+    )
+
+    later = sub == "rendite-risiko"
+    assert ("Diese Ansicht folgt in einem späteren Schritt." in result["text"]) == later
+    assert ("Antwort der API" in result["text"]) != later
+    assert len(result["requests"]) == (0 if later else 1)
 
 
 def test_fresh_signals_route_restores_company_and_currency(demo):

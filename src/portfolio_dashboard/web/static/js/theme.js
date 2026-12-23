@@ -4,7 +4,10 @@ import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
 import { lineArea, note } from "./view.js";
 
-const CHART_KINDS = new Set(["line", "bar", "stack", "scatter"]);
+const CHART_KINDS = new Set(["line", "bar", "stack", "scatter", "candle", "hbar"]);
+// One legend entry stands for the four price series of the candles: up and down day.
+const CANDLE_SWATCH = "linear-gradient(90deg, var(--finance-up) 50%, var(--finance-down) 50%)";
+const CANDLE_PARTS = new Set(["high", "low", "close"]);
 
 /** Use the server's display text, with the original URL for linked cells. */
 function detailValue(cell, type) {
@@ -54,8 +57,12 @@ function downloadCsv({ columns, rows, types }, index) {
 
 /** Identify named series by the same tokens the chart uses. */
 function seriesLegend(panel) {
-  const entries = panel.series.map((one, index) => one.name && el(
-    "li", null, el("span", { style: `background: ${color(one.color, index)}`, "aria-hidden": "true" }), one.name,
+  const entries = panel.series.map((one, index) => one.name && !CANDLE_PARTS.has(one.kind) && el(
+    "li", null,
+    el("span", {
+      style: `background: ${one.kind === "open" ? CANDLE_SWATCH : color(one.color, index)}`, "aria-hidden": "true",
+    }),
+    one.name,
   )).filter(Boolean);
   return entries.length > 1 && el("ul", { class: "theme-legend", "aria-label": "Datenreihen" }, entries);
 }
@@ -78,7 +85,7 @@ function renderPanel(panel, view, index) {
     "section", { class: "theme-panel" }, title,
     panel.show_legend !== false && seriesLegend(panel),
     lineArea({
-      ...panel, label: panel.title, xValues: view.x_values, hover: view.hover,
+      ...panel, label: panel.title, xValues: view.x_values, hover: view.hover, profile: view.profile,
     }, panel.height ?? undefined),
     el("details", { ontoggle }, el("summary", null, "Details"), details, download),
   );
