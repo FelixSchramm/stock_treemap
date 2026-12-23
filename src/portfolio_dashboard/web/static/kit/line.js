@@ -287,10 +287,19 @@ export function render({
       tick.label,
     )),
   ]);
+  // Category names such as analyst firms or owners can be long: one that would print over its
+  // neighbour is left out, the readout still says it.
+  let free = -Infinity; // right end of the previous category name
   const xTicks = horizontalTicks(times, axisType, Math.max(2, Math.floor((end - left) / 80)), xAxis.label)
     .map(({ time, label: text }) => {
       const edge = !falls && first !== last;
       const anchor = edge && time === first ? "start" : edge && time === last ? "end" : "middle";
+      if (axisType === "category") {
+        const length = text.length * CHAR;
+        const from = x(time) - length * { start: 0, middle: 0.5, end: 1 }[anchor];
+        if (from < free) return null;
+        free = from + length;
+      }
       return svg("text", { x: x(time), y: bottom + 13, "text-anchor": anchor }, text);
     });
 

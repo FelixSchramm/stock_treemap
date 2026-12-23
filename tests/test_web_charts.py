@@ -588,3 +588,25 @@ def test_risk_table_lists_one_row_per_chosen_company(demo, compare, names):
     )
 
     assert result == names
+
+
+def test_long_category_names_do_not_print_over_each_other():
+    """#235: a name that would overlap its neighbour is left out; the readout still says every one."""
+    names = [f"Synthetic Fund {letter}" for letter in "ABC"]
+    result = _draw(
+        _view(PanelData(
+            "bar", "Anteile", unit="%", x_type="category", series=[SeriesData("Anteil", names, [6, 4, 3])],
+        )),
+        """
+        const axis = () => all(chart, "text").map(text).filter((label) => label.startsWith("Synthetic"));
+        const said = [];
+        for (let step = 0; step < 3; step += 1) {
+          chart.listeners.keydown({ key: step ? "ArrowLeft" : "ArrowRight", preventDefault() {} });
+          said.push(readout());
+        }
+        console.log(JSON.stringify({ axis: axis(), said }));
+        """,
+    )
+
+    assert result["axis"] == [names[0], names[2]]
+    assert [line.split(" · ")[0] for line in result["said"]] == names[::-1]
