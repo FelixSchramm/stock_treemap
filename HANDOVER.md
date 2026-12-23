@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 220
-current_pr: 302
+next_role: WORKER
+current_issue: 221
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -13,19 +13,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #219 – PR #300 merged as `fa590ce`: ADR 0015 and the FastAPI skeleton (`web/server.py`, `web/__main__.py`) with `/api/status`, `/api/version` and static files. For `f45d819`, 3268 tests passed and ruff was clean.
+- #220 – PR #302 merged as `bf16189`: `el()`, `api()`, `renderCell()` and the JS test runner (`tests/js_runtime.py`, `tests/fake_dom.mjs`). For `40cfaa4`, 3280 tests passed and ruff was clean.
 
 ## In progress
 
-- #220 – PR #302 (`issue-220-js-foundation`) is open against `agents/web-app`: `el()`, `api()`, value cells and JS tests. 3279 tests passed and ruff was clean.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER`: review PR #302 against the acceptance criteria of #220.
+- `WORKER`: implement #221 (app shell: navigation, CI theme, status bar, PWA manifest, reload on deploy) on a new branch off `agents/web-app`.
 
 ## Open questions / decisions taken
 
-- `/api/status` and `/api/version` send no `ETag`, and no open web-app issue mentions adding one, so the cache in `api()` is unused until an endpoint sends it. Assumption: the server stays unchanged in #220.
+- The JSON API sends no `ETag`, so the cache in `api()` is unused until #303 (follow-up, not in the relay queue) is done.
 
 ## Known pitfalls
 
