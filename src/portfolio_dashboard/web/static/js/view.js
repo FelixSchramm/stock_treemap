@@ -172,18 +172,19 @@ export function treemapArea(label, area) {
 /**
  * Chart drawn at the width of its container, redrawn when that width changes.
  *
- * @param {object} chart `chart` of `render` in `kit/line.js`.
+ * @param {object} chart `chart` of `render` in `kit/line.js`, or of `draw`.
  * @param {number} height SVG height in pixels.
+ * @param {function(object, number, number): Element[]} draw Another `render` of the kit.
  * @returns {Element} Container that draws itself once it is on the page.
  */
-export function lineArea(chart, height = LINE_HEIGHT) {
+export function lineArea(chart, height = LINE_HEIGHT, draw = renderLines) {
   const node = el("div", { class: "line-chart" });
   let width;
   new ResizeObserver(() => {
     // Only a new width redraws: a readout that wraps changes the height and must keep its selection.
     if (!node.clientWidth || node.clientWidth === width) return;
     width = node.clientWidth;
-    node.replaceChildren(...renderLines(chart, width, height));
+    node.replaceChildren(...draw(chart, width, height));
   }).observe(node);
   return node;
 }

@@ -203,6 +203,9 @@ def _theme_cell(value, kind: str, *, places: int | None = None, suffix: str = ""
         if not number.is_finite():
             raise ValueError("Expected a finite panel value.")
         if places is None:
+            # Streamlit's tables show a float with at most four decimals; exact decimal values stay whole.
+            if isinstance(value, float) and abs(value) >= 1e-4:
+                number = Decimal(str(round(value, 4)))
             places = max(0, -number.as_tuple().exponent)
         with localcontext() as context:
             context.prec = max(context.prec, number.adjusted() + places + 2)
@@ -239,9 +242,70 @@ def _profile_texts(panel: dict) -> list[str]:
     ]
 
 
+def _signed(value: float, places: int) -> str:
+    """Format a number in German notation with the sign of a change.
+
+    :param value: Stored number.
+    :param places: Number of decimal places.
+    :return: Text such as ``+3,30``; what rounds to zero has no sign.
+    """
+    text = _german(Decimal(str(value)), places)
+    return f"+{text}" if value > 0 and re.search("[1-9]", text) else text
+
+
+def _heatmap_texts(panel: dict) -> dict:
+    """Build every text of a heatmap, worded like the chart and hover labels of Streamlit.
+
+    :param panel: Stored ``heatmap`` panel.
+    :return: Axis labels, per cell its text and readout, and both ends of the colour scale.
+    :raises TypeError: Without heatmap data.
+    """
+    matrix = panel["heatmap"]
+    spec = matrix["text_format"]
+
+    def name(value: object) -> str:
+        """Write one axis label; numbers lose a trailing ``.0``."""
+        return value if isinstance(value, str) else f"{value:g}".replace(".", ",")
+
+    def shown(value: object) -> str:
+        """Write the text of one cell: a stored text stays as it is."""
+        if isinstance(value, str):
+            return value
+        if value is not None and spec:
+            return format(value, spec).replace(".", ",")
+        return _theme_cell(value, "number")["display"]
+
+    def readout(row: str, column: str, value: object, shade: float | None) -> str:
+        """Say one cell; a numeric cell names both axes, its value and the distance behind the colour."""
+        place = f"{row} · {column}"
+        if spec:
+            place = f"{panel['y_title'] or ''}: {row} · {panel['x_title']}: {column}"
+        if shade is None:
+            return f"{place} · {NOT_AVAILABLE} ({MISSING_PANEL_VALUE})"
+        if not spec:
+            return f"{place} · {_signed(shade, 2)}%"
+        exact = _theme_cell(value, "number", places=2, suffix=matrix["value_unit"])["display"]
+        return f"{place} · Wert: {exact} · Abstand: {_signed(shade, 1)}%"
+
+    columns, rows = [name(x) for x in matrix["x"]], [name(y) for y in matrix["y"]]
+    return {
+        "columns": columns,
+        "rows": rows,
+        "cells": [
+            [
+                {"text": shown(value), "readout": readout(row, column, value, shade)}
+                for column, value, shade in zip(columns, texts, shades, strict=True)
+            ]
+            for row, texts, shades in zip(rows, matrix["text"], matrix["z"], strict=True)
+        ],
+        "low": f"{_signed(matrix['zmin'], 0)}{matrix['colorbar_suffix']}",
+        "high": f"{_signed(matrix['zmax'], 0)}{matrix['colorbar_suffix']}",
+    }
+
+
 def _panel_view(panel: dict) -> dict | None:
     """Build readouts and details for a panel drawn by the web renderer."""
-    if panel["kind"] not in ("line", "bar", "stack", "scatter", "candle", "hbar", "table"):
+    if panel["kind"] not in ("line", "bar", "stack", "scatter", "candle", "heatmap", "waterfall", "hbar", "table"):
         return None
     series = panel["series"]
     x_type = panel["x_type"]
@@ -287,6 +351,13 @@ def _panel_view(panel: dict) -> dict | None:
     }
     if panel["kind"] == "hbar":
         view["profile"] = _profile_texts(panel)
+    elif panel["kind"] == "heatmap":
+        view["heatmap"] = _heatmap_texts(panel)
+    elif panel["kind"] == "waterfall":
+        view["hover"] = [[
+            _theme_cell(step["value"], "number", places=panel["precision"], suffix=suffix)
+            for step in panel["steps"]
+        ]]
     return view
 
 

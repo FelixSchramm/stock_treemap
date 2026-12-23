@@ -47,7 +47,7 @@ from portfolio_dashboard.treemap import (
     format_price,
     technical_reason_label,
 )
-from portfolio_dashboard.web.views.analysis import _key_figures, _signals
+from portfolio_dashboard.web.views.analysis import _key_figures, _signals, _theme_cell
 
 NOT_COMPUTED = "Analysedaten noch nicht berechnet · Letzter Lauf: 23.10.2026, 12:00 UTC"
 RISK = {"tab": "technik", "sub": "rendite-risiko"}
@@ -430,6 +430,21 @@ def test_trend_api_formats_stored_points_and_details(demo, monkeypatch):
     assert panel["hover"][0][0] == {"display": format_price(price, "USD"), "value": str(price), "tone": "neutral"}
     assert panel["details"]["rows"][0][1] == {"display": "1.234,565", "value": str(price), "tone": "neutral"}
     assert panel["x_values"][0] == {"display": "03.01.2026", "value": stamp, "tone": "neutral"}
+
+
+@pytest.mark.parametrize(
+    ("value", "kind", "display"),
+    [
+        (9.634689689135723, "number", "9,6347"),
+        (12.5000000001, "number", "12,5"),
+        (1234567.0, "number", "1.234.567,0"),
+        (0.00001234, "number", "0,00001234"),
+        ("0.123456", "decimal", "0,123456"),
+    ],
+)
+def test_table_floats_show_at_most_four_decimals_and_keep_the_stored_value(value, kind, display):
+    """Theme tables round floats as Streamlit's do; exact decimals, tiny values and the CSV value stay whole."""
+    assert _theme_cell(value, kind) == {"display": display, "value": value, "tone": "neutral"}
 
 
 def test_without_a_snapshot_or_companies_both_endpoints_say_so(tmp_path):

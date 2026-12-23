@@ -166,21 +166,19 @@ def test_company_and_controls_follow_tabs_and_each_tab_remembers_its_area(demo):
 
 
 @pytest.mark.parametrize("sub", ["momentum", "volatilitaet", "volumen", "rendite-risiko"])
-def test_technik_sub_areas_load_their_themes_except_returns_and_risk(demo, sub):
-    """#232 AC3: the finished sub-areas ask for their themes; Rendite & Risiko follows later."""
+def test_technik_sub_areas_load_their_themes(demo, sub):
+    """Every theme sub-area of Technik asks for its themes (#232, #233)."""
     result = _browser(
         demo,
         f"""
-        await show("#/technik/{sub}?c=A");
+        await show("#/technik/{sub}?c=A&compare=B,C");
         console.log(JSON.stringify({{ requests: requests.slice(2), text: text(view) }}));
         """,
         payload={"available": False, "message": "Antwort der API"},
     )
 
-    later = sub == "rendite-risiko"
-    assert ("Diese Ansicht folgt in einem späteren Schritt." in result["text"]) == later
-    assert ("Antwort der API" in result["text"]) != later
-    assert len(result["requests"]) == (0 if later else 1)
+    assert "Antwort der API" in result["text"]
+    assert [request.partition("&compare=")[2] for request in result["requests"]] == ["B%2CC"]
 
 
 def test_fresh_signals_route_restores_company_and_currency(demo):

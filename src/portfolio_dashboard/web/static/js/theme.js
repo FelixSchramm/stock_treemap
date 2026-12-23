@@ -1,10 +1,11 @@
 /** Draw a stored ThemeData card. The panel and series kinds select the chart glyphs. */
+import { render as renderHeatmap } from "../kit/heatmap.js";
 import { color } from "../kit/line.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
 import { lineArea, note } from "./view.js";
 
-const CHART_KINDS = new Set(["line", "bar", "stack", "scatter", "candle", "hbar"]);
+const CHART_KINDS = new Set(["line", "bar", "stack", "scatter", "candle", "heatmap", "waterfall", "hbar"]);
 // One legend entry stands for the four price series of the candles: up and down day.
 const CANDLE_SWATCH = "linear-gradient(90deg, var(--finance-up) 50%, var(--finance-down) 50%)";
 const CANDLE_PARTS = new Set(["high", "low", "close"]);
@@ -86,7 +87,8 @@ function renderPanel(panel, view, index) {
     panel.show_legend !== false && seriesLegend(panel),
     lineArea({
       ...panel, label: panel.title, xValues: view.x_values, hover: view.hover, profile: view.profile,
-    }, panel.height ?? undefined),
+      texts: view.heatmap,
+    }, panel.height ?? undefined, panel.kind === "heatmap" ? renderHeatmap : undefined),
     el("details", { ontoggle }, el("summary", null, "Details"), details, download),
   );
 }
