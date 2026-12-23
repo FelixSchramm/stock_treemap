@@ -248,7 +248,7 @@ Der Faktor k rechnet Untereinheiten um, etwa britische Pence in Pfund mit k = 0,
 
 **Umsetzung.**
 
-- `value_position` bewertet eine Position ([valuations.py](valuations.py#value_position)). Die Faktoren q, P und k stehen in [valuations.py](valuations.py#value_position.factors), die Einheit k in `QuoteUnit` ([models.py](models.py#QuoteUnit)).
+- `value_position` bewertet eine Position ([valuations.py](valuations.py#value_position)). Die Faktoren q, P und k stehen in [valuations.py](valuations.py#_value_position.factors), die Einheit k in `QuoteUnit` ([models.py](models.py#QuoteUnit)).
 - `value_portfolio` summiert und gewichtet ([valuations.py](valuations.py#value_portfolio)), das Gewicht w rechnet die innere Funktion `weight` ([valuations.py](valuations.py#value_portfolio.weight)).
 - Exakte Arithmetik: `_total` ([valuations.py](valuations.py#_total)), `_product` ([valuations.py](valuations.py#_product)), `_fraction` ([valuations.py](valuations.py#_fraction)). Die Abdeckung steht in `coverage_fraction` ([valuations.py](valuations.py#PortfolioValuation.coverage_fraction)).
 - `group_positions` bildet die Gruppen aus geprüften Listings ([instruments.py](instruments.py#group_positions)).
