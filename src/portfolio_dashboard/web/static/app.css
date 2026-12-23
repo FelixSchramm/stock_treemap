@@ -88,7 +88,7 @@ h2 { font-size: 20px; }
 .kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
 .kpi { padding: var(--space-s) 12px; border: 1px solid var(--neutral-border); border-radius: var(--radius-l); background: var(--neutral-surface); }
 .kpi-label, .kpi-note { font-size: 13px; color: var(--neutral-ink-secondary); }
-.kpi-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kpi-note { overflow-wrap: anywhere; }
 .kpi .cell { display: block; font-size: 19px; font-weight: 700; overflow-wrap: anywhere; }
 .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
 .filters label { font-size: 13px; color: var(--neutral-ink-secondary); }

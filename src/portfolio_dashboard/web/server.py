@@ -32,9 +32,14 @@ from portfolio_dashboard.web.views.depot import (
     depot_view,
     unavailable,
 )
+from portfolio_dashboard.web.views.watchlist import PERIODS as WATCHLIST_PERIODS
+from portfolio_dashboard.web.views.watchlist import watchlist_view
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 UNKNOWN_PERIOD_MESSAGE = f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(PERIODS)}."
+UNKNOWN_WATCHLIST_PERIOD_MESSAGE = (
+    f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(WATCHLIST_PERIODS)}."
+)
 
 
 class _RevalidatedStaticFiles(StaticFiles):
@@ -197,6 +202,19 @@ def create_app(
                 return unavailable(banner.message)
             bundle = coordinator.load(daily=period == SINCE_PURCHASE_PERIOD)
         return depot_view(bundle, period)
+
+    @app.get("/api/watchlist")
+    def watchlist(period: str = DEFAULT_PERIOD) -> dict[str, object]:
+        """Return the Watchlist view model; every period includes a newer live file (#203)."""
+        if period not in WATCHLIST_PERIODS:
+            raise HTTPException(status_code=422, detail=UNKNOWN_WATCHLIST_PERIOD_MESSAGE)
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            bundle = coordinator.watchlist_bundle()
+        return watchlist_view(bundle, period)
 
     # Registered before the mount, which would otherwise look for a file of that name.
     @app.get("/static/tokens.css")
