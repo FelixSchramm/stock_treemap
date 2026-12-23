@@ -205,7 +205,7 @@ def create_app(
 
     @app.get("/api/watchlist")
     def watchlist(period: str = DEFAULT_PERIOD) -> dict[str, object]:
-        """Return the Watchlist view model; "heute" includes a newer live file (#203)."""
+        """Return the Watchlist view model; every period includes a newer live file (#203)."""
         if period not in WATCHLIST_PERIODS:
             raise HTTPException(status_code=422, detail=UNKNOWN_WATCHLIST_PERIOD_MESSAGE)
         with coordinator_lock:

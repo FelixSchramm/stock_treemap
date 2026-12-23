@@ -135,9 +135,10 @@ Richtung steht als Vorzeichen und Text (`Gewinn (+)`, `Verlust (−)`), nie nur 
 `#/watchlist` der Web-App ([ADR 0015](adr/0015-web-app.md), #225) zeigt dieselben Zeilen,
 Kennzahlen, Filter, Sortierungen und Statushinweise wie Streamlit. `GET /api/watchlist?period=`
 (`web/views/watchlist.py`) baut das View-Model aus `build_rows`, `build_kpis`,
-`build_watchlist_treemap`, `build_status_notes` und `available_categories`; `heute` (Vorgabe)
-nutzt eine neuere Live-Datei. Ein anderer `period` ergibt 422, ohne nutzbaren Snapshot oder ohne
-Watchlist darin antwortet der Endpunkt mit `available: false` und `message`.
+`build_watchlist_treemap`, `build_status_notes` und `available_categories`. Vorgabe ist `heute`.
+Eine neuere Live-Datei liefert wie in Streamlit den Wert für `Heute` und in jedem Zeitraum Kurs,
+Kursstand und Status. Ein anderer `period` ergibt 422, ohne nutzbaren Snapshot oder ohne Watchlist
+darin antwortet der Endpunkt mit `available: false` und `message`.
 
 Der Browser (`web/static/js/watchlist.js`) filtert und sortiert wie `matches` und `sort_rows`;
 Heatmap und Tabelle zeigen immer dieselben Zeilen in derselben Reihenfolge. Ein Tipp auf Kachel

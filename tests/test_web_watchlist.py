@@ -227,17 +227,25 @@ def test_snapshot_without_watchlist_says_so(tmp_path):
     }
 
 
-def test_today_includes_a_newer_live_file(tmp_path):
-    """The live overlay of the snapshot reaches the rows, as in Streamlit (#203)."""
+def test_every_period_includes_a_newer_live_file(tmp_path):
+    """The live overlay reaches "Heute" and the price in every Zeitraum, as in Streamlit (#203)."""
     directory = _copy_demo_snapshot(tmp_path)
     coordinator = SnapshotCoordinator(SnapshotSource.from_dir(directory))
     first = coordinator.watchlist_bundle().entries[0].item.name
     live_at = DAILY_AT + timedelta(minutes=30)
     _write_live_snapshot(directory, live_at, _build_live_payloads(coordinator, live_at))
 
-    body = _client(SnapshotSource.from_dir(directory)).get("/api/watchlist").json()
+    client = _client(SnapshotSource.from_dir(directory))
+    rows = {
+        key: _rows_by_name(client.get("/api/watchlist", params={"period": key}).json())[first]
+        for key in PERIODS
+    }
 
-    assert _rows_by_name(body)[first]["period"]["display"] == "+7,77 %"
+    assert rows["heute"]["period"]["display"] == "+7,77 %"
+    assert rows["woche"]["period"] == _rows_by_name(_body("woche"))[first]["period"]
+    live_price = _by_label(rows["heute"]["fields"])["Kurs"]
+    assert live_price != _by_label(_rows_by_name(_body())[first]["fields"])["Kurs"]
+    assert all(_by_label(row["fields"])["Kurs"] == live_price for row in rows.values())
 
 
 def test_cached_state_and_empty_watchlist_are_named():
