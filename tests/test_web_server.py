@@ -1,0 +1,305 @@
+"""Tests for the FastAPI web server: status, version, static files and start settings."""
+
+import gzip
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from importlib.metadata import version as package_version
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR, SNAPSHOT_SCHEMA
+from portfolio_dashboard.snapshot_source import (
+    SCHEMA_MISMATCH_MESSAGE,
+    SNAPSHOT_UNAVAILABLE_MESSAGE,
+    SnapshotSource,
+)
+from portfolio_dashboard.web import __main__ as web_main
+from portfolio_dashboard.web.server import STATIC_DIR, create_app, static_modified_at
+
+DEMO_GENERATED_AT = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+
+
+def _client(source: SnapshotSource, now: datetime) -> TestClient:
+    """Create a test client for ``source`` with a fixed clock."""
+    return TestClient(create_app(source, clock=lambda: now))
+
+
+def _copy_demo_snapshot(tmp_path: Path) -> Path:
+    """Copy the bundled synthetic demo snapshot into an isolated directory."""
+    target = tmp_path / "snapshot"
+    shutil.copytree(DEMO_SNAPSHOT_DIR, target)
+    return target
+
+
+def _update_manifest(directory: Path, **fields: object) -> dict:
+    """Overwrite top-level fields of a synthetic manifest and return it."""
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest.update(fields)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest
+
+
+def _change_runs(directory: Path, statement: str) -> None:
+    """Apply one SQL statement to the stored runs of the synthetic core file."""
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    core = manifest["files"]["core"]
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.deserialize(gzip.decompress((directory / core["object"]).read_bytes()))
+        conn.execute(statement)
+        conn.commit()
+        compressed = gzip.compress(conn.serialize(), mtime=0)
+    digest = hashlib.sha256(compressed).hexdigest()
+    name = f"core-{digest[:12]}.sqlite.gz"
+    (directory / name).write_bytes(compressed)
+    files = dict(manifest["files"], core=dict(core, object=name, sha256=digest, size=len(compressed)))
+    _update_manifest(directory, files=files)
+
+
+def _write_live(directory: Path, generated_at: datetime) -> None:
+    """Publish a minimal valid live depot file newer than the daily manifest."""
+    live = directory / "live"
+    live.mkdir()
+    data = gzip.compress(b'{"total_eur": null, "positions": [], "groups": []}', mtime=0)
+    digest = hashlib.sha256(data).hexdigest()
+    name = f"depot-{digest[:12]}.json.gz"
+    (live / name).write_bytes(data)
+    manifest = {
+        "snapshot_schema": SNAPSHOT_SCHEMA,
+        "generated_at": generated_at.isoformat(),
+        "files": {"depot": {"object": name, "sha256": digest, "size": len(data)}},
+    }
+    (live / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_status_reports_demo_snapshot_as_fresh():
+    """AC1: the demo snapshot reports its stand, schema and last run without a warning."""
+    now = datetime(2026, 10, 23, 13, 30, tzinfo=UTC)
+    body = _client(SnapshotSource.from_demo(), now).get("/api/status").json()
+
+    assert body["generated_at"] == DEMO_GENERATED_AT.isoformat()
+    assert body["snapshot_schema"] == SNAPSHOT_SCHEMA
+    assert body["stale"] is False
+    assert body["reason"] is None
+    assert body["age_minutes"] == 90
+    assert body["live_at"] is None
+    assert body["last_run"]["kind"] == "daily"
+    assert body["last_run"]["status"] == "ok"
+    assert body["message"] == "Datenstand: 23.10.2026, 12:00 UTC (synthetisch)"
+
+
+def test_status_reports_schema_two_versions_behind_as_stale(tmp_path):
+    """AC2: a snapshot with ``snapshot_schema`` N-2 is stale with the update reason."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _update_manifest(directory, snapshot_schema=SNAPSHOT_SCHEMA - 2)
+
+    body = _client(SnapshotSource.from_dir(directory), DEMO_GENERATED_AT).get("/api/status").json()
+
+    assert body["stale"] is True
+    assert body["reason"] == SCHEMA_MISMATCH_MESSAGE
+    assert body["reason"] == "App und Daten passen nicht zusammen – Pi-Update ausstehend"
+    assert body["generated_at"] is None
+    assert body["snapshot_schema"] is None
+
+
+def test_status_without_snapshot_is_stale_with_reason(tmp_path):
+    """A missing snapshot still answers, flagged stale with the German reason."""
+    body = _client(SnapshotSource.from_dir(tmp_path), DEMO_GENERATED_AT).get("/api/status").json()
+
+    assert body["stale"] is True
+    assert body["reason"] == SNAPSHOT_UNAVAILABLE_MESSAGE
+    assert body["age_minutes"] is None
+
+
+def test_status_marks_real_data_older_than_a_trading_day_as_stale(tmp_path):
+    """Real (non-demo) data follows the banner's trading-day rule."""
+    source = SnapshotSource.from_dir(_copy_demo_snapshot(tmp_path))
+
+    fresh = _client(source, datetime(2026, 10, 23, 18, 0, tzinfo=UTC)).get("/api/status").json()
+    # Friday's stand on the following Tuesday evening spans more than one trading day.
+    old = _client(source, datetime(2026, 10, 27, 18, 0, tzinfo=UTC)).get("/api/status").json()
+
+    assert fresh["stale"] is False and fresh["reason"] is None
+    assert old["stale"] is True
+    assert old["reason"] == "Daten sind älter als ein Handelstag"
+    assert old["age_minutes"] == 4 * 24 * 60 + 6 * 60
+
+
+def test_status_marks_failed_last_run_as_stale(tmp_path):
+    """A failed run warns even when the data is young, as the Streamlit banner does."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _change_runs(directory, "UPDATE runs SET status = 'failed', error = 'Testfehler'")
+    now = datetime(2026, 10, 23, 13, 0, tzinfo=UTC)
+
+    body = _client(SnapshotSource.from_dir(directory), now).get("/api/status").json()
+
+    assert body["stale"] is True
+    assert body["reason"] == "Letzter Tageslauf fehlgeschlagen (Testfehler)"
+    assert body["last_run"]["status"] == "failed"
+
+
+def test_status_without_recorded_runs_reports_no_last_run(tmp_path):
+    """A snapshot without stored runs is usable and reports ``last_run`` as ``null``."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _change_runs(directory, "DELETE FROM runs")
+
+    body = _client(SnapshotSource.from_dir(directory), DEMO_GENERATED_AT).get("/api/status").json()
+
+    assert body["last_run"] is None
+    assert body["generated_at"] == DEMO_GENERATED_AT.isoformat()
+    assert body["stale"] is False
+
+
+def test_status_age_is_never_negative():
+    """A clock behind the snapshot stand reports age 0 instead of a negative age."""
+    now = datetime(2026, 10, 23, 11, 0, tzinfo=UTC)
+    body = _client(SnapshotSource.from_demo(), now).get("/api/status").json()
+
+    assert body["age_minutes"] == 0
+
+
+def test_status_reports_newer_live_file_and_its_age(tmp_path):
+    """A newer live file sets ``live_at`` and the age; ``generated_at`` stays the daily stand."""
+    directory = _copy_demo_snapshot(tmp_path)
+    live_at = datetime(2026, 10, 23, 13, 30, tzinfo=UTC)
+    _write_live(directory, live_at)
+    now = datetime(2026, 10, 23, 14, 0, tzinfo=UTC)
+
+    body = _client(SnapshotSource.from_dir(directory), now).get("/api/status").json()
+
+    assert body["generated_at"] == DEMO_GENERATED_AT.isoformat()
+    assert body["live_at"] == live_at.isoformat()
+    assert body["age_minutes"] == 30
+    assert body["stale"] is False
+
+
+def test_index_revalidates_by_etag_and_compresses():
+    """AC3: ``/`` answers 304 to its ETag and sends gzip when accepted."""
+    client = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT)
+    expected = (STATIC_DIR / "index.html").read_bytes()
+
+    first = client.get("/")
+    assert first.status_code == 200
+    assert first.content == expected
+    assert first.headers["cache-control"] == "no-cache"
+    etag = first.headers["etag"]
+
+    second = client.get("/", headers={"If-None-Match": etag})
+    assert second.status_code == 304
+    assert second.content == b""
+    assert second.headers["etag"] == etag
+    assert second.headers["cache-control"] == "no-cache"
+
+    with client.stream("GET", "/", headers={"Accept-Encoding": "gzip"}) as response:
+        raw = b"".join(response.iter_raw())
+        assert response.headers["content-encoding"] == "gzip"
+    assert raw[:2] == b"\x1f\x8b"
+    assert gzip.decompress(raw) == expected
+
+    identity = client.get("/", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in identity.headers
+    assert identity.content == expected
+
+
+def test_static_directory_is_served_under_static_but_never_outside_it():
+    """Files below ``web/static/`` are reachable under ``/static``; other package files are not."""
+    client = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT)
+
+    response = client.get("/static/index.html")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+    assert client.get("/static/%2E%2E/server.py").status_code == 404
+    assert client.get("/static/missing.js").status_code == 404
+    assert client.get("/docs").status_code == 404
+
+
+def test_version_reports_code_version_and_newest_static_time():
+    """``/api/version`` combines the package version with the static directory time."""
+    body = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT).get("/api/version").json()
+
+    assert body == {
+        "code_version": package_version("portfolio-dashboard"),
+        "static_modified_at": static_modified_at(STATIC_DIR).isoformat(),
+    }
+
+
+def test_static_modified_at_follows_newest_file_and_deletions(tmp_path):
+    """The newest file wins; deleting a file moves the time through its directory."""
+    nested = tmp_path / "js"
+    nested.mkdir()
+    old_file = tmp_path / "index.html"
+    new_file = nested / "app.js"
+    old_file.write_text("a", encoding="utf-8")
+    new_file.write_text("b", encoding="utf-8")
+    for path, stamp in ((tmp_path, 1_000), (nested, 1_000), (old_file, 2_000), (new_file, 3_000)):
+        os.utime(path, (stamp, stamp))
+    assert static_modified_at(tmp_path) == datetime.fromtimestamp(3_000, UTC)
+
+    new_file.unlink()
+    os.utime(nested, (4_000, 4_000))
+    assert static_modified_at(tmp_path) == datetime.fromtimestamp(4_000, UTC)
+
+
+def test_server_import_leaves_ui_and_provider_libraries_out():
+    """AC4: the server module stays free of Streamlit, yfinance and Google login code."""
+    code = (
+        "import sys, portfolio_dashboard.web.server\n"
+        "loaded = [m for m in ('streamlit', 'yfinance', 'google.oauth2') if m in sys.modules]\n"
+        "assert not loaded, loaded\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_settings_default_to_loopback_and_port_8505_with_snapshot_dir(tmp_path):
+    """Without host and port variables the server listens on 127.0.0.1:8505."""
+    source, host, port = web_main.parse_settings([], {"PORTFOLIO_SNAPSHOT_DIR": str(tmp_path)})
+
+    assert (source.name, host, port) == ("dir", "127.0.0.1", 8505)
+
+
+def test_settings_demo_flag_uses_bundled_snapshot_and_environment_address():
+    """``--demo`` needs no snapshot directory; host and port come from the environment."""
+    source, host, port = web_main.parse_settings(
+        ["--demo"], {"DEPOT_WEB_HOST": "100.64.0.7", "DEPOT_WEB_PORT": "9000"}
+    )
+
+    assert (source.name, host, port) == ("demo", "100.64.0.7", 9000)
+
+
+@pytest.mark.parametrize(
+    ("environ", "message"),
+    [
+        ({}, "Web-Konfiguration fehlt: PORTFOLIO_SNAPSHOT_DIR (oder --demo)."),
+        ({"PORTFOLIO_SNAPSHOT_DIR": "  "}, "Web-Konfiguration fehlt: PORTFOLIO_SNAPSHOT_DIR (oder --demo)."),
+        ({"PORTFOLIO_SNAPSHOT_DIR": "/x", "DEPOT_WEB_PORT": "abc"}, "Web-Konfiguration ungültig: DEPOT_WEB_PORT."),
+        ({"PORTFOLIO_SNAPSHOT_DIR": "/x", "DEPOT_WEB_PORT": "70000"}, "Web-Konfiguration ungültig: DEPOT_WEB_PORT."),
+    ],
+)
+def test_settings_reject_missing_snapshot_dir_and_invalid_port(environ, message, capsys):
+    """Invalid start settings stop with exit code 2 and a German message."""
+    with pytest.raises(SystemExit) as exit_info:
+        web_main.parse_settings([], environ)
+
+    assert exit_info.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_main_runs_uvicorn_without_trusting_proxy_headers(monkeypatch):
+    """The server starts with the configured address and ignores forwarded client addresses."""
+    calls = []
+    monkeypatch.setattr(web_main.uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
+    monkeypatch.setenv("DEPOT_WEB_PORT", "8600")
+    monkeypatch.delenv("DEPOT_WEB_HOST", raising=False)
+
+    web_main.main(["--demo"])
+
+    assert calls == [{"host": "127.0.0.1", "port": 8600, "proxy_headers": False}]

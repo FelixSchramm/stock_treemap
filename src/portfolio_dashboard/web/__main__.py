@@ -1,0 +1,67 @@
+"""Run the Depot web app with uvicorn: ``python -m portfolio_dashboard.web [--demo]``.
+
+``DEPOT_WEB_HOST`` (default ``127.0.0.1``) and ``DEPOT_WEB_PORT`` (default 8505)
+choose the address. ``--demo`` serves the bundled synthetic snapshot, otherwise
+the snapshot directory in ``PORTFOLIO_SNAPSHOT_DIR`` is read.
+"""
+
+import argparse
+import os
+from collections.abc import Mapping, Sequence
+
+import uvicorn
+
+from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.web.server import create_app
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8505
+
+
+def parse_settings(
+    argv: Sequence[str] | None, environ: Mapping[str, str]
+) -> tuple[SnapshotSource, str, int]:
+    """Read the snapshot source and listen address from arguments and environment.
+
+    :param argv: Command line arguments without the program name.
+    :param environ: Environment variables.
+    :return: Snapshot source, host and port; exits with a German message when invalid.
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m portfolio_dashboard.web",
+        description="Depot-Web-App aus dem Snapshot ausliefern.",
+    )
+    parser.add_argument(
+        "--demo", action="store_true", help="mitgelieferten synthetischen Snapshot ausliefern"
+    )
+    args = parser.parse_args(argv)
+
+    host = environ.get("DEPOT_WEB_HOST", "").strip() or DEFAULT_HOST
+    raw_port = environ.get("DEPOT_WEB_PORT", "").strip()
+    try:
+        port = int(raw_port) if raw_port else DEFAULT_PORT
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        parser.error("Web-Konfiguration ungültig: DEPOT_WEB_PORT.")
+
+    if args.demo:
+        return SnapshotSource.from_demo(), host, port
+    snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
+    if not snapshot_dir:
+        parser.error("Web-Konfiguration fehlt: PORTFOLIO_SNAPSHOT_DIR (oder --demo).")
+    return SnapshotSource.from_dir(snapshot_dir), host, port
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Start uvicorn with the web app until the process is stopped.
+
+    :param argv: Command line arguments without the program name; ``None`` uses ``sys.argv``.
+    """
+    source, host, port = parse_settings(argv, os.environ)
+    # Keep the peer address authentic: later write endpoints check it against the Tailnet.
+    uvicorn.run(create_app(source), host=host, port=port, proxy_headers=False)
+
+
+if __name__ == "__main__":
+    main()

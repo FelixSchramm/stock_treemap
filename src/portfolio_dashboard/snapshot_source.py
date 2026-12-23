@@ -1276,9 +1276,19 @@ class SnapshotCoordinator:
         )
 
     @property
+    def last_run(self) -> RunStatus | None:
+        """Return the latest recorded run, ordered like ``last_run_at``, or ``None``."""
+        return max(self._load_state().runs, key=lambda run: run.finished_at or run.started_at, default=None)
+
+    @property
     def daily_at(self) -> datetime:
         """Return the data stand of the core file, independent of live prices."""
         return self._load_state().daily_manifest.generated_at
+
+    @property
+    def snapshot_schema(self) -> int:
+        """Return the ``snapshot_schema`` of the daily manifest in use."""
+        return self._load_state().daily_manifest.snapshot_schema
 
     @property
     def valuation_at(self) -> datetime | None:

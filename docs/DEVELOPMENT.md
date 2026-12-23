@@ -74,6 +74,17 @@ Der eingecheckte synthetische Demo-Snapshot unter `src/portfolio_dashboard/demo_
 uv run --locked python -m portfolio_dashboard.backend export --demo src/portfolio_dashboard/demo_snapshot
 ```
 
+### Web-App (FastAPI, im Aufbau)
+
+Die Web-App aus Epic #208 ([ADR 0015](adr/0015-web-app.md)) liest denselben Snapshot wie Streamlit und läuft daneben. Sie lauscht auf `DEPOT_WEB_HOST` (Vorgabe `127.0.0.1`) und `DEPOT_WEB_PORT` (Vorgabe 8505); `--demo` liefert den synthetischen Demo-Snapshot, sonst ist `PORTFOLIO_SNAPSHOT_DIR` Pflicht:
+
+```bash
+uv run --locked python -m portfolio_dashboard.web --demo
+PORTFOLIO_SNAPSHOT_DIR='<Verzeichnis mit manifest.json>' uv run --locked python -m portfolio_dashboard.web
+```
+
+Bisher gibt es `GET /api/status` (Tagesstand `generated_at`, `live_at`, `age_minutes`, `snapshot_schema`, `last_run`, `stale` mit deutschem `reason` nach der Regel des Streamlit-Banners), `GET /api/version` (Code-Version und jüngste Änderungszeit unter `web/static/`) sowie `/` und `/static/…` mit gzip, `ETag`/`304` und `Cache-Control: no-cache`. Betrieb auf dem Pi folgt in `docs/WEB_APP.md` (#241).
+
 ### Produktivmodus mit Login
 
 `PORTFOLIO_MODE=production` zeigt Depot, Watchlist und Märkte aus dem privaten R2-Bucket. Die App liest das serverseitige Secret `[r2]` nach bestandener Besitzerprüfung und prüft den Zugriff vor jedem erneuten Rendern. Die Listing-Registry liegt im Snapshot. Die Vorlage steht in [`secrets.example.toml`](../.streamlit/secrets.example.toml), die Einrichtung in [Community Cloud](COMMUNITY_CLOUD.md).
