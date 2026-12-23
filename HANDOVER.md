@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 234
-current_pr: 322
+next_role: WORKER
+current_issue: 235
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -10,15 +10,15 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## Done
 
-- #233 – PR #321 merged into `agents/web-app` and the issue is closed. The kit draws heatmaps and waterfalls; Technik › Rendite & Risiko shows its themes with comparison companies, so every Technik sub-area is drawn.
+- #234 – PR #322 merged into `agents/web-app` and the issue is closed. Fundamental › Geschäft, Kapital & Bilanz, Bewertung and Meldungen show their themes, and SEC documents open in a new tab. „Innerer Wert“ stays a placeholder until #236.
 
 ## In progress
 
-- #234 – PR #322 (`issue-234-fundamental-themes`) awaits review: the four Fundamental sub-areas show their themes, and SEC documents open in a new tab. Test evidence and the Chromium check are in the PR body.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER` reviews PR #322.
+- `WORKER` starts #235 (Sentiment: Analysten, Ergebnisse & Erwartungen, Eigentümer & Insider, Optionen). `themed` in `web/static/js/analysis.js` still leaves out the Sentiment tab.
 - For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
