@@ -82,6 +82,29 @@ def test_time_axis_places_points_by_date_not_by_position():
     assert (second - first) / (last - first) == pytest.approx(0.1)
 
 
+def test_marker_stored_with_a_time_stays_on_its_day_in_every_time_zone(monkeypatch):
+    """Stored themes carry markers such as ``2022-04-08T00:00:00``, which a browser reads as local time."""
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    days = _days(3)
+    result = _line(
+        """
+        const { readout, drawing } = draw(chart);
+        drawing.listeners.keydown({ key: "ArrowLeft", preventDefault: () => {} });
+        const [marker] = classed(drawing, "path", "marker");
+        const [, middle] = points(all(drawing, "polyline")[0]);
+        console.log(JSON.stringify([text(readout), Number(marker.attributes.d.split(" ")[1]), middle[0]]));
+        """,
+        {
+            "series": [_series("a", [1, 2, 3])],
+            "overlays": [{"kind": "marker", "x": f"{days[1]}T00:00:00", "y": 2, "text": "Signal"}],
+        },
+    )
+
+    readout, marker_x, point_x = result
+    assert readout == "02.01.2026 · a 2,00 · Signal"
+    assert marker_x == pytest.approx(point_x)
+
+
 def test_zone_is_one_rectangle_between_its_low_and_high():
     """AC2: the rectangle spans the plot width from ``high`` down to ``low``."""
     result = _line(

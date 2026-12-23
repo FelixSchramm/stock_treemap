@@ -38,6 +38,11 @@ export function color(name, position = 0) {
   return `var(${slot ? `--categorical-${(Number(slot[1]) % 7) + 1}` : TOKENS[name]})`;
 }
 
+/** Read the calendar day of an ISO date; a stored time without an offset would count as local time. */
+function parseDay(value) {
+  return Date.parse(value.slice(0, 10));
+}
+
 /** Map `[low, high]` onto `[from, to]`; a single value lands in the middle. */
 function linearScale(low, high, from, to) {
   return (value) => (high === low ? (from + to) / 2 : from + ((value - low) / (high - low)) * (to - from));
@@ -131,9 +136,9 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
     pane: one.pane ?? 0,
     axis: one.axis ?? "y",
     stroke: color(one.color, position),
-    times: one.x.map((value) => Date.parse(value)),
+    times: one.x.map(parseDay),
   }));
-  const markers = overlays.filter((one) => one.kind === "marker").map((one) => ({ ...one, time: Date.parse(one.x) }));
+  const markers = overlays.filter((one) => one.kind === "marker").map((one) => ({ ...one, time: parseDay(one.x) }));
   const times = [...new Set([...lines.flatMap((one) => one.times), ...markers.map((one) => one.time)])]
     .sort((a, b) => a - b);
   if (!times.length) return [el("p", { class: "note" }, "Keine Daten für dieses Diagramm.")];
