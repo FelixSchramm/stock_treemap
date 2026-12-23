@@ -1,0 +1,221 @@
+"""Tests for the browser code under ``web/static/``: DOM builder, API client and value cells."""
+
+import json
+from pathlib import Path
+
+import js_runtime
+import pytest
+from js_runtime import run_js
+
+from portfolio_dashboard.web.server import STATIC_DIR
+
+FAKE_DOM = Path(__file__).resolve().parent / "fake_dom.mjs"
+MARKUP_PARSING_APIS = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write")
+
+
+def _run(module: str, name: str, body: str) -> object:
+    """Run ``body`` with the fake DOM and ``name`` imported from ``static/js/<module>``."""
+    return run_js(
+        f"await import({json.dumps(FAKE_DOM.as_uri())});\n"
+        f"const {{ {name} }} = await import({json.dumps((STATIC_DIR / 'js' / module).as_uri())});\n"
+        f"{body}"
+    )
+
+
+def _markup_parsing_uses(directory: Path) -> list[str]:
+    """List ``file: API`` for every markup-parsing DOM API named in a file below ``directory``."""
+    return [
+        f"{path.relative_to(directory)}: {name}"
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+        for name in MARKUP_PARSING_APIS
+        if name.encode() in path.read_bytes()
+    ]
+
+
+def test_static_files_name_no_markup_parsing_api():
+    """AC2: browser code builds DOM with ``el()`` only."""
+    assert _markup_parsing_uses(STATIC_DIR) == []
+
+
+def test_static_check_reports_every_markup_parsing_api_in_nested_files(tmp_path):
+    """AC2: the check fails for each of the four APIs, also below a subdirectory."""
+    (tmp_path / "js").mkdir()
+    (tmp_path / "js" / "bad.js").write_text(
+        "a.innerHTML = x; a.outerHTML = x; a.insertAdjacentHTML('beforeend', x); document.write(x);",
+        encoding="utf-8",
+    )
+
+    assert _markup_parsing_uses(tmp_path) == [f"js/bad.js: {name}" for name in MARKUP_PARSING_APIS]
+
+
+def test_el_keeps_markup_in_children_as_literal_text():
+    """AC1: data that looks like markup becomes the paragraph's text, not an element."""
+    node = _run("dom.js", "el", "console.log(JSON.stringify(el('p', {}, '<script>x</script>')));")
+
+    assert node == {"tag": "p", "attributes": {}, "children": ["<script>x</script>"]}
+
+
+def test_el_sets_attributes_and_listeners_and_flattens_children():
+    """Empty values are left out, ``on*`` registers a listener and nested children are flattened."""
+    result = _run(
+        "dom.js",
+        "el",
+        """
+        const click = () => {};
+        const node = el(
+          "button",
+          { type: "button", hidden: true, disabled: false, title: null, onclick: click },
+          [0, [el("b", null, "x"), null]], false, undefined,
+        );
+        console.log(JSON.stringify({ node, listens: node.listeners.click === click }));
+        """,
+    )
+
+    assert result == {
+        "node": {
+            "tag": "button",
+            "attributes": {"type": "button", "hidden": ""},
+            "children": ["0", {"tag": "b", "attributes": {}, "children": ["x"]}],
+        },
+        "listens": True,
+    }
+
+
+def test_el_sets_only_web_link_targets():
+    """Links from data can only point to http(s) or relative targets."""
+    urls = [
+        "https://example.invalid/filing",
+        "/static/index.html",
+        "#/depot",
+        "javascript:alert(1)",
+        " Java\tScript:alert(1)",
+        "data:text/html,x",
+        "http://[",
+    ]
+
+    kept = _run(
+        "dom.js",
+        "el",
+        f"""
+        const urls = {json.dumps(urls)};
+        console.log(JSON.stringify(urls.map((url) => [
+          el("a", {{ href: url }}).attributes.href ?? null,
+          el("img", {{ src: url }}).attributes.src ?? null,
+        ])));
+        """,
+    )
+
+    assert kept == [[url, url] for url in urls[:3]] + [[None, None]] * 4
+
+
+def test_api_revalidates_with_etag_and_returns_cached_body_on_304():
+    """AC3: the second call sends ``If-None-Match`` and a ``304`` yields the cached body."""
+    result = _run(
+        "api.js",
+        "api",
+        """
+        const sent = [];
+        const answers = [
+          new Response('{"n": 1}', { headers: { ETag: '"v1"' } }),
+          new Response(null, { status: 304 }),
+        ];
+        globalThis.fetch = async (path, { headers }) => { sent.push([path, headers]); return answers.shift(); };
+        const bodies = [await api("/api/status"), await api("/api/status")];
+        console.log(JSON.stringify({ bodies, sent }));
+        """,
+    )
+
+    assert result == {
+        "bodies": [{"n": 1}, {"n": 1}],
+        "sent": [["/api/status", {}], ["/api/status", {"If-None-Match": '"v1"'}]],
+    }
+
+
+def test_api_cache_is_per_path_and_follows_the_latest_answer():
+    """A new ``ETag`` replaces the cached one, an answer without one drops it."""
+    result = _run(
+        "api.js",
+        "api",
+        """
+        const sent = [];
+        const answers = [["1", '"a"'], ["2", '"o"'], ["3", '"b"'], ["4", null], ["5", null]];
+        globalThis.fetch = async (path, { headers }) => {
+          sent.push(headers["If-None-Match"] ?? null);
+          const [body, etag] = answers.shift();
+          return new Response(body, { headers: etag ? { ETag: etag } : {} });
+        };
+        const bodies = [];
+        for (const path of ["/api/a", "/api/other", "/api/a", "/api/a", "/api/a"]) bodies.push(await api(path));
+        console.log(JSON.stringify({ bodies, sent }));
+        """,
+    )
+
+    assert result == {"bodies": [1, 2, 3, 4, 5], "sent": [None, None, '"a"', '"b"', None]}
+
+
+def test_api_reports_failures_in_german():
+    """Network, HTTP and body failures reject with a German text; a stray ``304`` is an error."""
+    messages = _run(
+        "api.js",
+        "api",
+        """
+        const answers = [
+          () => { throw new TypeError("offline"); },
+          () => new Response('{"detail": "Internal Server Error"}', { status: 500 }),
+          () => new Response(null, { status: 304 }),
+          () => new Response("not json"),
+        ];
+        globalThis.fetch = async () => answers.shift()();
+        const messages = [];
+        while (answers.length) {
+          messages.push(await api("/api/status").then(() => null, (error) => error.message));
+        }
+        console.log(JSON.stringify(messages));
+        """,
+    )
+
+    assert messages == [
+        "Der Server ist nicht erreichbar.",
+        "Der Server meldet einen Fehler (HTTP 500).",
+        "Der Server meldet einen Fehler (HTTP 304).",
+        "Die Antwort des Servers ist nicht lesbar.",
+    ]
+
+
+def test_cell_without_value_shows_reason_as_title_and_expandable_text():
+    """AC4: "n. v." carries its reason as ``title`` and as text that opens on tap."""
+    node = _run(
+        "cell.js",
+        "renderCell",
+        "console.log(JSON.stringify(renderCell("
+        "{ display: 'n. v.', value: null, tone: 'na', reason: 'Kurs fehlt' })));",
+    )
+
+    assert node == {
+        "tag": "details",
+        "attributes": {"class": "cell tone-na", "title": "Kurs fehlt"},
+        "children": [
+            {"tag": "summary", "attributes": {}, "children": ["n. v."]},
+            {"tag": "span", "attributes": {"class": "cell-reason"}, "children": ["Kurs fehlt"]},
+        ],
+    }
+
+
+def test_cell_shows_server_text_with_tone_class():
+    """A value cell shows the server's ``display`` unchanged and its tone as a CSS class."""
+    node = _run(
+        "cell.js",
+        "renderCell",
+        "console.log(JSON.stringify(renderCell({ display: '+1,23 %', value: 1.23, tone: 'up' })));",
+    )
+
+    assert node == {"tag": "span", "attributes": {"class": "cell tone-up"}, "children": ["+1,23 %"]}
+
+
+def test_js_tests_skip_without_node_or_bun(monkeypatch):
+    """Without a JS runtime the tests are skipped with a reason instead of failing."""
+    monkeypatch.setattr(js_runtime, "JS_RUNTIME", None)
+
+    with pytest.raises(pytest.skip.Exception, match="node or bun not found on PATH"):
+        run_js("")
