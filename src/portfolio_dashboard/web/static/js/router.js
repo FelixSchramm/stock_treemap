@@ -1,5 +1,5 @@
 /**
- * Hash routes `#/<tab>` and `#/<tab>/<sub-area>`; anything unknown opens Start.
+ * Hash routes `#/<tab>` and `#/<tab>/<sub-area>` with an optional query; anything unknown opens Start.
  *
  * `subs` lists the fixed sub-areas of an analysis tab (the same names as in Streamlit). `open` tabs take
  * any second part, which their view reads itself (`#/maerkte/<index>`, `#/handbuch/<anchor>`).
@@ -50,14 +50,15 @@ export const TABS = [
  * Read a location hash.
  *
  * @param {string} hash `location.hash`, for example `#/fundamental/innerer-wert`.
- * @returns {{tab: object, sub: ?string}} Entry of `TABS` and the second part, `null` without one.
+ * @returns {{tab: object, sub: ?string, query: string}} Tab, optional second part and query.
  */
 export function parseRoute(hash) {
-  const [, id, sub = null] = /^#\/([^/]+)(?:\/([^/]+))?$/.exec(hash) ?? [];
+  const [path, ...query] = hash.split("?");
+  const [, id, sub = null] = /^#\/([^/]+)(?:\/([^/]+))?$/.exec(path) ?? [];
   const tab = TABS.find((candidate) => candidate.id === id);
   // hasOwn: `#/technik/constructor` must not pass as a sub-area.
   if (!tab || (sub !== null && !tab.open && !Object.hasOwn(tab.subs ?? {}, sub))) {
-    return { tab: TABS[0], sub: null };
+    return { tab: TABS[0], sub: null, query: "" };
   }
-  return { tab, sub };
+  return { tab, sub, query: query.join("?") };
 }

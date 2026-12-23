@@ -59,7 +59,6 @@ h2 { font-size: 20px; }
   max-width: 720px; margin: 0 auto; outline: none;
   padding: var(--space-l) var(--space-m) calc(env(safe-area-inset-bottom) + var(--tabs) + var(--space-l));
 }
-.sub-area { margin-top: var(--space-m); font-size: 20px; font-weight: 700; }
 .placeholder { margin-top: var(--space-m); color: var(--neutral-ink-secondary); }
 
 /* Value cells: the sign is part of the text, colour only supports it. */
@@ -102,6 +101,17 @@ h2 { font-size: 20px; }
 .filters .search { grid-column: 1 / -1; }
 .filters .switch { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
 .switch input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--brand-forest); }
+
+/* Analysis controls and sub-area links shared by the three analysis tabs. */
+.analysis { margin-top: var(--space-m); }
+.analysis-wide { grid-column: 1 / -1; }
+.analysis-wide:empty { display: none; }
+.analysis-nav { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.analysis-nav a {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); text-decoration: none;
+}
+.analysis-nav a[aria-current="page"] { background: var(--brand-forest); color: var(--diverging-label); }
 
 /* Treemap (static/kit/treemap.js), drawn at the size of its container. */
 .treemap { height: 480px; overflow: hidden; border-radius: var(--radius-m); }
@@ -249,6 +259,7 @@ body:has(#sheet[open]) { overflow: hidden; }
   .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .segments { max-width: 480px; }
   .filters { grid-template-columns: repeat(2, minmax(0, 240px)) minmax(0, 1fr); }
+  .analysis .filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .filters .switch { grid-column: auto; align-self: end; }
   .list-controls { grid-template-columns: repeat(3, minmax(0, 240px)); }
   .list-controls .search { grid-column: auto; }

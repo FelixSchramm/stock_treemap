@@ -517,8 +517,7 @@ dem noch unveränderten Code. Der Befehl ergänzt nur fehlende Referenzfälle.
 
 Die Web-App ([ADR 0015](adr/0015-web-app.md), #229) liest dieselben gespeicherten Ergebnisse.
 `web/views/analysis.py` baut die View-Models; Variante, Zeitfenster und Vergleich wählen
-`stored_theme` und `stored_comparison` in `exploration/comparison.py` für beide Apps. Bisher
-gibt es nur die Endpunkte, die Ansichten folgen mit #230 bis #235:
+`stored_theme` und `stored_comparison` in `exploration/comparison.py` für beide Apps.
 
 - `GET /api/companies`: Schlüssel, Name und Gruppe (`depot`, `watchlist`, `standard`) je
   Unternehmen in der Reihenfolge der Streamlit-Auswahl. Bei mehreren Herkünften gilt die erste
@@ -528,6 +527,17 @@ gibt es nur die Endpunkte, die Ansichten folgen mit #230 bis #235:
   ohne Themen: `signals` (Signale) und `valuation` (Innerer Wert).
 - `GET /api/analysis/<Schlüssel>`: Kennzahlen und Themen eines Bereichs, bei Signale die
   Signalkarte.
+
+Technik, Fundamental und Sentiment teilen sich die Unternehmenswahl. Die Suche filtert
+die Firmen nach Name und Schlüssel in den Gruppen Depot, Watchlist und Standardauswahl.
+Zur Auswahl gehören bis zu drei verschiedene Vergleichsunternehmen sowie Währung,
+Renditebasis und Zeitraum. Tab- und Unterbereichslinks tragen diese Auswahl im
+URL-Fragment, zum Beispiel `#/technik/signale?c=MSFT&cur=USD`. Die übrigen Parameter
+heißen `compare`, `total` und `months`. Beim Wechsel auf einen bereits besuchten Tab öffnet
+sich während derselben Sitzung der dort zuletzt gewählte Unterbereich.
+
+**Technik → Signale** zeigt die gespeicherten Werte, Details und Verweise auf die
+Handbuchabschnitte. Ein fehlender Wert zeigt seinen Grund beim Antippen.
 
 | Parameter | Werte | Vorgabe |
 |---|---|---|
