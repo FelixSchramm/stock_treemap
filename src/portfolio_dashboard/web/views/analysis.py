@@ -177,7 +177,7 @@ def _signals(card: SignalCardData | None) -> dict[str, object]:
     :param card: Stored signal card, ``None`` if the snapshot has none.
     :return: Fields in display order, German reason without fields and the note below the card.
     """
-    if card is None:
+    if card is None or not (card.fields or card.reason):
         card = SignalCardData((), "n. v. – Technische Signale fehlen im Snapshot.")
     return {
         "fields": [] if card.reason is not None else [_signal(field) for field in card.fields],

@@ -216,6 +216,8 @@ def test_peers_are_loaded_only_for_comparison_themes():
         ({"tab": "sentiment", "sub": "signale"}, "Unbekannter Bereich"),
         ({"currency": "CHF"}, "Währungen EUR, USD"),
         ({"months": 7}, "Zeiträume 6, 12, 36, 60 Monate"),
+        ({"months": "jahr"}, "Zeiträume 6, 12, 36, 60 Monate"),
+        ({"total": "ja"}, "Gesamtrendite"),
     ],
 )
 def test_unknown_controls_are_rejected_with_a_german_message(demo, params, message):
@@ -329,6 +331,7 @@ def test_missing_header_and_card_name_their_reason():
     }
     assert _key_figures(KeyFiguresData((), "n. v. – Grund"))["reason"] == "n. v. – Grund"
     assert _signals(None)["reason"] == "n. v. – Technische Signale fehlen im Snapshot."
+    assert _signals(SignalCardData(())) == _signals(None)
     warned = _signals(SignalCardData((), "n. v. – Grund"))
     assert (warned["fields"], warned["reason"]) == ([], "n. v. – Grund")
 

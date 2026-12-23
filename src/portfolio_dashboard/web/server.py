@@ -63,9 +63,12 @@ UNKNOWN_COURSE_PERIOD_MESSAGE = (
 )
 UNKNOWN_INDEX_MESSAGE = "Für diesen Index sind keine Mitglieder hinterlegt."
 UNKNOWN_AREA_MESSAGE = "Unbekannter Bereich. Die Bereiche nennt /api/analysis/navigation."
+ANALYSIS_MONTHS = tuple(map(str, COMPARISON_WINDOWS))
+ANALYSIS_RETURN_BASES = {"true": True, "false": False}
 UNKNOWN_CONTROLS_MESSAGE = (
     f"Unbekannte Auswahl. Erlaubt sind die Währungen {', '.join(CURRENCIES)} "
-    f"und die Zeiträume {', '.join(map(str, COMPARISON_WINDOWS))} Monate."
+    f"und die Zeiträume {', '.join(ANALYSIS_MONTHS)} Monate. "
+    "Für die Renditebasis gilt total=true für Gesamtrendite und total=false für Kursrendite."
 )
 TOO_MANY_COMPARISONS_MESSAGE = "Es sind höchstens drei Vergleichsfirmen möglich."
 
@@ -306,14 +309,14 @@ def create_app(
         tab: str = next(iter(AREAS)),
         sub: str | None = None,
         currency: str = CURRENCIES[0],
-        total: bool = True,
-        months: int = 12,
+        total: str = "true",
+        months: str = "12",
         compare: str = "",
     ) -> dict[str, object]:
         """Return one sub-area of a company; without ``sub`` it is the first one of the tab."""
         if tab not in AREAS or (sub is not None and sub not in AREAS[tab]):
             raise HTTPException(status_code=422, detail=UNKNOWN_AREA_MESSAGE)
-        if currency not in CURRENCIES or months not in COMPARISON_WINDOWS:
+        if currency not in CURRENCIES or months not in ANALYSIS_MONTHS or total not in ANALYSIS_RETURN_BASES:
             raise HTTPException(status_code=422, detail=UNKNOWN_CONTROLS_MESSAGE)
         compared = [peer for peer in compare.split(",") if peer]
         if len(compared) > MAX_COMPARISONS:
@@ -353,7 +356,7 @@ def create_app(
                     peers.append((symbol, name, stored))
         return analysis_view(
             registry[key], results, figures, signals, peers, tab, sub,
-            currency=currency, total=total, months=months, demo=source.name == "demo",
+            currency=currency, total=ANALYSIS_RETURN_BASES[total], months=int(months), demo=source.name == "demo",
         )
 
     # Registered before the mount, which would otherwise look for a file of that name.
