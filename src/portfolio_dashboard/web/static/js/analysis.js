@@ -1,5 +1,6 @@
 /**
- * Shared company picker and sub-area navigation, plus the stored signals and themes.
+ * Shared company picker and sub-area navigation, plus the stored signals and themes. "Innerer Wert"
+ * keeps the navigation only and draws its own view.
  */
 import {
   analysisHash, analysisPath, CURRENCIES, MAX_COMPARISONS, RETURN_BASES, WINDOWS,
@@ -9,6 +10,7 @@ import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
 import { handbookLinks } from "./positions.js";
 import { renderTheme } from "./theme.js";
+import { valuationView } from "./valuation.js";
 import { filterSelect, note, searchField } from "./view.js";
 
 /** Render the fields in snapshot order, including their details and handbook links. */
@@ -124,7 +126,6 @@ export function analysisView(tab, sub, choice, updateRoute) {
     const { subs } = navigation.tabs.find(({ key }) => key === tab);
     const area = subs.find(({ key }) => key === sub) ?? subs[0];
     const signals = area.special === "signals";
-    const themed = !area.special; // "Innerer Wert" follows later
     const nav = el("nav", { class: "analysis-nav", "aria-label": "Unterbereiche" });
     const content = el("div");
     let latest = 0;
@@ -160,7 +161,15 @@ export function analysisView(tab, sub, choice, updateRoute) {
     function change() {
       if (!updateRoute(area.key, choice)) return;
       linkAreas();
-      if (signals || themed) showAnalysis();
+      showAnalysis();
+    }
+
+    // Its overview covers all stocks, so it has no company picker and no analysis controls.
+    if (area.special === "valuation") {
+      if (!updateRoute(area.key, choice)) return;
+      linkAreas();
+      view.replaceChildren(nav, valuationView());
+      return;
     }
 
     if (!catalog.available) {
@@ -173,8 +182,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
     if (!updateRoute(area.key, choice)) return;
     linkAreas();
     view.replaceChildren(analysisControls(catalog, choice, change), nav, content);
-    if (signals || themed) showAnalysis();
-    else content.replaceChildren(note("Diese Ansicht folgt in einem späteren Schritt."));
+    showAnalysis();
   }
 
   load().catch((error) => view.replaceChildren(note(error.message)));

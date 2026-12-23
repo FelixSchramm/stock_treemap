@@ -1,5 +1,5 @@
 /**
- * Parts the Depot, Watchlist and Märkte views share: Zeitraum, KPI tiles, filter fields, treemap area, line
+ * Parts the Depot, Watchlist, Märkte and Innerer-Wert views share: Zeitraum, KPI tiles, filter fields, treemap area, line
  * chart area and data status.
  */
 import { render as renderLines } from "../kit/line.js";
@@ -190,16 +190,18 @@ export function lineArea(chart, height = LINE_HEIGHT, draw = renderLines) {
 }
 
 /**
- * Build the collapsed list of data status notes.
+ * Build a collapsed list of notes, such as the data status.
  *
- * @param {{label: string, notes: string[], empty_note: string}} status `data_status` of the view model.
+ * @param {{label: string, notes: string[], empty_note: string, caption: (string|undefined)}} status
+ *   For example `data_status` of the view model; `caption` explains the list.
  * @returns {Element} Collapsed section.
  */
-export function dataStatus({ label, notes, empty_note: emptyNote }) {
+export function dataStatus({ label, notes, empty_note: emptyNote, caption }) {
   return el(
     "details",
     { class: "data-status" },
     el("summary", null, `${label} (${notes.length})`),
+    caption && note(caption),
     notes.length
       ? el("ul", { class: "facts" }, notes.map((entry) => el("li", null, entry)))
       : note(emptyNote),

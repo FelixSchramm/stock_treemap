@@ -32,6 +32,18 @@ from portfolio_dashboard.snapshot_source import (
     SnapshotError,
     SnapshotSource,
 )
+from portfolio_dashboard.valuation_overview import (
+    MISSING_OVERVIEW_MESSAGE,
+    SCOPE_ALL,
+    SCOPE_OPTIONS,
+    SHOW_ALL,
+    SHOW_OPTIONS,
+    SORT_ASC,
+    SORT_BY_NAME,
+    SORT_DESC,
+    SORT_FIELDS,
+    SORT_ORDER_OPTIONS,
+)
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
 from portfolio_dashboard.web.views.analysis import (
     AREAS,
@@ -52,6 +64,7 @@ from portfolio_dashboard.web.views.depot import (
 )
 from portfolio_dashboard.web.views.markets import index_view, markets_view
 from portfolio_dashboard.web.views.start import start_view
+from portfolio_dashboard.web.views.valuation import valuation_view
 from portfolio_dashboard.web.views.watchlist import PERIODS as COURSE_PERIODS
 from portfolio_dashboard.web.views.watchlist import watchlist_view
 
@@ -71,6 +84,7 @@ UNKNOWN_CONTROLS_MESSAGE = (
     "Für die Renditebasis gilt total=true für Gesamtrendite und total=false für Kursrendite."
 )
 TOO_MANY_COMPARISONS_MESSAGE = "Es sind höchstens drei Vergleichsfirmen möglich."
+UNKNOWN_FILTER_MESSAGE = "Unbekannter Filter oder unbekannte Sortierung. Die Werte nennt /api/valuation."
 
 
 class _RevalidatedStaticFiles(StaticFiles):
@@ -285,6 +299,37 @@ def create_app(
                 return unavailable(banner.message)
             bundle = coordinator.markets_bundle()
         return index_view(bundle, name, period)
+
+    @app.get("/api/valuation")
+    def valuation(
+        scope: str = SCOPE_ALL,
+        q: str = "",
+        show: str = SHOW_ALL,
+        sort: str = SORT_BY_NAME,
+        order: str = SORT_ASC,
+    ) -> dict[str, object]:
+        """Return the stored valuation overview, filtered and sorted like the Streamlit view."""
+        if (
+            scope not in SCOPE_OPTIONS or show not in SHOW_OPTIONS
+            or sort not in SORT_FIELDS or order not in SORT_ORDER_OPTIONS
+        ):
+            raise HTTPException(status_code=422, detail=UNKNOWN_FILTER_MESSAGE)
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            try:
+                overview = coordinator.valuation_overview()
+            except SnapshotError as exc:
+                return unavailable(str(exc))
+            valuation_at = coordinator.valuation_at
+        if overview is None:
+            return unavailable(MISSING_OVERVIEW_MESSAGE)
+        return valuation_view(
+            overview, valuation_at=valuation_at, demo=source.name == "demo",
+            scope=scope, query=q, show=show, sort_by=sort, descending=order == SORT_DESC,
+        )
 
     @app.get("/api/companies")
     def companies() -> dict[str, object]:

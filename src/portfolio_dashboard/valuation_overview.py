@@ -17,7 +17,7 @@ buy/sell signal and no default financial assumption.
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, DecimalException
 from enum import Enum
@@ -1703,3 +1703,135 @@ def build_valuation_trend_matrix(rows: Sequence[OverviewRow]) -> ValuationTrendM
         for trend_band in MATRIX_COLUMN_ORDER
     )
     return ValuationTrendMatrix(cells=cells, unassigned=tuple(unassigned))
+
+
+# --- texts and selections shared by the Streamlit view and the web app (#236) -------
+
+SORT_ASC = "Aufsteigend"
+SORT_DESC = "Absteigend"
+SORT_ORDER_OPTIONS = (SORT_ASC, SORT_DESC)
+
+EXPLAIN_TEXT = (
+    "Modellschätzung aus einem FCFF-DCF mit eigenen Annahmen, kein Kauf- oder "
+    "Verkaufssignal und kein Konfidenzintervall. Der Modellwert gilt zum Stichtag der "
+    "Annahmen und wird nicht auf heute fortgeschrieben; Annahmen-Stichtag und überschrittene "
+    "Altersgrenzen der Daten stehen in Status und Datenstand. n. v. = nicht verfügbar; "
+    "fehlende Werte erscheinen nie als 0."
+)
+MEASURES_TEXT = (
+    "Zwei Bezugsgrößen, nicht verwechseln: „Kurs-Abschlag zum Basiswert“ = (1 − Kurs ÷ "
+    "Basiswert) und bezieht sich auf den Basiswert; „Basiswert über Kurs“ = (Basiswert ÷ "
+    "Kurs − 1) und bezieht sich auf den Kurs. Beispiel: Kurs 80, Basiswert 100 ergibt 20 % "
+    "Abschlag und 25 % über Kurs; liegt der Kurs über dem Basiswert, sind beide negativ. "
+    "Der Zielpreis ist Basiswert × (1 − persönlicher Sicherheitsabschlag)."
+)
+COVERAGE_CAPTION = (
+    "Abdeckung = Aktien mit mindestens einem Szenariowert ÷ im Filter betrachtete "
+    "Aktien (Zuordnung fehlt, Annahmen fehlen oder Modell nicht unterstützt zählen "
+    "im Nenner; ETFs und Derivate sind ausgeschlossen)."
+)
+MATRIX_TITLE = "DCF-Sicherheitsabschlag und SMA200-Status"
+MATRIX_CAPTION = (
+    "Zeilen: persönlicher Sicherheitsabschlag im DCF-Basisszenario "
+    "(erreicht bei Kurs ≤ Zielpreis bzw. Kurs-Abschlag ≥ Vorgabe) · "
+    "Spalten: letzter abgeschlossener Schlusskurs gegenüber SMA200 "
+    "(„über SMA200“ vs. „auf/unter SMA200“)."
+)
+MATRIX_EMPTY_NOTE = "Keine betrachteten Aktien für die aktuelle Filterauswahl."
+MATRIX_CELL_EMPTY_NOTE = "Keine zugeordneten Titel."
+ALL_ASSIGNED_NOTE = "Alle betrachteten Aktien konnten einem Feld zugeordnet werden."
+MISSING_OVERVIEW_MESSAGE = "Bewertungsdaten fehlen im Snapshot."
+DEMO_VIEW_NOTE = "Nur synthetische Beispieldaten."
+MISSING_STAMP_TEXT = "n. v. – Zeitstempel fehlt im Snapshot."
+NO_ROWS_NOTE = "Weder im Depot noch auf der Watchlist gibt es Einträge."
+NO_VISIBLE_NOTE = "Keine Aktien für die aktuelle Filterauswahl."
+NO_EXCLUDED_NOTE = "Im aktuellen Filter gibt es keine ausgeschlossenen Einträge."
+ALL_VALUED_NOTE = "Alle betrachteten Aktien sind mit allen drei Szenarien bewertet."
+
+
+def filter_matrix(matrix: ValuationTrendMatrix, rows: Sequence[OverviewRow]) -> ValuationTrendMatrix:
+    """Select and order already classified entries using the visible row indices.
+
+    :param matrix: Stored matrix of all rows.
+    :param rows: Visible considered rows in table order.
+    :return: Matrix of the visible entries in the same order.
+    """
+    order = {row.index: i for i, row in enumerate(rows)}
+
+    def visible(entries):
+        """Return the visible matrix entries in the chosen table order."""
+        return tuple(sorted(
+            (entry for entry in entries if entry.row.index in order),
+            key=lambda entry: order[entry.row.index],
+        ))
+
+    return ValuationTrendMatrix(
+        tuple(replace(cell, entries=visible(cell.entries)) for cell in matrix.cells),
+        visible(matrix.unassigned),
+    )
+
+
+def excluded_kinds_caption(figures: Coverage) -> str | None:
+    """Count the product kinds outside the coverage, or ``None`` without any."""
+    if not figures.excluded:
+        return None
+    kinds = ", ".join(f"{kind}: {count}" for kind, count in figures.excluded_by_kind)
+    return f"Ausgeschlossene Produktarten (nicht gezählt): {kinds}."
+
+
+def matrix_entry_texts(item: MatrixEntry) -> tuple[str, str, str, str]:
+    """Texts of one security in a matrix field.
+
+    :param item: Entry of a matrix cell.
+    :return: Name with ticker, listing suffix (may be empty), price comparison and data stand.
+    """
+    operator = "≤" if item.margin_status is MarginStatus.REACHED else ">"
+    eur_hint = " (über EUR)" if item.compared_via_eur else ""
+    ticker = f" ({item.row.ticker})" if item.row.ticker else ""
+    return (
+        f"{item.row.name}{ticker}",
+        f" · Listing: {item.listing_label}" if item.listing_label else "",
+        f"Kurs {item.compared_price_label} {operator} Zielpreis {item.compared_target_label}{eur_hint} "
+        f"(Abschlag {item.discount_label} / Vorgabe {item.margin_label}) · {item.sma200_label}",
+        f"{item.price_stand_label} · {item.valuation_stand_label}",
+    )
+
+
+def matrix_summary(matrix: ValuationTrendMatrix) -> str:
+    """Count the assigned and unassigned securities of a matrix."""
+    return (
+        f"Zugeordnet: {matrix.assigned_count} von {matrix.considered_count} "
+        f"betrachteten Aktien · Nicht zugeordnet: {len(matrix.unassigned)}."
+    )
+
+
+def unassigned_texts(item: UnassignedMatrixEntry) -> tuple[str, str]:
+    """Return the name of an unassigned security and the listing and reasons after it."""
+    listing = f" ({item.row.listing_label})" if item.row.listing_label else ""
+    return item.row.name, f"{listing}: {'; '.join(item.reasons)}"
+
+
+def table_caption(count: int, *, filtered: bool) -> str:
+    """Describe the rows of the overview table.
+
+    :param count: Number of visible considered stocks.
+    :param filtered: Whether a filter hides any row.
+    :return: Caption above the table.
+    """
+    shown = f"{count} Aktien sichtbar" if filtered else f"Alle {count} Aktien"
+    return f"{shown} · Modellwerte je Aktie in Berichtswährung · Kurs in Handelswährung."
+
+
+def excluded_text(row: OverviewRow) -> str:
+    """Name one entry outside the valuation with its product kind and membership."""
+    return f"{row.name} ({row.product}, {row.membership})"
+
+
+def open_rows(rows: Sequence[OverviewRow]) -> tuple[OverviewRow, ...]:
+    """Return the considered rows without all three model values."""
+    return tuple(r for r in rows if r.considered and r.status is not Status.VALUED)
+
+
+def status_note(row: OverviewRow) -> str:
+    """Status and reasons of a row in ``open_rows``."""
+    return f"{row.status_text} – {'; '.join(row.reasons) or row.status.value}"
