@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 232
-current_pr: null
+current_pr: 320
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -14,11 +14,11 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## In progress
 
-- No active PR.
+- #232 – PR #320 (`issue-232-candle-hbar-themes`) is open for review. Ruff and all 3,594 tests pass on `516c329`.
 
 ## Next step
 
-- `WORKER` starts #232 using the shared theme renderer and SVG kit.
+- `REVIEWER` reviews PR #320. For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
 
