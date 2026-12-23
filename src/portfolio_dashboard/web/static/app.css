@@ -147,6 +147,7 @@ h2 { font-size: 20px; }
 .line-chart .axis { stroke: var(--neutral-axis); }
 .line-chart .series { fill: none; stroke-linejoin: round; }
 .line-chart .crosshair { stroke: var(--neutral-ink-secondary); }
+.line-chart .profile[data-selected] { stroke: var(--neutral-ink); stroke-width: 2px; }
 .chart-readout { min-height: 20px; font-size: 13px; }
 
 /* Position list: the columns of the Streamlit table, scrolled sideways; the name stays in view. */

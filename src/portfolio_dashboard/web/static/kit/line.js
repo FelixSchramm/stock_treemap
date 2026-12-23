@@ -1,6 +1,7 @@
 /**
  * Cartesian charts of the SVG kit: lines, points, bars and stacks with shared axes,
- * overlays and a readout for tap, hover and the arrow keys.
+ * overlays and a readout for tap, hover and the arrow keys. Candles (`candle.js`) and
+ * the volume profile (`hbar.js`) are drawn inside the same frame.
  *
  * The input has the shape of a stored panel (`exploration/theme_data.py`): `series` with x values and
  * numbers (`null` is a gap), `overlays` of the kinds `hline`, `zone`, `band` and `marker`, and
@@ -8,12 +9,15 @@
  * `tokens.css`, so they follow the theme. Overlays other than a band sit on the y axis of the first pane.
  */
 import { el, svg } from "../js/dom.js";
+import { candles, OHLC_NAMES, ohlcSeries } from "./candle.js";
+import { profileBars, profileLevels } from "./hbar.js";
 
 // Label size in px; CHAR is the width of a digit in a wide sans-serif (DejaVu Sans).
 const CHAR = 0.62 * 11;
 const TOP = 8;
 const BOTTOM = 18; // date labels
-const GAP = 12; // between two panes
+const GAP = 12; // between two panes, and between the price series and a volume profile
+const PRICE_SHARE = 0.62; // width of the price series beside a volume profile, as in Streamlit
 const PANE_HEIGHTS = [0.75, 0.25];
 const DAY = 86400000;
 const MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
@@ -143,6 +147,13 @@ function horizontalTicks(times, type, count, label) {
   });
 }
 
+/** Index of the position nearest to a pointer coordinate. */
+function nearest(positions, target) {
+  return positions.reduce(
+    (best, position, i) => (Math.abs(position - target) < Math.abs(positions[best] - target) ? i : best), 0,
+  );
+}
+
 /** Compute both ends of each bar; stacks accumulate positive and negative values separately. */
 function barSpans(lines, stacked) {
   const totals = new Map();
@@ -164,16 +175,18 @@ function barSpans(lines, stacked) {
  *
  * @param {object} chart A stored panel plus its accessible `label`; older callers may pass just
  *   `series` with dates and optional `overlays` and `pane_heights`. A series' `text` supplies
- *   the server's text per point for the readout.
+ *   the server's text per point for the readout. An `hbar` panel also needs `hbar`, `columns` and
+ *   `rows`, and may carry the server's readout text per price level in `profile`.
  * @param {number} width Width in px.
  * @param {number} height Height of the drawing in px.
  * @returns {Element[]} Readout line and `<svg>`, or one note without any point.
- * @throws {Error} For a band whose series are missing or not on one axis, or an unknown overlay.
+ * @throws {Error} For a band whose series are missing or not on one axis, an unknown overlay, a candle
+ *   panel without its four price series or an unreadable volume profile.
  */
 export function render({
   series, overlays = [], pane_heights: paneHeights, label, kind = "line", x_type: xType = "date",
   y_range: yRange, unit = "", y_title: yTitle, y2_title: secondUnit, hover_unit: hoverUnit, precision = 2,
-  x_title: xTitle, xValues = [], hover,
+  x_title: xTitle, xValues = [], hover, hbar, columns, rows, profile = [],
 }, width, height) {
   const markerData = overlays.filter((one) => one.kind === "marker");
   const xAxis = horizontalAxis(series, markerData, xType);
@@ -189,6 +202,8 @@ export function render({
     values: hover?.[position],
   }));
   barSpans(lines, kind === "stack");
+  const ohlc = kind === "candle" ? ohlcSeries(lines) : null;
+  const levels = kind === "hbar" ? profileLevels(hbar, columns, rows) : [];
   const markers = markerData.map((one) => ({ ...one, time: xAxis.position(one.x) }));
   const times = [...new Set([...lines.flatMap((one) => one.times), ...markers.map((one) => one.time)])]
     .sort((a, b) => a - b);
@@ -217,6 +232,7 @@ export function render({
       .flatMap((one) => one.bars ? one.bars.flatMap((bar) => bar ? [bar.base, bar.end] : []) : one.y);
     if (pane === 0 && axis === "y") {
       values.push(...overlays.flatMap((one) => [one.value, one.low, one.high, one.y]));
+      values.push(...levels.flatMap((level) => [level.low, level.high]));
     }
     const numbers = values.filter((value) => typeof value === "number");
     if (!numbers.length) return [axis, null];
@@ -239,11 +255,14 @@ export function render({
     return lengths.length ? Math.max(...lengths) * CHAR + 6 : 2;
   };
   const [left, right] = [margin("y"), width - margin("y2")];
+  // End of the time axis; a volume profile takes the rest of the plot.
+  const end = levels.length ? left + (right - left) * PRICE_SHARE : right;
   const barSeries = lines.filter((one) => one.bars);
-  const barTimes = [...new Set(barSeries.flatMap((one) => one.times))].sort((a, b) => a - b);
+  // Candle bodies are as wide as the bars of their volume pane.
+  const barTimes = [...new Set([...barSeries, ...(ohlc ?? [])].flatMap((one) => one.times))].sort((a, b) => a - b);
   const spacing = Math.min(last - first, ...barTimes.slice(1).map((time, i) => time - barTimes[i]));
-  const groupWidth = barTimes.length ? Math.min(48, (right - left) * 0.8 * (spacing / (last - first) || 1)) : 0;
-  const x = linearScale(first, last, left + groupWidth / 2, right - groupWidth / 2);
+  const groupWidth = barTimes.length ? Math.min(48, (end - left) * 0.8 * (spacing / (last - first) || 1)) : 0;
+  const x = linearScale(first, last, left + groupWidth / 2, end - groupWidth / 2);
   const bottom = boxes.at(-1).bottom;
 
   const across = (name, y, more) => svg("line", { class: name, x1: left, x2: right, y1: y, y2: y, ...more });
@@ -260,7 +279,7 @@ export function render({
       tick.label,
     )),
   ]);
-  const xTicks = horizontalTicks(times, xType, Math.max(2, Math.floor((right - left) / 80)), xAxis.label)
+  const xTicks = horizontalTicks(times, xType, Math.max(2, Math.floor((end - left) / 80)), xAxis.label)
     .map(({ time, label: text }) => {
       const anchor = time === first && first !== last ? "start" : time === last && first !== last ? "end" : "middle";
       return svg("text", { x: x(time), y: bottom + 13, "text-anchor": anchor }, text);
@@ -291,7 +310,7 @@ export function render({
           class: "zone",
           x: left,
           y: y(overlay.high),
-          width: right - left,
+          width: end - left,
           height: y(overlay.low) - y(overlay.high),
           style: `fill: ${color(overlay.color ?? "neutral")}; fill-opacity: ${overlay.opacity ?? 0.1}`,
           stroke: overlay.line_width ? color(overlay.color ?? "neutral") : null,
@@ -323,6 +342,7 @@ export function render({
   }
 
   const drawn = lines.map((one) => {
+    if (ohlc?.includes(one)) return null; // drawn as candles
     const at = axes[one.pane][one.axis]?.at;
     const point = (i) => [x(one.times[i]), at(one.y[i])];
     const dot = (i) => {
@@ -366,6 +386,12 @@ export function render({
     svg("title", null, one.text ?? one.label ?? ""),
   ));
 
+  const volume = levels.length ? profileBars(levels, {
+    at: axes[0].y.at, left: end + GAP, right, bottom, unit, paint: color,
+  }) : null;
+  const centres = levels.map(({ low, high }) => axes[0].y.at((low + high) / 2));
+  let level = -1; // selected price level of a volume profile
+
   const crosshair = svg("line", { class: "crosshair", y1: TOP, y2: bottom, visibility: "hidden" });
   const readout = el("p", { class: "chart-readout", "aria-live": "polite" });
   let selected = times.length - 1;
@@ -374,12 +400,13 @@ export function render({
   function read(index) {
     const time = times[index];
     const xLabel = xLabels.get(time) ?? xAxis.label(time);
-    const parts = [xTitle ? `${xTitle} ${xLabel}` : xLabel];
+    // The x title of a volume profile belongs to its bars, not to the dates.
+    const parts = [xTitle && !levels.length ? `${xTitle} ${xLabel}` : xLabel];
     for (const [one, i] of pointsByTime.get(time)) {
       const suffix = one.pane || one.axis === "y2" ? secondUnit : hoverUnit ?? yTitle ?? unit;
       const value = one.values?.[i]?.display ?? one.text?.[i]
         ?? (formatNumber(one.y[i], precision) + (suffix ? ` ${suffix}` : ""));
-      parts.push([one.name, value, one.values && one.text?.[i]].filter(Boolean).join(" "));
+      parts.push([OHLC_NAMES[one.kind] ?? one.name, value, one.values && one.text?.[i]].filter(Boolean).join(" "));
     }
     parts.push(...markers.filter((one) => one.time === time).map((one) => one.text ?? one.label).filter(Boolean));
     readout.replaceChildren(parts.join(" · "));
@@ -391,21 +418,35 @@ export function render({
     crosshair.setAttribute("x1", x(times[selected]));
     crosshair.setAttribute("x2", x(times[selected]));
     crosshair.setAttribute("visibility", "visible");
+    volume?.bars.forEach((bar) => bar.removeAttribute("data-selected"));
     read(selected);
   }
 
-  /** Select the time nearest to the finger or pointer. */
-  function onpointer(event) {
-    const at = event.clientX - event.currentTarget.getBoundingClientRect().left;
-    select(times.reduce((best, time, i) => (Math.abs(x(time) - at) < Math.abs(x(times[best]) - at) ? i : best), 0));
+  /** Mark one price level of the volume profile and say its range and volume. */
+  function selectLevel(index) {
+    level = Math.min(Math.max(index, 0), levels.length - 1);
+    volume.bars.forEach((bar) => bar.removeAttribute("data-selected"));
+    volume.bars[level].setAttribute("data-selected", "");
+    crosshair.setAttribute("visibility", "hidden");
+    readout.replaceChildren(profile[level] ?? "");
   }
 
-  /** Step through the times with the arrow keys. */
+  /** Select the time, or the price level, nearest to the finger or pointer. */
+  function onpointer(event) {
+    const box = event.currentTarget.getBoundingClientRect();
+    const across = event.clientX - box.left;
+    if (volume && across > end) selectLevel(nearest(centres, event.clientY - box.top));
+    else select(nearest(times.map((time) => x(time)), across));
+  }
+
+  /** Step through the times with the left and right arrows, through price levels with up and down. */
   function onkeydown(event) {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-    if (!step) return;
+    const rise = volume && { ArrowDown: -1, ArrowUp: 1 }[event.key];
+    if (!step && !rise) return;
     event.preventDefault();
-    select(selected + step);
+    if (step) select(selected + step);
+    else selectLevel(level + rise);
   }
 
   read(selected);
@@ -421,7 +462,9 @@ export function render({
       svg("line", { class: "axis", x1: left, x2: right, y1: bottom, y2: bottom }),
       xTicks,
       behind,
+      volume && [volume.bars, volume.ticks],
       rules,
+      ohlc && candles(ohlc, x, axes[0].y?.at, groupWidth),
       drawn,
       marks,
       crosshair,

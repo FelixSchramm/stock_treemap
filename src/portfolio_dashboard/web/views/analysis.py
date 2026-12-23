@@ -216,9 +216,32 @@ def _theme_cell(value, kind: str, *, places: int | None = None, suffix: str = ""
     return {**_cell(display, reason=MISSING_PANEL_VALUE), "value": value}
 
 
+def _profile_texts(panel: dict) -> list[str]:
+    """Describe each price level of a volume profile for the readout.
+
+    :param panel: Stored ``hbar`` panel.
+    :return: One German text per row of the panel, in stored order.
+    :raises ValueError: Without the columns of the levels.
+    """
+    bars = panel["hbar"]
+    lower, upper, volume = (
+        panel["columns"].index(bars[role]) for role in ("lower_column", "upper_column", "value_column")
+    )
+
+    def shown(value: object, places: int) -> str:
+        """Format one number of a level."""
+        return _theme_cell(value, "number", places=places)["display"]
+
+    return [
+        f"Stufe {label} · {shown(row[lower], panel['precision'])}–{shown(row[upper], panel['precision'])} "
+        f"{panel['y_title'] or ''} · {shown(row[volume], 0)} {panel['unit']}"
+        for label, row in zip(panel["labels"], panel["rows"], strict=True)
+    ]
+
+
 def _panel_view(panel: dict) -> dict | None:
     """Build readouts and details for a panel drawn by the web renderer."""
-    if panel["kind"] not in ("line", "bar", "stack", "scatter", "table"):
+    if panel["kind"] not in ("line", "bar", "stack", "scatter", "candle", "hbar", "table"):
         return None
     series = panel["series"]
     x_type = panel["x_type"]
@@ -249,7 +272,7 @@ def _panel_view(panel: dict) -> dict | None:
         suffix = panel["unit"] if panel["y_title"] is None else panel["y_title"]
     x_values = dict.fromkeys(x for item in series for x in item["x"])
     x_values.update(dict.fromkeys(item["x"] for item in panel["overlays"] if item["kind"] == "marker"))
-    return {
+    view = {
         "x_values": [_theme_cell(x, x_type) for x in x_values],
         "hover": [
             [_theme_cell(y, "number", places=panel["precision"], suffix=(
@@ -262,6 +285,9 @@ def _panel_view(panel: dict) -> dict | None:
             "rows": [[_theme_cell(value, kind) for value, kind in zip(row, types, strict=True)] for row in rows],
         },
     }
+    if panel["kind"] == "hbar":
+        view["profile"] = _profile_texts(panel)
+    return view
 
 
 def _theme_view(theme: ThemeData) -> dict:
