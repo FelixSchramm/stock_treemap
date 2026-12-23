@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 233
-current_pr: null
+current_pr: 321
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -14,11 +14,11 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## In progress
 
-- Nothing.
+- #233 – PR #321 (`issue-233-heatmap-waterfall`) waits for review: heatmap and waterfall kinds, Technik › Rendite & Risiko with comparison companies, and theme table floats at most four decimals (separate commit).
 
 ## Next step
 
-- `WORKER` implements #233: heatmap and waterfall kinds, then Technik › Rendite & Risiko with comparison companies. That sub-area is still a placeholder: add it to `TECHNIK_THEMES` in `web/static/js/analysis.js` and the new kinds to `CHART_KINDS` in `theme.js` and `_panel_view` in `web/views/analysis.py`.
+- `REVIEWER` reviews PR #321 against #233. The waterfall and the numeric heatmap are only reachable through the kit until #234.
 - For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
