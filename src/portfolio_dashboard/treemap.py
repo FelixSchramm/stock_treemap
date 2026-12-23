@@ -114,6 +114,9 @@ SORT_FIELDS = (
     *TECHNICAL_FIELDS,
     MOMENTUM_12_1_COLUMN,
 )
+# Filter and sort choices of the Depot, offered by Streamlit and the web app alike.
+TYPE_FILTER_OPTIONS = (ALL_FILTER, "Aktie", "ETF", "Derivat")
+TABLE_SORT_FIELDS = tuple(field for field in SORT_FIELDS if field != SORT_BY_PERFORMANCE)
 
 _TYPE_LABELS = {
     InstrumentType.STOCK: "Aktie",
@@ -440,6 +443,21 @@ _TECH_REASON_LABELS = {
 def _tech_missing(reason: str | None) -> str:
     label = _TECH_REASON_LABELS.get(reason or "", reason or "unbekannt")
     return f"{NOT_AVAILABLE} ({label})"
+
+
+def technical_reason_label(reason: str | None) -> str:
+    """Name the cause of a missing technical value in German, never as a raw code.
+
+    :param reason: Reason code of a technical result, or ``None``.
+    :return: Fixed German label.
+    """
+    code = reason or ""
+    return (
+        _TECH_REASON_LABELS.get(code)
+        or _MARKET_FAILURE_LABELS.get(code)
+        or _PERIOD_REASON_LABELS.get(code)
+        or "Grund nicht verfügbar"
+    )
 
 
 def format_sma200(result: Sma200Result, *, named: bool = False) -> str:
@@ -864,7 +882,7 @@ def _group_currencies(group: ValuationGroup) -> str:
     return ", ".join(sorted(currencies)) or NOT_AVAILABLE
 
 
-def _group_categories(group: ValuationGroup) -> tuple[str, ...]:
+def group_categories(group: ValuationGroup) -> tuple[str, ...]:
     """Return sorted unique non-empty categories across active members of a group.
 
     :param group: Valuation group to inspect.
@@ -1387,7 +1405,7 @@ def available_categories(valuation: PortfolioValuation) -> tuple[str, ...]:
         active = _active_members(group)
         if not active:
             continue
-        group_cats = _group_categories(group)
+        group_cats = group_categories(group)
         if group_cats:
             categories.update(group_cats)
         else:
@@ -1419,7 +1437,7 @@ def _matches_filter(group: ValuationGroup, criteria: FilterCriteria) -> bool:
             return False
 
     if criteria.category and criteria.category != ALL_FILTER:
-        group_cats = _group_categories(group)
+        group_cats = group_categories(group)
         if criteria.category == NO_CATEGORY_LABEL:
             if group_cats:
                 return False
@@ -1539,7 +1557,7 @@ def build_table_rows(
         first = active[0].position
         ticker = first.instrument.display_ticker
         kind_label = _TYPE_LABELS[first.instrument.instrument_type]
-        cats = _group_categories(group)
+        cats = group_categories(group)
         category_label = ", ".join(cats) if cats else "—"
         quantity = sum((m.position.quantity for m in active), Decimal(0))
         weight_pct = (

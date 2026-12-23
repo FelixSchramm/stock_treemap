@@ -56,9 +56,8 @@ from portfolio_dashboard.treemap import (
     NOT_AVAILABLE,
     PERIOD_SORT_FIELDS,
     SMA200_COLUMN,
-    SORT_BY_PERFORMANCE,
     SORT_BY_VALUE,
-    SORT_FIELDS,
+    TABLE_SORT_FIELDS,
     TECH_HIGH_DISTANCE,
     TECH_RSI,
     TECH_STRENGTH,
@@ -67,6 +66,7 @@ from portfolio_dashboard.treemap import (
     TECH_TREND,
     TECHNICALS_NOTE,
     TILE_TEXT_COLOR,
+    TYPE_FILTER_OPTIONS,
     WEIGHT_COLUMN_LABEL,
     FilterCriteria,
     Performance,
@@ -97,11 +97,9 @@ COURSE_VIEW = "Kursentwicklung"
 PERSONAL_VIEW = "Meine Entwicklung"
 COURSE_PERIODS = ("Heute", "Woche", "Monat", "Jahr")
 SINCE_PURCHASE = "Seit Kauf"
-TYPE_FILTER_OPTIONS = (ALL_FILTER, "Aktie", "ETF", "Derivat")
 SORT_DIRECTION_DESC = "Absteigend"
 SORT_DIRECTION_ASC = "Aufsteigend"
 SORT_DIRECTION_OPTIONS = (SORT_DIRECTION_DESC, SORT_DIRECTION_ASC)
-TABLE_SORT_FIELDS = tuple(field for field in SORT_FIELDS if field != SORT_BY_PERFORMANCE)
 
 # Public keys are the retained session state. COURSE_PERIOD_KEY holds the
 # selected Zeitraum (a course period or "Seit Kauf"); the radio keeps its own
