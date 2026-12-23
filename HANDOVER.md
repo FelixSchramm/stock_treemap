@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 226
-current_pr: 311
+next_role: WORKER
+current_issue: 227
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -13,21 +13,21 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #225 – PR #310 merged as `92a32a4`: Watchlist API and view (`web/views/watchlist.py`, `web/static/js/watchlist.js`); the parts it shares with the Depot are in `web/static/js/view.js`. For `9332372`, 3384 tests passed and ruff was clean.
+- #226 – PR #311 merged as `d83784c`: `GET /api/markets` and `#/maerkte` (`web/views/markets.py`, `web/static/js/markets.js`); treemap tiles accept `href`. For `fc1c31c`, 3431 tests passed and ruff was clean.
 
 ## In progress
 
-- #226 – PR #311 (`issue-226-web-markets`, `d67b3ec`) is open: `GET /api/markets` and `#/maerkte`. All 3431 tests passed and ruff was clean.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER`: review PR #311 against #226; after merging, close #226 and hand #227 to the worker.
+- `WORKER`: implement #227 (SVG line kit and index detail). `#/maerkte/<index>` is already linked (name URL-encoded) and shows the placeholder; `VIEWS.maerkte` in `web/static/js/shell.js` gets the second part of the route.
 
 ## Open questions / decisions taken
 
 - The JSON API sends no `ETag`, so the cache in `api()` is unused until #303 (follow-up, not in the relay queue) is done.
 - `/api/depot` does not serve the Streamlit count of positions above their SMA200, and #223 does not show it; #242 decides.
-- The snapshot keeps events from the daily run to 14 days later only, so "Zuletzt veröffentlicht" stays empty in Streamlit and the web app and a later rate decision is missing. A fix changes the backend job, which the epic excludes; the owner decides on a follow-up issue.
+- The snapshot keeps events from the daily run to 14 days later only, so "Zuletzt veröffentlicht" stays empty in Streamlit and the web app and a later rate decision is missing. A fix changes the backend job, which the epic excludes; the owner decides on #312 (not in the relay queue).
 - The web Märkte view has no trend curves for DAX, S&P 500, currencies and commodities and no region nesting in the treemap (`docs/MARKETS_VIEW.md`); #242 decides whether parity needs them.
 - The app shell, the position list, the sheet, the Watchlist and Märkte were checked in headless Chromium only, not on an iPhone or as a home-screen app.
 - The web Watchlist differs from Streamlit in four points (own Zeitraum choice, fixed heatmap height, no column header sort, no ticker on the tile; `docs/WATCHLIST_VIEW.md`); #242 decides whether parity needs them.
