@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 227
-current_pr: 313
+next_role: WORKER
+current_issue: 228
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -13,15 +13,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #226 – PR #311 merged as `d83784c`: `GET /api/markets` and `#/maerkte` (`web/views/markets.py`, `web/static/js/markets.js`); treemap tiles accept `href`. For `fc1c31c`, 3431 tests passed and ruff was clean.
+- #227 – PR #313 merged as `7a5f995`: line kit `web/static/kit/line.js`, `GET /api/markets/index/<name>` and view `#/maerkte/<index>`. The review fixed markers stored with a time (one day early in Berlin) and an endless tick loop for values equal but for rounding noise; all 470 stored demo line panels with a date axis now pass through the kit. For `46393e6`, 3499 tests passed and ruff was clean.
 
 ## In progress
 
-- #227 – PR #313 (branch `issue-227-line-kit-index-detail`), open for review: `web/static/kit/line.js`, `GET /api/markets/index/<name>`, view `#/maerkte/<index>`. All 3497 tests passed and ruff was clean.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER`: review PR #313 against #227; merge into `agents/web-app` and close #227 if it passes.
+- `WORKER`: implement #228 (Start page: tiles, sparklines and dates) on a branch off `agents/web-app`.
 
 ## Open questions / decisions taken
 
