@@ -3,7 +3,7 @@
  */
 import { depotView } from "./depot.js";
 import { el } from "./dom.js";
-import { marketsView } from "./markets.js";
+import { indexView, marketsView } from "./markets.js";
 import { parseRoute, TABS } from "./router.js";
 import { watchlistView } from "./watchlist.js";
 
@@ -11,8 +11,7 @@ import { watchlistView } from "./watchlist.js";
 const VIEWS = {
   depot: depotView,
   watchlist: watchlistView,
-  // `#/maerkte/<index>` shows the placeholder until the index detail exists (#227).
-  maerkte: (sub) => (sub === null ? marketsView() : null),
+  maerkte: (sub) => (sub === null ? marketsView() : indexView(sub)),
 };
 
 /**

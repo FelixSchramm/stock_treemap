@@ -90,6 +90,7 @@ h2 { font-size: 20px; }
 .kpi-label, .kpi-note { font-size: 13px; color: var(--neutral-ink-secondary); }
 .kpi-note { overflow-wrap: anywhere; }
 .kpi .cell { display: block; font-size: 19px; font-weight: 700; overflow-wrap: anywhere; }
+.kpi .kpi-note .cell { display: inline; font-size: 13px; }
 .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
 .filters label { font-size: 13px; color: var(--neutral-ink-secondary); }
 /* 16 px: iOS zooms the page when a smaller field gets the focus. */
@@ -115,6 +116,16 @@ h2 { font-size: 20px; }
   background: linear-gradient(to right, var(--diverging-returns-1), var(--diverging-returns-5), var(--diverging-returns-9));
 }
 .treemap-missing { padding: 2px var(--space-s); border-radius: var(--radius-s); background: var(--diverging-missing); color: var(--diverging-label); }
+
+/* Line chart (static/kit/line.js), drawn at the width of its container; a vertical swipe still scrolls. */
+.line-chart { min-height: 260px; }
+.line-chart svg { display: block; font-size: 11px; touch-action: pan-y; }
+.line-chart text { fill: var(--neutral-ink-secondary); }
+.line-chart .grid { stroke: var(--neutral-gridline); }
+.line-chart .axis { stroke: var(--neutral-axis); }
+.line-chart .series { fill: none; stroke-linejoin: round; }
+.line-chart .crosshair { stroke: var(--neutral-ink-secondary); }
+.chart-readout { min-height: 20px; font-size: 13px; }
 
 /* Position list: the columns of the Streamlit table, scrolled sideways; the name stays in view. */
 .table-scroll { overflow-x: auto; border: 1px solid var(--neutral-border); border-radius: var(--radius-m); }
@@ -160,6 +171,7 @@ h2 { font-size: 20px; }
 .event { padding-left: var(--space-s); border-left: 3px solid var(--neutral-axis); }
 .event.rate { border-left-color: var(--status-warning); }
 .event-name { font-weight: 700; }
+.back a { display: inline-flex; align-items: center; min-height: 44px; }
 /* Its rows open nothing; an index with a detail view is a link in the name column. */
 .table-scroll.symbols tbody tr { cursor: auto; }
 .table-scroll.symbols tr > :first-child { min-width: 32vw; }

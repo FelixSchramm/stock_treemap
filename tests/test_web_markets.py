@@ -532,7 +532,7 @@ def test_unavailable_markets_show_only_the_reason():
     assert result == [["Synthetischer Grund"], 0]
 
 
-def test_routes_open_the_view_and_leave_the_index_detail_to_a_later_step():
+def test_routes_open_the_view_and_the_index_detail():
     """``#/maerkte`` shows the view; an index link reads back as that index."""
     result = _run(
         """
@@ -553,6 +553,6 @@ def test_routes_open_the_view_and_leave_the_index_detail_to_a_later_step():
     overview, index, route = result
 
     assert "Märkte wird geladen …" in overview
-    assert "folgt in einem späteren Schritt" not in overview
-    assert "folgt in einem späteren Schritt" in index and "wird geladen" not in index
+    assert "DAX wird geladen …" in index and "Zurück zur Übersicht" in index
+    assert "folgt in einem späteren Schritt" not in overview + index
     assert route == ["maerkte", "S&P 500"]

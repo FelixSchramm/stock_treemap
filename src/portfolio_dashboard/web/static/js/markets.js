@@ -1,10 +1,11 @@
 /**
- * Märkte view `#/maerkte`: market clock, calendar, breadth, treemap and tables of `GET /api/markets`.
+ * Märkte view `#/maerkte`: market clock, calendar, breadth, treemap and tables of `GET /api/markets`,
+ * and the index detail `#/maerkte/<index>` of `GET /api/markets/index/<name>`.
  */
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
 import { handbookLinks } from "./positions.js";
-import { kpiTile, note, periodView, treemapArea } from "./view.js";
+import { kpiTile, lineArea, note, periodView, treemapArea } from "./view.js";
 
 // Lives as long as the page, so changing tabs keeps the choices; a new start begins with "Heute".
 const choice = { period: "heute", group: null };
@@ -16,6 +17,63 @@ const choice = { period: "heute", group: null };
  */
 export function marketsView() {
   return periodView({ name: "Märkte", path: "/api/markets", choice, content: marketsContent });
+}
+
+/**
+ * Build the detail of one index and load its data; the Zeitraum is the one of the overview.
+ *
+ * @param {string} sub Second part of the route, the percent-encoded name of the index.
+ * @returns {Element} Back link and a view that fills itself once the server has answered.
+ */
+export function indexView(sub) {
+  let name = sub;
+  try {
+    name = decodeURIComponent(sub);
+  } catch {
+    // A hand-typed "%" stays as it is; the server does not know such an index.
+  }
+  return el(
+    "div",
+    null,
+    el("p", { class: "back" }, el("a", { href: "#/maerkte" }, "← Zurück zur Übersicht")),
+    periodView({ name, path: `/api/markets/index/${encodeURIComponent(name)}`, choice, content: indexContent }),
+  );
+}
+
+/** Build the current level of the index with its change and the one-year curve. */
+function indexLevel({ label, help, period, change, curve, ...value }) {
+  return [
+    el(
+      "div",
+      { class: "kpi" },
+      el("p", { class: "kpi-label" }, label),
+      renderCell(value),
+      el("p", { class: "kpi-note" }, renderCell(change), ` ${period}`),
+    ),
+    curve.x.length > 0 && lineArea({ series: [curve], label: `Verlauf ${curve.name}` }),
+    note(help),
+  ];
+}
+
+/**
+ * Build everything below the Zeitraum of the index detail.
+ *
+ * @param {object} data Available view model of `/api/markets/index/<name>`.
+ * @returns {Node[]} Nodes of the view.
+ */
+function indexContent(data) {
+  const map = treemapArea(`Treemap ${data.name}`, data.area);
+  const heading = "Unternehmen im Index";
+  return [
+    el("h2", null, data.title),
+    note(data.stand),
+    ...(data.level ? indexLevel(data.level) : []),
+    el("div", { class: "kpis" }, data.kpis.map(kpiTile)),
+    ...map.show(data.tiles),
+    note(data.caption),
+    el("h2", null, heading),
+    symbolTable(data.members, heading),
+  ].filter(Boolean);
 }
 
 /** Address of the index detail, `null` for a symbol without one. */

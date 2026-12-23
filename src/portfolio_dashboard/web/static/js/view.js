@@ -1,6 +1,8 @@
 /**
- * Parts the Depot, Watchlist and Märkte views share: Zeitraum, KPI tiles, filter fields, treemap area and data status.
+ * Parts the Depot, Watchlist and Märkte views share: Zeitraum, KPI tiles, filter fields, treemap area, line
+ * chart area and data status.
  */
+import { render as renderLines } from "../kit/line.js";
 import { legend, render } from "../kit/treemap.js";
 import { api } from "./api.js";
 import { renderCell } from "./cell.js";
@@ -8,6 +10,7 @@ import { el } from "./dom.js";
 
 // Streamlit's "Sortierung" descends; a click on its column headers also ascends.
 export const ORDERS = ["Absteigend", "Aufsteigend"];
+const LINE_HEIGHT = 240;
 
 /** Build a small secondary text. */
 export function note(text) {
@@ -164,6 +167,24 @@ export function treemapArea(label, area) {
   // Draws once the view has a size, and again when the phone turns or the window changes.
   new ResizeObserver(draw).observe(map);
   return { show, draw };
+}
+
+/**
+ * Line chart drawn at the width of its container, redrawn when that width changes.
+ *
+ * @param {object} chart `chart` of `render` in `kit/line.js`.
+ * @returns {Element} Container that draws itself once it is on the page.
+ */
+export function lineArea(chart) {
+  const node = el("div", { class: "line-chart" });
+  let width;
+  new ResizeObserver(() => {
+    // Only a new width redraws: a readout that wraps changes the height and must keep its selection.
+    if (!node.clientWidth || node.clientWidth === width) return;
+    width = node.clientWidth;
+    node.replaceChildren(...renderLines(chart, width, LINE_HEIGHT));
+  }).observe(node);
+  return node;
 }
 
 /**
