@@ -30,8 +30,9 @@ Von oben nach unten (`web/static/js/markets.js`):
 Fehlende Werte stehen als „n. v.“ mit Grund.
 
 Abweichungen von Streamlit: Die Treemap ist nicht nach Regionen verschachtelt (die Region steht
-auf der Kachel), es gibt keine Verlaufskurven für DAX, S&P 500, Devisen und Rohstoffe, und die
-Auswahl „Index öffnen“ entfällt, weil Kacheln und Namen verlinkt sind.
+auf der Kachel), die Verlaufskurven für DAX, S&P 500, Devisen und Rohstoffe stehen nicht hier,
+sondern auf der [Startseite](START_VIEW.md), und die Auswahl „Index öffnen“ entfällt, weil Kacheln
+und Namen verlinkt sind.
 
 ## Indexdetail
 

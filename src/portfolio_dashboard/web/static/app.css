@@ -179,6 +179,28 @@ h2 { font-size: 20px; }
 .table-scroll th a { display: block; margin: -12px 0; padding: 12px 0; }
 .treemap a:focus-visible rect { stroke: var(--accent); stroke-width: 4px; }
 
+/* Start: one tile per market; the sparkline (static/kit/sparkline.js) takes the colour of its change. */
+h1 + .depot { margin-top: var(--space-m); }
+.tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
+.tile {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs); align-content: start;
+  padding: var(--space-s) 12px; border: 1px solid var(--neutral-border); border-radius: var(--radius-l);
+  background: var(--neutral-surface);
+}
+.tile h3 { margin: 0; font-size: 15px; }
+/* The link covers the tile; what is positioned after it stays on top and keeps its own taps. */
+.tile-link::after { content: ""; position: absolute; inset: 0; }
+.tile details, .tile .segments { position: relative; }
+.tile-price { font-size: 19px; font-weight: 700; }
+.tile-change { display: flex; align-items: baseline; gap: var(--space-s); }
+.tile-curve { min-height: 56px; }
+.sparkline { display: block; width: 100%; height: 56px; }
+.sparkline polyline { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.tile-periods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-xs); margin: 0; font-size: 13px; }
+.tile-periods dt { color: var(--neutral-ink-secondary); }
+.tile-periods dd { margin: 0; }
+.tile .segments { margin-top: var(--space-xs); }
+
 /* Tab bar: eight areas in two rows, so every area stays one tap away on a 390 px screen. */
 #tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 3;
@@ -233,6 +255,7 @@ body:has(#sheet[open]) { overflow: hidden; }
   .clock { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .event-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .table-scroll.symbols tr > :first-child { min-width: 14em; }
+  .tiles { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 
   #tabbar {
     top: 0; right: auto; width: var(--side); display: flex; flex-direction: column;
