@@ -176,7 +176,7 @@ def test_fundamental_sub_areas_draw_every_theme_of_the_demo_company(demo, tmp_pa
 
     assert [card["title"] for card in cards] == [TITLES[number] for number in TAB_GROUPS["Fundamental"][area]]
     for theme, card in zip(themes, cards, strict=True):
-        if theme["status"] == "unavailable":
+        if theme["number"] == 28:  # The only theme without a source; any other must be drawn.
             assert (card["panels"], card["notices"]) == ([], [theme["reason"]])
         else:
             assert theme["panels"] and card["panels"] == [1] * len(theme["panels"]), card["title"]
