@@ -1,5 +1,5 @@
 /**
- * Parts the Depot and Watchlist views share: Zeitraum, KPI tiles, filter fields, treemap area and data status.
+ * Parts the Depot, Watchlist and Märkte views share: Zeitraum, KPI tiles, filter fields, treemap area and data status.
  */
 import { legend, render } from "../kit/treemap.js";
 import { api } from "./api.js";
