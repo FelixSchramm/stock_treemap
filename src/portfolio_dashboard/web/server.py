@@ -23,6 +23,7 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
+from portfolio_dashboard import index_members
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
 from portfolio_dashboard.web.views.depot import (
@@ -32,7 +33,7 @@ from portfolio_dashboard.web.views.depot import (
     depot_view,
     unavailable,
 )
-from portfolio_dashboard.web.views.markets import markets_view
+from portfolio_dashboard.web.views.markets import index_view, markets_view
 from portfolio_dashboard.web.views.watchlist import PERIODS as COURSE_PERIODS
 from portfolio_dashboard.web.views.watchlist import watchlist_view
 
@@ -42,6 +43,7 @@ UNKNOWN_PERIOD_MESSAGE = f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(PERIOD
 UNKNOWN_COURSE_PERIOD_MESSAGE = (
     f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(COURSE_PERIODS)}."
 )
+UNKNOWN_INDEX_MESSAGE = "Für diesen Index sind keine Mitglieder hinterlegt."
 
 
 class _RevalidatedStaticFiles(StaticFiles):
@@ -230,6 +232,21 @@ def create_app(
                 return unavailable(banner.message)
             bundle = coordinator.markets_bundle()
         return markets_view(bundle, period, clock())
+
+    @app.get("/api/markets/index/{name}")
+    def market_index(name: str, period: str = DEFAULT_PERIOD) -> dict[str, object]:
+        """Return the detail of one index; the level of "heute" includes a newer live file (#203)."""
+        if name not in index_members.members():
+            raise HTTPException(status_code=404, detail=UNKNOWN_INDEX_MESSAGE)
+        if period not in COURSE_PERIODS:
+            raise HTTPException(status_code=422, detail=UNKNOWN_COURSE_PERIOD_MESSAGE)
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            bundle = coordinator.markets_bundle()
+        return index_view(bundle, name, period)
 
     # Registered before the mount, which would otherwise look for a file of that name.
     @app.get("/static/tokens.css")

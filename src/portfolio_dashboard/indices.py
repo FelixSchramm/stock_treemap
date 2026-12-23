@@ -55,6 +55,13 @@ class IndexRow:
     def percent(self, period: str) -> Decimal | None:
         return self.quote.period(period).percent if self.quote is not None else None
 
+    def status(self, period: str) -> str:
+        """:return: Source or gap note of the member table, the same in both apps."""
+        status = self.note or "Yahoo Finance"
+        if self.percent(period) is None:
+            status += " · NA für diesen Zeitraum"
+        return status
+
 
 @dataclass(frozen=True, repr=False)
 class IndexBundle:
@@ -100,6 +107,16 @@ class IndexTile:
     row: int
     size: Decimal
     share: Decimal | None
+
+
+def money_label(value: Decimal | None, currency: str | None) -> str:
+    """:return: Amount scaled to Mio./Mrd./Bio. with its currency, ``NA`` without a value."""
+    if value is None:
+        return "NA"
+    for scale, suffix in ((Decimal("1e12"), "Bio."), (Decimal("1e9"), "Mrd."), (Decimal("1e6"), "Mio.")):
+        if value >= scale:
+            return f"{value / scale:.2f}".replace(".", ",") + f" {suffix} {currency}"
+    return f"{value:.2f}".replace(".", ",") + f" {currency}"
 
 
 def index_period_kpis(bundle: IndexBundle, period: str) -> IndexPeriodKpis:

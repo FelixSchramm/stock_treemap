@@ -1,29 +1,39 @@
-"""View model of the Märkte view for ``GET /api/markets`` (#226).
+"""View models of the Märkte view (#226) and its index detail (#227).
 
 Pure functions: a ``MarketBundle`` and the current time in, a JSON-ready mapping out. Clock,
 calendar, prices and percentages come from the functions Streamlit uses, so both apps show the
 same text. Value cells are those of ``views.depot``. ``groups`` are the treemap groups of
 ``market_overview.GROUPS``, ``assets`` the round-the-clock markets of ``ASSETS``. ``detail``
 marks a symbol with an index detail and ``scale`` names the colour scale it needs on its own.
+
+The index detail shows what ``start_view`` and ``index_detail`` show for one index: its level
+from the world index quotes (with a newer live value) and the members of the daily state.
 """
 
 from collections.abc import Collection
+from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 
-from portfolio_dashboard import economic_calendar, market_overview
+from portfolio_dashboard import economic_calendar, index_members, market_overview
 from portfolio_dashboard.backend.markets import (
     MarketBundle,
     MarketEntry,
     MarketGroup,
+    MarketIndex,
     venue_clocks,
 )
 from portfolio_dashboard.economic_calendar import EconomicEvent
+from portfolio_dashboard.indices import IndexRow, money_label
 from portfolio_dashboard.treemap import (
+    NOT_AVAILABLE,
     color_scale,
     format_percent,
+    format_price,
     technical_reason_label,
 )
 from portfolio_dashboard.watchlist_quotes import PERIODS as PERIOD_LABELS
+from portfolio_dashboard.watchlist_view import reason_label
 from portfolio_dashboard.web.views.depot import _cell, _hints, _kpi, unavailable
 from portfolio_dashboard.web.views.watchlist import PERIODS
 
@@ -43,6 +53,19 @@ def _reason(code: str | None) -> str:
     :return: Fixed German label.
     """
     return _REASONS.get(code) or technical_reason_label(code)
+
+
+def _scale(percent: Decimal | None) -> dict[str, object]:
+    """Build the colour scale a tile needs on its own.
+
+    :param percent: Shown percentage of the tile.
+    :return: Value cells of both ends.
+    """
+    scale, _ = color_scale((percent,))
+    return {
+        "low": _cell(format_percent(-scale), -scale, signed=True),
+        "high": _cell(format_percent(scale), scale, signed=True),
+    }
 
 
 def _symbol(
@@ -66,16 +89,12 @@ def _symbol(
         for period in PERIOD_LABELS
     }
     price = _cell(market_overview.price_label(quote), quote.price, reason=_reason(entry.reason))
-    scale, _ = color_scale((quote.percent(label),))
     return {
         "name": name,
         "detail": name in details,
         "tag": tag,
         "period": percents[label],
-        "scale": {
-            "low": _cell(format_percent(-scale), -scale, signed=True),
-            "high": _cell(format_percent(scale), scale, signed=True),
-        },
+        "scale": _scale(quote.percent(label)),
         "tooltip": [f"{name} · {quote.item.symbol}", f"{label}: {percents[label]['display']}"],
         "fields": [
             {"label": "Name", **_cell(name)},
@@ -224,4 +243,177 @@ def markets_view(bundle: MarketBundle | None, period: str, now: datetime) -> dic
             "clock": _hints("boersenuhr"),
             "groups": _hints("marktbreite", "weltindizes"),
         },
+    }
+
+
+def _level(bundle: MarketBundle, name: str, label: str) -> dict[str, object] | None:
+    """Build level, change and one-year curve as ``start_view.render_index_level`` shows them.
+
+    :param bundle: Stored market state.
+    :param name: Name of the index.
+    :param label: Selected Zeitraum label.
+    :return: JSON-ready level, or ``None`` without a current value: nothing is guessed.
+    """
+    quote = next(
+        (entry.quote for entry in bundle.groups["Weltindizes"].entries if entry.quote.item.name == name),
+        None,
+    )
+    if quote is None or quote.price is None:
+        return None
+    change = quote.percent(label)
+    return {
+        "label": f"{name} · Indexstand",
+        **_cell(market_overview.price_label(quote), quote.price),
+        "period": label,
+        "change": _cell(
+            format_percent(change), change, reason=_reason(quote.reasons.get(label)), signed=True,
+        ),
+        "help": f"Yahoo Finance ({quote.item.symbol}); Kurve: Tagesschlusskurse eines Jahres.",
+        # A series of the line kit; ``text`` is what its readout shows for a point.
+        "curve": {
+            "name": name,
+            "color": "neutral",
+            "x": [day.isoformat() for day, _ in quote.closes],
+            "y": [float(close) for _, close in quote.closes],
+            "text": [
+                market_overview.price_label(replace(quote, price=close)) for _, close in quote.closes
+            ],
+        },
+    }
+
+
+def _index_kpis(index: MarketIndex, label: str) -> list[dict[str, object]]:
+    """Build the four KPIs with the labels and values of ``index_detail.render_bundle``.
+
+    :param index: Stored members with their KPIs.
+    :param label: Selected Zeitraum label.
+    :return: KPIs in display order.
+    """
+    kpis = index.periods[label]
+    size = index.member_count
+    covered = (
+        f"{index.cap_count}/{size} Werte verfügbar" if index.cap_currency
+        else "Keine gemeinsame Kapitalisierungswährung verfügbar"
+    )
+    total = index.total_cap
+    cap = _cell(
+        NOT_AVAILABLE if total is None else money_label(total, index.cap_currency), total, reason=covered,
+    )
+    entries = [{
+        **_kpi("Marktkapitalisierung", cap, covered),
+        "help": "Summe verfügbarer Unternehmenswerte. Keine offizielle Indexgewichtung.",
+    }]
+    for title, move, missing in (
+        ("Größter Gewinner", kpis.winner, "Keine positive Kursentwicklung verfügbar"),
+        ("Größter Verlierer", kpis.loser, "Keine negative Kursentwicklung verfügbar"),
+    ):
+        percent = move.percent if move else None
+        cell = _cell(format_percent(percent), percent, reason=missing, signed=True)
+        entries.append(_kpi(title, cell, move.name if move else missing))
+    entries.append({
+        **_kpi("Unternehmen", _cell(str(size), size), f"{kpis.quoted}/{size} mit Kursentwicklung ({label})"),
+        "help": "Unternehmen in der angezeigten Liste; keine Depotpositionen.",
+    })
+    return entries
+
+
+def _member(row: IndexRow, share: Decimal | None, label: str, *, comparable: bool) -> dict[str, object]:
+    """Build one row of the member table.
+
+    :param row: Stored member.
+    :param share: Share of the total market cap in percent, or ``None``.
+    :param label: Selected Zeitraum label.
+    :param comparable: Whether the market caps of the index share one currency.
+    :return: JSON-ready member with its cells.
+    """
+    quote = row.quote
+    # Without a quote the note of the row is the only known cause.
+    missing = (
+        reason_label(quote.period(label).reason) if quote else (row.note or "").removeprefix("NA · ")
+    )
+    percent = row.percent(label)
+    price = quote.price if quote else None
+    currency = quote.price_unit.currency if quote and quote.price_unit else None
+    day = quote.current_date if quote else None
+    cap = row.market_cap
+    symbol = row.constituent.symbol
+    cells = {
+        "Unternehmen": _cell(row.constituent.name),
+        "Kursentwicklung": _cell(format_percent(percent), percent, reason=missing, signed=True),
+        "Kurs": _cell(format_price(price, currency), price, reason=missing),
+        "Marktkapitalisierung": _cell(
+            NOT_AVAILABLE if cap is None else money_label(cap, row.currency), cap,
+            reason="Marktkapitalisierung nicht verfügbar" if quote else missing,
+        ),
+        "Anteil": _cell(
+            NOT_AVAILABLE if share is None else format_percent(share).lstrip("+"), share,
+            reason="Marktkapitalisierung nicht verfügbar" if comparable
+            else "Keine gemeinsame Kapitalisierungswährung verfügbar",
+        ),
+        "Yahoo-Ticker": _cell(symbol or NOT_AVAILABLE, reason="Kein Ticker hinterlegt"),
+        "Kursstand": _cell(f"{day:%d.%m.%Y}" if day else NOT_AVAILABLE, reason=missing),
+        "Status": _cell(row.status(label)),
+    }
+    return {
+        "name": row.constituent.name,
+        "fields": [{"label": name, **cell} for name, cell in cells.items()],
+    }
+
+
+def index_view(bundle: MarketBundle | None, name: str, period: str) -> dict[str, object]:
+    """Build everything the detail of one index shows for one Zeitraum.
+
+    :param bundle: Stored market state with newer live values applied, or ``None``.
+    :param name: Index with fixed members (``index_members.members``).
+    :param period: Key of ``PERIODS``.
+    :return: JSON-ready view model.
+    :raises KeyError: If ``period`` is not a key of ``PERIODS``.
+    """
+    label = PERIODS[period]
+    index = bundle.indices.get(name) if bundle else None
+    # Streamlit's rule: without any return the detail is a notice, not a table of "n. v.".
+    if index is None or not any(kpi.quoted for kpi in index.periods.values()):
+        return unavailable(market_overview.NOT_AVAILABLE_TEXT)
+
+    rows = index.bundle.rows
+    comparable = index.total_cap is not None
+    shares = {tile.row: tile.share for tile in index.tiles}
+    members = [_member(row, shares.get(i), label, comparable=comparable) for i, row in enumerate(rows)]
+    tiles = []
+    for tile in index.tiles:
+        row, fields = rows[tile.row], members[tile.row]["fields"]
+        cells = {field["label"]: field for field in fields}
+        percent = cells["Kursentwicklung"]
+        tiles.append({
+            "name": row.constituent.name,
+            "value": float(tile.size),
+            "percent": percent,
+            "scale": _scale(row.percent(label)),
+            "tooltip": [
+                f"{row.constituent.name} · {cells['Yahoo-Ticker']['display']}",
+                f"Kursentwicklung ({label}): {percent['display']}",
+                f"Marktkapitalisierung: {cells['Marktkapitalisierung']['display']}",
+                f"Flächenanteil: {cells['Anteil']['display']}" if comparable else "Gleiche Kachelgröße",
+            ],
+        })
+    sizes = (
+        "Unternehmensgrößen, keine offiziellen Indexgewichte. "
+        "Unternehmen ohne Marktkapitalisierung bleiben in der Liste sichtbar."
+        if comparable else
+        "Gleiche Kachelgrößen: keine vergleichbaren Marktkapitalisierungen verfügbar. "
+        "Verschiedene Währungen werden nicht addiert."
+    )
+    return {
+        "available": True,
+        "name": name,
+        "period": period,
+        "periods": [{"key": key, "label": text} for key, text in PERIODS.items()],
+        "title": f"{name} · {label}",
+        "stand": index_members.source_note(index.bundle.fetched_at.astimezone(UTC)),
+        "level": _level(bundle, name, label),
+        "kpis": _index_kpis(index, label),
+        "tiles": tiles,
+        "area": "Fläche: " + ("verfügbare Marktkapitalisierung" if comparable else "gleiche Kachelgrößen"),
+        "caption": f"Kursentwicklung ohne Dividenden, in Handelswährung. {sizes}",
+        "members": members,
     }
