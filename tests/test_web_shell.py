@@ -305,28 +305,41 @@ def test_two_slow_version_answers_reload_only_once():
 
 
 def test_sheet_opens_once_replaces_its_content_and_closes():
-    """The sheet shows title and nodes; opening an open sheet only replaces them."""
+    """The sheet shows title and nodes from the top; opening an open sheet only replaces them."""
     result = _run(
         """
         const { openSheet, closeSheet } = await load("sheet.js");
         const calls = [];
         const sheet = {
           open: false,
+          scrolled: 0,
           showModal() { calls.push("show"); this.open = true; },
           close() { calls.push("close"); this.open = false; },
+          // Like the browser: the position survives closing and cannot be set while closed.
+          get scrollTop() { return this.scrolled; },
+          set scrollTop(value) { if (this.open) this.scrolled = value; },
         };
         const title = { textContent: "" };
         const body = document.createElement("div");
         document.getElementById = (id) => ({ sheet, "sheet-title": title, "sheet-body": body })[id];
         openSheet("Erste", "alt");
+        sheet.scrollTop = 900;
         openSheet("Zweite", "neu", "noch eins");
         const shown = [title.textContent, body.children.map((node) => node.data)];
+        const scrolled = [sheet.scrollTop];
+        sheet.scrollTop = 900;
         closeSheet();
-        console.log(JSON.stringify({ shown, calls }));
+        openSheet("Dritte");
+        scrolled.push(sheet.scrollTop);
+        console.log(JSON.stringify({ shown, scrolled, calls }));
         """
     )
 
-    assert result == {"shown": ["Zweite", ["neu", "noch eins"]], "calls": ["show", "close"]}
+    assert result == {
+        "shown": ["Zweite", ["neu", "noch eins"]],
+        "scrolled": [0, 0],
+        "calls": ["show", "close", "show"],
+    }
 
 
 def test_app_routes_link_taps_without_reload_and_wires_sheet_and_theme():

@@ -15,6 +15,8 @@ export function openSheet(title, ...content) {
   document.getElementById("sheet-body").replaceChildren(...content);
   // An open sheet only gets the new content.
   if (!sheet.open) sheet.showModal();
+  // A dialog keeps its scroll position, even while closed; only an open one can be scrolled back.
+  sheet.scrollTop = 0;
 }
 
 /**
