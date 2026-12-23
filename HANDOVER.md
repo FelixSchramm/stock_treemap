@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 237
-current_pr: null
+current_pr: 325
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -14,11 +14,11 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## In progress
 
-- Nothing.
+- #237 – PR #325 (`issue-237-web-valuation-detail` into `agents/web-app`) awaits review.
 
 ## Next step
 
-- `WORKER` starts #237 (stored DCF detail of a stock). The rows of `/api/valuation` do not carry `OverviewRow.detail_key` yet; a tap on a row opens its text lines in the detail sheet.
+- `REVIEWER` reviews PR #325. The PR lists the test evidence per acceptance criterion.
 - For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
