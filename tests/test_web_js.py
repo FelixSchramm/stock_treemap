@@ -132,6 +132,25 @@ def test_api_revalidates_with_etag_and_returns_cached_body_on_304():
     }
 
 
+def test_api_cached_body_is_unaffected_by_callers_changing_it():
+    """A view may sort its rows in place; the next ``304`` still yields the server's order."""
+    result = _run(
+        "api.js",
+        "api",
+        """
+        const answers = [
+          new Response("[1, 2, 3]", { headers: { ETag: '"v1"' } }),
+          new Response(null, { status: 304 }),
+        ];
+        globalThis.fetch = async () => answers.shift();
+        (await api("/api/depot")).reverse();
+        console.log(JSON.stringify(await api("/api/depot")));
+        """,
+    )
+
+    assert result == [1, 2, 3]
+
+
 def test_api_cache_is_per_path_and_follows_the_latest_answer():
     """A new ``ETag`` replaces the cached one, an answer without one drops it."""
     result = _run(

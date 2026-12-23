@@ -20,16 +20,19 @@ export async function api(path) {
   } catch (cause) {
     throw new Error("Der Server ist nicht erreichbar.", { cause });
   }
-  if (response.status === 304 && cached) return cached.body;
+  // Parsed anew for every call, so a caller changing its copy cannot alter the cache.
+  if (response.status === 304 && cached) return JSON.parse(cached.text);
   if (!response.ok) throw new Error(`Der Server meldet einen Fehler (HTTP ${response.status}).`);
+  let text;
   let body;
   try {
-    body = await response.json();
+    text = await response.text();
+    body = JSON.parse(text);
   } catch (cause) {
     throw new Error("Die Antwort des Servers ist nicht lesbar.", { cause });
   }
   const etag = response.headers.get("ETag");
-  if (etag) cache.set(path, { etag, body });
+  if (etag) cache.set(path, { etag, text });
   else cache.delete(path);
   return body;
 }
