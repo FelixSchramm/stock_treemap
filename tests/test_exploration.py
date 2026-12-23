@@ -168,6 +168,38 @@ def test_stored_comparison_preserves_demo_traces_and_risk_rows(bundle, currency,
                 theme_figures.same(expected[str(number)], _comparison_signature(analysis, number))
 
 
+@pytest.mark.parametrize("number", (5, 6, 7, 8, 13))
+@pytest.mark.parametrize(("listing_currency", "display_currency"), [("EUR", "USD"), ("USD", "EUR")])
+def test_comparison_notes_keep_selected_display_currency(
+    number, listing_currency, display_currency
+):
+    """Comparison notes reflect the selected display currency, not the listing currency (#253)."""
+    dates = pd.bdate_range("2025-01-02", periods=2)
+    closes = pd.DataFrame({"Close": [100.0, 110.0], "Adj Close": [100.0, 110.0]}, index=dates)
+    synthetic = {
+        "symbol": "SYNTH",
+        "name": "Synthetik AG",
+        "comparison_symbols": ("SYNTH",),
+        "names": {"SYNTH": "Synthetik AG (SYNTH)"},
+        "currencies": {"SYNTH": listing_currency, "SPY": "USD", "QQQ": "USD"},
+        "prices": {
+            "SYNTH": closes,
+            "SPY": closes,
+            "QQQ": closes,
+            "EURUSD=X": pd.DataFrame({"Close": [1.2, 1.2]}, index=dates),
+        },
+        "retrieved_at": "2025-01-10T00:00:00+00:00",
+    }
+
+    assert build(number, synthetic, display_currency, True, 6).note.startswith(
+        f"{display_currency} ·"
+    )
+    if number == 6:
+        assert compute_theme(6, synthetic, display_currency, True, 6).note.startswith(
+            f"{display_currency} ·"
+        )
+
+
 def test_comparison_risk_uses_each_company_window(bundle):
     """AC2: a later listing only shortens its own risk row."""
     peer = "MSFT"
@@ -1563,6 +1595,45 @@ def test_momentum_preserves_company_name(topic):
     bundle = _trend_bundle(_sine_closes(), currency="EUR")
     bundle["name"] = "USD Synthetik"
     assert bundle["name"] in build(topic, bundle).panels[0].title
+
+
+@pytest.mark.parametrize("topic", [1, 2, 30])
+def test_currency_formatting_preserves_company_name_and_symbol(topic):
+    """Currency substitution must not rewrite display names or symbols (#269)."""
+    eur_company = next(c for c in DEFAULT_COMPANIES if c.currency == "EUR")
+    bundle = demo_bundle(company=eur_company)
+    bundle["name"] = "USD Synthetik"
+    symbol = "USD.DE"
+    bundle["prices"][symbol] = bundle["prices"].pop(bundle["symbol"])
+    bundle["currencies"][symbol] = "EUR"
+    bundle["names"][symbol] = f"{bundle['name']} ({symbol})"
+    bundle["symbol"] = symbol
+
+    analysis = build(topic, bundle)
+    panel = analysis.panels[0]
+    assert panel.title.startswith("USD Synthetik")
+    assert panel.unit == "EUR"
+    if topic in (1, 2):
+        assert symbol in panel.data.columns
+        assert analysis.note.startswith("EUR-")
+
+
+def test_currency_formatting_updates_currency_labels_and_units():
+    """Currency-bearing titles, series names, units and heatmaps use the right currency (#269)."""
+    eur_company = next(c for c in DEFAULT_COMPANIES if c.currency == "EUR")
+    bundle = demo_bundle(company=eur_company)
+    bundle["name"] = "USD Synthetik"
+
+    assert build(3, bundle).panels[0].unit == "Mrd. EUR"
+    candle_theme = compute_theme(4, bundle).panels[0]
+    assert candle_theme.series[0].name == "OHLC EUR"
+    assert candle_theme.y_title == "EUR"
+    targets = compute_theme(15, bundle).panels[0]
+    assert targets.unit == "EUR"
+    assert targets.series[0].name == "EUR"
+    dcf = compute_theme(27, bundle).panels[0]
+    assert dcf.title == "Szenariowert EUR je Aktie"
+    assert dcf.heatmap is not None and dcf.heatmap.value_unit == "EUR"
 
 
 FROZEN_FIGURES = json.loads(theme_figures.PATH.read_text())
