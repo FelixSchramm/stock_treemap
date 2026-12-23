@@ -299,6 +299,8 @@ class PanelData:
     :param show_legend: optional legend visibility for the whole panel
     :param pane_heights: relative heights for two stacked panes
     :param unified_hover: keep a shared hover label even when lines show single points
+    :param fit_y_to_series: fit the vertical axis to finite series values plus a margin
+        instead of letting overlay zones stretch autorange
     """
 
     kind: str
@@ -327,6 +329,7 @@ class PanelData:
     show_legend: bool | None = None
     pane_heights: list[float] | None = None
     unified_hover: bool = False
+    fit_y_to_series: bool = False
 
 
 @dataclass
@@ -1216,8 +1219,13 @@ def _chart(panel: PanelData):
         height=panel.height,
         split=split,
     )
-    if panel.y_range is not None:
-        fig.update_yaxes(range=panel.y_range)
+    y_range = (
+        panel.y_range
+        if panel.y_range is not None
+        else _series_y_range(decoded) if panel.fit_y_to_series else None
+    )
+    if y_range is not None:
+        fig.update_yaxes(range=y_range)
     if panel.show_legend is not None:
         fig.update_traces(showlegend=panel.show_legend)
     if horizontal:
@@ -1229,6 +1237,28 @@ def _chart(panel: PanelData):
     data = pd.concat([pd.Series(y, index=x, name=name) for name, x, y in decoded], axis=1)
     data.index.name = panel.x_name
     return fig, data
+
+
+def _series_y_range(decoded, margin: float = 0.05) -> list[float] | None:
+    """Return a vertical range covering finite series values plus a margin.
+
+    :param decoded: ``(name, x, y)`` tuples of the plotted series
+    :param margin: fraction of the value span added below and above
+    :return: ``[low, high]`` or None when no finite value exists
+    """
+    values = []
+    for _, _, series in decoded:
+        for raw in series:
+            value = float(raw)
+            if math.isfinite(value):
+                values.append(value)
+    if not values:
+        return None
+    low, high = min(values), max(values)
+    span = high - low
+    # Avoid collapsing a flat line to a zero-height axis.
+    pad = span * margin if span > 0 else max(abs(low) * margin, 1.0)
+    return [low - pad, high + pad]
 
 
 def _band(panel: PanelData, band: Band, fig: go.Figure) -> go.Scatter | None:
