@@ -15,6 +15,7 @@ import { waterfallSeries } from "./waterfall.js";
 
 // Label size in px; CHAR is the width of a digit in a wide sans-serif (DejaVu Sans).
 const CHAR = 0.62 * 11;
+const CAPITAL = 0.7 * 11; // width of a capital letter, for names a provider writes in capitals
 const TOP = 8;
 const BOTTOM = 18; // date labels
 const GAP = 12; // between two panes, and between the price series and a volume profile
@@ -288,14 +289,14 @@ export function render({
     )),
   ]);
   // Category names such as analyst firms or owners can be long: one that would print over its
-  // neighbour is left out, the readout still says it.
+  // neighbour is left out, the readout still says it. The steps of a waterfall have their own slots.
   let free = -Infinity; // right end of the previous category name
   const xTicks = horizontalTicks(times, axisType, Math.max(2, Math.floor((end - left) / 80)), xAxis.label)
     .map(({ time, label: text }) => {
       const edge = !falls && first !== last;
       const anchor = edge && time === first ? "start" : edge && time === last ? "end" : "middle";
-      if (axisType === "category") {
-        const length = text.length * CHAR;
+      if (axisType === "category" && !falls) {
+        const length = text.length * CAPITAL;
         const from = x(time) - length * { start: 0, middle: 0.5, end: 1 }[anchor];
         if (from < free) return null;
         free = from + length;
