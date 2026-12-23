@@ -1,0 +1,583 @@
+# Pi-Backend
+
+Betriebshandbuch zum [Depot-Dashboard](../README.md). Der Besitzer führt den Tageslauf mit dem leseberechtigten Google-Servicekonto aus.
+Der Prozess liest das Depot-Journal und bei eingerichtetem Bereich die Watchlist.
+Danach aktualisiert er die Analysedaten der registrierten Unternehmen, bereitet
+die Marktübersicht vor, veröffentlicht den Snapshot und sichert die Hauptdatenbank.
+Für die Kursabrufe gelten dieselben Zuordnungen und Qualitätsregeln wie im Dashboard.
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend daily
+uv run --locked python -m portfolio_dashboard.backend daily depot-watchlist
+uv run --locked python -m portfolio_dashboard.backend daily analysis-data
+uv run --locked python -m portfolio_dashboard.backend daily analysis-results
+uv run --locked python -m portfolio_dashboard.backend daily markets
+```
+
+`--only <Unternehmensschlüssel>` und `--limit N` mit positivem `N` begrenzen
+den Analyseabruf und die Ergebnisberechnung. Der Schritt `depot-watchlist`
+verarbeitet den gesamten Depot- und Watchlist-Stand. `analysis-data` und
+`analysis-results` können mit der vorhandenen Firmenliste einzeln laufen.
+Bei einer Datenbank aus Version 1 liefert `depot-watchlist` die für den
+Analyseabruf erforderlichen geprüften Kursmetadaten nach.
+Die einzelnen Schritte enden nach ihrer jeweiligen Berechnung. Veröffentlichung
+und Sicherung gehören zum vollständigen `daily`-Lauf.
+
+## Umgebung
+
+Systemd kann die Variablen aus `~/.config/depot-backend.env` laden. Beim
+manuellen Start müssen sie in der Prozessumgebung gesetzt sein. Das
+Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
+
+| Variable | Pflicht | Bedeutung |
+|---|---|---|
+| `DEPOT_DB_PATH` | Ja | Pfad zur SQLite-Hauptdatenbank, etwa `<privates Verzeichnis>/master.sqlite`. |
+| `DEPOT_FETCH_PAUSE` | Nein | Sekunden zwischen einzelnen Yahoo-Abrufen im Analyseschritt. Standard ist 1. |
+| `R2_ACCOUNT_ID` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Cloudflare-Konto für den S3-Endpunkt `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Zugangsdaten mit Schreib- und Leserechten für den privaten R2-Bucket. |
+| `R2_BUCKET` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Name des privaten Buckets. |
+| `TELEGRAM_BOT_TOKEN` | Nein | Token des Telegram-Bots für Betriebswarnungen, etwa `<Telegram-Bot-Token>`. |
+| `TELEGRAM_CHAT_ID` | Nein | Ziel-Chat für Betriebswarnungen, etwa `<Telegram-Chat-ID>`. |
+| `DEPOT_SNAPSHOT_DIR` | Nein | Privates Zielverzeichnis für den lokalen Spiegel, mit `manifest.json` direkt im Verzeichnis. |
+| `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge und `assumptions/` für DCF-Annahmen. |
+| `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
+| `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
+| `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:J300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
+| `PORTFOLIO_PRIVATE_DATA_DIR` | Nein | Pfad zur privaten Ablage, etwa `<privates Verzeichnis>`. Für spätere Schritte vorgesehen. |
+| `PORTFOLIO_FUNDAMENTALS_FILE` | Nein | Pfad zur privaten Identitätskonfiguration, etwa `<Pfad zur TOML-Datei>`. Für spätere Schritte vorgesehen. |
+| `PORTFOLIO_QUOTES_TTL_SECONDS` | Nein | Abruffrist für Kurse, standardmäßig 60 Sekunden. |
+| `PORTFOLIO_HOLDINGS_TTL_SECONDS` | Nein | Abruffrist für Bestände, standardmäßig 300 Sekunden. |
+| `PORTFOLIO_HISTORY_TTL_SECONDS` | Nein | Abruffrist für Kurshistorien, standardmäßig 21 600 Sekunden. |
+| `PORTFOLIO_FUNDAMENTALS_TTL_SECONDS` | Nein | Abruffrist für Fundamentaldaten, standardmäßig 86 400 Sekunden. Für spätere Schritte vorgesehen. |
+| `PORTFOLIO_SOURCE` | Nein | Unterstützter Wert und Standard ist `google_sheets`. |
+| `PORTFOLIO_PROVIDER` | Nein | Unterstützter Wert und Standard ist `yfinance`. |
+| `SEC_USER_AGENT` | Nein | Kontaktkennung für SEC-Abrufe, etwa `<Name und Kontakt>`. |
+
+Der Backend-Prozess verwendet die lokale Quellkonfiguration unabhängig von
+`PORTFOLIO_MODE`. Er startet keinen Webserver. Der Tageslauf fordert frische
+Daten an und berücksichtigt die Abrufpausen des Kursanbieters.
+
+## Analyseabruf
+
+Täglich werden die zehnjährigen Tageskurse, Stammdaten, Kursziele,
+Empfehlungen, Inhaber, Insider, Optionen und Meldungen abgerufen.
+Abschlüsse, Ergebnistermine, Schätzungen, Dividenden, historische
+Bewertungskennzahlen und EDGAR-Fundamentaldaten kommen sonntags hinzu sowie
+für die jeweilige Firma am Tag nach einem gespeicherten Ergebnistermin.
+Für den Lauf zählt der Berliner Kalendertag beim Start, für den
+Ergebnistermin das im Anbieterdatensatz angegebene lokale Datum.
+Benchmarks und benötigte FX-Reihen werden einmal je Analyseschritt geladen.
+
+Zwischen Unternehmen liegen mindestens zwei Sekunden. Nach Yahoo-Drosselung
+wird der einzelne Abruf nach 60 Sekunden einmal wiederholt. Fünf aufeinander-
+folgende Drosselungsfehler oder drei Stunden im Analyseschritt beenden die
+Phase. Offene Unternehmen erhalten den Abrufstatus `rate_limited`, der Lauf
+endet mit `partial`. Andere Anbieterfehler werden als `failed` mit einem
+Grundcode gespeichert. Die Protokollzeile je Unternehmen nennt geladene,
+übersprungene und fehlgeschlagene Datensätze.
+
+`prices` hält die OHLCV-Tageswerte. `datasets` hält die Analysedatensätze,
+einschließlich der vollständigen Kursrahmen im pandas-JSON-Format `split`
+mit Indexzeitzone. Fehlgeschlagene Abrufe lassen die letzte erfolgreiche
+Fassung samt Abrufzeitpunkt erhalten. `bundle_from_store` liest diesen
+Stand aus SQLite für nachfolgende Berechnungen. Der Analyselauf entfernt
+Abrufversuche, die bei Laufbeginn älter als 90 Tage sind, direkt nach dem
+Analyseabruf.
+
+## Analyseergebnisse
+
+`analysis-results` folgt im Tageslauf auf `analysis-data` und liest
+ausschließlich die gespeicherten Datensätze. Die Tabelle `results` speichert
+unter `scope="analysis"` und dem Unternehmensschlüssel diese Einträge:
+
+- `theme:<Nummer>:<Variante>` enthält `ThemeData` als JSON-Text. Die Variante
+  setzt sich aus den laut `THEME_CONTROLS` benötigten Teilen zusammen, etwa
+  `EUR:total:12`. Bei `values` gehören die Fenster 6, 12, 36 und 60 Monate
+  zur Variante. Bei `slice` wird einmal mit 60 Monaten gerechnet und später
+  zugeschnitten. Ohne einen solchen Variantenbestandteil lautet die Variante
+  `default`.
+- `comparison:<EUR|USD>:<total|price>` enthält `ComparisonData` als
+  JSON-Text. Aus diesen vier Varianten entstehen die Vergleichsthemen des
+  einzelnen Unternehmens. Die Vergleichsdaten bleiben für die spätere
+  Überlagerung mit anderen Unternehmen verfügbar.
+- `signal_card` enthält `SignalCardData` als JSON-Text. `key_figures` enthält
+  die vorbereiteten Kopfkennzahlen als typisierten JSON-Datensatz.
+
+Fehlende Daten ergeben Einträge mit einem Grund. Die Ergebnisvarianten
+eines Unternehmens werden gemeinsam ersetzt. Ihr `as_of` ist der Berliner
+Tag des Rechenlaufs. Der Abrufstand bleibt an den Quelldatensätzen erhalten.
+Der Schritt `depot-watchlist` entfernt die Analyseergebnisse ausgetragener
+Unternehmen zusammen mit deren Einträgen in der Firmenliste.
+
+## Marktübersicht
+
+`markets` kann einzeln laufen und liest öffentliche Marktdaten. Im vollständigen
+Tageslauf folgt der Schritt auf die Analyseergebnisse. Er schreibt den
+gesamten Marktstand als typisiertes JSON nach `results` mit
+`scope="markets"`, `key=""` und `name="bundle"`. Der Stichtag ist das
+Berliner Datum beim Laufbeginn.
+
+- Die Weltindizes, Branchen USA und Europa sowie Devisen und Rohstoffe
+  enthalten Kurse, vier Zeiträume und die Marktbreite. Die Tagesschlusskurse
+  bilden die Jahreskurve im Indexdetail. Die separate Kachelkurve reicht vom
+  Referenzschlusskurs bis zum angezeigten Stand. Ein fehlender Kurs erhält
+  `NA` mit Grund. Fehlende Zeiträume tragen ebenfalls einen Grund.
+- Die festen Indizes enthalten jeweils bis zu 50 Mitglieder, Kennzahlen pro
+  Zeitraum und Kachelgrößen. Vergleichbare Marktkapitalisierungen bestimmen
+  die Fläche. Fehlt eine gemeinsame Währung, sind die Kacheln gleich groß.
+- Die Börsenuhr erhält die regulären Öffnungs-, Schluss- und Pausenzeiten ab
+  dem Stichtag für sieben Kalendertage. Eine belegte Schließung steht als
+  `null` im Ergebnis. Unbekannte Tage fehlen. Verkürzte Sitzungen verwenden
+  die regulären Zeiten wie in [PRICE_PERIODS.md](PRICE_PERIODS.md).
+- Der Wirtschaftskalender enthält Ereignistyp und Zeitpunkt vom Laufbeginn
+  bis einschließlich 14 Tage danach. Die Verfügbarkeit der Yahoo-Termine
+  steht separat im Marktstand.
+
+`demo_markets()` liefert dieselbe Datenstruktur für den Demo-Snapshot.
+Kurse, Unternehmen und Termine für diese Ausgabe sind synthetisch.
+
+## Live-Kurse
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend live
+```
+
+Der vorgesehene Timer startet den Befehl montags bis freitags von 08:00 bis
+22:15 Uhr (Europe/Berlin) alle 15 Minuten. Der Lauf richtet sich nach den
+gespeicherten regulären Sitzungen und Mittagspausen. Asiatische Handelsplätze
+liegen ganz oder teilweise außerhalb dieses Timerfensters und werden deshalb
+nicht live aktualisiert; ihre Stände kommen aus dem Tageslauf. Bei belegter Backend-Sperre
+oder ohne offene Sitzung endet der Befehl sofort mit Status 0. Ein aktiver
+Lauf hat ein Zeitlimit von vier Minuten.
+
+Depot, Watchlist und Marktgruppen einschließlich Indexständen teilen sich den
+Yahoo-Sammelabruf für offene Handelsplätze. Rund um die Uhr gehandelte
+Marktsymbole werden während eines aktiven Laufs mit abgerufen. Indexmitglieder
+und Kurshistorien kommen weiterhin aus dem Tageslauf. Der Referenzschlusskurs
+für „Heute“ stammt aus den gespeicherten Tagesdaten oder aus `prices`.
+Bei noch unvollständigem Referenzschlusskurs erscheint „Heute“ als „n. v.“.
+Die Depotbewertung verwendet die zuletzt gespeicherten FX-Kurse. Fehlerhafte
+oder verspätete Anbieterkurse lassen den letzten gültigen Wert samt Kurszeit
+stehen. Tageswerte ohne belegte Uhrzeit behalten ihr Kursdatum, sofern es
+vorliegt. Der Tageslauf räumt ältere Zeilen in `live_quotes` auf. Die
+Hauptdatenbank behält die 50 jüngsten Live-Laufprotokolle.
+
+R2 erhält unter `data/live/` je eine komprimierte JSON-Datei für `depot`,
+`watchlist` und `markets` sowie zuletzt die `manifest.json`. Exakte Zahlen
+stehen als Dezimaltexte in den Dateien. Die beiden jüngsten Objektgenerationen
+bleiben lesbar. Ein konfigurierter lokaler Spiegel enthält dieselben Dateien
+unter `DEPOT_SNAPSHOT_DIR/live/`.
+
+## Aktualisierungsaufträge
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend poll
+```
+
+Der vorgesehene Minutentimer startet `poll`. Bei belegter Backend-Sperre
+endet der Befehl sofort mit Exitcode 0. Er liest `inputs/requests/<uuid4>.json`
+in R2 und optional `DEPOT_INPUTS_DIR/requests/<uuid4>.json`. Beide Eingänge
+erwarten UTF-8-JSON mit höchstens 4 KiB und den Feldern `id`, `kind`,
+`key` und `requested_at`. Die UUID4 entspricht dem Dateinamen.
+`requested_at` ist ein ISO-Zeitstempel mit Zeitzone. Lokale Schreiber legen
+die Dateien atomar unter dem endgültigen Namen ab.
+
+| `kind` | `key` | Ablauf |
+| --- | --- | --- |
+| `full` | `null` | Depot und Watchlist, Märkte, Bewertung |
+| `company` | Registrierter Unternehmensschlüssel | Analysedaten und Analyseergebnisse für dieses Unternehmen |
+| `valuation` | `null` | Bewertung |
+
+Der älteste gültige Auftrag bestimmt den Lauf. Alle ausstehenden Aufträge
+derselben Art mit demselben Schlüssel teilen sich einen Lauf. Danach folgt
+der Snapshot-Export mit Veröffentlichung. Pro Berliner Kalendertag starten
+höchstens sechs `full`-Läufe, einschließlich fehlgeschlagener Läufe. Darüber
+hinaus erhalten Aufträge `rate_limited`.
+
+Der Status steht in R2 unter `data/status/<id>.json` und bei konfiguriertem
+Spiegel unter `DEPOT_SNAPSHOT_DIR/status/<id>.json`. Die Datei enthält
+`id` und `status` sowie je nach Phase `queued_at`, `started_at`, `finished_at`,
+`run_id` und einen Grund in `reason`. Auf `queued` und `running` folgt
+`done` oder `failed`. Ein veröffentlichter Teilstand erhält `done` mit
+dem Grund aus dem Laufprotokoll. Ungültige Aufträge werden mit Grund als
+`rejected` gemeldet und nach `inputs/rejected/` in R2 bzw. `rejected/`
+im lokalen Eingabeverzeichnis verschoben. Bei ungültigem Dateinamen
+erhalten Status und Quarantänedatei eine abgeleitete ID.
+
+Erst nach erfolgreicher Statusmeldung entfernt `poll` den Eingabeauftrag.
+Wenn die Statusmeldung ausfällt, wiederholt der nächste Aufruf die Meldung
+eines abgeschlossenen Laufs. Ein unterbrochener Lauf erhält `failed`.
+Statusdateien bleiben sieben Tage verfügbar. Ab 09:00 Uhr (Europe/Berlin)
+prüft `poll` einmal täglich über `backend/alerts.py`, ob nach dem Vortag
+(sofern dieser an `GER` oder `NYQ` ein Handelstag war) seit 23:15 Uhr ein
+erfolgreicher `daily`-Lauf (`ok` oder `partial`) vorliegt. Fehlt er, sendet
+das Backend die Telegram-Warnung „Depot-Daten veraltet“.
+
+Zusätzlich verarbeitet `poll` vor der Auftragsausführung
+`inputs/assumptions/<Identität>/<ISO-Zeit>.json` in R2 sowie optional unter
+`DEPOT_INPUTS_DIR/assumptions/`. `<Identität>` ist der opake
+Speicherschlüssel (`fundamentals_cache.store_key(subject.fetch_key)`), der
+Dateiname enthält einen ISO-Zeitpunkt mit Zeitzone. Erwartet wird UTF-8-JSON
+mit höchstens 64 KiB, den `scenario_codec`-Feldern `version` und `document`,
+`base_revision` sowie optional einer kanonischen UUID4 `id` passend zu einem
+begleitenden `valuation`-Auftrag. Nach Prüfung von Format, Identität und
+`base_revision` wird die nächste Revision in der privaten Szenario-Ablage
+gespeichert und anschließend eine `valuation`-Aktualisierung veröffentlicht.
+Ablehnungen landen in `inputs/rejected/` bzw. `rejected/` mit Status
+`rejected`, Grund und Code (`invalid`, `unknown_identity` oder `conflict`).
+Bestehende Statusdateien anderer Auftragsarten oder bereits laufender bzw.
+abgeschlossener Aufträge werden dabei nicht überschrieben.
+
+## Snapshot-Export
+
+`export --dir <Pfad>` liest ausschließlich die Hauptdatenbank (unter der
+gemeinsamen Prozesssperre und im Nur-Lese-Modus) und schreibt den Snapshot in
+das Zielverzeichnis. Der Befehl benötigt nur `DEPOT_DB_PATH` als
+Quellkonfiguration.
+
+- `core-<sha12>.sqlite.gz`: Firmenliste (`companies`), Ergebnisse aus den
+  Bereichen `depot`, `watchlist`, `valuation` (inkl. gespeicherter Annahmen in
+  den Details) und `markets`, die Analyse-Zusammenfassungen (`signal_card`,
+  `key_figures`), die letzten Läufe (`runs`, letzte 50 sowie der jeweils letzte
+  Lauf pro Laufart) und Tagesstände (`snapshots`) der letzten 400 Tage ab dem
+  jüngsten gespeicherten Tag einschließlich.
+- `analysis/<key>-<sha12>.sqlite.gz`: Themen- (`theme:*`) und Vergleichsdaten
+  (`comparison:*`) je Unternehmen. `<key>` ist das geprüfte Yahoo-Symbol mit
+  Zeichen außerhalb `[A-Za-z0-9._-]` als `_`. Für registrierte Unternehmen
+  ohne Analyseergebnisse ist die Ergebnistabelle leer und `as_of` ist `null`.
+- `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `1`),
+  `generated_at`, `code_version` sowie pro logischer Datei Objektname
+  (`object`), `sha256`, Dateigröße (`size`) und Stichtag (`as_of`).
+  `generated_at` ist der jüngste Abschluss- oder Startzeitpunkt der
+  exportierten Läufe oder der jüngste Schreibzeitpunkt der exportierten
+  Tagesstände, je nachdem, welcher später liegt. Fehlen beide, steht dort
+  `1970-01-01T00:00:00+00:00`.
+
+Alle Dateien werden über temporäre Nachbardateien mit `fsync` und atomarem
+Umbenennen geschrieben; `manifest.json` wird zuletzt geschrieben. Exakte Zahlen
+(`Decimal`) bleiben als `TEXT` erhalten. Die SQLite-Dateien nutzen eine feste
+Reihenfolge und `gzip` mit `mtime=0`, sodass ein unveränderter Stand identische
+Objektnamen und Bytes liefert. Beim reinen Verzeichnisexport bleiben frühere
+Hash-Dateien erhalten.
+
+**Schemaregel:** Jede Änderung an den exportierten Tabellen oder Nutzdaten
+(einschließlich `ThemeData`, `ComparisonData`, `MarketBundle` und der übrigen
+Snapshot-Objekte) erhöht `SNAPSHOT_SCHEMA` in `portfolio_dashboard.backend.export`.
+
+`export --demo <Pfad>` erzeugt denselben Dateisatz ohne Zugangsdaten oder
+Netzwerk allein aus den synthetischen Demo-Fixtures (Depot, Watchlist,
+Bewertung, `demo_markets()`, Analyse-Demo-Bündel für die Standardauswahl) mit
+festem Zeitstempel. Der eingecheckte Stand liegt unter
+`src/portfolio_dashboard/demo_snapshot/`.
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend export --dir <Snapshot-Verzeichnis>
+uv run --locked python -m portfolio_dashboard.backend export --demo src/portfolio_dashboard/demo_snapshot
+```
+
+## Snapshot-Prüfung
+
+`verify` liest das Manifest eines lokalen Verzeichnisses (`--dir <Pfad>`) oder
+ohne Option direkt aus R2 (`data/manifest.json`) und prüft:
+
+- `snapshot_schema` entspricht `SNAPSHOT_SCHEMA` aus dem Code.
+- `generated_at` ist ein gültiger ISO-Zeitstempel mit Zeitzone, liegt nicht in
+  der Zukunft und ist jünger als 30 Stunden.
+- Jedes im Manifest genannte Objekt existiert mit passender Dateigröße und
+  passendem `sha256`-Hash.
+- Jedes Unternehmen aus der Kerndatei (`companies` mit `yahoo_symbol`) besitzt
+  eine Analysedatei im Manifest.
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend verify
+uv run --locked python -m portfolio_dashboard.backend verify --dir <Snapshot-Verzeichnis>
+```
+
+Der Befehl gibt eine deutsche Zusammenfassung aus und endet bei jedem Fehler
+mit Exitcode `1`.
+
+## Veröffentlichung und Sicherung
+
+`uv run --locked python -m portfolio_dashboard.backend publish` wiederholt Export,
+Veröffentlichung und Sicherung mit der vorhandenen Hauptdatenbank. Der Befehl
+benötigt `DEPOT_DB_PATH` und die R2-Konfiguration.
+
+Der Prozess schreibt die Snapshot-Objekte unter `data/` in den privaten Bucket
+und danach `data/manifest.json`. Die Hauptdatenbank hält die beiden jüngsten
+veröffentlichten Manifeste mit den ETags fest. Vor der Veröffentlichung prüft
+der Prozess ETag und Größe der Objekte des letzten Manifests. Die Exportdateien
+im privaten Verzeichnis `<Datenbankdatei>.snapshot` dienen zur Wiederherstellung.
+Ein wiederhergestelltes Objekt erzeugt den Protokolleintrag `restored`.
+Nach dem Manifestwechsel entfernt der Prozess die Snapshot-Dateien, die in
+keinem der beiden Manifeste stehen. Bei gesetztem `DEPOT_SNAPSHOT_DIR` erhält
+der lokale Spiegel dieselben Snapshot-Dateien. Auch dort wird das Manifest
+nach den Datenobjekten atomar ersetzt.
+
+Die tägliche Sicherung liegt unter
+`~/.local/share/depot-backend/backups/master-<YYYY-MM-DD>.sqlite.gz` und in R2
+unter `backup/` mit demselben Namen. Für das Datum gilt der Laufbeginn nach
+Erwerb der Backend-Sperre in Europe/Berlin. Die Sicherung wird auch nach einem
+Fehler bei der Snapshot-Veröffentlichung versucht.
+Die komprimierte SQLite-Datei enthält die Tabellen `results` und `live_quotes`
+ohne Zeilen. Beide werden in einer temporären Kopie geleert, aus der
+`VACUUM INTO` die kompakte Sicherungsdatei erzeugt. Lokal bleiben die 14
+neuesten Sicherungen. Ein weiterer Lauf am selben Tag verwendet die vorhandene
+Datei und lädt sie bei einem fehlenden R2-Objekt erneut hoch.
+
+Der Besitzer richtet im Cloudflare-Dashboard für `backup/` eine Lifecycle-Regel
+zum Löschen nach 14 Tagen und eine Bucket-Lock-Regel mit 14 Tagen Mindestaufbewahrung
+ein. Die Regeln gelten nur für diesen Präfix, damit der Manifestwechsel und die
+Snapshot-Bereinigung unter `data/` möglich bleiben.
+[Cloudflare-Dokumentation zu Bucket Locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/)
+
+## Ergebnisse und Laufstatus
+
+- `results` enthält den aktuellen Stand pro Bereich (`depot` bzw. `watchlist`,
+  jeweils `key=""` und `name="bundle"`). `snapshots` speichert dasselbe Bündel
+  je Bereich und Kalendertag in Europe/Berlin. Ein erneuter Lauf ersetzt den
+  Stand desselben Tags. Ohne konfigurierten Watchlist-Bereich entfernt der
+  Tageslauf das aktuelle Watchlist-Ergebnis. Gespeicherte Tagesstände bleiben erhalten.
+- `companies` enthält aktive Depot-Aktien mit geprüfter Yahoo-Zuordnung,
+  Watchlist-Aktien mit bestätigtem Anbieterkurs und die Standardauswahl.
+  Gemeinsame Symbole haben einen Eintrag mit den beteiligten Quellen. Bei
+  gemeinsamen Symbolen hat die Depot-Zuordnung Vorrang, gefolgt von Watchlist
+  und Standardauswahl. Einträge ohne aktuelle Quelle entfallen.
+- `runs` dokumentiert Status, Zeitpunkte, Paketversion und gegebenenfalls
+  einen Fehlertext. `ok` und `partial` liefern Exitcode 0. Bei `partial`
+  bleiben Ersatzwerte und fehlende Werte mit ihren Gründen im Bündel erhalten.
+  `failed` liefert Exitcode 1. Ein fehlgeschlagener Depot- oder
+  Watchlist-Schritt behält den letzten gemeinsamen Stand. Bereits erfolgreich
+  gespeicherte Analysedatensätze bleiben auch bei einem späteren Fehler erhalten.
+  Ein Fehler bei Veröffentlichung oder Sicherung beendet den Tageslauf mit
+  `failed`. `publish` kann die Schritte mit den gespeicherten Daten wiederholen.
+- Die gemeinsame Prozesssperre liegt als `<Datenbankdatei>.lock` neben der
+  Hauptdatenbank. `daily` wartet bis zu 600 Sekunden. Bei Ablauf beendet sich der
+  Prozess mit Exitcode 1, bevor er die Datenbank öffnet.
+
+## Betrieb auf dem Raspberry Pi
+
+### R2-Bucket und Zugangsdaten
+
+Die gesamte Kommunikation zwischen Pi und App läuft über einen privaten
+Cloudflare-R2-Bucket mit den drei Präfixen `data/`, `inputs/` und `backup/`.
+Für die Trennung legt der Besitzer zwei getrennte API-Tokens an:
+
+1. **Pi-Token (Backend):** Lese- und Schreibrechte für den privaten Bucket
+   (schreibt `data/` und `backup/`, liest und löscht verarbeitete Aufträge in
+   `inputs/`).
+2. **App-Token (Streamlit / Web-App):** Leserechte für den Bucket zum Laden von
+   `data/` und Schreibrechte für das Einlegen von Aufträgen und Annahmen unter
+   `inputs/`.
+
+Die Lifecycle-Regel zum Löschen nach 14 Tagen und die Bucket-Lock-Regel mit
+14 Tagen Mindestaufbewahrung werden im Cloudflare-Dashboard ausschließlich für
+`backup/` eingerichtet (siehe Abschnitt „Veröffentlichung und Sicherung“).
+
+### Env-Vorlage
+
+Die Laufzeitkonfiguration liegt ausschließlich auf dem Pi unter
+`~/.config/depot-backend.env` mit Zugriffsrechten `0600`. Alle Werte im
+folgenden Muster sind Platzhalter:
+
+```dotenv
+DEPOT_DB_PATH=<Pfad-zur-master.sqlite>
+DEPOT_FETCH_PAUSE=<Sekunden-zwischen-Abrufen>
+R2_ACCOUNT_ID=<R2-Konto-ID>
+R2_ACCESS_KEY_ID=<R2-Zugriffsschluessel-ID>
+R2_SECRET_ACCESS_KEY=<R2-Geheimschluessel>
+R2_BUCKET=<R2-Bucket-Name>
+DEPOT_SNAPSHOT_DIR=<Optionaler-lokaler-Snapshot-Spiegel>
+DEPOT_INPUTS_DIR=<Optionales-lokales-Eingabeverzeichnis>
+PORTFOLIO_SHEET_ID=<Google-Sheet-ID>
+PORTFOLIO_SHEETS_CREDENTIALS_FILE=<Pfad-zur-Servicekonto-JSON>
+PORTFOLIO_WATCHLIST_RANGE=<Optionaler-Watchlist-A1-Bereich>
+PORTFOLIO_PRIVATE_DATA_DIR=<Optionales-privates-Datenverzeichnis>
+PORTFOLIO_FUNDAMENTALS_FILE=<Pfad-zur-Identitaets-TOML>
+SEC_USER_AGENT=<SEC-Kontaktkennung>
+TELEGRAM_BOT_TOKEN=<Telegram-Bot-Token>
+TELEGRAM_CHAT_ID=<Telegram-Chat-ID>
+```
+
+### Installation und Timer
+
+Voraussetzungen auf dem Pi sind `uv`, `git`, `linger` für den Benutzer
+(`loginctl show-user "$USER" | grep Linger=yes`), ein Klon unter
+`~/.local/share/depot-backend/repo` (bzw. ein initiales Release unter
+`~/.local/share/depot-backend/current`) sowie die Env-Datei mit Modus `0600`.
+
+```sh
+chmod 600 ~/.config/depot-backend.env
+./scripts/install_backend.sh
+```
+
+`scripts/install_backend.sh` prüft Existenz und Modus `0600` von
+`~/.config/depot-backend.env`, kopiert alle Units aus `deploy/systemd/` nach
+`~/.config/systemd/user/`, lädt systemd neu und aktiviert die Timer:
+
+- `depot-daily.timer`: täglich 23:15 Europe/Berlin (`Persistent=true`).
+  `depot-daily.service` startet vorab `depot-update.service` per
+  `ExecStartPre=-/usr/bin/systemctl --user start depot-update.service`, sodass
+  ein fehlgeschlagenes Code-Update den Tageslauf auf der bisherigen Version
+  nicht blockiert.
+- `depot-live.timer`: montags bis freitags 08:00–22:15 Europe/Berlin alle
+  15 Minuten. Asiatische Handelsplätze liegen außerhalb dieses Fensters und
+  werden nicht live abgerufen.
+- `depot-poll.timer`: jede Minute.
+
+Alle Services setzen `EnvironmentFile=%h/.config/depot-backend.env`,
+`UMask=0077` und `WorkingDirectory=%h/.local/share/depot-backend/current`.
+
+### Geprüftes Code-Update
+
+```sh
+./scripts/backend_update.sh [--ref <git-ref>]
+```
+
+Ohne `--ref` verwendet das Skript `origin/main`. Es holt den angegebenen
+Stand nach `~/.local/share/depot-backend/releases/<sha>`, führt dort
+`uv sync --frozen` und `uv run --frozen pytest -q` aus und schaltet den
+Symlink `~/.local/share/depot-backend/current` erst bei grünen Tests atomar um.
+Danach ruft es bei vorhandener Datenbank einmalig `publish` auf (Export inkl.
+möglicherweise neuer `SNAPSHOT_SCHEMA`-Version, R2-Upload, Spiegel und
+Sicherung), behält die drei jüngsten Releases und startet `depot-web.service`
+neu, falls die Unit installiert ist. Schlägt ein Schritt vor dem Umschalten
+fehl, bleibt `current` unverändert, das unfertige Release wird entfernt und das
+Skript sendet eine Telegram-Warnung (`update_failed`).
+
+### Telegram-Warnungen
+
+`src/portfolio_dashboard/backend/alerts.py` sendet deutsche Hinweise ohne
+Bestände, Symbole, Beträge oder rohe Fehlertexte über `TELEGRAM_BOT_TOKEN` und
+`TELEGRAM_CHAT_ID`:
+
+- `run_failed`: fehlgeschlagener `daily`-, `live`- oder `request`-Lauf.
+- `update_failed`: fehlgeschlagenes Code-Update.
+- `stale_data`: ab 09:00 Uhr Europe/Berlin durch `poll`, wenn der Vortag an
+  `GER` oder `NYQ` ein Handelstag war und seit 23:15 Uhr kein erfolgreicher
+  `daily`-Lauf (`ok` oder `partial`) vorliegt („Depot-Daten veraltet“).
+
+Die Tabelle `alerts` begrenzt jede Warnungsart auf höchstens eine Nachricht pro
+Berliner Kalendertag. Ohne gesetzte Zugangsdaten (oder mit Platzhaltern) bleibt
+der Versand aus.
+
+### Protokolle
+
+```sh
+journalctl --user -u 'depot-*'
+journalctl --user -u depot-daily.service -n 100
+journalctl --user -u depot-update.service -n 100
+systemctl --user list-timers 'depot-*'
+```
+
+### Wiederherstellung aus einer Sicherung
+
+Die täglichen Sicherungen enthalten `runs`, `companies`, `prices`, `datasets`,
+`fetches`, `snapshots`, `alerts`, `request_queue` und die Publikationsstände;
+`results` und `live_quotes` werden bei der Sicherung absichtlich geleert und
+durch den nächsten `daily`-Lauf neu aufgebaut.
+
+```sh
+systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer depot-daily.service depot-live.service depot-poll.service
+umask 077
+tmp_restore="$(mktemp "$(dirname "$DEPOT_DB_PATH")/.restore.XXXXXX")"
+gunzip -c ~/.local/share/depot-backend/backups/master-<YYYY-MM-DD>.sqlite.gz > "$tmp_restore"
+mv -f "$tmp_restore" "$DEPOT_DB_PATH"
+chmod 0600 "$DEPOT_DB_PATH"
+rm -f "${DEPOT_DB_PATH}-wal" "${DEPOT_DB_PATH}-shm"
+systemctl --user start depot-daily.service
+systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer
+```
+
+Liegt die Sicherung nur noch in R2, wird sie zuvor unter
+`backup/master-<YYYY-MM-DD>.sqlite.gz` heruntergeladen.
+
+### Umzug von `DEPOT_DB_PATH` auf die SSD
+
+```sh
+systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer depot-daily.service depot-live.service depot-poll.service
+mkdir -p <SSD-Verzeichnis>
+chmod 0700 <SSD-Verzeichnis>
+umask 077
+python3 -c 'import sqlite3, sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' \
+  "<alter-Pfad>/master.sqlite" "<SSD-Verzeichnis>/master.sqlite"
+chmod 0600 "<SSD-Verzeichnis>/master.sqlite"
+# DEPOT_DB_PATH in ~/.config/depot-backend.env auf <SSD-Verzeichnis>/master.sqlite ändern
+systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer
+```
+
+Nach einem erfolgreichen Tageslauf auf dem neuen Pfad kann die alte Datei
+archiviert oder entfernt werden. Die zugehörigen Verzeichnisse
+`<Datenbankdatei>.snapshot` und `<Datenbankdatei>.live` werden beim nächsten
+Export und Live-Lauf am neuen Ziel automatisch neu angelegt.
+
+## Umstellung
+
+Die Umstellung erfolgt in dieser Reihenfolge durch den Besitzer:
+
+1. **R2 und Env-Datei einrichten:** Privaten R2-Bucket mit getrennten
+   API-Tokens für Pi und App sowie Lifecycle-/Bucket-Lock-Regel für `backup/`
+   anlegen (siehe „R2-Bucket und Zugangsdaten“). `~/.config/depot-backend.env`
+   mit Modus `0600` nach der Env-Vorlage anlegen; falls bereits DCF-Szenarien
+   vorliegen, vorab gemäß Abschnitt „DCF-Szenarien übernehmen“ importieren.
+2. **Backend-Release holen und testen:**
+   ```sh
+   ./scripts/backend_update.sh --ref agents/pi-backend
+   ./scripts/install_backend.sh
+   ```
+3. **Ersten Tageslauf ausführen:**
+   ```sh
+   set -a && source ~/.config/depot-backend.env && set +a
+   cd ~/.local/share/depot-backend/current
+   uv run --frozen python -m portfolio_dashboard.backend daily
+   ```
+4. **Veröffentlichten Snapshot in R2 prüfen:**
+   ```sh
+   uv run --frozen python -m portfolio_dashboard.backend verify
+   ```
+   Erst fortfahren, wenn Exitcode `0` und „Snapshot-Prüfung bestanden“ erscheinen.
+5. **App lokal gegen R2 starten und prüfen:** Alle Bereiche (Depot, Watchlist,
+   Märkte, Technik, Fundamental, Sentiment, Innerer Wert) mit lokal gesetzten
+   R2-Zugangsdaten gegen den veröffentlichten Snapshot kontrollieren.
+6. **Streamlit-Secrets `[r2]` setzen:** In den Streamlit-Secrets das
+   App-Token (Lesezugriff auf `data/`, Schreibzugriff auf `inputs/`) hinterlegen.
+   Alle Werte im Muster sind Platzhalter:
+   ```toml
+   [r2]
+   account_id = "<R2-Konto-ID>"
+   access_key_id = "<App-Zugriffsschluessel-ID>"
+   secret_access_key = "<App-Geheimschluessel>"
+   bucket = "<R2-Bucket-Name>"
+   ```
+7. **In `main` mergen:** Erst nach erfolgreicher Prüfung in Schritt 4–6 den
+   Branch `agents/pi-backend` in `main` übernehmen und den regulären Betrieb
+   auf `--ref origin/main` belassen.
+
+### DCF-Szenarien übernehmen
+
+Der Produktionsspeicher der bisherigen Streamlit-App auf Community Cloud ist
+flüchtig ([VALUATION_DETAIL.md](VALUATION_DETAIL.md)). Bestehende Szenarien
+werden deshalb vor der Umstellung gesichert und in die private Ablage des Pi
+(`PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3`) übernommen:
+
+1. **Export aus der bisherigen App:**
+   - Aus einer lokalen Installation: die Datei
+     `<PORTFOLIO_PRIVATE_DATA_DIR>/private.sqlite3` konsistent kopieren
+     (z. B. mit `sqlite3 "$PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3" ".backup /pfad/export-private.sqlite3"`).
+   - Aus der laufenden Community-Cloud-Instanz: solange der Container noch läuft,
+     die Datei `private.sqlite3` aus dem konfigurierten
+     `PORTFOLIO_PRIVATE_DATA_DIR` über eine private Sitzung sichern; ist die
+     Instanz bereits neu gestartet, existieren dort keine gespeicherten Szenarien
+     mehr und sie werden nach der Umstellung im Editor neu angelegt.
+2. **Import auf den Pi:**
+   ```sh
+   set -a && source ~/.config/depot-backend.env && set +a
+   chmod 600 /pfad/export-private.sqlite3
+   uv run --frozen python scripts/import_scenarios.py /pfad/export-private.sqlite3
+   ```
+   Das Skript öffnet die Exportdatei schreibgeschützt, prüft Schema und
+   Dokumente, kopiert alle fehlenden Revisionen unverändert in einer Transaktion
+   und überspringt bereits identisch vorhandene Revisionen. Ein erneuter Lauf
+   mit derselben Datei verändert nichts; abweichende Inhalte für eine bereits
+   vorhandene Revision brechen den Import ohne Änderungen ab.
+3. **Exportdatei sicher entfernen**, sobald der Import und ein anschließender
+   `daily`- oder `valuation`-Lauf die übernommenen Annahmen bestätigen.

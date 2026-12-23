@@ -1,0 +1,6 @@
+# Faktenbündel, Skill und Validator für die LLM-Analyse (#154)
+
+1. `analysis_bundle.build_bundle` baut aus Snapshot, Report-Satz, Abgleich, DCF-Ergebnissen und SEC-Meldungen ein JSON-Bündel (`schema_version` 1, sortierte Schlüssel). Jeder Fakt hat `id`, `value`, `unit`, `period`, `source`, `as_of`; fehlende Werte sind `null` mit `reason`. Nur Felder aus einer Positivliste gelangen hinein (keine Sheet-Namen, Vergleichssymbole, Eingabeversionen oder Bestätigungsreferenzen). Tests: Byte-Gleichheit, Pflichtschlüssel, Marker-Scan mit synthetischem Depot (AC1, AC2).
+2. `analysis_output.validate_output` (nur Standardbibliothek) prüft Abschnitte, Zitate (`unknown_fact_id`, `uncited_statement`, `insecure_url`), Zahlen im Text (0,5 % relativ, deutsche und englische Formate, Jahre, Daten und angeklebte Token ausgenommen) und die Treiber je Szenario (Grenzen aus dem Issue). Tests: AC3 bis AC5.
+3. `skills/stock-analysis/SKILL.md` (Englisch): Vorgehen, Plausibilitätsprüfungen, Websuche mit URLs, drei Treibervorschläge und Ausgabevertrag mit vollständigem Beispiel, das der Test aus der Datei liest und gegen ein synthetisches Bündel validiert.
+4. `docs/ADHOC_ANALYSIS.md` (Deutsch) beschreibt Bündel, Skill und Validierung; README verlinkt. Abschluss mit `uv run --locked ruff check .` und `uv run --locked pytest` (AC6).

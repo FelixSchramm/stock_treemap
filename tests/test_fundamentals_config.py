@@ -257,7 +257,7 @@ def test_ttl_and_file_settings_in_the_runtime_configuration():
     assert demo.source.fundamentals_file is None
 
 
-# --- wiring in the app (session key; no retrieval on construction) -------------------
+# --- snapshot app and retained loader configuration ----------------------------------
 
 
 APP_PATH = Path(__file__).parents[1] / "app.py"
@@ -265,55 +265,33 @@ APP_PATH = Path(__file__).parents[1] / "app.py"
 
 @pytest.fixture
 def local_app(monkeypatch, tmp_path):
-    import portfolio_dashboard.local_source as local_source
-    from portfolio_dashboard.demo import demo_snapshot
-    from portfolio_dashboard.quote_cache import QuoteCache
-    from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
+    from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 
     for name in tuple(os.environ):
         if name.startswith("PORTFOLIO_"):
             monkeypatch.delenv(name)
-    env = {
-        "PORTFOLIO_MODE": "local",
-        "PORTFOLIO_SHEET_ID": "synthetic-source-id",
-        "PORTFOLIO_SHEET_RANGE": "'Synthetic tab'!A1:M10",
-        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/nonexistent/key.json",
-    }
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-
-    class Silent:
-        def quote(self, *args, **kwargs):
-            raise AssertionError("no quote expected")
-
-        history = fx = quote
-
-    monkeypatch.setattr(
-        local_source,
-        "build_local_coordinator",
-        lambda config: PortfolioRefreshCoordinator(
-            lambda attempted_at: demo_snapshot(), QuoteCache(Silent())
-        ),
-    )
+    monkeypatch.setenv("PORTFOLIO_MODE", "local")
+    monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(DEMO_SNAPSHOT_DIR))
     original = st.get_option
     monkeypatch.setattr(
         st,
         "get_option",
         lambda key: "127.0.0.1" if key == "server.address" else original(key),
     )
-    return monkeypatch, tmp_path
+    return tmp_path
 
 
 def test_app_without_a_mapping_keeps_no_loader_and_works(local_app):
+    """Run the snapshot app without a configured fundamentals mapping."""
     app = AppTest.from_file(str(APP_PATH)).run()
-    assert not app.exception
-    assert app.session_state[loader_module.LOADER_STATE_KEY] is None
+    assert not app.exception and not app.error
+    assert loader_module.LOADER_STATE_KEY not in app.session_state
     assert app.title
 
 
-def test_app_builds_a_loader_after_the_gate_without_retrieving(local_app, monkeypatch):
-    monkeypatch, tmp_path = local_app
-    path = tmp_path / "fundamentals.toml"
+def test_snapshot_app_leaves_the_configured_mapping_to_the_backend(local_app, monkeypatch):
+    """Keep the legacy builder usable while the snapshot app skips provider setup."""
+    path = local_app / "fundamentals.toml"
     path.write_text(
         "[[fundamental]]\n"
         'isin = "XX0000000001"\nvenue = "SYN"\nsymbol = "SYN.A"\n'
@@ -327,28 +305,28 @@ def test_app_builds_a_loader_after_the_gate_without_retrieving(local_app, monkey
     import portfolio_dashboard.fundamentals_provider as provider_module
 
     def forbidden(self, *args, **kwargs):
+        """Constructing a loader never contacts a provider."""
         raise AssertionError("construction must not contact the provider")
 
     monkeypatch.setattr(
         provider_module.YFinanceFundamentalsProvider, "fetch", forbidden
     )
-    app = AppTest.from_file(str(APP_PATH)).run()
-    assert not app.exception
-    held = app.session_state[loader_module.LOADER_STATE_KEY]
+    held = loader_module.build_local_fundamentals_loader(load_config())
     assert isinstance(held, loader_module.FundamentalsLoader)
-    app.run()
-    assert (
-        app.session_state[loader_module.LOADER_STATE_KEY] is held
-    )  # Once per session.
+    monkeypatch.setattr(loader_module, "build_local_fundamentals_loader", forbidden)
+    app = AppTest.from_file(str(APP_PATH)).run().run()
+    assert not app.exception and not app.error
+    assert loader_module.LOADER_STATE_KEY not in app.session_state
 
 
-def test_app_shows_only_a_safe_message_for_a_broken_mapping(local_app, monkeypatch):
-    monkeypatch, tmp_path = local_app
-    path = tmp_path / "secret-name.toml"
+def test_snapshot_app_keeps_working_with_a_broken_mapping(local_app, monkeypatch):
+    """The standalone builder reports an invalid mapping without exposing it."""
+    path = local_app / "secret-name.toml"
     path.write_text("[[fundamental]]\nisin = 'synthetic-secret'\n")
     monkeypatch.setenv("PORTFOLIO_FUNDAMENTALS_FILE", str(path))
+    with pytest.raises(FundamentalsConfigError, match="Eintrag 1") as error:
+        loader_module.build_local_fundamentals_loader(load_config())
+    assert "secret" not in str(error.value)
     app = AppTest.from_file(str(APP_PATH)).run()
-    assert not app.exception
-    assert "Eintrag 1" in app.error[0].value
-    assert "secret" not in app.error[0].value
-    assert not app.title
+    assert not app.exception and not app.error
+    assert app.title

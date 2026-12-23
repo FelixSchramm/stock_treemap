@@ -419,6 +419,7 @@ class PositionTableRow:
 _TECH_REASON_LABELS = {
     "insufficient_history": "zu kurze Kurshistorie",
     "no_support_below": "keine Unterstützung unter dem Kurs",
+    "no_resistance_above": "kein Widerstand über dem Kurs",
     "history_unavailable": "Kurshistorie nicht verfügbar",
     "inactive": "inaktive Position",
     "unverified_instrument": "keine verifizierte Kurszuordnung",

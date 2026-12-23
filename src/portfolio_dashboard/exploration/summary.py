@@ -5,7 +5,6 @@ the KPI tiles apply exactly the same currency, listing and data checks as the
 corresponding topic charts; a failed check shows "n. v." with its reason.
 """
 
-from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from zoneinfo import ZoneInfo
@@ -34,35 +33,14 @@ from portfolio_dashboard.treemap import _MARKET_FAILURE_LABELS, _TECH_REASON_LAB
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from .calculations import dividend_yield
-from .charts import TITLES, AnalysisUnavailable, build
+from .charts import DATA_ERRORS, GENERIC_FAILURE, TITLES, AnalysisUnavailable, build
 from .data import currency_code, dates
+from .key_figures_data import NA, KeyFigure, KeyFiguresData
 
-NA = "n. v."
-DATA_ERRORS = (
-    AnalysisUnavailable,
-    KeyError,
-    ValueError,
-    IndexError,
-    TypeError,
-    AttributeError,
-    ZeroDivisionError,
-)
 # Statement series have at most a few dozen points; daily prices have hundreds.
 PERIODIC_MAX_POINTS = 40
 # Main series would show only one side (insider purchases without sales).
 NOTE_ONLY = {TITLES[17]}
-
-
-@dataclass
-class KeyFigure:
-    """One KPI tile: preformatted texts plus an optional sparkline."""
-
-    label: str
-    value: str = NA
-    delta: str | None = None
-    chart: list[float] | None = None
-    chart_type: str = "line"
-    help: str = ""
 
 
 def number(value, places=1, sign=False):
@@ -119,7 +97,7 @@ def _periodic(bundle, topic, panel, column, label, unit, help_text, missing):
     try:
         raw = build(topic, bundle).panels[panel].data[column]
     except DATA_ERRORS as exc:
-        reason = str(exc) if isinstance(exc, AnalysisUnavailable) else NA
+        reason = str(exc) if isinstance(exc, AnalysisUnavailable) and str(exc) != GENERIC_FAILURE else NA
         return KeyFigure(label, help=f"{help_text} {reason}")
     raw = raw.replace([np.inf, -np.inf], np.nan)
     if raw.empty:
@@ -180,13 +158,17 @@ def high_52w_from_bundle(bundle, *, sessions=None, now: datetime | None = None) 
     return result
 
 
-def _evaluate_high_52w(bundle, *, sessions=None, now: datetime | None = None):
-    """Run ``high_52w_distance`` on the bundle's close series and return series context.
+def bundle_history(bundle, *, sessions=None, now: datetime | None = None):
+    """Build the session-based ``PriceHistory`` and exchange calendar of a bundle.
+
+    Shared by the 52-week KPI tile and the Technik signal card so both evaluate
+    the same series with the same calendar and the same "now".
 
     :param bundle: Analysis bundle of the selected company.
     :param sessions: Optional exchange ``SessionCalendar`` override.
-    :param now: Optional aware evaluation timestamp.
-    :return: Tuple of ``(High52wResult, calendar_or_none, close_points)``.
+    :param now: Optional aware evaluation timestamp; defaults to ``bundle["retrieved_at"]``.
+    :return: ``(history, calendar, eval_time, reason)``; ``history`` is None and
+        ``reason`` a stable reason code when the series cannot be evaluated by session.
     """
     symbol = bundle["symbol"]
     currency = (bundle.get("currencies") or {}).get(symbol) or ""
@@ -194,16 +176,16 @@ def _evaluate_high_52w(bundle, *, sessions=None, now: datetime | None = None):
     retrieved_at: datetime | None = None
     if raw_stamp is not None:
         if not isinstance(raw_stamp, str):
-            return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+            return None, None, None, "calendar_incomplete"
         try:
             retrieved_at = datetime.fromisoformat(raw_stamp)
         except ValueError:
-            return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+            return None, None, None, "calendar_incomplete"
         if retrieved_at.tzinfo is None or retrieved_at.utcoffset() is None:
-            return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+            return None, None, None, "calendar_incomplete"
     eval_time = now if now is not None else retrieved_at
     if eval_time is None or eval_time.tzinfo is None or eval_time.utcoffset() is None:
-        return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+        return None, None, None, "calendar_incomplete"
     provenance_time = retrieved_at if retrieved_at is not None else eval_time
 
     exchange = bundle.get("exchange")
@@ -212,17 +194,13 @@ def _evaluate_high_52w(bundle, *, sessions=None, now: datetime | None = None):
     if exchange_info is not None:
         tz_name = exchange_info[0]
         if isinstance(info_tz, str) and info_tz and info_tz != tz_name:
-            return (
-                High52wResult(reason="exchange_timezone_mismatch", currency=currency or None),
-                None,
-                (),
-            )
+            return None, None, None, "exchange_timezone_mismatch"
     elif isinstance(info_tz, str) and info_tz and sessions is not None:
         tz_name = info_tz
     elif sessions is not None:
         tz_name = "UTC"
     else:
-        return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+        return None, None, None, "calendar_incomplete"
 
     calendar = (
         sessions
@@ -230,11 +208,11 @@ def _evaluate_high_52w(bundle, *, sessions=None, now: datetime | None = None):
         else venue_calendar(exchange, eval_time.astimezone(ZoneInfo(tz_name)).date())
     )
     if calendar is None:
-        return High52wResult(reason="calendar_incomplete", currency=currency or None), None, ()
+        return None, None, None, "calendar_incomplete"
 
     frame = (bundle.get("prices") or {}).get(symbol)
     if frame is None or "Close" not in frame:
-        return High52wResult(reason="history_unavailable", currency=currency or None), None, ()
+        return None, None, None, "history_unavailable"
     points: list[HistoryPoint] = []
     for idx, raw_val in frame["Close"].items():
         if isinstance(raw_val, Decimal):
@@ -253,7 +231,22 @@ def _evaluate_high_52w(bundle, *, sessions=None, now: datetime | None = None):
         adjustment_basis=AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
         points=tuple(points),
     )
-    return high_52w_distance(history, calendar, eval_time), calendar, tuple(points)
+    return history, calendar, eval_time, None
+
+
+def _evaluate_high_52w(bundle, *, sessions=None, now: datetime | None = None):
+    """Run ``high_52w_distance`` on the bundle's close series and return series context.
+
+    :param bundle: Analysis bundle of the selected company.
+    :param sessions: Optional exchange ``SessionCalendar`` override.
+    :param now: Optional aware evaluation timestamp.
+    :return: Tuple of ``(High52wResult, calendar_or_none, close_points)``.
+    """
+    currency = (bundle.get("currencies") or {}).get(bundle["symbol"]) or ""
+    history, calendar, eval_time, reason = bundle_history(bundle, sessions=sessions, now=now)
+    if history is None:
+        return High52wResult(reason=reason, currency=currency or None), None, ()
+    return high_52w_distance(history, calendar, eval_time), calendar, history.points
 
 
 def _high_52w_figure(bundle, currency: str, *, sessions=None, now: datetime | None = None) -> KeyFigure:
@@ -434,6 +427,14 @@ def key_figures(bundle, *, sessions=None, now: datetime | None = None):
     ]
 
 
+def compute_key_figures(bundle) -> KeyFiguresData:
+    """Prepare the analysis header, including the caption for missing prices."""
+    try:
+        return KeyFiguresData(tuple(key_figures(bundle)))
+    except DATA_ERRORS:
+        return KeyFiguresData((), "Kennzahlen: n. v. – Kursdaten reichen nicht für die Kopfzeile.")
+
+
 def _dividend(bundle):
     """Dividend yield over the prior twelve months, as in topic 14.
 
@@ -532,10 +533,12 @@ def headline(analysis, focus=()):
     the shown range (daily series). Without a dated, unit-labelled series, or
     for topics whose main series would be one-sided, the topic note is used.
 
-    :param analysis: ``charts.Analysis``
+    :param analysis: ``theme_data.Analysis``
     :param focus: symbol and name of the selected company
     :return: one-line takeaway
     """
+    if analysis.takeaway:
+        return analysis.takeaway
     fallback = note_sentence(analysis.note)
     if analysis.title in NOTE_ONLY:
         return fallback

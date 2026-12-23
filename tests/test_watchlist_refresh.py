@@ -17,7 +17,8 @@ import pytest
 from requests.exceptions import Timeout
 
 from portfolio_dashboard import watchlist_refresh
-from portfolio_dashboard.config import CacheTTLs, SourceConfig, SourceKind, load_config
+from portfolio_dashboard.backend.settings import load_settings
+from portfolio_dashboard.config import CacheTTLs, SourceConfig, SourceKind
 from portfolio_dashboard.local_source import DEPOT_VENUES, venue_calendars
 from portfolio_dashboard.market_data import YFinanceProvider
 from portfolio_dashboard.models import SnapshotStatus
@@ -1290,6 +1291,7 @@ def test_reader_feeds_the_coordinator_end_to_end_with_clipped_range_warning():
 
 def local_values(**extra):
     return {
+        "DEPOT_DB_PATH": "/synthetic/depot.sqlite3",
         "PORTFOLIO_MODE": "local",
         "PORTFOLIO_SHEET_ID": "synthetic_sheet_id_123",
         "PORTFOLIO_SHEET_RANGE": "Bestand!A1:M20",
@@ -1299,24 +1301,28 @@ def local_values(**extra):
 
 
 def test_builders_return_nothing_without_a_watchlist_range(monkeypatch):
+    from portfolio_dashboard import sheets_session
+
     def forbidden(*args):
         raise AssertionError("no session without a Watchlist range")
 
-    monkeypatch.setattr(watchlist_refresh, "build_readonly_session", forbidden)
-    monkeypatch.setattr(watchlist_refresh, "build_readonly_session_from_info", forbidden)
-    config = load_config(local_values())
+    monkeypatch.setattr(sheets_session, "build_readonly_session", forbidden)
+    monkeypatch.setattr(sheets_session, "build_readonly_session_from_info", forbidden)
+    config = load_settings(local_values()).app_config
     assert build_local_watchlist_coordinator(config) is None
     assert build_production_watchlist_coordinator(config, {"type": "service_account"}) is None
 
 
 def test_local_builder_uses_the_read_only_service_account_session(monkeypatch):
+    from portfolio_dashboard import sheets_session
+
     session = Session(Response(payload([["Fonds", "9,5", "0,5", "0.05"]], BASIC_HEADERS)))
     seen = []
     monkeypatch.setattr(
-        watchlist_refresh, "build_readonly_session",
+        sheets_session, "build_readonly_session",
         lambda credentials_file: seen.append(credentials_file) or session,
     )
-    config = load_config(local_values(PORTFOLIO_WATCHLIST_RANGE="Watchlist!A1:D300"))
+    config = load_settings(local_values(PORTFOLIO_WATCHLIST_RANGE="Watchlist!A1:D300")).app_config
     coordinator = build_local_watchlist_coordinator(config)
     assert seen == ["/nonexistent/synthetic-credentials.json"]
     bundle = coordinator.load()
@@ -1326,16 +1332,16 @@ def test_local_builder_uses_the_read_only_service_account_session(monkeypatch):
 
 
 def test_production_builder_reads_the_service_account_secret_section(monkeypatch):
+    from portfolio_dashboard import sheets_session
+
     section = {"type": "service_account"}
     session = Session(Response(payload([], BASIC_HEADERS)))
     seen = []
     monkeypatch.setattr(
-        watchlist_refresh, "build_readonly_session_from_info",
+        sheets_session, "build_readonly_session_from_info",
         lambda info: seen.append(info) or session,
     )
-    config = replace(
-        load_config(local_values(PORTFOLIO_WATCHLIST_RANGE="Watchlist!A1:D300")),
-    )
+    config = load_settings(local_values(PORTFOLIO_WATCHLIST_RANGE="Watchlist!A1:D300")).app_config
     coordinator = build_production_watchlist_coordinator(config, section)
     assert seen == [section]
     assert coordinator.load().available

@@ -15,10 +15,8 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-import pandas as pd
 from exchange_calendars.exchange_calendar_xlon import XLONExchangeCalendar
 
-from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
 from portfolio_dashboard.local_source import _library_sessions, venue_calendars
 from portfolio_dashboard.market_data import YFinanceProvider, _ticker
@@ -102,6 +100,7 @@ GROUPS = {
     "Branchen USA": US_SECTORS,
     "Branchen Europa": EUROPE_SECTORS,
 }
+ASSETS_GROUP = "Devisen & Rohstoffe"
 # Currencies, commodities and crypto trade around the clock: change to the prior daily bar.
 ASSETS = (
     MarketSymbol("EUR/USD", "EURUSD=X", "Devisen", "CCY", "USD", "Europe/London", None),
@@ -131,6 +130,7 @@ class MarketQuote:
     closes: tuple[tuple[date, Decimal], ...] = ()  # daily closes of the last year
     # period label -> date of the close the percent compares with, None = NA
     starts: dict[str, date | None] = field(default_factory=dict)
+    reasons: dict[str, str] = field(default_factory=dict)
 
     def percent(self, period: str) -> Decimal | None:
         return self.percents.get(period)
@@ -164,41 +164,6 @@ def market_calendars(today: date) -> dict[str, SessionCalendar]:
     if span is not None:
         calendars["LSE"] = session_calendar(span[0], *LONDON_HOURS, span[1], span[2])
     return calendars
-
-
-class _DailyBars:
-    """Yahoo ticker that tolerates daily rows without a close.
-
-    Yahoo leaves the newest daily bar of some indices empty (seen for Nikkei 225,
-    Hang Seng, KOSPI, Nifty 50) while its quote metadata carries the last value of
-    that same session; only then is the newest bar filled from it. Any other row
-    without a close counts as a missing bar (e.g. a quiet ETF day): the strict
-    provider would reject the whole history, the price engine's gap rules decide
-    instead (``MAX_MISSING_SESSIONS``, else NA).
-    """
-
-    def __init__(self, ticker):
-        self._ticker = ticker
-
-    def history(self, **kwargs):
-        frame = self._ticker.history(**kwargs)
-        if not isinstance(frame, pd.DataFrame) or frame.empty or "Close" not in frame:
-            return frame
-        if pd.isna(frame["Close"].iloc[-1]):
-            metadata = self._ticker.get_history_metadata()
-            price, stamp = metadata.get("regularMarketPrice"), metadata.get("regularMarketTime")
-            last = frame.index[-1]
-            if (
-                isinstance(stamp, datetime) and stamp.tzinfo is not None
-                and isinstance(last, pd.Timestamp) and last.tzinfo is not None
-                and stamp.astimezone(last.tzinfo).date() == last.date()
-            ):
-                frame = frame.copy()
-                frame.loc[last, "Close"] = price
-        return frame.dropna(subset=["Close"])
-
-    def get_history_metadata(self):
-        return self._ticker.get_history_metadata()
 
 
 def _listing(item: MarketSymbol) -> VerifiedListing:
@@ -244,7 +209,7 @@ def _fetch(item, now, calendars, ticker_factory) -> MarketQuote:
     try:
         listing = _listing(item)
         provider = YFinanceProvider(
-            (listing,), ticker_factory=lambda symbol: _DailyBars(ticker_factory(symbol)),
+            (listing,), ticker_factory=ticker_factory,
             clock=lambda: now,
         )
         start = calendar.first_day if calendar else now.date() - timedelta(days=370)
@@ -276,6 +241,7 @@ def _fetch(item, now, calendars, ticker_factory) -> MarketQuote:
             today.market_open,
             _last_year(closes, starts),
             starts,
+            {label: result.reason for label, result in periods.items() if result.reason},
         )
     except Exception:
         return empty
@@ -289,9 +255,22 @@ def load_quotes(
     calendars: dict[str, SessionCalendar] | None = None,
 ) -> tuple[MarketQuote, ...]:
     """One bounded request batch; a failing symbol becomes NA, never an error."""
+    from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
+
     calendars = calendars if calendars is not None else market_calendars(now.date())
     with _quiet_provider_logs(), ThreadPoolExecutor(max_workers=8) as pool:
         return tuple(pool.map(lambda item: _fetch(item, now, calendars, ticker_factory), symbols))
+
+
+def period_curve(quote: MarketQuote, period: str) -> tuple[tuple[date, Decimal], ...]:
+    """Return dated closes from the period reference to the displayed quote."""
+    start = quote.start(period)
+    if start is None or quote.price is None or quote.current_date is None:
+        return ()
+    return (
+        *((day, close) for day, close in quote.closes if start <= day < quote.current_date),
+        (quote.current_date, quote.price),
+    )
 
 
 def market_clock(now: datetime, calendars: dict[str, SessionCalendar]) -> tuple[VenueClock, ...]:

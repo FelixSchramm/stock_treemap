@@ -1,0 +1,184 @@
+"""Command line entry point for the headless portfolio backend."""
+
+import argparse
+import logging
+import os
+import signal
+import sqlite3
+import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+
+from botocore.exceptions import BotoCoreError, ClientError
+
+from portfolio_dashboard.config import ConfigurationError
+
+from . import alerts, store
+from .daily import run_daily
+from .export import export_demo, export_from_path
+from .live import LiveTimeout, run_live
+from .r2 import load_publisher, publish_from_path
+from .requests import run_poll
+from .settings import load_db_path, load_settings
+from .verify import verify_directory, verify_r2
+
+_LIVE_TIMEOUT_SECONDS = 240
+
+
+def _live_timeout(_signum, _frame) -> None:
+    """Interrupt the live command when its wall-clock budget expires."""
+    raise LiveTimeout
+
+
+def _publish_live(db, db_path, export) -> None:
+    """Load R2 settings only when there is a live result to publish."""
+    load_publisher().publish_live(db, db_path, export)
+
+
+def _live_command() -> int:
+    """Run the live command within its wall-clock budget and report sanitized errors."""
+    handler = signal.signal(signal.SIGALRM, _live_timeout)
+    signal.alarm(_LIVE_TIMEOUT_SECONDS)
+    try:
+        run = run_live(load_db_path(), publish=_publish_live)
+    except LiveTimeout:
+        print("Zeitlimit für den Live-Lauf erreicht.", file=sys.stderr)
+        return 1
+    except ConfigurationError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError, sqlite3.Error, ValueError):
+        print("Live-Lauf konnte nicht gestartet werden.", file=sys.stderr)
+        return 1
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, handler)
+    if run is not None and run.error:
+        print(run.error, file=sys.stderr)
+    return int(run is not None and run.status == "failed")
+
+
+def _positive_limit(text: str) -> int:
+    """Require a positive integer for the company limit."""
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("--limit muss eine positive ganze Zahl sein.")
+    return number
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the requested backend command and return its process exit code."""
+    parser = argparse.ArgumentParser(prog="python -m portfolio_dashboard.backend")
+    commands = parser.add_subparsers(dest="command", required=True)
+    daily = commands.add_parser("daily", help="Tagesstand aktualisieren")
+    daily.add_argument(
+        "step", nargs="?",
+        choices=("depot-watchlist", "valuation", "analysis-data", "analysis-results", "markets"),
+    )
+    daily.add_argument("--only", metavar="UNTERNEHMENSSCHLÜSSEL", help="Analyse auf ein Unternehmen begrenzen")
+    daily.add_argument("--limit", type=_positive_limit, metavar="N", help="Analyse auf N Unternehmen begrenzen")
+    export = commands.add_parser("export", help="Snapshot in ein Verzeichnis exportieren")
+    target = export.add_mutually_exclusive_group(required=True)
+    target.add_argument("--dir", type=Path, metavar="PFAD", help="Zielverzeichnis für den Snapshot")
+    target.add_argument("--demo", type=Path, metavar="PFAD", help="Synthetischen Demo-Snapshot erzeugen")
+    commands.add_parser("publish", help="Snapshot veröffentlichen und Hauptdatenbank sichern")
+    verify = commands.add_parser("verify", help="Veröffentlichten Snapshot prüfen")
+    verify.add_argument("--dir", type=Path, metavar="PFAD", help="Lokales Snapshot-Verzeichnis statt R2 prüfen")
+    commands.add_parser("live", help="Kurse während der Handelszeiten aktualisieren")
+    commands.add_parser("poll", help="Aktualisierungsaufträge verarbeiten")
+    alert = commands.add_parser("alert", help="Betriebswarnung über Telegram senden")
+    alert.add_argument("kind", choices=("update-failed",), help="Art der Warnung")
+    args = parser.parse_args(argv)
+
+    if args.command == "alert":
+        try:
+            raw_db = os.environ.get("DEPOT_DB_PATH", "").strip()
+            db_path = Path(raw_db).expanduser().resolve() if raw_db and not raw_db.startswith("<") and raw_db != "CHANGE_ME" else None
+            when = datetime.now(UTC)
+            if db_path is not None and db_path.is_file():
+                with closing(store.open_store(db_path)) as db:
+                    alerts.notify_update_failed(db, when)
+            else:
+                alerts.notify_update_failed(None, when)
+            return 0
+        except (OSError, sqlite3.Error, ValueError):
+            print("Warnung konnte nicht gesendet werden.", file=sys.stderr)
+            return 1
+
+    if args.command == "live":
+        return _live_command()
+
+    if args.command == "poll":
+        try:
+            inputs = os.environ.get("DEPOT_INPUTS_DIR", "").strip()
+            return run_poll(load_db_path(), Path(inputs).expanduser() if inputs else None)
+        except ConfigurationError as exc:
+            print(exc, file=sys.stderr)
+        except (BotoCoreError, ClientError, OSError, RuntimeError, sqlite3.Error, ValueError):
+            print("Aktualisierungsaufträge konnten nicht verarbeitet werden.", file=sys.stderr)
+        return 1
+
+    if args.command == "export":
+        try:
+            if args.demo is not None:
+                export_demo(args.demo)
+            else:
+                export_from_path(load_db_path(), args.dir)
+        except (ConfigurationError, TimeoutError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        except (OSError, RuntimeError, sqlite3.Error, ValueError):
+            print("Snapshot-Export fehlgeschlagen.", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.command == "publish":
+        try:
+            publish_from_path(load_db_path())
+        except (ConfigurationError, TimeoutError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        except (BotoCoreError, ClientError, OSError, RuntimeError, sqlite3.Error, ValueError):
+            print("Snapshot-Veröffentlichung oder Sicherung fehlgeschlagen.", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.command == "verify":
+        try:
+            if args.dir is not None:
+                result = verify_directory(args.dir)
+            else:
+                publisher = load_publisher()
+                result = verify_r2(publisher.client, publisher.bucket)
+        except ConfigurationError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        except (BotoCoreError, ClientError, OSError, ValueError):
+            print("Snapshot-Prüfung konnte nicht durchgeführt werden.", file=sys.stderr)
+            return 1
+        print(result.format_summary(), file=sys.stdout if result.ok else sys.stderr)
+        return 0 if result.ok else 1
+
+    try:
+        settings = load_settings()
+        publish = load_publisher().publish if args.step is None else None
+        run = run_daily(settings, step=args.step, only=args.only, limit=args.limit, publish=publish)
+    except (ConfigurationError, TimeoutError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except (BotoCoreError, ClientError, OSError, RuntimeError, sqlite3.Error, ValueError):
+        print("Tageslauf konnte nicht gestartet werden.", file=sys.stderr)
+        return 1
+    if run.error:
+        print(run.error, file=sys.stderr)
+    return 1 if run.status == "failed" else 0
+
+
+if __name__ == "__main__":
+    # Provider diagnostics can contain portfolio symbols and raw responses.
+    logging.getLogger("yfinance").disabled = True
+    logging.getLogger("portfolio_dashboard.backend.analysis_data").setLevel(logging.INFO)
+    logging.getLogger("portfolio_dashboard.backend.r2").setLevel(logging.INFO)
+    logging.basicConfig(level=logging.WARNING)
+    sys.exit(main())

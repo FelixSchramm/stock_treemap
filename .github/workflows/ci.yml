@@ -17,7 +17,7 @@ jobs:
   checks:
     name: Locked install, lint, tests (Python 3.12)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     env:
       PORTFOLIO_MODE: demo
       STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"

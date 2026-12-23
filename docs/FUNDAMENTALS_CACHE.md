@@ -4,27 +4,33 @@ M8-05 ([#74](https://github.com/FelixSchramm/stock_treemap/issues/74)). Dieser T
 holt die Jahresabschlüsse aus [FUNDAMENTALS_PROVIDER.md](FUNDAMENTALS_PROVIDER.md)
 (#73) nur nach Besitzerprüfung, hält sie in der geschützten privaten Ablage und
 stellt Portfolio und Watchlist denselben Datenstand zur Verfügung. Es gibt keinen
-Hintergrunddienst und keine eigene Oberfläche (Übersicht: [VALUATION_OVERVIEW.md](VALUATION_OVERVIEW.md), #79; Details: [VALUATION_DETAIL.md](VALUATION_DETAIL.md), #80), keinen zweiten
-Anbieter und keinen kostenpflichtigen Zugang. Reale Zuordnungen stehen nicht im
-Repository.
+Hintergrunddienst. Für US-Listings ergänzt #215 [SEC EDGAR](FUNDAMENTALS_EDGAR.md)
+als Primärquelle. Reale Zuordnungen stehen außerhalb des Repositorys.
+[Bewertungsübersicht](VALUATION_OVERVIEW.md) und [Detailansicht](VALUATION_DETAIL.md)
+zeigen den Datenstand.
 
 ## Aufbau
 
 | Modul | Aufgabe |
 | --- | --- |
 | `fundamentals_config` | strenge Prüfung der privaten Zuordnung (`[[fundamental]]`) zu `FundamentalSubject`s: Identität, Berichtswährung, Geschäftsjahresende, Klassenanzahl, Besitzerbestätigungen |
-| `fundamentals_cache` | versioniertes JSON-Format und Ablage der **rohen** `ProviderStatements` (`PrivateFundamentalsStore`, SQLite-Schema 3, Tabelle `fundamentals_cache`); `MemoryFundamentalsStore` für Demo |
+| `fundamentals_cache` | versioniertes JSON-Format und Ablage der **rohen** yfinance- und EDGAR-Antworten (`PrivateFundamentalsStore`, SQLite-Schema 3, Tabelle `fundamentals_cache`); `MemoryFundamentalsStore` für Demo |
 | `fundamentals_loader` | `FundamentalsLoader.load(instruments, refresh=...)`, `FetchPolicy`, `FetchGate`, Ergebnistypen; Konstruktion aus der Laufzeitkonfiguration |
 | `fundamentals_demo` | synthetische Demo-Daten über denselben Ladepfad |
 
 Der Cache hält die rohen Providerzahlen, nicht die Normalisierung. Diese ist aus
 (`identity`, `statements`, `expectation`) deterministisch und wird bei jedem Laden
 wiederholt; eine geänderte Regel kann also keine veraltete Deutung hinterlassen.
-Pro geprüfter Aktie gibt es eine Zeile (Schlüssel: Hash über Instrument-ID,
+Pro geprüfter Aktie gibt es eine yfinance-Zeile (Schlüssel: Hash über Instrument-ID,
 Anteilsklasse, Emittent, Quelle und Konsolidierungskreis, kein Klartext). Sie enthält
 den **letzten vollständigen** Abruf mit Abrufzeit und Paketversion und getrennt davon
 den letzten **fehlgeschlagenen** Versuch (nur bereinigte Codes, Zähler, früheste
 Wiederholung). Beides wird nie vermischt.
+
+Für US-Listings speichert dieselbe Tabelle zusätzlich eine Zeile je geprüfter
+Identität und US-Listing-Symbol unter einem eigenen gehashten EDGAR-Schlüssel.
+Die Zeile enthält den letzten SEC-Abruf mit Zeitstempel und Company Facts bzw.
+Fehlercode.
 
 ## Zuordnung aus privater Laufzeitkonfiguration
 
@@ -95,7 +101,7 @@ Alle Abrufe eines Prozesses laufen nacheinander über ein gemeinsames `FetchGate
 zweite Sitzung findet danach den frischen Cache. Bei mehreren Prozessen auf derselben
 Datei gibt es keine solche Sperre (Einzelbenutzer-Anwendung, siehe Grenzen).
 
-## Abruffrist, Backoff, Grenzen
+## yfinance-Abruffrist, Backoff, Grenzen
 
 `FetchPolicy` (Standardwerte; die Frist stammt aus `PORTFOLIO_FUNDAMENTALS_TTL_SECONDS`,
 initial 86 400 s = 24 h):
@@ -115,10 +121,9 @@ initial 86 400 s = 24 h):
   Stapelgrenze oder die Sperre nach Zugriffsbeschränkung (`manual_refresh_too_soon`,
   `backoff_active`).
 - **Keine Wiederholung bei `access_restricted`:** der Fehler öffnet eine längere
-  Sperre für die Aktie **und** stoppt alle weiteren Abrufe im Prozess
-  (`provider_backoff`). Es gibt keinen Wiederholungsversuch im selben Lauf und keinen
-  Ausweichanbieter; ein Abruf umgeht keine providerseitige Grenze. Die Sperre über
-  alle Aktien gilt **je Prozess** (sie liegt im `FetchGate`, nicht in der Ablage).
+  Sperre für die Aktie **und** stoppt alle weiteren yfinance-Abrufe im Prozess
+  (`provider_backoff`). Die Sperre über alle Aktien gilt **je Prozess** und liegt
+  im `FetchGate`.
   Nach einem Neustart greift nur der gespeicherte Backoff der betroffenen Aktie;
   andere Aktien können dann einmal abgerufen werden, bis ein erneuter
   `access_restricted` die Sperre im neuen Prozess wieder setzt.
@@ -128,7 +133,21 @@ initial 86 400 s = 24 h):
   (`package_version_changed`); er bleibt als gekennzeichneter Stand erhalten, bis ein
   neuer Abruf gelingt.
 
-## Was als Erfolg gilt
+## EDGAR-Tagescache
+
+- Der geschützte Cache verwendet den letzten EDGAR-Versuch für das US-Listing
+  bis zum nächsten UTC-Tag erneut, auch nach Neustart und manuellem Aktualisieren.
+  Erfolg und Fehler belegen jeweils dieselbe Zeile.
+- Die EDGAR-Versuche haben ein eigenes Limit von `max_fetches_per_load` je Laden.
+  Cachetreffer zählen dabei nicht mit. Die vorhandene SEC-Drossel gilt über alle
+  Clients im Prozess. Die Zugriffskontrolle läuft auch zwischen Tickerliste und
+  Company Facts unmittelbar vor dem zweiten HTTP-Aufruf.
+- Liefert SEC dieselbe Antwort erneut und waren alle Fakten schon zur vorigen
+  Abrufzeit veröffentlicht, bleiben Lieferzeit und Eingabeversion stabil.
+  Der Prüfzeitpunkt rückt vor. Enthielt die Antwort später datierte
+  Einreichungen, wird sie mit dem neuen Abrufzeitpunkt ausgewertet.
+
+## Was bei yfinance als Erfolg gilt
 
 Ein Abruf ersetzt den gespeicherten Stand nur, wenn er vollständig (kein gemeldeter
 Fehler, alle fünf Datensätze vorhanden), nicht gesperrt (`numbers_withheld`) und
@@ -151,7 +170,7 @@ bundle = loader.load(instruments, refresh=False)  # Iterable[Instrument]; Depot 
 entry = bundle.entry(instrument)                  # FundamentalsEntry
 ```
 
-`bundle.provider_calls` zählt die Abrufe des Aufrufs. `load` wirft
+`bundle.provider_calls` zählt die yfinance-Abrufe des Aufrufs. `load` wirft
 `PrivateStorageError` (feste Meldung, `code`) bei fehlendem Zugriff oder fehlender
 Ablage; dann wurde nichts abgerufen. Je `FundamentalsEntry`:
 
@@ -164,6 +183,7 @@ Ablage; dann wurde nichts abgerufen. Je `FundamentalsEntry`:
 | `retrieved_at` | Lieferzeit dieses Inhalts (Berichtssatzname) |
 | `latest_period_end`, `bridge_date`, `issues_at(valuation_at)` | **fachliches Alter** der Abschlüsse; `issues_at` meldet `annual_report_age`, `bridge_age`, `share_count_age` unabhängig vom Abruf |
 | `normalized`, `report_set` | Normalisierung und `FundamentalReportSet` (oder `None`, z. B. gesperrt) mit den Besitzerbestätigungen; manuelle Felder bleiben fehlend |
+| `edgar_status`, `source_mismatches` | EDGAR-Fehlercode bzw. Aufschub sowie die Abweichungen des aktuellen yfinance-Kontrollabrufs, sichtbar unter „Datenstand und Hinweise“ |
 
 Alter des Abrufs und fachliches Alter sind getrennt anzuzeigen: ein frischer Abruf alter
 Abschlüsse bleibt alt, ein unbekanntes Veröffentlichungsdatum bleibt unbekannt
@@ -188,9 +208,8 @@ den echten Anbieter noch eine echte Zuordnung; ein echter Lader lehnt den Demo-M
 - Speicherung der Rohzahlen nur in der geschützten Ablage; nie in Logs, Fehlermeldungen
   oder `repr`. Die Datenbank ist nicht Teil des Repositorys oder Images.
 - Mehrere Prozesse auf derselben Datei teilen kein `FetchGate` und können beim ersten
-  Start je einmal abrufen; die Datei selbst bleibt konsistent (eine Zeile pro Aktie,
-  atomare Transaktionen).
-- Offene Punkte aus #73 bleiben: Splitbasis, EBIT- und Leasing-Abgrenzung brauchen die
+  Start je einmal abrufen. Atomare Transaktionen halten die Datei konsistent.
+- Für yfinance bleiben die offenen Punkte aus #73: Splitbasis, EBIT- und Leasing-Abgrenzung brauchen die
   Bestätigung des Besitzers; Veröffentlichungsdaten und Restatement-IDs sind unbekannt;
   Zwischenbilanzen fehlen; ADRs, Finanzunternehmen, Mehrklassen und weitere Börsen
   sind ungeprüft. yfinance ist ein inoffizieller Zugang ohne Zusage zu Umfang und

@@ -27,6 +27,7 @@ class Mode(StrEnum):
 class SourceKind(StrEnum):
     SYNTHETIC = "synthetic"
     GOOGLE_SHEETS = "google_sheets"
+    SNAPSHOT = "snapshot"
 
 
 class Provider(StrEnum):
@@ -73,6 +74,9 @@ class AppConfig:
     ttls: CacheTTLs
     login: LoginConfig
     private_data_dir: str | None = field(default=None, repr=False)
+    # SEC fair access requires a declared User-Agent (name and contact, #149).
+    sec_user_agent: str | None = field(default=None, repr=False)
+    snapshot_dir: str | None = field(default=None, repr=False)
 
 
 def _text(values: Mapping[str, object], name: str, default: str = "") -> str:
@@ -146,12 +150,19 @@ def load_config(
     *,
     auth_settings: Mapping[str, object] | None = None,
 ) -> AppConfig:
-    """Load exported settings; do not read .env or any credential file.
+    """Load exported app settings; do not read .env or any credential file.
 
     ``values`` permits deterministic callers and tests. Secrets/source settings
     are ignored in demo mode, even if inherited from the process environment.
-    Production OIDC settings must come from Streamlit's server-side [auth]
-    section, which its supported login/callback implementation also uses.
+    Local and production modes always select the snapshot source without Sheet
+    settings; the backend validates its own Sheet settings in
+    ``portfolio_dashboard.backend.settings``. Production OIDC settings must come
+    from Streamlit's server-side [auth] section, which its supported
+    login/callback implementation also uses.
+
+    :param values: Environment mapping to read; defaults to ``os.environ``.
+    :param auth_settings: Server-side ``[auth]`` secret mapping for production.
+    :return: Validated immutable ``AppConfig``.
     """
     values = os.environ if values is None else values
     try:
@@ -174,27 +185,14 @@ def load_config(
         private_data_dir.startswith("<") or private_data_dir == "CHANGE_ME"
     ):
         raise ConfigurationError("Konfiguration ungültig: PORTFOLIO_PRIVATE_DATA_DIR.")
+    sec_user_agent = _text(values, "SEC_USER_AGENT") or None
+    if sec_user_agent is not None and (
+        sec_user_agent.startswith("<") or sec_user_agent == "CHANGE_ME"
+    ):
+        raise ConfigurationError("Konfiguration ungültig: SEC_USER_AGENT.")
 
-    # Supported implementations are explicit; no automatic provider selection.
-    if _text(values, "PORTFOLIO_SOURCE", SourceKind.GOOGLE_SHEETS) != SourceKind.GOOGLE_SHEETS:
-        raise ConfigurationError("Nicht unterstützte Quelle: PORTFOLIO_SOURCE.")
-    if _text(values, "PORTFOLIO_PROVIDER", Provider.YFINANCE) != Provider.YFINANCE:
-        raise ConfigurationError("Nicht unterstützter Provider: PORTFOLIO_PROVIDER.")
-    source = SourceConfig(
-        kind=SourceKind.GOOGLE_SHEETS,
-        spreadsheet_id=_required(values, "PORTFOLIO_SHEET_ID"),
-    )
-    watchlist_range = _text(values, "PORTFOLIO_WATCHLIST_RANGE") or None
-    if watchlist_range is not None:
-        if watchlist_range.startswith("<") or watchlist_range == "CHANGE_ME":
-            raise ConfigurationError("Konfiguration ungültig: PORTFOLIO_WATCHLIST_RANGE.")
-        parse_watchlist_range(watchlist_range)
-        source = replace(source, watchlist_range=watchlist_range)
+    source = SourceConfig(kind=SourceKind.SNAPSHOT)
     if mode is Mode.LOCAL:
-        # No login and no auth secrets; app.py refuses non-loopback addresses.
-        # Only local mode reads the key file; production uses server secrets,
-        # so a hosted run switched to local finds no key there.
-        credentials_file = _required(values, "PORTFOLIO_SHEETS_CREDENTIALS_FILE")
         fundamentals_file = _text(values, "PORTFOLIO_FUNDAMENTALS_FILE") or None
         if fundamentals_file is not None and (
             fundamentals_file.startswith("<") or fundamentals_file == "CHANGE_ME"
@@ -202,12 +200,14 @@ def load_config(
             raise ConfigurationError(
                 "Lokale Konfiguration ungültig: PORTFOLIO_FUNDAMENTALS_FILE."
             )
-        source = replace(
-            source,
-            credentials_file=credentials_file,
-            fundamentals_file=fundamentals_file,
+        snapshot_dir = _text(values, "PORTFOLIO_SNAPSHOT_DIR") or None
+        if snapshot_dir is not None and (snapshot_dir.startswith("<") or snapshot_dir == "CHANGE_ME"):
+            raise ConfigurationError("Lokale Konfiguration ungültig: PORTFOLIO_SNAPSHOT_DIR.")
+        source = replace(source, fundamentals_file=fundamentals_file)
+        return AppConfig(
+            mode, source, Provider.YFINANCE, ttls, LoginConfig(), private_data_dir,
+            sec_user_agent, snapshot_dir,
         )
-        return AppConfig(mode, source, Provider.YFINANCE, ttls, LoginConfig(), private_data_dir)
 
     if _text(values, "PORTFOLIO_LOGIN_PROVIDER", "google") != "google":
         raise ConfigurationError("Nicht unterstützter Login: PORTFOLIO_LOGIN_PROVIDER.")
@@ -244,4 +244,6 @@ def load_config(
         or not redirect.path.endswith("/oauth2callback")
     ):
         raise ConfigurationError("HTTPS-Callback erforderlich: auth.redirect_uri.")
-    return AppConfig(mode, source, Provider.YFINANCE, ttls, login, private_data_dir)
+    return AppConfig(
+        mode, source, Provider.YFINANCE, ttls, login, private_data_dir, sec_user_agent
+    )

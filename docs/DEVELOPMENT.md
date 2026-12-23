@@ -21,7 +21,7 @@ uv run --locked python -c "from portfolio_dashboard.demo import demo_rows; print
 
 Die Tests führen den Streamlit-Einstieg aus und prüfen die sichtbaren synthetischen Zeilen und Zeitraumwechsel. Zusätzlich importiert ein frischer Python-Prozess die Fachmodule mit gesperrten UI-/Provider-Imports und Netzwerkverbindungen. In der Cloud können schreibgeschützte Home-Verzeichnisse einen abweichenden Cache benötigen: `export UV_CACHE_DIR=/workspace/.cache/uv XDG_CACHE_HOME=/workspace/.cache`.
 
-Der deutsche Demo-Aufbau verwendet das native dunkle Streamlit-Theme, einen Depotkopf und einen ausdrücklich synthetischen, festen Datenstand. Jede neue Sitzung startet im **Depot** mit **Kursentwicklung / Heute**; die Auswahl **Ansicht** wechselt zwischen **Depot**, **Watchlist** ([Doku](WATCHLIST_VIEW.md)) und **Innerer Wert** ([Übersicht](VALUATION_OVERVIEW.md), [Detail und Annahmen](VALUATION_DETAIL.md)) und behält den gewählten Zeitraum (in der Watchlist ohne **Seit Kauf**: dort erscheint **Heute**, die Depotauswahl bleibt erhalten). Die Auswahl **Zeitraum** bietet die Kursperioden **Heute, Woche, Monat, Jahr** und als fünfte Option **Seit Kauf** (Meine Entwicklung); die gewählte Option bleibt für die laufende Sitzung erhalten. Die Demo zeigt eine Treemap mit festen, erfundenen EUR-Preisen und Kursprozenten ([`docs/TREEMAP.md`](TREEMAP.md)); die Seit-Kauf-Ansicht bleibt ohne verifizierten Einstand „n. v.“. Sie berechnet keine echten Renditen und setzt keinen bestätigten tatsächlichen Einstand voraus. Der Produktiveinstieg zeigt nach Besitzerfreigabe das eigene Depot (siehe [Produktivmodus](#produktivmodus-mit-login)).
+Der deutsche Demo-Aufbau verwendet das native dunkle Streamlit-Theme, einen Depotkopf und einen ausdrücklich synthetischen, festen Datenstand. Jede neue Sitzung startet im **Depot** mit **Kursentwicklung / Heute**; die Auswahl **Ansicht** wechselt zwischen **Depot**, **Watchlist** ([Doku](WATCHLIST_VIEW.md)), **Technik**, **Fundamental** (mit **Innerer Wert**: [Übersicht](VALUATION_OVERVIEW.md), [Detail und Annahmen](VALUATION_DETAIL.md)), **Sentiment** ([Doku](EXPLORATION.md)) und **Handbuch** und behält den gewählten Zeitraum (in der Watchlist ohne **Seit Kauf**: dort erscheint **Heute**, die Depotauswahl bleibt erhalten). Die Auswahl **Zeitraum** bietet die Kursperioden **Heute, Woche, Monat, Jahr** und als fünfte Option **Seit Kauf** (Meine Entwicklung); die gewählte Option bleibt für die laufende Sitzung erhalten. Die Demo zeigt eine Treemap mit festen, erfundenen EUR-Preisen und Kursprozenten ([`docs/TREEMAP.md`](TREEMAP.md)); die Seit-Kauf-Ansicht bleibt ohne verifizierten Einstand „n. v.“. Sie berechnet keine echten Renditen und setzt keinen bestätigten tatsächlichen Einstand voraus. Der Produktiveinstieg zeigt nach Besitzerfreigabe das eigene Depot (siehe [Produktivmodus](#produktivmodus-mit-login)).
 
 Die Detail- und Annahmenansicht (#80, [Doku](VALUATION_DETAIL.md)) besteht aus dem reinen Modul [`valuation_detail.py`](../src/portfolio_dashboard/valuation_detail.py) (Parser, Validierung, Formular → Annahmen, Rechenweg, Sensitivität; keine Uhr, kein Streamlit) und der Darstellung [`valuation_detail_view.py`](../src/portfolio_dashboard/valuation_detail_view.py). Gespeichert wird über `OverviewSource.scenario_saver` (`ScenarioRepository.save` der privaten Ablage; Produktion `valuation_view.private_source`, Demo eine temporäre Datenbank je Sitzung). Im Streamlit-Zustand liegen Entwürfe unter `valuation.edit.*`/`valuation.manual.*`, Schaltflächen unter `valuation.act.*`; `valuation.detail_key` ist der Einstieg (wird gelesen und gelöscht), `valuation.detail_current` die geöffnete Aktie. Tests: `tests/test_valuation_detail.py` (rein) und `tests/test_valuation_detail_ui.py` (AppTests).
 
@@ -34,10 +34,9 @@ Direkt unter **Bewerteter Depotwert** blendet der standardmäßig aktive Schalte
 [`config.py`](../src/portfolio_dashboard/config.py) lädt typisierte Einstellungen aus exportierten Umgebungsvariablen. [`.env.example`](../.env.example) dokumentiert ausschließlich Standardwerte und Platzhalter; die Anwendung lädt `.env`-Dateien nicht automatisch. Secret-Werte gehören in die serverseitige Secret-Verwaltung des gewählten Hosts. Sie dürfen weder in Git noch in Kommandozeilen oder Logs erscheinen. Quelldatei, Tabellenbereich und Besitzerkennungen werden ebenfalls vertraulich behandelt.
 
 - `PORTFOLIO_MODE`: `demo` oder `production`. Demo verwendet nur synthetische Daten und liest weder `st.user` noch Auth-Secrets. Produktion bleibt ohne vollständige Konfiguration und gültige Besitzerfreigabe geschlossen.
-- `PORTFOLIO_SOURCE=google_sheets`, `PORTFOLIO_SHEET_ID`: explizite Quellkonfiguration. Das Depot liest die festen Tabellen `Instrumente`, `Transaktionen` und `Kurse_manuell` ([ADR 0012](adr/0012-sheet-datenmodell.md)); einen Depot-Bereich gibt es nicht mehr. Der Service-Account-Schlüssel kommt im lokalen Modus aus der Datei `PORTFOLIO_SHEETS_CREDENTIALS_FILE`, im Produktivmodus ausschließlich aus dem serverseitigen Secret-Abschnitt `[sheets_service_account]`. Der Konfigurationslader liest keine Credential-Dateien und übernimmt keine möglicherweise geerbte Plattformidentität automatisch. Der [Sheets-Adapter](SHEETS_ADAPTER.md) benötigt eine explizite Session; die Session entsteht über `sheets_session.build_readonly_session` bzw. `build_readonly_session_from_info` (M2-03).
-- `PORTFOLIO_WATCHLIST_RANGE` (optional): Bereich des Watchlist-Blatts im selben Sheet, ausdrücklich mit Blattname und Zeilengrenzen und Endspalte `D` bis `T`, z. B. `Watchlist!A1:D300` (nur Grundspalten) oder `Watchlist!A1:J300` (mit Yahoo-Zusatzspalten). Schema und Regeln: [ADR 0011](adr/0011-watchlist.md) und [DATA_SOURCE.md](DATA_SOURCE.md#watchlist-blatt). Demo verwirft den Wert. Modell, Parser, Bereichsprüfung und Kursabruf ([Doku](WATCHLIST_QUOTES.md)) sowie die Ansicht mit Heatmap ([Doku](WATCHLIST_VIEW.md), #85, #86) existieren. Ohne diese Einstellung zeigt die Ansicht **Watchlist** einen Konfigurationshinweis.
-- `PORTFOLIO_PROVIDER=yfinance`: vorgesehener Anbieter im Produktivmodus. Demo erzwingt stattdessen den synthetischen Anbieter. Der austauschbare [Adapter](MARKET_DATA.md) für verifizierte Kurs-/Historien-/FX-Mappings ist unabhängig testbar; der reale Lader ist noch nicht angebunden.
+- Depot, Watchlist und Märkte lesen aus einem [Snapshot](SNAPSHOT_SOURCE.md). Die Quellkonfiguration für Sheets, Watchlist-Bereich und Kursanbieter gehört zum [Pi-Backend](PI_BACKEND.md).
 - `PORTFOLIO_QUOTES_TTL_SECONDS=60`, `PORTFOLIO_HOLDINGS_TTL_SECONDS=300`, `PORTFOLIO_HISTORY_TTL_SECONDS=21600`: positive ganze Sekunden entsprechend ADR 0005. `PORTFOLIO_FUNDAMENTALS_TTL_SECONDS=86400` ist die Abruffrist des [Fundamentaldaten-Caches](FUNDAMENTALS_CACHE.md) (24 h, nur bei Nutzung).
+- `SEC_USER_AGENT` (optional, nur Local/Produktion): Name und Kontakt-E-Mail für Abrufe bei SEC EDGAR ([Doku](FUNDAMENTALS_EDGAR.md)); produktiv als Wurzel-Secret. Ohne Wert ruft der EDGAR-Client nichts ab (`edgar_user_agent_missing`). Der Wert ist vertraulich und erscheint nicht in Konfigurationsrepräsentationen.
 - `PORTFOLIO_LOGIN_PROVIDER=google` und `PORTFOLIO_OWNER_ISSUER` / `PORTFOLIO_OWNER_SUBJECT`: explizit freigegebene, vertrauliche Besitzeridentität. Sie wird kontrolliert aus validierten Claims festgelegt (#31), niemals aus dem ersten Login oder einer E-Mail abgeleitet. Der Issuer muss exakt dem konfigurierten Wert entsprechen.
 - OIDC-Client, Cookie-Secret, HTTPS-Callback mit Pfad `/oauth2callback` und der feste Google-Metadatenendpunkt stehen ausschließlich im serverseitigen Streamlit-Abschnitt `[auth]`, siehe [Platzhalter](../.streamlit/secrets.example.toml). `load_config(auth_settings=...)` erhält denselben Abschnitt wie Streamlits Login-/Callback-Implementierung. Frühere `PORTFOLIO_OIDC_*` / `PORTFOLIO_COOKIE_SECRET`-Umgebungsvariablen ersetzen ihn nicht. Zusätzliche Provider-/Validierungs-Overrides und Token-Freigaben werden abgelehnt. Keine Auth-Credentials werden für Sheets verwendet.
 
@@ -45,7 +44,7 @@ Fehlende Platzhalter, ungültige Werte und fehlende Besitzerkonfiguration sperre
 
 ### Lokal mit eigenen Daten
 
-`PORTFOLIO_MODE=local` liest das eigene Sheet über den lesenden Service-Account, ohne Login. Deshalb startet der Modus nur, wenn Streamlit ausschließlich auf einer Loopback-Adresse lauscht; jede andere Adresse sperrt vor dem ersten Sheet-Abruf (Nachtrag in [ADR 0003](adr/0003-login-und-zugriff.md)). Bestand und Einstand stammen aus dem Journal `Transaktionen`, Ersatzkurse aus `Kurse_manuell` ([Datenquelle](DATA_SOURCE.md)).
+`PORTFOLIO_MODE=local` liest ein Snapshot-Verzeichnis über `PORTFOLIO_SNAPSHOT_DIR`. Der Modus läuft ohne Login und ist auf Loopback-Adressen beschränkt (Nachtrag in [ADR 0003](adr/0003-login-und-zugriff.md)). Bestand und Einstand stammen aus dem Journal `Transaktionen`, Ersatzkurse aus `Kurse_manuell` ([Datenquelle](DATA_SOURCE.md)).
 
 Kurszuordnungen stehen ausschließlich im Tab `Instrumente`. Live-Kurse und Kursperioden erhält eine Position nur, wenn ihr Listing vollständig ist, `geprueft` ein Datum trägt und der Handelsplatz ein unterstützter Yahoo-Börsencode in EUR ist: `GER` (Xetra, 9:00–17:30), `FRA`, `STU`, `MUN` oder `DUS` (8:00–22:00) mit den gemeinsamen Börsenfeiertagen. `geprueft` setzt nur der Besitzer; wer Symbol, Handelsplatz oder Währung ändert, leert es. Derivate bleiben beim Sheet-Wert. Es gibt keine automatische Symbolsuche oder Produktableitung; ein technisch gültiges, aber falsch zugeordnetes Symbol lässt sich durch die Metadatenprüfung allein nicht erkennen. Details: [Marktdaten](MARKET_DATA.md).
 
@@ -53,16 +52,31 @@ Optional verweist `PORTFOLIO_FUNDAMENTALS_FILE` auf eine weitere private TOML-Da
 
 ```bash
 export PORTFOLIO_MODE=local
-export PORTFOLIO_SHEET_ID='<private Sheet-ID>'
-export PORTFOLIO_SHEETS_CREDENTIALS_FILE="$HOME/<Pfad außerhalb des Repos>/service-account.json"
+export PORTFOLIO_SNAPSHOT_DIR='<Verzeichnis mit manifest.json>'
 uv run --locked streamlit run app.py --server.address 127.0.0.1
 ```
 
-Die Werte nur in der eigenen Shell setzen, nicht in Dateien im Repository. Der Modus ist nicht für Container oder Hosting gedacht; dort gilt der Produktivmodus mit Login. Der lokale Modus liest den Schlüssel nur aus einer Datei und nie aus `st.secrets`; ein gehosteter Betrieb, der versehentlich auf `local` steht, findet daher keinen Schlüssel.
+Ein privates Snapshot-Verzeichnis gehört außerhalb des Repositorys. Für Hosting gilt der Produktivmodus mit Login.
+
+#### Backend lokal gegen ein Verzeichnis ausführen
+
+Um einen lokalen Snapshot mit dem Backend zu erzeugen und zu prüfen, werden `export --dir` und `verify --dir` genutzt (ausführlich in [PI_BACKEND.md](PI_BACKEND.md)):
+
+```bash
+export DEPOT_DB_PATH='<Pfad zur lokalen master.sqlite>'
+uv run --locked python -m portfolio_dashboard.backend export --dir '<Snapshot-Verzeichnis>'
+uv run --locked python -m portfolio_dashboard.backend verify --dir '<Snapshot-Verzeichnis>'
+```
+
+Der eingecheckte synthetische Demo-Snapshot unter `src/portfolio_dashboard/demo_snapshot/` wird ohne Zugangsdaten oder Netzwerk neu erzeugt mit:
+
+```bash
+uv run --locked python -m portfolio_dashboard.backend export --demo src/portfolio_dashboard/demo_snapshot
+```
 
 ### Produktivmodus mit Login
 
-`PORTFOLIO_MODE=production` zeigt nach Login und Besitzerprüfung dasselbe eigene Depot wie der lokale Modus: Bestand und Einstand aus dem Journal, Live-Kurse und Kursperioden für die Positionen mit geprüftem Listing in `Instrumente`. Statt einer Datei verwendet er das serverseitige Secret `[sheets_service_account]` (Felder der Service-Account-JSON); `[[listing]]` wird nicht mehr gelesen. Ladeablauf und Secrets werden erst nach bestandener Besitzerprüfung angefasst, einmal pro Sitzung aufgebaut und bei jedem Lauf erneut hinter die Prüfung gestellt. Vorlage: [`secrets.example.toml`](../.streamlit/secrets.example.toml), Einrichtung: [Community Cloud](COMMUNITY_CLOUD.md).
+`PORTFOLIO_MODE=production` zeigt Depot, Watchlist und Märkte aus dem privaten R2-Bucket. Die App liest das serverseitige Secret `[r2]` nach bestandener Besitzerprüfung und prüft den Zugriff vor jedem erneuten Rendern. Die Listing-Registry liegt im Snapshot. Die Vorlage steht in [`secrets.example.toml`](../.streamlit/secrets.example.toml), die Einrichtung in [Community Cloud](COMMUNITY_CLOUD.md).
 
 Ohne geprüftes Listing bleibt es beim Sheet-Wert aus `Kurse_manuell`. **Keine Kurszuordnung**, **Kursabruf fehlgeschlagen (deutscher Grund)** und ein abgelehnter Historienabruf sind in Tabelle, Positionsdetails und Datenstatus getrennt erkennbar. Fehlertexte enthalten ausschließlich feste deutsche Ursachen, keine Provider-Rohantworten oder Ausnahmetexte.
 

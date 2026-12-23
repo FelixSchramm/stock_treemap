@@ -1,0 +1,140 @@
+"""Index detail of Märkte: four KPIs, hoverable treemap and complete constituent table.
+
+Pure rendering of one ``IndexBundle``; ``start_view`` loads the bundle (fixed members
+from ``index_members``, Yahoo prices and market caps) and calls ``render_bundle``.
+"""
+
+from decimal import Decimal
+from html import escape
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from portfolio_dashboard.design import style_figure
+from portfolio_dashboard.indices import IndexBundle, index_period_kpis, index_tiles
+from portfolio_dashboard.treemap import color_for, color_scale, format_percent
+
+
+def _percent(value):
+    """:return: Signed German percent text, ``NA`` without a value."""
+    return "NA" if value is None else format_percent(value)
+
+
+def _money(value, currency):
+    """:return: Amount scaled to Mio./Mrd./Bio. with its currency, ``NA`` without a value."""
+    if value is None:
+        return "NA"
+    for scale, suffix in ((Decimal("1e12"), "Bio."), (Decimal("1e9"), "Mrd."), (Decimal("1e6"), "Mio.")):
+        if value >= scale:
+            return f"{value / scale:.2f}".replace(".", ",") + f" {suffix} {currency}"
+    return f"{value:.2f}".replace(".", ",") + f" {currency}"
+
+
+def build_figure(bundle: IndexBundle, period: str) -> go.Figure:
+    """Treemap sized by market cap (equal tiles without a common currency).
+
+    :param bundle: Loaded index.
+    :param period: Price period that colors the tiles.
+    :return: Plotly figure.
+    """
+    tiles = index_tiles(bundle)
+    rows = [bundle.rows[tile.row] for tile in tiles]
+    scale, _ = color_scale([row.percent(period) for row in rows])
+    figure = go.Figure(go.Treemap(
+        ids=[str(i) for i in range(len(rows))],
+        labels=[escape(row.constituent.name) for row in rows],
+        parents=[""] * len(rows),
+        values=[float(tile.size) for tile in tiles],
+        customdata=[[
+            escape(row.constituent.symbol or "NA"),
+            _percent(row.percent(period)),
+            _money(row.market_cap, row.currency),
+            _percent(tile.share).lstrip("+") if tile.share is not None else "Gleiche Kachelgröße",
+        ] for row, tile in zip(rows, tiles, strict=True)],
+        marker=dict(colors=[color_for(row.percent(period), scale) for row in rows], line=dict(width=2)),
+        texttemplate="<b>%{label}</b><br>%{customdata[1]}",
+        hovertemplate=(
+            "<b>%{label}</b> · %{customdata[0]}<br>"
+            f"Kursentwicklung ({period}): %{{customdata[1]}}<br>"
+            "Marktkapitalisierung: %{customdata[2]}<br>"
+            "Flächenanteil: %{customdata[3]}<extra></extra>"
+        ),
+        textfont=dict(color="white"),
+        pathbar=dict(visible=False),
+        tiling=dict(pad=3),
+    ))
+    style_figure(figure)
+    figure.update_layout(height=530, margin=dict(l=0, r=0, t=10, b=0))
+    return figure
+
+
+def table_rows(bundle: IndexBundle, period: str) -> list[dict]:
+    """One table row per constituent; missing values stay ``None``, never 0.
+
+    :param bundle: Loaded index.
+    :param period: Price period of the return column.
+    :return: Row dicts in constituent order.
+    """
+    total = bundle.total_cap
+    rows = []
+    for row in bundle.rows:
+        entry = row.quote
+        percent = row.percent(period)
+        price = entry.price if entry else None
+        status = row.note or "Yahoo Finance"
+        if percent is None:
+            status += " · NA für diesen Zeitraum"
+        rows.append({
+            "Unternehmen": row.constituent.name,
+            "Kursentwicklung (%)": float(percent) if percent is not None else None,
+            "Kurs": float(price) if price is not None else None,
+            "Kurswährung": entry.price_unit.currency if entry and entry.price_unit else "NA",
+            "Marktkapitalisierung": float(row.market_cap) if row.market_cap is not None else None,
+            "Kapitalisierungswährung": row.currency or "NA",
+            "Anteil (%)": float(row.market_cap / total * 100) if total and row.market_cap else None,
+            "Yahoo-Ticker": row.constituent.symbol or "NA",
+            "Kursstand": entry.current_date.strftime("%d.%m.%Y") if entry and entry.current_date else "NA",
+            "Status": status,
+        })
+    return rows
+
+
+def render_bundle(bundle: IndexBundle, period: str) -> None:
+    """Four KPIs, treemap and constituent table of one index.
+
+    :param bundle: Loaded index with its constituent rows.
+    :param period: Price period shown, one of ``watchlist_quotes.PERIODS``.
+    """
+    kpis = index_period_kpis(bundle, period)
+    winner, loser = kpis.winner, kpis.loser
+    covered = sum(row.market_cap is not None for row in bundle.rows)
+    columns = st.columns(4)
+    with columns[0]:
+        st.metric("Marktkapitalisierung", _money(bundle.total_cap, bundle.cap_currency),
+                  help="Summe verfügbarer Unternehmenswerte. Keine offizielle Indexgewichtung.")
+        st.caption(f"{covered}/{len(bundle.rows)} Werte verfügbar" if bundle.cap_currency else "Keine gemeinsame Kapitalisierungswährung verfügbar")
+    with columns[1]:
+        st.metric("Größter Gewinner", _percent(winner.percent) if winner else "NA")
+        st.caption(winner.name if winner else "Keine positive Kursentwicklung verfügbar")
+    with columns[2]:
+        st.metric("Größter Verlierer", _percent(loser.percent) if loser else "NA")
+        st.caption(loser.name if loser else "Keine negative Kursentwicklung verfügbar")
+    with columns[3]:
+        st.metric("Unternehmen", str(len(bundle.rows)), help="Unternehmen in der angezeigten Liste; keine Depotpositionen.")
+        st.caption(f"{kpis.quoted}/{len(bundle.rows)} mit Kursentwicklung ({period})")
+
+    st.plotly_chart(build_figure(bundle, period), width="stretch", key="indices.treemap")
+    st.caption("Grün: Gewinn · Rot: Verlust · Grau: NA · Kursentwicklung ohne Dividenden, in Handelswährung.")
+    if bundle.total_cap is not None:
+        st.caption("Kachelgröße: verfügbare Marktkapitalisierung · Unternehmensgrößen, keine offiziellen Indexgewichte. "
+                   "Unternehmen ohne Marktkapitalisierung bleiben in der Liste sichtbar.")
+    else:
+        st.caption("Gleiche Kachelgrößen: keine vergleichbaren Marktkapitalisierungen verfügbar. "
+                   "Verschiedene Währungen werden nicht addiert.")
+    st.subheader("Unternehmen im Index", anchor=False)
+    frame = pd.DataFrame(table_rows(bundle, period))
+    numbers = ["Kursentwicklung (%)", "Kurs", "Marktkapitalisierung", "Anteil (%)"]
+    styled = frame.style.format({column: "{:,.2f}" for column in numbers},
+                                na_rep="NA", decimal=",", thousands=".")
+    st.dataframe(styled, hide_index=True, width="stretch")

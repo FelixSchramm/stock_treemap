@@ -1,0 +1,85 @@
+"""Environment settings for the owner-operated backend process."""
+
+import os
+from collections import ChainMap
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from math import isfinite
+from pathlib import Path
+
+from portfolio_dashboard.config import (
+    AppConfig,
+    ConfigurationError,
+    Mode,
+    Provider,
+    SourceConfig,
+    SourceKind,
+    _required,
+    _text,
+    load_config,
+    parse_watchlist_range,
+)
+
+
+@dataclass(frozen=True)
+class BackendSettings:
+    db_path: Path = field(repr=False)
+    app_config: AppConfig
+    fetch_pause: float = 1
+
+
+def load_sheet_source(values: Mapping[str, str]) -> SourceConfig:
+    """Validate the Google Sheets and provider settings used by the backend.
+
+    :param values: Environment mapping containing the backend source variables.
+    :return: Validated ``SourceConfig`` for Google Sheets access.
+    """
+    if _text(values, "PORTFOLIO_SOURCE", SourceKind.GOOGLE_SHEETS) != SourceKind.GOOGLE_SHEETS:
+        raise ConfigurationError("Nicht unterstützte Quelle: PORTFOLIO_SOURCE.")
+    if _text(values, "PORTFOLIO_PROVIDER", Provider.YFINANCE) != Provider.YFINANCE:
+        raise ConfigurationError("Nicht unterstützter Provider: PORTFOLIO_PROVIDER.")
+    sheet_id = _required(values, "PORTFOLIO_SHEET_ID")
+    credentials_file = _required(values, "PORTFOLIO_SHEETS_CREDENTIALS_FILE")
+    watchlist_range = _text(values, "PORTFOLIO_WATCHLIST_RANGE") or None
+    if watchlist_range is not None:
+        if watchlist_range.startswith("<") or watchlist_range == "CHANGE_ME":
+            raise ConfigurationError("Konfiguration ungültig: PORTFOLIO_WATCHLIST_RANGE.")
+        parse_watchlist_range(watchlist_range)
+    return SourceConfig(
+        SourceKind.GOOGLE_SHEETS,
+        sheet_id,
+        credentials_file=credentials_file,
+        watchlist_range=watchlist_range,
+    )
+
+
+def load_db_path(values: Mapping[str, str] | None = None) -> Path:
+    """Read the master database path independently of provider settings."""
+    values = os.environ if values is None else values
+    path = values.get("DEPOT_DB_PATH", "").strip()
+    if not path or path.startswith("<") or path == "CHANGE_ME":
+        raise ConfigurationError("Backend-Konfiguration fehlt: DEPOT_DB_PATH.")
+    return Path(path).expanduser().resolve()
+
+
+def load_settings(values: Mapping[str, str] | None = None) -> BackendSettings:
+    """Read the database path, shared runtime settings and backend Sheet source.
+
+    :param values: Environment mapping to read; defaults to ``os.environ``.
+    :return: Validated immutable ``BackendSettings``.
+    """
+    values = os.environ if values is None else values
+    db_path = load_db_path(values)
+    try:
+        pause = float(values.get("DEPOT_FETCH_PAUSE", "1"))
+        if not isfinite(pause) or pause < 0:
+            raise ValueError
+    except ValueError:
+        raise ConfigurationError("DEPOT_FETCH_PAUSE muss eine endliche, nicht negative Sekundenzahl sein.") from None
+    base_config = load_config(ChainMap({"PORTFOLIO_MODE": Mode.LOCAL}, values))
+    source = replace(
+        load_sheet_source(values),
+        fundamentals_file=base_config.source.fundamentals_file,
+    )
+    app_config = replace(base_config, source=source)
+    return BackendSettings(db_path, app_config, pause)

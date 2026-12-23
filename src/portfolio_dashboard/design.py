@@ -12,6 +12,40 @@ VALUE_COLORS = CI["color"]["diverging"]["returns_dark"]
 UP = CI["color"]["finance"]["dark"]["up"]
 DOWN = CI["color"]["finance"]["dark"]["down"]
 FONT = CI["typography"]["font_family"]["stack_css"].replace("'", "")
+# Colour names stored in theme data; only this module knows their hex values.
+COLOR_TOKENS = {
+    "up": UP, "down": DOWN, "neutral": DARK["ink"],
+    "secondary": DARK["ink_secondary"], "axis": DARK["axis"],
+}
+COLOR_SCALES = {"diverging_returns": VALUE_COLORS}
+
+
+def token_color(token: str) -> str:
+    """Resolve a CI colour name of the theme data to its dark-mode hex value.
+
+    :param token: ``categorical:<i>`` (palette slot, wraps around), ``up``, ``down``,
+        ``neutral`` or ``axis``
+    :return: hex colour
+    :raises ValueError: for any other name, including raw hex values
+    """
+    prefix, _, slot = token.partition(":")
+    if prefix == "categorical" and slot.isdigit():
+        return COLORS[int(slot) % len(COLORS)]
+    if token in COLOR_TOKENS:
+        return COLOR_TOKENS[token]
+    raise ValueError(f"Unknown colour token: {token!r}")
+
+
+def color_scale(token: str) -> list[str]:
+    """Resolve a CI colour-scale name of the theme data to its dark-mode stops.
+
+    :param token: colour-scale token name (``diverging_returns``)
+    :return: hex colour stops
+    :raises ValueError: for any other name
+    """
+    if token in COLOR_SCALES:
+        return COLOR_SCALES[token]
+    raise ValueError(f"Unknown colour scale token: {token!r}")
 
 
 def style_figure(fig: go.Figure) -> go.Figure:

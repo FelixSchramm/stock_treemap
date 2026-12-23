@@ -25,6 +25,7 @@ from portfolio_dashboard.fundamentals_cache import (
     MemoryFundamentalsStore,
     PrivateFundamentalsStore,
     StoredFetch,
+    _decode_edgar,
     decode_record,
     encode_record,
     store_key,
@@ -268,3 +269,27 @@ def test_moments_keep_their_time_zone():
     assert record.success.checked_at.utcoffset() == timedelta(0)
     assert record.success.statements.retrieved_at.tzinfo is not None
     assert record.attempt.at.astimezone(UTC) == CHECKED
+
+
+@pytest.mark.parametrize("changes", [
+    {"codec": False},
+    {"cik": 123},
+    {"status": "untrusted response text"},
+    {"checked_at": "2023-01-01T12:00:00+00:00"},
+    {"retrieved_at": "2025-03-15T10:00:00"},
+    {"facts": float("nan")},
+])
+def test_corrupt_edgar_payloads_are_rejected_with_the_fixed_error(changes):
+    """The SEC cache fails closed on tampered metadata or invalid JSON values."""
+    payload = {
+        "codec": CODEC_VERSION,
+        "cik": "0000000001",
+        "facts": {"facts": {}},
+        "status": None,
+        "checked_at": CHECKED.isoformat(),
+        "retrieved_at": RETRIEVED.isoformat(),
+        **changes,
+    }
+    with pytest.raises(PrivateStorageError) as error:
+        _decode_edgar(json.dumps(payload))
+    assert error.value.code == "data"

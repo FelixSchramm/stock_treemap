@@ -1,9 +1,12 @@
-"""Yahoo snapshots for explicitly mapped Sheet companies; no import-time I/O."""
+"""Yahoo and SEC snapshots for verified listings; no import-time I/O."""
 
 import re
+from functools import partial
+from importlib.metadata import version
 
 import pandas as pd
 
+from ..local_source import US_VENUE_HOURS
 from .selection import Company
 
 # Explicit FX conventions: series contains quote currency per USD, except EUR/GBP.
@@ -24,31 +27,152 @@ FX = {
 
 # Resources where an empty result is a valid answer rather than a failure.
 EMPTY_IS_ANSWER = {"dividends"}
+BENCHMARKS = {"SPY", "QQQ", "^GSPC", "^NDX"}
+
+
+def extra_symbols(currencies):
+    """Return the benchmark and FX histories needed by the selected currencies."""
+    return sorted(BENCHMARKS | {FX[c][0] for c in set(currencies) | {"EUR"} if c in FX})
 
 
 def dates(frame):
+    """Normalize provider timestamps to their local trading day."""
     frame = frame.copy()
     frame.index = pd.to_datetime(frame.index).tz_localize(None).normalize()
     return frame.sort_index()
 
 
 def currency_code(value):
+    """Recognize an uppercase three-letter currency code."""
     return (
         value if isinstance(value, str) and re.fullmatch(r"[A-Z]{3}", value) else None
     )
 
 
-def fetch(company: Company, comparisons=()):
+def sec_coverage_status(bundle: dict) -> str | None:
+    """Return the SEC coverage reason for the listing in a live or demo snapshot."""
+    from .. import edgar
+
+    if bundle["exchange"] not in US_VENUE_HOURS:
+        return edgar.STATUS_US_ONLY
+    if bundle["equity_form"] == "adr":
+        return edgar.STATUS_ADR_UNSUPPORTED
+    return None
+
+
+class DatasetUnavailable(ValueError):
+    """An expected provider failure with a reason safe for storage and display."""
+
+
+def fetch_info(stock, company):
+    """Require provider metadata to match the verified equity and quote unit."""
+    info = stock.info
+    if (
+        info.get("symbol") != company.symbol
+        or info.get("quoteType") != "EQUITY"
+        or info.get("exchange") != company.exchange
+        or currency_code(info.get("currency")) != company.currency
+        or company.scale != 1
+    ):
+        raise DatasetUnavailable("metadata_mismatch")
+    return info
+
+
+def fetch_history(stock):
+    """Retrieve ten years of daily prices with unadjusted and adjusted closes."""
+    frame = dates(stock.history(period="10y", auto_adjust=False, timeout=15)).dropna(subset=["Close"])
+    if frame.empty:
+        raise DatasetUnavailable("history_empty")
+    return frame
+
+
+def _dataset_value(name, read):
+    """Reject missing resources except a valid empty dividend history."""
+    value = read()
+    if value is None or (len(value) == 0 and name not in EMPTY_IS_ANSWER):
+        raise DatasetUnavailable("provider_empty")
+    return value
+
+
+_DATASET_READS = {
+    "income": lambda stock: stock.income_stmt,
+    "quarter_income": lambda stock: stock.quarterly_income_stmt,
+    "balance": lambda stock: stock.balance_sheet,
+    "cash": lambda stock: stock.cashflow,
+    "quarter_cash": lambda stock: stock.quarterly_cashflow,
+    "earnings": lambda stock: stock.get_earnings_dates(limit=48),
+    "dividends": lambda stock: stock.dividends,
+    "targets": lambda stock: stock.analyst_price_targets,
+    "recommendations": lambda stock: stock.recommendations,
+    "actions": lambda stock: stock.upgrades_downgrades,
+    "insiders": lambda stock: stock.insider_transactions,
+    "holders": lambda stock: stock.institutional_holders,
+    "major": lambda stock: stock.major_holders,
+    "estimates": lambda stock: stock.earnings_estimate,
+    "revenue_estimates": lambda stock: stock.revenue_estimate,
+    "eps_trend": lambda stock: stock.eps_trend,
+    "eps_revisions": lambda stock: stock.eps_revisions,
+    "valuation": lambda stock: stock.get_valuation_measures(periods=None),
+    "filings": lambda stock: stock.sec_filings,
+}
+DATASET_NAMES = tuple(_DATASET_READS)
+
+
+def dataset_calls(stock):
+    """Build independent, lazy read functions for the analysis datasets."""
+    return {name: partial(_dataset_value, name, partial(read, stock))
+            for name, read in _DATASET_READS.items()}
+
+
+def fetch_options(stock, now, request=lambda read: read()):
+    """Read expiries and the nearest distinct call chains for 7, 30 and 90 days."""
+    stamp = pd.Timestamp(now).tz_convert("UTC").tz_localize(None)
+    today = stamp.normalize()
+    available = [expiry for expiry in request(lambda: stock.options)
+                 if (pd.Timestamp(expiry) - today).days >= 7]
+    chains = {}
+    for horizon in (7, 30, 90):
+        if not available:
+            break
+        expiry = min(available, key=lambda d: abs((pd.Timestamp(d) - stamp).days - horizon))
+        available.remove(expiry)
+        calls = request(lambda: stock.option_chain(expiry).calls)
+        if calls is None:
+            raise DatasetUnavailable("provider_empty")
+        chains[expiry] = calls
+    return chains
+
+
+def fetch(company: Company, comparisons=(), *, sec_user_agent: str | None = None,
+          ticker_factory=None, sleep=None, clock=lambda: pd.Timestamp.now(tz="UTC")):
     """Fetch only selected, metadata-checked listings and explicit US benchmarks.
 
-    Public presets and Sheet mappings choose symbol/venue/currency. Metadata must agree;
-    errors never fall back to Microsoft or to another company's cached snapshot.
+    :param company: primary listing.
+    :param comparisons: other listings for price comparisons.
+    :param sec_user_agent: configured User-Agent for SEC filing events.
+    :param ticker_factory: optional provider factory.
+    :param sleep: optional pause hook called between provider requests.
+    :param clock: snapshot time source.
+    :return: snapshot of available data and resource-level errors.
     """
-    import yfinance as yf
+    if ticker_factory is None:
+        import yfinance as yf
+
+        ticker_factory = yf.Ticker
+
+    started = False
+
+    def request(read):
+        """Apply optional spacing without changing interactive fetch defaults."""
+        nonlocal started
+        if started and sleep is not None:
+            sleep(1)
+        started = True
+        return read()
 
     if company.reason or not company.symbol:
         raise ValueError("Yahoo-Zuordnung fehlt.")
-    now = pd.Timestamp.now(tz="UTC")
+    now = pd.Timestamp(clock()).tz_convert("UTC")
     selected = tuple({c.key: c for c in (company, *comparisons)}.values())
     if len(selected) > 4 or any(c.reason or not c.symbol for c in selected):
         raise ValueError("Ungültige Vergleichsauswahl.")
@@ -56,7 +180,7 @@ def fetch(company: Company, comparisons=()):
         raise ValueError("Widersprüchliche Zuordnungen desselben Yahoo-Symbols.")
     bundle = {
         "retrieved_at": now.isoformat(),
-        "version": yf.__version__,
+        "version": version("yfinance"),
         "symbol": company.symbol,
         "name": company.name,
         "exchange": company.exchange,
@@ -71,22 +195,9 @@ def fetch(company: Company, comparisons=()):
     stocks = {}
     for item in selected:
         try:
-            stock = yf.Ticker(item.symbol)
-            info = stock.info
-            if (
-                info.get("symbol") != item.symbol
-                or info.get("quoteType") != "EQUITY"
-                or info.get("exchange") != item.exchange
-                or currency_code(info.get("currency")) != item.currency
-                or item.scale is None
-                or item.scale != 1
-            ):
-                raise ValueError("metadata mismatch")
-            frame = dates(
-                stock.history(period="10y", auto_adjust=False, timeout=15)
-            ).dropna(subset=["Close"])
-            if frame.empty:
-                raise ValueError("empty")
+            stock = ticker_factory(item.symbol)
+            info = request(lambda: fetch_info(stock, item))
+            frame = request(lambda: fetch_history(stock))
             bundle["prices"][item.symbol] = frame
             bundle["currencies"][item.symbol] = item.currency
             stocks[item.symbol] = stock
@@ -98,73 +209,34 @@ def fetch(company: Company, comparisons=()):
             )
     if company.symbol not in stocks:
         return bundle
-    currencies = set(bundle["currencies"].values()) | {"EUR"}
-    extra = {"SPY", "QQQ", "^GSPC", "^NDX"} | {FX[c][0] for c in currencies if c in FX}
-    for symbol in sorted(extra):
+    status = sec_coverage_status(bundle)
+    if status is None:
+        from .. import edgar
+
+        events, status = request(lambda: edgar.filing_events(company.symbol, sec_user_agent, now=now))
+        if status is None:
+            bundle["sec_events"] = events
+    if status is not None:
+        bundle["errors"]["sec_events"] = status
+    for symbol in extra_symbols(bundle["currencies"].values()):
         try:
-            frame = dates(
-                yf.Ticker(symbol).history(period="10y", auto_adjust=False, timeout=15)
-            ).dropna(subset=["Close"])
-            if frame.empty:
-                raise ValueError("empty")
-            bundle["prices"][symbol] = frame
-            if symbol in {"SPY", "QQQ", "^GSPC", "^NDX"}:
+            stock = ticker_factory(symbol)
+            bundle["prices"][symbol] = request(lambda: fetch_history(stock))
+            if symbol in BENCHMARKS:
                 bundle["currencies"][symbol] = "USD"
         except Exception:
             bundle["errors"][symbol] = (
                 "n. v. – Benchmark- oder FX-Reihe nicht verfügbar."
             )
     stock = stocks[company.symbol]
-    calls = {
-        "income": lambda: stock.income_stmt,
-        "quarter_income": lambda: stock.quarterly_income_stmt,
-        "balance": lambda: stock.balance_sheet,
-        "cash": lambda: stock.cashflow,
-        "quarter_cash": lambda: stock.quarterly_cashflow,
-        "earnings": lambda: stock.get_earnings_dates(limit=48),
-        "dividends": lambda: stock.dividends,
-        "targets": lambda: stock.analyst_price_targets,
-        "recommendations": lambda: stock.recommendations,
-        "actions": lambda: stock.upgrades_downgrades,
-        "insiders": lambda: stock.insider_transactions,
-        "holders": lambda: stock.institutional_holders,
-        "major": lambda: stock.major_holders,
-        "estimates": lambda: stock.earnings_estimate,
-        "revenue_estimates": lambda: stock.revenue_estimate,
-        "eps_trend": lambda: stock.eps_trend,
-        "eps_revisions": lambda: stock.eps_revisions,
-        "valuation": lambda: stock.get_valuation_measures(periods=None),
-        "filings": lambda: stock.sec_filings,
-    }
-    for name, function in calls.items():
+    for name, read in dataset_calls(stock).items():
         try:
-            value = function()
-            # An empty dividend history is an answer: the company pays none.
-            if value is None or (len(value) == 0 and name not in EMPTY_IS_ANSWER):
-                raise ValueError("Yahoo returned no data")
-            bundle[name] = value
+            bundle[name] = request(read)
         except Exception:  # noqa: BLE001
             bundle["errors"][name] = "Anbieterressource nicht verfügbar."
 
     try:
-        available = [
-            d
-            for d in stock.options
-            if (pd.Timestamp(d) - now.tz_localize(None).normalize()).days >= 7
-        ]
-        chains = {}
-        for horizon in (7, 30, 90):
-            if not available:
-                break
-            expiry = min(
-                available,
-                key=lambda d: abs(
-                    (pd.Timestamp(d) - now.tz_localize(None)).days - horizon
-                ),
-            )
-            available.remove(expiry)
-            chains[expiry] = stock.option_chain(expiry).calls
-        bundle["options"] = chains
+        bundle["options"] = fetch_options(stock, now, request)
     except Exception:
         bundle["errors"]["options"] = "n. v. – Optionsdaten nicht verfügbar."
     return bundle
@@ -188,6 +260,7 @@ def prices(bundle, symbols=None, currency="EUR", total=True):
         native = bundle["currencies"][symbol]
 
         def usd_per_unit(code):
+            """Align known past exchange rates to the symbol’s trading days."""
             if code == "USD":
                 return 1.0
             pair, inverse = FX[code]

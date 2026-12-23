@@ -1,0 +1,37 @@
+{
+  "code_version": "0.1.0",
+  "files": {
+    "analysis/9988.HK": {
+      "as_of": "2026-10-23",
+      "object": "analysis/9988.HK-55b488cf13bf.sqlite.gz",
+      "sha256": "55b488cf13bff51680d0db3d8faf7793383e286ac12f0b0a8dfa8b1871c5be9e",
+      "size": 2741925
+    },
+    "analysis/MSFT": {
+      "as_of": "2026-10-23",
+      "object": "analysis/MSFT-7f1e7726e345.sqlite.gz",
+      "sha256": "7f1e7726e345b901fc95495d2ca921e4c0be3df20990e2775d07fc823dc02507",
+      "size": 2766466
+    },
+    "analysis/ORCL": {
+      "as_of": "2026-10-23",
+      "object": "analysis/ORCL-ff8f8519c563.sqlite.gz",
+      "sha256": "ff8f8519c563d338d843dce885094c92d246141fe7884920624374e5ee7fe83c",
+      "size": 2766162
+    },
+    "analysis/SAP.DE": {
+      "as_of": "2026-10-23",
+      "object": "analysis/SAP.DE-88bb8f9fd781.sqlite.gz",
+      "sha256": "88bb8f9fd78184ae3e751de428d95dd50d17eb2327404c90c4dad7d219c52551",
+      "size": 2755522
+    },
+    "core": {
+      "as_of": "2026-10-23",
+      "object": "core-33b9d67f47ba.sqlite.gz",
+      "sha256": "33b9d67f47ba3055cc395838e2d1c662c88bf9881d57d0a09c11278dd7238eee",
+      "size": 108766
+    }
+  },
+  "generated_at": "2026-10-23T12:00:00+00:00",
+  "snapshot_schema": 2
+}

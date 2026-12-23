@@ -1,0 +1,272 @@
+"""Refresh and persist the daily Depot, Watchlist, valuation, analysis and market state."""
+
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from importlib.metadata import version
+from pathlib import Path
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from portfolio_dashboard.config import AppConfig
+from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
+from portfolio_dashboard.instruments import VerifiedListing
+from portfolio_dashboard.local_source import build_local_coordinator
+from portfolio_dashboard.market_data import PriceHistory
+from portfolio_dashboard.models import (
+    Instrument,
+    InstrumentType,
+    PositionActivity,
+    SnapshotStatus,
+)
+from portfolio_dashboard.refresh import DashboardBundle
+from portfolio_dashboard.sheets_session import (
+    SheetsCredentialError,
+    build_readonly_session,
+)
+from portfolio_dashboard.watchlist_quotes import WatchlistBundle, WatchlistOrigin
+from portfolio_dashboard.watchlist_refresh import build_local_watchlist_coordinator
+
+from . import alerts, store
+from .analysis_data import refresh_analysis_data
+from .analysis_results import refresh_analysis_results
+from .analysis_store import company_key
+from .live_data import save_daily_closes
+from .lock import backend_lock
+from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
+from .markets import refresh_markets
+from .settings import BackendSettings
+from .valuation import PARTIAL_MESSAGE, refresh_valuation
+
+_BERLIN = ZoneInfo("Europe/Berlin")
+_WAIT_SECONDS = 600
+_COMPANY_KEY_CONFLICT = "Mehrere Yahoo-Symbole ergeben denselben Unternehmensschlüssel."
+
+
+class _DailyError(RuntimeError):
+    """An operator-facing error containing no private data."""
+
+
+def _load_bundles(
+    config: AppConfig,
+) -> tuple[DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...], dict[Instrument, PriceHistory]]:
+    """Refresh both configured sources using one authenticated read-only session."""
+    with closing(build_readonly_session(config.source.credentials_file)) as session:
+        coordinator = build_local_coordinator(config, session=session)
+        depot = coordinator.load(refresh=True)
+        if not depot.available or depot.using_cached_stand:
+            raise _DailyError("Depot-Daten konnten nicht aktualisiert werden.")
+        watchlist_coordinator = build_local_watchlist_coordinator(config, session=session)
+        watchlist = watchlist_coordinator.load(refresh=True) if watchlist_coordinator else None
+        if watchlist is not None and (not watchlist.available or watchlist.using_cached_stand):
+            raise _DailyError("Watchlist-Daten konnten nicht aktualisiert werden.")
+    histories = coordinator.price_histories()
+    if watchlist_coordinator is not None:
+        histories.update(watchlist_coordinator.price_histories())
+    return depot, watchlist, coordinator.listings, histories
+
+
+def _partial(depot: DashboardBundle, watchlist: WatchlistBundle | None) -> bool:
+    """Recognize incomplete imports and failed provider refreshes from the bundles."""
+    return (
+        depot.snapshot.status is SnapshotStatus.PARTIAL
+        or any(
+            warning.code in {"quote_fetch_failed", "cached_provider_value"}
+            for position in depot.snapshot.positions
+            for warning in position.warnings + (
+                position.valuation.warnings if position.valuation is not None else ()
+            )
+        )
+        or any("history_unavailable" in reasons for reasons in depot.period_reasons.values())
+        or (watchlist is not None and (
+            watchlist.snapshot.status is SnapshotStatus.PARTIAL
+            or any(
+                entry.item.mapping is not None and entry.price_origin is not WatchlistOrigin.PROVIDER
+                for entry in watchlist.entries
+            )
+        ))
+    )
+
+
+def _register_companies(
+    db: sqlite3.Connection,
+    depot: DashboardBundle,
+    watchlist: WatchlistBundle | None,
+    listings: tuple[VerifiedListing, ...],
+) -> None:
+    """Register verified equities once per Yahoo key and keep their source labels."""
+    companies: dict[str, store.Company] = {}
+
+    def add(
+        symbol: str, isin: str | None, name: str, currency: str | None,
+        exchange: str | None, source: str, scale: Decimal | None, equity_form: str | None = None,
+    ) -> None:
+        """Merge sources while keeping the first source's listing metadata."""
+        key = company_key(symbol)
+        company = companies.get(key)
+        if company is None:
+            companies[key] = store.Company(
+                key, symbol, isin, name, InstrumentType.STOCK.value, currency, exchange,
+                (source,), scale, equity_form,
+            )
+        elif symbol != company.yahoo_symbol:
+            raise _DailyError(_COMPANY_KEY_CONFLICT)
+        elif source not in company.sources:
+            companies[key] = replace(
+                company, sources=company.sources + (source,),
+                equity_form=company.equity_form or equity_form,
+            )
+
+    by_listing = {
+        (listing.instrument.instrument_id, listing.instrument.trading_venue): listing
+        for listing in listings
+    }
+    for position in depot.snapshot.positions:
+        instrument = position.instrument
+        listing = by_listing.get((instrument.instrument_id, instrument.trading_venue))
+        mapping = listing.instrument.provider_mapping if listing is not None else None
+        if (
+            position.activity is PositionActivity.ACTIVE
+            and instrument.instrument_type is InstrumentType.STOCK
+            and mapping is not None
+            and mapping.provider == "yfinance"
+        ):
+            add(
+                mapping.symbol, listing.isin, position.name, listing.instrument.quote_unit.currency,
+                instrument.trading_venue, "depot", listing.instrument.quote_unit.scale_to_currency,
+                listing.equity_form.value,
+            )
+
+    if watchlist is not None:
+        for entry in watchlist.entries:
+            mapping = entry.item.mapping
+            if (
+                mapping is not None
+                and mapping.instrument_type is InstrumentType.STOCK
+                and entry.price_origin in {WatchlistOrigin.PROVIDER, WatchlistOrigin.CACHED_PROVIDER}
+            ):
+                add(
+                    mapping.symbol, None, entry.item.name, mapping.currency, mapping.exchange,
+                    "watchlist", Decimal(1),
+                )
+
+    for company in DEFAULT_COMPANIES:
+        add(company.symbol, None, company.name, company.currency, company.exchange,
+            "default", company.scale, company.equity_form.value)
+    previous = dict(db.execute("SELECT key, yahoo_symbol FROM companies"))
+    for company in companies.values():
+        if company.key in previous and previous[company.key] != company.yahoo_symbol:
+            raise _DailyError(_COMPANY_KEY_CONFLICT)
+        store.upsert_company(db, company)
+    removed = [(key,) for key in previous.keys() - companies.keys()]
+    db.executemany("DELETE FROM results WHERE scope = 'analysis' AND key = ?", removed)
+    db.executemany("DELETE FROM companies WHERE key = ?", removed)
+
+
+def run_daily(
+    settings: BackendSettings, *, step: str | None = None, only: str | None = None,
+    limit: int | None = None, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    publish: Callable[[sqlite3.Connection, Path, date], None] | None = None,
+    ticker_factory=None, sleep=None,
+) -> store.Run:
+    """Run the selected daily steps in order under one lock and run record."""
+    with backend_lock(settings.db_path, wait_seconds=_WAIT_SECONDS), closing(
+        store.open_store(settings.db_path)
+    ) as db:
+        run = new_run("daily", clock())
+        with db:
+            store.upsert_run(db, run)
+        steps = (step,) if step is not None else (
+            "depot-watchlist", "valuation", "analysis-data", "analysis-results", "markets",
+        )
+        return run_steps(
+            db, settings.db_path, run, steps, settings_loader=lambda: settings, clock=clock,
+            only=only, limit=limit, publish=publish if step is None else None,
+            ticker_factory=ticker_factory, sleep=sleep,
+        )
+
+
+def new_run(kind: str, started: datetime) -> store.Run:
+    """Create the run record before refreshing any data."""
+    return store.Run(uuid4().hex, kind, started, None, "running", version("portfolio-dashboard"))
+
+
+def run_steps(
+    db: sqlite3.Connection, db_path: Path, run: store.Run, steps: tuple[str, ...], *,
+    settings_loader: Callable[[], BackendSettings], clock: Callable[[], datetime],
+    only: str | None = None, limit: int | None = None,
+    publish: Callable[[sqlite3.Connection, Path, date], None] | None = None,
+    ticker_factory=None, sleep=None,
+) -> store.Run:
+    """Refresh selected phases and optionally publish under the caller's lock."""
+    started = run.started_at
+    day = started.astimezone(_BERLIN).date()
+    failure = "Backend-Konfiguration konnte nicht geladen werden."
+    try:
+        settings = settings_loader()
+        reasons = []
+        for step in steps:
+            match step:
+                case "depot-watchlist":
+                    failure = "Depot und Watchlist konnten nicht geladen werden."
+                    depot, watchlist, listings, histories = _load_bundles(settings.app_config)
+                    if _partial(depot, watchlist):
+                        reasons.append("Sheet- oder Kursdaten sind unvollständig.")
+                    failure = "Der Tagesstand konnte nicht gespeichert werden."
+                    written_at = clock()
+                    with db:
+                        for scope, bundle in (("depot", depot), ("watchlist", watchlist)):
+                            if bundle is None:
+                                db.execute("DELETE FROM results WHERE scope = ? AND key = '' AND name = 'bundle'", (scope,))
+                            else:
+                                store.upsert_result(db, store.Result(scope, "", "bundle", day, bundle))
+                                store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, written_at))
+                        _register_companies(db, depot, watchlist, listings)
+                        store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
+                        save_daily_closes(db, day, histories)
+                        store.prune_live_quotes(db, started)
+                case "valuation":
+                    failure = "Innerer Wert konnte nicht vorbereitet werden. Depot- und Bewertungsdaten prüfen."
+                    if not refresh_valuation(db, settings, day, clock):
+                        reasons.append(PARTIAL_MESSAGE)
+                case "analysis-data":
+                    failure = "Die Analysedaten konnten nicht verarbeitet werden."
+                    kwargs = {"sleep": sleep} if sleep is not None else {}
+                    if not refresh_analysis_data(
+                        db, started, clock=clock, pause=settings.fetch_pause,
+                        sec_user_agent=settings.app_config.sec_user_agent, ticker_factory=ticker_factory,
+                        only=only, limit=limit, **kwargs,
+                    ):
+                        reasons.append("Analysedaten sind unvollständig.")
+                    with db:
+                        store.prune_fetches(db, now=started)
+                case "analysis-results":
+                    failure = "Die Analyseergebnisse konnten nicht gespeichert werden."
+                    refresh_analysis_results(db, day, only=only, limit=limit)
+                case "markets":
+                    failure = "Der Marktstand konnte nicht gespeichert werden."
+                    if not refresh_markets(db, started, ticker_factory=ticker_factory):
+                        reasons.append(MARKETS_PARTIAL_MESSAGE)
+        result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
+                         error=" ".join(reasons) or None)
+        with db:
+            store.prune_live_quotes(db, started)
+            store.upsert_run(db, result)
+        if publish is not None:
+            failure = (
+                "Snapshot-Veröffentlichung oder Sicherung fehlgeschlagen." if run.kind == "daily"
+                else "Snapshot-Veröffentlichung fehlgeschlagen."
+            )
+            publish(db, db_path, day)
+        return result
+    except Exception as exc:
+        if isinstance(exc, (_DailyError, SheetsCredentialError)):
+            failure = str(exc)
+        result = replace(run, finished_at=clock(), status="failed", error=failure)
+        with db:
+            store.upsert_run(db, result)
+        alerts.notify_run_failed(db, result.kind, result.finished_at)
+        return result

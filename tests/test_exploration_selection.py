@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from portfolio_dashboard import edgar
 from portfolio_dashboard.exploration import view
 from portfolio_dashboard.exploration.charts import AnalysisUnavailable, build
 from portfolio_dashboard.exploration.data import fetch, prices
@@ -242,12 +243,64 @@ def fake_yahoo(monkeypatch, *, bad=None, extra=None):
 
 def test_fetch_selected_listing_only_optional_resource_failure_is_local(monkeypatch):
     calls = fake_yahoo(monkeypatch)
-    bundle = fetch(FIRST)
+
+    def unexpected_edgar(*args, **kwargs):
+        """Reject an SEC request for a non-US listing."""
+        pytest.fail("SEC called for a non-US listing")
+
+    monkeypatch.setattr(edgar, "filing_events", unexpected_edgar)
+    bundle = fetch(FIRST, sec_user_agent="Synthetic Test Agent")
+    assert bundle["errors"]["sec_events"] == "edgar_us_only"
     assert bundle["symbol"] == FIRST.symbol and FIRST.symbol in bundle["prices"]
     assert "options" in bundle["errors"]
     assert build(9, bundle).panels
     assert not {"MSFT", "ORCL", "SAP.DE", "9988.HK"}.intersection(calls)
     assert set(calls) == {FIRST.symbol, "EURUSD=X", "SPY", "QQQ", "^GSPC", "^NDX"}
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_sec_events_exclude_verified_us_listed_adrs(monkeypatch, demo):
+    """Known depositary receipts stay outside SEC coverage in both modes."""
+    company = replace(SECOND, equity_form=EquityForm.ADR)
+
+    def unexpected_edgar(*args, **kwargs):
+        """Fail if an unsupported listing reaches the SEC client."""
+        pytest.fail("SEC called for an ADR")
+
+    monkeypatch.setattr(edgar, "filing_events", unexpected_edgar)
+    if demo:
+        bundle = demo_bundle(company)
+    else:
+        fake_yahoo(monkeypatch, bad={"exchange": "NMS", "currency": "USD"})
+        bundle = fetch(company, sec_user_agent="Synthetic Test Agent")
+    assert "sec_events" not in bundle
+    with pytest.raises(AnalysisUnavailable, match=r"Noch nicht angebunden.*edgar_adr_unsupported"):
+        build(39, bundle)
+
+
+@pytest.mark.parametrize("status", [None, "edgar_cik_not_found"])
+def test_fetch_sec_events_uses_verified_primary_listing_and_snapshot_time(monkeypatch, status):
+    """The SEC resource receives the configured agent and reports local failures."""
+    fake_yahoo(monkeypatch, bad={"exchange": "NMS", "currency": "USD"})
+    fixture = demo_bundle(SECOND)["sec_events"]
+    calls = []
+
+    def filing_events(symbol, user_agent, *, now):
+        """Record routing parameters and return a synthetic SEC result."""
+        calls.append((symbol, user_agent, now.isoformat()))
+        return (fixture, None) if status is None else ((), status)
+
+    monkeypatch.setattr(edgar, "filing_events", filing_events)
+    comparison = replace(SECOND, name="Synthetisch C", symbol="SYNTH-C")
+    bundle = fetch(SECOND, (comparison,), sec_user_agent="Synthetic Test Agent")
+    assert calls == [(SECOND.symbol, "Synthetic Test Agent", bundle["retrieved_at"])]
+    if status is None:
+        assert bundle["sec_events"] == fixture
+        assert "sec_events" not in bundle["errors"]
+    else:
+        assert bundle["errors"]["sec_events"] == status
+        assert "sec_events" not in bundle
+    assert build(9, bundle).panels
 
 
 @pytest.mark.parametrize(
@@ -268,85 +321,68 @@ def test_fetch_rejects_provider_mapping_mismatch_before_prices(monkeypatch, bad)
 
 
 def live_page():
-    from decimal import Decimal
-
     import streamlit as st
 
     from portfolio_dashboard.exploration import view
-    from portfolio_dashboard.exploration.selection import Catalog, Company
-    from portfolio_dashboard.instruments import EquityForm
 
-    first = Company(
-        "Synthetisch A",
-        "SYNTH-A.DE",
-        "GER",
-        "EUR",
-        ("Depot",),
-        "depot:2",
-        Decimal(1),
-        EquityForm.SHARE,
-    )
-    second = Company(
-        "Synthetisch B",
-        "SYNTH-B",
-        "NMS",
-        "USD",
-        ("Watchlist",),
-        "watchlist:2",
-        Decimal(1),
-        EquityForm.SHARE,
+    tab = st.radio("Ansicht", view.AREAS)
+    view.render(tab=tab, demo=False, snapshot=st.session_state["snapshot"])
+
+
+def _demo_coordinator():
+    from portfolio_dashboard.snapshot_source import (
+        SnapshotCoordinator,
+        shared_demo_source,
     )
 
-    def load(previous):
-        st.session_state["catalog_reads"] = st.session_state.get("catalog_reads", 0) + 1
-        return Catalog(depot=(first,), watchlist=(second,))
-
-    view.render(demo=False, load_companies=load)
+    return SnapshotCoordinator(shared_demo_source(), demo=True)
 
 
 def test_automatic_defaults_selection_changes_and_cache_do_not_reload_sheet(
     monkeypatch,
 ):
-    calls = []
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Snapshot analysis must not fetch Yahoo or Sheets")
 
-    def provider(company, comparisons):
-        calls.append((company.symbol, tuple(c.symbol for c in comparisons)))
-        bundle = demo_bundle(company, comparisons)
-        bundle["synthetic"] = False
-        bundle["retrieved_at"] = pd.Timestamp.now(tz="UTC").isoformat()
-        return bundle
-
-    monkeypatch.setattr(view, "fetch", provider)
-    app = AppTest.from_function(live_page).run()
-    assert not app.exception and app.get("plotly_chart")
-    assert calls == [("MSFT", ("ORCL", "9988.HK", "SAP.DE"))]
+    monkeypatch.setattr("portfolio_dashboard.exploration.data.fetch", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.selection.load_catalog", forbidden)
+    coordinator = _demo_coordinator()
+    app = AppTest.from_function(live_page, default_timeout=30)
+    app.session_state["snapshot"] = coordinator
+    app.run()
+    assert not app.exception and app.metric
     assert app.selectbox(key=view.COMPANY_KEY).value == repr(DEFAULT_COMPANIES[0].key)
     assert app.multiselect(key=view.COMPARE_KEY).value == [
         repr(c.key) for c in DEFAULT_COMPANIES[1:]
     ]
-    assert not app.button
-    app.run()
-    app.segmented_control(key=view.GROUP_KEY).set_value("Geschäftsmodell").run()
+    # Handbook hints are buttons too; there is no refresh or retry button.
+    assert not [b for b in app.button if not b.key.startswith("handbook-")]
+    app.segmented_control(key=view.GROUP_KEYS[view.TECHNIK_AREA]).set_value("Rendite & Risiko").run()
     app.segmented_control(key=view.MONTHS_KEY).set_value(36).run()
     assert not app.exception and app.get("plotly_chart")
-    assert len(calls) == 1
-    app.selectbox(key=view.COMPANY_KEY).set_value(repr(SECOND.key)).run()
+    app.selectbox(key=view.COMPANY_KEY).select_index(1).run()
+    selected = app.selectbox(key=view.COMPANY_KEY).value
     assert not app.exception and app.get("plotly_chart")
-    assert calls[-1] == (SECOND.symbol, ("ORCL", "9988.HK", "SAP.DE"))
-    app.selectbox(key=view.COMPANY_KEY).set_value(repr(DEFAULT_COMPANIES[0].key)).run()
-    assert len(calls) == 2  # Existing Microsoft snapshot is reused.
-    app.multiselect(key=view.COMPARE_KEY).set_value([repr(FIRST.key)]).run()
+    app.radio[0].set_value(view.FUNDAMENTAL_AREA).run()
     assert not app.exception
-    assert calls[-1] == ("MSFT", (FIRST.symbol,))
-    assert app.session_state["catalog_reads"] == 1
-    snapshots = app.session_state[view.STATE + ".live"]
-    assert {b["symbol"] for b in snapshots.values()} == {"MSFT", SECOND.symbol}
-    assert len(snapshots) == 3
+    assert app.selectbox(key=view.COMPANY_KEY).value == selected
+    app.selectbox(key=view.COMPANY_KEY).set_value(repr(DEFAULT_COMPANIES[0].key)).run()
+    app.multiselect(key=view.COMPARE_KEY).set_value([repr(DEFAULT_COMPANIES[1].key)]).run()
+    assert not app.exception
 
 
 def test_glossary_available_when_automatic_market_loading_fails(monkeypatch):
-    monkeypatch.setattr(view, "fetch", lambda *args: {"prices": {}})
-    app = AppTest.from_function(live_page).run()
+    from portfolio_dashboard.snapshot_source import SnapshotError
+
+    coordinator = _demo_coordinator()
+
+    def fail(key):
+        raise SnapshotError("n. v. – Analysedaten fehlen im Snapshot.")
+
+    monkeypatch.setattr(coordinator, "analysis_results", fail)
+    app = AppTest.from_function(live_page, default_timeout=30)
+    app.session_state["snapshot"] = coordinator
+    app.run()
     assert not app.exception
     assert [e.label for e in app.expander] == [
         "Glossar – Kennzahlen",
@@ -372,60 +408,49 @@ def test_presets_merge_with_sheet_membership_without_promoting_free_tickers():
 def test_failed_automatic_fetch_does_not_retry_on_rerun_and_refresh_recovers(
     monkeypatch,
 ):
+    from portfolio_dashboard.snapshot_source import SnapshotError
+
+    coordinator = _demo_coordinator()
+    original = coordinator.analysis_results
     calls = []
 
-    def provider(company, comparisons):
-        calls.append(company.symbol)
+    def flaky(key):
+        calls.append(key)
         if len(calls) == 1:
-            raise RuntimeError("Synthetic provider failure")
-        return demo_bundle(company, comparisons)
+            raise SnapshotError("n. v. – Snapshot vorübergehend nicht lesbar.")
+        return original(key)
 
-    def page():
-        import streamlit as st
-
-        from portfolio_dashboard.exploration import view
-        from portfolio_dashboard.exploration.selection import Catalog
-
-        def sheet(previous):
-            st.session_state["sheet_reads"] = st.session_state.get("sheet_reads", 0) + 1
-            return Catalog()
-
-        view.render(
-            demo=False, refresh_clicked=st.button("Aktualisieren"), load_companies=sheet
-        )
-
-    monkeypatch.setattr(view, "fetch", provider)
-    app = AppTest.from_function(page).run()
-    assert not app.exception and not app.get("plotly_chart")
-    assert any("Abruf fehlgeschlagen" in w.value for w in app.warning)
+    monkeypatch.setattr(coordinator, "analysis_results", flaky)
+    app = AppTest.from_function(live_page, default_timeout=30)
+    app.session_state["snapshot"] = coordinator
     app.run()
-    assert calls == ["MSFT"] and app.session_state["sheet_reads"] == 1
-    app.button[0].click().run()
-    assert not app.exception and app.get("plotly_chart")
-    assert calls == ["MSFT", "MSFT"] and app.session_state["sheet_reads"] == 2
-    assert not app.session_state[view.STATE + ".failures.live"]
+    assert not app.exception and not app.metric
+    assert any("vorübergehend nicht lesbar" in w.value for w in app.warning)
+    app.run()
+    assert not app.exception and app.metric
+    assert len(calls) == 2
 
 
 def test_sheet_failure_keeps_defaults_available_without_retry_loop(monkeypatch):
-    def page():
-        import streamlit as st
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Analysis view must not fall back to Sheet or Yahoo")
 
+    monkeypatch.setattr("portfolio_dashboard.exploration.selection.load_catalog", forbidden)
+    monkeypatch.setattr("portfolio_dashboard.exploration.data.fetch", forbidden)
+
+    def page():
         from portfolio_dashboard.exploration import view
 
-        def sheet(previous):
-            st.session_state["sheet_reads"] = st.session_state.get("sheet_reads", 0) + 1
-            raise RuntimeError("Synthetic private error must not be displayed")
+        view.render(demo=False, snapshot=None)
 
-        view.render(demo=False, load_companies=sheet)
-
-    monkeypatch.setattr(view, "fetch", demo_bundle)
-    app = AppTest.from_function(page).run()
-    assert not app.exception and app.get("plotly_chart")
-    assert len(app.selectbox(key=view.COMPANY_KEY).options) == 4
-    assert any("Sheet-Liste konnte nicht geladen" in w.value for w in app.warning)
-    assert not any("Synthetic private error" in w.value for w in app.warning)
-    app.run()
-    assert app.session_state["sheet_reads"] == 1
+    app = AppTest.from_function(page, default_timeout=30).run()
+    assert not app.exception
+    assert any("Keine Unternehmen im Snapshot" in i.value for i in app.info)
+    assert [e.label for e in app.expander] == [
+        "Glossar – Kennzahlen",
+        "Glossar – Diagramme",
+        "Glossar – Datenquellen",
+    ]
 
 
 def test_fetch_keeps_an_empty_dividend_history_as_no_dividends(monkeypatch):

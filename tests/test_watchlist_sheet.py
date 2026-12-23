@@ -484,6 +484,7 @@ def test_watchlist_range_rejects_other_shapes_without_leaking_the_value(text):
 
 def local_values(**extra):
     return {
+        "DEPOT_DB_PATH": "/synthetic/depot.sqlite3",
         "PORTFOLIO_MODE": "local",
         "PORTFOLIO_SHEET_ID": "synthetic-source-id",
         "PORTFOLIO_SHEET_RANGE": "synthetic-source-range",
@@ -493,10 +494,14 @@ def local_values(**extra):
 
 
 def test_load_config_watchlist_range_is_optional_and_trimmed():
-    assert load_config(local_values()).source.watchlist_range is None
-    blank = load_config(local_values(PORTFOLIO_WATCHLIST_RANGE="  "))
+    from portfolio_dashboard.backend.settings import load_settings
+
+    assert load_settings(local_values()).app_config.source.watchlist_range is None
+    blank = load_settings(local_values(PORTFOLIO_WATCHLIST_RANGE="  ")).app_config
     assert blank.source.watchlist_range is None
-    config = load_config(local_values(PORTFOLIO_WATCHLIST_RANGE=" Watchlist!A1:J300 "))
+    config = load_settings(
+        local_values(PORTFOLIO_WATCHLIST_RANGE=" Watchlist!A1:J300 ")
+    ).app_config
     assert config.mode is Mode.LOCAL
     assert config.source.watchlist_range == "Watchlist!A1:J300"
     assert "Watchlist!A1" not in repr(config)
@@ -506,8 +511,10 @@ def test_load_config_watchlist_range_is_optional_and_trimmed():
     "value", ["Watchlist!A1:C300", "A1:D300", "<PRIVATE_WATCHLIST_RANGE>", "CHANGE_ME"]
 )
 def test_load_config_rejects_invalid_watchlist_range(value):
+    from portfolio_dashboard.backend.settings import load_settings
+
     with pytest.raises(ConfigurationError, match="PORTFOLIO_WATCHLIST_RANGE") as error:
-        load_config(local_values(PORTFOLIO_WATCHLIST_RANGE=value))
+        load_settings(local_values(PORTFOLIO_WATCHLIST_RANGE=value))
     assert value not in str(error.value)
 
 
