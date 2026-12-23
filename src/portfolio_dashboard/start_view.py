@@ -324,10 +324,7 @@ def _render_index(
     if not bundle.available or not any(has_prices(row) for row in bundle.rows):
         st.info(NOT_AVAILABLE_TEXT)
         return
-    st.caption(f"Die bis zu {index_members.TOP_N} größten Mitglieder nach Marktkapitalisierung "
-               f"(Wikipedia und Yahoo, Stand {index_members.SOURCE_DATE}) · "
-               "Kurse und Marktkapitalisierung: Yahoo Finance · "
-               f"Stand: {bundle.fetched_at:%d.%m.%Y, %H:%M} UTC.")
+    st.caption(index_members.source_note(bundle.fetched_at))
     render_index_level(name, period, load=load)
     index_detail.render_bundle(bundle, period)
 
