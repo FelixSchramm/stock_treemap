@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 222
-current_pr: null
+current_pr: 306
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -17,15 +17,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- #222 – PR #306 (branch `issue-222-api-depot`, `019d83e`): `GET /api/depot` is ready for review. 3319 tests passed (split run) and ruff was clean.
 
 ## Next step
 
-- `WORKER`: implement #222 (API Depot: positions, periods, KPIs and data quality as view models) on a branch from `agents/web-app`.
+- `REVIEWER`: review PR #306 against #222.
 
 ## Open questions / decisions taken
 
 - The JSON API sends no `ETag`, so the cache in `api()` is unused until #303 (follow-up, not in the relay queue) is done.
+- `/api/depot` does not serve the Streamlit count of positions above their SMA200 (not listed in #222, follows the filters); #223 or #242 decides.
 - The app shell was checked in headless Chromium only, not on an iPhone or as a home-screen app.
 - #242 takes screenshots with `chromium`, which is not installed on the Pi. Playwright's `chrome-headless-shell` in `~/.cache/ms-playwright` works with `LD_LIBRARY_PATH=~/.local/lib/chromium-deps/root/usr/lib/aarch64-linux-gnu`; #242 has to decide what to use.
 
