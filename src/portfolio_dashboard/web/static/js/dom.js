@@ -3,6 +3,7 @@
  */
 
 const URL_ATTRS = new Set(["href", "src"]);
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 
 /**
  * Tell whether a link target is http(s) or relative; provider data may carry `javascript:` URLs.
@@ -19,7 +20,7 @@ function isWebUrl(url) {
 }
 
 /**
- * Create one element.
+ * Create one HTML element.
  *
  * @param {string} tag Tag name.
  * @param {?object} attrs Attributes. `on<event>` adds a listener; `null`, `undefined` and `false` are
@@ -29,7 +30,23 @@ function isWebUrl(url) {
  * @returns {Element} New element.
  */
 export function el(tag, attrs, ...children) {
-  const node = document.createElement(tag);
+  return fill(document.createElement(tag), attrs, children);
+}
+
+/**
+ * Create one SVG element; the browser draws it only in the SVG namespace. Same rules as `el()`.
+ *
+ * @param {string} tag Tag name.
+ * @param {?object} attrs Attributes.
+ * @param {...*} children Nodes, strings and numbers.
+ * @returns {Element} New element.
+ */
+export function svg(tag, attrs, ...children) {
+  return fill(document.createElementNS(SVG_NAMESPACE, tag), attrs, children);
+}
+
+/** Set attributes, listeners and children of a new element by the rules of `el()`. */
+function fill(node, attrs, children) {
   for (const [name, value] of Object.entries(attrs ?? {})) {
     if (value === null || value === undefined || value === false) continue;
     // Listeners only: a string can never turn into an inline handler.

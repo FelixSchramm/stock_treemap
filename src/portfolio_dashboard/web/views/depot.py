@@ -6,7 +6,9 @@ text. Every figure is a value cell ``{display, value, tone}``; a cell showing "n
 also carries a German ``reason``. Names, labels and notes are plain strings. The browser
 filters and sorts the delivered positions itself and formats nothing. A sort option names
 the entry of ``fields`` to sort by, except "Name", which stands for the position's ``name``;
-a text column has no ``value`` and sorts by ``display``.
+a text column has no ``value`` and sorts by ``display``. ``scale`` holds the ends of the
+colour scale a position needs on its own; the widest one among the visible tiles is the
+scale Streamlit's ``color_scale`` yields for them, so the browser needs no rule or format.
 """
 
 from collections.abc import Sequence
@@ -46,6 +48,7 @@ from portfolio_dashboard.treemap import (
     build_status_notes,
     build_table_rows,
     build_treemap,
+    color_scale,
     filter_groups,
     format_eur,
     format_momentum_12_1,
@@ -230,6 +233,7 @@ def _position(
         valuation, (performance,), groups=(group,), sma200_results=(sma200,),
     ).tiles
     categories = group_categories(group)
+    scale, _ = color_scale((performance.percent,))
     return {
         "id": row.source_row,
         "name": row.name,
@@ -241,6 +245,10 @@ def _position(
         "value_eur": cells[SORT_BY_VALUE],
         "weight": cells[WEIGHT_COLUMN_LABEL],
         "period": cells[f"{period} (%)"],
+        "scale": {
+            "low": _cell(format_percent(-scale), -scale, signed=True),
+            "high": _cell(format_percent(scale), scale, signed=True),
+        },
         "tooltip": list(tiles[0].tooltip) if tiles else [],
         # Column order and set of the Streamlit table.
         "fields": [{"label": label, **cells[label]} for label in row.to_display_dict()],

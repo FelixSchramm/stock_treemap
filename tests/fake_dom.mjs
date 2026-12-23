@@ -24,6 +24,10 @@ class Element {
     this.attributes[name] = String(value);
   }
 
+  getAttribute(name) {
+    return this.attributes[name] ?? null;
+  }
+
   removeAttribute(name) {
     delete this.attributes[name];
   }
@@ -46,4 +50,7 @@ class Element {
   }
 }
 
-globalThis.document = { createElement: (tag) => new Element(tag) };
+globalThis.document = {
+  createElement: (tag) => new Element(tag),
+  createElementNS: (namespace, tag) => new Element(tag),
+};

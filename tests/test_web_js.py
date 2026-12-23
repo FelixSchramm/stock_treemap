@@ -109,6 +109,30 @@ def test_el_sets_only_web_link_targets():
     assert kept == [[url, url] for url in urls[:3]] + [[None, None]] * 4
 
 
+def test_svg_creates_elements_in_the_svg_namespace():
+    """The browser draws SVG only in its namespace; attributes follow the rules of ``el()``."""
+    result = _run(
+        "dom.js",
+        "svg",
+        """
+        const { createElementNS } = document;
+        const spaces = [];
+        document.createElementNS = (space, tag) => { spaces.push(space); return createElementNS(space, tag); };
+        const node = svg("svg", { viewBox: "0 0 1 1", role: null }, svg("title", null, "<b>x</b>"));
+        console.log(JSON.stringify({ node, spaces }));
+        """,
+    )
+
+    assert result == {
+        "node": {
+            "tag": "svg",
+            "attributes": {"viewBox": "0 0 1 1"},
+            "children": [{"tag": "title", "attributes": {}, "children": ["<b>x</b>"]}],
+        },
+        "spaces": ["http://www.w3.org/2000/svg"] * 2,
+    }
+
+
 def test_api_revalidates_with_etag_and_returns_cached_body_on_304():
     """AC3: the second call sends ``If-None-Match`` and a ``304`` yields the cached body."""
     result = _run(
