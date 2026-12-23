@@ -39,7 +39,7 @@ export function color(name, position = 0) {
 }
 
 /** Read the calendar day of an ISO date; a stored time without an offset would count as local time. */
-export function parseDay(value) {
+function parseDay(value) {
   return Date.parse(value.slice(0, 10));
 }
 
@@ -73,7 +73,7 @@ function formatNumber(value, decimals) {
 }
 
 /** Write one UTC date as `TT.MM.`, `Mär 26`, `2026` or, without a style, `TT.MM.JJJJ`. */
-export function formatDate(time, style) {
+function formatDate(time, style) {
   const date = new Date(time);
   const two = (number) => String(number).padStart(2, "0");
   const day = `${two(date.getUTCDate())}.${two(date.getUTCMonth() + 1)}.`;
@@ -173,9 +173,11 @@ function barSpans(lines, stacked) {
 export function render({
   series, overlays = [], pane_heights: paneHeights, label, kind = "line", x_type: xType = "date",
   y_range: yRange, unit = "", y_title: yTitle, y2_title: secondUnit, hover_unit: hoverUnit, precision = 2,
+  x_title: xTitle, xValues = [], hover,
 }, width, height) {
   const markerData = overlays.filter((one) => one.kind === "marker");
   const xAxis = horizontalAxis(series, markerData, xType);
+  const xLabels = new Map(xValues.map(({ display, value }) => [xAxis.position(value), display]));
   const lines = series.map((one, position) => ({
     ...one,
     pane: one.pane ?? 0,
@@ -183,6 +185,8 @@ export function render({
     kind: one.kind ?? kind,
     stroke: color(one.color, position),
     times: one.x.map(xAxis.position),
+    y: one.y.map((value) => value === null ? null : Number(value)),
+    values: hover?.[position],
   }));
   barSpans(lines, kind === "stack");
   const markers = markerData.map((one) => ({ ...one, time: xAxis.position(one.x) }));
@@ -190,6 +194,12 @@ export function render({
     .sort((a, b) => a - b);
   if (!times.length) return [el("p", { class: "note" }, "Keine Daten für dieses Diagramm.")];
   const [first, last] = [times[0], times.at(-1)];
+  const pointsByTime = new Map(times.map((time) => [time, []]));
+  for (const one of lines) {
+    one.times.forEach((time, i) => {
+      if (one.y[i] !== null) pointsByTime.get(time).push([one, i]);
+    });
+  }
 
   const paneCount = 1 + Math.max(0, ...lines.map((one) => one.pane));
   const weights = paneCount === 1 ? [1] : paneHeights ?? PANE_HEIGHTS;
@@ -363,13 +373,13 @@ export function render({
   /** Say date and values of one time. */
   function read(index) {
     const time = times[index];
-    const parts = [xAxis.label(time)];
-    for (const one of lines) {
-      const i = one.times.indexOf(time);
-      if (i < 0 || one.y[i] === null) continue;
+    const xLabel = xLabels.get(time) ?? xAxis.label(time);
+    const parts = [xTitle ? `${xTitle} ${xLabel}` : xLabel];
+    for (const [one, i] of pointsByTime.get(time)) {
       const suffix = one.pane || one.axis === "y2" ? secondUnit : hoverUnit ?? yTitle ?? unit;
-      const value = formatNumber(one.y[i], precision) + (suffix ? ` ${suffix}` : "");
-      parts.push([one.name, one.text?.[i] ?? value].filter(Boolean).join(" "));
+      const value = one.values?.[i]?.display ?? one.text?.[i]
+        ?? (formatNumber(one.y[i], precision) + (suffix ? ` ${suffix}` : ""));
+      parts.push([one.name, value, one.values && one.text?.[i]].filter(Boolean).join(" "));
     }
     parts.push(...markers.filter((one) => one.time === time).map((one) => one.text ?? one.label).filter(Boolean));
     readout.replaceChildren(parts.join(" · "));

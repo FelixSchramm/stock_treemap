@@ -6,6 +6,7 @@ signal cards are what the Streamlit analysis tabs draw.
 
 import json
 from collections import Counter
+from decimal import Decimal
 
 import pandas as pd
 import pytest
@@ -30,13 +31,22 @@ from portfolio_dashboard.exploration.signal_card_data import (
     SIGNAL_CARD_NOTE,
     SignalCardData,
 )
-from portfolio_dashboard.exploration.theme_data import ThemeData, slice_window
+from portfolio_dashboard.exploration.theme_data import (
+    PanelData,
+    SeriesData,
+    ThemeData,
+    slice_window,
+)
 from portfolio_dashboard.snapshot_source import (
     SNAPSHOT_UNAVAILABLE_MESSAGE,
     SnapshotCoordinator,
     SnapshotSource,
 )
-from portfolio_dashboard.treemap import NOT_AVAILABLE, technical_reason_label
+from portfolio_dashboard.treemap import (
+    NOT_AVAILABLE,
+    format_price,
+    technical_reason_label,
+)
 from portfolio_dashboard.web.views.analysis import _key_figures, _signals
 
 NOT_COMPUTED = "Analysedaten noch nicht berechnet · Letzter Lauf: 23.10.2026, 12:00 UTC"
@@ -375,6 +385,18 @@ def test_missing_and_unreadable_themes_are_unavailable_with_a_reason(demo, monke
     assert themes[27]["status"] == "ok"
 
 
+def test_invalid_stored_chart_number_stays_local_to_its_theme(demo, monkeypatch):
+    """A corrupt chart number is reported on its card and leaves its sibling available."""
+    broken = ThemeData(26, "Fehlerhaft", panels=[PanelData(
+        "line", "Preis", series=[SeriesData("Kurs", ["2026-01-03"], ["unlesbar"])],
+    )])
+    _patch_results(monkeypatch, "MSFT", lambda results: {**results, "theme:26:default": broken.to_json()})
+    themes = _themes(_analysis(demo, tab="fundamental", sub="bewertung"))
+
+    assert (themes[26]["status"], themes[26]["reason"]) == ("unavailable", GENERIC_FAILURE)
+    assert themes[27]["status"] == "ok"
+
+
 def test_theme_names_its_source_and_falls_back_to_the_first_sentence_of_the_note(
     tmp_path, demo, monkeypatch
 ):
@@ -393,6 +415,21 @@ def test_theme_names_its_source_and_falls_back_to_the_first_sentence_of_the_note
 
     real = _client(SnapshotSource.from_dir(_copy_demo_snapshot(tmp_path)))
     assert _themes(_analysis(real, **params))[20]["source"] == "Yahoo Finance / yfinance"
+
+
+def test_trend_api_formats_stored_points_and_details(demo, monkeypatch):
+    """The browser receives a formatted price, the exact source value and the stored calendar day."""
+    price = Decimal("1234.565")
+    stamp = "2026-01-03T23:30:00-05:00"
+    theme = ThemeData(30, "Trend", panels=[PanelData(
+        "line", "Preis", unit="USD", series=[SeriesData("SMA50", [stamp], [price])],
+    )])
+    _patch_results(monkeypatch, "MSFT", lambda results: {**results, "theme:30:default": theme.to_json()})
+
+    panel = _themes(_analysis(demo, tab="technik", sub="trend-marken"))[30]["panel_views"][0]
+    assert panel["hover"][0][0] == {"display": format_price(price, "USD"), "value": str(price), "tone": "neutral"}
+    assert panel["details"]["rows"][0][1] == {"display": "1.234,565", "value": str(price), "tone": "neutral"}
+    assert panel["x_values"][0] == {"display": "03.01.2026", "value": stamp, "tone": "neutral"}
 
 
 def test_without_a_snapshot_or_companies_both_endpoints_say_so(tmp_path):

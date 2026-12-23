@@ -13,6 +13,8 @@ Die gespeicherten CI-Farbnamen gelten in beiden Farbschemata. Tabellen erscheine
 direkt in der Karte. Bei einem Diagramm öffnet „Details“ die Tabelle mit den
 gespeicherten Zeilen oder den Werten der gezeichneten Reihen. „CSV herunterladen“
 exportiert diese Daten im UTF-8-Format mit Komma als Trennzeichen.
+Die Analyse-API liefert die formatierten Wertzellen für Tabelle und Diagrammwerte.
+Die ursprünglichen Werte bleiben für SVG-Koordinaten und CSV verfügbar.
 
 Bei fehlenden Analysedaten zeigt die Karte den gespeicherten deutschen Grund.
 Unbekannte Diagrammarten erhalten einen Hinweis am jeweiligen Panel.

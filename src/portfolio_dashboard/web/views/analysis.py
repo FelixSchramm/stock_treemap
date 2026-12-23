@@ -2,14 +2,15 @@
 
 Pure functions: stored analysis results in, JSON-ready mappings out. Which themes a sub-area
 shows comes from ``charts.TAB_GROUPS``, which variant answers the controls from
-``comparison.stored_theme``, as in Streamlit. A theme is its ``ThemeData`` as stored, so its
-numbers are plain chart data; key figures and signal fields are value cells of ``views.depot``.
-Their texts are stored preformatted, so these cells have no ``value``.
+``comparison.stored_theme``, as in Streamlit. Themes include unformatted chart coordinates and
+web-only value cells for readouts and details. Key figures and signal fields are stored preformatted.
 """
 
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
+from decimal import Decimal, InvalidOperation, localcontext
 
 from portfolio_dashboard.exploration.charts import (
     DATA_ERRORS,
@@ -37,11 +38,12 @@ from portfolio_dashboard.exploration.theme_data import (
     AnalysisUnavailable,
     ThemeData,
 )
-from portfolio_dashboard.treemap import NOT_AVAILABLE, technical_reason_label
+from portfolio_dashboard.treemap import NOT_AVAILABLE, _german, technical_reason_label
 from portfolio_dashboard.web.views.depot import _cell, _hints, unavailable
 
 CURRENCIES = ("EUR", "USD")
 MAX_COMPARISONS = 3
+MISSING_PANEL_VALUE = "Kein Wert in den gespeicherten Paneldaten."
 NO_COMPANIES_MESSAGE = "Keine Unternehmen im Snapshot verfügbar."
 # Group keys of the company picker with their labels, in display order.
 COMPANY_GROUPS = {"depot": "Depot", "watchlist": "Watchlist", "standard": "Standardauswahl"}
@@ -186,6 +188,89 @@ def _signals(card: SignalCardData | None) -> dict[str, object]:
     }
 
 
+def _theme_cell(value, kind: str, *, places: int | None = None, suffix: str = "") -> dict[str, object]:
+    """Format a stored value for the web and preserve the original value for CSV."""
+    if value is None:
+        return _cell(NOT_AVAILABLE, reason=MISSING_PANEL_VALUE)
+    if kind in ("date", "calendar_date"):
+        display = date.fromisoformat(value[:10]).strftime("%d.%m.%Y")
+    elif kind == "link":
+        display = "Dokument öffnen"
+    elif isinstance(value, bool):
+        display = "Ja" if value else "Nein"
+    elif kind in ("decimal", "number") or isinstance(value, (int, float)):
+        number = Decimal(str(value))
+        if not number.is_finite():
+            raise ValueError("Expected a finite panel value.")
+        if places is None:
+            places = max(0, -number.as_tuple().exponent)
+        with localcontext() as context:
+            context.prec = max(context.prec, number.adjusted() + places + 2)
+            display = _german(number, places)
+        if suffix:
+            display = f"{display} {suffix}"
+        if type(value) is int and abs(value) >= 2**53:
+            value = str(value)  # Keep the exported integer exact across JSON and JavaScript.
+    else:
+        display = str(value)
+    return {**_cell(display, reason=MISSING_PANEL_VALUE), "value": value}
+
+
+def _panel_view(panel: dict) -> dict | None:
+    """Build readouts and details for a panel drawn by the web renderer."""
+    if panel["kind"] not in ("line", "bar", "stack", "scatter", "table"):
+        return None
+    series = panel["series"]
+    x_type = panel["x_type"]
+    explicit = bool(panel["columns"]) or panel["kind"] == "table"
+    label_type = (panel["label_type"] or x_type) if explicit else x_type
+    label = panel["x_name"] or ("Datum" if label_type == "date" else "Index")
+    if explicit:
+        columns = panel["columns"]
+        types = [label_type, *panel["column_types"]]
+        rows = [[x, *row] for x, row in zip(panel["labels"], panel["rows"], strict=True)]
+    else:
+        columns = [item["name"] for item in series]
+        types = [label_type, *(["number"] * len(series))]
+        # Match repeated coordinates by occurrence, while keeping each series' gaps.
+        by_x = {}
+        for column, item in enumerate(series, 1):
+            counts = {}
+            for x, y in zip(item["x"], item["y"], strict=True):
+                matches = by_x.setdefault(x, [])
+                occurrence = counts.get(x, 0)
+                counts[x] = occurrence + 1
+                if occurrence == len(matches):
+                    matches.append([x, *([None] * len(series))])
+                matches[occurrence][column] = y
+        rows = [row for matches in by_x.values() for row in matches]
+    suffix = panel["hover_unit"]
+    if suffix is None:
+        suffix = panel["unit"] if panel["y_title"] is None else panel["y_title"]
+    x_values = dict.fromkeys(x for item in series for x in item["x"])
+    x_values.update(dict.fromkeys(item["x"] for item in panel["overlays"] if item["kind"] == "marker"))
+    return {
+        "x_values": [_theme_cell(x, x_type) for x in x_values],
+        "hover": [
+            [_theme_cell(y, "number", places=panel["precision"], suffix=(
+                panel["y2_title"] if item["pane"] or item["axis"] == "y2" else suffix
+            )) for y in item["y"]]
+            for item in series
+        ],
+        "details": {
+            "columns": [label, *columns], "types": types,
+            "rows": [[_theme_cell(value, kind) for value, kind in zip(row, types, strict=True)] for row in rows],
+        },
+    }
+
+
+def _theme_view(theme: ThemeData) -> dict:
+    """Keep the stored drawing hints and add web-only presentation data."""
+    data = json.loads(theme.to_json())
+    data["panel_views"] = [_panel_view(panel) for panel in data["panels"]]
+    return data
+
+
 def _theme(
     number: int, results: Mapping[str, str], comparisons: list[ComparisonData],
     currency: str, total: bool, months: int, *, demo: bool,
@@ -207,12 +292,10 @@ def _theme(
         theme.takeaway = theme.takeaway or note_sentence(theme.note)
         if demo:
             theme.source = "Synthetische Demonstration"
-        return json.loads(theme.to_json())
-    except (*DATA_ERRORS, RecursionError) as exc:
+        return _theme_view(theme)
+    except (*DATA_ERRORS, InvalidOperation, RecursionError) as exc:
         reason = str(exc) if isinstance(exc, AnalysisUnavailable) else GENERIC_FAILURE
-        return json.loads(
-            ThemeData(number, TITLES[number], status="unavailable", reason=reason).to_json()
-        )
+        return _theme_view(ThemeData(number, TITLES[number], status="unavailable", reason=reason))
 
 
 def analysis_view(

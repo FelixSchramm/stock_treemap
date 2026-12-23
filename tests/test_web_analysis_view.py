@@ -35,14 +35,17 @@ def demo():
     return _client()
 
 
-def _browser(demo, script, *, catalog=CATALOG, payload=SIGNALS):
+def _browser(demo, script, *, catalog=CATALOG, payload=SIGNALS, payload_file=None):
     """Run the shell with synthetic API responses and a stub for updating the address."""
     nav = demo.get("/api/analysis/navigation").json()
+    data = json.dumps(payload) if payload_file is None else (
+        f'JSON.parse((await import("node:fs")).readFileSync({json.dumps(str(payload_file))}, "utf8"))'
+    )
     return _run(
         f"""
         const catalog = {json.dumps(catalog)};
         const navigation = {json.dumps(nav)};
-        const payload = {json.dumps(payload)};
+        const payload = {data};
         const {{ showRoute }} = await load("shell.js");
         const tabbar = document.createElement("nav");
         const view = document.createElement("main");
@@ -75,7 +78,7 @@ def _browser(demo, script, *, catalog=CATALOG, payload=SIGNALS):
     )
 
 
-def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch):
+def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch, tmp_path):
     """AC3: the Trend route draws the stored curves, both zone colors and the stored crosses."""
     def add_resistance(results):
         """Add a synthetic resistance to the demo theme, which only has supports."""
@@ -87,6 +90,8 @@ def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch):
 
     _patch_results(monkeypatch, "MSFT", add_resistance)
     payload = _analysis(demo, "MSFT", tab="technik", sub="trend-marken", months=36)
+    payload_file = tmp_path / "trend.json"
+    payload_file.write_text(json.dumps(payload), encoding="utf-8")
     result = _browser(
         demo,
         """
@@ -109,7 +114,7 @@ def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch):
         }));
         """,
         catalog=demo.get("/api/companies").json(),
-        payload=payload,
+        payload_file=payload_file,
     )
     panel = payload["themes"][0]["panels"][0]
     assert result["legend"] == ["Schlusskurs", "SMA20", "SMA50", "SMA200"]

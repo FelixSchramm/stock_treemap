@@ -1,48 +1,16 @@
 /** Draw a stored ThemeData card. The panel and series kinds select the chart glyphs. */
-import { color, formatDate, parseDay } from "../kit/line.js";
+import { color } from "../kit/line.js";
+import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
 import { lineArea, note } from "./view.js";
 
 const CHART_KINDS = new Set(["line", "bar", "stack", "scatter"]);
-const NUMBERS = new Intl.NumberFormat("de-DE", { maximumSignificantDigits: 16 });
 
-/** Reuse stored detail rows or align the displayed series by x and occurrence. */
-function panelData(panel) {
-  const labelType = panel.label_type ?? panel.x_type;
-  const label = panel.x_name ?? (labelType === "date" ? "Datum" : "Index");
-  if (panel.columns.length || panel.kind === "table") {
-    return {
-      columns: [label, ...panel.columns], types: [labelType, ...panel.column_types],
-      rows: panel.rows.map((row, i) => [panel.labels[i], ...row]),
-    };
-  }
-  const rows = new Map();
-  panel.series.forEach((one, column) => {
-    const counts = new Map();
-    one.x.forEach((x, i) => {
-      const occurrence = counts.get(x) ?? 0;
-      counts.set(x, occurrence + 1);
-      if (!rows.has(x)) rows.set(x, []);
-      const matches = rows.get(x);
-      matches[occurrence] ??= [x, ...Array(panel.series.length).fill(null)];
-      matches[occurrence][column + 1] = one.y[i];
-    });
-  });
-  return {
-    columns: [label, ...panel.series.map((one) => one.name)],
-    types: [labelType, ...panel.series.map(() => "number")],
-    rows: [...rows.values()].flat(),
-  };
-}
-
-/** Display encoded table cells and leave the underlying values intact for CSV export. */
-function detailValue(value, type) {
-  if (value == null) return el("span", { title: "Kein Wert in den gespeicherten Paneldaten." }, "n. v.");
-  if (type === "link") return el("a", { href: value }, "Dokument öffnen");
-  if (type === "date" || type === "calendar_date") return formatDate(parseDay(value));
-  if (type === "boolean") return value ? "Ja" : "Nein";
-  if (typeof value === "number") return NUMBERS.format(value);
-  return value;
+/** Use the server's display text, with the original URL for linked cells. */
+function detailValue(cell, type) {
+  return type === "link" && cell.value != null
+    ? el("a", { href: cell.value }, cell.display)
+    : renderCell(cell);
 }
 
 /** Render the panel data as an accessible, horizontally scrollable table. */
@@ -59,17 +27,23 @@ function detailTable({ columns, rows, types }, title) {
 }
 
 /** Quote CSV fields and keep provider text from being interpreted as a spreadsheet formula. */
-function csvField(value) {
+function csvField(value, type) {
   let text = String(value ?? "");
-  if (typeof value === "string" && (/^[=+@-]/.test(value.trimStart()) || /^[\t\r\n]/.test(value))) {
+  if (
+    typeof value === "string" && type !== "number" && type !== "decimal"
+    && (/^[=+@-]/.test(value.trimStart()) || /^[\t\r\n]/.test(value))
+  ) {
     text = "'" + text;
   }
   return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
 }
 
 /** Download the same raw rows shown by the table. The object URL only lives for this click. */
-function downloadCsv({ columns, rows }, index) {
-  const csv = [columns, ...rows].map((row) => row.map(csvField).join(",")).join("\r\n");
+function downloadCsv({ columns, rows, types }, index) {
+  const csv = [
+    columns.map((column) => csvField(column)).join(","),
+    ...rows.map((row) => row.map((cell, i) => csvField(cell.value, types[i])).join(",")),
+  ].join("\r\n");
   const url = URL.createObjectURL(new Blob(["\uFEFF", csv, "\r\n"], { type: "text/csv;charset=utf-8" }));
   const link = el("a", { download: `analyse_${index + 1}.csv` });
   // Only the URL just created here can bypass the builder's checks for data-supplied links.
@@ -87,23 +61,25 @@ function seriesLegend(panel) {
 }
 
 /** Draw a panel based on its kind; defer expanding large chart tables until they are opened. */
-function renderPanel(panel, index) {
+function renderPanel(panel, view, index) {
   const title = el("h3", null, panel.title);
   if (panel.kind !== "table" && !CHART_KINDS.has(panel.kind)) {
     return el("section", { class: "theme-panel" }, title, note("Diese Diagrammart wird noch nicht unterstützt."));
   }
-  const download = el("button", { type: "button", onclick: () => downloadCsv(panelData(panel), index) }, "CSV herunterladen");
+  const download = el("button", { type: "button", onclick: () => downloadCsv(view.details, index) }, "CSV herunterladen");
   if (panel.kind === "table") {
-    return el("section", { class: "theme-panel" }, title, detailTable(panelData(panel), panel.title), download);
+    return el("section", { class: "theme-panel" }, title, detailTable(view.details, panel.title), download);
   }
   const details = el("div");
   const ontoggle = ({ currentTarget }) => {
-    if (currentTarget.open && !details.children.length) details.append(detailTable(panelData(panel), panel.title));
+    if (currentTarget.open && !details.children.length) details.append(detailTable(view.details, panel.title));
   };
   return el(
     "section", { class: "theme-panel" }, title,
     panel.show_legend !== false && seriesLegend(panel),
-    lineArea({ ...panel, label: panel.title }, panel.height ?? undefined),
+    lineArea({
+      ...panel, label: panel.title, xValues: view.x_values, hover: view.hover,
+    }, panel.height ?? undefined),
     el("details", { ontoggle }, el("summary", null, "Details"), details, download),
   );
 }
@@ -117,7 +93,7 @@ export function renderTheme(theme) {
       : [
         theme.takeaway && el("p", null, theme.takeaway),
         theme.note && note(theme.note),
-        theme.panels.map(renderPanel),
+        theme.panels.map((panel, i) => renderPanel(panel, theme.panel_views?.[i], i)),
         theme.source && note(`Quelle: ${theme.source}`),
       ],
   );

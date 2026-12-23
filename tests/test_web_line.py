@@ -461,3 +461,23 @@ def test_numeric_scatter_uses_numeric_spacing_and_a_fixed_y_range():
     assert y == pytest.approx(sum(result["rangeLabels"]) / 2)
     assert result["polylines"] == 0
     assert result["readout"] == "2,5 · Punkt 20,0 EUR · Marke"
+
+
+def test_decimal_stack_adds_exact_text_as_numbers():
+    """Stored decimals are encoded as strings, including negative values in a stack."""
+    result = _line(
+        """
+        const { drawing, readout } = draw(chart);
+        const bars = classed(drawing, "rect", "bar").map(({ attributes: {y, height} }) => (
+          [Number(y), Number(height)]
+        ));
+        console.log(JSON.stringify({ bars, readout: text(readout) }));
+        """,
+        {
+            "kind": "stack", "x_type": "category",
+            "series": [{"name": name, "x": ["A"], "y": [value]} for name, value in [("X", "-2.5"), ("Y", "-3.5")]],
+        },
+    )
+    (first, size), (second, _) = result["bars"]
+    assert second == pytest.approx(first + size)
+    assert result["readout"] == "A · X -2,50 · Y -3,50"
