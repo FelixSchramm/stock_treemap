@@ -1,25 +1,21 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 231
-current_pr: null
+current_pr: 319
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
 
 # HANDOVER
 
-## Done
-
-- #230 – PR #318 merged into `agents/web-app`. The analysis tabs share their controls and Technik › Signale shows the stored card.
-
 ## In progress
 
-- No active PR.
+- #231 – PR #319 is open against `agents/web-app`. All 3,574 tests and Ruff passed.
 
 ## Next step
 
-- `WORKER`: start #231 using the shared analysis controls and API.
+- `REVIEWER`: review PR #319 against the acceptance criteria for #231.
 
 ## Open questions
 
-- Theme handbook links and a legend for the first multi-series line chart remain open for the upcoming theme issues.
+- Handbook links on theme cards remain open.
