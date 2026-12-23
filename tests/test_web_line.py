@@ -394,3 +394,70 @@ def test_chart_without_any_point_says_so():
     assert result == [
         {"tag": "p", "attributes": {"class": "note"}, "children": ["Keine Daten für dieses Diagramm."]}
     ]
+
+
+@pytest.mark.parametrize("kind", ["bar", "stack"])
+def test_bars_group_or_stack_by_category_and_sign(kind):
+    """Grouped bars sit side by side, while signed stacks share x and accumulate away from zero."""
+    result = _line(
+        """
+        const { drawing, readout } = draw(chart);
+        const bars = classed(drawing, "rect", "bar").map(({ attributes: {x, y, width, height, style} }) => (
+          [Number(x), Number(y), Number(width), Number(height), style]
+        ));
+        console.log(JSON.stringify({ bars, zero: labelY(drawing, "0"), readout: text(readout) }));
+        """,
+        {
+            "kind": kind, "x_type": "category", "precision": 1, "unit": "EUR",
+            "series": [
+                {"name": "A", "x": ["2025", "2024", "2026"], "y": [2, -2, None]},
+                {"name": "B", "x": ["2025", "2024"], "y": [3, -3], "color_by_sign": True},
+            ],
+        },
+    )
+    a_pos, a_neg, b_pos, b_neg = result["bars"]
+    zero = result["zero"]
+    assert a_pos[0] < a_neg[0]
+    assert a_pos[1] + a_pos[3] == pytest.approx(zero)
+    assert a_neg[1] == pytest.approx(zero)
+    assert b_pos[4] == "fill: var(--finance-up)"
+    assert b_neg[4] == "fill: var(--finance-down)"
+    assert result["readout"] == "2026"
+    if kind == "bar":
+        assert b_pos[0] == pytest.approx(a_pos[0] + a_pos[2])
+        assert b_pos[1] + b_pos[3] == pytest.approx(zero)
+        assert b_neg[1] == pytest.approx(zero)
+    else:
+        assert b_pos[0] == a_pos[0]
+        assert b_neg[0] == a_neg[0]
+        assert b_pos[1] + b_pos[3] == pytest.approx(a_pos[1])
+        assert b_neg[1] == pytest.approx(a_neg[1] + a_neg[3])
+
+
+def test_numeric_scatter_uses_numeric_spacing_and_a_fixed_y_range():
+    """Points carry numeric x coordinates and a marker can share this numeric axis."""
+    result = _line(
+        """
+        const { drawing, readout } = draw(chart);
+        drawing.listeners.keydown({ key: "ArrowLeft", preventDefault: () => {} });
+        const dots = classed(drawing, "circle", "point").map(({ attributes }) => (
+          [Number(attributes.cx), Number(attributes.cy)]
+        ));
+        console.log(JSON.stringify({
+          dots, polylines: all(drawing, "polyline").length, readout: text(readout),
+          marker: Number(classed(drawing, "path", "marker")[0].attributes.d.split(" ")[1]),
+          rangeLabels: [labelY(drawing, "0"), labelY(drawing, "100")],
+        }));
+        """,
+        {
+            "kind": "scatter", "x_type": "number", "y_range": [0, 100], "precision": 1, "unit": "EUR",
+            "series": [{"name": "Punkt", "x": [1.5, 2.5, 11.5], "y": [10, 20, 50]}],
+            "overlays": [{"kind": "marker", "x": 2.5, "y": 20, "label": "Marke"}],
+        },
+    )
+    (first, _), (second, _), (last, y) = result["dots"]
+    assert result["marker"] == second
+    assert (second - first) / (last - first) == pytest.approx(0.1)
+    assert y == pytest.approx(sum(result["rangeLabels"]) / 2)
+    assert result["polylines"] == 0
+    assert result["readout"] == "2,5 · Punkt 20,0 EUR · Marke"

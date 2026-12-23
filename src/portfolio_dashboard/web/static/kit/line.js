@@ -1,8 +1,8 @@
 /**
- * Line chart of the SVG kit: time axis with German date labels, y and y2 axes, stacked panes,
+ * Cartesian charts of the SVG kit: lines, points, bars and stacks with shared axes,
  * overlays and a readout for tap, hover and the arrow keys.
  *
- * The input has the shape of a stored panel (`exploration/theme_data.py`): `series` with ISO dates and
+ * The input has the shape of a stored panel (`exploration/theme_data.py`): `series` with x values and
  * numbers (`null` is a gap), `overlays` of the kinds `hline`, `zone`, `band` and `marker`, and
  * `pane_heights`. Colour names are the CI names stored there, drawn with the variables of
  * `tokens.css`, so they follow the theme. Overlays other than a band sit on the y axis of the first pane.
@@ -39,7 +39,7 @@ export function color(name, position = 0) {
 }
 
 /** Read the calendar day of an ISO date; a stored time without an offset would count as local time. */
-function parseDay(value) {
+export function parseDay(value) {
   return Date.parse(value.slice(0, 10));
 }
 
@@ -73,7 +73,7 @@ function formatNumber(value, decimals) {
 }
 
 /** Write one UTC date as `TT.MM.`, `Mär 26`, `2026` or, without a style, `TT.MM.JJJJ`. */
-function formatDate(time, style) {
+export function formatDate(time, style) {
   const date = new Date(time);
   const two = (number) => String(number).padStart(2, "0");
   const day = `${two(date.getUTCDate())}.${two(date.getUTCMonth() + 1)}.`;
@@ -119,27 +119,73 @@ function markerPath(name, x, y, size) {
   return `M ${x} ${y - half} L ${x + half} ${y} L ${x} ${y + half} L ${x - half} ${y} Z`;
 }
 
+/** Derive x coordinates and labels in the stored order for categories, or by value otherwise. */
+function horizontalAxis(series, markers, type) {
+  if (type === "number") return { position: Number, label: (value) => value.toLocaleString("de-DE") };
+  if (type === "date") return { position: parseDay, label: formatDate };
+  const categories = [...new Set([...series.flatMap((one) => one.x), ...markers.map((one) => one.x)])];
+  const positions = new Map(categories.map((value, i) => [value, i]));
+  return { position: (value) => positions.get(value), label: (i) => String(categories[i]) };
+}
+
+/** Place a limited number of labels across the axis without changing the coordinates of the data. */
+function horizontalTicks(times, type, count, label) {
+  const [first, last] = [times[0], times.at(-1)];
+  if (type === "date") return dateTicks(first, last, count);
+  if (type === "number" && first !== last) {
+    return niceTicks(first, last, count).filter((value) => value >= first && value <= last)
+      .map((time) => ({ time, label: label(time) }));
+  }
+  const steps = Math.min(times.length, count);
+  return Array.from({ length: steps }, (_, i) => {
+    const time = times[Math.round(i * (times.length - 1) / (steps - 1 || 1))];
+    return { time, label: label(time) };
+  });
+}
+
+/** Compute both ends of each bar; stacks accumulate positive and negative values separately. */
+function barSpans(lines, stacked) {
+  const totals = new Map();
+  for (const one of lines) {
+    if (one.kind !== "bar" && one.kind !== "stack") continue;
+    one.bars = one.y.map((value, i) => {
+      if (value === null) return null;
+      const key = `${one.pane}:${one.axis}:${one.times[i]}:${value < 0}`;
+      const base = stacked ? totals.get(key) ?? 0 : 0;
+      const end = base + value;
+      totals.set(key, end);
+      return { base, end };
+    });
+  }
+}
+
 /**
- * Draw a line chart with its readout line.
+ * Draw a stored chart panel with its readout line.
  *
- * @param {{series: object[], overlays: (object[]|undefined), pane_heights: (number[]|undefined),
- *   label: string}} chart `series` entries are `{name, x, y, axis, pane, color, width, dash, text}`; all but
- *   `name`, `x` and `y` may be missing. `text` holds the server's text per point for the readout.
- *   `label` is the accessible name.
+ * @param {object} chart A stored panel plus its accessible `label`; older callers may pass just
+ *   `series` with dates and optional `overlays` and `pane_heights`. A series' `text` supplies
+ *   the server's text per point for the readout.
  * @param {number} width Width in px.
  * @param {number} height Height of the drawing in px.
  * @returns {Element[]} Readout line and `<svg>`, or one note without any point.
  * @throws {Error} For a band whose series are missing or not on one axis, or an unknown overlay.
  */
-export function render({ series, overlays = [], pane_heights: paneHeights, label }, width, height) {
+export function render({
+  series, overlays = [], pane_heights: paneHeights, label, kind = "line", x_type: xType = "date",
+  y_range: yRange, unit = "", y_title: yTitle, y2_title: secondUnit, hover_unit: hoverUnit, precision = 2,
+}, width, height) {
+  const markerData = overlays.filter((one) => one.kind === "marker");
+  const xAxis = horizontalAxis(series, markerData, xType);
   const lines = series.map((one, position) => ({
     ...one,
     pane: one.pane ?? 0,
     axis: one.axis ?? "y",
+    kind: one.kind ?? kind,
     stroke: color(one.color, position),
-    times: one.x.map(parseDay),
+    times: one.x.map(xAxis.position),
   }));
-  const markers = overlays.filter((one) => one.kind === "marker").map((one) => ({ ...one, time: parseDay(one.x) }));
+  barSpans(lines, kind === "stack");
+  const markers = markerData.map((one) => ({ ...one, time: xAxis.position(one.x) }));
   const times = [...new Set([...lines.flatMap((one) => one.times), ...markers.map((one) => one.time)])]
     .sort((a, b) => a - b);
   if (!times.length) return [el("p", { class: "note" }, "Keine Daten für dieses Diagramm.")];
@@ -157,19 +203,23 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
   });
 
   const axes = boxes.map((box, pane) => Object.fromEntries(["y", "y2"].map((axis) => {
-    const values = lines.filter((one) => one.pane === pane && one.axis === axis).flatMap((one) => one.y);
+    const values = lines.filter((one) => one.pane === pane && one.axis === axis)
+      .flatMap((one) => one.bars ? one.bars.flatMap((bar) => bar ? [bar.base, bar.end] : []) : one.y);
     if (pane === 0 && axis === "y") {
       values.push(...overlays.flatMap((one) => [one.value, one.low, one.high, one.y]));
     }
     const numbers = values.filter((value) => typeof value === "number");
     if (!numbers.length) return [axis, null];
     const count = Math.max(2, Math.floor((box.bottom - box.top) / 40));
-    const ticks = niceTicks(Math.min(...numbers), Math.max(...numbers), count);
+    const range = pane === 0 && axis === "y" ? yRange : null;
+    const bounds = range ?? [Math.min(...numbers), Math.max(...numbers)];
+    const ticks = niceTicks(...bounds, count);
     // The tolerance keeps a step of 0.1 at one decimal despite binary rounding.
     const decimals = Math.max(0, -Math.floor(Math.log10(ticks[1] - ticks[0]) + 1e-9));
     return [axis, {
-      ticks: ticks.map((value) => ({ value, label: formatNumber(value, decimals) })),
-      at: linearScale(ticks[0], ticks.at(-1), box.bottom, box.top),
+      ticks: ticks.filter((value) => !range || (value >= range[0] && value <= range[1]))
+        .map((value) => ({ value, label: formatNumber(value, decimals) })),
+      at: linearScale(...(range ?? [ticks[0], ticks.at(-1)]), box.bottom, box.top),
     }];
   })));
 
@@ -179,7 +229,11 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
     return lengths.length ? Math.max(...lengths) * CHAR + 6 : 2;
   };
   const [left, right] = [margin("y"), width - margin("y2")];
-  const x = linearScale(first, last, left, right);
+  const barSeries = lines.filter((one) => one.bars);
+  const barTimes = [...new Set(barSeries.flatMap((one) => one.times))].sort((a, b) => a - b);
+  const spacing = Math.min(last - first, ...barTimes.slice(1).map((time, i) => time - barTimes[i]));
+  const groupWidth = barTimes.length ? Math.min(48, (right - left) * 0.8 * (spacing / (last - first) || 1)) : 0;
+  const x = linearScale(first, last, left + groupWidth / 2, right - groupWidth / 2);
   const bottom = boxes.at(-1).bottom;
 
   const across = (name, y, more) => svg("line", { class: name, x1: left, x2: right, y1: y, y2: y, ...more });
@@ -196,12 +250,18 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
       tick.label,
     )),
   ]);
-  const dates = dateTicks(first, last, Math.max(2, Math.floor((right - left) / 80))).map(({ time, label: text }) => {
-    const anchor = time === first && first !== last ? "start" : time === last && first !== last ? "end" : "middle";
-    return svg("text", { x: x(time), y: bottom + 13, "text-anchor": anchor }, text);
-  });
+  const xTicks = horizontalTicks(times, xType, Math.max(2, Math.floor((right - left) / 80)), xAxis.label)
+    .map(({ time, label: text }) => {
+      const anchor = time === first && first !== last ? "start" : time === last && first !== last ? "end" : "middle";
+      return svg("text", { x: x(time), y: bottom + 13, "text-anchor": anchor }, text);
+    });
 
-  const overlayLabel = (text, y) => (text ? svg("text", { x: left + 4, y: y - 3 }, text) : null);
+  const overlayLabel = (text, y, position) => {
+    const onRight = position?.endsWith("right");
+    return text ? svg("text", {
+      x: onRight ? right - 4 : left + 4, y: y - 3, "text-anchor": onRight ? "end" : "start",
+    }, text) : null;
+  };
   const behind = []; // zones and bands
   const rules = [];
   for (const overlay of overlays) {
@@ -213,7 +273,7 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
           "stroke-width": overlay.width ?? 1,
           "stroke-dasharray": DASHES[overlay.dash ?? "dot"],
         }),
-        overlayLabel(overlay.label, y(overlay.value)),
+        overlayLabel(overlay.label, y(overlay.value), overlay.label_position),
       );
     } else if (overlay.kind === "zone") {
       behind.push(
@@ -224,8 +284,10 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
           width: right - left,
           height: y(overlay.low) - y(overlay.high),
           style: `fill: ${color(overlay.color ?? "neutral")}; fill-opacity: ${overlay.opacity ?? 0.1}`,
+          stroke: overlay.line_width ? color(overlay.color ?? "neutral") : null,
+          "stroke-width": overlay.line_width,
         }),
-        overlayLabel(overlay.label, y(overlay.low)),
+        overlayLabel(overlay.label, y(overlay.low), overlay.label_position),
       );
     } else if (overlay.kind === "band") {
       const [lower, upper] = [overlay.lower, overlay.upper].map((name) => lines.find((one) => one.name === name));
@@ -253,12 +315,28 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
   const drawn = lines.map((one) => {
     const at = axes[one.pane][one.axis]?.at;
     const point = (i) => [x(one.times[i]), at(one.y[i])];
+    const dot = (i) => {
+      const [cx, cy] = point(i);
+      return svg("circle", { class: "point", cx, cy, r: 3, style: `fill: ${one.stroke}` });
+    };
+    if (one.kind === "scatter") return one.y.map((value, i) => value === null ? null : dot(i));
+    if (one.bars) {
+      const group = barSeries.filter((bar) => bar.pane === one.pane);
+      const size = groupWidth / (kind === "stack" ? 1 : group.length);
+      const shift = kind === "stack" ? 0 : group.indexOf(one) * size;
+      return one.bars.map((bar, i) => {
+        if (!bar) return null;
+        const [base, end] = [at(bar.base), at(bar.end)];
+        const fill = one.color_by_sign ? color(one.y[i] < 0 ? "down" : "up") : one.stroke;
+        return svg("rect", {
+          class: "bar", x: x(one.times[i]) - groupWidth / 2 + shift, y: Math.min(base, end),
+          width: size, height: Math.abs(end - base), style: `fill: ${fill}`,
+        });
+      });
+    }
     return runs(one.x.length, (i) => one.y[i] !== null).map((run) => {
       // A polyline with one point draws nothing.
-      if (run.length === 1) {
-        const [cx, cy] = point(run[0]);
-        return svg("circle", { class: "point", cx, cy, r: 3, style: `fill: ${one.stroke}` });
-      }
+      if (run.length === 1) return dot(run[0]);
       return svg("polyline", {
         class: "series",
         points: run.map((i) => point(i).join(",")).join(" "),
@@ -285,10 +363,13 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
   /** Say date and values of one time. */
   function read(index) {
     const time = times[index];
-    const parts = [formatDate(time)];
+    const parts = [xAxis.label(time)];
     for (const one of lines) {
       const i = one.times.indexOf(time);
-      if (i >= 0 && one.y[i] !== null) parts.push(`${one.name} ${one.text?.[i] ?? formatNumber(one.y[i], 2)}`);
+      if (i < 0 || one.y[i] === null) continue;
+      const suffix = one.pane || one.axis === "y2" ? secondUnit : hoverUnit ?? yTitle ?? unit;
+      const value = formatNumber(one.y[i], precision) + (suffix ? ` ${suffix}` : "");
+      parts.push([one.name, one.text?.[i] ?? value].filter(Boolean).join(" "));
     }
     parts.push(...markers.filter((one) => one.time === time).map((one) => one.text ?? one.label).filter(Boolean));
     readout.replaceChildren(parts.join(" · "));
@@ -306,8 +387,7 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
   /** Select the time nearest to the finger or pointer. */
   function onpointer(event) {
     const at = event.clientX - event.currentTarget.getBoundingClientRect().left;
-    const wanted = first + ((at - left) / (right - left)) * (last - first);
-    select(times.reduce((best, time, i) => (Math.abs(time - wanted) < Math.abs(times[best] - wanted) ? i : best), 0));
+    select(times.reduce((best, time, i) => (Math.abs(x(time) - at) < Math.abs(x(times[best]) - at) ? i : best), 0));
   }
 
   /** Step through the times with the arrow keys. */
@@ -329,7 +409,7 @@ export function render({ series, overlays = [], pane_heights: paneHeights, label
       },
       grid,
       svg("line", { class: "axis", x1: left, x2: right, y1: bottom, y2: bottom }),
-      dates,
+      xTicks,
       behind,
       rules,
       drawn,

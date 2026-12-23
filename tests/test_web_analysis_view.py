@@ -3,8 +3,10 @@
 import json
 
 import pytest
-from test_web_analysis import _analysis
+from test_web_analysis import _analysis, _patch_results
 from test_web_shell import _client, _run
+
+from portfolio_dashboard.exploration.theme_data import ThemeData, Zone
 
 CATALOG = {
     "available": True,
@@ -71,6 +73,61 @@ def _browser(demo, script, *, catalog=CATALOG, payload=SIGNALS):
         {script}
         """
     )
+
+
+def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch):
+    """AC3: the Trend route draws the stored curves, both zone colors and the stored crosses."""
+    def add_resistance(results):
+        """Add a synthetic resistance to the demo theme, which only has supports."""
+        key = "theme:30:default"
+        theme = ThemeData.from_json(results[key])
+        top = theme.panels[0].series[0].y[-1]
+        theme.panels[0].overlays.append(Zone(top + 10, top + 12, "Widerstand", "down", line_width=1.5))
+        return {**results, key: theme.to_json()}
+
+    _patch_results(monkeypatch, "MSFT", add_resistance)
+    payload = _analysis(demo, "MSFT", tab="technik", sub="trend-marken", months=36)
+    result = _browser(
+        demo,
+        """
+        document.createElement("div").constructor.prototype.clientWidth = 350;
+        globalThis.ResizeObserver = class {
+          constructor(draw) { this.draw = draw; }
+          observe() { this.draw(); }
+        };
+        await show("#/technik/trend-marken?c=MSFT&months=36");
+        const chart = all(view, "svg")[0];
+        const zones = all(chart, "rect").filter(({ attributes }) => attributes.class === "zone");
+        const crosses = all(chart, "path").filter(({ attributes }) => attributes.class === "marker");
+        set("Zeitraum", "12");
+        await tick();
+        console.log(JSON.stringify({
+          lines: all(chart, "polyline").map(({ attributes }) => attributes.style),
+          legend: all(view, "li").map(text),
+          zones: zones.map(({ attributes }) => [attributes.style, attributes.stroke ?? null]),
+          crosses: crosses.map(text), requests: requests.slice(2),
+        }));
+        """,
+        catalog=demo.get("/api/companies").json(),
+        payload=payload,
+    )
+    panel = payload["themes"][0]["panels"][0]
+    assert result["legend"] == ["Schlusskurs", "SMA20", "SMA50", "SMA200"]
+    assert result["lines"] == [
+        "stroke: var(--neutral-ink)", "stroke: var(--categorical-2)",
+        "stroke: var(--categorical-7)", "stroke: var(--categorical-3)",
+    ]
+    assert len(result["zones"]) == sum(overlay["kind"] == "zone" for overlay in panel["overlays"])
+    assert any("var(--finance-up)" in style for style, _ in result["zones"])
+    assert any("var(--finance-down)" in style and stroke == "var(--finance-down)" for style, stroke in result["zones"])
+    assert result["crosses"] == [
+        item["label"] for item in panel["overlays"] if item["kind"] == "marker"
+    ]
+    assert set(result["crosses"]) == {"Golden Cross", "Death Cross"}
+    assert result["requests"] == [
+        f"/api/analysis/MSFT?tab=technik&sub=trend-marken&currency=EUR&total=true&months={months}&compare="
+        for months in [36, 12]
+    ]
 
 
 def test_company_and_controls_follow_tabs_and_each_tab_remembers_its_area(demo):

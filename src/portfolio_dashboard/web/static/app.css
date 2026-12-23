@@ -112,6 +112,18 @@ h2 { font-size: 20px; }
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); text-decoration: none;
 }
 .analysis-nav a[aria-current="page"] { background: var(--brand-forest); color: var(--diverging-label); }
+.theme-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
+.theme-panel summary { cursor: pointer; }
+.theme-panel button {
+  justify-self: start; min-height: 44px; margin-top: var(--space-xs); padding: 0 var(--space-s);
+  border: 1px solid var(--neutral-border); border-radius: var(--radius-m); background: var(--neutral-surface);
+}
+.theme-legend {
+  display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-s);
+  list-style: none; margin: 0; padding: 0; font-size: 13px;
+}
+.theme-legend span { display: inline-block; width: 1em; height: 0.25em; margin-right: var(--space-xs); }
+.table-scroll.theme-table tbody tr { cursor: auto; }
 
 /* Treemap (static/kit/treemap.js), drawn at the size of its container. */
 .treemap { height: 480px; overflow: hidden; border-radius: var(--radius-m); }
