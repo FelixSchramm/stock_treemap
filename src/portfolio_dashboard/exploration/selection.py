@@ -60,6 +60,24 @@ DEFAULT_COMPANIES = tuple(
 )
 
 
+def stored_companies(registry) -> dict[str, Company]:
+    """Return the snapshot's companies with default picks first, keyed by ``repr(key)``.
+
+    :param registry: Stored companies of the snapshot's core file.
+    :return: Ordered mapping from widget key string to ``Company``.
+    """
+    origin_labels = {"default": "Standardauswahl", "depot": "Depot", "watchlist": "Watchlist"}
+    preferred = {company.symbol: i for i, company in enumerate(DEFAULT_COMPANIES)}
+    companies = {}
+    for item in sorted(registry, key=lambda item: preferred.get(item.yahoo_symbol, len(preferred))):
+        company = Company(
+            item.name, item.yahoo_symbol, item.exchange, item.currency,
+            tuple(origin_labels.get(origin, origin) for origin in item.sources), item.key, item.scale,
+        )
+        companies[repr(company.key)] = company
+    return companies
+
+
 def combine_companies(*groups):
     merged = {}
     for group in groups:

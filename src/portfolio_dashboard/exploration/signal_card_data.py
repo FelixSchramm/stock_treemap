@@ -5,6 +5,11 @@ from dataclasses import dataclass
 
 from ..backend.codec import decode, encode
 
+SIGNAL_CARD_NOTE = (
+    "Berechnung wie in Depot und Watchlist aus den Schlusskursen in Handelswährung, "
+    "unabhängig von der Währungsauswahl. Keine Anlageempfehlung."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class CardField:
