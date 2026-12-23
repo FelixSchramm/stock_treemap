@@ -12,7 +12,7 @@ from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSou
 from portfolio_dashboard.web.server import STATIC_DIR
 from portfolio_dashboard.web.views.analysis import _theme_view
 
-KINDS = {"line", "bar", "stack", "scatter", "candle", "hbar", "table"}
+KINDS = {"line", "bar", "stack", "scatter", "candle", "heatmap", "waterfall", "hbar", "table"}
 DOM = """
 document.createElement("div").constructor.prototype.clientWidth = 350;
 globalThis.ResizeObserver = class {

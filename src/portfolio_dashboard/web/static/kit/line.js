@@ -1,7 +1,7 @@
 /**
  * Cartesian charts of the SVG kit: lines, points, bars and stacks with shared axes,
- * overlays and a readout for tap, hover and the arrow keys. Candles (`candle.js`) and
- * the volume profile (`hbar.js`) are drawn inside the same frame.
+ * overlays and a readout for tap, hover and the arrow keys. Candles (`candle.js`), the
+ * volume profile (`hbar.js`) and the waterfall (`waterfall.js`) are drawn inside the same frame.
  *
  * The input has the shape of a stored panel (`exploration/theme_data.py`): `series` with x values and
  * numbers (`null` is a gap), `overlays` of the kinds `hline`, `zone`, `band` and `marker`, and
@@ -11,6 +11,7 @@
 import { el, svg } from "../js/dom.js";
 import { candles, OHLC_NAMES, ohlcSeries } from "./candle.js";
 import { profileBars, profileLevels } from "./hbar.js";
+import { waterfallSeries } from "./waterfall.js";
 
 // Label size in px; CHAR is the width of a digit in a wide sans-serif (DejaVu Sans).
 const CHAR = 0.62 * 11;
@@ -176,7 +177,8 @@ function barSpans(lines, stacked) {
  * @param {object} chart A stored panel plus its accessible `label`; older callers may pass just
  *   `series` with dates and optional `overlays` and `pane_heights`. A series' `text` supplies
  *   the server's text per point for the readout. An `hbar` panel also needs `hbar`, `columns` and
- *   `rows`, and may carry the server's readout text per price level in `profile`.
+ *   `rows`, and may carry the server's readout text per price level in `profile`. A `waterfall`
+ *   panel has `steps` instead of series.
  * @param {number} width Width in px.
  * @param {number} height Height of the drawing in px.
  * @returns {Element[]} Readout line and `<svg>`, or one note without any point.
@@ -186,12 +188,15 @@ function barSpans(lines, stacked) {
 export function render({
   series, overlays = [], pane_heights: paneHeights, label, kind = "line", x_type: xType = "date",
   y_range: yRange, unit = "", y_title: yTitle, y2_title: secondUnit, hover_unit: hoverUnit, precision = 2,
-  x_title: xTitle, xValues = [], hover, hbar, columns, rows, profile = [],
+  x_title: xTitle, xValues = [], hover, hbar, columns, rows, profile = [], steps,
 }, width, height) {
   const markerData = overlays.filter((one) => one.kind === "marker");
-  const xAxis = horizontalAxis(series, markerData, xType);
+  const falls = kind === "waterfall";
+  const plotted = falls ? waterfallSeries(steps) : series;
+  const axisType = falls ? "category" : xType; // the steps of a waterfall are named, not dated
+  const xAxis = horizontalAxis(plotted, markerData, axisType);
   const xLabels = new Map(xValues.map(({ display, value }) => [xAxis.position(value), display]));
-  const lines = series.map((one, position) => ({
+  const lines = plotted.map((one, position) => ({
     ...one,
     pane: one.pane ?? 0,
     axis: one.axis ?? "y",
@@ -219,8 +224,9 @@ export function render({
   const paneCount = 1 + Math.max(0, ...lines.map((one) => one.pane));
   const weights = paneCount === 1 ? [1] : paneHeights ?? PANE_HEIGHTS;
   const total = weights.reduce((sum, weight) => sum + weight, 0);
-  const usable = height - TOP - BOTTOM - GAP * (paneCount - 1);
-  let offset = TOP;
+  const head = falls ? TOP + 12 : TOP; // room for the text above the highest bar
+  const usable = height - head - BOTTOM - GAP * (paneCount - 1);
+  let offset = head;
   const boxes = weights.map((weight) => {
     const box = { top: offset, bottom: offset + (usable * weight) / total };
     offset = box.bottom + GAP;
@@ -262,7 +268,9 @@ export function render({
   const barTimes = [...new Set([...barSeries, ...(ohlc ?? [])].flatMap((one) => one.times))].sort((a, b) => a - b);
   const spacing = Math.min(last - first, ...barTimes.slice(1).map((time, i) => time - barTimes[i]));
   const groupWidth = barTimes.length ? Math.min(48, (end - left) * 0.8 * (spacing / (last - first) || 1)) : 0;
-  const x = linearScale(first, last, left + groupWidth / 2, end - groupWidth / 2);
+  // One equal slot per step leaves room for its name below the bar.
+  const inset = falls ? (end - left) / times.length : groupWidth;
+  const x = linearScale(first, last, left + inset / 2, end - inset / 2);
   const bottom = boxes.at(-1).bottom;
 
   const across = (name, y, more) => svg("line", { class: name, x1: left, x2: right, y1: y, y2: y, ...more });
@@ -279,9 +287,10 @@ export function render({
       tick.label,
     )),
   ]);
-  const xTicks = horizontalTicks(times, xType, Math.max(2, Math.floor((end - left) / 80)), xAxis.label)
+  const xTicks = horizontalTicks(times, axisType, Math.max(2, Math.floor((end - left) / 80)), xAxis.label)
     .map(({ time, label: text }) => {
-      const anchor = time === first && first !== last ? "start" : time === last && first !== last ? "end" : "middle";
+      const edge = !falls && first !== last;
+      const anchor = edge && time === first ? "start" : edge && time === last ? "end" : "middle";
       return svg("text", { x: x(time), y: bottom + 13, "text-anchor": anchor }, text);
     });
 
@@ -358,11 +367,17 @@ export function render({
       return one.bars.map((bar, i) => {
         if (!bar) return null;
         const [base, end] = [at(bar.base), at(bar.end)];
-        const fill = one.color_by_sign ? color(one.y[i] < 0 ? "down" : "up") : one.stroke;
-        return svg("rect", {
-          class: "bar", x: x(one.times[i]) - groupWidth / 2 + shift, y: Math.min(base, end),
-          width: size, height: Math.abs(end - base), style: `fill: ${fill}`,
-        });
+        const signed = one.color_by_sign && (one.y[i] < 0 ? "down" : "up");
+        const paint = bar.color ?? signed;
+        const start = x(one.times[i]) - groupWidth / 2 + shift;
+        return [
+          svg("rect", {
+            class: "bar", x: start, y: Math.min(base, end),
+            width: size, height: Math.abs(end - base), style: `fill: ${paint ? color(paint) : one.stroke}`,
+          }),
+          // A waterfall step carries its stored text above the bar.
+          bar.text && svg("text", { x: start + size / 2, y: Math.min(base, end) - 4, "text-anchor": "middle" }, bar.text),
+        ];
       });
     }
     return runs(one.x.length, (i) => one.y[i] !== null).map((run) => {

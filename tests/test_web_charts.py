@@ -1,18 +1,20 @@
-"""Browser tests for candles, the volume profile and the Technik themes that use them (#232)."""
+"""Browser tests for candles, the volume profile (#232), the heatmap, the waterfall (#233) and their themes."""
 
 import json
 
 import pytest
-from test_web_analysis import _analysis, _patch_results
+from test_web_analysis import RISK, _analysis, _patch_results, _themes
 from test_web_shell import _client, _run
 from test_web_theme import DOM
 
 from portfolio_dashboard.exploration.theme_data import (
     HBarData,
+    HeatmapData,
     HLine,
     PanelData,
     SeriesData,
     ThemeData,
+    WaterfallStep,
     Zone,
 )
 from portfolio_dashboard.web.views.analysis import _theme_view
@@ -272,10 +274,13 @@ def test_stored_profile_without_a_level_column_shows_a_reason(demo, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("sub", "numbers"), [("momentum", [31, 32, 33]), ("volatilitaet", [34, 35]), ("volumen", [4, 36, 37, 38])],
+    ("sub", "numbers"), [
+        ("momentum", [31, 32, 33]), ("volatilitaet", [34, 35]), ("volumen", [4, 36, 37, 38]),
+        ("rendite-risiko", [1, 5, 6, 7, 8, 13]),
+    ],
 )
 def test_all_themes_of_the_sub_area_render_for_the_demo_company(demo, tmp_path, sub, numbers):
-    """AC3: every theme is available and draws one finite chart per panel."""
+    """Every theme is available and draws one finite chart per panel; a table panel draws none."""
     themes = _analysis(demo, "MSFT", tab="technik", sub=sub)["themes"]
     assert [(theme["number"], theme["status"]) for theme in themes] == [(number, "ok") for number in numbers]
     data = tmp_path / "themes.json"
@@ -296,4 +301,290 @@ def test_all_themes_of_the_sub_area_render_for_the_demo_company(demo, tmp_path, 
         """
     )
 
-    assert result == [[[1] * len(theme["panels"]), False] for theme in themes]
+    assert result == [[[int(panel["kind"] != "table") for panel in theme["panels"]], False] for theme in themes]
+
+
+def _matrix_panel(y=("Alpha (A)", "Beta (B)"), x=("01/2026", "02/2026", "03/2026"), **changes):
+    """Build a synthetic heatmap whose values reach beyond an asymmetric range."""
+    z = [[-30.0, -5.0, 0.0], [10.0, 30.0, None]]
+    fields = {
+        "x": list(x), "y": list(y), "z": z,
+        "text": [["-30.0%", "-5.0%", "+0.0%"], ["+10.0%", "+30.0%", "n. v."]],
+        "zmin": -10.0, "zmax": 20.0, "zmid": 0.0, "colorbar_title": "Rendite %", "colorbar_suffix": "%",
+    } | changes
+    data = HeatmapData(**fields)
+    return PanelData(
+        "heatmap", "Monate", x_type="category", labels=data.y, columns=data.x,
+        column_types=["number"] * len(data.x), rows=data.z, heatmap=data,
+    )
+
+
+def _heatmap(view, width, script):
+    """Draw the heatmap of a theme at one width with the kit and inspect its parts."""
+    panel = view["panels"][0] | {"texts": view["panel_views"][0]["heatmap"], "label": "Monate"}
+    return _run(
+        DOM + f"""
+        const {{ render }} = await load("../kit/heatmap.js");
+        const card = document.createElement("div");
+        card.append(...render({json.dumps(panel)}, {width}));
+        const [chart] = all(card, "svg");
+        const cells = all(chart, "g");
+        const fills = () => cells.map((cell) => all(cell, "rect")[0].attributes.style);
+        const texts = () => cells.map((cell) => text(all(cell, "text")[0]));
+        const heads = () => chart.children.filter((node) => node.tag === "text").map(text);
+        const paragraphs = () => all(card, "p").map(text);
+        const readout = () => paragraphs()[0];
+        {script}
+        """
+    )
+
+
+def test_heatmap_shows_the_stored_texts_and_saturates_at_the_stored_range():
+    """AC1: stored texts in the cells, end colours beyond ``zmin``/``zmax``, grey at ``zmid`` and in gaps."""
+    result = _heatmap(
+        _view(_matrix_panel()), 350,
+        """
+        console.log(JSON.stringify({
+          texts: texts(), fills: fills(), heads: heads(),
+          legend: all(card, "span").map(text), svgs: all(card, "svg").length,
+        }));
+        """,
+    )
+
+    mixed = "fill: color-mix(in srgb, var(--diverging-returns-{}) {}%, var(--diverging-returns-5))"
+    assert result == {
+        "texts": ["-30.0%", "-5.0%", "+0.0%", "+10.0%", "+30.0%", "n. v."],
+        "fills": [
+            mixed.format(1, 100), mixed.format(1, 50), mixed.format(9, 0),
+            mixed.format(9, 50), mixed.format(9, 100), "fill: var(--diverging-missing)",
+        ],
+        "heads": ["01/2026", "02/2026", "03/2026", "Alpha (A)", "Beta (B)"],
+        "legend": ["Rendite %", "-10%", "", "+20%"],  # the empty span is the colour gradient
+        "svgs": 1,
+    }
+
+
+def test_heatmap_cells_are_read_by_tap_and_arrow_keys():
+    """One cell at a time is marked and said; the keys stop at the edges and a gap names its reason."""
+    result = _heatmap(
+        _view(_matrix_panel()), 350,
+        """
+        let prevented = 0;
+        const key = (name) => chart.listeners.keydown({ key: name, preventDefault: () => { prevented += 1; } });
+        const marked = () => cells.flatMap((cell, i) => "data-selected" in cell.attributes ? [i] : []);
+        const steps = [[readout(), marked()]];
+        const note = () => steps.push([readout(), marked()]);
+        key("ArrowDown"); note();
+        key("ArrowDown"); key("ArrowRight"); key("ArrowLeft"); note();
+        key("ArrowUp"); key("ArrowUp"); note();
+        cells[3].listeners.pointerdown(); note();
+        cells[0].listeners.pointerenter(); note();
+        key("Tab");
+        console.log(JSON.stringify({ steps, prevented }));
+        """,
+    )
+
+    gap = "Beta (B) · 03/2026 · n. v. (Kein Wert in den gespeicherten Paneldaten.)"
+    assert result == {
+        "prevented": 6,
+        "steps": [
+            ["Alpha (A) · 03/2026 · 0,00%", []],
+            [gap, [5]],
+            ["Beta (B) · 02/2026 · +30,00%", [4]],
+            ["Alpha (A) · 02/2026 · -5,00%", [1]],
+            ["Beta (B) · 01/2026 · +10,00%", [3]],
+            ["Alpha (A) · 01/2026 · -30,00%", [0]],
+        ],
+    }
+
+
+def test_narrow_heatmap_swaps_months_and_companies():
+    """Twelve months do not fit a phone: they become the rows, and every text stays readable."""
+    months = [f"{month:02d}/2026" for month in range(1, 13)]
+    names = ["Alpha (A)", "Beta (B)"]
+    z = [[float(month) for month in range(12)], [-float(month) for month in range(12)]]
+    text = [[f"{value:+.1f}%" for value in row] for row in z]
+    view = _view(_matrix_panel(y=names, x=months, z=z, text=text))
+    script = 'console.log(JSON.stringify({ heads: heads(), texts: texts(), readout: readout() }));'
+
+    narrow, wide = _heatmap(view, 350, script), _heatmap(view, 1000, script)
+
+    assert wide["heads"] == months + names
+    assert wide["texts"] == text[0] + text[1]
+    assert narrow["heads"] == names + months
+    assert narrow["texts"] == [value for pair in zip(*text, strict=True) for value in pair]
+    # Both open on the newest month of the first company.
+    assert narrow["readout"] == wide["readout"] == "Alpha (A) · 12/2026 · +11,00%"
+
+
+def test_numeric_heatmap_formats_cells_and_names_both_axes():
+    """A matrix of numbers (Reverse DCF) uses its stored format and says value, distance and both axes."""
+    panel = _matrix_panel(
+        y=[8.0, 9.5], x=[0.0, 5.0, 10.0], z=[[-20.34, 17.6, 0.0], [None, 1.0, 2.0]],
+        text=[[144.656, 1234.5, 9.0], [None, 1.0, 2.0]], text_format=".0f", value_unit="USD",
+        colorbar_title="Abstand %", colorbar_suffix="",
+    )
+    panel.x_title, panel.y_title = "Wachstum (%)", "Rendite (%)"
+
+    result = _heatmap(
+        _view(panel), 350,
+        """
+        cells[0].listeners.pointerdown();
+        console.log(JSON.stringify({ heads: heads(), texts: texts(), paragraphs: paragraphs() }));
+        """,
+    )
+
+    assert result == {
+        "heads": ["0", "5", "10", "8", "9,5"],
+        "texts": ["145", "1234", "9", "n. v.", "1", "2"],
+        "paragraphs": [
+            "Rendite (%): 8 · Wachstum (%): 0 · Wert: 144,66 USD · Abstand: -20,3%",
+            "Zeilen: Rendite (%) · Spalten: Wachstum (%)",
+        ],
+    }
+
+
+def test_unknown_colour_scale_is_rejected():
+    """The kit never guesses the colours of a scale it does not know."""
+    view = _view(_matrix_panel())
+    view["panels"][0]["heatmap"]["colorscale"] = "anders"
+
+    result = _run(
+        DOM + f"""
+        const {{ render }} = await load("../kit/heatmap.js");
+        try {{
+          render({json.dumps(view["panels"][0] | {"texts": view["panel_views"][0]["heatmap"]})}, 350);
+        }} catch (error) {{
+          console.log(JSON.stringify(error.message));
+        }}
+        """
+    )
+
+    assert result == "Unknown colour scale token: anders"
+
+
+def test_waterfall_floats_relative_steps_on_the_running_total():
+    """Absolute and total bars start at zero, relative bars at the total before them; texts stay as stored."""
+    steps = [
+        WaterfallStep("Operativer CF", 99.0, "absolute", "99.00"),
+        WaterfallStep("Cash-Capex", -33.0, "relative", "-33.00"),
+        WaterfallStep("Zinsen", 4.0, "relative", "4.00"),
+        WaterfallStep("Free Cashflow", 70.0, "total", "70.00"),
+    ]
+    panel = PanelData(
+        "waterfall", "Überleitung", y_title="Mrd. USD", steps=steps,
+        labels=["2026-06-30"], columns=["FCF"], column_types=["number"], rows=[[70.0]],
+    )
+
+    result = _draw(
+        _view(panel),
+        """
+        const n = (node, name) => Number(node.attributes[name]);
+        const bars = by("rect", "bar");
+        const zero = n(all(chart, "text").find((node) => text(node) === "0"), "y");
+        const texts = all(chart, "text");
+        const above = bars.map((bar) => text(texts.find((node) => (
+          n(node, "y") === n(bar, "y") - 4 && n(node, "x") === n(bar, "x") + n(bar, "width") / 2
+        ))));
+        const names = bars.map((bar) => text(texts.find((node) => (
+          node.attributes["text-anchor"] === "middle" && n(node, "y") > zero
+          && Math.abs(n(node, "x") - n(bar, "x") - n(bar, "width") / 2) < 0.01
+        ))));
+        const steps = [readout()];
+        chart.listeners.keydown({ key: "ArrowLeft", preventDefault: () => {} });
+        steps.push(readout());
+        console.log(JSON.stringify({
+          fills: bars.map((bar) => bar.attributes.style),
+          tops: bars.map((bar) => n(bar, "y")), bottoms: bars.map((bar) => n(bar, "y") + n(bar, "height")),
+          zero, above, names, steps,
+        }));
+        """,
+    )
+
+    assert result["fills"] == [
+        "fill: var(--categorical-3)", "fill: var(--finance-down)", "fill: var(--finance-up)",
+        "fill: var(--categorical-3)",
+    ]
+    tops, bottoms = result["tops"], result["bottoms"]
+    assert [bottoms[0], bottoms[3]] == pytest.approx([result["zero"]] * 2)
+    assert tops[1] == pytest.approx(tops[0])  # capex starts at the operating cash flow of 99
+    assert bottoms[2] == pytest.approx(bottoms[1])  # the next step starts at 66
+    assert tops[3] == pytest.approx(tops[2])  # the total shows 70
+    assert result["above"] == ["99.00", "-33.00", "4.00", "70.00"]
+    assert result["names"] == ["Operativer CF", "Cash-Capex", "Zinsen", "Free Cashflow"]
+    assert result["steps"] == ["Free Cashflow · 70,00 Mrd. USD", "Zinsen · 4,00 Mrd. USD"]
+
+
+def test_waterfall_draws_no_bar_on_an_unknown_total():
+    """A missing step hides what depends on it until an absolute step sets the total again."""
+    steps = [
+        {"label": name, "value": value, "measure": measure, "text": ""}
+        for name, value, measure in [
+            ("A", 10, "absolute"), ("B", None, "relative"), ("C", 2, "relative"), ("D", 12, "total"),
+            ("E", 5, "absolute"), ("F", -8, "relative"), ("G", 0, "total"),
+        ]
+    ]
+
+    bars = _run(
+        DOM + f"""
+        const {{ waterfallSeries }} = await load("../kit/waterfall.js");
+        console.log(JSON.stringify(waterfallSeries({json.dumps(steps)})[0].bars
+          .map((bar) => bar && [bar.base, bar.end])));
+        """
+    )
+
+    assert bars == [[0, 10], None, None, None, [0, 5], [5, -3], [0, -3]]
+
+
+def test_monthly_returns_of_the_demo_show_the_stored_texts(demo):
+    """AC1: theme 6 of the demo snapshot with two peers shows every stored text once."""
+    theme = _themes(_analysis(demo, **RISK, compare="ORCL,SAP.DE"))[6]
+    stored_texts = theme["panels"][0]["heatmap"]["text"]
+
+    result = _draw(theme, 'console.log(JSON.stringify(all(chart, "g").map(text)));')
+
+    # At phone width the months are the rows, so the stored matrix reads column by column.
+    assert result == [value for column in zip(*stored_texts, strict=True) for value in column]
+
+
+def test_indexed_prices_of_two_peers_are_three_lines_from_100(demo):
+    """AC2: theme 5 draws one line per company, and all of them start at 100."""
+    theme = _themes(_analysis(demo, **RISK, compare="ORCL,SAP.DE"))[5]
+
+    result = _draw(
+        theme,
+        """
+        const starts = by("polyline", "series").map((line) => line.attributes.points.split(" ")[0]);
+        chart.listeners.pointerdown({
+          clientX: 0, clientY: 0, currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+        });
+        console.log(JSON.stringify({ starts, readout: readout() }));
+        """,
+    )
+
+    assert len(result["starts"]) == 3
+    assert len(set(result["starts"])) == 1
+    assert result["readout"].count("100,00 Start = 100") == 3
+
+
+@pytest.mark.parametrize(
+    ("compare", "names"),
+    [
+        ("ORCL", ["Microsoft (MSFT)", "Oracle (ORCL)"]),
+        ("ORCL,SAP.DE", ["Microsoft (MSFT)", "Oracle (ORCL)", "SAP (SAP.DE)"]),
+    ],
+)
+def test_risk_table_lists_one_row_per_chosen_company(demo, compare, names):
+    """AC3: theme 8 has one row for the company and each comparison company."""
+    theme = _themes(_analysis(demo, **RISK, compare=compare))[8]
+
+    result = _run(
+        DOM + f"""
+        const {{ renderTheme }} = await load("theme.js");
+        const card = renderTheme({json.dumps(theme)});
+        const [body] = all(card, "tbody");
+        console.log(JSON.stringify(body.children.map((row) => text(row.children[0]))));
+        """
+    )
+
+    assert result == names

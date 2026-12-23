@@ -11,9 +11,6 @@ import { handbookLinks } from "./positions.js";
 import { renderTheme } from "./theme.js";
 import { filterSelect, note, searchField } from "./view.js";
 
-// Technik sub-areas whose themes the renderer can draw; the other sub-areas follow later.
-const TECHNIK_THEMES = new Set(["trend-marken", "momentum", "volatilitaet", "volumen"]);
-
 /** Render the fields in snapshot order, including their details and handbook links. */
 function signalCard({ fields, reason, note: caption }) {
   return el(
@@ -127,7 +124,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
     const { subs } = navigation.tabs.find(({ key }) => key === tab);
     const area = subs.find(({ key }) => key === sub) ?? subs[0];
     const signals = area.special === "signals";
-    const themed = tab === "technik" && TECHNIK_THEMES.has(area.key);
+    const themed = tab === "technik" && !area.special; // Fundamental and Sentiment follow later
     const nav = el("nav", { class: "analysis-nav", "aria-label": "Unterbereiche" });
     const content = el("div");
     let latest = 0;

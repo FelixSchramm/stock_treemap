@@ -7,8 +7,29 @@ gespeicherten Kreuzsignale. Über den Diagrammpunkt oder mit den Pfeiltasten
 lassen sich einzelne Tage ablesen.
 
 „Momentum“ (RSI, MACD, relative Stärke), „Volatilität“ (Bollinger-Bänder, ATR
-mit Stop-Niveau) und „Volumen“ (Kerzen, relatives Volumen, OBV, Volumenprofil)
-zeigen ihre Themen auf dieselbe Weise. „Rendite & Risiko“ folgt später.
+mit Stop-Niveau), „Volumen“ (Kerzen, relatives Volumen, OBV, Volumenprofil) und
+„Rendite & Risiko“ zeigen ihre Themen auf dieselbe Weise.
+
+## Rendite, Risiko und Vergleichsfirmen
+
+„Rendite & Risiko“ zeigt den Kurs in Euro, den indexierten Vergleich (Start = 100),
+die Monatsrenditen, den Verlust seit dem Hoch, die Risikotabelle und den Vergleich
+mit den US-Benchmarks. Bis zu drei Vergleichsfirmen erscheinen als weitere Linien,
+Zeilen der Heatmap und Zeilen der Tabelle.
+
+## Heatmap und Wasserfall
+
+Die Heatmap schreibt in jede Zelle den gespeicherten Text und färbt sie von Grau am
+Mittelpunkt zu Rot am unteren und Grün am oberen Ende des gespeicherten Bereichs;
+Werte darüber hinaus behalten die Endfarbe. Eine Legende nennt beide Enden. Ein Tipp
+auf eine Zelle oder die Pfeiltasten nennen Zeile, Spalte und den genaueren Wert,
+eine Lücke ihren Grund. Sind die Spalten für ihre Texte zu schmal, etwa zwölf Monate
+am Telefon, tauschen Zeilen und Spalten.
+
+Der Wasserfall zeichnet die laufende Summe wie die Streamlit-App: Ein absoluter
+Schritt setzt sie, ein relativer verschiebt sie (Farbe `up` oder `down`), ein
+Summenschritt zeigt sie. Über jedem Balken steht der gespeicherte Text. Fehlt ein
+Wert, bleiben die davon abhängigen Balken leer.
 
 ## Kerzen und Volumenprofil
 
@@ -28,13 +49,15 @@ und Volumen der Stufe. Die Texte dazu liefert die Analyse-API.
 
 Der Renderer unter `web/static/js/theme.js` liest Titel, Kernaussage, Hinweis und
 Quelle aus `ThemeData`. Das SVG-Kit zeichnet Linien, Balken, gestapelte Balken,
-Punktwolken, Kerzen und Volumenprofile mit der jeweils hinterlegten Datums-,
-Zahlen- oder Kategorieachse.
+Punktwolken, Kerzen, Volumenprofile, Heatmaps und Wasserfälle mit der jeweils
+hinterlegten Datums-, Zahlen- oder Kategorieachse.
 Die gespeicherten CI-Farbnamen gelten in beiden Farbschemata. Tabellen erscheinen
 direkt in der Karte. Bei einem Diagramm öffnet „Details“ die Tabelle mit den
 gespeicherten Zeilen oder den Werten der gezeichneten Reihen. „CSV herunterladen“
 exportiert diese Daten im UTF-8-Format mit Komma als Trennzeichen.
 Die Analyse-API liefert die formatierten Wertzellen für Tabelle und Diagrammwerte.
+Gleitkommazahlen einer Tabelle erscheinen wie in Streamlit mit höchstens vier
+Nachkommastellen, sehr kleine Werte unter 0,0001 und exakte Dezimalwerte ungekürzt.
 Die ursprünglichen Werte bleiben für SVG-Koordinaten und CSV verfügbar.
 
 Bei fehlenden Analysedaten zeigt die Karte den gespeicherten deutschen Grund.

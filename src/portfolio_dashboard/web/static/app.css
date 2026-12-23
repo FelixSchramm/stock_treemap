@@ -150,6 +150,12 @@ h2 { font-size: 20px; }
 .line-chart .profile[data-selected] { stroke: var(--neutral-ink); stroke-width: 2px; }
 .chart-readout { min-height: 20px; font-size: 13px; }
 
+/* Heatmap (static/kit/heatmap.js): as high as its rows, the stored text in every cell. */
+.line-chart:has(.heatmap) { min-height: 0; }
+.line-chart .cell rect { stroke: var(--neutral-page); }
+.line-chart .cell text { fill: var(--diverging-label); }
+.line-chart .cell[data-selected] rect { stroke: var(--neutral-ink); stroke-width: 2px; }
+
 /* Position list: the columns of the Streamlit table, scrolled sideways; the name stays in view. */
 .table-scroll { overflow-x: auto; border: 1px solid var(--neutral-border); border-radius: var(--radius-m); }
 .table-scroll table { border-collapse: collapse; font-size: 13px; }
