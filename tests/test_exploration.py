@@ -1034,6 +1034,59 @@ def test_trend_chart_resistance_bands_match_zones_and_highlight_next_resistance(
     assert "nächster Widerstand: n. v. (kein Widerstand über dem Kurs)" in headline(at_high)
 
 
+def test_trend_chart_y_axis_excludes_off_range_zones():
+    """Issue #251: distant historical zones must not stretch the visible y-axis."""
+    t = np.arange(1500)
+    crash = np.concatenate([
+        280.0 + 20.0 * np.sin(t / 12.0),
+        np.linspace(280.0 + 20.0 * np.sin(1499 / 12.0), 100.0, 300),
+        100.0 + 5.0 * np.sin(np.arange(200) / 10.0),
+    ])
+    rally = np.concatenate([
+        40.0 + 4.0 * np.sin(t / 12.0),
+        np.linspace(40.0 + 4.0 * np.sin(1499 / 12.0), 200.0, 300),
+        200.0 + 5.0 * np.sin(np.arange(200) / 10.0),
+    ])
+    for closes, far_color, expect_above in ((crash, DOWN, True), (rally, UP, False)):
+        synthetic = _trend_bundle(closes, start="2018-01-02")
+        analysis = build(30, synthetic, months=12)
+        panel = analysis.panels[0]
+        fig = panel.figure
+        _, decimals = decimal_closes(synthetic["prices"]["SYNTH"]["Close"])
+        signals = technical_signals(decimals, "USD")
+
+        visible = panel.data.to_numpy(dtype=float)
+        visible_low = float(np.nanmin(visible))
+        visible_high = float(np.nanmax(visible))
+        pad = (visible_high - visible_low) * 0.05
+
+        assert fig.layout.yaxis.range is not None
+        y_low, y_high = fig.layout.yaxis.range
+        assert y_low == pytest.approx(visible_low - pad)
+        assert y_high == pytest.approx(visible_high + pad)
+
+        # Off-range zone stays in shapes (and signals/takeaway stay unchanged) but outside y-axis.
+        far_zones = [s for s in fig.layout.shapes if s.fillcolor == far_color]
+        if expect_above:
+            assert any(s.y0 > y_high for s in far_zones)
+            assert len(far_zones) == len(signals.resistance_zones)
+        else:
+            assert any(s.y1 < y_low for s in far_zones)
+            assert len(far_zones) == len(signals.zones)
+        assert signals.trend.value in headline(analysis)
+
+        # Slicing a stored 60-month result refits the y-axis to the shorter 12-month window.
+        sliced = render_theme(slice_window(compute_theme(30, synthetic, months=60), 12))
+        assert list(sliced.panels[0].figure.layout.yaxis.range) == pytest.approx([y_low, y_high])
+
+
+def test_trend_chart_flat_series_gets_non_degenerate_y_axis():
+    """A flat visible window keeps a positive vertical range instead of collapsing to [v, v]."""
+    synthetic = _trend_bundle([100.0] * 260)
+    y_low, y_high = build(30, synthetic, months=6).panels[0].figure.layout.yaxis.range
+    assert y_low < 100.0 < y_high
+
+
 def test_trend_chart_short_history_omits_sma200_and_notes_reason():
     """AC4: 150 sessions omit the SMA200 trace and note the missing-history reason."""
     closes = np.linspace(100.0, 130.0, 150)

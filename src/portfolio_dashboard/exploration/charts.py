@@ -261,6 +261,7 @@ def _compute_trend_and_supports(
         visible, unit, details=window, date_hover=True,
         colors={"Schlusskurs": "neutral", "SMA20": "categorical:1",
                 "SMA50": "categorical:6", "SMA200": "categorical:2"},
+        fit_y_to_series=True,
     )
     for series in panel.series:
         series.width = 2 if series.name == "Schlusskurs" else 1.5
