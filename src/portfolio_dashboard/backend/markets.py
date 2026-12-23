@@ -20,7 +20,7 @@ from portfolio_dashboard.indices import (
     index_period_kpis,
     index_tiles,
 )
-from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol
+from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol, VenueClock
 from portfolio_dashboard.price_periods import SessionCalendar, shift_months
 from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
@@ -96,6 +96,32 @@ class VenueSessions:
     key: str
     timezone: str
     days: dict[date, TradingSession | None]
+
+
+def venue_clocks(sessions: tuple[VenueSessions, ...], now: datetime) -> tuple[VenueClock, ...]:
+    """Derive ``VenueClock`` states directly from stored snapshot ``VenueSessions``."""
+    result = []
+    for venue in sessions:
+        local = now.astimezone(ZoneInfo(venue.timezone))
+        day = local.date()
+        if day not in venue.days:
+            status = "unbekannt"
+        else:
+            session = venue.days[day]
+            if session is None:
+                status = "geschlossen"
+            elif (
+                session.break_start is not None
+                and session.break_end is not None
+                and session.break_start <= local < session.break_end
+            ):
+                status = "Mittagspause"
+            elif session.opens <= local < session.closes:
+                status = "offen"
+            else:
+                status = "geschlossen"
+        result.append(VenueClock(venue.label, local, status))
+    return tuple(result)
 
 
 @dataclass(frozen=True)

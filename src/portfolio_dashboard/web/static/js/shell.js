@@ -3,11 +3,17 @@
  */
 import { depotView } from "./depot.js";
 import { el } from "./dom.js";
+import { marketsView } from "./markets.js";
 import { parseRoute, TABS } from "./router.js";
 import { watchlistView } from "./watchlist.js";
 
-// View builder per tab id; the other tabs get theirs with later issues.
-const VIEWS = { depot: depotView, watchlist: watchlistView };
+// View builder per tab id, given the second part of the route; the other tabs get theirs with later issues.
+const VIEWS = {
+  depot: depotView,
+  watchlist: watchlistView,
+  // `#/maerkte/<index>` shows the placeholder until the index detail exists (#227).
+  maerkte: (sub) => (sub === null ? marketsView() : null),
+};
 
 /**
  * Draw the tab bar and the view of one route.
@@ -28,7 +34,7 @@ export function showRoute(hash, tabbar, view) {
   });
   view.replaceChildren(
     el("h1", null, tab.name),
-    VIEWS[tab.id]?.() ?? el(
+    VIEWS[tab.id]?.(sub) ?? el(
       "div",
       null,
       sub !== null && tab.subs && el("p", { class: "sub-area" }, tab.subs[sub]),

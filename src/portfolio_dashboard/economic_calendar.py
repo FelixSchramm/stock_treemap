@@ -23,6 +23,8 @@ from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from portfolio_dashboard.treemap import _german
+
 EVENTS_FILE = Path(__file__).with_name("economic_events.csv")
 SOURCE_DATE = "15.11.2026"
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -36,6 +38,12 @@ LOOKBACK_DAYS = 7
 LIST_WARNING_DAYS = 60
 PAGE_SIZE = 100  # Yahoo caps one calendar page at 100 rows
 MAX_PAGES = 10
+_WEEKDAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+SOURCE_NOTE = (f"Termine in Berliner Zeit · Zinsentscheide und US-Daten: Fed, EZB, BLS, BEA "
+               f"(Stand {SOURCE_DATE}) · weitere Termine und Vorwerte: Yahoo Finance, "
+               "etwa vier Wochen im Voraus, ohne Prognosen.")
+YAHOO_MISSING_NOTE = ("Yahoo-Termine und Vorwerte sind zurzeit nicht verfügbar; "
+                      "es fehlen Termine außerhalb der Liste.")
 
 
 @dataclass(frozen=True)
@@ -284,6 +292,37 @@ def list_ends(events: Iterable[EconomicEvent], now: datetime) -> date | None:
     if last is None or last - now < timedelta(days=LIST_WARNING_DAYS):
         return last.astimezone(BERLIN).date() if last else now.astimezone(BERLIN).date()
     return None
+
+
+def _event_value(event: EconomicEvent, value: Decimal) -> str:
+    """Format a prior or actual value in the unit of its series."""
+    unit = event.kind.unit
+    return f"{_german(value, 0 if unit.startswith('Tsd') else 2)} {unit}"
+
+
+def event_texts(event: EconomicEvent, now: datetime, *, released: bool = False) -> tuple[str, str]:
+    """The lines both apps show above and below a release's name.
+
+    :param event: Release to describe.
+    :param now: Current time, timezone-aware.
+    :param released: True adds the actual value.
+    :return: Berlin date, time if known and distance; group, period, values and caveat.
+    """
+    local = event.when.astimezone(BERLIN)
+    days = (local.date() - now.astimezone(BERLIN).date()).days
+    distance = {0: "heute", 1: "morgen", -1: "gestern"}.get(
+        days, f"in {days} Tagen" if days > 0 else f"vor {-days} Tagen")
+    meta = [event.kind.group]
+    if event.period:
+        meta.append(f"Zeitraum {event.period}")
+    if released and event.actual is not None:
+        meta.append(f"Ergebnis {_event_value(event, event.actual)}")
+    if event.last is not None:
+        meta.append(f"Vorwert {_event_value(event, event.last)}")
+    if event.tentative:
+        meta.append("Termin vorläufig")
+    clock = f", {local:%H:%M}" if event.time_known else ""
+    return f"{_WEEKDAYS[local.weekday()]} {local:%d.%m.}{clock} · {distance}", " · ".join(meta)
 
 
 def load_events(today: date) -> tuple[tuple[EconomicEvent, ...], bool]:

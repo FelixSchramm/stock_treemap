@@ -78,7 +78,7 @@ export function tileColor(percent, scale) {
 /**
  * Draw one tile; name and percentage appear only when the whole percentage fits, the tag only below them.
  */
-function drawTile({ name, percent, tag, tooltip, onclick }, box, scale) {
+function drawTile({ name, percent, tag, tooltip, onclick, href }, box, scale) {
   const chars = Math.floor((box.width - 2 * PAD) / CHAR);
   const fit = (line) => (line.length > chars ? `${line.slice(0, chars - 1).trimEnd()}…` : line);
   const labelled = percent.display.length <= chars && box.height >= 2 * (LINE + PAD);
@@ -88,7 +88,7 @@ function drawTile({ name, percent, tag, tooltip, onclick }, box, scale) {
     onclick();
   });
   // A nested <svg> clips its content, which <g> would not.
-  return svg(
+  const tile = svg(
     "svg",
     // A tile that opens something is a button, for the keyboard too.
     { ...box, role: onclick ? "button" : "img", tabindex: onclick && "0", onclick, onkeydown },
@@ -100,15 +100,17 @@ function drawTile({ name, percent, tag, tooltip, onclick }, box, scale) {
       tag && box.height >= 3 * LINE + PAD && svg("text", { x: PAD, y: 3 * LINE }, fit(tag)),
     ],
   );
+  // A tile that leads to another view is a real link, so keyboard and router treat it as one.
+  return href ? svg("a", { href }, tile) : tile;
 }
 
 /**
  * Draw a treemap.
  *
  * @param {{value: number, name: string, percent: {display: string, value: ?number}, tag: (?string|undefined),
- *   tooltip: string[], onclick: (function(): void|undefined)}[]} tiles Tiles with a positive `value` for the
- *   size, the value cell for text and colour, an optional third line, tooltip lines and, for a tile to tap,
- *   what it opens.
+ *   tooltip: string[], onclick: (function(): void|undefined), href: (?string|undefined)}[]} tiles Tiles with a
+ *   positive `value` for the size, the value cell for text and colour, an optional third line, tooltip lines
+ *   and, for a tile to tap, what it opens (`onclick`) or where it leads (`href`).
  * @param {number} width Width in px.
  * @param {number} height Height in px.
  * @param {number} scale Positive percentage at which the colour scale ends.
