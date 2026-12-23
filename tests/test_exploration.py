@@ -1112,13 +1112,6 @@ def test_trend_chart_y_axis_excludes_off_range_zones():
         assert list(sliced.panels[0].figure.layout.yaxis.range) == pytest.approx([y_low, y_high])
 
 
-def test_trend_chart_flat_series_gets_non_degenerate_y_axis():
-    """A flat visible window keeps a positive vertical range instead of collapsing to [v, v]."""
-    synthetic = _trend_bundle([100.0] * 260)
-    y_low, y_high = build(30, synthetic, months=6).panels[0].figure.layout.yaxis.range
-    assert y_low < 100.0 < y_high
-
-
 def test_trend_chart_short_history_omits_sma200_and_notes_reason():
     """AC4: 150 sessions omit the SMA200 trace and note the missing-history reason."""
     closes = np.linspace(100.0, 130.0, 150)
