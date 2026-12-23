@@ -377,7 +377,7 @@ def test_view_draws_every_period_the_server_delivers():
             sameButton: periods.children.includes(button),
             title: text(all(view, "h2")[0]),
             kpis: byClass(view, "kpi").map((kpi) => text(kpi)),
-            switches: all(view, "input").length,
+            switches: all(view, "input").filter((input) => input.attributes.type === "checkbox").length,
             labels: labels(view),
             text: text(view),
           });
@@ -417,7 +417,8 @@ def test_filters_and_switch_redraw_the_map_and_survive_a_tab_change():
         await flush();
         const steps = {};
         const note = (step) => {
-          steps[step] = { names: names(view), notes: notes(view).slice(1), kpis: byClass(view, "kpi").length };
+          const below = notes(byClass(view, "depot map-area")[0]); // not those of the list
+          steps[step] = { names: names(view), notes: below, kpis: byClass(view, "kpi").length };
         };
         const choose = (index, value) => all(view, "select")[index].listeners.change({ target: { value } });
         const hide = (checked) => all(view, "input")[0].listeners.change({ target: { checked } });
@@ -434,7 +435,8 @@ def test_filters_and_switch_redraw_the_map_and_survive_a_tab_change():
         view = depotView();
         await flush();
         note("next visit");
-        const selected = all(view, "option").filter((option) => "selected" in option.attributes).map(text);
+        const selected = all(view, "select").slice(0, 2).flatMap((select) => all(select, "option"))
+          .filter((option) => "selected" in option.attributes).map(text);
         const checked = "checked" in all(view, "input")[0].attributes;
         // The category disappears from the data: its default applies again.
         answers["/api/depot?period=heute"].filters.category.options.pop();
