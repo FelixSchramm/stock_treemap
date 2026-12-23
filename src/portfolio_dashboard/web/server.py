@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from importlib.metadata import version as package_version
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
@@ -25,8 +25,16 @@ from starlette.types import Scope
 
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
+from portfolio_dashboard.web.views.depot import (
+    DEFAULT_PERIOD,
+    PERIODS,
+    SINCE_PURCHASE_PERIOD,
+    depot_view,
+    unavailable,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+UNKNOWN_PERIOD_MESSAGE = f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(PERIODS)}."
 
 
 class _RevalidatedStaticFiles(StaticFiles):
@@ -141,7 +149,7 @@ def static_modified_at(directory: Path) -> datetime:
 def create_app(
     source: SnapshotSource, *, clock: Callable[[], datetime] = _utc_now
 ) -> FastAPI:
-    """Build the web app serving status, version, design tokens and static files.
+    """Build the web app serving status, view models, design tokens and static files.
 
     Only the bundled demo source (``SnapshotSource.from_demo()``) is treated as
     synthetic data without staleness warnings; a flag could hide warnings on real data.
@@ -176,6 +184,19 @@ def create_app(
             "code_version": code_version,
             "static_modified_at": static_modified_at(STATIC_DIR).isoformat(),
         }
+
+    @app.get("/api/depot")
+    def depot(period: str = DEFAULT_PERIOD) -> dict[str, object]:
+        """Return the Depot view model; "heute" includes a newer live file (#203)."""
+        if period not in PERIODS:
+            raise HTTPException(status_code=422, detail=UNKNOWN_PERIOD_MESSAGE)
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            bundle = coordinator.load(daily=period == SINCE_PURCHASE_PERIOD)
+        return depot_view(bundle, period)
 
     # Registered before the mount, which would otherwise look for a file of that name.
     @app.get("/static/tokens.css")
