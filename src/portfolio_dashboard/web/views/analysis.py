@@ -203,6 +203,9 @@ def _theme_cell(value, kind: str, *, places: int | None = None, suffix: str = ""
         if not number.is_finite():
             raise ValueError("Expected a finite panel value.")
         if places is None:
+            # Streamlit's tables show a float with at most four decimals; exact decimal values stay whole.
+            if isinstance(value, float) and abs(value) >= 1e-4:
+                number = Decimal(str(round(value, 4)))
             places = max(0, -number.as_tuple().exponent)
         with localcontext() as context:
             context.prec = max(context.prec, number.adjusted() + places + 2)
