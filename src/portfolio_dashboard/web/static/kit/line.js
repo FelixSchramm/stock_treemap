@@ -1,0 +1,334 @@
+/**
+ * Line chart of the SVG kit: time axis with German date labels, y and y2 axes, stacked panes,
+ * overlays and a readout for tap, hover and the arrow keys.
+ *
+ * The input has the shape of a stored panel (`exploration/theme_data.py`): `series` with ISO dates and
+ * numbers (`null` is a gap), `overlays` of the kinds `hline`, `zone`, `band` and `marker`, and
+ * `pane_heights`. Colour names are the CI names stored there, drawn with the variables of
+ * `tokens.css`, so they follow the theme. Overlays other than a band sit on the y axis of the first pane.
+ */
+import { el, svg } from "../js/dom.js";
+
+// Label size in px; CHAR is the width of a digit in a wide sans-serif (DejaVu Sans).
+const CHAR = 0.62 * 11;
+const TOP = 8;
+const BOTTOM = 18; // date labels
+const GAP = 12; // between two panes
+const PANE_HEIGHTS = [0.75, 0.25];
+const DAY = 86400000;
+const MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+const DASHES = { solid: null, dot: "2 4", dash: "6 4", dashdot: "6 4 2 4" };
+const TOKENS = {
+  up: "--finance-up",
+  down: "--finance-down",
+  neutral: "--neutral-ink",
+  secondary: "--neutral-ink-secondary",
+  axis: "--neutral-axis",
+};
+
+/**
+ * CSS colour of a CI colour name.
+ *
+ * @param {?string} name `categorical:<i>`, `up`, `down`, `neutral`, `secondary` or `axis`.
+ * @param {number} position Palette slot of a series without a name.
+ * @returns {string} CSS variable.
+ */
+export function color(name, position = 0) {
+  const slot = /^categorical:(\d+)$/.exec(name ?? `categorical:${position}`);
+  return `var(${slot ? `--categorical-${(Number(slot[1]) % 7) + 1}` : TOKENS[name]})`;
+}
+
+/** Map `[low, high]` onto `[from, to]`; a single value lands in the middle. */
+function linearScale(low, high, from, to) {
+  return (value) => (high === low ? (from + to) / 2 : from + ((value - low) / (high - low)) * (to - from));
+}
+
+/**
+ * Round tick values (1, 2 or 5 times a power of ten) that enclose a range.
+ *
+ * @param {number} low Smallest value.
+ * @param {number} high Largest value; equal to `low` gets 1 % of room on both sides.
+ * @param {number} count Wanted number of steps.
+ * @returns {number[]} Ascending ticks; the first is at most `low`, the last at least `high`.
+ */
+export function niceTicks(low, high, count) {
+  const pad = low === high ? Math.abs(low) / 100 || 1 : 0;
+  const raw = (high - low + 2 * pad) / count;
+  const base = 10 ** Math.floor(Math.log10(raw));
+  const step = base * [1, 2, 5, 10].find((factor) => base * factor >= raw);
+  const ticks = [];
+  for (let i = Math.floor((low - pad) / step); i <= Math.ceil((high + pad) / step); i += 1) ticks.push(i * step);
+  return ticks;
+}
+
+/** Write a number the German way with fixed decimals. */
+function formatNumber(value, decimals) {
+  return value.toLocaleString("de-DE", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+}
+
+/** Write one UTC date as `TT.MM.`, `Mär 26`, `2026` or, without a style, `TT.MM.JJJJ`. */
+function formatDate(time, style) {
+  const date = new Date(time);
+  const two = (number) => String(number).padStart(2, "0");
+  const day = `${two(date.getUTCDate())}.${two(date.getUTCMonth() + 1)}.`;
+  const year = date.getUTCFullYear();
+  if (style === "day") return day;
+  if (style === "month") return `${MONTHS[date.getUTCMonth()]} ${two(year % 100)}`;
+  return style === "year" ? String(year) : `${day}${year}`;
+}
+
+/**
+ * Evenly spaced date ticks; days up to a quarter, months up to three years, years beyond.
+ *
+ * @param {number} first Start in ms since the epoch.
+ * @param {number} last End in ms since the epoch.
+ * @param {number} count Most ticks to return, at least two.
+ * @returns {{time: number, label: string}[]} Ticks with German labels, without repeated neighbours.
+ */
+export function dateTicks(first, last, count) {
+  const days = (last - first) / DAY;
+  const style = days <= 92 ? "day" : days <= 1100 ? "month" : "year";
+  const steps = first === last ? 1 : count;
+  return Array.from({ length: steps }, (_, i) => {
+    const time = first + ((last - first) * i) / (steps - 1 || 1);
+    return { time, label: formatDate(time, style) };
+  }).filter((tick, i, ticks) => i === 0 || tick.label !== ticks[i - 1].label);
+}
+
+/** Split point indices into runs without a gap. */
+function runs(length, present) {
+  const found = [[]];
+  for (let i = 0; i < length; i += 1) {
+    if (present(i)) found.at(-1).push(i);
+    else if (found.at(-1).length) found.push([]);
+  }
+  return found.filter((run) => run.length);
+}
+
+/** Triangle up or down for a gain or loss, so a marker never relies on colour alone; else a diamond. */
+function markerPath(name, x, y, size) {
+  const half = size / 2;
+  if (name === "up") return `M ${x} ${y - half} L ${x + half} ${y + half} L ${x - half} ${y + half} Z`;
+  if (name === "down") return `M ${x} ${y + half} L ${x + half} ${y - half} L ${x - half} ${y - half} Z`;
+  return `M ${x} ${y - half} L ${x + half} ${y} L ${x} ${y + half} L ${x - half} ${y} Z`;
+}
+
+/**
+ * Draw a line chart with its readout line.
+ *
+ * @param {{series: object[], overlays: (object[]|undefined), pane_heights: (number[]|undefined),
+ *   label: string}} chart `series` entries are `{name, x, y, axis, pane, color, width, dash, text}`; all but
+ *   `name`, `x` and `y` may be missing. `text` holds the server's text per point for the readout.
+ *   `label` is the accessible name.
+ * @param {number} width Width in px.
+ * @param {number} height Height of the drawing in px.
+ * @returns {Element[]} Readout line and `<svg>`, or one note without any point.
+ * @throws {Error} For a band whose series are missing or not on one axis, or an unknown overlay.
+ */
+export function render({ series, overlays = [], pane_heights: paneHeights, label }, width, height) {
+  const lines = series.map((one, position) => ({
+    ...one,
+    pane: one.pane ?? 0,
+    axis: one.axis ?? "y",
+    stroke: color(one.color, position),
+    times: one.x.map((value) => Date.parse(value)),
+  }));
+  const markers = overlays.filter((one) => one.kind === "marker").map((one) => ({ ...one, time: Date.parse(one.x) }));
+  const times = [...new Set([...lines.flatMap((one) => one.times), ...markers.map((one) => one.time)])]
+    .sort((a, b) => a - b);
+  if (!times.length) return [el("p", { class: "note" }, "Keine Daten für dieses Diagramm.")];
+  const [first, last] = [times[0], times.at(-1)];
+
+  const paneCount = 1 + Math.max(0, ...lines.map((one) => one.pane));
+  const weights = paneCount === 1 ? [1] : paneHeights ?? PANE_HEIGHTS;
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const usable = height - TOP - BOTTOM - GAP * (paneCount - 1);
+  let offset = TOP;
+  const boxes = weights.map((weight) => {
+    const box = { top: offset, bottom: offset + (usable * weight) / total };
+    offset = box.bottom + GAP;
+    return box;
+  });
+
+  const axes = boxes.map((box, pane) => Object.fromEntries(["y", "y2"].map((axis) => {
+    const values = lines.filter((one) => one.pane === pane && one.axis === axis).flatMap((one) => one.y);
+    if (pane === 0 && axis === "y") {
+      values.push(...overlays.flatMap((one) => [one.value, one.low, one.high, one.y]));
+    }
+    const numbers = values.filter((value) => typeof value === "number");
+    if (!numbers.length) return [axis, null];
+    const count = Math.max(2, Math.floor((box.bottom - box.top) / 40));
+    const ticks = niceTicks(Math.min(...numbers), Math.max(...numbers), count);
+    // The tolerance keeps a step of 0.1 at one decimal despite binary rounding.
+    const decimals = Math.max(0, -Math.floor(Math.log10(ticks[1] - ticks[0]) + 1e-9));
+    return [axis, {
+      ticks: ticks.map((value) => ({ value, label: formatNumber(value, decimals) })),
+      at: linearScale(ticks[0], ticks.at(-1), box.bottom, box.top),
+    }];
+  })));
+
+  // Room for the widest number beside the plot; 2 px keep the stroke inside an edge without numbers.
+  const margin = (axis) => {
+    const lengths = axes.flatMap((pane) => pane[axis]?.ticks.map((tick) => tick.label.length) ?? []);
+    return lengths.length ? Math.max(...lengths) * CHAR + 6 : 2;
+  };
+  const [left, right] = [margin("y"), width - margin("y2")];
+  const x = linearScale(first, last, left, right);
+  const bottom = boxes.at(-1).bottom;
+
+  const across = (name, y, more) => svg("line", { class: name, x1: left, x2: right, y1: y, y2: y, ...more });
+  const grid = axes.map((pane) => [
+    (pane.y ?? pane.y2)?.ticks.map((tick) => across("grid", (pane.y ?? pane.y2).at(tick.value))),
+    pane.y?.ticks.map((tick) => svg(
+      "text",
+      { x: left - 4, y: pane.y.at(tick.value), "text-anchor": "end", "dominant-baseline": "middle" },
+      tick.label,
+    )),
+    pane.y2?.ticks.map((tick) => svg(
+      "text",
+      { x: right + 4, y: pane.y2.at(tick.value), "dominant-baseline": "middle" },
+      tick.label,
+    )),
+  ]);
+  const dates = dateTicks(first, last, Math.max(2, Math.floor((right - left) / 80))).map(({ time, label: text }) => {
+    const anchor = time === first && first !== last ? "start" : time === last && first !== last ? "end" : "middle";
+    return svg("text", { x: x(time), y: bottom + 13, "text-anchor": anchor }, text);
+  });
+
+  const overlayLabel = (text, y) => (text ? svg("text", { x: left + 4, y: y - 3 }, text) : null);
+  const behind = []; // zones and bands
+  const rules = [];
+  for (const overlay of overlays) {
+    const y = axes[0].y?.at;
+    if (overlay.kind === "hline") {
+      rules.push(
+        across("hline", y(overlay.value), {
+          style: `stroke: ${color(overlay.color ?? "secondary")}`,
+          "stroke-width": overlay.width ?? 1,
+          "stroke-dasharray": DASHES[overlay.dash ?? "dot"],
+        }),
+        overlayLabel(overlay.label, y(overlay.value)),
+      );
+    } else if (overlay.kind === "zone") {
+      behind.push(
+        svg("rect", {
+          class: "zone",
+          x: left,
+          y: y(overlay.high),
+          width: right - left,
+          height: y(overlay.low) - y(overlay.high),
+          style: `fill: ${color(overlay.color ?? "neutral")}; fill-opacity: ${overlay.opacity ?? 0.1}`,
+        }),
+        overlayLabel(overlay.label, y(overlay.low)),
+      );
+    } else if (overlay.kind === "band") {
+      const [lower, upper] = [overlay.lower, overlay.upper].map((name) => lines.find((one) => one.name === name));
+      if (!lower || !upper || lower.pane !== upper.pane || lower.axis !== upper.axis) {
+        throw new Error(`Band needs two series on one axis: ${overlay.lower}, ${overlay.upper}`);
+      }
+      if (overlay.fill === false) continue;
+      const at = axes[upper.pane][upper.axis]?.at;
+      const below = new Map(lower.times.map((time, i) => [time, lower.y[i]]));
+      // A gap in either series ends one area and starts the next.
+      for (const run of runs(upper.x.length, (i) => upper.y[i] !== null && (below.get(upper.times[i]) ?? null) !== null)) {
+        const points = [
+          ...run.map((i) => `${x(upper.times[i])},${at(upper.y[i])}`),
+          ...[...run].reverse().map((i) => `${x(upper.times[i])},${at(below.get(upper.times[i]))}`),
+        ];
+        behind.push(svg("polygon", {
+          class: "band", points: points.join(" "), style: `fill: ${upper.stroke}; fill-opacity: 0.15`,
+        }));
+      }
+    } else if (overlay.kind !== "marker") {
+      throw new Error(`Unknown overlay kind: ${overlay.kind}`);
+    }
+  }
+
+  const drawn = lines.map((one) => {
+    const at = axes[one.pane][one.axis]?.at;
+    const point = (i) => [x(one.times[i]), at(one.y[i])];
+    return runs(one.x.length, (i) => one.y[i] !== null).map((run) => {
+      // A polyline with one point draws nothing.
+      if (run.length === 1) {
+        const [cx, cy] = point(run[0]);
+        return svg("circle", { class: "point", cx, cy, r: 3, style: `fill: ${one.stroke}` });
+      }
+      return svg("polyline", {
+        class: "series",
+        points: run.map((i) => point(i).join(",")).join(" "),
+        style: `stroke: ${one.stroke}`,
+        "stroke-width": one.width ?? 2,
+        "stroke-dasharray": DASHES[one.dash ?? "solid"],
+      });
+    });
+  });
+  const marks = markers.map((one) => svg(
+    "path",
+    {
+      class: "marker",
+      d: markerPath(one.color, x(one.time), axes[0].y.at(one.y), one.size ?? 11),
+      style: `fill: ${color(one.color ?? "neutral")}`,
+    },
+    svg("title", null, one.text ?? one.label ?? ""),
+  ));
+
+  const crosshair = svg("line", { class: "crosshair", y1: TOP, y2: bottom, visibility: "hidden" });
+  const readout = el("p", { class: "chart-readout", "aria-live": "polite" });
+  let selected = times.length - 1;
+
+  /** Say date and values of one time. */
+  function read(index) {
+    const time = times[index];
+    const parts = [formatDate(time)];
+    for (const one of lines) {
+      const i = one.times.indexOf(time);
+      if (i >= 0 && one.y[i] !== null) parts.push(`${one.name} ${one.text?.[i] ?? formatNumber(one.y[i], 2)}`);
+    }
+    parts.push(...markers.filter((one) => one.time === time).map((one) => one.text ?? one.label).filter(Boolean));
+    readout.replaceChildren(parts.join(" · "));
+  }
+
+  /** Move the crosshair and the readout to one time, kept inside the data. */
+  function select(index) {
+    selected = Math.min(Math.max(index, 0), times.length - 1);
+    crosshair.setAttribute("x1", x(times[selected]));
+    crosshair.setAttribute("x2", x(times[selected]));
+    crosshair.setAttribute("visibility", "visible");
+    read(selected);
+  }
+
+  /** Select the time nearest to the finger or pointer. */
+  function onpointer(event) {
+    const at = event.clientX - event.currentTarget.getBoundingClientRect().left;
+    const wanted = first + ((at - left) / (right - left)) * (last - first);
+    select(times.reduce((best, time, i) => (Math.abs(time - wanted) < Math.abs(times[best] - wanted) ? i : best), 0));
+  }
+
+  /** Step through the times with the arrow keys. */
+  function onkeydown(event) {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    select(selected + step);
+  }
+
+  read(selected);
+  return [
+    readout,
+    svg(
+      "svg",
+      {
+        width, height, viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": label, tabindex: "0",
+        onpointerdown: onpointer, onpointermove: onpointer, onkeydown,
+      },
+      grid,
+      svg("line", { class: "axis", x1: left, x2: right, y1: bottom, y2: bottom }),
+      dates,
+      behind,
+      rules,
+      drawn,
+      marks,
+      crosshair,
+    ),
+  ];
+}
