@@ -88,33 +88,42 @@ def test_router_lists_the_tabs_of_the_app_with_the_streamlit_sub_areas():
 
 def test_shell_marks_the_current_tab_and_names_the_sub_area():
     """AC1: the route selects the tab in the bar and shows the sub-area in the view."""
+    navigation = _client().get("/api/analysis/navigation").json()
     result = _run(
-        """
-        const { showRoute } = await load("shell.js");
+        f"""
+        const {{ showRoute }} = await load("shell.js");
+        const navigation = {json.dumps(navigation)};
+        globalThis.fetch = async (path) => new Response(JSON.stringify(
+          path === "/api/analysis/navigation" ? navigation : {{ available: false, message: "Keine Daten" }},
+        ));
         const tabbar = document.createElement("nav");
         const view = document.createElement("main");
         let first;
-        const show = (hash) => {
+        const show = async (hash) => {{
           showRoute(hash, tabbar, view);
+          await new Promise(setImmediate);
           first ??= tabbar.children[0];
-          return {
+          return {{
             sameLinks: first === tabbar.children[0],
             current: tabbar.children.filter((link) => link.attributes["aria-current"] === "page")
               .map((link) => [link.attributes.href, link.children[0].data]),
             links: tabbar.children.length,
             view: JSON.stringify(view),
-          };
-        };
-        console.log(JSON.stringify([show("#/fundamental/innerer-wert"), show("#/xyz"), show("#/maerkte/DAX")]));
+          }};
+        }};
+        console.log(JSON.stringify([
+          await show("#/fundamental/innerer-wert"), await show("#/xyz"), await show("#/maerkte/DAX"),
+        ]));
         """
     )
     valuation, unknown, index = result
 
-    assert valuation["current"] == [["#/fundamental", "Fundamental"]]
+    assert valuation["current"] == [["#/fundamental/innerer-wert", "Fundamental"]]
     assert valuation["links"] == 8
     # The bar is built once, so keyboard focus survives a route change.
     assert all(step["sameLinks"] for step in result)
     assert "Innerer Wert" in valuation["view"]
+    assert "Keine Daten" in valuation["view"]
     assert unknown["current"] == [["#/start", "Start"]]
     assert "sub-area" not in unknown["view"]
     # The part after an open tab is data of its view, not a sub-area name.

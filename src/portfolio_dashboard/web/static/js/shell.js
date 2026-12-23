@@ -1,6 +1,8 @@
 /**
  * The frame around the views: tab bar, view heading and theme toggle.
  */
+import { analysisView } from "./analysis.js";
+import { analysisHash, readAnalysisChoice } from "./analysis-state.js";
 import { depotView } from "./depot.js";
 import { el } from "./dom.js";
 import { indexView, marketsView } from "./markets.js";
@@ -15,6 +17,17 @@ const VIEWS = {
   watchlist: watchlistView,
   maerkte: (sub) => (sub === null ? marketsView() : indexView(sub)),
 };
+const analysisAreas = new Map();
+let analysisChoice;
+
+/** Keep the tab links shareable, including the last sub-area of each analysis tab. */
+function updateAnalysisLinks(tabbar) {
+  TABS.forEach((tab, index) => {
+    if (tab.subs) {
+      tabbar.children[index].setAttribute("href", analysisHash(tab.id, analysisAreas.get(tab.id), analysisChoice));
+    }
+  });
+}
 
 /**
  * Draw the tab bar and the view of one route.
@@ -24,7 +37,7 @@ const VIEWS = {
  * @param {Element} view Main element.
  */
 export function showRoute(hash, tabbar, view) {
-  const { tab, sub } = parseRoute(hash);
+  const { tab, sub, query } = parseRoute(hash);
   // Built once and only re-marked afterwards, so a keyboard user keeps the focus on the tab.
   if (!tabbar.children.length) {
     tabbar.replaceChildren(...TABS.map((entry) => el("a", { href: `#/${entry.id}` }, entry.name)));
@@ -33,15 +46,21 @@ export function showRoute(hash, tabbar, view) {
     if (entry === tab) tabbar.children[index].setAttribute("aria-current", "page");
     else tabbar.children[index].removeAttribute("aria-current");
   });
-  view.replaceChildren(
-    el("h1", null, tab.name),
-    VIEWS[tab.id]?.(sub) ?? el(
-      "div",
-      null,
-      sub !== null && tab.subs && el("p", { class: "sub-area" }, tab.subs[sub]),
-      el("p", { class: "placeholder" }, "Diese Ansicht folgt in einem späteren Schritt."),
-    ),
-  );
+  let content;
+  if (tab.subs) {
+    analysisAreas.set(tab.id, sub);
+    const choice = readAnalysisChoice(query);
+    analysisChoice = choice;
+    content = analysisView(tab.id, sub, choice, (area) => {
+      analysisAreas.set(tab.id, area);
+      history.replaceState(null, "", analysisHash(tab.id, area, choice));
+      updateAnalysisLinks(tabbar);
+    });
+  } else {
+    content = VIEWS[tab.id]?.(sub) ?? el("p", { class: "placeholder" }, "Diese Ansicht folgt in einem späteren Schritt.");
+  }
+  updateAnalysisLinks(tabbar);
+  view.replaceChildren(el("h1", null, tab.name), content);
 }
 
 /**

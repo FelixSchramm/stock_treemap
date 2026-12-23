@@ -26,14 +26,17 @@ from portfolio_dashboard.exploration.charts import (
     VALUATION_AREA,
 )
 from portfolio_dashboard.exploration.key_figures_data import KeyFigure, KeyFiguresData
-from portfolio_dashboard.exploration.signal_card_data import SignalCardData
+from portfolio_dashboard.exploration.signal_card_data import (
+    SIGNAL_CARD_NOTE,
+    SignalCardData,
+)
 from portfolio_dashboard.exploration.theme_data import ThemeData, slice_window
 from portfolio_dashboard.snapshot_source import (
     SNAPSHOT_UNAVAILABLE_MESSAGE,
     SnapshotCoordinator,
     SnapshotSource,
 )
-from portfolio_dashboard.treemap import NOT_AVAILABLE
+from portfolio_dashboard.treemap import NOT_AVAILABLE, technical_reason_label
 from portfolio_dashboard.web.views.analysis import _key_figures, _signals
 
 NOT_COMPUTED = "Analysedaten noch nicht berechnet · Letzter Lauf: 23.10.2026, 12:00 UTC"
@@ -298,7 +301,12 @@ def test_header_and_signal_card_carry_the_stored_texts(demo, stored, key):
         (field["label"], field["display"], field["detail"], field["hints"][0]["anchor"])
         for field in body["signals"]["fields"]
     ] == [(field.label, field.value, field.detail, field.anchor) for field in card.fields]
-    assert body["signals"]["note"].endswith("Keine Anlageempfehlung.")
+    assert body["signals"]["note"] == SIGNAL_CARD_NOTE
+    assert body["signals"]["reason"] == card.reason
+    for cell, field in zip(body["signals"]["fields"], card.fields, strict=True):
+        assert cell.get("reason") == (
+            technical_reason_label(field.reason) if NOT_AVAILABLE in field.value else None
+        )
     missing = [cell for cell in _cells(body) if cell["display"].startswith(NOT_AVAILABLE)]
     assert missing
     assert all(cell["tone"] == "na" and cell["reason"] for cell in missing)
