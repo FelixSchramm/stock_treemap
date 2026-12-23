@@ -1,5 +1,5 @@
 /**
- * Shared company picker and sub-area navigation, plus the stored signal card.
+ * Shared company picker and sub-area navigation, plus the stored signals and trend themes.
  */
 import {
   analysisHash, analysisPath, CURRENCIES, MAX_COMPARISONS, RETURN_BASES, WINDOWS,
@@ -8,6 +8,7 @@ import { api } from "./api.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
 import { handbookLinks } from "./positions.js";
+import { renderTheme } from "./theme.js";
 import { filterSelect, note, searchField } from "./view.js";
 
 /** Render the fields in snapshot order, including their details and handbook links. */
@@ -122,6 +123,8 @@ export function analysisView(tab, sub, choice, updateRoute) {
     const [navigation, catalog] = await Promise.all([api("/api/analysis/navigation"), api("/api/companies")]);
     const { subs } = navigation.tabs.find(({ key }) => key === tab);
     const area = subs.find(({ key }) => key === sub) ?? subs[0];
+    const signals = area.special === "signals";
+    const trend = tab === "technik" && area.key === "trend-marken";
     const nav = el("nav", { class: "analysis-nav", "aria-label": "Unterbereiche" });
     const content = el("div");
     let latest = 0;
@@ -133,28 +136,31 @@ export function analysisView(tab, sub, choice, updateRoute) {
       )));
     }
 
-    /** Load the signale data for the current choice and ignore superseded answers. */
-    async function showSignals() {
+    /** Load the analysis data for the current choice and ignore superseded answers. */
+    async function showAnalysis() {
       const request = ++latest;
       if (!catalog.companies.some(({ key }) => key === choice.company)) {
         content.replaceChildren(note("Dieses Unternehmen ist im Snapshot nicht verfügbar."));
         return;
       }
-      content.replaceChildren(note("Technische Signale werden geladen …"));
+      content.replaceChildren(note(signals ? "Technische Signale werden geladen …" : "Analyse wird geladen …"));
       let data;
       try {
         data = await api(analysisPath(tab, area.key, choice));
       } catch (error) {
         data = { available: false, message: error.message };
       }
-      if (request === latest) content.replaceChildren(data.available ? signalCard(data.signals) : note(data.message));
+      if (request !== latest) return;
+      if (!data.available) content.replaceChildren(note(data.message));
+      else if (signals) content.replaceChildren(signalCard(data.signals));
+      else content.replaceChildren(...data.themes.map(renderTheme));
     }
 
-    /** Write the new choices to the URL and update links and signal content. */
+    /** Write the new choices to the URL and update links and analysis content. */
     function change() {
       if (!updateRoute(area.key, choice)) return;
       linkAreas();
-      if (area.special === "signals") showSignals();
+      if (signals || trend) showAnalysis();
     }
 
     if (!catalog.available) {
@@ -167,7 +173,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
     if (!updateRoute(area.key, choice)) return;
     linkAreas();
     view.replaceChildren(analysisControls(catalog, choice, change), nav, content);
-    if (area.special === "signals") showSignals();
+    if (signals || trend) showAnalysis();
     else content.replaceChildren(note("Diese Ansicht folgt in einem späteren Schritt."));
   }
 
