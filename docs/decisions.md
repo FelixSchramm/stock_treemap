@@ -126,3 +126,4 @@
 - #222 – PR #306 wurde als `53a61c4` in `agents/web-app` gemergt (Review-Fixes in `f4ebe4c`) und #222 geschlossen; für `f4ebe4c` bestanden 3.322 Tests und Ruff.
 - #223 – `/api/depot` liefert je Position `scale` (Enden der Farbskala aus `color_scale`), weil die Legende Text braucht und der Browser nicht formatiert; die weiteste Skala der sichtbaren Kacheln gilt für die Karte. Die Farben mischt der Browser mit `color-mix()` aus den `diverging`-Tokens (Safari ab 16.2).
 - #223 – Eine Kachel zeigt Name und Prozentwert nur, wenn der Prozentwert ganz hineinpasst; Zeitraum, Filter und Schalter bleiben beim Bereichswechsel erhalten, ein neuer Aufruf beginnt mit „Heute“.
+- #223 – PR #307 wurde als `ff1b510` in `agents/web-app` gemergt (Review-Fix in `2f12960`: Kategorien mit doppelten Leerzeichen filtern richtig) und #223 geschlossen; für `2f12960` bestanden 3.349 Tests und Ruff.
