@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 225
-current_pr: 310
+next_role: WORKER
+current_issue: 226
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -13,15 +13,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #224 – PR #309 merged as `02c0da4`: position list and detail sheet of the web Depot (`web/static/js/positions.js`). For `53909e4`, 3358 tests passed and ruff was clean.
+- #225 – PR #310 merged as `92a32a4`: Watchlist API and view (`web/views/watchlist.py`, `web/static/js/watchlist.js`); the parts it shares with the Depot are in `web/static/js/view.js`. For `9332372`, 3384 tests passed and ruff was clean.
 
 ## In progress
 
-- #225 – PR #310 (branch `issue-225-web-watchlist`, head `cb9288f`) is open for review. Ruff was clean and all 3384 tests passed on that commit.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER`: review PR #310 against #225. `24de7c6` only moves the parts Depot and Watchlist share into `web/static/js/view.js`; `cb9288f` adds the Watchlist.
+- `WORKER`: implement #226 (Märkte: API and view with indices, sectors, assets, breadth, clock and calendar) on a new branch from `agents/web-app`. `periodView`, `kpiTile`, `treemapArea` and `dataStatus` in `view.js` can be reused.
 
 ## Open questions / decisions taken
 
