@@ -97,8 +97,8 @@ def test_company_and_controls_follow_tabs_and_each_tab_remembers_its_area(demo):
 
     query = "c=B&cur=USD&total=false&months=36&compare=C"
     assert result["sentiment"] == ["B", "C", "false", "36", "USD"]
-    assert result["writes"][0] == "#/technik/signale?c=B"
-    assert result["writes"][-1] == f"#/technik/signale?{query}"
+    assert result["writes"][:2] == ["#/technik/signale?c=A", "#/technik/signale?c=B"]
+    assert f"#/technik/signale?{query}" in result["writes"]
     assert result["technique"] == f"#/technik/volumen?{query}"
     assert result["sentimentTab"] == f"#/sentiment/optionen?{query}"
 
@@ -121,6 +121,52 @@ def test_fresh_signals_route_restores_company_and_currency(demo):
         "selected": ["B", "USD"],
         "requests": ["/api/analysis/B?tab=technik&sub=signale&currency=USD&total=true&months=12&compare="],
         "writes": [],
+    }
+
+
+def test_default_company_is_kept_in_the_address_and_tab_links(demo):
+    """The selected company survives a catalogue change after visiting the default route."""
+    result = _browser(
+        demo,
+        """
+        await show("#/technik");
+        const address = writes.at(-1);
+        const sentiment = tab("Sentiment");
+        catalog.companies.reverse();
+        await show(sentiment);
+        console.log(JSON.stringify({ address, sentiment, company: selected("Unternehmen") }));
+        """,
+    )
+
+    assert result == {"address": "#/technik/signale?c=A", "sentiment": "#/sentiment?c=A", "company": "A"}
+
+
+def test_late_catalogue_does_not_update_the_route_that_replaced_it(demo):
+    """Resolving the default company cannot rewrite a newer route or start a stale signal request."""
+    result = _browser(
+        demo,
+        """
+        const fetch = globalThis.fetch;
+        let releaseCatalogue;
+        globalThis.fetch = async (path) => {
+          if (path === "/api/companies") {
+            await new Promise((resolve) => { releaseCatalogue = resolve; });
+          }
+          return fetch(path);
+        };
+        await show("#/technik");
+        await show("#/handbuch/trend");
+        releaseCatalogue();
+        await tick();
+        await show("#/handbuch/trend");
+        console.log(JSON.stringify({ writes, requests, technique: tab("Technik") }));
+        """,
+    )
+
+    assert result == {
+        "writes": [],
+        "requests": ["/api/analysis/navigation", "/api/companies"],
+        "technique": "#/technik",
     }
 
 

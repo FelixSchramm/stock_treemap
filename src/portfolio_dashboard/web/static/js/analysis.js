@@ -113,7 +113,7 @@ function analysisControls(catalog, choice, change) {
   );
 }
 
-/** Build an analysis tab from the catalogue and navigation endpoints. */
+/** Build an analysis tab. updateRoute returns false once the view has been replaced. */
 export function analysisView(tab, sub, choice, updateRoute) {
   const view = el("div", { class: "analysis depot" }, note("Analyse wird geladen …"));
 
@@ -152,7 +152,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
 
     /** Write the new choices to the URL and update links and signal content. */
     function change() {
-      updateRoute(area.key);
+      if (!updateRoute(area.key, choice)) return;
       linkAreas();
       if (area.special === "signals") showSignals();
     }
@@ -162,8 +162,9 @@ export function analysisView(tab, sub, choice, updateRoute) {
       view.replaceChildren(nav, note(catalog.message));
       return;
     }
-    choice.company ||= catalog.companies[0].key;
-    choice.compare = choice.compare.filter((key) => key !== choice.company);
+    const company = choice.company || catalog.companies[0].key;
+    choice = { ...choice, company, compare: choice.compare.filter((key) => key !== company) };
+    if (!updateRoute(area.key, choice)) return;
     linkAreas();
     view.replaceChildren(analysisControls(catalog, choice, change), nav, content);
     if (area.special === "signals") showSignals();

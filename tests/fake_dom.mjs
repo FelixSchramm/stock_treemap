@@ -45,6 +45,10 @@ class Element {
     this.append(...nodes);
   }
 
+  contains(node) {
+    return this === node || this.children.some((child) => child === node || child.contains?.(node));
+  }
+
   toJSON() {
     return { tag: this.tag, attributes: this.attributes, children: this.children };
   }

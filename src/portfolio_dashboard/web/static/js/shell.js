@@ -51,10 +51,19 @@ export function showRoute(hash, tabbar, view) {
     analysisAreas.set(tab.id, sub);
     const choice = readAnalysisChoice(query);
     analysisChoice = choice;
-    content = analysisView(tab.id, sub, choice, (area) => {
+    let currentHash = hash;
+    content = analysisView(tab.id, sub, choice, (area, updatedChoice) => {
+      // The catalogue can finish loading after the user has left this view.
+      if (!view.contains(content)) return false;
+      analysisChoice = updatedChoice;
       analysisAreas.set(tab.id, area);
-      history.replaceState(null, "", analysisHash(tab.id, area, choice));
+      const nextHash = analysisHash(tab.id, area, updatedChoice);
+      if (nextHash !== currentHash) {
+        history.replaceState(null, "", nextHash);
+        currentHash = nextHash;
+      }
       updateAnalysisLinks(tabbar);
+      return true;
     });
   } else {
     content = VIEWS[tab.id]?.(sub) ?? el("p", { class: "placeholder" }, "Diese Ansicht folgt in einem späteren Schritt.");
