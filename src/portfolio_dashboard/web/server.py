@@ -2,8 +2,8 @@
 
 Data comes solely through ``snapshot_source`` (manifest, content-hashed objects,
 ``backend.codec``-decoded bundles); the server never opens the master database,
-calls Yahoo or reads the Sheet. The only thing it writes are refresh requests in
-``DEPOT_INPUTS_DIR``, for clients of the Tailnet. Static files from ``web/static/`` are served with
+calls Yahoo or reads the Sheet. The only things it writes are refresh requests and DCF
+assumptions in ``DEPOT_INPUTS_DIR``, for clients of the Tailnet. Static files from ``web/static/`` are served with
 ETag revalidation, ``Cache-Control: no-cache`` and gzip; ``/static/tokens.css``
 and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules.
 See ADR 0015.
@@ -31,7 +31,10 @@ from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
 from portfolio_dashboard.exploration.selection import stored_companies
 from portfolio_dashboard.refresh import _format_timestamp
 from portfolio_dashboard.request_client import (
+    CONFLICT_TEXT,
     DEMO_DISABLED_NOTE,
+    DEMO_SAVE_DISABLED_NOTE,
+    PARTIAL_SAVE_ERROR_TEXT,
     VALID_KINDS,
     LocalRequestClient,
     PendingRequest,
@@ -43,6 +46,7 @@ from portfolio_dashboard.snapshot_source import (
     SnapshotError,
     SnapshotSource,
 )
+from portfolio_dashboard.valuation_detail import NOT_SAVED_TEXT
 from portfolio_dashboard.valuation_overview import (
     MISSING_DETAIL_MESSAGE,
     MISSING_OVERVIEW_MESSAGE,
@@ -55,7 +59,9 @@ from portfolio_dashboard.valuation_overview import (
     SORT_DESC,
     SORT_FIELDS,
     SORT_ORDER_OPTIONS,
+    OverviewRow,
 )
+from portfolio_dashboard.valuation_snapshot import ValuationDetail
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
 from portfolio_dashboard.web.views.analysis import (
     AREAS,
@@ -78,6 +84,13 @@ from portfolio_dashboard.web.views.markets import index_view, markets_view
 from portfolio_dashboard.web.views.start import start_view
 from portfolio_dashboard.web.views.valuation import valuation_view
 from portfolio_dashboard.web.views.valuation_detail import detail_view
+from portfolio_dashboard.web.views.valuation_editor import (
+    Draft,
+    DraftConflict,
+    document_to_save,
+    editor_view,
+    preview_view,
+)
 from portfolio_dashboard.web.views.watchlist import PERIODS as COURSE_PERIODS
 from portfolio_dashboard.web.views.watchlist import watchlist_view
 
@@ -103,6 +116,7 @@ WRITERS = (ip_network("100.64.0.0/10"), ip_network("127.0.0.1/32"))  # Tailnet a
 PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip")
 FORBIDDEN_MESSAGE = "Aufträge sind nur direkt aus dem Tailnet möglich."
 NO_INPUTS_MESSAGE = "Aktualisieren ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt."
+NO_SAVE_INPUTS_MESSAGE = "Speichern ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt."
 
 
 def _may_write(request: Request) -> bool:
@@ -279,6 +293,10 @@ def create_app(
     requests_blocked = (
         DEMO_DISABLED_NOTE if source.name == "demo" else NO_INPUTS_MESSAGE if requests is None else None
     )
+    save_blocked = (
+        DEMO_SAVE_DISABLED_NOTE if source.name == "demo"
+        else NO_SAVE_INPUTS_MESSAGE if requests is None else None
+    )
 
     def request_view(request_id: str) -> dict[str, object]:
         """Describe one request for the browser, which counts the 30 minutes until it gives up itself."""
@@ -402,28 +420,73 @@ def create_app(
             scope=scope, query=q, show=show, sort_by=sort, descending=order == SORT_DESC,
         )
 
-    # ``:path``, because a verified instrument id may contain a slash.
-    @app.get("/api/valuation/{identity:path}")
-    def valuation_detail(identity: str) -> dict[str, object]:
-        """Return the stored DCF detail of one stock of the overview."""
+    def stored_stock(identity: str) -> tuple[OverviewRow, ValuationDetail] | str:
+        """Return overview row and detail of one stock, or why the snapshot has none; unknown is 404."""
         with coordinator_lock:
             # Pinned, so row and detail describe one snapshot version.
             banner = coordinator.status(pin=True)
             if not banner.available:
-                return unavailable(banner.message)
+                return banner.message
             try:
                 overview = coordinator.valuation_overview()
                 if overview is None:
-                    return unavailable(MISSING_OVERVIEW_MESSAGE)
+                    return MISSING_OVERVIEW_MESSAGE
                 row = next((row for row in overview.rows if row.detail_key == identity), None)
                 if row is None:
                     raise HTTPException(status_code=404, detail=UNKNOWN_STOCK_MESSAGE)
                 detail = coordinator.valuation_detail(identity)
             except SnapshotError as exc:
-                return unavailable(str(exc))
-        if detail is None:
-            return unavailable(MISSING_DETAIL_MESSAGE)
-        return detail_view(row, detail, demo=source.name == "demo")
+                return str(exc)
+        return MISSING_DETAIL_MESSAGE if detail is None else (row, detail)
+
+    # ``:path``, because a verified instrument id may contain a slash.
+    @app.get("/api/valuation/{identity:path}")
+    def valuation_detail(identity: str) -> dict[str, object]:
+        """Return the stored DCF detail of one stock of the overview, with its assumptions editor."""
+        stock = stored_stock(identity)
+        if isinstance(stock, str):
+            return unavailable(stock)
+        row, detail = stock
+        return {
+            **detail_view(row, detail, demo=source.name == "demo"),
+            "editor": editor_view(detail, now=clock(), save_blocked=save_blocked),
+        }
+
+    @app.post("/api/dcf/preview")
+    def dcf_preview(
+        identity: Annotated[str, Body()], draft: Annotated[Draft, Body()],
+    ) -> dict[str, object]:
+        """Calculate an unsaved draft of one scenario; nothing is written."""
+        stock = stored_stock(identity)
+        if isinstance(stock, str):
+            return unavailable(stock)
+        try:
+            return {"available": True, **preview_view(stock[1], draft, clock())}
+        except DraftConflict:
+            raise HTTPException(status_code=409, detail=CONFLICT_TEXT) from None
+
+    @app.post("/api/assumptions/{identity:path}", response_model=None)
+    def save_assumptions(identity: str, draft: Annotated[Draft, Body()]) -> dict[str, object] | Response:
+        """Write the assumptions for ``poll`` (#211) and file their ``valuation`` request."""
+        if save_blocked is not None:
+            raise HTTPException(status_code=503, detail=save_blocked)
+        stock = stored_stock(identity)
+        if isinstance(stock, str):
+            raise HTTPException(status_code=503, detail=stock)
+        try:
+            document, errors = document_to_save(stock[1], draft, clock())
+            if document is None:
+                return JSONResponse({"detail": NOT_SAVED_TEXT, "errors": errors}, status_code=422)
+            return request_view(requests.submit_assumptions(document, base_revision=draft.base_revision).id)
+        except DraftConflict:
+            raise HTTPException(status_code=409, detail=CONFLICT_TEXT) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"Nicht gespeichert: {exc}") from None
+        except RequestError as exc:
+            message = str(exc)
+            if message != PARTIAL_SAVE_ERROR_TEXT:
+                message = f"Nicht gespeichert: {message}"
+            raise HTTPException(status_code=503, detail=message) from None
 
     @app.get("/api/companies")
     def companies() -> dict[str, object]:
@@ -526,8 +589,8 @@ def create_app(
             view = request_view(request_id)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
-        if view["reload"]:
-            # The browser reloads its view now, but the manifest stays cached for a minute.
+        if view["reload"] or view["status"] == "conflict":
+            # The browser reloads its view now or offers to, but the manifest stays cached for a minute.
             with coordinator_lock:
                 coordinator.status(refresh=True, pin=True)
         return view

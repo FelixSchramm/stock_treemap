@@ -12,6 +12,8 @@ import { dataStatus, filterSelect, kpiTile, note, searchField } from "./view.js"
 
 // Lives as long as the page, like the choices of the Watchlist.
 const choice = { scope: null, search: "", show: null, sort: null, order: null };
+// Loads the newest list again: a save may end after the user has left the view and come back.
+let reloadList;
 
 /** Build the 2x2 matrix, two fields side by side on a wide screen, and the titles outside it. */
 function matrixArea({ title, hints, caption, empty_note: emptyNote, cells, cell_empty_note: cellEmptyNote, summary, unassigned }) {
@@ -49,7 +51,7 @@ function valuationContent(data) {
     el("h2", null, data.table_title),
     note(data.table_caption),
     data.rows.length
-      ? positionTable(data.rows, (row) => openDetail(row, data.measures.hints), data.table_title)
+      ? positionTable(data.rows, (row) => openDetail(row, data.measures.hints, () => reloadList()), data.table_title)
       : note(data.no_rows_note),
     dataStatus(data.excluded),
     dataStatus(data.data_status),
@@ -107,6 +109,7 @@ export function valuationView() {
     content.removeAttribute("aria-busy");
   }
 
+  reloadList = load;
   load();
   return el("div", { class: "depot" }, head, filters, content);
 }

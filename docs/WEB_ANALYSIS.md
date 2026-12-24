@@ -36,7 +36,8 @@ Statt der Streamlit-Auswahl „Darstellung“ öffnet ein Tipp auf eine Tabellen
 das Detail-Blatt mit der gespeicherten [Bewertung](VALUATION_DETAIL.md#web-app-237)
 und allen Angaben der Zeile als Text. Die Kennzahl „Mit Modellwert“ ist in
 der Zeile darunter erklärt. Matrixfelder stehen ab 1024 px zu zweit nebeneinander.
-Das Bearbeiten der Annahmen folgt mit #239.
+Dort lassen sich auch die
+[Annahmen bearbeiten und speichern](VALUATION_DETAIL.md#editor-in-der-web-app-239).
 
 ## Meldungen
 

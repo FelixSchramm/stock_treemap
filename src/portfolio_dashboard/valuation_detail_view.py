@@ -13,7 +13,7 @@ another revision is loaded.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -30,6 +30,7 @@ from portfolio_dashboard.valuation_overview import OverviewRow
 from portfolio_dashboard.valuation_snapshot import (
     ScenarioDetail,
     ValuationDetail,
+    editable_document,
     source_check_lines,
 )
 
@@ -126,16 +127,15 @@ def _mark_attempted(scenario: Scenario) -> None:
 def _seed_scenario(scenario: Scenario, doc: ScenarioDocument, now: datetime) -> vd.ScenarioForm:
     """Seed missing widgets and return the form as published for this scenario."""
     today = now.astimezone(timezone.utc).date()
-    base = vd.form_from_saved(doc.scenario(scenario), doc, today)
-    values = {field_id: base.text(field_id) for field_id in vd.FIELD_IDS}
-    for field_id, value in values.items():
+    base = vd.seed_form(doc.scenario(scenario), doc, today)
+    for field_id, value in base.values.items():
         st.session_state.setdefault(_key(scenario, field_id), value)
     st.session_state.setdefault(_key(scenario, "first_year_end"), base.first_year_end)
     st.session_state.setdefault(_key(scenario, "confirmed"), base.confirmed)
     st.session_state.setdefault(
         _key(scenario, "investment_phase"), base.investment_phase
     )
-    return replace(base, values=values)
+    return base
 
 
 def _form(scenario: Scenario) -> vd.ScenarioForm:
@@ -219,41 +219,11 @@ def _draw_history(currency: str, history: vd.TableData | None, bridge: vd.TableD
 
 
 def _render_field_help(currency: str) -> None:
-    with st.expander("Felder und Einheiten erklärt", expanded=False):
-        st.caption(
-            f"Beträge in Mio. {currency} (Dezimalkomma oder -punkt, ohne Tausendertrennzeichen), "
-            "Raten in Prozent. Die Hilfe steht auch als Tooltip am Feld, hier ohne Hover."
+    with st.expander(vd.FIELD_HELP_LABEL, expanded=False):
+        st.caption(vd.field_help_caption(currency))
+        st.markdown(
+            "\n\n".join(markdown_text_keep_bold(x) for x in vd.field_help_lines(currency))
         )
-        lines = []
-        for name in vd.YEAR_FIELD_LABELS:
-            unit = "%" if name == "tax" else f"Mio. {currency}"
-            lines.append(
-                f"**{vd.YEAR_FIELD_LABELS[name]}** je Prognosejahr ({unit}): {vd.YEAR_FIELD_HELP[name]}"
-            )
-        for field_id in (
-            "wacc",
-            "growth",
-            "roic",
-            "margin",
-            "t.da",
-            "t.capex",
-            "t.dnwc",
-            "rationale",
-            "t.rationale",
-            "phase_reason",
-        ):
-            unit = vd.field_unit(field_id, currency)
-            lines.append(
-                f"**{vd.SCALAR_LABELS[field_id]}**"
-                + (f" ({unit})" if unit else "")
-                + f": {vd.SCALAR_HELP[field_id]}"
-            )
-        lines.append(
-            "**FCFF** je Jahr = EBIT × (1 − Steuersatz) + D&A − Capex − ΔNWC. Der Restwert entsteht aus dem "
-            "nachhaltigen Folgejahr (Jahr 6): NOPAT = NOPAT Jahr 5 × (1 + g) (wird abgeleitet), "
-            "Netto-Reinvestition = NOPAT × g ÷ ROIC."
-        )
-        st.markdown("\n\n".join(markdown_text_keep_bold(x) for x in lines))
 
 
 def markdown_text_keep_bold(text: str) -> str:
@@ -318,13 +288,7 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
     """The scenario editor; returns (scenario, built assumptions or None, show_saved)."""
     st.subheader("Zukunftsannahmen")
     currency = doc.originals.currency
-    st.caption(
-        "Ab hier stehen Ihre eigenen Annahmen, getrennt von den Geschäftszahlen oben. Es gibt keine "
-        "Vorgabewerte: Ohne vollständige, gültige und bestätigte Annahmen entsteht kein Wert. "
-        "Annahmen gelten für genau diese Datenbasis; nach einer geänderten Datenbasis oder einem "
-        "neuen Bericht müssen sie hier geprüft und erneut gespeichert werden. "
-        + LEAVE_TEXT
-    )
+    st.caption(f"{vd.EDITOR_INTRO} {LEAVE_TEXT}")
     _render_field_help(currency)
     scenario = _pick_scenario()
     chosen = vd.SCENARIO_LABELS[scenario]
@@ -332,11 +296,7 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
     if saved is None:
         st.info(f"Für „{chosen}“ sind noch keine Annahmen gespeichert.")
     elif saved.assumptions.inputs != doc.inputs:
-        st.warning(
-            "Die gespeicherten Annahmen gehören zu einer früheren Datenbasis und liefern keinen Wert, "
-            "bis sie hier geprüft und erneut gespeichert werden. Die Felder zeigen die früheren Zahlen "
-            "als Ausgangspunkt; die Bestätigung muss neu gegeben werden."
-        )
+        st.warning(vd.STALE_BASIS_TEXT)
     seed = _seed_scenario(scenario, doc, ctx.now)
     attempted = bool(st.session_state.get(_attempted_key(scenario)))
     form = _form(scenario)
@@ -349,37 +309,24 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
         built = vd.Built(saved.assumptions if saved is not None else None)
     errors = built.errors
 
-    st.markdown("**Prognosezeitraum**")
+    st.markdown(f"**{vd.PERIOD_TITLE}**")
     st.date_input(
-        "Das erste Prognosejahr endet am",
+        vd.FIRST_YEAR_LABEL,
         key=_key(scenario, "first_year_end"),
         format="DD.MM.YYYY",
-        min_value=datetime(2000, 1, 1).date(),
-        max_value=datetime(2100, 12, 31).date(),
-        help="Vier weitere Jahre folgen jeweils zwölf Monate später. Das erste Jahr muss nach dem Bewertungsstichtag beginnen.",
+        min_value=vd.FIRST_YEAR_MIN,
+        max_value=vd.FIRST_YEAR_MAX,
+        help=vd.FIRST_YEAR_HELP,
     )
     if vd.FIRST_YEAR_ERROR_KEY in errors:
         st.markdown(
             f":red[**Fehler:** {markdown_text(errors[vd.FIRST_YEAR_ERROR_KEY])}]"
         )
-    last = max((p.end for p in vd.annual_periods(doc.originals)), default=None)
-    st.caption(
-        f"Bewertungsstichtag (t = 0): {vd.format_date(ctx.now)}"
-        + (
-            f" · letzter berichteter Jahresabschluss: {vd.format_date(last)}"
-            if last
-            else ""
-        )
-        + ". Die Cashflows fallen jeweils am Jahresende an."
-    )
+    st.caption(vd.first_year_caption(ctx.now, doc.originals))
     for n in range(1, vd.YEARS + 1):
         with st.container(border=True):
-            end = vd.add_years(
-                st.session_state[_key(scenario, "first_year_end")], n - 1
-            )
-            st.markdown(
-                f"**Prognosejahr {n}** (Geschäftsjahr bis {vd.format_date(end)})"
-            )
+            title = vd.year_title(st.session_state[_key(scenario, "first_year_end")], n)
+            st.markdown(f"**{title}**")
             _pairs(
                 scenario,
                 [f"y{n}.{name}" for name in vd.YEAR_FIELD_LABELS],
@@ -388,36 +335,26 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
                 attempted,
             )
     with st.container(border=True):
-        st.markdown("**Zinssätze und Wachstum**")
+        st.markdown(f"**{vd.RATES_TITLE}**")
         _pairs(
             scenario, ["wacc", "growth", "roic", "margin"], currency, errors, attempted
         )
     with st.container(border=True):
-        st.markdown("**Nachhaltiges Folgejahr (Jahr 6) für den Restwert**")
+        st.markdown(f"**{vd.TERMINAL_TITLE}**")
         help_ = built.terminal
         if help_ is not None:
-            st.caption(
-                f"Abgeleitet: NOPAT Jahr 5 = {vd.format_money(help_.nopat_5)} Mio. {currency}; "
-                f"NOPAT Folgejahr = NOPAT Jahr 5 × (1 + g) = {vd.format_money(help_.nopat_6)} Mio. {currency}; "
-                f"nötige Netto-Reinvestition = NOPAT × g ÷ ROIC = {vd.format_money(help_.net_reinvestment, 4)} "
-                f"Mio. {currency}, also Capex + ΔNWC − D&A."
-            )
+            st.caption(vd.terminal_note(help_, currency))
         elif validate_draft or saved is None:
-            st.caption(
-                "Sobald EBIT und Steuersatz von Jahr 5 sowie g und ROIC gültig eingetragen sind, "
-                "erscheinen hier NOPAT des Folgejahres und die nötige Netto-Reinvestition."
-            )
+            st.caption(vd.TERMINAL_WAITING_TEXT)
         _pairs(scenario, ["t.da", "t.capex", "t.dnwc"], currency, errors, attempted)
         if (
             help_ is not None
             and help_.required_capex is not None
             and help_.required_capex >= 0
         ):
-            st.caption(
-                f"Mit den eingetragenen D&A und ΔNWC passt Capex = {vd.format_money(help_.required_capex, 4)} Mio. {currency}."
-            )
+            st.caption(vd.capex_note(help_.required_capex, currency))
             st.button(
-                "Capex des Folgejahres entsprechend eintragen",
+                vd.COPY_CAPEX_LABEL,
                 key=COPY_CAPEX_KEY,
                 on_click=_copy_capex,
                 args=(scenario,),
@@ -425,55 +362,29 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
     _field(scenario, "rationale", currency, errors, attempted)
     _field(scenario, "t.rationale", currency, errors, attempted)
     if st.checkbox(
-        "Investitionsphase",
+        vd.PHASE_LABEL,
         key=_key(scenario, "investment_phase"),
-        help=(
-            "Für Unternehmen, die heute stark investieren (positives EBIT in jedem Historienjahr, "
-            "aber negativer historischer FCFF): Der negative Cashflow sperrt die Rechnung dann nicht, "
-            "sondern erscheint als Modellgrenze. EBIT ≤ 0 und ein nicht positiver nachhaltiger FCFF "
-            "des Folgejahres bleiben gesperrt. Ein Grund ist Pflicht."
-        ),
+        help=vd.PHASE_HELP,
     ):
         _field(scenario, "phase_reason", currency, errors, attempted)
-    st.checkbox(
-        "Ich bestätige diese Annahmen als meine eigenen und habe sie geprüft "
-        "(ohne Bestätigung liefert das gespeicherte Szenario keinen Wert)",
-        key=_key(scenario, "confirmed"),
-    )
+    st.checkbox(vd.CONFIRM_LABEL, key=_key(scenario, "confirmed"))
     if vd.FORM_ERROR_KEY in errors:
         st.markdown(f":red[**Fehler:** {markdown_text(errors[vd.FORM_ERROR_KEY])}]")
 
-    # Status of the draft against the stored scenario.
-    unsaved = validate_draft and built.assumptions is not None and (
-        saved is None
-        or vd.content_key(saved.assumptions) != vd.content_key(built.assumptions)
-    )
+    unsaved = vd.is_unsaved(saved, built.assumptions)
+    status = vd.draft_status(doc, saved, built)
     if built.assumptions is None:
-        open_fields = [vd.field_label(f) for f in errors if f in vd.FIELD_IDS]
-        st.warning(
-            "Die Vorschau erscheint, sobald alle Pflichtangaben gültig sind"
-            + (
-                f" ({len(open_fields)} Felder offen oder fehlerhaft)."
-                if open_fields
-                else "."
-            )
-        )
+        st.warning(status)
     elif unsaved:
-        st.info(
-            "Nicht gespeicherte Änderungen: Die Vorschau unten ist noch nicht gespeichert."
-        )
+        st.info(status)
     else:
-        st.caption(
-            f"Gespeichert: Revision {doc.revision}, Annahmenversion {saved.assumptions.version}."
-        )
+        st.caption(status)
     if built.assumptions is not None and unsaved:
         gaps = vd.blocking_texts(
             built.assumptions.issues_for(doc.effective_report_set())
         )
         if gaps:
-            st.caption(
-                "Beim Speichern in diesem Stand liefert das Szenario in der Übersicht keinen Wert, weil:"
-            )
+            st.caption(vd.GAPS_TEXT)
             _lines(gaps)
     if ctx.demo:
         st.button(
@@ -496,10 +407,7 @@ def _render_editor(ctx: DetailContext, doc: ScenarioDocument, editable: bool):
         args=(scenario,),
     ):
         if built.assumptions is None:
-            st.error(
-                "Nicht gespeichert: Bitte die markierten Felder korrigieren. "
-                "Es wurden keine Teilwerte gespeichert."
-            )
+            st.error(vd.NOT_SAVED_TEXT)
         else:
             ctx.on_submit_assumptions(
                 vd.save_scenario(doc, built.assumptions, ctx.now),
@@ -514,16 +422,6 @@ def _result_metrics(label: str, value: str, target: str, terminal_share: str) ->
     columns[0].metric(f"Wert je Aktie ({label})", value)
     columns[1].metric("Zielpreis", target)
     columns[2].metric("Terminalwertanteil", terminal_share)
-
-
-def _calculation_basis(draft) -> str:
-    """Label of the unsaved preview calculation path."""
-    if draft.confirmed_at is None:
-        return (
-            "Vorschau (nicht gespeichert, rechnerisch als bestätigt behandelt; "
-            "gespeichert kein Wert in der Übersicht)"
-        )
-    return "Vorschau (nicht gespeichert, rechnerisch als bestätigt behandelt)"
 
 
 def _render_calculation(
@@ -542,28 +440,19 @@ def _render_calculation(
             "Der Rechenweg erscheint, sobald ein Szenario vollständig und gültig eingetragen ist."
         )
         return
-    basis = _calculation_basis(draft)
     calc = vd.preview_calculation(doc, draft)
-    st.caption(
-        f"Szenario „{vd.SCENARIO_LABELS[scenario]}“ – {basis}. Alle Beträge in Mio. {currency}, "
-        "ungerundet gerechnet und nur für die Anzeige gerundet. Diskontfaktor je Prognosejahr n = "
-        "1 ÷ (1 + WACC)^n mit vollen Jahren, unabhängig vom gewählten Datum des Jahresendes "
-        "(Modellvertrag, ADR 0010); das laufende Geschäftsjahr entfällt im Modell."
-    )
+    st.caption(vd.preview_caption(scenario, draft, currency))
     result = calc.result
     blocking = vd.blocking_texts(result.issues)
     if blocking:
-        st.warning("In diesem Stand ergibt sich kein Wert je Aktie, weil:")
+        st.warning(vd.BLOCKED_TEXT)
         _lines(blocking)
     _result_metrics(
         vd.SCENARIO_LABELS[scenario], vd.format_per_share(result.value_per_share, currency),
         vd.format_per_share(result.target_price, currency), vd.format_percent(result.terminal_value_share),
     )
     if LIMIT_INVESTMENT_PHASE in calc.limitations:
-        st.info(
-            "Investitionsphase: negativer historischer Cashflow zugelassen. Grund: "
-            + markdown_text(draft.investment_phase_reason)
-        )
+        st.info(vd.PHASE_NOTE + markdown_text(draft.investment_phase_reason))
     _draw_calculation_path(vd.calculation_path(draft, result, calc.limitations))
     st.session_state["valuation.limitations"] = calc.limitations
     _render_sensitivity(doc, draft)
@@ -673,10 +562,8 @@ def _render_snapshot_detail(ctx: DetailContext, detail: ValuationDetail) -> None
         with st.expander("Offene Punkte und Hinweise zur Datenbasis"):
             _lines(detail.data_notes)
     _draw_history(report.currency, detail.history, detail.bridge, detail.sources)
-    doc = detail.document
-    compatible = doc is not None and doc.originals.input_version == report.input_version
-    if compatible or detail.revision is None:
-        doc = doc if compatible else vd.new_document(report, ctx.now)
+    doc = editable_document(detail, ctx.now)
+    if doc is not None:
         _seed(doc)
         if doc.manual_values:
             st.subheader("Manuelle Ergänzungen und Normalisierungen")
@@ -685,7 +572,7 @@ def _render_snapshot_detail(ctx: DetailContext, detail: ValuationDetail) -> None
             ctx, doc, editable=ctx.on_submit_assumptions is not None
         )
     else:
-        st.info("Der Editor benötigt einen aktuellen Szenariostand im Snapshot.")
+        st.info(vd.NO_CURRENT_STATE_TEXT)
         scenario, draft, unsaved = _pick_scenario(), None, False
     saved = next((item for item in detail.scenarios if item.saved.assumptions.scenario is scenario), None)
     if unsaved:

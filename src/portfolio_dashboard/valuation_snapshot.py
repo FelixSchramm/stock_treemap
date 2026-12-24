@@ -1,6 +1,7 @@
 """Typed valuation results shared by the snapshot reader and writer, and the texts both apps derive."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from portfolio_dashboard import valuation_detail as vd
@@ -76,6 +77,22 @@ class ValuationDetail:
     data_notes: tuple[str, ...]
     scenarios: tuple[ScenarioDetail, ...]
     document: ScenarioDocument | None = None
+
+
+def editable_document(detail: ValuationDetail, now: datetime) -> ScenarioDocument | None:
+    """Return the scenario state an editor may change.
+
+    :param detail: Stored detail of the security.
+    :param now: Reference time of a first, still unsaved state.
+    :return: Stored state of the selected report, a new state if none was ever stored, else ``None``.
+    """
+    report = detail.fundamentals.report_set
+    if report is None:
+        return None
+    document = detail.document
+    if document is not None and document.originals.input_version == report.input_version:
+        return document
+    return vd.new_document(report, now) if detail.revision is None else None
 
 
 def source_check_lines(entry: FundamentalsEntry | None) -> tuple[tuple[str, ...], tuple[str, ...]]:
