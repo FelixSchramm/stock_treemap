@@ -156,3 +156,143 @@ journalctl --user -u depot-web.service -f
 | Ein Auftrag bleibt auf „wartet“ | `PORTFOLIO_SNAPSHOT_DIR` und `DEPOT_SNAPSHOT_DIR` müssen gleich sein, `depot-poll.timer` muss laufen (`systemctl --user list-timers 'depot-*'`). |
 | „Aufträge sind nur direkt aus dem Tailnet möglich.“ | Der Zugriff läuft über einen Proxy oder eine Adresse außerhalb des Tailnets; die [Tailnet-URL](#tailnet-url) direkt aufrufen. |
 | Protokoll: `oom-kill` | Siehe [Speichergrenze](#speichergrenze). |
+
+## Screenshots
+
+```sh
+uv run --locked python scripts/web_screenshots.py <Zielverzeichnis>
+```
+
+Das Skript startet die App mit `--demo` auf einem freien Port von `127.0.0.1` und nimmt mit
+`chromium --headless --screenshot` jede Route bei 390 und 1280 px in Dunkel und Hell auf, als
+`<Route>-<Breite>-<Thema>.png` (84 Bilder, auf dem Pi gut zwei Minuten). `--route depot` (mehrfach
+möglich) beschränkt auf einzelne Routen, `--height` ändert die Bildhöhe (Vorgabe 3000 px, längere
+Ansichten sind unten abgeschnitten). Es braucht ein `chromium` im `PATH`, sonst endet es mit
+`chromium not found on PATH`. Detail-Blätter und der DCF-Editor öffnen erst nach einem Tipp und
+sind auf keinem Bild.
+
+## Parität mit Streamlit
+
+Stand 24.12.2026. Geprüft mit dem Demo-Snapshot: die [Screenshots](#screenshots) (jede Route in
+mindestens einer Breite und einem Thema angesehen) und ein Vergleich mit dem Code der
+Streamlit-Ansichten. Tippen, Blätter, DCF-Editor und ein Aktualisierungslauf sind nur durch die
+Tests belegt. **Nicht geprüft:** Streamlit und Web-App nebeneinander mit echten Daten, iPhone und
+Home-Screen-App; das bleibt dem Besitzer.
+
+`[x]` heißt in der Web-App vorhanden (mit genannter Abweichung), `[ ]` heißt, es fehlt.
+
+### Start
+
+Streamlit hat dafür keine eigene Ansicht: Kurven und Termine stehen dort unter „Märkte“.
+Einzelheiten: [Start-Ansicht](START_VIEW.md#abweichungen-von-streamlit).
+
+- [x] Kurven für DAX, S&P 500, EUR/USD, Gold, Öl (Brent) und Bitcoin: sechs Kacheln. Abweichung:
+  eigener Zeitraum je Kachel (Vorgabe „Jahr“), DAX und S&P 500 als Linie statt Fläche, keine
+  Werte beim Zeigen.
+- [x] Nächste Termine USA und Europa: unter den Kacheln statt darüber.
+- Offen in [#315](https://github.com/FelixSchramm/stock_treemap/issues/315): Bei Live-Kursen passen
+  die Veränderungen für Woche, Monat und Jahr nicht zu Kurs und Kurve.
+
+### Depot
+
+- [x] Datenstand: in der Statusleiste.
+- [x] Zeitraum Heute bis Seit Kauf. Abweichung: nicht mit der Watchlist gemeinsam.
+- [x] Kennzahlen (Depotwert, Positionen, Gewinner, Verlierer; bei „Seit Kauf“ G/V, Rendite und
+  Einstand).
+- [x] Schalter „Positionen ohne Kursentwicklung ausblenden“, Filter Instrumenttyp und Kategorie.
+- [ ] Zeile „x von y auswertbaren Positionen über dem SMA200“.
+- [x] Treemap mit Farblegende. Abweichung: ohne den Hinweis zur Barrierefreiheit.
+- [x] Positionsübersicht. Abweichung: `Sortierung`, `Reihenfolge` und Suche statt Sortieren am
+  Spaltenkopf.
+- [x] Positionsdetails ohne Hover: Tipp auf Kachel oder Zeile öffnet das Detail-Blatt.
+- [x] Datenstatus & Hinweise.
+- [x] Handbuchhinweise. Abweichung: nur im Detail-Blatt, nicht an den Überschriften.
+
+### Watchlist
+
+Einzelheiten: [Watchlist](WATCHLIST_VIEW.md#web-app).
+
+- [x] Zeitraum (vier Kurszeiträume). Abweichung: eigene Wahl nur für die Watchlist.
+- [x] Kennzahlen, Suche, Filter, Sortierung.
+- [x] Heatmap. Abweichung: immer 480 px hoch, kein Kürzel auf der Kachel.
+- [x] Übersichtstabelle. Abweichung: kein Sortieren am Spaltenkopf.
+- [x] Details ohne Hover (Detail-Blatt) und Datenstatus & Hinweise.
+- [x] Handbuchhinweise. Abweichung: nur im Detail-Blatt.
+
+### Märkte
+
+Einzelheiten: [Märkte](MARKETS_VIEW.md#web-app).
+
+- [x] Börsenuhr, Termine mit „Zuletzt veröffentlicht“, Ansicht, Zeitraum, Marktbreite.
+- [x] Treemap. Abweichung: nicht nach Regionen verschachtelt, die Region steht auf der Kachel.
+- [x] „Index öffnen“: Kacheln und Namen sind verlinkt, die Auswahlliste entfällt.
+- [x] Kurven für DAX, S&P 500, Devisen und Rohstoffe: nur auf „Start“; hier stehen Tabellen.
+- [x] Indexdetail (Stand, Kennzahlen, Treemap, Tabelle). Abweichung: keine Indexauswahl, kein
+  Sortieren am Spaltenkopf, Kurve mit Achsen statt Fläche.
+
+### Technik
+
+Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sentiment.
+
+- [x] Unternehmen und bis zu drei Vergleichswerte, mit Suchfeld. Abweichung: Streamlit wählt
+  anfangs die Standardunternehmen als Vergleich, die Web-App keines.
+- [x] Währung, Renditebasis, Zeitraum als Auswahllisten; die Wahl steht in der Adresse.
+  Abweichung: auch bei „Signale“ und „Meldungen“ sichtbar, wo sie nichts ändern.
+- [ ] Erklärung, für welche Diagramme Währung, Renditebasis und Zeitraum gelten.
+- [ ] Überschrift mit Unternehmen und Handelswährung und die Kennzahlenzeile über den Themen
+  ([#330](https://github.com/FelixSchramm/stock_treemap/issues/330)).
+- [x] Signale, Trend & Marken, Momentum, Volatilität, Volumen, Rendite & Risiko mit denselben
+  Themen, Details, Tabellen, CSV und Quelle.
+- [x] Thema 8 „Rendite und Kursrisiko“: wie in Streamlit nutzt jede Zeile das eigene Kursfenster
+  ihres Unternehmens, nicht ein gemeinsames.
+- [x] Diagramme. Abweichung: Werte durch Antippen oder Pfeiltasten, kein Zoomen, Reihen nicht über
+  die Legende ausblendbar, eine Karte je Zeile statt zwei.
+- [ ] Glossar-Aufklapper und „Bedienung und Einordnung“ samt Link zur Originalanalyse.
+- Offen in [#317](https://github.com/FelixSchramm/stock_treemap/issues/317): Lehnt der Server eine
+  Abfrage ab, zeigt die App nur den HTTP-Status statt seines deutschen Grunds.
+
+### Fundamental
+
+- [x] Geschäft, Kapital & Bilanz, Bewertung, Meldungen (Tabelle mit „Dokument öffnen“).
+- [x] Innerer Wert, Übersicht: Kennzahlen, Filter, Matrix, Tabelle, ausgeschlossene Produktarten,
+  Datenstatus. Abweichung: keine Wahl „Darstellung“ (Zeilentipp öffnet das Blatt), Matrixeinträge
+  als Textzeilen ohne Farbtöne.
+- [x] Innerer Wert, Detail: Szenarien, Geschäftszahlen, Quellen, Sensitivität, Modellgrenzen
+  ([Detailansicht](VALUATION_DETAIL.md#web-app-237)).
+
+Für die Themenkarten gelten die Punkte unter [Technik](#technik).
+
+### Sentiment
+
+- [x] Analysten, Ergebnisse & Erwartungen, Eigentümer & Insider, Optionen. Wie in Streamlit ohne
+  eigenes Datum an Analysten- und Optionsdaten.
+- [x] Kategorienamen an der Achse. Abweichung: Überlappende entfallen, Ablesung und Tabelle nennen
+  sie.
+
+Für die Themenkarten gelten die Punkte unter [Technik](#technik).
+
+### Handbuch
+
+- [x] Alle Abschnitte, Inhaltsverzeichnis und Bilder.
+- [x] Sprung aus einem Hinweis und „Zurück“. Abweichung: „Zurück“ nur nach einem Hinweis.
+- [ ] Gesetzte Formeln: Die Web-App zeigt den LaTeX-Quelltext
+  ([#329](https://github.com/FelixSchramm/stock_treemap/issues/329)).
+
+### Aktualisieren
+
+Einzelheiten: [Aktualisieren](SNAPSHOT_SOURCE.md#aktualisieren-in-der-web-app-238).
+
+- [x] Knopf: in der Statusleiste jeder Ansicht. Er beauftragt wie Streamlit auf den Analyse-Tabs
+  einen Lauf für das Unternehmen, sonst (auch „Innerer Wert“) einen vollen Lauf.
+- [x] Status „wartet“, „läuft“, „fertig“, „fehlgeschlagen“; bei „fertig“ lädt die Ansicht neu.
+- [x] Im Demo-Modus gesperrt, mit Hinweis.
+- [ ] Hinweise, was ein Lauf umfasst („… dauert einige Minuten“) und dass Analysedaten nachts
+  aktualisiert werden.
+
+### DCF-Editor
+
+Einzelheiten: [Editor](VALUATION_DETAIL.md#editor-in-der-web-app-239).
+
+- [x] Felder je Szenario mit denselben Prüfungen, Fehlertexten und Hilfen.
+- [x] Vorschau, Speichern, Konflikthinweis; Entwürfe bleiben bis zum Neuladen oder neuen Stand.
+- [ ] Manuelle Ergänzungen bearbeiten: nur in Streamlit, die Web-App zeigt sie an.
