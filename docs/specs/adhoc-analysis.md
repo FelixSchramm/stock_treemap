@@ -25,3 +25,5 @@ Local request contract (#153), isolated runner (#155), demo UI (#156), SEC eligi
 - `validate_output` sets no upper bound for some drivers, such as `nwc_pct_revenue_change`. Code that formats or calculates with accepted drivers (#341) must handle huge values itself.
 - `exploration/data.py:sec_coverage_status` is the only gate for SEC filing events and needs `equity_form == "share"`. Company facts (`edgar_fundamentals`) are also fetched for an unknown form.
 - `bundle_from_store` takes the SEC coverage from the company registry, not from the stored bundle metadata, which can be older.
+- `analysis_bundle._completed_range` is the only source of the bundle's close, 52-week range and reverse-DCF spot. It needs an aware `retrieved_at` and an `exchange` from `watchlist_sheet.EXCHANGES`, otherwise the facts state `calendar_incomplete`.
+- `retrieved_at` must be the time of the price fetch, not of a later step: a later time would let an open bar count as a completed close.

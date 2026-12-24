@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 264
-current_pr: 353
+next_role: WORKER
+current_issue: 340
+current_pr: null
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -13,23 +13,23 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #261 merged with PR #352 (merge commit `bc10e8e`): SEC filing events only for US listings with a verified share; an unknown form shows „Aktienform ungeprüft“. 3987 passed, 1 skipped; ruff passed. No browser check.
+- #264 merged with PR #353 (merge commit `3d09771`): the bundle's price facts and the reverse-DCF spot use the last completed session. 4002 passed, 1 skipped; ruff passed. No browser check.
 
 ## In progress
 
-- #264: PR #353 (`issue-264-completed-session-price`) is open for review. Full suite 4001 passed, 1 skipped; ruff passed. No browser check.
+- Nothing.
 
 ## Next step
 
-- Review PR #353 for #264 as `REVIEWER`.
+- Implement #340 (Pi worker for temporary listings and public facts) as `WORKER`.
 
 ## Open questions / decisions taken
 
 - For the owner, before #342: how does the isolated `claude` process on the Pi sign in? It gets no credentials today, so a real run ends with `cli_failed`. Assumption of #155: credentials stay out until this is decided.
 - For #340: an ad-hoc ticker has no verified equity form, so since #261 its SEC filing events show „Aktienform ungeprüft“. The demo marks its invented company as a share. Do not infer the form.
-- #264, assumption in PR #353: early closes stay unmodelled, as in the other tabs, so on a shortened day the close counts only from the usual closing time.
+- For #340: the snapshot needs `retrieved_at` (time of the price fetch) and a supported `exchange`; without them the bundle has no close (`calendar_incomplete`).
 - #350 (follow-up, not in this run): `validate_output` is quadratic and raises on some malformed values. Until it is fixed, #341 needs the same guard as the runner.
-- Settled choices of #153, #155, #156 and #261 are in `docs/decisions.md`.
+- Settled choices of #153, #155, #156, #261 and #264 are in `docs/decisions.md`.
 
 ## Known pitfalls
 
