@@ -14,7 +14,8 @@ wird**. Python rechnet jede Zahl; das LLM bewertet, zitiert und schlägt Treiber
 
 Nicht Teil von #154: Auftragswarteschlange, Pi-Worker, CLI-Aufruf, Oberfläche und die
 Umrechnung der Treiber in DCF-Annahmen. Die Ablage für Aufträge und Ergebnisse beschreibt
-der folgende Abschnitt.
+der folgende Abschnitt, den CLI-Aufruf der Abschnitt
+[Modell-Einschätzung](#modell-einschätzung-155).
 
 ## Aufträge und Ergebnisse (#153)
 
@@ -74,7 +75,7 @@ Unter `DEPOT_INPUTS_DIR/adhoc/`, je Auftrag `<uuid4>.json`, Ordner nur für den 
 
 | Datei | Schreibt | Inhalt |
 | --- | --- | --- |
-| `requests/<id>.json` | Web-App | `{"id", "kind", "ticker", "requested_at", "session"}`: `requested_at` ISO 8601 mit Zeitzone, `session` SHA-256 des Sitzungsschlüssels (hex) |
+| `requests/<id>.json` | Web-App | `{"id", "kind", "ticker", "requested_at", "session"}`: `requested_at` ISO 8601 mit Zeitzone, `session` SHA-256 des Sitzungsschlüssels (hex); Art `assessment` zusätzlich `facts_id` und `consent` ([Auftrag](#auftrag)) |
 | `status/<id>.json` | Verbraucher | `{"id", "status", "reason"?, "code"?}` mit `status` aus `running`, `done`, `failed`, `rejected` |
 | `results/<id>.json` | Verbraucher | `{"id", "result": {…}}` (JSON ohne NaN) |
 
@@ -95,6 +96,93 @@ oder in eine Datenbank.
 - Gelöscht werden nur eigene Dateien: `<uuid4>.json` und Reste abgebrochener
   Schreibvorgänge. Fremde Dateien, Ordner und Verknüpfungen bleiben. Ohne lesbaren Auftrag
   zählen 24 Stunden ab dem letzten Schreiben.
+
+## Modell-Einschätzung (#155)
+
+[`backend/adhoc_llm.py`](../src/portfolio_dashboard/backend/adhoc_llm.py) lässt die Fakten
+eines fertigen `facts`-Auftrags einmal von der lokalen `claude`-CLI einschätzen:
+
+```python
+run_assessment(store, request_id, environ, *, timeout_seconds=900, daily_limit=5)
+```
+
+**Noch nicht angeschlossen:** Kein Dienst, kein Timer und kein Endpunkt ruft die Funktion
+auf; `POST /api/adhoc/requests` nimmt weiterhin nur `facts` an. Auch die Anmeldung der CLI
+fehlt noch: Der Prozess bekommt keine Zugangsdaten, ein echter Aufruf endet deshalb mit
+`cli_failed`.
+
+### Einstellungen
+
+| Einstellung | Vorgabe | Bedeutung |
+| --- | --- | --- |
+| `ADHOC_LLM_ENABLED` | aus | Nur der Wert `1` erlaubt Modellstarts, unabhängig von `ADHOC_ENABLED`. |
+| `PATH` | – | Hier wird das Programm `claude` gesucht. Name, Argumente und Modell stehen fest im Code. |
+| `timeout_seconds` | 900 | Zeitlimit; danach endet die ganze Prozessgruppe. |
+| `daily_limit` | 5 | Modellstarts je Kalendertag in Berlin. |
+
+### Auftrag
+
+Ein Einschätzungsauftrag liegt wie jeder andere unter `requests/<id>.json`, hat die Art
+`assessment` und zwei weitere Felder: `facts_id` (Auftrag, dessen Fakten das Modell lesen
+darf) und `consent` (`true` nur nach ausdrücklicher Zustimmung zu genau diesem Lauf).
+`AdhocStore.add(ASSESSMENT_KIND, ticker, session, facts_id=…, consent=…)` legt ihn an.
+
+Das Ergebnis des `facts`-Auftrags muss das Faktenbündel im Feld `bundle` enthalten. Der
+Runner liest es selbst aus der Ablage, damit niemand ein fremdes Bündel übergeben kann.
+Auftrag, Faktenauftrag und Bündel müssen dasselbe Kürzel nennen, beide Aufträge zur selben
+Sitzung gehören und noch gültig sein.
+
+### Was das Modell sieht
+
+- Auf der Standardeingabe das Faktenbündel, beschränkt auf eine Positivliste von
+  Abschnitten und Feldern. Es fehlen der Abschnitt `dcf` (seine Werte folgen aus
+  persönlichen Annahmen) und Qualitätshinweise auf manuelle Ergänzungen oder offene
+  Bestätigungen. Die Antwort wird gegen genau dieses gekürzte Bündel geprüft.
+- Als Systemprompt den Text des Skills und einen festen Zusatz: keine Werkzeuge, kein Web,
+  nur URLs aus dem Bündel. Aussagen aus Modellwissen zitieren `identity.name` und sind
+  damit nicht belegt.
+- Nichts weiter. Der Prozess läuft ohne Shell und ohne Werkzeuge in einem neuen, leeren
+  Ordner, der zugleich sein `HOME` ist und danach gelöscht wird. Er erbt keine
+  Umgebungsvariablen, also auch keinen API-Schlüssel, und lädt weder Projektanweisungen
+  noch Einstellungen oder MCP-Server.
+
+### Ablauf und Grenzen
+
+- Es läuft höchstens ein Auftrag, gesichert durch `adhoc/llm.lock`. Die Sperre des
+  Backends bleibt frei; `poll` wartet nie auf die CLI. Ein zweiter Aufruf liefert `busy`,
+  sein Auftrag bleibt „wartet“.
+- Jeder Auftrag startet das Modell höchstens einmal; ein weiterer Aufruf liefert den
+  gespeicherten Ausgang. Liegt zu denselben Fakten schon eine Einschätzung vor, wird ein
+  neuer Auftrag abgelehnt. Nach einem Fehler ist ein neuer Auftrag möglich.
+- `adhoc/llm_starts.txt` enthält je Start des Tages eine Zeile. Auch fehlgeschlagene Starts
+  zählen. Wer den Ordner `adhoc/` löscht, setzt den Zähler zurück.
+
+### Ergebnis
+
+`{"output", "model", "skill_version", "as_of", "warnings"}`: die geprüfte Antwort mit
+ihren Zitaten, Modell, Skill-Version, Zeitpunkt des Bündels und die nicht blockierenden
+Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
+
+### Fehlercodes
+
+`rejected` heißt: Es wurde kein Modell gestartet.
+
+| Code | Status | Ursache |
+| --- | --- | --- |
+| `llm_disabled` | `rejected` | `ADHOC_LLM_ENABLED` ist nicht `1`. |
+| `consent_missing` | `rejected` | Der Auftrag enthält keine Zustimmung. |
+| `facts_unavailable` | `rejected` | Fakten unbekannt, abgelaufen, nicht fertig oder aus einer anderen Sitzung (bewusst nicht unterschieden). |
+| `facts_invalid` | `rejected` | Bündel unvollständig, andere Schemaversion oder anderes Kürzel. |
+| `duplicate_request` | `rejected` | Zu diesen Fakten liegt bereits eine Einschätzung vor. |
+| `runner_unavailable` | `rejected` | `claude` steht nicht im `PATH`, oder die Skill-Datei fehlt. |
+| `daily_limit_reached` | `rejected` | Tageslimit erreicht. |
+| `interrupted` | `failed` | Ein früherer Lauf brach ab, zum Beispiel durch einen Neustart; er wird nicht wiederholt. |
+| `cli_failed` | `failed` | Die CLI ließ sich nicht ausführen oder endete mit einem Fehlercode (steht im Grund). |
+| `cli_timeout` | `failed` | Zeitlimit überschritten. |
+| `invalid_output` | `failed` | Antwort unlesbar, größer als 64 KiB oder mit blockierendem Befund; der Grund nennt nur die Codes der Befunde. |
+
+Nur als Rückgabewert, ohne geschriebenen Status: `expired_input` (Auftrag unbekannt oder
+abgelaufen) und `busy`.
 
 ## Faktenbündel
 
@@ -238,6 +326,10 @@ den Zitaten der Begründung.
 `tests/test_request_client.py` (Ablage, Sitzungsschlüssel, Ablauf, Löschen) und
 `tests/test_web_requests.py` (API mit nachgebildetem Verbraucher, Abschaltung, Trennung
 vom `poll`), offline mit temporären Ordnern und zwei Sitzungen.
+
+`tests/test_backend_adhoc_llm.py` (Freigaben, Datenschutz-Marker, Sperre, Tageslimit,
+Zeitlimit, Prüfung der Antwort) mit gestellter Uhr und einem Skript namens `claude` als
+einzigem Programm im `PATH`; die echte CLI wird nie gestartet.
 
 `tests/test_analysis_bundle.py` (Byte-Gleichheit, Pflichtschlüssel, Gründe, Abschnitte,
 Reverse DCF in beiden Modi, Abgleich, Datenschutz-Marker) und

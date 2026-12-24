@@ -1,0 +1,562 @@
+"""Opt-in CLI runner of the model assessment (#155): synthetic facts, fake CLI, fake clock.
+
+The fake CLI is a real script named ``claude`` on a ``PATH`` that holds nothing else, so the
+process handling is tested as it runs and the installed CLI cannot be reached.
+"""
+
+import copy
+import json
+import re
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from time import monotonic, sleep
+
+import pytest
+from test_analysis_bundle import demo_fact_bundle
+
+from portfolio_dashboard.backend import adhoc_llm
+from portfolio_dashboard.backend.adhoc import (
+    ADHOC_LIFETIME,
+    ASSESSMENT_KIND,
+    AdhocStore,
+)
+from portfolio_dashboard.backend.adhoc_llm import (
+    FAILURES,
+    MODEL,
+    SKILL_PATH,
+    run_assessment,
+)
+from portfolio_dashboard.backend.lock import backend_lock
+from portfolio_dashboard.request_client import AdhocRequestClient
+
+# 21:30 in Berlin: the Berlin day ends an hour before the UTC day.
+NOW = datetime(2026, 12, 20, 20, 30, tzinfo=UTC)
+MINE, THEIRS = "a" * 64, "b" * 64
+TICKER = "MSFT"  # Listing of the synthetic demo bundle.
+
+RECORDING_CLI = """#!{python} -I
+import json, os, pathlib, sys, time
+log = pathlib.Path({log!r})
+call = {{"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd(), "files": os.listdir(),
+        "stdin": sys.stdin.read()}}
+pathlib.Path("left-behind").write_text("synthetic")
+with (log / "calls").open("a") as calls:
+    calls.write(json.dumps(call) + "\\n")
+while (log / "wait").exists():
+    time.sleep(0.01)
+sys.stdout.write((log / "answer").read_text())
+sys.exit(int((log / "exit").read_text()))
+"""
+# Leaves a helper process in its group that keeps standard output open.
+FORKING_CLI = """#!/bin/sh
+sleep 60 &
+echo $$ $! > '{log}/pids'
+{then}
+"""
+# Its helper processes keep creating files in the working folder until they are killed.
+WRITING_CLI = """#!/bin/sh
+for n in 1 2 3 4 5 6 7 8; do
+  (i=0; while :; do i=$((i+1)); : > "$n-$i"; done) &
+done
+wait
+"""
+
+
+class Harness:
+    """Store, fake clock and fake CLI of one test."""
+
+    def __init__(self, tmp_path: Path, bundle: dict, answer: dict) -> None:
+        """Install the recording CLI, which prints ``answer``."""
+        self.now = NOW
+        self.bundle = bundle
+        self.log = tmp_path / "log"
+        self.log.mkdir()
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        self.store = AdhocStore(tmp_path / "PRIVATE-PATH", clock=lambda: self.now)
+        self.environ = {"ADHOC_LLM_ENABLED": "1", "PATH": str(self.bin)}
+        self.answer(answer)
+        self.exit_code(0)
+        self.install(RECORDING_CLI.format(python=sys.executable, log=str(self.log)))
+
+    def install(self, script: str) -> None:
+        """Replace the fake CLI."""
+        (self.bin / "claude").write_text(script)
+        (self.bin / "claude").chmod(0o700)
+
+    def answer(self, answer: object) -> None:
+        """Set what the CLI prints: text, or an object as JSON."""
+        (self.log / "answer").write_text(answer if isinstance(answer, str) else json.dumps(answer))
+
+    def exit_code(self, code: int) -> None:
+        """Set the exit code of the CLI."""
+        (self.log / "exit").write_text(str(code))
+
+    def calls(self) -> list[dict]:
+        """Return what each started CLI process saw."""
+        path = self.log / "calls"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def facts(self, *, session: str = MINE, ticker: str = TICKER, result: object = None) -> str:
+        """File a finished facts request and return its id."""
+        job = self.store.add("facts", ticker, session)
+        self.store.finish(job.id, {"bundle": self.bundle} if result is None else result)
+        return job.id
+
+    def request(self, facts_id: str | None = None, **changes: object) -> str:
+        """File an assessment with consent and return its id."""
+        values = {"ticker": TICKER, "session": MINE, "consent": True} | changes
+        facts_id = facts_id or self.facts()
+        return self.store.add(
+            ASSESSMENT_KIND, values["ticker"], values["session"], facts_id=facts_id, consent=values["consent"],
+        ).id
+
+    def run(self, request_id: str, **options: object) -> str:
+        """Run the assessment with this environment."""
+        return run_assessment(self.store, request_id, self.environ, **options)
+
+
+@pytest.fixture(scope="module")
+def bundle() -> dict:
+    """:return: the synthetic demo fact bundle."""
+    return demo_fact_bundle()
+
+
+@pytest.fixture(scope="module")
+def answer() -> dict:
+    """:return: the example of SKILL.md without the statements on withheld facts."""
+    text = SKILL_PATH.read_text(encoding="utf-8")
+    example = json.loads(re.search(r"```json\n(.*?)```", text, re.DOTALL).group(1))
+    withheld = ("dcf.", "quality.manually_supplemented.")
+    for section in ("risks", "plausibility"):
+        example[section] = [
+            item for item in example[section] if not any(i.startswith(withheld) for i in item["fact_ids"])
+        ]
+        assert example[section]
+    return example
+
+
+@pytest.fixture
+def harness(tmp_path, bundle, answer) -> Harness:
+    """:return: a store with a clock and a fake CLI that answers correctly."""
+    return Harness(tmp_path, copy.deepcopy(bundle), copy.deepcopy(answer))
+
+
+def _refused(harness: Harness, request_id: str, code: str) -> None:
+    """Assert that a job ends with a code and its German reason, without a process or a counted start."""
+    assert harness.run(request_id) == code
+    assert harness.store.status(request_id) == {
+        "id": request_id, "status": "rejected", "reason": FAILURES[code][1], "code": code,
+    }
+    assert harness.store.result(request_id) is None
+    assert harness.calls() == []
+    assert not (harness.store.root / "llm_starts.txt").exists()
+
+
+def _alive(pid: int) -> bool:
+    """Tell whether a process still runs; a zombie waiting for init does not."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in "ZX"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def _assert_group_ended(harness: Harness) -> None:
+    """Assert that the forking CLI and its helper process are gone."""
+    pids = [int(pid) for pid in (harness.log / "pids").read_text().split()]
+    assert len(pids) == 2
+    deadline = monotonic() + 5
+    while any(map(_alive, pids)) and monotonic() < deadline:
+        sleep(0.01)
+    assert not any(map(_alive, pids))
+
+
+# AC1: no subprocess without flag, consent, the same session and unexpired input
+
+
+@pytest.mark.parametrize("flag", [None, "", "0", "true", "11"])
+def test_without_the_server_flag_nothing_starts(harness, flag):
+    """AC1: only ``ADHOC_LLM_ENABLED=1`` enables the runner."""
+    harness.environ.pop("ADHOC_LLM_ENABLED")
+    if flag is not None:
+        harness.environ["ADHOC_LLM_ENABLED"] = flag
+    _refused(harness, harness.request(), "llm_disabled")
+
+
+def test_without_consent_nothing_starts(harness):
+    """AC1: consent belongs to each request and is off unless given."""
+    _refused(harness, harness.request(consent=False), "consent_missing")
+    job = harness.store.add(ASSESSMENT_KIND, TICKER, MINE, facts_id=harness.facts())
+    _refused(harness, job.id, "consent_missing")
+
+
+def test_facts_of_another_session_start_nothing(harness):
+    """AC1: a session cannot have the facts of another one assessed."""
+    _refused(harness, harness.request(harness.facts(session=THEIRS)), "facts_unavailable")
+
+
+def test_expired_input_starts_nothing(harness):
+    """AC1: neither expired facts nor an expired or unknown assessment reach the model."""
+    facts_id = harness.facts()
+    harness.now += timedelta(hours=1)
+    request_id = harness.request(facts_id)
+    harness.now = NOW + ADHOC_LIFETIME
+    _refused(harness, request_id, "facts_unavailable")
+
+    late = harness.request()
+    harness.now += ADHOC_LIFETIME
+    for request_id in (late, "00000000-0000-4000-8000-000000000000", "../escape"):
+        assert harness.run(request_id) == "expired_input"
+    assert harness.store.status(late) is None
+    assert harness.calls() == []
+
+
+def test_unfinished_or_missing_facts_start_nothing(harness):
+    """The job must refer to a finished facts request, not to any other id."""
+    running = harness.store.add("facts", TICKER, MINE)
+    harness.store.report(running.id, "running")
+    _refused(harness, harness.request(running.id), "facts_unavailable")
+    _refused(harness, harness.request("00000000-0000-4000-8000-000000000000"), "facts_unavailable")
+    _refused(harness, harness.request(harness.request()), "facts_unavailable")
+
+
+def test_facts_of_another_listing_or_form_start_nothing(harness, bundle):
+    """The job, its facts request and the bundle must name the same listing."""
+    _refused(harness, harness.request(ticker="ORCL"), "facts_invalid")
+    _refused(harness, harness.request(harness.facts(ticker="ORCL"), ticker="ORCL"), "facts_invalid")
+    without_price = {name: facts for name, facts in bundle["sections"].items() if name != "price"}
+    for broken in (
+        {}, {"bundle": None}, {"bundle": []}, {"bundle": bundle | {"schema_version": 2}},
+        {"bundle": bundle | {"sections": without_price}},
+        {"bundle": bundle | {"sections": bundle["sections"] | {"price": ["text"]}}},
+    ):
+        _refused(harness, harness.request(harness.facts(result=broken)), "facts_invalid")
+
+
+def test_a_missing_cli_or_skill_is_reported_without_a_start(harness, monkeypatch, tmp_path):
+    """An incomplete installation is no used-up start."""
+    with monkeypatch.context() as patch:
+        patch.setattr(adhoc_llm, "SKILL_PATH", tmp_path / "missing.md")
+        _refused(harness, harness.request(), "runner_unavailable")
+    (harness.bin / "claude").unlink()
+    _refused(harness, harness.request(), "runner_unavailable")
+
+
+def test_a_facts_request_is_never_run_or_overwritten(harness):
+    """Passing the wrong kind of job is a programming error and leaves the facts alone."""
+    facts_id = harness.facts()
+    with pytest.raises(ValueError):
+        harness.run(facts_id)
+    assert harness.store.result(facts_id) == {"bundle": harness.bundle}
+    assert harness.calls() == []
+
+
+def test_the_web_client_still_files_facts_only(harness):
+    """No activation: the public request path does not know assessments."""
+    with pytest.raises(ValueError):
+        AdhocRequestClient(harness.store).submit(ASSESSMENT_KIND, TICKER)
+    assert not harness.store.root.exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"consent": 1}, {"consent": "true"}, {"consent": None}, {"facts_id": None}, {"facts_id": "../escape"},
+     {"extra": 1}, {"kind": "facts"}],
+)
+def test_a_malformed_assessment_record_counts_as_absent(harness, change):
+    """Consent is a JSON ``true``, and the facts are named by a UUID4."""
+    request_id = harness.request()
+    path = harness.store.root / "requests" / f"{request_id}.json"
+    path.write_text(json.dumps(json.loads(path.read_bytes()) | change))
+    assert harness.run(request_id) == "expired_input"
+    assert harness.calls() == []
+
+
+# AC2: only public facts and the skill text, isolated and cleaned up
+
+
+def test_the_cli_sees_only_public_facts_and_the_skill(harness, monkeypatch):
+    """AC2: markers for everything private reach neither arguments, input, environment nor folder."""
+    monkeypatch.setenv("GITHUB_TOKEN", "PRIVATE-TOKEN")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "PRIVATE-TOKEN")
+    harness.environ |= {"ANTHROPIC_API_KEY": "PRIVATE-TOKEN", "HOME": "/PRIVATE-PATH"}
+    sections = harness.bundle["sections"]
+    harness.bundle["positions"] = ["PRIVATE-HOLDING"]
+    sections["holdings"] = [sections["price"][0] | {"id": "holdings.PRIVATE-HOLDING"}]
+    sections["price"][0]["cost_basis"] = "PRIVATE-HOLDING"
+    sections["dcf"][0]["value"] = "PRIVATE-MANUAL"
+    for status in ("manually_supplemented", "unconfirmed_assumptions"):
+        sections["data_quality"].append(
+            sections["price"][0] | {"id": f"quality.{status}.x", "value": "PRIVATE-MANUAL"}
+        )
+    facts_id = harness.facts(result={"bundle": harness.bundle, "note": "PRIVATE-HOLDING"})
+    request_id = harness.request(facts_id)
+
+    assert harness.run(request_id) == "done"
+
+    (call,) = harness.calls()
+    for private in ("PRIVATE", MINE, request_id, facts_id, str(harness.bin), str(Path.cwd())):
+        assert private not in json.dumps(call)
+    received = json.loads(call["stdin"])
+    assert set(received) == {"schema_version", "as_of", "ticker", "synthetic", "sections"}
+    assert set(received["sections"]) == set(sections) - {"holdings", "dcf"}
+    # The rest arrives unchanged.
+    for section in ("identity", "fundamentals", "revenue", "reverse_dcf", "sec_events"):
+        assert received["sections"][section] == sections[section]
+
+
+def test_the_cli_runs_with_fixed_arguments_in_an_empty_folder(harness):
+    """AC2: no tools, no project context, a minimal environment and a new folder per run."""
+    for _ in range(2):
+        assert harness.run(harness.request()) == "done"
+
+    first, second = harness.calls()
+    argv = first["argv"]
+    assert argv == second["argv"]
+    options = dict(zip(argv, argv[1:]))
+    assert options["--tools"] == options["--setting-sources"] == ""
+    assert options["--model"] == MODEL
+    assert options["--system-prompt"].startswith(SKILL_PATH.read_text(encoding="utf-8"))
+    assert {"--print", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"} <= set(argv)
+    for call in (first, second):
+        assert call["files"] == []
+        assert call["env"].pop("PATH") == "/bin:/usr/bin"
+        assert call["env"].pop("HOME") == call["env"].pop("TMPDIR") == call["cwd"]
+        assert call["env"] == {"LANG": "C.UTF-8", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        assert not Path(call["cwd"]).exists()
+    assert first["cwd"] != second["cwd"]
+
+
+def test_a_failing_cli_yields_no_result_and_leaves_no_folder(harness):
+    """AC2: the folder goes after a failure as well; the answer of a failed run is ignored."""
+    harness.exit_code(3)
+    request_id = harness.request()
+
+    assert harness.run(request_id) == "cli_failed"
+
+    status = harness.store.status(request_id)
+    assert (status["status"], status["reason"]) == ("failed", "Das Modellprogramm ist fehlgeschlagen. (Exitcode 3)")
+    assert harness.store.result(request_id) is None
+    (call,) = harness.calls()
+    assert not Path(call["cwd"]).exists()
+
+
+def test_a_cli_that_cannot_be_executed_is_reported(harness):
+    """A broken program file ends the job instead of the worker."""
+    harness.install("#!/nonexistent/interpreter\n")
+    assert harness.run(harness.request()) == "cli_failed"
+
+
+# AC3: one at a time, at most five starts per Berlin day, no second start of a duplicate
+
+
+def test_one_job_at_a_time_under_a_lock_of_its_own(harness, tmp_path):
+    """AC3: while the CLI runs, further jobs stay pending and the backend lock is free."""
+    first, second = harness.request(), harness.request()
+    (harness.log / "wait").touch()
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(harness.run, first)
+        try:
+            deadline = monotonic() + 30
+            while not harness.calls() and monotonic() < deadline:
+                sleep(0.01)
+            assert harness.store.status(first)["status"] == "running"
+            assert harness.run(second) == harness.run(first) == "busy"
+            assert harness.store.status(second) is None
+            with backend_lock(tmp_path / "depot.db"):
+                pass
+        finally:
+            (harness.log / "wait").unlink()
+        assert running.result() == "done"
+    assert len(harness.calls()) == 1
+    assert harness.run(second) == "done"
+    assert len(harness.calls()) == 2
+
+
+def test_a_duplicate_does_not_start_the_model_again(harness):
+    """AC3: neither the same job nor a second request for the same facts starts a run."""
+    facts_id = harness.facts()
+    first, second = harness.request(facts_id), harness.request(facts_id)
+
+    assert harness.run(first) == harness.run(first) == "done"
+    assert harness.run(second) == harness.run(second) == "duplicate_request"
+    assert harness.store.status(first)["status"] == "done"
+    assert harness.store.status(second)["reason"] == FAILURES["duplicate_request"][1]
+    assert len(harness.calls()) == 1
+
+
+def test_a_failed_run_is_final_but_a_new_request_may_retry(harness):
+    """A failure is kept for its job; only a new, again confirmed request starts another run."""
+    facts_id = harness.facts()
+    harness.exit_code(1)
+    failed = harness.request(facts_id)
+    assert harness.run(failed) == "cli_failed"
+    harness.exit_code(0)
+    assert harness.run(failed) == "cli_failed"
+    assert len(harness.calls()) == 1
+    assert harness.run(harness.request(facts_id)) == "done"
+
+
+def test_a_job_left_running_by_a_crash_is_not_started_again(harness):
+    """The lock is free, so the reported run is dead; the model may have been paid for already."""
+    request_id = harness.request()
+    harness.store.report(request_id, "running")
+    assert harness.run(request_id) == "interrupted"
+    assert harness.store.status(request_id)["status"] == "failed"
+    assert harness.calls() == []
+
+
+def test_the_sixth_start_of_a_berlin_day_is_refused(harness):
+    """AC3: failed runs count too, and the count restarts at midnight in Berlin, not in UTC."""
+    harness.exit_code(1)
+    assert harness.run(harness.request()) == "cli_failed"
+    harness.exit_code(0)
+    for _ in range(4):
+        assert harness.run(harness.request()) == "done"
+
+    harness.now = datetime(2026, 12, 20, 22, 59, 59, tzinfo=UTC)
+    sixth = harness.request()
+    assert harness.run(sixth) == "daily_limit_reached"
+    assert harness.store.status(sixth) == {
+        "id": sixth, "status": "rejected", "code": "daily_limit_reached",
+        "reason": "Das Tageslimit für Modell-Einschätzungen ist erreicht.",
+    }
+    assert len(harness.calls()) == 5
+
+    harness.now += timedelta(seconds=1)
+    assert harness.run(harness.request()) == "done"
+    assert len(harness.calls()) == 6
+    # Earlier days are dropped, so the file cannot grow.
+    assert (harness.store.root / "llm_starts.txt").read_text() == "2026-12-21"
+
+
+# AC4: the time limit ends the whole process group
+
+
+def test_the_time_limit_kills_the_whole_process_group(harness):
+    """AC4: a CLI above the one-second limit ends as ``cli_timeout`` without an orphan."""
+    harness.install(FORKING_CLI.format(log=harness.log, then="wait"))
+    request_id = harness.request()
+    started = monotonic()
+
+    assert harness.run(request_id, timeout_seconds=1) == "cli_timeout"
+
+    assert 1 <= monotonic() - started < 30
+    _assert_group_ended(harness)
+    assert harness.store.status(request_id)["reason"] == FAILURES["cli_timeout"][1]
+    assert harness.store.result(request_id) is None
+
+
+def test_a_helper_process_does_not_survive_or_delay_a_finished_run(harness):
+    """A helper that keeps standard output open is ended with the run."""
+    harness.install(FORKING_CLI.format(log=harness.log, then=f"cat '{harness.log}/answer'"))
+    assert harness.run(harness.request(), timeout_seconds=30) == "done"
+    _assert_group_ended(harness)
+
+
+def test_helpers_writing_until_they_are_killed_leave_no_folder(harness, monkeypatch, tmp_path):
+    """AC2 and AC4: cleanup waits for the killed group and keeps the code ``cli_timeout``."""
+    folders = tmp_path / "temporary"
+    folders.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folders))
+    harness.install(WRITING_CLI)
+    for _ in range(5):
+        assert harness.run(harness.request(), timeout_seconds=0.2) == "cli_timeout"
+    assert list(folders.iterdir()) == []
+
+
+def test_the_defaults_are_fifteen_minutes_and_five_starts():
+    """AC3 and AC4: the limits that hold unless the caller sets others."""
+    assert run_assessment.__kwdefaults__ == {"timeout_seconds": 900, "daily_limit": 5}
+    # Larger answers would keep the quadratic validator busy for minutes.
+    assert adhoc_llm.MAX_OUTPUT_BYTES == 64 * 1024
+
+
+# AC5: only a validated answer becomes a result
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "Es tut mir leid.", "[]", "{", '{"schema_version": 1}', "[" * 100_000],
+    ids=["empty", "prose", "list", "cut off", "incomplete", "nested too deeply"],
+)
+def test_malformed_output_yields_no_result(harness, text):
+    """AC5: anything but one complete JSON object is discarded."""
+    harness.answer(text)
+    request_id = harness.request()
+    assert harness.run(request_id) == "invalid_output"
+    assert harness.store.status(request_id)["status"] == "failed"
+    assert harness.store.result(request_id) is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '"x": NaN',
+        '"x": 1e999',
+        r'"x": "\ud83d"',
+        f'"scenario_drivers": {{"base": {{"wacc": 1{"0" * 400}}}}}',
+        '"summary": [{"text": "Quelle.", "urls": ["https://[broken"]}]',
+        f'"x": "{"a" * adhoc_llm.MAX_OUTPUT_BYTES}"',
+    ],
+    ids=["nan", "infinity", "lone surrogate", "integer beyond float", "broken url", "oversized"],
+)
+def test_values_the_validator_cannot_process_yield_no_result(harness, answer, extra):
+    """AC5: an otherwise valid answer with such a value ends the job, not the worker."""
+    harness.answer(json.dumps(answer)[:-1] + f", {extra}}}")
+    request_id = harness.request()
+    assert harness.run(request_id) == "invalid_output"
+    # Without finding codes: refused before the validator could finish.
+    assert harness.store.status(request_id)["reason"] == FAILURES["invalid_output"][1]
+    assert harness.store.result(request_id) is None
+
+
+def test_a_blocking_finding_yields_no_result_and_names_only_its_code(harness, answer):
+    """AC5: an unverified number discards the answer; no model text gets into the status."""
+    answer = copy.deepcopy(answer)
+    answer["summary"].append({"text": "Der Kurs verdoppelt sich auf 987 USD.", "fact_ids": ["price.last_close"]})
+    harness.answer(answer)
+    request_id = harness.request()
+
+    assert harness.run(request_id) == "invalid_output"
+
+    reason = harness.store.status(request_id)["reason"]
+    assert reason == f"{FAILURES['invalid_output'][1]} (unverified_number)"
+    assert harness.store.result(request_id) is None
+    assert not (harness.store.root / "results" / f"{request_id}.json").exists()
+
+
+def test_a_citation_of_withheld_facts_is_refused(harness, answer):
+    """The answer is checked against what the model received, not against the whole bundle."""
+    answer = copy.deepcopy(answer)
+    answer["risks"].append({"text": "Der Terminalwert dominiert.", "fact_ids": ["dcf.base.terminal_value_share"]})
+    harness.answer(answer)
+    request_id = harness.request()
+    assert harness.run(request_id) == "invalid_output"
+    assert "unknown_fact_id" in harness.store.status(request_id)["reason"]
+
+
+def test_a_valid_result_keeps_citations_origin_and_warnings(harness, answer, bundle):
+    """AC5: the stored result names its sources, model, skill version, time of the facts and warnings."""
+    answer = copy.deepcopy(answer)
+    answer["events"].append(
+        {"text": "Der Auftrag umfasst 4,2 Mrd. USD.", "fact_ids": [], "urls": ["https://example.com/order"]}
+    )
+    harness.answer(answer)
+    request_id = harness.request()
+
+    assert harness.run(request_id) == "done"
+
+    assert harness.store.status(request_id) == {"id": request_id, "status": "done"}
+    assert harness.store.result(request_id) == {
+        "output": answer,
+        "model": "claude-opus-5-6",
+        "skill_version": 1,
+        "as_of": bundle["as_of"],
+        "warnings": [
+            {"code": "web_sourced_number", "path": f"events[{len(answer['events']) - 1}]", "detail": "4,2"},
+        ],
+    }
