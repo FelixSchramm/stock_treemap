@@ -739,6 +739,20 @@ def test_missing_adhoc_fact_names_its_reason_in_german(code, reason):
     assert (cell["display"], cell["reason"]) == ("n. v.", reason)
 
 
+@pytest.mark.parametrize("code", [
+    "history_unavailable", "calendar_incomplete", "exchange_timezone_mismatch",
+    "missing_current_close", "unexpected_gap", "invalid_history",
+])
+def test_completed_session_reasons_have_german_texts(code):
+    """#264: none of the price reasons reaches the page as a raw code."""
+    _, bundle = _stored_demo_answer()
+    bundle["sections"]["price"][0].update(value=None, reason=code)
+
+    cell = _rows(facts_view({"bundle": bundle}), "Kurs")["Börsenwert"][0]
+
+    assert code not in cell["reason"]
+
+
 def test_demo_adhoc_records_expire_after_24_hours_and_are_dropped():
     """The demo keeps its records in memory, so they must not pile up."""
     moment = [datetime(2026, 10, 31, tzinfo=UTC)]

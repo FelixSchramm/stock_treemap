@@ -40,6 +40,7 @@ from portfolio_dashboard.exploration.calculations import (
     implied_target_fcf,
 )
 from portfolio_dashboard.exploration.data import statement
+from portfolio_dashboard.exploration.summary import bundle_history
 from portfolio_dashboard.fundamentals import (
     CURRENT_SHARE_FIELDS,
     EvidenceKind,
@@ -53,11 +54,17 @@ from portfolio_dashboard.fundamentals import (
 )
 from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.models import ValueStatus, _aware
+from portfolio_dashboard.technicals import (
+    INSUFFICIENT_HISTORY,
+    High52wResult,
+    high_52w_distance,
+)
 
 SCHEMA_VERSION = 1
 APP_SOURCE = "app"  # Placeholder facts that state why a whole input is absent.
 
 # Reverse DCF as in Fundamental theme 27: CFO - capex base, constant share count.
+# Unlike the theme, its spot is the last completed close, never an open bar.
 RDCF_RATES = (0.08, 0.09, 0.10, 0.11, 0.12)
 RDCF_TERMINAL_GROWTH = 0.025
 RDCF_YEARS = 10
@@ -197,8 +204,38 @@ def _identity(analysis: Mapping, symbol: str, source: str, as_of: str) -> list[d
     ]
 
 
-def _price(analysis: Mapping, symbol: str, source: str, as_of: str) -> list[dict]:
-    """Last close and the 52-week closing range of the selected listing."""
+def _completed_range(analysis: Mapping) -> tuple[High52wResult, Decimal | None]:
+    """Evaluate the selected listing on completed sessions at the snapshot time.
+
+    Calendar and window rules are those of the Technik tab, so an open session's
+    bar never counts as a close.
+
+    :return: 52-week result (reference date, last close, high) and the window's low.
+    """
+    history, calendar, observed_at, reason = bundle_history(analysis)
+    if history is None:
+        return High52wResult(reason=reason), None
+    result = high_52w_distance(history, calendar, observed_at)
+    if result.percent is None:
+        return result, None
+    low = min(
+        point.close
+        for point in history.points
+        if point.session_date in calendar.sessions
+        and result.window_start <= point.session_date <= result.as_of_date
+    )
+    return result, low
+
+
+def _price(
+    analysis: Mapping,
+    symbol: str,
+    completed: High52wResult,
+    low: Decimal | None,
+    source: str,
+    as_of: str,
+) -> list[dict]:
+    """Last completed close and the 52-week closing range of the selected listing."""
     currency = (analysis.get("currencies") or {}).get(symbol)
     frame = (analysis.get("prices") or {}).get(symbol)
     close = None if frame is None or "Close" not in frame else frame["Close"].dropna()
@@ -216,20 +253,22 @@ def _price(analysis: Mapping, symbol: str, source: str, as_of: str) -> list[dict
             _fact(f"price.{name}", None, currency, None, source, as_of, reason)
             for name in ("last_close", "high_52w", "low_52w")
         ]
-    last = close.index[-1]
-    start = last - pd.DateOffset(weeks=52)
-    window = close[close.index >= start]
-    period = {"start": _iso(start), "end": _iso(last)}
-    # A shorter history would understate the range; it stays missing instead.
-    reason = None if close.index[0] <= start else "history_shorter_than_52_weeks"
-    complete = reason is None
+    day = completed.as_of_date
+    period = (
+        None
+        if completed.window_start is None
+        else {"start": _iso(completed.window_start), "end": _iso(day)}
+    )
+    reason = completed.reason
+    if reason == INSUFFICIENT_HISTORY:
+        # A shorter history would understate the range; it stays missing instead.
+        reason = "history_shorter_than_52_weeks"
     return facts + [
-        _fact("price.last_close", close.iloc[-1], currency, {"date": _iso(last)},
-              source, as_of),
-        _fact("price.high_52w", window.max() if complete else None, currency, period,
-              source, as_of, reason),
-        _fact("price.low_52w", window.min() if complete else None, currency, period,
-              source, as_of, reason),
+        _fact("price.last_close", completed.current_close, currency,
+              None if day is None else {"date": _iso(day)}, source, as_of, reason),
+        _fact("price.high_52w", completed.high_price, currency, period, source, as_of,
+              reason),
+        _fact("price.low_52w", low, currency, period, source, as_of, reason),
     ]
 
 
@@ -390,7 +429,9 @@ def _estimates(analysis: Mapping, source: str, as_of: str) -> list[dict]:
     return facts
 
 
-def _reverse_dcf(analysis: Mapping, symbol: str, source: str, as_of: str) -> list[dict]:
+def _reverse_dcf(
+    analysis: Mapping, symbol: str, spot_close: Decimal | None, source: str, as_of: str
+) -> list[dict]:
     """Implied growth (positive base) or implied year-3 cash flow, theme 27 rules."""
     info = analysis.get("info") or {}
     currency = info.get("financialCurrency")
@@ -414,9 +455,7 @@ def _reverse_dcf(analysis: Mapping, symbol: str, source: str, as_of: str) -> lis
         return unavailable("provider_fcf_inconsistent")
     fcf = float(flows["Free Cash Flow"].iloc[-1])
     cap, shares = _number(info.get("marketCap")), _number(info.get("sharesOutstanding"))
-    frame = (analysis.get("prices") or {}).get(symbol)
-    close = None if frame is None or "Close" not in frame else frame["Close"].dropna()
-    spot = None if close is None or close.empty else _number(close.iloc[-1])
+    spot = _number(spot_close)
     if not all(x is not None and x > 0 for x in (cap, shares, spot)):
         return unavailable("market_values_unavailable")
     if abs(cap / (shares * spot) - 1) > 0.05:
@@ -610,15 +649,18 @@ def build_bundle(
     source = "synthetic" if synthetic else "yahoo"
     snapshot_at = analysis.get("retrieved_at") or as_of.isoformat()
     errors = analysis.get("errors") or {}
+    completed, low = _completed_range(analysis)
     sections = {
         "identity": _identity(analysis, symbol, source, snapshot_at),
-        "price": _price(analysis, symbol, source, snapshot_at),
+        "price": _price(analysis, symbol, completed, low, source, snapshot_at),
         "fundamentals": _fundamentals(report_set, as_of.isoformat()),
         "revenue": _revenue(analysis, source, snapshot_at),
         "reconciliation": _reconciliation(reconciliation, as_of.isoformat()),
         "multiples": _multiples(analysis, source, snapshot_at),
         "estimates": _estimates(analysis, source, snapshot_at),
-        "reverse_dcf": _reverse_dcf(analysis, symbol, source, snapshot_at),
+        "reverse_dcf": _reverse_dcf(
+            analysis, symbol, completed.current_close, source, snapshot_at
+        ),
         "dcf": _dcf(valuation_results, as_of.isoformat()),
         "sec_events": _sec_events(
             sec_events,

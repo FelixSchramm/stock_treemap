@@ -275,7 +275,7 @@ Kalenderjahr (52/53-Wochen-Jahre), steht das volle Enddatum in der ID
 | Abschnitt | Inhalt | Quelle |
 | --- | --- | --- |
 | `identity` | Ticker, Yahoo-Name, Börsenplatz, Handels- und Berichtswährung | Snapshot |
-| `price` | letzter Schluss, 52-Wochen-Hoch/-Tief der Schlusskurse (kürzere Historie: `null`), Börsenwert | Snapshot |
+| `price` | Schluss der letzten abgeschlossenen Sitzung, 52-Wochen-Hoch/-Tief der Schlusskurse (kürzere Historie: `null`), aktueller Börsenwert ([Schlusskurs und Live-Kurs](#schlusskurs-und-live-kurs-264)) | Snapshot |
 | `fundamentals` | Anbieterbelege des Report-Satzes je Feld und Periode mit `published_at` und `reference` (EDGAR: Konzept und Accession-Nummer); EDGAR ist für US-Emittenten primär | `report_set` |
 | `revenue` | Jahresumsatz und Veränderung zum Vorjahr (nur bei aufeinanderfolgenden Jahren und positivem Vorjahr) | Snapshot |
 | `reconciliation` | Toleranz, Abweichungen EDGAR/yfinance (`.deviation`, `.edgar`, `.yfinance`), Restatements (`.old`, `.new`) | `reconciliation` |
@@ -288,6 +288,30 @@ Kalenderjahr (52/53-Wochen-Jahre), steht das volle Enddatum in der ID
 
 Der Reverse DCF verlangt dieselbe Währung für Cashflow und Börsenwert; sonst steht
 `currency_mismatch` als Grund.
+
+### Schlusskurs und Live-Kurs (#264)
+
+Yahoo liefert während der Handelszeit als letzte Tageszeile den noch offenen Tag, also
+einen Live-Kurs. `price.last_close`, `price.high_52w`, `price.low_52w` und der Kurs der
+Prüfung im Reverse DCF zählen ihn nicht. Sie stammen aus der letzten **abgeschlossenen**
+Sitzung zum Abrufzeitpunkt des Snapshots (`analysis["retrieved_at"]`, nicht `as_of`) nach
+dem Börsenkalender des Handelsplatzes, mit derselben Regel wie im Tab Technik
+([TECHNICALS.md](TECHNICALS.md)). Verkürzte Sitzungen sind nicht modelliert: Auch dann
+zählt der Schluss erst ab der üblichen Schlusszeit.
+
+| Grund | Bedeutung | Letzter Schluss |
+| --- | --- | --- |
+| `history_shorter_than_52_weeks` | Historie deckt 52 Wochen nicht ab; Hoch und Tief fehlen | bleibt |
+| `unexpected_gap` | im 52-Wochen-Fenster fehlen Handelstage; Hoch und Tief fehlen | bleibt |
+| `missing_current_close` | die Zeile der letzten abgeschlossenen Sitzung fehlt; kein älterer Kurs ersetzt sie | fehlt |
+| `calendar_incomplete` | Handelsplatz oder Zeitraum ohne Kalender, oder eine spätere Zeile an einem handelsfreien Tag | fehlt |
+| `invalid_history`, `exchange_timezone_mismatch` | ungültige oder doppelte Tageskurse; Börsenzeitzone passt nicht zum Handelsplatz | fehlt |
+
+`price.market_cap`, die Multiples und die Kursziele bleiben die aktuellen Angaben des
+Anbieters. Weicht der Börsenwert um mehr als 5 % von Aktienzahl × letztem Schlusskurs ab,
+auch wegen einer großen Bewegung am laufenden Tag, steht im Reverse DCF
+`market_cap_inconsistent`. Thema 27 der Aktienanalyse rechnet weiter mit der letzten
+Tageszeile und kann deshalb während der Handelszeit vom Bündel abweichen.
 
 ### Datenschutz
 

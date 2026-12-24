@@ -188,6 +188,114 @@ def test_absent_inputs_become_placeholder_facts_with_reasons():
     assert index["price.high_52w"]["reason"] == "history_shorter_than_52_weeks"
 
 
+PRICE_IDS = ("price.last_close", "price.high_52w", "price.low_52w")
+
+
+def session_inputs(retrieved_at: str, last_bar: str, *, without: tuple[str, ...] = ()) -> dict:
+    """NYSE-calendar snapshot with closes of 100 and a last bar of 105.
+
+    :param retrieved_at: fixed observation time of the snapshot.
+    :param last_bar: date of the newest bar, the only one at 105.
+    :param without: dates without a bar.
+    :return: analysis whose market cap fits a spot of 100 (4 % off), not 105 (8.6 %).
+    """
+    index = pd.bdate_range(end=last_bar, periods=300)
+    close = pd.Series(100.0, index=index)
+    close.iloc[-1] = 105.0
+    analysis = demo_bundle()
+    analysis["retrieved_at"] = retrieved_at
+    analysis["prices"]["MSFT"] = pd.DataFrame({"Close": close.drop(pd.to_datetime(list(without)))})
+    analysis["info"] |= {"marketCap": 96e9, "sharesOutstanding": 1e9}
+    return analysis
+
+
+def session_facts(analysis: dict) -> dict:
+    """:return: facts built at ``AS_OF``, days after the fixed observation times."""
+    return facts(build_bundle(analysis, None, None, None, None, as_of=AS_OF))
+
+
+def test_open_session_bar_drives_no_price_or_reverse_dcf_fact():
+    """AC1: at 15:00 New York today's bar of 105 is not a close."""
+    index = session_facts(session_inputs("2026-10-27T19:00:00+00:00", "2026-10-27"))
+    assert [index[i]["value"] for i in PRICE_IDS] == [100, 100, 100]
+    assert index["price.last_close"]["period"] == {"date": "2026-10-26"}
+    assert index["price.high_52w"]["period"] == {"start": "2025-10-27", "end": "2026-10-26"}
+    assert index["rdcf.base_fcf"]["value"] is not None
+
+
+def test_completed_bar_enters_the_range_and_the_market_cap_check_after_the_close():
+    """AC2/AC3: from 16:00 New York the same bar is the close and the reverse-DCF spot."""
+    index = session_facts(session_inputs("2026-10-27T20:00:00+00:00", "2026-10-27"))
+    assert [index[i]["value"] for i in PRICE_IDS] == [105, 105, 100]
+    assert index["price.last_close"]["period"] == {"date": "2026-10-27"}
+    assert index["rdcf.base_fcf"]["reason"] == "market_cap_inconsistent"
+
+
+@pytest.mark.parametrize(
+    ("retrieved_at", "day", "close"),
+    [
+        # 14:00 New York: the early close at 13:00 is not modelled (docs/TECHNICALS.md).
+        ("2026-11-27T19:00:00+00:00", "2026-11-25", 100),
+        ("2026-11-27T21:00:00+00:00", "2026-11-27", 105),
+    ],
+)
+def test_shortened_session_counts_from_the_regular_closing_time(retrieved_at, day, close):
+    """AC2: the day after Thanksgiving, the holiday itself having no bar."""
+    analysis = session_inputs(retrieved_at, "2026-11-27", without=("2026-11-26",))
+    last = session_facts(analysis)["price.last_close"]
+    assert (last["value"], last["period"]) == (close, {"date": day})
+
+
+def test_missing_completed_close_is_a_reason_not_an_older_close_or_zero():
+    """AC2: without the previous session's bar nothing stands in for it."""
+    analysis = session_inputs(
+        "2026-10-27T19:00:00+00:00", "2026-10-27", without=("2026-10-26",)
+    )
+    index = session_facts(analysis)
+    for fact_id in PRICE_IDS:
+        assert (index[fact_id]["value"], index[fact_id]["reason"]) == (
+            None, "missing_current_close",
+        )
+    assert index["rdcf.base_fcf"]["reason"] == "market_values_unavailable"
+
+
+def test_gap_inside_the_window_keeps_the_close_but_not_the_range():
+    analysis = session_inputs(
+        "2026-10-27T19:00:00+00:00", "2026-10-27", without=("2026-06-01",)
+    )
+    index = session_facts(analysis)
+    assert index["price.last_close"]["value"] == 100
+    assert index["price.high_52w"]["reason"] == "unexpected_gap"
+    assert index["price.low_52w"]["reason"] == "unexpected_gap"
+
+
+def test_unexpected_later_bar_never_moves_the_reference_date():
+    """AC3: a later session is ignored, a bar on a closed day voids the price facts."""
+    later = session_inputs("2026-10-27T19:00:00+00:00", "2026-10-28")
+    assert session_facts(later)["price.last_close"]["period"] == {"date": "2026-10-26"}
+
+    saturday = session_inputs("2026-10-27T19:00:00+00:00", "2026-10-27")
+    frame = saturday["prices"]["MSFT"]
+    saturday["prices"]["MSFT"] = pd.concat(
+        [frame, pd.DataFrame({"Close": [105.0]}, index=pd.to_datetime(["2026-10-31"]))]
+    )
+    index = session_facts(saturday)
+    for fact_id in PRICE_IDS:
+        assert (index[fact_id]["value"], index[fact_id]["reason"]) == (None, "calendar_incomplete")
+    assert index["rdcf.base_fcf"]["reason"] == "market_values_unavailable"
+    first, second = (
+        build_bundle(saturday, None, None, None, None, as_of=AS_OF) for _ in range(2)
+    )
+    assert dumps(first) == dumps(second)
+
+
+def test_unsupported_exchange_has_no_close():
+    analysis = session_inputs("2026-10-27T19:00:00+00:00", "2026-10-27")
+    analysis["exchange"] = "XXX"
+    last = session_facts(analysis)["price.last_close"]
+    assert (last["value"], last["reason"]) == (None, "calendar_incomplete")
+
+
 def test_blocked_scenario_names_its_blocking_codes():
     analysis, _, _, originals, assumptions = demo_inputs()
     # The originals lack the manual inputs and the confirmed input version.
