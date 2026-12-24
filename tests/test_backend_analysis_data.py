@@ -518,6 +518,22 @@ def test_stale_filings_are_hidden_for_an_unverified_equity_form(settings, stored
     assert "Aktienform ungeprüft (edgar_equity_form_unknown)." in str(facts_view({"bundle": facts}))
 
 
+@pytest.mark.parametrize("stored_reason,reason", [
+    (edgar.STATUS_EQUITY_FORM_UNKNOWN, None),
+    (edgar.STATUS_USER_AGENT_MISSING, edgar.STATUS_USER_AGENT_MISSING),
+])
+def test_stored_unknown_form_does_not_outlive_its_verification(settings, stored_reason, reason):
+    """A share verified after the last good fetch is no longer reported as unverified."""
+    expected = demo_bundle() | {"equity_form": None, "errors": {"sec_events": stored_reason}}
+    del expected["sec_events"]
+    store_demo_bundle(settings, expected)
+    key = expected["symbol"]
+    register(settings, key, exchange="NYQ", currency="USD", equity_form="share")
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = bundle_from_store(db, key)
+    assert bundle["errors"].get("sec_events") == reason
+
+
 @pytest.mark.parametrize("scale,metadata,reason", [
     (None, {}, "unverified_listing"),
     (Decimal(1), {"currency": "JPY"}, "metadata_mismatch"),

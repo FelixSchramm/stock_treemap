@@ -129,6 +129,9 @@ def bundle_from_store(db, key):
     if coverage is not None:
         bundle.pop("sec_events", None)
         bundle["errors"]["sec_events"] = coverage
+    elif bundle["errors"].get("sec_events") == data.sec_coverage_status(bundle):
+        # The form was verified after the last good fetch, so the stored reason no longer holds.
+        bundle["errors"].pop("sec_events", None)
     phase = store.latest_fetch(db, key, "analysis-data")
     if phase is not None and phase.reason is not None and not bundle["prices"]:
         bundle["errors"]["analysis-data"] = phase.reason
