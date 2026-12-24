@@ -6,7 +6,8 @@
   --accent: var(--neutral-forest-on-dark);
   --side: 220px;
   --tabs: 96px; /* height of the two tab rows including the border */
-  --up: var(--finance-up);
+  /* The dark finance green is a fill colour: as text it has less than 4.5:1 on page and surface. */
+  --up: var(--sequential-forest-5);
   --down: var(--finance-down);
 }
 /* The light finance red is a fill colour: as text it has less than 3:1 on the surface. */
@@ -90,12 +91,17 @@ h2 { font-size: 20px; }
 .segments button:first-child { border-left: 0; }
 .segments button:focus-visible { outline-offset: -2px; }
 .segments button[aria-pressed="true"] { background: var(--brand-forest); color: var(--diverging-label); font-weight: 700; }
-.kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
-.kpi { padding: var(--space-s) 12px; border: 1px solid var(--neutral-border); border-radius: var(--radius-l); background: var(--neutral-surface); }
+/* Figures are ruled like a printed price list: a line above each column instead of a box around it. */
+.kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-m); }
+.kpi { padding-top: var(--space-s); border-top: 1px solid var(--neutral-axis); }
 .kpi-label, .kpi-note { font-size: 13px; color: var(--neutral-ink-secondary); }
 .kpi-note { overflow-wrap: anywhere; }
 .kpi .cell { display: block; font-size: 19px; font-weight: 700; overflow-wrap: anywhere; }
 .kpi .kpi-note .cell { display: inline; font-size: 13px; }
+/* The first figure leads: it takes the whole row on a phone and the display size of ci.json. */
+.kpis.lead { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--space-s); }
+.kpis.lead .kpi:first-child { grid-column: 1 / -1; border-top: 0; padding-top: 0; }
+.kpis.lead .kpi:first-child > .cell { font-size: clamp(28px, 9.5vw, 40px); line-height: 1.15; font-variant-numeric: proportional-nums; }
 .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
 .filters label { font-size: 13px; color: var(--neutral-ink-secondary); }
 /* 16 px: iOS zooms the page when a smaller field gets the focus. */
@@ -112,12 +118,16 @@ h2 { font-size: 20px; }
 .analysis { margin-top: var(--space-m); }
 .analysis-wide { grid-column: 1 / -1; }
 .analysis-wide:empty { display: none; }
-.analysis-nav { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+/* Places to go, so they look like the tab bar; filled buttons are left to the choices of a view. */
+.analysis-nav { display: flex; flex-wrap: wrap; column-gap: var(--space-m); }
 .analysis-nav a {
-  display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--space-s);
-  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); text-decoration: none;
+  display: inline-flex; align-items: center; min-height: 44px;
+  color: var(--neutral-ink-secondary); text-decoration: none;
 }
-.analysis-nav a[aria-current="page"] { background: var(--brand-forest); color: var(--diverging-label); }
+.analysis-nav a[aria-current="page"] {
+  color: var(--neutral-ink); font-weight: 700;
+  text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 3px; text-underline-offset: 7px;
+}
 .theme-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
 .theme-panel summary { cursor: pointer; }
 .theme-panel button {
@@ -132,7 +142,7 @@ h2 { font-size: 20px; }
 .table-scroll.theme-table tbody tr { cursor: auto; }
 
 /* Treemap (static/kit/treemap.js), drawn at the size of its container. */
-.treemap { height: 480px; overflow: hidden; border-radius: var(--radius-m); }
+.treemap { height: 480px; overflow: hidden; }
 .treemap > svg { display: block; }
 .treemap [role="button"] { cursor: pointer; }
 .treemap [role="button"]:focus-visible rect { stroke: var(--accent); stroke-width: 4px; }
@@ -272,25 +282,30 @@ h2 { font-size: 20px; }
 
 /* Start: one tile per market; the sparkline (static/kit/sparkline.js) takes the colour of its change. */
 h1 + .depot { margin-top: var(--space-m); }
-.tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
+.tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-l); }
 .tile {
   position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs); align-content: start;
-  padding: var(--space-s) 12px; border: 1px solid var(--neutral-border); border-radius: var(--radius-l);
-  background: var(--neutral-surface);
+  padding-top: var(--space-s); border-top: 1px solid var(--neutral-axis);
 }
 .tile h3 { margin: 0; font-size: 15px; }
 /* The link covers the tile; what is positioned after it stays on top and keeps its own taps. */
 .tile-link::after { content: ""; position: absolute; inset: 0; }
-.tile details, .tile .segments { position: relative; }
-.tile-price { font-size: 19px; font-weight: 700; }
+.tile details, .tile .tile-periods { position: relative; }
+.tile-price { font-size: 28px; line-height: 1.15; font-weight: 700; font-variant-numeric: proportional-nums; }
 .tile-change { display: flex; align-items: baseline; gap: var(--space-s); }
 .tile-curve { min-height: 56px; }
 .sparkline { display: block; width: 100%; height: 56px; }
 .sparkline polyline { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
-.tile-periods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-xs); margin: 0; font-size: 13px; }
-.tile-periods dt { color: var(--neutral-ink-secondary); }
-.tile-periods dd { margin: 0; overflow-wrap: anywhere; } /* a long reason stays in its column */
-.tile .segments { margin-top: var(--space-xs); }
+/* Each Zeitraum is its own button with its change; the line above the chosen one marks the curve. */
+.tile-periods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: var(--space-xs); font-size: 13px; }
+.tile-periods button {
+  min-height: 48px; padding: var(--space-xs) 0; border: 0; border-top: 3px solid transparent;
+  background: none; text-align: left;
+}
+.tile-periods button > span { display: block; }
+.tile-periods .period { color: var(--neutral-ink-secondary); }
+.tile-periods button[aria-pressed="true"] { border-top-color: var(--accent); font-weight: 700; }
+.tile-periods button[aria-pressed="true"] .period { color: var(--neutral-ink); }
 
 /* Tab bar: eight areas in two rows, so every area stays one tap away on a 390 px screen. */
 #tabbar {
@@ -338,7 +353,9 @@ body:has(#sheet[open]) { overflow: hidden; }
   .statusbar { padding-left: var(--space-xl); padding-right: var(--space-xl); }
   #view { max-width: 1320px; margin-right: 0; padding: var(--space-xl); }
 
-  .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-l); }
+  .kpis.lead { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); column-gap: var(--space-l); }
+  .kpis.lead .kpi:first-child { grid-column: auto; }
   .segments { max-width: 480px; }
   .filters { grid-template-columns: repeat(2, minmax(0, 240px)) minmax(0, 1fr); }
   .analysis .filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -351,7 +368,7 @@ body:has(#sheet[open]) { overflow: hidden; }
   #sheet-body .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .editor fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .table-scroll.symbols tr > :first-child { min-width: 14em; }
-  .tiles { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+  .tiles { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-xl) var(--space-l); }
 
   #tabbar {
     top: 0; right: auto; width: var(--side); display: flex; flex-direction: column;

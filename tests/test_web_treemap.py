@@ -339,6 +339,30 @@ def test_view_fits_a_390_px_phone():
         assert max(map(len, texts)) * 0.6 * float(result["map"][2]) < tile["width"]
 
 
+def test_line_font_grows_with_the_tile_and_keeps_every_line_inside():
+    """The percentage follows the area alone; a long name shrinks, never below 12 px."""
+    cases = [
+        ["+1,25 %", 2, 570, 480],
+        ["+1,25 %", 2, 274, 260],
+        ["+1,25 %", 2, 274, 220],
+        ["Beispiel Technologie Holding", 2, 274, 260],
+        ["Beispiel Technologie Holding AG", 2, 100, 100],
+        ["+1,25 %", 2, 70, 40],
+        ["+1,25 %", 2, 2000, 60],
+    ]
+
+    sizes = _run(
+        f"""
+        const {{ lineFont }} = await load("kit/treemap.js");
+        console.log(JSON.stringify({json.dumps(cases)}.map(([line, count, width, height]) => (
+          lineFont(line, count, {{ width, height }})
+        ))));
+        """
+    )
+
+    assert sizes == [32, 26, 24, 14, 12, 12, 15]
+
+
 def test_stylesheet_has_no_phone_rule_wider_than_the_content():
     """AC4: below the desktop breakpoint no fixed width exceeds the 358 px of a phone."""
     css = (STATIC_DIR / "app.css").read_text(encoding="utf-8")

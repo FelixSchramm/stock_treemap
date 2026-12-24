@@ -9,7 +9,9 @@ import { el, svg } from "../js/dom.js";
 // Tile text in px. CHAR is the width per character of a percentage in a wide sans-serif (DejaVu Sans),
 // so a tile never cuts off part of a number; an unusually wide name is clipped by its tile.
 const FONT = 12;
-const CHAR = 0.62 * FONT;
+const MAX_FONT = 32;
+const EM = 0.62; // CHAR of a font size of 1 px
+const CHAR = EM * FONT;
 const LINE = 15;
 const PAD = 5;
 
@@ -76,12 +78,33 @@ export function tileColor(percent, scale) {
 }
 
 /**
+ * Font size of one line of a tile: follows the side of a square of its area, so the largest positions
+ * are read first, but only as far as the line and all `count` lines fit. Percentages are about equally
+ * long, so their size compares positions; a long name shrinks on its own.
+ *
+ * @param {string} line Text of the line.
+ * @param {number} count Number of lines in the tile.
+ * @param {{width: number, height: number}} box Size of the tile.
+ * @returns {number} Font size in px, from `FONT` to `MAX_FONT`.
+ */
+export function lineFont(line, count, { width, height }) {
+  const size = Math.min(
+    Math.sqrt(width * height) / 10, (width - 4 * PAD) / (EM * line.length), height / (2 * count), MAX_FONT,
+  );
+  return Math.max(Math.floor(size), FONT);
+}
+
+/**
  * Draw one tile; name and percentage appear only when the whole percentage fits, the tag only below them.
  */
 function drawTile({ name, percent, tag, tooltip, onclick, href }, box, scale) {
   const chars = Math.floor((box.width - 2 * PAD) / CHAR);
   const fit = (line) => (line.length > chars ? `${line.slice(0, chars - 1).trimEnd()}…` : line);
   const labelled = percent.display.length <= chars && box.height >= 2 * (LINE + PAD);
+  const lines = [name, percent.display, ...(tag && box.height >= 3 * LINE + PAD ? [tag] : [])];
+  const sizes = lines.map((line) => lineFont(line, lines.length, box));
+  const inset = (PAD * sizes[1]) / FONT; // grows with the percentage
+  let y = 0;
   const onkeydown = onclick && ((event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault(); // Space would scroll the page
@@ -94,11 +117,14 @@ function drawTile({ name, percent, tag, tooltip, onclick, href }, box, scale) {
     { ...box, role: onclick ? "button" : "img", tabindex: onclick && "0", onclick, onkeydown },
     svg("title", null, tooltip.join("\n")),
     svg("rect", { width: "100%", height: "100%", style: `fill: ${tileColor(percent.value, scale)}` }),
-    labelled && [
-      svg("text", { x: PAD, y: LINE, "font-weight": 700 }, fit(name)),
-      svg("text", { x: PAD, y: 2 * LINE }, percent.display),
-      tag && box.height >= 3 * LINE + PAD && svg("text", { x: PAD, y: 3 * LINE }, fit(tag)),
-    ],
+    labelled && lines.map((line, index) => {
+      y += (LINE * sizes[index]) / FONT;
+      return svg(
+        "text",
+        { x: inset, y, "font-size": sizes[index], "font-weight": index === 0 && 700 },
+        index === 1 ? line : fit(line),
+      );
+    }),
   );
   // A tile that leads to another view is a real link, so keyboard and router treat it as one.
   return href ? svg("a", { href }, tile) : tile;

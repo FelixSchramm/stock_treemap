@@ -99,7 +99,7 @@ function depotContent(data) {
   const nodes = [
     ...(data.message ? [el("p", { class: "notice" }, data.message)] : []),
     el("h2", null, data.title),
-    el("div", { class: "kpis" }, data.kpis.map(kpiTile)),
+    el("div", { class: "kpis lead" }, data.kpis.map(kpiTile)),
     note(data.kpi_caption),
     ...(data.coverage_note ? [note(data.coverage_note)] : []),
     el(

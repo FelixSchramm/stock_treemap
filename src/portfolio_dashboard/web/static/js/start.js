@@ -51,7 +51,15 @@ function marketTile(data, periods, fallback) {
       chosen.set(data.name, key);
       show(key);
     };
-    return el("button", { type: "button", value: key, onclick }, label);
+    // Plain text, as a button must not hold the <details> of a missing value: choosing it shows the reason.
+    const { display, tone } = data.periods[key].change;
+    return el(
+      "button",
+      { type: "button", value: key, onclick },
+      el("span", { class: "period" }, label),
+      " ",
+      el("span", { class: `tone-${tone}` }, display),
+    );
   });
 
   /** Show change and curve of one Zeitraum. */
@@ -76,13 +84,7 @@ function marketTile(data, periods, fallback) {
     el("div", { class: "tile-price" }, renderCell(data.price)),
     change,
     curve,
-    el("dl", { class: "tile-periods" }, periods.map(({ key, label }) => el(
-      "div",
-      null,
-      el("dt", null, label),
-      el("dd", null, renderCell(data.periods[key].change)),
-    ))),
-    el("div", { class: "segments", role: "group", "aria-label": `Zeitraum ${data.name}` }, buttons),
+    el("div", { class: "tile-periods", role: "group", "aria-label": `Zeitraum ${data.name}` }, buttons),
   );
 }
 
