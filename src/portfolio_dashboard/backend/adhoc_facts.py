@@ -117,7 +117,8 @@ def _facts(
     coverage = data.sec_coverage_status(analysis)
     if coverage in (None, edgar.STATUS_EQUITY_FORM_UNKNOWN):
         try:
-            company_facts = _sec_fundamentals(sec_client, ticker)
+            # The years a report set would use: two periods with one end date would share a fact id.
+            company_facts = _sec_fundamentals(sec_client, ticker, for_valuation=True)
         except data.DatasetUnavailable as exc:
             errors["edgar_fundamentals"] = str(exc)
     else:

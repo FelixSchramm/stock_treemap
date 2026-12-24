@@ -157,7 +157,9 @@ meist nicht kennzeichnet. Ist der Reverse DCF gesperrt, steht der Code als Grund
 
 Für SEC-Daten gilt die Regel aus #261: Die Aktienform ist ungeprüft, also gibt es keine
 SEC-Meldungen (`edgar_equity_form_unknown`). Die Firmendaten der SEC hängen nicht an der
-Aktienform; sie stehen als datierte Fakten im Abschnitt `fundamentals`. Für erkannte ADRs und
+Aktienform; sie stehen als datierte Fakten im Abschnitt `fundamentals`, wie im Report-Satz nur
+die neuesten, höchstens drei lückenlosen Geschäftsjahre. Ist schon das neueste Jahr nicht
+eindeutig, fehlen sie mit `edgar_ambiguous_annual_period`. Für erkannte ADRs und
 Listings außerhalb der USA entfällt jeder SEC-Abruf.
 
 ### Fehlercodes

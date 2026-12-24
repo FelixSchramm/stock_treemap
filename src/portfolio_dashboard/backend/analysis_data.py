@@ -96,13 +96,20 @@ def _sec_events(symbol, user_agent, request):
     return events
 
 
-def _sec_fundamentals(client, symbol):
-    """Normalize the verified SEC entity's company-wide facts via #149 and #150."""
+def _sec_fundamentals(client, symbol, *, for_valuation=False):
+    """Normalize the verified SEC entity's company-wide facts via #149 and #150.
+
+    :param client: SEC client.
+    :param symbol: exchange ticker of a US listing.
+    :param for_valuation: keep only the newest unambiguous consecutive years.
+    :return: normalized company facts.
+    """
     fetch = client.fetch(symbol)
     if fetch.status is not None:
         raise data.DatasetUnavailable(fetch.status)
     result = edgar.normalize_company_facts(
         fetch, issuer_id=f"SEC:{fetch.cik}", consolidation_scope="SEC company facts",
+        for_valuation=for_valuation,
     )
     if result.status is not None:
         raise data.DatasetUnavailable(result.status)
