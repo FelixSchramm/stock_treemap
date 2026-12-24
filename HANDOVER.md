@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 264
-current_pr: null
+current_pr: 353
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -17,16 +17,17 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- #264: PR #353 (`issue-264-completed-session-price`) is open for review. Full suite 4001 passed, 1 skipped; ruff passed. No browser check.
 
 ## Next step
 
-- Implement #264 (use the last completed session for price and reverse-DCF facts) as `WORKER` on a branch from `agents/adhoc-analysis`.
+- Review PR #353 for #264 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
 - For the owner, before #342: how does the isolated `claude` process on the Pi sign in? It gets no credentials today, so a real run ends with `cli_failed`. Assumption of #155: credentials stay out until this is decided.
 - For #340: an ad-hoc ticker has no verified equity form, so since #261 its SEC filing events show „Aktienform ungeprüft“. The demo marks its invented company as a share. Do not infer the form.
+- #264, assumption in PR #353: early closes stay unmodelled, as in the other tabs, so on a shortened day the close counts only from the usual closing time.
 - #350 (follow-up, not in this run): `validate_output` is quadratic and raises on some malformed values. Until it is fixed, #341 needs the same guard as the runner.
 - Settled choices of #153, #155, #156 and #261 are in `docs/decisions.md`.
 
