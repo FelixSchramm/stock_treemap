@@ -731,3 +731,51 @@ def test_adhoc_choice_stands_in_the_company_picker_of_the_analysis_tabs(adhoc_an
     assert "Stand der Fakten" not in result["back"]["shown"]
     # The ticker is never written into the address.
     assert not [address for address in result["hashes"] if "c=ORCL" in address or "adhoc" in address]
+
+
+def test_adhoc_ticker_that_arrives_after_a_tab_change_never_contradicts_the_picker(adhoc_answers):
+    """The next choice in the new tab draws the late ticker and shows it in the picker as well."""
+    client = TestClient(create_app(SnapshotSource.from_demo()))
+    api = {path: client.get(path).json() for path in ("/api/analysis/navigation", "/api/companies")}
+    result = _run(
+        "shell.js",
+        "showRoute",
+        ADHOC_BROWSER
+        + _server(adhoc_answers).replace("const route", "const adhoc")
+        + f"""
+        const api = {json.dumps(api)};
+        const route = (path) => {{
+          if (api[path]) return reply(api[path]);
+          if (path.startsWith("/api/analysis-help")) return reply({{ usage: {{ title: "x", body: "y" }}, glossary: [] }});
+          if (path.startsWith("/api/analysis/")) return reply({{ available: false, message: "Themen von MSFT" }});
+          return adhoc(path);
+        }};
+        globalThis.history = {{ replaceState() {{}} }};
+        const tabbar = document.createElement("nav");
+        const show = async (hash) => {{ showRoute(hash, tabbar, page); await settle(); }};
+        const labelled = (name) => all(page, "label").find((label) => label.children[0].data === name);
+        await show("#/technik/rendite-risiko?c=MSFT");
+        const answer = globalThis.fetch;
+        let release;
+        globalThis.fetch = async (...args) => {{
+          await new Promise((resolve) => {{ release = resolve; }});
+          return answer(...args);
+        }};
+        const form = all(page, "form")[0];
+        all(form, "input")[0].value = "orcl";
+        const submitted = form.listeners.submit({{ preventDefault() {{}} }});
+        globalThis.fetch = answer;
+        await show("#/technik/rendite-risiko?c=MSFT");
+        release();
+        await submitted;
+        labelled("Währung").children[1].listeners.change({{ target: {{ value: "USD" }} }});
+        await settle();
+        console.log(JSON.stringify({{
+          chosen: all(labelled("Unternehmen").children[1], "option")
+            .filter((option) => "selected" in option.attributes).map((option) => option.attributes.value),
+          shown: text(page).includes("ORCL · ad hocSynthetische"), hidden: Boolean(labelled("Währung").hidden),
+        }}));
+        """,
+    )
+
+    assert result == {"chosen": ["adhoc:ORCL"], "shown": True, "hidden": True}

@@ -98,11 +98,12 @@ function analysisControls(catalog, effective, choice, change) {
   const feedback = el("p", { class: "note analysis-wide", role: "status" });
   const compared = effective.includes("compare") ?
     peers.map((select, index) => el("label", null, `Vergleich ${index + 1}`, select)) : [];
+  // `update`, because an ad-hoc ticker may have arrived from the form of a tab left meanwhile.
   const others = [
     effective.includes("currency") &&
-      filterSelect({ label: "Währung", options: CURRENCIES }, choice, "currency", change),
-    effective.includes("total") && labelledChoice("Renditebasis", RETURN_BASES, choice, "total", change),
-    effective.includes("months") && labelledChoice("Zeitraum", WINDOWS, choice, "months", change),
+      filterSelect({ label: "Währung", options: CURRENCIES }, choice, "currency", update),
+    effective.includes("total") && labelledChoice("Renditebasis", RETURN_BASES, choice, "total", update),
+    effective.includes("months") && labelledChoice("Zeitraum", WINDOWS, choice, "months", update),
   ].filter(Boolean);
 
   /** Refresh filtered options and exclude the company and the other peers from each peer picker. */
@@ -126,7 +127,7 @@ function analysisControls(catalog, effective, choice, change) {
     });
   }
 
-  /** Apply a company or comparison change without replacing the controls. */
+  /** Apply a changed choice without replacing the controls. */
   function update() {
     filterCompanies();
     change();
