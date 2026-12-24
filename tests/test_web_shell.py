@@ -538,6 +538,20 @@ def test_index_links_resolve_and_repeat_the_dark_page_colour():
     assert f'<meta name="theme-color" content="{CI["color"]["neutral"]["dark"]["page"]}">' in html
 
 
+def test_ci_font_is_served_by_the_app_itself():
+    """The free font of the ``ci.json`` stack is preloaded and declared from one local WOFF2 file."""
+    client = _client()
+    css = client.get("/static/app.css").text
+    name = CI["typography"]["font_family"]["web_fallback"]
+    [source] = re.findall(r'url\("([^"]+)"\)', css)
+
+    assert f'font-family: "{name}"' in css
+    assert f'rel="preload" href="{source}"' in client.get("/").text
+    font = client.get(source)
+    assert font.status_code == 200 and font.content[:4] == b"wOF2"
+    assert client.get("/static/fonts/OFL-Questrial.txt").status_code == 200
+
+
 def test_generated_documents_revalidate_like_static_files():
     """``tokens.css`` and the manifest answer 304 to their ``ETag`` and are never reused blindly."""
     client = _client()

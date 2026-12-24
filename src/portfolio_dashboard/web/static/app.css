@@ -2,6 +2,13 @@
    Phone first: tab bar at the bottom and a sheet that slides up; from 1024 px a sidebar and a
    panel on the right (patterns of swiss-jobs-monitor dashboard/web_v3). */
 
+/* The free font of the ci.json stack, for devices without Century Gothic such as an iPhone. It has one
+   weight, so the browser draws bold itself; Δ and a few signs come from the system font. */
+@font-face {
+  font-family: "Questrial"; font-weight: 400; font-display: swap;
+  src: url("/static/fonts/Questrial-Regular.woff2") format("woff2");
+}
+
 :root {
   --accent: var(--neutral-forest-on-dark);
   --side: 220px;
