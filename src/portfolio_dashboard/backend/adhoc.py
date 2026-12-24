@@ -23,6 +23,16 @@ ADHOC_KINDS = ("facts",)  # What the web API accepts.
 ASSESSMENT_KIND = "assessment"  # Model assessment of finished facts (#155), filed locally only.
 ADHOC_LIFETIME = timedelta(hours=24)
 REPORT_STATES = ("running", "done", "failed", "rejected")
+# Why the facts worker (#340) blocks a DCF: code in the facts -> German reason.
+DCF_BLOCKS = {
+    "issuer_bank": "Für Banken ist der DCF-Rechner nicht geeignet.",
+    "issuer_insurer": "Für Versicherer ist der DCF-Rechner nicht geeignet.",
+    "issuer_reit": "Für Immobiliengesellschaften (REITs) ist der DCF-Rechner nicht geeignet.",
+    "issuer_kind_unknown": "Die Branche ist unbekannt oder gehört zum Finanzsektor, deshalb gibt es keinen DCF.",
+    "listing_adr": "Für ADRs ist der DCF-Rechner nicht geeignet.",
+    "listing_adr_possible": "Der Emittent sitzt nicht nachweislich in den USA; das Listing kann ein ADR sein.",
+    "identity_unconfirmed": "Emittentenart und Aktienform sind nicht bestätigt, deshalb gibt es keinen inneren Wert.",
+}
 _FINAL_STATES = ("done", "failed", "rejected")
 _TICKER = re.compile(r"[A-Z0-9][A-Z0-9.-]{0,9}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
