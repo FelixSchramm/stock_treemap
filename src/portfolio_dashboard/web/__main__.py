@@ -5,7 +5,8 @@ choose the address. ``--demo`` serves the bundled synthetic snapshot and accepts
 to let the OS choose a free port. Normal operation reads ``PORTFOLIO_SNAPSHOT_DIR``.
 "Aktualisieren" needs
 ``DEPOT_INPUTS_DIR``, the local inbox of the backend. The ad-hoc endpoints (#153) are off
-unless ``ADHOC_ENABLED=1`` is set in addition to the inbox.
+unless ``ADHOC_ENABLED=1`` is set in addition to the inbox; ``--demo`` always answers them
+with invented data from memory (#156).
 """
 
 import argparse

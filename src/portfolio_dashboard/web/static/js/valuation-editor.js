@@ -16,6 +16,11 @@ const DEBOUNCE = 600;
 // Per stock, as long as the page lives: the unsaved input on one stored state and the last save.
 const stocks = new Map();
 
+/** Drop the unsaved input kept under a key, for a stock the page forgets. */
+export function forgetDraft(key) {
+  stocks.delete(key);
+}
+
 /** Take over the stored forms; what was typed on the same stored state stays. */
 function stockState(identity, { base_revision: revision, data_version: version, scenarios }) {
   const basis = `${revision}/${version}`;
@@ -43,12 +48,15 @@ function stockState(identity, { base_revision: revision, data_version: version, 
  * @param {string} label Name of the chosen scenario.
  * @param {function(?object): void} showPreview Draws the preview of unsaved input, or the stored scenario.
  * @param {function(): void} reload Loads the stored detail again.
+ * @param {object} [options]
+ * @param {string} [options.key] Keeps the unsaved input apart from other forms on the same stock.
+ * @param {boolean} [options.savable] Without it there is no button to save, only the preview.
  * @returns {Element} Collapsed form, or the note why there is none.
  */
-export function draftEditor(identity, editor, label, showPreview, reload) {
+export function draftEditor(identity, editor, label, showPreview, reload, { key = identity, savable = true } = {}) {
   if (editor.note) return note(editor.note);
   const scenario = editor.scenarios.find((one) => one.label === label);
-  const stock = stockState(identity, editor);
+  const stock = stockState(key, editor);
   const draft = stock.drafts[scenario.key];
   const { input } = draft;
   const fields = new Map();
@@ -222,7 +230,7 @@ export function draftEditor(identity, editor, label, showPreview, reload) {
     if (text) message.removeAttribute("hidden");
     else message.setAttribute("hidden", "");
     const onclick = () => {
-      stocks.delete(identity);
+      forgetDraft(key);
       reload();
     };
     conflict.replaceChildren(...(stale ? [el("button", { type: "button", onclick }, "Gespeicherten Stand neu laden")] : []));
@@ -267,8 +275,7 @@ export function draftEditor(identity, editor, label, showPreview, reload) {
       formError,
       status,
       gaps,
-      button,
-      editor.save_disabled && note(editor.save_disabled),
+      savable && [button, editor.save_disabled && note(editor.save_disabled)],
       message,
       conflict,
     ),

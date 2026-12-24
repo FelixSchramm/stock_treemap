@@ -37,12 +37,20 @@ class Element {
   }
 
   append(...nodes) {
-    this.children.push(...nodes.map((node) => (typeof node === "object" ? node : new Text(String(node)))));
+    const added = nodes.map((node) => (typeof node === "object" ? node : new Text(String(node))));
+    for (const node of added) node.parent = this;
+    this.children.push(...added);
   }
 
   replaceChildren(...nodes) {
+    for (const child of this.children) child.parent = null;
     this.children = [];
     this.append(...nodes);
+  }
+
+  // As in the browser: whether the node still hangs below the page, which a test marks with `page`.
+  get isConnected() {
+    return this.page === true || Boolean(this.parent?.isConnected);
   }
 
   scrollIntoView() {

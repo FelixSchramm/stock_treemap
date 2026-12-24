@@ -405,15 +405,20 @@ class AdhocRequestClient:
         self._store = store
         self._lock = threading.Lock()
 
-    def submit(self, kind: str, ticker: str, capability: str | None = None) -> tuple[AdhocJob, str]:
+    def submit(
+        self, kind: str, ticker: str, capability: str | None = None, *,
+        facts_id: str | None = None, consent: bool | None = None,
+    ) -> tuple[AdhocJob, str]:
         """File a request, or return the pending one of this session, kind and ticker.
 
         :param kind: One of ``ADHOC_KINDS``.
         :param ticker: Ticker as typed; it is normalized.
         :param capability: Capability of the session, ``None`` for its first request.
+        :param facts_id: Part of an assessment, which this client does not file (#342).
+        :param consent: Part of an assessment, which this client does not file (#342).
         :return: The job and the session capability, which is new if none was passed.
         """
-        if kind not in ADHOC_KINDS:
+        if kind not in ADHOC_KINDS or facts_id is not None or consent is not None:
             raise ValueError("Unbekannte Auftragsart.")
         ticker = normalize_ticker(ticker)
         if capability is None:

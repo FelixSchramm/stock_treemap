@@ -16,7 +16,7 @@ import { dataStatus, filterSelect, kpiTile, note } from "./view.js";
 const choice = { scenario: null, wacc: null, growth: null };
 
 /** Build a read-only table: a label per row, then its value cells. */
-function detailTable({ title, caption, header, rows }) {
+export function detailTable({ title, caption, header, rows }) {
   return [
     caption && note(caption),
     el(
@@ -112,7 +112,7 @@ function resultSections({ calculation, sensitivity, limits }) {
 }
 
 /** Build the scenario switch and everything that follows the chosen scenario. */
-function scenarioArea({ label: groupLabel, default: fallback }, scenarios, editing) {
+export function scenarioArea({ label: groupLabel, default: fallback }, scenarios, editing) {
   const body = el("div");
   const buttons = scenarios.map(({ label }) => {
     const onclick = () => {
