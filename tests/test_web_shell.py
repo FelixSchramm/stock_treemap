@@ -424,6 +424,13 @@ def test_app_routes_link_taps_without_reload_and_wires_sheet_theme_and_refresh()
         const heading = parts.view.children[0];
         await listeners["refresh click"]();
         steps.push(["run done", paths.includes("/api/status"), parts.view.children[0] !== heading, closed]);
+
+        // The handbook does not depend on the run: the reader keeps the place.
+        tap("#/handbuch/macd");
+        paths.length = 0;
+        const page = parts.view.children[0];
+        await listeners["refresh click"]();
+        steps.push(["run done in the handbook", paths.includes("/api/status"), parts.view.children[0] === page]);
         console.log(JSON.stringify({ steps, pushed }));
         """
     )
@@ -439,8 +446,9 @@ def test_app_routes_link_taps_without_reload_and_wires_sheet_theme_and_refresh()
             ["backdrop", 1],
             ["toggle", "light", "#fff"],
             ["run done", True, True, 0],
+            ["run done in the handbook", True, True],
         ],
-        "pushed": ["#/technik"],
+        "pushed": ["#/technik", "#/handbuch/macd"],
     }
 
 

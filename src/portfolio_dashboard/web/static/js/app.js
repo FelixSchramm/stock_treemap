@@ -2,6 +2,7 @@
  * Entry point of the web app: wires the shell to the page.
  */
 import { watchRefresh } from "./refresh.js";
+import { parseRoute } from "./router.js";
 import { closeSheet } from "./sheet.js";
 import { showRoute, toggleTheme } from "./shell.js";
 import { showStatus, watchStatus } from "./status.js";
@@ -50,6 +51,7 @@ watchStatus(status);
 // Unlike render(), this keeps an open sheet: the user may be reading it when the run ends.
 watchRefresh(document.getElementById("refresh"), document.getElementById("refresh-status"), () => {
   showStatus(status);
-  showRoute(location.hash, tabbar, view);
+  // The handbook shows no snapshot data; a redraw would only take the reader back to the linked section.
+  if (parseRoute(location.hash).tab.id !== "handbuch") showRoute(location.hash, tabbar, view);
 });
 watchVersion(() => location.reload());
