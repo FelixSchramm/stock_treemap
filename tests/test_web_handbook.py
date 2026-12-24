@@ -142,7 +142,7 @@ def test_renderer_builds_headings_lists_code_formulas_and_pictures():
             _node("mo", "="),
             _node("mfrac", _node("mi", "a"), _node("mi", "b")),
             display="block",
-        ), tabindex="0"), class_="formula"),
+        )), class_="formula"),
         _node("img", src="/api/handbook/images/x.svg", alt="Bild"),
     ]
 

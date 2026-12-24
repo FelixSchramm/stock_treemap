@@ -642,3 +642,14 @@ def test_help_follows_the_content_and_its_failure_leaves_the_analysis(demo, sub,
     assert result["after"] == []
     assert "Alpha" in result["text"]
     assert "Glossar nicht geladen: Der Server meldet einen Fehler (HTTP 503)." in result["text"]
+
+
+def test_glossary_stays_without_a_company_catalogue(demo):
+    """As in Streamlit, a snapshot without companies still explains the terms."""
+    texts = _browser(
+        demo,
+        'await show("#/technik/momentum"); console.log(JSON.stringify(all(view, "summary").map(text)));',
+        catalog={"available": False, "message": "Keine Daten"},
+    )
+
+    assert texts == ["Glossar – X"]

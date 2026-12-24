@@ -152,8 +152,7 @@ export function inlineFormula(source) {
 export function displayFormula(source) {
   try {
     return el("div", { class: "formula" }, source.split("\\qquad").map((part) => (
-      // Focusable, so a keyboard user can scroll to what is off screen.
-      el("div", { tabindex: "0" }, mathml("math", { display: "block" }, parse(part)))
+      el("div", null, mathml("math", { display: "block" }, parse(part)))
     )));
   } catch {
     return el("pre", null, el("code", null, source));

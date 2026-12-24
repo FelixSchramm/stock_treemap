@@ -196,6 +196,13 @@ export function analysisView(tab, sub, choice, updateRoute) {
       }
     }
 
+    /** Load the help; without it the analysis stays usable. */
+    function showHelp(withThemes) {
+      api("/api/analysis-help")
+        .then((texts) => help.replaceChildren(...helpSections(texts, withThemes)))
+        .catch((error) => help.replaceChildren(note(`Glossar nicht geladen: ${error.message}`)));
+    }
+
     /** Write the new choices to the URL and update links and analysis content. */
     function change() {
       if (!updateRoute(area.key, choice)) return;
@@ -213,7 +220,8 @@ export function analysisView(tab, sub, choice, updateRoute) {
 
     if (!catalog.available) {
       linkAreas();
-      view.replaceChildren(nav, note(catalog.message));
+      view.replaceChildren(nav, note(catalog.message), help);
+      showHelp(false);
       return;
     }
     const company = choice.company || catalog.companies[0].key;
@@ -223,10 +231,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
     linkAreas();
     view.replaceChildren(analysisControls(catalog, area.controls, choice, change), nav, content, help);
     showAnalysis();
-    // Without its help the analysis stays usable.
-    api("/api/analysis-help")
-      .then((texts) => help.replaceChildren(...helpSections(texts, !signals)))
-      .catch((error) => help.replaceChildren(note(`Glossar nicht geladen: ${error.message}`)));
+    showHelp(!signals);
   }
 
   load().catch((error) => view.replaceChildren(note(error.message)));

@@ -117,17 +117,17 @@ if [ -n "${DEPOT_DB_PATH:-}" ] && [ -f "$DEPOT_DB_PATH" ]; then
     ) || PUBLISH_STATUS=$?
 fi
 
-while IFS= read -r old_name; do
-    [ -z "$old_name" ] && continue
-    [ "$old_name" = "$SHA" ] && continue
-    rm -rf "$RELEASES_DIR/$old_name"
-done < <(find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | awk 'NR > 3 {print $2}')
-
 if command -v systemctl >/dev/null 2>&1; then
     load_state="$(systemctl --user show -p LoadState --value depot-web.service 2>/dev/null || true)"
     if [ "$load_state" = "loaded" ]; then
         systemctl --user restart depot-web.service
     fi
 fi
+
+while IFS= read -r old_name; do
+    [ -z "$old_name" ] && continue
+    [ "$old_name" = "$SHA" ] && continue
+    rm -rf "$RELEASES_DIR/$old_name"
+done < <(find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | awk 'NR > 3 {print $2}')
 
 exit "$PUBLISH_STATUS"
