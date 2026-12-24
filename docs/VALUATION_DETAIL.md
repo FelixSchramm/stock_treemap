@@ -60,7 +60,7 @@ erscheint statt des Formulars ein Hinweis.
   zeigen Rechenweg, Sensitivität und Modellgrenzen die als Vorschau beschriftete Rechnung samt dem gespeicherten Wert je
   Aktie; sonst bleibt der gespeicherte Stand stehen. Der Kursvergleich oben gehört immer zum gespeicherten Stand.
 - **Entwürfe** bleiben je Aktie und Datenstand erhalten, auch beim Schließen des Blatts und beim Wechsel ins Handbuch,
-  bis die Seite neu geladen wird oder ein anderer Stand geladen ist.
+  bis die Seite neu geladen wird oder ein anderer Stand geladen ist, auch durch das Speichern eines anderen Szenarios.
 - **Speichern:** `POST /api/assumptions/<Kennung>` baut die Annahmen neu (Bewertungsstichtag und Bestätigungszeit sind die
   Uhr des Servers), schreibt `DEPOT_INPUTS_DIR/assumptions/<Schlüssel>/<ISO-Zeit>.json` mit `base_revision` (höchstens
   64 KiB) und legt den gekoppelten `valuation`-Auftrag an ([Format](PI_BACKEND.md#aktualisierungsaufträge)). Die Ansicht

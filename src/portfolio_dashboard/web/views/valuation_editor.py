@@ -26,7 +26,10 @@ from portfolio_dashboard.web.views.valuation_detail import (
     _sensitivity,
 )
 
-KEEP_NOTE = "Nicht gespeicherte Eingaben bleiben erhalten, bis die Seite neu geladen wird."
+KEEP_NOTE = (
+    "Nicht gespeicherte Eingaben bleiben erhalten, bis die Seite neu geladen wird oder ein neuer Stand "
+    "vorliegt, auch durch das Speichern eines anderen Szenarios."
+)
 # These may be negative, and the decimal keypad of a phone has no minus sign.
 _SIGNED_FIELDS = ("ebit", "dnwc")
 
