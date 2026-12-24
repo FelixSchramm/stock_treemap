@@ -34,8 +34,9 @@ Abschnitte von oben nach unten: Zusammenfassung (Status, Kursvergleich und Zielp
 
 In der Web-App öffnet ein Tipp auf eine Zeile von **Fundamental › Innerer Wert** die Detailansicht: am Telefon als Blatt von
 unten, am Desktop als Seitenfläche. Sie liest `GET /api/valuation/<Kennung>`; die Kennung ist `detail_key` der Zeile aus
-`/api/valuation`. Die Ansicht ist **nur lesend** (Bearbeiten folgt mit #239) und rechnet nichts neu: Der Server
-(`web/views/valuation_detail`) stellt den gespeicherten Stand mit denselben Texten und Formatierern wie Streamlit dar.
+`/api/valuation`. Die gespeicherten Werte rechnet die Ansicht nicht neu: Der Server
+(`web/views/valuation_detail`) stellt sie mit denselben Texten und Formatierern wie Streamlit dar. Ändern lassen sich die
+Zukunftsannahmen im [Editor](#editor-in-der-web-app-239).
 
 - Inhalt: Szenariowerte mit beiden Kursvergleichs-Größen, Datenbasis-Hinweise, historische Geschäftszahlen mit Kapitalbrücke
   und Quellen, manuelle Ergänzungen (eingeklappt) sowie je Szenario Annahmen mit Revision, Rechenweg, Sensitivität und
@@ -46,6 +47,31 @@ unten, am Desktop als Seitenfläche. Sie liest `GET /api/valuation/<Kennung>`; d
 - Eine unbekannte Kennung beantwortet der Server mit 404 und einem deutschen Hinweis. Fehlt nur das Detail im Snapshot
   (etwa ohne private Fundamentaldaten-Zuordnung) oder ist der Snapshot unbrauchbar, antwortet er mit `available: false`
   und dem Grund; das Blatt zeigt dann die Werte der Zeile mit diesem Hinweis.
+
+## Editor in der Web-App (#239)
+
+**Annahmen bearbeiten** im Detail-Blatt öffnet für das gewählte Szenario dieselben Felder wie Streamlit
+([Editor](#editor-für-die-drei-szenarien)), mit denselben Prüfungen, Fehlertexten, Hilfen und Statussätzen; sie stehen in
+`valuation_detail`. Manuelle Ergänzungen lassen sich nur in Streamlit pflegen. Ohne aktuellen Szenariostand im Snapshot
+erscheint statt des Formulars ein Hinweis.
+
+- **Vorschau:** Nach einer kurzen Tipp-Pause (600 ms) sendet der Browser die Eingaben an `POST /api/dcf/preview`
+  (`{"identity": …, "draft": …}`). Der Server rechnet mit `dcf` und schreibt nichts. Ist der Entwurf gültig und geändert,
+  zeigen Rechenweg, Sensitivität und Modellgrenzen die als Vorschau beschriftete Rechnung samt dem gespeicherten Wert je
+  Aktie; sonst bleibt der gespeicherte Stand stehen. Der Kursvergleich oben gehört immer zum gespeicherten Stand.
+- **Entwürfe** bleiben je Aktie und Datenstand erhalten, auch beim Schließen des Blatts und beim Wechsel ins Handbuch,
+  bis die Seite neu geladen wird oder ein anderer Stand geladen ist.
+- **Speichern:** `POST /api/assumptions/<Kennung>` baut die Annahmen neu (Bewertungsstichtag und Bestätigungszeit sind die
+  Uhr des Servers), schreibt `DEPOT_INPUTS_DIR/assumptions/<Schlüssel>/<ISO-Zeit>.json` mit `base_revision` (höchstens
+  64 KiB) und legt den gekoppelten `valuation`-Auftrag an ([Format](PI_BACKEND.md#aktualisierungsaufträge)). Die Ansicht
+  verfolgt ihn wie **Aktualisieren** und lädt bei „fertig“ den neuen Stand. Bei einem ungültigen Feld wird nichts
+  geschrieben (422 mit den Fehlern je Feld). Im Demo-Modus und ohne `DEPOT_INPUTS_DIR` ist der Knopf mit Hinweis gesperrt.
+- **Konflikt:** Passen Revision oder Datenversion nicht mehr zum Snapshot (409) oder lehnt das Backend mit `conflict` ab,
+  steht dort „Annahmen wurden inzwischen geändert – bitte neu laden“. **Gespeicherten Stand neu laden** verwirft die
+  Entwürfe dieser Aktie.
+
+Beide Endpunkte sind wie `POST /api/requests` nur aus dem Tailnet erreichbar
+([Regeln](SNAPSHOT_SOURCE.md#aktualisieren-in-der-web-app-238)).
 
 ## Einheiten und Eingabe
 

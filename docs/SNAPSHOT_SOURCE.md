@@ -64,4 +64,5 @@ Datenstand neu, ein geöffnetes Detail-Blatt bleibt offen.
 Jeder `POST` muss direkt aus dem Tailnet (`100.64.0.0/10`) oder von `127.0.0.1` kommen und darf weder
 `Forwarded` noch `X-Forwarded-For` oder `X-Real-IP` tragen, sonst antwortet der Server mit 403
 ([ADR 0015](adr/0015-web-app.md)). Ein Body ohne `Content-Type: application/json` ergibt 422, damit
-keine fremde Website über den Browser des Besitzers einen Auftrag auslöst.
+keine fremde Website über den Browser des Besitzers einen Auftrag auslöst. Dieselben Regeln gelten für
+die [DCF-Vorschau und das Speichern von Annahmen](VALUATION_DETAIL.md#editor-in-der-web-app-239).
