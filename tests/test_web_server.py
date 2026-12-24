@@ -261,18 +261,19 @@ def test_server_import_leaves_ui_and_provider_libraries_out():
 
 def test_settings_default_to_loopback_and_port_8505_with_snapshot_dir(tmp_path):
     """Without host and port variables the server listens on 127.0.0.1:8505."""
-    source, host, port = web_main.parse_settings([], {"PORTFOLIO_SNAPSHOT_DIR": str(tmp_path)})
+    source, requests, host, port = web_main.parse_settings([], {"PORTFOLIO_SNAPSHOT_DIR": str(tmp_path)})
 
-    assert (source.name, host, port) == ("dir", "127.0.0.1", 8505)
+    assert (source.name, requests, host, port) == ("dir", None, "127.0.0.1", 8505)
 
 
 def test_settings_demo_flag_uses_bundled_snapshot_and_environment_address():
     """``--demo`` needs no snapshot directory; host and port come from the environment."""
-    source, host, port = web_main.parse_settings(
-        ["--demo"], {"DEPOT_WEB_HOST": "100.64.0.7", "DEPOT_WEB_PORT": "9000"}
+    source, requests, host, port = web_main.parse_settings(
+        ["--demo"],
+        {"DEPOT_WEB_HOST": "100.64.0.7", "DEPOT_WEB_PORT": "9000", "DEPOT_INPUTS_DIR": "/x"},
     )
 
-    assert (source.name, host, port) == ("demo", "100.64.0.7", 9000)
+    assert (source.name, requests, host, port) == ("demo", None, "100.64.0.7", 9000)
 
 
 @pytest.mark.parametrize(

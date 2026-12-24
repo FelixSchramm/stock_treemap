@@ -2,7 +2,8 @@
 
 Data comes solely through ``snapshot_source`` (manifest, content-hashed objects,
 ``backend.codec``-decoded bundles); the server never opens the master database,
-calls Yahoo or reads the Sheet. Static files from ``web/static/`` are served with
+calls Yahoo or reads the Sheet. The only thing it writes are refresh requests in
+``DEPOT_INPUTS_DIR``, for clients of the Tailnet. Static files from ``web/static/`` are served with
 ETag revalidation, ``Cache-Control: no-cache`` and gzip; ``/static/tokens.css``
 and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules.
 See ADR 0015.
@@ -15,18 +16,28 @@ import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib.metadata import version as package_version
+from ipaddress import ip_address, ip_network
 from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from starlette.staticfiles import StaticFiles
-from starlette.types import Scope
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from portfolio_dashboard import index_members
 from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
 from portfolio_dashboard.exploration.selection import stored_companies
 from portfolio_dashboard.refresh import _format_timestamp
+from portfolio_dashboard.request_client import (
+    DEMO_DISABLED_NOTE,
+    VALID_KINDS,
+    LocalRequestClient,
+    PendingRequest,
+    RequestError,
+    interpret_status,
+)
 from portfolio_dashboard.snapshot_source import (
     SnapshotCoordinator,
     SnapshotError,
@@ -88,6 +99,41 @@ UNKNOWN_CONTROLS_MESSAGE = (
 TOO_MANY_COMPARISONS_MESSAGE = "Es sind höchstens drei Vergleichsfirmen möglich."
 UNKNOWN_FILTER_MESSAGE = "Unbekannter Filter oder unbekannte Sortierung. Die Werte nennt /api/valuation."
 UNKNOWN_STOCK_MESSAGE = "Für diese Kennung gibt es keine Bewertungsdetails. Die Aktien nennt /api/valuation."
+WRITERS = (ip_network("100.64.0.0/10"), ip_network("127.0.0.1/32"))  # Tailnet and the Pi itself
+PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip")
+FORBIDDEN_MESSAGE = "Aufträge sind nur direkt aus dem Tailnet möglich."
+NO_INPUTS_MESSAGE = "Aktualisieren ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt."
+
+
+def _may_write(request: Request) -> bool:
+    """Tell whether a request comes straight from the Tailnet or the Pi itself.
+
+    :param request: Incoming request with the peer address of its connection.
+    :return: False for other or unknown addresses and for anything that passed a proxy,
+        whose own address would hide the real client.
+    """
+    if request.client is None or any(name in request.headers for name in PROXY_HEADERS):
+        return False
+    try:
+        address = ip_address(request.client.host)
+    except ValueError:
+        return False
+    return any(address in network for network in WRITERS)
+
+
+class _WriteGuard:
+    """ASGI middleware refusing every ``POST`` that ``_may_write`` does not allow."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the application."""
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Answer 403 before the body is read, or pass the request on."""
+        app = self._app
+        if scope["type"] == "http" and scope["method"] == "POST" and not _may_write(Request(scope)):
+            app = JSONResponse({"detail": FORBIDDEN_MESSAGE}, status_code=403)
+        await app(scope, receive, send)
 
 
 class _RevalidatedStaticFiles(StaticFiles):
@@ -200,7 +246,10 @@ def static_modified_at(directory: Path) -> datetime:
 
 
 def create_app(
-    source: SnapshotSource, *, clock: Callable[[], datetime] = _utc_now
+    source: SnapshotSource,
+    *,
+    requests: LocalRequestClient | None = None,
+    clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:
     """Build the web app serving status, view models, design tokens and static files.
 
@@ -208,6 +257,7 @@ def create_app(
     synthetic data without staleness warnings; a flag could hide warnings on real data.
 
     :param source: Snapshot source the server reads from.
+    :param requests: Writer of refresh requests; ``None`` and the demo source disable them.
     :param clock: Reference clock for data age and staleness.
     :return: Configured FastAPI application.
     """
@@ -223,6 +273,24 @@ def create_app(
     # No interactive API docs: they load external scripts and widen the surface.
     app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(GZipMiddleware)
+    app.add_middleware(_WriteGuard)
+
+    # The reason why no request can be filed, or None.
+    requests_blocked = (
+        DEMO_DISABLED_NOTE if source.name == "demo" else NO_INPUTS_MESSAGE if requests is None else None
+    )
+
+    def request_view(request_id: str) -> dict[str, object]:
+        """Describe one request for the browser, which counts the 30 minutes until it gives up itself."""
+        now = clock()
+        view = interpret_status(PendingRequest(request_id, "", None, now), requests.read_status(request_id), now)
+        return {
+            "id": request_id,
+            "status": view.state,
+            "label": view.label,
+            "final": view.is_final,
+            "reload": view.should_reload,
+        }
 
     @app.get("/api/status")
     def status() -> dict[str, object]:
@@ -429,6 +497,40 @@ def create_app(
             registry[key], results, figures, signals, peers, tab, sub,
             currency=currency, total=ANALYSIS_RETURN_BASES[total], months=int(months), demo=source.name == "demo",
         )
+
+    @app.get("/api/requests")
+    def requests_available() -> dict[str, object]:
+        """Tell whether requests can be filed, else why not."""
+        return {"available": requests_blocked is None, "message": requests_blocked}
+
+    @app.post("/api/requests")
+    def create_request(
+        kind: Annotated[Literal[*VALID_KINDS], Body()], key: Annotated[str | None, Body()] = None,
+    ) -> dict[str, object]:
+        """File a refresh request for ``poll`` (#201), or return the pending one of that kind and key."""
+        if requests_blocked is not None:
+            raise HTTPException(status_code=503, detail=requests_blocked)
+        try:
+            return request_view(requests.submit_refresh(kind, key).id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except RequestError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
+
+    @app.get("/api/requests/{request_id}")
+    def request_status(request_id: str) -> dict[str, object]:
+        """Return the state of one request; it waits until ``poll`` has reported something."""
+        if requests_blocked is not None:
+            raise HTTPException(status_code=503, detail=requests_blocked)
+        try:
+            view = request_view(request_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if view["reload"]:
+            # The browser reloads its view now, but the manifest stays cached for a minute.
+            with coordinator_lock:
+                coordinator.status(refresh=True, pin=True)
+        return view
 
     # Registered before the mount, which would otherwise look for a file of that name.
     @app.get("/static/tokens.css")

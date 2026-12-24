@@ -1,21 +1,24 @@
-"""Write refresh requests and DCF assumption submissions to R2 and poll status.
+"""Write refresh requests and DCF assumption submissions to R2 or the local inbox and poll status.
 
-Kept free of Streamlit and provider imports so both the dashboard and tests can
+Kept free of Streamlit and provider imports so the dashboard, the web app and tests can
 exercise request validation, encoding and status transitions deterministically.
 """
 
 import json
 import re
+import threading
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from portfolio_dashboard.backend.export import _write_atomic
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.fundamentals_cache import store_key
 from portfolio_dashboard.scenario_codec import encode_document
@@ -23,6 +26,7 @@ from portfolio_dashboard.scenarios import ScenarioDocument
 from portfolio_dashboard.snapshot_source import (
     _build_s3_client,
     _R2Settings,
+    _read_local_object,
     validate_r2_settings,
 )
 
@@ -209,6 +213,19 @@ class RequestClient:
         except (ClientError, BotoCoreError, OSError):
             raise RequestError(REQUEST_ERROR_TEXT) from None
 
+    def _get_bytes(self, object_key: str) -> bytes | None:
+        """Read one object from R2, or return ``None`` when it does not exist."""
+        try:
+            response = self._client.get_object(Bucket=self._bucket, Key=object_key)
+            with closing(response["Body"]) as body:
+                return body.read()
+        except ClientError as error:
+            if error.response["Error"]["Code"] in _MISSING_CODES:
+                return None
+            raise RequestError(STATUS_ERROR_TEXT) from None
+        except (BotoCoreError, OSError):
+            raise RequestError(STATUS_ERROR_TEXT) from None
+
     def submit_refresh(
         self,
         kind: str,
@@ -291,25 +308,74 @@ class RequestClient:
         :param request_id: Canonical UUID4 request identifier.
         :return: Decoded status mapping, or ``None`` when no status object exists yet.
         """
-        normalized_id = _normalize_request_id(request_id)
-        try:
-            response = self._client.get_object(
-                Bucket=self._bucket,
-                Key=f"{STATUS_PREFIX}{normalized_id}.json",
-            )
-            with closing(response["Body"]) as body:
-                raw = body.read()
-        except ClientError as error:
-            if error.response["Error"]["Code"] in _MISSING_CODES:
-                return None
-            raise RequestError(STATUS_ERROR_TEXT) from None
-        except (BotoCoreError, OSError):
-            raise RequestError(STATUS_ERROR_TEXT) from None
+        raw = self._get_bytes(f"{STATUS_PREFIX}{_normalize_request_id(request_id)}.json")
+        if raw is None:
+            return None
         try:
             decoded = json.loads(raw.decode("utf-8"))
         except (ValueError, RecursionError):
             return None
         return decoded if isinstance(decoded, dict) else None
+
+
+class LocalRequestClient(RequestClient):
+    """Write to ``DEPOT_INPUTS_DIR`` and read the status mirrored into the snapshot directory."""
+
+    def __init__(
+        self,
+        inputs_dir: Path,
+        snapshot_dir: Path,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        """Store both directories, which stand for ``inputs/`` and ``data/`` of the bucket."""
+        super().__init__(None, "", clock=clock)
+        self._inputs = inputs_dir.expanduser().resolve()
+        self._snapshot = snapshot_dir.expanduser().resolve()
+        self._lock = threading.Lock()
+
+    def _put_json(self, object_key: str, data: bytes) -> None:
+        """Write one input file atomically, so ``poll`` never reads half of it."""
+        try:
+            _write_atomic(self._inputs / object_key.removeprefix("inputs/"), data)
+        except OSError:
+            raise RequestError(REQUEST_ERROR_TEXT) from None
+
+    def _get_bytes(self, object_key: str) -> bytes | None:
+        """Read one file of the snapshot directory, or return ``None`` when it does not exist."""
+        return _read_local_object(self._snapshot, object_key.removeprefix("data/"))
+
+    def _pending(self, kind: str, key: str | None) -> PendingRequest | None:
+        """Return a filed request of this kind and key; ``poll`` removes its file once it is finished."""
+        directory = self._inputs / "requests"
+        for path in directory.glob("*.json"):
+            try:
+                body = json.loads(_read_local_object(directory, path.name))
+                if (body["kind"], body["key"]) == (kind, key):
+                    submitted_at = datetime.fromisoformat(body["requested_at"])
+                    return PendingRequest(_normalize_request_id(path.stem), kind, key, submitted_at)
+            except (KeyError, TypeError, ValueError, RecursionError):
+                continue  # Just finished, or a foreign file that ``poll`` rejects.
+        return None
+
+    def submit_refresh(
+        self,
+        kind: str,
+        key: str | None = None,
+        *,
+        request_id: str | None = None,
+    ) -> PendingRequest:
+        """File a refresh request, or return the pending one of the same kind and key.
+
+        :param kind: One of ``VALID_KINDS``.
+        :param key: Verified company key when ``kind == "company"``, otherwise ``None``.
+        :param request_id: UUID4 of paired assumptions; such a request is never merged with another.
+        :return: ``PendingRequest`` describing the new or reused file.
+        """
+        # Two devices may ask at the same time; only one of them may write.
+        with self._lock:
+            pending = self._pending(kind, key) if request_id is None else None
+            return pending or super().submit_refresh(kind, key, request_id=request_id)
 
 
 def build_r2_request_client(settings: object) -> RequestClient:
