@@ -482,7 +482,7 @@ def test_malformed_output_yields_no_result(harness, text):
         '"summary": [{"text": "Quelle.", "urls": ["https://[broken"]}]',
         f'"x": "{"a" * adhoc_llm.MAX_OUTPUT_BYTES}"',
     ],
-    ids=["nan", "infinity", "integer beyond float", "broken url", "oversized"],
+    ids=["nan", "infinity", "lone surrogate", "integer beyond float", "broken url", "oversized"],
 )
 def test_values_the_validator_cannot_process_yield_no_result(harness, answer, extra):
     """AC5: an otherwise valid answer with such a value ends the job, not the worker."""

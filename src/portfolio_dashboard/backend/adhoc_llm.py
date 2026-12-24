@@ -204,8 +204,8 @@ def _checked_output(raw: bytes, bundle: Mapping) -> tuple[dict[str, object], tup
         if len(raw) > MAX_OUTPUT_BYTES:
             raise ValueError
         output = json.loads(raw)
-        # Refuses NaN and infinity, which the result file could not hold.
-        json.dumps(output, allow_nan=False)
+        # Refuses NaN, infinity and lone surrogates, which the result file or the web API cannot hold.
+        json.dumps(output, allow_nan=False, ensure_ascii=False).encode()
         findings = validate_output(output, bundle)
     # The validator itself raises on a malformed URL host and on integers beyond float.
     except (ValueError, OverflowError, RecursionError):
