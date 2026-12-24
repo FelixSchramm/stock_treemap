@@ -270,6 +270,8 @@ def test_foreign_venue_gets_facts_without_the_sec(harness):
 
 def test_result_belongs_to_the_session_and_is_fetched_once(harness):
     """AC3: another session sees nothing; polling twice and a second run fetch nothing."""
+    ({"shortName": "SYNTHETIC CORP UNSP.ADRS/1"}, "listing_adr"),
+    ({"shortName": "Synthetic Corp Adr"}, "listing_adr"),
     client = AdhocRequestClient(harness.store)
     job, capability = client.submit("facts", " orcl ")
     _, other = client.submit("facts", "MSFT")

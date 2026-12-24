@@ -40,7 +40,7 @@ FAILURES = {
 _CURRENCIES = {"USD", *data.FX, *(currency for _, _, currency in EXCHANGES.values() if currency)}
 # Yahoo industry keys start with the kind: "banks-regional", "insurance-life", "reit-office".
 _BLOCKED_INDUSTRIES = {"banks": "issuer_bank", "insurance": "issuer_insurer", "reit": "issuer_reit"}
-_ADR_NAME = re.compile(r"\b(?:ADR|ADS|GDR)s?\b|(?i:\bdepositary\b)")
+_ADR_NAME = re.compile(r"\b(?:ADR|ADS|GDR)S?\b|\bDEPOSITARY\b", re.IGNORECASE)
 
 
 class _Failure(Exception):
