@@ -22,6 +22,30 @@ export function refreshRequest(hash) {
 }
 
 /**
+ * Ask for the state of one request until it is final or the time is up.
+ *
+ * @param {string} id Request id of `POST /api/requests` or `POST /api/assumptions/<identity>`.
+ * @param {number} started Time of the request.
+ * @param {function(object): void} report Receives every answer; `{error}` instead if there was none.
+ * @param {number} interval Milliseconds between two questions for the state.
+ * @param {number} limit Milliseconds until an unfinished request is given up.
+ * @returns {Promise<void>} Settles once nothing more is asked.
+ */
+export async function followRequest(id, started, report, interval = 10_000, limit = 30 * 60_000) {
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, interval));
+    // An error only means offline or a server restart: the request goes on without this page.
+    const state = await api(`/api/requests/${id}`).catch((error) => ({ error }));
+    report(state);
+    if (state.final) return;
+    if (Date.now() - started >= limit) {
+      report({ error: new Error(TIMEOUT_MESSAGE) });
+      return;
+    }
+  }
+}
+
+/**
  * Wire the button; it stays disabled with the server's note where requests are impossible (demo).
  *
  * @param {Element} button "Aktualisieren".
@@ -31,26 +55,16 @@ export function refreshRequest(hash) {
  * @param {number} limit Milliseconds until an unfinished request is given up.
  * @returns {Promise<void>} Settles once the button is ready.
  */
-export async function watchRefresh(button, node, reload, interval = 10_000, limit = 30 * 60_000) {
+export async function watchRefresh(button, node, reload, interval, limit) {
   /** Write only a real change, so a screen reader does not announce the same state every time. */
   function show(message) {
     if (node.textContent !== message) node.textContent = message;
   }
 
-  /** Ask for the state until it is final or the time is up. */
-  async function follow(id, started) {
-    for (;;) {
-      await new Promise((resolve) => setTimeout(resolve, interval));
-      // An error only means offline or a server restart: the request goes on without this page.
-      const state = await api(`/api/requests/${id}`).catch((error) => ({ error }));
-      show(state.error ? state.error.message : `Aktualisierung ${state.label}`);
-      if (state.reload) reload();
-      if (state.final) return;
-      if (Date.now() - started >= limit) {
-        show(TIMEOUT_MESSAGE);
-        return;
-      }
-    }
+  /** Show one answer and the new data once it is there. */
+  function report(state) {
+    show(state.error ? state.error.message : `Aktualisierung ${state.label}`);
+    if (state.reload) reload();
   }
 
   button.addEventListener("click", async () => {
@@ -59,7 +73,7 @@ export async function watchRefresh(button, node, reload, interval = 10_000, limi
     try {
       const { id, label } = await post("/api/requests", refreshRequest(location.hash));
       show(`Aktualisierung ${label}`);
-      await follow(id, started);
+      await followRequest(id, started, report, interval, limit);
     } catch (error) {
       show(error.message);
     }

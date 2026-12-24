@@ -7,10 +7,13 @@ deliver fails here.
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from functools import lru_cache
 from urllib.parse import urlencode
 
 import pytest
+from fastapi.testclient import TestClient
+from test_dcf import AT, base_report, doc_plan
 from test_snapshot_source import _copy_demo_snapshot, _rewrite_core
 from test_valuation_ui import expander_labels, metrics, opened
 from test_web_depot import _by_label, _cells, _client
@@ -19,8 +22,15 @@ from test_web_shell import _run
 
 import portfolio_dashboard.valuation_detail as vd
 import portfolio_dashboard.valuation_view as streamlit_view
+from portfolio_dashboard.dcf import (
+    LIMIT_INVESTMENT_PHASE,
+    MODEL_VERSION,
+    calculate_scenario,
+)
 from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.price_comparison import ComparisonReason
+from portfolio_dashboard.request_client import CONFLICT_TEXT
+from portfolio_dashboard.scenarios import SavedScenario
 from portfolio_dashboard.snapshot_source import (
     SNAPSHOT_UNAVAILABLE_MESSAGE,
     SnapshotCoordinator,
@@ -41,9 +51,15 @@ from portfolio_dashboard.valuation_overview import (
     sort_rows,
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail, ValuationOverview
-from portfolio_dashboard.web.server import UNKNOWN_FILTER_MESSAGE, UNKNOWN_STOCK_MESSAGE
+from portfolio_dashboard.web.server import (
+    FORBIDDEN_MESSAGE,
+    UNKNOWN_FILTER_MESSAGE,
+    UNKNOWN_STOCK_MESSAGE,
+    create_app,
+)
 from portfolio_dashboard.web.views.valuation import _row, valuation_view
 from portfolio_dashboard.web.views.valuation_detail import DEMO_DETAIL_NOTE, detail_view
+from portfolio_dashboard.web.views.valuation_editor import KEEP_NOTE, editor_view
 
 # The Streamlit widget of each query parameter of the endpoint.
 WIDGETS = {
@@ -705,3 +721,339 @@ def test_an_answer_from_a_newer_snapshot_updates_the_valuation_stand():
     )
 
     assert shown == {"stands": ["Bewertungsstand: neu"], "kept": True}
+
+
+# --- editor and draft preview (#239) -------------------------------------------------
+
+DEMO_NOW = datetime(2026, 10, 23, 13, 0, tzinfo=UTC)
+
+
+def _poster(now: datetime = DEMO_NOW, address: str = "127.0.0.1") -> TestClient:
+    """Create a client of the demo snapshot that may ``POST``."""
+    return TestClient(create_app(SnapshotSource.from_demo(), clock=lambda: now), client=(address, 50000))
+
+
+def _draft(editor: dict, label: str = "Basis", *, fields: dict | None = None, **changes) -> dict:
+    """Return the body the browser posts for one scenario of ``editor`` after some input."""
+    scenario = next(item for item in editor["scenarios"] if item["label"] == label)
+    return {
+        "scenario": scenario["key"],
+        "values": {**scenario["values"], **(fields or {})},
+        "first_year_end": scenario["first_year_end"],
+        "confirmed": scenario["confirmed"],
+        "investment_phase": scenario["investment_phase"],
+        "base_revision": editor["base_revision"],
+        "data_version": editor["data_version"],
+        **changes,
+    }
+
+
+def _preview(
+    draft: dict, identity: str = VALUED, client: TestClient | None = None,
+) -> dict:
+    """Post one draft and return the editor state."""
+    response = (client or _poster()).post("/api/dcf/preview", json={"identity": identity, "draft": draft})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _demo_editor(identity: str = VALUED) -> dict:
+    """Return the editor of one demo stock as the server sends it."""
+    return _poster().get(f"/api/valuation/{identity}").json()["editor"]
+
+
+def _value_per_share(state: dict) -> str:
+    """Return the shown value per share of a preview."""
+    return state["preview"]["calculation"]["kpis"][0]["display"]
+
+
+def test_preview_of_the_base_assumptions_of_the_dcf_tests_shows_the_dcf_value(monkeypatch):
+    """AC1: the same input gives the same value per share as ``dcf``, as the same text."""
+    report = base_report()
+    plan = doc_plan(report, Scenario.BASE)
+    _, demo = _stored()
+    detail = replace(
+        demo, fundamentals=replace(demo.fundamentals, report_set=report),
+        document=None, revision=None, scenarios=(),
+    )
+    monkeypatch.setattr(SnapshotCoordinator, "valuation_detail", lambda self, key: detail)
+    client = _poster(AT)
+    editor = client.get(f"/api/valuation/{VALUED}").json()["editor"]
+    form = vd.form_from_saved(SavedScenario(plan, MODEL_VERSION), vd.new_document(report, AT), AT.date())
+
+    state = _preview(
+        _draft(editor, fields=dict(form.values), first_year_end=form.first_year_end.isoformat(), confirmed=True),
+        client=client,
+    )
+
+    expected = vd.format_per_share(calculate_scenario(report, plan).result.value_per_share, "EUR")
+    assert state["errors"] == {}
+    assert _value_per_share(state) == expected == "127,65 EUR"
+    assert state["preview"]["calculation"]["steps"][3]["table"]["rows"][1][1]["display"] == expected
+
+
+def test_editor_seeds_each_scenario_with_the_stored_values_and_their_status():
+    """The fields carry the labels of the Streamlit editor and start at the stored assumptions."""
+    editor = _demo_editor()
+    _, detail = _stored()
+
+    assert (editor["base_revision"], editor["data_version"]) == (detail.revision, detail.document.data_version)
+    assert editor["intro"] == [vd.EDITOR_INTRO, KEEP_NOTE]
+    assert list(editor["fields"]) == list(vd.FIELD_IDS)
+    assert editor["fields"]["y1.ebit"]["label"] == "Jahr 1: EBIT (Mio. EUR)"
+    # A phone keypad without a minus sign must not block a negative EBIT or NWC change.
+    assert editor["fields"]["y1.ebit"]["inputmode"] is None
+    assert editor["fields"]["y1.capex"]["inputmode"] == "decimal"
+    assert editor["save_disabled"] == "Demo-Modus: Speichern ist deaktiviert."
+    assert [scenario["label"] for scenario in editor["scenarios"]] == ["Vorsichtig", "Basis", "Optimistisch"]
+    base = editor["scenarios"][1]
+    assert (base["values"]["y1.ebit"], base["values"]["wacc"], base["confirmed"]) == ("160", "10", True)
+    assert base["state"]["status"] == "Gespeichert: Revision 1, Annahmenversion demo-assumptions-v1."
+    assert base["state"]["preview"] is None and base["state"]["errors"] == {}
+    assert base["state"]["year_titles"][0] == "Prognosejahr 1 (Geschäftsjahr bis 31.12.2027)"
+
+
+def test_preview_of_changed_input_is_unsaved_and_names_the_stored_value():
+    """A changed margin moves the target price only; an untouched draft has no preview."""
+    editor = _demo_editor()
+
+    assert _preview(_draft(editor))["preview"] is None
+    state = _preview(_draft(editor, fields={"margin": "30"}))
+
+    assert state["status"] == "Nicht gespeicherte Änderungen: Die Vorschau unten ist noch nicht gespeichert."
+    value, target, _ = state["preview"]["calculation"]["kpis"]
+    assert (value["display"], target["display"]) == ("135,15 EUR", "94,61 EUR")
+    assert state["preview"]["stored_note"] == "Gespeichert (Revision 1): Wert je Aktie 135,15 EUR"
+    assert state["preview"]["calculation"]["caption"].startswith(
+        "Szenario „Basis“ – Vorschau (nicht gespeichert, rechnerisch als bestätigt behandelt)."
+    )
+    assert len(state["preview"]["sensitivity"]["variants"]) == 9
+    assert state["gaps"] is None and state["terminal_note"].startswith("Abgeleitet: NOPAT Jahr 5 = 160,00 Mio. EUR")
+    assert state["capex"]["input"] == "52,64"
+
+
+def test_preview_names_every_invalid_field_and_shows_no_value():
+    """The messages are those of the Streamlit editor; the date is checked like the date input."""
+    editor = _demo_editor()
+
+    state = _preview(_draft(editor, fields={"y1.ebit": "1.000,5", "growth": "20"}, first_year_end="1999-12-31"))
+
+    assert state["errors"]["y1.ebit"] == vd.NUMBER_HELP
+    assert state["errors"]["growth"].startswith("Das Wachstum g muss unter dem WACC liegen")
+    assert state["errors"]["first_year_end"] == vd.FIRST_YEAR_ERROR
+    assert state["preview"] is None
+    assert state["status"].endswith("(2 Felder offen oder fehlerhaft).")
+    assert state["year_titles"][0] == "Prognosejahr 1"
+    assert _preview(_draft(editor, first_year_end=""))["errors"] == {"first_year_end": vd.FIRST_YEAR_ERROR}
+
+
+def test_preview_of_an_unconfirmed_draft_lists_why_it_would_get_no_value():
+    """The preview calculates as if confirmed and says so; the overview would show no value."""
+    state = _preview(_draft(_demo_editor(), confirmed=False))
+
+    assert _value_per_share(state) == "135,15 EUR"
+    assert "gespeichert kein Wert in der Übersicht" in state["preview"]["calculation"]["caption"]
+    assert state["gaps"]["title"] == vd.GAPS_TEXT and state["gaps"]["lines"]
+
+
+def test_preview_explains_a_blocked_value_and_an_investment_phase(monkeypatch):
+    """Without a value the reason stands above the figures and at each empty cell."""
+    state = _preview(_draft(_demo_editor(), fields={"wacc": "999999999999"}))
+
+    assert state["preview"]["notices"][0].startswith(vd.BLOCKED_TEXT)
+    value = state["preview"]["calculation"]["kpis"][0]
+    assert value["display"] == "n. v." and "Eigenkapital" in value["reason"]
+
+    calculate = vd.preview_calculation
+    monkeypatch.setattr(vd, "preview_calculation", lambda *args: replace(
+        calculate(*args), limitations=(LIMIT_INVESTMENT_PHASE,),
+    ))
+    phase = _preview(_draft(
+        _demo_editor(), fields={"phase_reason": "Ausbau"}, investment_phase=True,
+    ))
+    assert phase["preview"]["notices"] == [f"{vd.PHASE_NOTE}Ausbau"]
+
+
+def test_preview_of_numbers_beyond_the_format_answers_with_an_error_instead_of_failing():
+    """Derived figures of absurd input do not fit the number format."""
+    editor = _demo_editor()
+    huge = {f"y{n}.ebit": "1000000000000" for n in range(1, 6)} | {f"y{n}.tax": "0" for n in range(1, 6)}
+    huge |= {"roic": "999999999999", "wacc": "2,000000000001", "growth": "2"}
+
+    state = _preview(_draft(editor, fields=huge))
+    # The helper of the next year overflows as well once growth is far above ROIC.
+    terminal = _preview(_draft(editor, fields={
+        "y5.ebit": "999999999999", "growth": "9,99", "roic": "0,000000000001",
+    }))
+
+    assert state["errors"] == {"_form": vd.GENERIC_ERROR} and state["preview"] is None
+    assert terminal["terminal_note"] is None and "growth" in terminal["errors"]
+
+
+def test_editor_of_a_stock_without_scenarios_report_or_current_state():
+    """No stored state starts empty; without a report or a current state there is no form."""
+    first = _demo_editor(UNASSUMED)
+    assert first["base_revision"] == 0
+    base = first["scenarios"][1]
+    assert base["values"]["wacc"] == "" and base["confirmed"] is False
+    assert base["state"]["status"] == "Die Vorschau erscheint, sobald alle Pflichtangaben gültig sind."
+    assert base["state"]["terminal_note"] == vd.TERMINAL_WAITING_TEXT
+
+    assert _demo_editor(UNSUPPORTED) is None
+    _, detail = _stored()
+    assert editor_view(replace(detail, document=None), now=DEMO_NOW, save_blocked=None) == {
+        "note": vd.NO_CURRENT_STATE_TEXT,
+    }
+
+
+@pytest.mark.parametrize("changes", [{"base_revision": 0}, {"data_version": "andere"}])
+def test_preview_of_a_draft_on_another_stored_state_is_a_conflict(changes):
+    """Input typed against an earlier state is never calculated on the current one."""
+    response = _poster().post(
+        "/api/dcf/preview", json={"identity": VALUED, "draft": _draft(_demo_editor(), **changes)},
+    )
+
+    assert (response.status_code, response.json()) == (409, {"detail": CONFLICT_TEXT})
+
+
+def test_preview_is_guarded_and_answers_for_unknown_and_unavailable_stocks(tmp_path):
+    """The endpoint is a ``POST`` of the Tailnet like the others and knows the same stocks as the detail."""
+    draft = _draft(_demo_editor())
+    body = {"identity": VALUED, "draft": draft}
+
+    forbidden = _poster(address="192.168.1.5").post("/api/dcf/preview", json=body)
+    assert (forbidden.status_code, forbidden.json()) == (403, {"detail": FORBIDDEN_MESSAGE})
+    assert _poster().post("/api/dcf/preview", json={**body, "identity": "unbekannt"}).status_code == 404
+    empty = TestClient(create_app(SnapshotSource.from_dir(tmp_path)), client=("127.0.0.1", 50000))
+    assert _preview(draft, client=empty) == {"available": False, "message": SNAPSHOT_UNAVAILABLE_MESSAGE}
+
+
+# Fake timers for the debounce and the answers of the preview; ``elapse`` lets the pause pass.
+EDITING = """
+const realTimeout = setTimeout;
+const timers = new Map();
+let timerId = 0;
+globalThis.setTimeout = (run, ms) => ms < 500 ? realTimeout(run, ms) : (timers.set(++timerId, run), timerId);
+globalThis.clearTimeout = (id) => timers.delete(id);
+const elapse = async () => {
+  const due = [...timers.values()];
+  timers.clear();
+  due.forEach((run) => run());
+  await tick();
+};
+const posted = [];
+let replies = [];
+const get = globalThis.fetch;
+globalThis.fetch = async (path, options = {}) => {
+  if (options.method !== "POST") return get(path);
+  posted.push([path, JSON.parse(options.body)]);
+  const [status, content] = replies.shift();
+  return new Response(JSON.stringify(content), { status });
+};
+const byId = (id) => {
+  const find = (node) => node.tag ? [
+    ...(node.attributes.id === id ? [node] : []), ...node.children.flatMap(find),
+  ] : [];
+  return find(sheetBody)[0];
+};
+const type = (id, value) => byId(`draft-${id}`).listeners.input({ target: { value } });
+const press = (label) => all(sheetBody, "button").find((button) => text(button) === label).listeners.click();
+const kpis = () => classed(sheetBody, "kpi").map((tile) => text(tile.children[1]));
+"""
+
+
+def test_editor_previews_after_a_pause_and_keeps_the_input_across_scenarios():
+    """Typing asks once after the pause; the preview replaces the stored results of its scenario only."""
+    editor = _demo_editor()
+    draft = _draft(editor, fields={"margin": "30"})
+    state = _preview(draft)
+
+    shown = _browser(EDITING + f"""
+        replies = [[200, {json.dumps(state)}]];
+        tap(rows(view)[0]);
+        await tick();
+        const stored = kpis();
+        type("margin", "3");
+        type("margin", "30");
+        const before = posted.length;
+        await elapse();
+        const preview = {{ kpis: kpis(), paragraphs: all(sheetBody, "p").map(text) }};
+        press("Optimistisch");
+        const other = [kpis(), byId("draft-margin").attributes.value];
+        press("Basis");
+        console.log(JSON.stringify({{
+          stored, before, posted, preview, other,
+          back: [kpis(), byId("draft-margin").attributes.value],
+          save: all(sheetBody, "button").find((button) => text(button).startsWith("Szenario")).disabled,
+        }}));
+    """)
+
+    assert shown["before"] == 0
+    assert shown["posted"] == [["/api/dcf/preview", {"identity": VALUED, "draft": draft}]]
+    assert shown["stored"][1] == "108,12 EUR"
+    assert shown["preview"]["kpis"][1] == "94,61 EUR"
+    assert state["status"] in shown["preview"]["paragraphs"]
+    assert state["preview"]["stored_note"] in shown["preview"]["paragraphs"]
+    assert shown["other"][0][1] != "94,61 EUR"
+    assert shown["other"][1] == editor["scenarios"][2]["values"]["margin"]
+    assert shown["back"] == [shown["preview"]["kpis"], "30"]
+    # The demo never saves.
+    assert shown["save"] is True
+
+
+def test_editor_shows_errors_at_typed_fields_and_takes_over_the_capex_suggestion():
+    """An empty field stays quiet until saving was tried; the suggestion becomes the input."""
+    editor = _demo_editor()
+    invalid = _preview(_draft(editor, fields={"wacc": "x", "margin": ""}))
+    invalid["errors"]["margin"] = "nur nach Speicherversuch"
+    valid = _preview(_draft(editor, fields={"margin": "30"}))
+
+    shown = _browser(EDITING + f"""
+        replies = [[200, {json.dumps(invalid)}], [200, {json.dumps(valid)}], [200, {json.dumps(valid)}]];
+        tap(rows(view)[0]);
+        await tick();
+        type("margin", "");
+        type("wacc", "x");
+        await elapse();
+        const errors = ["wacc", "margin"].map((id) => [
+          text(byId(`draft-${{id}}-error`)), byId(`draft-${{id}}`).attributes["aria-invalid"],
+        ]);
+        const stored = kpis();
+        type("wacc", "10");
+        await elapse();
+        press({json.dumps(vd.COPY_CAPEX_LABEL)});
+        await elapse();
+        console.log(JSON.stringify({{
+          errors, stored, capex: byId("draft-t.capex").value, sent: posted.at(-1)[1].draft.values["t.capex"],
+        }}));
+    """)
+
+    assert shown["errors"] == [[f"Fehler: {vd.NUMBER_HELP}", "true"], ["", "false"]]
+    # Without a preview the stored results stay.
+    assert shown["stored"][1] == "108,12 EUR"
+    assert shown["capex"] == shown["sent"] == "52,64"
+
+
+@pytest.mark.parametrize(("status", "content"), [
+    (409, {"detail": CONFLICT_TEXT}),
+    (200, {"available": False, "message": SNAPSHOT_UNAVAILABLE_MESSAGE}),
+])
+def test_editor_drops_an_outdated_preview_when_the_next_one_fails(status, content):
+    """Figures of an earlier input must not stay below the newer one; a conflict offers a reload."""
+    valid = _preview(_draft(_demo_editor(), fields={"margin": "30"}))
+
+    shown = _browser(EDITING + f"""
+        replies = [[200, {json.dumps(valid)}], [{status}, {json.dumps(content)}]];
+        tap(rows(view)[0]);
+        await tick();
+        type("margin", "30");
+        await elapse();
+        type("margin", "31");
+        await elapse();
+        const reload = all(sheetBody, "button").map(text).includes("Gespeicherten Stand neu laden");
+        console.log(JSON.stringify({{ kpis: kpis(), reload, paragraphs: all(sheetBody, "p").map(text) }}));
+    """)
+
+    assert shown["kpis"][1] == "108,12 EUR"
+    assert content.get("detail", content.get("message")) in shown["paragraphs"]
+    assert shown["reload"] is (status == 409)

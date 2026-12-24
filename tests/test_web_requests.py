@@ -4,6 +4,7 @@ import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -12,23 +13,32 @@ from fastapi.testclient import TestClient
 from js_runtime import run_js
 from test_backend_daily import settings as settings
 from test_backend_daily import sources as sources
-from test_backend_requests import _dispatch_mocks
+from test_backend_requests import _dispatch_mocks, _submit
+from test_backend_requests import assumptions_queue as assumptions_queue
 from test_backend_requests import queue as queue
 
 from portfolio_dashboard import request_client
 from portfolio_dashboard.backend import __main__ as cli
 from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
+from portfolio_dashboard.fundamentals_cache import store_key
+from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.request_client import (
+    CONFLICT_TEXT,
     DEMO_DISABLED_NOTE,
+    DEMO_SAVE_DISABLED_NOTE,
+    PARTIAL_SAVE_ERROR_TEXT,
     REQUEST_ERROR_TEXT,
     TIMEOUT_TEXT,
     LocalRequestClient,
 )
-from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.scenario_codec import decode_document
+from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
+from portfolio_dashboard.valuation_detail import NOT_SAVED_TEXT, NUMBER_HELP
 from portfolio_dashboard.web import __main__ as web_main
 from portfolio_dashboard.web.server import (
     FORBIDDEN_MESSAGE,
     NO_INPUTS_MESSAGE,
+    NO_SAVE_INPUTS_MESSAGE,
     STATIC_DIR,
     create_app,
 )
@@ -486,3 +496,255 @@ def test_request_kind_follows_the_open_view():
     )
 
     assert dict(zip(expected, result, strict=True)) == expected
+
+
+# --- saving DCF assumptions (#239) ---------------------------------------------------
+
+STOCK = "DEMO-FUNDAMENTALS-E"
+SAVE_PATH = f"/api/assumptions/{STOCK}"
+
+
+def _draft(editor: dict, **fields: str) -> dict:
+    """Return the body the browser posts for the base scenario of ``editor`` with changed ``fields``."""
+    base = editor["scenarios"][1]
+    return {
+        "scenario": base["key"],
+        "values": {**base["values"], **fields},
+        "first_year_end": base["first_year_end"],
+        "confirmed": base["confirmed"],
+        "investment_phase": base["investment_phase"],
+        "base_revision": editor["base_revision"],
+        "data_version": editor["data_version"],
+    }
+
+
+def _editor(client: TestClient, identity: str = STOCK) -> dict:
+    """Return the editor of one stock as the server sends it."""
+    return client.get(f"/api/valuation/{identity}").json()["editor"]
+
+
+def test_save_writes_one_assumption_file_and_one_valuation_request(folders):
+    """AC2: the document with its base revision and the paired request, nothing else."""
+    client = _client(folders)
+    editor = _editor(client)
+
+    response = client.post(SAVE_PATH, json=_draft(editor, margin="30"))
+
+    assert response.status_code == 200, response.text
+    request_id = response.json()["id"]
+    assert response.json()["label"] == "wartet"
+    stored = SnapshotCoordinator(SnapshotSource.from_demo(), demo=True).valuation_detail(STOCK)
+    key = store_key(stored.document.originals.identity.data_key)
+    [assumptions, request] = sorted(_files(folders))
+    assert assumptions == folders[0].resolve() / "assumptions" / key / f"{NOW.isoformat()}.json"
+    assert request == folders[0].resolve() / "requests" / f"{request_id}.json"
+    assert json.loads(request.read_bytes()) == {
+        "id": request_id, "kind": "valuation", "key": None, "requested_at": NOW.isoformat(),
+    }
+    body = json.loads(assumptions.read_bytes())
+    assert (body.pop("id"), body.pop("base_revision")) == (request_id, stored.revision)
+    document = decode_document(json.dumps(body))
+    base = document.scenario(Scenario.BASE).assumptions
+    assert document.revision == stored.revision
+    assert (base.safety_margin, base.version, base.valuation_at, base.confirmed_at) == (
+        Decimal("0.3"), "a2", NOW, NOW,
+    )
+    # The other scenarios stay as they were stored.
+    for label in (Scenario.CAUTIOUS, Scenario.OPTIMISTIC):
+        assert document.scenario(label) == stored.document.scenario(label)
+
+
+def test_saving_an_invalid_draft_names_its_fields_and_writes_nothing(folders):
+    """No partial values: one bad field keeps the whole scenario unsaved."""
+    client = _client(folders)
+
+    response = client.post(SAVE_PATH, json=_draft(_editor(client), wacc="x"))
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": NOT_SAVED_TEXT, "errors": {"wacc": NUMBER_HELP}}
+    assert _files(folders) == []
+
+
+@pytest.mark.parametrize("changes", [{"base_revision": 0}, {"data_version": "andere"}])
+def test_saving_on_another_stored_state_is_a_conflict(folders, changes):
+    """The editor was opened before the snapshot changed: saving would drop what came in between."""
+    client = _client(folders)
+
+    response = client.post(SAVE_PATH, json={**_draft(_editor(client)), **changes})
+
+    assert (response.status_code, response.json()) == (409, {"detail": CONFLICT_TEXT})
+    assert _files(folders) == []
+
+
+def test_save_is_refused_outside_the_tailnet_without_inbox_in_the_demo_and_without_json(folders):
+    """The write endpoint follows the rules of ``POST /api/requests``."""
+    client = _client(folders)
+    draft = _draft(_editor(client))
+    demo = TestClient(create_app(SnapshotSource.from_demo()), client=(TAILNET, 50000))
+    read_only = TestClient(create_app(SnapshotSource.from_dir(folders[1])), client=(TAILNET, 50000))
+
+    assert _client(folders, "192.168.1.5").post(SAVE_PATH, json=draft).json() == {"detail": FORBIDDEN_MESSAGE}
+    for refusing, note in ((demo, DEMO_SAVE_DISABLED_NOTE), (read_only, NO_SAVE_INPUTS_MESSAGE)):
+        assert _editor(refusing)["save_disabled"] == note
+        response = refusing.post(SAVE_PATH, json=draft)
+        assert (response.status_code, response.json()) == (503, {"detail": note})
+    assert client.post(SAVE_PATH, content=json.dumps(draft)).status_code == 422
+    assert client.post("/api/assumptions/unbekannt", json=draft).status_code == 404
+    assert _files(folders) == []
+
+
+@pytest.mark.parametrize(("failing", "message", "files"), [
+    ("assumptions", f"Nicht gespeichert: {REQUEST_ERROR_TEXT}", 0),
+    ("requests", PARTIAL_SAVE_ERROR_TEXT, 1),
+])
+def test_failed_save_says_what_was_written(folders, monkeypatch, failing, message, files):
+    """A full disk at the request leaves the assumptions, which the message says."""
+    client = _client(folders)
+    draft = _draft(_editor(client))
+    write = request_client._write_atomic
+
+    def fail(path, data):
+        if failing in path.parts:
+            raise OSError("synthetic")
+        write(path, data)
+
+    monkeypatch.setattr(request_client, "_write_atomic", fail)
+
+    response = client.post(SAVE_PATH, json=draft)
+
+    assert (response.status_code, response.json()) == (503, {"detail": message})
+    assert len(_files(folders)) == files
+
+
+# The base editor of one stock with fake fetch and timers; ``answers`` are the server's in order.
+EDITOR_HARNESS = """
+const { draftEditor } = await load("valuation-editor.js");
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const sent = [];
+let answers = [];
+globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+  sent.push([method, path, body && JSON.parse(body)]);
+  const [status, content] = answers.shift();
+  return new Response(JSON.stringify(content), { status });
+};
+const timers = [];
+globalThis.setTimeout = (run) => timers.push(run);
+globalThis.clearTimeout = () => {};
+const elapse = async () => { for (const run of timers.splice(0)) run(); await flush(); };
+const find = (node, test) => node.tag
+  ? [...(test(node) ? [node] : []), ...node.children.flatMap((child) => find(child, test))]
+  : [];
+const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+let reloads = 0;
+const open = () => draftEditor("stock", editor, "Basis", () => {}, () => { reloads += 1; });
+const buttons = (node) => find(node, (one) => one.tag === "button");
+const save = (node) => buttons(node).find((button) => text(button).startsWith("Szenario"));
+const message = (node) => text(find(node, (one) => one.attributes.class === "notice" && one.attributes.role)[0]);
+"""
+
+
+def test_a_conflict_status_of_the_saved_assumptions_shows_the_german_text(folders):
+    """AC3: ``poll`` rejects with ``conflict``; the editor shows exactly that sentence and offers a reload."""
+    client = _client(folders)
+    editor = _editor(client)
+    editor["save_disabled"] = None
+    saved = client.post(SAVE_PATH, json=_draft(editor)).json()
+    _report(folders, saved["id"], "rejected", code="conflict", reason="Konflikt: Revision.")
+    status = client.get(f"/api/requests/{saved['id']}").json()
+    assert (status["status"], status["label"], status["final"]) == ("conflict", CONFLICT_TEXT, True)
+
+    result = _run(
+        EDITOR_HARNESS
+        + f"""
+        const editor = {json.dumps(editor)};
+        answers = {json.dumps([[200, saved], [200, status]])};
+        const node = open();
+        save(node).listeners.click();
+        await flush();
+        const waiting = [message(node), save(node).disabled];
+        await elapse();
+        const conflict = [message(node), save(node).disabled, timers.length];
+        buttons(node).find((button) => text(button) === "Gespeicherten Stand neu laden").listeners.click();
+        console.log(JSON.stringify({{ waiting, conflict, reloads, sent }}));
+        """
+    )
+
+    assert result["waiting"] == ["Bewertung wartet", True]
+    assert result["conflict"] == [CONFLICT_TEXT, False, 0]
+    assert result["reloads"] == 1
+    assert result["sent"] == [
+        ["POST", "/api/assumptions/stock", _draft(editor)], ["GET", f"/api/requests/{saved['id']}", None],
+    ]
+
+
+def test_save_in_the_editor_reloads_after_done_and_shows_refusals(folders):
+    """A finished run loads the new state; a refused save marks the fields, empty ones too."""
+    editor = _editor(_client(folders))
+    refusal = {"detail": NOT_SAVED_TEXT, "errors": {"margin": "Fehlt"}}
+
+    result = _run(
+        EDITOR_HARNESS
+        + f"""
+        const editor = {json.dumps(editor)};
+        editor.scenarios[1].values.margin = "";
+        answers = [
+          [422, {json.dumps(refusal)}],
+          [200, {{ id: "a", label: "wartet" }}], [200, {{ status: "done", label: "fertig", final: true, reload: true }}],
+          [409, {{ detail: {json.dumps(CONFLICT_TEXT)} }}],
+        ];
+        const node = open();
+        save(node).listeners.click();
+        await flush();
+        const refused = [message(node), text(find(node, (one) => one.attributes.id === "draft-margin-error")[0])];
+        save(node).listeners.click();
+        await flush();
+        await elapse();
+        const done = [message(node), reloads];
+        // The reloaded sheet builds a new editor, which still names the last run.
+        const again = message(open());
+        const later = open();
+        save(later).listeners.click();
+        await flush();
+        console.log(JSON.stringify({{ refused, done, again, conflict: message(later) }}));
+        """
+    )
+
+    assert result == {
+        "refused": [NOT_SAVED_TEXT, "Fehler: Fehlt"],
+        "done": ["Bewertung fertig", 1],
+        "again": "Bewertung fertig",
+        "conflict": CONFLICT_TEXT,
+    }
+
+
+def test_poll_accepts_what_the_web_app_saves(assumptions_queue, tmp_path, monkeypatch):
+    """The file of the web app becomes the next revision; the old editor state is then a conflict."""
+    bucket, _, inputs, _, repository, owners, *_ = assumptions_queue
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    _submit(bucket, kind="valuation", at=bucket.now)
+    assert cli.main(["poll"]) == 0  # Publishes the snapshot with revision 3 into the mirror.
+    mirror = tmp_path / "mirror"
+    now = bucket.now
+    client = TestClient(
+        create_app(
+            SnapshotSource.from_dir(mirror, clock=lambda: now),
+            requests=LocalRequestClient(inputs, mirror, clock=lambda: now),
+            clock=lambda: now,
+        ),
+        client=(TAILNET, 50000),
+    )
+    owner = owners[0]
+    identity = owner.identity.listing.instrument.instrument_id
+    editor = _editor(client, identity)
+    assert editor["base_revision"] == 3
+
+    saved = client.post(f"/api/assumptions/{identity}", json=_draft(editor, margin="35"))
+    assert saved.status_code == 200, saved.text
+    assert cli.main(["poll"]) == 0
+
+    assert repository.get(owner.identity).revision == 4
+    assert repository.get(owner.identity).scenario(Scenario.BASE).assumptions.safety_margin == Decimal("0.35")
+    assert client.get(f"/api/requests/{saved.json()['id']}").json()["status"] == "done"
+    assert _editor(client, identity)["base_revision"] == 4
+    outdated = client.post(f"/api/assumptions/{identity}", json=_draft(editor, margin="40"))
+    assert (outdated.status_code, outdated.json()) == (409, {"detail": CONFLICT_TEXT})

@@ -43,7 +43,8 @@ export async function api(path) {
  * @param {string} path Same-origin path such as `/api/requests`.
  * @param {object} body Request body.
  * @returns {Promise<*>} Parsed JSON answer.
- * @throws {Error} With a German message, for a refusal the reason the server gives.
+ * @throws {Error} With a German message, for a refusal the reason the server gives; a refusal also carries
+ *   `status` and `body`, which may name more than its text.
  */
 export async function post(path, body) {
   let response;
@@ -57,9 +58,9 @@ export async function post(path, body) {
   const answer = await response.json().catch(() => null);
   if (!response.ok) {
     // FastAPI's own validation errors are lists, not a text for the user.
-    throw new Error(
-      typeof answer?.detail === "string" ? answer.detail : `Der Server meldet einen Fehler (HTTP ${response.status}).`,
-    );
+    const message =
+      typeof answer?.detail === "string" ? answer.detail : `Der Server meldet einen Fehler (HTTP ${response.status}).`;
+    throw Object.assign(new Error(message), { status: response.status, body: answer });
   }
   if (!answer) throw new Error("Die Antwort des Servers ist nicht lesbar.");
   return answer;

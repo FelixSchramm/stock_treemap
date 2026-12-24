@@ -194,12 +194,19 @@ def _assumptions(saved: ScenarioDetail, revision: int, currency: str) -> dict[st
     return {"title": "Zukunftsannahmen", "lines": lines, "tables": tables}
 
 
-def _calculation(view: ScenarioView, saved: ScenarioDetail | None, cells: Mapping[str, dict]) -> dict[str, object]:
-    """Build the stored "Rechenweg" of one scenario.
+def _calculation(
+    view: ScenarioView,
+    saved: ScenarioDetail | None,
+    cells: Mapping[str, dict],
+    *,
+    caption: str | None = None,
+) -> dict[str, object]:
+    """Build the "Rechenweg" of one scenario.
 
     :param view: Scenario of the overview row.
     :param saved: Stored detail of the scenario, if it has assumptions.
     :param cells: Result cells of the scenario.
+    :param caption: Label of an unsaved preview; without it the section shows the stored state.
     :return: JSON-ready section; ``empty_note`` instead of the steps without a stored path.
     """
     section = {"title": "Rechenweg", "hints": _hints("dcf", "zielpreis")}
@@ -220,7 +227,7 @@ def _calculation(view: ScenarioView, saved: ScenarioDetail | None, cells: Mappin
     )
     return {
         **section,
-        "caption": f"Szenario „{view.label}“ – gespeicherter Stand, unverändert.",
+        "caption": caption or f"Szenario „{view.label}“ – gespeicherter Stand, unverändert.",
         "kpis": [
             _kpi(f"Wert je Aktie ({view.label})", cells["value"]),
             _kpi("Zielpreis", cells["target"]),
@@ -291,6 +298,11 @@ def _sensitivity(saved: ScenarioDetail, currency: str) -> dict[str, object] | No
     }
 
 
+def _limits(limitations: Sequence[str]) -> dict[str, object]:
+    """Build the model limits of one scenario."""
+    return {"title": "Modellgrenzen", "lines": list(vd.model_limit_lines(limitations))}
+
+
 def _scenario(
     view: ScenarioView,
     saved: ScenarioDetail | None,
@@ -319,10 +331,7 @@ def _scenario(
         "assumptions": None if saved is None else _assumptions(saved, revision, currency),
         "calculation": _calculation(view, saved, cells),
         "sensitivity": None if saved is None else _sensitivity(saved, currency),
-        "limits": {
-            "title": "Modellgrenzen",
-            "lines": list(vd.model_limit_lines(() if saved is None else saved.limitations)),
-        },
+        "limits": _limits(() if saved is None else saved.limitations),
     }
 
 

@@ -38,7 +38,7 @@ function matrixArea({ title, hints, caption, empty_note: emptyNote, cells, cell_
 }
 
 /** Build everything below the filters. */
-function valuationContent(data) {
+function valuationContent(data, refresh) {
   if (data.empty_note) return [note(data.empty_note)];
   return [
     el("div", { class: "kpis" }, data.kpis.map(kpiTile)),
@@ -49,7 +49,7 @@ function valuationContent(data) {
     el("h2", null, data.table_title),
     note(data.table_caption),
     data.rows.length
-      ? positionTable(data.rows, (row) => openDetail(row, data.measures.hints), data.table_title)
+      ? positionTable(data.rows, (row) => openDetail(row, data.measures.hints, refresh), data.table_title)
       : note(data.no_rows_note),
     dataStatus(data.excluded),
     dataStatus(data.data_status),
@@ -68,7 +68,7 @@ export function valuationView() {
   const content = el("div", { class: "depot" }, note("Innerer Wert wird geladen …"));
   let latest = 0;
 
-  /** Load the chosen rows; until then the previous ones stay visible, but dimmed. */
+  /** Load the chosen rows and return them; until then the previous ones stay visible, but dimmed. */
   async function load() {
     const request = ++latest;
     content.setAttribute("aria-busy", true);
@@ -103,8 +103,9 @@ export function valuationView() {
         );
       }
     }
-    content.replaceChildren(...(data.available ? valuationContent(data) : [note(data.message)]));
+    content.replaceChildren(...(data.available ? valuationContent(data, load) : [note(data.message)]));
     content.removeAttribute("aria-busy");
+    return data.rows;
   }
 
   load();

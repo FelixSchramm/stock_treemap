@@ -200,6 +200,30 @@ h2 { font-size: 20px; }
 #sheet-body .filters { grid-template-columns: minmax(0, 1fr); } /* side by side, a phone cuts the step off */
 #sheet-body .segments { margin-top: 0; }
 
+/* DCF editor in the sheet (js/valuation-editor.js): one column on a phone, two where there is room. */
+.editor > summary { font-weight: 700; }
+.editor fieldset {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); align-items: start;
+  min-width: 0; margin: 0; padding: var(--space-s); border: 1px solid var(--neutral-border); border-radius: var(--radius-l);
+}
+.editor legend { padding: 0 var(--space-xs); font-size: 13px; font-weight: 700; }
+.editor fieldset > p, .editor fieldset > div:not(.field) { grid-column: 1 / -1; }
+.field label { display: block; font-size: 13px; color: var(--neutral-ink-secondary); }
+/* 16 px: iOS zooms the page when a smaller field gets the focus. */
+.field input, .field textarea {
+  display: block; width: 100%; min-height: 44px; margin-top: var(--space-xs); padding: var(--space-xs) var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m);
+  background: var(--neutral-page); color: var(--neutral-ink); font: inherit; font-size: 16px;
+}
+.field [aria-invalid="true"] { border-color: var(--down); }
+.field-error { font-size: 13px; color: var(--down); }
+.editor .switch { display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
+.editor button {
+  justify-self: start; min-height: 44px; padding: 0 var(--space-m);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: var(--neutral-page);
+}
+.editor button:disabled { opacity: .5; cursor: default; }
+
 /* Märkte: clock, calendar and symbol tables. */
 .clock, .events { margin: 0; padding: 0; list-style: none; }
 .clock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
@@ -308,6 +332,7 @@ body:has(#sheet[open]) { overflow: hidden; }
   .event-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #sheet-body .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .editor fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .table-scroll.symbols tr > :first-child { min-width: 14em; }
   .tiles { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 
