@@ -7,6 +7,7 @@ signal cards are what the Streamlit analysis tabs draw.
 import json
 from collections import Counter
 from decimal import Decimal
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -20,12 +21,14 @@ from test_snapshot_source import (
 from test_web_depot import _cells, _client
 from test_web_shell import _run
 
+from portfolio_dashboard.exploration import view
 from portfolio_dashboard.exploration.charts import (
     GENERIC_FAILURE,
     SIGNAL_AREA,
     TAB_GROUPS,
     VALUATION_AREA,
 )
+from portfolio_dashboard.exploration.help_texts import CONTEXT_TEXT
 from portfolio_dashboard.exploration.key_figures_data import KeyFigure, KeyFiguresData
 from portfolio_dashboard.exploration.signal_card_data import (
     SIGNAL_CARD_NOTE,
@@ -104,6 +107,9 @@ def test_companies_come_in_streamlit_order_with_one_group_each(tmp_path, demo):
         {"key": "watchlist", "label": "Watchlist"},
         {"key": "standard", "label": "Standardauswahl"},
     ]
+
+    # Streamlit starts with these comparisons, less the selected company.
+    assert body["comparisons"] == ["MSFT", "ORCL", "9988.HK", "SAP.DE"]
 
     directory = _copy_demo_snapshot(tmp_path)
     sources = {"MSFT": ["default", "watchlist", "depot"], "ORCL": ["watchlist"], "SAP.DE": ["depot"]}
@@ -461,3 +467,17 @@ def test_without_a_snapshot_or_companies_both_endpoints_say_so(tmp_path):
         "available": False, "message": "Keine Unternehmen im Snapshot verfügbar.",
     }
     assert client.get("/api/analysis/MSFT").status_code == 404
+
+
+def test_help_carries_the_texts_of_streamlit(demo):
+    """#335: glossary and classification are shared; only the operation is worded for the web app."""
+    body = demo.get("/api/analysis-help").json()
+
+    glossary = (Path(view.__file__).with_name("glossary.md")).read_text(encoding="utf-8")
+    assert [section["title"] for section in body["glossary"]] == [
+        f"Glossar – {line[3:]}" for line in glossary.splitlines() if line.startswith("## ")
+    ]
+    assert all(section["body"] in glossary for section in body["glossary"])
+    assert body["usage"]["title"] == "Bedienung und Einordnung"
+    assert CONTEXT_TEXT in body["usage"]["body"]
+    assert "Doppelklick" not in body["usage"]["body"]

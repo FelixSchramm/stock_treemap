@@ -5,9 +5,11 @@
 import {
   analysisHash, analysisPath, CURRENCIES, MAX_COMPARISONS, RETURN_BASES, WINDOWS,
 } from "./analysis-state.js";
+import { sparkline } from "../kit/sparkline.js";
 import { api } from "./api.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
+import { markdown } from "./markdown.js";
 import { handbookLinks } from "./positions.js";
 import { renderTheme } from "./theme.js";
 import { valuationView } from "./valuation.js";
@@ -60,8 +62,8 @@ function labelledChoice(label, options, choice, key, update) {
   ))));
 }
 
-/** Build the primary company and comparison selectors and the three analysis controls. */
-function analysisControls(catalog, choice, change) {
+/** Build the company selector and those of the other controls that change something in this sub-area. */
+function analysisControls(catalog, effective, choice, change) {
   const search = { search: "" };
   const company = el("select", {
     onchange: (event) => {
@@ -109,11 +111,44 @@ function analysisControls(catalog, choice, change) {
     searchField(search, "Name oder Kürzel", filterCompanies),
     feedback,
     el("label", { class: "analysis-wide" }, "Unternehmen", company),
-    peers.map((select, index) => el("label", null, `Vergleich ${index + 1}`, select)),
-    filterSelect({ label: "Währung", options: CURRENCIES }, choice, "currency", change),
-    labelledChoice("Renditebasis", RETURN_BASES, choice, "total", change),
-    labelledChoice("Zeitraum", WINDOWS, choice, "months", change),
+    effective.includes("compare") &&
+      peers.map((select, index) => el("label", null, `Vergleich ${index + 1}`, select)),
+    effective.includes("currency") &&
+      filterSelect({ label: "Währung", options: CURRENCIES }, choice, "currency", change),
+    effective.includes("total") && labelledChoice("Renditebasis", RETURN_BASES, choice, "total", change),
+    effective.includes("months") && labelledChoice("Zeitraum", WINDOWS, choice, "months", change),
   );
+}
+
+/** Build the heading and key figures of the company, as above the themes in Streamlit. */
+function companyHeader({ company, key_figures: header }, tabName) {
+  return el(
+    "section",
+    { class: "depot" },
+    el("h2", null, company.name),
+    note([tabName, company.symbol, company.currency].filter(Boolean).join(" · ")),
+    header.reason
+      ? note(header.reason)
+      : el("div", { class: "kpis key-figures" }, header.figures.map((figure) => el(
+        "div",
+        { class: "kpi" },
+        // The help opens on tap; an "n. v." already opens it as its reason.
+        figure.help && !figure.reason
+          ? el("details", { class: "kpi-help" },
+            el("summary", { class: "kpi-label" }, figure.label), el("p", { class: "kpi-note" }, figure.help))
+          : el("p", { class: "kpi-label" }, figure.label),
+        renderCell(figure),
+        figure.delta && el("p", { class: "kpi-note" }, renderCell(figure.delta)),
+        sparkline(figure.chart, `Verlauf ${figure.label}`, figure.chart_type === "bar"),
+      ))),
+  );
+}
+
+/** Build the usage notes, which only concern theme cards, and the glossary. */
+function helpSections({ usage, glossary }, withThemes) {
+  return [...(withThemes ? [usage] : []), ...glossary].map(({ title, body }) => el(
+    "details", { class: "data-status help" }, el("summary", null, title), markdown(body),
+  ));
 }
 
 /** Build an analysis tab. updateRoute returns false once the view has been replaced. */
@@ -123,11 +158,12 @@ export function analysisView(tab, sub, choice, updateRoute) {
   /** Load the navigation and catalogue before enabling the analysis controls. */
   async function load() {
     const [navigation, catalog] = await Promise.all([api("/api/analysis/navigation"), api("/api/companies")]);
-    const { subs } = navigation.tabs.find(({ key }) => key === tab);
+    const { subs, name: tabName } = navigation.tabs.find(({ key }) => key === tab);
     const area = subs.find(({ key }) => key === sub) ?? subs[0];
     const signals = area.special === "signals";
     const nav = el("nav", { class: "analysis-nav", "aria-label": "Unterbereiche" });
     const content = el("div");
+    const help = el("div");
     let latest = 0;
 
     /** Link every area with the current choices and mark the active one. */
@@ -153,8 +189,18 @@ export function analysisView(tab, sub, choice, updateRoute) {
       }
       if (request !== latest) return;
       if (!data.available) content.replaceChildren(note(data.message));
-      else if (signals) content.replaceChildren(signalCard(data.signals));
-      else content.replaceChildren(...data.themes.map(renderTheme));
+      else {
+        content.replaceChildren(
+          companyHeader(data, tabName), ...(signals ? [signalCard(data.signals)] : data.themes.map(renderTheme)),
+        );
+      }
+    }
+
+    /** Load the help; without it the analysis stays usable. */
+    function showHelp(withThemes) {
+      api("/api/analysis-help")
+        .then((texts) => help.replaceChildren(...helpSections(texts, withThemes)))
+        .catch((error) => help.replaceChildren(note(`Glossar nicht geladen: ${error.message}`)));
     }
 
     /** Write the new choices to the URL and update links and analysis content. */
@@ -174,15 +220,18 @@ export function analysisView(tab, sub, choice, updateRoute) {
 
     if (!catalog.available) {
       linkAreas();
-      view.replaceChildren(nav, note(catalog.message));
+      view.replaceChildren(nav, note(catalog.message), help);
+      showHelp(false);
       return;
     }
     const company = choice.company || catalog.companies[0].key;
-    choice = { ...choice, company, compare: choice.compare.filter((key) => key !== company) };
+    const compare = (choice.compare ?? catalog.comparisons).filter((key) => key !== company).slice(0, MAX_COMPARISONS);
+    choice = { ...choice, company, compare };
     if (!updateRoute(area.key, choice)) return;
     linkAreas();
-    view.replaceChildren(analysisControls(catalog, choice, change), nav, content);
+    view.replaceChildren(analysisControls(catalog, area.controls, choice, change), nav, content, help);
     showAnalysis();
+    showHelp(!signals);
   }
 
   load().catch((error) => view.replaceChildren(note(error.message)));

@@ -136,7 +136,13 @@ def test_renderer_builds_headings_lists_code_formulas_and_pictures():
         _node("ul", _node("li", "eins weiter"), _node("li", "zwei")),
         _node("ol", _node("li", "a"), _node("li", "b")),
         _node("pre", _node("code", "**roh**\n\n# roh")),
-        _node("pre", _node("code", "x_1 = \\frac{a}{b}"), class_="formula"),
+        _node("div", _node("div", _node(
+            "math",
+            _node("msub", _node("mi", "x"), _node("mn", "1")),
+            _node("mo", "="),
+            _node("mfrac", _node("mi", "a"), _node("mi", "b")),
+            display="block",
+        )), class_="formula"),
         _node("img", src="/api/handbook/images/x.svg", alt="Bild"),
     ]
 
@@ -148,7 +154,7 @@ def test_renderer_reads_inline_marks_and_links_and_keeps_markup_as_text():
     )
 
     assert paragraph["children"] == [
-        _node("code", "a_b **x**"), " ", _node("code", "M_t"), " P", "_", "t g", "*", " ",
+        _node("code", "a_b **x**"), " ", _node("math", _node("msub", _node("mi", "M"), _node("mi", "t"))), " P", "_", "t g", "*", " ",
         _node("em", "kursiv"), " 2 * 3 * 4 <script>x</script> ",
         _node("a", "Kapitel ", _node("strong", "1"), href="#/handbuch/eins"),
         " ",
@@ -159,7 +165,7 @@ def test_renderer_reads_inline_marks_and_links_and_keeps_markup_as_text():
 
 
 def test_renderer_leaves_no_markdown_of_the_real_handbook_behind(book, tmp_path):
-    """Every section of ``handbook.md`` renders completely; code and formulas stay as written."""
+    """Every section of ``handbook.md`` renders completely, and every formula is typeset (#329)."""
     stored = tmp_path / "book.json"
     stored.write_text(json.dumps(book), encoding="utf-8")
 
@@ -174,7 +180,7 @@ def test_renderer_leaves_no_markdown_of_the_real_handbook_behind(book, tmp_path)
         const walk = (node) => {{
           if (!node.tag) return prose.push(node.data);
           counts[node.tag] = (counts[node.tag] ?? 0) + 1;
-          if (node.tag !== "code") node.children.forEach(walk);
+          if (node.tag !== "code" && node.tag !== "math") node.children.forEach(walk);
         }};
         nodes.forEach(walk);
         console.log(JSON.stringify({{ prose, counts }}));
@@ -185,7 +191,12 @@ def test_renderer_leaves_no_markdown_of_the_real_handbook_behind(book, tmp_path)
     assert leftovers == []
     text = handbook.HANDBOOK_PATH.read_text(encoding="utf-8")
     assert result["counts"]["table"] == len(re.findall(r"^\| ?-{3}", text, re.M))
-    assert result["counts"]["pre"] == len(re.findall(r"^\$\$\n.+?\n\$\$$", text, re.S | re.M))
+    blocks = re.findall(r"^\$\$\n(.+?)\n\$\$$", text, re.S | re.M)
+    inline = re.findall(r"(?<!\\)\$[^$\n]+\$", re.sub(r"^\$\$\n.+?\n\$\$$", "", text, flags=re.S | re.M))
+    parts = sum(block.count(r"\qquad") + 1 for block in blocks)
+    # An unknown command would leave the source in a <pre> or <code>.
+    assert "pre" not in result["counts"]
+    assert result["counts"]["math"] == parts + len(inline)
     assert result["counts"]["li"] == len(re.findall(r"^(?:-|\d+\.) ", text, re.M))
     assert result["counts"]["img"] == 1
 
@@ -294,6 +305,7 @@ def test_back_keeps_the_company_the_analysis_tab_wrote_into_the_address(demo, bo
         "available": True,
         "groups": [{"key": "depot", "label": "Depot"}],
         "companies": [{"group": "depot", "key": "A", "name": "Alpha"}],
+        "comparisons": [],
     }
 
     result = _browse(demo, book, """
@@ -301,7 +313,7 @@ def test_back_keeps_the_company_the_analysis_tab_wrote_into_the_address(demo, bo
         console.log(JSON.stringify(await show("#/handbuch/macd")));
     """, companies=companies)
 
-    assert result["back"] == ["Zurück zu Technik", "#/technik/momentum?c=A"]
+    assert result["back"] == ["Zurück zu Technik", "#/technik/momentum?c=A&compare="]
 
 
 def test_handbook_names_a_failed_request(demo):
@@ -334,3 +346,49 @@ def test_theme_card_links_its_handbook_sections_also_when_unavailable(hints):
         for hint in hints
     ]
     assert card["children"] == [_node("h2", "MACD"), *links, _node("p", "n. v.", class_="notice")]
+
+
+def _formula(source: str) -> list:
+    """Return the children of one inline formula."""
+    [paragraph] = _render(f"${source}$")
+    [node] = paragraph["children"]
+    assert node["tag"] == "math", node
+    return node["children"]
+
+
+def test_formula_sets_limits_scripts_brackets_and_text():
+    """#329: sums carry their limits, brackets grow only with ``left``, text keeps its outer spaces."""
+    assert _formula(r"\sum_{k=1}^{n} P_{t}^2") == [
+        _node(
+            "munderover", _node("mo", "∑"),
+            _node("mrow", _node("mi", "k"), _node("mo", "="), _node("mn", "1")), _node("mi", "n"),
+        ),
+        _node("msubsup", _node("mi", "P"), _node("mi", "t"), _node("mn", "2")),
+    ]
+    bracket = {"lspace": "0", "rspace": "0"}
+    assert _formula(r"\left( x \right)|y|") == [
+        _node(
+            "mrow", _node("mo", "(", stretchy="true", **bracket), _node("mi", "x"),
+            _node("mo", ")", stretchy="true", **bracket),
+        ),
+        _node("mo", "|", stretchy="false", **bracket), _node("mi", "y"), _node("mo", "|", stretchy="false", **bracket),
+    ]
+    assert _formula(r"\Delta") == [_node("mi", "Δ", mathvariant="normal")]
+    assert _formula(r"0{,}05 \text{ in Tagen}\mathrm{D\&A}") == [
+        _node("mn", "0,05"), _node("mtext", "\u00a0in Tagen"), _node("mi", "D&A", mathvariant="normal"),
+    ]
+
+
+def test_formula_tells_a_sign_from_a_minus():
+    """#329: "≤ −20" keeps the sign at its number, "a − 1" is a difference."""
+    assert _formula(r"a - 1 \le -20") == [
+        _node("mi", "a"), _node("mo", "−"), _node("mn", "1"), _node("mo", "≤"),
+        _node("mo", "−", form="prefix"), _node("mn", "20"),
+    ]
+
+
+@pytest.mark.parametrize("source", [r"\unbekannt{x}", r"\frac{a}", r"\left( x", "{x", r"\text{x", "x_"])
+def test_unreadable_formula_stays_visible_as_source(source):
+    """#329: nothing disappears and nothing hangs on a command or bracket the converter cannot read."""
+    assert _render(f"$$\n{source}\n$$") == [_node("pre", _node("code", source))]
+    assert _render(f"${source}$") == [_node("p", _node("code", source))]

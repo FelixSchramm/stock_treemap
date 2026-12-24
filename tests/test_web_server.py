@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version as package_version
 from pathlib import Path
 
@@ -208,6 +208,41 @@ def test_index_revalidates_by_etag_and_compresses():
     identity = client.get("/", headers={"Accept-Encoding": "identity"})
     assert "content-encoding" not in identity.headers
     assert identity.content == expected
+
+
+def test_json_answers_revalidate_by_etag_and_compress(tmp_path):
+    """#303: an unchanged answer is a 304 without body; new data brings a new ETag."""
+    directory = _copy_demo_snapshot(tmp_path)
+    client = _client(SnapshotSource.from_dir(directory), DEMO_GENERATED_AT)
+
+    first = client.get("/api/version")
+    etag = first.headers["etag"]
+    assert first.headers["cache-control"] == "no-cache"
+    again = client.get("/api/version", headers={"If-None-Match": etag})
+    assert (again.status_code, again.content, again.headers["etag"]) == (304, b"", etag)
+    # Large enough for gzip, which weakens nothing: the tag names the content.
+    depot = client.get("/api/depot")
+    assert depot.headers["content-encoding"] == "gzip"
+    assert client.get("/api/depot", headers={"If-None-Match": depot.headers["etag"]}).status_code == 304
+
+    status = client.get("/api/status")
+    later = _client(SnapshotSource.from_dir(directory), DEMO_GENERATED_AT + timedelta(minutes=5))
+    changed = later.get("/api/status", headers={"If-None-Match": status.headers["etag"]})
+    assert changed.status_code == 200
+    assert changed.json()["age_minutes"] == status.json()["age_minutes"] + 5
+    assert changed.headers["etag"] != status.headers["etag"]
+
+
+@pytest.mark.parametrize(
+    ("path", "status"), [("/api/depot?period=x", 422), ("/api/markets/index/x", 404), ("/api/requests/x", 503)]
+)
+def test_an_error_answer_never_becomes_a_304(path, status):
+    """#303: errors carry no ETag, and even ``*`` does not turn them into a 304."""
+    response = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT).get(path, headers={"If-None-Match": "*"})
+
+    assert response.status_code == status
+    assert "etag" not in response.headers
+    assert response.json()["detail"]
 
 
 def test_static_directory_is_served_under_static_but_never_outside_it():

@@ -277,10 +277,11 @@ def _start(body: dict, script: str) -> object:
         await flush();
         const cards = () => byClass(view, "tile");
         const lines = (tile) => all(tile, "polyline").map((line) => line.attributes.points.split(" ").length);
+        const period = (button) => text(byClass(button, "period")[0]);
         const pressed = (tile) => all(tile, "button")
-          .filter((button) => button.attributes["aria-pressed"] === "true").map(text);
+          .filter((button) => button.attributes["aria-pressed"] === "true").map(period);
         const change = (tile) => text(byClass(tile, "tile-change")[0]);
-        const click = (tile, label) => all(tile, "button").find((button) => text(button) === label).listeners.click();
+        const click = (tile, label) => all(tile, "button").find((button) => period(button) === label).listeners.click();
         {script}""",
     )
 
@@ -301,6 +302,7 @@ def test_view_draws_every_tile_with_change_sparkline_and_the_upcoming_dates():
             + byClass(view, "tile-curve tone-neutral").length,
           labels: cards().map((tile) => all(tile, "svg")[0].attributes["aria-label"]),
           pressed: cards().map(pressed),
+          buttons: cards().map((tile) => all(tile, "button").map(text)),
           links: cards().map((tile) => all(tile, "a").map((link) => link.attributes.href)),
           events: byClass(view, "event-name").map(text),
           text: text(view), requests,
@@ -317,6 +319,11 @@ def test_view_draws_every_tile_with_change_sparkline_and_the_upcoming_dates():
     assert result["curve"] == len(TILES)
     assert result["labels"] == [f"Verlauf {name}, Jahr" for name in TILES]
     assert result["pressed"] == [["Jahr"]] * len(TILES)
+    # Each Zeitraum button carries its own change, so all four stay visible.
+    assert result["buttons"] == [
+        [f"{label} {tile['periods'][key]['change']['display']}" for key, label in PERIODS.items()]
+        for tile in body["tiles"]
+    ]
     assert result["links"] == [["#/maerkte/DAX"], ["#/maerkte/S%26P%20500"], [], [], [], []]
     assert result["events"] == [
         event["name"] for column in body["events"]["columns"] for event in column["upcoming"]
@@ -364,6 +371,26 @@ def test_chosen_period_of_a_tile_survives_leaving_the_view():
     )
 
     assert result == [["Jahr"], ["Monat"], ["Jahr"], ["Jahr"], ["Jahr"], ["Jahr"]]
+
+
+def test_missing_change_is_plain_text_on_its_button_and_gives_its_reason_once_chosen():
+    """A button must not hold the ``<details>`` of "n. v."; the change line above shows the reason."""
+    body = _body()
+    body["tiles"][0]["periods"]["heute"]["change"] = {
+        "display": "n. v.", "value": None, "tone": "na", "reason": "Kurs fehlt",
+    }
+
+    result = _start(
+        body,
+        """
+        const [tile] = cards();
+        const nested = all(tile, "button").flatMap((button) => all(button, "details")).length;
+        click(tile, "Heute");
+        console.log(JSON.stringify({ nested, button: text(all(tile, "button")[0]), change: change(tile) }));
+        """,
+    )
+
+    assert result == {"nested": 0, "button": "Heute n. v.", "change": "n. v.Kurs fehltHeute"}
 
 
 def test_period_without_a_curve_says_so():

@@ -27,8 +27,16 @@ CATALOG = {
             ("standard", "E", "Epsilon"),
         ]
     ],
+    "comparisons": [],
 }
-SIGNALS = {"available": True, "signals": {"fields": [], "reason": None, "note": "Test"}, "themes": []}
+HEADER = {
+    "company": {"key": "A", "name": "Alpha", "symbol": "A", "currency": "EUR"},
+    "key_figures": {"figures": [], "reason": "n. v. – Keine Kennzahlen"},
+}
+SIGNALS = {
+    "available": True, **HEADER, "signals": {"fields": [], "reason": None, "note": "Test"}, "themes": [],
+}
+HELP = {"usage": {"title": "Bedienung", "body": "So geht es."}, "glossary": [{"title": "Glossar – X", "body": "Wort"}]}
 
 
 @pytest.fixture(scope="module")
@@ -59,6 +67,7 @@ def _browser(demo, script, *, catalog=CATALOG, payload=SIGNALS, payload_file=Non
           const body = {{
             "/api/analysis/navigation": navigation,
             "/api/companies": catalog,
+            "/api/analysis-help": {json.dumps(HELP)},
           }}[path] ?? payload;
           return new Response(JSON.stringify(body));
         }};
@@ -103,7 +112,7 @@ def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch, tmp_p
           observe() { this.draw(); }
         };
         await show("#/technik/trend-marken?c=MSFT&months=36");
-        const chart = all(view, "svg")[0];
+        const chart = all(all(view, "article")[0], "svg")[0];
         const zones = all(chart, "rect").filter(({ attributes }) => attributes.class === "zone");
         const crosses = all(chart, "path").filter(({ attributes }) => attributes.class === "marker");
         set("Zeitraum", "12");
@@ -112,7 +121,7 @@ def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch, tmp_p
           lines: all(chart, "polyline").map(({ attributes }) => attributes.style),
           legend: all(view, "li").map(text),
           zones: zones.map(({ attributes }) => [attributes.style, attributes.stroke ?? null]),
-          crosses: crosses.map(text), requests: requests.slice(2),
+          crosses: crosses.map(text), requests: requests.filter((path) => path.startsWith("/api/analysis/MSFT")),
         }));
         """,
         catalog=demo.get("/api/companies").json(),
@@ -132,7 +141,7 @@ def test_trend_area_draws_stored_smas_zones_and_crosses(demo, monkeypatch, tmp_p
     ]
     assert set(result["crosses"]) == {"Golden Cross", "Death Cross"}
     assert result["requests"] == [
-        f"/api/analysis/MSFT?tab=technik&sub=trend-marken&currency=EUR&total=true&months={months}&compare="
+        f"/api/analysis/MSFT?tab=technik&sub=trend-marken&currency=EUR&total=true&months={months}&compare=ORCL%2C9988.HK%2CSAP.DE"
         for months in [36, 12]
     ]
 
@@ -245,13 +254,14 @@ def test_company_and_controls_follow_tabs_and_each_tab_remembers_its_area(demo):
         """
         await show("#/technik");
         set("Unternehmen", "B");
+        await show(area("Rendite & Risiko"));
         set("Vergleich 1", "C");
         set("Renditebasis", "false");
         set("Zeitraum", "36");
         set("Währung", "USD");
         await show(area("Volumen"));
         await show(tab("Sentiment"));
-        const sentiment = ["Unternehmen", "Vergleich 1", "Renditebasis", "Zeitraum", "Währung"].map(selected);
+        const sentiment = selected("Unternehmen");
         await show(area("Optionen"));
         await show("#/handbuch/trend");
         const technique = tab("Technik");
@@ -261,9 +271,9 @@ def test_company_and_controls_follow_tabs_and_each_tab_remembers_its_area(demo):
     )
 
     query = "c=B&cur=USD&total=false&months=36&compare=C"
-    assert result["sentiment"] == ["B", "C", "false", "36", "USD"]
-    assert result["writes"][:2] == ["#/technik/signale?c=A", "#/technik/signale?c=B"]
-    assert f"#/technik/signale?{query}" in result["writes"]
+    assert result["sentiment"] == "B"
+    assert result["writes"][:2] == ["#/technik/signale?c=A&compare=", "#/technik/signale?c=B&compare="]
+    assert f"#/technik/rendite-risiko?{query}" in result["writes"]
     assert result["technique"] == f"#/technik/volumen?{query}"
     assert result["sentimentTab"] == f"#/sentiment/optionen?{query}"
 
@@ -275,7 +285,9 @@ def test_technik_sub_areas_load_their_themes(demo, sub):
         demo,
         f"""
         await show("#/technik/{sub}?c=A&compare=B,C");
-        console.log(JSON.stringify({{ requests: requests.slice(2), text: text(view) }}));
+        console.log(JSON.stringify({{
+          requests: requests.filter((path) => path.startsWith("/api/analysis/A")), text: text(view),
+        }}));
         """,
         payload={"available": False, "message": "Antwort der API"},
     )
@@ -284,12 +296,12 @@ def test_technik_sub_areas_load_their_themes(demo, sub):
     assert [request.partition("&compare=")[2] for request in result["requests"]] == ["B%2CC"]
 
 
-def test_fresh_signals_route_restores_company_and_currency(demo):
+def test_fresh_route_restores_company_and_currency(demo):
     """AC2: the initial render reads the fragment and sends the restored controls to the API."""
     result = _browser(
         demo,
         """
-        await show("#/technik/signale?c=B&cur=USD");
+        await show("#/technik/momentum?c=B&cur=USD&compare=");
         console.log(JSON.stringify({
           selected: [selected("Unternehmen"), selected("Währung")],
           requests: requests.filter((path) => path.startsWith("/api/analysis/B?")),
@@ -300,7 +312,7 @@ def test_fresh_signals_route_restores_company_and_currency(demo):
 
     assert result == {
         "selected": ["B", "USD"],
-        "requests": ["/api/analysis/B?tab=technik&sub=signale&currency=USD&total=true&months=12&compare="],
+        "requests": ["/api/analysis/B?tab=technik&sub=momentum&currency=USD&total=true&months=12&compare="],
         "writes": [],
     }
 
@@ -319,7 +331,9 @@ def test_default_company_is_kept_in_the_address_and_tab_links(demo):
         """,
     )
 
-    assert result == {"address": "#/technik/signale?c=A", "sentiment": "#/sentiment?c=A", "company": "A"}
+    assert result == {
+        "address": "#/technik/signale?c=A&compare=", "sentiment": "#/sentiment?c=A&compare=", "company": "A",
+    }
 
 
 def test_late_catalogue_does_not_update_the_route_that_replaced_it(demo):
@@ -374,7 +388,7 @@ def test_grouped_search_and_three_distinct_comparisons(demo):
     result = _browser(
         demo,
         """
-        await show("#/sentiment");
+        await show("#/technik/rendite-risiko");
         const grouped = () => all(input("Unternehmen"), "optgroup").map((group) => group.attributes.label);
         const keys = (label) => all(input(label), "option").map((option) => option.attributes.value);
         const search = (value) => input("Suche").listeners.input({ target: { value } });
@@ -404,9 +418,9 @@ def test_grouped_search_and_three_distinct_comparisons(demo):
         "byKey": ["A", "D"],
         "empty": "Keine Unternehmen gefunden.",
         "available": ["", "B", "E"],
-        "three": "#/sentiment/analysten?c=A&compare=B%2CC%2CD",
+        "three": "#/technik/rendite-risiko?c=A&compare=B%2CC%2CD",
         "removedOwn": "",
-        "last": "#/sentiment/analysten?c=C&compare=D",
+        "last": "#/technik/rendite-risiko?c=C&compare=D",
     }
 
 
@@ -417,7 +431,8 @@ def test_signal_card_renders_all_payload_fields_in_order(demo):
         demo,
         """
         await show("#/technik/signale");
-        const tiles = all(view, "div").filter((node) => node.attributes.class === "kpi");
+        const card = all(view, "section").at(-1);
+        const tiles = all(card, "div").filter((node) => node.attributes.class === "kpi");
         const fields = tiles.map((tile) => {
           const [label, value, ...rest] = tile.children;
           return {
@@ -460,7 +475,7 @@ def test_unavailable_signals_and_unknown_company_show_reasons(demo):
           missing, unknown: all(view, "p").map(text), option: selected("Unternehmen"), requests,
         }));
         """,
-        payload={"available": True, "signals": {"fields": [], "reason": "n. v. – Testgrund", "note": ""}},
+        payload={**SIGNALS, "signals": {"fields": [], "reason": "n. v. – Testgrund", "note": ""}},
     )
 
     assert "n. v. – Testgrund" in result["missing"]
@@ -513,3 +528,128 @@ def test_analysis_fetch_failure_shows_the_client_message(demo, endpoint):
     )
 
     assert "Der Server meldet einen Fehler (HTTP 503)." in messages
+
+
+def test_company_header_shows_every_stored_key_figure_above_the_themes(demo):
+    """#330: heading, listing and tiles with the texts of Streamlit; "n. v." opens its reason, a value its help."""
+    payload = _analysis(demo, "MSFT", tab="fundamental", sub="bewertung")
+    payload["themes"] = []
+    figures = payload["key_figures"]["figures"]
+    figures[2] = {
+        **figures[2], "display": "n. v.", "tone": "na", "reason": "EPS fehlt", "help": "EPS fehlt",
+        "delta": None, "chart": [],
+    }
+    result = _browser(
+        demo,
+        """
+        await show("#/fundamental/bewertung?c=A");
+        const section = all(view, "section")[0];
+        console.log(JSON.stringify({
+          heading: [text(all(section, "h2")[0]), text(all(section, "p")[0])],
+          tiles: all(section, "div").filter((node) => node.attributes.class === "kpi").map((tile) => ({
+            text: text(tile), lines: all(tile, "polyline").length, bars: all(tile, "rect").length,
+          })),
+        }));
+        """,
+        payload=payload,
+    )
+
+    assert result["heading"] == ["Microsoft", "Fundamental · MSFT · USD"]
+    assert [tile["text"] for tile in result["tiles"]] == [
+        f"{figure['label']}{'' if figure.get('reason') else figure['help']}{figure['display']}"
+        f"{figure.get('reason') or ''}{figure['delta']['display'] if figure['delta'] else ''}"
+        for figure in figures
+    ]
+    assert [(tile["lines"], tile["bars"]) for tile in result["tiles"]] == [
+        (0, 0) if not figure["chart"] else (0, len(figure["chart"])) if figure["chart_type"] == "bar" else (1, 0)
+        for figure in figures
+    ]
+
+
+def test_missing_key_figures_name_their_reason(demo):
+    """#330: without tiles the stored reason stands in their place."""
+    texts = _browser(
+        demo, 'await show("#/technik/signale?c=A"); console.log(JSON.stringify(all(view, "p").map(text)));'
+    )
+
+    assert "n. v. – Keine Kennzahlen" in texts
+
+
+def test_first_visit_compares_with_the_default_companies_and_a_link_keeps_its_own(demo):
+    """#335: the defaults of Streamlit without the company itself; an explicit choice, even none, stays."""
+    result = _browser(
+        demo,
+        """
+        const compared = () => requests.findLast((path) => path.startsWith("/api/analysis/A?")).split("compare=")[1];
+        const seen = [];
+        for (const query of ["c=A", "c=A&compare=E", "c=A&compare="]) {
+          await show("#/technik/rendite-risiko?" + query);
+          seen.push([compared(), writes.at(-1) ?? null]);
+        }
+        console.log(JSON.stringify(seen));
+        """,
+        catalog={**CATALOG, "comparisons": ["A", "B", "C", "D"]},
+    )
+
+    address = "#/technik/rendite-risiko?c=A&compare=B%2CC%2CD"
+    assert result == [["B%2CC%2CD", address], ["E", address], ["", address]]
+
+
+@pytest.mark.parametrize(("route", "labels"), [
+    ("technik/signale", []),
+    ("technik/trend-marken", ["Zeitraum"]),
+    ("technik/momentum", ["Währung", "Renditebasis", "Zeitraum"]),
+    ("technik/rendite-risiko", [
+        "Vergleich 1", "Vergleich 2", "Vergleich 3", "Währung", "Renditebasis", "Zeitraum",
+    ]),
+    ("fundamental/meldungen", []),
+])
+def test_only_controls_with_an_effect_are_shown(demo, route, labels):
+    """#335: search and company are always there, the others where a theme reacts to them."""
+    shown = _browser(
+        demo,
+        f"""
+        await show("#/{route}?c=A");
+        console.log(JSON.stringify(all(view, "label").map((label) => label.children[0].data)));
+        """,
+    )
+
+    assert shown == ["Suche", "Unternehmen", *labels]
+
+
+@pytest.mark.parametrize(("sub", "titles"), [
+    ("signale", ["Glossar – X"]), ("momentum", ["Bedienung", "Glossar – X"]),
+])
+def test_help_follows_the_content_and_its_failure_leaves_the_analysis(demo, sub, titles):
+    """#335: usage notes stand below theme cards only; without the help the rest still works."""
+    result = _browser(
+        demo,
+        f"""
+        const help = () => all(view, "details").filter((node) => node.attributes.class === "data-status help")
+          .map((node) => text(node.children[0]));
+        await show("#/technik/{sub}?c=A");
+        const titles = help();
+        const fetch = globalThis.fetch;
+        globalThis.fetch = async (path) => (
+          path === "/api/analysis-help" ? new Response(null, {{ status: 503 }}) : fetch(path)
+        );
+        await show("#/technik/{sub}?c=A");
+        console.log(JSON.stringify({{ titles, after: help(), text: text(view) }}));
+        """,
+    )
+
+    assert result["titles"] == titles
+    assert result["after"] == []
+    assert "Alpha" in result["text"]
+    assert "Glossar nicht geladen: Der Server meldet einen Fehler (HTTP 503)." in result["text"]
+
+
+def test_glossary_stays_without_a_company_catalogue(demo):
+    """As in Streamlit, a snapshot without companies still explains the terms."""
+    texts = _browser(
+        demo,
+        'await show("#/technik/momentum"); console.log(JSON.stringify(all(view, "summary").map(text)));',
+        catalog={"available": False, "message": "Keine Daten"},
+    )
+
+    assert texts == ["Glossar – X"]

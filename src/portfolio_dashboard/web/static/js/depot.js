@@ -2,7 +2,7 @@
  * Depot view `#/depot`: Zeitraum, KPIs, filters, treemap and position list of `GET /api/depot`.
  */
 import { el } from "./dom.js";
-import { openPosition, positionTable, searchPositions, sortPositions } from "./positions.js";
+import { handbookLinks, openPosition, positionTable, searchPositions, sortPositions } from "./positions.js";
 import { dataStatus, filterSelect, kpiTile, note, ORDERS, periodView, searchField, treemapArea } from "./view.js";
 
 // Lives as long as the page, so changing tabs keeps the choices; a new start begins with "Heute".
@@ -31,6 +31,7 @@ function depotContent(data) {
   const { instrument_type: type, category } = data.filters;
   const hide = data.hide_missing; // null for "Seit Kauf", which always shows every tile
   const map = treemapArea(`Treemap ${data.title}`, "Fläche: EUR-Positionswert");
+  const breadth = el("div", { class: "breadth" });
   const mapArea = el("div", { class: "depot map-area" });
   const list = el("div", { class: "depot" });
   let selected = []; // positions that pass type and category
@@ -59,6 +60,14 @@ function depotContent(data) {
       (position) =>
         (choice.instrument_type === type.options[0] || position.kind === choice.instrument_type) &&
         (choice.category === category.options[0] || position.categories.includes(choice.category)),
+    );
+    const evaluable = selected.filter((position) => position.above_sma200 !== null);
+    breadth.replaceChildren(
+      note(
+        `${evaluable.filter((position) => position.above_sma200).length} von ${evaluable.length} auswertbaren ` +
+        `Positionen über dem SMA200 · ${selected.length - evaluable.length} ohne ausreichende Daten`,
+      ),
+      handbookLinks(data.hints.sma200),
     );
     const valued = selected.filter((position) => position.value_eur.value > 0);
     const hiding = hide && choice.hideMissing;
@@ -99,7 +108,7 @@ function depotContent(data) {
   const nodes = [
     ...(data.message ? [el("p", { class: "notice" }, data.message)] : []),
     el("h2", null, data.title),
-    el("div", { class: "kpis" }, data.kpis.map(kpiTile)),
+    el("div", { class: "kpis lead" }, data.kpis.map(kpiTile)),
     note(data.kpi_caption),
     ...(data.coverage_note ? [note(data.coverage_note)] : []),
     el(
@@ -109,6 +118,7 @@ function depotContent(data) {
       filterSelect(category, choice, "category", update),
       hide && hideSwitch(),
     ),
+    breadth,
     mapArea,
     el("h2", null, "Positionsübersicht"),
     note(data.table_captions.periods),

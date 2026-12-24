@@ -7,13 +7,16 @@ export const CURRENCIES = ["EUR", "USD"];
 export const RETURN_BASES = { true: "Gesamtrendite-Näherung", false: "Kursrendite" };
 export const WINDOWS = { 6: "6 Monate", 12: "1 Jahr", 36: "3 Jahre", 60: "5 Jahre" };
 
-/** Read the choices from the query inside the fragment, using the API defaults. */
+/**
+ * Read the choices from the query inside the fragment, using the API defaults. `compare` is `null` while the
+ * address says nothing about it; an empty value is the choice to compare with nobody.
+ */
 export function readAnalysisChoice(query) {
   const params = new URLSearchParams(query);
   const company = params.get("c") ?? "";
-  const compare = [...new Set((params.get("compare") ?? "").split(","))]
+  const compare = params.has("compare") ? [...new Set(params.get("compare").split(","))]
     .filter((key) => key && key !== company)
-    .slice(0, MAX_COMPARISONS);
+    .slice(0, MAX_COMPARISONS) : null;
   const currency = params.get("cur");
   const months = params.get("months");
   return {
@@ -34,8 +37,7 @@ export function analysisHash(tab, sub, choice) {
   if (choice.currency !== "EUR") params.set("cur", choice.currency);
   if (choice.total !== "true") params.set("total", choice.total);
   if (choice.months !== "12") params.set("months", choice.months);
-  const compare = choice.compare.filter(Boolean);
-  if (compare.length) params.set("compare", compare.join(","));
+  if (choice.compare) params.set("compare", choice.compare.filter(Boolean).join(","));
   const query = params.toString();
   return query ? `${path}?${query}` : path;
 }

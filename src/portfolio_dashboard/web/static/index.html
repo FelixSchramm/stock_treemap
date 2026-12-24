@@ -12,6 +12,7 @@
   <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="preload" href="/static/fonts/Questrial-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/js/boot.js"></script>
@@ -24,6 +25,7 @@
     <button type="button" id="theme-toggle" aria-label="Hell oder dunkel" title="Hell oder dunkel"></button>
     <p id="refresh-status" role="status"></p>
   </header>
+  <p id="refresh-note" class="note"></p>
   <main id="view" tabindex="-1"></main>
   <nav id="tabbar" aria-label="Bereiche"></nav>
   <dialog id="sheet" aria-labelledby="sheet-title">

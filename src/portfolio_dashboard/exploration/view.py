@@ -5,7 +5,6 @@ fixed control bar and all topics of the chosen area as cards in a 2-column grid.
 """
 
 from collections.abc import Callable, Mapping
-from pathlib import Path
 
 import plotly.graph_objects as go
 import streamlit as st
@@ -31,6 +30,7 @@ from .charts import (
 )
 from .comparison import COMPARISON_WINDOWS as MONTHS
 from .comparison import stored_comparison, stored_theme
+from .help_texts import CONTEXT_TEXT, HELP_TITLE, SOURCE_TEXT, glossary_sections
 from .selection import DEFAULT_COMPANIES, stored_companies
 from .signal_card_data import SIGNAL_CARD_NOTE, SignalCardData
 from .summary import note_sentence
@@ -82,11 +82,9 @@ def render(
     else:
         _render_snapshot_analysis(snapshot, tab, group, demo)
     st.divider()
-    glossary = Path(__file__).with_name("glossary.md").read_text(encoding="utf-8")
-    for section in ("\n" + glossary).split("\n## ")[1:]:
-        title, _, body = section.partition("\n")
+    for title, body in glossary_sections():
         with st.expander(f"Glossar – {title}"):
-            st.markdown(body.strip())
+            st.markdown(body)
 
 
 def _pick_companies(companies):
@@ -225,16 +223,12 @@ def _render_cards(topics, draw):
         for column, topic in zip(columns, topics[start : start + 2]):
             with column:
                 draw(topic)
-    with st.expander("Bedienung und Einordnung"):
+    with st.expander(HELP_TITLE):
         st.markdown(
             "Hover zeigt Einzelwerte. Ziehen zoomt in den Chart; Doppelklick setzt den Ausschnitt zurück. Ein Klick auf einen Legendeneintrag blendet die Reihe aus. Weitere Panels, alle Werte als Tabelle und der CSV-Download stehen in jeder Karte unter ‚Details‘."
         )
-        st.markdown(
-            "Geschäftszahlen verwenden die gemeldete Berichtswährung und die jeweiligen Perioden. Nicht angebundene Datenquellen bleiben als solche sichtbar. Währung, Renditebasis und Zeitraum gelten für Kurs- und Marktvergleiche. Snapshot-Daten wie Analysten und Optionen sind keine historische Zeitreihe. Die ursprünglichen V1–V4-Analysen bleiben unverändert in der Financial Pipeline."
-        )
-        st.markdown(
-            "[Originalanalyse und Methodik](https://github.com/FelixSchramm/real-time-stock-market-pipeline/tree/52133fcaba5a734567880cab191a826d1ade6bab/data_exploration/v4)"
-        )
+        st.markdown(CONTEXT_TEXT)
+        st.markdown(SOURCE_TEXT)
 
 
 def _render_key_figures(header):

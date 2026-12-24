@@ -5,7 +5,8 @@ Data comes solely through ``snapshot_source`` (manifest, content-hashed objects,
 calls Yahoo or reads the Sheet. The only things it writes are refresh requests and DCF
 assumptions in ``DEPOT_INPUTS_DIR``, for clients of the Tailnet. Static files from ``web/static/`` are served with
 ETag revalidation, ``Cache-Control: no-cache`` and gzip; ``/static/tokens.css``
-and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules.
+and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules, which
+also apply to the JSON answers below ``/api/``.
 See ADR 0015.
 """
 
@@ -21,10 +22,11 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Body, FastAPI, HTTPException, Request
+from starlette.datastructures import Headers
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.staticfiles import StaticFiles
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from portfolio_dashboard import handbook, index_members
 from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
@@ -34,6 +36,8 @@ from portfolio_dashboard.request_client import (
     CONFLICT_TEXT,
     DEMO_DISABLED_NOTE,
     DEMO_SAVE_DISABLED_NOTE,
+    FULL_REFRESH_NOTE,
+    NIGHTLY_NOTE,
     PARTIAL_SAVE_ERROR_TEXT,
     VALID_KINDS,
     LocalRequestClient,
@@ -69,6 +73,7 @@ from portfolio_dashboard.web.views.analysis import (
     MAX_COMPARISONS,
     analysis_view,
     companies_view,
+    help_view,
     navigation_view,
     needs_comparisons,
     sub_area_themes,
@@ -156,6 +161,40 @@ class _WriteGuard:
         await app(scope, receive, send)
 
 
+class _ApiRevalidation:
+    """ASGI middleware giving every JSON answer of ``GET /api/...`` an ``ETag`` and answering ``304`` to it."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the application."""
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Hold back a successful JSON answer until its ``ETag`` is known; pass everything else on."""
+        if scope["type"] != "http" or scope["method"] != "GET" or not scope["path"].startswith("/api/"):
+            await self._app(scope, receive, send)
+            return
+        held: Message | None = None
+        body = b""
+
+        async def revalidate(message: Message) -> None:
+            """Send errors and pictures unchanged, a JSON answer as a whole."""
+            nonlocal held, body
+            if message["type"] == "http.response.start":
+                headers = Headers(raw=message["headers"])
+                if message["status"] == 200 and headers.get("content-type") == "application/json":
+                    held = message
+                    return
+            if held is None:
+                await send(message)
+                return
+            body += message.get("body", b"")
+            if not message.get("more_body", False):
+                response = _revalidated(Request(scope), body, "application/json")
+                await response(scope, receive, send)
+
+        await self._app(scope, receive, revalidate)
+
+
 class _RevalidatedStaticFiles(StaticFiles):
     """Static files a browser must revalidate by ETag before every reuse."""
 
@@ -182,15 +221,15 @@ class _RevalidatedStaticFiles(StaticFiles):
         return response
 
 
-def _revalidated(request: Request, body: str, media_type: str) -> Response:
+def _revalidated(request: Request, body: bytes, media_type: str) -> Response:
     """Answer with a generated document that revalidates like the static files.
 
     :param request: Incoming request with the conditional headers.
-    :param body: Document text.
+    :param body: Encoded document.
     :param media_type: Content type of the document.
     :return: Full response, or ``304`` when the browser's ``ETag`` still matches.
     """
-    etag = f'"{hashlib.sha256(body.encode()).hexdigest()[:32]}"'
+    etag = f'"{hashlib.sha256(body).hexdigest()[:32]}"'
     headers = {"ETag": etag, "Cache-Control": "no-cache"}
     if etag in request.headers.get("if-none-match", ""):
         return Response(status_code=304, headers=headers)
@@ -287,11 +326,13 @@ def create_app(
     coordinator_lock = threading.Lock()
     code_version = package_version("portfolio-dashboard")
     static_files = _RevalidatedStaticFiles(directory=STATIC_DIR)
-    stylesheet = tokens_css(CI)
-    manifest = json.dumps(web_manifest(CI), ensure_ascii=False)
+    stylesheet = tokens_css(CI).encode()
+    manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
 
     # No interactive API docs: they load external scripts and widen the surface.
     app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None)
+    # Inside the compression, so the ETag belongs to the content and not to its encoding.
+    app.add_middleware(_ApiRevalidation)
     app.add_middleware(GZipMiddleware)
     app.add_middleware(_WriteGuard)
 
@@ -518,6 +559,11 @@ def create_app(
             registry = coordinator.companies
         return companies_view(stored_companies(registry).values())
 
+    @app.get("/api/analysis-help")
+    def analysis_help() -> dict[str, object]:
+        """Return glossary and usage notes of the analysis tabs; they need no snapshot."""
+        return help_view()
+
     # Registered before the company route, which would otherwise take it for a key.
     @app.get("/api/analysis/navigation")
     def analysis_navigation() -> dict[str, object]:
@@ -582,8 +628,15 @@ def create_app(
 
     @app.get("/api/requests")
     def requests_available() -> dict[str, object]:
-        """Tell whether requests can be filed, else why not."""
-        return {"available": requests_blocked is None, "message": requests_blocked}
+        """Tell whether requests can be filed, else why not, and what each kind of run renews."""
+        return {
+            "available": requests_blocked is None,
+            "message": requests_blocked,
+            # As in Streamlit, which explains the runs only where they can be started.
+            "notes": {
+                "full": f"{FULL_REFRESH_NOTE} {NIGHTLY_NOTE}", "company": NIGHTLY_NOTE,
+            } if requests_blocked is None else None,
+        }
 
     @app.post("/api/requests")
     def create_request(

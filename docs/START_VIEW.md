@@ -12,10 +12,12 @@ antwortet der Endpunkt mit `available: false` und `message`.
 Von oben nach unten (`web/static/js/start.js`):
 
 - **Sechs Kacheln:** DAX, S&P 500, EUR/USD, Gold, Öl (Brent) und Bitcoin, jede mit aktuellem
-  Stand, Veränderung im gewählten Zeitraum, Sparkline, einer Zeile mit allen vier Zeiträumen und
-  einem **eigenen** Umschalter `Heute` | `Woche` | `Monat` | `Jahr`. Vorgabe ist `Jahr`, wie in
+  Stand, Veränderung im gewählten Zeitraum, Sparkline und einem
+  **eigenen** Umschalter `Heute` | `Woche` | `Monat` | `Jahr`, dessen Schalter zugleich die
+  Veränderung ihres Zeitraums zeigen. Vorgabe ist `Jahr`, wie in
   den Streamlit-Kacheln. Die Wahl gilt nur für diese Kachel und bleibt, solange die Seite offen
-  ist. Fehlende Werte stehen als „n. v.“ mit Grund.
+  ist. Fehlende Werte stehen als „n. v.“; den Grund zeigt
+  die Zeile über der Kurve, sobald der Zeitraum gewählt ist.
 - **Tippen** auf die Kachel von DAX oder S&P 500 öffnet die
   [Indexdetailansicht](MARKETS_VIEW.md#indexdetail); die anderen Märkte haben keine.
 - **Termine:** wie in der Märkte-Ansicht, je eine Spalte für USA und Europa.

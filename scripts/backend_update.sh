@@ -107,12 +107,21 @@ SWITCHED=1
 STAGE_DIR=""
 touch "$RELEASE_DIR"
 
+# A failed publish must not keep the web app on the old release: the next run exits early on this commit.
+PUBLISH_STATUS=0
 # publish runs export_snapshot, uploads to R2, updates any mirror and backs up the DB.
 if [ -n "${DEPOT_DB_PATH:-}" ] && [ -f "$DEPOT_DB_PATH" ]; then
     (
-        cd "$CURRENT_LINK"
-        uv run --frozen python -m portfolio_dashboard.backend publish
-    )
+        # Linked by &&, because set -e is off in a command followed by ||.
+        cd "$CURRENT_LINK" && uv run --frozen python -m portfolio_dashboard.backend publish
+    ) || PUBLISH_STATUS=$?
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+    load_state="$(systemctl --user show -p LoadState --value depot-web.service 2>/dev/null || true)"
+    if [ "$load_state" = "loaded" ]; then
+        systemctl --user restart depot-web.service
+    fi
 fi
 
 while IFS= read -r old_name; do
@@ -121,9 +130,4 @@ while IFS= read -r old_name; do
     rm -rf "$RELEASES_DIR/$old_name"
 done < <(find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | awk 'NR > 3 {print $2}')
 
-if command -v systemctl >/dev/null 2>&1; then
-    load_state="$(systemctl --user show -p LoadState --value depot-web.service 2>/dev/null || true)"
-    if [ "$load_state" = "loaded" ]; then
-        systemctl --user restart depot-web.service
-    fi
-fi
+exit "$PUBLISH_STATUS"

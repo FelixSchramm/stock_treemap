@@ -197,15 +197,40 @@ def test_api_cache_is_per_path_and_follows_the_latest_answer():
     assert result == {"bodies": [1, 2, 3, 4, 5], "sent": [None, None, '"a"', '"b"', None]}
 
 
+def test_api_cache_drops_the_oldest_answers():
+    """Every company and choice has a path of its own, so an app left open must not keep them all."""
+    sent = _run(
+        "api.js",
+        "api",
+        """
+        const sent = [];
+        globalThis.fetch = async (path, { headers }) => {
+          sent.push(headers["If-None-Match"] ?? null);
+          return new Response("1", { headers: { ETag: path } });
+        };
+        for (let n = 0; n <= 40; n += 1) await api(`/api/${n}`);
+        sent.length = 0;
+        await api("/api/40");
+        await api("/api/0");
+        console.log(JSON.stringify(sent));
+        """,
+    )
+
+    assert sent == ["/api/40", None]
+
+
 def test_api_reports_failures_in_german():
-    """Network, HTTP and body failures reject with a German text; a stray ``304`` is an error."""
+    """Failures reject with the server's reason or a German text (#317); a stray ``304`` is an error."""
     messages = _run(
         "api.js",
         "api",
         """
         const answers = [
           () => { throw new TypeError("offline"); },
-          () => new Response('{"detail": "Internal Server Error"}', { status: 500 }),
+          () => new Response('{"detail": "Für diesen Index sind keine Mitglieder hinterlegt."}', { status: 404 }),
+          () => new Response('{"detail": [{"msg": "x"}]}', { status: 422 }),
+          () => new Response('{"detail": " "}', { status: 503 }),
+          () => new Response("Internal Server Error", { status: 500 }),
           () => new Response(null, { status: 304 }),
           () => new Response("not json"),
         ];
@@ -220,6 +245,9 @@ def test_api_reports_failures_in_german():
 
     assert messages == [
         "Der Server ist nicht erreichbar.",
+        "Für diesen Index sind keine Mitglieder hinterlegt.",
+        "Der Server meldet einen Fehler (HTTP 422).",
+        "Der Server meldet einen Fehler (HTTP 503).",
         "Der Server meldet einen Fehler (HTTP 500).",
         "Der Server meldet einen Fehler (HTTP 304).",
         "Die Antwort des Servers ist nicht lesbar.",

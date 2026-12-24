@@ -319,7 +319,7 @@ def test_backend_update_switches_publishes_and_keeps_three_releases(tmp_path: Pa
 
 
 def test_backend_update_alerts_from_new_release_when_publish_fails(tmp_path: Path):
-    """A post-switch publish failure keeps current on the new release and alerts from it."""
+    """A post-switch publish failure keeps current on the new release, alerts and restarts the web app."""
     home, upstream, _sha1 = _init_repo(tmp_path)
     base = home / ".local" / "share" / "depot-backend"
     bin_dir = tmp_path / "bin"
@@ -337,6 +337,8 @@ def test_backend_update_alerts_from_new_release_when_publish_fails(tmp_path: Pat
     first = subprocess.run(["bash", str(UPDATE_SCRIPT)], env=env, capture_output=True, text=True)
     assert first.returncode == 0, first.stderr
 
+    systemctl_log = tmp_path / "systemctl.log"
+    _write_fake_systemctl(bin_dir, systemctl_log, load_state="loaded")
     sha2 = _commit(upstream, "v2")
     uv = bin_dir / "uv"
     uv.write_text(
@@ -357,6 +359,8 @@ esac
     assert (base / "current").resolve() == (base / "releases" / sha2).resolve()
     alert_lines = [line for line in log_file.read_text(encoding="utf-8").splitlines() if "alert update-failed" in line]
     assert alert_lines == [f"{(base / 'releases' / sha2).resolve()} :: run --frozen python -m portfolio_dashboard.backend alert update-failed"]
+    # The next run exits early on this commit, so the web app has to move to the new release now (#332).
+    assert "--user restart depot-web.service" in systemctl_log.read_text(encoding="utf-8").splitlines()
 
 
 @pytest.mark.parametrize("args", [["--unknown"], ["--ref"], ["--ref="]])

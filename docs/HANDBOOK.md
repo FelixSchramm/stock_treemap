@@ -54,8 +54,10 @@ führt **Zurück zu …** auf die Adresse, von der der Link kam, samt gewählter
 Tableiste oder nach einem Neuladen geöffnet, gibt es kein **Zurück**. Ein Detail-Blatt schließt
 beim Wechsel ins Handbuch und bleibt nach **Zurück** geschlossen.
 
-Der Browser rendert mit `web/static/js/markdown.js` ohne `innerHTML`. Formeln zeigt er als
-LaTeX-Quelltext, weil ohne externe Bibliothek kein Formelsatz eingebaut ist.
+Der Browser rendert mit `web/static/js/markdown.js` ohne `innerHTML`. Formeln
+wandelt `web/static/js/math.js` in MathML um, das der Browser selbst setzt. Es kennt nur die
+LaTeX-Befehle, die das Handbuch verwendet; eine Formel mit einem anderen erscheint als Quelltext, und
+`tests/test_web_handbook.py` schlägt fehl. Teile zwischen `\qquad` stehen auf dem Handy untereinander.
 
 ## Regeln für `handbook.md`
 
