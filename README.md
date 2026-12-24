@@ -86,6 +86,13 @@ Neben komplexen Kennzahlen öffnet ein kleines ⓘ Definition und Kernformel und
 zum passenden Abschnitt, „Zurück“ führt in die vorherige Ansicht. Details:
 [Handbuch](docs/HANDBOOK.md).
 
+## Web-App
+
+Neben Streamlit gibt es eine Web-App für Handy (als „Depot“ auf dem Home-Bildschirm) und Desktop.
+Sie läuft auf dem Pi, liest denselben Snapshot und ist ohne Login ausschließlich im Tailnet
+erreichbar. Lokal mit synthetischen Daten: `uv run --locked python -m portfolio_dashboard.web --demo`.
+Start, Betrieb und Fehlersuche: [Web-App](docs/WEB_APP.md).
+
 ## Methodik
 
 ### 1. Bewertung in EUR

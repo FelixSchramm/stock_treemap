@@ -40,6 +40,8 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `TELEGRAM_CHAT_ID` | Nein | Ziel-Chat für Betriebswarnungen, etwa `<Telegram-Chat-ID>`. |
 | `DEPOT_SNAPSHOT_DIR` | Nein | Privates Zielverzeichnis für den lokalen Spiegel, mit `manifest.json` direkt im Verzeichnis. |
 | `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge und `assumptions/` für DCF-Annahmen. Die Web-App legt ihre Aufträge hier ab und liest deren Status aus dem lokalen Spiegel (`DEPOT_SNAPSHOT_DIR`). |
+| `PORTFOLIO_SNAPSHOT_DIR` | Für die [Web-App](WEB_APP.md) | Snapshot-Verzeichnis, das sie liest; derselbe Pfad wie `DEPOT_SNAPSHOT_DIR`. |
+| `DEPOT_WEB_HOST`, `DEPOT_WEB_PORT` | Nein | Adresse (Tailnet-Adresse des Pi, Vorgabe `127.0.0.1`) und Port (Vorgabe 8505) der [Web-App](WEB_APP.md). |
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
 | `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:J300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
@@ -388,6 +390,8 @@ R2_SECRET_ACCESS_KEY=<R2-Geheimschluessel>
 R2_BUCKET=<R2-Bucket-Name>
 DEPOT_SNAPSHOT_DIR=<Optionaler-lokaler-Snapshot-Spiegel>
 DEPOT_INPUTS_DIR=<Optionales-lokales-Eingabeverzeichnis>
+PORTFOLIO_SNAPSHOT_DIR=<Web-App:-derselbe-Pfad-wie-DEPOT_SNAPSHOT_DIR>
+DEPOT_WEB_HOST=<Web-App:-Tailnet-Adresse-des-Pi>
 PORTFOLIO_SHEET_ID=<Google-Sheet-ID>
 PORTFOLIO_SHEETS_CREDENTIALS_FILE=<Pfad-zur-Servicekonto-JSON>
 PORTFOLIO_WATCHLIST_RANGE=<Optionaler-Watchlist-A1-Bereich>
@@ -411,8 +415,9 @@ chmod 600 ~/.config/depot-backend.env
 ```
 
 `scripts/install_backend.sh` prüft Existenz und Modus `0600` von
-`~/.config/depot-backend.env`, kopiert alle Units aus `deploy/systemd/` nach
-`~/.config/systemd/user/`, lädt systemd neu und aktiviert die Timer:
+`~/.config/depot-backend.env`, kopiert die Units aus `deploy/systemd/` nach
+`~/.config/systemd/user/`, lädt systemd neu und aktiviert die Timer. Mit `--web` kommt
+`depot-web.service` für die [Web-App](WEB_APP.md) hinzu:
 
 - `depot-daily.timer`: täglich 23:15 Europe/Berlin (`Persistent=true`).
   `depot-daily.service` startet vorab `depot-update.service` per

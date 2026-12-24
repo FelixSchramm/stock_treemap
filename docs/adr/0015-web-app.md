@@ -43,5 +43,5 @@ Beide Apps zeigen denselben Stand mit denselben Texten, solange sie denselben Sn
 
 ## Referenzen
 
-- Epic #208, Spec `docs/specs/web-app.md` (Branch `agents/web-app`); Betrieb und Bedienung künftig in `docs/WEB_APP.md` (#241)
+- Epic #208, Spec `docs/specs/web-app.md` (Branch `agents/web-app`); Betrieb und Bedienung in [WEB_APP.md](../WEB_APP.md) (#241)
 - [0003](0003-login-und-zugriff.md), [0013](0013-analyse-tabs.md), [0014](0014-pi-backend-und-r2.md)
