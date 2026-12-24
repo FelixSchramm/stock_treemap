@@ -1,59 +1,19 @@
-# Ad-hoc stock analysis with EDGAR data and LLM assessment
+# Ad-hoc analysis in the Pi web app
 
-Epic: #148. Integration branch: `agents/analysis-tabs` (shared with #179, which runs first).
+Epic #148 · Integration branch `agents/adhoc-analysis` · Baseline main `ec21ff8`.
+Build on #149–#152, #154, #215 and the merged Pi backend and web app (#191, #208). Follow ADR 0014/0015.
 
-## Goal
-Behind the login, the owner enters any supported ticker and gets within minutes a
-value-investing analysis: verified figures (yfinance, plus SEC EDGAR for US issuers),
-a DCF that also covers companies in an investment phase, and a qualitative
-assessment with plausibility checks written by an LLM on the owner's Raspberry Pi.
-Python computes every number; the LLM only assesses, cites and proposes drivers.
+## User journey
+- Enter a supported equity without editing the Sheet. Review dated facts, reverse DCF and either a valuation or a specific limitation. Confirm assumptions for this session only.
+- An optional, separately confirmed analysis explains public facts and proposes drivers. Python computes every scenario. Label generated statements, evidence and limitations. No recommendations.
 
-## Success criteria
-- An ad-hoc ticker (e.g. `ORCL`) yields, without Sheet changes, a fact bundle, a
-  reverse DCF and either a DCF value or an explicit blocking reason.
-- For US issuers, EDGAR annual figures with filing date and accession number are the
-  primary source; deviations from yfinance above 1 % are shown.
-- "Analyse anfordern" creates a job in the jobs repo; the Pi worker stores a
-  schema-valid result; the app shows it labelled as LLM assessment with sources,
-  model and skill version.
-- Every number in the LLM text matches a cited bundle fact (relative tolerance
-  0.5 %) or carries a URL; otherwise it is flagged.
-- An LLM scenario proposal is computed by the existing DCF and can be confirmed for
-  the session.
+## Boundaries
+- Web code files requests and reads local results. Only the Pi fetches market data. Reuse request status and unsaved DCF preview patterns. No GitHub jobs repo, Streamlit changes, public hosting, real service changes or automatic deployment.
+- Keep the existing POST guard including proxy rejection. Use a separate local inbox under DEPOT_INPUTS_DIR/adhoc and a private, local temporary result directory outside published snapshots. Only the originating session may read status or results. Use opaque request IDs plus a separate session capability, no data in URLs or logs. Never publish these jobs to R2.
+- Max three ad-hoc listings in browser memory, oldest evicted. No Sheet, portfolio database, history or browser storage writes. Drop confirmations on navigation away from the session. Delete temporary files on expiry (at most 24 hours), reject expired reads immediately.
+- Only allowlisted public listing facts may reach a model. Exclude positions, portfolio membership, personal assumptions, IDs and credentials. CLI off by default, explicit operator enablement and per-request consent required. No paid API or relay fallback. No real CLI in tests.
+- Reject unsupported listings and mismatches. Missing values show German reasons. Do not infer identity or invent values.
+- Synthetic fixtures only, German UI and operator docs, English code and tests. No new runtime dependency. Each intermediate commit must work with the feature disabled.
 
-## Non-goals
-- EDGAR for non-US issuers; banks, insurers, REITs, ADRs.
-- Peer or sector averages (later epic).
-- Persisting ad-hoc tickers, confirmations or proposals beyond the session; any
-  write to the Google Sheet.
-- LLM calls from Streamlit Cloud or via paid API keys; the agent-relay cascade.
-- Buy/sell recommendations.
-
-## Constraints
-- Jobs and results contain only public data (ticker, listing, bundle, LLM output),
-  never holdings, cost basis, sheet IDs or credentials; tests assert this.
-- Jobs repo is private and separate from this public repo. The app uses a
-  fine-grained token (issues + contents, that repo only) from secrets; the Pi pulls,
-  nothing connects to the Pi.
-- LLM sandbox: web search/fetch only, no shell, no file writes, empty temp dir,
-  env allowlist without GH_TOKEN, GITHUB_*, *_API_KEY, GOOGLE_*; timeout 15 min.
-- SEC fair access: User-Agent from config, at most 10 requests/s, daily cache.
-- Missing values stay "n. v." with a reason, never 0. Tests offline, synthetic only.
-- UI texts and `docs/*.md` stay German; code, tests, commits, PRs in English.
-- Decision Ladder: no new runtime dependency unless an issue names it.
-- Navigation: epic #179 (`docs/specs/analysis-tabs.md`) replaced the areas "Analyse" and
-  "Innerer Wert" with the tabs Technik, Fundamental and Sentiment; each issue names its tab and sub-area.
-
-## Glossary
-- **Fact bundle**: versioned JSON of all facts the LLM may use, each with `id`,
-  value, unit, period, source and `as_of`.
-- **Investment phase**: owner-set flag with a reason that allows negative historical
-  FCFF when EBIT is positive in every year and sustainable FCFF_6 > 0.
-- **Ad-hoc ticker**: Yahoo-verified listing entered in the session, not in the
-  Depot or Watchlist.
-- **Session confirmation**: owner confirmation of a suggested input, valid only for
-  the current Streamlit session.
-- **Jobs repo**: private GitHub repo used as queue (issues) and result store (files).
-- **Driver set**: inputs the LLM may propose (revenue growth, EBIT margin, tax rate,
-  D&A/capex/NWC ratios, WACC, g, ROIC); Python turns them into `ScenarioAssumptions`.
+## Delivery order
+Local request contract (#153), isolated runner (#155), demo UI (#156), SEC eligibility (#261), completed prices (#264), temporary Pi analysis, scenario conversion, end-to-end web integration. Only the last step connects the production route, still disabled until explicitly enabled.
