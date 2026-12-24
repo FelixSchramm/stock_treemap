@@ -6,6 +6,7 @@ signal cards are what the Streamlit analysis tabs draw.
 
 import json
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -49,6 +50,19 @@ from portfolio_dashboard.treemap import (
     NOT_AVAILABLE,
     format_price,
     technical_reason_label,
+)
+from portfolio_dashboard.web.server import (
+    ADHOC_HEADER,
+    UNKNOWN_ADHOC_MESSAGE,
+    create_app,
+)
+from portfolio_dashboard.web.views.adhoc import (
+    ASSESSMENT_TITLE,
+    REJECTED_TEXT,
+    WEB_SOURCED_NOTE,
+    DemoAdhocClient,
+    assessment_view,
+    facts_view,
 )
 from portfolio_dashboard.web.views.analysis import _key_figures, _signals, _theme_cell
 
@@ -481,3 +495,247 @@ def test_help_carries_the_texts_of_streamlit(demo):
     assert body["usage"]["title"] == "Bedienung und Einordnung"
     assert CONTEXT_TEXT in body["usage"]["body"]
     assert "Doppelklick" not in body["usage"]["body"]
+
+
+# Ad-hoc analysis of the demo (#156)
+
+ADHOC = "/api/adhoc/requests"
+
+
+def _browser_session() -> TestClient:
+    """Serve the demo to one browser in the Tailnet."""
+    return TestClient(create_app(SnapshotSource.from_demo()), client=("100.101.1.2", 50000))
+
+
+def _file(client: TestClient, headers: dict, **body: object) -> tuple[str, dict]:
+    """File one request and return its id and the session header."""
+    response = client.post(ADHOC, json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()["id"], {ADHOC_HEADER: response.json()["capability"]}
+
+
+def _states(client: TestClient, request_id: str, headers: dict) -> list[tuple[str, str]]:
+    """Ask until the request is final."""
+    states = []
+    for _ in range(5):
+        answer = client.get(f"{ADHOC}/{request_id}", headers=headers).json()
+        states.append((answer["status"], answer["label"]))
+        if answer["final"]:
+            break
+    return states
+
+
+def _finished(client: TestClient, headers: dict, **body: object) -> tuple[str, dict, dict]:
+    """File a request, wait for it and return id, header and result."""
+    request_id, headers = _file(client, headers, **body)
+    assert _states(client, request_id, headers) == [("queued", "wartet"), ("running", "läuft"), ("done", "fertig")]
+    response = client.get(f"{ADHOC}/{request_id}/result", headers=headers)
+    assert response.status_code == 200, response.text
+    return request_id, headers, response.json()["result"]
+
+
+def _rows(view: dict, title: str) -> dict[str, list[dict]]:
+    """Index one table of a facts view by its row labels."""
+    [table] = [table for table in view["tables"] if table["title"] == title]
+    return {row[0]: row[1:] for row in table["rows"]}
+
+
+def test_only_the_demo_offers_the_adhoc_controls(tmp_path, demo):
+    """Live controls stay hidden until the final wiring."""
+    assert "ETF" in demo.get("/api/companies").json()["adhoc"]["note"]
+
+    real = _client(SnapshotSource.from_dir(_copy_demo_snapshot(tmp_path)))
+
+    assert "adhoc" not in real.get("/api/companies").json()
+
+
+def test_demo_adhoc_facts_are_dated_german_cells_with_reasons():
+    """AC2 and AC4: an invented listing with dated facts, reverse DCF and "n. v." with a reason."""
+    client = _browser_session()
+
+    _, _, view = _finished(client, {}, kind="facts", ticker=" orcl ")
+
+    assert view["ticker"] == "ORCL"
+    assert view["note"].startswith("Synthetische Demonstration")
+    assert view["as_of"] == "31.10.2026, 12:00 UTC"
+    assert view["valuation"]["identity"] == "DEMO-FUNDAMENTALS-E"
+    price = _rows(view, "Kurs")["Letzter Schlusskurs"]
+    assert [cell["display"] for cell in price] == ["181,58 USD", "30.10.2026", "Synthetisch"]
+    assert _rows(view, "Umsatz")["Umsatzwachstum GJ 2026"][0]["display"] == "8,64 %"
+    assert _rows(view, "Umsatz")["Umsatz GJ 2026"][0]["display"] == "220,00 Mrd. USD"
+    assert _rows(view, "Reverse DCF")["Eingepreistes FCF-Wachstum bei 10 % Rendite"][0]["display"] == "7,20 %"
+    missing = _rows(view, "Bewertungskennzahlen")["KGV (erwartet)"][0]
+    assert missing == {
+        "display": "n. v.", "value": None, "tone": "na",
+        "reason": "Nicht in den Angaben des Anbieters enthalten.",
+    }
+    assert all(cell["display"] for table in view["tables"] for row in table["rows"] for cell in row[1:])
+    # The stored valuation the preview uses is there.
+    assert client.get(f"/api/valuation/{view['valuation']['identity']}").json()["editor"]["scenarios"]
+
+
+def test_demo_adhoc_bank_has_facts_but_no_valuation():
+    """A specific limitation takes the place of the valuation."""
+    _, _, view = _finished(_browser_session(), {}, kind="facts", ticker="bank")
+
+    assert view["valuation"] == {
+        "identity": None,
+        "note": "Für Banken ist der DCF-Rechner nicht geeignet, deshalb gibt es keine Bewertung.",
+    }
+
+
+@pytest.mark.parametrize(
+    ("ticker", "code", "reason"),
+    [
+        ("ETF", "adhoc_not_equity", "Nicht unterstützt: Die Ad-hoc-Analyse gilt nur für Aktien."),
+        ("FEHLER", "adhoc_data_unavailable", "Für dieses Kürzel sind keine Daten verfügbar."),
+    ],
+)
+def test_demo_adhoc_unsupported_or_unavailable_data_has_a_german_reason(ticker, code, reason):
+    """AC2: a failed request names why and has no result."""
+    client = _browser_session()
+    request_id, headers = _file(client, {}, kind="facts", ticker=ticker)
+
+    assert _states(client, request_id, headers)[-1] == ("failed", f"fehlgeschlagen: {reason}")
+
+    answer = client.get(f"{ADHOC}/{request_id}", headers=headers).json()
+    assert (answer["code"], answer["reason"]) == (code, reason)
+    assert client.get(f"{ADHOC}/{request_id}/result", headers=headers).status_code == 404
+
+
+def test_demo_assessment_has_title_sources_timestamps_model_and_skill_version():
+    """AC3: every statement names its sources; a number from the web alone is marked."""
+    client = _browser_session()
+    facts_id, headers, _ = _finished(client, {}, kind="facts", ticker="ORCL")
+
+    _, _, view = _finished(client, headers, kind="assessment", ticker="ORCL", facts_id=facts_id, consent=True)
+
+    assert (view["title"], view["rejected"]) == (ASSESSMENT_TITLE, None)
+    assert view["meta"] == [
+        "Modell: Demo (kein Modellaufruf)", "Skill-Version: 1", "Stand der Fakten: 31.10.2026, 12:00 UTC",
+    ]
+    assert [section["title"] for section in view["sections"]][:5] == [
+        "Zusammenfassung", "Geschäftsmodell", "Risiken", "Plausibilität", "Ereignisse",
+    ]
+    statements = [statement for section in view["sections"] for statement in section["statements"]]
+    assert all(statement["sources"] for statement in statements)
+    assert statements[0]["sources"][0] == {
+        "text": "Umsatz GJ 2026: 220,00 Mrd. USD · 30.06.2026 · Synthetisch", "url": None,
+    }
+    flagged = [statement["text"] for statement in statements if statement["flag"] == WEB_SOURCED_NOTE]
+    assert flagged == ["Ein einzelner Großkunde soll für 40 % des Umsatzes stehen."]
+    assert view["drivers"]["header"] == ["Treiber", "Vorsichtig", "Basis", "Optimistisch"]
+    wacc = next(row for row in view["drivers"]["rows"] if row[0] == "Kapitalkosten (WACC)")
+    assert [cell["display"] for cell in wacc[1:]] == ["10,00 %", "9,00 %", "8,00 %"]
+
+
+def test_demo_assessment_needs_consent_and_finished_facts_of_the_same_session():
+    """AC3: without the ticked consent or for other facts nothing is filed."""
+    client = _browser_session()
+    facts_id, mine, _ = _finished(client, {}, kind="facts", ticker="ORCL")
+    pending_id, _ = _file(client, mine, kind="facts", ticker="MSFT")
+    _, theirs = _file(client, {}, kind="facts", ticker="ORCL")
+    wanted = {"kind": "assessment", "ticker": "ORCL", "facts_id": facts_id, "consent": True}
+
+    refused = [
+        ({**wanted, "consent": False}, mine),
+        ({key: value for key, value in wanted.items() if key != "consent"}, mine),
+        ({**wanted, "consent": "true"}, mine),
+        (wanted, theirs),
+        (wanted, {}),
+        ({**wanted, "ticker": "MSFT"}, mine),
+        ({**wanted, "ticker": "MSFT", "facts_id": pending_id}, mine),
+        ({**wanted, "facts_id": None}, mine),
+    ]
+
+    for body, headers in refused:
+        assert client.post(ADHOC, json=body, headers=headers).status_code == 422, body
+    first, _ = _file(client, mine, **wanted)
+    # A second request for the same facts joins the pending one.
+    assert _file(client, mine, **wanted)[0] == first
+    assert client.get(f"{ADHOC}/{first}", headers=theirs).json() == {"detail": UNKNOWN_ADHOC_MESSAGE}
+
+
+def test_demo_discarded_assessment_has_no_result():
+    """AC3: a discarded answer is reported, and there is nothing to fetch."""
+    client = _browser_session()
+    facts_id, headers, _ = _finished(client, {}, kind="facts", ticker="VERWORFEN")
+    request_id, _ = _file(
+        client, headers, kind="assessment", ticker="VERWORFEN", facts_id=facts_id, consent=True,
+    )
+
+    assert _states(client, request_id, headers)[-1] == ("failed", f"fehlgeschlagen: {REJECTED_TEXT}")
+
+    assert REJECTED_TEXT.startswith("Ergebnis verworfen")
+    assert client.get(f"{ADHOC}/{request_id}/result", headers=headers).status_code == 404
+
+
+def _stored_demo_answer() -> tuple[dict, dict]:
+    """Return the stored assessment and its bundle, as the demo consumer writes them."""
+    consumer = DemoAdhocClient(lambda: datetime(2026, 10, 31, tzinfo=UTC))
+    facts, capability = consumer.submit("facts", "ORCL")
+    for _ in range(3):
+        consumer.status(facts.id, capability)
+    job, _ = consumer.submit("assessment", "ORCL", capability, facts_id=facts.id, consent=True)
+    for _ in range(3):
+        consumer.status(job.id, capability)
+    return consumer._store.result(job.id), consumer._store.result(facts.id)["bundle"]
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        lambda result: result["output"]["summary"][0].update(fact_ids=["fund.ebit.FY1999"]),
+        lambda result: result["output"]["risks"][0].update(text="Geheime Modellaussage mit 999 %."),
+        lambda result: result["output"].update(summary="Geheime Modellaussage"),
+        lambda result: result["output"]["summary"][0].update(text="\ud800"),
+        lambda result: result.pop("model"),
+        lambda result: result.update(as_of=None),
+        lambda result: result.update(output=None),
+    ],
+)
+def test_assessment_view_draws_nothing_the_validator_rejects(tamper):
+    """AC3: a rejected or unreadable result shows no model content."""
+    result, bundle = _stored_demo_answer()
+    assert assessment_view(result, bundle)["rejected"] is None
+
+    tamper(result)
+
+    assert assessment_view(result, bundle) == {"title": ASSESSMENT_TITLE, "rejected": REJECTED_TEXT}
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [
+        ("currency_mismatch", "Handels- und Berichtswährung unterscheiden sich."),
+        ("missing: SEC EDGAR companyfacts: no annual fact", "Fehlt beim Anbieter oder ist dort unbrauchbar."),
+        ("edgar_adr_unsupported", "Nicht verfügbar (edgar_adr_unsupported)."),
+        (None, "Nicht verfügbar (ohne Angabe)."),
+    ],
+)
+def test_missing_adhoc_fact_names_its_reason_in_german(code, reason):
+    """AC2: a fact without a value is "n. v." with a reason, never zero."""
+    _, bundle = _stored_demo_answer()
+    bundle["sections"]["price"][0].update(value=None, reason=code)
+
+    cell = _rows(facts_view({"bundle": bundle}), "Kurs")["Börsenwert"][0]
+
+    assert (cell["display"], cell["reason"]) == ("n. v.", reason)
+
+
+def test_demo_adhoc_records_expire_after_24_hours_and_are_dropped():
+    """The demo keeps its records in memory, so they must not pile up."""
+    moment = [datetime(2026, 10, 31, tzinfo=UTC)]
+    consumer = DemoAdhocClient(lambda: moment[0])
+    old, capability = consumer.submit("facts", "ORCL")
+    for _ in range(3):
+        consumer.status(old.id, capability)
+    moment[0] += timedelta(hours=23)
+    young, _ = consumer.submit("facts", "MSFT", capability)
+    moment[0] += timedelta(hours=1)
+
+    assert consumer.status(old.id, capability) is None
+    assert consumer.result(old.id, capability) is None
+    consumer.cleanup()
+
+    assert {request_id for _, request_id in consumer._store._records} == {young.id}

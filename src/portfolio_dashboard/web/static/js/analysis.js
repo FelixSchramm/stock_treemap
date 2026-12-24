@@ -1,7 +1,9 @@
 /**
  * Shared company picker and sub-area navigation, plus the stored signals and themes. "Innerer Wert"
- * keeps the navigation only and draws its own view.
+ * keeps the navigation only and draws its own view. A chosen ad-hoc ticker replaces signals and themes
+ * with the view of `adhoc.js`.
  */
+import { adhocChoice, adhocForm, adhocTickers, adhocView, chooseAdhoc } from "./adhoc.js";
 import {
   analysisHash, analysisPath, CURRENCIES, MAX_COMPARISONS, RETURN_BASES, WINDOWS,
 } from "./analysis-state.js";
@@ -14,6 +16,9 @@ import { handbookLinks } from "./positions.js";
 import { renderTheme } from "./theme.js";
 import { valuationView } from "./valuation.js";
 import { filterSelect, note, searchField } from "./view.js";
+
+// Value prefix of the ad-hoc tickers in the company picker, which no key of the catalogue has.
+const ADHOC = "adhoc:";
 
 /** Render the fields in snapshot order, including their details and handbook links. */
 function signalCard({ fields, reason, note: caption }) {
@@ -51,6 +56,13 @@ function companyOptions({ groups, companies }, search, selected) {
   return options;
 }
 
+/** Build the group of the ad-hoc tickers of this page, if there are any. */
+function adhocOptions() {
+  return adhocTickers().length ? [el("optgroup", { label: "ad hoc" }, adhocTickers().map((ticker) => (
+    el("option", { value: ADHOC + ticker, selected: ticker === adhocChoice() }, `${ticker} · ad hoc`)
+  )))] : [];
+}
+
 /** Build a control with separate API values and visible labels. */
 function labelledChoice(label, options, choice, key, update) {
   const onchange = (event) => {
@@ -67,8 +79,13 @@ function analysisControls(catalog, effective, choice, change) {
   const search = { search: "" };
   const company = el("select", {
     onchange: (event) => {
-      choice.company = event.target.value;
-      choice.compare = choice.compare.map((key) => key === choice.company ? "" : key);
+      const { value } = event.target;
+      if (value.startsWith(ADHOC)) chooseAdhoc(value.slice(ADHOC.length));
+      else {
+        chooseAdhoc(null);
+        choice.company = value;
+        choice.compare = choice.compare.map((key) => key === choice.company ? "" : key);
+      }
       update();
     },
   });
@@ -79,13 +96,24 @@ function analysisControls(catalog, effective, choice, change) {
     },
   }));
   const feedback = el("p", { class: "note analysis-wide", role: "status" });
+  const compared = effective.includes("compare") ?
+    peers.map((select, index) => el("label", null, `Vergleich ${index + 1}`, select)) : [];
+  const others = [
+    effective.includes("currency") &&
+      filterSelect({ label: "Währung", options: CURRENCIES }, choice, "currency", change),
+    effective.includes("total") && labelledChoice("Renditebasis", RETURN_BASES, choice, "total", change),
+    effective.includes("months") && labelledChoice("Zeitraum", WINDOWS, choice, "months", change),
+  ].filter(Boolean);
 
   /** Refresh filtered options and exclude the company and the other peers from each peer picker. */
   function filterCompanies() {
     const term = search.search.trim().toLowerCase();
     const matches = catalog.companies.some(({ key, name }) => `${name} ${key}`.toLowerCase().includes(term));
     feedback.replaceChildren(...(matches ? [] : ["Keine Unternehmen gefunden."]));
-    company.replaceChildren(...companyOptions(catalog, term, choice.company));
+    const temporary = adhocChoice();
+    company.replaceChildren(...companyOptions(catalog, term, temporary ? null : choice.company), ...adhocOptions());
+    // Comparison, currency and period change nothing on an ad-hoc ticker.
+    for (const control of [...compared, ...others]) control.hidden = Boolean(temporary);
     peers.forEach((select, index) => {
       const selected = choice.compare[index] ?? "";
       const companies = catalog.companies.filter(({ key }) => (
@@ -111,12 +139,10 @@ function analysisControls(catalog, effective, choice, change) {
     searchField(search, "Name oder Kürzel", filterCompanies),
     feedback,
     el("label", { class: "analysis-wide" }, "Unternehmen", company),
-    effective.includes("compare") &&
-      peers.map((select, index) => el("label", null, `Vergleich ${index + 1}`, select)),
-    effective.includes("currency") &&
-      filterSelect({ label: "Währung", options: CURRENCIES }, choice, "currency", change),
-    effective.includes("total") && labelledChoice("Renditebasis", RETURN_BASES, choice, "total", change),
-    effective.includes("months") && labelledChoice("Zeitraum", WINDOWS, choice, "months", change),
+    // Only the demo offers ad-hoc tickers until the final wiring (#342).
+    catalog.adhoc && adhocForm(catalog.adhoc.note, update),
+    compared,
+    others,
   );
 }
 
@@ -176,6 +202,11 @@ export function analysisView(tab, sub, choice, updateRoute) {
     /** Load the analysis data for the current choice and ignore superseded answers. */
     async function showAnalysis() {
       const request = ++latest;
+      const temporary = adhocChoice();
+      if (temporary) {
+        content.replaceChildren(adhocView(temporary));
+        return;
+      }
       if (!catalog.companies.some(({ key }) => key === choice.company)) {
         content.replaceChildren(note("Dieses Unternehmen ist im Snapshot nicht verfügbar."));
         return;

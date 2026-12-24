@@ -15,13 +15,15 @@ wird**. Python rechnet jede Zahl; das LLM bewertet, zitiert und schlägt Treiber
 Nicht Teil von #154: Auftragswarteschlange, Pi-Worker, CLI-Aufruf, Oberfläche und die
 Umrechnung der Treiber in DCF-Annahmen. Die Ablage für Aufträge und Ergebnisse beschreibt
 der folgende Abschnitt, den CLI-Aufruf der Abschnitt
-[Modell-Einschätzung](#modell-einschätzung-155).
+[Modell-Einschätzung](#modell-einschätzung-155), die Ansicht in der Web-App der Abschnitt
+[Web-Oberfläche](#web-oberfläche-156).
 
 ## Aufträge und Ergebnisse (#153)
 
 Die Web-App legt Ad-hoc-Aufträge nur lokal auf dem Pi ab und gibt Status und Ergebnis
-allein an die Browser-Sitzung heraus, die den Auftrag gestellt hat. Es gibt noch keinen
-Verbraucher und keine Oberfläche: Ein Auftrag bleibt „wartet“, bis er abläuft.
+allein an die Browser-Sitzung heraus, die den Auftrag gestellt hat. Außerhalb der Demo gibt
+es noch keinen Verbraucher und keine Bedienelemente: Ein Auftrag bleibt „wartet“, bis er
+abläuft.
 
 | Teil | Datei | Aufgabe |
 | --- | --- | --- |
@@ -33,8 +35,9 @@ Verbraucher und keine Oberfläche: Ein Auftrag bleibt „wartet“, bis er ablä
 
 Die Endpunkte antworten mit 503 („Die Ad-hoc-Analyse ist nicht aktiviert.“), solange
 nicht **beides** gesetzt ist: `ADHOC_ENABLED=1` (genau dieser Wert) und
-`DEPOT_INPUTS_DIR`. Im Demo-Modus sind sie immer aus. `DEPOT_INPUTS_DIR` muss außerhalb
-der Snapshot-Verzeichnisse liegen.
+`DEPOT_INPUTS_DIR`. `DEPOT_INPUTS_DIR` muss außerhalb der Snapshot-Verzeichnisse liegen. Der
+Demo-Modus hängt von beidem nicht ab: Er beantwortet die Endpunkte immer selbst aus dem
+Arbeitsspeicher und schreibt nie in `DEPOT_INPUTS_DIR` ([Demo](#demo)).
 
 ### API
 
@@ -44,7 +47,9 @@ der Snapshot-Verzeichnisse liegen.
 | `GET /api/adhoc/requests/<id>` | Kopfzeile `X-Adhoc-Capability` | `{"id", "status", "label", "reason", "code", "final"}` |
 | `GET /api/adhoc/requests/<id>/result` | Kopfzeile `X-Adhoc-Capability` | `{"id", "result"}`, sobald der Auftrag `done` ist |
 
-- `kind`: derzeit nur `facts`.
+- `kind`: derzeit nur `facts`. Allein die Demo nimmt auch `assessment` mit `facts_id` und
+  `consent` (`true`) an und liefert unter `/result` fertige Anzeigewerte statt des
+  gespeicherten Ergebnisses.
 - `ticker`: Leerzeichen am Rand fallen weg, Buchstaben werden groß. Danach gelten ein bis
   zehn Zeichen aus `A–Z`, `0–9`, Punkt und Bindestrich, beginnend mit Buchstabe oder
   Ziffer. Sonst 422; geschrieben wird dann nichts.
@@ -107,7 +112,7 @@ run_assessment(store, request_id, environ, *, timeout_seconds=900, daily_limit=5
 ```
 
 **Noch nicht angeschlossen:** Kein Dienst, kein Timer und kein Endpunkt ruft die Funktion
-auf; `POST /api/adhoc/requests` nimmt weiterhin nur `facts` an. Auch die Anmeldung der CLI
+auf; außerhalb der Demo nimmt `POST /api/adhoc/requests` weiterhin nur `facts` an. Auch die Anmeldung der CLI
 fehlt noch: Der Prozess bekommt keine Zugangsdaten, ein echter Aufruf endet deshalb mit
 `cli_failed`.
 
@@ -183,6 +188,57 @@ Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
 
 Nur als Rückgabewert, ohne geschriebenen Status: `expired_input` (Auftrag unbekannt oder
 abgelaufen) und `busy`.
+
+## Web-Oberfläche (#156)
+
+Die Ansicht gibt es bisher **nur im Demo-Modus**
+(`uv run --locked python -m portfolio_dashboard.web --demo`). Außerhalb der Demo zeigt die
+App keine Ad-hoc-Bedienelemente; Worker, Umrechnung der Treiber und echte Anbindung folgen
+mit #340 bis #342.
+
+| Teil | Datei | Aufgabe |
+| --- | --- | --- |
+| Ansicht | [`web/static/js/adhoc.js`](../src/portfolio_dashboard/web/static/js/adhoc.js) | Kürzelfeld, Auswahl, Status, Tabellen, Zustimmung |
+| Anzeigewerte | [`web/views/adhoc.py`](../src/portfolio_dashboard/web/views/adhoc.py) | `facts_view`, `assessment_view` und der Demo-Ersatz `DemoAdhocClient` |
+
+### Bedienung
+
+- In **Technik**, **Fundamental** und **Sentiment** steht unter der Firmenauswahl das Feld
+  „Ticker ad hoc“ (nicht bei „Innerer Wert“, das keine Firmenauswahl hat). Nach „Ad hoc
+  laden“ ist das Kürzel gewählt und steht in der Auswahl unter „ad hoc“.
+- Höchstens drei Kürzel; ein viertes verdrängt das älteste samt seinen Eingaben. Kürzel und
+  Sitzungsschlüssel liegen nur im Arbeitsspeicher: Neu laden verwirft alles. Nichts davon
+  kommt in die Adresse, den Browserspeicher oder das Sheet.
+- Bei gewähltem Ad-hoc-Kürzel sind Vergleich, Währung, Renditebasis und Zeitraum
+  ausgeblendet.
+- Der Status wird alle zwei Sekunden abgefragt, bis der Auftrag fertig oder fehlgeschlagen
+  ist, höchstens 20 Minuten lang und nur, solange die Ansicht des Kürzels angezeigt wird.
+  Nach 20 Minuten steht dort „Status unbekannt – später neu laden“.
+- Die Fakten stehen je Abschnitt in einer Tabelle mit Wert, Stand und Quelle; ein fehlender
+  Wert ist „n. v.“ mit Grund.
+- Die Bewertung ist die ungespeicherte Vorschau des DCF-Editors, ohne Knopf zum Speichern.
+  Die Annahmen gelten nur für diese Sitzung. Für Banken gibt es keine Bewertung.
+- „Analyse anfordern“ ist erst nach dem eigenen, nie vorausgewählten Häkchen aktiv. Die
+  Antwort trägt „LLM-Einschätzung, keine geprüfte Kennzahl“, Modell, Skill-Version, Stand
+  der Fakten und je Aussage ihre Quellen; eine Zahl, die nur eine Webquelle belegt, ist
+  markiert. Vor der Anzeige wird die Antwort wie im Runner erneut geprüft. Eine abgelehnte
+  Antwort zeigt nur „Ergebnis verworfen: …“ und keinen Inhalt des Modells.
+
+### Demo
+
+`DemoAdhocClient` ersetzt Ablage und Pi-Worker: Die Aufträge bleiben im Arbeitsspeicher des
+Servers, jede Statusabfrage rückt einen Auftrag einen Schritt weiter (wartet, läuft, fertig).
+Fakten, Modellantwort und Bewertung sind erfunden; es gibt keinen Netz- oder Modellaufruf.
+`ADHOC_ENABLED` und `ADHOC_LLM_ENABLED` spielen keine Rolle. Die Bewertung zeigt die
+Musterwerte der Demo-Aktie, nicht Daten zum eingegebenen Kürzel.
+
+| Kürzel | zeigt |
+| --- | --- |
+| `ETF` | nicht unterstützt |
+| `FEHLER` | Datenabruf scheitert |
+| `BANK` | keine Bewertung |
+| `VERWORFEN` | Einschätzung verworfen |
+| jedes andere | Fakten, Bewertung und Einschätzung |
 
 ## Faktenbündel
 
@@ -326,6 +382,10 @@ den Zitaten der Begründung.
 `tests/test_request_client.py` (Ablage, Sitzungsschlüssel, Ablauf, Löschen) und
 `tests/test_web_requests.py` (API mit nachgebildetem Verbraucher, Abschaltung, Trennung
 vom `poll`), offline mit temporären Ordnern und zwei Sitzungen.
+
+`tests/test_web_analysis.py` (Anzeigewerte, Abläufe und Ablehnungen der Demo) und
+`tests/test_web_js.py` (Ansicht im nachgebauten DOM: Zustände, Abfragegrenzen, drei Kürzel,
+Zustimmung, Text statt HTML, kein Speichern).
 
 `tests/test_backend_adhoc_llm.py` (Freigaben, Datenschutz-Marker, Sperre, Tageslimit,
 Zeitlimit, Prüfung der Antwort) mit gestellter Uhr und einem Skript namens `claude` als

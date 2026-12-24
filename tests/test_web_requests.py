@@ -815,20 +815,31 @@ def _private(response) -> tuple[int, object]:
     return response.status_code, response.json()
 
 
-def test_adhoc_is_off_by_default_and_in_the_demo(folders):
+def test_adhoc_is_off_by_default(folders):
     """Without the operator's opt-in every ad-hoc endpoint refuses and writes nothing."""
     off = create_app(SnapshotSource.from_dir(folders[1]), requests=LocalRequestClient(*folders))
+
+    client = TestClient(off, client=(TAILNET, 50000))
+    for response in (
+        client.post(ADHOC, json={"kind": "facts", "ticker": "ORCL"}),
+        client.get(f"{ADHOC}/{uuid4()}"),
+        client.get(f"{ADHOC}/{uuid4()}/result"),
+    ):
+        assert _private(response) == (503, {"detail": ADHOC_DISABLED_MESSAGE})
+    assert _files(folders) == []
+
+
+def test_adhoc_demo_never_touches_the_configured_inbox(folders):
+    """The demo answers from memory even if the operator's client is passed in (#156)."""
     demo, _ = _adhoc_app(folders, source=SnapshotSource.from_demo())
 
-    for app in (off, demo):
-        client = TestClient(app, client=(TAILNET, 50000))
-        for response in (
-            client.post(ADHOC, json={"kind": "facts", "ticker": "ORCL"}),
-            client.get(f"{ADHOC}/{uuid4()}"),
-            client.get(f"{ADHOC}/{uuid4()}/result"),
-        ):
-            assert _private(response) == (503, {"detail": ADHOC_DISABLED_MESSAGE})
-    assert _files(folders) == []
+    with TestClient(demo, client=(TAILNET, 50000)) as client:
+        response = client.post(ADHOC, json={"kind": "facts", "ticker": "ORCL"})
+        headers = {ADHOC_HEADER: response.json()["capability"]}
+        states = [client.get(f"{ADHOC}/{response.json()['id']}", headers=headers).json()["status"] for _ in range(3)]
+
+    assert states == ["queued", "running", "done"]
+    assert not folders[0].exists()
 
 
 @pytest.mark.parametrize(
@@ -896,6 +907,10 @@ def test_adhoc_forwarded_or_foreign_post_is_forbidden(folders):
         {"json": {"kind": "facts", "ticker": "../BAD"}},
         {"json": {"kind": "full", "ticker": "ORCL"}},
         {"json": {"kind": "facts", "ticker": "ORCL", "extra": 1}},
+        # Assessments are filed by the demo only; the real inbox takes them with the final wiring.
+        {"json": {"kind": "assessment", "ticker": "ORCL", "facts_id": str(uuid4()), "consent": True}},
+        {"json": {"kind": "facts", "ticker": "ORCL", "consent": False}},
+        {"json": {"kind": "facts", "ticker": "ORCL", "facts_id": str(uuid4())}},
         {"json": {"kind": "facts", "ticker": "ORCL", "session": "0" * 64}},
         {"json": {"kind": "facts"}},
         {"json": {"ticker": "ORCL"}},

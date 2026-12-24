@@ -42,13 +42,20 @@ export function showRefreshNote(node) {
  * @param {function(object): void} report Receives every answer; `{error}` instead if there was none.
  * @param {number} interval Milliseconds between two questions for the state.
  * @param {number} limit Milliseconds until an unfinished request is given up.
+ * @param {object} [options]
+ * @param {function(): Promise<object>} [options.ask] Asks for the state where it has a path of its own.
+ * @param {function(): boolean} [options.wanted] Whether anybody still looks; nothing is asked otherwise.
  * @returns {Promise<void>} Settles once nothing more is asked.
  */
-export async function followRequest(id, started, report, interval = 10_000, limit = 30 * 60_000) {
+export async function followRequest(id, started, report, interval = 10_000, limit = 30 * 60_000, {
+  ask = () => api(`/api/requests/${id}`), wanted = () => true,
+} = {}) {
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, interval));
+    if (!wanted()) return;
     // An error only means offline or a server restart: the request goes on without this page.
-    const state = await api(`/api/requests/${id}`).catch((error) => ({ error }));
+    const state = await ask().catch((error) => ({ error }));
+    if (!wanted()) return;
     report(state);
     if (state.final) return;
     if (Date.now() - started >= limit) {

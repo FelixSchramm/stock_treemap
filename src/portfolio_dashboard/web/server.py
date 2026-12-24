@@ -4,7 +4,8 @@ Data comes solely through ``snapshot_source`` (manifest, content-hashed objects,
 ``backend.codec``-decoded bundles); the server never opens the master database,
 calls Yahoo or reads the Sheet. The only things it writes are refresh requests, DCF
 assumptions and, when enabled, ad-hoc requests in ``DEPOT_INPUTS_DIR``, for clients of the
-Tailnet; it also deletes expired ad-hoc files (#153).
+Tailnet; it also deletes expired ad-hoc files (#153). The demo answers ad-hoc requests from
+memory with invented data (#156).
 Static files from ``web/static/`` are served with
 ETag revalidation, ``Cache-Control: no-cache`` and gzip; ``/static/tokens.css``
 and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules, which
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Body, FastAPI, Header, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
@@ -74,6 +75,7 @@ from portfolio_dashboard.valuation_overview import (
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
+from portfolio_dashboard.web.views.adhoc import DEMO_NOTE, DemoAdhocClient
 from portfolio_dashboard.web.views.analysis import (
     AREAS,
     CURRENCIES,
@@ -204,6 +206,9 @@ class _AdhocSubmission(BaseModel):
 
     kind: str
     ticker: str
+    # Of an assessment only; so far the demo alone takes that kind (#156).
+    facts_id: str | None = None
+    consent: StrictBool | None = None
 
 
 class _ApiRevalidation:
@@ -376,7 +381,8 @@ def create_app(
 
     :param source: Snapshot source the server reads from.
     :param requests: Writer of refresh requests; ``None`` and the demo source disable them.
-    :param adhoc: Client of the ad-hoc requests; ``None`` (default) and the demo source disable them.
+    :param adhoc: Client of the ad-hoc requests; ``None`` (default) disables them. The demo source
+        ignores it and uses ``DemoAdhocClient``, which invents its answers.
     :param clock: Reference clock for data age and staleness.
     :return: Configured FastAPI application.
     """
@@ -390,7 +396,8 @@ def create_app(
     manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
 
     if source.name == "demo":
-        adhoc = None
+        # Never the operator's inbox: the demo keeps its requests in memory.
+        adhoc = DemoAdhocClient(clock)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -642,7 +649,9 @@ def create_app(
             if not banner.available:
                 return unavailable(banner.message)
             registry = coordinator.companies
-        return companies_view(stored_companies(registry).values())
+        view = companies_view(stored_companies(registry).values())
+        # Outside the demo the ad-hoc controls stay hidden until the final wiring (#342).
+        return {**view, "adhoc": {"note": DEMO_NOTE}} if source.name == "demo" else view
 
     @app.get("/api/analysis-help")
     def analysis_help() -> dict[str, object]:
@@ -766,7 +775,10 @@ def create_app(
         """File an ad-hoc request and return its id and the capability that alone can read it."""
         client = enabled_adhoc()
         try:
-            job, capability = client.submit(submission.kind, submission.ticker, capability)
+            job, capability = client.submit(
+                submission.kind, submission.ticker, capability,
+                facts_id=submission.facts_id, consent=submission.consent,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         except RequestError as exc:
