@@ -126,12 +126,18 @@ Snapshots (`retrieved_at`) bis einschließlich 365 Kalendertage davor. Sie enth�
 Die Einstufung erklärt das [Handbuch](../src/portfolio_dashboard/handbook.md#sec-meldungen).
 
 Der Abruf verwendet [SEC EDGAR Submissions](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
-für bestätigte US-Listings mit CIK. Der Client verwendet `SEC_USER_AGENT` und die gemeinsame
+für bestätigte US-Listings mit geprüfter Stammaktie und CIK. Der Client verwendet `SEC_USER_AGENT` und die gemeinsame
 Abrufdrosselung. Der Prozess speichert das Ergebnis jedes Abrufversuchs pro Ticker,
 User-Agent und UTC-Tag in einem begrenzten Cache. Ohne US-Listing oder CIK erscheint „Noch nicht angebunden“
 (`edgar_us_only` bzw. `edgar_cik_not_found`). Als ADR gekennzeichnete Listings zeigen ebenfalls
-„Noch nicht angebunden“ (`edgar_adr_unsupported`). Ohne User-Agent meldet die Karte
-`edgar_user_agent_missing`. Der Demo-Modus zeigt für US-Listings erfundene Einreichungen.
+„Noch nicht angebunden“ (`edgar_adr_unsupported`). Ist die Aktienform nicht geprüft, meldet
+die Karte „Noch nicht angebunden – Aktienform ungeprüft“ (`edgar_equity_form_unknown`).
+Das betrifft Werte, die nur aus der Watchlist stammen: Ihr Blatt führt keine Spalte für Aktie
+oder ADR, und ein ADR ohne 8-K, 10-K und 10-Q sähe sonst wie ein Unternehmen ohne
+Meldungen aus. In diesem Fall gibt es keinen Abruf, und früher gespeicherte Einreichungen
+werden nicht angezeigt. Die SEC-Fundamentaldaten des Nachtlaufs bleiben davon unberührt.
+Ohne User-Agent meldet die Karte `edgar_user_agent_missing`. Der Demo-Modus zeigt für
+US-Listings mit geprüfter Stammaktie erfundene Einreichungen.
 
 **Signale** ist der erste Bereich von Technik und öffnet beim ersten Besuch. Er zeigt
 unter den Kennzahlen eine Signalkarte der gewählten Aktie mit dreizehn Feldern in fünf

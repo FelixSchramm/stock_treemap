@@ -259,13 +259,17 @@ def test_fetch_selected_listing_only_optional_resource_failure_is_local(monkeypa
 
 
 @pytest.mark.parametrize("demo", [False, True])
-def test_sec_events_exclude_verified_us_listed_adrs(monkeypatch, demo):
-    """Known depositary receipts stay outside SEC coverage in both modes."""
-    company = replace(SECOND, equity_form=EquityForm.ADR)
+@pytest.mark.parametrize("equity_form,status", [
+    (EquityForm.ADR, "edgar_adr_unsupported"),
+    (None, "edgar_equity_form_unknown"),
+])
+def test_sec_events_need_a_verified_us_share(monkeypatch, demo, equity_form, status):
+    """Depositary receipts and unverified forms stay outside SEC coverage in both modes."""
+    company = replace(SECOND, equity_form=equity_form)
 
     def unexpected_edgar(*args, **kwargs):
         """Fail if an unsupported listing reaches the SEC client."""
-        pytest.fail("SEC called for an ADR")
+        pytest.fail("SEC called without a verified share")
 
     monkeypatch.setattr(edgar, "filing_events", unexpected_edgar)
     if demo:
@@ -274,7 +278,7 @@ def test_sec_events_exclude_verified_us_listed_adrs(monkeypatch, demo):
         fake_yahoo(monkeypatch, bad={"exchange": "NMS", "currency": "USD"})
         bundle = fetch(company, sec_user_agent="Synthetic Test Agent")
     assert "sec_events" not in bundle
-    with pytest.raises(AnalysisUnavailable, match=r"Noch nicht angebunden.*edgar_adr_unsupported"):
+    with pytest.raises(AnalysisUnavailable, match=rf"Noch nicht angebunden.*{status}"):
         build(39, bundle)
 
 

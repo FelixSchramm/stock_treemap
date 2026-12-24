@@ -210,6 +210,7 @@ SOURCE_TOLERANCE = Decimal("0.01")  # Relative, against the larger absolute valu
 STATUS_USER_AGENT_MISSING = "edgar_user_agent_missing"
 STATUS_US_ONLY = "edgar_us_only"
 STATUS_ADR_UNSUPPORTED = "edgar_adr_unsupported"
+STATUS_EQUITY_FORM_UNKNOWN = "edgar_equity_form_unknown"
 STATUS_CIK_NOT_FOUND = "edgar_cik_not_found"
 STATUS_CIK_AMBIGUOUS = "edgar_cik_ambiguous"
 STATUS_AMBIGUOUS_ANNUAL_PERIOD = "edgar_ambiguous_annual_period"
