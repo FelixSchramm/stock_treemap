@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 238
-current_pr: 326
+next_role: WORKER
+current_issue: 239
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -10,15 +10,16 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## Done
 
-- #237 – PR #325 merged into `agents/web-app` and the issue is closed. A tap on a row of „Innerer Wert“ shows the stored DCF detail (`GET /api/valuation/<identity>`). Review fix: a missing safety margin names its own reason.
+- #238 – PR #326 merged into `agents/web-app` and the issue is closed. „Aktualisieren“ in the status bar files a request through `POST /api/requests` (Tailnet guard for every `POST`) and follows its status. The review only added tests.
 
 ## In progress
 
-- #238 – PR #326 (`issue-238-web-requests`) is open: Tailnet guard for every `POST`, `/api/requests` and the header button „Aktualisieren“ with status. Full test suite and Ruff pass on `5850e6e`.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER` reviews PR #326 against #238.
+- `WORKER` starts #239 (DCF editor with live preview and save).
+- `LocalRequestClient` (`request_client.py`) already inherits `submit_assumptions` and keeps the paired request id; the guard in `web/server.py` covers new `POST` endpoints.
 - For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
