@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 261
-current_pr: null
+current_pr: 352
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -17,17 +17,18 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. #261 has not been started.
+- #261 is implemented in PR #352 (branch `issue-261-sec-equity-form-gate`, `9aa5907`), waiting for review. 3985 passed, 1 skipped (request client tests run separately); ruff passed.
 
 ## Next step
 
-- Start #261 (gate SEC filing events on verified equity form) as `WORKER` on a new branch `issue-261-<slug>` off `agents/adhoc-analysis`.
+- Review PR #352 as `REVIEWER`; the PR body holds the acceptance criteria and the reviewer brief. After merging, close #261 and continue with #264.
 
 ## Open questions / decisions taken
 
 - For the owner, before #342: how does the isolated `claude` process on the Pi sign in? It gets no credentials today, so a real run ends with `cli_failed`. Assumption of #155: credentials stay out until this is decided.
+- For #340: an ad-hoc ticker has no verified equity form, so since #261 its SEC filing events show „Aktienform ungeprüft“. The demo marks its invented company as a share. Do not infer the form.
 - #350 (follow-up, not in this run): `validate_output` is quadratic and raises on some malformed values. Until it is fixed, #341 needs the same guard as the runner.
-- Settled choices of #153, #155 and #156 are in `docs/decisions.md`.
+- Settled choices of #153, #155, #156 and #261 are in `docs/decisions.md`.
 
 ## Known pitfalls
 
