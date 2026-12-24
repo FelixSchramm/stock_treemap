@@ -4,6 +4,7 @@
 
 const URL_ATTRS = new Set(["href", "src"]);
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+const MATH_NAMESPACE = "http://www.w3.org/1998/Math/MathML";
 
 /**
  * Tell whether a link target is http(s) or relative; provider data may carry `javascript:` URLs.
@@ -43,6 +44,18 @@ export function el(tag, attrs, ...children) {
  */
 export function svg(tag, attrs, ...children) {
   return fill(document.createElementNS(SVG_NAMESPACE, tag), attrs, children);
+}
+
+/**
+ * Create one MathML element; the browser typesets it only in the MathML namespace. Same rules as `el()`.
+ *
+ * @param {string} tag Tag name.
+ * @param {?object} attrs Attributes.
+ * @param {...*} children Nodes, strings and numbers.
+ * @returns {Element} New element.
+ */
+export function mathml(tag, attrs, ...children) {
+  return fill(document.createElementNS(MATH_NAMESPACE, tag), attrs, children);
 }
 
 /** Set attributes, listeners and children of a new element by the rules of `el()`. */

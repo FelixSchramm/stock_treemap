@@ -1,9 +1,10 @@
 /**
  * The Markdown of `handbook.md` (headings, paragraphs, lists, tables, code, emphasis, links and pictures)
- * as DOM nodes built with `el()`, so nothing is ever parsed as HTML. Formulas stay LaTeX source; lists
+ * as DOM nodes built with `el()`, so nothing is ever parsed as HTML. `math.js` sets the formulas; lists
  * are not nested.
  */
 import { el } from "./dom.js";
+import { displayFormula, inlineFormula } from "./math.js";
 
 // Escaped punctuation, code, inline formula, link, strong and emphasis; whichever starts first wins.
 const INLINE =
@@ -34,7 +35,8 @@ function inline(text) {
     else if (target !== undefined) nodes.push(link(label, target));
     else if (strong !== undefined) nodes.push(el("strong", null, inline(strong)));
     else if (emphasis !== undefined) nodes.push(el("em", null, inline(emphasis)));
-    else nodes.push(el("code", null, code ?? formula));
+    else if (formula !== undefined) nodes.push(inlineFormula(formula));
+    else nodes.push(el("code", null, code));
   }
   nodes.push(text.slice(end));
   return nodes.filter((node) => node !== "");
@@ -90,7 +92,8 @@ export function markdown(text) {
       at += 1;
       const body = take((next) => !next.startsWith(fence));
       at += 1; // the closing fence
-      nodes.push(el("pre", { class: fence === "$$" ? "formula" : null }, el("code", null, body.join("\n"))));
+      const source = body.join("\n");
+      nodes.push(fence === "$$" ? displayFormula(source) : el("pre", null, el("code", null, source)));
     } else if (heading) {
       at += 1;
       nodes.push(el(`h${heading[1].length}`, null, inline(heading[2])));
