@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 156
-current_pr: null
+current_pr: 351
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- #156: PR #351 (`issue-156-adhoc-demo-views`) is open and waits for review. Ruff passed; main suite 3895 passed, 1 skipped, 1 failed (`test_web_theme.py` MSFT, 60 s Node timeout under parallel load; the file alone: 9 passed); `test_request_client.py` 74 passed.
 
 ## Next step
 
-- Implement **#156** (web app: ad-hoc ticker and assessment views with synthetic data) as `WORKER`. The fields of a result and the failure codes are in `docs/ADHOC_ANALYSIS.md`, section "Modell-Einschätzung (#155)".
+- Review PR #351 as `REVIEWER`. The acceptance criteria are mapped to tests in the PR body.
 
 ## Open questions / decisions taken
 
@@ -35,3 +35,5 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue PRs target `agents/adhoc-analysis`, not the default branch; the reviewer closes issues manually after merging.
 - CI does not run for PRs against `agents/adhoc-analysis` (the workflow lists other branches), so the local test run is the only gate.
 - The full suite takes about 11 minutes with `uv run --locked --with pytest-xdist pytest -n 3 --ignore=tests/test_request_client.py`; run `tests/test_request_client.py` as its own process, which may run at the same time.
+- A relay session ends after 30 minutes: commit and push early, and start the full suite in the background first.
+- Browser check without root: `uv run --no-project --with playwright==1.65.3`, plus `apt-get download` and `dpkg -x` into a temp folder for the libraries `ldd` misses, set as `LD_LIBRARY_PATH`.
