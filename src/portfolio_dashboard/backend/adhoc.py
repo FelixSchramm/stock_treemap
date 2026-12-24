@@ -19,7 +19,8 @@ from uuid import uuid4
 from portfolio_dashboard.backend.export import _write_atomic
 from portfolio_dashboard.snapshot_source import _read_local_object
 
-ADHOC_KINDS = ("facts",)
+ADHOC_KINDS = ("facts",)  # What the web API accepts.
+ASSESSMENT_KIND = "assessment"  # Model assessment of finished facts (#155), filed locally only.
 ADHOC_LIFETIME = timedelta(hours=24)
 REPORT_STATES = ("running", "done", "failed", "rejected")
 _FINAL_STATES = ("done", "failed", "rejected")
@@ -46,13 +47,18 @@ def normalize_ticker(value: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class AdhocJob:
-    """One filed request; ``session`` is the SHA-256 of its session capability."""
+    """One filed request; ``session`` is the SHA-256 of its session capability.
+
+    Only an assessment has ``facts_id``, the request whose facts it reads, and ``consent``.
+    """
 
     id: str
     kind: str
     ticker: str
     requested_at: datetime
     session: str = field(repr=False)
+    facts_id: str | None = None
+    consent: bool = False
 
 
 class AdhocStore:
@@ -62,6 +68,11 @@ class AdhocStore:
         """Keep the folder ``adhoc`` of the backend inbox and the reference clock."""
         self._root = inputs_dir.expanduser().resolve() / "adhoc"
         self._clock = clock
+
+    @property
+    def root(self) -> Path:
+        """Return the folder of the ad-hoc files; it exists once a request was filed."""
+        return self._root
 
     def now(self) -> datetime:
         """Return the current reference timestamp normalized to UTC."""
@@ -91,19 +102,26 @@ class AdhocStore:
     def _filed(self, request_id: str) -> AdhocJob | None:
         """Read one well-formed request record, whatever its age."""
         body = self._read("requests", request_id)
-        if body is None or body.keys() != {"id", "kind", "ticker", "requested_at", "session"}:
+        if body is None:
+            return None
+        assessment = body.get("kind") == ASSESSMENT_KIND
+        if body.keys() != {
+            "id", "kind", "ticker", "requested_at", "session", *(("facts_id", "consent") if assessment else ()),
+        }:
             return None
         kind, ticker, session = body["kind"], body["ticker"], body["session"]
+        facts_id, consent = body.get("facts_id"), body.get("consent", False)
         try:
             requested_at = datetime.fromisoformat(body["requested_at"])
             if (
-                requested_at.tzinfo is None or kind not in ADHOC_KINDS
+                requested_at.tzinfo is None or not (assessment or kind in ADHOC_KINDS)
                 or normalize_ticker(ticker) != ticker or not _SHA256.fullmatch(session)
+                or assessment and not (re.fullmatch(_UUID4, facts_id) and isinstance(consent, bool))
             ):
                 return None
         except (AttributeError, TypeError, ValueError):
             return None
-        return AdhocJob(request_id, kind, ticker, requested_at, session)
+        return AdhocJob(request_id, kind, ticker, requested_at, session, facts_id, consent)
 
     def job(self, request_id: str) -> AdhocJob | None:
         """Return one request that has not expired.
@@ -114,29 +132,37 @@ class AdhocStore:
         job = self._filed(request_id)
         return job if job is not None and self.now() - job.requested_at < ADHOC_LIFETIME else None
 
-    def add(self, kind: str, ticker: str, session: str) -> AdhocJob:
+    def add(
+        self, kind: str, ticker: str, session: str, *, facts_id: str | None = None, consent: bool = False,
+    ) -> AdhocJob:
         """File a new request.
 
-        :param kind: One of ``ADHOC_KINDS``.
+        :param kind: One of ``ADHOC_KINDS`` or ``ASSESSMENT_KIND``.
         :param ticker: Normalized ticker, see ``normalize_ticker``.
         :param session: SHA-256 hex digest of the session capability.
+        :param facts_id: Assessment only: the ``facts`` request whose result the model may read.
+        :param consent: Assessment only: whether the owner agreed to this one model run.
         :return: The filed job.
         """
-        job = AdhocJob(str(uuid4()), kind, ticker, self.now(), session)
+        job = AdhocJob(str(uuid4()), kind, ticker, self.now(), session, facts_id, consent)
         self._write("requests", job.id, {
             "id": job.id, "kind": kind, "ticker": ticker,
             "requested_at": job.requested_at.isoformat(), "session": session,
+            **({"facts_id": facts_id, "consent": consent} if kind == ASSESSMENT_KIND else {}),
         })
         return job
 
+    def jobs(self) -> list[AdhocJob]:
+        """Return the unexpired requests, oldest first."""
+        jobs = (self.job(path.stem) for path in (self._root / "requests").glob("*.json"))
+        return sorted((job for job in jobs if job is not None), key=lambda job: (job.requested_at, job.id))
+
     def pending(self) -> list[AdhocJob]:
         """Return the unexpired requests without a final status, oldest first."""
-        jobs = []
-        for path in (self._root / "requests").glob("*.json"):
-            job = self.job(path.stem)
-            if job is not None and (self._read("status", job.id) or {}).get("status") not in _FINAL_STATES:
-                jobs.append(job)
-        return sorted(jobs, key=lambda job: (job.requested_at, job.id))
+        return [
+            job for job in self.jobs()
+            if (self._read("status", job.id) or {}).get("status") not in _FINAL_STATES
+        ]
 
     def status(self, request_id: str) -> dict[str, object] | None:
         """Return what the consumer reported for an unexpired request, or ``None``."""
