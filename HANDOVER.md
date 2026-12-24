@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 155
-current_pr: null
+current_pr: 349
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -17,15 +17,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- #155 is implemented on `issue-155-llm-cli-runner`, PR #349 awaits review. Full tests (3932 passed, 1 skipped) and ruff passed locally; CI does not run for this branch. No real model call was made.
 
 ## Next step
 
-- Implement issue **#155** (opt-in CLI runner and output validation) as `WORKER`. The consumer side of #153 is `AdhocStore.pending`, `report` and `finish` in `backend/adhoc.py`; the only kind so far is `facts`, so #155 adds its own kind and consent field. Wire format: `docs/ADHOC_ANALYSIS.md`.
+- Review PR **#349** as `REVIEWER`. The PR lists its choices and risks.
 
 ## Open questions / decisions taken
 
-- None open for the owner. Settled choices of #153 are in `docs/decisions.md`.
+- For the owner, before #342: how does the isolated `claude` process on the Pi sign in? It gets no credentials today, so a real run ends with `cli_failed`. Assumption of #155: credentials stay out until this is decided.
+- Settled choices of #153 and #155 are in `docs/decisions.md`.
 
 ## Known pitfalls
 
