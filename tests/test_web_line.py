@@ -228,6 +228,32 @@ def test_overlay_values_widen_the_axis():
     assert 0 <= result <= HEIGHT
 
 
+def test_zones_neither_stretch_the_axis_nor_leave_the_plot():
+    """#251: a zone far away is not drawn, one across the edge ends there; labels do not overlap."""
+    overlays = [
+        {"kind": "zone", "low": 1, "high": 2, "label": "fern"},
+        {"kind": "zone", "low": 90, "high": 104, "label": "Rand"},
+        {"kind": "zone", "low": 110.0, "high": 111, "label": "schwach"},
+        {"kind": "zone", "low": 110.1, "high": 112, "label": "stark", "line_width": 1.5},
+    ]
+    result = _line(
+        """
+        const { drawing } = draw(chart);
+        console.log(JSON.stringify({
+          zones: classed(drawing, "rect", "zone").map(({ attributes: a }) => [Number(a.y), Number(a.height)]),
+          texts: all(drawing, "text").map(text), bottom: labelY(drawing, "100"),
+        }));
+        """,
+        {"series": [_series("a", [100, 120])], "overlays": overlays},
+    )
+
+    assert len(result["zones"]) == 3
+    assert result["zones"][0][0] + result["zones"][0][1] == pytest.approx(result["bottom"])
+    assert all(top >= 0 and height > 0 for top, height in result["zones"])
+    assert {"Rand", "stark"} <= set(result["texts"])
+    assert not {"fern", "schwach", "0"} & set(result["texts"])
+
+
 def test_y2_has_its_own_scale_with_labels_on_the_right():
     """Two series of very different size both use the whole height."""
     result = _line(

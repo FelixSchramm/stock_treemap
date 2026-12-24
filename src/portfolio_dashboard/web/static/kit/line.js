@@ -15,6 +15,7 @@ import { waterfallSeries } from "./waterfall.js";
 
 // Label size in px; CHAR is the width of a digit in a wide sans-serif (DejaVu Sans).
 const CHAR = 0.62 * 11;
+const LINE = 11; // height of a label
 const CAPITAL = 0.7 * 11; // width of a capital letter, for names a provider writes in capitals
 const TOP = 8;
 const BOTTOM = 18; // date labels
@@ -238,7 +239,9 @@ export function render({
     const values = lines.filter((one) => one.pane === pane && one.axis === axis)
       .flatMap((one) => one.bars ? one.bars.flatMap((bar) => bar ? [bar.base, bar.end] : []) : one.y);
     if (pane === 0 && axis === "y") {
-      values.push(...overlays.flatMap((one) => [one.value, one.low, one.high, one.y]));
+      // Zones may lie far outside the visible window and must not stretch the axis of a line chart (#251).
+      const widening = kind === "line" ? overlays.filter((one) => one.kind !== "zone") : overlays;
+      values.push(...widening.flatMap((one) => [one.value, one.low, one.high, one.y]));
       values.push(...levels.flatMap((level) => [level.low, level.high]));
     }
     const numbers = values.filter((value) => typeof value === "number");
@@ -249,10 +252,13 @@ export function render({
     const ticks = niceTicks(...bounds, count);
     // The tolerance keeps a step of 0.1 at one decimal despite binary rounding.
     const decimals = Math.max(0, -Math.floor(Math.log10(ticks[1] - ticks[0]) + 1e-9));
+    const [low, high] = range ?? [ticks[0], ticks.at(-1)];
     return [axis, {
+      low,
+      high,
       ticks: ticks.filter((value) => !range || (value >= range[0] && value <= range[1]))
         .map((value) => ({ value, label: formatNumber(value, decimals) })),
-      at: linearScale(...(range ?? [ticks[0], ticks.at(-1)]), box.bottom, box.top),
+      at: linearScale(low, high, box.bottom, box.top),
     }];
   })));
 
@@ -304,12 +310,10 @@ export function render({
       return svg("text", { x: x(time), y: bottom + 13, "text-anchor": anchor }, text);
     });
 
-  const overlayLabel = (text, y, position) => {
-    const onRight = position?.endsWith("right");
-    return text ? svg("text", {
-      // Beside a volume profile the label stays in the price part: on a bar it would be unreadable.
-      x: onRight ? end - 4 : left + 4, y: y - 3, "text-anchor": onRight ? "end" : "start",
-    }, text) : null;
+  const labels = []; // of rules and zones, the important ones first
+  const overlayLabel = (text, y, position, important) => {
+    if (!text) return;
+    labels[important ? "unshift" : "push"]({ text, y: y - 3, onRight: Boolean(position?.endsWith("right")) });
   };
   const behind = []; // zones and bands
   const rules = [];
@@ -322,22 +326,24 @@ export function render({
           "stroke-width": overlay.width ?? 1,
           "stroke-dasharray": DASHES[overlay.dash ?? "dot"],
         }),
-        overlayLabel(overlay.label, y(overlay.value), overlay.label_position),
       );
+      overlayLabel(overlay.label, y(overlay.value), overlay.label_position, true);
     } else if (overlay.kind === "zone") {
+      const [low, high] = [Math.max(overlay.low, axes[0].y.low), Math.min(overlay.high, axes[0].y.high)];
+      if (low > high) continue; // outside the visible range
       behind.push(
         svg("rect", {
           class: "zone",
           x: left,
-          y: y(overlay.high),
+          y: y(high),
           width: end - left,
-          height: y(overlay.low) - y(overlay.high),
+          height: y(low) - y(high),
           style: `fill: ${color(overlay.color ?? "neutral")}; fill-opacity: ${overlay.opacity ?? 0.1}`,
           stroke: overlay.line_width ? color(overlay.color ?? "neutral") : null,
           "stroke-width": overlay.line_width,
         }),
-        overlayLabel(overlay.label, y(overlay.low), overlay.label_position),
       );
+      overlayLabel(overlay.label, y(low), overlay.label_position, Boolean(overlay.line_width));
     } else if (overlay.kind === "band") {
       const [lower, upper] = [overlay.lower, overlay.upper].map((name) => lines.find((one) => one.name === name));
       if (!lower || !upper || lower.pane !== upper.pane || lower.axis !== upper.axis) {
@@ -360,6 +366,16 @@ export function render({
       throw new Error(`Unknown overlay kind: ${overlay.kind}`);
     }
   }
+  // A label that would print over a more important one on the same side is left out.
+  const shown = labels.filter((one, i) => {
+    one.free = !labels.slice(0, i).some((other) => other.free && other.onRight === one.onRight
+      && Math.abs(other.y - one.y) < LINE);
+    return one.free;
+  });
+  const labelTexts = shown.map(({ text, y, onRight }) => svg("text", {
+    // Beside a volume profile the label stays in the price part: on a bar it would be unreadable.
+    x: onRight ? end - 4 : left + 4, y, "text-anchor": onRight ? "end" : "start",
+  }, text));
 
   const drawn = lines.map((one) => {
     if (ohlc?.includes(one)) return null; // drawn as candles
@@ -490,6 +506,7 @@ export function render({
       behind,
       volume && [volume.bars, volume.ticks],
       rules,
+      labelTexts,
       ohlc && candles(ohlc, x, axes[0].y?.at, groupWidth),
       drawn,
       marks,

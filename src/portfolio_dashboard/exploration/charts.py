@@ -824,7 +824,7 @@ def _currencies(number, bundle):
     money = report_currency if number in BUSINESS_TOPICS else quote_currency
     if number == 11:
         money = "USD"  # Reactions are explicitly compared in USD against SPY.
-    if number in (31, 32, 33, 34, 35, 36, 37, 38):
+    if number in (30, 31, 32, 33, 34, 35, 36, 37, 38):
         money = None  # These panels already carry their final names and units.
     if number == 28:
         raise AnalysisUnavailable(
@@ -888,7 +888,7 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
             _compute_sec_events(theme, bundle)
             return theme
         money, report_currency = _currencies(number, bundle)
-        _compute(theme, number, bundle, currency, total, months)
+        _compute(theme, number, bundle, currency, total, months, money)
     except AnalysisUnavailable as exc:
         return ThemeData(number, TITLES[number], status="unavailable", reason=str(exc))
     except DATA_ERRORS:
@@ -901,27 +901,23 @@ def compute_theme(number, bundle, currency="EUR", total=True, months=12) -> Them
 
 
 def _apply_currency(theme: ThemeData, money: str) -> None:
-    """Localise USD placeholders before drawing panels.
+    """Localise USD placeholders in currency-bearing fields before drawing panels.
 
     :param theme: theme data with generic USD labels
     :param money: relevant currency code
     """
     theme.note = theme.note.replace("USD", money)
     for panel in theme.panels:
-        panel.title = panel.title.replace("USD", money)
         panel.unit = panel.unit.replace("USD", money)
         panel.x_title = panel.x_title.replace("USD", money)
         if panel.y_title is not None:
             panel.y_title = panel.y_title.replace("USD", money)
         panel.y2_title = panel.y2_title.replace("USD", money)
-        panel.columns = [column.replace("USD", money) for column in panel.columns]
         if panel.heatmap is not None:
             panel.heatmap.value_unit = panel.heatmap.value_unit.replace("USD", money)
-        for series in panel.series:
-            series.name = series.name.replace("USD", money)
 
 
-def _compute(a, number, bundle, currency, total, months):
+def _compute(a, number, bundle, currency, total, months, money=None):
     """Fill panels and note of a topic in ``DATA_THEMES``.
 
     :param a: target theme data
@@ -930,9 +926,11 @@ def _compute(a, number, bundle, currency, total, months):
     :param currency: comparison currency from the control bar
     :param total: True for the total-return approximation
     :param months: window in months
+    :param money: currency code for currency-bearing titles and series names
     :return: None
     """
     symbol, name = bundle["symbol"], bundle["name"]
+    label_currency = money or "USD"
     if number in {3, 9}:
         cf = cash(bundle, number == 3)
         a.note = CASH_NOTE
@@ -1168,7 +1166,7 @@ def _compute(a, number, bundle, currency, total, months):
             "Aktuelle Kursziele und Kurs",
             pd.Series(
                 {k: t[k] for k in ("low", "mean", "median", "high", "current")},
-                name="USD",
+                name=label_currency,
             ),
             "USD",
             "scatter",
@@ -1396,7 +1394,7 @@ def _compute(a, number, bundle, currency, total, months):
         a.candle(
             "Letzte 60 Handelstage",
             frame,
-            ohlc_name="OHLC USD",
+            ohlc_name=f"OHLC {label_currency}",
             price_unit="USD",
             volume=frame.Volume / 1e6,
             volume_name="Volumen (Mio.)",
@@ -1511,7 +1509,7 @@ def _compute(a, number, bundle, currency, total, months):
             diff = (values / spot - 1) * 100
             limit = max(1, np.nanmax(abs(diff)))
             a.heatmap(
-                "Szenariowert USD je Aktie",
+                f"Szenariowert {label_currency} je Aktie",
                 pd.DataFrame(values, index=rates * 100, columns=growths * 100),
                 z=diff,
                 text=values,

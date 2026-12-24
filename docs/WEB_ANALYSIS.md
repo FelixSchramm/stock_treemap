@@ -89,6 +89,9 @@ Punktwolken, Kerzen, Volumenprofile, Heatmaps und Wasserfälle mit der jeweils
 hinterlegten Datums-, Zahlen- oder Kategorieachse.
 Ein Kategoriename an der Achse (etwa Analystenhaus oder Eigentümer), der den
 vorherigen überdecken würde, entfällt; die Ablesung und die Tabelle nennen ihn.
+Kurszonen strecken die Achse eines Liniendiagramms nicht: Was außerhalb des sichtbaren
+Kursbereichs liegt, wird abgeschnitten. Überdecken sich Beschriftungen von Zonen und
+Linien, bleibt die wichtigere stehen (Linien und die hervorgehobene nächste Zone).
 Die gespeicherten CI-Farbnamen gelten in beiden Farbschemata. Tabellen erscheinen
 direkt in der Karte. Bei einem Diagramm öffnet „Details“ die Tabelle mit den
 gespeicherten Zeilen oder den Werten der gezeichneten Reihen. „CSV herunterladen“

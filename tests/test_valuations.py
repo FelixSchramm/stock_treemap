@@ -16,6 +16,7 @@ from decimal import (
 
 import pytest
 
+from portfolio_dashboard import instruments
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
 from portfolio_dashboard.models import (
     DataWarning,
@@ -563,3 +564,111 @@ def test_unit_price_status_is_the_price_part_of_value_position_without_fx_or_qua
     )
     sheet = replace(quote, provenance=SHEET)
     assert unit_price_status(sheet, None) is None
+
+
+@pytest.mark.parametrize("count", [100, 200])
+def test_value_portfolio_validates_registry_once_per_bulk_call(monkeypatch, count):
+    listings = tuple(
+        VerifiedListing(
+            Instrument(
+                InstrumentType.STOCK,
+                instrument_id=f"synthetic-stock-{idx}",
+                trading_venue="SYNTHETIC-A",
+                quote_unit=EUR,
+                provider_mapping=ProviderMapping("synthetic-provider", f"DEMO-{idx}"),
+            ),
+            equity_form=EquityForm.SHARE,
+        )
+        for idx in range(count)
+    )
+    positions = tuple(
+        position(verified, quantity="1", price="10", row=idx + 1)
+        for idx, verified in enumerate(listings)
+    )
+    calls = 0
+    seen_entries = 0
+    original = instruments._validate_registry
+
+    def counted_validate(entries):
+        nonlocal calls, seen_entries
+        calls += 1
+        seen_entries += len(entries)
+        return original(entries)
+
+    monkeypatch.setattr(instruments, "_validate_registry", counted_validate)
+    result = value_portfolio(snapshot(*positions), listings)
+
+    assert calls == 1
+    assert seen_entries == count
+    assert result.valued_count == result.active_count == count
+    assert len(result.groups) == count
+    assert result.total_eur == Decimal(count * 10)
+    assert all(
+        member.status is EurValuationStatus.AVAILABLE for member in result.positions
+    )
+
+
+def test_value_portfolio_preserves_listing_match_and_contradiction_checks():
+    verified = listing(EUR, instrument_id="synthetic-stock", venue="SYNTHETIC-A")
+    base = position(verified, quantity="1", price="10", row=1)
+    minimal = replace(
+        base,
+        source_row=2,
+        instrument=Instrument(
+            InstrumentType.STOCK,
+            instrument_id="synthetic-stock",
+            trading_venue="SYNTHETIC-A",
+        ),
+    )
+    wrong_id = replace(
+        base,
+        source_row=3,
+        instrument=replace(verified.instrument, instrument_id="synthetic-other"),
+    )
+    wrong_venue = replace(
+        base,
+        source_row=4,
+        instrument=replace(verified.instrument, trading_venue="SYNTHETIC-B"),
+    )
+    wrong_type = replace(
+        base,
+        source_row=5,
+        instrument=replace(verified.instrument, instrument_type=InstrumentType.DERIVATIVE),
+    )
+    wrong_unit = replace(
+        base,
+        source_row=6,
+        instrument=replace(verified.instrument, quote_unit=USD),
+    )
+    wrong_mapping = replace(
+        base,
+        source_row=7,
+        instrument=replace(
+            verified.instrument,
+            provider_mapping=ProviderMapping("synthetic-provider", "WRONG"),
+        ),
+    )
+    result = value_portfolio(
+        snapshot(base, minimal, wrong_id, wrong_venue, wrong_type, wrong_unit, wrong_mapping),
+        (verified,),
+    )
+
+    assert [member.status for member in result.positions] == [
+        EurValuationStatus.AVAILABLE,
+        EurValuationStatus.AVAILABLE,
+        EurValuationStatus.UNVERIFIED_INSTRUMENT,
+        EurValuationStatus.UNVERIFIED_INSTRUMENT,
+        EurValuationStatus.UNVERIFIED_INSTRUMENT,
+        EurValuationStatus.UNVERIFIED_INSTRUMENT,
+        EurValuationStatus.UNVERIFIED_INSTRUMENT,
+    ]
+    assert result.total_eur == Decimal("20")
+    assert len(result.groups) == 6
+    assert [member.position.source_row for member in result.groups[0].members] == [1, 2]
+    assert result.groups[0].amount_eur == Decimal("20")
+
+
+def test_value_portfolio_still_rejects_invalid_registry_even_when_empty():
+    verified = listing()
+    with pytest.raises(ValueError, match="duplicate instrument/listing"):
+        value_portfolio(snapshot(), (verified, verified))
