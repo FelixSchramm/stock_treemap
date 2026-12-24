@@ -57,24 +57,39 @@ def test_script_stops_without_chromium(tmp_path, monkeypatch):
     assert not (tmp_path / "shots").exists()
 
 
+def test_script_rejects_non_positive_height(tmp_path, capsys):
+    """Chromium must receive a valid screenshot height."""
+    with pytest.raises(SystemExit) as exc:
+        web_screenshots.main([str(tmp_path / "shots"), "--height", "0"])
+
+    assert exc.value.code == 2
+    assert "--height muss mindestens 1 sein" in capsys.readouterr().err
+    assert not (tmp_path / "shots").exists()
+
+
 def test_a_browser_that_writes_no_picture_is_an_error(tmp_path):
-    """Chromium may exit with 0 without a picture; an older file must not pass for it."""
+    """Chromium may exit with 0 without a picture, leaving the previous capture intact."""
     target = tmp_path / "depot-390-dark.png"
     target.write_bytes(b"old")
 
     with pytest.raises(SystemExit, match="Kein Screenshot für depot-390-dark.png"):
         web_screenshots._shoot(shutil.which("true"), "about:blank", (390, 900), target, tmp_path)
 
-    assert not target.exists()
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
 
 
-def test_a_server_that_exits_is_an_error():
+def test_a_server_that_exits_is_an_error(tmp_path):
     """The script does not wait for a web app that has already stopped."""
-    server = subprocess.Popen([sys.executable, "-c", "pass"])
-    server.wait(timeout=60)
+    log = tmp_path / "server.log"
+    with log.open("wb") as error_log:
+        server = subprocess.Popen(
+            [sys.executable, "-c", "raise SystemExit('startup failed')"], stderr=error_log
+        )
+        server.wait(timeout=60)
 
-    with pytest.raises(SystemExit, match="Web-Server ist nicht gestartet"):
-        web_screenshots._wait_for_server(server, 1)
+    with pytest.raises(SystemExit, match=r"Web-Server ist nicht gestartet\.\nstartup failed"):
+        web_screenshots._wait_for_server(server, log)
 
 
 def test_script_covers_every_route_of_the_router():
@@ -88,5 +103,4 @@ def test_script_covers_every_route_of_the_router():
     details = [route for route in web_screenshots.ROUTES if route.startswith("maerkte/")]
 
     assert [route for route in web_screenshots.ROUTES if route not in details] == routes
-    assert details
-    assert all(route.removeprefix("maerkte/") in index_members.members() for route in details)
+    assert details == [f"maerkte/{name}" for name in index_members.members()]

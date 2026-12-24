@@ -17,8 +17,8 @@ picture cuts the empty strip off. At 1280 px a desktop browser reserves it too.
 
 import argparse
 import os
+import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -29,14 +29,17 @@ from functools import partial
 from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 
-# Every tab and fixed sub-area of ``static/js/router.js`` plus one index detail.
+from portfolio_dashboard import index_members
+
+# Every tab and fixed sub-area of ``static/js/router.js`` plus the linked index details.
 ROUTES = (
     "start",
     "depot",
     "watchlist",
     "maerkte",
-    "maerkte/DAX",
+    *(f"maerkte/{name}" for name in index_members.members()),
     "technik/signale",
     "technik/trend-marken",
     "technik/momentum",
@@ -68,28 +71,24 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         """Drop the access log line."""
 
 
-def _free_port() -> int:
-    """Return a currently unused loopback port."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
-def _wait_for_server(server: subprocess.Popen, port: int, seconds: float = 60) -> None:
-    """Wait until the web app accepts connections.
+def _wait_for_server(server: subprocess.Popen, log: Path, seconds: float = 60) -> str:
+    """Wait for the demo server to report its bound address.
 
     :param server: Process of the web app.
-    :param port: Port it listens on.
+    :param log: Standard error from uvicorn.
     :param seconds: Longest time to wait.
+    :return: Loopback URL with the port chosen by the OS.
     """
     deadline = time.monotonic() + seconds
     while server.poll() is None and time.monotonic() < deadline:
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            return
-        except OSError:
-            time.sleep(0.2)
-    raise SystemExit("Web-Server ist nicht gestartet.")
+        started = re.search(
+            r"Uvicorn running on (http://127\.0\.0\.1:[0-9]+) ",
+            log.read_text(encoding="utf-8", errors="replace"),
+        )
+        if started:
+            return started[1]
+        time.sleep(0.2)
+    raise SystemExit(f"Web-Server ist nicht gestartet.\n{log.read_text(encoding='utf-8', errors='replace')}")
 
 
 def _shoot(chromium: str, url: str, size: tuple[int, int], target: Path, profile: Path) -> None:
@@ -101,28 +100,30 @@ def _shoot(chromium: str, url: str, size: tuple[int, int], target: Path, profile
     :param target: PNG file to write.
     :param profile: Throwaway browser profile, so the user's own one stays untouched.
     """
-    # Chromium exits with 0 even without a picture, so an old file must not count.
-    target.unlink(missing_ok=True)
-    result = subprocess.run(
-        [
-            chromium,
-            "--headless",
-            "--disable-gpu",
-            "--hide-scrollbars",
-            f"--user-data-dir={profile}",
-            f"--window-size={size[0]},{size[1]}",
-            "--virtual-time-budget=10000",
-            f"--screenshot={target}",
-            url,
-        ],
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=120,
-    )
-    if result.returncode != 0 or not target.is_file():
-        # All of it: the reason of a crash stands above Chromium's long stack trace.
-        raise SystemExit(f"Kein Screenshot für {target.name}:\n{result.stderr}")
+    # Chromium can exit with 0 without a picture. Preserve the last successful capture.
+    with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+        picture = Path(stage) / target.name
+        result = subprocess.run(
+            [
+                chromium,
+                "--headless",
+                "--disable-gpu",
+                "--hide-scrollbars",
+                f"--user-data-dir={profile}",
+                f"--window-size={size[0]},{size[1]}",
+                "--virtual-time-budget=10000",
+                f"--screenshot={picture}",
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=120,
+        )
+        if result.returncode != 0 or not picture.is_file():
+            # The reason of a crash stands above Chromium's long stack trace.
+            raise SystemExit(f"Kein Screenshot für {target.name}:\n{result.stderr}")
+        picture.replace(target)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -139,6 +140,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--height", type=int, default=DEFAULT_HEIGHT, help="Höhe des Ausschnitts in Pixeln"
     )
     args = parser.parse_args(argv)
+    if args.height < 1:
+        parser.error("--height muss mindestens 1 sein")
 
     chromium = shutil.which("chromium")
     if chromium is None:
@@ -146,16 +149,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     directory = args.directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
 
-    port = _free_port()
-    env = {**os.environ, "DEPOT_WEB_HOST": "127.0.0.1", "DEPOT_WEB_PORT": str(port)}
-    server = subprocess.Popen(
-        [sys.executable, "-m", "portfolio_dashboard.web", "--demo"],
-        env=env,
-        stdout=subprocess.DEVNULL,
-    )
-    try:
-        _wait_for_server(server, port)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
+    env = {**os.environ, "DEPOT_WEB_HOST": "127.0.0.1", "DEPOT_WEB_PORT": "0"}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
+        log = Path(temporary) / "server.log"
+        with log.open("wb") as error_log:
+            server = subprocess.Popen(
+                [sys.executable, "-m", "portfolio_dashboard.web", "--demo"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=error_log,
+            )
+        try:
+            base_url = _wait_for_server(server, log)
             frames = Path(temporary) / "frames"
             frames.mkdir()
             handler = partial(_QuietHandler, directory=str(frames))
@@ -168,7 +173,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                                 name = f"{route.replace('/', '_')}-{width}-{theme}"
                                 # One frame page per picture, so none is ever served from the cache.
                                 frame = f"{name}.html"
-                                source = f"http://127.0.0.1:{port}/?theme={theme}#/{route}"
+                                source = f"{base_url}/?theme={theme}#/{quote(route)}"
                                 (frames / frame).write_text(
                                     "<!doctype html><body style='margin:0'>"
                                     f"<iframe src='{escape(source)}' style='display:block;border:0;"
@@ -177,7 +182,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                                 )
                                 _shoot(
                                     chromium,
-                                    f"http://127.0.0.1:{frame_server.server_port}/{frame}",
+                                    f"http://127.0.0.1:{frame_server.server_port}/{quote(frame)}",
                                     (width, args.height),
                                     directory / f"{name}.png",
                                     Path(temporary) / "profile",
@@ -185,9 +190,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                                 print(f"{name}.png", flush=True)
                 finally:
                     frame_server.shutdown()
-    finally:
-        server.terminate()
-        server.wait(timeout=10)
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
 
 
 if __name__ == "__main__":

@@ -164,9 +164,10 @@ uv run --locked python scripts/web_screenshots.py <Zielverzeichnis>
 ```
 
 Das Skript startet die App mit `--demo` auf einem freien Port von `127.0.0.1` und nimmt mit
-`chromium --headless --screenshot` jede Route bei 390 und 1280 px in Dunkel und Hell auf, als
-`<Route>-<Breite>-<Thema>.png` (84 Bilder, auf dem Pi gut zwei Minuten). `--route depot` (mehrfach
-möglich) beschränkt auf einzelne Routen, `--height` ändert die Bildhöhe (Vorgabe 3000 px, längere
+`chromium --headless --screenshot` die Startseite, alle Tabs und Unterbereiche sowie alle
+Indexdetails bei 390 und 1280 px in Dunkel und Hell auf. Die Dateinamen folgen dem Muster
+`<Route>-<Breite>-<Thema>.png` (124 Bilder). `--route depot` (mehrfach möglich) beschränkt auf
+einzelne Routen, etwa `--route 'maerkte/S&P 500'`. `--height` ändert die Bildhöhe (Vorgabe 3000 px, längere
 Ansichten sind unten abgeschnitten). Es braucht ein `chromium` im `PATH`, sonst endet es mit
 `chromium not found on PATH`. Detail-Blätter und der DCF-Editor öffnen erst nach einem Tipp und
 sind auf keinem Bild.
