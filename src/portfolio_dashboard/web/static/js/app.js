@@ -1,14 +1,16 @@
 /**
  * Entry point of the web app: wires the shell to the page.
  */
+import { watchRefresh } from "./refresh.js";
 import { closeSheet } from "./sheet.js";
 import { showRoute, toggleTheme } from "./shell.js";
-import { watchStatus } from "./status.js";
+import { showStatus, watchStatus } from "./status.js";
 import { watchVersion } from "./version.js";
 
 const tabbar = document.getElementById("tabbar");
 const view = document.getElementById("view");
 const sheet = document.getElementById("sheet");
+const status = document.getElementById("status");
 
 /** Let the browser's own bars follow the chosen theme. */
 function syncThemeColor() {
@@ -44,5 +46,10 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
 
 render();
 syncThemeColor();
-watchStatus(document.getElementById("status"));
+watchStatus(status);
+// Unlike render(), this keeps an open sheet: the user may be reading it when the run ends.
+watchRefresh(document.getElementById("refresh"), document.getElementById("refresh-status"), () => {
+  showStatus(status);
+  showRoute(location.hash, tabbar, view);
+});
 watchVersion(() => location.reload());

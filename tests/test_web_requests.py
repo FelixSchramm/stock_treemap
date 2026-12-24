@@ -1,0 +1,488 @@
+"""Tests for "Aktualisieren" in the web app: Tailnet guard, request files, status and the header button."""
+
+import json
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from js_runtime import run_js
+from test_backend_daily import settings as settings
+from test_backend_daily import sources as sources
+from test_backend_requests import _dispatch_mocks
+from test_backend_requests import queue as queue
+
+from portfolio_dashboard import request_client
+from portfolio_dashboard.backend import __main__ as cli
+from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
+from portfolio_dashboard.request_client import (
+    DEMO_DISABLED_NOTE,
+    REQUEST_ERROR_TEXT,
+    TIMEOUT_TEXT,
+    LocalRequestClient,
+)
+from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.web import __main__ as web_main
+from portfolio_dashboard.web.server import (
+    FORBIDDEN_MESSAGE,
+    NO_INPUTS_MESSAGE,
+    STATIC_DIR,
+    create_app,
+)
+
+NOW = datetime(2026, 10, 23, 13, 0, tzinfo=UTC)
+FULL = {"kind": "full", "key": None}
+TAILNET = "100.101.1.2"
+FAKE_DOM = Path(__file__).resolve().parent / "fake_dom.mjs"
+
+
+@pytest.fixture
+def folders(tmp_path):
+    """Return a private inbox that does not exist yet and a copy of the demo snapshot as real data."""
+    snapshot = tmp_path / "snapshot"
+    shutil.copytree(DEMO_SNAPSHOT_DIR, snapshot)
+    return tmp_path / "web-inputs", snapshot
+
+
+def _client(folders, address: str = TAILNET) -> TestClient:
+    """Create a client at ``address`` of a server with request inbox."""
+    inputs, snapshot = folders
+    writer = LocalRequestClient(inputs, snapshot, clock=lambda: NOW)
+    # The manifest cache must not depend on how fast the test runs.
+    source = SnapshotSource.from_dir(snapshot, clock=lambda: NOW)
+    return TestClient(create_app(source, requests=writer, clock=lambda: NOW), client=(address, 50000))
+
+
+def _files(folders) -> list[Path]:
+    """List everything below the inbox, including temporary files."""
+    return [path for path in folders[0].rglob("*") if path.is_file()]
+
+
+def _report(folders, request_id: str, status: str, **fields: object) -> None:
+    """Write the status file ``poll`` mirrors into the snapshot directory."""
+    directory = folders[1] / "status"
+    directory.mkdir(exist_ok=True)
+    (directory / f"{request_id}.json").write_text(json.dumps({"id": request_id, "status": status, **fields}))
+
+
+@pytest.mark.parametrize("address", [TAILNET, "100.64.0.0", "100.127.255.255", "127.0.0.1"])
+def test_post_from_the_tailnet_writes_one_request_file(folders, address):
+    """AC1: one file named after a UUID4 with exactly the fields ``poll`` expects."""
+    response = _client(folders, address).post("/api/requests", json=FULL)
+
+    assert response.status_code == 200
+    request_id = response.json()["id"]
+    assert UUID(request_id).version == 4
+    assert response.json() == {
+        "id": request_id, "status": "queued", "label": "wartet", "final": False, "reload": False,
+    }
+    [path] = _files(folders)
+    assert path == folders[0].resolve() / "requests" / f"{request_id}.json"
+    assert json.loads(path.read_bytes()) == {"id": request_id, **FULL, "requested_at": NOW.isoformat()}
+
+
+@pytest.mark.parametrize(
+    ("address", "headers"),
+    [
+        ("192.168.1.5", {}),
+        ("100.63.255.255", {}),
+        ("100.128.0.0", {}),
+        ("127.0.0.2", {}),
+        ("::1", {}),
+        ("testclient", {}),
+        (TAILNET, {"X-Forwarded-For": "100.101.1.2"}),
+        (TAILNET, {"x-real-ip": "100.101.1.2"}),
+        ("127.0.0.1", {"Forwarded": "for=100.101.1.2"}),
+        ("127.0.0.1", {"X-Forwarded-For": ""}),
+    ],
+)
+def test_post_from_elsewhere_or_through_a_proxy_is_forbidden(folders, address, headers):
+    """AC1: other addresses and every proxy header get 403 and write nothing."""
+    response = _client(folders, address).post("/api/requests", json=FULL, headers=headers)
+
+    assert (response.status_code, response.json()) == (403, {"detail": FORBIDDEN_MESSAGE})
+    assert _files(folders) == []
+
+
+def test_guard_covers_every_post_before_the_body_is_read(folders):
+    """The guard sits before routing and validation, so later write endpoints are covered as well."""
+    client = _client(folders, "192.168.1.5")
+
+    assert client.post("/api/later", json={}).status_code == 403
+    assert client.post("/api/requests", content=b"{").status_code == 403
+    assert client.get("/api/status").status_code == 200
+
+
+def test_pending_request_of_the_same_kind_and_key_is_reused(folders):
+    """AC2: a second identical request returns the first id, another kind or key gets its own."""
+    client = _client(folders)
+
+    def submit(kind: str, key: str | None = None) -> str:
+        """File one request and return its id."""
+        return client.post("/api/requests", json={"kind": kind, "key": key}).json()["id"]
+
+    full = submit("full")
+    assert submit("full") == full
+    msft = submit("company", "MSFT")
+    assert submit("company", "MSFT") == msft
+    sap = submit("company", "SAP.DE")
+    assert len({full, msft, sap}) == len(_files(folders)) == 3
+
+    # Running still counts as pending; ``poll`` removes the file once the run is over.
+    _report(folders, full, "running")
+    assert client.post("/api/requests", json=FULL).json()["label"] == "läuft"
+    (folders[0] / "requests" / f"{full}.json").unlink()
+    assert submit("full") != full
+
+
+def test_simultaneous_requests_share_one_file(folders):
+    """AC2: phone and desktop asking at the same moment get one run, not two."""
+    writer = LocalRequestClient(*folders, clock=lambda: NOW)
+
+    with ThreadPoolExecutor(8) as pool:
+        ids = {pending.id for pending in pool.map(lambda _: writer.submit_refresh("full"), range(8))}
+
+    assert len(ids) == len(_files(folders)) == 1
+
+
+def test_unusable_files_in_the_inbox_are_not_reused(folders):
+    """Files ``poll`` would reject neither stop nor answer a new request."""
+    directory = folders[0] / "requests"
+    directory.mkdir(parents=True)
+    valid = {**FULL, "requested_at": NOW.isoformat()}
+    (directory / "not-a-uuid.json").write_text(json.dumps(valid))
+    for content in ("{", "[]", "{}", json.dumps({**FULL, "requested_at": "gestern"})):
+        (directory / f"{uuid4()}.json").write_text(content)
+    known = {path.stem for path in directory.iterdir()}
+
+    response = _client(folders).post("/api/requests", json=FULL)
+
+    assert response.status_code == 200
+    assert response.json()["id"] not in known
+
+
+def test_request_paired_with_assumptions_keeps_its_own_id(folders):
+    """The backend matches both files by id, so a pending run must not replace a paired request."""
+    writer = LocalRequestClient(*folders, clock=lambda: NOW)
+    pending = writer.submit_refresh("valuation")
+    paired = str(uuid4())
+
+    assert writer.submit_refresh("valuation", request_id=paired).id == paired
+    assert writer.submit_refresh("valuation").id in {pending.id, paired}
+    assert len(_files(folders)) == 2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"kind": "shell", "key": None},
+        {"key": None},
+        {"kind": "company", "key": None},
+        {"kind": "company", "key": ""},
+        {"kind": "company", "key": "../MSFT"},
+        {"kind": "full", "key": "MSFT"},
+    ],
+)
+def test_invalid_kind_or_key_is_rejected(folders, body):
+    """AC3: an unknown kind and a key that does not fit the kind return 422 and write nothing."""
+    assert _client(folders).post("/api/requests", json=body).status_code == 422
+    assert _files(folders) == []
+
+
+def test_body_without_json_content_type_is_rejected(folders):
+    """Another website can send such a body from the owner's browser without a preflight."""
+    client = _client(folders)
+
+    for headers in ({"Content-Type": "text/plain"}, {}):
+        response = client.post("/api/requests", content=json.dumps(FULL), headers=headers)
+        assert response.status_code == 422
+    assert _files(folders) == []
+
+
+def test_demo_and_missing_inbox_disable_requests(folders):
+    """Both explain themselves, and the server refuses even a request the browser would not send."""
+    writer = LocalRequestClient(*folders)
+    demo = create_app(SnapshotSource.from_demo(), requests=writer)
+    unconfigured = create_app(SnapshotSource.from_dir(folders[1]))
+    assert _client(folders).get("/api/requests").json() == {"available": True, "message": None}
+
+    for app, note in ((demo, DEMO_DISABLED_NOTE), (unconfigured, NO_INPUTS_MESSAGE)):
+        client = TestClient(app, client=(TAILNET, 50000))
+        assert client.get("/api/requests").json() == {"available": False, "message": note}
+        for response in (client.post("/api/requests", json=FULL), client.get(f"/api/requests/{uuid4()}")):
+            assert (response.status_code, response.json()) == (503, {"detail": note})
+    assert _files(folders) == []
+
+
+def test_failed_write_is_reported_without_the_path(folders, monkeypatch):
+    """A full or read-only disk answers with the known German text and leaves no path in it."""
+    def fail(path, data):
+        """Stand in for a write error of the disk."""
+        raise OSError(28, "No space left on device", str(path))
+
+    monkeypatch.setattr(request_client, "_write_atomic", fail)
+
+    response = _client(folders).post("/api/requests", json=FULL)
+
+    assert (response.status_code, response.json()) == (503, {"detail": REQUEST_ERROR_TEXT})
+
+
+@pytest.mark.parametrize(
+    ("status", "fields", "expected"),
+    [
+        ("queued", {}, ("queued", "wartet", False, False)),
+        ("running", {}, ("running", "läuft", False, False)),
+        ("done", {}, ("done", "fertig", True, True)),
+        ("failed", {"reason": "Testfehler"}, ("failed", "fehlgeschlagen: Testfehler", True, False)),
+        ("rate_limited", {"reason": "Tageslimit"}, ("failed", "fehlgeschlagen: Tageslimit", True, False)),
+    ],
+)
+def test_status_file_becomes_the_state_of_the_request(folders, status, fields, expected):
+    """The words are the ones Streamlit uses for the same status file."""
+    request_id = str(uuid4())
+    _report(folders, request_id, status, **fields)
+
+    body = _client(folders).get(f"/api/requests/{request_id}").json()
+
+    assert (body["status"], body["label"], body["final"], body["reload"]) == expected
+    assert body["id"] == request_id
+
+
+def test_status_without_usable_file_waits_and_invalid_id_is_rejected(folders):
+    """``poll`` reports within a minute; an id is never used as a path."""
+    client = _client(folders)
+    broken = str(uuid4())
+    _report(folders, broken, "done")
+    (folders[1] / "status" / f"{broken}.json").write_text("{")
+
+    assert client.get(f"/api/requests/{uuid4()}").json()["label"] == "wartet"
+    assert client.get(f"/api/requests/{broken}").json()["label"] == "wartet"
+    assert client.get("/api/requests/manifest").status_code == 422
+
+
+def test_done_request_makes_the_new_snapshot_visible_at_once(folders):
+    """The manifest is cached for a minute; "fertig" must not reload the old stand."""
+    client = _client(folders)
+    request_id = client.post("/api/requests", json=FULL).json()["id"]
+    before = client.get("/api/status").json()["generated_at"]
+    path = folders[1] / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**manifest, "generated_at": NOW.isoformat()}), encoding="utf-8")
+
+    _report(folders, request_id, "running")
+    client.get(f"/api/requests/{request_id}")
+    assert client.get("/api/status").json()["generated_at"] == before != NOW.isoformat()
+    _report(folders, request_id, "done")
+    client.get(f"/api/requests/{request_id}")
+    assert client.get("/api/status").json()["generated_at"] == NOW.isoformat()
+
+
+def test_poll_processes_the_filed_request(queue, settings, sources, monkeypatch):
+    """The real ``poll`` accepts the file, and its mirrored status ends the request in the web app."""
+    _, publisher, inputs = queue
+    _dispatch_mocks(monkeypatch, publisher)
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    client = _client((inputs, publisher.mirror))
+    request_id = client.post("/api/requests", json={"kind": "company", "key": "MSFT"}).json()["id"]
+
+    assert cli.main(["poll"]) == 0
+
+    assert client.get(f"/api/requests/{request_id}").json()["label"] == "fertig"
+    assert list((inputs / "requests").iterdir()) == []
+
+
+def test_settings_connect_the_inbox_with_the_snapshot_directory(folders):
+    """``DEPOT_INPUTS_DIR`` turns requests on; the status comes from ``PORTFOLIO_SNAPSHOT_DIR``."""
+    environ = {"PORTFOLIO_SNAPSHOT_DIR": str(folders[1]), "DEPOT_INPUTS_DIR": f" {folders[0]} "}
+    _, requests, _, _ = web_main.parse_settings([], environ)
+
+    request_id = requests.submit_refresh("full").id
+    _report(folders, request_id, "done")
+
+    assert [path.stem for path in _files(folders)] == [request_id]
+    assert requests.read_status(request_id)["status"] == "done"
+
+
+def _run(body: str) -> object:
+    """Run ``body`` with the fake DOM and ``load("<module>")`` for files in ``static/js``."""
+    static_js = json.dumps((STATIC_DIR / "js").as_uri())
+    return run_js(
+        f"await import({json.dumps(FAKE_DOM.as_uri())});\n"
+        f"const load = (name) => import({static_js} + '/' + name);\n"
+        f"{body}"
+    )
+
+
+# Header button with fake fetch, clock and timers. ``answers`` are the server's in order, null means offline;
+# ``tick`` lets the given milliseconds pass until the next question.
+BUTTON_HARNESS = """
+const { watchRefresh } = await load("refresh.js");
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+globalThis.location = { hash: "#/depot" };
+const sent = [];
+let answers = [];
+globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+  sent.push([method, path, body && JSON.parse(body)]);
+  const answer = answers.shift();
+  if (!answer) throw new TypeError("offline");
+  const [status, content] = answer;
+  return new Response(typeof content === "string" ? content : JSON.stringify(content), { status });
+};
+let now = 0;
+Date.now = () => now;
+let timer = null;
+const waits = [];
+globalThis.setTimeout = (run, ms) => { timer = run; waits.push(ms); };
+const tick = async (ms = 10_000) => { now += ms; const run = timer; timer = null; run(); await flush(); };
+const button = { addEventListener(type, listener) { this[type] = listener; } };
+const click = async () => { button.click(); await flush(); };
+const node = { textContent: "" };
+let reloads = 0;
+const seen = [];
+const note = () => seen.push([node.textContent, button.disabled, reloads]);
+const start = async () => { await watchRefresh(button, node, () => { reloads += 1; }); note(); };
+"""
+
+
+def test_button_shows_running_then_done_and_reloads_once(folders):
+    """AC4: the answers of the real endpoints lead from "wartet" over "läuft" to "fertig"."""
+    client = _client(folders)
+    answers = [client.get("/api/requests").json(), client.post("/api/requests", json=FULL).json()]
+    request_id = answers[1]["id"]
+    for status in ("running", "running", "done"):
+        _report(folders, request_id, status)
+        answers.append(client.get(f"/api/requests/{request_id}").json())
+
+    result = _run(
+        BUTTON_HARNESS
+        + f"""
+        answers = {json.dumps([[200, answer] for answer in answers])};
+        await start();
+        await click(); note();
+        while (timer) {{ await tick(); note(); }}
+        console.log(JSON.stringify({{ seen, sent, waits }}));
+        """
+    )
+
+    assert result["seen"] == [
+        ["", False, 0],
+        ["Aktualisierung wartet", True, 0],
+        ["Aktualisierung läuft", True, 0],
+        ["Aktualisierung läuft", True, 0],
+        ["Aktualisierung fertig", False, 1],
+    ]
+    assert result["sent"] == [
+        ["GET", "/api/requests", None], ["POST", "/api/requests", FULL],
+        *[["GET", f"/api/requests/{request_id}", None]] * 3,
+    ]
+    assert result["waits"] == [10_000] * 3
+
+
+def test_button_reports_failure_and_can_be_used_again():
+    """A failed run keeps the view and names the reason; the next tap files a new request."""
+    result = _run(
+        BUTTON_HARNESS
+        + """
+        const failed = { label: "fehlgeschlagen: Tageslimit", final: true, reload: false };
+        answers = [
+          [200, { available: true }],
+          [200, { id: "a", label: "wartet" }], [200, failed],
+          [403, { detail: "Nicht erlaubt" }], [422, { detail: [{ msg: "x" }] }], [500, "kaputt"], [200, "kaputt"],
+        ];
+        await start();
+        await click(); await tick(); note();
+        while (answers.length) { await click(); note(); }
+        await click(); note();
+        console.log(JSON.stringify(seen));
+        """
+    )
+
+    assert result == [
+        ["", False, 0],
+        ["Aktualisierung fehlgeschlagen: Tageslimit", False, 0],
+        ["Nicht erlaubt", False, 0],
+        ["Der Server meldet einen Fehler (HTTP 422).", False, 0],
+        ["Der Server meldet einen Fehler (HTTP 500).", False, 0],
+        ["Die Antwort des Servers ist nicht lesbar.", False, 0],
+        ["Der Server ist nicht erreichbar.", False, 0],
+    ]
+
+
+def test_button_gives_up_after_thirty_minutes():
+    """Polling survives an offline phase and stops with the Streamlit text at the limit."""
+    limit = int(timedelta(minutes=30) / timedelta(milliseconds=1))
+    result = _run(
+        BUTTON_HARNESS
+        + f"""
+        const running = [200, {{ label: "läuft", final: false, reload: false }}];
+        answers = [[200, {{ available: true }}], [200, {{ id: "a", label: "wartet" }}], null, running, running];
+        await start();
+        await click();
+        await tick(); note();
+        await tick({limit} - 10_001); note();
+        await tick(1); note();
+        console.log(JSON.stringify({{ seen, polling: timer !== null }}));
+        """
+    )
+
+    assert result["seen"][1:] == [
+        ["Der Server ist nicht erreichbar.", True, 0],
+        ["Aktualisierung läuft", True, 0],
+        [TIMEOUT_TEXT, False, 0],
+    ]
+    assert result["polling"] is False
+
+
+def test_phone_waking_up_late_still_sees_the_finished_run():
+    """A sleeping phone stops the timers; the answer after the limit counts before the timeout."""
+    result = _run(
+        BUTTON_HARNESS
+        + """
+        answers = [
+          [200, { available: true }], [200, { id: "a", label: "wartet" }],
+          [200, { label: "fertig", final: true, reload: true }],
+        ];
+        await start();
+        await click(); await tick(8 * 3_600_000); note();
+        console.log(JSON.stringify(seen.at(-1)));
+        """
+    )
+
+    assert result == ["Aktualisierung fertig", False, 1]
+
+
+def test_button_is_disabled_with_the_demo_note_and_usable_while_the_server_restarts():
+    """The demo names its reason; an unanswered first question must not lock the button."""
+    note = json.dumps({"available": False, "message": DEMO_DISABLED_NOTE})
+    script = "answers = [%s]; await start(); console.log(JSON.stringify(seen));"
+
+    assert _run(BUTTON_HARNESS + script % f"[200, {note}]") == [[DEMO_DISABLED_NOTE, True, 0]]
+    assert _run(BUTTON_HARNESS + script % "null") == [["", False, 0]]
+
+
+def test_request_kind_follows_the_open_view():
+    """Analysis tabs renew their company, everything else the shared data."""
+    expected = {
+        "#/depot": FULL,
+        "#/watchlist": FULL,
+        "#/maerkte": FULL,
+        "#/maerkte/DAX": FULL,
+        "": FULL,
+        "#/technik/momentum?c=SAP.DE&cur=USD&compare=MSFT": {"kind": "company", "key": "SAP.DE"},
+        "#/sentiment?c=MSFT": {"kind": "company", "key": "MSFT"},
+        "#/fundamental/bewertung?c=MSFT": {"kind": "company", "key": "MSFT"},
+        # The overview lists all stocks, and only the full run renews it.
+        "#/fundamental/innerer-wert?c=MSFT": FULL,
+    }
+
+    result = _run(
+        f"""
+        const {{ refreshRequest }} = await load("refresh.js");
+        console.log(JSON.stringify({json.dumps(list(expected))}.map(refreshRequest)));
+        """
+    )
+
+    assert dict(zip(expected, result, strict=True)) == expected

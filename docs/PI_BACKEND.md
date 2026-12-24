@@ -39,7 +39,7 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `TELEGRAM_BOT_TOKEN` | Nein | Token des Telegram-Bots für Betriebswarnungen, etwa `<Telegram-Bot-Token>`. |
 | `TELEGRAM_CHAT_ID` | Nein | Ziel-Chat für Betriebswarnungen, etwa `<Telegram-Chat-ID>`. |
 | `DEPOT_SNAPSHOT_DIR` | Nein | Privates Zielverzeichnis für den lokalen Spiegel, mit `manifest.json` direkt im Verzeichnis. |
-| `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge und `assumptions/` für DCF-Annahmen. |
+| `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge und `assumptions/` für DCF-Annahmen. Die Web-App legt ihre Aufträge hier ab und liest deren Status aus dem lokalen Spiegel (`DEPOT_SNAPSHOT_DIR`). |
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
 | `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:J300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |

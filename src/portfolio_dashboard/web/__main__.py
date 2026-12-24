@@ -2,15 +2,18 @@
 
 ``DEPOT_WEB_HOST`` (default ``127.0.0.1``) and ``DEPOT_WEB_PORT`` (default 8505)
 choose the address. ``--demo`` serves the bundled synthetic snapshot, otherwise
-the snapshot directory in ``PORTFOLIO_SNAPSHOT_DIR`` is read.
+the snapshot directory in ``PORTFOLIO_SNAPSHOT_DIR`` is read. "Aktualisieren" needs
+``DEPOT_INPUTS_DIR``, the local inbox of the backend.
 """
 
 import argparse
 import os
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import uvicorn
 
+from portfolio_dashboard.request_client import LocalRequestClient
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.web.server import create_app
 
@@ -20,12 +23,13 @@ DEFAULT_PORT = 8505
 
 def parse_settings(
     argv: Sequence[str] | None, environ: Mapping[str, str]
-) -> tuple[SnapshotSource, str, int]:
-    """Read the snapshot source and listen address from arguments and environment.
+) -> tuple[SnapshotSource, LocalRequestClient | None, str, int]:
+    """Read the snapshot source, request inbox and listen address from arguments and environment.
 
     :param argv: Command line arguments without the program name.
     :param environ: Environment variables.
-    :return: Snapshot source, host and port; exits with a German message when invalid.
+    :return: Snapshot source, request writer (``None`` when not configured), host and port;
+        exits with a German message when invalid.
     """
     parser = argparse.ArgumentParser(
         prog="python -m portfolio_dashboard.web",
@@ -46,11 +50,13 @@ def parse_settings(
         parser.error("Web-Konfiguration ungültig: DEPOT_WEB_PORT.")
 
     if args.demo:
-        return SnapshotSource.from_demo(), host, port
+        return SnapshotSource.from_demo(), None, host, port
     snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
     if not snapshot_dir:
         parser.error("Web-Konfiguration fehlt: PORTFOLIO_SNAPSHOT_DIR (oder --demo).")
-    return SnapshotSource.from_dir(snapshot_dir), host, port
+    inputs_dir = environ.get("DEPOT_INPUTS_DIR", "").strip()
+    requests = LocalRequestClient(Path(inputs_dir), Path(snapshot_dir)) if inputs_dir else None
+    return SnapshotSource.from_dir(snapshot_dir), requests, host, port
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -58,9 +64,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     :param argv: Command line arguments without the program name; ``None`` uses ``sys.argv``.
     """
-    source, host, port = parse_settings(argv, os.environ)
-    # Keep the peer address authentic: later write endpoints check it against the Tailnet.
-    uvicorn.run(create_app(source), host=host, port=port, proxy_headers=False)
+    source, requests, host, port = parse_settings(argv, os.environ)
+    # Keep the peer address authentic: the write endpoints check it against the Tailnet.
+    uvicorn.run(create_app(source, requests=requests), host=host, port=port, proxy_headers=False)
 
 
 if __name__ == "__main__":

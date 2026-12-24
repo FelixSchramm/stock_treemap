@@ -36,3 +36,31 @@ export async function api(path) {
   else cache.delete(path);
   return body;
 }
+
+/**
+ * Send one JSON body.
+ *
+ * @param {string} path Same-origin path such as `/api/requests`.
+ * @param {object} body Request body.
+ * @returns {Promise<*>} Parsed JSON answer.
+ * @throws {Error} With a German message, for a refusal the reason the server gives.
+ */
+export async function post(path, body) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch (cause) {
+    throw new Error("Der Server ist nicht erreichbar.", { cause });
+  }
+  const answer = await response.json().catch(() => null);
+  if (!response.ok) {
+    // FastAPI's own validation errors are lists, not a text for the user.
+    throw new Error(
+      typeof answer?.detail === "string" ? answer.detail : `Der Server meldet einen Fehler (HTTP ${response.status}).`,
+    );
+  }
+  if (!answer) throw new Error("Die Antwort des Servers ist nicht lesbar.");
+  return answer;
+}
