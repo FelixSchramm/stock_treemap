@@ -33,6 +33,7 @@ from portfolio_dashboard.snapshot_source import (
     SnapshotSource,
 )
 from portfolio_dashboard.valuation_overview import (
+    MISSING_DETAIL_MESSAGE,
     MISSING_OVERVIEW_MESSAGE,
     SCOPE_ALL,
     SCOPE_OPTIONS,
@@ -65,6 +66,7 @@ from portfolio_dashboard.web.views.depot import (
 from portfolio_dashboard.web.views.markets import index_view, markets_view
 from portfolio_dashboard.web.views.start import start_view
 from portfolio_dashboard.web.views.valuation import valuation_view
+from portfolio_dashboard.web.views.valuation_detail import detail_view
 from portfolio_dashboard.web.views.watchlist import PERIODS as COURSE_PERIODS
 from portfolio_dashboard.web.views.watchlist import watchlist_view
 
@@ -85,6 +87,7 @@ UNKNOWN_CONTROLS_MESSAGE = (
 )
 TOO_MANY_COMPARISONS_MESSAGE = "Es sind höchstens drei Vergleichsfirmen möglich."
 UNKNOWN_FILTER_MESSAGE = "Unbekannter Filter oder unbekannte Sortierung. Die Werte nennt /api/valuation."
+UNKNOWN_STOCK_MESSAGE = "Für diese Kennung gibt es keine Bewertungsdetails. Die Aktien nennt /api/valuation."
 
 
 class _RevalidatedStaticFiles(StaticFiles):
@@ -330,6 +333,29 @@ def create_app(
             overview, valuation_at=valuation_at, demo=source.name == "demo",
             scope=scope, query=q, show=show, sort_by=sort, descending=order == SORT_DESC,
         )
+
+    # ``:path``, because a verified instrument id may contain a slash.
+    @app.get("/api/valuation/{identity:path}")
+    def valuation_detail(identity: str) -> dict[str, object]:
+        """Return the stored DCF detail of one stock of the overview."""
+        with coordinator_lock:
+            # Pinned, so row and detail describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            try:
+                overview = coordinator.valuation_overview()
+                if overview is None:
+                    return unavailable(MISSING_OVERVIEW_MESSAGE)
+                row = next((row for row in overview.rows if row.detail_key == identity), None)
+                if row is None:
+                    raise HTTPException(status_code=404, detail=UNKNOWN_STOCK_MESSAGE)
+                detail = coordinator.valuation_detail(identity)
+            except SnapshotError as exc:
+                return unavailable(str(exc))
+        if detail is None:
+            return unavailable(MISSING_DETAIL_MESSAGE)
+        return detail_view(row, detail, demo=source.name == "demo")
 
     @app.get("/api/companies")
     def companies() -> dict[str, object]:

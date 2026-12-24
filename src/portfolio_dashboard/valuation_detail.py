@@ -405,6 +405,71 @@ LIMITATION_TEXT = {
 }
 
 
+# --- texts of the stored detail, identical in Streamlit and in the web app ------------
+
+INTRO_TEXT = (
+    "Modellschätzung aus einem FCFF-DCF mit Ihren eigenen Annahmen: kein Kauf- oder "
+    "Verkaufssignal, kein Konfidenzintervall, keine Prognose. Beträge stehen in Millionen "
+    "der Berichtswährung (Mio.), Raten in Prozent, der Wert je Aktie in der Berichtswährung. "
+    "Fehlende Werte erscheinen als „fehlt“ oder „n. v.“, nie als 0."
+)
+NO_REPORT_TEXT = "Für diese Aktie liegen keine verwertbaren Fundamentaldaten vor."
+SOURCES_CAPTION = (
+    "Je Wert: Periode, Quelle und Abruf bzw. die Herkunft der manuellen Ergänzung. "
+    "Veröffentlichungsdaten stehen bei den Werten, für die sie vorliegen."
+)
+NO_PATH_TEXT = "n. v. – Kein Rechenweg für dieses Szenario im Snapshot."
+TARGET_NOTE = (
+    "Der Zielpreis ist ein persönlicher Abschlag auf den Modellwert; er verändert den DCF-Wert nicht "
+    "und ist keine Empfehlung."
+)
+SENSITIVITY_TEXT = (
+    "Wert je Aktie bei abweichendem WACC (Zeilen) und Wachstum g (Spalten) um die Werte des "
+    "Szenarios (● = das Szenario selbst). Jede Zelle wird einschließlich der nötigen Reinvestition "
+    "neu gerechnet. Die Schrittweiten sind reine Anzeigeparameter, keine Annahmen."
+)
+STEP_WACC_LABEL = "Schrittweite WACC"
+STEP_GROWTH_LABEL = "Schrittweite Wachstum g"
+
+
+def step_label(step: Decimal) -> str:
+    """Name one step width of the sensitivity selectors."""
+    return f"{format_step(step)} Prozentpunkte"
+
+
+def history_caption(currency: str) -> str:
+    """Explain the table of historical figures."""
+    return (
+        f"Anbieterwerte je Geschäftsjahr in Mio. {currency} (Steuersatz in Prozent); ein Stern (*) kennzeichnet einen "
+        "bestätigten manuellen Wert, „fehlt“ eine Lücke. ΔNWC und FCFF sind aus den Angaben "
+        "abgeleitet (EBIT × (1 − Steuersatz) + D&A − Capex − ΔNWC); die Rechnung selbst steht im Rechenweg."
+    )
+
+
+def bridge_caption(currency: str) -> str:
+    """Explain the table of the capital bridge."""
+    return f"Kapitalbrücke in Mio. {currency}, Aktienzahl in Mio. Stück; * = bestätigter manueller Wert:"
+
+
+def sensitivity_footnote(currency: str) -> str:
+    """Name the currency of the grid and why growth can lower the value."""
+    return (
+        f"Währung: {currency} je Aktie. Liegt der WACC über dem nachhaltigen ROIC, "
+        "senkt höheres Wachstum den Wert, weil die nötige Reinvestition mehr kostet, als sie erbringt."
+    )
+
+
+def model_limit_lines(limitations: Sequence[str]) -> tuple[str, ...]:
+    """List the limits of the shown scenario and those that always apply."""
+    return tuple(dict.fromkeys((
+        *limitation_texts(limitations),
+        "Die Spanne zwischen vorsichtigem und optimistischem Szenario zeigt nur, wie stark die Annahmen "
+        "wirken; sie ist keine sichere Prognose und kein Konfidenzintervall.",
+        "Analystenziele und Marktpreise fließen nicht in den inneren Wert ein; es gibt kein Kauf- oder "
+        "Verkaufsurteil.",
+    )))
+
+
 def explain_issue(issue: QualityIssue) -> str:
     """German explanation with the technical code; unknown codes stay readable."""
     text = ISSUE_TEXT.get(issue.code)

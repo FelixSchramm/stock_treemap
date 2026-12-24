@@ -30,6 +30,23 @@ Abschnitte von oben nach unten: Zusammenfassung (Status, Kursvergleich und Zielp
 **Offene Punkte der Datenbasis**, **Historische Geschäftszahlen**, **Manuelle Ergänzungen und Normalisierungen**,
 **Zukunftsannahmen** (Editor, getrennt von den Geschäftszahlen), **Rechenweg**, **Sensitivität**, **Modellgrenzen**.
 
+## Web-App (#237)
+
+In der Web-App öffnet ein Tipp auf eine Zeile von **Fundamental › Innerer Wert** die Detailansicht: am Telefon als Blatt von
+unten, am Desktop als Seitenfläche. Sie liest `GET /api/valuation/<Kennung>`; die Kennung ist `detail_key` der Zeile aus
+`/api/valuation`. Die Ansicht ist **nur lesend** (Bearbeiten folgt mit #239) und rechnet nichts neu: Der Server
+(`web/views/valuation_detail`) stellt den gespeicherten Stand mit denselben Texten und Formatierern wie Streamlit dar.
+
+- Inhalt: Szenariowerte mit beiden Kursvergleichs-Größen, Datenbasis-Hinweise, historische Geschäftszahlen mit Kapitalbrücke
+  und Quellen, manuelle Ergänzungen (eingeklappt) sowie je Szenario Annahmen mit Revision, Rechenweg, Sensitivität und
+  Modellgrenzen. Handbuchlinks: Kursvergleich, Zielpreis, FCFF-DCF, Szenarien.
+- Das Szenario (Vorgabe Basis) und die Schrittweiten wählt der Browser aus der einen Antwort; die gespeicherten
+  Sensitivitätsraster aller neun Schrittweiten sind enthalten.
+- Jedes „n. v.“ nennt beim Antippen seinen Grund. Die Werte der Übersichtszeile bleiben unter **Alle Werte der Übersicht**.
+- Eine unbekannte Kennung beantwortet der Server mit 404 und einem deutschen Hinweis. Fehlt nur das Detail im Snapshot
+  (etwa ohne private Fundamentaldaten-Zuordnung) oder ist der Snapshot unbrauchbar, antwortet er mit `available: false`
+  und dem Grund; das Blatt zeigt dann die Werte der Zeile mit diesem Hinweis.
+
 ## Einheiten und Eingabe
 
 Beträge stehen in **Millionen der Berichtswährung** (`Mio. EUR`), Aktienzahlen in **Mio. Stück**, Raten in **Prozent**,

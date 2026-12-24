@@ -184,6 +184,15 @@ h2 { font-size: 20px; }
 .position summary, .data-status summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
 .data-status { font-size: 13px; }
 
+/* Stored DCF detail in the sheet: tables of read-only values. Words break only where they must, so a
+   narrow first column is not squeezed to single letters. */
+#sheet-body h4 { margin: 0; font-size: 13px; }
+#sheet-body .table-scroll { overflow-wrap: normal; }
+#sheet-body .table-scroll tr > :first-child { min-width: 9em; background: var(--neutral-surface); }
+#sheet-body .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#sheet-body .filters { grid-template-columns: minmax(0, 1fr); } /* side by side, a phone cuts the step off */
+#sheet-body .segments { margin-top: 0; }
+
 /* Märkte: clock, calendar and symbol tables. */
 .clock, .events { margin: 0; padding: 0; list-style: none; }
 .clock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
@@ -264,7 +273,8 @@ body:has(#sheet[open]) { overflow: hidden; }
 /* Covers the dialog completely: only a click on the backdrop hits the dialog itself. */
 .sheet-box { padding: 0 var(--space-m) calc(env(safe-area-inset-bottom) + var(--space-l)); }
 .sheet-head {
-  position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
+  /* Above the sticky first column of a table in the sheet, which follows it in the document. */
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
   padding: var(--space-m) 0 var(--space-s); background: var(--neutral-surface);
 }
 .sheet-head button {
@@ -290,6 +300,7 @@ body:has(#sheet[open]) { overflow: hidden; }
   .clock { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .event-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #sheet-body .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .table-scroll.symbols tr > :first-child { min-width: 14em; }
   .tiles { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 

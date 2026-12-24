@@ -81,6 +81,8 @@ def _row(row: OverviewRow) -> dict[str, object]:
         "id": row.index,
         "name": row.name,
         "ticker": row.ticker,
+        # Names the stored detail at ``/api/valuation/<detail_key>``; ``None`` without one.
+        "detail_key": row.detail_key,
         "fields": [
             {"label": label, **_cell(display, value, reason=reason)}
             for (label, display), (value, reason) in zip(row.to_display_dict().items(), facts, strict=True)

@@ -1,24 +1,17 @@
 /**
- * Fundamental › Innerer Wert: KPIs, 2x2 matrix and overview table of `GET /api/valuation` (#236).
+ * Fundamental › Innerer Wert: KPIs, 2x2 matrix and overview table of `GET /api/valuation` (#236);
+ * a tap on a row opens its detail (`valuation-detail.js`).
  *
  * The server filters and sorts, because KPIs and matrix follow the choice.
  */
 import { api } from "./api.js";
 import { el } from "./dom.js";
-import { handbookLinks, lines, positionTable } from "./positions.js";
-import { openSheet } from "./sheet.js";
+import { handbookLinks, positionTable } from "./positions.js";
+import { openDetail } from "./valuation-detail.js";
 import { dataStatus, filterSelect, kpiTile, note, searchField } from "./view.js";
 
 // Lives as long as the page, like the choices of the Watchlist.
 const choice = { scope: null, search: "", show: null, sort: null, order: null };
-
-/** Open the detail sheet of one row: every value as text, without hover. */
-function openRow({ name, ticker, detail_lines: details }, hints) {
-  openSheet(
-    ticker ? `${name} (${ticker})` : name,
-    el("div", { class: "position" }, lines(details), handbookLinks(hints)),
-  );
-}
 
 /** Build the 2x2 matrix, two fields side by side on a wide screen, and the titles outside it. */
 function matrixArea({ title, hints, caption, empty_note: emptyNote, cells, cell_empty_note: cellEmptyNote, summary, unassigned }) {
@@ -56,7 +49,7 @@ function valuationContent(data) {
     el("h2", null, data.table_title),
     note(data.table_caption),
     data.rows.length
-      ? positionTable(data.rows, (row) => openRow(row, data.measures.hints), data.table_title)
+      ? positionTable(data.rows, (row) => openDetail(row, data.measures.hints), data.table_title)
       : note(data.no_rows_note),
     dataStatus(data.excluded),
     dataStatus(data.data_status),

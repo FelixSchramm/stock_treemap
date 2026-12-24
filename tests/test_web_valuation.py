@@ -1,4 +1,4 @@
-"""Tests for ``GET /api/valuation`` and Fundamental › Innerer Wert of the web app (#236).
+"""Tests for ``GET /api/valuation``, its detail and Fundamental › Innerer Wert of the web app (#236, #237).
 
 The API is checked against the stored overview and the Streamlit demo, which read the same
 bundled snapshot. The view runs against real answers, so a field the server does not
@@ -17,13 +17,17 @@ from test_web_depot import _by_label, _cells, _client
 from test_web_positions import SHEET, _demo_streamlit
 from test_web_shell import _run
 
+import portfolio_dashboard.valuation_detail as vd
 import portfolio_dashboard.valuation_view as streamlit_view
+from portfolio_dashboard.intrinsic_models import Scenario
+from portfolio_dashboard.price_comparison import ComparisonReason
 from portfolio_dashboard.snapshot_source import (
     SNAPSHOT_UNAVAILABLE_MESSAGE,
     SnapshotCoordinator,
     SnapshotSource,
 )
 from portfolio_dashboard.valuation_overview import (
+    MISSING_DETAIL_MESSAGE,
     MISSING_OVERVIEW_MESSAGE,
     NO_ROWS_NOTE,
     SCOPE_WATCHLIST,
@@ -36,9 +40,10 @@ from portfolio_dashboard.valuation_overview import (
     coverage,
     sort_rows,
 )
-from portfolio_dashboard.valuation_snapshot import ValuationOverview
-from portfolio_dashboard.web.server import UNKNOWN_FILTER_MESSAGE
+from portfolio_dashboard.valuation_snapshot import ValuationDetail, ValuationOverview
+from portfolio_dashboard.web.server import UNKNOWN_FILTER_MESSAGE, UNKNOWN_STOCK_MESSAGE
 from portfolio_dashboard.web.views.valuation import _row, valuation_view
+from portfolio_dashboard.web.views.valuation_detail import DEMO_DETAIL_NOTE, detail_view
 
 # The Streamlit widget of each query parameter of the endpoint.
 WIDGETS = {
@@ -66,6 +71,44 @@ def _answer(query: str = "") -> str:
 def _body(**params: str) -> dict:
     """Return the demo answer as a mapping of its own, free to change."""
     return json.loads(_answer(urlencode(params)))
+
+
+# The demo stock with all three scenarios, one without assumptions and one without a report.
+VALUED = "DEMO-FUNDAMENTALS-E"
+UNASSUMED = "DEMO-FUNDAMENTALS-C"
+UNSUPPORTED = "DEMO-FUNDAMENTALS-D"
+
+
+def _detail_body(identity: str = VALUED) -> dict:
+    """Return the server's detail of one demo stock."""
+    response = _client(SnapshotSource.from_demo()).get(f"/api/valuation/{identity}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _stored(identity: str = VALUED) -> tuple:
+    """Return the stored overview row and detail of one demo stock."""
+    coordinator = SnapshotCoordinator(SnapshotSource.from_demo(), demo=True)
+    row = next(row for row in coordinator.valuation_overview().rows if row.detail_key == identity)
+    return row, coordinator.valuation_detail(identity)
+
+
+def _texts(table: dict) -> list[list[str]]:
+    """Return the shown texts of one detail table, row by row."""
+    return [[label, *(cell["display"] for cell in cells)] for label, *cells in table["rows"]]
+
+
+def _scenarios(body: dict) -> dict[str, dict]:
+    """Index the scenarios of a detail answer by their label."""
+    return {scenario["label"]: scenario for scenario in body["scenarios"]}
+
+
+def _with_base(detail: ValuationDetail, **changes) -> ValuationDetail:
+    """Change the stored detail of the base scenario."""
+    return replace(detail, scenarios=tuple(
+        replace(item, **changes) if item.saved.assumptions.scenario is Scenario.BASE else item
+        for item in detail.scenarios
+    ))
 
 
 def _displays(row: dict) -> dict[str, str]:
@@ -196,16 +239,280 @@ def test_unusable_snapshot_answers_with_its_reason(tmp_path):
     assert body == {"available": False, "message": SNAPSHOT_UNAVAILABLE_MESSAGE}
 
 
-def _browser(script: str, *queries: dict[str, str]) -> object:
+def test_detail_shows_the_stored_base_value_and_the_price_comparison():
+    """AC1: value per share and both measures of ``docs/PRICE_COMPARISON.md``, as stored."""
+    row, detail = _stored()
+    body = _detail_body()
+    base = next(item for item in detail.scenarios if item.saved.assumptions.scenario is Scenario.BASE)
+
+    comparison = body["price_comparison"]
+    assert comparison["texts"] == [
+        f"Kursvergleich (Basis, gespeicherter Stand): {row.comparison_text} – {row.position_text}",
+        "Persönlicher Zielpreis (Basis, gespeichert): 108,12 EUR · Sicherheitsabschlag: 20,00 %",
+    ]
+    assert "Kurs-Abschlag zum Modellwert +11,21 % (bezogen auf den Modellwert)" in row.comparison_text
+    shown = {cells[0]: cells[1:] for cells in _texts(comparison["table"])}
+    assert shown["Basis"] == [
+        "135,15 EUR", "108,12 EUR", "11,21 % Abschlag", "12,63 % Modellwert über Kurs", "73,89 %",
+    ]
+    assert shown["Basis"][0] == vd.format_per_share(base.value_per_share, "EUR")
+    assert shown["Basis"][2:4] == list(base.comparison_labels)
+    assert [hint["anchor"] for hint in comparison["hints"]] == ["kursvergleich", "zielpreis"]
+    assert body["demo_note"] == DEMO_DETAIL_NOTE and body["notice"] is None
+
+
+def test_detail_shows_history_assumptions_path_and_sensitivity_as_stored():
+    """Scope: the tables are the stored ones; the assumptions name their revision."""
+    _, detail = _stored()
+    body = _detail_body()
+
+    history, bridge = body["history"]["tables"]
+    assert [history["header"], *_texts(history)] == [list(detail.history.header), *map(list, detail.history.rows)]
+    assert [bridge["header"], *_texts(bridge)] == [list(detail.bridge.header), *map(list, detail.bridge.rows)]
+    assert body["history"]["sources"]["notes"] == list(detail.sources)
+    assert body["data_notes"]["notes"] == list(detail.data_notes)
+    assert body["manual"]["notes"] == [line for _, line in vd.manual_lines(detail.document)]
+
+    scenarios = _scenarios(body)
+    assert list(scenarios) == ["Vorsichtig", "Basis", "Optimistisch"]
+    assert body["scenario_choice"] == {"label": "Szenario", "default": "Basis"}
+    base = scenarios["Basis"]
+    stored = next(item for item in detail.scenarios if item.saved.assumptions.scenario is Scenario.BASE)
+    assert base["notices"] == []
+    assert base["assumptions"]["lines"][0] == (
+        "Revision 1, Annahmenversion demo-assumptions-v1. "
+        "Bewertungsstichtag 23.10.2026, bestätigt am 23.10.2026."
+    )
+    years, rates, terminal = base["assumptions"]["tables"]
+    assert _texts(years)[0] == ["EBIT (Mio. EUR)", "160,00", "170,00", "180,00", "190,00", "200,00"]
+    assert _texts(rates)[0] == ["WACC (Kapitalkostensatz)", "10,00 %"]
+    assert _texts(terminal)[1] == ["Folgejahr: Investitionen (Capex)", "52,64"]
+
+    path = stored.calculation_path
+    steps = base["calculation"]["steps"]
+    assert [_texts(step["table"]) for step in steps] == [
+        [list(row) for row in table.rows] for table in (path.years, path.terminal, path.bridge, path.value_lines)
+    ]
+    assert steps[1]["note"] == f"Terminalwertanteil am operativen Wert: {path.terminal_share}"
+    assert scenarios["Optimistisch"]["calculation"]["steps"][1]["warning"].startswith("Terminalwertdominanz")
+    assert base["calculation"]["kpis"][0]["display"] == "135,15 EUR"
+    assert [hint["anchor"] for hint in base["calculation"]["hints"]] == ["dcf", "zielpreis"]
+
+    sensitivity = base["sensitivity"]
+    assert (sensitivity["wacc"]["default"], sensitivity["growth"]["default"]) == (
+        "1,00 Prozentpunkte", "0,50 Prozentpunkte",
+    )
+    assert len(sensitivity["variants"]) == len(stored.sensitivity) == 9
+    for shown, variant in zip(sensitivity["variants"], stored.sensitivity, strict=True):
+        assert _texts(shown["table"]) == [list(row) for row in variant.view.table.rows]
+    assert base["limits"]["lines"] == list(vd.model_limit_lines(stored.limitations))
+
+
+def test_every_overview_row_with_a_detail_answers_and_explains_missing_values():
+    """Every "n. v." of every demo detail names its cause."""
+    keys = [row["detail_key"] for row in _body()["rows"] if row["detail_key"]]
+    assert {VALUED, UNASSUMED, UNSUPPORTED} <= set(keys)
+
+    for key in keys:
+        body = _detail_body(key)
+        assert body["available"]
+        for cell in _cells(body):
+            assert cell["tone"] in {"neutral", "na"}
+            if "n. v." in cell["display"]:
+                assert cell["reason"] != "Grund nicht verfügbar"
+
+
+def test_a_stock_without_assumptions_shows_its_history_and_no_value():
+    """Without stored scenarios every value names that, and there is no path or grid."""
+    body = _detail_body(UNASSUMED)
+
+    value = body["price_comparison"]["table"]["rows"][1][1]
+    assert (value["display"], value["reason"]) == ("n. v.", "Annahmen fehlen")
+    base = _scenarios(body)["Basis"]
+    assert base["notices"] == ["Für „Basis“ sind noch keine Annahmen gespeichert."]
+    assert base["assumptions"] is None and base["sensitivity"] is None
+    assert base["calculation"]["empty_note"] == vd.NO_PATH_TEXT
+    assert body["history"]["tables"] and body["manual"] is None
+
+
+def test_a_stock_without_a_report_says_so_instead_of_tables():
+    """An unsupported stock keeps the reasons of its row."""
+    row, _ = _stored(UNSUPPORTED)
+
+    body = _detail_body(UNSUPPORTED)
+
+    assert body["notice"] == {"text": vd.NO_REPORT_TEXT, "lines": list(row.reasons)}
+    assert body["history"] is None and body["scenarios"] == []
+
+
+@pytest.mark.parametrize("identity", ["unbekannt", "a/b", "", "Demo-Aktie A"])
+def test_an_unknown_identity_answers_404_with_a_german_note(identity):
+    """AC2: only the detail keys of the stored overview are served; a name is none."""
+    response = _client(SnapshotSource.from_demo()).get(f"/api/valuation/{identity}")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": UNKNOWN_STOCK_MESSAGE}
+
+
+@pytest.mark.parametrize(("statement", "message"), [
+    ("DELETE FROM results WHERE scope = 'valuation' AND name = 'detail'", MISSING_DETAIL_MESSAGE),
+    ("DELETE FROM results WHERE scope = 'valuation'", MISSING_OVERVIEW_MESSAGE),
+    ("UPDATE results SET payload = '[]' WHERE scope = 'valuation' AND name = 'detail'", SNAPSHOT_UNAVAILABLE_MESSAGE),
+])
+def test_a_missing_or_broken_detail_answers_with_its_reason(tmp_path, statement, message):
+    """A stock may have no published detail yet, or an unreadable one."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(directory, lambda conn: conn.execute(statement))
+
+    response = _client(SnapshotSource.from_dir(directory)).get(f"/api/valuation/{VALUED}")
+
+    assert response.json() == {"available": False, "message": message}
+
+
+def test_detail_of_an_unusable_snapshot_answers_with_its_reason(tmp_path):
+    """Without a snapshot the sheet gets the German message."""
+    body = _client(SnapshotSource.from_dir(tmp_path)).get(f"/api/valuation/{VALUED}").json()
+
+    assert body == {"available": False, "message": SNAPSHOT_UNAVAILABLE_MESSAGE}
+
+
+# A blocked comparison carries no key figures.
+_BLOCKED = dict.fromkeys((
+    "discount_to_model_percent", "distance_to_model_percent", "comparison_currency",
+    "compared_model_value", "compared_price", "position",
+))
+
+
+@pytest.mark.parametrize(("comparison_changes", "reason"), [
+    (
+        {**_BLOCKED, "comparison_reasons": (ComparisonReason.FX_MISSING,)},
+        "Kein Kursvergleich: Wechselkurs fehlt",
+    ),
+    (None, "Kein Kurs vorhanden"),
+])
+def test_a_value_without_a_price_comparison_names_why(comparison_changes, reason):
+    """The value stays; both measures are "n. v." with their cause."""
+    row, detail = _stored()
+    base = next(item for item in detail.scenarios if item.saved.assumptions.scenario is Scenario.BASE)
+    comparison = None if comparison_changes is None else replace(base.comparison, **comparison_changes)
+
+    body = detail_view(row, _with_base(detail, comparison=comparison, comparison_labels=()), demo=False)
+
+    _, value, _, discount, distance, _ = body["price_comparison"]["table"]["rows"][1]
+    assert value["display"] == "135,15 EUR" and body["demo_note"] is None
+    assert [(cell["display"], cell["reason"]) for cell in (discount, distance)] == [("n. v.", reason)] * 2
+
+
+def test_a_scenario_without_a_value_names_the_reason_of_the_row():
+    """A blocked scenario shows the cause at its values and above its assumptions."""
+    row, detail = _stored()
+    views = tuple(
+        replace(view, value=None, reason="gesperrt", comparison=None) if view.scenario is Scenario.BASE else view
+        for view in row.scenarios
+    )
+    blocked = vd.SensitivityView(None, (), ("Grund der Sperre",))
+    base = next(item for item in detail.scenarios if item.saved.assumptions.scenario is Scenario.BASE)
+
+    body = detail_view(
+        replace(row, scenarios=views),
+        _with_base(
+            detail, value_per_share=None, target_price=None, comparison=None, comparison_labels=(),
+            sensitivity=(replace(base.sensitivity[0], view=blocked),),
+        ),
+        demo=False,
+    )
+
+    cells = body["price_comparison"]["table"]["rows"][1][1:]
+    assert [cell.get("reason") for cell in cells[:4]] == ["gesperrt"] * 4
+    scenario = _scenarios(body)["Basis"]
+    assert scenario["notices"] == ["Kein Wert je Aktie: gesperrt"]
+    [variant] = scenario["sensitivity"]["variants"]
+    assert variant["table"] is None and variant["blocked"] == ["Grund der Sperre"]
+
+
+@pytest.mark.parametrize(("blocked", "target_reason"), [
+    (False, "Kein Sicherheitsabschlag eingetragen"),
+    (True, "gesperrt"),
+])
+def test_a_missing_safety_margin_is_named_even_in_a_blocked_scenario(blocked, target_reason):
+    """The margin is empty because nobody entered it, not because the scenario has no value."""
+    row, detail = _stored()
+    if blocked:
+        row = replace(row, scenarios=tuple(
+            replace(view, value=None, reason="gesperrt", comparison=None) if view.scenario is Scenario.BASE else view
+            for view in row.scenarios
+        ))
+    base = next(item for item in detail.scenarios if item.saved.assumptions.scenario is Scenario.BASE)
+    lines = base.calculation_path.value_lines
+    emptied = tuple((label, "n. v.") for label, _ in lines.rows)
+    path = replace(base.calculation_path, value_lines=replace(lines, rows=emptied))
+
+    body = detail_view(row, _with_base(detail, calculation_path=path), demo=False)
+
+    (margin_label, margin), (target_label, target) = _scenarios(body)["Basis"]["calculation"]["steps"][3]["table"]["rows"][-2:]
+    assert margin_label.startswith("Sicherheitsabschlag") and target_label.startswith("Zielpreis")
+    assert margin["reason"] == "Kein Sicherheitsabschlag eingetragen"
+    assert target["reason"] == target_reason
+
+
+def test_a_grid_cell_without_a_value_opens_its_numbered_reason():
+    """The number in the cell points at the reason below the grid."""
+    row, detail = _stored()
+    base = next(item for item in detail.scenarios if item.saved.assumptions.scenario is Scenario.BASE)
+    grid = vd.SensitivityView(
+        vd.TableData(("", "g 1,00 %", "g 2,00 %"), (("WACC 2,00 %", "n. v. (2) ●", "12,00"),)),
+        ("(1) eins", "(2) zwei"),
+        (),
+    )
+
+    body = detail_view(row, _with_base(detail, sensitivity=(replace(base.sensitivity[0], view=grid),)), demo=False)
+
+    [variant] = _scenarios(body)["Basis"]["sensitivity"]["variants"]
+    [[label, missing, present]] = variant["table"]["rows"]
+    assert (label, missing["tone"], missing["reason"]) == ("WACC 2,00 %", "na", "(2) zwei")
+    assert present == {"display": "12,00", "value": None, "tone": "neutral"}
+
+
+def test_an_investment_phase_and_a_missing_derived_value_are_explained():
+    """The reason of the phase stands with the assumptions; a history gap has a cause."""
+    row, detail = _stored()
+    base = next(item for item in detail.scenarios if item.saved.assumptions.scenario is Scenario.BASE)
+    saved = replace(
+        base.saved, assumptions=replace(base.saved.assumptions, investment_phase_reason="Ausbau"),
+    )
+    history = vd.TableData(("Kennzahl", "GJ"), (("FCFF (abgeleitet)", "n. v."),))
+
+    body = detail_view(row, replace(_with_base(detail, saved=saved), history=history), demo=False)
+
+    assert "Grund der Investitionsphase: Ausbau" in _scenarios(body)["Basis"]["assumptions"]["lines"]
+    [[_, cell]] = body["history"]["tables"][0]["rows"]
+    assert (cell["display"], cell["reason"]) == ("n. v.", "Für die Ableitung fehlt eine Angabe")
+
+
+def test_an_earlier_report_hides_the_manual_values_and_an_edgar_failure_is_named():
+    """Manual values of another report are not applied; the source check is listed."""
+    row, detail = _stored()
+    report = replace(detail.fundamentals.report_set, input_version="neuer-bericht")
+    entry = replace(detail.fundamentals, report_set=report, edgar_status="http_404")
+
+    body = detail_view(row, replace(detail, fundamentals=entry), demo=False)
+
+    assert body["manual"] is None
+    assert "SEC EDGAR nicht verfügbar (http_404). Datenbasis yfinance." in body["data_notes"]["notes"]
+
+
+def _browser(script: str, *queries: dict[str, str], details: tuple[str, ...] = (VALUED,)) -> object:
     """Open ``#/fundamental/innerer-wert`` in the shell with the demo answers and run ``script``.
 
     :param script: Module code using ``view``, ``requests`` and the helpers of ``SHEET``.
     :param queries: Parameters of each further request the script triggers, in the browser's order.
+    :param details: Stocks whose stored detail the server answers.
     :return: Parsed JSON the script prints.
     """
     client = _client(SnapshotSource.from_demo())
     paths = ["/api/analysis/navigation", "/api/companies", "/api/valuation?"]
     paths += [f"/api/valuation?{urlencode(query)}" for query in queries]
+    paths += [f"/api/valuation/{key}" for key in details]
     answers = {path: client.get(path).json() for path in paths}
     return _run(
         f"""
@@ -270,7 +577,85 @@ def test_view_shows_kpis_matrix_and_table_without_company_controls():
     assert shown["sections"][-2:] == ["Ausgeschlossene Produktarten (2)", "Datenstatus & Hinweise (4)"]
     first = body["rows"][0]
     assert shown["sheet"] == [f"{first['name']} ({first['ticker']})", first["detail_lines"]]
-    assert shown["requests"] == ["/api/analysis/navigation", "/api/companies", "/api/valuation?"]
+    assert shown["requests"] == [
+        "/api/analysis/navigation", "/api/companies", "/api/valuation?",
+        f"/api/valuation/{first['detail_key']}",
+    ]
+
+
+def test_sheet_shows_the_stored_detail_and_switches_scenario_and_steps():
+    """AC1 in the browser: stored value and comparison, one scenario and one grid at a time."""
+    detail = _detail_body()
+    optimistic = _scenarios(detail)["Optimistisch"]
+    wide = next(
+        variant for variant in _scenarios(detail)["Basis"]["sensitivity"]["variants"]
+        if (variant["wacc"], variant["growth"]) == ("2,00 Prozentpunkte", "0,50 Prozentpunkte")
+    )
+
+    shown = _browser("""
+        tap(rows(view)[0]);
+        await tick();
+        const kpis = () => classed(sheetBody, "kpi").map((tile) => tile.children.slice(0, 2).map(text));
+        const pressed = () => all(sheetBody, "button")
+          .filter((button) => button.attributes["aria-pressed"] === "true").map(text);
+        const grid = () => all(sheetBody, "div")
+          .find((one) => one.attributes["aria-label"]?.startsWith("Sensitivität"));
+        const cells = () => all(grid(), "tr").slice(1).map((row) => row.children.map(text));
+        const first = {
+          headings: all(sheetBody, "h3").map(text),
+          paragraphs: all(sheetBody, "p").map(text),
+          links: all(sheetBody, "a").map((link) => link.attributes.href),
+          pressed: pressed(),
+          kpis: kpis(),
+        };
+        select(sheetBody, "Schrittweite WACC", "2,00 Prozentpunkte");
+        const wide = cells();
+        all(sheetBody, "button").find((button) => text(button) === "Optimistisch").listeners.click();
+        console.log(JSON.stringify({ first, wide, pressed: pressed(), kpis: kpis(), requests: requests.length }));
+    """)
+
+    first = shown["first"]
+    assert first["headings"] == [
+        "Szenariowerte und Kursvergleich", "Historische Geschäftszahlen", "Zukunftsannahmen", "Rechenweg",
+        "Sensitivität: WACC und Wachstum", "Modellgrenzen",
+    ]
+    assert detail["price_comparison"]["texts"][0] in first["paragraphs"]
+    assert {"#/handbuch/kursvergleich", "#/handbuch/zielpreis"} <= set(first["links"])
+    assert first["pressed"] == ["Basis"]
+    assert first["kpis"][0] == ["Wert je Aktie (Basis)", "135,15 EUR"]
+    assert shown["wide"] == _texts(wide["table"])
+    assert shown["pressed"] == ["Optimistisch"]
+    assert shown["kpis"][0] == [kpi[key] for kpi in [optimistic["calculation"]["kpis"][0]] for key in ("label", "display")]
+    # Scenario and step widths are chosen from the one answer.
+    assert shown["requests"] == 4
+
+
+def test_sheet_keeps_the_values_of_the_row_without_a_stored_detail():
+    """An unavailable detail keeps the text lines; a row without a detail asks for nothing."""
+    body = _body()
+    first, second = body["rows"][0], body["rows"][1]
+    path = f"/api/valuation/{first['detail_key']}"
+    # A second view asks with the choices the first one has taken over from the filters.
+    again = {"scope": "Alle", "show": "Alle Einträge", "sort": "Name", "order": "Aufsteigend"}
+
+    shown = _browser(f"""
+        answers[{json.dumps(path)}] = {{ available: false, message: {json.dumps(MISSING_DETAIL_MESSAGE)} }};
+        tap(rows(view)[0]);
+        await tick();
+        const failed = {{ items: items(), notes: all(sheetBody, "p").map(text) }};
+        answers[{json.dumps(f"/api/valuation?{urlencode(again)}")}].rows[1].detail_key = null;
+        showRoute("#/fundamental/innerer-wert", tabbar, view);
+        await tick();
+        requests.length = 0;
+        tap(rows(view)[1]);
+        await tick();
+        console.log(JSON.stringify({{ failed, items: items(), requests }}));
+    """, again, details=())
+
+    assert shown["failed"]["items"] == first["detail_lines"]
+    assert shown["failed"]["notes"][-1] == MISSING_DETAIL_MESSAGE
+    assert shown["items"] == second["detail_lines"]
+    assert shown["requests"] == []
 
 
 def test_filters_request_the_chosen_rows_and_keep_their_fields():
