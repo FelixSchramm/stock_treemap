@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 340
-current_pr: 354
+next_role: WORKER
+current_issue: 341
+current_pr: null
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -13,20 +13,20 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #264 merged with PR #353 (merge commit `3d09771`): the bundle's price facts and the reverse-DCF spot use the last completed session. 4002 passed, 1 skipped; ruff passed. No browser check.
+- #340 merged with PR #354 (merge commit `ce312dc`): `python -m portfolio_dashboard.backend adhoc` turns open `facts` jobs into dated public facts. 4055 passed, 1 skipped; ruff passed. No run against the real Yahoo or SEC, no browser check.
 
 ## In progress
 
-- #340: PR #354 (`issue-340-adhoc-facts-worker`, head `69b926d`) is open. The full suite ran at `b9e0dc3` with one failure, fixed in the tests-only commit `69b926d`; the affected files pass (4049 passing in total), ruff passed. No second full run, no run against the real Yahoo or SEC.
+- Nothing.
 
 ## Next step
 
-- Review PR #354 for #340 as `REVIEWER`.
+- Start #341 (convert verified model drivers into temporary DCF scenarios) as `WORKER`.
 
 ## Open questions / decisions taken
 
 - For the owner, before #342: how does the isolated `claude` process on the Pi sign in? It gets no credentials today, so a real run ends with `cli_failed`. Assumption of #155: credentials stay out until this is decided.
-- For #342: the facts worker never confirms equity form or issuer kind, so its result has no report set and no filing events. The session has to confirm both and build the report set; `valuation.code` names the limitation. The web app cannot fetch, and the stored bundle holds the SEC company facts only as facts.
+- For #342: the facts worker never confirms equity form or issuer kind, so its result has no report set and no filing events. The session has to confirm both and build the report set; `valuation.code` names the limitation. The web app cannot fetch, and the stored bundle holds the SEC company facts only as facts. The facts table does not show them; if #342 adds that section, the SEC failure codes in `fund.report_set` need German texts.
 - For the owner: a US listing whose issuer is not shown as US-based gets no reverse DCF (`listing_adr_possible`), because Yahoo rarely marks ADRs. Assumption of #340: rather block foreign common shares than value an ADR.
 - #350 (follow-up, not in this run): `validate_output` is quadratic and raises on some malformed values. Until it is fixed, #341 needs the same guard as the runner.
 - Settled choices of #153, #155, #156, #261, #264 and #340 are in `docs/decisions.md`.

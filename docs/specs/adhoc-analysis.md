@@ -27,3 +27,6 @@ Local request contract (#153), isolated runner (#155), demo UI (#156), SEC eligi
 - `bundle_from_store` takes the SEC coverage from the company registry, not from the stored bundle metadata, which can be older.
 - `analysis_bundle._completed_range` is the only source of the bundle's close, 52-week range and reverse-DCF spot. It needs an aware `retrieved_at` and an `exchange` from `watchlist_sheet.EXCHANGES`, otherwise the facts state `calendar_incomplete`.
 - `retrieved_at` must be the time of the price fetch, not of a later step: a later time would let an open bar count as a completed close.
+- `backend/adhoc_facts.py:run_facts` is the only consumer of `facts` jobs. Its result is `{"bundle", "valuation": {"code", "reason"}}`; the German texts of the codes are `DCF_BLOCKS` in `backend/adhoc.py`.
+- Consumers index facts by `id` (`analysis_output.fact_index`), so ids must be unique. SEC company facts for a bundle therefore need `for_valuation=True`, which drops years with an ambiguous end date.
+- `facts_view` shows only `SECTION_TITLES`; `fundamentals`, `dcf`, `reconciliation` and `data_quality` are in the bundle but not in the table.
