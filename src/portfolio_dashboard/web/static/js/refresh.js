@@ -21,6 +21,19 @@ export function refreshRequest(hash) {
   return { kind: "company", key: readAnalysisChoice(query).company };
 }
 
+// What each kind of run renews, from the server; null where no run can be requested.
+let notes = null;
+
+/**
+ * Write what the button renews in the open view; the handbook shows no snapshot data.
+ *
+ * @param {Element} node Text element below the status bar.
+ */
+export function showRefreshNote(node) {
+  const { hash } = location;
+  node.textContent = parseRoute(hash).tab.id === "handbuch" ? "" : notes?.[refreshRequest(hash).kind] ?? "";
+}
+
 /**
  * Ask for the state of one request until it is final or the time is up.
  *
@@ -50,12 +63,13 @@ export async function followRequest(id, started, report, interval = 10_000, limi
  *
  * @param {Element} button "Aktualisieren".
  * @param {Element} node Text element for the state of the request.
+ * @param {Element} noteNode Text element for what the run renews, see `showRefreshNote`.
  * @param {function(): void} reload Shows the new data; called when a request is done.
  * @param {number} interval Milliseconds between two questions for the state.
  * @param {number} limit Milliseconds until an unfinished request is given up.
  * @returns {Promise<void>} Settles once the button is ready.
  */
-export async function watchRefresh(button, node, reload, interval, limit) {
+export async function watchRefresh(button, node, noteNode, reload, interval, limit) {
   /** Write only a real change, so a screen reader does not announce the same state every time. */
   function show(message) {
     if (node.textContent !== message) node.textContent = message;
@@ -81,7 +95,9 @@ export async function watchRefresh(button, node, reload, interval, limit) {
   });
 
   // Without an answer the button works: a tap then names the error itself.
-  const { available, message } = await api("/api/requests").catch(() => ({ available: true }));
+  const { available, message, notes: texts = null } = await api("/api/requests").catch(() => ({ available: true }));
+  notes = texts;
+  showRefreshNote(noteNode);
   button.disabled = !available;
   if (!available) show(message);
 }

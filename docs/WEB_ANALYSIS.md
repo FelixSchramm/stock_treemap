@@ -1,5 +1,11 @@
 # Themenkarten in der Web-App
 
+Über den Karten stehen Name, Kürzel und Handelswährung des Unternehmens und die gespeicherten
+Kennzahlen. `GET /api/analysis/navigation` nennt je Unterbereich unter `controls`, welche Felder
+(`compare`, `currency`, `total`, `months`) dort wirken; nur diese zeigt die App. Ohne `compare` in der
+Adresse gelten die Vergleichswerte aus `comparisons` von `GET /api/companies`, ein leeres `compare=`
+heißt „kein Vergleich“. Glossar und „Bedienung und Einordnung“ liefert `GET /api/analysis-help`.
+
 Unter „Technik › Trend & Marken“ wählt die Analyse-API das gespeicherte Thema
 zum Unternehmen und Zeitraum. Die Karte zeigt die Schlusskurse und gleitenden
 Durchschnitte mit Legende, Unterstützungs- und Widerstandszonen sowie die

@@ -176,6 +176,13 @@ def test_demo_texts_equal_the_streamlit_depot(demo_app, period, segment):
     assert all(f"• {note}" in captions for note in body["data_status"]["notes"])
     assert all(note in captions for note in body["table_notes"])
 
+    # The browser counts this line over the filtered positions (#334).
+    known = [position["above_sma200"] for position in body["positions"] if position["above_sma200"] is not None]
+    assert (
+        f"{sum(known)} von {len(known)} auswertbaren Positionen über dem SMA200 · "
+        f"{len(body['positions']) - len(known)} ohne ausreichende Daten"
+    ) in captions
+
     table = demo_app.dataframe[0].value
     for position in body["positions"]:
         assert [field["label"] for field in position["fields"]] == list(table.columns)

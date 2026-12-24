@@ -364,7 +364,7 @@ def test_app_routes_link_taps_without_reload_and_wires_sheet_theme_and_refresh()
         };
         const parts = Object.fromEntries(
           [
-            ["nav", "tabbar"], ["main", "view"], ["p", "status"], ["button", "refresh"], ["p", "refresh-status"],
+            ["nav", "tabbar"], ["main", "view"], ["p", "status"], ["button", "refresh"], ["p", "refresh-status"], ["p", "refresh-note"],
             ["button", "theme-toggle"], ["dialog", "sheet"],
           ]
             .map(([tag, id]) => [id, element(tag, id)]),

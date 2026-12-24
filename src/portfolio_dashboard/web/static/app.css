@@ -56,6 +56,8 @@ h2 { font-size: 20px; }
   flex: none; min-height: 36px; padding: 0 var(--space-s);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: none;
 }
+#refresh-note { padding: var(--space-s) var(--space-m) 0; }
+#refresh-note:empty { display: none; }
 #refresh:disabled { opacity: .5; cursor: default; }
 /* Stale data: icon and text, never colour alone (ci.json status note). */
 .statusbar .stale { color: var(--neutral-ink); }
@@ -207,7 +209,7 @@ h2 { font-size: 20px; }
 .position summary, .data-status summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
 .data-status { font-size: 13px; }
 
-/* Handbuch (js/handbook.js): running text; formula source wraps, wide code and tables scroll. */
+/* Handbuch (js/handbook.js): running text; wide formulas, code and tables scroll. */
 .handbook { max-width: 860px; overflow-wrap: anywhere; }
 .handbook section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
 .handbook ul, .handbook ol { margin: 0; padding-left: var(--space-l); }
@@ -215,7 +217,10 @@ h2 { font-size: 20px; }
   margin: 0; padding: var(--space-s); overflow-x: auto; font-size: 13px;
   background: var(--neutral-surface); border-radius: var(--radius-m);
 }
-.handbook pre.formula { white-space: pre-wrap; } /* LaTeX source reads better wrapped than cut off */
+/* The parts of a formula wrap; a single part wider than the phone scrolls. */
+.formula { display: flex; flex-wrap: wrap; gap: var(--space-s) var(--space-xl); padding: var(--space-s) 0; }
+.formula > div { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+math { font-family: math; font-size: 1.1em; }
 /* The ratio of the one picture reserves its place, so a jump below it does not move when it loads. */
 .handbook img { width: 100%; max-width: 640px; aspect-ratio: auto 640 / 626; }
 .contents summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
@@ -301,6 +306,10 @@ h1 + .depot { margin-top: var(--space-m); }
 .tile-price { font-size: 28px; line-height: 1.15; font-weight: 700; font-variant-numeric: proportional-nums; }
 .tile-change { display: flex; align-items: baseline; gap: var(--space-s); }
 .tile-curve { min-height: 56px; }
+.sparkline rect { fill: var(--neutral-axis); }
+.key-figures { margin-bottom: var(--space-m); }
+.key-figures .sparkline { height: 32px; margin-top: var(--space-xs); color: var(--neutral-ink-secondary); }
+.kpi-help summary { cursor: pointer; }
 .sparkline { display: block; width: 100%; height: 56px; }
 .sparkline polyline { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
 /* Each Zeitraum is its own button with its change; the line above the chosen one marks the curve. */
@@ -356,7 +365,8 @@ body:has(#sheet[open]) { overflow: hidden; }
 @keyframes sheet-in { from { transform: translateX(100%); } }
 
 @media (min-width: 1024px) {
-  .statusbar, #view { margin-left: var(--side); }
+  .statusbar, #refresh-note, #view { margin-left: var(--side); }
+  #refresh-note { padding-left: var(--space-xl); padding-right: var(--space-xl); }
   .statusbar { padding-left: var(--space-xl); padding-right: var(--space-xl); }
   #view { max-width: 1320px; margin-right: 0; padding: var(--space-xl); }
 

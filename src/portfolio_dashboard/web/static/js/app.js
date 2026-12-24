@@ -1,7 +1,7 @@
 /**
  * Entry point of the web app: wires the shell to the page.
  */
-import { watchRefresh } from "./refresh.js";
+import { showRefreshNote, watchRefresh } from "./refresh.js";
 import { parseRoute } from "./router.js";
 import { closeSheet } from "./sheet.js";
 import { showRoute, toggleTheme } from "./shell.js";
@@ -11,6 +11,7 @@ import { watchVersion } from "./version.js";
 const tabbar = document.getElementById("tabbar");
 const view = document.getElementById("view");
 const sheet = document.getElementById("sheet");
+const refreshNote = document.getElementById("refresh-note");
 const status = document.getElementById("status");
 
 /** Let the browser's own bars follow the chosen theme. */
@@ -23,6 +24,7 @@ function syncThemeColor() {
 function render() {
   closeSheet();
   showRoute(location.hash, tabbar, view);
+  showRefreshNote(refreshNote);
   scrollTo(0, 0);
 }
 
@@ -49,7 +51,7 @@ render();
 syncThemeColor();
 watchStatus(status);
 // Unlike render(), this keeps an open sheet: the user may be reading it when the run ends.
-watchRefresh(document.getElementById("refresh"), document.getElementById("refresh-status"), () => {
+watchRefresh(document.getElementById("refresh"), document.getElementById("refresh-status"), refreshNote, () => {
   showStatus(status);
   // The handbook shows no snapshot data; a redraw would only take the reader back to the linked section.
   if (parseRoute(location.hash).tab.id !== "handbuch") showRoute(location.hash, tabbar, view);

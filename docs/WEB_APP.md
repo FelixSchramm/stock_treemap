@@ -201,7 +201,7 @@ Einzelheiten: [Start-Ansicht](START_VIEW.md#abweichungen-von-streamlit).
 - [x] Kennzahlen (Depotwert, Positionen, Gewinner, Verlierer; bei „Seit Kauf“ G/V, Rendite und
   Einstand).
 - [x] Schalter „Positionen ohne Kursentwicklung ausblenden“, Filter Instrumenttyp und Kategorie.
-- [ ] Zeile „x von y auswertbaren Positionen über dem SMA200“.
+- [x] Zeile „x von y auswertbaren Positionen über dem SMA200“, folgt den Filtern.
 - [x] Treemap mit Farblegende. Abweichung: ohne den Hinweis zur Barrierefreiheit.
 - [x] Positionsübersicht. Abweichung: `Sortierung`, `Reihenfolge` und Suche statt Sortieren am
   Spaltenkopf.
@@ -235,22 +235,22 @@ Einzelheiten: [Märkte](MARKETS_VIEW.md#web-app).
 
 Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sentiment.
 
-- [x] Unternehmen und bis zu drei Vergleichswerte, mit Suchfeld. Abweichung: Streamlit wählt
-  anfangs die Standardunternehmen als Vergleich, die Web-App keines.
+- [x] Unternehmen und bis zu drei Vergleichswerte, mit Suchfeld. Wie in Streamlit sind anfangs die
+  Standardunternehmen als Vergleich gewählt; ein Link behält seine eigene Wahl.
 - [x] Währung, Renditebasis, Zeitraum als Auswahllisten; die Wahl steht in der Adresse.
-  Abweichung: auch bei „Signale“ und „Meldungen“ sichtbar, wo sie nichts ändern.
-- [ ] Erklärung, für welche Diagramme Währung, Renditebasis und Zeitraum gelten.
-- [ ] Überschrift mit Unternehmen und Handelswährung und die Kennzahlenzeile über den Themen
-  ([#330](https://github.com/FelixSchramm/stock_treemap/issues/330)).
+  Abweichung: Diese Felder und die Vergleichswerte erscheinen nur in Unterbereichen, in denen sie
+  etwas ändern.
+- [x] Erklärung, für welche Diagramme Währung, Renditebasis und Zeitraum gelten.
+- [x] Überschrift mit Unternehmen und Handelswährung und die Kennzahlenzeile über den Themen.
+  Abweichung: Ein Tipp auf den Namen einer Kennzahl öffnet ihre Erklärung.
 - [x] Signale, Trend & Marken, Momentum, Volatilität, Volumen, Rendite & Risiko mit denselben
   Themen, Details, Tabellen, CSV und Quelle.
 - [x] Thema 8 „Rendite und Kursrisiko“: wie in Streamlit nutzt jede Zeile das eigene Kursfenster
   ihres Unternehmens, nicht ein gemeinsames.
 - [x] Diagramme. Abweichung: Werte durch Antippen oder Pfeiltasten, kein Zoomen, Reihen nicht über
   die Legende ausblendbar, eine Karte je Zeile statt zwei.
-- [ ] Glossar-Aufklapper und „Bedienung und Einordnung“ samt Link zur Originalanalyse.
-- Offen in [#317](https://github.com/FelixSchramm/stock_treemap/issues/317): Lehnt der Server eine
-  Abfrage ab, zeigt die App nur den HTTP-Status statt seines deutschen Grunds.
+- [x] Glossar-Aufklapper und „Bedienung und Einordnung“ samt Link zur Originalanalyse. Abweichung:
+  Der Text zur Bedienung beschreibt die Web-App.
 
 ### Fundamental
 
@@ -276,8 +276,7 @@ Für die Themenkarten gelten die Punkte unter [Technik](#technik).
 
 - [x] Alle Abschnitte, Inhaltsverzeichnis und Bilder.
 - [x] Sprung aus einem Hinweis und „Zurück“. Abweichung: „Zurück“ nur nach einem Hinweis.
-- [ ] Gesetzte Formeln: Die Web-App zeigt den LaTeX-Quelltext
-  ([#329](https://github.com/FelixSchramm/stock_treemap/issues/329)).
+- [x] Gesetzte Formeln.
 
 ### Aktualisieren
 
@@ -287,8 +286,8 @@ Einzelheiten: [Aktualisieren](SNAPSHOT_SOURCE.md#aktualisieren-in-der-web-app-23
   einen Lauf für das Unternehmen, sonst (auch „Innerer Wert“) einen vollen Lauf.
 - [x] Status „wartet“, „läuft“, „fertig“, „fehlgeschlagen“; bei „fertig“ lädt die Ansicht neu.
 - [x] Im Demo-Modus gesperrt, mit Hinweis.
-- [ ] Hinweise, was ein Lauf umfasst („… dauert einige Minuten“) und dass Analysedaten nachts
-  aktualisiert werden.
+- [x] Hinweise, was ein Lauf umfasst („… dauert einige Minuten“) und dass Analysedaten nachts
+  aktualisiert werden: unter der Statusleiste, wo Aufträge möglich sind.
 
 ### DCF-Editor
 

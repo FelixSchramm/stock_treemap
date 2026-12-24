@@ -26,6 +26,8 @@ from portfolio_dashboard.request_client import (
     CONFLICT_TEXT,
     DEMO_DISABLED_NOTE,
     DEMO_SAVE_DISABLED_NOTE,
+    FULL_REFRESH_NOTE,
+    NIGHTLY_NOTE,
     PARTIAL_SAVE_ERROR_TEXT,
     REQUEST_ERROR_TEXT,
     TIMEOUT_TEXT,
@@ -217,11 +219,14 @@ def test_demo_and_missing_inbox_disable_requests(folders):
     writer = LocalRequestClient(*folders)
     demo = create_app(SnapshotSource.from_demo(), requests=writer)
     unconfigured = create_app(SnapshotSource.from_dir(folders[1]))
-    assert _client(folders).get("/api/requests").json() == {"available": True, "message": None}
+    assert _client(folders).get("/api/requests").json() == {
+        "available": True, "message": None,
+        "notes": {"full": f"{FULL_REFRESH_NOTE} {NIGHTLY_NOTE}", "company": NIGHTLY_NOTE},
+    }
 
     for app, note in ((demo, DEMO_DISABLED_NOTE), (unconfigured, NO_INPUTS_MESSAGE)):
         client = TestClient(app, client=(TAILNET, 50000))
-        assert client.get("/api/requests").json() == {"available": False, "message": note}
+        assert client.get("/api/requests").json() == {"available": False, "message": note, "notes": None}
         for response in (client.post("/api/requests", json=FULL), client.get(f"/api/requests/{uuid4()}")):
             assert (response.status_code, response.json()) == (503, {"detail": note})
     assert _files(folders) == []
@@ -350,10 +355,11 @@ const tick = async (ms = 10_000) => { now += ms; const run = timer; timer = null
 const button = { addEventListener(type, listener) { this[type] = listener; } };
 const click = async () => { button.click(); await flush(); };
 const node = { textContent: "" };
+const scope = { textContent: "" };
 let reloads = 0;
 const seen = [];
 const note = () => seen.push([node.textContent, button.disabled, reloads]);
-const start = async () => { await watchRefresh(button, node, () => { reloads += 1; }); note(); };
+const start = async () => { await watchRefresh(button, node, scope, () => { reloads += 1; }); note(); };
 """
 
 
@@ -471,6 +477,25 @@ def test_button_is_disabled_with_the_demo_note_and_usable_while_the_server_resta
 
     assert _run(BUTTON_HARNESS + script % f"[200, {note}]") == [[DEMO_DISABLED_NOTE, True, 0]]
     assert _run(BUTTON_HARNESS + script % "null") == [["", False, 0]]
+
+
+def test_refresh_note_follows_the_open_view(folders):
+    """#336: the note names what the button renews here; the handbook and the demo have none."""
+    routes = ["#/depot", "#/technik/momentum?c=A", "#/fundamental/innerer-wert", "#/handbuch"]
+    script = BUTTON_HARNESS + """
+        const { showRefreshNote } = await load("refresh.js");
+        answers = [[200, %s]];
+        await start();
+        const texts = [scope.textContent];
+        for (const hash of %s) { location.hash = hash; showRefreshNote(scope); texts.push(scope.textContent); }
+        console.log(JSON.stringify(texts));
+    """
+    full = f"{FULL_REFRESH_NOTE} {NIGHTLY_NOTE}"
+
+    live = _client(folders).get("/api/requests").text
+    assert _run(script % (live, json.dumps(routes))) == [full, full, NIGHTLY_NOTE, full, ""]
+    demo = TestClient(create_app(SnapshotSource.from_demo())).get("/api/requests").text
+    assert _run(script % (demo, json.dumps(routes))) == [""] * 5
 
 
 def test_request_kind_follows_the_open_view():

@@ -22,6 +22,7 @@ from portfolio_dashboard.refresh import (
     PERIOD_KEY_TO_ENUM,
     DashboardBundle,
 )
+from portfolio_dashboard.technicals import Sma200Status
 from portfolio_dashboard.treemap import (
     HIGH_52W_NOTE,
     MOMENTUM_12_1_COLUMN,
@@ -255,6 +256,8 @@ def _position(
             "high": _cell(format_percent(scale), scale, signed=True),
         },
         "tooltip": list(tiles[0].tooltip) if tiles else [],
+        # Counted by the browser over the filtered positions; None without enough data.
+        "above_sma200": None if sma200.status is None else sma200.status is Sma200Status.ABOVE,
         # Import warnings about this position. A position is numbered by its row in the table
         # "instrumente"; the same row of the journal or price table is about another product.
         "warnings": list(dict.fromkeys(
@@ -463,6 +466,7 @@ def depot_view(bundle: DashboardBundle, period: str) -> dict[str, object]:
         "hints": {
             "period": _hints("rendite-seit-kauf" if personal else "kursperioden"),
             "technical": _hints(*TECHNICAL_SECTIONS),
+            "sma200": _hints("sma200"),
         },
         "data_status": {
             "label": "Datenstatus & Hinweise",

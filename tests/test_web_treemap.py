@@ -612,3 +612,38 @@ def test_map_is_redrawn_when_its_width_changes():
     )
 
     assert result == {"widths": ["688", "688"], "observed": 1, "sameNode": True}
+
+
+def test_sma200_breadth_counts_the_filtered_positions_like_streamlit():
+    """#334: evaluable and missing results follow the filters; an empty selection counts nothing."""
+    body = _body("1.25", "2.5")
+    first, second = body["positions"][:2]
+    third = {**second, "id": 99, "name": "Dritte"}
+    body["positions"] = [first, second, third]
+    for position, above, kind in zip(body["positions"], (True, False, None), ("Aktie", "Aktie", "ETF"), strict=True):
+        position.update(above_sma200=above, kind=kind)
+    body["filters"]["instrument_type"]["options"] = ["Alle", "Aktie", "ETF", "Derivat"]
+
+    shown = _view(
+        {_path("heute"): body},
+        """
+        const view = depotView();
+        await flush();
+        const breadth = () => text(byClass(byClass(view, "breadth")[0], "note")[0]);
+        const seen = [breadth()];
+        for (const value of ["Aktie", "ETF", "Derivat"]) {
+          all(view, "select")[0].listeners.change({ target: { value } });
+          seen.push(breadth());
+        }
+        const links = all(byClass(view, "breadth")[0], "a").map((link) => link.attributes.href);
+        console.log(JSON.stringify({ seen, links }));
+        """,
+    )
+
+    assert shown["seen"] == [
+        "1 von 2 auswertbaren Positionen über dem SMA200 · 1 ohne ausreichende Daten",
+        "1 von 2 auswertbaren Positionen über dem SMA200 · 0 ohne ausreichende Daten",
+        "0 von 0 auswertbaren Positionen über dem SMA200 · 1 ohne ausreichende Daten",
+        "0 von 0 auswertbaren Positionen über dem SMA200 · 0 ohne ausreichende Daten",
+    ]
+    assert shown["links"] == ["#/handbuch/sma200"]

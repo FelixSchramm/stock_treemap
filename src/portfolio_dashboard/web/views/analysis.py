@@ -27,8 +27,14 @@ from portfolio_dashboard.exploration.comparison import (
     stored_comparison,
     stored_theme,
 )
+from portfolio_dashboard.exploration.help_texts import (
+    CONTEXT_TEXT,
+    HELP_TITLE,
+    SOURCE_TEXT,
+    glossary_sections,
+)
 from portfolio_dashboard.exploration.key_figures_data import KeyFigure, KeyFiguresData
-from portfolio_dashboard.exploration.selection import Company
+from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES, Company
 from portfolio_dashboard.exploration.signal_card_data import (
     SIGNAL_CARD_NOTE,
     CardField,
@@ -47,6 +53,10 @@ CURRENCIES = ("EUR", "USD")
 MAX_COMPARISONS = 3
 MISSING_PANEL_VALUE = "Kein Wert in den gespeicherten Paneldaten."
 NO_COMPANIES_MESSAGE = "Keine Unternehmen im Snapshot verfügbar."
+USAGE_TEXT = (
+    "Antippen oder die Pfeiltasten zeigen Einzelwerte. Alle Werte als Tabelle und der CSV-Download "
+    "stehen in jeder Karte unter ‚Details‘."
+)
 # Group keys of the company picker with their labels, in display order.
 COMPANY_GROUPS = {"depot": "Depot", "watchlist": "Watchlist", "standard": "Standardauswahl"}
 # Sub-areas without themes: one shows the signal card, the other has its own endpoint.
@@ -74,7 +84,12 @@ def companies_view(companies: Iterable[Company]) -> dict[str, object]:
 
     :param companies: Stored companies, default picks first.
     :return: JSON-ready view model; a company with several origins is in the first group only.
+        ``comparisons`` are the default picks Streamlit starts with, one more than fit, as the
+        selected company cannot be compared with itself.
     """
+    companies = tuple(companies)
+    # By ``repr``, as Streamlit keys its options: the listing has to match, not only the symbol.
+    keys = {repr(company.key): company.row_key for company in companies}
     entries = [
         {
             "key": company.row_key,
@@ -91,13 +106,44 @@ def companies_view(companies: Iterable[Company]) -> dict[str, object]:
         "available": True,
         "groups": [{"key": key, "label": label} for key, label in COMPANY_GROUPS.items()],
         "companies": entries,
+        "comparisons": [
+            keys[repr(company.key)] for company in DEFAULT_COMPANIES if repr(company.key) in keys
+        ],
+    }
+
+
+def _controls(themes: Iterable[int]) -> list[str]:
+    """Name the analysis controls the themes react to.
+
+    :param themes: Theme numbers of a sub-area.
+    :return: Those of ``compare``, ``currency``, ``total`` and ``months`` with an effect.
+    """
+    rules = [THEME_CONTROLS[number] for number in themes]
+    effects = {
+        "compare": any(rule.comparison for rule in rules),
+        "currency": any(rule.currency for rule in rules),
+        "total": any(rule.total for rule in rules),
+        "months": any(rule.window for rule in rules),
+    }
+    return [name for name, effective in effects.items() if effective]
+
+
+def help_view() -> dict[str, object]:
+    """Return the help below the cards; only the operation differs from Streamlit.
+
+    :return: JSON-ready view model with Markdown texts.
+    """
+    return {
+        "usage": {"title": HELP_TITLE, "body": "\n\n".join((USAGE_TEXT, CONTEXT_TEXT, SOURCE_TEXT))},
+        "glossary": [{"title": f"Glossar – {title}", "body": body} for title, body in glossary_sections()],
     }
 
 
 def navigation_view() -> dict[str, object]:
     """Describe tabs, sub-areas and their theme numbers.
 
-    :return: JSON-ready view model; ``special`` marks the sub-areas that show no themes.
+    :return: JSON-ready view model; ``special`` marks the sub-areas that show no themes, and
+        ``controls`` names the controls that change at least one theme of the sub-area.
     """
     return {
         "tabs": [
@@ -110,6 +156,7 @@ def navigation_view() -> dict[str, object]:
                         "name": group,
                         "special": _SPECIAL.get(group),
                         "themes": list(themes),
+                        "controls": _controls(themes),
                     }
                     for group, themes in groups.items()
                 ],

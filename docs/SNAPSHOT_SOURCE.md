@@ -48,6 +48,7 @@ auch unter „Innerer Wert“, weil die Übersicht alle Aktien umfasst. Darunter
 „fertig“ oder „fehlgeschlagen“ mit Grund. Die App fragt alle 10 Sekunden nach, höchstens 30 Minuten
 lang, danach steht dort „Status unbekannt – später neu laden“. Bei „fertig“ lädt sie Ansicht und
 Datenstand neu, ein geöffnetes Detail-Blatt bleibt offen. Das Handbuch bleibt an der Lesestelle stehen.
+Unter der Statusleiste steht, was ein Lauf der offenen Ansicht umfasst (`notes` von `GET /api/requests`).
 
 - `POST /api/requests` mit `{"kind": "full"|"company"|"valuation", "key": …}` legt
   `DEPOT_INPUTS_DIR/requests/<uuid4>.json` an ([Format](PI_BACKEND.md#aktualisierungsaufträge)).
