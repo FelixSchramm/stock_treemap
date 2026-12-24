@@ -12,6 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 UNITS_DIR = ROOT / "deploy" / "systemd"
 UPDATE_SCRIPT = ROOT / "scripts" / "backend_update.sh"
+INSTALL_SCRIPT = ROOT / "scripts" / "install_backend.sh"
 RUNBOOK = ROOT / "docs" / "PI_BACKEND.md"
 
 
@@ -52,6 +53,7 @@ def test_systemd_units_contain_required_keys_and_schedules():
         "depot-poll.service",
         "depot-poll.timer",
         "depot-update.service",
+        "depot-web.service",
     }
 
     parsed = {path.name: _parse_unit(path) for path in unit_files}
@@ -78,6 +80,103 @@ def test_systemd_units_contain_required_keys_and_schedules():
 
     poll_timer = parsed["depot-poll.timer"]
     assert _values(poll_timer, "Timer", "OnCalendar") == ["*:*:00"]
+
+
+def test_web_unit_limits_memory_and_serves_port_8505_from_the_env_file():
+    """AC1 (#241): the web unit is bounded, uses the shared env file and comes back after a failure."""
+    unit = _parse_unit(UNITS_DIR / "depot-web.service")
+    service = unit["Service"]
+    assert service["MemoryMax"] == "300M"
+    assert "DEPOT_WEB_PORT=8505" in _values(unit, "Service", "Environment")
+    assert service["EnvironmentFile"] == "%h/.config/depot-backend.env"
+    assert service["ExecStart"].endswith("python -m portfolio_dashboard.web")
+    assert service["Restart"] == "on-failure"
+    # Without a pause five quick bind failures at boot would hit the start limit for good.
+    assert int(service["RestartSec"]) > 2
+    assert service["SuccessExitStatus"] == "143"
+    assert unit["Install"]["WantedBy"] == "default.target"
+
+
+def _write_fake_systemctl(bin_dir: Path, log_file: Path, *, load_state: str = "not-found") -> None:
+    """Create a fake systemctl that logs its arguments and reports one load state for ``show``."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{log_file}"
+case "$*" in
+    *" show "*) echo "{load_state}" ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    systemctl.chmod(0o755)
+
+
+def _run_install(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess, Path, list[str]]:
+    """Run the install script in a temporary HOME with a fake systemctl.
+
+    :return: Finished process, user unit directory and the logged systemctl calls.
+    """
+    home = tmp_path / "home"
+    env_file = home / ".config" / "depot-backend.env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("", encoding="utf-8")
+    env_file.chmod(0o600)
+    log_file = tmp_path / "systemctl.log"
+    _write_fake_systemctl(tmp_path / "bin", log_file)
+    env = {**os.environ, "HOME": str(home), "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    env.pop("XDG_CONFIG_HOME", None)  # The host's own unit directory must stay untouched.
+    result = subprocess.run(["bash", str(INSTALL_SCRIPT), *args], env=env, capture_output=True, text=True)
+    calls = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+    return result, home / ".config" / "systemd" / "user", calls
+
+
+def test_install_with_web_copies_and_enables_the_web_unit(tmp_path: Path):
+    """AC2 (#241): ``--web`` installs the web unit and enables it after the reload."""
+    result, unit_dir, calls = _run_install(tmp_path, "--web")
+    assert result.returncode == 0, result.stderr
+    installed = unit_dir / "depot-web.service"
+    assert installed.read_bytes() == (UNITS_DIR / "depot-web.service").read_bytes()
+    assert calls.index("--user daemon-reload") < calls.index("--user enable --now depot-web.service")
+
+
+def test_install_without_web_leaves_the_web_unit_out(tmp_path: Path):
+    """An installed web unit is restarted by every update, so only ``--web`` may copy it."""
+    result, unit_dir, calls = _run_install(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert sorted(path.name for path in unit_dir.iterdir()) == sorted(
+        path.name for path in UNITS_DIR.iterdir() if path.name != "depot-web.service"
+    )
+    assert "--user enable --now depot-daily.timer depot-live.timer depot-poll.timer" in calls
+    assert not any("depot-web" in call for call in calls)
+
+
+def test_install_rejects_unknown_arguments(tmp_path: Path):
+    """A mistyped flag installs nothing instead of silently skipping the web app."""
+    result, unit_dir, calls = _run_install(tmp_path, "--wbe")
+    assert result.returncode == 2
+    assert not unit_dir.exists()
+    assert calls == []
+
+
+@pytest.mark.parametrize(("load_state", "restarts"), [("loaded", True), ("not-found", False)])
+def test_backend_update_restarts_an_installed_web_unit(tmp_path: Path, load_state: str, restarts: bool):
+    """The update restarts the web app under the name of the shipped unit, only when installed."""
+    home, _upstream, _sha1 = _init_repo(tmp_path)
+    bin_dir = tmp_path / "bin"
+    systemctl_log = tmp_path / "systemctl.log"
+    _write_fake_uv(bin_dir, tmp_path / "uv.log", fail_pytest=False)
+    _write_fake_systemctl(bin_dir, systemctl_log, load_state=load_state)
+    env = {**os.environ, "HOME": str(home), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    env.pop("XDG_DATA_HOME", None)
+
+    result = subprocess.run(["bash", str(UPDATE_SCRIPT)], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr
+    unit = (UNITS_DIR / "depot-web.service").name
+    calls = systemctl_log.read_text(encoding="utf-8").splitlines()
+    assert (f"--user restart {unit}" in calls) is restarts
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -126,8 +225,11 @@ def _commit(repo: Path, label: str) -> str:
 
 
 def _write_fake_uv(bin_dir: Path, log_file: Path, *, fail_pytest: bool) -> None:
-    """Create a fake uv executable that logs invocations and simulates test outcomes."""
-    bin_dir.mkdir(parents=True, exist_ok=True)
+    """Create a fake uv executable that logs invocations and simulates test outcomes.
+
+    A fake systemctl comes with it: on the Pi the real one would restart the running web app.
+    """
+    _write_fake_systemctl(bin_dir, bin_dir / "systemctl.log")
     uv = bin_dir / "uv"
     pytest_exit = 1 if fail_pytest else 0
     uv.write_text(

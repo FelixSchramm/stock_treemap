@@ -9,8 +9,8 @@ from test_indices import MEMBER, market
 from test_watchlist_refresh import CLOSED
 
 from portfolio_dashboard.demo import demo_watchlist_entries
-from portfolio_dashboard.index_detail import _money, _percent, build_figure, table_rows
-from portfolio_dashboard.indices import Constituent, IndexBundle, IndexRow
+from portfolio_dashboard.index_detail import _percent, build_figure, table_rows
+from portfolio_dashboard.indices import Constituent, IndexBundle, IndexRow, money_label
 from portfolio_dashboard.watchlist_quotes import PERIODS
 
 
@@ -67,7 +67,7 @@ def test_hover_labels_escape_sheet_html_and_zero_return_remains_a_number():
     (Decimal(2_500_000_000_000), "2,50 Bio. EUR"),
 ])
 def test_money_scales_to_million_billion_trillion_and_never_invents_a_value(value, expected):
-    assert _money(value, "EUR") == expected
+    assert money_label(value, "EUR") == expected
 
 
 @pytest.mark.parametrize(("value", "expected"), [

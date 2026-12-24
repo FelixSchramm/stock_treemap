@@ -13,9 +13,7 @@ the view shows only the neutral unavailable notice.
 
 from collections.abc import Callable
 from datetime import UTC, datetime
-from decimal import Decimal
 from html import escape
-from zoneinfo import ZoneInfo
 
 import plotly.graph_objects as go
 import streamlit as st
@@ -26,15 +24,15 @@ from portfolio_dashboard import (
     index_members,
     market_overview,
 )
-from portfolio_dashboard.backend.markets import VenueSessions
+from portfolio_dashboard.backend.markets import VenueSessions, venue_clocks
 from portfolio_dashboard.design import DARK, DOWN, UP, dashboard_css, style_figure
-from portfolio_dashboard.economic_calendar import BERLIN, EconomicEvent
+from portfolio_dashboard.economic_calendar import EconomicEvent
 from portfolio_dashboard.indices import IndexBundle, IndexRow
 from portfolio_dashboard.market_overview import (
     ASSETS_GROUP,
+    NOT_AVAILABLE_TEXT,
     Breadth,
     MarketQuote,
-    VenueClock,
 )
 from portfolio_dashboard.treemap import _german, color_for, color_scale, format_percent
 from portfolio_dashboard.watchlist_quotes import PERIODS
@@ -47,7 +45,6 @@ INDEX_PARAM = "index"
 OPEN_INDEX_KEY = "start.open_index"
 PICK_INDEX_KEY = "start.pick_index"
 _INDEX_BY_SYMBOL = {item.symbol: item.name for item in market_overview.WORLD_INDICES}
-NOT_AVAILABLE_TEXT = "Marktdaten sind zurzeit nicht verfügbar. Später erneut versuchen."
 _STATUS_COLORS = {"offen": UP, "Mittagspause": "#D9A441", "geschlossen": DARK["ink_muted"]}
 START_CSS = f"""<style>
 .start-clock {{background: {DARK["surface"]}; border: 1px solid {DARK["border"]};
@@ -65,7 +62,6 @@ START_CSS = f"""<style>
 </style>"""
 EVENTS_KEY = "start.events"
 EVENTS_NOT_AVAILABLE = "Termine sind zurzeit nicht verfügbar."
-_WEEKDAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 TILE_HELP = ("Pfeil und Kurve: Entwicklung über ein Jahr, vom Schlusskurs vor einem Jahr bis zum "
              "aktuellen Stand; Kurve aus Tagesschlusskursen von Yahoo Finance. Zeile darunter: "
              "Veränderung heute (zum vorherigen Handelstag bzw. Tagesbalken), über eine Woche, "
@@ -75,10 +71,6 @@ TILE_HELP = ("Pfeil und Kurve: Entwicklung über ein Jahr, vom Schlusskurs vor e
 def has_prices(row: IndexRow) -> bool:
     """:return: True if at least one period return is present for the row."""
     return any(row.percent(period) is not None for period in PERIODS)
-
-
-def _number(value: Decimal | None, places: int = 2) -> str:
-    return "NA" if value is None else _german(value, places)
 
 
 def build_market_figure(quotes: tuple[MarketQuote, ...], period: str) -> go.Figure:
@@ -125,32 +117,6 @@ def _period_curve(quote: MarketQuote, period: str) -> list[float] | None:
     return [float(close) for _, close in market_overview.period_curve(quote, period)] or None
 
 
-def venue_clocks(sessions: tuple[VenueSessions, ...], now: datetime) -> tuple[VenueClock, ...]:
-    """Derive ``VenueClock`` states directly from stored snapshot ``VenueSessions``."""
-    result = []
-    for venue in sessions:
-        local = now.astimezone(ZoneInfo(venue.timezone))
-        day = local.date()
-        if day not in venue.days:
-            status = "unbekannt"
-        else:
-            session = venue.days[day]
-            if session is None:
-                status = "geschlossen"
-            elif (
-                session.break_start is not None
-                and session.break_end is not None
-                and session.break_start <= local < session.break_end
-            ):
-                status = "Mittagspause"
-            elif session.opens <= local < session.closes:
-                status = "offen"
-            else:
-                status = "geschlossen"
-        result.append(VenueClock(venue.label, local, status))
-    return tuple(result)
-
-
 def _render_clock(now: datetime, *, sessions: tuple[VenueSessions, ...] | None = None) -> None:
     """Render the market clocks from stored snapshot sessions."""
     if sessions is None:
@@ -168,11 +134,6 @@ def _render_clock(now: datetime, *, sessions: tuple[VenueSessions, ...] | None =
         )
 
 
-def _event_value(event: EconomicEvent, value: Decimal) -> str:
-    unit = event.kind.unit
-    return f"{_number(value, 0 if unit.startswith('Tsd') else 2)} {unit}"
-
-
 def _event_html(event: EconomicEvent, now: datetime, *, released: bool = False) -> str:
     """One release as HTML: Berlin time, distance, name, group and value.
 
@@ -181,24 +142,10 @@ def _event_html(event: EconomicEvent, now: datetime, *, released: bool = False) 
     :param released: True shows the actual value, False the prior value.
     :return: Escaped HTML block.
     """
-    local = event.when.astimezone(BERLIN)
-    days = (local.date() - now.astimezone(BERLIN).date()).days
-    distance = {0: "heute", 1: "morgen", -1: "gestern"}.get(
-        days, f"in {days} Tagen" if days > 0 else f"vor {-days} Tagen")
-    meta = [event.kind.group]
-    if event.period:
-        meta.append(f"Zeitraum {event.period}")
-    if released and event.actual is not None:
-        meta.append(f"Ergebnis {_event_value(event, event.actual)}")
-    if event.last is not None:
-        meta.append(f"Vorwert {_event_value(event, event.last)}")
-    if event.tentative:
-        meta.append("Termin vorläufig")
+    when, meta = economic_calendar.event_texts(event, now, released=released)
     css = "start-event rate" if event.key in economic_calendar.RATE_KEYS else "start-event"
-    clock = f", {local:%H:%M}" if event.time_known else ""
-    return (f'<div class="{css}"><span class="when">{_WEEKDAYS[local.weekday()]} {local:%d.%m.}{clock}'
-            f" · {escape(distance)}</span><br><b>{escape(event.kind.name)}</b><br>"
-            f'<span class="meta">{escape(" · ".join(meta))}</span></div>')
+    return (f'<div class="{css}"><span class="when">{escape(when)}</span><br>'
+            f'<b>{escape(event.kind.name)}</b><br><span class="meta">{escape(meta)}</span></div>')
 
 
 def _render_events(now: datetime, *, events_loader: Callable | None = None) -> None:
@@ -223,11 +170,9 @@ def _render_events(now: datetime, *, events_loader: Callable | None = None) -> N
                 with st.expander("Zuletzt veröffentlicht"):
                     st.markdown("".join(_event_html(event, now, released=True) for event in released[name]),
                                 unsafe_allow_html=True)
-    notes = [f"Termine in Berliner Zeit · Zinsentscheide und US-Daten: Fed, EZB, BLS, BEA "
-             f"(Stand {economic_calendar.SOURCE_DATE}) · weitere Termine und Vorwerte: Yahoo Finance, "
-             "etwa vier Wochen im Voraus, ohne Prognosen."]
+    notes = [economic_calendar.SOURCE_NOTE]
     if not yahoo_ok:
-        notes.append("Yahoo-Termine und Vorwerte sind zurzeit nicht verfügbar; es fehlen Termine außerhalb der Liste.")
+        notes.append(economic_calendar.YAHOO_MISSING_NOTE)
     st.caption(" ".join(notes))
 
 
@@ -280,17 +225,14 @@ def _render_sparklines(world: tuple[MarketQuote, ...]) -> None:
     for column, name in zip(st.columns(len(market_overview.SPARKLINES)), market_overview.SPARKLINES,
                             strict=True):
         quote = quotes.get(name)
-        value = _number(quote.price) + " Pkt." if quote and quote.price is not None else "NA"
+        value = market_overview.price_label(quote) if quote and quote.price is not None else "NA"
         _render_trend_tile(column, name, value, quote, "area")
 
 
 def _render_assets(assets: tuple[MarketQuote, ...]) -> None:
-    places = {"EURUSD=X": 4, "BTC-EUR": 0}
     for column, quote in zip(st.columns(len(assets)), assets, strict=True):
-        unit = "" if quote.item.symbol == "EURUSD=X" else f" {quote.item.currency}"
-        value = _number(quote.price, places.get(quote.item.symbol, 2))
-        _render_trend_tile(column, quote.item.name, value + (unit if quote.price is not None else ""),
-                           quote, "line")
+        value = market_overview.price_label(quote) if quote.price is not None else "NA"
+        _render_trend_tile(column, quote.item.name, value, quote, "line")
 
 
 def _open_index() -> None:
@@ -382,10 +324,7 @@ def _render_index(
     if not bundle.available or not any(has_prices(row) for row in bundle.rows):
         st.info(NOT_AVAILABLE_TEXT)
         return
-    st.caption(f"Die bis zu {index_members.TOP_N} größten Mitglieder nach Marktkapitalisierung "
-               f"(Wikipedia und Yahoo, Stand {index_members.SOURCE_DATE}) · "
-               "Kurse und Marktkapitalisierung: Yahoo Finance · "
-               f"Stand: {bundle.fetched_at:%d.%m.%Y, %H:%M} UTC.")
+    st.caption(index_members.source_note(bundle.fetched_at))
     render_index_level(name, period, load=load)
     index_detail.render_bundle(bundle, period)
 
@@ -464,8 +403,8 @@ def render_markets(
     st.plotly_chart(build_market_figure(quotes, period), width="stretch", key=TREEMAP_KEY,
                     config={"displayModeBar": False}, on_select=_open_index, selection_mode="points")
     st.caption("Grün: Gewinn · Rot: Verlust · Grau: NA · gleiche Kachelgrößen, keine Gewichtung. "
-               + ("Branchen über Sektor-ETFs (Select Sector SPDR bzw. iShares STOXX Europe 600) als Näherung."
-                  if group != "Weltindizes" else "Indexstände in Punkten, ohne Währungsumrechnung. "
+               + (market_overview.SECTOR_NOTE
+                  if group != "Weltindizes" else f"{market_overview.INDEX_NOTE} "
                   f"Klick auf {', '.join(index_members.members())} zeigt die einzelnen Unternehmen."))
     st.selectbox("Index öffnen", tuple(index_members.members()), index=None, placeholder="Index wählen",
                  key=OPEN_INDEX_KEY, on_change=_pick_index, args=(OPEN_INDEX_KEY,))

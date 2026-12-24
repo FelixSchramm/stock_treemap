@@ -1,0 +1,209 @@
+/**
+ * Parts the Depot, Watchlist, Märkte and Innerer-Wert views share: Zeitraum, KPI tiles, filter fields, treemap area, line
+ * chart area and data status.
+ */
+import { render as renderLines } from "../kit/line.js";
+import { legend, render } from "../kit/treemap.js";
+import { api } from "./api.js";
+import { renderCell } from "./cell.js";
+import { el } from "./dom.js";
+
+// Streamlit's "Sortierung" descends; a click on its column headers also ascends.
+export const ORDERS = ["Absteigend", "Aufsteigend"];
+const LINE_HEIGHT = 240;
+
+/** Build a small secondary text. */
+export function note(text) {
+  return el("p", { class: "note" }, text);
+}
+
+/** Build one KPI tile. */
+export function kpiTile(kpi) {
+  return el(
+    "div",
+    { class: "kpi" },
+    el("p", { class: "kpi-label" }, kpi.label),
+    renderCell(kpi),
+    kpi.note && el("p", { class: "kpi-note", title: kpi.help }, kpi.note),
+  );
+}
+
+/**
+ * Build a view with the Zeitraum control over the view model of one endpoint.
+ *
+ * @param {{name: string, path: string, choice: {period: string}, content: function(object): Node[]}} view
+ *   Name for the loading text, API path, remembered choices and the builder of an available view model.
+ * @returns {Element} View that fills itself once the server has answered.
+ */
+export function periodView({ name, path, choice, content: build }) {
+  // Built once per view, so a keyboard user keeps the focus on the chosen Zeitraum.
+  const periods = el("div", { class: "segments", role: "group", "aria-label": "Zeitraum" });
+  const content = el("div", { class: "depot" }, note(`${name} wird geladen …`));
+  let latest = 0;
+
+  /** Mark the chosen Zeitraum. */
+  function markPeriod() {
+    for (const button of periods.children) {
+      button.setAttribute("aria-pressed", button.getAttribute("value") === choice.period);
+    }
+  }
+
+  /** Load the chosen Zeitraum; until then the previous one stays visible, but dimmed. */
+  async function load() {
+    latest += 1;
+    const request = latest;
+    content.setAttribute("aria-busy", true);
+    let data;
+    try {
+      data = await api(`${path}?period=${choice.period}`);
+    } catch (error) {
+      data = { available: false, message: error.message };
+    }
+    // A slow answer must not replace the Zeitraum chosen after it.
+    if (request !== latest) return;
+    if (data.available && !periods.children.length) {
+      periods.append(...data.periods.map(({ key, label }) => {
+        const onclick = () => {
+          choice.period = key;
+          markPeriod();
+          load();
+        };
+        return el("button", { type: "button", value: key, onclick }, label);
+      }));
+      markPeriod();
+    }
+    content.replaceChildren(...(data.available ? build(data) : [note(data.message)]));
+    content.removeAttribute("aria-busy");
+  }
+
+  load();
+  return el("div", null, periods, content);
+}
+
+/**
+ * Build one select; a remembered option the data no longer has falls back to the first one.
+ *
+ * @param {{label: string, options: string[]}} filter Label and options.
+ * @param {object} choice Remembered choices.
+ * @param {string} key Entry of `choice` this select sets.
+ * @param {function(): void} update Redraws what depends on it.
+ * @returns {Element} Labelled select.
+ */
+export function filterSelect(filter, choice, key, update) {
+  if (!filter.options.includes(choice[key])) [choice[key]] = filter.options;
+  const onchange = (event) => {
+    choice[key] = event.target.value;
+    update();
+  };
+  return el(
+    "label",
+    null,
+    filter.label,
+    el("select", { onchange },
+      // Without a value the browser reports the text with its inner spaces collapsed.
+      filter.options.map((option) => (
+        el("option", { value: option, selected: option === choice[key] }, option)
+      ))),
+  );
+}
+
+/**
+ * Build the search field over `choice.search`.
+ *
+ * @param {{search: string}} choice Remembered choices.
+ * @param {string} placeholder What the search looks into.
+ * @param {function(): void} update Redraws what depends on it.
+ * @returns {Element} Labelled search field.
+ */
+export function searchField(choice, placeholder, update) {
+  const oninput = (event) => {
+    choice.search = event.target.value;
+    update();
+  };
+  return el(
+    "label",
+    { class: "search" },
+    "Suche",
+    el("input", { type: "search", value: choice.search, placeholder, oninput }),
+  );
+}
+
+/**
+ * Treemap with its legend and scale note, redrawn when its size changes.
+ *
+ * @param {string} label Accessible name of the map.
+ * @param {string} area What the area of a tile stands for.
+ * @returns {{show: function(object[]): Node[], draw: function(): void}} `show` takes at least one tile of
+ *   `render` with the `scale` `{low, high}` it needs on its own and returns the nodes; `draw` draws the
+ *   map once the nodes are on the page.
+ */
+export function treemapArea(label, area) {
+  const map = el("div", { class: "treemap" });
+  let tiles = [];
+  let scale;
+
+  /** Draw the map at the size its container has now; a hidden one has none. */
+  function draw() {
+    if (!tiles.length || !map.clientWidth) return;
+    map.replaceChildren(render(tiles, map.clientWidth, map.clientHeight, scale.high.value, label));
+  }
+
+  /** Take over the tiles; the widest own scale is the scale of all of them. */
+  function show(shown) {
+    tiles = shown;
+    scale = tiles.map((tile) => tile.scale)
+      .reduce((widest, own) => (own.high.value > widest.high.value ? own : widest));
+    const capped = tiles.some(({ percent }) => Math.abs(percent.value) > scale.high.value);
+    return [
+      map,
+      legend(scale),
+      note(
+        `${area}. Farbskala symmetrisch um 0 %` +
+        `${capped ? "; größere Werte sind nur farblich begrenzt, Zahlen bleiben unverändert" : ""}.`,
+      ),
+    ];
+  }
+
+  // Draws once the view has a size, and again when the phone turns or the window changes.
+  new ResizeObserver(draw).observe(map);
+  return { show, draw };
+}
+
+/**
+ * Chart drawn at the width of its container, redrawn when that width changes.
+ *
+ * @param {object} chart `chart` of `render` in `kit/line.js`, or of `draw`.
+ * @param {number} height SVG height in pixels.
+ * @param {function(object, number, number): Element[]} draw Another `render` of the kit.
+ * @returns {Element} Container that draws itself once it is on the page.
+ */
+export function lineArea(chart, height = LINE_HEIGHT, draw = renderLines) {
+  const node = el("div", { class: "line-chart" });
+  let width;
+  new ResizeObserver(() => {
+    // Only a new width redraws: a readout that wraps changes the height and must keep its selection.
+    if (!node.clientWidth || node.clientWidth === width) return;
+    width = node.clientWidth;
+    node.replaceChildren(...draw(chart, width, height));
+  }).observe(node);
+  return node;
+}
+
+/**
+ * Build a collapsed list of notes, such as the data status.
+ *
+ * @param {{label: string, notes: string[], empty_note: string, caption: (string|undefined)}} status
+ *   For example `data_status` of the view model; `caption` explains the list.
+ * @returns {Element} Collapsed section.
+ */
+export function dataStatus({ label, notes, empty_note: emptyNote, caption }) {
+  return el(
+    "details",
+    { class: "data-status" },
+    el("summary", null, `${label} (${notes.length})`),
+    caption && note(caption),
+    notes.length
+      ? el("ul", { class: "facts" }, notes.map((entry) => el("li", null, entry)))
+      : note(emptyNote),
+  );
+}

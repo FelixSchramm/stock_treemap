@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+WEB=0
+for arg in "$@"; do
+    case "$arg" in
+        --web) WEB=1 ;;
+        *)
+            echo "Unknown argument: $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
 ENV_FILE="${HOME}/.config/depot-backend.env"
 UNIT_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/deploy/systemd"
 UNIT_DST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -23,8 +34,15 @@ fi
 
 mkdir -p "$UNIT_DST"
 for unit in "$UNIT_SRC"/*.service "$UNIT_SRC"/*.timer; do
+    # backend_update.sh restarts, and thereby starts, an installed web unit: only on request.
+    if [ "$(basename "$unit")" = "depot-web.service" ] && [ "$WEB" -eq 0 ]; then
+        continue
+    fi
     install -m 0644 "$unit" "$UNIT_DST/$(basename "$unit")"
 done
 
 systemctl --user daemon-reload
 systemctl --user enable --now depot-daily.timer depot-live.timer depot-poll.timer
+if [ "$WEB" -eq 1 ]; then
+    systemctl --user enable --now depot-web.service
+fi

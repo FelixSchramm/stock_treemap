@@ -1,0 +1,634 @@
+"""FastAPI server of the Depot web app, reading only the published snapshot.
+
+Data comes solely through ``snapshot_source`` (manifest, content-hashed objects,
+``backend.codec``-decoded bundles); the server never opens the master database,
+calls Yahoo or reads the Sheet. The only things it writes are refresh requests and DCF
+assumptions in ``DEPOT_INPUTS_DIR``, for clients of the Tailnet. Static files from ``web/static/`` are served with
+ETag revalidation, ``Cache-Control: no-cache`` and gzip; ``/static/tokens.css``
+and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules.
+See ADR 0015.
+"""
+
+import hashlib
+import json
+import os
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
+from importlib.metadata import version as package_version
+from ipaddress import ip_address, ip_network
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import Body, FastAPI, HTTPException, Request
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from portfolio_dashboard import handbook, index_members
+from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
+from portfolio_dashboard.exploration.selection import stored_companies
+from portfolio_dashboard.refresh import _format_timestamp
+from portfolio_dashboard.request_client import (
+    CONFLICT_TEXT,
+    DEMO_DISABLED_NOTE,
+    DEMO_SAVE_DISABLED_NOTE,
+    PARTIAL_SAVE_ERROR_TEXT,
+    VALID_KINDS,
+    LocalRequestClient,
+    PendingRequest,
+    RequestError,
+    interpret_status,
+)
+from portfolio_dashboard.snapshot_source import (
+    SnapshotCoordinator,
+    SnapshotError,
+    SnapshotSource,
+)
+from portfolio_dashboard.valuation_detail import NOT_SAVED_TEXT
+from portfolio_dashboard.valuation_overview import (
+    MISSING_DETAIL_MESSAGE,
+    MISSING_OVERVIEW_MESSAGE,
+    SCOPE_ALL,
+    SCOPE_OPTIONS,
+    SHOW_ALL,
+    SHOW_OPTIONS,
+    SORT_ASC,
+    SORT_BY_NAME,
+    SORT_DESC,
+    SORT_FIELDS,
+    SORT_ORDER_OPTIONS,
+    OverviewRow,
+)
+from portfolio_dashboard.valuation_snapshot import ValuationDetail
+from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
+from portfolio_dashboard.web.views.analysis import (
+    AREAS,
+    CURRENCIES,
+    MAX_COMPARISONS,
+    analysis_view,
+    companies_view,
+    navigation_view,
+    needs_comparisons,
+    sub_area_themes,
+)
+from portfolio_dashboard.web.views.depot import (
+    DEFAULT_PERIOD,
+    PERIODS,
+    SINCE_PURCHASE_PERIOD,
+    depot_view,
+    unavailable,
+)
+from portfolio_dashboard.web.views.handbook import (
+    IMAGE_PATH,
+    handbook_images,
+    handbook_view,
+)
+from portfolio_dashboard.web.views.markets import index_view, markets_view
+from portfolio_dashboard.web.views.start import start_view
+from portfolio_dashboard.web.views.valuation import valuation_view
+from portfolio_dashboard.web.views.valuation_detail import detail_view
+from portfolio_dashboard.web.views.valuation_editor import (
+    Draft,
+    DraftConflict,
+    document_to_save,
+    editor_view,
+    preview_view,
+)
+from portfolio_dashboard.web.views.watchlist import PERIODS as COURSE_PERIODS
+from portfolio_dashboard.web.views.watchlist import watchlist_view
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+UNKNOWN_PERIOD_MESSAGE = f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(PERIODS)}."
+# Watchlist and Märkte have no purchase data, so they know the course periods only.
+UNKNOWN_COURSE_PERIOD_MESSAGE = (
+    f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(COURSE_PERIODS)}."
+)
+UNKNOWN_INDEX_MESSAGE = "Für diesen Index sind keine Mitglieder hinterlegt."
+UNKNOWN_IMAGE_MESSAGE = "Dieses Bild gehört nicht zum Handbuch."
+UNKNOWN_AREA_MESSAGE = "Unbekannter Bereich. Die Bereiche nennt /api/analysis/navigation."
+ANALYSIS_MONTHS = tuple(map(str, COMPARISON_WINDOWS))
+ANALYSIS_RETURN_BASES = {"true": True, "false": False}
+UNKNOWN_CONTROLS_MESSAGE = (
+    f"Unbekannte Auswahl. Erlaubt sind die Währungen {', '.join(CURRENCIES)} "
+    f"und die Zeiträume {', '.join(ANALYSIS_MONTHS)} Monate. "
+    "Für die Renditebasis gilt total=true für Gesamtrendite und total=false für Kursrendite."
+)
+TOO_MANY_COMPARISONS_MESSAGE = "Es sind höchstens drei Vergleichsfirmen möglich."
+UNKNOWN_FILTER_MESSAGE = "Unbekannter Filter oder unbekannte Sortierung. Die Werte nennt /api/valuation."
+UNKNOWN_STOCK_MESSAGE = "Für diese Kennung gibt es keine Bewertungsdetails. Die Aktien nennt /api/valuation."
+WRITERS = (ip_network("100.64.0.0/10"), ip_network("127.0.0.1/32"))  # Tailnet and the Pi itself
+PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip")
+FORBIDDEN_MESSAGE = "Aufträge sind nur direkt aus dem Tailnet möglich."
+NO_INPUTS_MESSAGE = "Aktualisieren ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt."
+NO_SAVE_INPUTS_MESSAGE = "Speichern ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt."
+
+
+def _may_write(request: Request) -> bool:
+    """Tell whether a request comes straight from the Tailnet or the Pi itself.
+
+    :param request: Incoming request with the peer address of its connection.
+    :return: False for other or unknown addresses and for anything that passed a proxy,
+        whose own address would hide the real client.
+    """
+    if request.client is None or any(name in request.headers for name in PROXY_HEADERS):
+        return False
+    try:
+        address = ip_address(request.client.host)
+    except ValueError:
+        return False
+    return any(address in network for network in WRITERS)
+
+
+class _WriteGuard:
+    """ASGI middleware refusing every ``POST`` that ``_may_write`` does not allow."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the application."""
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Answer 403 before the body is read, or pass the request on."""
+        app = self._app
+        if scope["type"] == "http" and scope["method"] == "POST" and not _may_write(Request(scope)):
+            app = JSONResponse({"detail": FORBIDDEN_MESSAGE}, status_code=403)
+        await app(scope, receive, send)
+
+
+class _RevalidatedStaticFiles(StaticFiles):
+    """Static files a browser must revalidate by ETag before every reuse."""
+
+    def file_response(
+        self,
+        full_path: str | os.PathLike[str],
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        """Return the file or ``304 Not Modified``, both marked ``Cache-Control: no-cache``.
+
+        Files keep their names across deploys (no build step, no hashed names), so
+        the browser must ask every time; the ETag keeps that a body-less ``304``.
+
+        :param full_path: Resolved file path inside the static directory.
+        :param stat_result: ``os.stat`` result of that file.
+        :param scope: ASGI request scope with the conditional request headers.
+        :param status_code: HTTP status of a full response.
+        :return: File response or ``304`` response.
+        """
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+def _revalidated(request: Request, body: str, media_type: str) -> Response:
+    """Answer with a generated document that revalidates like the static files.
+
+    :param request: Incoming request with the conditional headers.
+    :param body: Document text.
+    :param media_type: Content type of the document.
+    :return: Full response, or ``304`` when the browser's ``ETag`` still matches.
+    """
+    etag = f'"{hashlib.sha256(body.encode()).hexdigest()[:32]}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if etag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type=media_type, headers=headers)
+
+
+def _utc_now() -> datetime:
+    """Return the current aware UTC time."""
+    return datetime.now(UTC)
+
+
+def _iso(moment: datetime | None) -> str | None:
+    """Format an aware timestamp as ISO 8601 in UTC, keeping ``None``."""
+    return None if moment is None else moment.astimezone(UTC).isoformat()
+
+
+def snapshot_status(coordinator: SnapshotCoordinator, now: datetime) -> dict[str, object]:
+    """Describe data age and quality of the served snapshot for ``/api/status``.
+
+    ``stale`` follows the Streamlit banner (#203): it is true whenever the app must
+    not show the data without a warning (older than one trading day, last run
+    failed, unsupported ``snapshot_schema`` or no usable snapshot), and ``reason``
+    then names the cause in German. ``age_minutes`` refers to the newest data
+    stand, i.e. the live file when it is newer than the daily manifest.
+
+    :param coordinator: Coordinator of the served snapshot; this call pins the
+        version it reports until the next ``status`` call.
+    :param now: Reference time for the data age.
+    :return: JSON-ready status mapping.
+    """
+    # Pinned, so banner, schema and last run all describe one snapshot version.
+    banner = coordinator.status(pin=True)
+    if not banner.available:
+        return {
+            "generated_at": None,
+            "live_at": None,
+            "age_minutes": None,
+            "snapshot_schema": None,
+            "last_run": None,
+            "stale": True,
+            "reason": banner.reason,
+            "message": banner.message,
+        }
+    last_run = coordinator.last_run
+    age_seconds = (now - banner.effective_at).total_seconds()
+    return {
+        "generated_at": _iso(banner.daily_at),
+        "live_at": _iso(banner.live_at),
+        "age_minutes": max(0, int(age_seconds // 60)),
+        "snapshot_schema": coordinator.snapshot_schema,
+        "last_run": None if last_run is None else {
+            "kind": last_run.kind,
+            "status": last_run.status,
+            "started_at": _iso(last_run.started_at),
+            "finished_at": _iso(last_run.finished_at),
+        },
+        "stale": banner.stale or banner.failed_run is not None,
+        "reason": banner.reason,
+        "message": banner.message,
+    }
+
+
+def static_modified_at(directory: Path) -> datetime:
+    """Return the newest modification time of ``directory`` and everything below it.
+
+    Directory times count too, so deleting a file also registers as a change.
+
+    :param directory: Static file directory.
+    :return: Aware UTC timestamp of the newest change.
+    """
+    newest = max(path.stat().st_mtime for path in (directory, *directory.rglob("*")))
+    return datetime.fromtimestamp(newest, UTC)
+
+
+def create_app(
+    source: SnapshotSource,
+    *,
+    requests: LocalRequestClient | None = None,
+    clock: Callable[[], datetime] = _utc_now,
+) -> FastAPI:
+    """Build the web app serving status, view models, design tokens and static files.
+
+    Only the bundled demo source (``SnapshotSource.from_demo()``) is treated as
+    synthetic data without staleness warnings; a flag could hide warnings on real data.
+
+    :param source: Snapshot source the server reads from.
+    :param requests: Writer of refresh requests; ``None`` and the demo source disable them.
+    :param clock: Reference clock for data age and staleness.
+    :return: Configured FastAPI application.
+    """
+    coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
+    # The coordinator holds mutable cached and pinned state, and FastAPI runs
+    # sync routes in a thread pool.
+    coordinator_lock = threading.Lock()
+    code_version = package_version("portfolio-dashboard")
+    static_files = _RevalidatedStaticFiles(directory=STATIC_DIR)
+    stylesheet = tokens_css(CI)
+    manifest = json.dumps(web_manifest(CI), ensure_ascii=False)
+
+    # No interactive API docs: they load external scripts and widen the surface.
+    app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(GZipMiddleware)
+    app.add_middleware(_WriteGuard)
+
+    # The reason why no request can be filed, or None.
+    requests_blocked = (
+        DEMO_DISABLED_NOTE if source.name == "demo" else NO_INPUTS_MESSAGE if requests is None else None
+    )
+    save_blocked = (
+        DEMO_SAVE_DISABLED_NOTE if source.name == "demo"
+        else NO_SAVE_INPUTS_MESSAGE if requests is None else None
+    )
+
+    def request_view(request_id: str) -> dict[str, object]:
+        """Describe one request for the browser, which counts the 30 minutes until it gives up itself."""
+        now = clock()
+        view = interpret_status(PendingRequest(request_id, "", None, now), requests.read_status(request_id), now)
+        return {
+            "id": request_id,
+            "status": view.state,
+            "label": view.label,
+            "final": view.is_final,
+            "reload": view.should_reload,
+        }
+
+    @app.get("/api/status")
+    def status() -> dict[str, object]:
+        """Return data age, schema, last run and staleness of the served snapshot."""
+        with coordinator_lock:
+            return snapshot_status(coordinator, clock())
+
+    @app.get("/api/version")
+    def version() -> dict[str, str]:
+        """Return the code version and the newest static file time, so open apps notice a deploy."""
+        return {
+            "code_version": code_version,
+            "static_modified_at": static_modified_at(STATIC_DIR).isoformat(),
+        }
+
+    @app.get("/api/handbook")
+    def handbook_sections() -> dict[str, object]:
+        """Return title, introduction and sections of ``handbook.md``; it needs no snapshot."""
+        return handbook_view(handbook.load())
+
+    @app.get(IMAGE_PATH + "{name}")
+    def handbook_image(name: str) -> FileResponse:
+        """Return one picture the handbook shows; no other file."""
+        path = handbook_images(handbook.load()).get(name)
+        if path is None:
+            raise HTTPException(status_code=404, detail=UNKNOWN_IMAGE_MESSAGE)
+        return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/start")
+    def start() -> dict[str, object]:
+        """Return the Start view model with all periods; "heute" includes a newer live file (#203)."""
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            bundle = coordinator.markets_bundle()
+        return start_view(bundle, clock())
+
+    @app.get("/api/depot")
+    def depot(period: str = DEFAULT_PERIOD) -> dict[str, object]:
+        """Return the Depot view model; "heute" includes a newer live file (#203)."""
+        if period not in PERIODS:
+            raise HTTPException(status_code=422, detail=UNKNOWN_PERIOD_MESSAGE)
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            bundle = coordinator.load(daily=period == SINCE_PURCHASE_PERIOD)
+        return depot_view(bundle, period)
+
+    @app.get("/api/watchlist")
+    def watchlist(period: str = DEFAULT_PERIOD) -> dict[str, object]:
+        """Return the Watchlist view model; every period includes a newer live file (#203)."""
+        if period not in COURSE_PERIODS:
+            raise HTTPException(status_code=422, detail=UNKNOWN_COURSE_PERIOD_MESSAGE)
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            bundle = coordinator.watchlist_bundle()
+        return watchlist_view(bundle, period)
+
+    @app.get("/api/markets")
+    def markets(period: str = DEFAULT_PERIOD) -> dict[str, object]:
+        """Return the Märkte view model; "heute" includes a newer live file (#203)."""
+        if period not in COURSE_PERIODS:
+            raise HTTPException(status_code=422, detail=UNKNOWN_COURSE_PERIOD_MESSAGE)
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            bundle = coordinator.markets_bundle()
+        return markets_view(bundle, period, clock())
+
+    @app.get("/api/markets/index/{name}")
+    def market_index(name: str, period: str = DEFAULT_PERIOD) -> dict[str, object]:
+        """Return the detail of one index; the level of "heute" includes a newer live file (#203)."""
+        if name not in index_members.members():
+            raise HTTPException(status_code=404, detail=UNKNOWN_INDEX_MESSAGE)
+        if period not in COURSE_PERIODS:
+            raise HTTPException(status_code=422, detail=UNKNOWN_COURSE_PERIOD_MESSAGE)
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            bundle = coordinator.markets_bundle()
+        return index_view(bundle, name, period)
+
+    @app.get("/api/valuation")
+    def valuation(
+        scope: str = SCOPE_ALL,
+        q: str = "",
+        show: str = SHOW_ALL,
+        sort: str = SORT_BY_NAME,
+        order: str = SORT_ASC,
+    ) -> dict[str, object]:
+        """Return the stored valuation overview, filtered and sorted like the Streamlit view."""
+        if (
+            scope not in SCOPE_OPTIONS or show not in SHOW_OPTIONS
+            or sort not in SORT_FIELDS or order not in SORT_ORDER_OPTIONS
+        ):
+            raise HTTPException(status_code=422, detail=UNKNOWN_FILTER_MESSAGE)
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            try:
+                overview = coordinator.valuation_overview()
+            except SnapshotError as exc:
+                return unavailable(str(exc))
+            valuation_at = coordinator.valuation_at
+        if overview is None:
+            return unavailable(MISSING_OVERVIEW_MESSAGE)
+        return valuation_view(
+            overview, valuation_at=valuation_at, demo=source.name == "demo",
+            scope=scope, query=q, show=show, sort_by=sort, descending=order == SORT_DESC,
+        )
+
+    def stored_stock(identity: str) -> tuple[OverviewRow, ValuationDetail] | str:
+        """Return overview row and detail of one stock, or why the snapshot has none; unknown is 404."""
+        with coordinator_lock:
+            # Pinned, so row and detail describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return banner.message
+            try:
+                overview = coordinator.valuation_overview()
+                if overview is None:
+                    return MISSING_OVERVIEW_MESSAGE
+                row = next((row for row in overview.rows if row.detail_key == identity), None)
+                if row is None:
+                    raise HTTPException(status_code=404, detail=UNKNOWN_STOCK_MESSAGE)
+                detail = coordinator.valuation_detail(identity)
+            except SnapshotError as exc:
+                return str(exc)
+        return MISSING_DETAIL_MESSAGE if detail is None else (row, detail)
+
+    # ``:path``, because a verified instrument id may contain a slash.
+    @app.get("/api/valuation/{identity:path}")
+    def valuation_detail(identity: str) -> dict[str, object]:
+        """Return the stored DCF detail of one stock of the overview, with its assumptions editor."""
+        stock = stored_stock(identity)
+        if isinstance(stock, str):
+            return unavailable(stock)
+        row, detail = stock
+        return {
+            **detail_view(row, detail, demo=source.name == "demo"),
+            "editor": editor_view(detail, now=clock(), save_blocked=save_blocked),
+        }
+
+    @app.post("/api/dcf/preview")
+    def dcf_preview(
+        identity: Annotated[str, Body()], draft: Annotated[Draft, Body()],
+    ) -> dict[str, object]:
+        """Calculate an unsaved draft of one scenario; nothing is written."""
+        stock = stored_stock(identity)
+        if isinstance(stock, str):
+            return unavailable(stock)
+        try:
+            return {"available": True, **preview_view(stock[1], draft, clock())}
+        except DraftConflict:
+            raise HTTPException(status_code=409, detail=CONFLICT_TEXT) from None
+
+    @app.post("/api/assumptions/{identity:path}", response_model=None)
+    def save_assumptions(identity: str, draft: Annotated[Draft, Body()]) -> dict[str, object] | Response:
+        """Write the assumptions for ``poll`` (#211) and file their ``valuation`` request."""
+        if save_blocked is not None:
+            raise HTTPException(status_code=503, detail=save_blocked)
+        stock = stored_stock(identity)
+        if isinstance(stock, str):
+            raise HTTPException(status_code=503, detail=stock)
+        try:
+            document, errors = document_to_save(stock[1], draft, clock())
+            if document is None:
+                return JSONResponse({"detail": NOT_SAVED_TEXT, "errors": errors}, status_code=422)
+            return request_view(requests.submit_assumptions(document, base_revision=draft.base_revision).id)
+        except DraftConflict:
+            raise HTTPException(status_code=409, detail=CONFLICT_TEXT) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"Nicht gespeichert: {exc}") from None
+        except RequestError as exc:
+            message = str(exc)
+            if message != PARTIAL_SAVE_ERROR_TEXT:
+                message = f"Nicht gespeichert: {message}"
+            raise HTTPException(status_code=503, detail=message) from None
+
+    @app.get("/api/companies")
+    def companies() -> dict[str, object]:
+        """Return the companies of the analysis tabs with their picker group."""
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            registry = coordinator.companies
+        return companies_view(stored_companies(registry).values())
+
+    # Registered before the company route, which would otherwise take it for a key.
+    @app.get("/api/analysis/navigation")
+    def analysis_navigation() -> dict[str, object]:
+        """Return tabs, sub-areas and theme numbers, which do not depend on the snapshot."""
+        return navigation_view()
+
+    @app.get("/api/analysis/{key}")
+    def analysis(
+        key: str,
+        tab: str = next(iter(AREAS)),
+        sub: str | None = None,
+        currency: str = CURRENCIES[0],
+        total: str = "true",
+        months: str = "12",
+        compare: str = "",
+    ) -> dict[str, object]:
+        """Return one sub-area of a company; without ``sub`` it is the first one of the tab."""
+        if tab not in AREAS or (sub is not None and sub not in AREAS[tab]):
+            raise HTTPException(status_code=422, detail=UNKNOWN_AREA_MESSAGE)
+        if currency not in CURRENCIES or months not in ANALYSIS_MONTHS or total not in ANALYSIS_RETURN_BASES:
+            raise HTTPException(status_code=422, detail=UNKNOWN_CONTROLS_MESSAGE)
+        compared = [peer for peer in compare.split(",") if peer]
+        if len(compared) > MAX_COMPARISONS:
+            raise HTTPException(status_code=422, detail=TOO_MANY_COMPARISONS_MESSAGE)
+        sub = sub or next(iter(AREAS[tab]))
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            registry = {
+                company.row_key: company
+                for company in stored_companies(coordinator.companies).values()
+            }
+            try:
+                results = coordinator.analysis_results(key) if key in registry else {}
+                if not results:
+                    last_run = _format_timestamp(coordinator.last_run_at)
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Analysedaten noch nicht berechnet · Letzter Lauf: {last_run}",
+                    )
+                figures, signals = coordinator.analysis_header(key)
+            except SnapshotError as exc:
+                return unavailable(str(exc))
+            peers = []
+            if needs_comparisons(sub_area_themes(tab, sub)):
+                # A link may still compare with the company it now shows.
+                for peer in dict.fromkeys(name for name in compared if name != key):
+                    try:
+                        stored = coordinator.analysis_results(peer)
+                    except SnapshotError:
+                        stored = {}
+                    known = registry.get(peer)
+                    # An unknown key stays visible as the reason of the comparison themes.
+                    symbol, name = (known.symbol, known.name) if known else (peer, peer)
+                    peers.append((symbol, name, stored))
+        return analysis_view(
+            registry[key], results, figures, signals, peers, tab, sub,
+            currency=currency, total=ANALYSIS_RETURN_BASES[total], months=int(months), demo=source.name == "demo",
+        )
+
+    @app.get("/api/requests")
+    def requests_available() -> dict[str, object]:
+        """Tell whether requests can be filed, else why not."""
+        return {"available": requests_blocked is None, "message": requests_blocked}
+
+    @app.post("/api/requests")
+    def create_request(
+        kind: Annotated[Literal[*VALID_KINDS], Body()], key: Annotated[str | None, Body()] = None,
+    ) -> dict[str, object]:
+        """File a refresh request for ``poll`` (#201), or return the pending one of that kind and key."""
+        if requests_blocked is not None:
+            raise HTTPException(status_code=503, detail=requests_blocked)
+        try:
+            return request_view(requests.submit_refresh(kind, key).id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except RequestError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
+
+    @app.get("/api/requests/{request_id}")
+    def request_status(request_id: str) -> dict[str, object]:
+        """Return the state of one request; it waits until ``poll`` has reported something."""
+        if requests_blocked is not None:
+            raise HTTPException(status_code=503, detail=requests_blocked)
+        try:
+            view = request_view(request_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if view["reload"] or view["status"] == "conflict":
+            # The browser reloads its view now or offers to, but the manifest stays cached for a minute.
+            with coordinator_lock:
+                coordinator.status(refresh=True, pin=True)
+        return view
+
+    # Registered before the mount, which would otherwise look for a file of that name.
+    @app.get("/static/tokens.css")
+    async def tokens(request: Request) -> Response:
+        """Serve the CSS variables generated from ``ci.json``."""
+        return _revalidated(request, stylesheet, "text/css")
+
+    @app.get("/manifest.webmanifest")
+    async def web_app_manifest(request: Request) -> Response:
+        """Serve the manifest at the root, so its scope covers the whole app."""
+        return _revalidated(request, manifest, "application/manifest+json")
+
+    @app.get("/")
+    async def index(request: Request) -> Response:
+        """Serve ``index.html`` with the same revalidation and compression as ``/static``."""
+        return await static_files.get_response("index.html", request.scope)
+
+    app.mount("/static", static_files, name="static")
+    return app

@@ -2,26 +2,27 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/pi-backend
-issues: [192, 193, 195, 216, 217, 218, 209, 194, 196, 197, 198, 199, 210, 200, 201, 211, 202, 212, 203, 204, 205, 206, 213, 214, 207]
+integration_branch: agents/web-app
+issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
 
 # HANDOVER
 
 ## Done
 
-- PR #295 wurde als `9d01e3c` in `agents/pi-backend` gemergt (Review-Fixes in `ad83e6a`). Issue #213 ist geschlossen.
-- PR #296 wurde als `e606d4c` in `agents/pi-backend` gemergt (Review ohne blockierende Befunde; `ruff`, AC3-Grep und 3.248 Tests bestanden). Issue #214 ist geschlossen.
-- PR #297 wurde als `814c7a5` in `agents/pi-backend` gemergt (Review-Fixes in `764e09b`; `ruff`, `tests/test_handbook.py` 22 passed, AC2-Grep, AC3-Links und 3.248 Tests bestanden; Folge-Issue #298 für vorbestehende veraltete Doku-Stellen). Issue #207 ist geschlossen.
+- #242 closed. PR #333 merged into `agents/web-app` as `a353f7a` with the screenshot script and the parity checklist in [docs/WEB_APP.md](docs/WEB_APP.md).
 
 ## In progress
 
-- Keine offenen Arbeiten; alle Issues in der Liste auf `agents/pi-backend` sind abgeschlossen.
-
-## Open questions
-
-- Soll die anonyme Startseite vor dem Login (ohne Secrets/R2-Zugriff) dauerhaft nur Login + „Marktdaten sind zurzeit nicht verfügbar“ zeigen, oder später öffentliche Marktdaten aus R2 lesen? Aktuelle konservative Annahme gemäß ADR 0014: kein Yahoo-Abruf und kein R2-Zugriff vor Login.
+- None.
 
 ## Next step
 
-- Keine weiteren Relay-Issues offen. Vor der Umstellung/Übernahme in `main` die offenen Fragen und den Besitzer-Abnahmelauf gemäß `docs/PI_BACKEND.md` klären; Folge-Issue #298 separat bearbeiten.
+- The owner still needs to compare Streamlit and the web app side by side with real data and check the iPhone, including home-screen use.
+
+## Open questions
+
+- The Pi memory cap depends on the owner enabling the memory cgroup. See [docs/WEB_APP.md](docs/WEB_APP.md#speichergrenze).
+- #301 tracks the CI trigger for this branch. #332 tracks the missed web-service restart after a failed publish.
+- The snapshot has no retrieval date for analyst and option data; after a failed fetch the „Datenstand“ can be newer than these values (also in Streamlit).
+- The parity checklist tracks formulas (#329), analysis key figures (#330), Depot SMA200 breadth (#334), analysis controls and help (#335), and refresh notes (#336).

@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-Stand: 18. Dezember 2026. **Angenommen** bedeutet für die Planung festgelegt, nicht bereits implementiert. Die Herkunft unterscheidet bestätigte Nutzerwünsche von technischen Entscheidungen. Offene Konfiguration ist ausdrücklich benannt.
+Stand: 23. Dezember 2026. **Angenommen** bedeutet für die Planung festgelegt, nicht bereits implementiert. Die Herkunft unterscheidet bestätigte Nutzerwünsche von technischen Entscheidungen. Offene Konfiguration ist ausdrücklich benannt.
 
 | ADR | Thema | Status | Herkunft |
 | --- | --- | --- | --- |
@@ -18,6 +18,7 @@ Stand: 18. Dezember 2026. **Angenommen** bedeutet für die Planung festgelegt, n
 | [0012](0012-sheet-datenmodell.md) | Sheet als Tabellenmodell mit ISIN-Schlüssel, Transaktionsjournal und geprüfter Zuordnung im Blatt; ersetzt Teile von 0005, 0007, 0011 | Angenommen; umgesetzt 08.11.2026 | Besitzerentscheidungen 08.11.2026 (Variante A, EUR-Listing gewinnt); Tabellenschnitt und Prüfregeln technisch |
 | [0013](0013-analyse-tabs.md) | Analysen nach Technik, Fundamental und Sentiment; Meldungen und Innerer Wert unter Fundamental; Märkte ersetzt Indizes | Angenommen und vollständig umgesetzt | Besitzerentscheidungen 18.12.2026; Themenzuordnung und Rechenregeln technisch |
 | [0014](0014-pi-backend-und-r2.md) | Pi-Backend rechnet vorab, Cloudflare R2 als einzige Datenquelle der App; ersetzt Teile von 0004, 0005, 0009 | Umgesetzt (Epic #191) | Besitzerentscheidungen 18.12.2026; Formate und Prüfregeln technisch |
+| [0015](0015-web-app.md) | Web-App auf dem Pi mit FastAPI, liest nur den Snapshot; ergänzt 0003 und 0014 | Angenommen; Umsetzung Epic #208 | Besitzerentscheidungen 18.12.2026; Endpunkte und Caching technisch |
 
 ## Verbindliche Nutzerentscheidungen
 

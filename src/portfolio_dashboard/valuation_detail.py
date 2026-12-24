@@ -405,6 +405,71 @@ LIMITATION_TEXT = {
 }
 
 
+# --- texts of the stored detail, identical in Streamlit and in the web app ------------
+
+INTRO_TEXT = (
+    "Modellschätzung aus einem FCFF-DCF mit Ihren eigenen Annahmen: kein Kauf- oder "
+    "Verkaufssignal, kein Konfidenzintervall, keine Prognose. Beträge stehen in Millionen "
+    "der Berichtswährung (Mio.), Raten in Prozent, der Wert je Aktie in der Berichtswährung. "
+    "Fehlende Werte erscheinen als „fehlt“ oder „n. v.“, nie als 0."
+)
+NO_REPORT_TEXT = "Für diese Aktie liegen keine verwertbaren Fundamentaldaten vor."
+SOURCES_CAPTION = (
+    "Je Wert: Periode, Quelle und Abruf bzw. die Herkunft der manuellen Ergänzung. "
+    "Veröffentlichungsdaten stehen bei den Werten, für die sie vorliegen."
+)
+NO_PATH_TEXT = "n. v. – Kein Rechenweg für dieses Szenario im Snapshot."
+TARGET_NOTE = (
+    "Der Zielpreis ist ein persönlicher Abschlag auf den Modellwert; er verändert den DCF-Wert nicht "
+    "und ist keine Empfehlung."
+)
+SENSITIVITY_TEXT = (
+    "Wert je Aktie bei abweichendem WACC (Zeilen) und Wachstum g (Spalten) um die Werte des "
+    "Szenarios (● = das Szenario selbst). Jede Zelle wird einschließlich der nötigen Reinvestition "
+    "neu gerechnet. Die Schrittweiten sind reine Anzeigeparameter, keine Annahmen."
+)
+STEP_WACC_LABEL = "Schrittweite WACC"
+STEP_GROWTH_LABEL = "Schrittweite Wachstum g"
+
+
+def step_label(step: Decimal) -> str:
+    """Name one step width of the sensitivity selectors."""
+    return f"{format_step(step)} Prozentpunkte"
+
+
+def history_caption(currency: str) -> str:
+    """Explain the table of historical figures."""
+    return (
+        f"Anbieterwerte je Geschäftsjahr in Mio. {currency} (Steuersatz in Prozent); ein Stern (*) kennzeichnet einen "
+        "bestätigten manuellen Wert, „fehlt“ eine Lücke. ΔNWC und FCFF sind aus den Angaben "
+        "abgeleitet (EBIT × (1 − Steuersatz) + D&A − Capex − ΔNWC); die Rechnung selbst steht im Rechenweg."
+    )
+
+
+def bridge_caption(currency: str) -> str:
+    """Explain the table of the capital bridge."""
+    return f"Kapitalbrücke in Mio. {currency}, Aktienzahl in Mio. Stück; * = bestätigter manueller Wert:"
+
+
+def sensitivity_footnote(currency: str) -> str:
+    """Name the currency of the grid and why growth can lower the value."""
+    return (
+        f"Währung: {currency} je Aktie. Liegt der WACC über dem nachhaltigen ROIC, "
+        "senkt höheres Wachstum den Wert, weil die nötige Reinvestition mehr kostet, als sie erbringt."
+    )
+
+
+def model_limit_lines(limitations: Sequence[str]) -> tuple[str, ...]:
+    """List the limits of the shown scenario and those that always apply."""
+    return tuple(dict.fromkeys((
+        *limitation_texts(limitations),
+        "Die Spanne zwischen vorsichtigem und optimistischem Szenario zeigt nur, wie stark die Annahmen "
+        "wirken; sie ist keine sichere Prognose und kein Konfidenzintervall.",
+        "Analystenziele und Marktpreise fließen nicht in den inneren Wert ein; es gibt kein Kauf- oder "
+        "Verkaufsurteil.",
+    )))
+
+
 def explain_issue(issue: QualityIssue) -> str:
     """German explanation with the technical code; unknown codes stay readable."""
     text = ISSUE_TEXT.get(issue.code)
@@ -498,11 +563,122 @@ FIELD_IDS = (
     "phase_reason",
 )
 FIRST_YEAR_ERROR_KEY = "first_year_end"
+FIRST_YEAR_ERROR = "Ungültiges Datum für das erste Prognosejahr."
+FIRST_YEAR_MIN, FIRST_YEAR_MAX = date(2000, 1, 1), date(2100, 12, 31)
 FORM_ERROR_KEY = "_form"
 GENERIC_ERROR = (
     "Die Angaben konnten nicht in eine gültige Annahme übernommen werden. "
     "Bitte die markierten Felder prüfen."
 )
+
+
+# Editor texts shown by the Streamlit and the web editor.
+EDITOR_INTRO = (
+    "Ab hier stehen Ihre eigenen Annahmen, getrennt von den Geschäftszahlen oben. Es gibt keine "
+    "Vorgabewerte: Ohne vollständige, gültige und bestätigte Annahmen entsteht kein Wert. "
+    "Annahmen gelten für genau diese Datenbasis; nach einer geänderten Datenbasis oder einem "
+    "neuen Bericht müssen sie hier geprüft und erneut gespeichert werden."
+)
+FIELD_HELP_LABEL = "Felder und Einheiten erklärt"
+FIRST_YEAR_LABEL = "Das erste Prognosejahr endet am"
+FIRST_YEAR_HELP = (
+    "Vier weitere Jahre folgen jeweils zwölf Monate später. Das erste Jahr muss nach dem "
+    "Bewertungsstichtag beginnen."
+)
+PERIOD_TITLE = "Prognosezeitraum"
+RATES_TITLE = "Zinssätze und Wachstum"
+TERMINAL_TITLE = "Nachhaltiges Folgejahr (Jahr 6) für den Restwert"
+TERMINAL_WAITING_TEXT = (
+    "Sobald EBIT und Steuersatz von Jahr 5 sowie g und ROIC gültig eingetragen sind, "
+    "erscheinen hier NOPAT des Folgejahres und die nötige Netto-Reinvestition."
+)
+COPY_CAPEX_LABEL = "Capex des Folgejahres entsprechend eintragen"
+PHASE_LABEL = "Investitionsphase"
+PHASE_HELP = (
+    "Für Unternehmen, die heute stark investieren (positives EBIT in jedem Historienjahr, "
+    "aber negativer historischer FCFF): Der negative Cashflow sperrt die Rechnung dann nicht, "
+    "sondern erscheint als Modellgrenze. EBIT ≤ 0 und ein nicht positiver nachhaltiger FCFF "
+    "des Folgejahres bleiben gesperrt. Ein Grund ist Pflicht."
+)
+PHASE_NOTE = "Investitionsphase: negativer historischer Cashflow zugelassen. Grund: "
+CONFIRM_LABEL = (
+    "Ich bestätige diese Annahmen als meine eigenen und habe sie geprüft "
+    "(ohne Bestätigung liefert das gespeicherte Szenario keinen Wert)"
+)
+STALE_BASIS_TEXT = (
+    "Die gespeicherten Annahmen gehören zu einer früheren Datenbasis und liefern keinen Wert, "
+    "bis sie hier geprüft und erneut gespeichert werden. Die Felder zeigen die früheren Zahlen "
+    "als Ausgangspunkt; die Bestätigung muss neu gegeben werden."
+)
+NO_CURRENT_STATE_TEXT = "Der Editor benötigt einen aktuellen Szenariostand im Snapshot."
+GAPS_TEXT = "Beim Speichern in diesem Stand liefert das Szenario in der Übersicht keinen Wert, weil:"
+BLOCKED_TEXT = "In diesem Stand ergibt sich kein Wert je Aktie, weil:"
+NOT_SAVED_TEXT = (
+    "Nicht gespeichert: Bitte die markierten Felder korrigieren. Es wurden keine Teilwerte gespeichert."
+)
+
+
+def field_help_caption(currency: str) -> str:
+    """Say in which units the fields are filled in."""
+    return (
+        f"Beträge in Mio. {currency} (Dezimalkomma oder -punkt, ohne Tausendertrennzeichen), "
+        "Raten in Prozent. Die Hilfe steht auch als Tooltip am Feld, hier ohne Hover."
+    )
+
+
+def field_help_lines(currency: str) -> list[str]:
+    """One explanation per field; ``**`` marks the name."""
+    lines = []
+    for name in YEAR_FIELD_LABELS:
+        unit = "%" if name == "tax" else f"Mio. {currency}"
+        lines.append(f"**{YEAR_FIELD_LABELS[name]}** je Prognosejahr ({unit}): {YEAR_FIELD_HELP[name]}")
+    for field_id in (
+        "wacc", "growth", "roic", "margin", "t.da", "t.capex", "t.dnwc",
+        "rationale", "t.rationale", "phase_reason",
+    ):
+        unit = field_unit(field_id, currency)
+        lines.append(
+            f"**{SCALAR_LABELS[field_id]}**"
+            + (f" ({unit})" if unit else "")
+            + f": {SCALAR_HELP[field_id]}"
+        )
+    lines.append(
+        "**FCFF** je Jahr = EBIT × (1 − Steuersatz) + D&A − Capex − ΔNWC. Der Restwert entsteht aus dem "
+        "nachhaltigen Folgejahr (Jahr 6): NOPAT = NOPAT Jahr 5 × (1 + g) (wird abgeleitet), "
+        "Netto-Reinvestition = NOPAT × g ÷ ROIC."
+    )
+    return lines
+
+
+def year_title(first_year_end: date, number: int) -> str:
+    """Name one forecast year with the end of its fiscal year."""
+    end = add_years(first_year_end, number - 1)
+    return f"Prognosejahr {number} (Geschäftsjahr bis {format_date(end)})"
+
+
+def first_year_caption(now: datetime, originals: FundamentalReportSet) -> str:
+    """Describe the valuation date and the last reported year the forecast follows."""
+    last = max((p.end for p in annual_periods(originals)), default=None)
+    return (
+        f"Bewertungsstichtag (t = 0): {format_date(now)}"
+        + (f" · letzter berichteter Jahresabschluss: {format_date(last)}" if last else "")
+        + ". Die Cashflows fallen jeweils am Jahresende an."
+    )
+
+
+def terminal_note(help_: "TerminalHelp", currency: str) -> str:
+    """Show the figures derived for the terminal year."""
+    return (
+        f"Abgeleitet: NOPAT Jahr 5 = {format_money(help_.nopat_5)} Mio. {currency}; "
+        f"NOPAT Folgejahr = NOPAT Jahr 5 × (1 + g) = {format_money(help_.nopat_6)} Mio. {currency}; "
+        f"nötige Netto-Reinvestition = NOPAT × g ÷ ROIC = {format_money(help_.net_reinvestment, 4)} "
+        f"Mio. {currency}, also Capex + ΔNWC − D&A."
+    )
+
+
+def capex_note(required_capex: Decimal, currency: str) -> str:
+    """Say which capex fits the other terminal inputs."""
+    return f"Mit den eingetragenen D&A und ΔNWC passt Capex = {format_money(required_capex, 4)} Mio. {currency}."
 
 
 def field_label(field_id: str) -> str:
@@ -606,6 +782,12 @@ def form_from_saved(
     )
 
 
+def seed_form(saved: SavedScenario | None, document: ScenarioDocument, today: date) -> ScenarioForm:
+    """``form_from_saved`` with every field present, so an untouched editor equals it."""
+    base = form_from_saved(saved, document, today)
+    return replace(base, values={field_id: base.text(field_id) for field_id in FIELD_IDS})
+
+
 def year_period(first_year_end: date, number: int) -> FlowPeriod:
     """Forecast year ``number`` (1..5): twelve months, consecutive, ending anniversaries."""
     end = add_years(first_year_end, number - 1)
@@ -700,7 +882,7 @@ def build_assumptions(
         periods = [year_period(form.first_year_end, n) for n in range(1, YEARS + 1)]
     except (ValueError, TypeError):
         periods = []
-        errors[FIRST_YEAR_ERROR_KEY] = "Ungültiges Datum für das erste Prognosejahr."
+        errors[FIRST_YEAR_ERROR_KEY] = FIRST_YEAR_ERROR
     if periods and periods[0].start < day:
         errors[FIRST_YEAR_ERROR_KEY] = (
             f"Das erste Prognosejahr beginnt am {format_date(periods[0].start)}, also vor dem "
@@ -894,6 +1076,37 @@ def content_key(assumptions: ScenarioAssumptions) -> tuple:
         assumptions.rationale,
         assumptions.confirmed_at is not None,
         assumptions.investment_phase_reason,
+    )
+
+
+def is_unsaved(saved: SavedScenario | None, assumptions: ScenarioAssumptions | None) -> bool:
+    """Tell whether valid assumptions say something else than the stored scenario."""
+    return assumptions is not None and (
+        saved is None or content_key(saved.assumptions) != content_key(assumptions)
+    )
+
+
+def draft_status(document: ScenarioDocument, saved: SavedScenario | None, built: Built) -> str:
+    """Status of the draft against the stored scenario."""
+    if built.assumptions is None:
+        count = sum(field_id in FIELD_IDS for field_id in built.errors)
+        return "Die Vorschau erscheint, sobald alle Pflichtangaben gültig sind" + (
+            f" ({count} Felder offen oder fehlerhaft)." if count else "."
+        )
+    if is_unsaved(saved, built.assumptions):
+        return "Nicht gespeicherte Änderungen: Die Vorschau unten ist noch nicht gespeichert."
+    return f"Gespeichert: Revision {document.revision}, Annahmenversion {saved.assumptions.version}."
+
+
+def preview_caption(scenario: Scenario, draft: ScenarioAssumptions, currency: str) -> str:
+    """Label of the unsaved preview calculation path."""
+    basis = "Vorschau (nicht gespeichert, rechnerisch als bestätigt behandelt"
+    basis += "; gespeichert kein Wert in der Übersicht)" if draft.confirmed_at is None else ")"
+    return (
+        f"Szenario „{SCENARIO_LABELS[scenario]}“ – {basis}. Alle Beträge in Mio. {currency}, "
+        "ungerundet gerechnet und nur für die Anzeige gerundet. Diskontfaktor je Prognosejahr n = "
+        "1 ÷ (1 + WACC)^n mit vollen Jahren, unabhängig vom gewählten Datum des Jahresendes "
+        "(Modellvertrag, ADR 0010); das laufende Geschäftsjahr entfällt im Modell."
     )
 
 

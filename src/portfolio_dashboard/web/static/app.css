@@ -1,0 +1,376 @@
+/* Depot web app shell. Colours, font and spacing come from the generated tokens.css (ci.json).
+   Phone first: tab bar at the bottom and a sheet that slides up; from 1024 px a sidebar and a
+   panel on the right (patterns of swiss-jobs-monitor dashboard/web_v3). */
+
+:root {
+  --accent: var(--neutral-forest-on-dark);
+  --side: 220px;
+  --tabs: 96px; /* height of the two tab rows including the border */
+  --up: var(--finance-up);
+  --down: var(--finance-down);
+}
+/* The light finance red is a fill colour: as text it has less than 3:1 on the surface. */
+:root[data-theme="light"] {
+  --accent: var(--brand-forest);
+  --up: var(--diverging-returns-9);
+  --down: var(--diverging-returns-1);
+}
+
+* { box-sizing: border-box; }
+/* The open sheet hides the page scrollbar; keeping its gutter avoids a redraw of the treemap, which
+   would take the focus from the tile that opened the sheet. */
+html { -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
+body {
+  margin: 0;
+  background: var(--neutral-page);
+  color: var(--neutral-ink);
+  font: 400 15px/1.45 var(--font-family);
+  font-variant-numeric: tabular-nums;
+}
+a { color: var(--accent); }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 28px; line-height: 1.15; padding-bottom: var(--space-s); border-bottom: 2px solid var(--accent); }
+h2 { font-size: 20px; }
+
+/* Status bar */
+.statusbar {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-s);
+  padding: calc(env(safe-area-inset-top) + var(--space-s)) var(--space-m) var(--space-s);
+  background: var(--neutral-page); border-bottom: 1px solid var(--neutral-border);
+  font-size: 13px; color: var(--neutral-ink-secondary);
+}
+#status { flex: 1; min-width: 0; }
+#refresh-status { flex-basis: 100%; } /* own line; without text it has no height */
+#refresh {
+  flex: none; min-height: 36px; padding: 0 var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: none;
+}
+#refresh:disabled { opacity: .5; cursor: default; }
+/* Stale data: icon and text, never colour alone (ci.json status note). */
+.statusbar .stale { color: var(--neutral-ink); }
+.statusbar .stale::before {
+  content: "!"; display: inline-block; width: 1.4em; margin-right: var(--space-s); border-radius: 50%;
+  background: var(--status-warning); color: #000; font-weight: 700; text-align: center;
+}
+#theme-toggle { flex: none; width: 36px; height: 36px; padding: 0; border: 0; background: none; }
+#theme-toggle::before {
+  content: ""; display: block; width: 18px; height: 18px; margin: auto; border: 2px solid currentColor;
+  border-radius: 50%; background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+
+/* View */
+#view {
+  max-width: 720px; margin: 0 auto; outline: none;
+  padding: var(--space-l) var(--space-m) calc(env(safe-area-inset-bottom) + var(--tabs) + var(--space-l));
+}
+
+/* Value cells: the sign is part of the text, colour only supports it. */
+.tone-up { color: var(--up); }
+.tone-down { color: var(--down); }
+.tone-na { color: var(--neutral-ink-secondary); }
+.cell summary { cursor: pointer; list-style: none; text-decoration: underline dotted; text-underline-offset: 4px; }
+.cell summary::-webkit-details-marker { display: none; }
+.cell-reason { display: block; font-size: 13px; font-weight: 400; }
+
+/* Depot: every grid column may shrink below its content, so nothing widens a 390 px page. */
+.depot { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-m); }
+.segments + .depot { margin-top: var(--space-m); }
+.depot[aria-busy] { opacity: 0.5; }
+.note { font-size: 13px; color: var(--neutral-ink-secondary); }
+.notice { padding: var(--space-s) var(--space-m); border-left: 4px solid var(--status-warning); background: var(--neutral-surface); }
+.segments { display: flex; margin-top: var(--space-m); border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); overflow: hidden; }
+.segments:empty { display: none; }
+.segments button {
+  flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 0 var(--space-xs);
+  border: 0; border-left: 1px solid var(--neutral-axis); background: none; font-size: 13px;
+}
+.segments button:first-child { border-left: 0; }
+.segments button:focus-visible { outline-offset: -2px; }
+.segments button[aria-pressed="true"] { background: var(--brand-forest); color: var(--diverging-label); font-weight: 700; }
+.kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
+.kpi { padding: var(--space-s) 12px; border: 1px solid var(--neutral-border); border-radius: var(--radius-l); background: var(--neutral-surface); }
+.kpi-label, .kpi-note { font-size: 13px; color: var(--neutral-ink-secondary); }
+.kpi-note { overflow-wrap: anywhere; }
+.kpi .cell { display: block; font-size: 19px; font-weight: 700; overflow-wrap: anywhere; }
+.kpi .kpi-note .cell { display: inline; font-size: 13px; }
+.filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
+.filters label { font-size: 13px; color: var(--neutral-ink-secondary); }
+/* 16 px: iOS zooms the page when a smaller field gets the focus. */
+.filters select, .filters input[type="search"] {
+  display: block; width: 100%; min-height: 44px; margin-top: var(--space-xs); padding: 0 var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m);
+  background: var(--neutral-surface); color: var(--neutral-ink); font: inherit; font-size: 16px;
+}
+.filters .search { grid-column: 1 / -1; }
+.filters .switch { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
+.switch input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--brand-forest); }
+
+/* Analysis controls and sub-area links shared by the three analysis tabs. */
+.analysis { margin-top: var(--space-m); }
+.analysis-wide { grid-column: 1 / -1; }
+.analysis-wide:empty { display: none; }
+.analysis-nav { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.analysis-nav a {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); text-decoration: none;
+}
+.analysis-nav a[aria-current="page"] { background: var(--brand-forest); color: var(--diverging-label); }
+.theme-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
+.theme-panel summary { cursor: pointer; }
+.theme-panel button {
+  justify-self: start; min-height: 44px; margin-top: var(--space-xs); padding: 0 var(--space-s);
+  border: 1px solid var(--neutral-border); border-radius: var(--radius-m); background: var(--neutral-surface);
+}
+.theme-legend {
+  display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-s);
+  list-style: none; margin: 0; padding: 0; font-size: 13px;
+}
+.theme-legend span { display: inline-block; width: 1em; height: 0.25em; margin-right: var(--space-xs); }
+.table-scroll.theme-table tbody tr { cursor: auto; }
+
+/* Treemap (static/kit/treemap.js), drawn at the size of its container. */
+.treemap { height: 480px; overflow: hidden; border-radius: var(--radius-m); }
+.treemap > svg { display: block; }
+.treemap [role="button"] { cursor: pointer; }
+.treemap [role="button"]:focus-visible rect { stroke: var(--accent); stroke-width: 4px; }
+.treemap rect { stroke: var(--neutral-page); stroke-width: 2px; }
+.treemap text { fill: var(--diverging-label); }
+.treemap-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s); font-size: 12px; }
+.treemap-scale {
+  flex: 1; min-width: 80px; height: 12px; border-radius: 6px;
+  background: linear-gradient(to right, var(--diverging-returns-1), var(--diverging-returns-5), var(--diverging-returns-9));
+}
+.treemap-missing { padding: 2px var(--space-s); border-radius: var(--radius-s); background: var(--diverging-missing); color: var(--diverging-label); }
+
+/* Line chart (static/kit/line.js), drawn at the width of its container; a vertical swipe still scrolls. */
+.line-chart { min-height: 260px; }
+.line-chart svg { display: block; font-size: 11px; touch-action: pan-y; }
+.line-chart text { fill: var(--neutral-ink-secondary); }
+.line-chart .grid { stroke: var(--neutral-gridline); }
+.line-chart .axis { stroke: var(--neutral-axis); }
+.line-chart .series { fill: none; stroke-linejoin: round; }
+.line-chart .crosshair { stroke: var(--neutral-ink-secondary); }
+.line-chart .profile[data-selected] { stroke: var(--neutral-ink); stroke-width: 2px; }
+.chart-readout { min-height: 20px; font-size: 13px; }
+
+/* Heatmap (static/kit/heatmap.js): as high as its rows, the stored text in every cell. */
+.line-chart:has(.heatmap) { min-height: 0; }
+.line-chart .cell rect { stroke: var(--neutral-page); }
+.line-chart .cell text { fill: var(--diverging-label); }
+.line-chart .cell[data-selected] rect { stroke: var(--neutral-ink); stroke-width: 2px; }
+
+/* Position list: the columns of the Streamlit table, scrolled sideways; the name stays in view. */
+.table-scroll { overflow-x: auto; border: 1px solid var(--neutral-border); border-radius: var(--radius-m); }
+.table-scroll table { border-collapse: collapse; font-size: 13px; }
+.table-scroll th, .table-scroll td {
+  padding: 12px var(--space-s); border-bottom: 1px solid var(--neutral-border); /* rows of 44px to tap */
+  line-height: 20px; text-align: left; vertical-align: top; white-space: nowrap;
+}
+.table-scroll thead th { color: var(--neutral-ink-secondary); font-weight: 400; }
+.table-scroll tbody tr { cursor: pointer; }
+.table-scroll tr > :first-child { position: sticky; left: 0; background: var(--neutral-page); white-space: normal; }
+.table-scroll th button {
+  display: block; width: 30vw; max-width: 220px; padding: 0; border: 0; background: none;
+  color: var(--accent); font-weight: 700; line-height: inherit; text-align: left; overflow-wrap: anywhere;
+}
+.table-scroll .cell-reason { min-width: 12em; white-space: normal; }
+
+/* Detail sheet of a position, and the data status below the list. */
+.position { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); overflow-wrap: anywhere; }
+.position h3 { margin-top: var(--space-s); font-size: 15px; }
+.facts { margin: 0; padding-left: var(--space-m); }
+.hints { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-m); font-size: 13px; }
+.hints a { display: inline-flex; align-items: center; min-height: 44px; }
+.position dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-xs) var(--space-m); margin: var(--space-s) 0 0; }
+.position dt { color: var(--neutral-ink-secondary); }
+.position dd { margin: 0; }
+.position summary, .data-status summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
+.data-status { font-size: 13px; }
+
+/* Handbuch (js/handbook.js): running text; formula source wraps, wide code and tables scroll. */
+.handbook { max-width: 860px; overflow-wrap: anywhere; }
+.handbook section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
+.handbook ul, .handbook ol { margin: 0; padding-left: var(--space-l); }
+.handbook pre {
+  margin: 0; padding: var(--space-s); overflow-x: auto; font-size: 13px;
+  background: var(--neutral-surface); border-radius: var(--radius-m);
+}
+.handbook pre.formula { white-space: pre-wrap; } /* LaTeX source reads better wrapped than cut off */
+/* The ratio of the one picture reserves its place, so a jump below it does not move when it loads. */
+.handbook img { width: 100%; max-width: 640px; aspect-ratio: auto 640 / 626; }
+.contents summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
+.contents a { display: inline-flex; align-items: center; min-height: 44px; }
+.contents .sub { margin-left: var(--space-m); }
+.table-scroll.md-table { overflow-wrap: normal; }
+.table-scroll.md-table tbody tr { cursor: auto; }
+.table-scroll.md-table th, .table-scroll.md-table td { min-width: 6em; white-space: normal; }
+
+/* Stored DCF detail in the sheet: tables of read-only values. Words break only where they must, so a
+   narrow first column is not squeezed to single letters. */
+#sheet-body h4 { margin: 0; font-size: 13px; }
+#sheet-body .table-scroll { overflow-wrap: normal; }
+#sheet-body .table-scroll tr > :first-child { min-width: 9em; background: var(--neutral-surface); }
+#sheet-body .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#sheet-body .filters { grid-template-columns: minmax(0, 1fr); } /* side by side, a phone cuts the step off */
+#sheet-body .segments { margin-top: 0; }
+
+/* DCF editor in the sheet (js/valuation-editor.js): one column on a phone, two where there is room. */
+.editor > summary { font-weight: 700; }
+.editor fieldset {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); align-items: start;
+  min-width: 0; margin: 0; padding: var(--space-s); border: 1px solid var(--neutral-border); border-radius: var(--radius-l);
+}
+.editor legend { padding: 0 var(--space-xs); font-size: 13px; font-weight: 700; }
+.editor fieldset > p, .editor fieldset > div:not(.field) { grid-column: 1 / -1; }
+.field label { display: block; font-size: 13px; color: var(--neutral-ink-secondary); }
+/* 16 px: iOS zooms the page when a smaller field gets the focus. */
+.field input, .field textarea {
+  display: block; width: 100%; min-height: 44px; margin-top: var(--space-xs); padding: var(--space-xs) var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m);
+  background: var(--neutral-page); color: var(--neutral-ink); font: inherit; font-size: 16px;
+}
+.field [aria-invalid="true"] { border-color: var(--down); }
+.field-error { font-size: 13px; color: var(--down); }
+.editor .switch { display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
+.editor button {
+  justify-self: start; min-height: 44px; padding: 0 var(--space-m);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: var(--neutral-page);
+}
+.editor button:disabled { opacity: .5; cursor: default; }
+
+/* Märkte: clock, calendar and symbol tables. */
+.clock, .events { margin: 0; padding: 0; list-style: none; }
+.clock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-s); }
+.venue { font-weight: 700; }
+/* The dot only supports the status, which is always written out. */
+.venue::before {
+  content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%;
+  background: var(--neutral-ink-secondary);
+}
+[data-status="offen"] .venue::before { background: var(--finance-up); }
+[data-status="Mittagspause"] .venue::before { background: var(--status-warning); }
+.event-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-m); align-items: start; }
+.events { display: grid; gap: var(--space-s); margin-top: var(--space-s); }
+.event { padding-left: var(--space-s); border-left: 3px solid var(--neutral-axis); }
+.event.rate { border-left-color: var(--status-warning); }
+.event-name { font-weight: 700; }
+.back a { display: inline-flex; align-items: center; min-height: 44px; }
+/* Its rows open nothing; an index with a detail view is a link in the name column. */
+.table-scroll.symbols tbody tr { cursor: auto; }
+.table-scroll.symbols tr > :first-child { min-width: 32vw; }
+/* The link fills the cell, so the whole 44px of the row height can be tapped. */
+.table-scroll th a { display: block; margin: -12px 0; padding: 12px 0; }
+.treemap a:focus-visible rect { stroke: var(--accent); stroke-width: 4px; }
+
+/* Innerer Wert: the four fields of the matrix, side by side where there is room. */
+.matrix { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); align-items: start; overflow-wrap: anywhere; }
+.matrix h3 { font-size: 15px; }
+.matrix .facts p { font-size: 13px; }
+
+/* Start: one tile per market; the sparkline (static/kit/sparkline.js) takes the colour of its change. */
+h1 + .depot { margin-top: var(--space-m); }
+.tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
+.tile {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs); align-content: start;
+  padding: var(--space-s) 12px; border: 1px solid var(--neutral-border); border-radius: var(--radius-l);
+  background: var(--neutral-surface);
+}
+.tile h3 { margin: 0; font-size: 15px; }
+/* The link covers the tile; what is positioned after it stays on top and keeps its own taps. */
+.tile-link::after { content: ""; position: absolute; inset: 0; }
+.tile details, .tile .segments { position: relative; }
+.tile-price { font-size: 19px; font-weight: 700; }
+.tile-change { display: flex; align-items: baseline; gap: var(--space-s); }
+.tile-curve { min-height: 56px; }
+.sparkline { display: block; width: 100%; height: 56px; }
+.sparkline polyline { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.tile-periods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-xs); margin: 0; font-size: 13px; }
+.tile-periods dt { color: var(--neutral-ink-secondary); }
+.tile-periods dd { margin: 0; overflow-wrap: anywhere; } /* a long reason stays in its column */
+.tile .segments { margin-top: var(--space-xs); }
+
+/* Tab bar: eight areas in two rows, so every area stays one tap away on a 390 px screen. */
+#tabbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 3;
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  padding-bottom: env(safe-area-inset-bottom);
+  background: var(--neutral-surface); border-top: 1px solid var(--neutral-axis);
+}
+#tabbar a {
+  display: flex; align-items: center; justify-content: center; min-height: 47px;
+  font-size: 12px; color: var(--neutral-ink-secondary); text-decoration: none;
+}
+/* Underline the label itself: a bar at a cell edge would look like it belongs to the other row. */
+#tabbar a[aria-current="page"] {
+  color: var(--neutral-ink); font-weight: 700;
+  text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 3px; text-underline-offset: 7px;
+}
+
+/* Detail sheet: a native modal dialog, so focus, Escape and the backdrop need no script. */
+#sheet {
+  width: 100%; max-width: 720px; max-height: calc(100% - 48px); margin: auto auto 0; padding: 0;
+  border: 0; border-top: 4px solid var(--accent); border-radius: var(--radius-l) var(--radius-l) 0 0;
+  background: var(--neutral-surface); color: var(--neutral-ink);
+}
+#sheet[open] { animation: sheet-up 0.25s ease-out; }
+#sheet::backdrop { background: rgba(0, 0, 0, 0.45); }
+body:has(#sheet[open]) { overflow: hidden; }
+/* Covers the dialog completely: only a click on the backdrop hits the dialog itself. */
+.sheet-box { padding: 0 var(--space-m) calc(env(safe-area-inset-bottom) + var(--space-l)); }
+.sheet-head {
+  /* Above the sticky first column of a table in the sheet, which follows it in the document. */
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
+  padding: var(--space-m) 0 var(--space-s); background: var(--neutral-surface);
+}
+.sheet-head button {
+  flex: none; min-height: 36px; padding: 0 var(--space-m);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: none;
+}
+#sheet-body { margin-top: var(--space-s); }
+@keyframes sheet-up { from { transform: translateY(100%); } }
+@keyframes sheet-in { from { transform: translateX(100%); } }
+
+@media (min-width: 1024px) {
+  .statusbar, #view { margin-left: var(--side); }
+  .statusbar { padding-left: var(--space-xl); padding-right: var(--space-xl); }
+  #view { max-width: 1320px; margin-right: 0; padding: var(--space-xl); }
+
+  .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .segments { max-width: 480px; }
+  .filters { grid-template-columns: repeat(2, minmax(0, 240px)) minmax(0, 1fr); }
+  .analysis .filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .filters .switch { grid-column: auto; align-self: end; }
+  .list-controls { grid-template-columns: repeat(3, minmax(0, 240px)); }
+  .list-controls .search { grid-column: auto; }
+  .clock { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .event-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #sheet-body .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .editor fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .table-scroll.symbols tr > :first-child { min-width: 14em; }
+  .tiles { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+
+  #tabbar {
+    top: 0; right: auto; width: var(--side); display: flex; flex-direction: column;
+    padding: var(--space-l) 0; border-top: 0; border-right: 1px solid var(--neutral-axis);
+  }
+  #tabbar::before { content: "Depot"; padding: 0 var(--space-l) var(--space-l); font-size: 24px; font-weight: 700; }
+  #tabbar a {
+    justify-content: flex-start; min-height: 42px; padding: 0 var(--space-l);
+    border-left: 3px solid transparent; font-size: 15px;
+  }
+  #tabbar a[aria-current="page"] { border-color: var(--accent); text-decoration: none; }
+
+  #sheet {
+    width: min(560px, 50vw); max-width: none; height: 100%; max-height: 100%; margin: 0 0 0 auto;
+    border-top: 0; border-left: 4px solid var(--accent); border-radius: 0;
+  }
+  #sheet[open] { animation-name: sheet-in; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #sheet[open] { animation: none; }
+}

@@ -4,7 +4,6 @@ Pure rendering of one ``IndexBundle``; ``start_view`` loads the bundle (fixed me
 from ``index_members``, Yahoo prices and market caps) and calls ``render_bundle``.
 """
 
-from decimal import Decimal
 from html import escape
 
 import pandas as pd
@@ -12,23 +11,18 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from portfolio_dashboard.design import style_figure
-from portfolio_dashboard.indices import IndexBundle, index_period_kpis, index_tiles
+from portfolio_dashboard.indices import (
+    IndexBundle,
+    index_period_kpis,
+    index_tiles,
+    money_label,
+)
 from portfolio_dashboard.treemap import color_for, color_scale, format_percent
 
 
 def _percent(value):
     """:return: Signed German percent text, ``NA`` without a value."""
     return "NA" if value is None else format_percent(value)
-
-
-def _money(value, currency):
-    """:return: Amount scaled to Mio./Mrd./Bio. with its currency, ``NA`` without a value."""
-    if value is None:
-        return "NA"
-    for scale, suffix in ((Decimal("1e12"), "Bio."), (Decimal("1e9"), "Mrd."), (Decimal("1e6"), "Mio.")):
-        if value >= scale:
-            return f"{value / scale:.2f}".replace(".", ",") + f" {suffix} {currency}"
-    return f"{value:.2f}".replace(".", ",") + f" {currency}"
 
 
 def build_figure(bundle: IndexBundle, period: str) -> go.Figure:
@@ -49,7 +43,7 @@ def build_figure(bundle: IndexBundle, period: str) -> go.Figure:
         customdata=[[
             escape(row.constituent.symbol or "NA"),
             _percent(row.percent(period)),
-            _money(row.market_cap, row.currency),
+            money_label(row.market_cap, row.currency),
             _percent(tile.share).lstrip("+") if tile.share is not None else "Gleiche Kachelgröße",
         ] for row, tile in zip(rows, tiles, strict=True)],
         marker=dict(colors=[color_for(row.percent(period), scale) for row in rows], line=dict(width=2)),
@@ -82,9 +76,6 @@ def table_rows(bundle: IndexBundle, period: str) -> list[dict]:
         entry = row.quote
         percent = row.percent(period)
         price = entry.price if entry else None
-        status = row.note or "Yahoo Finance"
-        if percent is None:
-            status += " · NA für diesen Zeitraum"
         rows.append({
             "Unternehmen": row.constituent.name,
             "Kursentwicklung (%)": float(percent) if percent is not None else None,
@@ -95,7 +86,7 @@ def table_rows(bundle: IndexBundle, period: str) -> list[dict]:
             "Anteil (%)": float(row.market_cap / total * 100) if total and row.market_cap else None,
             "Yahoo-Ticker": row.constituent.symbol or "NA",
             "Kursstand": entry.current_date.strftime("%d.%m.%Y") if entry and entry.current_date else "NA",
-            "Status": status,
+            "Status": row.status(period),
         })
     return rows
 
@@ -111,7 +102,7 @@ def render_bundle(bundle: IndexBundle, period: str) -> None:
     covered = sum(row.market_cap is not None for row in bundle.rows)
     columns = st.columns(4)
     with columns[0]:
-        st.metric("Marktkapitalisierung", _money(bundle.total_cap, bundle.cap_currency),
+        st.metric("Marktkapitalisierung", money_label(bundle.total_cap, bundle.cap_currency),
                   help="Summe verfügbarer Unternehmenswerte. Keine offizielle Indexgewichtung.")
         st.caption(f"{covered}/{len(bundle.rows)} Werte verfügbar" if bundle.cap_currency else "Keine gemeinsame Kapitalisierungswährung verfügbar")
     with columns[1]:

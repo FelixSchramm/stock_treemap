@@ -39,3 +39,30 @@ Backend-Lauf für einen anderen Bereich verschiebt diesen Zeitpunkt nicht.
 Snapshot-Schema 2 ergänzt den Szenariostand für den Editor mit den gespeicherten manuellen
 Ergänzungen. In Schema 1 bleiben die gespeicherten Ergebnisse sichtbar. Bei bereits
 gespeicherten Annahmen steht der Editor nach Veröffentlichung des Szenariostands zur Verfügung.
+
+## Aktualisieren in der Web-App (#238)
+
+Der Knopf **Aktualisieren** steht in der Statusleiste jeder Ansicht. Auf Technik, Fundamental und
+Sentiment beauftragt er einen `company`-Lauf für das gezeigte Unternehmen, sonst einen `full`-Lauf,
+auch unter „Innerer Wert“, weil die Übersicht alle Aktien umfasst. Darunter steht „wartet“, „läuft“,
+„fertig“ oder „fehlgeschlagen“ mit Grund. Die App fragt alle 10 Sekunden nach, höchstens 30 Minuten
+lang, danach steht dort „Status unbekannt – später neu laden“. Bei „fertig“ lädt sie Ansicht und
+Datenstand neu, ein geöffnetes Detail-Blatt bleibt offen. Das Handbuch bleibt an der Lesestelle stehen.
+
+- `POST /api/requests` mit `{"kind": "full"|"company"|"valuation", "key": …}` legt
+  `DEPOT_INPUTS_DIR/requests/<uuid4>.json` an ([Format](PI_BACKEND.md#aktualisierungsaufträge)).
+  Liegt dort schon ein Auftrag derselben Art mit demselben Schlüssel, auch ein laufender, liefert der
+  Server dessen ID. Unbekannte Art oder unpassender Schlüssel ergeben 422.
+- `GET /api/requests/<id>` liest `status/<id>.json` im Snapshot-Verzeichnis und liefert `status`,
+  `label`, `final` und `reload`. Ohne Statusdatei gilt der Auftrag als wartend. Das Backend muss dafür
+  über `DEPOT_SNAPSHOT_DIR` in dasselbe Verzeichnis spiegeln. Bei „fertig“ liest der Server das
+  Manifest sofort neu, statt es bis zu 60 Sekunden aus dem Cache zu nehmen.
+- `GET /api/requests` meldet mit `available` und `message`, ob Aufträge möglich sind. Im Demo-Modus
+  und ohne `DEPOT_INPUTS_DIR` ist der Knopf mit Hinweis gesperrt, die beiden anderen Endpunkte
+  antworten mit 503.
+
+Jeder `POST` muss direkt aus dem Tailnet (`100.64.0.0/10`) oder von `127.0.0.1` kommen und darf weder
+`Forwarded` noch `X-Forwarded-For` oder `X-Real-IP` tragen, sonst antwortet der Server mit 403
+([ADR 0015](adr/0015-web-app.md)). Ein Body ohne `Content-Type: application/json` ergibt 422, damit
+keine fremde Website über den Browser des Besitzers einen Auftrag auslöst. Dieselben Regeln gelten für
+die [DCF-Vorschau und das Speichern von Annahmen](VALUATION_DETAIL.md#editor-in-der-web-app-239).
