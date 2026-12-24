@@ -223,6 +223,21 @@ def test_open_session_bar_drives_no_price_or_reverse_dcf_fact():
     assert index["rdcf.base_fcf"]["value"] is not None
 
 
+def test_range_ignores_closes_outside_the_completed_window():
+    """AC1: only completed sessions of the last 52 weeks set the high and the low."""
+    analysis = session_inputs("2026-10-27T19:00:00+00:00", "2026-10-27")
+    closes = {
+        "2025-10-23": 200.0, "2025-10-24": 50.0,  # Before the window.
+        "2025-12-25": 60.0,  # Holiday.
+        "2026-06-01": 90.0,
+        "2026-10-27": 40.0,  # Open session.
+    }
+    for day, close in closes.items():
+        analysis["prices"]["MSFT"].loc[pd.Timestamp(day), "Close"] = close
+    index = session_facts(analysis)
+    assert [index[i]["value"] for i in PRICE_IDS] == [100, 100, 90]
+
+
 def test_completed_bar_enters_the_range_and_the_market_cap_check_after_the_close():
     """AC2/AC3: from 16:00 New York the same bar is the close and the reverse-DCF spot."""
     index = session_facts(session_inputs("2026-10-27T20:00:00+00:00", "2026-10-27"))

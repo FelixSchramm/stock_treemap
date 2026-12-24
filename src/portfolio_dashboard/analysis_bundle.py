@@ -57,7 +57,7 @@ from portfolio_dashboard.models import ValueStatus, _aware
 from portfolio_dashboard.technicals import (
     INSUFFICIENT_HISTORY,
     High52wResult,
-    high_52w_distance,
+    _validated_52w_window,
 )
 
 SCHEMA_VERSION = 1
@@ -215,16 +215,8 @@ def _completed_range(analysis: Mapping) -> tuple[High52wResult, Decimal | None]:
     history, calendar, observed_at, reason = bundle_history(analysis)
     if history is None:
         return High52wResult(reason=reason), None
-    result = high_52w_distance(history, calendar, observed_at)
-    if result.percent is None:
-        return result, None
-    low = min(
-        point.close
-        for point in history.points
-        if point.session_date in calendar.sessions
-        and result.window_start <= point.session_date <= result.as_of_date
-    )
-    return result, low
+    result, _, closes = _validated_52w_window(history, calendar, observed_at)
+    return result, None if closes is None else min(closes)
 
 
 def _price(
