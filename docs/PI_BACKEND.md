@@ -445,7 +445,8 @@ Symlink `~/.local/share/depot-backend/current` erst bei grünen Tests atomar um.
 Danach ruft es bei vorhandener Datenbank einmalig `publish` auf (Export inkl.
 möglicherweise neuer `SNAPSHOT_SCHEMA`-Version, R2-Upload, Spiegel und
 Sicherung), behält die drei jüngsten Releases und startet `depot-web.service`
-neu, falls die Unit installiert ist. Schlägt ein Schritt vor dem Umschalten
+neu, falls die Unit installiert ist. Das geschieht auch, wenn `publish`
+fehlschlägt; das Skript endet dann trotzdem mit Fehler und Warnung. Schlägt ein Schritt vor dem Umschalten
 fehl, bleibt `current` unverändert, das unfertige Release wird entfernt und das
 Skript sendet eine Telegram-Warnung (`update_failed`).
 
