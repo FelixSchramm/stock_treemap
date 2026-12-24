@@ -29,7 +29,9 @@ from portfolio_dashboard.backend.lock import backend_lock
 MODEL = "claude-opus-5-6"
 TIMEOUT_SECONDS = 900
 DAILY_LIMIT = 5
-MAX_OUTPUT_BYTES = 1024 * 1024
+# Real answers have a few KiB. The validator is quadratic in the length of a statement and
+# has no time limit, so a runaway answer must not reach it.
+MAX_OUTPUT_BYTES = 64 * 1024
 SKILL_PATH = Path(__file__).resolve().parents[3] / "skills" / "stock-analysis" / "SKILL.md"
 _BERLIN = ZoneInfo("Europe/Berlin")
 

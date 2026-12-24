@@ -179,7 +179,7 @@ Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
 | `interrupted` | `failed` | Ein früherer Lauf brach ab, zum Beispiel durch einen Neustart; er wird nicht wiederholt. |
 | `cli_failed` | `failed` | Die CLI ließ sich nicht ausführen oder endete mit einem Fehlercode (steht im Grund). |
 | `cli_timeout` | `failed` | Zeitlimit überschritten. |
-| `invalid_output` | `failed` | Antwort unlesbar, größer als 1 MiB oder mit blockierendem Befund; der Grund nennt nur die Codes der Befunde. |
+| `invalid_output` | `failed` | Antwort unlesbar, größer als 64 KiB oder mit blockierendem Befund; der Grund nennt nur die Codes der Befunde. |
 
 Nur als Rückgabewert, ohne geschriebenen Status: `expired_input` (Auftrag unbekannt oder
 abgelaufen) und `busy`.

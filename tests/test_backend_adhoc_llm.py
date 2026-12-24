@@ -471,6 +471,8 @@ def test_malformed_output_yields_no_result(harness, text):
     assert harness.store.result(request_id) is None
 
 
+    # Larger answers would keep the quadratic validator busy for minutes.
+    assert adhoc_llm.MAX_OUTPUT_BYTES == 64 * 1024
 @pytest.mark.parametrize(
     "extra",
     [
