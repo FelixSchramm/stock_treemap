@@ -4,8 +4,11 @@ Kept free of Streamlit and provider imports so the dashboard, the web app and te
 exercise request validation, encoding and status transitions deterministically.
 """
 
+import hashlib
+import hmac
 import json
 import re
+import secrets
 import threading
 from collections.abc import Callable, Mapping
 from contextlib import closing
@@ -18,6 +21,12 @@ from uuid import UUID, uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from portfolio_dashboard.backend.adhoc import (
+    ADHOC_KINDS,
+    AdhocJob,
+    AdhocStore,
+    normalize_ticker,
+)
 from portfolio_dashboard.backend.export import _write_atomic
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.fundamentals_cache import store_key
@@ -39,6 +48,8 @@ POLL_TIMEOUT = timedelta(minutes=30)
 
 VALID_KINDS = ("full", "company", "valuation")
 _KEY_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+# The form of ``secrets.token_urlsafe(32)``, so a client cannot choose a short session capability.
+_CAPABILITY_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
 _MISSING_CODES = {"404", "NoSuchKey", "NotFound"}
 
 CONFLICT_TEXT = "Annahmen wurden inzwischen geändert – bitte neu laden"
@@ -376,6 +387,87 @@ class LocalRequestClient(RequestClient):
         with self._lock:
             pending = self._pending(kind, key) if request_id is None else None
             return pending or super().submit_refresh(kind, key, request_id=request_id)
+
+
+def _session_hash(capability: str) -> str:
+    """Return what the ad-hoc files store instead of the session capability."""
+    return hashlib.sha256(capability.encode("utf-8")).hexdigest()
+
+
+class AdhocRequestClient:
+    """File ad-hoc requests and disclose their state and result to the originating session only.
+
+    Local only: unlike ``RequestClient`` it never writes to R2 (#153).
+    """
+
+    def __init__(self, store: AdhocStore) -> None:
+        """Store the file store of the ad-hoc requests."""
+        self._store = store
+        self._lock = threading.Lock()
+
+    def submit(self, kind: str, ticker: str, capability: str | None = None) -> tuple[AdhocJob, str]:
+        """File a request, or return the pending one of this session, kind and ticker.
+
+        :param kind: One of ``ADHOC_KINDS``.
+        :param ticker: Ticker as typed; it is normalized.
+        :param capability: Capability of the session, ``None`` for its first request.
+        :return: The job and the session capability, which is new if none was passed.
+        """
+        if kind not in ADHOC_KINDS:
+            raise ValueError("Unbekannte Auftragsart.")
+        ticker = normalize_ticker(ticker)
+        if capability is None:
+            capability = secrets.token_urlsafe(32)
+        elif not _CAPABILITY_PATTERN.fullmatch(capability):
+            raise ValueError("Ungültiger Sitzungsschlüssel.")
+        session = _session_hash(capability)
+        # Two requests of one session may arrive at once; only one of them may write.
+        with self._lock:
+            try:
+                job = next(
+                    (job for job in self._store.pending()
+                     if (job.session, job.kind, job.ticker) == (session, kind, ticker)),
+                    None,
+                ) or self._store.add(kind, ticker, session)
+            except OSError:
+                raise RequestError(REQUEST_ERROR_TEXT) from None
+        return job, capability
+
+    def _owned(self, request_id: str, capability: str | None) -> AdhocJob | None:
+        """Return the unexpired job if the capability is the one of its session."""
+        job = self._store.job(request_id)
+        if job is None or capability is None or not hmac.compare_digest(job.session, _session_hash(capability)):
+            return None
+        return job
+
+    def status(self, request_id: str, capability: str | None) -> RequestStatusView | None:
+        """Interpret the state of a request.
+
+        :param request_id: Request identifier.
+        :param capability: Capability of the asking session.
+        :return: The state, or ``None`` if this session has no such unexpired request.
+        """
+        job = self._owned(request_id, capability)
+        if job is None:
+            return None
+        now = self._store.now()
+        # Submitted "now": the browser decides when to give up, as with refresh requests.
+        pending = PendingRequest(job.id, job.kind, job.ticker, now)
+        return interpret_status(pending, self._store.status(job.id), now)
+
+    def result(self, request_id: str, capability: str | None) -> dict[str, object] | None:
+        """Return the result of a finished request.
+
+        :param request_id: Request identifier.
+        :param capability: Capability of the asking session.
+        :return: The result, or ``None`` if this session has none.
+        """
+        job = self._owned(request_id, capability)
+        return None if job is None else self._store.result(job.id)
+
+    def cleanup(self) -> None:
+        """Delete expired ad-hoc files."""
+        self._store.cleanup()
 
 
 def build_r2_request_client(settings: object) -> RequestClient:
