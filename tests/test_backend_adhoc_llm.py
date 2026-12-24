@@ -8,6 +8,7 @@ import copy
 import json
 import re
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -54,6 +55,13 @@ FORKING_CLI = """#!/bin/sh
 sleep 60 &
 echo $$ $! > '{log}/pids'
 {then}
+"""
+# Its helper processes keep creating files in the working folder until they are killed.
+WRITING_CLI = """#!/bin/sh
+for n in 1 2 3 4 5 6 7 8; do
+  (i=0; while :; do i=$((i+1)); : > "$n-$i"; done) &
+done
+wait
 """
 
 
@@ -449,9 +457,22 @@ def test_a_helper_process_does_not_survive_or_delay_a_finished_run(harness):
     _assert_group_ended(harness)
 
 
+def test_helpers_writing_until_they_are_killed_leave_no_folder(harness, monkeypatch, tmp_path):
+    """AC2 and AC4: cleanup waits for the killed group and keeps the code ``cli_timeout``."""
+    folders = tmp_path / "temporary"
+    folders.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folders))
+    harness.install(WRITING_CLI)
+    for _ in range(5):
+        assert harness.run(harness.request(), timeout_seconds=0.2) == "cli_timeout"
+    assert list(folders.iterdir()) == []
+
+
 def test_the_defaults_are_fifteen_minutes_and_five_starts():
     """AC3 and AC4: the limits that hold unless the caller sets others."""
     assert run_assessment.__kwdefaults__ == {"timeout_seconds": 900, "daily_limit": 5}
+    # Larger answers would keep the quadratic validator busy for minutes.
+    assert adhoc_llm.MAX_OUTPUT_BYTES == 64 * 1024
 
 
 # AC5: only a validated answer becomes a result
@@ -471,13 +492,12 @@ def test_malformed_output_yields_no_result(harness, text):
     assert harness.store.result(request_id) is None
 
 
-    # Larger answers would keep the quadratic validator busy for minutes.
-    assert adhoc_llm.MAX_OUTPUT_BYTES == 64 * 1024
 @pytest.mark.parametrize(
     "extra",
     [
         '"x": NaN',
         '"x": 1e999',
+        r'"x": "\ud83d"',
         f'"scenario_drivers": {{"base": {{"wacc": 1{"0" * 400}}}}}',
         '"summary": [{"text": "Quelle.", "urls": ["https://[broken"]}]',
         f'"x": "{"a" * adhoc_llm.MAX_OUTPUT_BYTES}"',

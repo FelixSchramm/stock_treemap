@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
+from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
 from portfolio_dashboard.analysis_bundle import SCHEMA_VERSION, dumps
@@ -186,7 +187,13 @@ def _run_cli(executable: str, skill: str, facts: str, timeout_seconds: float) ->
             # Also after a normal end, so no helper process survives the run.
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+                process.wait()
+                # Helpers die a moment later; until then they could still write into the
+                # folder while it is being deleted.
+                deadline = monotonic() + 5
+                while monotonic() < deadline:
+                    os.killpg(process.pid, 0)
+                    sleep(0.01)
         if exit_code != 0:
             raise _Failure("cli_failed", f"Exitcode {exit_code}")
         stdout.seek(0)
