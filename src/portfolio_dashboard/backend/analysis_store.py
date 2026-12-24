@@ -104,8 +104,8 @@ def _dataset_or_error(db, key, name, bundle, error_key):
 def bundle_from_store(db, key):
     """Rebuild an exploration bundle from local datasets without provider access."""
     bundle = load_dataset(db, key, "bundle")
+    company = store.get_company(db, key)
     if bundle is None:
-        company = store.get_company(db, key)
         if company is None:
             raise KeyError(key)
         bundle = bundle_metadata(company)
@@ -122,6 +122,13 @@ def bundle_from_store(db, key):
         if value is not None:
             bundle[name] = value
             bundle["errors"].pop(name, None)
+    # The registry is current; stored metadata and filings can predate a change of the equity form.
+    coverage = data.sec_coverage_status(
+        bundle if company is None else {"exchange": company.exchange, "equity_form": company.equity_form}
+    )
+    if coverage is not None:
+        bundle.pop("sec_events", None)
+        bundle["errors"]["sec_events"] = coverage
     phase = store.latest_fetch(db, key, "analysis-data")
     if phase is not None and phase.reason is not None and not bundle["prices"]:
         bundle["errors"]["analysis-data"] = phase.reason

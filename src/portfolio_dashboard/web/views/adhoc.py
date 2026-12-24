@@ -29,6 +29,7 @@ from portfolio_dashboard.backend.adhoc_llm import (
 from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.selection import Company
 from portfolio_dashboard.fundamentals_demo import DEMO_VALUED_ID
+from portfolio_dashboard.instruments import EquityForm
 from portfolio_dashboard.refresh import _format_timestamp
 from portfolio_dashboard.request_client import AdhocRequestClient, RequestStatusView
 from portfolio_dashboard.treemap import NOT_AVAILABLE, _german
@@ -155,6 +156,7 @@ _REASONS = {
     "market_cap_inconsistent": "Der Börsenwert passt nicht zu Aktienzahl und Kurs.",
     "no_solution_in_search_range": "Im Suchbereich gibt es keine Lösung.",
     "reconciliation_unavailable": "Kein Quellenabgleich möglich.",
+    "edgar_equity_form_unknown": "Aktienform ungeprüft (edgar_equity_form_unknown).",
 }
 
 
@@ -427,7 +429,9 @@ _DEMO_OUTPUT = {
 
 def _demo_facts(ticker: str) -> dict[str, object]:
     """Invent the facts of any ticker, in the form the Pi worker will store them (#340)."""
-    analysis = demo_bundle(Company(f"Synthetisch {ticker}", ticker, "NYQ", "USD", ("ad hoc",), ticker))
+    analysis = demo_bundle(Company(
+        f"Synthetisch {ticker}", ticker, "NYQ", "USD", ("ad hoc",), ticker, equity_form=EquityForm.SHARE,
+    ))
     as_of = datetime.fromisoformat(analysis["retrieved_at"])
     return {"bundle": build_bundle(analysis, None, (), None, analysis["sec_events"], as_of=as_of)}
 

@@ -779,6 +779,8 @@ def _compute_sec_events(analysis: ThemeData, bundle: dict) -> None:
     status = bundle.get("errors", {}).get("sec_events")
     if status in {edgar.STATUS_US_ONLY, edgar.STATUS_CIK_NOT_FOUND, edgar.STATUS_ADR_UNSUPPORTED}:
         raise AnalysisUnavailable(f"Noch nicht angebunden ({status}).")
+    if status == edgar.STATUS_EQUITY_FORM_UNKNOWN:
+        raise AnalysisUnavailable(f"Noch nicht angebunden – Aktienform ungeprüft ({status}).")
     if status == edgar.STATUS_USER_AGENT_MISSING:
         raise AnalysisUnavailable(
             f"n. v. – Der SEC-User-Agent fehlt ({status})."

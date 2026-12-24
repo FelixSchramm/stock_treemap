@@ -49,8 +49,9 @@ Dort lassen sich auch die
 
 „Meldungen“ zeigt die SEC-Einreichungen als Tabelle, wie in der Streamlit-App ohne
 laufende Nummer (auch im CSV). „Dokument öffnen“ lädt das Dokument in einem neuen
-Tab (`rel=noopener`). Für ein Unternehmen außerhalb der USA zeigt die Karte den
-gespeicherten Grund „Noch nicht angebunden“.
+Tab (`rel=noopener`). Für ein Unternehmen außerhalb der USA, einen ADR oder eine
+ungeprüfte Aktienform zeigt die Karte den gespeicherten Grund „Noch nicht angebunden“
+([Regeln](EXPLORATION.md)).
 
 ## Rendite, Risiko und Vergleichsfirmen
 
