@@ -293,10 +293,18 @@ def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
             f"Skill-Version: {result['skill_version']}",
             f"Stand der Fakten: {_format_timestamp(datetime.fromisoformat(result['as_of']))}",
         ]
-    except (_Failure, AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        drivers = output["scenario_drivers"]
+        # The validator leaves some drivers without an upper bound; one too large to write is rejected here.
+        values = {name: [_driver(drivers[key].get(name)) for key in SCENARIOS] for name in DRIVER_LABELS}
+    except (_Failure, ArithmeticError, AttributeError, KeyError, TypeError, ValueError, RecursionError):
         return rejected
     facts = {fact["id"]: fact for section in public["sections"].values() for fact in section}
     web_sourced = {finding.path for finding in findings if finding.code == "web_sourced_number"}
+    values["investment_phase_reason"] = [
+        f"{reason} ({WEB_SOURCED_NOTE})"
+        if f"scenario_drivers.{key}.investment_phase_reason" in web_sourced else reason
+        for key, reason in zip(SCENARIOS, values["investment_phase_reason"])
+    ]
 
     def statement(path: str, entry: Mapping) -> dict[str, object]:
         """Join one statement with what it cites."""
@@ -318,7 +326,6 @@ def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
             ],
         }
 
-    drivers = output["scenario_drivers"]
     sections = [
         {
             "title": title,
@@ -343,10 +350,7 @@ def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
             "title": DRIVERS_TITLE,
             "caption": None,
             "header": ["Treiber", *SCENARIOS.values()],
-            "rows": [
-                [label, *(_cell(_driver(drivers[key].get(name))) for key in SCENARIOS)]
-                for name, label in DRIVER_LABELS.items()
-            ],
+            "rows": [[label, *map(_cell, values[name])] for name, label in DRIVER_LABELS.items()],
         },
     }
 

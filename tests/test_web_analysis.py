@@ -692,6 +692,8 @@ def _stored_demo_answer() -> tuple[dict, dict]:
         lambda result: result.pop("model"),
         lambda result: result.update(as_of=None),
         lambda result: result.update(output=None),
+        # The validator has no upper bound for this driver, but nobody can read such a number.
+        lambda result: result["output"]["scenario_drivers"]["base"].update(nwc_pct_revenue_change=1e30),
     ],
 )
 def test_assessment_view_draws_nothing_the_validator_rejects(tamper):
@@ -702,6 +704,20 @@ def test_assessment_view_draws_nothing_the_validator_rejects(tamper):
     tamper(result)
 
     assert assessment_view(result, bundle) == {"title": ASSESSMENT_TITLE, "rejected": REJECTED_TEXT}
+
+
+def test_web_sourced_number_in_the_reason_of_an_investment_phase_is_marked():
+    """AC3: the reason stands in the table of drivers and carries the same note as a statement."""
+    result, bundle = _stored_demo_answer()
+    base = result["output"]["scenario_drivers"]["base"]
+    base["investment_phase_reason"] = "Der Ausbau kostet 55 Mrd. USD."
+    base["rationale"]["urls"] = ["https://example.com/demo/ausbau"]
+
+    reasons = assessment_view(result, bundle)["drivers"]["rows"][-1][1:]
+
+    assert [cell["display"] for cell in reasons] == [
+        "keiner", f"Der Ausbau kostet 55 Mrd. USD. ({WEB_SOURCED_NOTE})", "keiner",
+    ]
 
 
 @pytest.mark.parametrize(
