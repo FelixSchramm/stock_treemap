@@ -15,6 +15,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from portfolio_dashboard.config import ConfigurationError
 
 from . import alerts, store
+from .adhoc import AdhocStore
+from .adhoc_facts import run_facts
 from .daily import run_daily
 from .export import export_demo, export_from_path
 from .live import LiveTimeout, run_live
@@ -59,6 +61,24 @@ def _live_command() -> int:
     return int(run is not None and run.status == "failed")
 
 
+def _adhoc_command() -> int:
+    """Process the open ad-hoc requests once; needs neither database, Sheet nor R2 settings."""
+    inputs = os.environ.get("DEPOT_INPUTS_DIR", "").strip()
+    if os.environ.get("ADHOC_ENABLED", "").strip() != "1" or not inputs:
+        print("Ad-hoc-Analyse ist nicht aktiviert: ADHOC_ENABLED=1 und DEPOT_INPUTS_DIR setzen.", file=sys.stderr)
+        return 1
+    user_agent = os.environ.get("SEC_USER_AGENT", "").strip()
+    if user_agent.startswith("<") or user_agent == "CHANGE_ME":
+        print("Konfiguration ungültig: SEC_USER_AGENT.", file=sys.stderr)
+        return 1
+    try:
+        run_facts(AdhocStore(Path(inputs)), sec_user_agent=user_agent or None)
+    except (OSError, RuntimeError, ValueError):
+        print("Ad-hoc-Aufträge konnten nicht verarbeitet werden.", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _positive_limit(text: str) -> int:
     """Require a positive integer for the company limit."""
     number = int(text)
@@ -87,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument("--dir", type=Path, metavar="PFAD", help="Lokales Snapshot-Verzeichnis statt R2 prüfen")
     commands.add_parser("live", help="Kurse während der Handelszeiten aktualisieren")
     commands.add_parser("poll", help="Aktualisierungsaufträge verarbeiten")
+    commands.add_parser("adhoc", help="Offene Ad-hoc-Aufträge einmal verarbeiten")
     alert = commands.add_parser("alert", help="Betriebswarnung über Telegram senden")
     alert.add_argument("kind", choices=("update-failed",), help="Art der Warnung")
     args = parser.parse_args(argv)
@@ -108,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "live":
         return _live_command()
+
+    if args.command == "adhoc":
+        return _adhoc_command()
 
     if args.command == "poll":
         try:

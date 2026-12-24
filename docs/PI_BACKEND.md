@@ -39,7 +39,7 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `TELEGRAM_BOT_TOKEN` | Nein | Token des Telegram-Bots für Betriebswarnungen, etwa `<Telegram-Bot-Token>`. |
 | `TELEGRAM_CHAT_ID` | Nein | Ziel-Chat für Betriebswarnungen, etwa `<Telegram-Chat-ID>`. |
 | `DEPOT_SNAPSHOT_DIR` | Nein | Privates Zielverzeichnis für den lokalen Spiegel, mit `manifest.json` direkt im Verzeichnis. |
-| `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge und `assumptions/` für DCF-Annahmen. Die Web-App legt ihre Aufträge hier ab und liest deren Status aus dem lokalen Spiegel (`DEPOT_SNAPSHOT_DIR`). |
+| `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge und `assumptions/` für DCF-Annahmen. Die Web-App legt ihre Aufträge hier ab und liest deren Status aus dem lokalen Spiegel (`DEPOT_SNAPSHOT_DIR`). `adhoc/` darin gehört der [Ad-hoc-Analyse](ADHOC_ANALYSIS.md#fakten-worker-340) mit dem eigenen Befehl `adhoc`. |
 | `PORTFOLIO_SNAPSHOT_DIR` | Für die [Web-App](WEB_APP.md) | Snapshot-Verzeichnis, das sie liest; derselbe Pfad wie `DEPOT_SNAPSHOT_DIR`. |
 | `DEPOT_WEB_HOST`, `DEPOT_WEB_PORT` | Nein | Adresse (Tailnet-Adresse des Pi, Vorgabe `127.0.0.1`) und Port (Vorgabe 8505) der [Web-App](WEB_APP.md). |
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |

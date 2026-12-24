@@ -28,6 +28,7 @@ from portfolio_dashboard.edgar import (
 from portfolio_dashboard.edgar import (
     FILING_WINDOW_DAYS,
     SOURCE_TOLERANCE,
+    EdgarFundamentals,
     FilingEvent,
     RestatementHint,
     SourceMismatch,
@@ -264,17 +265,27 @@ def _price(
     ]
 
 
-def _fundamentals(report_set: FundamentalReportSet | None, as_of: str) -> list[dict]:
-    """Provider evidence of the report set with source and publication date.
+def _fundamentals(
+    report_set: FundamentalReportSet | None,
+    company_facts: EdgarFundamentals | None,
+    status: str | None,
+    as_of: str,
+) -> list[dict]:
+    """Provider evidence with source and publication date.
 
-    Manual amendments are owner input, not facts, and stay out.
+    Without a report set the SEC company facts are listed as they are. Manual
+    amendments are owner input, not facts, and stay out.
     """
-    if report_set is None:
+    if report_set is not None:
+        provider = (report_set.report_source or report_set.identity.source).provider
+        currency = report_set.currency
+    elif company_facts is not None:
+        provider, currency = EDGAR_PROVIDER, EDGAR_CURRENCY
+    else:
         return [_fact("fund.report_set", None, None, None, APP_SOURCE, as_of,
-                      "report_set_unavailable")]
-    provider = (report_set.report_source or report_set.identity.source).provider
+                      status or "report_set_unavailable")]
     observations = []
-    for observation in report_set.observations:
+    for observation in (report_set or company_facts).observations:
         period = observation.period
         if isinstance(period, WeightedSharesPeriod):
             period = period.period
@@ -286,7 +297,7 @@ def _fundamentals(report_set: FundamentalReportSet | None, as_of: str) -> list[d
     tokens = _year_tokens(p.end for _, p in observations if isinstance(p, FlowPeriod))
     facts = [
         _fact("fund.provider", provider, None, None, provider, as_of),
-        _fact("fund.currency", report_set.currency, None, None, provider, as_of),
+        _fact("fund.currency", currency, None, None, provider, as_of),
     ]
     for observation, period in observations:
         flow = isinstance(period, FlowPeriod)
@@ -431,6 +442,8 @@ def _reverse_dcf(
     def unavailable(reason: str) -> list[dict]:
         return [_fact("rdcf.base_fcf", None, currency, None, source, as_of, reason)]
 
+    if blocked := (analysis.get("errors") or {}).get("reverse_dcf"):
+        return unavailable(blocked)
     if analysis.get("cash") is None:
         return unavailable("cash_flow_unavailable")
     if not currency or currency != (analysis.get("currencies") or {}).get(symbol):
@@ -621,6 +634,7 @@ def build_bundle(
     sec_events: tuple[FilingEvent, ...] | None,
     *,
     as_of: datetime,
+    company_facts: EdgarFundamentals | None = None,
 ) -> dict:
     """Build the fact bundle the LLM may see for one listing.
 
@@ -633,6 +647,8 @@ def build_bundle(
     :param sec_events: SEC filing events, or None if not loaded (the reason comes
         from the snapshot errors).
     :param as_of: bundle time, timezone-aware; also the time of the quality gate.
+    :param company_facts: normalized SEC company facts of a listing whose identity
+        nobody confirmed, so that it has no report set (#340).
     :return: JSON-compatible dictionary with sorted keys, ``schema_version`` 1.
     """
     _aware(as_of, "as_of")
@@ -645,7 +661,9 @@ def build_bundle(
     sections = {
         "identity": _identity(analysis, symbol, source, snapshot_at),
         "price": _price(analysis, symbol, completed, low, source, snapshot_at),
-        "fundamentals": _fundamentals(report_set, as_of.isoformat()),
+        "fundamentals": _fundamentals(
+            report_set, company_facts, errors.get("edgar_fundamentals"), as_of.isoformat()
+        ),
         "revenue": _revenue(analysis, source, snapshot_at),
         "reconciliation": _reconciliation(reconciliation, as_of.isoformat()),
         "multiples": _multiples(analysis, source, snapshot_at),

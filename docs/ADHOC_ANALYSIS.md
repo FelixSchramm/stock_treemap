@@ -22,8 +22,8 @@ der folgende Abschnitt, den CLI-Aufruf der Abschnitt
 
 Die Web-App legt Ad-hoc-Aufträge nur lokal auf dem Pi ab und gibt Status und Ergebnis
 allein an die Browser-Sitzung heraus, die den Auftrag gestellt hat. Außerhalb der Demo gibt
-es noch keinen Verbraucher und keine Bedienelemente: Ein Auftrag bleibt „wartet“, bis er
-abläuft.
+es noch keine Bedienelemente. Ein Auftrag bleibt „wartet“, bis der Betreiber den
+[Fakten-Worker](#fakten-worker-340) startet oder der Auftrag abläuft.
 
 | Teil | Datei | Aufgabe |
 | --- | --- | --- |
@@ -96,11 +96,91 @@ oder in eine Datenbank.
 
 - 24 Stunden nach `requested_at` sind Status und Ergebnis nicht mehr abrufbar.
 - Die Web-App löscht abgelaufene Dateien beim Start und danach alle 15 Minuten, auch ohne
-  Aufrufe. Läuft sie nicht oder ist die Funktion abgeschaltet, bleiben die Dateien liegen
+  Aufrufe; der Fakten-Worker löscht sie zu Beginn jedes Laufs. Läuft beides nicht oder ist die Funktion abgeschaltet, bleiben die Dateien liegen
   (nicht abrufbar); der Ordner `adhoc/` darf dann gelöscht werden.
 - Gelöscht werden nur eigene Dateien: `<uuid4>.json` und Reste abgebrochener
   Schreibvorgänge. Fremde Dateien, Ordner und Verknüpfungen bleiben. Ohne lesbaren Auftrag
   zählen 24 Stunden ab dem letzten Schreiben.
+
+## Fakten-Worker (#340)
+
+[`backend/adhoc_facts.py`](../src/portfolio_dashboard/backend/adhoc_facts.py) verarbeitet auf
+dem Pi die offenen `facts`-Aufträge, je Lauf jeden einmal, älteste zuerst. **Kein Dienst und
+kein Timer startet ihn**, nur dieser Aufruf:
+
+```sh
+ADHOC_ENABLED=1 DEPOT_INPUTS_DIR=<Eingabeverzeichnis> SEC_USER_AGENT=<Kontakt> \
+  uv run --locked python -m portfolio_dashboard.backend adhoc
+```
+
+| Variable | Pflicht | Bedeutung |
+| --- | --- | --- |
+| `ADHOC_ENABLED` | Ja | Nur der Wert `1`; sonst endet der Befehl mit Exitcode 1. |
+| `DEPOT_INPUTS_DIR` | Ja | Dasselbe Verzeichnis wie bei der Web-App. |
+| `SEC_USER_AGENT` | Nein | Ohne die Kennung gibt es keinen SEC-Abruf; der Grund steht in den Fakten. |
+
+Exitcode 0 heißt, dass der Lauf durchkam; ob ein Auftrag gelang, steht in seinem Status.
+Datenbank, Sheet und R2 braucht der Befehl nicht und öffnet sie nicht. Er schreibt nur unter
+`DEPOT_INPUTS_DIR/adhoc/` (Status, Ergebnis, `facts.lock`). Der Zwischenspeicher von
+yfinance (abgefragte Kürzel) liegt in einem temporären Ordner, der mit dem Lauf verschwindet. Das Listing wird
+nirgends eingetragen.
+
+### Ablauf
+
+1. Abgelaufene Dateien löschen. Abgelaufene und fehlerhafte Aufträge lösen keinen Abruf aus.
+2. Mit den Yahoo-Metadaten das Listing prüfen: gleiches Kürzel, Aktie, Börsenplatz aus
+   `watchlist_sheet.EXCHANGES`, dazu passende Währung.
+3. Daten mit `exploration.data.fetch` laden, bei US-Listings auch die Firmendaten der SEC.
+4. Das [Faktenbündel](#faktenbündel) bauen und mit `finish` speichern.
+
+Fertige Aufträge werden nicht erneut abgerufen. Ein zweiter gleichzeitiger Lauf endet
+sofort. Ein Auftrag, den ein abgebrochener Lauf auf „läuft“ hinterließ, wird als
+`interrupted` beendet. Aufträge der Art `assessment` bleiben liegen.
+
+### Ergebnis
+
+`{"bundle": …, "valuation": {"code", "reason"}}`. `valuation` nennt, warum der Worker keinen
+inneren Wert liefert. Er kann Emittentenart und Aktienform nicht prüfen und erfindet sie
+nicht. Es gibt deshalb nie einen Report-Satz und nie ein DCF-Ergebnis.
+
+| Code | Ursache | Reverse DCF |
+| --- | --- | --- |
+| `identity_unconfirmed` | Normalfall: Emittentenart und Aktienform sind nicht bestätigt. | ja |
+| `issuer_bank`, `issuer_insurer`, `issuer_reit` | Branche laut Yahoo | gesperrt |
+| `issuer_kind_unknown` | Branche fehlt, oder ein anderer Finanzwert | gesperrt |
+| `listing_adr` | Der Yahoo-Name nennt ADR, ADS, GDR oder „Depositary“. | gesperrt |
+| `listing_adr_possible` | US-Börsenplatz, aber Sitz nicht nachweislich in den USA | gesperrt |
+
+`listing_adr_possible` trifft auch echte Stammaktien ausländischer Firmen, weil Yahoo ein ADR
+meist nicht kennzeichnet. Ist der Reverse DCF gesperrt, steht der Code als Grund in
+`rdcf.base_fcf`.
+
+Für SEC-Daten gilt die Regel aus #261: Die Aktienform ist ungeprüft, also gibt es keine
+SEC-Meldungen (`edgar_equity_form_unknown`). Die Firmendaten der SEC hängen nicht an der
+Aktienform; sie stehen als datierte Fakten im Abschnitt `fundamentals`, wie im Report-Satz nur
+die neuesten, höchstens drei lückenlosen Geschäftsjahre. Ist schon das neueste Jahr nicht
+eindeutig, fehlen sie mit `edgar_ambiguous_annual_period`. Für erkannte ADRs und
+Listings außerhalb der USA entfällt jeder SEC-Abruf.
+
+### Fehlercodes
+
+| Code | Status | Ursache |
+| --- | --- | --- |
+| `adhoc_not_equity` | `rejected` | ETF, Fonds, Index oder unbekannte Art |
+| `adhoc_identity_mismatch` | `rejected` | Yahoo meldet ein anderes Kürzel. |
+| `adhoc_unknown_venue` | `rejected` | Börsenplatz fehlt oder wird nicht unterstützt. |
+| `adhoc_unknown_currency` | `rejected` | Währung fehlt, ist unbekannt oder passt nicht zum Börsenplatz. |
+| `adhoc_data_unavailable` | `failed` | Kürzel unbekannt, Kurse fehlen oder der Abruf scheiterte. |
+| `interrupted` | `failed` | Ein früherer Lauf brach ab. |
+
+Das Protokoll nennt bei einem unerwarteten Fehler nur dessen Typ, nie das Kürzel.
+
+### Aufräumen
+
+Jeder Lauf löscht zuerst Dateien, deren Auftrag 24 Stunden alt ist. Um alles sofort zu
+entfernen, die Web-App anhalten und den Ordner `DEPOT_INPUTS_DIR/adhoc/` löschen. Nach einem
+harten Abbruch kann im temporären Verzeichnis des Systems ein Ordner `adhoc-facts-*` liegen
+bleiben; auch er darf gelöscht werden.
 
 ## Modell-Einschätzung (#155)
 
@@ -193,8 +273,8 @@ abgelaufen) und `busy`.
 
 Die Ansicht gibt es bisher **nur im Demo-Modus**
 (`uv run --locked python -m portfolio_dashboard.web --demo`). Außerhalb der Demo zeigt die
-App keine Ad-hoc-Bedienelemente; Worker, Umrechnung der Treiber und echte Anbindung folgen
-mit #340 bis #342.
+App keine Ad-hoc-Bedienelemente; Umrechnung der Treiber und echte Anbindung folgen mit #341
+und #342.
 
 | Teil | Datei | Aufgabe |
 | --- | --- | --- |
@@ -243,7 +323,7 @@ Musterwerte der Demo-Aktie, nicht Daten zum eingegebenen Kürzel.
 ## Faktenbündel
 
 ```python
-build_bundle(analysis, report_set, reconciliation, valuation_results, sec_events, *, as_of)
+build_bundle(analysis, report_set, reconciliation, valuation_results, sec_events, *, as_of, company_facts=None)
 ```
 
 | Parameter | Inhalt |
@@ -254,6 +334,7 @@ build_bundle(analysis, report_set, reconciliation, valuation_results, sec_events
 | `valuation_results` | `ScenarioValuationSet` der drei Szenarien oder `None` |
 | `sec_events` | `FilingEvent`s oder `None`; der Grund steht dann in `analysis["errors"]["sec_events"]` |
 | `as_of` | Zeitpunkt des Bündels mit Zeitzone; zugleich Stichtag der Qualitätsprüfung |
+| `company_facts` | normalisierte SEC-Firmendaten eines Listings ohne bestätigte Identität, also ohne `report_set` ([Fakten-Worker](#fakten-worker-340)) |
 
 Das Bündel löst keine Anbieterabrufe aus. Ergebnis: `schema_version` 1, `as_of`,
 `ticker`, `synthetic` und `sections`. `dumps(bundle)` erzeugt den kanonischen Text
@@ -287,7 +368,8 @@ Kalenderjahr (52/53-Wochen-Jahre), steht das volle Enddatum in der ID
 | `data_quality` | `issues_at(as_of)` des Report-Satzes mit `blocking` | `report_set` |
 
 Der Reverse DCF verlangt dieselbe Währung für Cashflow und Börsenwert; sonst steht
-`currency_mismatch` als Grund.
+`currency_mismatch` als Grund. Steht in `analysis["errors"]["reverse_dcf"]` ein Code, wird
+nicht gerechnet, und der Code ist der Grund.
 
 ### Schlusskurs und Live-Kurs (#264)
 
@@ -406,6 +488,9 @@ den Zitaten der Begründung.
 `tests/test_request_client.py` (Ablage, Sitzungsschlüssel, Ablauf, Löschen) und
 `tests/test_web_requests.py` (API mit nachgebildetem Verbraucher, Abschaltung, Trennung
 vom `poll`), offline mit temporären Ordnern und zwei Sitzungen.
+
+`tests/test_backend_adhoc.py` (Listingprüfung, SEC-Regel, gesperrte Emittenten, Sitzung,
+Ablauf, keine anderen Schreibzugriffe) mit nachgebildetem Yahoo und SEC.
 
 `tests/test_web_analysis.py` (Anzeigewerte, Abläufe und Ablehnungen der Demo) und
 `tests/test_web_js.py` (Ansicht im nachgebauten DOM: Zustände, Abfragegrenzen, drei Kürzel,

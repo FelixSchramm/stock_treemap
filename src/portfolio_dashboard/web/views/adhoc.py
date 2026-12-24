@@ -16,6 +16,7 @@ from portfolio_dashboard import valuation_detail as vd
 from portfolio_dashboard.analysis_bundle import build_bundle
 from portfolio_dashboard.backend.adhoc import (
     ASSESSMENT_KIND,
+    DCF_BLOCKS,
     AdhocJob,
     AdhocStore,
     normalize_ticker,
@@ -163,6 +164,10 @@ _REASONS = {
     "no_solution_in_search_range": "Im Suchbereich gibt es keine Lösung.",
     "reconciliation_unavailable": "Kein Quellenabgleich möglich.",
     "edgar_equity_form_unknown": "Aktienform ungeprüft (edgar_equity_form_unknown).",
+    "edgar_adr_unsupported": "SEC-Daten werden für ADRs nicht abgerufen.",
+    "edgar_us_only": "SEC-Daten gibt es nur für US-Börsenplätze.",
+    "edgar_user_agent_missing": "Auf dem Server fehlt die Kennung für SEC-Abrufe.",
+    **DCF_BLOCKS,
 }
 
 
