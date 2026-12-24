@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -19,6 +20,7 @@ from test_backend_requests import queue as queue
 
 from portfolio_dashboard import request_client
 from portfolio_dashboard.backend import __main__ as cli
+from portfolio_dashboard.backend.adhoc import ADHOC_LIFETIME, AdhocStore
 from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.fundamentals_cache import store_key
 from portfolio_dashboard.intrinsic_models import Scenario
@@ -31,17 +33,22 @@ from portfolio_dashboard.request_client import (
     PARTIAL_SAVE_ERROR_TEXT,
     REQUEST_ERROR_TEXT,
     TIMEOUT_TEXT,
+    AdhocRequestClient,
     LocalRequestClient,
 )
 from portfolio_dashboard.scenario_codec import decode_document
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
 from portfolio_dashboard.valuation_detail import NOT_SAVED_TEXT, NUMBER_HELP
 from portfolio_dashboard.web import __main__ as web_main
+from portfolio_dashboard.web import server
 from portfolio_dashboard.web.server import (
+    ADHOC_DISABLED_MESSAGE,
+    ADHOC_HEADER,
     FORBIDDEN_MESSAGE,
     NO_INPUTS_MESSAGE,
     NO_SAVE_INPUTS_MESSAGE,
     STATIC_DIR,
+    UNKNOWN_ADHOC_MESSAGE,
     create_app,
 )
 
@@ -773,3 +780,257 @@ def test_poll_accepts_what_the_web_app_saves(assumptions_queue, tmp_path, monkey
     assert _editor(client, identity)["base_revision"] == 4
     outdated = client.post(f"/api/assumptions/{identity}", json=_draft(editor, margin="40"))
     assert (outdated.status_code, outdated.json()) == (409, {"detail": CONFLICT_TEXT})
+
+
+# Ad-hoc requests (#153)
+
+ADHOC = "/api/adhoc/requests"
+
+
+def _adhoc_app(folders, *, now: list[datetime] | None = None, source: SnapshotSource | None = None):
+    """Build an app with ad-hoc requests switched on, and the store a fake consumer uses."""
+    moment = now or [NOW]
+    store = AdhocStore(folders[0], clock=lambda: moment[0])
+    app = create_app(
+        source or SnapshotSource.from_dir(folders[1], clock=lambda: NOW),
+        requests=LocalRequestClient(*folders, clock=lambda: NOW),
+        adhoc=AdhocRequestClient(store),
+        clock=lambda: NOW,
+    )
+    return app, store
+
+
+def _session(app, ticker: str = "ORCL") -> tuple[TestClient, str, dict[str, str]]:
+    """File one request from a new browser session; return client, request id and its header."""
+    client = TestClient(app, client=(TAILNET, 50000))
+    response = client.post(ADHOC, json={"kind": "facts", "ticker": ticker})
+    assert response.status_code == 200
+    return client, response.json()["id"], {ADHOC_HEADER: response.json()["capability"]}
+
+
+def _private(response) -> tuple[int, object]:
+    """Check that nothing may keep the answer and return status and body."""
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "ETag" not in response.headers
+    return response.status_code, response.json()
+
+
+def test_adhoc_is_off_by_default_and_in_the_demo(folders):
+    """Without the operator's opt-in every ad-hoc endpoint refuses and writes nothing."""
+    off = create_app(SnapshotSource.from_dir(folders[1]), requests=LocalRequestClient(*folders))
+    demo, _ = _adhoc_app(folders, source=SnapshotSource.from_demo())
+
+    for app in (off, demo):
+        client = TestClient(app, client=(TAILNET, 50000))
+        for response in (
+            client.post(ADHOC, json={"kind": "facts", "ticker": "ORCL"}),
+            client.get(f"{ADHOC}/{uuid4()}"),
+            client.get(f"{ADHOC}/{uuid4()}/result"),
+        ):
+            assert _private(response) == (503, {"detail": ADHOC_DISABLED_MESSAGE})
+    assert _files(folders) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "enabled"),
+    [
+        ({"ADHOC_ENABLED": "1"}, True),
+        ({"ADHOC_ENABLED": " 1 "}, True),
+        ({}, False),
+        ({"ADHOC_ENABLED": "0"}, False),
+        ({"ADHOC_ENABLED": "true"}, False),
+        ({"ADHOC_ENABLED": "1", "DEPOT_INPUTS_DIR": " "}, False),
+    ],
+)
+def test_adhoc_needs_the_flag_and_an_inbox(folders, changes, enabled):
+    """Only ``ADHOC_ENABLED=1`` together with ``DEPOT_INPUTS_DIR`` switches the feature on."""
+    environ = {"DEPOT_INPUTS_DIR": str(folders[0]), **changes}
+
+    assert (web_main.adhoc_client(environ) is not None) is enabled
+
+
+def test_adhoc_main_passes_the_enabled_client_to_the_app(folders, monkeypatch):
+    """The started server answers ad-hoc requests once the operator switched them on."""
+    apps = []
+    monkeypatch.setattr(web_main.uvicorn, "run", lambda app, **kwargs: apps.append(app))
+    monkeypatch.setenv("PORTFOLIO_SNAPSHOT_DIR", str(folders[1]))
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(folders[0]))
+    monkeypatch.setenv("ADHOC_ENABLED", "1")
+
+    web_main.main([])
+
+    _session(apps[0])
+    assert len(_files(folders)) == 1
+
+
+def test_adhoc_post_from_the_tailnet_returns_a_uuid_and_stores_the_normalized_ticker(folders):
+    """AC1 and AC2: ``" orcl "`` is filed as ORCL; the capability is only in the answer."""
+    app, _ = _adhoc_app(folders)
+
+    client = TestClient(app, client=(TAILNET, 50000))
+    status, body = _private(client.post(ADHOC, json={"kind": "facts", "ticker": " orcl "}))
+
+    assert status == 200
+    assert body.keys() == {"id", "ticker", "capability"}
+    assert (UUID(body["id"]).version, body["ticker"]) == (4, "ORCL")
+    [path] = _files(folders)
+    assert path == folders[0].resolve() / "adhoc" / "requests" / f"{body['id']}.json"
+    assert json.loads(path.read_bytes())["ticker"] == "ORCL"
+    assert body["capability"].encode() not in path.read_bytes()
+
+
+def test_adhoc_forwarded_or_foreign_post_is_forbidden(folders):
+    """AC2: the existing write guard covers the ad-hoc endpoint."""
+    app, _ = _adhoc_app(folders)
+    body = {"kind": "facts", "ticker": "ORCL"}
+
+    for address, headers in ((TAILNET, {"X-Forwarded-For": TAILNET}), ("192.168.1.5", {})):
+        response = TestClient(app, client=(address, 50000)).post(ADHOC, json=body, headers=headers)
+        assert _private(response) == (403, {"detail": FORBIDDEN_MESSAGE})
+    assert _files(folders) == []
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"json": {"kind": "facts", "ticker": "../BAD"}},
+        {"json": {"kind": "full", "ticker": "ORCL"}},
+        {"json": {"kind": "facts", "ticker": "ORCL", "extra": 1}},
+        {"json": {"kind": "facts", "ticker": "ORCL", "session": "0" * 64}},
+        {"json": {"kind": "facts"}},
+        {"json": {"ticker": "ORCL"}},
+        {"json": {"kind": "facts", "ticker": 5}},
+        {"json": [{"kind": "facts", "ticker": "ORCL"}]},
+        {"content": '{"kind": "facts", "ticker": "ORCL"}', "headers": {"Content-Type": "text/plain"}},
+        {"json": {"kind": "facts", "ticker": "ORCL"}, "headers": {ADHOC_HEADER: "guessable"}},
+    ],
+)
+def test_adhoc_invalid_submission_is_refused_before_writing(folders, arguments):
+    """AC1: bad tickers, unknown kinds, extra fields and foreign bodies write nothing."""
+    app, _ = _adhoc_app(folders)
+
+    response = TestClient(app, client=(TAILNET, 50000)).post(ADHOC, **arguments)
+
+    assert _private(response)[0] == 422
+    assert _files(folders) == []
+
+
+def test_adhoc_fake_consumer_serves_state_and_result_to_its_session_only(folders):
+    """AC2 and AC3: two browser sessions never see each other's job."""
+    app, store = _adhoc_app(folders)
+    client, request_id, mine = _session(app)
+    other, other_id, theirs = _session(app)
+    url = f"{ADHOC}/{request_id}"
+    refused = (404, {"detail": UNKNOWN_ADHOC_MESSAGE})
+    assert other_id != request_id
+
+    assert _private(client.get(url, headers=mine)) == (200, {
+        "id": request_id, "status": "queued", "label": "wartet",
+        "reason": None, "code": None, "final": False,
+    })
+    assert _private(client.get(f"{url}/result", headers=mine)) == refused
+    store.report(request_id, "running")
+    assert client.get(url, headers=mine).json()["label"] == "läuft"
+    store.finish(request_id, {"note": "synthetic"})
+
+    assert _private(client.get(url, headers=mine))[1]["status"] == "done"
+    assert _private(client.get(f"{url}/result", headers=mine)) == (
+        200, {"id": request_id, "result": {"note": "synthetic"}},
+    )
+    for headers in (theirs, {}, {ADHOC_HEADER: "x" * 43}):
+        assert _private(other.get(url, headers=headers)) == refused
+        assert _private(other.get(f"{url}/result", headers=headers)) == refused
+    for unknown in (str(uuid4()), "not-an-id"):
+        assert _private(client.get(f"{ADHOC}/{unknown}", headers=mine)) == refused
+    # Query strings end up in logs, so the capability is not read from there.
+    assert client.get(url, params={ADHOC_HEADER: mine[ADHOC_HEADER]}).status_code == 404
+
+    store.report(other_id, "failed", reason="Aktie nicht unterstützt.", code="synthetic_failure")
+    failed = other.get(f"{ADHOC}/{other_id}", headers=theirs).json()
+    assert (failed["label"], failed["reason"], failed["code"], failed["final"]) == (
+        "fehlgeschlagen: Aktie nicht unterstützt.", "Aktie nicht unterstützt.", "synthetic_failure", True,
+    )
+
+
+def test_adhoc_result_is_gone_after_24_hours_and_deleted_at_the_next_start(folders):
+    """AC4: expired reads are refused at once; a restart removes the files."""
+    moment = [NOW]
+    app, store = _adhoc_app(folders, now=moment)
+    client, request_id, mine = _session(app)
+    store.finish(request_id, {"note": "synthetic"})
+
+    moment[0] = NOW + ADHOC_LIFETIME
+    for url in (f"{ADHOC}/{request_id}", f"{ADHOC}/{request_id}/result"):
+        assert _private(client.get(url, headers=mine)) == (404, {"detail": UNKNOWN_ADHOC_MESSAGE})
+    assert len(_files(folders)) == 3
+
+    with TestClient(app):
+        assert _files(folders) == []
+
+
+def test_adhoc_expired_files_are_deleted_while_the_app_runs_without_requests(folders, monkeypatch):
+    """The regular sweep needs no traffic."""
+    monkeypatch.setattr(server, "ADHOC_SWEEP_SECONDS", 0.01)
+    moment = [NOW]
+    app, _ = _adhoc_app(folders, now=moment)
+
+    with TestClient(app, client=(TAILNET, 50000)) as client:
+        assert client.post(ADHOC, json={"kind": "facts", "ticker": "ORCL"}).status_code == 200
+        assert len(_files(folders)) == 1
+        moment[0] = NOW + ADHOC_LIFETIME
+        deadline = time.monotonic() + 5
+        while _files(folders) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert _files(folders) == []
+
+
+def test_adhoc_failed_cleanup_is_logged_and_does_not_stop_the_app(folders, monkeypatch, caplog):
+    """A file that cannot be deleted leaves the app usable and the log without a path."""
+    app, store = _adhoc_app(folders)
+
+    def fail():
+        """Stand in for a permission problem."""
+        raise PermissionError(13, "Permission denied", str(folders[0]))
+
+    monkeypatch.setattr(store, "cleanup", fail)
+
+    with TestClient(app, client=(TAILNET, 50000)) as client:
+        assert client.post(ADHOC, json={"kind": "facts", "ticker": "ORCL"}).status_code == 200
+
+    assert "Ad-hoc-Dateien" in caplog.text
+    assert str(folders[0]) not in caplog.text
+
+
+def test_adhoc_failed_write_answers_503_without_the_path(folders):
+    """A disk error becomes the known German text."""
+    folders[0].write_text("a file where the folder belongs")
+    app, _ = _adhoc_app(folders)
+
+    response = TestClient(app, client=(TAILNET, 50000)).post(ADHOC, json={"kind": "facts", "ticker": "ORCL"})
+
+    assert _private(response) == (503, {"detail": REQUEST_ERROR_TEXT})
+
+
+def test_adhoc_stays_out_of_the_poller_r2_and_the_database(queue, settings, sources, monkeypatch):
+    """AC3 and AC4: ``poll`` handles the ordinary request and leaves the ad-hoc job alone."""
+    bucket, publisher, inputs = queue
+    _dispatch_mocks(monkeypatch, publisher)
+    database = settings.db_path.read_bytes()
+    app, store = _adhoc_app((inputs, publisher.mirror))
+    client, request_id, mine = _session(app, "MSFT")
+    store.finish(request_id, {"note": "synthetic"})
+    client.get(f"{ADHOC}/{request_id}/result", headers=mine)
+    assert settings.db_path.read_bytes() == database
+    assert bucket.objects == {} and not publisher.mirror.exists()
+    before = {path: path.read_bytes() for path in (inputs / "adhoc").rglob("*.json")}
+
+    ordinary = client.post("/api/requests", json={"kind": "company", "key": "MSFT"}).json()["id"]
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    assert cli.main(["poll"]) == 0
+
+    assert [entry["status"] for entry in bucket.statuses] == ["queued", "running", "done"]
+    assert {entry["id"] for entry in bucket.statuses} == {ordinary}
+    assert {path: path.read_bytes() for path in (inputs / "adhoc").rglob("*.json")} == before
+    assert not any(request_id in key or "adhoc" in key for key in bucket.objects)
+    assert not list(publisher.mirror.rglob(f"*{request_id}*"))

@@ -2,27 +2,33 @@
 
 Data comes solely through ``snapshot_source`` (manifest, content-hashed objects,
 ``backend.codec``-decoded bundles); the server never opens the master database,
-calls Yahoo or reads the Sheet. The only things it writes are refresh requests and DCF
-assumptions in ``DEPOT_INPUTS_DIR``, for clients of the Tailnet. Static files from ``web/static/`` are served with
+calls Yahoo or reads the Sheet. The only things it writes are refresh requests, DCF
+assumptions and, when enabled, ad-hoc requests in ``DEPOT_INPUTS_DIR``, for clients of the
+Tailnet; it also deletes expired ad-hoc files (#153).
+Static files from ``web/static/`` are served with
 ETag revalidation, ``Cache-Control: no-cache`` and gzip; ``/static/tokens.css``
 and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules, which
 also apply to the JSON answers below ``/api/``.
 See ADR 0015.
 """
 
+import asyncio
 import hashlib
 import json
+import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from importlib.metadata import version as package_version
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Body, FastAPI, HTTPException, Request
-from starlette.datastructures import Headers
+from fastapi import Body, FastAPI, Header, HTTPException, Request
+from pydantic import BaseModel, ConfigDict
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.staticfiles import StaticFiles
@@ -40,6 +46,7 @@ from portfolio_dashboard.request_client import (
     NIGHTLY_NOTE,
     PARTIAL_SAVE_ERROR_TEXT,
     VALID_KINDS,
+    AdhocRequestClient,
     LocalRequestClient,
     PendingRequest,
     RequestError,
@@ -128,6 +135,13 @@ PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip")
 FORBIDDEN_MESSAGE = "Aufträge sind nur direkt aus dem Tailnet möglich."
 NO_INPUTS_MESSAGE = "Aktualisieren ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt."
 NO_SAVE_INPUTS_MESSAGE = "Speichern ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt."
+ADHOC_PATH = "/api/adhoc/"
+# A header, because query strings and paths end up in logs.
+ADHOC_HEADER = "X-Adhoc-Capability"
+ADHOC_SWEEP_SECONDS = 15 * 60
+ADHOC_DISABLED_MESSAGE = "Die Ad-hoc-Analyse ist nicht aktiviert."
+# One answer for unknown, expired and foreign requests, so none of them can be told apart.
+UNKNOWN_ADHOC_MESSAGE = "Auftrag oder Ergebnis ist für diese Sitzung nicht verfügbar."
 
 
 def _may_write(request: Request) -> bool:
@@ -161,6 +175,37 @@ class _WriteGuard:
         await app(scope, receive, send)
 
 
+class _PrivateNoStore:
+    """ASGI middleware forbidding every cache to keep an answer below ``ADHOC_PATH``."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the application."""
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Mark the answer ``Cache-Control: no-store``, including errors and refusals."""
+        if scope["type"] != "http" or not scope["path"].startswith(ADHOC_PATH):
+            await self._app(scope, receive, send)
+            return
+
+        async def private(message: Message) -> None:
+            """Set the header before the answer starts."""
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
+        await self._app(scope, receive, private)
+
+
+class _AdhocSubmission(BaseModel):
+    """Body of an ad-hoc request; further fields are refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    ticker: str
+
+
 class _ApiRevalidation:
     """ASGI middleware giving every JSON answer of ``GET /api/...`` an ``ETag`` and answering ``304`` to it."""
 
@@ -170,7 +215,12 @@ class _ApiRevalidation:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Hold back a successful JSON answer until its ``ETag`` is known; pass everything else on."""
-        if scope["type"] != "http" or scope["method"] != "GET" or not scope["path"].startswith("/api/"):
+        path = scope.get("path", "")
+        # Private answers get no ``ETag``: nothing may keep them.
+        if (
+            scope["type"] != "http" or scope["method"] != "GET"
+            or not path.startswith("/api/") or path.startswith(ADHOC_PATH)
+        ):
             await self._app(scope, receive, send)
             return
         held: Message | None = None
@@ -304,10 +354,19 @@ def static_modified_at(directory: Path) -> datetime:
     return datetime.fromtimestamp(newest, UTC)
 
 
+def _sweep_adhoc(adhoc: AdhocRequestClient) -> None:
+    """Delete expired ad-hoc files; a failure is logged and tried again at the next sweep."""
+    try:
+        adhoc.cleanup()
+    except OSError:
+        logging.getLogger(__name__).warning("Abgelaufene Ad-hoc-Dateien konnten nicht gelöscht werden.")
+
+
 def create_app(
     source: SnapshotSource,
     *,
     requests: LocalRequestClient | None = None,
+    adhoc: AdhocRequestClient | None = None,
     clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:
     """Build the web app serving status, view models, design tokens and static files.
@@ -317,6 +376,7 @@ def create_app(
 
     :param source: Snapshot source the server reads from.
     :param requests: Writer of refresh requests; ``None`` and the demo source disable them.
+    :param adhoc: Client of the ad-hoc requests; ``None`` (default) and the demo source disable them.
     :param clock: Reference clock for data age and staleness.
     :return: Configured FastAPI application.
     """
@@ -329,12 +389,37 @@ def create_app(
     stylesheet = tokens_css(CI).encode()
     manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
 
+    if source.name == "demo":
+        adhoc = None
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        """Delete expired ad-hoc files at start and then regularly, with or without requests."""
+        if adhoc is None:
+            yield
+            return
+
+        async def sweep() -> None:
+            """Repeat the cleanup until the app stops."""
+            while True:
+                await asyncio.sleep(ADHOC_SWEEP_SECONDS)
+                _sweep_adhoc(adhoc)
+
+        _sweep_adhoc(adhoc)
+        task = asyncio.create_task(sweep())
+        try:
+            yield
+        finally:
+            task.cancel()
+
     # No interactive API docs: they load external scripts and widen the surface.
-    app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     # Inside the compression, so the ETag belongs to the content and not to its encoding.
     app.add_middleware(_ApiRevalidation)
     app.add_middleware(GZipMiddleware)
     app.add_middleware(_WriteGuard)
+    # Outermost, so a refusal of the write guard is marked as well.
+    app.add_middleware(_PrivateNoStore)
 
     # The reason why no request can be filed, or None.
     requests_blocked = (
@@ -666,6 +751,54 @@ def create_app(
             with coordinator_lock:
                 coordinator.status(refresh=True, pin=True)
         return view
+
+    def enabled_adhoc() -> AdhocRequestClient:
+        """Return the ad-hoc client, or refuse while the feature is off."""
+        if adhoc is None:
+            raise HTTPException(status_code=503, detail=ADHOC_DISABLED_MESSAGE)
+        return adhoc
+
+    @app.post(ADHOC_PATH + "requests")
+    def create_adhoc_request(
+        submission: _AdhocSubmission,
+        capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
+    ) -> dict[str, str]:
+        """File an ad-hoc request and return its id and the capability that alone can read it."""
+        client = enabled_adhoc()
+        try:
+            job, capability = client.submit(submission.kind, submission.ticker, capability)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except RequestError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
+        return {"id": job.id, "ticker": job.ticker, "capability": capability}
+
+    @app.get(ADHOC_PATH + "requests/{request_id}")
+    def adhoc_status(
+        request_id: str, capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
+    ) -> dict[str, object]:
+        """Return the state of one ad-hoc request of this session."""
+        view = enabled_adhoc().status(request_id, capability)
+        if view is None:
+            raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
+        return {
+            "id": request_id,
+            "status": view.state,
+            "label": view.label,
+            "reason": view.reason,
+            "code": view.code,
+            "final": view.is_final,
+        }
+
+    @app.get(ADHOC_PATH + "requests/{request_id}/result")
+    def adhoc_result(
+        request_id: str, capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
+    ) -> dict[str, object]:
+        """Return the result of one finished ad-hoc request of this session."""
+        result = enabled_adhoc().result(request_id, capability)
+        if result is None:
+            raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
+        return {"id": request_id, "result": result}
 
     # Registered before the mount, which would otherwise look for a file of that name.
     @app.get("/static/tokens.css")
