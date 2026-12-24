@@ -22,11 +22,11 @@ from typing import Annotated, Literal
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from portfolio_dashboard import index_members
+from portfolio_dashboard import handbook, index_members
 from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
 from portfolio_dashboard.exploration.selection import stored_companies
 from portfolio_dashboard.refresh import _format_timestamp
@@ -80,6 +80,11 @@ from portfolio_dashboard.web.views.depot import (
     depot_view,
     unavailable,
 )
+from portfolio_dashboard.web.views.handbook import (
+    IMAGE_PATH,
+    handbook_images,
+    handbook_view,
+)
 from portfolio_dashboard.web.views.markets import index_view, markets_view
 from portfolio_dashboard.web.views.start import start_view
 from portfolio_dashboard.web.views.valuation import valuation_view
@@ -101,6 +106,7 @@ UNKNOWN_COURSE_PERIOD_MESSAGE = (
     f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(COURSE_PERIODS)}."
 )
 UNKNOWN_INDEX_MESSAGE = "Für diesen Index sind keine Mitglieder hinterlegt."
+UNKNOWN_IMAGE_MESSAGE = "Dieses Bild gehört nicht zum Handbuch."
 UNKNOWN_AREA_MESSAGE = "Unbekannter Bereich. Die Bereiche nennt /api/analysis/navigation."
 ANALYSIS_MONTHS = tuple(map(str, COMPARISON_WINDOWS))
 ANALYSIS_RETURN_BASES = {"true": True, "false": False}
@@ -323,6 +329,19 @@ def create_app(
             "code_version": code_version,
             "static_modified_at": static_modified_at(STATIC_DIR).isoformat(),
         }
+
+    @app.get("/api/handbook")
+    def handbook_sections() -> dict[str, object]:
+        """Return title, introduction and sections of ``handbook.md``; it needs no snapshot."""
+        return handbook_view(handbook.load())
+
+    @app.get(IMAGE_PATH + "{name}")
+    def handbook_image(name: str) -> FileResponse:
+        """Return one picture the handbook shows; no other file."""
+        path = handbook_images(handbook.load()).get(name)
+        if path is None:
+            raise HTTPException(status_code=404, detail=UNKNOWN_IMAGE_MESSAGE)
+        return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/start")
     def start() -> dict[str, object]:

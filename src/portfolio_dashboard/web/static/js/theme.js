@@ -3,6 +3,7 @@ import { render as renderHeatmap } from "../kit/heatmap.js";
 import { color } from "../kit/line.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
+import { handbookLinks } from "./positions.js";
 import { lineArea, note } from "./view.js";
 
 const CHART_KINDS = new Set(["line", "bar", "stack", "scatter", "candle", "heatmap", "waterfall", "hbar"]);
@@ -97,6 +98,7 @@ function renderPanel(panel, view, index) {
 export function renderTheme(theme) {
   return el(
     "article", { class: "theme depot" }, el("h2", null, theme.title),
+    theme.hints?.length > 0 && handbookLinks(theme.hints),
     theme.status === "unavailable"
       ? el("p", { class: "notice" }, theme.reason)
       : [

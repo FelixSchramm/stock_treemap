@@ -151,12 +151,15 @@ def _cards(demo, tmp_path, company, sub, *, tab="fundamental"):
           observe() {{ this.draw(); }}
         }};
         await show("#/{tab}/{sub}?c={company}");
+        const isHint = ({{ attributes }}) => attributes.href.startsWith("#/handbuch/");
         console.log(JSON.stringify(all(view, "article").map((card) => ({{
           title: text(all(card, "h2")[0]),
           panels: all(card, "section").map((panel) => all(panel, "svg").length + all(panel, "table").length),
           notices: all(card, "p").filter((node) => node.attributes.class === "notice").map(text),
           columns: all(card, "th").filter((node) => node.attributes.scope === "col").map(text),
-          links: all(card, "a").map(({{ attributes }}) => [attributes.href, attributes.target, attributes.rel]),
+          links: all(card, "a").filter((link) => !isHint(link))
+            .map(({{ attributes }}) => [attributes.href, attributes.target, attributes.rel]),
+          handbook: all(card, "a").filter(isHint).map(({{ attributes }}) => attributes.href),
         }}))));
         """,
         catalog=demo.get("/api/companies").json(),
@@ -193,6 +196,7 @@ def test_filings_table_opens_documents_in_a_new_tab_without_row_numbers(demo, tm
         [f"https://example.invalid/sec/{name}.htm", "_blank", "noopener"]
         for name in ("fuehrungswechsel", "quartalsbericht")
     ]
+    assert card["handbook"] == ["#/handbuch/sec-meldungen"]
 
 
 def test_filings_of_a_non_us_company_show_the_stored_reason(demo, tmp_path):
@@ -200,7 +204,7 @@ def test_filings_of_a_non_us_company_show_the_stored_reason(demo, tmp_path):
     _, cards = _cards(demo, tmp_path, "SAP.DE", "meldungen")
 
     assert cards == [{
-        "title": "Meldungen (SEC)", "panels": [], "columns": [], "links": [],
+        "title": "Meldungen (SEC)", "panels": [], "columns": [], "links": [], "handbook": ["#/handbuch/sec-meldungen"],
         "notices": ["Noch nicht angebunden (edgar_us_only)."],
     }]
 
@@ -229,7 +233,7 @@ def test_company_without_options_shows_the_stored_reason(demo, monkeypatch, tmp_
     _, cards = _cards(demo, tmp_path, "MSFT", "optionen", tab="sentiment")
 
     assert cards == [{
-        "title": "Optionsvolatilität", "panels": [], "columns": [], "links": [],
+        "title": "Optionsvolatilität", "panels": [], "columns": [], "links": [], "handbook": ["#/handbuch/optionen"],
         "notices": ["Keine Optionsquotes erfüllen die Qualitätsfilter."],
     }]
 
@@ -342,7 +346,8 @@ def test_late_catalogue_does_not_update_the_route_that_replaced_it(demo):
 
     assert result == {
         "writes": [],
-        "requests": ["/api/analysis/navigation", "/api/companies"],
+        # The handbook loads its text; no signal request follows the late catalogue.
+        "requests": ["/api/analysis/navigation", "/api/handbook", "/api/companies", "/api/handbook"],
         "technique": "#/technik",
     }
 

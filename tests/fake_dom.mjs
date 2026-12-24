@@ -45,6 +45,10 @@ class Element {
     this.append(...nodes);
   }
 
+  scrollIntoView() {
+    this.scrolled = true;
+  }
+
   contains(node) {
     return this === node || this.children.some((child) => child === node || child.contains?.(node));
   }
@@ -55,6 +59,7 @@ class Element {
 }
 
 globalThis.document = {
+  querySelector: () => null,
   createElement: (tag) => new Element(tag),
   createElementNS: (namespace, tag) => new Element(tag),
 };

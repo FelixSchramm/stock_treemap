@@ -5,20 +5,24 @@ import { analysisView } from "./analysis.js";
 import { analysisHash, readAnalysisChoice } from "./analysis-state.js";
 import { depotView } from "./depot.js";
 import { el } from "./dom.js";
+import { handbookView } from "./handbook.js";
 import { indexView, marketsView } from "./markets.js";
 import { parseRoute, TABS } from "./router.js";
 import { startView } from "./start.js";
 import { watchlistView } from "./watchlist.js";
 
-// View builder per tab id, given the second part of the route; the other tabs get theirs with later issues.
+// View builder per tab id, given the second part of the route; analysis tabs share one view.
 const VIEWS = {
   start: startView,
   depot: depotView,
   watchlist: watchlistView,
   maerkte: (sub) => (sub === null ? marketsView() : indexView(sub)),
+  handbuch: (sub) => handbookView(sub, origin),
 };
 const analysisAreas = new Map();
 let analysisChoice;
+// Newest route outside the Handbuch, where «Zurück» leads after a hint.
+let origin = null;
 
 /** Keep the tab links shareable, including the last sub-area of each analysis tab. */
 function updateAnalysisLinks(tabbar) {
@@ -38,6 +42,9 @@ function updateAnalysisLinks(tabbar) {
  */
 export function showRoute(hash, tabbar, view) {
   const { tab, sub, query } = parseRoute(hash);
+  if (tab.id !== "handbuch") origin = { href: hash.startsWith("#/") ? hash : `#/${tab.id}`, name: tab.name };
+  // Without a section it was opened by the tab bar, not by a hint: there is nothing to go back to.
+  else if (sub === null) origin = null;
   // Built once and only re-marked afterwards, so a keyboard user keeps the focus on the tab.
   if (!tabbar.children.length) {
     tabbar.replaceChildren(...TABS.map((entry) => el("a", { href: `#/${entry.id}` }, entry.name)));
@@ -58,6 +65,7 @@ export function showRoute(hash, tabbar, view) {
       analysisChoice = updatedChoice;
       analysisAreas.set(tab.id, area);
       const nextHash = analysisHash(tab.id, area, updatedChoice);
+      origin = { href: nextHash, name: tab.name };
       if (nextHash !== currentHash) {
         history.replaceState(null, "", nextHash);
         currentHash = nextHash;
@@ -66,7 +74,7 @@ export function showRoute(hash, tabbar, view) {
       return true;
     });
   } else {
-    content = VIEWS[tab.id]?.(sub) ?? el("p", { class: "placeholder" }, "Diese Ansicht folgt in einem späteren Schritt.");
+    content = VIEWS[tab.id](sub);
   }
   updateAnalysisLinks(tabbar);
   view.replaceChildren(el("h1", null, tab.name), content);
