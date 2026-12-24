@@ -281,6 +281,7 @@ def test_settings_demo_flag_uses_bundled_snapshot_and_environment_address():
     [
         ({}, "Web-Konfiguration fehlt: PORTFOLIO_SNAPSHOT_DIR (oder --demo)."),
         ({"PORTFOLIO_SNAPSHOT_DIR": "  "}, "Web-Konfiguration fehlt: PORTFOLIO_SNAPSHOT_DIR (oder --demo)."),
+        ({"PORTFOLIO_SNAPSHOT_DIR": "/x", "DEPOT_WEB_PORT": "0"}, "Web-Konfiguration ungültig: DEPOT_WEB_PORT."),
         ({"PORTFOLIO_SNAPSHOT_DIR": "/x", "DEPOT_WEB_PORT": "abc"}, "Web-Konfiguration ungültig: DEPOT_WEB_PORT."),
         ({"PORTFOLIO_SNAPSHOT_DIR": "/x", "DEPOT_WEB_PORT": "70000"}, "Web-Konfiguration ungültig: DEPOT_WEB_PORT."),
     ],
@@ -294,13 +295,14 @@ def test_settings_reject_missing_snapshot_dir_and_invalid_port(environ, message,
     assert message in capsys.readouterr().err
 
 
-def test_main_runs_uvicorn_without_trusting_proxy_headers(monkeypatch):
+@pytest.mark.parametrize("port", [0, 8600])
+def test_main_runs_uvicorn_without_trusting_proxy_headers(monkeypatch, port):
     """The server starts with the configured address and ignores forwarded client addresses."""
     calls = []
     monkeypatch.setattr(web_main.uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
-    monkeypatch.setenv("DEPOT_WEB_PORT", "8600")
+    monkeypatch.setenv("DEPOT_WEB_PORT", str(port))
     monkeypatch.delenv("DEPOT_WEB_HOST", raising=False)
 
     web_main.main(["--demo"])
 
-    assert calls == [{"host": "127.0.0.1", "port": 8600, "proxy_headers": False}]
+    assert calls == [{"host": "127.0.0.1", "port": port, "proxy_headers": False}]

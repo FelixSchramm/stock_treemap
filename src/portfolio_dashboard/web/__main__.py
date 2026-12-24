@@ -1,8 +1,9 @@
 """Run the Depot web app with uvicorn: ``python -m portfolio_dashboard.web [--demo]``.
 
 ``DEPOT_WEB_HOST`` (default ``127.0.0.1``) and ``DEPOT_WEB_PORT`` (default 8505)
-choose the address. ``--demo`` serves the bundled synthetic snapshot, otherwise
-the snapshot directory in ``PORTFOLIO_SNAPSHOT_DIR`` is read. "Aktualisieren" needs
+choose the address. ``--demo`` serves the bundled synthetic snapshot and accepts port 0
+to let the OS choose a free port. Normal operation reads ``PORTFOLIO_SNAPSHOT_DIR``.
+"Aktualisieren" needs
 ``DEPOT_INPUTS_DIR``, the local inbox of the backend.
 """
 
@@ -45,8 +46,9 @@ def parse_settings(
     try:
         port = int(raw_port) if raw_port else DEFAULT_PORT
     except ValueError:
-        port = 0
-    if not 1 <= port <= 65535:
+        parser.error("Web-Konfiguration ungültig: DEPOT_WEB_PORT.")
+    min_port = 0 if args.demo else 1
+    if not min_port <= port <= 65535:
         parser.error("Web-Konfiguration ungültig: DEPOT_WEB_PORT.")
 
     if args.demo:
