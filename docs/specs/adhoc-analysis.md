@@ -17,3 +17,9 @@ Build on #149–#152, #154, #215 and the merged Pi backend and web app (#191, #2
 
 ## Delivery order
 Local request contract (#153), isolated runner (#155), demo UI (#156), SEC eligibility (#261), completed prices (#264), temporary Pi analysis, scenario conversion, end-to-end web integration. Only the last step connects the production route, still disabled until explicitly enabled.
+
+## Learnings
+
+- The web view of facts and model answers is `web/views/adhoc.py` (`facts_view`, `assessment_view`) with `web/static/js/adhoc.js`. #342 should reuse both; `DemoAdhocClient` stays the demo's stand-in for the inbox and the Pi.
+- The controls appear only if `/api/companies` carries `adhoc`, which only the demo sends. The real client refuses `assessment`, `facts_id` and `consent` until #342.
+- `validate_output` sets no upper bound for some drivers, such as `nwc_pct_revenue_change`. Code that formats or calculates with accepted drivers (#341) must handle huge values itself.
