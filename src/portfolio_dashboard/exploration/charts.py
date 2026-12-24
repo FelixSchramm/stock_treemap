@@ -157,6 +157,25 @@ TITLES = {
     38: "Volumenprofil",
     SEC_EVENTS_TOPIC: "Meldungen (SEC)",
 }
+# Topics whose method needs more than the card's takeaway: handbook passage(s) per topic.
+HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
+    7: "kursrisiko",
+    8: "kursrisiko",
+    12: "kgv",
+    19: "optionen",
+    21: "roic",
+    27: "reverse-dcf",
+    30: ("trend", "unterstuetzungen", "widerstaende", "kreuzungen"),
+    31: "rsi",
+    32: "macd",
+    33: "relative-staerke",
+    34: "bollinger-baender",
+    35: "atr-stop-abstand",
+    36: "relatives-volumen",
+    37: "on-balance-volume",
+    38: "volumenprofil",
+    SEC_EVENTS_TOPIC: "sec-meldungen",
+}
 CF = ["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"]
 CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
 CASH_NOTE = "CFO − absoluter Cash-Capex = FCF. Berichtete Geschäftsjahresperioden; Cash-Capex trennt Erhaltungs- und Wachstumsinvestitionen nicht."

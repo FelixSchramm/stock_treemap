@@ -1,0 +1,558 @@
+"""Tests for ``GET /api/markets`` and the Märkte view of the web app (#226).
+
+The API is checked against the bundled demo snapshot with a fake clock and against the
+Streamlit Märkte view, which reads the same loaders. The view runs against real answers,
+so a field the server does not deliver fails here.
+"""
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime, timedelta
+from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from streamlit.testing.v1 import AppTest
+from test_snapshot_source import (
+    _build_live_payloads,
+    _copy_demo_snapshot,
+    _rewrite_core,
+    _write_live_snapshot,
+)
+from test_web_depot import DAILY_AT, _by_label, _cells, _client
+from test_web_treemap import _run, _view
+
+from portfolio_dashboard import economic_calendar, market_overview, start_view
+from portfolio_dashboard.backend import store
+from portfolio_dashboard.backend.markets import MarketBundle, _market_group
+from portfolio_dashboard.economic_calendar import EconomicEvent
+from portfolio_dashboard.market_overview import MarketQuote
+from portfolio_dashboard.snapshot_source import (
+    SNAPSHOT_UNAVAILABLE_MESSAGE,
+    SnapshotCoordinator,
+    SnapshotSource,
+)
+from portfolio_dashboard.treemap import NOT_AVAILABLE, format_percent
+from portfolio_dashboard.watchlist_quotes import PERIODS as PERIOD_LABELS
+from portfolio_dashboard.web.views.markets import PERIODS, _reason, markets_view
+
+BERLIN = ZoneInfo("Europe/Berlin")
+# The demo snapshot stores the sessions from Friday 2026-10-23 for seven days.
+TUESDAY = datetime(2026, 10, 27, 10, 0, tzinfo=BERLIN)
+SATURDAY = datetime(2026, 10, 24, 10, 0, tzinfo=BERLIN)
+VENUES = ("Tokio", "Hongkong", "Frankfurt", "London", "New York")
+PATH = "/api/markets?period=heute"
+
+
+def _bundle() -> MarketBundle:
+    """Return the decoded market state of the bundled demo snapshot."""
+    return SnapshotCoordinator(SnapshotSource.from_demo(), demo=True).markets_bundle()
+
+
+def _get(source: SnapshotSource, period: str = "heute", now: datetime = TUESDAY) -> dict:
+    """Ask the server for the Märkte view model."""
+    response = _client(source, now).get("/api/markets", params={"period": period})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@lru_cache
+def _answer(period: str = "heute") -> str:
+    """Return the server's answer for the demo snapshot as JSON text."""
+    return json.dumps(_get(SnapshotSource.from_demo(), period))
+
+
+def _body(period: str = "heute") -> dict:
+    """Return the demo answer as a mapping of its own, free to change."""
+    return json.loads(_answer(period))
+
+
+def _symbols(body: dict) -> dict[str, dict]:
+    """Index all symbols of one answer by group and name."""
+    groups = [*body["groups"], {"name": market_overview.ASSETS_GROUP, **body["assets"]}]
+    return {
+        f"{group['name']}/{symbol['name']}": symbol
+        for group in groups
+        for symbol in group["symbols"]
+    }
+
+
+def _snapshot_with(
+    tmp_path: Path, change: Callable[[MarketBundle], MarketBundle]
+) -> SnapshotSource:
+    """Copy the demo snapshot and replace its stored market result."""
+    directory = _copy_demo_snapshot(tmp_path)
+    bundle = change(_bundle())
+    result = store.Result("markets", "", "bundle", bundle.fetched_at.date(), bundle)
+    _rewrite_core(directory, lambda conn: store.upsert_result(conn, result))
+    return SnapshotSource.from_dir(directory)
+
+
+@pytest.mark.parametrize("key", PERIODS)
+def test_every_group_has_its_symbols_with_period_cells(key):
+    """AC1: all groups and assets in order, each symbol with all four periods."""
+    label, bundle, body = PERIODS[key], _bundle(), _body(key)
+    groups = [*body["groups"], {"name": market_overview.ASSETS_GROUP, **body["assets"]}]
+    expected = {**market_overview.GROUPS, market_overview.ASSETS_GROUP: market_overview.ASSETS}
+
+    assert [group["name"] for group in groups] == list(expected)
+    for group in groups:
+        entries = bundle.groups[group["name"]].entries
+        assert [symbol["name"] for symbol in group["symbols"]] == [
+            item.name for item in expected[group["name"]]
+        ]
+        for symbol, entry in zip(group["symbols"], entries, strict=True):
+            fields = _by_label(symbol["fields"])
+            assert list(fields) == ["Name", "Kurs", *PERIOD_LABELS]
+            for period in PERIOD_LABELS:
+                assert fields[period]["display"] == format_percent(entry.quote.percent(period))
+            assert fields["Kurs"]["display"] == market_overview.price_label(entry.quote)
+            assert symbol["period"] == {
+                name: value for name, value in fields[label].items() if name != "label"
+            }
+
+
+def test_a_symbol_without_data_shows_nv_with_a_reason(tmp_path):
+    """AC1: price and all periods of an unanswered symbol say "n. v." and why."""
+
+    def drop_dax(bundle: MarketBundle) -> MarketBundle:
+        quotes = [entry.quote for entry in bundle.groups["Weltindizes"].entries]
+        quotes[0] = MarketQuote(quotes[0].item, dict.fromkeys(PERIOD_LABELS))
+        groups = {**bundle.groups, "Weltindizes": _market_group(tuple(quotes))}
+        return replace(bundle, groups=groups)
+
+    body = _get(_snapshot_with(tmp_path, drop_dax))
+
+    dax = _symbols(body)["Weltindizes/DAX"]
+    for field in dax["fields"][1:]:
+        assert (field["display"], field["tone"], field["reason"]) == (
+            NOT_AVAILABLE, "na", "kein aktueller Kurs",
+        ), field["label"]
+    assert dax["period"]["reason"] == "kein aktueller Kurs"
+    world = body["groups"][0]
+    assert world["kpis"][0]["note"].endswith("· 1 ohne Kurs")
+    assert all(cell.get("reason") for cell in _cells(body) if NOT_AVAILABLE in cell["display"])
+
+
+def test_breadth_without_any_quote_says_so(tmp_path):
+    """A group without a single return names no strongest or weakest value."""
+
+    def drop_world(bundle: MarketBundle) -> MarketBundle:
+        quotes = tuple(
+            MarketQuote(entry.quote.item, dict.fromkeys(PERIOD_LABELS))
+            for entry in bundle.groups["Weltindizes"].entries
+        )
+        return replace(bundle, groups={**bundle.groups, "Weltindizes": _market_group(quotes)})
+
+    kpis = _get(_snapshot_with(tmp_path, drop_world))["groups"][0]["kpis"]
+
+    assert kpis[0]["display"] == "0 von 15"
+    for kpi in kpis[1:]:
+        assert (kpi["display"], kpi["reason"], kpi["note"]) == (
+            NOT_AVAILABLE,
+            "Keine Kursentwicklung verfügbar",
+            "Keine Kursentwicklung verfügbar",
+        )
+
+
+@pytest.mark.parametrize(
+    ("name", "price", "expected"),
+    [
+        ("DAX", Decimal("24123.456"), "24.123,46 Pkt."),
+        ("Technologie", Decimal("230.5"), "230,50 USD"),
+        ("Banken", Decimal("31.2"), "31,20 EUR"),
+        ("EUR/USD", Decimal("1.08765"), "1,0876"),
+        ("Gold", Decimal("2650.1"), "2.650,10 USD"),
+        ("Bitcoin", Decimal("95123.6"), "95.124 EUR"),
+        ("DAX", None, NOT_AVAILABLE),
+    ],
+)
+def test_price_label_writes_each_market_in_its_own_unit(name, price, expected):
+    """Index points, ETF and commodity prices in their currency, the rate without one."""
+    symbols = (
+        item
+        for group in (*market_overview.GROUPS.values(), market_overview.ASSETS)
+        for item in group
+    )
+    item = next(item for item in symbols if item.name == name)
+
+    assert market_overview.price_label(MarketQuote(item, {}, price)) == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "quote_unavailable", "period_unavailable", "missing_quote", "unit_mismatch",
+        "missing_quote_time", "stale_quote", "calendar_incomplete", "history_unavailable",
+        "unknown_adjustment_basis", "insufficient_history", "invalid_history", "zero_reference",
+        "unexpected_gap", "missing_current_close", "missing_reference_close",
+    ],
+)
+def test_every_reason_code_of_a_market_quote_has_a_german_label(code):
+    """No code of ``price_periods`` or the market job falls back to the neutral text."""
+    assert _reason(code) != "Grund nicht verfügbar"
+    assert _reason(code) != code
+
+
+@pytest.mark.parametrize(
+    ("now", "open_venues", "status_elsewhere"),
+    [
+        (TUESDAY, {"Frankfurt", "London"}, "geschlossen"),
+        (SATURDAY, set(), "geschlossen"),
+        # Beyond the stored sessions nothing is guessed.
+        (datetime(2026, 12, 23, 10, 0, tzinfo=BERLIN), set(), "unbekannt"),
+    ],
+)
+def test_clock_follows_the_stored_sessions(now, open_venues, status_elsewhere):
+    """AC2: a venue is open on Tuesday 10:00 Berlin and closed on Saturday."""
+    clock = _get(SnapshotSource.from_demo(), now=now)["clock"]
+
+    assert [venue["label"] for venue in clock] == list(VENUES)
+    assert {venue["label"]: venue["status"] for venue in clock} == {
+        label: "offen" if label in open_venues else status_elsewhere for label in VENUES
+    }
+    assert clock[2]["time"] == "10:00"
+
+
+def _events_of_two_weeks() -> tuple[EconomicEvent, ...]:
+    """Synthetic releases from two days before ``TUESDAY`` to fourteen days after."""
+    def at(month: int, day: int, hour: int, minute: int = 0) -> datetime:
+        return datetime(2026, month, day, hour, minute, tzinfo=BERLIN)
+
+    return (
+        EconomicEvent("us_jobs", at(10, 25, 14, 30), last=Decimal(165), actual=Decimal(150)),
+        EconomicEvent("de_zew", at(10, 27, 11), last=Decimal("28.1"), period="Nov"),
+        EconomicEvent("ecb_rate", at(10, 29, 14, 15), tentative=True),
+        EconomicEvent("us_cpi", at(11, 10, 9), last=Decimal("0.3")),
+    )
+
+
+def test_events_of_the_next_14_days_are_listed_with_german_dates(tmp_path):
+    """AC3: one column per region with date, distance, values and the released ones apart."""
+    source = _snapshot_with(
+        tmp_path,
+        lambda bundle: replace(bundle, events=_events_of_two_weeks(), yahoo_events_available=True),
+    )
+
+    events = _get(source)["events"]
+
+    usa, europe = events["columns"]
+    assert (usa["name"], europe["name"]) == ("USA", "Europa")
+    assert usa["upcoming"] == [{
+        "when": "Di 10.11., 09:00 · in 14 Tagen",
+        "name": "US-Inflation (CPI)",
+        "meta": "Inflation · Vorwert 0,30 % ggü. Vormonat",
+        "rate": False,
+    }]
+    assert europe["upcoming"] == [
+        {
+            "when": "Di 27.10., 11:00 · heute",
+            "name": "ZEW-Konjunkturerwartungen",
+            "meta": "Konjunktur · Zeitraum Nov · Vorwert 28,10 Punkte",
+            "rate": False,
+        },
+        {
+            "when": "Do 29.10., 14:15 · in 2 Tagen",
+            "name": "EZB-Zinsentscheid",
+            "meta": "Zinsen · Termin vorläufig",
+            "rate": True,
+        },
+    ]
+    assert usa["released"] == [{
+        "when": "So 25.10., 14:30 · vor 2 Tagen",
+        "name": "US-Arbeitsmarktbericht",
+        "meta": (
+            "Arbeitsmarkt · Ergebnis 150 Tsd. neue Stellen · Vorwert 165 Tsd. neue Stellen"
+        ),
+        "rate": False,
+    }]
+    assert europe["released"] == []
+    assert events["notes"] == [economic_calendar.SOURCE_NOTE]
+
+
+def test_missing_yahoo_events_are_named():
+    """The demo snapshot has no Yahoo events and says so below the calendar."""
+    assert _body()["events"]["notes"] == [
+        economic_calendar.SOURCE_NOTE, economic_calendar.YAHOO_MISSING_NOTE,
+    ]
+
+
+def _streamlit_markets():
+    """Render the Streamlit Märkte view with the options from session state."""
+    import streamlit as st
+
+    from portfolio_dashboard import start_view as view
+
+    view.render_markets(**st.session_state["_test.markets"])
+
+
+@pytest.mark.parametrize("key", ("heute", "jahr"))
+def test_streamlit_shows_the_same_texts(key):
+    """Clock, calendar, breadth and prices are worded as in the Streamlit Märkte view."""
+    loader = SnapshotCoordinator(SnapshotSource.from_demo(), demo=True).markets_loader()
+    app = AppTest.from_function(_streamlit_markets, default_timeout=30)
+    app.session_state["_test.markets"] = {
+        "load": loader.load_quotes,
+        "events_loader": loader.load_events,
+        "breadth_loader": loader.load_breadth,
+        "sessions": loader.sessions(),
+        "clock": lambda: TUESDAY,
+    }
+    app.run()
+    app.segmented_control(key=start_view.PERIOD_KEY).set_value(PERIODS[key]).run()
+    body = _body(key)
+    symbols = _symbols(body)
+
+    for group in body["groups"]:
+        app.segmented_control(key=start_view.GROUP_KEY).set_value(group["name"]).run()
+        assert not app.exception
+        assert [(metric.label, metric.value) for metric in app.metric][:3] == [
+            (kpi["label"], kpi["display"]) for kpi in group["kpis"]
+        ]
+        assert group["kpis"][0]["note"] in [caption.value for caption in app.caption]
+
+    prices = {symbol["name"]: symbol["fields"][1]["display"] for symbol in symbols.values()}
+    tiles = [(metric.label, metric.value) for metric in app.metric][3:]
+    assert tiles == [(label, prices[label]) for label, _ in tiles] and len(tiles) == 6
+
+    markdown = "".join(element.value for element in app.markdown)
+    for venue in body["clock"]:
+        assert f"{venue['time']} · {venue['status']}" in markdown
+    releases = [event for column in body["events"]["columns"] for event in column["upcoming"]]
+    assert releases
+    for event in releases:
+        assert all(event[part] in markdown for part in ("when", "name", "meta"))
+    captions = " ".join(caption.value for caption in app.caption)
+    assert body["stand"].rpartition(" · ")[2] in captions
+    assert all(note in captions for note in body["events"]["notes"])
+
+
+def test_index_detail_flag_and_caption_follow_the_snapshot():
+    """Only indices with stored members link to a detail view."""
+    body, indices = _body(), _bundle().indices
+    world, usa, europe = body["groups"]
+
+    assert {symbol["name"] for symbol in world["symbols"] if symbol["detail"]} == set(indices)
+    assert not any(symbol["detail"] for symbol in (*usa["symbols"], *europe["symbols"]))
+    assert world["caption"].startswith(market_overview.INDEX_NOTE + " Antippen von DAX, ")
+    assert usa["caption"] == europe["caption"] == market_overview.SECTOR_NOTE
+    # A tile names its region only where a group mixes them.
+    assert world["symbols"][0]["tag"] == "Europa"
+    assert usa["symbols"][0]["tag"] is None
+
+
+def test_today_includes_a_newer_live_file(tmp_path):
+    """The live overlay reaches "Heute" and leaves the other periods, as in Streamlit (#203)."""
+    directory = _copy_demo_snapshot(tmp_path)
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(directory))
+    live_at = DAILY_AT + timedelta(minutes=30)
+    _write_live_snapshot(directory, live_at, _build_live_payloads(coordinator, live_at))
+    source = SnapshotSource.from_dir(directory)
+
+    today, week = (_symbols(_get(source, key))["Weltindizes/DAX"] for key in ("heute", "woche"))
+
+    assert today["period"] != _symbols(_body())["Weltindizes/DAX"]["period"]
+    assert week["period"] == _symbols(_body("woche"))["Weltindizes/DAX"]["period"]
+
+
+@pytest.mark.parametrize("period", ["seit-kauf", "Heute", ""])
+def test_unknown_period_is_rejected(period):
+    """Only the four course periods are offered."""
+    response = _client(SnapshotSource.from_demo()).get("/api/markets", params={"period": period})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "Unbekannter Zeitraum. Erlaubt sind: heute, woche, monat, jahr."
+    )
+
+
+def test_unusable_snapshot_answers_with_its_reason(tmp_path):
+    """Without a snapshot the view gets ``available: false`` and the German message."""
+    body = _client(SnapshotSource.from_dir(tmp_path)).get("/api/markets").json()
+
+    assert body == {"available": False, "message": SNAPSHOT_UNAVAILABLE_MESSAGE}
+
+
+def test_snapshot_without_market_data_says_so(tmp_path):
+    """A snapshot without the market result shows the Streamlit notice, not empty groups."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(
+        directory, lambda conn: conn.execute("DELETE FROM results WHERE scope = 'markets'")
+    )
+
+    body = _get(SnapshotSource.from_dir(directory))
+
+    assert body == {"available": False, "message": start_view.NOT_AVAILABLE_TEXT}
+    assert markets_view(None, "heute", TUESDAY) == body
+
+
+def _markets_view(answers: dict[str, dict], script: str) -> object:
+    """Run ``script`` on the drawn Märkte view as ``view``."""
+    return _view(
+        answers,
+        f"""
+        const {{ marketsView }} = await load("js/markets.js");
+        const view = marketsView();
+        const loading = text(view);
+        await flush();
+        const groupButtons = () => byClass(view, "segments")[1].children;
+        const hrefs = (node) => all(node, "a").map((link) => link.attributes.href);
+        const map = () => byClass(view, "treemap")[0];
+        {script}""",
+    )
+
+
+def test_view_draws_clock_calendar_breadth_treemap_and_tables():
+    """The view shows every part of the answer; indices with members are links."""
+    body = _body()
+
+    result = _markets_view(
+        {PATH: body},
+        """
+        console.log(JSON.stringify({
+          loading,
+          headings: all(view, "h2").map(text),
+          clock: byClass(view, "clock")[0].children.map((box) => [box.attributes["data-status"], text(box)]),
+          events: [...byClass(view, "event"), ...byClass(view, "event rate")].map(text),
+          pressed: groupButtons().map((button) => button.attributes["aria-pressed"]),
+          kpis: byClass(view, "kpi-label").map(text),
+          tiles: names(map()),
+          tileLinks: hrefs(map()),
+          tableLinks: hrefs(all(view, "table")[0]),
+          rows: all(view, "tbody").map((part) => all(part, "tr").length),
+          text: text(view),
+        }));
+        """,
+    )
+
+    world = body["groups"][0]
+    assert result["loading"] == "Märkte wird geladen …"
+    assert result["headings"] == [
+        "Börsenuhr", body["events"]["title"], world["title"], body["assets"]["title"],
+    ]
+    assert result["clock"] == [
+        [venue["status"], f"{venue['label']}{venue['time']} · {venue['status']}"]
+        for venue in body["clock"]
+    ]
+    assert result["events"] == [
+        event["when"] + event["name"] + event["meta"]
+        for column in body["events"]["columns"]
+        for event in column["upcoming"]
+    ]
+    assert result["pressed"] == ["true", "false", "false"]
+    assert result["kpis"] == [kpi["label"] for kpi in world["kpis"]]
+    assert result["tiles"] == [symbol["tooltip"][0] for symbol in world["symbols"]]
+    links = [symbol["name"] for symbol in world["symbols"] if symbol["detail"]]
+    assert result["tileLinks"] == result["tableLinks"] and len(result["tileLinks"]) == len(links)
+    assert result["tileLinks"][0] == "#/maerkte/DAX"
+    assert "#/maerkte/S%26P%20500" in result["tileLinks"]
+    assert "#/maerkte/FTSE%20100" not in result["tileLinks"]
+    assert result["rows"] == [len(world["symbols"]), len(body["assets"]["symbols"])]
+    # Europe has no release in the demo calendar, so its column says so.
+    for expected in (world["caption"], body["stand"], body["events"]["empty_note"]):
+        assert expected in result["text"]
+    assert not re.search("undefined|null|NaN|object Object", result["text"])
+
+
+def test_group_and_period_choice_redraw_and_survive_a_tab_change():
+    """"Ansicht" swaps breadth, treemap and table; the next visit keeps group and Zeitraum."""
+    result = _markets_view(
+        {PATH: _body(), "/api/markets?period=woche": _body("woche")},
+        """
+        const seen = () => ({
+          title: text(all(view, "h2")[2]), tiles: tiles(map()).length, links: hrefs(map()).length,
+          rows: all(all(view, "tbody")[0], "tr").length,
+          pressed: groupButtons().map((button) => button.attributes["aria-pressed"]),
+        });
+        const switcher = byClass(view, "segments")[1];
+        groupButtons()[2].listeners.click();
+        const europe = seen();
+        const sameSwitcher = switcher === byClass(view, "segments")[1];
+        byClass(view, "segments")[0].children[1].listeners.click();
+        await flush();
+        const week = seen();
+        const next = marketsView();
+        await flush();
+        console.log(JSON.stringify({
+          europe, week, sameSwitcher, next: text(all(next, "h2")[2]), requests,
+        }));
+        """,
+    )
+
+    sectors = {
+        "title": "Branchen Europa · Heute", "tiles": 19, "links": 0, "rows": 19,
+        "pressed": ["false", "false", "true"],
+    }
+    assert result["europe"] == sectors
+    assert result["week"] == {**sectors, "title": "Branchen Europa · Woche"}
+    # The buttons stay, so a keyboard user keeps the focus on the chosen group.
+    assert result["sameSwitcher"]
+    assert result["next"] == "Branchen Europa · Woche"
+    assert result["requests"] == [PATH, *["/api/markets?period=woche"] * 2]
+
+
+def test_view_shows_missing_values_released_events_and_no_empty_clock():
+    """Released releases are collapsed, "n. v." opens its reason, without sessions no clock."""
+    bundle = replace(_bundle(), sessions=(), events=_events_of_two_weeks())
+    quotes = list(entry.quote for entry in bundle.groups["Weltindizes"].entries)
+    quotes[0] = MarketQuote(quotes[0].item, dict.fromkeys(PERIOD_LABELS))
+    groups = {**bundle.groups, "Weltindizes": _market_group(tuple(quotes))}
+    body = markets_view(replace(bundle, groups=groups), "heute", TUESDAY)
+
+    result = _markets_view(
+        {PATH: body},
+        """
+        console.log(JSON.stringify({
+          headings: all(view, "h2").map(text),
+          released: all(view, "details").filter((one) => one.attributes.class === "data-status")
+            .map((one) => [text(all(one, "summary")[0]), all(one, "li").length]),
+          dax: all(all(view, "tbody")[0], "tr")[0].children.slice(1, 3).map((cell) => text(cell)),
+          text: text(view),
+        }));
+        """,
+    )
+
+    assert "Börsenuhr" not in result["headings"]
+    assert result["released"] == [["Zuletzt veröffentlicht", 1]]
+    assert result["dax"] == [f"{NOT_AVAILABLE}kein aktueller Kurs"] * 2
+    assert "Keine Termine in den nächsten 14 Tagen." not in result["text"]
+
+
+def test_unavailable_markets_show_only_the_reason():
+    """The view replaces everything by the message of the server."""
+    result = _markets_view(
+        {PATH: {"available": False, "message": "Synthetischer Grund"}},
+        "console.log(JSON.stringify([notes(view), all(view, \"table\").length]));",
+    )
+
+    assert result == [["Synthetischer Grund"], 0]
+
+
+def test_routes_open_the_view_and_the_index_detail():
+    """``#/maerkte`` shows the view; an index link reads back as that index."""
+    result = _run(
+        """
+        const { showRoute } = await load("js/shell.js");
+        const { parseRoute } = await load("js/router.js");
+        globalThis.fetch = () => new Promise(() => {});
+        const shown = (hash) => {
+          const view = document.createElement("main");
+          showRoute(hash, document.createElement("nav"), view);
+          return JSON.stringify(view);
+        };
+        const { tab, sub } = parseRoute("#/maerkte/S%26P%20500");
+        console.log(JSON.stringify([
+          shown("#/maerkte"), shown("#/maerkte/DAX"), [tab.id, decodeURIComponent(sub)],
+        ]));
+        """
+    )
+    overview, index, route = result
+
+    assert "Märkte wird geladen …" in overview
+    assert "DAX wird geladen …" in index and "Zurück zur Übersicht" in index
+    assert "folgt in einem späteren Schritt" not in overview + index
+    assert route == ["maerkte", "S&P 500"]

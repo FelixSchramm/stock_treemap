@@ -1,0 +1,523 @@
+"""Tests for ``GET /api/watchlist`` and the Watchlist view of the web app (#225).
+
+The API is checked against ``watchlist_view`` and the Streamlit demo, which read the same
+bundled snapshot. The view runs against real answers, so a field the server does not
+deliver fails here.
+"""
+
+import json
+import re
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+from functools import lru_cache
+
+import pytest
+from streamlit.testing.v1 import AppTest
+from test_snapshot_source import (
+    _build_live_payloads,
+    _copy_demo_snapshot,
+    _rewrite_core,
+    _write_live_snapshot,
+)
+from test_web_depot import DAILY_AT, _by_label, _cells, _client
+from test_web_positions import SHEET, _demo_streamlit
+from test_web_treemap import _run, _view
+
+from portfolio_dashboard.snapshot_source import (
+    SNAPSHOT_UNAVAILABLE_MESSAGE,
+    SnapshotCoordinator,
+    SnapshotSource,
+)
+from portfolio_dashboard.treemap import (
+    MOMENTUM_12_1_COLUMN,
+    NOT_AVAILABLE,
+    TECH_HIGH_DISTANCE,
+    format_percent,
+)
+from portfolio_dashboard.ui import AREA_RADIO_KEY, PERIOD_RADIO_KEY, WATCHLIST_AREA
+from portfolio_dashboard.watchlist_quotes import PERIODS as PERIOD_LABELS
+from portfolio_dashboard.watchlist_quotes import WatchlistBundle
+from portfolio_dashboard.watchlist_sheet import SHEET_VALUE_LABEL
+from portfolio_dashboard.watchlist_view import (
+    SORT_FIELDS,
+    build_kpis,
+    build_rows,
+    build_status_notes,
+    sort_rows,
+)
+from portfolio_dashboard.web.views.watchlist import PERIODS, watchlist_view
+
+# Demo-Krypto has no Yahoo mapping, so "Heute" is its Sheet value.
+SHEET_ROW = "Demo-Krypto"
+
+
+def _bundle() -> WatchlistBundle:
+    """Return the decoded Watchlist state of the bundled demo snapshot."""
+    return SnapshotCoordinator(SnapshotSource.from_demo(), demo=True).watchlist_bundle()
+
+
+@lru_cache
+def _answer(period: str = "heute") -> str:
+    """Return the server's answer for the demo snapshot as JSON text."""
+    response = _client(SnapshotSource.from_demo()).get("/api/watchlist", params={"period": period})
+    assert response.status_code == 200, response.text
+    return response.text
+
+
+def _body(period: str = "heute") -> dict:
+    """Return the demo answer as a mapping of its own, free to change."""
+    return json.loads(_answer(period))
+
+
+def _rows_by_name(body: dict) -> dict[str, dict]:
+    """Index the rows of one answer by name."""
+    return {row["name"]: row for row in body["rows"]}
+
+
+def _streamlit_watchlist(monkeypatch, period: str) -> AppTest:
+    """Open the Watchlist of the Streamlit demo in one Zeitraum."""
+    app = _demo_streamlit(monkeypatch)
+    app.radio(key=AREA_RADIO_KEY).set_value(WATCHLIST_AREA)
+    app.run()
+    app.segmented_control(key=PERIOD_RADIO_KEY).set_value(period)
+    app.run()
+    assert not app.exception
+    return app
+
+
+@pytest.mark.parametrize("key", PERIODS)
+def test_api_has_the_rows_and_kpi_texts_of_watchlist_view(monkeypatch, key):
+    """AC1: as many rows as ``build_rows``, and the KPI texts Streamlit shows."""
+    label = PERIODS[key]
+    entries = _bundle().entries
+    body = _body(key)
+
+    expected = sort_rows(build_rows(entries, label))
+    assert len(body["rows"]) == len(build_rows(entries, label)) == 6
+    assert [row["name"] for row in body["rows"]] == [row.name for row in expected]
+
+    kpis = build_kpis(entries, label)
+    assert [(kpi["display"], kpi["note"]) for kpi in body["kpis"]] == [
+        (kpis.count_label, None),
+        (kpis.coverage_label, kpis.coverage_note),
+        (kpis.winner_label, kpis.winner_note),
+        (kpis.loser_label, kpis.loser_note),
+    ]
+
+    app = _streamlit_watchlist(monkeypatch, label)
+    assert [(metric.label, metric.value, metric.delta) for metric in app.metric] == [
+        (kpi["label"], kpi["display"], kpi["note"] or "") for kpi in body["kpis"]
+    ]
+    captions = [caption.value for caption in app.caption]
+    assert set(body["kpi_captions"]) <= set(captions)
+    assert set(body["table_notes"]) <= set(captions)
+
+
+@pytest.mark.parametrize("key", PERIODS)
+def test_table_cells_show_the_streamlit_table(monkeypatch, key):
+    """Column order and texts of every row equal the Streamlit dataframe."""
+    body = _body(key)
+
+    frame = _streamlit_watchlist(monkeypatch, PERIODS[key]).dataframe[0].value
+
+    for row in body["rows"]:
+        assert [field["label"] for field in row["fields"]] == list(frame.columns)
+    for row, (_, shown) in zip(body["rows"], frame.iterrows(), strict=True):
+        cells = _by_label(row["fields"])
+        for column, value in shown.items():
+            # Streamlit formats these two numeric columns only when it draws them.
+            if column in (MOMENTUM_12_1_COLUMN, TECH_HIGH_DISTANCE):
+                value = (
+                    NOT_AVAILABLE if value != value else format_percent(Decimal(str(value)))
+                )
+            assert cells[column]["display"] == value, (row["name"], column)
+
+
+def test_every_missing_value_names_its_reason():
+    """"n. v." carries a German reason, either in the text or with the cell."""
+    for key in PERIODS:
+        missing = [cell for cell in _cells(_body(key)) if NOT_AVAILABLE in cell["display"]]
+        assert missing
+        for cell in missing:
+            assert cell.get("reason") or re.search(r"n\. v\. \(.+\)", cell["display"]), cell
+    cells = _by_label(_rows_by_name(_body("woche"))[SHEET_ROW]["fields"])
+    assert cells["Kursentwicklung (%)"] == {
+        "label": "Kursentwicklung (%)", "display": "n. v.", "value": None, "tone": "na",
+        "reason": "keine Yahoo-Zuordnung im Blatt",
+    }
+    # "na" lets the browser sort a missing ticker last.
+    assert cells["Ticker"] == {"label": "Ticker", "display": "—", "value": None, "tone": "na"}
+
+
+def test_sheet_fallback_value_shows_the_streamlit_source_label(monkeypatch):
+    """AC3: the row, its tile, its sheet and the Streamlit table name the Sheet value alike."""
+    row = _rows_by_name(_body())[SHEET_ROW]
+    frame = _streamlit_watchlist(monkeypatch, "Heute").dataframe[0].value
+    streamlit_row = frame[frame["Name"] == SHEET_ROW].iloc[0]
+
+    cells = _by_label(row["fields"])
+    assert cells["Quelle"]["display"] == streamlit_row["Quelle"] == SHEET_VALUE_LABEL
+    assert cells["Kurs"]["display"] == streamlit_row["Kurs"]
+    assert cells["Kurs"]["display"].endswith("(Sheet)")
+    assert row["tag"] == "Sheet-Wert"
+    assert f"Quelle: {SHEET_VALUE_LABEL}" in row["detail_lines"]
+    assert f"Quelle: {SHEET_VALUE_LABEL}" in row["tooltip"]
+
+    result = _list_view(
+        _body(),
+        f"""
+        const row = rows(view).find((one) => text(all(one, "th")[0]) === {json.dumps(SHEET_ROW)});
+        const tile = tiles(view).find((one) => text(all(one, "title")[0]).startsWith({json.dumps(SHEET_ROW)}));
+        tap(row);
+        console.log(JSON.stringify({{
+          cells: all(row, "td").map(text), tile: all(tile, "text").map(text), sheet: items(),
+        }}));
+        """,
+    )
+
+    assert SHEET_VALUE_LABEL in result["cells"]
+    assert result["tile"] == [SHEET_ROW, "-2,30 %", "Sheet-Wert"]
+    assert result["sheet"] == row["detail_lines"]
+
+
+def test_data_status_notes_are_those_of_streamlit():
+    """The notes below the list come from ``build_status_notes``."""
+    bundle = _bundle()
+
+    status = _body()["data_status"]
+
+    assert status["notes"] == list(build_status_notes(bundle.entries, bundle.snapshot.warnings))
+    assert status["notes"]
+
+
+@pytest.mark.parametrize("period", ["seit-kauf", "Heute", "quartal"])
+def test_unknown_period_is_rejected(period):
+    """The Watchlist knows the four course periods only."""
+    response = _client(SnapshotSource.from_demo()).get(
+        "/api/watchlist", params={"period": period}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "Unbekannter Zeitraum. Erlaubt sind: heute, woche, monat, jahr."
+    )
+    assert tuple(PERIODS.values()) == PERIOD_LABELS
+
+
+def test_unusable_snapshot_answers_with_its_reason(tmp_path):
+    """Without a snapshot the view gets ``available: false`` and the German message."""
+    body = _client(SnapshotSource.from_dir(tmp_path)).get("/api/watchlist").json()
+
+    assert body == {"available": False, "message": SNAPSHOT_UNAVAILABLE_MESSAGE}
+
+
+def test_snapshot_without_watchlist_says_so(tmp_path):
+    """A snapshot without the Watchlist result is named, not shown as an empty list."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(
+        directory, lambda conn: conn.execute("DELETE FROM results WHERE scope = 'watchlist'")
+    )
+
+    body = _client(SnapshotSource.from_dir(directory)).get("/api/watchlist").json()
+
+    assert body == {
+        "available": False,
+        "message": "Daten nicht verfügbar: Watchlist fehlt im Snapshot.",
+    }
+
+
+def test_every_period_includes_a_newer_live_file(tmp_path):
+    """The live overlay reaches "Heute" and the price in every Zeitraum, as in Streamlit (#203)."""
+    directory = _copy_demo_snapshot(tmp_path)
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(directory))
+    first = coordinator.watchlist_bundle().entries[0].item.name
+    live_at = DAILY_AT + timedelta(minutes=30)
+    _write_live_snapshot(directory, live_at, _build_live_payloads(coordinator, live_at))
+
+    client = _client(SnapshotSource.from_dir(directory))
+    rows = {
+        key: _rows_by_name(client.get("/api/watchlist", params={"period": key}).json())[first]
+        for key in PERIODS
+    }
+
+    assert rows["heute"]["period"]["display"] == "+7,77 %"
+    assert rows["woche"]["period"] == _rows_by_name(_body("woche"))[first]["period"]
+    live_price = _by_label(rows["heute"]["fields"])["Kurs"]
+    assert live_price != _by_label(_rows_by_name(_body())[first]["fields"])["Kurs"]
+    assert all(_by_label(row["fields"])["Kurs"] == live_price for row in rows.values())
+
+
+def test_cached_state_and_empty_watchlist_are_named():
+    """A kept earlier state shows its message; an empty sheet tab has its own note."""
+    bundle = _bundle()
+    kept = replace(bundle, using_cached_stand=True, status_message="Stand von gestern (synthetisch)")
+    assert watchlist_view(kept, "heute")["message"] == "Stand von gestern (synthetisch)"
+    assert watchlist_view(bundle, "heute")["message"] is None
+
+    empty = watchlist_view(replace(bundle, entries=()), "heute")
+    assert (empty["rows"], empty["empty_note"]) == ([], "Das Watchlist-Blatt enthält keine Einträge.")
+
+    result = _view(
+        {"/api/watchlist?period=heute": empty},
+        """
+        const { watchlistView } = await load("js/watchlist.js");
+        const view = watchlistView();
+        await flush();
+        console.log(JSON.stringify({
+          notes: notes(view), kpis: byClass(view, "kpi").length, tables: all(view, "table").length,
+        }));
+        """,
+    )
+
+    assert result["notes"][0] == empty["empty_note"]
+    assert (result["kpis"], result["tables"]) == (0, 0)
+
+
+def _list_view(body: dict, script: str) -> object:
+    """Run ``script`` on the drawn Watchlist view of ``body`` as ``view``."""
+    return _view(
+        {"/api/watchlist?period=heute": body},
+        f"""{SHEET}
+        const {{ watchlistView }} = await load("js/watchlist.js");
+        const view = watchlistView();
+        await flush();
+        {script}""",
+    )
+
+
+def _tile_names(rows) -> list[str]:
+    """Return the tooltip heading each row's tile starts with."""
+    return [row.name + (f" ({row.ticker})" if row.ticker else "") for row in rows]
+
+
+def test_category_filter_shows_only_its_rows():
+    """AC2: "Demo" lists and draws the rows of that category and no other."""
+    body = _body()
+    assert body["filters"]["category"]["options"] == ["Alle", "Demo", "Ohne Kategorie"]
+    rows = sort_rows(build_rows(_bundle().entries, "Heute"))
+
+    result = _list_view(
+        body,
+        """
+        const seen = {};
+        for (const value of ["Demo", "Ohne Kategorie", "Alle"]) {
+          select(view, "Kategorie", value);
+          seen[value] = { list: listed(view), tiles: names(view), count: notes(view) };
+        }
+        console.log(JSON.stringify(seen));
+        """,
+    )
+
+    for category in ("Demo", "Ohne Kategorie", "Alle"):
+        wanted = [row for row in rows if category in ("Alle", row.category)]
+        assert result[category]["list"] == [row.name for row in wanted]
+        assert result[category]["tiles"] == _tile_names(wanted)
+    assert len(result["Demo"]["list"]) == 4
+    assert any(note.startswith("4 von 6 Einträgen sichtbar") for note in result["Demo"]["count"])
+    assert any(note.startswith("Alle 6 Einträge") for note in result["Alle"]["count"])
+
+
+def test_type_filter_and_search_act_together():
+    """The search reads name, ticker, Yahoo symbol and category, as Streamlit's does."""
+    result = _list_view(
+        _body(),
+        """
+        const input = all(view, "input")[0];
+        const search = (value) => {
+          input.listeners.input({ target: { value } });
+          return listed(view).sort();
+        };
+        const seen = [search("democ"), search("demo-ny"), search("krypto"), search(" DEMO ")];
+        select(view, "Instrumenttyp", "ETF");
+        seen.push(search("demo"));
+        seen.push(search("democ"));
+        console.log(JSON.stringify({
+          seen, empty: notes(view), tiles: tiles(view).length, input: all(view, "input")[0] === input,
+        }));
+        """,
+    )
+
+    everything = sorted(row["name"] for row in _body()["rows"])
+    assert result["seen"] == [
+        ["Demo-Aktie US"],  # Yahoo symbol DEMOC
+        ["Demo-Aktie NYSE"],
+        [SHEET_ROW],
+        everything,
+        ["Demo-ETF DE"],
+        [],
+    ]
+    assert "Keine Watchlist-Einträge für die Heatmap sichtbar." in result["empty"]
+    assert "Keine Watchlist-Einträge für die aktuelle Filterauswahl." in result["empty"]
+    assert result["tiles"] == 0
+    # The field is not rebuilt, so it keeps the focus while typing.
+    assert result["input"]
+
+
+def test_every_sort_orders_list_and_tiles_like_streamlit():
+    """All sort fields in both directions equal ``sort_rows``; missing values come last."""
+    rows = build_rows(_bundle().entries, "Heute")
+
+    result = _list_view(
+        _body(),
+        f"""
+        const seen = [[null, null, listed(view), names(view)]];
+        for (const field of {json.dumps(SORT_FIELDS)}) {{
+          select(view, "Sortierung", field);
+          for (const order of ["Absteigend", "Aufsteigend"]) {{
+            select(view, "Reihenfolge", order);
+            seen.push([field, order, listed(view), names(view)]);
+          }}
+        }}
+        console.log(JSON.stringify(seen));
+        """,
+    )
+
+    assert len(result) == 1 + 2 * len(SORT_FIELDS)
+    for field, order, listed, drawn in result:
+        expected = sort_rows(
+            rows, field or SORT_FIELDS[0], descending=order != "Aufsteigend"
+        )
+        assert listed == [row.name for row in expected], (field, order)
+        assert drawn == _tile_names(expected), (field, order)
+
+
+def test_choices_survive_a_tab_change_and_fall_back_without_the_option():
+    """The next visit keeps search, filter and order; a vanished category counts as "Alle"."""
+    result = _list_view(
+        _body(),
+        """
+        select(view, "Kategorie", "Ohne Kategorie");
+        select(view, "Sortierung", "Name");
+        select(view, "Reihenfolge", "Aufsteigend");
+        all(view, "input")[0].listeners.input({ target: { value: "demo-" } });
+        let next = watchlistView();
+        await flush();
+        const kept = [listed(next), all(next, "input")[0].attributes.value];
+        answers["/api/watchlist?period=heute"].filters.category.options.pop();
+        next = watchlistView();
+        await flush();
+        console.log(JSON.stringify([kept, listed(next).length]));
+        """,
+    )
+
+    assert result == [[["Demo-Krypto", "Demo-ohne Kurs"], "demo-"], 6]
+
+
+def test_view_draws_every_period_the_server_delivers():
+    """The requested paths are valid for the server, and no field the view reads is missing."""
+    answers = {f"/api/watchlist?period={key}": _body(key) for key in PERIODS}
+
+    result = _view(
+        answers,
+        """
+        const { watchlistView } = await load("js/watchlist.js");
+        const view = watchlistView();
+        const loading = text(view);
+        await flush();
+        const [periods] = byClass(view, "segments");
+        const seen = [];
+        for (const button of [...periods.children]) {
+          button.listeners.click();
+          await flush();
+          seen.push({
+            title: text(all(view, "h2")[0]),
+            kpis: byClass(view, "kpi").map((kpi) => all(kpi, "p").map(text)[0]),
+            tiles: tiles(view).length,
+            text: text(view),
+          });
+        }
+        console.log(JSON.stringify({ loading, requests, seen }));
+        """,
+    )
+
+    assert result["loading"] == "Watchlist wird geladen …"
+    assert result["requests"] == ["/api/watchlist?period=heute", *answers]
+    for key, seen in zip(PERIODS, result["seen"], strict=True):
+        body = answers[f"/api/watchlist?period={key}"]
+        assert seen["title"] == body["title"]
+        assert seen["kpis"] == [kpi["label"] for kpi in body["kpis"]]
+        # Every row keeps its tile, also without a value.
+        assert seen["tiles"] == 6
+        for expected in (*body["kpi_captions"], body["heatmap_title"], *body["table_notes"]):
+            assert expected in seen["text"]
+        assert not re.search("undefined|null|NaN|object", seen["text"])
+
+
+def test_tap_on_a_tile_or_row_opens_the_detail_sheet():
+    """The sheet names the row and lists every value and period, with the handbook links."""
+    body = _body()
+
+    result = _list_view(
+        body,
+        """
+        const read = () => ({
+          title: sheetTitle.textContent, lines: items(),
+          links: all(sheetBody, "a").map((link) => link.attributes.href),
+        });
+        tiles(view)[0].listeners.click();
+        const fromTile = read();
+        const last = rows(view).at(-1);
+        tap(last);
+        const fromRow = read();
+        sheet.open = false;
+        tap(last, {});
+        console.log(JSON.stringify({ fromTile, fromRow, reason: sheet.open }));
+        """,
+    )
+
+    first, last = body["rows"][0], body["rows"][-1]
+    links = [f"#/handbuch/{anchor}" for anchor in ("kursperioden", "sma200", "momentum", "hoch-52w")]
+    assert result["fromTile"] == {
+        "title": f"{first['name']} ({first['ticker']})",
+        "lines": first["detail_lines"],
+        "links": links,
+    }
+    assert (result["fromRow"]["title"], result["fromRow"]["lines"]) == (
+        last["name"], last["detail_lines"],
+    )
+    # All four periods are listed, so nothing needs another request.
+    assert all(any(line.startswith(f"{label}: ") for line in first["detail_lines"]) for label in PERIOD_LABELS)
+    # A tap on "n. v." in the list shows the reason, not the sheet.
+    assert result["reason"] is False
+
+
+def test_route_opens_the_watchlist_view():
+    """``#/watchlist`` shows the view instead of the placeholder."""
+    result = _run(
+        """
+        const { showRoute } = await load("js/shell.js");
+        globalThis.fetch = () => new Promise(() => {});
+        const view = document.createElement("main");
+        showRoute("#/watchlist", document.createElement("nav"), view);
+        console.log(JSON.stringify(JSON.stringify(view)));
+        """
+    )
+
+    assert "Watchlist wird geladen …" in result
+    assert "folgt in einem späteren Schritt" not in result
+
+
+def test_tile_tag_is_drawn_only_where_it_fits():
+    """A third line appears below name and percentage if the tile is high enough."""
+    drawn = _run(
+        """
+        const { render } = await load("kit/treemap.js");
+        const draw = (width, height, tag) => {
+          const tile = { value: 1, name: "Demo", percent: { display: "+1,25 %", value: 1.25 }, tag, tooltip: [] };
+          const [node] = render([tile], width, height, 2, "Treemap").children;
+          return node.children.slice(2).map((part) => part.children[0].data);
+        };
+        console.log(JSON.stringify([
+          draw(150, 50, "Sheet-Wert"), draw(150, 49, "Sheet-Wert"),
+          draw(80, 60, "zwischengespeichert"), draw(150, 60, null),
+        ]));
+        """
+    )
+
+    assert drawn == [
+        ["Demo", "+1,25 %", "Sheet-Wert"],
+        ["Demo", "+1,25 %"],
+        ["Demo", "+1,25 %", "zwischen…"],
+        ["Demo", "+1,25 %"],
+    ]

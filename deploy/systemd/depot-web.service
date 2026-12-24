@@ -1,0 +1,20 @@
+[Unit]
+Description=Depot-Web-App
+
+[Service]
+# Port 8505 unless the environment file overrides it; DEPOT_WEB_HOST comes from that file.
+Environment=DEPOT_WEB_PORT=8505
+EnvironmentFile=%h/.config/depot-backend.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+WorkingDirectory=%h/.local/share/depot-backend/current
+ExecStart=/usr/bin/env uv run --frozen python -m portfolio_dashboard.web
+MemoryMax=300M
+Restart=on-failure
+# After a boot the Tailnet address may not exist yet; the pause keeps retrying below the start limit.
+RestartSec=10
+# uv run exits with 143 after SIGTERM; without this a stop leaves the unit failed.
+SuccessExitStatus=143
+
+[Install]
+WantedBy=default.target

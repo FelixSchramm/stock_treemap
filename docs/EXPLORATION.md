@@ -513,6 +513,56 @@ dem Umstellen eines weiteren Themas wird es in `tests/theme_figures.py` unter
 `CONVERTED` ergänzt. Danach läuft `uv run --locked python tests/theme_figures.py` auf
 dem noch unveränderten Code. Der Befehl ergänzt nur fehlende Referenzfälle.
 
+## Web-App
+
+Die Web-App ([ADR 0015](adr/0015-web-app.md), #229) liest dieselben gespeicherten Ergebnisse.
+`web/views/analysis.py` baut die View-Models; Variante, Zeitfenster und Vergleich wählen
+`stored_theme` und `stored_comparison` in `exploration/comparison.py` für beide Apps.
+
+- `GET /api/companies`: Schlüssel, Name und Gruppe (`depot`, `watchlist`, `standard`) je
+  Unternehmen in der Reihenfolge der Streamlit-Auswahl. Bei mehreren Herkünften gilt die erste
+  Gruppe in dieser Reihenfolge.
+- `GET /api/analysis/navigation`: Tabs, Bereiche und Themennummern aus `TAB_GROUPS`. Die
+  Schlüssel sind die der Browser-Adressen (`trend-marken`). `special` kennzeichnet die Bereiche
+  ohne Themen: `signals` (Signale) und `valuation` (Innerer Wert).
+- `GET /api/analysis/<Schlüssel>`: Kennzahlen und Themen eines Bereichs, bei Signale die
+  Signalkarte.
+
+Technik, Fundamental und Sentiment teilen sich die Unternehmenswahl. Die Suche filtert
+die Firmen nach Name und Schlüssel in den Gruppen Depot, Watchlist und Standardauswahl.
+Zur Auswahl gehören bis zu drei verschiedene Vergleichsunternehmen sowie Währung,
+Renditebasis und Zeitraum. Tab- und Unterbereichslinks tragen diese Auswahl im
+URL-Fragment, zum Beispiel `#/technik/signale?c=MSFT&cur=USD`. Die übrigen Parameter
+heißen `compare`, `total` und `months`. Beim Wechsel auf einen bereits besuchten Tab öffnet
+sich während derselben Sitzung der dort zuletzt gewählte Unterbereich.
+
+**Technik → Signale** zeigt die gespeicherten Werte, Details und Verweise auf die
+Handbuchabschnitte. Ein fehlender Wert zeigt seinen Grund beim Antippen.
+
+| Parameter | Werte | Vorgabe |
+|---|---|---|
+| `tab`, `sub` | Schlüssel aus der Navigation | Technik, erster Bereich des Tabs |
+| `currency` | `EUR`, `USD` | `EUR` |
+| `total` | `true` (Gesamtrendite-Näherung), `false` (Kursrendite) | `true` |
+| `months` | `6`, `12`, `36`, `60` | `12` |
+| `compare` | bis zu drei Schlüssel, mit Komma getrennt | keine |
+
+Ein Thema kommt als `ThemeData` (siehe oben). Der Server ergänzt nur, was die Streamlit-Karte
+beim Zeichnen ergänzt: ohne `takeaway` den ersten Satz des Hinweises und in der Demo die Quelle
+„Synthetische Demonstration“. Kennzahlen und Signalfelder sind Wertzellen. Ihr `value` ist
+`null`, weil der Pi nur den fertigen Text speichert.
+
+Unbekannte Auswahl und mehr als drei Vergleichsfirmen ergeben 422. Ein unbekanntes oder noch
+nicht berechnetes Unternehmen ergibt 404 mit „Analysedaten noch nicht berechnet“ und dem letzten
+Lauf. Fehlt nur eine Vergleichsfirma, nennen die Themen 5, 6, 7 und 8 den Grund. Das eigene
+Unternehmen in `compare` wird übergangen, damit ein Link beim Wechsel des Unternehmens gültig
+bleibt. Ein fehlendes oder beschädigtes Thema ist einzeln `unavailable`.
+
+Beide Apps halten bis zu acht entpackte Analysedateien nach ihrem Inhaltsnamen im Speicher (rund
+15 MB je Datei) und bis zu 32 gepackte Objekte. Ein Wechsel von Währung, Renditebasis oder
+Zeitraum liest daher keine Datei erneut. Dateien der Vergleichsfirmen lädt der Server nur für
+Bereiche mit Vergleichsthemen.
+
 ## Prüfung und Grenzen
 
 Tests verwenden ausschließlich synthetische Daten und gesperrte IP-Netzwerkzugriffe:

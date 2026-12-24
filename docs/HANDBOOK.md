@@ -41,6 +41,22 @@ listet es nur die Sprünge.
 Einfache Werte wie Kurse und die Werte in Märkte tragen kein ⓘ; sie stehen im Handbuch
 und sind über die Ansicht erreichbar.
 
+## Web-App
+
+Die Web-App zeigt dasselbe Handbuch unter `#/handbuch`, `#/handbuch/<anker>` springt zu einem
+Abschnitt. `GET /api/handbook` liefert Titel, Einleitung und Abschnitte (Anker, Ebene, Titel,
+Markdown) aus `handbook.parse`; Codeverweise sind dort wie in Streamlit zu GitHub-Links mit Zeile
+aufgelöst, Bilder liegen unter `/api/handbook/images/`. Der Snapshot wird dafür nicht gebraucht.
+
+Statt des ⓘ steht unter den Werten die Zeile **Im Handbuch: …** mit einem Link je Abschnitt, auch
+auf den Themenkarten (`HANDBOOK_SECTIONS` in `exploration/charts.py`). Am geöffneten Abschnitt
+führt **Zurück zu …** auf die Adresse, von der der Link kam, samt gewählter Firma. Über die
+Tableiste oder nach einem Neuladen geöffnet, gibt es kein **Zurück**. Ein Detail-Blatt schließt
+beim Wechsel ins Handbuch und bleibt nach **Zurück** geschlossen.
+
+Der Browser rendert mit `web/static/js/markdown.js` ohne `innerHTML`. Formeln zeigt er als
+LaTeX-Quelltext, weil ohne externe Bibliothek kein Formelsatz eingebaut ist.
+
 ## Regeln für `handbook.md`
 
 - **Anker:** Eine Zeile `<a id="…"></a>` steht direkt vor jeder Überschrift `##`
@@ -63,6 +79,8 @@ und sind über die Ansicht erreichbar.
   Datei ohne Zeile. Links auf andere Dateien behalten ihren Anker, z. B. `../../docs/X.md#abschnitt`.
 - **Codeblöcke** (```) dürfen `#`-Zeilen enthalten; sie gelten nicht als Überschrift.
 - **Bilder** stehen allein in ihrer Zeile, z. B. `![FCFF-DCF](handbook_dcf.svg)`.
+- **Web-App:** Ihr Renderer kennt Überschriften, Absätze, Listen ohne Verschachtelung, Tabellen,
+  Code, `**fett**`, `*kursiv*`, Links, Bilder und `$$`-Blöcke; anderes erscheint als Text.
 - **Formeln** stehen als `$$`-Block in eigenen Zeilen; im Fließtext stehen Symbole als
   Unicode (P₀, Ḡ), weil `$` in Streamlit Formelmodus einleitet.
 
@@ -91,5 +109,7 @@ dass jeder Codeverweis, jeder In-Page-Link und jedes Bild auflöst, dass jeder A
 ⓘ existiert, dass die Themen-Tabellen von Kapitel 6 zu `TAB_GROUPS` passen, die Ansicht mit
 allen Kapiteln und Abschnitten sowie Sprung und Rückweg aus Depot, Watchlist, Technik,
 Fundamental und der Detail- und Annahmenansicht (ungespeicherte Eingaben bleiben erhalten).
+[`tests/test_web_handbook.py`](../tests/test_web_handbook.py) prüft in der Web-App den Endpunkt,
+den Renderer (auch am ganzen `handbook.md`), die Anker der Analyse-Hinweise und den Rückweg.
 „Zurück zu …“ bleibt bei weiteren Läufen stehen und entfällt, sobald die Ansicht über
 **Ansicht** gewechselt wird.

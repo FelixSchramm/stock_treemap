@@ -10,6 +10,7 @@ check the diff and update ``SOURCE_DATE``.
 """
 
 import csv
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 
@@ -50,6 +51,18 @@ def members() -> dict[str, tuple[Constituent, ...]]:
                 Constituent(row["unternehmen"], row["yahoo_ticker"])
             )
     return {name: tuple(rows) for name, rows in result.items()}
+
+
+def source_note(fetched_at: datetime) -> str:
+    """Source line above an index detail, the same in both apps.
+
+    :param fetched_at: Time of the member data, in UTC.
+    :return: German source and data stand text.
+    """
+    return (f"Die bis zu {TOP_N} größten Mitglieder nach Marktkapitalisierung "
+            f"(Wikipedia und Yahoo, Stand {SOURCE_DATE}) · "
+            "Kurse und Marktkapitalisierung: Yahoo Finance · "
+            f"Stand: {fetched_at:%d.%m.%Y, %H:%M} UTC.")
 
 
 class FixedIndexReader:

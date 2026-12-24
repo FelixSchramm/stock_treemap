@@ -1,0 +1,57 @@
+/**
+ * Entry point of the web app: wires the shell to the page.
+ */
+import { watchRefresh } from "./refresh.js";
+import { parseRoute } from "./router.js";
+import { closeSheet } from "./sheet.js";
+import { showRoute, toggleTheme } from "./shell.js";
+import { showStatus, watchStatus } from "./status.js";
+import { watchVersion } from "./version.js";
+
+const tabbar = document.getElementById("tabbar");
+const view = document.getElementById("view");
+const sheet = document.getElementById("sheet");
+const status = document.getElementById("status");
+
+/** Let the browser's own bars follow the chosen theme. */
+function syncThemeColor() {
+  const page = getComputedStyle(document.documentElement).getPropertyValue("--neutral-page").trim();
+  document.querySelector('meta[name="theme-color"]').content = page;
+}
+
+/** Show the view of the current address. */
+function render() {
+  closeSheet();
+  showRoute(location.hash, tabbar, view);
+  scrollTo(0, 0);
+}
+
+// An iOS home-screen app reloads the whole page on a tap on <a href="#/…">, so route by pushState.
+document.addEventListener("click", (event) => {
+  const link = event.target.closest('a[href^="#/"]');
+  if (!link || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  event.preventDefault();
+  if (location.hash !== link.getAttribute("href")) history.pushState(null, "", link.getAttribute("href"));
+  render();
+});
+addEventListener("popstate", render);
+
+// The dialog itself is only hit outside its content, which is a click on the backdrop.
+sheet.addEventListener("click", (event) => {
+  if (event.target === sheet) closeSheet();
+});
+document.getElementById("theme-toggle").addEventListener("click", () => {
+  toggleTheme();
+  syncThemeColor();
+});
+
+render();
+syncThemeColor();
+watchStatus(status);
+// Unlike render(), this keeps an open sheet: the user may be reading it when the run ends.
+watchRefresh(document.getElementById("refresh"), document.getElementById("refresh-status"), () => {
+  showStatus(status);
+  // The handbook shows no snapshot data; a redraw would only take the reader back to the linked section.
+  if (parseRoute(location.hash).tab.id !== "handbuch") showRoute(location.hash, tabbar, view);
+});
+watchVersion(() => location.reload());

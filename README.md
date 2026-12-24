@@ -86,6 +86,13 @@ Neben komplexen Kennzahlen öffnet ein kleines ⓘ Definition und Kernformel und
 zum passenden Abschnitt, „Zurück“ führt in die vorherige Ansicht. Details:
 [Handbuch](docs/HANDBOOK.md).
 
+## Web-App
+
+Neben Streamlit gibt es eine Web-App für Handy (als „Depot“ auf dem Home-Bildschirm) und Desktop.
+Sie läuft auf dem Pi, liest denselben Snapshot und ist ohne Login ausschließlich im Tailnet
+erreichbar. Lokal mit synthetischen Daten: `uv run --locked python -m portfolio_dashboard.web --demo`.
+Start, Betrieb und Fehlersuche: [Web-App](docs/WEB_APP.md).
+
 ## Methodik
 
 ### 1. Bewertung in EUR
@@ -246,4 +253,4 @@ uv run --locked pytest
 - Datenvertrag: [Importschema](docs/DATA_SOURCE.md), [Fachmodelle](docs/DOMAIN_MODELS.md), [Sheet-Parser](docs/SHEET_PARSER.md), [Sheets-Adapter](docs/SHEETS_ADAPTER.md), [Instrumentzuordnung](docs/INSTRUMENT_MAPPING.md)
 - Marktdaten und Rechenregeln: [Marktdaten](docs/MARKET_DATA.md), [EUR-Bewertung](docs/EUR_VALUATION.md), [Kursperioden](docs/PRICE_PERIODS.md), [Technische Kennzahlen](docs/TECHNICALS.md), [Persönliche Rendite](docs/PERSONAL_RETURNS.md), [Regressionen](docs/DOMAIN_REGRESSIONS.md)
 - Innerer Wert: [Fundamentaldaten](docs/FUNDAMENTAL_MODELS.md), [Feldvertrag](docs/INTRINSIC_VALUE.md), [Abdeckung](docs/FUNDAMENTALS_COVERAGE.md), [Adapter und Normalisierung](docs/FUNDAMENTALS_PROVIDER.md), [SEC EDGAR](docs/FUNDAMENTALS_EDGAR.md), [Cache und Ladepfad](docs/FUNDAMENTALS_CACHE.md), [DCF-Rechner](docs/DCF_CALCULATION.md), [Kursvergleich](docs/PRICE_COMPARISON.md), [private Szenarien](docs/PRIVATE_SCENARIOS.md), [Ad-hoc-Analyse: Faktenbündel und LLM-Prüfung](docs/ADHOC_ANALYSIS.md)
-- Oberfläche und Betrieb: [Handbuch und ⓘ-Hinweise](docs/HANDBOOK.md), [Treemap](docs/TREEMAP.md), [Watchlist-Ansicht](docs/WATCHLIST_VIEW.md), [Bewertungsübersicht (Fundamental › Innerer Wert)](docs/VALUATION_OVERVIEW.md), [Detail- und Annahmenansicht](docs/VALUATION_DETAIL.md), [Watchlist-Kurse](docs/WATCHLIST_QUOTES.md), [Mobile Bedienung](docs/MOBILE_ACCESSIBILITY.md), [Container](docs/CONTAINER.md), [Streamlit Community Cloud](docs/COMMUNITY_CLOUD.md)
+- Oberfläche und Betrieb: [Handbuch und ⓘ-Hinweise](docs/HANDBOOK.md), [Treemap](docs/TREEMAP.md), [Watchlist-Ansicht](docs/WATCHLIST_VIEW.md), [Märkte-Ansicht](docs/MARKETS_VIEW.md), [Start-Ansicht der Web-App](docs/START_VIEW.md), [Bewertungsübersicht (Fundamental › Innerer Wert)](docs/VALUATION_OVERVIEW.md), [Detail- und Annahmenansicht](docs/VALUATION_DETAIL.md), [Watchlist-Kurse](docs/WATCHLIST_QUOTES.md), [Mobile Bedienung](docs/MOBILE_ACCESSIBILITY.md), [Container](docs/CONTAINER.md), [Streamlit Community Cloud](docs/COMMUNITY_CLOUD.md)

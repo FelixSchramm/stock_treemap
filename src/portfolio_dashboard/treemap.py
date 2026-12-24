@@ -84,6 +84,18 @@ TECHNICAL_FIELDS = (
     TECH_RSI,
     TECH_HIGH_DISTANCE,
 )
+TECHNICAL_SECTIONS = (
+    "trend",
+    "sma200",
+    "momentum",
+    "hoch-52w",
+    "unterstuetzungen",
+    "rsi",
+    "kreuzungen",
+    "boden-kandidat",
+)
+"""Handbook sections behind the technical columns and details of the positions table."""
+
 TECHNICALS_NOTE = (
     "Technische Kennzahlen aus Tagesschlusskursen in Handelswährung. "
     "Keine Anlageempfehlung."
@@ -114,6 +126,9 @@ SORT_FIELDS = (
     *TECHNICAL_FIELDS,
     MOMENTUM_12_1_COLUMN,
 )
+# Filter and sort choices of the Depot, offered by Streamlit and the web app alike.
+TYPE_FILTER_OPTIONS = (ALL_FILTER, "Aktie", "ETF", "Derivat")
+TABLE_SORT_FIELDS = tuple(field for field in SORT_FIELDS if field != SORT_BY_PERFORMANCE)
 
 _TYPE_LABELS = {
     InstrumentType.STOCK: "Aktie",
@@ -440,6 +455,21 @@ _TECH_REASON_LABELS = {
 def _tech_missing(reason: str | None) -> str:
     label = _TECH_REASON_LABELS.get(reason or "", reason or "unbekannt")
     return f"{NOT_AVAILABLE} ({label})"
+
+
+def technical_reason_label(reason: str | None) -> str:
+    """Name the cause of a missing technical value in German, never as a raw code.
+
+    :param reason: Reason code of a technical result, or ``None``.
+    :return: Fixed German label.
+    """
+    code = reason or ""
+    return (
+        _TECH_REASON_LABELS.get(code)
+        or _MARKET_FAILURE_LABELS.get(code)
+        or _PERIOD_REASON_LABELS.get(code)
+        or "Grund nicht verfügbar"
+    )
 
 
 def format_sma200(result: Sma200Result, *, named: bool = False) -> str:
@@ -864,7 +894,7 @@ def _group_currencies(group: ValuationGroup) -> str:
     return ", ".join(sorted(currencies)) or NOT_AVAILABLE
 
 
-def _group_categories(group: ValuationGroup) -> tuple[str, ...]:
+def group_categories(group: ValuationGroup) -> tuple[str, ...]:
     """Return sorted unique non-empty categories across active members of a group.
 
     :param group: Valuation group to inspect.
@@ -1387,7 +1417,7 @@ def available_categories(valuation: PortfolioValuation) -> tuple[str, ...]:
         active = _active_members(group)
         if not active:
             continue
-        group_cats = _group_categories(group)
+        group_cats = group_categories(group)
         if group_cats:
             categories.update(group_cats)
         else:
@@ -1419,7 +1449,7 @@ def _matches_filter(group: ValuationGroup, criteria: FilterCriteria) -> bool:
             return False
 
     if criteria.category and criteria.category != ALL_FILTER:
-        group_cats = _group_categories(group)
+        group_cats = group_categories(group)
         if criteria.category == NO_CATEGORY_LABEL:
             if group_cats:
                 return False
@@ -1539,7 +1569,7 @@ def build_table_rows(
         first = active[0].position
         ticker = first.instrument.display_ticker
         kind_label = _TYPE_LABELS[first.instrument.instrument_type]
-        cats = _group_categories(group)
+        cats = group_categories(group)
         category_label = ", ".join(cats) if cats else "—"
         quantity = sum((m.position.quantity for m in active), Decimal(0))
         weight_pct = (
@@ -1711,6 +1741,16 @@ def sort_table_rows(
     return tuple(ordered)
 
 
+def import_warning_note(warning: DataWarning) -> str:
+    """Word one import warning, naming its sheet row when it has one.
+
+    :param warning: Warning of the snapshot import.
+    :return: German status note.
+    """
+    row_prefix = f"Zeile {warning.source_row}: " if warning.source_row is not None else ""
+    return f"Import-Hinweis ({warning.code}): {row_prefix}{warning.message}"
+
+
 def build_status_notes(
     valuation: PortfolioValuation,
     performances: Sequence[Performance],
@@ -1728,16 +1768,7 @@ def build_status_notes(
     :param period_reasons: Optional period reason codes aligned with ``valuation.groups``.
     :return: Tuple of human-readable German status messages.
     """
-    notes: list[str] = []
-    for warning in valuation.snapshot.warnings:
-        row_prefix = (
-            f"Zeile {warning.source_row}: "
-            if warning.source_row is not None
-            else ""
-        )
-        entry = f"Import-Hinweis ({warning.code}): {row_prefix}{warning.message}"
-        if entry not in notes:
-            notes.append(entry)
+    notes = list(dict.fromkeys(map(import_warning_note, valuation.snapshot.warnings)))
 
     rows = build_table_rows(
         valuation,

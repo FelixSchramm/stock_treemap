@@ -1,13 +1,14 @@
 """Prepare per-company comparison data and overlay stored variants without Streamlit."""
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
 from ..backend.codec import decode, encode
-from .theme_data import AnalysisUnavailable, ThemeData
+from .theme_data import THEME_CONTROLS, AnalysisUnavailable, ThemeData, slice_window
 
 COMPARISON_TITLES = {
     5: "Was wurde aus 100?",
@@ -251,3 +252,49 @@ def render_comparison(number: int, items: list[ComparisonData], months: int) -> 
     except AnalysisUnavailable as exc:
         return ThemeData(number, COMPARISON_TITLES[number], status="unavailable", reason=str(exc))
     return theme
+
+
+def stored_comparison(
+    symbol: str, name: str, results: Mapping[str, str], currency: str, total: bool
+) -> ComparisonData:
+    """Read one company's stored variant, or say in German that it is missing.
+
+    :param symbol: company symbol
+    :param name: company name for the reason
+    :param results: stored analysis results of the company, empty if there are none
+    :param currency: EUR or USD
+    :param total: True for the total-return approximation
+    :return: stored variant, or one that carries only a reason
+    """
+    try:
+        return ComparisonData.from_json(results[f"comparison:{currency}:{'total' if total else 'price'}"])
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return ComparisonData(
+            symbol, name, currency, total,
+            reason=f"n. v. – Vergleichsdaten für {name} fehlen oder sind ungültig.",
+        )
+
+
+def stored_theme(
+    number: int, results: Mapping[str, str], comparisons: list[ComparisonData],
+    currency: str, total: bool, months: int,
+) -> ThemeData:
+    """Select a stored theme variant, cut it to the window or assemble the comparison.
+
+    :param number: theme number
+    :param results: stored analysis results of the selected company
+    :param comparisons: variants of the selected company and its peers, empty without peers
+    :param currency: EUR or USD
+    :param total: True for the total-return approximation
+    :param months: window in months
+    :return: theme data as shown for these controls
+    :raises AnalysisUnavailable: if the snapshot has no such theme
+    """
+    controls = THEME_CONTROLS[number]
+    if controls.comparison and comparisons:
+        return render_comparison(number, comparisons, months)
+    name = f"theme:{number}:{controls.variant(currency, total, months)}"
+    if name not in results:
+        raise AnalysisUnavailable("n. v. – Thema fehlt im Snapshot.")
+    theme = ThemeData.from_json(results[name])
+    return slice_window(theme, months) if controls.window == "slice" else theme

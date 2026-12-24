@@ -19,6 +19,7 @@ from .charts import (
     FILINGS_AREA,
     FUNDAMENTAL_AREA,
     GENERIC_FAILURE,
+    HANDBOOK_SECTIONS,
     SEC_EVENTS_TOPIC,
     SENTIMENT_AREA,
     SIGNAL_AREA,
@@ -29,11 +30,11 @@ from .charts import (
     AnalysisUnavailable,
 )
 from .comparison import COMPARISON_WINDOWS as MONTHS
-from .comparison import ComparisonData, render_comparison
-from .selection import DEFAULT_COMPANIES, Company
-from .signal_card_data import SignalCardData
+from .comparison import stored_comparison, stored_theme
+from .selection import DEFAULT_COMPANIES, stored_companies
+from .signal_card_data import SIGNAL_CARD_NOTE, SignalCardData
 from .summary import note_sentence
-from .theme_data import THEME_CONTROLS, ThemeData, render_theme, slice_window
+from .theme_data import THEME_CONTROLS, render_theme
 
 AREAS = (TECHNIK_AREA, FUNDAMENTAL_AREA, SENTIMENT_AREA)
 GROUP_KEYS = {tab: f"exploration.group.{tab.lower()}" for tab in TAB_GROUPS}
@@ -45,26 +46,6 @@ COMPANY_KEY = "exploration.company"
 COMPARE_KEY = "exploration.comparisons"
 # Retain the selection when Streamlit removes widgets from hidden areas.
 WIDGET_KEYS = (*GROUP_KEYS.values(), CURRENCY_KEY, RETURN_KEY, MONTHS_KEY, COMPANY_KEY, COMPARE_KEY)
-
-# Topics whose method needs more than the card's takeaway: handbook passage(s) per topic.
-HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
-    7: "kursrisiko",
-    8: "kursrisiko",
-    12: "kgv",
-    19: "optionen",
-    21: "roic",
-    27: "reverse-dcf",
-    30: ("trend", "unterstuetzungen", "widerstaende", "kreuzungen"),
-    31: "rsi",
-    32: "macd",
-    33: "relative-staerke",
-    34: "bollinger-baender",
-    35: "atr-stop-abstand",
-    36: "relatives-volumen",
-    37: "on-balance-volume",
-    38: "volumenprofil",
-    SEC_EVENTS_TOPIC: "sec-meldungen",
-}
 
 CARD_HEIGHT = 280
 RETURN_BASES = ("Gesamtrendite-Näherung", "Kursrendite")
@@ -148,25 +129,6 @@ def _pick_companies(companies):
     return company, tuple(candidates[key] for key in compare_keys)
 
 
-def stored_companies(snapshot: SnapshotCoordinator) -> dict[str, Company]:
-    """Return stored companies with default picks first, keyed by ``repr(key)``.
-
-    :param snapshot: Snapshot coordinator exposing stored companies.
-    :return: Ordered mapping from widget key string to ``Company``.
-    """
-    origin_labels = {"default": "Standardauswahl", "depot": "Depot", "watchlist": "Watchlist"}
-    preferred = {company.symbol: i for i, company in enumerate(DEFAULT_COMPANIES)}
-    stored = sorted(snapshot.companies, key=lambda company: preferred.get(company.yahoo_symbol, len(preferred)))
-    companies = {}
-    for item in stored:
-        company = Company(
-            item.name, item.yahoo_symbol, item.exchange, item.currency,
-            tuple(origin_labels.get(origin, origin) for origin in item.sources), item.key, item.scale,
-        )
-        companies[repr(company.key)] = company
-    return companies
-
-
 def selected_company_key(snapshot: SnapshotCoordinator, state: Mapping[str, object]) -> str | None:
     """Return the backend row key of the company currently shown on analysis tabs.
 
@@ -174,7 +136,7 @@ def selected_company_key(snapshot: SnapshotCoordinator, state: Mapping[str, obje
     :param state: Streamlit session state mapping.
     :return: Safe company key string, or ``None`` if no companies are available.
     """
-    companies = stored_companies(snapshot)
+    companies = stored_companies(snapshot.companies)
     if not companies:
         return None
     selected = state.get(COMPANY_KEY)
@@ -185,7 +147,7 @@ def selected_company_key(snapshot: SnapshotCoordinator, state: Mapping[str, obje
 
 def _render_snapshot_analysis(snapshot: SnapshotCoordinator, tab: str, group: str, demo: bool) -> None:
     """Draw the selected company's stored views and load peers for comparison cards."""
-    companies = stored_companies(snapshot)
+    companies = stored_companies(snapshot.companies)
     controls = (CURRENCY_KEY, RETURN_KEY, MONTHS_KEY)
     if not companies:
         keep_state((*controls, COMPANY_KEY, COMPARE_KEY))
@@ -230,16 +192,12 @@ def _render_snapshot_analysis(snapshot: SnapshotCoordinator, tab: str, group: st
     topics = TAB_GROUPS[tab][group]
     comparison_data = []
     if comparisons and any(THEME_CONTROLS[topic].comparison for topic in topics):
-        name = f"comparison:{currency}:{'total' if total else 'price'}"
         for item in (company, *comparisons):
             try:
                 variants = results if item is company else snapshot.analysis_results(item.row_key)
-                comparison_data.append(ComparisonData.from_json(variants[name]))
-            except (SnapshotError, KeyError, TypeError, ValueError, RecursionError):
-                comparison_data.append(ComparisonData(
-                    item.symbol, item.name, currency, total,
-                    reason=f"n. v. – Vergleichsdaten für {item.name} fehlen oder sind ungültig.",
-                ))
+            except SnapshotError:
+                variants = {}
+            comparison_data.append(stored_comparison(item.symbol, item.name, variants, currency, total))
 
     def draw(topic):
         """Draw one stored theme with the current controls."""
@@ -257,14 +215,7 @@ def _render_snapshot_analysis(snapshot: SnapshotCoordinator, tab: str, group: st
 
 def _stored_theme(topic, results, comparisons, currency, total, months):
     """Select and render a stored variant or assemble the requested comparison."""
-    controls = THEME_CONTROLS[topic]
-    if controls.comparison and comparisons:
-        return render_theme(render_comparison(topic, comparisons, months))
-    name = f"theme:{topic}:{controls.variant(currency, total, months)}"
-    if name not in results:
-        raise AnalysisUnavailable("n. v. – Thema fehlt im Snapshot.")
-    theme = ThemeData.from_json(results[name])
-    return render_theme(slice_window(theme, months) if controls.window == "slice" else theme)
+    return render_theme(stored_theme(topic, results, comparisons, currency, total, months))
 
 
 def _render_cards(topics, draw):
@@ -328,10 +279,7 @@ def render_signal_card(card: SignalCardData) -> None:
                     st.markdown(f"**{field.value}**")
                     if field.detail:
                         st.caption(field.detail)
-        st.caption(
-            "Berechnung wie in Depot und Watchlist aus den Schlusskursen in Handelswährung, "
-            "unabhängig von der Währungsauswahl. Keine Anlageempfehlung."
-        )
+        st.caption(SIGNAL_CARD_NOTE)
 
 
 def _months_label(months):

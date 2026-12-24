@@ -130,9 +130,29 @@ Fokusring aus `MOBILE_ACCESSIBILITY_CSS`. Alle Werte stehen ohne Hover im Detail
 Richtung steht als Vorzeichen und Text (`Gewinn (+)`, `Verlust (−)`), nie nur als Farbe. Die
 11-spaltige Tabelle scrollt auf schmalen Viewports horizontal, die Details ersetzen sie dort.
 
+## Web-App
+
+`#/watchlist` der Web-App ([ADR 0015](adr/0015-web-app.md), #225) zeigt dieselben Zeilen,
+Kennzahlen, Filter, Sortierungen und Statushinweise wie Streamlit. `GET /api/watchlist?period=`
+(`web/views/watchlist.py`) baut das View-Model aus `build_rows`, `build_kpis`,
+`build_watchlist_treemap`, `build_status_notes` und `available_categories`. Vorgabe ist `heute`.
+Eine neuere Live-Datei liefert wie in Streamlit den Wert für `Heute` und in jedem Zeitraum Kurs,
+Kursstand und Status. Ein anderer `period` ergibt 422, ohne nutzbaren Snapshot oder ohne Watchlist
+darin antwortet der Endpunkt mit `available: false` und `message`.
+
+Der Browser (`web/static/js/watchlist.js`) filtert und sortiert wie `matches` und `sort_rows`;
+Heatmap und Tabelle zeigen immer dieselben Zeilen in derselben Reihenfolge. Ein Tipp auf Kachel
+oder Zeile öffnet das Detail-Sheet mit den Zeilen aus `Watchlist-Details ohne Hover`.
+
+Abweichungen von Streamlit: Der Zeitraum gilt nur für die Watchlist (nicht gemeinsam mit dem
+Depot), die Heatmap ist immer 480 px hoch, und Spaltenköpfe sortieren nicht (dafür
+`Sortierung` und `Reihenfolge`). Die Kachel zeigt Name und Prozentwert, darunter – soweit
+Platz ist – `Sheet-Wert` bzw. `zwischengespeichert`; der Ticker steht im Tooltip und in der
+Tabelle.
+
 ## Prüfung
 
-`uv run --locked pytest tests/test_watchlist_view.py tests/test_watchlist_ui.py tests/test_auth.py`
+`uv run --locked pytest tests/test_watchlist_view.py tests/test_watchlist_ui.py tests/test_auth.py tests/test_web_watchlist.py`
 (synthetisch, offline): Navigation, Periodenerhalt und `Seit Kauf`-Rückfall, Filter,
 Sortierung, Heatmap (gleiche Gewichte, Farben, Tooltips, Filter-Gleichlauf, 250 Kacheln), 250 Zeilen mit und ohne Zusatzspalten, Konfigurationshinweis, Lader pro Sitzung
 und Tag, Besitzerprüfung vor dem Lader, Kennzeichnung von Sheet-Wert, Cache und `n. v.`.

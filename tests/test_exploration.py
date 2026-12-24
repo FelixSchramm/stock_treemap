@@ -511,7 +511,7 @@ def test_ui_all_topics_offline_and_return_to_depot(monkeypatch, company):
         "portfolio_dashboard.exploration.technical_card.compute_signal_card",
         "portfolio_dashboard.fundamentals_loader.FundamentalsLoader.load",
         "portfolio_dashboard.technicals.technical_signals",
-        "portfolio_dashboard.exploration.view.render_comparison",
+        "portfolio_dashboard.exploration.comparison.render_comparison",
     ):
         monkeypatch.setattr(target, forbidden)
     app = AppTest.from_file(
