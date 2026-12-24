@@ -167,15 +167,6 @@ _REASONS = {
     "edgar_adr_unsupported": "SEC-Daten werden für ADRs nicht abgerufen.",
     "edgar_us_only": "SEC-Daten gibt es nur für US-Börsenplätze.",
     "edgar_user_agent_missing": "Auf dem Server fehlt die Kennung für SEC-Abrufe.",
-    "edgar_cik_not_found": "Die SEC führt dieses Kürzel nicht.",
-    "edgar_cik_ambiguous": "Das Kürzel ist bei der SEC nicht eindeutig.",
-    "edgar_ambiguous_annual_period": "Die Geschäftsjahre in den SEC-Daten sind nicht eindeutig.",
-    "timeout": "Der Anbieter hat nicht rechtzeitig geantwortet.",
-    "access_restricted": "Der Anbieter hat den Abruf abgelehnt.",
-    "provider_error": "Der Abruf beim Anbieter ist fehlgeschlagen.",
-    "empty": "Der Anbieter liefert dazu keine Daten.",
-    "unexpected_schema": "Die Antwort des Anbieters ist unbrauchbar.",
-    "identity_mismatch": "Die Antwort des Anbieters gehört zu einer anderen Firma.",
     **DCF_BLOCKS,
 }
 

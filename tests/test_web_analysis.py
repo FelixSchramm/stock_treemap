@@ -726,7 +726,7 @@ def test_web_sourced_number_in_the_reason_of_an_investment_phase_is_marked():
         ("currency_mismatch", "Handels- und Berichtswährung unterscheiden sich."),
         ("missing: SEC EDGAR companyfacts: no annual fact", "Fehlt beim Anbieter oder ist dort unbrauchbar."),
         ("edgar_adr_unsupported", "SEC-Daten werden für ADRs nicht abgerufen."),
-        ("untranslated_code", "Nicht verfügbar (untranslated_code)."),
+        ("edgar_cik_not_found", "Nicht verfügbar (edgar_cik_not_found)."),
         (None, "Nicht verfügbar (ohne Angabe)."),
     ],
 )

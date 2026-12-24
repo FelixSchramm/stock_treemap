@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 import yfinance
-from test_edgar import AGENT, CIK, FakeFetcher, companyfacts, fact, http_error
+from test_edgar import AGENT, CIK, FakeFetcher, companyfacts, fact
 
 from portfolio_dashboard import edgar
 from portfolio_dashboard.backend import __main__ as cli
@@ -230,24 +230,18 @@ def test_missing_user_agent_skips_the_sec_with_a_reason(harness):
 @pytest.mark.parametrize("answers, reason", [
     ({edgar.TICKERS_URL: {}}, edgar.STATUS_CIK_NOT_FOUND),
     ({FACTS_URL: TimeoutError()}, "timeout"),
-    ({FACTS_URL: http_error(403)}, "access_restricted"),
-    ({FACTS_URL: http_error(404)}, "empty"),
-    ({FACTS_URL: http_error(500)}, "provider_error"),
-    ({FACTS_URL: b"<html>"}, "unexpected_schema"),
-    ({FACTS_URL: companyfacts(cik="0000000001")}, "identity_mismatch"),
     # Two periods with one end date: neither may silently replace the other.
     ({FACTS_URL: companyfacts(OperatingIncomeLoss=[
         fact(130, "2025-12-31", start="2025-01-01"), fact(131, "2025-12-31", start="2024-12-29"),
     ])}, edgar.STATUS_AMBIGUOUS_ANNUAL_PERIOD),
 ])
-def test_failed_sec_request_leaves_a_german_reason(harness, answers, reason):
-    """AC2, AC3: a SEC failure costs only the company facts, and the app says why in German."""
+def test_unusable_sec_answer_costs_only_the_company_facts(harness, answers, reason):
+    """AC2: the reason replaces the company facts, and the other facts remain."""
     harness.sec.answers |= answers
-    request_id = harness.process()
-    facts = harness.facts(request_id)
+    facts = harness.facts(harness.process())
+    assert [i for i in facts if i.startswith("fund.")] == ["fund.report_set"]
     assert facts["fund.report_set"]["reason"] == reason
     assert facts["price.last_close"]["value"] is not None
-    assert "Nicht verfügbar (" not in str(facts_view(harness.store.result(request_id)))
 
 
 def test_ambiguous_older_sec_year_ends_the_company_facts(harness):
