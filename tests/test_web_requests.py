@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -135,6 +136,16 @@ def test_pending_request_of_the_same_kind_and_key_is_reused(folders):
     assert client.post("/api/requests", json=FULL).json()["label"] == "läuft"
     (folders[0] / "requests" / f"{full}.json").unlink()
     assert submit("full") != full
+
+
+def test_simultaneous_requests_share_one_file(folders):
+    """AC2: phone and desktop asking at the same moment get one run, not two."""
+    writer = LocalRequestClient(*folders, clock=lambda: NOW)
+
+    with ThreadPoolExecutor(8) as pool:
+        ids = {pending.id for pending in pool.map(lambda _: writer.submit_refresh("full"), range(8))}
+
+    assert len(ids) == len(_files(folders)) == 1
 
 
 def test_unusable_files_in_the_inbox_are_not_reused(folders):

@@ -351,8 +351,8 @@ def test_sheet_opens_once_replaces_its_content_and_closes():
     }
 
 
-def test_app_routes_link_taps_without_reload_and_wires_sheet_and_theme():
-    """Internal links use ``pushState`` (iOS home screen), back re-renders, the backdrop closes."""
+def test_app_routes_link_taps_without_reload_and_wires_sheet_theme_and_refresh():
+    """Internal links use ``pushState`` (iOS home screen), back re-renders, the backdrop closes, a done run reloads."""
     result = _run(
         """
         const listeners = {};
@@ -412,6 +412,18 @@ def test_app_routes_link_taps_without_reload_and_wires_sheet_and_theme():
         steps.push(["backdrop", closed]);
         listeners["theme-toggle click"]();
         steps.push(["toggle", document.documentElement.dataset.theme, meta.content]);
+
+        // A finished run renews data stand and view, but leaves an open sheet alone.
+        const paths = [];
+        globalThis.fetch = async (path) => {
+          paths.push(path);
+          return new Response(JSON.stringify({ id: "a", label: "fertig", final: true, reload: true }));
+        };
+        globalThis.setTimeout = (run) => setImmediate(run);
+        closed = 0;
+        const heading = parts.view.children[0];
+        await listeners["refresh click"]();
+        steps.push(["run done", paths.includes("/api/status"), parts.view.children[0] !== heading, closed]);
         console.log(JSON.stringify({ steps, pushed }));
         """
     )
@@ -426,6 +438,7 @@ def test_app_routes_link_taps_without_reload_and_wires_sheet_and_theme():
             ["back", "#/sentiment"],
             ["backdrop", 1],
             ["toggle", "light", "#fff"],
+            ["run done", True, True, 0],
         ],
         "pushed": ["#/technik"],
     }
