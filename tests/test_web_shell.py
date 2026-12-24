@@ -363,7 +363,10 @@ def test_app_routes_link_taps_without_reload_and_wires_sheet_and_theme():
           return node;
         };
         const parts = Object.fromEntries(
-          [["nav", "tabbar"], ["main", "view"], ["p", "status"], ["button", "theme-toggle"], ["dialog", "sheet"]]
+          [
+            ["nav", "tabbar"], ["main", "view"], ["p", "status"], ["button", "refresh"], ["p", "refresh-status"],
+            ["button", "theme-toggle"], ["dialog", "sheet"],
+          ]
             .map(([tag, id]) => [id, element(tag, id)]),
         );
         let closed = 0;

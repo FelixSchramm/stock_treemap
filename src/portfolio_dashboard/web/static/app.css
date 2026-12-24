@@ -37,11 +37,18 @@ h2 { font-size: 20px; }
 /* Status bar */
 .statusbar {
   position: sticky; top: 0; z-index: 2;
-  display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-s);
   padding: calc(env(safe-area-inset-top) + var(--space-s)) var(--space-m) var(--space-s);
   background: var(--neutral-page); border-bottom: 1px solid var(--neutral-border);
   font-size: 13px; color: var(--neutral-ink-secondary);
 }
+#status { flex: 1; min-width: 0; }
+#refresh-status { flex-basis: 100%; } /* own line; without text it has no height */
+#refresh {
+  flex: none; min-height: 36px; padding: 0 var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: none;
+}
+#refresh:disabled { opacity: .5; cursor: default; }
 /* Stale data: icon and text, never colour alone (ci.json status note). */
 .statusbar .stale { color: var(--neutral-ink); }
 .statusbar .stale::before {
