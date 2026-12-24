@@ -18,10 +18,11 @@ def run_js(script: str) -> object:
     """
     if JS_RUNTIME is None:
         pytest.skip("node or bun not found on PATH")
-    # node needs to be told that an ``-e`` snippet is a module, bun does not know the flag.
-    flags = ["--input-type=module"] if Path(JS_RUNTIME).stem == "node" else []
+    # Through stdin, because Linux limits one argument to 32 memory pages (128 KiB with 4 KiB pages).
+    # node needs to be told that the snippet is a module, bun does not know the flag.
+    command = ["--input-type=module", "-"] if Path(JS_RUNTIME).stem == "node" else ["run", "-"]
     proc = subprocess.run(
-        [JS_RUNTIME, *flags, "-e", script], capture_output=True, encoding="utf-8", timeout=60
+        [JS_RUNTIME, *command], input=script, capture_output=True, encoding="utf-8", timeout=60
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
