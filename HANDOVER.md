@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 237
-current_pr: 325
+next_role: WORKER
+current_issue: 238
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -10,15 +10,15 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## Done
 
-- #236 – PR #324 merged into `agents/web-app` and the issue is closed. „Innerer Wert“ shows KPIs, matrix and the filtered table. Review fix: „Bewertungsstand“ follows every answer.
+- #237 – PR #325 merged into `agents/web-app` and the issue is closed. A tap on a row of „Innerer Wert“ shows the stored DCF detail (`GET /api/valuation/<identity>`). Review fix: a missing safety margin names its own reason.
 
 ## In progress
 
-- #237 – PR #325 (`issue-237-web-valuation-detail` into `agents/web-app`) awaits review.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER` reviews PR #325. The PR lists the test evidence per acceptance criterion.
+- `WORKER` implements #238 (write path for requests with Tailnet guard; „Aktualisieren“ with status).
 - For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
