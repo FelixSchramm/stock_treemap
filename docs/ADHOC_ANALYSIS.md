@@ -12,8 +12,89 @@ wird**. Python rechnet jede Zahl; das LLM bewertet, zitiert und schlägt Treiber
 | Skill | [`skills/stock-analysis/SKILL.md`](../skills/stock-analysis/SKILL.md) | Vorgehen des LLM und Ausgabevertrag mit vollständigem Beispiel (Englisch) |
 | Prüfung | [`analysis_output.py`](../src/portfolio_dashboard/analysis_output.py) | `validate_output(output, bundle)`, nur Standardbibliothek |
 
-Nicht Teil dieses Schritts: Auftragswarteschlange, Pi-Worker, CLI-Aufruf, Oberfläche
-und die Umrechnung der Treiber in DCF-Annahmen.
+Nicht Teil von #154: Auftragswarteschlange, Pi-Worker, CLI-Aufruf, Oberfläche und die
+Umrechnung der Treiber in DCF-Annahmen. Die Ablage für Aufträge und Ergebnisse beschreibt
+der folgende Abschnitt.
+
+## Aufträge und Ergebnisse (#153)
+
+Die Web-App legt Ad-hoc-Aufträge nur lokal auf dem Pi ab und gibt Status und Ergebnis
+allein an die Browser-Sitzung heraus, die den Auftrag gestellt hat. Es gibt noch keinen
+Verbraucher und keine Oberfläche: Ein Auftrag bleibt „wartet“, bis er abläuft.
+
+| Teil | Datei | Aufgabe |
+| --- | --- | --- |
+| Ablage | [`backend/adhoc.py`](../src/portfolio_dashboard/backend/adhoc.py) | `AdhocStore`: Dateiformat, Ablauf, Löschen, Aufrufe für den Verbraucher |
+| Zugriff | [`request_client.py`](../src/portfolio_dashboard/request_client.py) | `AdhocRequestClient`: Sitzungsschlüssel, Wiederverwendung offener Aufträge |
+| API | [`web/server.py`](../src/portfolio_dashboard/web/server.py) | Endpunkte unter `/api/adhoc/` |
+
+### Standardmäßig aus
+
+Die Endpunkte antworten mit 503 („Die Ad-hoc-Analyse ist nicht aktiviert.“), solange
+nicht **beides** gesetzt ist: `ADHOC_ENABLED=1` (genau dieser Wert) und
+`DEPOT_INPUTS_DIR`. Im Demo-Modus sind sie immer aus. `DEPOT_INPUTS_DIR` muss außerhalb
+der Snapshot-Verzeichnisse liegen.
+
+### API
+
+| Aufruf | Eingabe | Antwort |
+| --- | --- | --- |
+| `POST /api/adhoc/requests` | JSON `{"kind": "facts", "ticker": " orcl "}`, keine weiteren Felder | `{"id", "ticker": "ORCL", "capability"}` |
+| `GET /api/adhoc/requests/<id>` | Kopfzeile `X-Adhoc-Capability` | `{"id", "status", "label", "reason", "code", "final"}` |
+| `GET /api/adhoc/requests/<id>/result` | Kopfzeile `X-Adhoc-Capability` | `{"id", "result"}`, sobald der Auftrag `done` ist |
+
+- `kind`: derzeit nur `facts`.
+- `ticker`: Leerzeichen am Rand fallen weg, Buchstaben werden groß. Danach gelten ein bis
+  zehn Zeichen aus `A–Z`, `0–9`, Punkt und Bindestrich, beginnend mit Buchstabe oder
+  Ziffer. Sonst 422; geschrieben wird dann nichts.
+- `status`: `queued` („wartet“), `running` („läuft“), `done` („fertig“), `failed`
+  (auch für abgelehnte Aufträge) oder `conflict` wie bei den Aktualisierungsaufträgen;
+  `reason` ist ein deutscher Text, `code` ein fester Fehlercode.
+- `POST` nimmt die bestehende Schreibsperre: nur aus dem Tailnet oder vom Pi selbst,
+  mit Proxy-Kopfzeile 403.
+- Jede Antwort unter `/api/adhoc/` trägt `Cache-Control: no-store` und kein `ETag`.
+
+### Sitzungsschlüssel
+
+Beim ersten Auftrag ohne Kopfzeile erzeugt der Server einen zufälligen Schlüssel
+(`secrets.token_urlsafe(32)`) und gibt ihn in der Antwort zurück. Weitere Aufträge
+derselben Sitzung senden ihn in `X-Adhoc-Capability`. Der Browser darf ihn nur im
+Arbeitsspeicher halten. Er steht nie in Adresse oder Protokoll; die Dateien enthalten
+nur seinen SHA-256-Wert.
+
+Ein offener Auftrag derselben Sitzung für dasselbe Kürzel wird wiederverwendet (gleiche
+`id`); nach `done`, `failed` oder `rejected` entsteht ein neuer. Zwei Sitzungen teilen nie
+einen Auftrag. Ohne passenden Schlüssel, für unbekannte und für abgelaufene Aufträge
+antworten Status und Ergebnis gleich mit 404.
+
+### Dateiformat
+
+Unter `DEPOT_INPUTS_DIR/adhoc/`, je Auftrag `<uuid4>.json`, Ordner nur für den Besitzer
+(0700), Dateien 0600, atomar geschrieben:
+
+| Datei | Schreibt | Inhalt |
+| --- | --- | --- |
+| `requests/<id>.json` | Web-App | `{"id", "kind", "ticker", "requested_at", "session"}`: `requested_at` ISO 8601 mit Zeitzone, `session` SHA-256 des Sitzungsschlüssels (hex) |
+| `status/<id>.json` | Verbraucher | `{"id", "status", "reason"?, "code"?}` mit `status` aus `running`, `done`, `failed`, `rejected` |
+| `results/<id>.json` | Verbraucher | `{"id", "result": {…}}` (JSON ohne NaN) |
+
+Ein Verbraucher nutzt `AdhocStore.pending()` (offene Aufträge, älteste zuerst),
+`report(id, status, reason=…, code=…)` und `finish(id, result)`; `finish` schreibt erst das
+Ergebnis, dann `done`. Für unbekannte oder abgelaufene Aufträge wird nichts geschrieben.
+
+Der gewöhnliche `poll` liest nur `requests/` und `assumptions/` direkt unter
+`DEPOT_INPUTS_DIR` und damit keine Ad-hoc-Datei. Nichts davon geht nach R2, ins Sheet
+oder in eine Datenbank.
+
+### Ablauf und Löschen
+
+- 24 Stunden nach `requested_at` sind Status und Ergebnis nicht mehr abrufbar.
+- Die Web-App löscht abgelaufene Dateien beim Start und danach alle 15 Minuten, auch ohne
+  Aufrufe. Läuft sie nicht oder ist die Funktion abgeschaltet, bleiben die Dateien liegen
+  (nicht abrufbar); der Ordner `adhoc/` darf dann gelöscht werden.
+- Gelöscht werden nur eigene Dateien: `<uuid4>.json` und Reste abgebrochener
+  Schreibvorgänge. Fremde Dateien, Ordner und Verknüpfungen bleiben. Ohne lesbaren Auftrag
+  zählen 24 Stunden ab dem letzten Schreiben.
 
 ## Faktenbündel
 
@@ -153,6 +234,10 @@ Szenarios wiederholen; Zahlen in `investment_phase_reason` prüft dieselbe Regel
 den Zitaten der Begründung.
 
 ## Tests
+
+`tests/test_request_client.py` (Ablage, Sitzungsschlüssel, Ablauf, Löschen) und
+`tests/test_web_requests.py` (API mit nachgebildetem Verbraucher, Abschaltung, Trennung
+vom `poll`), offline mit temporären Ordnern und zwei Sitzungen.
 
 `tests/test_analysis_bundle.py` (Byte-Gleichheit, Pflichtschlüssel, Gründe, Abschnitte,
 Reverse DCF in beiden Modi, Abgleich, Datenschutz-Marker) und
