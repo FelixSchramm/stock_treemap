@@ -175,7 +175,7 @@ function detailContent(data, overview, editing) {
  * @param {{name: string, ticker: ?string, detail_key: ?string, detail_lines: string[]}} row Row of
  *   `GET /api/valuation`; without a `detail_key` there is no stored detail.
  * @param {{anchor: string, label: string}[]} hints Handbook sections of the price figures.
- * @param {function(): Promise<?object[]>} refresh Loads the overview again and returns its rows.
+ * @param {function(): void} refresh Loads the overview again.
  */
 export async function openDetail({ name, ticker, detail_key: key, detail_lines: details }, hints, refresh) {
   const summary = (texts) => el("div", { class: "position" }, lines(texts), handbookLinks(hints));
@@ -185,6 +185,7 @@ export async function openDetail({ name, ticker, detail_key: key, detail_lines: 
   if (!key) return;
   body.append(note("Bewertungsdetails werden geladen …"));
 
+  /** Load the stored detail and draw it; without one the values of the overview stay. */
   async function load() {
     let data;
     try {
@@ -192,6 +193,7 @@ export async function openDetail({ name, ticker, detail_key: key, detail_lines: 
     } catch (error) {
       data = { available: false, message: error.message };
     }
+    if (data.available) overview = summary(data.detail_lines);
     const { editor } = data;
     const editing = editor && ((label, showResults) => draftEditor(key, editor, label, showResults, reload));
     // A later row has its own body, so a slow answer cannot replace it.
@@ -201,10 +203,9 @@ export async function openDetail({ name, ticker, detail_key: key, detail_lines: 
   }
 
   /** Load the list and this stock again, after a save or a conflict. */
-  async function reload() {
-    const row = (await refresh())?.find((one) => one.detail_key === key);
-    if (row) overview = summary(row.detail_lines);
-    await load();
+  function reload() {
+    refresh();
+    load();
   }
 
   await load();

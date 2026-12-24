@@ -12,6 +12,8 @@ import { dataStatus, filterSelect, kpiTile, note, searchField } from "./view.js"
 
 // Lives as long as the page, like the choices of the Watchlist.
 const choice = { scope: null, search: "", show: null, sort: null, order: null };
+// Loads the newest list again: a save may end after the user has left the view and come back.
+let reloadList;
 
 /** Build the 2x2 matrix, two fields side by side on a wide screen, and the titles outside it. */
 function matrixArea({ title, hints, caption, empty_note: emptyNote, cells, cell_empty_note: cellEmptyNote, summary, unassigned }) {
@@ -38,7 +40,7 @@ function matrixArea({ title, hints, caption, empty_note: emptyNote, cells, cell_
 }
 
 /** Build everything below the filters. */
-function valuationContent(data, refresh) {
+function valuationContent(data) {
   if (data.empty_note) return [note(data.empty_note)];
   return [
     el("div", { class: "kpis" }, data.kpis.map(kpiTile)),
@@ -49,7 +51,7 @@ function valuationContent(data, refresh) {
     el("h2", null, data.table_title),
     note(data.table_caption),
     data.rows.length
-      ? positionTable(data.rows, (row) => openDetail(row, data.measures.hints, refresh), data.table_title)
+      ? positionTable(data.rows, (row) => openDetail(row, data.measures.hints, () => reloadList()), data.table_title)
       : note(data.no_rows_note),
     dataStatus(data.excluded),
     dataStatus(data.data_status),
@@ -68,7 +70,7 @@ export function valuationView() {
   const content = el("div", { class: "depot" }, note("Innerer Wert wird geladen …"));
   let latest = 0;
 
-  /** Load the chosen rows and return them; until then the previous ones stay visible, but dimmed. */
+  /** Load the chosen rows; until then the previous ones stay visible, but dimmed. */
   async function load() {
     const request = ++latest;
     content.setAttribute("aria-busy", true);
@@ -103,11 +105,11 @@ export function valuationView() {
         );
       }
     }
-    content.replaceChildren(...(data.available ? valuationContent(data, load) : [note(data.message)]));
+    content.replaceChildren(...(data.available ? valuationContent(data) : [note(data.message)]));
     content.removeAttribute("aria-busy");
-    return data.rows;
   }
 
+  reloadList = load;
   load();
   return el("div", { class: "depot" }, head, filters, content);
 }

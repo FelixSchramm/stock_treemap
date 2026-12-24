@@ -20,7 +20,9 @@ const stocks = new Map();
 function stockState(identity, { base_revision: revision, data_version: version, scenarios }) {
   const basis = `${revision}/${version}`;
   const previous = stocks.get(identity);
-  const stock = { basis, open: previous?.open, run: previous?.run ?? {}, drafts: {} };
+  // Another stored state settles a conflict.
+  const run = previous?.run.conflict && previous.basis !== basis ? {} : previous?.run ?? {};
+  const stock = { basis, open: previous?.open, run, drafts: {} };
   for (const { key, values, first_year_end, confirmed, investment_phase, state } of scenarios) {
     const typed = previous?.basis === basis && previous.drafts[key].edited;
     stock.drafts[key] = typed ? previous.drafts[key] : {
@@ -77,7 +79,8 @@ export function draftEditor(identity, editor, label, showPreview, reload) {
       if (request !== draft.request) return;
       // The shown figures no longer belong to the input.
       draft.state = { ...draft.state, status: error.message, preview: null, gaps: null };
-      if (error.status === 409) {
+      // An own save also changes the stored state, and a newer editor may already have replaced this input.
+      if (error.status === 409 && !stock.run.busy && stock.drafts[scenario.key] === draft) {
         stock.run = { message: error.message, conflict: true };
         stock.showRun();
       }
@@ -100,7 +103,7 @@ export function draftEditor(identity, editor, label, showPreview, reload) {
         if (conflict) message = answer.label;
         stock.run = { busy: !answer.final, message, conflict };
         stock.showRun();
-        if (answer.reload) reload();
+        if (answer.reload) stock.reload();
       });
       stock.run.busy = false;
     } catch (error) {
@@ -231,6 +234,7 @@ export function draftEditor(identity, editor, label, showPreview, reload) {
     showPreview(draft.state.preview);
   };
   stock.showRun = showRun;
+  stock.reload = reload;
   draft.show();
   showRun();
 

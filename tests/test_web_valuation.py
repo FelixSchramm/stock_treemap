@@ -1057,3 +1057,89 @@ def test_editor_drops_an_outdated_preview_when_the_next_one_fails(status, conten
     assert shown["kpis"][1] == "108,12 EUR"
     assert content.get("detail", content.get("message")) in shown["paragraphs"]
     assert shown["reload"] is (status == 409)
+
+
+# The demo detail with saving enabled, before and after a save; ``open`` taps the first row.
+SAVING = """
+const stock = Object.keys(answers).find((path) => path.startsWith("/api/valuation/"));
+const before = answers[stock];
+before.editor.save_disabled = null;
+const after = structuredClone(before);
+after.editor.base_revision += 1;
+after.detail_lines = ["neue Übersicht"];
+const done = { status: "done", label: "fertig", final: true, reload: true };
+const saved = [200, { id: "a", label: "wartet" }];
+const conflict = [409, { detail: "Konflikt" }];
+const open = async () => { tap(rows(view)[0]); await tick(); };
+const saveButton = () => all(sheetBody, "button").find((button) => text(button).startsWith("Szenario"));
+const save = async () => { saveButton().listeners.click(); await tick(); };
+const shows = (message) => all(sheetBody, "p").map(text).includes(message);
+"""
+
+
+def test_a_finished_save_updates_the_reopened_sheet_and_the_newest_list():
+    """The run takes a while: sheet and view may have been closed and opened again until it is done."""
+    again = {"scope": "Alle", "show": "Alle Einträge", "sort": "Name", "order": "Aufsteigend"}
+
+    shown = _browser(EDITING + SAVING + """
+        replies = [saved];
+        await open();
+        await save();
+        showRoute("#/fundamental/innerer-wert", tabbar, view);
+        await tick();
+        await open();
+        const waiting = shows("Bewertung wartet");
+        answers[stock] = after;
+        answers["/api/requests/a"] = done;
+        // The list no longer holds the row, as with "Nur ohne Modellwert" after the first valuation.
+        answers[requests.findLast((path) => path.startsWith("/api/valuation?"))] = {
+          available: false, message: "neue Liste",
+        };
+        await elapse();
+        await tick();
+        const list = text(view).includes("neue Liste");
+        const overview = all(sheetBody, "li").map(text).includes("neue Übersicht");
+        replies = [saved];
+        await save();
+        console.log(JSON.stringify({
+          waiting, list, overview, revision: posted.at(-1)[1].base_revision - before.editor.base_revision,
+        }));
+    """, again)
+
+    assert shown == {"waiting": True, "list": True, "overview": True, "revision": 1}
+
+
+def test_a_conflict_ends_with_the_state_it_was_about():
+    """A newer state in the sheet is no conflict, not even for a preview of the input it replaced."""
+    shown = _browser(EDITING + SAVING + """
+        replies = [conflict, conflict];
+        await open();
+        await save();
+        const refused = shows("Konflikt");
+        type("margin", "31");
+        answers[stock] = after;
+        await open();
+        const reopened = shows("Konflikt");
+        await elapse();
+        console.log(JSON.stringify({ refused, reopened, late: shows("Konflikt"), left: replies.length }));
+    """)
+
+    assert shown == {"refused": True, "reopened": False, "late": False, "left": 0}
+
+
+def test_a_preview_refused_during_an_own_save_does_not_end_the_wait():
+    """The snapshot changes before the browser hears "fertig"; the saved input is no conflict."""
+    shown = _browser(EDITING + SAVING + """
+        replies = [saved, conflict];
+        await open();
+        await save();
+        timers.clear();  // The next question for the state of the run is still to come.
+        type("margin", "31");
+        await elapse();
+        console.log(JSON.stringify([
+          shows("Bewertung wartet"), saveButton().disabled,
+          all(sheetBody, "button").map(text).includes("Gespeicherten Stand neu laden"),
+        ]));
+    """)
+
+    assert shown == [True, True, False]

@@ -388,6 +388,8 @@ def detail_view(row: OverviewRow, detail: ValuationDetail, *, demo: bool) -> dic
         "available": True,
         "demo_note": DEMO_DETAIL_NOTE if demo else None,
         "intro": vd.INTRO_TEXT,
+        # As in the list, whose filter may no longer show the row after a save.
+        "detail_lines": list(row.detail_lines()[1:]),
         "price_comparison": _price_comparison(row, results),
         "notice": None if report is not None else {"text": vd.NO_REPORT_TEXT, "lines": list(row.reasons)},
         "data_notes": {
