@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 261
-current_pr: 352
+next_role: WORKER
+current_issue: 264
+current_pr: null
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -13,15 +13,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #156 merged with PR #351 (merge commit `ce79584`): ad-hoc ticker and assessment views in the web app, demo only, with invented data. 3973 passed, 1 skipped; ruff passed; Chromium check at 390 and 1280 px in both themes passed.
+- #261 merged with PR #352 (merge commit `bc10e8e`): SEC filing events only for US listings with a verified share; an unknown form shows „Aktienform ungeprüft“. 3987 passed, 1 skipped; ruff passed. No browser check.
 
 ## In progress
 
-- #261 is implemented in PR #352 (branch `issue-261-sec-equity-form-gate`, `9aa5907`), waiting for review. 3985 passed, 1 skipped (request client tests run separately); ruff passed.
+- Nothing.
 
 ## Next step
 
-- Review PR #352 as `REVIEWER`; the PR body holds the acceptance criteria and the reviewer brief. After merging, close #261 and continue with #264.
+- Implement #264 (use the last completed session for price and reverse-DCF facts) as `WORKER` on a branch from `agents/adhoc-analysis`.
 
 ## Open questions / decisions taken
 
@@ -35,6 +35,6 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Never force-push `agents/adhoc-analysis`.
 - Issue PRs target `agents/adhoc-analysis`, not the default branch; the reviewer closes issues manually after merging.
 - CI does not run for PRs against `agents/adhoc-analysis` (the workflow lists other branches), so the local test run is the only gate.
-- The full suite takes 11 to 14 minutes with `uv run --locked --with pytest-xdist pytest -n 3 --ignore=tests/test_request_client.py`; run `tests/test_request_client.py` as its own process, which may run at the same time.
+- The full suite takes 9 to 14 minutes with `uv run --locked --with pytest-xdist pytest -n 3 --ignore=tests/test_request_client.py`; run `tests/test_request_client.py` as its own process, which may run at the same time.
 - A relay session ends after 30 minutes: commit and push early, and start the full suite in the background first.
 - Browser check without root: `uv run --no-project --with playwright==1.65.3`, plus `apt-get download` and `dpkg -x` into a temp folder for the libraries `ldd` misses, set as `LD_LIBRARY_PATH`.

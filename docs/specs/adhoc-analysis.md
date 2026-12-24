@@ -23,3 +23,5 @@ Local request contract (#153), isolated runner (#155), demo UI (#156), SEC eligi
 - The web view of facts and model answers is `web/views/adhoc.py` (`facts_view`, `assessment_view`) with `web/static/js/adhoc.js`. #342 should reuse both; `DemoAdhocClient` stays the demo's stand-in for the inbox and the Pi.
 - The controls appear only if `/api/companies` carries `adhoc`, which only the demo sends. The real client refuses `assessment`, `facts_id` and `consent` until #342.
 - `validate_output` sets no upper bound for some drivers, such as `nwc_pct_revenue_change`. Code that formats or calculates with accepted drivers (#341) must handle huge values itself.
+- `exploration/data.py:sec_coverage_status` is the only gate for SEC filing events and needs `equity_form == "share"`. Company facts (`edgar_fundamentals`) are also fetched for an unknown form.
+- `bundle_from_store` takes the SEC coverage from the company registry, not from the stored bundle metadata, which can be older.
