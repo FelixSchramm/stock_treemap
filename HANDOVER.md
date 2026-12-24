@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 239
-current_pr: 327
+next_role: WORKER
+current_issue: 240
+current_pr: null
 integration_branch: agents/web-app
 issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
 ---
@@ -10,16 +10,17 @@ issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 2
 
 ## Done
 
-- #238 – PR #326 merged into `agents/web-app` and the issue is closed. „Aktualisieren“ in the status bar files a request through `POST /api/requests` (Tailnet guard for every `POST`) and follows its status. The review only added tests.
+- #239 – PR #327 merged into `agents/web-app` and the issue is closed. „Annahmen bearbeiten“ in the detail sheet of „Innerer Wert“ previews unsaved DCF assumptions (`POST /api/dcf/preview`) and saves them (`POST /api/assumptions/<identity>`). Review fixes: a finished save updates the sheet and list that are open now, and conflict messages no longer appear or stay without a conflict.
 
 ## In progress
 
-- #239 – PR #327 (`issue-239-dcf-editor`, DCF editor with live preview and save) waits for review.
+- Nothing.
 
 ## Next step
 
-- `REVIEWER` reviews PR #327 against `agents/web-app`.
-- The full run had one failure (CSS phone rule); after the fix only the test files reading the static files were rerun (132 passed). See the PR body.
+- `WORKER` starts #240 (handbook view with Markdown renderer and info jumps).
+- Unsaved DCF input already survives a jump to the handbook and back (`stocks` in `static/js/valuation-editor.js`); the sheet itself is closed by a route change.
+- For a full test run within the session limit see the #232 entry in `docs/decisions.md`.
 
 ## Open questions
 
