@@ -1,0 +1,76 @@
+# ADR 0017: Rendite und Risiko aus Journal, Sheet und gespeicherten Kursen
+
+- **Datum:** 2026-12-25
+- **Status:** Angenommen; Umsetzung Epic #357 (#358–#367)
+- **Herkunft:** Besitzerentscheidungen vom 25.12.2026 (nur Web-App, alle automatisch berechenbaren Teile des Depotberichts); Rechenregeln technisch, siehe [Epic-Spezifikation](../specs/depot-performance.md).
+- **Ergänzt:** [0001](0001-produktumfang.md) (historische Transaktionsrenditen waren ausgeschlossen), [0007](0007-bewertung-und-einstand.md) (realisierte Verkäufe, Dividenden und Steuern waren nicht enthalten)
+
+## Kontext
+
+„Seit Kauf“ zählt nur die Positionen, die noch im Depot liegen. Der Besitzer will sehen, was das Depot über alle Käufe, Verkäufe und Verluste gebracht hat, was dasselbe Geld an denselben Tagen in ETFs geworden wäre und wo das Risiko liegt. Das Journal aus [0012](0012-sheet-datenmodell.md) enthält dafür alle Buchungen.
+
+## Entscheidung
+
+Die Depot-Ansicht der Web-App erhält **Rendite** und **Risiko** neben **Bestand**, die Watchlist einen Filter. Alles wird ohne manuelle Pflege aus Journal, Sheet und gespeicherten Kursen im nächtlichen Lauf berechnet; die Web-App liest nur. Die bisherigen Kennzahlen aus 0007 bleiben unverändert.
+
+### Zahlungsströme und Ergebnis
+
+- **Nettokäufe:** `betrag_eur` von Kauf und Sparplan (inklusive Gebühren) minus `betrag_eur` von Verkauf. Eine Ausbuchung mit verknüpfter Einbuchung ist kein Zahlungsstrom.
+- **Gewinn:** Wert minus Nettokäufe. **Realisiert** ist das FIFO-Ergebnis abgegebener Stücke, **offen** der Wert minus FIFO-Einstand der gehaltenen Stücke.
+- **Wert eines Tages:** Stückzahl nach den Buchungen des Tages × Schlusskurs in EUR. Der letzte Punkt ist der Depotwert des gespeicherten Depot-Bundles, damit alle Depot-Bereiche übereinstimmen.
+- **Steuern:** `steuern_eur` der Verkäufe, am Verkaufstag abgezogen. Keine angenommene Steuer auf offene Gewinne.
+- **Geschätzte Dividenden:** vor dem Ex-Tag gehaltene Stücke × Bruttodividende je Stück in EUR, am Ex-Tag; immer als Schätzung gekennzeichnet.
+- **Varianten:** vor Steuern ohne Dividenden (Hauptzahlen), nach gebuchten Steuern, mit geschätzten Dividenden.
+- **Geldgewichtete Rendite:** XIRR über alle Zahlungsströme und den aktuellen Wert, Jahr mit 365 Tagen. „n. v.“ unter einem Jahr Historie oder ohne eindeutige Lösung. Ein einzelnes Jahr wird nicht annualisiert.
+- **Zeitgewichtete Rendite:** Produkt der Tagesfaktoren (Wert + Verkäufe + Dividenden) / (Vortageswert + Käufe); ein Tag ohne Kapital zählt als 1. Der ETF-Vergleich enthält geschätzte Dividenden, weil thesaurierende ETFs ihre enthalten. Die Zahl reagiert stark auf Tage mit wenig Kapital; die Seite sagt das.
+
+### Kurse
+
+- **Splits:** Journalstückzahlen sind historisch, Kurse und Dividenden der Anbieter split-bereinigt. Sie werden mit allen Split-Verhältnissen nach dem jeweiligen Tag multipliziert, auch wenn das Instrument vor dem Split verkauft wurde. Kurse, Dividenden und Splits einer Reihe stammen aus demselben Abruf. Ein Split während der Haltedauer braucht die offene Regel aus 0012; bis dahin ist das Ergebnis „n. v.“ mit diesem Grund.
+- **Vergleichs-ETFs:** MSCI World `EUNL.DE`, FTSE All-World `VWCE.DE`, S&P 500 `SXR8.DE`, Nasdaq 100 `SXRV.DE`, DAX `EXS1.DE`, alle thesaurierend und in EUR auf Xetra. Jeder Nettokauf eines Tages kauft Anteile zum Schlusskurs dieses Tages, ein Nettoverkauf verkauft welche. Bruchstücke sind erlaubt; ohne Handelstag zählt der letzte frühere Schlusskurs. Negative Anteile: „n. v.“ mit Grund.
+- **Quelle je gehandeltem Instrument:** vom Besitzer geprüftes EUR-Listing, sonst geprüftes US-Listing × EUR/USD des Tages, sonst lineare Interpolation zwischen den eigenen Handelskursen und dem letzten Kurs aus `Kurse_manuell`. Interpolierte Instrumente werden gezählt und genannt. Das Depot selbst akzeptiert weiter nur EUR-Listings.
+
+### Risiko
+
+- **Kursrisiko der Hebelprodukte:** Stück × Kaufkurs × Hebel beim Kauf × (Basiswert heute ÷ Basiswert beim Kauf, beides in EUR), negativ bei Short-Produkten. Eingaben aus dem optionalen Blatt `Derivate`. Eine lineare Näherung, nie ein Preis des Produkts.
+- **Klumpen:** je Basiswert (Aktien plus Kursrisiko der Hebelprodukte) und je Kategorie des Besitzers.
+- **Rückschläge,** je einzeln, sonst unverändert: die zwei größten Basiswerte −20 %; die Kategorie mit dem größten Verlust bei −25 %; die schwankungsstärkste Position −50 %; der Basiswert mit dem größten Kursrisiko aus Hebelprodukten −20 %; alle Hebelprodukte wertlos. Ein Long-Produkt verliert höchstens seinen Wert.
+- **Schwankung:** Standardabweichung der letzten 52 abgeschlossenen Wochenrenditen in EUR × √52 mit heutigen Gewichten, Hebelprodukte nach Kursrisiko; mindestens 26 Wochen. Daneben der MSCI World, die schwächste Woche und die Schwankung, wenn alle Hebelprodukte Bargeld wären.
+- **Risikobeitrag:** Anteil eines Basiswerts an der Varianz der wöchentlichen Depotrendite; Summe 100 %.
+- Haben mehr als 10 % der Positionssumme nach Kursrisiko keine Kursreihe, sind Schwankung und Beiträge „n. v.“.
+- **Haltedauer:** Alter der verbleibenden FIFO-Lose; über 24 Monate alte sind markiert.
+- **Berichtstermine:** nächster gespeicherter Termin jeder gehaltenen Aktie; keine neue Quelle.
+
+### Watchlist
+
+Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Momentum, beide Werte vorhanden, nicht im Depot. Korrelation mit dem Depot aus wöchentlichen EUR-Renditen über 49 und 25 Wochen.
+
+### Allgemein
+
+- **Unvollständiges Journal:** abgelehnte oder widersprüchliche Zeilen machen alle Rendite-Ergebnisse „n. v.“ mit deutschem Grund, nie eine Teilsumme. Eine offene Position ohne Wert macht die Kennzahlen „n. v.“; die Kurven enden am letzten vollständigen Tag.
+- Geld ist exaktes `Decimal`; an den Browser gehen `{"display", "value", "tone"}`.
+- `Result("depot", "", "performance")` und `Result("depot", "", "risk")` sind zusätzliche Zeilen der Kerndatei; `snapshot_schema` bleibt. Ein Snapshot ohne Zeile lädt und zeigt „noch nicht berechnet“.
+- Nur synthetische Daten in Code, Tests, Logs, Issues und PRs; keine neuen Abhängigkeiten.
+
+### Festlegungen aus dem Rechenkern (#358)
+
+- Eine Einbuchung **ohne** Bezug zählt mit ihrem `betrag_eur` als Nettokauf (Gratiszuteilung: 0). Sonst ergäben realisiert und offen nicht den Gewinn.
+- Eine Ausbuchung ohne Bezug ist ein Abgang ohne Erlös und steht mit den Verkäufen in der Liste der realisierten Ergebnisse.
+- Eine verknüpfte Einbuchung behält den jüngsten Anschaffungstag der übernommenen FIFO-Lose; so wird kein Bestand älter dargestellt, als er ist.
+- Die Kurven enthalten nur Tage, an denen jede gehaltene Position einen Kurs hat (sonst den letzten früheren). Die Reihe einer offenen Position ohne aktuellen Wert wird nicht über ihr Ende hinaus fortgeschrieben.
+- Ohne ETF-Kurs am oder vor dem ersten Handelstag ist der Vergleich mit diesem ETF „n. v.“.
+- XIRR braucht genau eine Nullstelle zwischen −99,99 % und 2.200.000 % pro Jahr; über 50 Jahre Historie gilt als Buchungsfehler.
+
+## Nicht enthalten
+
+Streamlit-Ansichten, Kontostand, Einzahlungen, Zinsen, Quellensteuer, Kaufthesen, Kauf- und Verkaufsempfehlungen, Umschichtungsvorschläge, Kursszenarien aus angenommenem Gewinn und Bewertung, Handelssperren beim Broker, Änderungen am Sheet oder neue Buchungsarten.
+
+## Alternativen
+
+- Nur „Seit Kauf“: unterschlägt Verkäufe und Totalverluste.
+- Nur Euro-Vorsprung gegenüber einem ETF: hängt stark vom Zeitpunkt der Einzahlungen ab; deshalb steht die zeitgewichtete Rendite daneben.
+- Gepflegte Ergebnisliste im Sheet: manuelle Arbeit und Abweichungen vom Journal.
+
+## Konsequenzen und Prüfung
+
+Die Ergebnisse sind so vollständig wie das Journal und die Kursreihen; Lücken erscheinen als „n. v.“ mit Grund. Der Rechenkern `performance.py` ist rein und wird mit synthetischen Buchungen geprüft. Beispiel: Kauf 10 Stück für 1.000 €, Verkauf 5 für 700 €, Rest 650 € wert ergibt Nettokäufe 300 €, Gewinn 350 €, realisiert 200 €, offen 150 €. Bei ETF-Kursen 100, 140 und 120 € hält der Vergleich 5 Anteile für 600 € mit 300 € Gewinn; das Depot liegt 50 € vorn.
