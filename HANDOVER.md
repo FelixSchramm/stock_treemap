@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 346
-current_pr: null
+current_pr: 373
 integration_branch: agents/market-sentiment
 issues: [343, 344, 345, 346, 347]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. #346 has not been started.
+- **#346** (PR #373, open): `market_sentiment` in `GET /api/markets` and the Marktstimmung cards, branch `issue-346-sentiment-web`, commit `f4ee078`.
 
 ## Next step
 
-- Start **#346** as `WORKER`: `market_sentiment` section in `GET /api/markets` and the Marktstimmung cards under Märkte. Read `## Learnings` in `docs/specs/market-sentiment.md` first. Baseline: 3935 tests (3934 passed, 1 skipped).
+- Review **PR #373** as `REVIEWER`. Its full run: 3948 tests (3947 passed, 1 skipped) and Ruff clean; baseline before it was 3935.
 
 ## Open questions / decisions taken
 
@@ -38,3 +38,4 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Never force-push `agents/market-sentiment`.
 - The Pi is often busy: always pass `default_timeout=30` to `AppTest` (the library default of 3 seconds fails under load).
 - Issue PRs target `agents/market-sentiment`, not the default branch; the reviewer closes issues manually after merging.
+- Layout checks in a browser: the Playwright headless shell under `~/.cache/ms-playwright/` starts only with `LD_LIBRARY_PATH=$HOME/.local/lib/chromium-deps/root/usr/lib/aarch64-linux-gnu`.
