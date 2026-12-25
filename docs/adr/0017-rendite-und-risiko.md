@@ -45,11 +45,19 @@ Die Depot-Ansicht der Web-App erhält **Rendite** und **Risiko** neben **Bestand
 
 Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Momentum, beide Werte vorhanden, nicht im Depot. Korrelation mit dem Depot aus wöchentlichen EUR-Renditen über 49 und 25 Wochen.
 
+### Festlegungen zur Watchlist (#366)
+
+- Die Watchlist kennt keine ISIN. „Im Depot“ heißt deshalb: Das Yahoo-Symbol der Zeile steht in `Instrumente` bei einer gehaltenen ISIN. Name und Kürzel zählen nicht. Ein gehaltenes Papier ohne oder mit anderem `yahoo_symbol` (etwa anderer Handelsplatz) wird nicht erkannt.
+- Eine ISIN mit fehlerhaftem Journal (abgelehnte oder widersprüchliche Zeile) zählt als gehalten, weil ein Verkauf nicht belegt ist. Ohne gespeicherten Depotabgleich trifft kein Eintrag.
+- Den Depotabgleich erneuert jeder Lauf, der die Watchlist liest, die Korrelationen nur der Schritt `depot-risk`.
+- Die Korrelation vergleicht die Wochenrenditen der [Schwankung](#risiko) (heutige Gewichte) mit den Wochenrenditen des Werts aus den jüngsten 49 bzw. 25 Wochen, die beide haben. Ohne Depot-Schwankung ist sie mit deren Grund „n. v.“.
+- Fremdwährungen werden mit dem Wechselkurs des Tages oder höchstens sieben Tage davor umgerechnet, aus den vom Analyseabruf gespeicherten Reihen, also vom Vortag.
+
 ### Allgemein
 
 - **Unvollständiges Journal:** abgelehnte oder widersprüchliche Zeilen machen alle Rendite-Ergebnisse „n. v.“ mit deutschem Grund, nie eine Teilsumme. Eine offene Position ohne Wert macht die Kennzahlen „n. v.“; die Kurven enden am letzten vollständigen Tag.
 - Geld ist exaktes `Decimal`; an den Browser gehen `{"display", "value", "tone"}`.
-- `Result("depot", "", "performance")` und `Result("depot", "", "risk")` sind zusätzliche Zeilen der Kerndatei; `snapshot_schema` bleibt. Ein Snapshot ohne Zeile lädt und zeigt „noch nicht berechnet“.
+- `Result("depot", "", "performance")`, `Result("depot", "", "risk")`, `Result("watchlist", "", "held")` und `Result("watchlist", "", "correlation")` sind zusätzliche Zeilen der Kerndatei; `snapshot_schema` bleibt. Ein Snapshot ohne Zeile lädt und zeigt „noch nicht berechnet“.
 - Nur synthetische Daten in Code, Tests, Logs, Issues und PRs; keine neuen Abhängigkeiten.
 
 ### Festlegungen aus dem Rechenkern (#358)

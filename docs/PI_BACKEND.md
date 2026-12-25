@@ -155,6 +155,21 @@ keine Kurse ab. Regeln: [ADR 0017](adr/0017-rendite-und-risiko.md).
   bleibt mit seinem Stichtag stehen. Ein `full`-Auftrag führt den Schritt nicht aus;
   bis zum nächsten Tageslauf kann der Depotwert im Risiko daher vom Bestand abweichen.
 
+## Watchlist: Depotabgleich und Korrelation
+
+Zwei zusätzliche Zeilen der Kerndatei für den Filter und die Spalten der
+[Watchlist der Web-App](WATCHLIST_VIEW.md#web-app) (`backend/watchlist_risk.py`,
+Regeln: [ADR 0017](adr/0017-rendite-und-risiko.md)). Beide rufen keine Kurse ab.
+
+- `Result("watchlist", "", "held")`: Yahoo-Symbole der gehaltenen Werte. Der Schritt
+  `depot-watchlist` schreibt sie, also auch ein `full`-Auftrag.
+- `Result("watchlist", "", "correlation")`: je Yahoo-Symbol die Korrelation über 49
+  und 25 Wochen. `depot-risk` schreibt sie nach dem Risiko desselben Tages aus den
+  Kurshistorien des Watchlist-Abrufs und den gespeicherten Wechselkursreihen. Ein
+  Fehler ergibt ein Teilergebnis, das vorherige Ergebnis bleibt.
+
+Ohne eingerichtete Watchlist entfallen beide Zeilen.
+
 ## Analyseergebnisse
 
 `analysis-results` folgt im Tageslauf auf `analysis-data` und liest

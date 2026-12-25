@@ -144,6 +144,22 @@ Der Browser (`web/static/js/watchlist.js`) filtert und sortiert wie `matches` un
 Heatmap und Tabelle zeigen immer dieselben Zeilen in derselben Reihenfolge. Ein Tipp auf Kachel
 oder Zeile öffnet das Detail-Sheet mit den Zeilen aus `Watchlist-Details ohne Hover`.
 
+Nur die Web-App hat (#366, [ADR 0017](adr/0017-rendite-und-risiko.md)):
+
+- den Schalter **Unter Druck, nicht im Depot**: mindestens 20 % unter dem 52-Wochen-Hoch,
+  Kursmomentum 12–1 unter 0 %, beide Werte vorhanden und nicht im Depot. Der Server markiert die
+  Zeilen (`candidate`), der Browser filtert nur, zusammen mit Suche, Typ und Kategorie. Eine
+  Zeile über der Liste nennt die Regel und wie vielen Einträgen die Daten dafür fehlen. Der
+  Filter ist eine Auswahlregel, keine Empfehlung. „Im Depot“ wird am Yahoo-Symbol aus
+  `Instrumente` erkannt.
+- die Spalten **Korrelation Depot 49 W** und **25 W** hinter dem Abstand zum 52-Wochen-Hoch,
+  aus wöchentlichen EUR-Renditen gegen das Depot mit heutigen Gewichten. „n. v.“ nennt den
+  Grund, etwa zu wenige Wochen oder eine Währung ohne gespeicherte Wechselkurs-Historie.
+
+Ein Snapshot ohne diese Ergebnisse zeigt die Watchlist wie bisher; die Spalten sind dann „n. v.“
+und der Filter trifft keinen Eintrag. Berechnung:
+[PI_BACKEND.md](PI_BACKEND.md#watchlist-depotabgleich-und-korrelation).
+
 Abweichungen von Streamlit: Der Zeitraum gilt nur für die Watchlist (nicht gemeinsam mit dem
 Depot), die Heatmap ist immer 480 px hoch, und Spaltenköpfe sortieren nicht (dafür
 `Sortierung` und `Reihenfolge`). Die Kachel zeigt Name und Prozentwert, darunter – soweit
