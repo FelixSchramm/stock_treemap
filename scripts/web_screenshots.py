@@ -38,6 +38,7 @@ ROUTES = (
     "start",
     "depot",
     "depot/rendite",
+    "depot/risiko",
     "watchlist",
     "maerkte",
     *(f"maerkte/{name}" for name in index_members.members()),

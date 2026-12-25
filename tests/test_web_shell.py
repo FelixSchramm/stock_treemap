@@ -45,6 +45,7 @@ def test_router_reads_tabs_and_sub_areas_and_opens_start_for_anything_else():
         "#/": ["start", None],
         # An open tab: its view reads the second part itself.
         "#/depot/rendite": ["depot", "rendite"],
+        "#/depot/risiko": ["depot", "risiko"],
         "#/depot/xyz": ["depot", "xyz"],
         "#/fundamental/xyz": ["start", None],
         # An inherited object property is not a sub-area.
@@ -134,7 +135,7 @@ def test_shell_marks_the_current_tab_and_names_the_sub_area():
 
 
 def test_depot_sub_areas_link_each_other_and_an_unknown_part_opens_bestand():
-    """AC3, AC7: both Depot areas carry the links; "Aktualisieren" files a full run on each."""
+    """#362, #365: every Depot area carries the three links; "Aktualisieren" files a full run."""
     result = _run(
         """
         const { showRoute } = await load("shell.js");
@@ -160,20 +161,27 @@ def test_depot_sub_areas_link_each_other_and_an_unknown_part_opens_bestand():
         };
         console.log(JSON.stringify([
           await show("#/depot"), await show("#/depot/rendite"), await show("#/depot/xyz"),
+          await show("#/depot/risiko"),
         ]));
         """
     )
-    bestand, rendite, unknown = result
+    bestand, rendite, unknown, risiko = result
 
     assert bestand == unknown == {
         "paths": ["/api/depot?period=heute"],
-        "links": [["#/depot", "page"], ["#/depot/rendite", None]],
+        "links": [["#/depot", "page"], ["#/depot/rendite", None], ["#/depot/risiko", None]],
         "tab": ["#/depot"],
         "refresh": "full",
     }
     assert rendite == {
         "paths": ["/api/depot/performance"],
-        "links": [["#/depot", None], ["#/depot/rendite", "page"]],
+        "links": [["#/depot", None], ["#/depot/rendite", "page"], ["#/depot/risiko", None]],
+        "tab": ["#/depot"],
+        "refresh": "full",
+    }
+    assert risiko == {
+        "paths": ["/api/depot/risk"],
+        "links": [["#/depot", None], ["#/depot/rendite", None], ["#/depot/risiko", "page"]],
         "tab": ["#/depot"],
         "refresh": "full",
     }

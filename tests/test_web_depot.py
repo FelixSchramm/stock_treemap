@@ -21,7 +21,7 @@ from test_snapshot_source import (
 
 from portfolio_dashboard.backend import codec
 from portfolio_dashboard.backend.performance_prices import COMPARISON_ETFS
-from portfolio_dashboard.ledger import Transaction, TransactionKind
+from portfolio_dashboard.ledger import Lot, Transaction, TransactionKind
 from portfolio_dashboard.models import (
     CostBasis,
     CostBasisStatus,
@@ -32,6 +32,14 @@ from portfolio_dashboard.models import (
     ValueStatus,
 )
 from portfolio_dashboard.performance import DepotPerformance, build_performance
+from portfolio_dashboard.portfolio_risk import (
+    DepotRisk,
+    Leverage,
+    ReportDate,
+    RiskPosition,
+    StressRule,
+    build_risk,
+)
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.snapshot_source import (
@@ -61,6 +69,13 @@ from portfolio_dashboard.web.views.depot_performance import (
     ETFS,
     NOT_CALCULATED_MESSAGE,
     performance_view,
+)
+from portfolio_dashboard.web.views.depot_risk import (
+    NO_LEVERAGE_MESSAGE,
+    risk_view,
+)
+from portfolio_dashboard.web.views.depot_risk import (
+    NOT_CALCULATED_MESSAGE as RISK_NOT_CALCULATED_MESSAGE,
 )
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
@@ -769,3 +784,245 @@ def test_the_stored_performance_is_decoded_once_per_snapshot_version():
     coordinator = SnapshotCoordinator(SnapshotSource.from_demo())
 
     assert coordinator.depot_performance() is coordinator.depot_performance()
+
+
+def _stored_risk() -> DepotRisk:
+    """Return the decoded risk of the bundled demo snapshot."""
+    return SnapshotCoordinator(SnapshotSource.from_demo()).depot_risk()
+
+
+def _built_risk(positions: tuple[RiskPosition, ...], **kwargs) -> DepotRisk:
+    """Build a risk result of synthetic positions without any price series, unless given."""
+    arguments = {"as_of": date(2026, 10, 23), "lots": (), "leverage": {}, "returns": {},
+                 "benchmark": {}, **kwargs}
+    return DepotRisk(build_risk(positions, **arguments), {}, ())
+
+
+def test_demo_risk_shows_the_stored_figures_in_all_seven_parts():
+    """#365 AC1: every part of the page repeats the stored result, named and formatted."""
+    stored = _stored_risk()
+    risk = stored.risk
+    response = _client(SnapshotSource.from_demo()).get("/api/depot/risk")
+    body = response.json()
+
+    def share(figure):
+        """Format a percentage without a plus sign."""
+        return format_percent(figure.value).lstrip("+")
+
+    assert response.status_code == 200
+    assert body["available"] is True
+    assert [(kpi["label"], kpi["display"]) for kpi in body["kpis"]] == [
+        ("Drei größte Basiswerte", share(risk.top_three_percent)),
+        ("Schwankung pro Jahr, Depot", share(risk.volatility.percent)),
+        ("Schwankung pro Jahr, MSCI World", share(risk.volatility.benchmark_percent)),
+        ("Schwankung ohne Hebelprodukte", share(risk.volatility.without_leverage_percent)),
+        ("Schwächste Woche", format_percent(risk.volatility.worst_week_percent.value)),
+        ("Kursrisiko der Hebelprodukte", format_eur(risk.leverage_eur.value)),
+    ]
+    assert body["kpis"][4]["note"] == "Woche bis 18.07.2026"
+
+    by_underlying, by_category = body["concentration"]
+    assert [(row["name"], [c["display"] for c in row["cells"]]) for row in by_underlying["rows"]] == [
+        (stored.names[c.key], [format_percent(c.percent).lstrip("+"), format_eur(c.exposure_eur)])
+        for c in risk.underlyings
+    ]
+    assert [row["name"] for row in by_category["rows"]] == ["Demo-Technologie", "Demo-Welt"]
+    # Below 100 % of the depot the bar is as long as the share.
+    assert [row["bar"] for row in by_underlying["rows"]] == [
+        pytest.approx(float(c.percent)) for c in risk.underlyings
+    ]
+
+    (product,) = risk.products
+    assert [_displays(row) for row in body["leverage"]["table"]["rows"]] == [[
+        "Demo-Hebelprodukt E", "Demo-Aktie A", format_eur(product.value_eur),
+        format_eur(product.exposure_eur.value), format_eur(product.move_eur.value, signed=True),
+    ]]
+    assert body["leverage"]["notes"] == []
+
+    assert [_displays(case["figures"]) for case in body["stress"]] == [
+        [format_eur(case.effect_eur.value, signed=True), format_percent(case.percent.value)]
+        for case in risk.stress
+    ]
+    assert {cell["tone"] for case in body["stress"] for cell in case["figures"]} == {"down"}
+    assert [case.rule for case in risk.stress] == list(StressRule)
+    assert body["stress"][0]["label"] == "Die zwei größten Basiswerte fallen um 20 %."
+    assert [case["affected"] for case in body["stress"]][:3] == [
+        "Betroffen: Demo-Aktie A, Demo-Fonds B", "Betroffen: Demo-Technologie",
+        "Betroffen: Demo-Hebelprodukt E",
+    ]
+
+    assert [(row["name"], row["cells"][0]["display"]) for row in body["contributions"]["rows"]] == [
+        (stored.names[one.underlying], share(one.percent))
+        for one in risk.volatility.contributions
+    ]
+    holdings = [
+        (row["name"], row["cells"][0]["display"], row["mark"], row["detail"])
+        for row in body["holdings"]["rows"]
+    ]
+    assert holdings[0] == (
+        "Demo-Aktie A", "1.386 Tage", "über 24 Monate", "4 Stück, gekauft am 06.01.2023")
+    assert holdings[-1] == (
+        "Demo-Hebelprodukt E", "168 Tage", None, "50 Stück, gekauft am 08.05.2026")
+    assert [detail[-10:] for *_, detail in holdings] == [
+        lot.day.strftime("%d.%m.%Y") for lot in risk.lots
+    ]
+    assert [_displays(row) for row in body["reports"]["rows"]] == [["Demo-Aktie A", "12.11.2026"]]
+
+    disclaimer, reference = body["notes"]
+    for text in ("lineare Näherungen", "heutigen Gewichten", "nicht addiert", "Anlageberatung"):
+        assert text in disclaimer
+    assert "Stand 23.10.2026" in reference and format_eur(risk.value_eur.value) in reference
+
+
+def test_risk_without_leverage_products_says_so_and_keeps_only_row_notes():
+    """#365 AC2: no empty table; the note on a missing tab matters only with products."""
+    stored = _built_risk((RiskPosition("XXDEMO000011", Decimal(1), Decimal(100)),))
+    warnings = (
+        DataWarning("leverage_tab_missing", "Das Blatt Derivate fehlt.", "derivate"),
+        DataWarning("unknown_product", "Unbekanntes Produkt.", "derivate", 3),
+    )
+
+    body = risk_view(replace(stored, leverage_warnings=warnings))
+
+    assert body["leverage"]["table"]["rows"] == []
+    assert body["leverage"]["table"]["empty"] == NO_LEVERAGE_MESSAGE
+    assert body["leverage"]["notes"] == ["Import-Hinweis (unknown_product): Zeile 3: Unbekanntes Produkt."]
+    lost = body["stress"][4]
+    assert (lost["figures"][0]["display"], lost["affected"]) == (
+        "0,00 EUR", "Betroffen: keine Position")
+
+
+def test_risk_figures_without_a_value_show_their_german_reason():
+    """#365 AC3: a product without data, no price series, no report date and an unnamed ISIN."""
+    stored = _built_risk(
+        (
+            RiskPosition("XXDEMO000011", Decimal(1), Decimal(100)),
+            RiskPosition("XXDEMO000052", Decimal(1), Decimal(50), leveraged=True),
+        ),
+        leverage_problem="Das Blatt Derivate fehlt.",
+    )
+    stored = replace(
+        stored,
+        report_dates=(ReportDate("XXDEMO000011", None, "Keine Berichtstermine gespeichert."),),
+        leverage_warnings=(
+            DataWarning("leverage_tab_missing", "Das Blatt Derivate fehlt.", "derivate"),),
+    )
+
+    body = risk_view(stored)
+
+    volatility = body["kpis"][1:5]
+    assert {kpi["display"] for kpi in volatility} == {"n. v."}
+    assert all(kpi["reason"] for kpi in volatility)
+    exposure = body["kpis"][5]
+    assert (exposure["display"], exposure["reason"]) == ("n. v.", "Das Blatt Derivate fehlt.")
+    (row,) = body["leverage"]["table"]["rows"]
+    assert _displays(row) == ["XXDEMO000052", "nicht angegeben", "50,00 EUR", "n. v.", "n. v."]
+    assert row[3]["reason"] == "Das Blatt Derivate fehlt."
+    assert len(body["leverage"]["notes"]) == 1
+    (contribution, _) = body["contributions"]["rows"]
+    assert (contribution["bar"], contribution["cells"][0]["display"]) == (None, "n. v.")
+    assert contribution["cells"][0]["reason"]
+    # A case nothing qualifies for has no affected names, only its reason.
+    third = body["stress"][2]
+    (figure,) = third["figures"]
+    assert (figure["display"], third["affected"]) == ("n. v.", None)
+    assert figure["reason"].startswith("Keine Position mit mindestens")
+    (report,) = body["reports"]["rows"]
+    assert (report[1]["display"], report[1]["reason"]) == (
+        "n. v.", "Keine Berichtstermine gespeichert.")
+
+
+def test_faulty_journal_gives_the_risk_page_only_reasons():
+    """#365 AC3: nothing reads as "no products", "no purchases" or "no stocks" for a wrong journal."""
+    reason = "Das Journal enthält abgelehnte Zeilen."
+    stored = _built_risk(
+        (RiskPosition("XXDEMO000052", Decimal(1), Decimal(50), leveraged=True),), problem=reason)
+
+    body = risk_view(stored)
+
+    assert {(k["display"], k["reason"]) for k in body["kpis"]} == {("n. v.", reason)}
+    for part in (
+        *body["concentration"], body["contributions"], body["leverage"]["table"], body["holdings"],
+        body["reports"],
+    ):
+        assert (part["rows"], part["empty"]) == ([], f"n. v.: {reason}")
+    assert {(case["figures"][0]["reason"], case["affected"]) for case in body["stress"]} == {
+        (reason, None)}
+    assert f"n. v.: {reason}" in body["notes"][1]
+
+
+def test_sold_out_depot_has_no_purchases_or_stocks_instead_of_unknown_ones():
+    """#365 AC3: without positions a sound journal knows that its lists are empty."""
+    body = risk_view(_built_risk(()))
+
+    assert body["kpis"][0]["reason"] == "Das Depot hat keinen Wert."
+    assert [part["empty"] for part in (body["leverage"]["table"], body["holdings"], body["reports"])] == [
+        NO_LEVERAGE_MESSAGE, "Keine offenen Käufe.", "Keine offenen Aktien."]
+
+
+def test_short_exposure_and_damping_contribution_are_marked_in_words():
+    """#365 AC4: a negative figure is named, not only coloured or signed; bars stay in bounds."""
+    weeks = [date(2026, 4, 4) + timedelta(weeks=week) for week in range(28)]
+    swings = {week: Decimal("0.01") if i % 2 else Decimal("-0.01") for i, week in enumerate(weeks)}
+    stored = _built_risk(
+        (
+            RiskPosition("XXDEMO000011", Decimal(1), Decimal(300)),
+            RiskPosition(
+                "XXDEMO000052", Decimal(1), Decimal(100), None, True, "XXDEMO000029"),
+        ),
+        lots=(Lot(date(2026, 10, 22), "XXDEMO000011", Decimal("1.5"), Decimal(300)),),
+        leverage={"XXDEMO000052": Leverage(
+            True, Decimal(5), Decimal(100), Decimal(10), Decimal(10))},
+        returns={"XXDEMO000011": swings, "XXDEMO000029": swings},
+        benchmark=swings,
+    )
+
+    body = risk_view(stored)
+
+    by_underlying, by_category = body["concentration"]
+    long, short = by_underlying["rows"]
+    assert (long["mark"], short["mark"]) == (None, "netto short")
+    assert short["cells"][1]["display"] == "-500,00 EUR"
+    # The largest share is above 100 % and fills the width; the others scale with it.
+    assert (short["bar"], long["bar"]) == (100.0, 60.0)
+    assert by_category["rows"][0]["name"] == "Ohne Kategorie"
+    # The short product dominates, so the share A moves against the portfolio.
+    assert [row["mark"] for row in body["contributions"]["rows"]] == ["dämpft", None]
+    assert body["stress"][1]["affected"] is None
+    (lot,) = body["holdings"]["rows"]
+    assert (lot["cells"][0]["display"], lot["mark"], lot["detail"]) == (
+        "1 Tag", None, "1,5 Stück, gekauft am 22.10.2026")
+
+
+def test_report_dates_are_listed_soonest_first_and_unknown_ones_last():
+    """#365: the next reports lead."""
+    stored = replace(_stored_risk(), report_dates=(
+        ReportDate("XXDEMO000011", None, "Kein geprüftes Listing."),
+        ReportDate("XXDEMO000029", date(2026, 12, 1)),
+        ReportDate("XXDEMO000052", date(2026, 11, 1)),
+    ))
+
+    assert [row[0]["display"] for row in risk_view(stored)["reports"]["rows"]] == [
+        "Demo-Hebelprodukt E", "Demo-Fonds B", "Demo-Aktie A",
+    ]
+
+
+@pytest.mark.parametrize(("statement", "message"), [
+    ("DELETE FROM results", RISK_NOT_CALCULATED_MESSAGE),
+    ("UPDATE results SET payload = '{}'", SNAPSHOT_UNAVAILABLE_MESSAGE),
+])
+def test_without_usable_risk_the_page_says_why(tmp_path, statement, message):
+    """#365 AC2, AC5: no stored or a broken result is no 500 and leaves Bestand usable."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(
+        directory,
+        lambda db: db.execute(f"{statement} WHERE scope = 'depot' AND name = 'risk'"),
+    )
+    source = SnapshotSource.from_dir(directory)
+
+    response = _client(source).get("/api/depot/risk")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": False, "message": message}
+    assert "noch nicht berechnet, nächster Tageslauf" in RISK_NOT_CALCULATED_MESSAGE
+    assert _depot(source, "heute")["positions"]

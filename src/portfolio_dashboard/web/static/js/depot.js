@@ -15,7 +15,7 @@ const choice = {
 /**
  * Build the links between the sub-areas, shown at the top of every Depot view.
  *
- * @param {?string} sub Second part of the route; anything but "rendite" is Bestand.
+ * @param {?string} sub Second part of the route; anything but "rendite" and "risiko" is Bestand.
  * @returns {Element} Navigation.
  */
 export function depotNav(sub) {
@@ -23,8 +23,9 @@ export function depotNav(sub) {
   return el(
     "nav",
     { class: "analysis-nav", "aria-label": "Depot-Bereiche" },
-    link("#/depot", "Bestand", sub !== "rendite"),
+    link("#/depot", "Bestand", sub !== "rendite" && sub !== "risiko"),
     link("#/depot/rendite", "Rendite", sub === "rendite"),
+    link("#/depot/risiko", "Risiko", sub === "risiko"),
   );
 }
 

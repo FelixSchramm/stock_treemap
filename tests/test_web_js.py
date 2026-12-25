@@ -1199,3 +1199,80 @@ def test_bestand_links_to_rendite_only_with_a_stored_result(stored):
         "Gesamtergebnis seit dem ersten Kauf: +510,00 EUR (Stand 23.10.2026) · Rendite ansehen",
         ["#/depot/rendite"],
     ]] if stored else [])
+
+
+def _risiko(body: str) -> object:
+    """Run ``body`` with ``riskView``, the demo answer ``answer`` and the page harness."""
+    answer = json.dumps(_demo_answer("/api/depot/risk"))
+    harness = _RENDITE_HARNESS.replace("performanceView()", "riskView()")
+    return _run("depot-risk.js", "riskView", f"const answer = {answer};\n{harness}{body}")
+
+
+def test_risiko_draws_the_seven_parts_in_order_from_the_demo_answer():
+    """#365 AC1: key figures, concentration, leverage, stress, contribution, holding and reports."""
+    result = _risiko(
+        """
+        const view = await show(answer);
+        const [kpis] = classed(view, "performance");
+        console.log(JSON.stringify({
+          headings: tags(view, "h2").map(text),
+          kpis: classed(kpis, "kpi-label").map(text),
+          notes: classed(view, "note").map(text),
+          tables: classed(view, "figures").map((table) => table.attributes["aria-label"]),
+          names: classed(view, "bar-name").map(text),
+          bars: classed(view, "share-bar").map((bar) => tags(bar, "rect")[0].attributes.width),
+          cases: classed(view, "bar-list").flatMap((list) => classed(list, "kpi")).map(text),
+          marked: classed(view, "badge").map(text),
+        }));
+        """
+    )
+
+    assert result["headings"] == [
+        "Klumpen", "Hebelprodukte", "Rückschläge", "Risikobeitrag je Basiswert",
+        "Haltedauer je Kauf", "Nächste Quartalszahlen",
+    ]
+    assert result["kpis"][:3] == [
+        "Drei größte Basiswerte", "Schwankung pro Jahr, Depot", "Schwankung pro Jahr, MSCI World",
+    ]
+    assert "nicht addiert" in result["notes"][0]
+    assert result["tables"] == ["Hebelprodukte", "Nächste Quartalszahlen"]
+    # By underlying, by category, the risk contributions, then the purchases oldest first.
+    assert result["names"][:6] == [
+        "Demo-Aktie A", "Demo-Fonds B", "Demo-Technologie", "Demo-Welt",
+        "Demo-Aktie A", "Demo-Fonds B",
+    ]
+    assert result["names"][6] == "Demo-Aktie Aüber 24 Monate"
+    assert result["names"][-1] == "Demo-Hebelprodukt E"
+    assert len(result["bars"]) == 6
+    assert result["bars"][0].startswith("83.76") and result["bars"][0].endswith("%")
+    assert len(result["cases"]) == 5
+    for part in ("Basiswerte fallen um 20 %", "-525,22 EUR", "-24,09 %", "Betroffen: Demo-Aktie A"):
+        assert part in result["cases"][0]
+    assert result["marked"] == ["über 24 Monate"] * 4
+
+
+def test_risiko_marks_negative_bars_and_replaces_empty_parts_with_their_sentence():
+    """#365 AC2, AC4: an outlined bar with words; no products and no result show text only."""
+    result = _risiko(
+        """
+        answer.concentration[0].rows[0].mark = "netto short";
+        answer.leverage.table = { ...answer.leverage.table, rows: [], empty: "Keine Hebelprodukte im Depot." };
+        const view = await show(answer);
+        const missing = await show({ available: false, message: "Noch nicht berechnet" });
+        console.log(JSON.stringify({
+          badges: classed(view, "badge").map(text).filter((one) => one !== "über 24 Monate"),
+          outlined: classed(view, "outlined").length,
+          tables: classed(view, "figures").map((table) => table.attributes["aria-label"]),
+          sentence: classed(view, "note").map(text).includes("Keine Hebelprodukte im Depot."),
+          missing: [text(missing), tags(missing, "h2").length],
+        }));
+        """
+    )
+
+    assert result == {
+        "badges": ["netto short"],
+        "outlined": 1,
+        "tables": ["Nächste Quartalszahlen"],
+        "sentence": True,
+        "missing": ["Noch nicht berechnet", 0],
+    }

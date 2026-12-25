@@ -4,6 +4,7 @@
 import { analysisView } from "./analysis.js";
 import { analysisHash, readAnalysisChoice } from "./analysis-state.js";
 import { performanceView } from "./depot-performance.js";
+import { riskView } from "./depot-risk.js";
 import { depotNav, depotView } from "./depot.js";
 import { el } from "./dom.js";
 import { handbookView } from "./handbook.js";
@@ -17,7 +18,7 @@ const VIEWS = {
   start: startView,
   // An unknown second part opens Bestand.
   depot: (sub) => el("div", { class: "depot depot-area" }, depotNav(sub),
-    sub === "rendite" ? performanceView() : depotView()),
+    sub === "rendite" ? performanceView() : sub === "risiko" ? riskView() : depotView()),
   watchlist: watchlistView,
   maerkte: (sub) => (sub === null ? marketsView() : indexView(sub)),
   handbuch: (sub) => handbookView(sub, origin),
