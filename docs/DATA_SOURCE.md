@@ -29,6 +29,21 @@ Entscheidung und Datenmodell: [ADR 0012](adr/0012-sheet-datenmodell.md). Code:
 - **Zahlen und Daten:** Zahlen als Zahl oder deutsch formatierter Text; Daten als Sheets-Seriennummer, `TT.MM.JJJJ` oder ISO.
 - Warnungen nennen Tabelle, Feld und Zeile, nie Zellwerte. Echte Daten gehören weder in Tests noch in Logs.
 
+### Optionales Blatt `Derivate`
+
+Hebeldaten für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf), nie ein Kurs des Produkts. Der Tageslauf liest das Blatt mit einem eigenen Abruf (`A1:H2000`); ohne das Blatt lädt das Depot unverändert.
+
+| Spalte | Inhalt |
+| --- | --- |
+| `isin` | ISIN des Hebelprodukts; der Basiswert steht in `Instrumente` unter `basiswert_isin` |
+| `richtung` | `long` oder `short` |
+| `hebel_kauf` | Hebel beim Kauf |
+| `basiswert_kauf`, `basiswert_jetzt` | Kurs des Basiswerts beim Kauf und heute, in seiner Währung |
+| `fx_kauf`, `fx_jetzt` | Einheiten dieser Währung je Euro (wie EUR/USD), bei Kursen in Euro `1` |
+| `kurs_kauf_eur` | Kaufkurs des Produkts je Stück in Euro |
+
+Alle Spalten sind Pflicht, die Reihenfolge ist frei, Formeln sind erlaubt. Zahlen müssen größer als 0 sein. Eine ungültige Zeile macht nur die Hebelzahlen ihres Produkts „n. v.“; bei doppelter ISIN zählt die erste gültige Zeile.
+
 Das frühere Depotblatt (Spalten A–M) bleibt im Sheet als Formelansicht und wird von der App nicht mehr gelesen.
 
 Die Index-Blätter (DAX, MDAX, Euro Stoxx 50, STOXX Europe 600, S&P 500, Nasdaq 100, Dow Jones, Hang Seng, Nikkei 225) liest die App ebenfalls nicht mehr; die Mitglieder der Indizes in Märkte stehen in `index_members.csv` ([ADR 0013](adr/0013-analyse-tabs.md)). Im Sheet wird nichts geändert.

@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
+from requests.exceptions import Timeout
 
 from portfolio_dashboard.config import SourceConfig, SourceKind
 from portfolio_dashboard.instruments import EquityForm, resolve_listing
@@ -13,17 +14,20 @@ from portfolio_dashboard.models import (
     SnapshotStatus,
     ValueStatus,
 )
+from portfolio_dashboard.portfolio_risk import Leverage
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
+    LEVERAGE_COLUMNS,
     PRICE_COLUMNS,
     TABLE_RANGES,
     TRANSACTION_COLUMNS,
     TableSchemaError,
     build_portfolio,
     parse_day,
+    parse_leverage,
     parse_tables,
 )
-from portfolio_dashboard.sheets_adapter import JournalSheetsReader
+from portfolio_dashboard.sheets_adapter import JournalSheetsReader, read_leverage
 
 NOW = datetime(2026, 11, 8, 12, tzinfo=UTC)
 VENUES = {"GER": "EUR", "FRA": "EUR"}
@@ -250,3 +254,68 @@ def test_reader_failures_are_neutral(response, code):
     assert result.tables is None and result.ledger is None
     assert result.snapshot.warnings[0].code == code
     assert "synthetic-private-detail" not in repr(result) + result.snapshot.warnings[0].message
+
+
+def leverage_row(isin=DERIV, direction="Long", factor=4, bought=110, fx_bought="1,10",
+                 price="3,00 €", now=132, fx_now=1.2):
+    """One row of the optional tab Derivate with an underlying in USD."""
+    return [isin, direction, factor, bought, fx_bought, price, now, fx_now]
+
+
+def test_leverage_rows_convert_the_underlying_to_eur():
+    leverage, warnings = parse_leverage([
+        list(LEVERAGE_COLUMNS), leverage_row(), [], leverage_row(LOOSE, " short ")])
+    assert warnings == ()
+    assert leverage[DERIV] == Leverage(False, Decimal(4), Decimal(3), Decimal(100), Decimal(110))
+    assert leverage[LOOSE].short is True
+
+
+@pytest.mark.parametrize("bad", [
+    {"isin": "synthetic-secret"}, {"direction": "synthetic-secret"}, {"direction": ""},
+    {"factor": 0}, {"factor": -2}, {"bought": "synthetic-secret"}, {"fx_bought": ""},
+    {"fx_now": 0}, {"price": None}, {"now": "#N/A"},
+])
+def test_an_invalid_leverage_row_costs_only_its_product(bad):
+    """AC2 (#364): the warning names the row, never the cell."""
+    leverage, (warning,) = parse_leverage([
+        list(LEVERAGE_COLUMNS), leverage_row(LOOSE), leverage_row(**bad)])
+    assert list(leverage) == [LOOSE]
+    assert (warning.code, warning.field, warning.source_row) == ("invalid_leverage", "derivate", 3)
+    assert "synthetic-secret" not in warning.message
+
+
+def test_the_first_of_two_leverage_rows_counts():
+    leverage, (warning,) = parse_leverage([
+        list(LEVERAGE_COLUMNS), leverage_row(factor=4), leverage_row(factor=9)])
+    assert leverage[DERIV].factor == 4
+    assert (warning.code, warning.source_row) == ("duplicate_isin", 3)
+
+
+def test_the_leverage_tab_has_its_own_single_request():
+    """A missing tab fails a whole batch, so it must not share the journal request."""
+    assert not any("Derivate" in cell_range for cell_range in TABLE_RANGES)
+    session = Session(Response(payload([list(LEVERAGE_COLUMNS), leverage_row()])))
+    result = read_leverage(SOURCE, session, attempted_at=NOW)
+    (url, kwargs), = session.calls
+    assert url.count("ranges=") == 1 and "Derivate" in url
+    assert kwargs["allow_redirects"] is False and kwargs["verify"] is True
+    assert (list(result.leverage), result.warnings, result.complete) == ([DERIV], (), True)
+    assert session.response.closed and DERIV not in repr(result)
+
+
+@pytest.mark.parametrize(("response", "code", "complete"), [
+    (Response({}, status=400), "leverage_tab_missing", True),
+    (Response({}, status=503), "sheet_unavailable", False),
+    (Response({}, status=302), "sheet_http_error", False),
+    (Response(payload([["isin", "synthetic-secret"]])), "sheet_schema_error", False),
+    (Response(payload([])), "sheet_schema_error", False),
+    (Response({"valueRanges": []}), "sheet_invalid_response", False),
+    (Timeout("synthetic-secret"), "sheet_timeout", False),
+])
+def test_an_unusable_leverage_tab_gives_one_reason_without_a_row(response, code, complete):
+    """AC1 (#364): only a tab that does not exist is a normal state."""
+    result = read_leverage(SOURCE, Session(response), attempted_at=NOW)
+    warning, = result.warnings
+    assert (warning.code, warning.source_row) == (code, None)
+    assert result.leverage == {} and result.complete is complete
+    assert "synthetic-secret" not in warning.message

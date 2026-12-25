@@ -10,6 +10,12 @@ werden als `UNFORMATTED_VALUE` abgerufen, Daten als Seriennummer; Formeln liefer
 ihre berechneten Werte. JSON-Dezimalzahlen gehen als `Decimal` an die
 [Tabellen-Parser](SHEET_PARSER.md).
 
+`read_leverage` liest das optionale Blatt
+[`Derivate`](DATA_SOURCE.md#optionales-blatt-derivate) nach demselben Vertrag, aber
+mit einem eigenen GET: Ein unbekanntes Blatt lässt den ganzen `batchGet` mit
+HTTP 400 scheitern. Jeder Fehler wird zu einer Warnung ohne Zeilennummer;
+`complete` ist nur bei einem fehlenden Blatt trotzdem wahr.
+
 ## Expliziter Aufrufvertrag
 
 Der Host übergibt `SourceConfig` mit `kind=SourceKind.GOOGLE_SHEETS` und privater
