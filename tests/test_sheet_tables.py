@@ -122,6 +122,21 @@ def test_undated_formula_price_has_unknown_time_and_dated_entry_wins():
     assert valuation.warnings[0].code == "unknown_price_time"
 
 
+@pytest.mark.parametrize(("cell", "tax", "codes"), [
+    ("", None, []),
+    (0, Decimal(0), []),
+    ("1.234,50 €", Decimal("1234.50"), []),
+    ("-5", Decimal(-5), []),
+    ("synthetisch", None, ["invalid_tax"]),
+])
+def test_tax_of_a_sale_is_read_and_a_bad_cell_keeps_the_row(cell, tax, codes):
+    sale = ["T2", 46000, STOCK, "Verkauf", 1, "", "", cell, 12, "", "", ""]
+    tables = parse_tables(instruments(stock()), journal(buy("T1", STOCK, 2, 20), sale), prices())
+    assert [t.tax_eur for t in tables.transactions] == [None, tax]
+    assert [w.code for w in tables.warnings] == codes
+    assert tables.rejected_rows == 0 and not tables.incomplete
+
+
 def test_bad_transaction_row_makes_that_isin_unavailable_and_snapshot_partial():
     result = portfolio(
         [stock(), [ETF, "Andere", "Aktie", "share", "", "", "", "", "", "", "", ""]],
