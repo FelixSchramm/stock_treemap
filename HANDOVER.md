@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 365
-current_pr: 386
+next_role: WORKER
+current_issue: 366
+current_pr: null
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -20,14 +20,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#362** (web app: Depot sub-area Rendite): PR #382 merged as `2e18077`, issue closed (4394 passed, 1 skipped; ruff clean).
 - **#363** (pure risk core `portfolio_risk.py`): PR #383 merged as `9482658`, issue closed (4429 passed, 1 skipped, 1 timeout under load that passed when re-run, see #384; ruff clean).
 - **#364** (optional Sheet tab `Derivate`, nightly step `depot-risk`, snapshot result, demo data): PR #385 merged as `cc6257b`, issue closed (4475 passed, 1 skipped; ruff clean).
+- **#365** (web app: Depot sub-area Risiko): PR #386 merged as `cf24da9`, issue closed (4487 passed, 1 skipped; ruff clean).
 
 ## In progress
 
-- **#365** (web app: Depot sub-area Risiko): PR #386 from `issue-365-depot-risk-view` is open (4486 passed, 1 skipped; ruff clean).
+- Nothing. #366 has not been started.
 
 ## Next step
 
-- Review PR #386 for #365 as `REVIEWER`; its description maps each acceptance criterion to a test and has the reviewer brief.
+- Implement #366 (Watchlist: filter for beaten-down candidates and correlation with the portfolio) as `WORKER` on a new branch off `agents/depot-performance`.
 
 ## Open questions / decisions taken
 
