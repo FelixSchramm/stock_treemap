@@ -1,0 +1,98 @@
+# Depot › Rendite und Risiko
+
+Epic: #357. Integration branch: `agents/depot-performance`. Builds on ADR 0012, 0014 and 0015.
+Page layout and reasons (German): `plans/2026-12-25_depot-performance.md`; this spec wins if they differ.
+
+## Goal
+The Depot tab of the web app gets two more sub-areas next to **Bestand**:
+- **Rendite** (`#/depot/rendite`): what the portfolio earned over all purchases, sales and losses, and
+  what the same money on the same days would have become in five ETFs.
+- **Risiko** (`#/depot/risiko`): where the money is concentrated, what leverage and setbacks could cost,
+  how long each purchase has been held and which reports come next.
+
+The Watchlist gets a filter for beaten-down candidates and their correlation with the portfolio.
+Everything is calculated from the journal, the Sheet and stored prices, without manual upkeep.
+
+## Success criteria
+- Rendite shows total gain, money-weighted and time-weighted return, realised and open gain, results
+  after taxes and with estimated dividends, three charts, yearly figures and the best and weakest sales.
+- The euro lead over an ETF never stands alone: the time-weighted comparison is shown next to it.
+- Risiko shows concentration, leverage exposure, stress cases, volatility, risk contributions, holding
+  periods and report dates.
+- The nightly run stores all results; the web app only reads them and calculates nothing.
+
+## Non-goals
+- Streamlit views, cash balance, deposits, interest, withholding tax.
+- Investment theses, buy or sell advice, reallocation proposals, price scenarios from assumed earnings and
+  multiples, broker restrictions on single positions. They need judgement, not calculation.
+- Changes to the Sheet or a new transaction kind.
+
+## Constraints
+
+### Cash flows and result
+- **Net purchases:** `amount_eur` of Kauf and Sparplan (fees included) minus `amount_eur` of Verkauf.
+  Ausbuchung with a linked Einbuchung is not a cash flow.
+- **Value of a day:** quantity after that day's transactions × closing price in EUR. The last point is
+  the portfolio value of the stored depot bundle, so all Depot areas agree.
+- **Taxes:** `steuern_eur` of the sales, deducted on the sale day. No assumed tax on open gains.
+- **Estimated dividends:** units held before the ex-date × gross dividend per unit in EUR, on the
+  ex-date. Always labelled as estimated.
+- **Variants:** before taxes without dividends (main figures), after booked taxes, with estimated dividends.
+- **Money-weighted return:** XIRR over all cash flows and the current value, 365-day year. "n. v." below one
+  year of history or without a unique solution. A single year is not annualised.
+- **Time-weighted return:** product of the daily factors (value + sales + dividends) / (previous value +
+  purchases); a day without capital counts as 1. The comparison with ETFs includes estimated dividends,
+  because accumulating ETFs include theirs. It is sensitive to days with little capital; the page says so.
+
+### Prices
+- **Splits:** journal quantities are historical, provider closes and dividends are split-adjusted. Multiply
+  them by all split ratios dated after the day, even if the instrument was sold before the split. Closes,
+  dividends and splits of a series come from the same request. A split while the instrument is held needs
+  the open rule of ADR 0012; until then the result is "n. v." with that reason.
+- **Comparison ETFs:** MSCI World `EUNL.DE`, FTSE All-World `VWCE.DE`, S&P 500 `SXR8.DE`, Nasdaq 100
+  `SXRV.DE`, DAX `EXS1.DE`, all accumulating and quoted in EUR on Xetra. Each day's net purchase buys units
+  at that day's close, a net sale sells units. Fractions are allowed; without a session the last earlier
+  close counts. Negative units: "n. v." with reason.
+- **Source per traded instrument:** owner-verified EUR listing, else owner-verified US listing × EUR/USD of
+  the day, else linear interpolation between the owner's trade prices and the latest `Kurse_manuell`
+  price. Interpolated instruments are counted and disclosed. The depot itself still accepts EUR
+  listings only.
+
+### Risk
+- **Leverage exposure:** units × purchase price × leverage at purchase × (underlying now ÷ underlying at
+  purchase, both in EUR), negative for a short product. Inputs come from the optional Sheet tab
+  `Derivate`. A linear approximation, never a price for the product.
+- **Concentration:** by underlying (shares plus leverage exposure) and by the owner's category.
+- **Stress cases**, each on its own, all else unchanged: the two largest underlyings −20 %; the category
+  with the largest loss at −25 %; the most volatile position −50 %; the underlying with the largest
+  leverage exposure −20 %; all leverage products lose their full value. A long product loses at most its
+  value.
+- **Volatility:** standard deviation of the last 52 completed weekly EUR returns × √52, today's weights,
+  leverage products by exposure. At least 26 weeks. Shown next to the MSCI World, together with the worst
+  week and the volatility if all leverage products were cash.
+- **Risk contribution:** share of an underlying in the variance of the weekly portfolio return; sums to 100 %.
+- If more than 10 % of the exposure has no price series, volatility and contributions are "n. v.".
+- **Holding period:** age of the remaining FIFO lots; lots older than 24 months are marked.
+- **Report dates:** next stored earnings date of each open stock; no new source.
+
+### Watchlist
+- Candidate filter: at least 20 % below the 52-week high, negative 12–1 momentum, both values present, not
+  held in the depot. Correlation with the portfolio: weekly EUR returns over 49 and 25 weeks.
+
+### General
+- **Incomplete journal:** rejected or inconsistent rows make performance results "n. v." with a German
+  reason, never a partial sum. An open position without a value makes the key figures "n. v."; the
+  curves end at the last complete day.
+- Money is exact `Decimal`. Values reach the browser as `{"display", "value", "tone"}`.
+- `Result("depot", "", "performance")` and `Result("depot", "", "risk")` are extra rows in the core file;
+  `snapshot_schema` stays as it is on the integration branch. A snapshot without a row loads and
+  shows "noch nicht berechnet".
+- Synthetic data only in code, tests, logs, issues and PRs. No new dependencies.
+
+## Glossary
+- **Nettokäufe:** purchases minus sale proceeds up to a day.
+- **Gewinn:** value minus Nettokäufe.
+- **Realisiert / offen:** FIFO result of sold units / value minus remaining FIFO cost of held units.
+- **Geldgewichtet / zeitgewichtet:** return on the money actually invested / return of the selection,
+  independent of when money came in.
+- **Kursrisiko:** leverage exposure plus shares of one underlying, in percent of the portfolio value.
