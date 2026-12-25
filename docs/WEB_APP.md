@@ -37,6 +37,11 @@ PORTFOLIO_SNAPSHOT_DIR='<Snapshot-Verzeichnis>' uv run --locked python -m portfo
 Kennzahlen von Bestand steht „Gesamtergebnis seit
 dem ersten Kauf“ mit Link auf Rendite.
 
+Rechenregeln, Kursquellen, Grenzen, je ein durchgerechnetes Beispiel und die Checkliste für den Abgleich
+mit dem eigenen Report: [Rendite und Risiko](DEPOT_PERFORMANCE.md). Beide Seiten verlinken unter „Im
+Handbuch: …“ ihren Abschnitt (3.3 bzw. 3.4). Die [Watchlist](WATCHLIST_VIEW.md#web-app) hat dazu den
+Filter „Unter Druck, nicht im Depot“ und die Korrelation mit dem Depot.
+
 Rendite zeigt nur das im [Tageslauf gespeicherte Ergebnis](PI_BACKEND.md#rendite-im-tageslauf)
 (`GET /api/depot/performance`, Rechenregeln in [ADR 0017](adr/0017-rendite-und-risiko.md)): Kennzahlen,
 Vergleich mit fünf ETFs, die Diagramme „Wert der Anlagen in Euro“, „Gewinn oder Verlust nach Abzug der

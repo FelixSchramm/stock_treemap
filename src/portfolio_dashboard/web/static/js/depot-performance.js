@@ -4,6 +4,7 @@
  */
 import { color, DASHES } from "../kit/line.js";
 import { el, svg } from "./dom.js";
+import { handbookLinks } from "./positions.js";
 import { figureTable, filterSelect, kpiTile, lineArea, note, storedView } from "./view.js";
 
 // Lives as long as the page, like the choices of Bestand.
@@ -107,6 +108,7 @@ function performanceContent(data) {
   return [
     el("div", { class: "kpis performance" }, data.kpis.map(kpiTile)),
     note(`Stand ${data.data_date}`),
+    handbookLinks(data.hints),
     el("h2", null, "Vergleich mit fünf ETFs"),
     figureTable(comparison),
     note(comparison.note),
