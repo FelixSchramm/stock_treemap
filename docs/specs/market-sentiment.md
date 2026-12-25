@@ -30,4 +30,6 @@ Test synthetic fresh, stale, disabled, malformed and unavailable inputs. The bun
 - Any change to exported data, including a new code in `REASON_TEXTS`, raises `SNAPSHOT_SCHEMA` and needs a regenerated demo snapshot (command in `docs/PI_BACKEND.md`).
 - `_indicator` in `web/views/markets.py` decides all badges and texts of a card; `markets.js` only draws them. An empty `market_sentiment.indicators` means a schema 2 snapshot and shows `empty_note`.
 - A manual `label` is stored as supplied and can hold characters UTF-8 cannot encode (`"\ud83d"`). Anything that sends it in an API answer must replace them first, as `rating` does.
-- `tests/test_web_markets.py` has the helpers for synthetic cards: `_reading`, `_cards`, `_previous_schema` (schema 2 snapshot) and `_markets_view` (runs `markets.js`).
+- `tests/test_web_markets.py` has the helpers for synthetic cards: `_reading`, `_cards`, `_previous_schema` (schema 2 snapshot), `_downgrade` (any snapshot directory to schema 2) and `_markets_view` (runs `markets.js`).
+- The `sentiment_snapshot` fixture in `tests/test_backend_markets.py` exports a real two-run Pi state; import it together with `index_provider` and `plain_markets`.
+- Operator docs: after `backend_update.sh` switches the `current` symlink, `cd` into it again before running backend commands, else the previous release runs.
