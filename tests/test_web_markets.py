@@ -686,6 +686,14 @@ def test_a_number_too_large_to_show_is_named_instead_of_failing(value):
     assert card["as_of"] is None and card["warning"] is None
 
 
+def test_a_broken_character_in_a_rating_does_not_fail_the_answer():
+    """JSON allows half an emoji in a manual label; the UTF-8 answer replaces only that."""
+    card, = _cards(_reading(retrieval=RetrievalKind.MANUAL, label="Hoch \ud83d"))
+
+    json.dumps(card, ensure_ascii=False).encode()
+    assert (card["display"], card["rating"]) == ("17,35", "Hoch ?")
+
+
 def test_previous_schema_answers_with_a_placeholder(tmp_path):
     """#346 AC3: a schema 2 snapshot keeps the view and names the missing indicators."""
     body = _get(_previous_schema(tmp_path))

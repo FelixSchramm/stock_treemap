@@ -259,7 +259,8 @@ def _indicator(reading: SentimentReading, now: datetime) -> dict[str, object]:
         "label": definition.name,
         "unit": definition.unit,
         **_cell(format_price(value, None), value, reason=reason),
-        "rating": reading.label,
+        # A manual label may hold half an emoji (a lone surrogate), which UTF-8 cannot carry.
+        "rating": reading.label and reading.label.encode("utf-8", "replace").decode(),
         "status": status.value,
         "retrieval_kind": reading.retrieval.value,
         "badges": badges,
