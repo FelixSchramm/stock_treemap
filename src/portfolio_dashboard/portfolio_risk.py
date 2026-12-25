@@ -202,7 +202,7 @@ class DepotRisk:
 
 
 def weekly_returns(
-    closes: Mapping[date, Decimal], as_of: date, *, splits: Iterable[date] = ()
+    closes: Mapping[date, Decimal], as_of: date, *, splits: Sequence[date] = ()
 ) -> dict[date, Decimal]:
     """Returns of the completed weeks (0.01 is +1 %), keyed by their Saturday.
 
