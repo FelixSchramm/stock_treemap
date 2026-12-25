@@ -35,6 +35,7 @@ _PRECISION = Decimal("0.000001")
 _SHORT_HISTORY = "Weniger als ein Jahr Historie."
 _UNVALUED = "Mindestens eine offene Position hat keinen Wert."
 _GAP = "An einem Tag mit Buchung oder Dividende fehlt ein Kurs."
+_NO_ETF_CLOSE = "Kein ETF-Kurs am oder vor dem ersten Handelstag."
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,15 +425,19 @@ def _comparison(
 ) -> tuple[Comparison, dict[date, Decimal] | None]:
     """Buy units with every day's net purchase, sell them with every net sale.
 
-    :return: the comparison and the ETF's daily factors, None without closes.
+    :return: the comparison and the ETF's daily factors, None if the closes
+        start after the portfolio.
     """
     closes = {day: close for day, close in closes.items() if close > 0}
     series = sorted(closes)
     if not series or series[0] > min(flows, default=as_of):
-        return _unavailable_comparison(
-            symbol, "Kein ETF-Kurs am oder vor dem ersten Handelstag."), None
-    factors = _etf_factors(series, closes, days)
-    twr = _time_weighted(factors, shown, (as_of - next(iter(days))).days, None)
+        return _unavailable_comparison(symbol, _NO_ETF_CLOSE), None
+    first = next(iter(days))
+    if series[0] > first:  # units held before the first purchase, e.g. a free allotment
+        factors, twr = None, _unavailable_time_weighted(_NO_ETF_CLOSE)
+    else:
+        factors = _etf_factors(series, closes, days)
+        twr = _time_weighted(factors, shown, (as_of - first).days, None)
     units, held_after = _ZERO, []
     for day, amount in flows.items():
         close = _last_close(series, closes, day)
@@ -661,7 +666,7 @@ def build_performance(
     time_weighted = _time_weighted(factors, complete, (as_of - first).days, gap)
 
     compared = [
-        _comparison(symbol, prices, flows, curve, days, shown, as_of, gain)
+        _comparison(symbol, prices, flows, curve, days, complete, as_of, gain)
         for symbol, prices in etf_closes.items()
     ]
     comparisons = tuple(comparison for comparison, _ in compared)

@@ -206,6 +206,9 @@ def test_etf_series_need_not_cover_days_before_the_first_purchase():
     (etf,) = result.comparisons
     assert etf.curve[0].day == early and etf.curve[0].value_eur == 0
     assert etf.value_eur.value == 600
+    # Its own return would silently leave out the nights before the series starts.
+    for figure in (etf.twr.total_percent, result.years[0].etf_percent["ETF"]):
+        assert figure.value is None and "Kein ETF-Kurs" in figure.reason
 
 
 def test_journal_without_any_cash_flow_still_has_a_gain():
@@ -318,6 +321,13 @@ def test_units_in_transit_stay_in_the_portfolio():
     assert result.dividends_eur.value == 1
     assert result.twr.total_percent.value == d("11.1")  # 1.01 * 1.10
     assert result.comparisons[0].twr.total_percent.value == 20
+
+
+def test_etf_index_ends_with_the_portfolio_curve():
+    result = run(TRADES[:1], values={}, closes={A: prices((BUY_DAY, 100))})
+    (etf,) = result.comparisons
+    assert [day for day, _ in index(etf.twr)] == [p.day for p in result.curve] == [BUY_DAY]
+    assert etf.twr.total_percent.value == 20
 
 
 def test_annual_time_weighted_return_from_one_year_of_history():
