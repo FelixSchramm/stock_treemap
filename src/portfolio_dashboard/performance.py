@@ -522,10 +522,13 @@ def _years(
                 None, "Zum Jahresbeginn oder Jahresende fehlt ein Wert.")
         else:
             gain = Figure(closing - opening - net)
+            # The period runs from the first to the last money in the portfolio;
+            # empty months around it would annualise the return.
+            money = [(day, amount) for day, amount in (
+                (start, -opening), *((day, -amount) for day, amount in traded),
+                (end, closing)) if amount]
             money_weighted = _rate(
-                [(start, -opening), *((day, -amount) for day, amount in traded),
-                 (end, closing)],
-                max((end - start).days, 1))
+                money, max((money[-1][0] - money[0][0]).days, 1) if money else 1)
             growth = _compound(factors[day] for day in in_year)
             time_weighted = Figure(None, _GAP) if growth is None else _percent(growth)
         result.append(Year(

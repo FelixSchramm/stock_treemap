@@ -406,6 +406,30 @@ def test_yearly_gains_add_up_and_a_partial_year_is_not_annualised():
     assert date(2025, 12, 31) not in [p.day for p in result.curve]
 
 
+@pytest.mark.parametrize(("trades", "values"), [
+    # Bought again in November after months without capital.
+    ((txn("T2", date(2024, 12, 2), A, K.SALE, 1, 100),
+      txn("T3", date(2025, 11, 3), A, K.BUY, 1, 100)), {A: d(102)}),
+    # Sold in January, nothing held afterwards.
+    ((txn("T2", date(2025, 1, 31), A, K.SALE, 1, 102),), {}),
+])
+def test_months_without_capital_do_not_annualise_the_return_of_a_year(trades, values):
+    bought = date(2024, 11, 1)
+    result = run((txn("T1", bought, A, K.BUY, 1, 100), *trades), values=values,
+                 closes={A: prices((bought, 100))}, etfs={}, as_of=date(2025, 12, 31))
+    year = result.years[-1]
+    assert (year.year, year.gain_eur.value) == (2025, 2)
+    assert year.xirr_percent.value == year.twr_percent.value == 2
+
+
+def test_a_year_without_any_capital_has_no_money_weighted_return():
+    trades = (txn("T1", date(2024, 2, 1), A, K.BUY, 1, 100),
+              txn("T2", date(2024, 3, 1), A, K.SALE, 1, 110))
+    year = run(trades, values={}, closes={}, etfs={}, as_of=date(2025, 6, 2)).years[-1]
+    assert year.gain_eur.value == 0 and year.twr_percent.value == 0
+    assert year.xirr_percent.value is None and "Keine eindeutige" in year.xirr_percent.reason
+
+
 def test_a_flat_year_returns_zero_without_a_minus_sign():
     result = run((txn("T1", date(2024, 2, 1), A, K.BUY, 1, 100),), values={A: d(100)},
                  closes={A: prices((date(2024, 2, 1), 100))}, etfs={})
