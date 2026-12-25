@@ -182,6 +182,32 @@ def test_status_reports_newer_live_file_and_its_age(tmp_path):
     assert body["stale"] is False
 
 
+def test_markets_serve_the_sentiment_of_the_snapshot_and_none_of_the_previous_schema(tmp_path):
+    """#346 AC1/AC3: four indicators for the demo, an empty section for schema N-1."""
+    demo = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT).get("/api/markets")
+    indicators = demo.json()["market_sentiment"]["indicators"]
+    assert [card["id"] for card in indicators] == [
+        "fear_and_greed", "vix", "vdax_new", "high_yield_spread",
+    ]
+    for card in indicators:
+        for key in ("display", "unit", "source_url", "attribution", "as_of", "fetched_at"):
+            assert card[key], (card["id"], key)
+
+    directory = _copy_demo_snapshot(tmp_path)
+    _change_runs(
+        directory,
+        "UPDATE results SET payload = json_remove(payload, '$.sentiment') "
+        "WHERE scope = 'markets' AND name = 'bundle'",
+    )
+    _change_runs(directory, f"PRAGMA user_version={SNAPSHOT_SCHEMA - 1}")
+    _update_manifest(directory, snapshot_schema=SNAPSHOT_SCHEMA - 1)
+
+    previous = _client(SnapshotSource.from_dir(directory), DEMO_GENERATED_AT).get("/api/markets")
+
+    assert previous.status_code == 200, previous.text
+    assert previous.json()["market_sentiment"]["indicators"] == []
+
+
 def test_index_revalidates_by_etag_and_compresses():
     """AC3: ``/`` answers 304 to its ETag and sends gzip when accepted."""
     client = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT)

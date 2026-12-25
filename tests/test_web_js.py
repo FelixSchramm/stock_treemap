@@ -1,11 +1,15 @@
 """Tests for the browser code under ``web/static/``: DOM builder, API client and value cells."""
 
 import json
+import re
 from pathlib import Path
 
 import js_runtime
 import pytest
 from js_runtime import run_js
+from test_web_markets import PATH as MARKETS_PATH
+from test_web_markets import _body as markets_body
+from test_web_markets import _markets_view
 
 from portfolio_dashboard.web.server import STATIC_DIR
 
@@ -282,6 +286,63 @@ def test_cell_shows_server_text_with_tone_class():
     )
 
     assert node == {"tag": "span", "attributes": {"class": "cell tone-up"}, "children": ["+1,23 %"]}
+
+
+def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
+    """#346 AC4: disclaimer, four cards, badges and links; only the market endpoint is asked."""
+    body = markets_body()
+    cards = body["market_sentiment"]["indicators"]
+    stale_manual, missing = cards[0], cards[1]
+    stale_manual.update(badges=["Veraltet", "Manuell"], warning="Synthetischer Ausfall")
+    missing.update(
+        display="n. v.", value=None, tone="na", reason="Synthetischer Grund", badges=["n. v."],
+        as_of=None, rating=None,
+    )
+
+    result = _markets_view(
+        {MARKETS_PATH: body},
+        """
+        const list = byClass(view, "sentiment")[0];
+        console.log(JSON.stringify({
+          disclaimer: notes(view).filter((one) => one.includes("Handelssignale")),
+          cards: list.children.map((card) => ({
+            tag: card.tag,
+            label: text(byClass(card, "kpi-label")[0]),
+            badges: all(card, "span").filter((one) => one.attributes.class === "badge")
+              .map((one) => [one.attributes["data-badge"], text(one)]),
+            notes: notes(card),
+            source: text(byClass(card, "note source")[0]),
+            links: all(card, "a").map((link) => link.attributes),
+            text: text(card),
+          })),
+          text: text(view),
+          requests,
+        }));
+        """,
+    )
+
+    drawn = result["cards"]
+    assert result["disclaimer"] == ["Stimmungsindikatoren sind keine Handelssignale."]
+    assert [(card["tag"], card["label"]) for card in drawn] == [("li", card["label"]) for card in cards]
+    assert [card["badges"] for card in drawn] == [
+        [[badge, badge] for badge in card["badges"]] for card in cards
+    ]
+    assert [card["links"] for card in drawn] == [
+        [{"href": card["source_url"], "target": "_blank", "rel": "noopener"}] for card in cards
+    ]
+    assert [card["source"] for card in drawn] == [
+        f"Quelle: {card['source_name']} · {card['attribution']}" for card in cards
+    ]
+    assert drawn[0]["notes"] == [
+        "Einheit: 0–100", "Einstufung: Greed", "Datenstand: 23.10.2026",
+        "Abruf: 23.10.2026, 12:00 UTC", "Synthetischer Ausfall",
+    ]
+    # Without a value there is no data date to show; the cell opens its reason.
+    assert drawn[1]["notes"] == ["Einheit: Punkte"]
+    assert "n. v.Synthetischer Grund" in drawn[1]["text"]
+    assert not re.search("undefined|null|NaN|object Object", result["text"])
+    # The company Sentiment tab has its own endpoint, which this view never asks.
+    assert result["requests"] == [MARKETS_PATH]
 
 
 def test_js_tests_skip_without_node_or_bun(monkeypatch):

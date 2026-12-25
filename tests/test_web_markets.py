@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from streamlit.testing.v1 import AppTest
 from test_snapshot_source import (
+    SNAPSHOT_SCHEMA,
     _build_live_payloads,
     _copy_demo_snapshot,
     _rewrite_core,
@@ -29,8 +30,15 @@ from test_web_treemap import _run, _view
 from portfolio_dashboard import economic_calendar, market_overview, start_view
 from portfolio_dashboard.backend import store
 from portfolio_dashboard.backend.markets import MarketBundle, _market_group
+from portfolio_dashboard.demo import DEMO_TIMESTAMP
 from portfolio_dashboard.economic_calendar import EconomicEvent
 from portfolio_dashboard.market_overview import MarketQuote
+from portfolio_dashboard.market_sentiment import (
+    CATALOG,
+    REASON_TEXTS,
+    RetrievalKind,
+    SentimentReading,
+)
 from portfolio_dashboard.snapshot_source import (
     SNAPSHOT_UNAVAILABLE_MESSAGE,
     SnapshotCoordinator,
@@ -419,7 +427,7 @@ def test_view_draws_clock_calendar_breadth_treemap_and_tables():
           clock: byClass(view, "clock")[0].children.map((box) => [box.attributes["data-status"], text(box)]),
           events: [...byClass(view, "event"), ...byClass(view, "event rate")].map(text),
           pressed: groupButtons().map((button) => button.attributes["aria-pressed"]),
-          kpis: byClass(view, "kpi-label").map(text),
+          kpis: byClass(byClass(view, "kpis")[0], "kpi-label").map(text),
           tiles: names(map()),
           tileLinks: hrefs(map()),
           tableLinks: hrefs(all(view, "table")[0]),
@@ -433,6 +441,7 @@ def test_view_draws_clock_calendar_breadth_treemap_and_tables():
     assert result["loading"] == "Märkte wird geladen …"
     assert result["headings"] == [
         "Börsenuhr", body["events"]["title"], world["title"], body["assets"]["title"],
+        body["market_sentiment"]["title"],
     ]
     assert result["clock"] == [
         [venue["status"], f"{venue['label']}{venue['time']} · {venue['status']}"]
@@ -556,3 +565,148 @@ def test_routes_open_the_view_and_the_index_detail():
     assert "DAX wird geladen …" in index and "Zurück zur Übersicht" in index
     assert "folgt in einem späteren Schritt" not in overview + index
     assert route == ["maerkte", "S&P 500"]
+
+
+def _previous_schema(tmp_path: Path) -> SnapshotSource:
+    """Copy the demo snapshot and write its market result as a schema 2 backend did."""
+    directory = _copy_demo_snapshot(tmp_path)
+
+    def drop_sentiment(conn):
+        where = "WHERE scope = 'markets' AND name = 'bundle'"
+        payload = json.loads(conn.execute(f"SELECT payload FROM results {where}").fetchone()[0])
+        del payload["sentiment"]
+        conn.execute(f"UPDATE results SET payload = ? {where}", (json.dumps(payload),))
+
+    _rewrite_core(directory, drop_sentiment, schema=SNAPSHOT_SCHEMA - 1)
+    return SnapshotSource.from_dir(directory)
+
+
+def _cards(*readings: SentimentReading, now: datetime = SATURDAY) -> list[dict]:
+    """Return the sentiment cards of the demo bundle with other readings."""
+    bundle = replace(_bundle(), sentiment=readings)
+    return markets_view(bundle, "heute", now)["market_sentiment"]["indicators"]
+
+
+def _reading(indicator_id="vix", retrieval=RetrievalKind.OFFICIAL_CSV, value="17.35",
+             age=0, **fields) -> SentimentReading:
+    """Build one synthetic reading observed ``age`` days before ``SATURDAY``."""
+    if value is None:
+        return SentimentReading(indicator_id, retrieval, **fields)
+    return SentimentReading(
+        indicator_id, retrieval, Decimal(value), SATURDAY.date() - timedelta(days=age),
+        DEMO_TIMESTAMP, **fields,
+    )
+
+
+def test_demo_snapshot_shows_all_four_indicators_with_source_and_dates():
+    """#346 AC1: every indicator carries its text, unit, source, attribution and both dates."""
+    section = _get(SnapshotSource.from_demo(), now=SATURDAY)["market_sentiment"]
+    cards = section["indicators"]
+
+    assert section["title"] == "Marktstimmung"
+    assert section["disclaimer"] == "Stimmungsindikatoren sind keine Handelssignale."
+    assert [(card["id"], card["label"]) for card in cards] == [
+        (definition.id, definition.name) for definition in CATALOG.values()
+    ]
+    assert [(card["display"], card["unit"], card["tone"]) for card in cards] == [
+        ("61,00", "0–100", "neutral"), ("17,35", "Punkte", "neutral"),
+        ("16,80", "Punkte", "neutral"), ("3,05", "%", "neutral"),
+    ]
+    assert [(card["status"], card["retrieval_kind"], card["badges"]) for card in cards] == [
+        ("manual_fallback", "manual", ["Manuell"]), ("fresh", "official_csv", ["Aktuell"]),
+        ("manual_fallback", "manual", ["Manuell"]), ("fresh", "official_csv", ["Aktuell"]),
+    ]
+    assert [card["as_of"] for card in cards] == ["23.10.2026", "22.10.2026"] * 2
+    assert {card["fetched_at"] for card in cards} == {"23.10.2026, 12:00 UTC"}
+    assert [card["rating"] for card in cards] == ["Greed", None, None, None]
+    assert all(card["warning"] is None and "reason" not in card for card in cards)
+    # A manual entry names its own address; a feed reading takes the one of the catalog.
+    assert [(card["source_name"], card["source_url"]) for card in cards] == [
+        ("example.invalid", "https://example.invalid/demo"),
+        ("fred.stlouisfed.org", CATALOG["vix"].source_url),
+        ("example.invalid", "https://example.invalid/demo"),
+        ("fred.stlouisfed.org", CATALOG["high_yield_spread"].source_url),
+    ]
+    assert cards[1]["attribution"] == CATALOG["vix"].citation
+    assert cards[3]["attribution"] == CATALOG["high_yield_spread"].citation
+
+
+def test_a_typed_in_value_is_not_attributed_to_fred():
+    """A manual entry keeps the citation of the series without the FRED retrieval."""
+    card, = _cards(_reading(retrieval=RetrievalKind.MANUAL))
+
+    assert card["attribution"] == "Cboe, CBOE Volatility Index: VIX [VIXCLS]"
+
+
+@pytest.mark.parametrize(("retrieval", "reason"), [
+    (RetrievalKind.UNAPPROVED_DISABLED, "feed_unapproved_no_manual"),
+    (RetrievalKind.OFFICIAL_CSV, "fred_unavailable"),
+    (RetrievalKind.MANUAL, "manual_invalid_value"),
+])
+def test_a_missing_value_says_why_and_is_never_zero(retrieval, reason):
+    """#346 AC2: "n. v." with the German reason, no number and no data date."""
+    card, = _cards(_reading(retrieval=retrieval, value=None, fetched_at=DEMO_TIMESTAMP,
+                            reason=reason))
+
+    assert (card["display"], card["value"], card["tone"]) == (NOT_AVAILABLE, None, "na")
+    assert card["reason"] == REASON_TEXTS[reason]
+    assert (card["status"], card["badges"]) == ("unavailable", [NOT_AVAILABLE])
+    assert card["as_of"] is None and card["warning"] is None
+    assert card["source_url"] == CATALOG["vix"].source_url
+
+
+@pytest.mark.parametrize(("retrieval", "badges"), [
+    (RetrievalKind.OFFICIAL_CSV, ["Veraltet"]),
+    (RetrievalKind.MANUAL, ["Veraltet", "Manuell"]),
+])
+def test_a_value_older_than_four_days_is_stale(retrieval, badges):
+    """#346 AC5: a stale manual entry keeps both badges and its observation date."""
+    card, = _cards(_reading(retrieval=retrieval, age=5))
+
+    assert (card["status"], card["badges"]) == ("stale", badges)
+    assert (card["as_of"], card["fetched_at"]) == ("19.10.2026", "23.10.2026, 12:00 UTC")
+
+
+def test_a_retained_value_names_the_outage():
+    """A value with a reason stays a value and carries the reason as a warning."""
+    card, = _cards(_reading(reason="fred_unavailable"))
+
+    assert (card["display"], card["warning"]) == ("17,35", REASON_TEXTS["fred_unavailable"])
+    assert "reason" not in card
+
+
+@pytest.mark.parametrize("value", ["1e15", "-1e1000000"])
+def test_a_number_too_large_to_show_is_named_instead_of_failing(value):
+    """A manual file may hold any finite number; the answer stays valid JSON."""
+    card, = _cards(_reading(retrieval=RetrievalKind.MANUAL, value=value))
+
+    json.dumps(card, allow_nan=False)
+    assert (card["display"], card["value"], card["badges"]) == (NOT_AVAILABLE, None, [NOT_AVAILABLE])
+    assert card["reason"] == "Der gespeicherte Wert ist zu groß für die Anzeige."
+    assert card["as_of"] is None and card["warning"] is None
+
+
+def test_previous_schema_answers_with_a_placeholder(tmp_path):
+    """#346 AC3: a schema 2 snapshot keeps the view and names the missing indicators."""
+    body = _get(_previous_schema(tmp_path))
+
+    assert body["available"] and body["groups"]
+    assert body["market_sentiment"]["indicators"] == []
+    assert body["market_sentiment"]["empty_note"] == (
+        "Der gespeicherte Marktstand enthält noch keine Stimmungsindikatoren."
+    )
+    result = _markets_view(
+        {PATH: body},
+        """
+        console.log(JSON.stringify({
+          headings: all(view, "h2").map(text), lists: byClass(view, "sentiment").length,
+          notes: notes(view), text: text(view),
+        }));
+        """,
+    )
+    assert result["headings"][-1] == "Marktstimmung"
+    assert result["lists"] == 0
+    assert result["notes"][-2:] == [
+        body["market_sentiment"]["disclaimer"], body["market_sentiment"]["empty_note"],
+    ]
+    assert not re.search("undefined|null|NaN|object Object", result["text"])

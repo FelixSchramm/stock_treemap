@@ -5,6 +5,8 @@ calendar, prices and percentages come from the functions Streamlit uses, so both
 same text. Value cells are those of ``views.depot``. ``groups`` are the treemap groups of
 ``market_overview.GROUPS``, ``assets`` the round-the-clock markets of ``ASSETS``. ``detail``
 marks a symbol with an index detail and ``scale`` names the colour scale it needs on its own.
+``market_sentiment`` holds the market-wide indicators of ``docs/MARKET_SENTIMENT.md``; they are
+unrelated to the company ``Sentiment`` tab.
 
 The index detail shows what ``start_view`` and ``index_detail`` show for one index: its level
 from the world index quotes (with a newer live value) and the members of the daily state.
@@ -14,6 +16,7 @@ from collections.abc import Collection
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 from portfolio_dashboard import economic_calendar, index_members, market_overview
 from portfolio_dashboard.backend.markets import (
@@ -25,6 +28,14 @@ from portfolio_dashboard.backend.markets import (
 )
 from portfolio_dashboard.economic_calendar import EconomicEvent
 from portfolio_dashboard.indices import IndexRow, money_label
+from portfolio_dashboard.market_sentiment import (
+    CATALOG,
+    REASON_TEXTS,
+    ReadingStatus,
+    RetrievalKind,
+    SentimentReading,
+    evaluate_status,
+)
 from portfolio_dashboard.treemap import (
     NOT_AVAILABLE,
     color_scale,
@@ -44,6 +55,14 @@ _REASONS = {
     "period_unavailable": "keine Kursdaten für diesen Zeitraum",
 }
 _NO_MOVE = "Keine Kursentwicklung verfügbar"
+_SENTIMENT_BADGES = {
+    ReadingStatus.FRESH: "Aktuell",
+    ReadingStatus.STALE: "Veraltet",
+    ReadingStatus.MANUAL_FALLBACK: "Manuell",
+    ReadingStatus.UNAVAILABLE: NOT_AVAILABLE,
+}
+# A manual file may hold any finite number; far larger ones break the formatter and JSON.
+_SENTIMENT_LIMIT = Decimal("1e15")
 
 
 def _reason(code: str | None) -> str:
@@ -215,6 +234,67 @@ def _events(bundle: MarketBundle, now: datetime) -> dict[str, object]:
     }
 
 
+def _indicator(reading: SentimentReading, now: datetime) -> dict[str, object]:
+    """Build one market sentiment card.
+
+    :param reading: Stored reading of one indicator.
+    :param now: Current time for the status, timezone-aware.
+    :return: JSON-ready indicator.
+    """
+    definition = CATALOG[reading.indicator_id]
+    status = evaluate_status(reading, now)
+    manual = reading.retrieval is RetrievalKind.MANUAL
+    value = reading.value
+    reason = REASON_TEXTS.get(reading.reason)
+    if value is not None and value.copy_abs() >= _SENTIMENT_LIMIT:
+        value, status = None, ReadingStatus.UNAVAILABLE
+        reason = "Der gespeicherte Wert ist zu groß für die Anzeige."
+    badges = [_SENTIMENT_BADGES[status]]
+    if manual and status is ReadingStatus.STALE:
+        badges.append(_SENTIMENT_BADGES[ReadingStatus.MANUAL_FALLBACK])
+    # A feed reading stores no address; a manual entry names its own.
+    source_url = reading.source_url or definition.source_url
+    return {
+        "id": definition.id,
+        "label": definition.name,
+        "unit": definition.unit,
+        **_cell(format_price(value, None), value, reason=reason),
+        "rating": reading.label,
+        "status": status.value,
+        "retrieval_kind": reading.retrieval.value,
+        "badges": badges,
+        # A retained value may come with the outage that kept it from being renewed.
+        "warning": None if value is None else reason,
+        "as_of": None if value is None else f"{reading.as_of:%d.%m.%Y}",
+        "fetched_at": (
+            f"{reading.fetched_at.astimezone(UTC):%d.%m.%Y, %H:%M} UTC" if reading.fetched_at else None
+        ),
+        "source_name": urlsplit(source_url).hostname,
+        "source_url": source_url,
+        # A value typed in by hand was not retrieved through FRED, so it must not say so.
+        "attribution": (
+            definition.citation.partition(", abgerufen über ")[0] if manual else definition.citation
+        ),
+    }
+
+
+def _market_sentiment(
+    readings: tuple[SentimentReading, ...], now: datetime
+) -> dict[str, object]:
+    """Build the market-wide sentiment section.
+
+    :param readings: Stored readings; empty for a snapshot written before schema 3.
+    :param now: Current time for the status, timezone-aware.
+    :return: JSON-ready section.
+    """
+    return {
+        "title": "Marktstimmung",
+        "disclaimer": "Stimmungsindikatoren sind keine Handelssignale.",
+        "empty_note": "Der gespeicherte Marktstand enthält noch keine Stimmungsindikatoren.",
+        "indicators": [_indicator(reading, now) for reading in readings],
+    }
+
+
 def _stand(bundle: MarketBundle) -> str:
     """Name source and age of the market state.
 
@@ -258,6 +338,7 @@ def markets_view(bundle: MarketBundle | None, period: str, now: datetime) -> dic
             "title": assets,
             "symbols": [_symbol(entry, label, ()) for entry in bundle.groups[assets].entries],
         },
+        "market_sentiment": _market_sentiment(bundle.sentiment, now),
         "stand": _stand(bundle),
         "hints": {
             "clock": _hints("boersenuhr"),

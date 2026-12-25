@@ -5,9 +5,10 @@ Vier marktweite Kennzahlen im Bereich [Märkte](MARKETS_VIEW.md) der Web-App
 haben nichts mit dem Tab `Sentiment` einer einzelnen Aktie zu tun.
 
 **Stand:** Umgesetzt sind das Fachmodell (`src/portfolio_dashboard/market_sentiment.py`, #343),
-das Einlesen (`src/portfolio_dashboard/market_sentiment_parsers.py`, #344) sowie Abruf und
-Speicherung (`src/portfolio_dashboard/backend/market_sentiment_fetch.py`, #345). Die Anzeige
-folgt mit #346 und #347; bis dahin zeigt die App diese Kennzahlen nicht.
+das Einlesen (`src/portfolio_dashboard/market_sentiment_parsers.py`, #344), Abruf und
+Speicherung (`src/portfolio_dashboard/backend/market_sentiment_fetch.py`, #345) sowie die
+[Anzeige](#anzeige) in der Web-App (#346). Die durchgehende Offline-Prüfung folgt mit #347.
+Streamlit zeigt die Kennzahlen nicht.
 
 **Keine Empfehlung:** Die Werte sind reine Information. Sie sind weder Anlageberatung noch ein
 Kauf- oder Verkaufssignal; es gibt keinen Gesamtwert aus den vier Kennzahlen.
@@ -52,6 +53,32 @@ als veraltet.
 Keine Ersatzregel ändert ein Beobachtungsdatum. Eine Stufenbezeichnung wie „Extreme Fear“
 erscheint nur, wenn der manuelle Eintrag sie mitliefert; aus dem Zahlenwert wird keine
 abgeleitet.
+
+## Anzeige
+
+`GET /api/markets` liefert den Abschnitt `market_sentiment` (`web/views/markets.py`); die
+Web-App zeigt ihn als **Marktstimmung** am Ende von [Märkte](MARKETS_VIEW.md), unabhängig von
+Zeitraum und Ansicht, mit dem Hinweis „Stimmungsindikatoren sind keine Handelssignale.“. Gelesen
+wird nur der Snapshot; der Browser fragt keinen Anbieter ab. Der Status wird beim Laden bestimmt.
+
+Je Kennzahl eine Karte in der Reihenfolge der Tabelle oben:
+
+| Angabe | Inhalt |
+|---|---|
+| Plakette | „Aktuell“, „Veraltet“, „Manuell“ oder „n. v.“; ein veralteter manueller Wert trägt „Veraltet“ und „Manuell“ |
+| Wert | deutsche Schreibweise mit zwei Nachkommastellen; „n. v.“ öffnet beim Antippen den Grund |
+| Einheit, Einstufung | Einstufung nur, wenn der manuelle Eintrag sie nennt |
+| Datenstand | Beobachtungsdatum, getrennt vom Abruf; ohne Wert entfallen beide Zeilen |
+| Abruf | Zeitpunkt in UTC, zu dem der gezeigte Wert gelesen wurde |
+| Hinweis | Grund des Ausfalls, wenn ein gemerkter Wert gezeigt wird |
+| Quelle | Link mit dem Namen des Servers und die Quellenangabe; bei manuellen Werten die eingetragene Adresse und ohne den Zusatz „abgerufen über FRED“ |
+
+Ein Snapshot mit Schema 2 hat keine Kennzahlen; statt der Karten steht dann „Der gespeicherte
+Marktstand enthält noch keine Stimmungsindikatoren.“. Eine Zahl ab 10^15 wird als „n. v.“ mit
+Grund gezeigt.
+
+Prüfung: `uv run --locked pytest tests/test_web_markets.py tests/test_web_server.py
+tests/test_web_js.py` (synthetisch, offline).
 
 ## Abruf und letzter gültiger Wert
 
