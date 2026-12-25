@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from . import store
 from .lock import backend_lock
 
-SNAPSHOT_SCHEMA = 2
+SNAPSHOT_SCHEMA = 3
 SNAPSHOT_DAYS = 400
 LAST_RUNS_LIMIT = 50
 _WAIT_SECONDS = 600

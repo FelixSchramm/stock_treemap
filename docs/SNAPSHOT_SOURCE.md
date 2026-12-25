@@ -37,8 +37,9 @@ Der Bewertungsstand zeigt den Zeitpunkt der gespeicherten Bewertung. Ein neuer
 Backend-Lauf für einen anderen Bereich verschiebt diesen Zeitpunkt nicht.
 
 Snapshot-Schema 2 ergänzt den Szenariostand für den Editor mit den gespeicherten manuellen
-Ergänzungen. In Schema 1 bleiben die gespeicherten Ergebnisse sichtbar. Bei bereits
-gespeicherten Annahmen steht der Editor nach Veröffentlichung des Szenariostands zur Verfügung.
+Ergänzungen. Schema 3 ergänzt den Marktstand um die [Marktstimmung](MARKET_SENTIMENT.md);
+in einem Snapshot mit Schema 2 fehlt sie, alles andere bleibt sichtbar. Schema 1 wird nicht
+mehr gelesen.
 
 ## Aktualisieren in der Web-App (#238)
 

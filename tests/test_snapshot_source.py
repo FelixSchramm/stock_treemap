@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -768,6 +769,24 @@ def test_schema_n_minus_1_renders_and_n_minus_2_blocks_tabs(tmp_path, monkeypatc
 
     with pytest.raises(SnapshotSchemaError):
         SnapshotSource.from_dir(snap_old).read_manifest()
+
+
+def test_market_sentiment_is_read_and_missing_in_the_previous_schema(tmp_path):
+    """#345 AC3: schema 2 has no ``sentiment`` field and keeps the rest of the market view."""
+    directory = _copy_demo_snapshot(tmp_path)
+    current = SnapshotCoordinator(SnapshotSource.from_dir(directory)).markets_bundle()
+    assert len(current.sentiment) == 4
+
+    def drop_sentiment(conn):
+        """Write the market bundle as a schema 2 backend did."""
+        where = "WHERE scope = 'markets' AND name = 'bundle'"
+        payload = json.loads(conn.execute(f"SELECT payload FROM results {where}").fetchone()[0])
+        del payload["sentiment"]
+        conn.execute(f"UPDATE results SET payload = ? {where}", (json.dumps(payload),))
+
+    _rewrite_core(directory, drop_sentiment, schema=2)
+    previous = SnapshotCoordinator(SnapshotSource.from_dir(directory)).markets_bundle()
+    assert previous == replace(current, sentiment=())
 
 
 @pytest.mark.parametrize("bad_schema", [SNAPSHOT_SCHEMA + 1, True, "1", None])
