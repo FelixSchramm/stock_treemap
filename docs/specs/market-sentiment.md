@@ -17,3 +17,8 @@ Daily Pi collection → stored market bundle → SQLite snapshot → web API →
 
 ## Acceptance
 Test synthetic fresh, stale, disabled, malformed and unavailable inputs. The bundled demo must be deterministic and offline. Check 390 and 1280 px in both themes. German UI and operator docs, English tests and code. Run locked lint and tests after each step.
+
+## Learnings
+- `market_sentiment.py` does not check for future dates: a future `as_of` counts as fresh. Parsers must reject it against `fetched_at`.
+- `SentimentReading.reason` accepts only keys of `REASON_TEXTS` (code -> German text), also when the codec decodes it. Add new codes there first.
+- Status is never stored: call `evaluate_status(reading, now)` with an aware `now`. A stale manual entry is `stale`; its provenance stays in `retrieval`.

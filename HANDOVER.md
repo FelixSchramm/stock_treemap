@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 343
-current_pr: 370
+next_role: WORKER
+current_issue: 344
+current_pr: null
 integration_branch: agents/market-sentiment
 issues: [343, 344, 345, 346, 347]
 ---
@@ -13,20 +13,23 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- **#343** (PR #370, merged): domain model `market_sentiment.py`, ADR 0016, `docs/MARKET_SENTIMENT.md`.
 
 ## In progress
 
-- **#343**: PR #370 open (branch `issue-343-market-sentiment-model`), waiting for review.
+- (nothing)
 
 ## Next step
 
-- Review PR #370 for issue **#343** as `REVIEWER`.
+- Implement **#344** (pure parsers for FRED CSV and manual JSON) as `WORKER`. Reject future
+  observation dates there (spec); see `## Learnings` in `docs/specs/market-sentiment.md`.
 
 ## Open questions / decisions taken
 
 - The full test suite takes about 18 minutes on the Pi; run it in the background with a long timeout.
 - ADR 0016 is "Vorgeschlagen" until the owner accepts it.
+- Owner: the STOXX page linked for VDAX-NEW is titled "VDAX EUR". Keep the label "VDAX-NEW"? Assumption until answered: yes, as in the issues.
+- CI does not run for PRs against `agents/market-sentiment` (`ci.yml` lists other branches); the local lint and test run is the only gate.
 
 ## Known pitfalls
 
