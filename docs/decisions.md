@@ -228,3 +228,4 @@
 - #360 – Die Kursreihen der Vergleichs-ETFs bleiben split-bereinigt, weil ihre Anteile nachgebildet sind; nur Reihen gehandelter Werte werden auf den Stand des Tages zurückgerechnet.
 - #360 – Nach einem Fehler bleibt die gespeicherte Reihe nutzbar, bis sie mehr als sieben Tage vor dem Stichtag endet; danach fehlt sie mit Grund (Festlegungen in ADR 0017).
 - #360 – `kurs_eur` wird als Handelskurs für geschätzte Reihen gelesen; ohne gültigen Wert gilt `betrag_eur` ÷ `stueck`.
+- #360 – PR #380 wurde als `9f6d15a` in `agents/depot-performance` gemergt (Review-Fixes in `53855eb` und `787c337`: Eine zu früh endende Antwort ersetzte die bessere gespeicherte Reihe und der Lauf galt als vollständig; eine mit 0 € gebuchte verknüpfte Ausbuchung zog die Schätzung auf null) und #360 geschlossen; für `787c337` bestanden 4.369 Tests (1 übersprungen) und Ruff. CI läuft für diesen Zielbranch nicht.
