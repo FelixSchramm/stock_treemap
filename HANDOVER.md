@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 364
-current_pr: null
+current_pr: 385
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -22,17 +22,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- #364 (optional Sheet tab `Derivate`, nightly step `depot-risk`, snapshot result, demo data): PR #385 is open (4475 passed, 1 skipped; ruff clean).
 
 ## Next step
 
-- Implement #364 (optional Sheet tab `Derivate`, nightly step `depot-risk`, snapshot result, demo data) as `WORKER`.
+- Review PR #385 for #364 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
 - A verified listing Yahoo no longer serves stays "n. v." and keeps each run partial until the owner clears `geprueft` (then it is estimated). Assumption for the owner to confirm, documented in ADR 0017 and `docs/PI_BACKEND.md`.
 - #362: the gain chart also draws the Nettokäufe line, the literal reading of "the euro charts". Assumption for the owner to confirm; it flattens the gain curves when much more is invested than gained, and a dashed zero line would be the alternative.
 - #363: "most volatile position −50 %" is read as one position losing half its value; a short product without leverage data counts as long at its value. Assumptions for the owner to confirm, documented in ADR 0017.
+- #364: `fx_kauf` and `fx_jetzt` in the tab `Derivate` are read as foreign currency per euro (like EUR/USD). Assumption for the owner to confirm, documented in `docs/DATA_SOURCE.md`.
+- #364: an underlying that was never traded itself has no price series (#360 loads traded instruments only), so above 10 % of the exposure volatility and risk contributions are "n. v.". Loading verified listings of such underlyings would need extra requests; the owner decides.
 
 ## Known pitfalls
 
