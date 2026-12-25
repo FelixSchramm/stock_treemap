@@ -63,7 +63,7 @@ from portfolio_dashboard.models import (
     ValuationSource,
     ValueStatus,
 )
-from portfolio_dashboard.performance import DepotPerformance
+from portfolio_dashboard.performance import DepotPerformance, Figure
 from portfolio_dashboard.portfolio_risk import DepotRisk
 from portfolio_dashboard.refresh import (
     DashboardBundle,
@@ -433,7 +433,8 @@ def _decode_core(
                 (scope, key, name): payload
                 for scope, key, name, payload in conn.execute(
                     "SELECT scope, key, name, payload FROM results WHERE scope IN ('analysis', 'valuation') "
-                    "OR (scope = 'depot' AND name IN ('performance', 'risk'))"
+                    "OR (scope = 'depot' AND name IN ('performance', 'risk')) "
+                    "OR (scope = 'watchlist' AND name IN ('held', 'correlation'))"
                 )
             }
             valuation_stamp = conn.execute(
@@ -1346,6 +1347,17 @@ class SnapshotCoordinator:
     def depot_risk(self) -> DepotRisk | None:
         """Read the stored risk figures; None if the snapshot has none yet."""
         return _decode_payload(DepotRisk, self._load_state().results.get(("depot", "", "risk")))
+
+    def watchlist_held(self) -> tuple[str, ...] | None:
+        """Read the Yahoo symbols of the held securities; None if not stored yet."""
+        return _decode_payload(
+            tuple[str, ...], self._load_state().results.get(("watchlist", "", "held")))
+
+    def watchlist_correlations(self) -> dict[str, tuple[Figure, ...]] | None:
+        """Read the correlations per Yahoo symbol; None if not stored yet."""
+        return _decode_payload(
+            dict[str, tuple[Figure, ...]],
+            self._load_state().results.get(("watchlist", "", "correlation")))
 
     def valuation_overview(self) -> ValuationOverview | None:
         """Read stored rows, KPIs and matrix from the core file."""

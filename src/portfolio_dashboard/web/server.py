@@ -587,7 +587,13 @@ def create_app(
             if not banner.available:
                 return unavailable(banner.message)
             bundle = coordinator.watchlist_bundle()
-        return watchlist_view(bundle, period)
+            try:
+                held = coordinator.watchlist_held()
+                correlations = coordinator.watchlist_correlations()
+            except SnapshotError:
+                # The Watchlist works without them.
+                held = correlations = None
+        return watchlist_view(bundle, period, held, correlations)
 
     @app.get("/api/markets")
     def markets(period: str = DEFAULT_PERIOD) -> dict[str, object]:

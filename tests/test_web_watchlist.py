@@ -29,6 +29,7 @@ from portfolio_dashboard.snapshot_source import (
     SnapshotCoordinator,
     SnapshotSource,
 )
+from portfolio_dashboard.technicals import High52wResult, MomentumResult
 from portfolio_dashboard.treemap import (
     MOMENTUM_12_1_COLUMN,
     NOT_AVAILABLE,
@@ -46,7 +47,12 @@ from portfolio_dashboard.watchlist_view import (
     build_status_notes,
     sort_rows,
 )
-from portfolio_dashboard.web.views.watchlist import PERIODS, watchlist_view
+from portfolio_dashboard.web.views.watchlist import (
+    CORRELATION_COLUMNS,
+    NOT_CALCULATED_REASON,
+    PERIODS,
+    watchlist_view,
+)
 
 # Demo-Krypto has no Yahoo mapping, so "Heute" is its Sheet value.
 SHEET_ROW = "Demo-Krypto"
@@ -116,13 +122,19 @@ def test_api_has_the_rows_and_kpi_texts_of_watchlist_view(monkeypatch, key):
 
 @pytest.mark.parametrize("key", PERIODS)
 def test_table_cells_show_the_streamlit_table(monkeypatch, key):
-    """Column order and texts of every row equal the Streamlit dataframe."""
+    """Column order and texts of every row equal the Streamlit dataframe.
+
+    The web app adds the two correlation columns behind the 52-week distance (#366).
+    """
     body = _body(key)
 
     frame = _streamlit_watchlist(monkeypatch, PERIODS[key]).dataframe[0].value
 
+    columns = list(frame.columns)
+    after_high = columns.index(TECH_HIGH_DISTANCE) + 1
+    columns[after_high:after_high] = CORRELATION_COLUMNS
     for row in body["rows"]:
-        assert [field["label"] for field in row["fields"]] == list(frame.columns)
+        assert [field["label"] for field in row["fields"]] == columns
     for row, (_, shown) in zip(body["rows"], frame.iterrows(), strict=True):
         cells = _by_label(row["fields"])
         for column, value in shown.items():
@@ -521,3 +533,109 @@ def test_tile_tag_is_drawn_only_where_it_fits():
         ["Demo", "+1,25 %", "zwischen…"],
         ["Demo", "+1,25 %"],
     ]
+
+
+def test_demo_rows_show_the_stored_correlations():
+    body = _body()
+    rows = _rows_by_name(body)
+
+    def cells(name):
+        found = _by_label(rows[name]["fields"])
+        return [(found[c]["display"], found[c].get("reason")) for c in CORRELATION_COLUMNS]
+
+    assert cells("Demo-Aktie US") == [("0,35", None), ("-0,12", None)]
+    assert cells("Demo-Aktie NYSE") == [
+        (NOT_AVAILABLE, "Weniger als 49 gemeinsame Wochenrenditen."), ("0,21", None)]
+    assert cells(SHEET_ROW) == [(NOT_AVAILABLE, "keine Yahoo-Zuordnung im Blatt")] * 2
+    assert not any(row["candidate"] for row in body["rows"])
+    assert body["candidate_filter"]["label"] == "Unter Druck, nicht im Depot"
+    note = body["candidate_filter"]["note"]
+    assert "Eine Auswahlregel, keine Empfehlung." in note
+    # NYSE has no 52-week high; the two rows without mapping have neither value.
+    assert note.endswith("Daten dafür fehlen bei 3 von 6 Einträgen.")
+
+
+def test_server_marks_the_rows_of_the_candidate_filter():
+    """AC1 and AC2: the rule decides, and a held listing never matches."""
+    bundle = _bundle()
+    pressed = tuple(
+        replace(entry, high_52w=High52wResult(Decimal(-30)),
+                momentum_12_1=MomentumResult(Decimal(-5)))
+        if entry.item.mapping is not None else entry
+        for entry in bundle.entries
+    )
+
+    body = watchlist_view(replace(bundle, entries=pressed), "heute", ("DEMOC",))
+
+    assert sorted(row["name"] for row in body["rows"] if row["candidate"]) == [
+        "Demo-Aktie DE", "Demo-Aktie NYSE", "Demo-ETF DE"]
+    assert body["candidate_filter"]["note"].endswith("bei 2 von 6 Einträgen.")
+
+
+@pytest.mark.parametrize("statement", [
+    "DELETE FROM results WHERE scope = 'watchlist' AND name IN ('held', 'correlation')",
+    "UPDATE results SET payload = '{' WHERE scope = 'watchlist' AND name IN ('held', 'correlation')",
+], ids=["missing", "broken"])
+def test_a_snapshot_without_the_results_shows_the_watchlist_as_before(tmp_path, statement):
+    """AC5."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(directory, lambda conn: conn.execute(statement))
+
+    response = _client(SnapshotSource.from_dir(directory)).get("/api/watchlist")
+
+    assert response.status_code == 200, response.text
+    body, full = response.json(), _body()
+    for row, before in zip(body["rows"], full["rows"], strict=True):
+        cells = _by_label(row["fields"])
+        for column in CORRELATION_COLUMNS:
+            assert cells[column]["display"] == NOT_AVAILABLE
+            assert cells[column]["reason"] == NOT_CALCULATED_REASON
+        assert [f for f in row["fields"] if f["label"] not in CORRELATION_COLUMNS] == [
+            f for f in before["fields"] if f["label"] not in CORRELATION_COLUMNS]
+        assert not row["candidate"]
+    assert body["kpis"] == full["kpis"]
+    assert body["candidate_filter"]["note"].endswith(
+        "bei 6 von 6 Einträgen (Depotabgleich noch nicht berechnet).")
+
+
+def test_candidate_filter_combines_with_search_type_and_category():
+    """AC4: list and tiles show the same selection, and the choice stays."""
+    body = _body()
+    marked = ["Demo-Aktie US", "Demo-ETF DE"]
+    for row in body["rows"]:
+        row["candidate"] = row["name"] in marked
+
+    result = _list_view(
+        body,
+        """
+        const [input, box] = all(view, "input");
+        const state = () => ({ list: listed(view).sort(), tiles: tiles(view).length });
+        const toggle = (checked) => box.listeners.change({ target: { checked } });
+        const seen = [];
+        toggle(true);
+        seen.push(state());
+        const counted = notes(view);
+        select(view, "Instrumenttyp", "ETF");
+        seen.push(state());
+        select(view, "Instrumenttyp", "Alle");
+        input.listeners.input({ target: { value: "aktie" } });
+        seen.push(state());
+        input.listeners.input({ target: { value: "" } });
+        select(view, "Kategorie", "Ohne Kategorie");
+        seen.push(state());
+        select(view, "Kategorie", "Alle");
+        const next = watchlistView();
+        await flush();
+        const kept = [all(next, "input")[1].attributes.checked !== undefined, listed(next).length];
+        toggle(false);
+        seen.push(state());
+        console.log(JSON.stringify({ seen, counted, kept }));
+        """,
+    )
+
+    assert [state["list"] for state in result["seen"][:4]] == [
+        marked, ["Demo-ETF DE"], ["Demo-Aktie US"], []]
+    assert [state["tiles"] for state in result["seen"]] == [2, 1, 1, 0, 6]
+    assert any(note.startswith("2 von 6 Einträgen sichtbar") for note in result["counted"])
+    assert body["candidate_filter"]["note"] in result["counted"]
+    assert result["kept"] == [True, 2]
