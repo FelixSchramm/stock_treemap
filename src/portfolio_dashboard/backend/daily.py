@@ -1,5 +1,5 @@
-"""Refresh and persist the daily Depot, performance, Watchlist, valuation, analysis
-and market state."""
+"""Refresh and persist the daily Depot, performance, risk, Watchlist, valuation,
+analysis and market state."""
 
 import sqlite3
 from collections.abc import Callable
@@ -24,7 +24,11 @@ from portfolio_dashboard.models import (
     SnapshotStatus,
 )
 from portfolio_dashboard.refresh import DashboardBundle
-from portfolio_dashboard.sheets_adapter import JournalReadResult
+from portfolio_dashboard.sheets_adapter import (
+    JournalReadResult,
+    LeverageReadResult,
+    read_leverage,
+)
 from portfolio_dashboard.sheets_session import (
     SheetsCredentialError,
     build_readonly_session,
@@ -38,6 +42,8 @@ from .analysis_results import refresh_analysis_results
 from .analysis_store import company_key
 from .depot_performance import PARTIAL_MESSAGE as PERFORMANCE_PARTIAL_MESSAGE
 from .depot_performance import refresh_depot_performance
+from .depot_risk import PARTIAL_MESSAGE as RISK_PARTIAL_MESSAGE
+from .depot_risk import refresh_depot_risk
 from .live_data import save_daily_closes
 from .lock import backend_lock
 from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
@@ -74,6 +80,12 @@ def _load_bundles(
     if watchlist_coordinator is not None:
         histories.update(watchlist_coordinator.price_histories())
     return depot, watchlist, coordinator.listings, histories, coordinator.journal
+
+
+def _load_leverage(config: AppConfig, now: datetime) -> LeverageReadResult:
+    """Read the optional tab Derivate with a session of its own."""
+    with closing(build_readonly_session(config.source.credentials_file)) as session:
+        return read_leverage(config.source, session, attempted_at=now)
 
 
 def _partial(depot: DashboardBundle, watchlist: WatchlistBundle | None) -> bool:
@@ -188,10 +200,10 @@ def run_daily(
             store.upsert_run(db, run)
         if step is None:
             steps = (
-                "depot-watchlist", "depot-performance", "valuation", "analysis-data",
-                "analysis-results", "markets",
+                "depot-watchlist", "depot-performance", "depot-risk", "valuation",
+                "analysis-data", "analysis-results", "markets",
             )
-        elif step == "depot-performance":
+        elif step in ("depot-performance", "depot-risk"):
             # The journal is not stored, so the step needs the Sheet read of its own run.
             steps = ("depot-watchlist", step)
         else:
@@ -253,6 +265,12 @@ def run_steps(
                         **{name: value for name, value in options.items() if value is not None},
                     ):
                         reasons.append(PERFORMANCE_PARTIAL_MESSAGE)
+                case "depot-risk":
+                    if not refresh_depot_risk(
+                        db, journal, depot, day,
+                        load_leverage=lambda: _load_leverage(settings.app_config, clock()),
+                    ):
+                        reasons.append(RISK_PARTIAL_MESSAGE)
                 case "valuation":
                     failure = "Innerer Wert konnte nicht vorbereitet werden. Depot- und Bewertungsdaten prüfen."
                     if not refresh_valuation(db, settings, day, clock):

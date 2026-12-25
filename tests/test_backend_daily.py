@@ -11,19 +11,30 @@ from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from unittest.mock import Mock
 
+import pandas as pd
 import pytest
+from requests.exceptions import Timeout
 from test_performance_prices import Yahoo
 from test_refresh import _sheet_payload
 from test_watchlist_refresh import FakeYahoo, Response, Session, payload, row
 
 from portfolio_dashboard import local_source, watchlist_refresh
 from portfolio_dashboard.backend import __main__ as backend_cli
-from portfolio_dashboard.backend import daily, depot_performance, lock, store
+from portfolio_dashboard.backend import (
+    daily,
+    depot_performance,
+    depot_risk,
+    lock,
+    store,
+)
 from portfolio_dashboard.backend.__main__ import main
+from portfolio_dashboard.backend.analysis_store import save_dataset
 from portfolio_dashboard.backend.live_data import DailyCloses
 from portfolio_dashboard.backend.performance_prices import (
     COMPARISON_ETFS,
     SPLIT_REASON,
+    PerformancePrices,
+    PriceSeries,
 )
 from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import ConfigurationError, Mode, parse_watchlist_range
@@ -31,7 +42,9 @@ from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.market_data import YFinanceProvider
 from portfolio_dashboard.models import ValueStatus
 from portfolio_dashboard.performance import DepotPerformance, Figure
+from portfolio_dashboard.portfolio_risk import DepotRisk, ReportDate
 from portfolio_dashboard.refresh import DashboardBundle, PortfolioRefreshCoordinator
+from portfolio_dashboard.sheet_tables import LEVERAGE_COLUMNS
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.watchlist_refresh import WatchlistRefreshCoordinator
 
@@ -103,10 +116,12 @@ def sources(settings, monkeypatch):
     monkeypatch.setattr(daily, "build_local_coordinator", build_depot)
 
     def sheet(fail=None):
-        """Install a fresh session with an optional HTTP failure for one scope."""
+        """Install a fresh session with an optional HTTP failure for one scope;
+        the tab Derivate does not exist."""
         transport = Session(
             Response(depot_payload, 503 if fail == "depot" else 200),
             Response(watch_payload, 503 if fail == "watchlist" else 200),
+            Response({}, 400),
         )
         transport.close = Mock()
         monkeypatch.setattr(daily, "build_readonly_session", Mock(return_value=transport))
@@ -308,7 +323,7 @@ def test_a_rejected_journal_row_makes_the_performance_unavailable(settings, sour
     """A row without an ISIN leaves every position valued, but the sums would be partial."""
     sheet, _, _ = sources
     transport = sheet()
-    depot, watchlist = transport.events
+    depot, watchlist, _ = transport.events
     body = depot.json()
     body["valueRanges"][1]["values"].append(
         ["T00003", 46000, "", "Kauf", 1, "", "", "", 5, "", "", ""])
@@ -379,6 +394,203 @@ def test_a_request_run_uses_the_stored_closes_only(settings, sources, series):
     bundle, stored, _ = _results(settings)
     assert stored.payload.performance.value_eur.value == bundle.payload.valuation.total_eur
     assert stored.payload.performance.comparisons[0].value_eur.value
+
+
+STOCK_1, STOCK_2, PRODUCT = "XX0000000011", "XX0000000022", "XX0000000033"
+LEVERAGE_ROW = [PRODUCT, "long", 4, 100, 1, 3, 110, 1]
+
+
+def _tab(*rows, headers=LEVERAGE_COLUMNS):
+    """A response of the tab Derivate."""
+    return Response({"valueRanges": [{"majorDimension": "ROWS", "values": [list(headers), *rows]}]})
+
+
+def _with_product(sheet, tab):
+    """Add a leverage product on the first stock and answer the tab with ``tab``."""
+    transport = sheet()
+    depot, watchlist, _ = transport.events
+    body = depot.json()
+    for table, line in zip(body["valueRanges"], (
+        [PRODUCT, "Synthetic product", "Derivat", "", "", STOCK_1, "Hebel", "", "", "", "", ""],
+        ["T00003", 46000, PRODUCT, "Kauf", 50, "", "", "", 150, "", "", ""],
+        [PRODUCT, "", 4],
+    )):
+        if line not in table["values"]:
+            table["values"].append(line)
+    transport.events = iter((Response(body), watchlist, tab))
+    return transport
+
+
+def _risk(settings):
+    """The stored risk row and the depot bundle, and the newest run."""
+    with closing(store.open_store(settings.db_path)) as db:
+        return (
+            store.get_result(db, "depot", "", "risk", DepotRisk),
+            store.get_result(db, "depot", "", "bundle", DashboardBundle),
+            _runs(db)[-1],
+        )
+
+
+def _weekly_closes(series, *symbols):
+    """Give the symbols a close on every Wednesday of more than a year."""
+    for n, symbol in enumerate(symbols):
+        series.add(symbol, {DAY - timedelta(weeks=w): 100 + (w * (n + 2)) % 7 for w in range(60)})
+
+
+def _full_run(settings, series, monkeypatch, *, now=NOW):
+    """A complete nightly run whose later steps are replaced."""
+    for name in ("refresh_valuation", "refresh_analysis_data", "refresh_markets"):
+        monkeypatch.setattr(daily, name, Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
+    publish = Mock()
+    run = daily.run_daily(settings, clock=lambda: now, publish=publish,
+                          ticker_factory=series.ticker, sleep=lambda _: None)
+    return run, publish
+
+
+def test_the_nightly_risk_agrees_with_the_depot_of_the_same_run(
+    settings, sources, series, monkeypatch
+):
+    """AC3 (#364): journal, tab, depot values, series and names end in one result."""
+    _with_product(sources[0], _tab(LEVERAGE_ROW))
+    _weekly_closes(series, *COMPARISON_ETFS, *DEPOT_SYMBOLS)
+    run, publish = _full_run(settings, series, monkeypatch)
+    assert (run.status, run.error) == ("ok", None)
+    publish.assert_called_once()
+    stored, bundle, _ = _risk(settings)
+    assert stored.as_of == bundle.as_of == DAY
+    risk, total = stored.payload.risk, bundle.payload.valuation.total_eur
+    assert total and risk.value_eur == Figure(total)
+    # 50 units at 3 EUR with leverage 4, the underlying rose by 10 %.
+    assert risk.leverage_eur.value == risk.products[0].exposure_eur.value == 660
+    assert risk.products[0].underlying == STOCK_1
+    assert [c.key for c in risk.categories if c.exposure_eur == 660] == ["Hebel"]
+    assert risk.volatility.percent.value and risk.volatility.benchmark_percent.value
+    assert abs(sum(c.percent.value for c in risk.volatility.contributions) - 100) < 1
+    assert [lot.isin for lot in risk.lots] == [STOCK_1, STOCK_2, PRODUCT]
+    assert stored.payload.names == {
+        STOCK_1: "Synthetic stock 1", STOCK_2: "Synthetic stock 2", PRODUCT: "Synthetic product"}
+    assert stored.payload.leverage_warnings == ()
+
+
+@pytest.mark.parametrize(("tab", "status", "reason"), [
+    (Response({}, 400), "ok", "Das Blatt Derivate fehlt."),
+    (_tab(headers=["isin"]), "partial",
+     "derivate: Spalte 'richtung' fehlt oder ist mehrfach vorhanden."),
+    (Timeout("synthetic private detail"), "partial",
+     "Das Blatt Derivate konnte nicht gelesen werden."),
+], ids=["missing", "header", "timeout"])
+def test_an_unusable_leverage_tab_costs_only_the_leverage_figures(
+    settings, sources, series, tab, status, reason
+):
+    """AC1 (#364): the depot and the other figures stay; the reason is stored."""
+    _with_product(sources[0], tab)
+    assert main(["daily", "depot-risk"]) == 0
+    stored, bundle, run = _risk(settings)
+    assert (run.status, run.error) == (
+        status, None if status == "ok" else depot_risk.PARTIAL_MESSAGE)
+    assert len(bundle.payload.snapshot.positions) == 3
+    risk = stored.payload.risk
+    assert risk.value_eur == Figure(bundle.payload.valuation.total_eur)
+    assert risk.leverage_eur == risk.products[0].exposure_eur == Figure(None, reason)
+    assert [w.message for w in stored.payload.leverage_warnings] == [reason]
+
+
+def test_an_invalid_leverage_row_is_stored_with_its_number(settings, sources, series):
+    """AC2 (#364): the other rows still count and the run is complete."""
+    _with_product(sources[0], _tab([STOCK_2, "synthetic private detail"], LEVERAGE_ROW))
+    assert main(["daily", "depot-risk"]) == 0
+    stored, _, run = _risk(settings)
+    assert run.status == "ok"
+    assert stored.payload.risk.leverage_eur.value == 660
+    assert [w.source_row for w in stored.payload.leverage_warnings] == [2]
+    assert "synthetic private detail" not in repr(stored)
+
+
+def test_a_failing_risk_step_keeps_the_old_result_and_publishes(
+    settings, sources, series, monkeypatch, caplog
+):
+    """AC4 (#364): the run is partial and the depot and later steps go on."""
+    assert main(["daily", "depot-risk"]) == 0
+    before, _, _ = _risk(settings)
+    assert before.as_of == DAY
+    sources[0]()
+    monkeypatch.setattr(
+        depot_risk, "build_risk", Mock(side_effect=RuntimeError("synthetic private detail")))
+    later = NOW + timedelta(days=1)
+    with caplog.at_level(logging.WARNING):
+        run, publish = _full_run(settings, series, monkeypatch, now=later)
+    assert (run.status, run.error) == ("partial", depot_risk.PARTIAL_MESSAGE)
+    publish.assert_called_once()
+    daily.refresh_markets.assert_called_once()
+    assert "synthetic private detail" not in caplog.text
+    after, bundle, _ = _risk(settings)
+    assert after == before and bundle.as_of == later.date()
+
+
+def test_only_future_report_dates_are_stored(settings, sources, series):
+    """AC5 (#364): today is no future date; every stock without one says why."""
+    def save(symbol, *days):
+        """Store an earnings frame like the analysis step."""
+        index = pd.DatetimeIndex(days, tz="America/New_York")
+        with closing(store.open_store(settings.db_path)) as db, db:
+            save_dataset(db, symbol, "earnings", pd.DataFrame({"Reported EPS": 1.0}, index), DAY, NOW)
+
+    save("SYN1.DE", "2027-01-29 16:30", "2026-10-29 07:00", "2026-10-28 16:30", "2026-07-29")
+    _with_product(sources[0], _tab(LEVERAGE_ROW))
+    assert main(["daily", "depot-risk"]) == 0
+    first, second = _risk(settings)[0].payload.report_dates  # none for the product
+    assert first == ReportDate(STOCK_1, date(2026, 10, 29))
+    assert second == ReportDate(STOCK_2, None, depot_risk.NO_REPORT_DATES_REASON)
+
+    save("SAP.DE", "2026-10-28 23:30", "2026-07-29")
+    transport = sources[0]()
+    depot, watchlist, tab = transport.events
+    body = depot.json()
+    body["valueRanges"][0]["values"][1][11] = ""  # the first listing is no longer verified
+    transport.events = iter((Response(body), watchlist, tab))
+    assert main(["daily", "depot-risk"]) == 0
+    assert _risk(settings)[0].payload.report_dates[:2] == (
+        ReportDate(STOCK_1, None, depot_risk.NO_LISTING_REASON),
+        ReportDate(STOCK_2, None, depot_risk.NO_FUTURE_REPORT_REASON))
+
+
+@pytest.mark.parametrize(("line", "reason"), [
+    # Held, but without a row in Instrumente: the depot total leaves it out.
+    (["T00003", 46000, "XX0000000044", "Kauf", 1, "", "", "", 5, "", "", ""],
+     "Mindestens eine offene Position hat keinen Wert."),
+    (["T00003", 46000, "", "Kauf", 1, "", "", "", 5, "", "", ""],
+     "Das Journal enthält abgelehnte Zeilen."),
+], ids=["unknown", "rejected"])
+def test_an_incomplete_journal_gives_no_partial_risk(settings, sources, series, line, reason):
+    """The depot still has a total, but the risk must not be taken from a part."""
+    transport = sources[0]()
+    depot, watchlist, tab = transport.events
+    body = depot.json()
+    body["valueRanges"][1]["values"].append(line)
+    transport.events = iter((Response(body), watchlist, tab))
+    assert main(["daily", "depot-risk"]) == 0
+    stored, bundle, _ = _risk(settings)
+    assert bundle.payload.valuation.total_eur
+    assert stored.payload.risk.value_eur == Figure(None, reason)
+
+
+def test_a_split_while_held_makes_the_risk_unavailable(settings, sources, series, monkeypatch):
+    """The journal quantity is wrong after the split, so every weight would be too."""
+    series.add("SYN1.DE", {date(2025, 12, 9): 100, DAY: 110}, splits={date(2026, 3, 2): 2})
+    _full_run(settings, series, monkeypatch)
+    assert _risk(settings)[0].payload.risk.value_eur == Figure(None, SPLIT_REASON)
+
+
+def test_an_underlying_sold_long_ago_has_no_weekly_returns():
+    """Its series ends with the sale and would cut the window of all others."""
+    closes = {DAY - timedelta(weeks=w): 100 for w in range(2, 60)}
+    prices = PerformancePrices({"A": PriceSeries(closes, {})}, {}, {}, 0, None)
+    assert depot_risk._returns(prices, "A", DAY) == {}
+    current = {"A": PriceSeries(closes | {DAY: 100}, {}), "B": PriceSeries({DAY: 1}, {}, True)}
+    prices = replace(prices, instruments=current)
+    assert depot_risk._returns(prices, "A", DAY)
+    assert depot_risk._returns(prices, "B", DAY) == depot_risk._returns(prices, "C", DAY) == {}
 
 
 def test_one_failing_quote_is_partial_with_missing_reason(settings, sources):

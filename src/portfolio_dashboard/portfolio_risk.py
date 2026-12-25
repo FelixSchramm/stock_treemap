@@ -18,6 +18,7 @@ from enum import Enum
 from statistics import mean, stdev
 
 from portfolio_dashboard.ledger import Lot
+from portfolio_dashboard.models import DataWarning
 from portfolio_dashboard.performance import _PRECISION, _UNVALUED, Figure
 
 _ZERO = Decimal(0)
@@ -178,6 +179,53 @@ class Risk:
     lots: tuple[LotAge, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ReportDate:
+    """Next report date of one open stock; without one ``reason`` says why."""
+
+    isin: str
+    day: date | None
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DepotRisk:
+    """The stored result of a run: the figures plus what a view needs beside
+    them. ``names`` is per ISIN of the positions and their underlyings, as far
+    as Instrumente has a row; ``leverage_warnings`` are the notes on the tab
+    Derivate."""
+
+    risk: Risk
+    names: Mapping[str, str]
+    report_dates: tuple[ReportDate, ...]
+    leverage_warnings: tuple[DataWarning, ...] = ()
+
+
+def weekly_returns(
+    closes: Mapping[date, Decimal], as_of: date, *, splits: Sequence[date] = ()
+) -> dict[date, Decimal]:
+    """Returns of the completed weeks (0.01 is +1 %), keyed by their Saturday.
+
+    A week needs a close of its own and one in the week before, else its return
+    would cover several weeks.
+
+    :param closes: positive closes per day.
+    :param as_of: valuation day; a week is completed from its Saturday on.
+    :param splits: split days of closes as traded, which jump on them.
+    """
+    last: dict[date, date] = {}
+    for day in sorted(closes):
+        week = day + timedelta(days=(5 - day.weekday()) % 7)
+        if week <= as_of:
+            last[week] = day
+    returns = {}
+    for week, day in last.items():
+        before = last.get(week - timedelta(weeks=1))
+        if before is not None and not any(before < split <= day for split in splits):
+            returns[week] = closes[day] / closes[before] - 1
+    return returns
+
+
 def _share(amount: Decimal, value: Decimal) -> Decimal:
     """``amount`` in percent of the portfolio value."""
     # Adding zero turns "-0" into 0.
@@ -204,15 +252,19 @@ def _move(exposure: Figure) -> Figure:
 
 def _net(exposures: Iterable[Figure]) -> Figure:
     """Sum of the exposures; no partial sum if one is unknown."""
-    values = [figure.value for figure in exposures]
-    if None in values:
-        return Figure(None, _NO_LEVERAGE_DATA)
-    return Figure(sum(values, _ZERO))
+    total = _ZERO
+    for figure in exposures:
+        if figure.value is None:
+            return figure
+        total += figure.value
+    return Figure(total)
 
 
-def _product(position: RiskPosition, exposure: Decimal | None) -> LeverageProduct:
-    """One row of the leverage list; without data it says why."""
-    figure = Figure(exposure, None if exposure is not None else _NO_LEVERAGE_DATA)
+def _product(
+    position: RiskPosition, exposure: Decimal | None, missing: str
+) -> LeverageProduct:
+    """One row of the leverage list; without data ``missing`` says why."""
+    figure = Figure(exposure, None if exposure is not None else missing)
     return LeverageProduct(
         position.isin, position.underlying, position.value_eur, figure, _move(figure))
 
@@ -471,6 +523,7 @@ def build_risk(
     returns: Mapping[str, Mapping[date, Decimal]],
     benchmark: Mapping[date, Decimal],
     problem: str | None = None,
+    leverage_problem: str | None = None,
 ) -> Risk:
     """Risk of the open positions on the valuation day.
 
@@ -483,6 +536,8 @@ def build_risk(
         estimated series would understate the swings.
     :param benchmark: weekly EUR returns of the MSCI World, keyed alike.
     :param problem: why the journal cannot be trusted, e.g. rejected rows.
+    :param leverage_problem: why there is no leverage data at all, e.g. a tab
+        that could not be read.
     :return: the figures; all "n. v." for a given ``problem``. A position without
         a value leaves only leverage exposure and holding periods.
     """
@@ -492,7 +547,9 @@ def build_risk(
         p.isin: leverage[p.isin].exposure(p.quantity)
         for p in positions if p.leveraged and p.isin in leverage
     }
-    products = tuple(_product(p, known.get(p.isin)) for p in positions if p.leveraged)
+    products = tuple(
+        _product(p, known.get(p.isin), leverage_problem or _NO_LEVERAGE_DATA)
+        for p in positions if p.leveraged)
     leverage_eur = _net(product.exposure_eur for product in products)
     by_underlying = _leverage_underlyings(products)
     ages = _lot_ages(lots, as_of)

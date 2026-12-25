@@ -58,7 +58,7 @@ from portfolio_dashboard.sheet_tables import (
     PRICE_COLUMNS,
     TRANSACTION_COLUMNS,
 )
-from portfolio_dashboard.sheets_adapter import JournalSheetsReader
+from portfolio_dashboard.sheets_adapter import JournalSheetsReader, read_leverage
 from portfolio_dashboard.treemap import (
     SHEET_UNKNOWN_QUOTE_STATUS,
     Performance,
@@ -779,3 +779,22 @@ def test_coordinator_passes_the_journal_of_the_holdings_and_quotes_no_us_listing
     # A failed read keeps the journal of the holdings still shown.
     assert coordinator.load(refresh=True).using_cached_stand
     assert len(session.calls) == 2 and coordinator.journal is journal
+
+
+def test_the_depot_neither_requests_nor_needs_the_leverage_tab():
+    """AC1 (#364): the depot loads the same whether the tab Derivate exists or not."""
+    payload = _sheet_payload(
+        [["Synthetik Aktie", "", "Aktie", 10, "", "", 100, 1000, 800, "", "", "Tech"]])
+    session = _ReadOnlySheetSession([
+        _ReadOnlySheetResponse(200, payload), _ReadOnlySheetResponse(400, {}),
+        _ReadOnlySheetResponse(200, payload)])
+    config = AppConfig(
+        Mode.LOCAL, SourceConfig(SourceKind.GOOGLE_SHEETS, "synthetic-source"),
+        Provider.YFINANCE, CacheTTLs(), LoginConfig())
+    coordinator = build_local_coordinator(config, session=session)
+    assert coordinator.load(refresh=True).valuation.total_eur == 1000
+    assert not read_leverage(
+        config.source, session, attempted_at=datetime(2026, 10, 23, tzinfo=UTC)).leverage
+    bundle = coordinator.load(refresh=True)
+    assert bundle.valuation.total_eur == 1000 and not bundle.using_cached_stand
+    assert ["Derivate" in call["url"] for call in session.calls] == [False, True, False]

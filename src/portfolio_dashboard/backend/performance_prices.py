@@ -53,17 +53,21 @@ _NAME = "performance_prices"
 _BUDGET = timedelta(hours=1)
 # Longest time an earlier close stands in for a day, e.g. over the holidays.
 _BRIDGE = timedelta(days=7)
+# The volatility needs 52 weekly returns, however young a position is.
+_RISK_HISTORY = timedelta(weeks=53)
 _ZERO, _ONE = Decimal(0), Decimal(1)
 
 
 @dataclass(frozen=True, slots=True)
 class PriceSeries:
     """EUR closes and gross EUR dividends per unit and ex-date; an estimated
-    series is interpolated and has no dividends."""
+    series is interpolated and has no dividends. ``splits`` are the days on
+    which closes as traded jump."""
 
     closes: Mapping[date, Decimal]
     dividends: Mapping[date, Decimal]
     estimated: bool = False
+    splits: tuple[date, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,7 +237,8 @@ def refresh_performance_prices(
     if not periods:
         return True
     sources = _sources(journal.tables)
-    begin = min(first for first, _ in periods.values())
+    year_ago = day - _RISK_HISTORY
+    begin = min(year_ago, *(first for first, _ in periods.values()))
     jobs = [_Job(symbol, _Source(symbol, "GER", "EUR"), begin, None) for symbol in COMPARISON_ETFS]
     unchanged = 0
     for isin, (first, last) in periods.items():
@@ -265,7 +270,7 @@ def refresh_performance_prices(
 
     def read(job: _Job) -> StoredSeries:
         """Request one series up to today, so that later splits are known."""
-        start = job.first - _BRIDGE
+        start = (min(job.first, year_ago) if job.last is None else job.first) - _BRIDGE
         fx = usd_rates() if job.source.currency == "USD" else None
         closes, dividends, ratios = request(
             lambda: _fetch(ticker_factory, job.source, start, end))
@@ -404,7 +409,8 @@ def load_performance_prices(db, journal: JournalReadResult, day: date) -> Perfor
         elif until - max(stored.closes) > _BRIDGE:
             missing[isin] = STALE_REASON
         else:
-            instruments[isin] = PriceSeries(stored.closes, stored.dividends)
+            instruments[isin] = PriceSeries(
+                stored.closes, stored.dividends, splits=stored.splits)
 
     etfs = {}
     for symbol in COMPARISON_ETFS:
