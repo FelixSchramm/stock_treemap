@@ -933,7 +933,7 @@ def test_risk_figures_without_a_value_show_their_german_reason():
 
 
 def test_faulty_journal_gives_the_risk_page_only_reasons():
-    """#365 AC3: nothing reads as "no products" or "no purchases" when the journal is wrong."""
+    """#365 AC3: nothing reads as "no products", "no purchases" or "no stocks" for a wrong journal."""
     reason = "Das Journal enthält abgelehnte Zeilen."
     stored = _built_risk(
         (RiskPosition("XXDEMO000052", Decimal(1), Decimal(50), leveraged=True),), problem=reason)
@@ -943,11 +943,21 @@ def test_faulty_journal_gives_the_risk_page_only_reasons():
     assert {(k["display"], k["reason"]) for k in body["kpis"]} == {("n. v.", reason)}
     for part in (
         *body["concentration"], body["contributions"], body["leverage"]["table"], body["holdings"],
+        body["reports"],
     ):
         assert (part["rows"], part["empty"]) == ([], f"n. v.: {reason}")
     assert {(case["figures"][0]["reason"], case["affected"]) for case in body["stress"]} == {
         (reason, None)}
     assert f"n. v.: {reason}" in body["notes"][1]
+
+
+def test_sold_out_depot_has_no_purchases_or_stocks_instead_of_unknown_ones():
+    """#365 AC3: without positions a sound journal knows that its lists are empty."""
+    body = risk_view(_built_risk(()))
+
+    assert body["kpis"][0]["reason"] == "Das Depot hat keinen Wert."
+    assert [part["empty"] for part in (body["leverage"]["table"], body["holdings"], body["reports"])] == [
+        NO_LEVERAGE_MESSAGE, "Keine offenen Käufe.", "Keine offenen Aktien."]
 
 
 def test_short_exposure_and_damping_contribution_are_marked_in_words():

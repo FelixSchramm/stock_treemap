@@ -12,7 +12,7 @@ from datetime import date
 from decimal import Decimal
 
 from portfolio_dashboard.performance import Figure
-from portfolio_dashboard.portfolio_risk import DepotRisk, StressCase, StressRule
+from portfolio_dashboard.portfolio_risk import DepotRisk, Risk, StressCase, StressRule
 from portfolio_dashboard.treemap import (
     NO_CATEGORY_LABEL,
     NOT_AVAILABLE,
@@ -55,6 +55,14 @@ def _share(figure: Figure) -> dict[str, object]:
 def _missing(reason: str | None, otherwise: str) -> str:
     """Say why a list is empty: its figures are unknown, or there is nothing to list."""
     return f"{NOT_AVAILABLE}: {reason}" if reason else otherwise
+
+
+def _journal_reason(risk: Risk) -> str | None:
+    """Return why the journal supports no list at all, None for a sound one.
+
+    Without products the exposure of a sound journal is a true 0, so only a faulty one has a reason.
+    """
+    return None if risk.products else risk.leverage_eur.reason
 
 
 def _kpis(result: DepotRisk) -> list[dict[str, object]]:
@@ -157,8 +165,7 @@ def _leverage(result: DepotRisk) -> dict[str, object]:
             "Hebelprodukte",
             ("Produkt", "Basiswert", "Wert", "Kursrisiko", "Bei +1 % im Basiswert"),
             rows,
-            # A faulty journal also has no products; only a known exposure means there are none.
-            _missing(risk.leverage_eur.reason, NO_LEVERAGE_MESSAGE),
+            _missing(_journal_reason(risk), NO_LEVERAGE_MESSAGE),
         ),
         "notes": [
             # A note without a row concerns the whole tab, which only matters with products.
@@ -218,7 +225,7 @@ def _holdings(result: DepotRisk) -> dict[str, object]:
             )
             for lot in risk.lots
         ],
-        "empty": _missing(risk.value_eur.reason, "Keine offenen Käufe."),
+        "empty": _missing(_journal_reason(risk), "Keine offenen Käufe."),
     }
 
 
@@ -238,7 +245,7 @@ def _reports(result: DepotRisk) -> dict[str, object]:
             ]
             for report in entries
         ],
-        "Keine offenen Aktien.",
+        _missing(_journal_reason(result.risk), "Keine offenen Aktien."),
     )
 
 
