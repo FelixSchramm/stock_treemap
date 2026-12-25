@@ -137,6 +137,22 @@ def test_tax_of_a_sale_is_read_and_a_bad_cell_keeps_the_row(cell, tax, codes):
     assert tables.rejected_rows == 0 and not tables.incomplete
 
 
+@pytest.mark.parametrize(("cell", "price", "codes"), [
+    ("", None, []),
+    ("12,50 €", Decimal("12.5"), []),
+    (0, Decimal(0), []),
+    ("-5", None, ["invalid_trade_price"]),
+    ("synthetisch", None, ["invalid_trade_price"]),
+])
+def test_trade_price_is_read_and_a_bad_cell_keeps_the_row(cell, price, codes):
+    row = buy("T1", STOCK, 2, 20)
+    row[5] = cell
+    tables = parse_tables(instruments(stock()), journal(row), prices())
+    assert [t.price_eur for t in tables.transactions] == [price]
+    assert [w.code for w in tables.warnings] == codes
+    assert tables.rejected_rows == 0 and not tables.incomplete
+
+
 def test_bad_transaction_row_makes_that_isin_unavailable_and_snapshot_partial():
     result = portfolio(
         [stock(), [ETF, "Andere", "Aktie", "share", "", "", "", "", "", "", "", ""]],
@@ -212,6 +228,10 @@ def test_reader_issues_one_bounded_batch_get_and_builds_the_depot():
     assert kwargs["params"]["valueRenderOption"] == "UNFORMATTED_VALUE"
     assert result.snapshot.positions[0].quantity == 2 and len(result.listings) == 1
     assert session.response.closed
+    # Journal and ledger come from the same request as the holdings.
+    assert [t.txn_id for t in result.tables.transactions] == ["T1"]
+    assert result.ledger.holdings[STOCK].quantity == 2
+    assert STOCK not in repr(result)
 
 
 @pytest.mark.parametrize(
@@ -227,5 +247,6 @@ def test_reader_issues_one_bounded_batch_get_and_builds_the_depot():
 def test_reader_failures_are_neutral(response, code):
     result = JournalSheetsReader(SOURCE, Session(response), VENUES).read(attempted_at=NOW)
     assert result.snapshot.status is SnapshotStatus.FAILED and result.listings == ()
+    assert result.tables is None and result.ledger is None
     assert result.snapshot.warnings[0].code == code
     assert "synthetic-private-detail" not in repr(result) + result.snapshot.warnings[0].message

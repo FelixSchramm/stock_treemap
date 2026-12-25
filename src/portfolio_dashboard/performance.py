@@ -244,6 +244,17 @@ def _units(txn: Transaction) -> Decimal:
     return txn.quantity if txn.kind in INFLOWS else -txn.quantity
 
 
+def _settled(transactions: Sequence[Transaction]) -> list[Transaction]:
+    """The journal with linked transfers-out moved to the day of their transfer-in.
+
+    Units in transit still belong to the portfolio, else the days between would
+    look like a total loss.
+    """
+    arrivals = {txn.reference: txn.day for txn in transactions
+                if txn.kind is TransactionKind.TRANSFER_IN}
+    return [replace(txn, day=arrivals.get(txn.txn_id, txn.day)) for txn in transactions]
+
+
 def _dividends(
     transactions: Sequence[Transaction],
     per_unit: Mapping[str, Mapping[date, Decimal]],
@@ -646,11 +657,7 @@ def build_performance(
         isin: {day: close for day, close in closes.get(isin, {}).items() if close >= 0}
         for isin in ledger.holdings
     }
-    # Units in transit still belong to the portfolio: a linked transfer-out leaves
-    # with its transfer-in, else the days between would look like a total loss.
-    arrivals = {txn.reference: txn.day for txn in transactions
-                if txn.kind is TransactionKind.TRANSFER_IN}
-    moves = [replace(txn, day=arrivals.get(txn.txn_id, txn.day)) for txn in transactions]
+    moves = _settled(transactions)
     paid = _dividends(moves, dividends or {}, as_of)
     first = min(txn.day for txn in transactions)
     known = {txn.day for txn in transactions}.union(

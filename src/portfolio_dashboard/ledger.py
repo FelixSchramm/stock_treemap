@@ -33,7 +33,8 @@ class Transaction:
     """One journal row. ``amount_eur`` is the cost of an inflow including fees or
     the proceeds of a sale before taxes; a transfer-in with ``reference`` takes
     over the FIFO cost of the referenced transfer-out instead. ``tax_eur`` is
-    the booked tax of a sale (negative for a refund); None means not recorded."""
+    the booked tax of a sale (negative for a refund); None means not recorded.
+    ``price_eur`` is the price per unit on the statement, without fees."""
 
     txn_id: str
     day: date
@@ -45,6 +46,7 @@ class Transaction:
     reference: str | None = None
     broker_ref: str | None = None
     tax_eur: Decimal | None = None
+    price_eur: Decimal | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, TransactionKind):
@@ -57,6 +59,10 @@ class Transaction:
             raise ValueError("amount_eur must be a non-negative Decimal or None")
         if self.tax_eur is not None and not isinstance(self.tax_eur, Decimal):
             raise ValueError("tax_eur must be a Decimal or None")
+        if self.price_eur is not None and (
+            not isinstance(self.price_eur, Decimal) or self.price_eur < 0
+        ):
+            raise ValueError("price_eur must be a non-negative Decimal or None")
 
 
 @dataclass(frozen=True, slots=True)

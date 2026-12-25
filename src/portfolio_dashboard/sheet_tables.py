@@ -247,12 +247,20 @@ def parse_tables(
             warnings.append(_warning(
                 "invalid_tax", "steuern_eur ist keine Zahl; Steuer gilt als nicht erfasst.",
                 "transaktionen", row))
+        price, price_status = _number(cells["kurs_eur"], _LOCALE, euro=True)
+        if price_status is ValueStatus.INVALID or (price is not None and price < 0):
+            price = None
+            warnings.append(_warning(
+                "invalid_trade_price",
+                "kurs_eur ist kein gültiger Kurs; Handelskurs aus betrag_eur und stueck.",
+                "transaktionen", row))
         journal.append(Transaction(
             txn_id, day, isin, kind, quantity, row,
             amount_eur=amount,
             reference=_text(cells["bezug_txn_id"]),
             broker_ref=_text(cells["broker_ref"]),
             tax_eur=tax,
+            price_eur=price,
         ))
 
     manual: list[ManualPrice] = []

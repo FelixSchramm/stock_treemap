@@ -21,12 +21,14 @@ from requests.exceptions import Timeout
 
 from portfolio_dashboard.config import SourceConfig, SourceKind
 from portfolio_dashboard.instruments import VerifiedListing
+from portfolio_dashboard.ledger import Ledger
 from portfolio_dashboard.models import DataWarning, PortfolioSnapshot, SnapshotStatus
 from portfolio_dashboard.sheet_parser import (
     SheetParseResult,
 )
 from portfolio_dashboard.sheet_tables import (
     TABLE_RANGES,
+    Tables,
     TableSchemaError,
     build_portfolio,
     parse_tables,
@@ -158,10 +160,14 @@ def _failed_snapshot(attempted_at: datetime, code: str, message: str) -> Portfol
 
 @dataclass(frozen=True, slots=True, repr=False)
 class JournalReadResult:
-    """Snapshot plus the owner-verified listings read in the same request."""
+    """Snapshot plus the verified depot listings, the parsed tables (instruments,
+    transactions, manual prices) and the ledger of the same request; a failed
+    read has no tables and no ledger."""
 
     snapshot: PortfolioSnapshot
     listings: tuple[VerifiedListing, ...] = ()
+    tables: Tables | None = None
+    ledger: Ledger | None = None
 
     def __repr__(self) -> str:
         return f"JournalReadResult(status={self.snapshot.status.value!r})"
@@ -270,7 +276,7 @@ class JournalSheetsReader:
                 _failed_snapshot(attempted_at, "sheet_schema_error", str(exc))
             )
         result = build_portfolio(parsed, imported_at=attempted_at, venues=self.venues)
-        return JournalReadResult(result.snapshot, result.listings)
+        return JournalReadResult(result.snapshot, result.listings, parsed, result.ledger)
 
     @staticmethod
     def _invalid(attempted_at: datetime) -> JournalReadResult:

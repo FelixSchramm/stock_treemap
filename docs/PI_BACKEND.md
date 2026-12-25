@@ -88,6 +88,30 @@ Stand aus SQLite für nachfolgende Berechnungen. Der Analyselauf entfernt
 Abrufversuche, die bei Laufbeginn älter als 90 Tage sind, direkt nach dem
 Analyseabruf.
 
+## Kursreihen für die Rendite
+
+`backend/performance_prices.py` liefert dem Rechenkern `performance.py` tägliche
+EUR-Schlusskurse und Bruttodividenden aller je gehandelten Wertpapiere und der
+fünf Vergleichs-ETFs ([ADR 0017](adr/0017-rendite-und-risiko.md)). Der Aufruf im
+Tageslauf folgt mit #361.
+
+- `refresh_performance_prices` ruft ab und speichert je ISIN oder ETF-Symbol unter
+  `name="performance_prices"` in `datasets`. Offene Positionen und ETFs werden in
+  jedem Lauf vollständig geladen, verkaufte Werte einmal für ihre Haltedauer und
+  erneut nur, wenn sich der Zeitraum im Journal oder das Listing ändert. Es gelten
+  Pause, Wiederholung und Abbruch des Analyseabrufs, aber höchstens eine Stunde.
+  Ein Fehler oder eine zu früh endende Reihe behält die gespeicherte Reihe und
+  ergibt `False` (Teilergebnis).
+- `load_performance_prices` liest die Reihen ohne Abruf, schätzt Werte ohne
+  Listing und nennt für jede fehlende Reihe einen Grund. Endet eine Reihe mehr als
+  sieben Tage vor dem Stichtag oder dem Verkauf, fehlt sie ebenfalls.
+- US-Listings gelten nur hier; das Depot nimmt weiter nur EUR-Listings an.
+- Das Protokoll nennt nur Anzahlen.
+
+Liefert der Anbieter für ein geprüftes Listing dauerhaft nichts, etwa nach einem
+Delisting, bleibt der Lauf ein Teilergebnis. Ohne Datum in `geprueft` wird der Wert
+stattdessen geschätzt.
+
 ## Analyseergebnisse
 
 `analysis-results` folgt im Tageslauf auf `analysis-data` und liest
