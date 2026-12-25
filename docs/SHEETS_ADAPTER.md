@@ -21,7 +21,9 @@ mehr Zeilen oder Spalten als angefordert gelten als ungültige Antwort.
 `read(attempted_at=...)` benötigt einen expliziten Zeitzonen-Zeitstempel für den
 Abruf/Import. Er ersetzt niemals den tatsächlichen Kurszeitpunkt. Das Ergebnis
 `JournalReadResult` enthält den Snapshot und die im selben Abruf gelesenen
-geprüften Listings; ein Fehler liefert einen `FAILED`-Snapshot ohne Listings.
+geprüften Listings, Tabellen (`tables`) und das Journal (`ledger`); ein Fehler
+liefert einen `FAILED`-Snapshot ohne diese Angaben. Der Koordinator bietet das
+Ergebnis zum aktuellen Bestand als `journal` an, ohne zweiten Abruf.
 
 Die injizierte Session stellt für den Adapter ausschließlich `get` bereit und
 folgt dem Vertrag einer `requests.Session`. Der **autorisierte Host** muss sie

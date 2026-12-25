@@ -242,16 +242,24 @@ def build_production_coordinator(
 
 def _coordinator(config: AppConfig, session) -> PortfolioRefreshCoordinator:
     """Holdings, cost basis and verified listings from one journal read."""
-    from portfolio_dashboard.sheets_adapter import JournalSheetsReader
+    from portfolio_dashboard.sheets_adapter import (
+        JournalReadResult,
+        JournalSheetsReader,
+    )
 
     reader = JournalSheetsReader(config.source, session, DEPOT_VENUES)
-    state: dict[str, tuple[VerifiedListing, ...]] = {"listings": ()}
+    journal: JournalReadResult | None = None
+
+    def current_listings() -> tuple[VerifiedListing, ...]:
+        """Verified listings of the latest good read."""
+        return journal.listings if journal is not None else ()
 
     def read_holdings(attempted_at):
+        nonlocal journal
         result = reader.read(attempted_at=attempted_at)
         if result.snapshot.status is not SnapshotStatus.FAILED:
-            # Listings always belong to the holdings they were read with.
-            state["listings"] = result.listings
+            # Listings and journal always belong to the holdings they were read with.
+            journal = result
         return result.snapshot
 
     def read_selection(attempted_at):
@@ -267,12 +275,13 @@ def _coordinator(config: AppConfig, session) -> PortfolioRefreshCoordinator:
         return result.snapshot, mappings
 
     def resolve_provider_listing(instrument):
-        return resolve_listing(instrument, state["listings"])
+        return resolve_listing(instrument, current_listings())
 
     return PortfolioRefreshCoordinator(
         read_holdings,
         QuoteCache(YFinanceProvider((), listing_resolver=resolve_provider_listing), config.ttls),
-        listings=lambda: state["listings"],
+        listings=current_listings,
+        journal=lambda: journal,
         selection_reader=read_selection,
         calendars=venue_calendars(date.today()),
     )

@@ -7,8 +7,17 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from portfolio_dashboard.config import CacheTTLs, SourceConfig, SourceKind
+from portfolio_dashboard.config import (
+    AppConfig,
+    CacheTTLs,
+    LoginConfig,
+    Mode,
+    Provider,
+    SourceConfig,
+    SourceKind,
+)
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
+from portfolio_dashboard.local_source import build_local_coordinator
 from portfolio_dashboard.market_data import (
     AdjustmentBasis,
     FxObservation,
@@ -742,3 +751,31 @@ def test_refresh_button_in_demo_dashboard_runs_cleanly_offline():
     assert any("Demo-Modus" in c.value for c in app.caption)
     _ = render_dashboard
     _ = _sample_calendar
+
+
+def test_coordinator_passes_the_journal_of_the_holdings_and_quotes_no_us_listing():
+    """The journal costs no second request; a US listing stays at its Sheet price."""
+    payload = _sheet_payload(
+        [["Synthetik Aktie", "", "Aktie", 10, "", "", 100, 1000, 800, "", "", "Tech"]])
+    row = payload["valueRanges"][0]["values"][1]
+    row[3], row[8:] = "share", ["SYN", "NMS", "USD", 46000]
+    session = _ReadOnlySheetSession(
+        [_ReadOnlySheetResponse(200, payload), _ReadOnlySheetResponse(503, {})])
+    config = AppConfig(
+        Mode.LOCAL, SourceConfig(SourceKind.GOOGLE_SHEETS, "synthetic-source"),
+        Provider.YFINANCE, CacheTTLs(), LoginConfig())
+    coordinator = build_local_coordinator(config, session=session)
+    assert coordinator.journal is None and coordinator.listings == ()
+
+    bundle = coordinator.load(refresh=True)
+    journal = coordinator.journal
+    assert len(session.calls) == 1
+    assert [t.quantity for t in journal.tables.transactions] == [10]
+    assert [h.quantity for h in journal.ledger.holdings.values()] == [10]
+    assert journal.tables.instruments[0].yahoo_venue == "NMS"
+    assert coordinator.listings == () and coordinator.price_histories() == {}
+    assert bundle.valuation.total_eur == 1000
+
+    # A failed read keeps the journal of the holdings still shown.
+    assert coordinator.load(refresh=True).using_cached_stand
+    assert len(session.calls) == 2 and coordinator.journal is journal

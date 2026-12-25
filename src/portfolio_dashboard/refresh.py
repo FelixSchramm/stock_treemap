@@ -329,6 +329,7 @@ class PortfolioRefreshCoordinator:
         fx_pairs: Mapping[str, VerifiedFxPair] | None = None,
         calendars: Mapping[str, SessionCalendar] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        journal: Callable[[], JournalReadResult | None] = lambda: None,
     ) -> None:
         """Initialize the refresh coordinator.
 
@@ -341,7 +342,9 @@ class PortfolioRefreshCoordinator:
         :param fx_pairs: Optional mapping of foreign currency code to ``VerifiedFxPair``.
         :param calendars: Optional mapping of trading venue to ``SessionCalendar``.
         :param clock: Injectable timezone-aware clock callable.
+        :param journal: Callable returning the journal read together with the latest holdings.
         """
+        self._journal_source = journal
         self._selection_reader = selection_reader
         self._read_holdings = read_holdings
         self._cache = cache
@@ -356,6 +359,11 @@ class PortfolioRefreshCoordinator:
     def listings(self) -> tuple[VerifiedListing, ...]:
         """The verified listing registry belonging to the latest holdings read."""
         return self._listings_source()
+
+    @property
+    def journal(self) -> JournalReadResult | None:
+        """The journal behind the latest holdings, or None before the first good read."""
+        return self._journal_source()
 
     def price_histories(self) -> dict[Instrument, PriceHistory]:
         """Expose the checked data already loaded for the current depot."""
