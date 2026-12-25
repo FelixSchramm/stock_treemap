@@ -1038,3 +1038,164 @@ def test_adhoc_ticker_that_arrives_after_a_tab_change_never_contradicts_the_pick
     )
 
     assert result == {"chosen": ["adhoc:ORCL"], "shown": True, "hidden": True}
+
+
+# Draws every chart at once, as the browser does after layout, and reads the built page.
+_RENDITE_HARNESS = """
+globalThis.ResizeObserver = class {
+  constructor(callback) { this.callback = callback; }
+  observe(node) { node.clientWidth = 360; this.callback(); }
+};
+const all = (node, found) => [...(found(node) ? [node] : []), ...(node.children ?? []).flatMap((c) => all(c, found))];
+const tags = (root, tag) => all(root, (node) => node.tag === tag);
+const classed = (root, name) => all(root, (node) => (node.attributes?.class ?? "").split(" ").includes(name));
+const text = (node) => node.data ?? node.children.map(text).join("");
+const show = async (answer) => {
+  globalThis.fetch = async () => new Response(JSON.stringify(answer));
+  const view = performanceView();
+  await new Promise(setImmediate);
+  return view;
+};
+"""
+
+
+def _demo_answer(path: str) -> dict:
+    """Return the server's answer of the demo snapshot."""
+    return TestClient(create_app(SnapshotSource.from_demo())).get(path).json()
+
+
+def _rendite(body: str) -> object:
+    """Run ``body`` with ``performanceView``, the demo answer ``answer`` and the harness."""
+    answer = json.dumps(_demo_answer("/api/depot/performance"))
+    return _run(
+        "depot-performance.js", "performanceView, visiblePanel",
+        f"const answer = {answer};\n{_RENDITE_HARNESS}{body}",
+    )
+
+
+def test_rendite_draws_all_parts_in_order_from_the_demo_answer():
+    """#362 AC1, AC6: the nine parts; every chart has its legend and a readout naming its series."""
+    result = _rendite(
+        """
+        const view = await show(answer);
+        const [select] = tags(view, "select");
+        const [kpis] = classed(view, "performance");
+        console.log(JSON.stringify({
+          headings: tags(view, "h2").map(text),
+          kpis: classed(kpis, "kpi-label").map(text),
+          etf: [tags(select, "option").map(text), tags(select, "option").findIndex((o) => "selected" in o.attributes)],
+          legends: classed(view, "theme-legend").map((list) => tags(list, "li").map(text)),
+          dashes: classed(view, "theme-legend").map((list) => tags(list, "line")
+            .map((line) => line.attributes["stroke-dasharray"] ?? "solid")),
+          readouts: classed(view, "chart-readout").map(text),
+          diamonds: classed(view, "marker").length,
+          tables: classed(view, "figures").map((table) => table.attributes["aria-label"]),
+          notes: tags(classed(view, "facts").at(-1), "li").length,
+        }));
+        """
+    )
+
+    assert result["headings"] == [
+        "Vergleich mit fünf ETFs", "Wert der Anlagen in Euro",
+        "Gewinn oder Verlust nach Abzug der Nettokäufe", "100 Euro seit dem ersten Kauf",
+        "Rechenvarianten", "Jahr für Jahr", "Verkäufe", "Hinweise",
+    ]
+    assert result["kpis"][:2] == ["Gesamtergebnis seit dem ersten Kauf", "Vorsprung zum MSCI World"]
+    assert result["kpis"][3:5] == ["Zeitgewichtet, Depot", "Zeitgewichtet, MSCI World"]
+    assert result["etf"] == [["Nasdaq 100", "FTSE All-World", "S&P 500", "DAX"], 0]
+    euro = ["Depot", "MSCI World", "Nasdaq 100", "Nettokäufe", "◆ größte Handelstage"]
+    assert result["legends"] == [euro, euro, ["Depot", "MSCI World", "Nasdaq 100"]]
+    # Line styles tell the series apart without colour.
+    assert result["dashes"][0] == ["solid", "6 4 2 4", "2 4", "6 4"]
+    value, gain, index = result["readouts"]
+    for name in ("Depot 2.000,00 EUR", "MSCI World", "Nasdaq 100", "Nettokäufe 1.490,00 EUR"):
+        assert value.startswith("23.10.2026 · ") and name in value
+    assert "Depot +510,00 EUR" in gain
+    assert "Depot" in index and "Nettokäufe" not in index
+    assert result["diamonds"] == 6
+    assert result["tables"] == [
+        "Vergleich mit ETFs", "Rechenvarianten", "Jahr für Jahr", "Jahresrenditen der ETFs",
+        "Fünf beste Werte", "Fünf schwächste Werte",
+    ]
+    assert result["notes"] >= 5
+
+
+def test_rendite_choices_change_the_shown_series_and_crop_only_the_euro_charts():
+    """#362: another ETF keeps its own colour; "1 Jahr" crops two charts and no table or index."""
+    result = _rendite(
+        """
+        const view = await show(answer);
+        const strokes = () => classed(view, "theme-legend")
+          .map((list) => tags(list, "line").map((line) => line.attributes.style));
+        const points = () => classed(view, "line-chart")
+          .map((chart) => classed(chart, "series")[0].attributes.points.split(" ").length);
+        const tables = () => JSON.stringify(classed(view, "figures"));
+        const before = { points: points(), tables: tables() };
+        const [select] = tags(view, "select");
+        select.listeners.change({ target: { value: "DAX" } });
+        const legends = classed(view, "theme-legend").map((list) => tags(list, "li").map(text));
+        const [range] = classed(view, "segments");
+        const [, , year] = tags(range, "button");
+        year.listeners.click();
+        console.log(JSON.stringify({
+          legends, strokes: strokes()[0], before: before.points, after: points(),
+          pressed: tags(range, "button").map((button) => button.attributes["aria-pressed"]),
+          sameTables: tables() === before.tables,
+          empty: visiblePanel(answer.charts.euro[0].panel, "DAX", "2030-01-01"),
+        }));
+        """
+    )
+
+    assert result["legends"][0][:3] == ["Depot", "MSCI World", "DAX"]
+    assert result["strokes"] == [
+        "stroke: var(--categorical-1)", "stroke: var(--categorical-2)",
+        "stroke: var(--categorical-6)", "stroke: var(--neutral-ink-secondary)",
+    ]
+    assert result["pressed"] == ["false", "false", "true"]
+    value, gain, index = result["before"]
+    assert result["after"][:2] == [53, 53]
+    assert value == gain == index == result["after"][2]
+    assert result["sameTables"]
+    assert all(series["x"] == series["text"] == [] for series in result["empty"]["series"])
+    assert result["empty"]["overlays"] == []
+
+
+def test_rendite_without_a_result_shows_only_the_message():
+    """#362 AC4: no result and no server both end in one note, without a JavaScript error."""
+    result = _rendite(
+        """
+        const missing = await show({ available: false, message: "Noch nicht berechnet" });
+        globalThis.fetch = async () => { throw new TypeError("offline"); };
+        const offline = performanceView();
+        await new Promise(setImmediate);
+        console.log(JSON.stringify([text(missing), tags(missing, "table").length, text(offline)]));
+        """
+    )
+
+    assert result[:2] == ["Noch nicht berechnet", 0]
+    assert result[2] and "wird geladen" not in result[2]
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_bestand_links_to_rendite_only_with_a_stored_result(stored):
+    """#362 AC4: the line below the key figures is left out without a result."""
+    answer = _demo_answer("/api/depot?period=heute")
+    if not stored:
+        answer["total_result"] = None
+
+    result = _run(
+        "depot.js", "depotView",
+        f"""
+        const answer = {json.dumps(answer)};
+        {_RENDITE_HARNESS.replace("performanceView()", "depotView()")}
+        const view = await show(answer);
+        console.log(JSON.stringify(classed(view, "total-result").map((line) => [
+          text(line), tags(line, "a").map((link) => link.attributes.href),
+        ])));
+        """,
+    )
+
+    assert result == ([[
+        "Gesamtergebnis seit dem ersten Kauf: +510,00 EUR (Stand 23.10.2026) · Rendite ansehen",
+        ["#/depot/rendite"],
+    ]] if stored else [])

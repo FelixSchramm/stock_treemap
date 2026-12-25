@@ -30,6 +30,24 @@ PORTFOLIO_SNAPSHOT_DIR='<Snapshot-Verzeichnis>' uv run --locked python -m portfo
 | `DEPOT_WEB_HOST` | Auf dem Pi ja | Adresse, auf der die App lauscht, Vorgabe `127.0.0.1`. Auf dem Pi seine Tailnet-Adresse. |
 | `DEPOT_WEB_PORT` | Nein | Port, Vorgabe 8505. |
 
+## Depot › Rendite
+
+**Depot** hat die Unterbereiche **Bestand** (`#/depot`) und **Rendite** (`#/depot/rendite`); ein
+unbekannter zweiter Teil öffnet Bestand. Unter den Kennzahlen von Bestand steht „Gesamtergebnis seit
+dem ersten Kauf“ mit Link auf Rendite.
+
+Rendite zeigt nur das im [Tageslauf gespeicherte Ergebnis](PI_BACKEND.md#rendite-im-tageslauf)
+(`GET /api/depot/performance`, Rechenregeln in [ADR 0017](adr/0017-rendite-und-risiko.md)): Kennzahlen,
+Vergleich mit fünf ETFs, die Diagramme „Wert der Anlagen in Euro“, „Gewinn oder Verlust nach Abzug der
+Nettokäufe“ und „100 Euro seit dem ersten Kauf“, Rechenvarianten, Jahreswerte, Verkäufe und Hinweise.
+
+- Die Diagramme zeigen Depot, MSCI World und einen wählbaren ETF (Vorgabe Nasdaq 100); jede Reihe
+  behält Farbe und Linienart.
+- **Gesamt**, **3 Jahre** und **1 Jahr** kürzen nur die Zeitachse der beiden Euro-Diagramme.
+- Live-Kurse ändern die Rendite nicht; untertags kann sie vom Depotwert im Bestand abweichen.
+- Ohne gespeichertes Ergebnis steht „noch nicht berechnet, nächster Tageslauf“ da, und Bestand lässt
+  seine Zeile weg. Ein Wert ohne Zahl heißt „n. v.“ mit Grund.
+
 ## Marktstimmung
 
 Am Ende von **Märkte** stehen vier marktweite Kennzahlen. Sie sind reine Information, keine
@@ -190,7 +208,7 @@ uv run --locked python scripts/web_screenshots.py <Zielverzeichnis>
 Das Skript startet die App mit `--demo` auf einem freien Port von `127.0.0.1` und nimmt mit
 `chromium --headless --screenshot` die Startseite, alle Tabs und Unterbereiche sowie alle
 Indexdetails bei 390 und 1280 px in Dunkel und Hell auf. Die Dateinamen folgen dem Muster
-`<Route>-<Breite>-<Thema>.png` (124 Bilder). `--route depot` (mehrfach möglich) beschränkt auf
+`<Route>-<Breite>-<Thema>.png` (128 Bilder). `--route depot` (mehrfach möglich) beschränkt auf
 einzelne Routen, etwa `--route 'maerkte/S&P 500'`. `--height` ändert die Bildhöhe (Vorgabe 3000 px, längere
 Ansichten sind unten abgeschnitten). Es braucht ein `chromium` im `PATH`, sonst endet es mit
 `chromium not found on PATH`. Detail-Blätter und der DCF-Editor öffnen erst nach einem Tipp und

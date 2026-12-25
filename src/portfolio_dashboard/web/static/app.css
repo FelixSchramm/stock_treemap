@@ -123,6 +123,18 @@ h2 { font-size: 20px; }
 .filters .switch { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
 .switch input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--brand-forest); }
 
+/* Depot: links to the sub-areas (js/depot.js) and the result line below the key figures of Bestand. */
+.depot-area > div > .segments { margin-top: 0; }
+.total-result > .cell { font-weight: 700; }
+.total-result > span.cell { white-space: nowrap; }
+.total-result a { display: inline-flex; align-items: center; min-height: 44px; }
+/* Rendite (js/depot-performance.js): the total leads, then pairs; on a phone all stay in the first screen. */
+.kpis.performance .kpi:first-child { grid-column: 1 / -1; border-top: 0; padding-top: 0; }
+.kpis.performance .kpi:first-child > .cell { font-size: clamp(28px, 9.5vw, 40px); line-height: 1.15; }
+.table-scroll.figures tbody tr { cursor: auto; }
+.table-scroll.figures tr > :first-child { min-width: 8em; }
+.theme-legend svg { margin-right: var(--space-xs); vertical-align: middle; }
+
 /* Analysis controls and sub-area links shared by the three analysis tabs. */
 .analysis { margin-top: var(--space-m); }
 .analysis-wide { grid-column: 1 / -1; }
@@ -399,6 +411,7 @@ body:has(#sheet[open]) { overflow: hidden; }
   .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-l); }
   .kpis.lead { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); column-gap: var(--space-l); }
   .kpis.lead .kpi:first-child { grid-column: auto; }
+  .kpis.performance .kpi:first-child { grid-column: span 2; }
   .segments { max-width: 480px; }
   .filters { grid-template-columns: repeat(2, minmax(0, 240px)) minmax(0, 1fr); }
   .analysis .filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
