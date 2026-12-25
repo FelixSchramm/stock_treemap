@@ -1034,8 +1034,8 @@ def test_adhoc_stays_out_of_the_poller_r2_and_the_database(queue, settings, sour
     database = settings.db_path.read_bytes()
     app, store = _adhoc_app((inputs, publisher.mirror))
     client, request_id, mine = _session(app, "MSFT")
-    store.finish(request_id, {"note": "synthetic"})
-    client.get(f"{ADHOC}/{request_id}/result", headers=mine)
+    store.finish(request_id, _demo_facts("MSFT"))
+    assert client.get(f"{ADHOC}/{request_id}/result", headers=mine).status_code == 200
     assert settings.db_path.read_bytes() == database
     assert bucket.objects == {} and not publisher.mirror.exists()
     before = {path: path.read_bytes() for path in (inputs / "adhoc").rglob("*.json")}
