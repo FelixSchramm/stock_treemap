@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 365
-current_pr: null
+current_pr: 386
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -23,11 +23,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#365** (web app: Depot sub-area Risiko): PR #386 from `issue-365-depot-risk-view` is open (4486 passed, 1 skipped; ruff clean).
 
 ## Next step
 
-- Implement #365 (web app: Depot sub-area Risiko) as `WORKER`. The data comes from `SnapshotCoordinator.depot_risk()`; see the learnings of #363 and #364 in the epic spec.
+- Review PR #386 for #365 as `REVIEWER`; its description maps each acceptance criterion to a test and has the reviewer brief.
 
 ## Open questions / decisions taken
 

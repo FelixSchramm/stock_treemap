@@ -237,3 +237,4 @@
 - #364 – `Derivate` wird mit eigenem Abruf erst im Schritt `depot-risk` gelesen; ein fehlendes Blatt und ungültige Zeilen lassen den Lauf `ok`, falsche Überschriften oder ein gescheiterter Abruf ergeben `partial` (PR #385).
 - #364 – Offene Positionen und ETFs werden mindestens über das letzte Jahr geladen, damit junge Positionen die Schwankung nicht monatelang verhindern; das Demo-Risiko enthält ein erfundenes Hebelprodukt, das im Demo-Depot fehlt (PR #385).
 - #364 – PR #385 wurde als `cc6257b` in `agents/depot-performance` gemergt (Review ohne Fixes) und #364 geschlossen; für `dbebbea` bestanden 4.475 Tests (1 übersprungen) und Ruff. CI läuft für diesen Zielbranch nicht.
+- #365 – Die Käufe mit Haltedauer stehen als umbrechende Liste statt als Tabelle, weil ein langer Name die Marke „über 24 Monate“ auf dem Handy aus dem Bild schob; ein Balken füllt die Breite bei 100 % des Depotwerts oder, falls höher, beim größten Anteil.
