@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 367
-current_pr: null
+current_pr: 389
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -25,11 +25,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#367** (end-to-end checks, handbook 3.3 and 3.4, documentation): PR #389, branch `issue-367-depot-docs-e2e` (4535 passed, 1 skipped; ruff clean).
 
 ## Next step
 
-- Implement #367 (end-to-end checks, handbook sections 3.3 and 3.4, documentation) as `WORKER`; it is the last issue of the epic.
+- Review and merge PR #389 as `REVIEWER`; #367 is the last issue of the epic. The owner's check of the real figures (checklist in `docs/DEPOT_PERFORMANCE.md`) stays with the owner.
 
 ## Open questions / decisions taken
 
