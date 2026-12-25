@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 359
-current_pr: null
+current_pr: 379
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- **#359** (time-weighted return, taxes, dividends, yearly figures, sales summary): PR #379 open on `issue-359-performance-time-weighted`; full suite 4326 passed, 1 skipped, ruff clean.
 
 ## Next step
 
-- Implement **#359** as `WORKER`: extend `src/portfolio_dashboard/performance.py` with time-weighted return, taxes, estimated dividends, yearly figures and the sales summary.
+- Review PR #379 as `REVIEWER` against #359; the judgement calls to check are listed in its reviewer brief.
 
 ## Open questions / decisions taken
 
