@@ -203,7 +203,8 @@ def test_missing_rates_fail_the_us_listing_instead_of_using_a_far_one(db, rates)
     other = stock(ETF, "SYN2", "NYQ", "USD")
     sheet = read([stock(symbol="SYN", venue="NMS", currency="USD"), other],
                  [*HELD, book("T3", d(2), isin=ETF)])
-    yahoo = Yahoo().add("SYN", {d(2): 110}, "NMS", "USD").add("SYN2", {d(2): 1}, "NYQ", "USD")
+    yahoo = Yahoo().add("SYN", {d(2): 110, TODAY: 110}, "NMS", "USD")
+    yahoo.add("SYN2", {d(2): 1, TODAY: 1}, "NYQ", "USD")
     yahoo.add("EURUSD=X", rates or {}, "CCY", "USD")
     if rates is None:
         yahoo.failures["EURUSD=X"] = ConnectionError("synthetic")
@@ -305,6 +306,27 @@ def test_a_failed_request_keeps_the_stored_series_until_it_is_stale(db, caplog):
     assert "Rendite-Kurse" in caplog.text
     for private in (SYMBOL, STOCK, "synthetic-detail"):
         assert private not in caplog.text
+
+
+def test_a_truncated_response_keeps_the_stored_series(db):
+    """AC5: a series that ends too early counts as a failed request."""
+    yahoo = Yahoo().add(SYMBOL, {d(2): 10, TODAY: 12})
+    sheet = read([stock()], HELD)
+    assert refresh(db, sheet, yahoo)
+    yahoo.add(SYMBOL, {d(2): 10})
+    assert not refresh(db, sheet, yahoo, STARTED + timedelta(days=1))
+    series = load_performance_prices(db, sheet, TODAY + timedelta(days=1)).instruments[STOCK]
+    assert series.closes == {d(2): 10, TODAY: 12}
+
+
+def test_a_truncated_response_of_a_sold_instrument_is_requested_again(db):
+    """AC5: it is loaded once, so an incomplete series must not be the last word."""
+    yahoo = Yahoo().add(SYMBOL, {d(20, 2): 10})
+    sheet = read([stock()], [book("T1", d(20, 2)), book("T2", d(4), "Verkauf")])
+    assert not refresh(db, sheet, yahoo)
+    yahoo.add(SYMBOL, {d(20, 2): 10, d(4): 12})
+    assert refresh(db, sheet, yahoo)
+    assert load_performance_prices(db, sheet, TODAY).instruments[STOCK].closes[d(4)] == 12
 
 
 @pytest.mark.parametrize("broken", [

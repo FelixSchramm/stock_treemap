@@ -77,7 +77,7 @@ Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Mom
 - Kurse und Dividenden gehandelter Werte werden so gespeichert, wie sie am Tag galten. Der Abruf reicht immer bis heute, damit auch ein Split nach dem Verkauf bekannt ist. Der Split-Tag selbst wird nicht korrigiert.
 - „Während der Haltedauer“ heißt: Vor dem Split-Tag gekaufte Stücke waren am Split-Tag noch im Bestand, auch bei einem Verkauf an diesem Tag.
 - Die Reihen der ETFs bleiben split-bereinigt. Ihre Anteile sind nachgebildet; ein Split darf ihren Wert nicht ändern.
-- Ein früherer Schlusskurs (auch der von EUR/USD) vertritt höchstens sieben Tage. Fehlt der Wechselkurs länger, gilt der Abruf des US-Listings als gescheitert.
+- Eine Reihe darf höchstens sieben Tage vor dem Stichtag oder dem Verkauf enden; sonst gilt der Abruf als gescheitert und die gespeicherte Reihe bleibt. Ein früherer Schlusskurs von EUR/USD vertritt ebenfalls höchstens sieben Tage. Lücken innerhalb einer Reihe, etwa eine Handelsaussetzung, überbrückt der letzte Schlusskurs.
 - Ein geprüftes Listing ohne Kursreihe wird nicht durch eine Schätzung ersetzt, sondern ist „n. v.“ mit Grund.
 - Schätzung: Handelskurs ist `kurs_eur`, sonst `betrag_eur` ÷ `stueck`; bei mehreren Buchungen am Tag zählt die letzte. Eine Einbuchung zu 0 € setzt keinen Kurs, eine Ausbuchung ohne Bezug und ohne Kurs setzt 0. Vor dem ersten und nach dem letzten bekannten Kurs bleibt die Reihe konstant. Ein undatierter Kurs aus `Kurse_manuell` gilt am Stichtag.
 - Der ausgewiesene Anteil ist der höchste Anteil, den alle geschätzten Werte zusammen an einem vollständigen Tag am Depotwert hatten.

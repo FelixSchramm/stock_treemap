@@ -100,7 +100,8 @@ Tageslauf folgt mit #361.
   jedem Lauf vollständig geladen, verkaufte Werte einmal für ihre Haltedauer und
   erneut nur, wenn sich der Zeitraum im Journal oder das Listing ändert. Es gelten
   Pause, Wiederholung und Abbruch des Analyseabrufs, aber höchstens eine Stunde.
-  Ein Fehler behält die gespeicherte Reihe und ergibt `False` (Teilergebnis).
+  Ein Fehler oder eine zu früh endende Reihe behält die gespeicherte Reihe und
+  ergibt `False` (Teilergebnis).
 - `load_performance_prices` liest die Reihen ohne Abruf, schätzt Werte ohne
   Listing und nennt für jede fehlende Reihe einen Grund. Endet eine Reihe mehr als
   sieben Tage vor dem Stichtag oder dem Verkauf, fehlt sie ebenfalls.

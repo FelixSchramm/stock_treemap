@@ -275,8 +275,9 @@ def refresh_performance_prices(
         closes, dividends = (
             {d: amount for d, amount in amounts.items() if d <= until}
             for amounts in (closes, dividends))
-        if not closes:
-            raise data.DatasetUnavailable("history_empty")
+        if not closes or until - max(closes) > _BRIDGE:
+            # Must not replace a better stored series or end the retries of a sold one.
+            raise data.DatasetUnavailable("history_incomplete")
         if fx is not None:
             closes, dividends = _to_eur(closes, fx), _to_eur(dividends, fx)
         return StoredSeries(job.source.symbol, job.source.venue, job.first, job.last,
