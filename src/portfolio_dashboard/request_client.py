@@ -24,6 +24,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from portfolio_dashboard.backend.adhoc import (
     ADHOC_KINDS,
     ASSESSMENT_KIND,
+    CONSENT_MISSING_TEXT,
+    FACTS_UNAVAILABLE_TEXT,
     AdhocJob,
     AdhocStore,
     normalize_ticker,

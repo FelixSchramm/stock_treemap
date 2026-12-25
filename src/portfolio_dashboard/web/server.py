@@ -5,7 +5,8 @@ Data comes solely through ``snapshot_source`` (manifest, content-hashed objects,
 calls Yahoo or reads the Sheet. The only things it writes are refresh requests, DCF
 assumptions and, when enabled, ad-hoc requests in ``DEPOT_INPUTS_DIR``, for clients of the
 Tailnet; it also deletes expired ad-hoc files (#153). The demo answers ad-hoc requests from
-memory with invented data (#156).
+memory with invented data (#156). The confirmations of an ad-hoc session arrive with every
+calculation and are kept nowhere (#342).
 Static files from ``web/static/`` are served with
 ETag revalidation, ``Cache-Control: no-cache`` and gzip; ``/static/tokens.css``
 and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules, which
@@ -19,7 +20,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from importlib.metadata import version as package_version
@@ -36,6 +37,13 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from portfolio_dashboard import handbook, index_members
+from portfolio_dashboard.analysis_session import (
+    SessionInputError,
+    SessionInputs,
+    SessionUnavailable,
+    session_detail,
+)
+from portfolio_dashboard.backend.adhoc import ASSESSMENT_KIND
 from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
 from portfolio_dashboard.exploration.selection import stored_companies
 from portfolio_dashboard.refresh import _format_timestamp
@@ -75,7 +83,16 @@ from portfolio_dashboard.valuation_overview import (
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
-from portfolio_dashboard.web.views.adhoc import DEMO_NOTE, DemoAdhocClient
+from portfolio_dashboard.web.views.adhoc import (
+    DEMO_NOTE,
+    LIVE_NOTE,
+    DemoAdhocClient,
+    assessment_view,
+    listing_view,
+    proposal_view,
+    session_preview,
+    session_view,
+)
 from portfolio_dashboard.web.views.analysis import (
     AREAS,
     CURRENCIES,
@@ -141,6 +158,7 @@ ADHOC_PATH = "/api/adhoc/"
 # A header, because query strings and paths end up in logs.
 ADHOC_HEADER = "X-Adhoc-Capability"
 ADHOC_SWEEP_SECONDS = 15 * 60
+PREVIEW_BASIS_MESSAGE = "Die Vorschau braucht entweder eine gespeicherte Aktie oder die Fakten einer Sitzung."
 ADHOC_DISABLED_MESSAGE = "Die Ad-hoc-Analyse ist nicht aktiviert."
 # One answer for unknown, expired and foreign requests, so none of them can be told apart.
 UNKNOWN_ADHOC_MESSAGE = "Auftrag oder Ergebnis ist für diese Sitzung nicht verfügbar."
@@ -206,9 +224,18 @@ class _AdhocSubmission(BaseModel):
 
     kind: str
     ticker: str
-    # Of an assessment only; so far the demo alone takes that kind (#156).
+    # Of an assessment only.
     facts_id: str | None = None
     consent: StrictBool | None = None
+
+
+class _SessionReport(BaseModel):
+    """The temporary report a draft belongs to: finished facts and what the session confirmed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    facts_id: str
+    inputs: SessionInputs
 
 
 class _ApiRevalidation:
@@ -606,14 +633,28 @@ def create_app(
 
     @app.post("/api/dcf/preview")
     def dcf_preview(
-        identity: Annotated[str, Body()], draft: Annotated[Draft, Body()],
+        draft: Annotated[Draft, Body()],
+        identity: Annotated[str | None, Body()] = None,
+        session: Annotated[_SessionReport | None, Body()] = None,
+        capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
     ) -> dict[str, object]:
-        """Calculate an unsaved draft of one scenario; nothing is written."""
-        stock = stored_stock(identity)
-        if isinstance(stock, str):
-            return unavailable(stock)
+        """Calculate an unsaved draft on a stored stock or on the report of a session; nothing is written."""
+        if (identity is None) == (session is None):
+            raise HTTPException(status_code=422, detail=PREVIEW_BASIS_MESSAGE)
         try:
+            if session is not None:
+                facts = adhoc_facts(session.facts_id, capability)
+                now = valuation_time(facts)
+                return {
+                    "available": True,
+                    **session_preview(session_report(facts, session.inputs, now), draft, now),
+                }
+            stock = stored_stock(identity)
+            if isinstance(stock, str):
+                return unavailable(stock)
             return {"available": True, **preview_view(stock[1], draft, clock())}
+        except SessionInputError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
         except DraftConflict:
             raise HTTPException(status_code=409, detail=CONFLICT_TEXT) from None
 
@@ -650,8 +691,10 @@ def create_app(
                 return unavailable(banner.message)
             registry = coordinator.companies
         view = companies_view(stored_companies(registry).values())
-        # Outside the demo the ad-hoc controls stay hidden until the final wiring (#342).
-        return {**view, "adhoc": {"note": DEMO_NOTE}} if source.name == "demo" else view
+        # Without the operator's opt-in the browser shows no ad-hoc controls.
+        if adhoc is None:
+            return view
+        return {**view, "adhoc": {"note": DEMO_NOTE if source.name == "demo" else LIVE_NOTE}}
 
     @app.get("/api/analysis-help")
     def analysis_help() -> dict[str, object]:
@@ -767,6 +810,25 @@ def create_app(
             raise HTTPException(status_code=503, detail=ADHOC_DISABLED_MESSAGE)
         return adhoc
 
+    def adhoc_facts(request_id: str, capability: str | None) -> dict[str, object]:
+        """Return the stored result of a finished ``facts`` request of this session; else 404."""
+        client = enabled_adhoc()
+        job, result = client.owned(request_id, capability), client.result(request_id, capability)
+        if job is None or result is None or job.kind == ASSESSMENT_KIND:
+            raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
+        return result
+
+    def valuation_time(facts: Mapping) -> datetime:
+        """Value at the current time, invented facts at their own, so the demo never ages."""
+        return datetime.fromisoformat(facts["bundle"]["as_of"]) if source.name == "demo" else clock()
+
+    def session_report(facts: Mapping, inputs: SessionInputs, now: datetime) -> ValuationDetail:
+        """Build the temporary report; a listing without a valuation is refused with its reason."""
+        try:
+            return session_detail(facts, inputs, now)
+        except SessionUnavailable as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
     @app.post(ADHOC_PATH + "requests")
     def create_adhoc_request(
         submission: _AdhocSubmission,
@@ -806,11 +868,47 @@ def create_app(
     def adhoc_result(
         request_id: str, capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
     ) -> dict[str, object]:
-        """Return the result of one finished ad-hoc request of this session."""
-        result = enabled_adhoc().result(request_id, capability)
-        if result is None:
+        """Return the view model of one finished ad-hoc request of this session."""
+        client = enabled_adhoc()
+        job, stored = client.owned(request_id, capability), client.result(request_id, capability)
+        if job is None or stored is None:
             raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
-        return {"id": request_id, "result": result}
+        if job.kind == ASSESSMENT_KIND:
+            view = assessment_view(stored, adhoc_facts(job.facts_id, capability)["bundle"])
+        else:
+            view = listing_view(stored, valuation_time(stored))
+        return {"id": request_id, "result": view}
+
+    @app.post(ADHOC_PATH + "requests/{request_id}/valuation", response_model=None)
+    def adhoc_valuation(
+        request_id: str, inputs: Annotated[SessionInputs, Body()],
+        capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
+    ) -> dict[str, object] | Response:
+        """Return the temporary report of confirmed inputs with its preview editor; nothing is written."""
+        facts = adhoc_facts(request_id, capability)
+        now = valuation_time(facts)
+        try:
+            return session_view(session_report(facts, inputs, now), now)
+        except SessionInputError as exc:
+            return JSONResponse({"detail": str(exc), "errors": exc.errors}, status_code=422)
+
+    @app.post(ADHOC_PATH + "requests/{request_id}/scenarios")
+    def adhoc_scenarios(
+        request_id: str, inputs: Annotated[SessionInputs, Body()],
+        capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
+    ) -> dict[str, object]:
+        """Value the drivers of a finished assessment on the temporary report; nothing is written."""
+        client = enabled_adhoc()
+        job, stored = client.owned(request_id, capability), client.result(request_id, capability)
+        if job is None or stored is None or job.kind != ASSESSMENT_KIND:
+            raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
+        # Only the facts the model read: a later request for the same ticker has other ones.
+        facts = adhoc_facts(job.facts_id, capability)
+        now = valuation_time(facts)
+        try:
+            return proposal_view(session_report(facts, inputs, now), stored, facts["bundle"], now)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
     # Registered before the mount, which would otherwise look for a file of that name.
     @app.get("/static/tokens.css")

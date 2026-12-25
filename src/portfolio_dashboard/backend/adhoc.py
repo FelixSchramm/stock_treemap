@@ -19,8 +19,8 @@ from uuid import uuid4
 from portfolio_dashboard.backend.export import _write_atomic
 from portfolio_dashboard.snapshot_source import _read_local_object
 
-ADHOC_KINDS = ("facts",)  # What the web API accepts.
-ASSESSMENT_KIND = "assessment"  # Model assessment of finished facts (#155), filed locally only.
+ADHOC_KINDS = ("facts",)  # Needs only a ticker.
+ASSESSMENT_KIND = "assessment"  # Model assessment of finished facts (#155); needs their id and consent.
 ADHOC_LIFETIME = timedelta(hours=24)
 REPORT_STATES = ("running", "done", "failed", "rejected")
 # Why the facts worker (#340) blocks a DCF: code in the facts -> German reason.
@@ -33,6 +33,9 @@ DCF_BLOCKS = {
     "listing_adr_possible": "Der Emittent sitzt nicht nachweislich in den USA; das Listing kann ein ADR sein.",
     "identity_unconfirmed": "Emittentenart und Aktienform sind nicht bestätigt, deshalb gibt es keinen inneren Wert.",
 }
+# Why an assessment is refused, before it is filed and again by the runner.
+CONSENT_MISSING_TEXT = "Die Zustimmung zur Modell-Einschätzung fehlt."
+FACTS_UNAVAILABLE_TEXT = "Die zugehörigen Fakten sind für diese Sitzung nicht verfügbar."
 _FINAL_STATES = ("done", "failed", "rejected")
 _TICKER = re.compile(r"[A-Z0-9][A-Z0-9.-]{0,9}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
