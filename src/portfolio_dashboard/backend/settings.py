@@ -19,6 +19,7 @@ from portfolio_dashboard.config import (
     load_config,
     parse_watchlist_range,
 )
+from portfolio_dashboard.market_sentiment_parsers import FRED_SERIES
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,8 @@ class BackendSettings:
     db_path: Path = field(repr=False)
     app_config: AppConfig
     fetch_pause: float = 1
+    fred_series: frozenset[str] = frozenset()
+    manual_sentiment_path: Path | None = field(default=None, repr=False)
 
 
 def load_sheet_source(values: Mapping[str, str]) -> SourceConfig:
@@ -76,10 +79,16 @@ def load_settings(values: Mapping[str, str] | None = None) -> BackendSettings:
             raise ValueError
     except ValueError:
         raise ConfigurationError("DEPOT_FETCH_PAUSE muss eine endliche, nicht negative Sekundenzahl sein.") from None
+    fred_series = frozenset(filter(None, map(str.strip, values.get("DEPOT_FRED_SERIES", "").split(","))))
+    if not fred_series <= set(FRED_SERIES.values()):
+        raise ConfigurationError(f"DEPOT_FRED_SERIES erlaubt nur: {', '.join(FRED_SERIES.values())}.")
+    manual_path = values.get("DEPOT_MANUAL_SENTIMENT_PATH", "").strip()
     base_config = load_config(ChainMap({"PORTFOLIO_MODE": Mode.LOCAL}, values))
     source = replace(
         load_sheet_source(values),
         fundamentals_file=base_config.source.fundamentals_file,
     )
     app_config = replace(base_config, source=source)
-    return BackendSettings(db_path, app_config, pause)
+    return BackendSettings(
+        db_path, app_config, pause, fred_series, Path(manual_path).expanduser() if manual_path else None,
+    )
