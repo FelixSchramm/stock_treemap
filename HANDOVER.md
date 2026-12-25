@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 342
-current_pr: null
+current_pr: 368
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -17,21 +17,21 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- #342 in PR #368 (branch `issue-342-adhoc-web-integration`): session valuation without a stored stock, assessments through the real inbox, three scenarios and their takeover into the preview. Full suite on `7418c41`: 4135 passed, 1 skipped, 1 failed (`test_adhoc_stays_out_of_the_poller_r2_and_the_database`, outdated fake result, fixed afterwards in the test only); ruff passed. The rerun of `tests/test_web_requests.py` was still running at this handover because the Pi was overloaded; its result is in the PR.
 
 ## Next step
 
-- Start #342 (connect temporary analysis, model results and session-only DCF previews) as `WORKER`. It is the last issue of this run.
+- Review PR #368 against #342 as `REVIEWER`. It is the last issue of this run.
 
 ## Open questions / decisions taken
 
-- For the owner, before #342: how does the isolated `claude` process on the Pi sign in? It gets no credentials today, so a real run ends with `cli_failed`. Assumption of #155: credentials stay out until this is decided.
-- For #342: the facts worker never confirms equity form or issuer kind, so its result has no report set and no filing events. The session has to confirm both and build the report set; `valuation.code` names the limitation. The web app cannot fetch, and the stored bundle holds the SEC company facts only as facts. The facts table does not show them; if #342 adds that section, the SEC failure codes in `fund.report_set` need German texts.
+- For the owner: how does the isolated `claude` process on the Pi sign in? It gets no credentials today, so a real run ends with `cli_failed`. Assumption of #155 and #342: credentials stay out until this is decided.
 - For the owner: a US listing whose issuer is not shown as US-based gets no reverse DCF (`listing_adr_possible`), because Yahoo rarely marks ADRs. Assumption of #340: rather block foreign common shares than value an ADR.
-- For #342: `analysis_scenarios` needs a report set, a price, a comparison policy and the session confirmation; without the confirmation every value is blocked.
-- For #342 or the owner: #356 (follow-up, not in this run). The skill never says which fiscal year "year 1" is, so a running, unreported year gets no growth; in the demo that is 3 to 7 % of the value per share.
+- For the owner: `issuer_kind_unknown` and `listing_adr_possible` block only the reverse DCF. In a session the explicit confirmation ("Kein Finanzunternehmen", "Stammaktie, kein ADR") decides. Assumption of #342.
+- For the owner: confirmations survive a change of view inside the page, but not a reload. Assumption of #342 for "drop confirmations on navigation away from the session".
+- For the owner: #356 (follow-up, not in this run). The skill never says which fiscal year "year 1" is, so a running, unreported year gets no growth; in the demo that is 3 to 7 % of the value per share.
 - #350 (follow-up, not in this run): `validate_output` is quadratic and raises on some malformed values. Until it is fixed, every caller needs the runner's guard; `analysis_scenarios` already includes it.
-- Settled choices of #153, #155, #156, #261, #264, #340 and #341 are in `docs/decisions.md`.
+- Settled choices of #153, #155, #156, #261, #264, #340, #341 and #342 are in `docs/decisions.md`.
 
 ## Known pitfalls
 
