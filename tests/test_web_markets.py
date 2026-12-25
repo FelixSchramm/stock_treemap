@@ -9,7 +9,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -17,6 +17,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from streamlit.testing.v1 import AppTest
+from test_backend_markets import index_provider as index_provider
+from test_backend_markets import plain_markets as plain_markets
+from test_backend_markets import sentiment_snapshot as sentiment_snapshot
 from test_snapshot_source import (
     SNAPSHOT_SCHEMA,
     _build_live_payloads,
@@ -52,6 +55,8 @@ BERLIN = ZoneInfo("Europe/Berlin")
 # The demo snapshot stores the sessions from Friday 2026-10-23 for seven days.
 TUESDAY = datetime(2026, 10, 27, 10, 0, tzinfo=BERLIN)
 SATURDAY = datetime(2026, 10, 24, 10, 0, tzinfo=BERLIN)
+# Shortly after the second run of ``sentiment_snapshot``.
+AFTER_OUTAGE = datetime(2026, 12, 27, 22, 30, tzinfo=UTC)
 VENUES = ("Tokio", "Hongkong", "Frankfurt", "London", "New York")
 PATH = "/api/markets?period=heute"
 
@@ -569,7 +574,11 @@ def test_routes_open_the_view_and_the_index_detail():
 
 def _previous_schema(tmp_path: Path) -> SnapshotSource:
     """Copy the demo snapshot and write its market result as a schema 2 backend did."""
-    directory = _copy_demo_snapshot(tmp_path)
+    return _downgrade(_copy_demo_snapshot(tmp_path))
+
+
+def _downgrade(directory: Path) -> SnapshotSource:
+    """Rewrite the market result of the snapshot in ``directory`` as schema 2."""
 
     def drop_sentiment(conn):
         where = "WHERE scope = 'markets' AND name = 'bundle'"
@@ -718,3 +727,35 @@ def test_previous_schema_answers_with_a_placeholder(tmp_path):
         body["market_sentiment"]["disclaimer"], body["market_sentiment"]["empty_note"],
     ]
     assert not re.search("undefined|null|NaN|object Object", result["text"])
+
+
+def test_the_pi_run_reaches_the_answer_with_every_state(sentiment_snapshot):
+    """#347 AC1: Pi run, export and server, for the current and the previous schema."""
+    body = _get(SnapshotSource.from_dir(sentiment_snapshot), now=AFTER_OUTAGE)
+    cards = body["market_sentiment"]["indicators"]
+
+    keys = ("id", "display", "unit", "status", "badges", "as_of", "fetched_at", "warning")
+    second_run, first_run = "27.12.2026, 22:15 UTC", "23.12.2026, 22:15 UTC"
+    # The VIX is four days old and still current, the spread is five days old and stale.
+    assert [tuple(card[key] for key in keys) for card in cards] == [
+        ("fear_and_greed", "22,00", "0–100", "manual_fallback", ["Manuell"],
+         "24.12.2026", second_run, None),
+        ("vix", "19,25", "Punkte", "fresh", ["Aktuell"], "23.12.2026", second_run, None),
+        ("vdax_new", NOT_AVAILABLE, "Punkte", "unavailable", [NOT_AVAILABLE], None, second_run, None),
+        ("high_yield_spread", "3,05", "%", "stale", ["Veraltet"],
+         "22.12.2026", first_run, "Der FRED-Abruf ist fehlgeschlagen."),
+    ]
+    assert [card["attribution"] for card in cards] == [
+        "CNN Business, Fear & Greed Index",
+        "Cboe, CBOE Volatility Index: VIX [VIXCLS], abgerufen über FRED, "
+        "Federal Reserve Bank of St. Louis",
+        "STOXX, VDAX-NEW",
+        "ICE Data Indices, ICE BofA US High Yield Index Option-Adjusted Spread "
+        "[BAMLH0A0HYM2], abgerufen über FRED, Federal Reserve Bank of St. Louis",
+    ]
+    assert cards[0]["rating"] == "Extreme Fear"
+    assert cards[2]["reason"] == "Kein freigegebener Abruf und kein manueller Wert."
+
+    previous = _get(_downgrade(sentiment_snapshot), now=AFTER_OUTAGE)
+    assert previous["available"] and previous["groups"] == body["groups"]
+    assert previous["market_sentiment"] == {**body["market_sentiment"], "indicators": []}

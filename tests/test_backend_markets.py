@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from functools import partial
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -36,6 +37,7 @@ from portfolio_dashboard.market_sentiment import (
     RetrievalKind,
     evaluate_status,
 )
+from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
 from portfolio_dashboard.watchlist_quotes import PERIODS
 
 NOW = datetime(2026, 12, 23, 22, 15, tzinfo=UTC)
@@ -320,3 +322,36 @@ def test_bundle_of_the_previous_schema_has_no_sentiment():
         exact = replace(bundle, sentiment=(replace(bundle.sentiment[0], value=Decimal(text)),))
         restored = decode(markets.MarketBundle, json.loads(json.dumps(encode(exact))))
         assert str(restored.sentiment[0].value) == text
+
+
+@pytest.fixture
+def sentiment_snapshot(plain_markets, tmp_path) -> Path:
+    """Run the Pi market step twice and export the result as a snapshot.
+
+    The second run is four days later. The HY spread feed fails then, the VIX is renewed,
+    Fear & Greed comes from the manual file and nothing names the VDAX-NEW.
+
+    :return: directory of the exported snapshot
+    """
+    manual = tmp_path / "sentiment.json"
+    database = tmp_path / "master.sqlite"
+    later_feeds = {
+        "VIXCLS": b"observation_date,VIXCLS\n2026-12-23,19.25\n",
+        "BAMLH0A0HYM2": requests.Timeout("synthetic"),
+    }
+    # The web app rejects a snapshot without a depot, which this run does not build.
+    depot = SnapshotCoordinator(SnapshotSource.from_demo()).load()
+    with closing(store.open_store(database)) as db:
+        with db:
+            store.upsert_result(db, store.Result("depot", "", "bundle", DAY, depot))
+        refresh = partial(markets.refresh_markets, db, fred_series=BOTH, manual_sentiment_path=manual)
+        for now, as_of, feeds, complete in (
+            (NOW, "2026-12-23", {}, True),
+            (NOW + timedelta(days=4), "2026-12-24", later_feeds, False),
+        ):
+            manual.write_text(json.dumps([
+                manual_entry("fear_and_greed", "22", as_of, label="Extreme Fear"),
+            ]))
+            assert refresh(now, http_get=FakeFred(feeds)) is complete
+    export.export_from_path(database, tmp_path / "snapshot")
+    return tmp_path / "snapshot"
