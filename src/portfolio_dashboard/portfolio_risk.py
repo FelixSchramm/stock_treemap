@@ -295,11 +295,13 @@ def _stress(
             [p for p in positions if p.category == category], amounts, _CATEGORY_FALL)
         for category in {p.category for p in positions if p.category}
     }
-    if effects:
-        worst = min(effects, key=lambda name: (effects[name], name))
+    worst = min(effects, key=lambda name: (effects[name], name), default=None)
+    # A category of short products gains, which is no setback.
+    if worst is not None and effects[worst] < 0:
         second = _case(StressRule.WORST_CATEGORY, (worst,), effects[worst], value)
     else:
-        second = _no_case(StressRule.WORST_CATEGORY, "Keine Position hat eine Kategorie.")
+        second = _no_case(
+            StressRule.WORST_CATEGORY, "Keine Kategorie verliert bei fallenden Kursen.")
 
     # A product swings as much more than its underlying as its exposure exceeds
     # its value.
@@ -357,6 +359,18 @@ def _annual(returns: Sequence[Decimal]) -> Figure:
     return Figure((deviation * _HUNDRED).quantize(_PRECISION))
 
 
+def _uncovered(
+    positions: Sequence[RiskPosition],
+    amounts: Mapping[str, Decimal],
+    series: Mapping[str, Mapping[date, Decimal]],
+) -> bool:
+    """Whether more than 10 % of the exposure has no price series."""
+    gross = sum((abs(amounts[p.isin]) for p in positions), _ZERO)
+    missing = sum(
+        (abs(amounts[p.isin]) for p in positions if p.underlying not in series), _ZERO)
+    return missing > gross * _MAX_UNCOVERED
+
+
 def _unavailable_volatility(
     reason: str, underlyings: Sequence[Concentration] = (), benchmark: Figure | None = None
 ) -> Volatility:
@@ -380,10 +394,7 @@ def _volatility(
     :param series: weekly returns per underlying with enough weeks.
     :param benchmark: weekly returns of the MSCI World within the same window.
     """
-    gross = sum((abs(amounts[p.isin]) for p in positions), _ZERO)
-    uncovered = sum(
-        (abs(amounts[p.isin]) for p in positions if p.underlying not in series), _ZERO)
-    reason = _UNCOVERED if uncovered > gross * _MAX_UNCOVERED else None
+    reason = _UNCOVERED if _uncovered(positions, amounts, series) else None
     weeks: list[date] = []
     if reason is None:
         weeks = sorted(set.intersection(*(set(s) for s in series.values())))
@@ -402,10 +413,12 @@ def _volatility(
 
     parts = _weekly({c.key: c.exposure_eur for c in underlyings}, series, weeks, value)
     returns = _total(parts, len(weeks))
-    cash: dict[str, Decimal] = defaultdict(Decimal)
-    for p in positions:
-        if not p.leveraged:
-            cash[p.underlying] += amounts[p.isin]
+    unleveraged = [p for p in positions if not p.leveraged]
+    cash = {p.underlying: amounts[p.isin] for p in unleveraged}
+    # Large products can cover the portfolio while the shares alone lack series.
+    without_leverage = (
+        Figure(None, _UNCOVERED) if _uncovered(unleveraged, amounts, series)
+        else _annual(_total(_weekly(cash, series, weeks, value), len(weeks))))
     worst, worst_week = min(zip(returns, weeks, strict=True))
 
     average = mean(returns)
@@ -425,7 +438,7 @@ def _volatility(
     return Volatility(
         _annual(returns),
         world,
-        _annual(_total(_weekly(cash, series, weeks, value), len(weeks))),
+        without_leverage,
         Figure(_share(worst, Decimal(1))),
         worst_week,
         tuple(Contribution(c.key, contribution(c.key)) for c in underlyings),

@@ -148,6 +148,13 @@ def test_without_a_category_there_is_no_category_case():
     assert case.effect_eur.value is None and case.percent.reason == case.effect_eur.reason
 
 
+def test_a_category_that_gains_is_no_setback():
+    result = risk(
+        [stock(), product(category="Hebel")], data={"P": leverage(short=True)})
+
+    assert cases(result)[StressRule.WORST_CATEGORY].effect_eur.value is None
+
+
 def test_most_volatile_position_loses_half_its_value():
     returns = {"A": weekly("0.02", "-0.02"), "B": weekly("0.05", "-0.05")}
     plain = cases(risk([stock(), stock("B", "400")], returns=returns))
@@ -191,6 +198,20 @@ def test_leverage_products_weigh_by_exposure_and_count_as_cash_without():
     assert result.percent.value == pytest.approx(plain.percent.value * 22 / 17, D("0.00001"))
     assert result.without_leverage_percent.value == pytest.approx(
         plain.percent.value * 10 / 17, D("0.00001"))
+
+
+def test_volatility_without_leverage_needs_series_for_the_shares():
+    # The product is 12000 of 13000 EUR exposure, but the shares alone have no series.
+    result = risk(
+        [stock("B"), product()], data={"P": leverage(factor="20")},
+        returns={"A": weekly("0.01", "-0.01")}).volatility
+    only_products = risk(
+        [product()], data={"P": leverage()}, returns={"A": weekly("0.01", "-0.01")}).volatility
+
+    assert result.percent.value is not None
+    assert result.without_leverage_percent.value is None
+    assert result.without_leverage_percent.reason
+    assert only_products.without_leverage_percent.value == 0
 
 
 def test_risk_contributions_add_up_to_100_percent():
