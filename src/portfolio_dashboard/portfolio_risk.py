@@ -1,8 +1,8 @@
 """Portfolio risk from positions, FIFO lots, leverage data and weekly returns (ADR 0017); pure.
 
 Concentration by underlying and category, leverage exposure, five stress cases,
-volatility and risk contributions of today's weights, and the age of the
-remaining lots. Exposure and effects are signed EUR, percentages refer to the
+volatility and risk contributions of today's weights, the correlation of other
+listings with them, and the age of the remaining lots. Exposure and effects are signed EUR, percentages refer to the
 portfolio value. A missing figure is ``None`` with a German reason, never 0.
 
 The leverage exposure is a linear approximation, never a price for a product. A
@@ -11,11 +11,11 @@ product without leverage data counts at its value.
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from enum import Enum
-from statistics import mean, stdev
+from statistics import StatisticsError, correlation, mean, stdev
 
 from portfolio_dashboard.ledger import Lot
 from portfolio_dashboard.models import DataWarning
@@ -23,6 +23,7 @@ from portfolio_dashboard.performance import _PRECISION, _UNVALUED, Figure
 
 _ZERO = Decimal(0)
 _HUNDRED = Decimal(100)
+CORRELATION_WEEKS = (49, 25)
 _WEEKS = 52
 _MIN_WEEKS = 26
 _MAX_UNCOVERED = Decimal("0.1")
@@ -35,6 +36,7 @@ _UNCOVERED = (
     "Für mehr als 10 % der Positionssumme gibt es keine Kursreihe mit mindestens "
     "26 Wochen.")
 _FEW_WEEKS = "Weniger als 26 gemeinsame Wochenrenditen."
+_NO_MOVEMENT = "Keine Kursbewegung im Zeitraum."
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +144,8 @@ class Contribution:
 @dataclass(frozen=True, slots=True)
 class Volatility:
     """Percent per year with today's weights; ``worst_week`` is the date key of
-    the weakest week."""
+    the weakest week. ``weekly`` holds the portfolio returns behind ``percent``
+    and is empty without it."""
 
     percent: Figure
     benchmark_percent: Figure
@@ -150,6 +153,7 @@ class Volatility:
     worst_week_percent: Figure
     worst_week: date | None = None
     contributions: tuple[Contribution, ...] = ()
+    weekly: Mapping[date, Decimal] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +228,33 @@ def weekly_returns(
         if before is not None and not any(before < split <= day for split in splits):
             returns[week] = closes[day] / closes[before] - 1
     return returns
+
+
+def correlations(
+    portfolio: Mapping[date, Decimal], other: Mapping[date, Decimal]
+) -> tuple[Figure, ...]:
+    """Correlation per window of ``CORRELATION_WEEKS``, over the newest weeks
+    both series of weekly returns have.
+
+    :param portfolio: ``Volatility.weekly``.
+    :param other: weekly EUR returns keyed alike.
+    """
+    common = sorted(portfolio.keys() & other.keys())
+    figures = []
+    for count in CORRELATION_WEEKS:
+        weeks = common[-count:]
+        if len(weeks) < count:
+            figures.append(Figure(None, f"Weniger als {count} gemeinsame Wochenrenditen."))
+            continue
+        try:
+            value = correlation(
+                [float(portfolio[week]) for week in weeks],
+                [float(other[week]) for week in weeks])
+        except StatisticsError:  # one side never moved
+            figures.append(Figure(None, _NO_MOVEMENT))
+        else:
+            figures.append(Figure(Decimal(value).quantize(_PRECISION)))
+    return tuple(figures)
 
 
 def _share(amount: Decimal, value: Decimal) -> Decimal:
@@ -482,7 +513,7 @@ def _volatility(
         if key not in parts:
             return Figure(None, "Keine Kursreihe.")
         if not variance:
-            return Figure(None, "Keine Kursbewegung im Zeitraum.")
+            return Figure(None, _NO_MOVEMENT)
         covariance = sum(
             (x * d for x, d in zip(parts[key], deviations, strict=True)), _ZERO)
         return Figure(_share(covariance, variance))
@@ -494,6 +525,7 @@ def _volatility(
         Figure(_share(worst, Decimal(1))),
         worst_week,
         tuple(Contribution(c.key, contribution(c.key)) for c in underlyings),
+        dict(zip(weeks, returns, strict=True)),
     )
 
 
