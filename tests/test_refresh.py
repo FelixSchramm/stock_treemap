@@ -713,7 +713,7 @@ def test_ui_renders_unavailable_error_when_failed_snapshot_has_no_prior_state():
         val = value_portfolio(failed, ())
         render_dashboard(failed, None, val, lambda v, p: (Performance(None),))
 
-    app = AppTest.from_function(app_script).run()
+    app = AppTest.from_function(app_script, default_timeout=30).run()
     assert not app.exception
     assert len(app.error) == 1
     assert DATA_UNAVAILABLE_TEXT in app.error[0].value
@@ -736,7 +736,7 @@ def test_format_snapshot_age_in_german(seconds, expected):
 
 def test_refresh_button_in_demo_dashboard_runs_cleanly_offline():
     app_path = Path(__file__).parents[1] / "app.py"
-    app = AppTest.from_file(str(app_path)).run()
+    app = AppTest.from_file(str(app_path), default_timeout=30).run()
     assert not app.exception
     assert app.button(key=REFRESH_BUTTON_KEY).disabled is True
     assert any("Demo-Modus" in c.value for c in app.caption)

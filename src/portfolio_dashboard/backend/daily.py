@@ -248,7 +248,10 @@ def run_steps(
                     refresh_analysis_results(db, day, only=only, limit=limit)
                 case "markets":
                     failure = "Der Marktstand konnte nicht gespeichert werden."
-                    if not refresh_markets(db, started, ticker_factory=ticker_factory):
+                    if not refresh_markets(
+                        db, started, ticker_factory=ticker_factory, fred_series=settings.fred_series,
+                        manual_sentiment_path=settings.manual_sentiment_path,
+                    ):
                         reasons.append(MARKETS_PARTIAL_MESSAGE)
         result = replace(run, finished_at=clock(), status="partial" if reasons else "ok",
                          error=" ".join(reasons) or None)

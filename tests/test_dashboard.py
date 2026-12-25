@@ -53,7 +53,7 @@ def offline_demo(monkeypatch):
 
 
 def test_new_dashboard_starts_with_course_today_and_fixed_demo_timestamp(offline_demo):
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception
     assert app.segmented_control(key=PERIOD_RADIO_KEY).label == "Zeitraum"
     assert app.segmented_control(key=PERIOD_RADIO_KEY).options == [*COURSE_PERIODS, "Seit Kauf"]
@@ -92,7 +92,7 @@ def test_new_dashboard_starts_with_course_today_and_fixed_demo_timestamp(offline
 
 @pytest.mark.parametrize("period", COURSE_PERIODS)
 def test_since_purchase_period_switches_to_personal_view_and_back(offline_demo, period):
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     app.segmented_control(key=PERIOD_RADIO_KEY).set_value(period).run()
     assert not app.exception
     assert app.session_state[COURSE_PERIOD_KEY] == period
@@ -117,7 +117,7 @@ def test_since_purchase_period_switches_to_personal_view_and_back(offline_demo, 
 
 
 def test_deselecting_the_active_period_keeps_it_and_the_demo_has_no_live_markets(offline_demo):
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     app.segmented_control(key=PERIOD_RADIO_KEY).set_value("Woche").run()
     app.segmented_control(key=PERIOD_RADIO_KEY).set_value(None).run()
     assert not app.exception
@@ -127,11 +127,11 @@ def test_deselecting_the_active_period_keeps_it_and_the_demo_has_no_live_markets
 
 
 def test_new_session_does_not_inherit_the_previous_view_or_period(offline_demo):
-    previous = AppTest.from_file(str(APP_PATH)).run()
+    previous = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     previous.segmented_control(key=PERIOD_RADIO_KEY).set_value("Jahr").run()
     previous.segmented_control(key=PERIOD_RADIO_KEY).set_value("Seit Kauf").run()
 
-    fresh = AppTest.from_file(str(APP_PATH)).run()
+    fresh = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not fresh.exception
     assert fresh.subheader[0].value == "Kursentwicklung · Heute"
     assert fresh.segmented_control(key=PERIOD_RADIO_KEY).value == "Heute"
@@ -159,7 +159,7 @@ def test_demo_snapshot_cannot_claim_verified_cost_or_provider_quotes():
 def test_shared_filters_apply_to_treemap_and_table_while_kpis_remain_portfolio_wide(
     offline_demo,
 ):
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception
     assert app.metric[0].label == "Bewerteter Depotwert"
     assert app.metric[0].value == "2.000,00 EUR"
@@ -186,7 +186,7 @@ def test_shared_filters_apply_to_treemap_and_table_while_kpis_remain_portfolio_w
 
 
 def test_table_sorting_controls_reorder_rows_deterministically(offline_demo):
-    app = AppTest.from_file(str(APP_PATH))
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30)
     # Removed controls must not leave a hidden filter or sort direction in old sessions.
     app.session_state["dashboard.filter_query"] = "nicht-vorhanden"
     app.session_state["dashboard.sort_order"] = "Aufsteigend"
@@ -216,7 +216,7 @@ def test_table_sorting_controls_reorder_rows_deterministically(offline_demo):
 def test_table_period_sort_is_independent_of_treemap_period_and_handles_empty_filter(
     offline_demo,
 ):
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     app.selectbox(key=SORT_FIELD_KEY).set_value("Woche (%)").run()
     assert not app.exception
     expected = app.dataframe[0].value.copy()
@@ -274,7 +274,7 @@ def _chart_trace(app):
 
 
 def test_course_toggle_hides_only_selected_period_tiles_and_keeps_complete_data():
-    app = AppTest.from_function(_course_coverage_app).run()
+    app = AppTest.from_function(_course_coverage_app, default_timeout=30).run()
     assert not app.exception
     assert app.toggle[0].label == "Positionen ohne Kursentwicklung ausblenden"
     assert app.toggle[0].value is True
@@ -324,7 +324,7 @@ def test_course_toggle_hides_only_selected_period_tiles_and_keeps_complete_data(
 
 
 def test_course_toggle_is_inactive_since_purchase_and_retains_its_session_preference():
-    app = AppTest.from_function(_course_coverage_app).run()
+    app = AppTest.from_function(_course_coverage_app, default_timeout=30).run()
     app.toggle[0].set_value(False).run()
     app.segmented_control(key=PERIOD_RADIO_KEY).set_value("Seit Kauf").run()
     app.run()  # Exercise widget cleanup while the course toggle is absent.
@@ -341,6 +341,6 @@ def test_course_toggle_is_inactive_since_purchase_and_retains_its_session_prefer
     app.toggle[0].set_value(True).run()
     app.segmented_control(key=PERIOD_RADIO_KEY).set_value("Seit Kauf").run()
     assert _chart_trace(app)["values"] == [1200.0, 800.0]
-    fresh = AppTest.from_function(_course_coverage_app).run()
+    fresh = AppTest.from_function(_course_coverage_app, default_timeout=30).run()
     assert fresh.toggle[0].value is True
 

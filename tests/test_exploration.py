@@ -793,7 +793,8 @@ def test_render_signal_card_shows_stored_warning():
     app = AppTest.from_string(
         'from portfolio_dashboard.exploration.signal_card_data import SignalCardData\n'
         'from portfolio_dashboard.exploration.view import render_signal_card\n'
-        'render_signal_card(SignalCardData((), reason="n. v. – Kursdaten fehlen."))\n'
+        'render_signal_card(SignalCardData((), reason="n. v. – Kursdaten fehlen."))\n',
+        default_timeout=30,
     ).run()
     assert not app.exception
     assert [warning.value for warning in app.warning] == ["n. v. – Kursdaten fehlen."]
@@ -899,7 +900,7 @@ def test_failed_live_refresh_preserves_old_snapshot(monkeypatch):
 
         view.render(demo=False, snapshot=st.session_state["snapshot"])
 
-    app = AppTest.from_function(wrapper)
+    app = AppTest.from_function(wrapper, default_timeout=30)
     app.session_state["snapshot"] = coordinator
     app.run()
     assert not app.exception

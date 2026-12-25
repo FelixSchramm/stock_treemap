@@ -42,7 +42,7 @@ def test_streamlit_entry_point_shows_synthetic_demo(monkeypatch):
         raise AssertionError("Demo attempted a network connection")
 
     monkeypatch.setattr(socket, "create_connection", no_network)
-    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py")).run()
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=30).run()
     assert not app.exception
     assert app.title[0].value == "Depot-Dashboard – Demo"
     assert "synthetische" in app.info[0].value

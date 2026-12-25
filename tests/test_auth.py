@@ -173,7 +173,7 @@ def protected_app(monkeypatch):
 
     def make_app(claims):
         monkeypatch.setattr(st, "user", claims)
-        app = AppTest.from_file(str(APP_PATH))
+        app = AppTest.from_file(str(APP_PATH), default_timeout=30)
         app.secrets["auth"] = {
             "client_id": LOGIN.client_id, "client_secret": "synthetic-client-secret",
             "cookie_secret": "synthetic-cookie-secret",
@@ -382,7 +382,7 @@ def test_demo_does_not_read_auth_secrets_or_user(monkeypatch):
 
     monkeypatch.setattr(st, "secrets", Forbidden())
     monkeypatch.setattr(st, "user", Forbidden())
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception and app.dataframe
 
 

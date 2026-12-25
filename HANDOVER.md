@@ -2,8 +2,8 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/adhoc-analysis
-issues: [153, 155, 156, 261, 264, 340, 341, 342]
+integration_branch: agents/market-sentiment
+issues: [343, 344, 345, 346, 347]
 ---
 
 # HANDOVER
@@ -13,8 +13,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #342 merged with PR #368 (merge commit `ec70cbd`): session valuation without a stored stock, assessments through the real inbox, three scenarios and their takeover into the preview. Tested on `9339e63`: 4136 passed, 1 skipped; ruff passed. Everything stays off until the operator enables it (`docs/ADHOC_ANALYSIS.md`, "Betrieb").
-- All issues of this run (#153, #155, #156, #261, #264, #340, #341, #342) are merged into `agents/adhoc-analysis`.
+- **#343** (PR #370, merged): domain model `market_sentiment.py`, ADR 0016, `docs/MARKET_SENTIMENT.md`.
+- **#344** (PR #371, merged): parsers for FRED CSV and the manual JSON file in `market_sentiment_parsers.py`.
+- **#345** (PR #372, merged): fetch and retention in `backend/market_sentiment_fetch.py`, `MarketBundle.sentiment`, snapshot schema 3 and demo data.
+- **#346** (PR #373, merged as `f0f90f9`): `market_sentiment` in `GET /api/markets` and the Marktstimmung cards in the web app.
+- **#347** (PR #374, merged as `8728db9`): offline end-to-end tests, German docs and operator checklist. All five issues of the epic are merged into `agents/market-sentiment`.
 
 ## In progress
 
@@ -22,23 +25,22 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Next step
 
-- For the owner: answer the open questions below and decide on merging `agents/adhoc-analysis` into `main`. Nothing is deployed.
+- Owner: merge `agents/market-sentiment` into `main` when wanted. The snapshot schema changes to 3, so follow the reader-first order in `docs/PI_BACKEND.md` ("Snapshot-Export"): the Pi timer deploys `origin/main` at 23:15, so the Streamlit app must be updated and checked before that run.
 
-## Open questions / decisions taken
+## Open questions
 
-- For the owner: how does the isolated `claude` process on the Pi sign in? It gets no credentials today, so a real run ends with `cli_failed`. Assumption of #155 and #342: credentials stay out until this is decided.
-- For the owner: a US listing whose issuer is not shown as US-based gets no reverse DCF (`listing_adr_possible`), because Yahoo rarely marks ADRs. Assumption of #340: rather block foreign common shares than value an ADR.
-- For the owner: `issuer_kind_unknown` and `listing_adr_possible` block only the reverse DCF. In a session the explicit confirmation ("Kein Finanzunternehmen", "Stammaktie, kein ADR") decides. Assumption of #342.
-- For the owner: confirmations survive a change of view inside the page, but not a reload. Assumption of #342 for "drop confirmations on navigation away from the session".
-- For the owner: #356 (follow-up, not in this run). The skill never says which fiscal year "year 1" is, so a running, unreported year gets no growth; in the demo that is 3 to 7 % of the value per share.
-- #350 (follow-up, not in this run): `validate_output` is quadratic and raises on some malformed values. Until it is fixed, every caller needs the runner's guard; `analysis_scenarios` already includes it.
-- Settled choices of #153, #155, #156, #261, #264, #340, #341 and #342 are in `docs/decisions.md`.
+- ADR 0016 is "Vorgeschlagen" until the owner accepts it.
+- Owner: before `DEPOT_FRED_SERIES` is set on the Pi, check the terms of use of each FRED series. The feeds stay off until then; the download was only tested with synthetic responses.
+- Owner: the STOXX page linked for VDAX-NEW is titled "VDAX EUR". Keep the label "VDAX-NEW"? Assumption until answered: yes, as in the issues.
+- The rollback steps in the operator checklist were checked against the script and units, not executed on the Pi.
+- Follow-up #375 (no relay label): loading the env file with `source` drops unquoted values with spaces.
 
 ## Known pitfalls
 
-- Never force-push `agents/adhoc-analysis`.
-- Issue PRs target `agents/adhoc-analysis`, not the default branch; the reviewer closes issues manually after merging.
-- CI does not run for PRs against `agents/adhoc-analysis` (the workflow lists other branches), so the local test run is the only gate.
-- The full suite takes 9 to 14 minutes with `uv run --locked --with pytest-xdist pytest -n 3 --ignore=tests/test_request_client.py`; run `tests/test_request_client.py` as its own process, which may run at the same time.
-- A relay session ends after 30 minutes: commit and push early, and start the full suite in the background first.
-- Browser check without root: `uv run --no-project --with playwright==1.65.3`, plus `apt-get download` and `dpkg -x` into a temp folder for the libraries `ldd` misses, set as `LD_LIBRARY_PATH`.
+- Never force-push `agents/market-sentiment`.
+- CI does not run for PRs against `agents/market-sentiment` (`ci.yml` lists other branches); the local lint and test run is the only gate.
+- The full test suite takes about 18 minutes on the Pi in one process, or about 10 minutes as three parallel pytest processes over separate file groups (own `--basetemp` each, `-p no:cacheprovider`). Run it with a long timeout. `/tmp` is a 4 GB RAM disk and one full run leaves about 2 GB there: delete the `--basetemp` directories after each run, or tests fail with "disk is full".
+- When splitting the test suite, check that no file group is empty: pytest without file arguments runs the whole suite.
+- The Pi is often busy: always pass `default_timeout=30` to `AppTest` (the library default of 3 seconds fails under load).
+- Issue PRs target `agents/market-sentiment`, not the default branch; the reviewer closes issues manually after merging.
+- Layout checks in a browser: the Playwright headless shell under `~/.cache/ms-playwright/` starts only with `LD_LIBRARY_PATH=$HOME/.local/lib/chromium-deps/root/usr/lib/aarch64-linux-gnu`. Choose the theme with `?theme=light` or `?theme=dark`; the app ignores the colour scheme of the browser.

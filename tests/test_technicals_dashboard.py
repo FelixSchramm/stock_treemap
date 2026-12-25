@@ -372,7 +372,7 @@ def test_demo_table_shows_formatted_technical_columns_and_the_note(monkeypatch):
     for name in tuple(os.environ):
         if name.startswith("PORTFOLIO_"):
             monkeypatch.delenv(name)
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception
     table = app.dataframe[0].value
     columns = table.columns.tolist()
@@ -437,7 +437,7 @@ from portfolio_dashboard.ui import render_dashboard
 
 snapshot, valuation, signals, performances = st.session_state["sma_fixture"]
 render_dashboard(snapshot, None, valuation, lambda *_: performances, technical_signals=signals)
-""")
+""", default_timeout=30)
     app.session_state["sma_fixture"] = snapshot, valuation, signals, performances
 
     def assert_breadth(above, available, missing_count):

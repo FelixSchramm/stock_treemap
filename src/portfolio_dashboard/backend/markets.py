@@ -1,9 +1,11 @@
 """Prepare the public market tab and its synthetic equivalent for snapshot storage."""
 
 import sqlite3
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from portfolio_dashboard import economic_calendar, index_members, market_overview
@@ -21,11 +23,13 @@ from portfolio_dashboard.indices import (
     index_tiles,
 )
 from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol, VenueClock
+from portfolio_dashboard.market_sentiment import RetrievalKind, SentimentReading
 from portfolio_dashboard.price_periods import SessionCalendar, shift_months
 from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from . import store
+from .market_sentiment_fetch import refresh_sentiment
 
 _GROUPS = {**market_overview.GROUPS, market_overview.ASSETS_GROUP: market_overview.ASSETS}
 _LIVE_VENUES = {
@@ -134,6 +138,8 @@ class MarketBundle:
     sessions: tuple[VenueSessions, ...]
     events: tuple[EconomicEvent, ...]
     yahoo_events_available: bool
+    # Catalog order; empty when decoded from a snapshot written before schema 3.
+    sentiment: tuple[SentimentReading, ...] = ()
 
 
 def _market_entry(quote: MarketQuote) -> MarketEntry:
@@ -196,8 +202,14 @@ def _venue_sessions(
     return tuple(results)
 
 
-def refresh_markets(db: sqlite3.Connection, now: datetime, *, ticker_factory=None) -> bool:
-    """Collect and atomically store the current market view. Return whether it is complete."""
+def refresh_markets(
+    db: sqlite3.Connection, now: datetime, *, ticker_factory=None, fred_series: Collection[str] = (),
+    manual_sentiment_path: Path | None = None, http_get: Callable | None = None,
+) -> bool:
+    """Collect and atomically store the current market view. Return whether it is complete.
+
+    A sentiment source that is switched off does not make the view incomplete.
+    """
     day = now.astimezone(BERLIN).date()
     calendars = market_overview.market_calendars(day)
     ticker = {"ticker_factory": ticker_factory} if ticker_factory is not None else {}
@@ -212,7 +224,12 @@ def refresh_markets(db: sqlite3.Connection, now: datetime, *, ticker_factory=Non
     events, yahoo_available = economic_calendar.load_events(day)
     until = now + timedelta(days=14)
     upcoming = tuple(event for event in events if now <= event.when <= until)
-    bundle = MarketBundle(now, groups, indices, _venue_sessions(day, calendars), upcoming, yahoo_available)
+    sentiment = refresh_sentiment(
+        db, now, fred_series=fred_series, manual_path=manual_sentiment_path, http_get=http_get,
+    )
+    bundle = MarketBundle(
+        now, groups, indices, _venue_sessions(day, calendars), upcoming, yahoo_available, sentiment,
+    )
     with db:
         store.upsert_result(db, store.Result("markets", "", "bundle", day, bundle))
         sessions = _venue_sessions(day - timedelta(days=14), calendars, venues=_LIVE_VENUES.values(), days=21)
@@ -222,6 +239,8 @@ def refresh_markets(db: sqlite3.Connection, now: datetime, *, ticker_factory=Non
         and all(entry.reason is None for group in groups.values() for entry in group.entries)
         and all(index.bundle.available and any(kpi.quoted for kpi in index.periods.values())
                 for index in indices.values())
+        and all(reading.reason is None or reading.retrieval is RetrievalKind.UNAPPROVED_DISABLED
+                for reading in sentiment)
     )
 
 
@@ -237,6 +256,25 @@ def _demo_quote(item: MarketSymbol, index: int, day: date) -> MarketQuote:
         item, {period: (base - closes[start]) / closes[start] * 100 for period, start in starts.items()},
         base, day, False, (*sorted(closes.items()), (day, base)), starts,
     )
+
+
+def _demo_sentiment(day: date) -> tuple[SentimentReading, ...]:
+    """Return invented readings for all indicators, two from the feed and two manual."""
+    def manual(indicator_id: str, value: str, label: str | None = None) -> SentimentReading:
+        """Build a manual reading with a reserved example address as its source."""
+        return SentimentReading(
+            indicator_id, RetrievalKind.MANUAL, Decimal(value), day, DEMO_TIMESTAMP,
+            "https://example.invalid/demo", label, DEMO_TIMESTAMP,
+        )
+
+    def feed(indicator_id: str, value: str) -> SentimentReading:
+        """Build a feed reading for the previous day."""
+        return SentimentReading(
+            indicator_id, RetrievalKind.OFFICIAL_CSV, Decimal(value), day - timedelta(days=1), DEMO_TIMESTAMP,
+        )
+
+    return (manual("fear_and_greed", "61", "Greed"), feed("vix", "17.35"),
+            manual("vdax_new", "16.80"), feed("high_yield_spread", "3.05"))
 
 
 def demo_markets() -> MarketBundle:
@@ -257,5 +295,5 @@ def demo_markets() -> MarketBundle:
     events = (EconomicEvent("us_cpi", DEMO_TIMESTAMP + timedelta(days=7)),)
     return MarketBundle(
         DEMO_TIMESTAMP, groups, indices, _venue_sessions(day, market_overview.market_calendars(day)),
-        events, False,
+        events, False, _demo_sentiment(day),
     )
