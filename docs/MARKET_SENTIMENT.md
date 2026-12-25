@@ -7,8 +7,8 @@ haben nichts mit dem Tab `Sentiment` einer einzelnen Aktie zu tun.
 **Stand:** Umgesetzt sind das Fachmodell (`src/portfolio_dashboard/market_sentiment.py`, #343),
 das Einlesen (`src/portfolio_dashboard/market_sentiment_parsers.py`, #344), Abruf und
 Speicherung (`src/portfolio_dashboard/backend/market_sentiment_fetch.py`, #345) sowie die
-[Anzeige](#anzeige) in der Web-App (#346). Die durchgehende Offline-Prüfung folgt mit #347.
-Streamlit zeigt die Kennzahlen nicht.
+[Anzeige](#anzeige) in der Web-App (#346). Den ganzen Weg prüft die
+[Offline-Prüfung](#offline-prüfung) (#347). Streamlit zeigt die Kennzahlen nicht.
 
 **Keine Empfehlung:** Die Werte sind reine Information. Sie sind weder Anlageberatung noch ein
 Kauf- oder Verkaufssignal; es gibt keinen Gesamtwert aus den vier Kennzahlen.
@@ -76,9 +76,6 @@ Je Kennzahl eine Karte in der Reihenfolge der Tabelle oben:
 Ein Snapshot mit Schema 2 hat keine Kennzahlen; statt der Karten steht dann „Der gespeicherte
 Marktstand enthält noch keine Stimmungsindikatoren.“. Eine Zahl ab 10^15 wird als „n. v.“ mit
 Grund gezeigt.
-
-Prüfung: `uv run --locked pytest tests/test_web_markets.py tests/test_web_server.py
-tests/test_web_js.py` (synthetisch, offline).
 
 ## Abruf und letzter gültiger Wert
 
@@ -148,3 +145,88 @@ Eine JSON-Liste, die der Betreiber selbst pflegt. Beispiel mit erfundenen Werten
 - Bei mehreren gültigen Einträgen einer Kennzahl gewinnt das jüngste `as_of`, dann das jüngste
   `recorded_at`.
 - Ist die Datei keine JSON-Liste, steht bei allen vier Kennzahlen der Grund dafür.
+
+## Offline-Prüfung
+
+Geprüfter Weg, nur mit synthetischen Daten: Pi-Schritt `markets` (`refresh_markets`) → SQLite
+und `codec` → Snapshot-Export → `GET /api/markets` → `markets.js`.
+
+| Fall | Erwartete Anzeige |
+|---|---|
+| VIX aus dem Abruf, vier Tage alt | „Aktuell“ |
+| High-Yield-Spread, fünf Tage alt, letzter Abruf fehlgeschlagen | „Veraltet“, letzter Wert mit seinem Datum und dem Grund des Ausfalls |
+| Fear & Greed aus der manuellen Datei | „Manuell“ mit mitgelieferter Einstufung |
+| VDAX-NEW ohne Eintrag | „n. v.“ mit Grund |
+| Snapshot mit Schema 2 | Hinweis statt der Karten, übrige Ansicht unverändert |
+| Demo-Snapshot | vier Karten, ohne Netzwerkverbindung und bei jedem Aufruf gleich |
+
+Wiederholen lässt sich die Prüfung ohne Zugangsdaten:
+
+```sh
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked pytest
+uv run --locked pytest tests/test_backend_markets.py tests/test_web_markets.py tests/test_web_js.py
+uv run --locked python -m portfolio_dashboard.web --demo
+```
+
+`uv sync` lädt fehlende Pakete; die Tests selbst sperren IP-Verbindungen. Die Browsertests
+brauchen `node` oder `bun` und werden sonst übersprungen. Die vierte Zeile führt nur die Dateien
+des geprüften Wegs aus, die letzte startet die Demo unter `http://127.0.0.1:8505`.
+
+Nicht geprüft sind die echten Anbieter: Der FRED-Abruf lief nur gegen synthetische Antworten.
+
+## Checkliste für den Betrieb
+
+Alle Befehle laufen auf dem Pi. Die Variablen stehen in `~/.config/depot-backend.env` (Modus
+`0600`). Vorher muss der Stand mit Snapshot-Schema 3 in der
+[dort beschriebenen Reihenfolge](PI_BACKEND.md#snapshot-export) ausgerollt sein.
+
+### Abrufe freigeben und einschalten
+
+- [ ] Nutzungsbedingungen je Reihe auf der FRED-Seite prüfen (Links oben) und die Freigabe
+  privat festhalten. Ohne Freigabe bleibt die Reihe aus.
+- [ ] Nur freigegebene Reihen eintragen: `DEPOT_FRED_SERIES=VIXCLS` oder
+  `DEPOT_FRED_SERIES=VIXCLS,BAMLH0A0HYM2`.
+- [ ] Sofort anwenden, sonst gilt die Änderung ab dem nächsten Tageslauf:
+
+  ```sh
+  set -a && source ~/.config/depot-backend.env && set +a
+  cd ~/.local/share/depot-backend/current
+  uv run --frozen python -m portfolio_dashboard.backend daily markets
+  uv run --frozen python -m portfolio_dashboard.backend publish
+  ```
+
+- [ ] In **Märkte** Wert, Datenstand und Quelle der Karte mit der FRED-Seite vergleichen.
+- [ ] Widerruf: Reihe aus `DEPOT_FRED_SERIES` entfernen und erneut anwenden. Ihr gemerkter Wert
+  wird dabei gelöscht. Die Zeile bleibt stehen (notfalls leer), sonst behält eine Shell mit
+  schon geladener Env-Datei den alten Wert.
+
+### Manuelle Werte pflegen
+
+- [ ] Datei außerhalb des Repositorys anlegen, Modus `0600`, Aufbau wie unter
+  [Datei mit manuellen Werten](#datei-mit-manuellen-werten); nur Werte eintragen, deren Nutzung
+  die Quelle erlaubt.
+- [ ] `DEPOT_MANUAL_SENTIMENT_PATH` auf die Datei setzen und wie oben anwenden.
+- [ ] Ausgabe prüfen: Abgelehnte Einträge stehen dort mit Position (ab 0) und Grund, beim
+  Tageslauf in `journalctl --user -u depot-daily.service`.
+- [ ] Falschen Wert in der Datei berichtigen oder entfernen und erneut anwenden.
+
+### Snapshot zurücksetzen
+
+Kein Befehl spielt einen älteren Snapshot zurück. Zurück geht es über den früheren Code-Stand,
+der den Marktstand neu schreibt:
+
+- [ ] `systemctl --user disable --now depot-daily.timer`: Jeder Tageslauf rollt sonst zuerst
+  wieder `origin/main` aus. Nur angehalten liefe der Timer nach einem Neustart wieder.
+- [ ] Mit geladener Env-Datei im Verzeichnis `current` den früheren Commit ausrollen:
+  `./scripts/backend_update.sh --ref <Commit>`, siehe
+  [Geprüftes Code-Update](PI_BACKEND.md#geprüftes-code-update).
+- [ ] Erneut `cd ~/.local/share/depot-backend/current`: Die Shell steht sonst noch im
+  bisherigen Release und startet dessen Code.
+- [ ] Sofort den vollen Tageslauf starten, denn der frühere Code liest den Marktstand mit
+  Marktstimmung nicht: `uv run --frozen python -m portfolio_dashboard.backend daily` (mit
+  geladener Env-Datei). Er veröffentlicht den neuen Snapshot.
+- [ ] Mit `uv run --frozen python -m portfolio_dashboard.backend verify` prüfen.
+- [ ] Die Ursache auf `main` zurücknehmen, erst danach
+  `systemctl --user enable --now depot-daily.timer`.

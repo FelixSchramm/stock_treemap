@@ -2,15 +2,24 @@
 
 import json
 import re
+import socket
 from pathlib import Path
+from unittest.mock import Mock
 
+import curl_cffi.requests
 import js_runtime
 import pytest
 from js_runtime import run_js
+from test_backend_markets import index_provider as index_provider
+from test_backend_markets import plain_markets as plain_markets
+from test_backend_markets import sentiment_snapshot as sentiment_snapshot
+from test_web_markets import AFTER_OUTAGE, SATURDAY, _downgrade, _markets_view
 from test_web_markets import PATH as MARKETS_PATH
 from test_web_markets import _body as markets_body
-from test_web_markets import _markets_view
+from test_web_markets import _get as markets_get
 
+from portfolio_dashboard.market_sentiment import CATALOG
+from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.web.server import STATIC_DIR
 
 FAKE_DOM = Path(__file__).resolve().parent / "fake_dom.mjs"
@@ -343,6 +352,70 @@ def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
     assert not re.search("undefined|null|NaN|object Object", result["text"])
     # The company Sentiment tab has its own endpoint, which this view never asks.
     assert result["requests"] == [MARKETS_PATH]
+
+
+def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
+    """#347: the cards of a real Pi run in German, and the note for the previous schema."""
+
+    def draw(source):
+        """Draw the server's answer for ``source`` and collect the sentiment texts."""
+        return _markets_view(
+            {MARKETS_PATH: markets_get(source, now=AFTER_OUTAGE)},
+            """
+            const badges = (card) => all(card, "span")
+              .filter((one) => one.attributes.class === "badge").map(text);
+            console.log(JSON.stringify({
+              cards: byClass(view, "sentiment").flatMap((list) => list.children.map((card) => [
+                badges(card), notes(card), text(card),
+              ])),
+              notes: notes(view),
+            }));
+            """,
+        )
+
+    current = draw(SnapshotSource.from_dir(sentiment_snapshot))
+    cards = current["cards"]
+    assert [badges for badges, _, _ in cards] == [["Manuell"], ["Aktuell"], ["n. v."], ["Veraltet"]]
+    assert [notes for _, notes, _ in cards] == [
+        ["Einheit: 0–100", "Einstufung: Extreme Fear", "Datenstand: 24.12.2026",
+         "Abruf: 27.12.2026, 22:15 UTC"],
+        ["Einheit: Punkte", "Datenstand: 23.12.2026", "Abruf: 27.12.2026, 22:15 UTC"],
+        ["Einheit: Punkte"],
+        ["Einheit: %", "Datenstand: 22.12.2026", "Abruf: 23.12.2026, 22:15 UTC",
+         "Der FRED-Abruf ist fehlgeschlagen."],
+    ]
+    assert "n. v.Kein freigegebener Abruf und kein manueller Wert." in cards[2][2]
+    assert "Quelle: fred.stlouisfed.org · Cboe" in cards[1][2]
+    assert "Stimmungsindikatoren sind keine Handelssignale." in current["notes"]
+
+    previous = draw(_downgrade(sentiment_snapshot))
+    assert previous["cards"] == []
+    assert previous["notes"][-1] == (
+        "Der gespeicherte Marktstand enthält noch keine Stimmungsindikatoren."
+    )
+
+
+def test_demo_draws_the_four_cards_offline_and_deterministically(monkeypatch):
+    """#347 AC2: the demo opens no connection and draws the same four cards every time."""
+    # Every Python client resolves a name first; yfinance uses curl, which bypasses Python sockets.
+    network = Mock(side_effect=OSError("Unexpected network call"))
+    monkeypatch.setattr(socket, "getaddrinfo", network)
+    monkeypatch.setattr(curl_cffi.requests.Session, "request", network)
+    script = """
+        console.log(JSON.stringify({
+          cards: byClass(view, "sentiment")[0].children.map(text), requests,
+        }));
+        """
+
+    first, second = (
+        _markets_view({MARKETS_PATH: markets_get(SnapshotSource.from_demo(), now=SATURDAY)}, script)
+        for _ in range(2)
+    )
+
+    assert first == second and first["requests"] == [MARKETS_PATH]
+    for card, definition in zip(first["cards"], CATALOG.values(), strict=True):
+        assert card.startswith(definition.name)
+    network.assert_not_called()
 
 
 def test_js_tests_skip_without_node_or_bun(monkeypatch):

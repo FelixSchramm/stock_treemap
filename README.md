@@ -93,6 +93,25 @@ Sie läuft auf dem Pi, liest denselben Snapshot und ist ohne Login ausschließli
 erreichbar. Lokal mit synthetischen Daten: `uv run --locked python -m portfolio_dashboard.web --demo`.
 Start, Betrieb und Fehlersuche: [Web-App](docs/WEB_APP.md).
 
+## Marktstimmung
+
+Die Web-App zeigt am Ende von **Märkte** vier marktweite Kennzahlen: Fear & Greed Index (0–100),
+VIX (Punkte), VDAX-NEW (Punkte) und High-Yield-Spread USA (%). Sie sind keine Anlageberatung
+und kein Handelssignal, einen Gesamtwert gibt es nicht. Streamlit zeigt sie nicht.
+
+- **Quellen und Rechte:** Es wird nichts gescrapt. VIX und Spread kommen optional von FRED, je
+  Reihe erst nach Prüfung der Nutzungsbedingungen durch den Betreiber (`DEPOT_FRED_SERIES`,
+  Vorgabe aus). Fear & Greed und VDAX-NEW gibt es nur manuell.
+- **Manueller Ersatz:** private JSON-Datei auf dem Pi (`DEPOT_MANUAL_SENTIMENT_PATH`). Ein
+  aktueller Abrufwert geht vor, dann ein aktueller manueller, dann der jüngste gültige ältere
+  Wert; sonst „n. v.“ mit Grund, nie 0.
+- **Alter:** bis vier Berliner Kalendertage aktuell („Aktuell“ oder „Manuell“), ab fünf
+  „Veraltet“.
+- **Geprüfter Weg:** Pi-Lauf, Snapshot (Schema 3 und 2), `GET /api/markets` und Anzeige, offline
+  mit synthetischen Daten; die echten Anbieter sind ungeprüft.
+
+Datei-Schema, Betrieb, Rollback und Prüfbefehle: [Marktstimmung](docs/MARKET_SENTIMENT.md).
+
 ## Methodik
 
 ### 1. Bewertung in EUR
