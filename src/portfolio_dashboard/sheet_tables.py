@@ -241,11 +241,18 @@ def parse_tables(
                 "Transaktion unvollständig oder ungültig; Bestand dieser ISIN nicht verfügbar.",
                 "transaktionen", row))
             continue
+        # Tax changes no holding, so a bad cell must not reject the row.
+        tax, tax_status = _number(cells["steuern_eur"], _LOCALE, euro=True)
+        if tax_status is ValueStatus.INVALID:
+            warnings.append(_warning(
+                "invalid_tax", "steuern_eur ist keine Zahl; Steuer gilt als nicht erfasst.",
+                "transaktionen", row))
         journal.append(Transaction(
             txn_id, day, isin, kind, quantity, row,
             amount_eur=amount,
             reference=_text(cells["bezug_txn_id"]),
             broker_ref=_text(cells["broker_ref"]),
+            tax_eur=tax,
         ))
 
     manual: list[ManualPrice] = []

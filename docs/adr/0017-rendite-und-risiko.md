@@ -61,6 +61,16 @@ Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Mom
 - Ohne ETF-Kurs am oder vor dem ersten Handelstag ist der Vergleich mit diesem ETF „n. v.“.
 - XIRR braucht genau eine Nullstelle zwischen −99,99 % und 2.200.000 % pro Jahr; über 50 Jahre Historie gilt als Buchungsfehler.
 
+### Festlegungen aus dem Rechenkern (#359)
+
+- Die drei Varianten sind unabhängig voneinander: „nach gebuchten Steuern“ zieht nur die Steuern ab, „mit geschätzten Dividenden“ rechnet nur die Dividenden hinzu.
+- Ein Verkauf ohne `steuern_eur` ist „nicht erfasst“; das Ergebnis nennt Tag und ISIN jedes solchen Verkaufs. Fehlt der Eintrag bei **allen** Verkäufen (insgesamt oder in einem Jahr), sind die Steuern dieses Zeitraums „n. v.“ statt 0, insgesamt auch die Variante nach Steuern. Sonst zählen die gebuchten Beträge; ein negativer Betrag ist eine Erstattung.
+- Ein nicht lesbarer Wert in `steuern_eur` verwirft die Zeile nicht (Bestand und Einstand hängen nicht daran); die Steuer gilt als nicht erfasst und die Zeile wird gewarnt.
+- Zeitgewichtet enthält immer die geschätzten Dividenden. „pro Jahr“ ist die auf 365 Tage umgerechnete Rendite, „n. v.“ unter einem Jahr. Fehlt an einem Tag ein Kurs, überbrückt der nächste vollständige Tag die Lücke, wenn es dort weder Buchung noch Dividende gibt (dann ist das exakt); sonst ist die Zahl „n. v.“.
+- Die zeitgewichtete Rendite eines ETF ist seine Kursentwicklung von Schlusskurs zu Schlusskurs an den Tagen, an denen das Depot über Nacht Stücke hielt; Tage ohne Bestand zählen als 1. Sie hängt nicht von den Beträgen ab und bleibt auch dann, wenn die Nachbildung „n. v.“ ist.
+- Jahreswerte: Anfangswert ist der Wert am 31.12. des Vorjahres, Endwert der am 31.12. bzw. am Stichtag. Die geldgewichtete Rendite eines Jahres gilt für den Zeitraum selbst und wird nicht annualisiert.
+- Verkaufsbilanz: alle Abgänge mit Ergebnis, also auch eine Ausbuchung ohne Bezug. Gewinn, Verlust und „genau null“ werden auf ganze Cent beurteilt, damit Rundungsreste der FIFO-Aufteilung nicht als Verlust zählen. Die Ranglisten saldieren je Instrument und können sich bei weniger als zehn Instrumenten überschneiden.
+
 ## Nicht enthalten
 
 Streamlit-Ansichten, Kontostand, Einzahlungen, Zinsen, Quellensteuer, Kaufthesen, Kauf- und Verkaufsempfehlungen, Umschichtungsvorschläge, Kursszenarien aus angenommenem Gewinn und Bewertung, Handelssperren beim Broker, Änderungen am Sheet oder neue Buchungsarten.
