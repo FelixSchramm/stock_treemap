@@ -100,7 +100,7 @@ def xirr(flows: Sequence[tuple[date, Decimal]]) -> Figure:
 
     # Flows may change sign often, so look for every root: rates -99.99 % to
     # 2 200 000 % in steps of about one percent of (1 + rate).
-    samples = [(x / 100, value > 0) for x in range(-1000, 1001) if (value := npv(x / 100))]
+    samples = [(x / 100, npv(x / 100) > 0) for x in range(-1000, 1001)]
     brackets = [(a, b) for a, b in zip(samples, samples[1:]) if a[1] != b[1]]
     if len(brackets) != 1:
         return Figure(None, "Keine eindeutige Lösung.")

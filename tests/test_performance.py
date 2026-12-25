@@ -91,6 +91,8 @@ def test_xirr_of_one_year():
     ([(0, -1000), (100 * 365, 1100)], "Historie über 50 Jahre"),
     # -100 + 230/(1+r) - 132/(1+r)^2 is zero at 10 % and at 20 %.
     ([(0, -100), (365, 230), (730, -132)], "Keine eindeutige"),
+    # Zero at 100 % and, without changing sign, at 0 %.
+    ([(0, -1000), (365, 4000), (730, -5000), (1095, 2000)], "Keine eindeutige"),
     # Nothing came back: no rate discounts the flows to zero.
     ([(0, -1000), (365, 0)], "Keine eindeutige"),
 ])
