@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 366
-current_pr: 387
+next_role: WORKER
+current_issue: 367
+current_pr: null
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -21,14 +21,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#363** (pure risk core `portfolio_risk.py`): PR #383 merged as `9482658`, issue closed (4429 passed, 1 skipped, 1 timeout under load that passed when re-run, see #384; ruff clean).
 - **#364** (optional Sheet tab `Derivate`, nightly step `depot-risk`, snapshot result, demo data): PR #385 merged as `cc6257b`, issue closed (4475 passed, 1 skipped; ruff clean).
 - **#365** (web app: Depot sub-area Risiko): PR #386 merged as `cf24da9`, issue closed (4487 passed, 1 skipped; ruff clean).
+- **#366** (Watchlist: filter for beaten-down candidates and correlation with the portfolio): PR #387 merged as `dcdd220`, issue closed (4516 passed, 1 skipped; ruff clean).
 
 ## In progress
 
-- **#366** (Watchlist: filter for beaten-down candidates and correlation with the portfolio): PR #387 from `issue-366-watchlist-candidates` is open (4516 passed, 1 skipped; ruff clean), not yet reviewed.
+- Nothing.
 
 ## Next step
 
-- Review PR #387 as `REVIEWER`.
+- Implement #367 (end-to-end checks, handbook sections 3.3 and 3.4, documentation) as `WORKER`; it is the last issue of the epic.
 
 ## Open questions / decisions taken
 
@@ -37,7 +38,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - #363: "most volatile position −50 %" is read as one position losing half its value; a short product without leverage data counts as long at its value. Assumptions for the owner to confirm, documented in ADR 0017.
 - #364: `fx_kauf` and `fx_jetzt` in the tab `Derivate` are read as foreign currency per euro (like EUR/USD). Assumption for the owner to confirm, documented in `docs/DATA_SOURCE.md`.
 - #364: an underlying that was never traded itself has no price series (#360 loads traded instruments only), so above 10 % of the exposure volatility and risk contributions are "n. v.". Loading verified listings of such underlyings would need extra requests; the owner decides.
-- #366: the Watchlist has no ISIN, so "held" means the same Yahoo symbol as in `Instrumente`; a held security listed under another symbol still shows as a candidate. Assumption for the owner to confirm, documented in ADR 0017.
+- #366: the Watchlist has no ISIN, so "held" means the same Yahoo symbol as in `Instrumente`; a held security listed under another symbol still shows as a candidate. The owner decides in #388; documented in ADR 0017.
 
 ## Known pitfalls
 

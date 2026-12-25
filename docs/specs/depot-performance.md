@@ -123,3 +123,6 @@ Everything is calculated from the journal, the Sheet and stored prices, without 
 - `web/views/depot_risk.py` builds the Risiko page. An empty list says why with `_missing(_journal_reason(risk), ...)`: without products `leverage_eur` has a reason only for a faulty journal, while `value_eur` also has one for a sold-out depot.
 - `js/view.js` has the parts Depot views share: `storedView` (loads one stored result, no Zeitraum) and `figureTable` (table of value cells); `shareBar` in `kit/hbar.js` draws one bar whose length the server sends.
 - For browser checks set the theme with `/?theme=light#/<route>`; the app ignores `prefers-color-scheme`. `DEPOT_WEB_PORT=0` lets the OS pick a free port.
+- `backend/watchlist_risk.py` stores `Result("watchlist", "", "held")` (every run that reads the Watchlist) and `"correlation"` (only after `depot-risk` of the same day). `SnapshotCoordinator.watchlist_held()` and `watchlist_correlations()` return None without the row.
+- `Volatility.weekly` holds the weekly portfolio returns behind the volatility; `portfolio_risk.correlations` compares them with any `weekly_returns` keyed by Saturday.
+- The candidate rule is `watchlist_view.is_candidate`; "held" is an equal Yahoo symbol in `Instrumente` (open decision #388). No demo row matches the filter, so a test has to mark rows itself.
