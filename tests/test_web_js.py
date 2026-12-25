@@ -774,6 +774,7 @@ def test_adhoc_proposal_fills_the_preview_only_while_the_server_accepts_it(adhoc
     assert "Sicherheitsmarge" in result["shown"]
     assert result["after"] == ("" if refused else "9")
     assert ("Auftrag nicht verfügbar." in result["end"]) is refused
+    assert ("Alle drei Szenarien stehen jetzt oben" in result["end"]) is not refused
 
 
 def test_adhoc_offer_of_a_company_sends_only_its_ticker():

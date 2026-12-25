@@ -251,7 +251,7 @@ math { font-family: math; font-size: 1.1em; }
 .editor fieldset > p, .editor fieldset > div:not(.field) { grid-column: 1 / -1; }
 .field label { display: block; font-size: 13px; color: var(--neutral-ink-secondary); }
 /* 16 px: iOS zooms the page when a smaller field gets the focus. */
-.field input, .field textarea {
+.field input, .field select, .field textarea {
   display: block; width: 100%; min-height: 44px; margin-top: var(--space-xs); padding: var(--space-xs) var(--space-s);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m);
   background: var(--neutral-page); color: var(--neutral-ink); font: inherit; font-size: 16px;

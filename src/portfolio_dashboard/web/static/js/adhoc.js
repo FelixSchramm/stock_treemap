@@ -270,7 +270,7 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
       "form",
       { class: "position adhoc-confirm", onsubmit },
       note("Diese Angaben kann kein Anbieter belegen. Ohne sie wird nichts gerechnet, gespeichert werden sie nicht."),
-      el("ul", { class: "facts" }, lines.map((line) => el("li", null, line))),
+      el("ul", { class: "facts note" }, lines.map((line) => el("li", null, line))),
       choices.map(({ key, label, options }) => el(
         "div",
         { class: "field" },
@@ -362,6 +362,7 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
     // A changed confirmation or a new assessment makes an answer worthless.
     const current = () => listing.report === report && listing.assessment === job;
     const error = el("p", { class: "field-error", role: "alert" });
+    const taken = el("p", { class: "note", role: "status" });
     box.replaceChildren(note("Szenarien werden gerechnet …"));
     let proposal;
     try {
@@ -376,12 +377,15 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
       if (button.disabled) return;
       button.disabled = true;
       error.replaceChildren();
+      taken.replaceChildren();
       try {
         // Asked again: the server refuses once the session has expired or no longer fits.
         const fresh = await calculate(job.id, "scenarios");
         if (current()) {
           applyDrafts(draftKey(ticker), fresh);
           drawReport();
+          // The editor stands far above this button.
+          taken.replaceChildren("Alle drei Szenarien stehen jetzt oben unter „Bewertung (Vorschau)“.");
         }
       } catch (cause) {
         error.replaceChildren(cause.message);
@@ -390,7 +394,7 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
     });
     box.replaceChildren(
       el("h4", null, proposal.title), ...proposal.notes.map(note), ...detailTable(proposal.table).filter(Boolean),
-      button, error,
+      button, taken, error,
     );
   }
 
