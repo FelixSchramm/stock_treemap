@@ -3,10 +3,8 @@
  * formats every figure; here the ETF is chosen and the time axis of the euro charts is cropped.
  */
 import { color, DASHES } from "../kit/line.js";
-import { api } from "./api.js";
-import { renderCell } from "./cell.js";
 import { el, svg } from "./dom.js";
-import { filterSelect, kpiTile, lineArea, note } from "./view.js";
+import { figureTable, filterSelect, kpiTile, lineArea, note, storedView } from "./view.js";
 
 // Lives as long as the page, like the choices of Bestand.
 const choice = { etf: null, range: "Gesamt" };
@@ -17,11 +15,7 @@ const choice = { etf: null, range: "Gesamt" };
  * @returns {Element} View that fills itself once the server has answered.
  */
 export function performanceView() {
-  const content = el("div", { class: "depot" }, note("Rendite wird geladen …"));
-  api("/api/depot/performance")
-    .catch((error) => ({ available: false, message: error.message }))
-    .then((data) => content.replaceChildren(...(data.available ? performanceContent(data) : [note(data.message)])));
-  return content;
+  return storedView("Rendite", "/api/depot/performance", performanceContent);
 }
 
 /**
@@ -70,27 +64,6 @@ function chartLegend({ series, overlays }) {
 function chartNodes({ title, panel, note: text }, from) {
   const shown = visiblePanel(panel, choice.etf, from);
   return [el("h2", null, title), chartLegend(shown), lineArea(shown), ...(text ? [note(text)] : [])];
-}
-
-/** Build a table of value cells; the first cell of a row is its heading. */
-function figureTable({ label, columns, rows, empty }) {
-  if (!rows.length) return note(empty);
-  return el(
-    "div",
-    // Focusable, so a keyboard user can scroll to the columns off screen.
-    { class: "table-scroll figures", role: "region", "aria-label": label, tabindex: "0" },
-    el(
-      "table",
-      null,
-      el("thead", null, el("tr", null, columns.map((column) => el("th", { scope: "col" }, column)))),
-      el("tbody", null, rows.map(([first, ...rest]) => el(
-        "tr",
-        null,
-        el("th", { scope: "row" }, renderCell(first)),
-        rest.map((cell) => el("td", null, renderCell(cell))),
-      ))),
-    ),
-  );
 }
 
 /** Build the three charts with the choice of the ETF and of the crop of the euro charts. */
