@@ -64,6 +64,20 @@ def test_net_purchases_gain_realised_and_open():
         (BUY_DAY, 1000), (SALE_DAY, -700)]
 
 
+def test_largest_trades_are_the_three_biggest_net_days_in_either_direction():
+    days = [BUY_DAY + timedelta(days=n) for n in range(5)]
+    trades = (
+        txn("T1", days[0], A, K.BUY, 10, 500),
+        txn("T2", days[1], A, K.BUY, 1, 300),
+        txn("T3", days[1], A, K.SALE, 1, 250),  # net 50
+        txn("T4", days[2], A, K.SALE, 5, 900),
+        txn("T5", days[3], A, K.SAVINGS_PLAN, 1, 100),
+        txn("T6", days[4], A, K.BUY, 1, 100),
+    )
+    assert [(t.day, t.net_eur) for t in run(trades).largest_trades] == [
+        (days[2], -900), (days[0], 500), (days[3], 100)]
+
+
 def test_etf_replication_buys_and_sells_at_the_days_close():
     (etf,) = run().comparisons
     assert etf.symbol == "ETF"
@@ -134,9 +148,19 @@ def test_realised_plus_open_equals_gain_with_transfers_losses_and_busy_days():
 
 def test_trade_without_a_session_uses_the_last_earlier_close():
     early = BUY_DAY - timedelta(days=3)
-    (etf,) = run(etfs={"ETF": prices((early, 100), (SALE_DAY - timedelta(1), 140))}).comparisons
+    result = run(etfs={"ETF": prices((early, 100), (SALE_DAY - timedelta(1), 140))})
+    (etf,) = result.comparisons
     assert etf.units.value == 5
     assert etf.value_eur.value == 700
+    assert result.curve[0].day == BUY_DAY  # not the ETF's earlier session
+
+
+def test_closes_that_are_no_prices_count_as_missing():
+    day = BUY_DAY + timedelta(days=1)
+    result = run(TRADES[:1], closes={A: prices((BUY_DAY, 100), (day, -1))},
+                 etfs={"ETF": prices((BUY_DAY, 100), (day, 0))})
+    assert [p.value_eur for p in result.curve] == [1000, 1000, 650]
+    assert result.comparisons[0].value_eur.value == 1000
 
 
 def test_withdrawals_above_the_etf_value_only_stop_that_comparison():
@@ -148,8 +172,13 @@ def test_withdrawals_above_the_etf_value_only_stop_that_comparison():
 
 
 def test_selling_the_whole_etf_position_leaves_no_rounding_residue():
-    trades = (txn("T1", BUY_DAY, A, K.BUY, 1, 100), txn("T2", SALE_DAY, A, K.SALE, 1, 100))
-    thirds = prices((BUY_DAY, 3), (SALE_DAY, 3))
+    # 100/3 + 100/3 is 1E-26 less than 200/3 in 28 digits.
+    trades = (
+        txn("T1", BUY_DAY, A, K.BUY, 1, 100),
+        txn("T2", BUY_DAY + timedelta(days=1), A, K.BUY, 1, 100),
+        txn("T3", SALE_DAY, A, K.SALE, 2, 200),
+    )
+    thirds = prices((BUY_DAY, 3))
     (etf,) = run(trades, values={}, etfs={"ETF": thirds}).comparisons
     assert etf.units.value == 0 and etf.value_eur.value == 0
 
@@ -167,6 +196,13 @@ def test_etf_series_need_not_cover_days_before_the_first_purchase():
     (etf,) = result.comparisons
     assert etf.curve[0].day == early and etf.curve[0].value_eur == 0
     assert etf.value_eur.value == 600
+
+
+def test_journal_without_any_cash_flow_still_has_a_gain():
+    trades = (txn("T1", BUY_DAY, A, K.TRANSFER_IN, 1, 0),)
+    result = run(trades, values={A: d(5)})
+    assert result.gain_eur.value == 5 and result.largest_trades == ()
+    assert result.comparisons[0].lead_eur.value == 5
 
 
 @pytest.mark.parametrize(("trades", "kwargs", "reason"), [
@@ -197,6 +233,19 @@ def test_open_position_without_value_ends_the_curve_at_the_last_complete_day(val
     (etf,) = result.comparisons
     assert etf.value_eur.value == 600 and etf.lead_eur.value is None
     assert [p.day for p in etf.curve] == [BUY_DAY, SALE_DAY]
+
+
+def test_series_of_an_unvalued_position_is_not_carried_past_its_end():
+    trades = (*TRADES, txn("T3", BUY_DAY, B, K.BUY, 1, 10))
+    closes = {**CLOSES, B: prices((BUY_DAY, 10))}
+    assert [p.day for p in run(trades, closes=closes).curve] == [BUY_DAY]
+    valued = run(trades, closes=closes, values={A: d(650), B: d(10)})
+    assert [p.day for p in valued.curve] == [BUY_DAY, SALE_DAY, END]
+
+
+def test_sold_position_without_closes_only_hides_the_days_it_was_held():
+    trades = (*TRADES, txn("T3", BUY_DAY, B, K.BUY, 1, 10), txn("T4", SALE_DAY, B, K.SALE, 1, 9))
+    assert [p.day for p in run(trades).curve] == [SALE_DAY, END]
 
 
 def test_days_without_a_close_for_a_held_position_are_left_out():

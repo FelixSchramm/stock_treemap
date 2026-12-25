@@ -140,6 +140,18 @@ def test_linked_transfer_keeps_the_newest_acquisition_day_and_is_no_disposal():
     assert ledger.lots == (Lot(date(2026, 1, 2), B, Decimal(3), Decimal(120)),)
 
 
+def test_newest_acquisition_day_wins_over_the_order_of_the_lots():
+    ledger = build_ledger([
+        txn("T1", 1, A, K.BUY, 1, 10),
+        txn("T2", 5, B, K.BUY, 1, 20),
+        txn("T3", 6, A, K.TRANSFER_OUT, 1),
+        txn("T4", 6, B, K.TRANSFER_IN, 1, reference="T3"),  # older lot, later in the queue
+        txn("T5", 7, B, K.TRANSFER_OUT, 2),
+        txn("T6", 7, A, K.TRANSFER_IN, 2, reference="T5"),
+    ])
+    assert ledger.lots == (Lot(date(2026, 1, 5), A, Decimal(2), Decimal(30)),)
+
+
 def test_disposals_and_lots_of_an_inconsistent_isin_are_dropped():
     ledger = build_ledger([
         txn("T1", 1, A, K.BUY, 2, 20),
