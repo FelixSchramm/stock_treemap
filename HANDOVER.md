@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 361
-current_pr: 381
+next_role: WORKER
+current_issue: 362
+current_pr: null
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -16,14 +16,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#358** (ADR 0017, disposal and lot records, performance core): PR #378 merged as `f5030f9`, issue closed (4303 passed, 1 skipped; ruff clean).
 - **#359** (time-weighted return, taxes, dividends, yearly figures, sales summary): PR #379 merged as `1a9ee5b`, issue closed (4332 passed, 1 skipped; ruff clean).
 - **#360** (price and dividend histories for every traded instrument and five comparison ETFs): PR #380 merged as `9f6d15a`, issue closed (4369 passed, 1 skipped; ruff clean).
+- **#361** (nightly step `depot-performance`, snapshot result, demo data): PR #381 merged as `263f002`, issue closed (4379 passed, 1 skipped; ruff clean).
 
 ## In progress
 
-- **#361** (nightly step `depot-performance`, snapshot result, demo data): PR #381 from `issue-361-nightly-performance` awaits review (4377 passed, 1 skipped; ruff clean).
+- Nothing. No open PR.
 
 ## Next step
 
-- Review PR #381 against #361 as `REVIEWER`.
+- Implement #362 (web app: Depot sub-area Rendite) as `WORKER`. The result comes from `SnapshotCoordinator.depot_performance()`; see `## Learnings` in `docs/specs/depot-performance.md`.
 
 ## Open questions / decisions taken
 
