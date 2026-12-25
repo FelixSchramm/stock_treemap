@@ -64,10 +64,35 @@ class Holding:
 
 
 @dataclass(frozen=True, slots=True)
+class Sale:
+    """One disposal with a result: a sale, or a transfer-out nobody took over
+    (no proceeds). A linked transfer is not a disposal."""
+
+    day: date
+    isin: str
+    proceeds_eur: Decimal
+    cost_eur: Decimal
+    realized_eur: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class Lot:
+    """Units still held from one inflow. ``day`` is the acquisition day; a linked
+    transfer-in keeps the newest day of the lots it takes over."""
+
+    day: date
+    isin: str
+    quantity: Decimal
+    cost_eur: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class Ledger:
     holdings: Mapping[str, Holding]
     invalid: frozenset[str]
     warnings: tuple[DataWarning, ...] = ()
+    sales: tuple[Sale, ...] = ()
+    lots: tuple[Lot, ...] = ()
 
 
 def _warning(code: str, message: str, row: int) -> DataWarning:
@@ -94,9 +119,10 @@ def build_ledger(transactions: Sequence[Transaction]) -> Ledger:
                     invalid.add(txn.isin)
                     warnings.append(_warning(code, message, txn.source_row))
 
-    lots: dict[str, deque[list[Decimal]]] = defaultdict(deque)
+    lots: dict[str, deque[list]] = defaultdict(deque)  # [quantity, cost, day]
     realized: dict[str, Decimal] = defaultdict(Decimal)
-    transfers_out: dict[str, tuple[str, Decimal]] = {}
+    sales: list[Sale] = []
+    transfers_out: dict[str, tuple[Transaction, Decimal, date]] = {}
     used_refs: set[str] = set()
 
     def fail(txn: Transaction, code: str, message: str) -> None:
@@ -107,6 +133,7 @@ def build_ledger(transactions: Sequence[Transaction]) -> Ledger:
         if txn.isin in invalid:
             continue
         if txn.kind in INFLOWS:
+            acquired = txn.day
             if txn.kind is TransactionKind.TRANSFER_IN and txn.reference is not None:
                 source = transfers_out.get(txn.reference)
                 if source is None or txn.reference in used_refs:
@@ -114,13 +141,13 @@ def build_ledger(transactions: Sequence[Transaction]) -> Ledger:
                          "bezug_txn_id verweist auf keine frühere, freie Ausbuchung.")
                     continue
                 used_refs.add(txn.reference)
-                cost = source[1]
+                _, cost, acquired = source
             elif txn.amount_eur is None:
                 fail(txn, "missing_amount", "betrag_eur fehlt; Bestand dieser ISIN nicht verfügbar.")
                 continue
             else:
                 cost = txn.amount_eur
-            lots[txn.isin].append([txn.quantity, cost])
+            lots[txn.isin].append([txn.quantity, cost, acquired])
             continue
 
         if txn.kind is TransactionKind.SALE and txn.amount_eur is None:
@@ -131,12 +158,13 @@ def build_ledger(transactions: Sequence[Transaction]) -> Ledger:
             fail(txn, "negative_holding",
                  "Abgang übersteigt den Bestand; Bestand dieser ISIN nicht verfügbar.")
             continue
-        remaining, cost = txn.quantity, Decimal(0)
+        remaining, cost, acquired = txn.quantity, Decimal(0), date.min
         while remaining > 0:
             lot = lots[txn.isin][0]
             take = min(remaining, lot[0])
             part = lot[1] if take == lot[0] else lot[1] * take / lot[0]
             cost += part
+            acquired = max(acquired, lot[2])
             lot[0] -= take
             lot[1] -= part
             remaining -= take
@@ -144,13 +172,15 @@ def build_ledger(transactions: Sequence[Transaction]) -> Ledger:
                 lots[txn.isin].popleft()
         if txn.kind is TransactionKind.SALE:
             realized[txn.isin] += txn.amount_eur - cost
+            sales.append(Sale(txn.day, txn.isin, txn.amount_eur, cost, txn.amount_eur - cost))
         else:
-            transfers_out[txn.txn_id] = (txn.isin, cost)
+            transfers_out[txn.txn_id] = (txn, cost, acquired)
 
     # A transfer-out nobody took over (e.g. a knock-out) is a realised loss.
-    for txn_id, (isin, cost) in transfers_out.items():
+    for txn_id, (txn, cost, _) in transfers_out.items():
         if txn_id not in used_refs:
-            realized[isin] -= cost
+            realized[txn.isin] -= cost
+            sales.append(Sale(txn.day, txn.isin, Decimal(0), cost, -cost))
 
     holdings = {}
     for isin in dict.fromkeys(t.isin for t in transactions):
@@ -162,4 +192,14 @@ def build_ledger(transactions: Sequence[Transaction]) -> Ledger:
             sum((lot[1] for lot in lots[isin]), Decimal(0)),
             realized[isin],
         )
-    return Ledger(holdings, frozenset(invalid), tuple(warnings))
+    return Ledger(
+        holdings,
+        frozenset(invalid),
+        tuple(warnings),
+        tuple(sorted((s for s in sales if s.isin in holdings), key=lambda s: s.day)),
+        tuple(
+            Lot(day, isin, quantity, cost)
+            for isin in holdings
+            for quantity, cost, day in lots[isin]
+        ),
+    )

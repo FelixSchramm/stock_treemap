@@ -3,7 +3,13 @@
 from datetime import date
 from decimal import Decimal
 
-from portfolio_dashboard.ledger import Transaction, TransactionKind, build_ledger
+from portfolio_dashboard.ledger import (
+    Lot,
+    Sale,
+    Transaction,
+    TransactionKind,
+    build_ledger,
+)
 
 A, B = "XX0000000001", "XX0000000002"
 K = TransactionKind
@@ -106,3 +112,38 @@ def test_duplicate_ids_and_broker_refs_invalidate_the_affected_isins():
     ])
     assert ledger.invalid == {A}
     assert all("R1" not in w.message for w in ledger.warnings)
+
+
+def test_ledger_records_each_disposal_with_its_fifo_cost():
+    ledger = build_ledger([
+        txn("T1", 1, A, K.BUY, 10, 100),
+        txn("T2", 2, A, K.SAVINGS_PLAN, 10, 200),
+        txn("T3", 3, B, K.BUY, 1, 40),
+        txn("T4", 4, B, K.TRANSFER_OUT, 1),  # total loss, known only after the loop
+        txn("T5", 5, A, K.SALE, 15, 300),
+    ])
+    assert ledger.sales == (
+        Sale(date(2026, 1, 4), B, Decimal(0), Decimal(40), Decimal(-40)),
+        Sale(date(2026, 1, 5), A, Decimal(300), Decimal(200), Decimal(100)),
+    )
+    assert ledger.lots == (Lot(date(2026, 1, 2), A, Decimal(5), Decimal(100)),)
+
+
+def test_linked_transfer_keeps_the_newest_acquisition_day_and_is_no_disposal():
+    ledger = build_ledger([
+        txn("T1", 1, A, K.BUY, 5, 50),
+        txn("T2", 2, A, K.BUY, 5, 70),
+        txn("T3", 9, A, K.TRANSFER_OUT, 10),
+        txn("T4", 9, B, K.TRANSFER_IN, 3, reference="T3"),
+    ])
+    assert ledger.sales == ()
+    assert ledger.lots == (Lot(date(2026, 1, 2), B, Decimal(3), Decimal(120)),)
+
+
+def test_disposals_and_lots_of_an_inconsistent_isin_are_dropped():
+    ledger = build_ledger([
+        txn("T1", 1, A, K.BUY, 2, 20),
+        txn("T2", 2, A, K.SALE, 1, 15),
+        txn("T3", 3, A, K.SALE, 5, 80),
+    ])
+    assert ledger.sales == () and ledger.lots == ()
