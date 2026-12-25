@@ -23,6 +23,7 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-socket>=0.8.1",
+    "pytest-xdist>=3.8",
     "ruff>=0.17.2",
 ]
 
@@ -39,6 +40,9 @@ testpaths = ["tests"]
 addopts = "--disable-socket --allow-unix-socket"
 # Dump tracebacks of a test that runs longer than three minutes (CI hang diagnosis).
 faulthandler_timeout = 180
+# Keep temporary files of failed tests only: a full run would otherwise leave about 2 GB (microSD or RAM disk of the Pi).
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 
 [tool.ruff]
 target-version = "py312"
