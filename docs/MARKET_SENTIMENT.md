@@ -199,7 +199,8 @@ Alle Befehle laufen auf dem Pi. Die Variablen stehen in `~/.config/depot-backend
 
 - [ ] In **Märkte** Wert, Datenstand und Quelle der Karte mit der FRED-Seite vergleichen.
 - [ ] Widerruf: Reihe aus `DEPOT_FRED_SERIES` entfernen und erneut anwenden. Ihr gemerkter Wert
-  wird dabei gelöscht.
+  wird dabei gelöscht. Die Zeile bleibt stehen (notfalls leer), sonst behält eine Shell mit
+  schon geladener Env-Datei den alten Wert.
 
 ### Manuelle Werte pflegen
 
@@ -216,14 +217,16 @@ Alle Befehle laufen auf dem Pi. Die Variablen stehen in `~/.config/depot-backend
 Kein Befehl spielt einen älteren Snapshot zurück. Zurück geht es über den früheren Code-Stand,
 der den Marktstand neu schreibt:
 
-- [ ] `systemctl --user stop depot-daily.timer`: Jeder Tageslauf rollt sonst zuerst wieder
-  `origin/main` aus.
+- [ ] `systemctl --user disable --now depot-daily.timer`: Jeder Tageslauf rollt sonst zuerst
+  wieder `origin/main` aus. Nur angehalten liefe der Timer nach einem Neustart wieder.
 - [ ] Mit geladener Env-Datei im Verzeichnis `current` den früheren Commit ausrollen:
   `./scripts/backend_update.sh --ref <Commit>`, siehe
   [Geprüftes Code-Update](PI_BACKEND.md#geprüftes-code-update).
+- [ ] Erneut `cd ~/.local/share/depot-backend/current`: Die Shell steht sonst noch im
+  bisherigen Release und startet dessen Code.
 - [ ] Sofort den vollen Tageslauf starten, denn der frühere Code liest den Marktstand mit
-  Marktstimmung nicht: `uv run --frozen python -m portfolio_dashboard.backend daily` (im
-  Verzeichnis `current`, mit geladener Env-Datei). Er veröffentlicht den neuen Snapshot.
+  Marktstimmung nicht: `uv run --frozen python -m portfolio_dashboard.backend daily` (mit
+  geladener Env-Datei). Er veröffentlicht den neuen Snapshot.
 - [ ] Mit `uv run --frozen python -m portfolio_dashboard.backend verify` prüfen.
 - [ ] Die Ursache auf `main` zurücknehmen, erst danach
-  `systemctl --user start depot-daily.timer`.
+  `systemctl --user enable --now depot-daily.timer`.
