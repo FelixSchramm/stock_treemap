@@ -22,7 +22,9 @@ STALE_AFTER_DAYS = 4
 REASON_TEXTS = {
     "fred_no_valid_value": "Die FRED-Datei enthält keinen gültigen Wert.",
     "feed_unapproved_no_manual": "Kein freigegebener Abruf und kein manueller Wert.",
+    "fred_unavailable": "Der FRED-Abruf ist fehlgeschlagen.",
     "fred_unreadable": "Die FRED-Datei ist nicht lesbar oder enthält nicht die erwartete Reihe.",
+    "manual_file_missing": "Die Datei mit manuellen Werten fehlt oder ist nicht zugänglich.",
     "manual_file_unreadable": "Die Datei mit manuellen Werten ist keine lesbare JSON-Liste.",
     "manual_unknown_indicator": "Der manuelle Eintrag nennt keine bekannte Kennzahl.",
     "manual_invalid_entry": "Der manuelle Eintrag hat unbekannte, doppelte oder ungültige Felder.",

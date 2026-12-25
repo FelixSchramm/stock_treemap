@@ -1,5 +1,6 @@
 """Verify daily markets and the demo payload without provider or Sheet access."""
 
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -9,12 +10,16 @@ from functools import partial
 from unittest.mock import Mock
 
 import pytest
+import requests
 from test_backend_daily import settings as settings
+from test_backend_export import _read_gz_sqlite
+from test_market_sentiment_fetch import BOTH, FakeFred
+from test_market_sentiment_fetch import entry as manual_entry
 from test_start_view import demo_bundle, quotes_for
 from test_watchlist_refresh import FakeYahoo, close_of
 
 from portfolio_dashboard import economic_calendar, index_members, market_overview
-from portfolio_dashboard.backend import daily, markets, store
+from portfolio_dashboard.backend import daily, export, markets, store
 from portfolio_dashboard.backend.__main__ import main
 from portfolio_dashboard.backend.codec import decode, encode
 from portfolio_dashboard.economic_calendar import BERLIN, EconomicEvent
@@ -24,6 +29,12 @@ from portfolio_dashboard.indices import (
     IndexMarketData,
     IndexRow,
     index_tiles,
+)
+from portfolio_dashboard.market_sentiment import (
+    CATALOG,
+    ReadingStatus,
+    RetrievalKind,
+    evaluate_status,
 )
 from portfolio_dashboard.watchlist_quotes import PERIODS
 
@@ -193,6 +204,11 @@ def test_demo_markets_is_complete_and_round_trips_without_providers(monkeypatch)
     assert bundle.indices.keys() == index_members.members().keys()
     assert all(index.bundle.rows and index.tiles for index in bundle.indices.values())
     assert bundle.events and not bundle.yahoo_events_available
+    assert bundle == markets.demo_markets()
+    assert [reading.indicator_id for reading in bundle.sentiment] == list(CATALOG)
+    assert {evaluate_status(reading, bundle.fetched_at) for reading in bundle.sentiment} == {
+        ReadingStatus.FRESH, ReadingStatus.MANUAL_FALLBACK,
+    }
 
 
 def test_market_write_failure_keeps_previous_bundle(settings, index_provider, monkeypatch):
@@ -231,3 +247,76 @@ def test_missing_yahoo_events_preserve_the_official_dates(settings, index_provid
         result = store.get_result(db, "markets", "", "bundle", markets.MarketBundle)
         assert result.payload.events == EVENTS[1:3]
         assert not result.payload.yahoo_events_available
+
+
+@pytest.fixture
+def plain_markets(index_provider, monkeypatch):
+    """Serve complete quotes and events, so that only the sentiment sources can fail."""
+    monkeypatch.setattr(market_overview, "load_quotes", lambda symbols, now, **kwargs: quotes_for(symbols))
+    monkeypatch.setattr(economic_calendar, "load_events", lambda day: (EVENTS, True))
+
+
+def test_daily_stores_and_exports_all_sentiment_indicators(settings, plain_markets, monkeypatch, tmp_path):
+    """AC1. The configured sources reach the exported snapshot with exact values and dates."""
+    path = tmp_path / "sentiment.json"
+    path.write_text(json.dumps([manual_entry("fear_and_greed", "22"), manual_entry("vdax_new", "19.80")]))
+    http = FakeFred()
+    monkeypatch.setattr(requests, "get", http)
+    configured = replace(settings, fred_series=BOTH, manual_sentiment_path=path)
+    assert daily.run_daily(configured, step="markets", clock=lambda: NOW).status == "ok"
+    assert http.calls == ["VIXCLS", "BAMLH0A0HYM2"]
+
+    manifest = export.export_from_path(settings.db_path, tmp_path / "snapshot")
+    assert manifest["snapshot_schema"] == 3
+    with closing(_read_gz_sqlite(tmp_path / "snapshot" / manifest["files"]["core"]["object"])) as core:
+        core.row_factory = sqlite3.Row
+        exported = store.get_result(core, "markets", "", "bundle", markets.MarketBundle).payload.sentiment
+    assert [(r.indicator_id, str(r.value), r.as_of.isoformat(), r.retrieval) for r in exported] == [
+        ("fear_and_greed", "22", "2026-12-23", RetrievalKind.MANUAL),
+        ("vix", "18.450", "2026-12-22", RetrievalKind.OFFICIAL_CSV),
+        ("vdax_new", "19.80", "2026-12-23", RetrievalKind.MANUAL),
+        ("high_yield_spread", "3.05", "2026-12-22", RetrievalKind.OFFICIAL_CSV),
+    ]
+    assert all(reading.fetched_at == NOW for reading in exported)
+    # A feed reading is attributed by the catalog, a manual one also by its own source.
+    assert [reading.source_url for reading in exported] == [
+        "https://example.invalid/index", None, "https://example.invalid/index", None,
+    ]
+    assert all(CATALOG[reading.indicator_id].citation for reading in exported)
+
+
+def test_failed_feed_is_partial_but_keeps_the_market_view(settings, plain_markets):
+    """AC2. An outage marks the run incomplete and leaves quotes and the last value usable."""
+    with closing(store.open_store(settings.db_path)) as db:
+        refresh = partial(markets.refresh_markets, db, fred_series=BOTH)
+        assert refresh(NOW, http_get=FakeFred())
+        later = NOW + timedelta(days=1)
+        assert not refresh(later, http_get=FakeFred({"VIXCLS": requests.Timeout("synthetic")}))
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+    assert bundle.fetched_at == later and bundle.groups["Weltindizes"].entries[0].status == "ok"
+    vix = bundle.sentiment[1]
+    assert (vix.value, vix.as_of, vix.fetched_at, vix.reason) == (
+        Decimal("18.450"), date(2026, 12, 22), NOW, "fred_unavailable",
+    )
+
+
+def test_disabled_sentiment_makes_no_request_and_stays_complete(settings, plain_markets, monkeypatch):
+    """AC5. Without configuration nothing is requested and every indicator has a reason."""
+    monkeypatch.setattr(requests, "get", Mock(side_effect=AssertionError("Unexpected request")))
+    assert daily.run_daily(settings, step="markets", clock=lambda: NOW).status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+    assert [reading.indicator_id for reading in bundle.sentiment] == list(CATALOG)
+    assert {(r.value, r.reason) for r in bundle.sentiment} == {(None, "feed_unapproved_no_manual")}
+
+
+def test_bundle_of_the_previous_schema_has_no_sentiment():
+    """AC3. The field may be missing, and unusual decimals survive the round trip as text."""
+    bundle = markets.demo_markets()
+    encoded = encode(bundle)
+    previous = {key: value for key, value in encoded.items() if key != "sentiment"}
+    assert decode(markets.MarketBundle, previous) == replace(bundle, sentiment=())
+    for text in ("18.450", "0.10", "1E+2", "-0.00"):
+        exact = replace(bundle, sentiment=(replace(bundle.sentiment[0], value=Decimal(text)),))
+        restored = decode(markets.MarketBundle, json.loads(json.dumps(encode(exact))))
+        assert str(restored.sentiment[0].value) == text

@@ -4,9 +4,10 @@ Vier marktweite Kennzahlen im Bereich [Märkte](MARKETS_VIEW.md) der Web-App
 ([ADR 0016](adr/0016-marktstimmung.md), Epic #129). Sie beschreiben den Markt als Ganzes und
 haben nichts mit dem Tab `Sentiment` einer einzelnen Aktie zu tun.
 
-**Stand:** Umgesetzt sind das Fachmodell (`src/portfolio_dashboard/market_sentiment.py`, #343)
-und das Einlesen (`src/portfolio_dashboard/market_sentiment_parsers.py`, #344). Abruf,
-Speicherung und Anzeige folgen mit #345–#347; bis dahin zeigt die App diese Kennzahlen nicht.
+**Stand:** Umgesetzt sind das Fachmodell (`src/portfolio_dashboard/market_sentiment.py`, #343),
+das Einlesen (`src/portfolio_dashboard/market_sentiment_parsers.py`, #344) sowie Abruf und
+Speicherung (`src/portfolio_dashboard/backend/market_sentiment_fetch.py`, #345). Die Anzeige
+folgt mit #346 und #347; bis dahin zeigt die App diese Kennzahlen nicht.
 
 **Keine Empfehlung:** Die Werte sind reine Information. Sie sind weder Anlageberatung noch ein
 Kauf- oder Verkaufssignal; es gibt keinen Gesamtwert aus den vier Kennzahlen.
@@ -51,6 +52,29 @@ als veraltet.
 Keine Ersatzregel ändert ein Beobachtungsdatum. Eine Stufenbezeichnung wie „Extreme Fear“
 erscheint nur, wenn der manuelle Eintrag sie mitliefert; aus dem Zahlenwert wird keine
 abgeleitet.
+
+## Abruf und letzter gültiger Wert
+
+Der Schritt `markets` des [Pi-Backends](PI_BACKEND.md) ermittelt alle vier Kennzahlen und legt
+sie als `sentiment` im Marktstand ab. Beide Quellen sind ohne Konfiguration ausgeschaltet:
+
+- `DEPOT_FRED_SERIES` nennt die freigegebenen FRED-Reihen, zum Beispiel `VIXCLS`. Jede
+  freigegebene Reihe wird je Lauf einmal abgerufen, jede andere nie.
+- `DEPOT_MANUAL_SENTIMENT_PATH` ist der Pfad zur Datei mit manuellen Werten.
+
+Das Backend merkt sich je Kennzahl und Quelle den letzten gültigen Wert.
+
+| Lage | Ergebnis |
+|---|---|
+| Abruf schlägt fehl oder liefert keinen gültigen Wert | letzter Wert dieser Quelle mit unverändertem Datum und dem Grund des Ausfalls |
+| Datei fehlt, ist nicht lesbar oder der Eintrag ist ungültig | ebenso |
+| Reihe nicht freigegeben, Pfad nicht gesetzt oder Eintrag aus der lesbaren Datei entfernt | die Quelle gilt als zurückgezogen, ihr gemerkter Wert wird gelöscht |
+| eine Quelle fällt aus und die andere liefert nur einen veralteten Wert | der gewählte veraltete Wert nennt den Grund des Ausfalls |
+| noch kein gültiger Wert vorhanden | „n. v.“ mit Grund |
+
+Ein gültiger neuer Wert ersetzt den gemerkten immer, auch mit älterem Datum; so lässt sich ein
+falscher manueller Eintrag berichtigen. Abgelehnte Einträge nennt das Protokoll mit Position und
+Grund, ohne ihren Inhalt.
 
 ## Einlesen
 
