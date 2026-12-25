@@ -119,7 +119,10 @@ def age_days(reading: SentimentReading, now: datetime) -> int | None:
     :param reading: reading to date
     :param now: timezone-aware current time
     :return: age in days, ``None`` without a value
+    :raises ValueError: if ``now`` is naive, as its Berlin day would depend on the host
     """
+    if now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
     if reading.value is None:
         return None
     return (now.astimezone(BERLIN).date() - reading.as_of).days

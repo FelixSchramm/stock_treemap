@@ -71,6 +71,12 @@ def test_age_counts_berlin_days():
     assert evaluate_status(reading, now) is ReadingStatus.STALE
 
 
+def test_naive_now_is_rejected():
+    """A naive time would be read in the host's zone and shift the day."""
+    with pytest.raises(ValueError, match="timezone-aware"):
+        evaluate_status(_reading(4), datetime(2026, 12, 24, 23, 30))
+
+
 def test_manual_status_keeps_age_and_provenance():
     """A fresh entry reads as fallback; a stale one stays recognisably manual."""
     fresh = _reading(1, RetrievalKind.MANUAL)
