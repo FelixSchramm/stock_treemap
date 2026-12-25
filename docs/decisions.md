@@ -225,3 +225,6 @@
 - #359 – Steuern sind nur „n. v.“, wenn kein Verkauf des Zeitraums einen Eintrag hat, sonst gebuchte Summe plus Liste der fehlenden; negative `steuern_eur` sind eine Erstattung (Festlegungen in ADR 0017).
 - #359 – Stücke zwischen einer Ausbuchung und ihrer verknüpften Einbuchung gehören weiter zum Depot; die geldgewichtete Rendite eines Jahres gilt vom ersten bis zum letzten Geld in diesem Jahr (ADR 0017).
 - #359 – PR #379 wurde als `1a9ee5b` in `agents/depot-performance` gemergt (Review-Fixes in `a7b1dbe`, `00ba3e5`, `1354c98` und `13f0b31`: Jahre mit Monaten ohne Kapital wurden annualisiert, Stücke im Umtausch galten als Totalverlust, ETF-Index und -Rendite passten nicht zu den abgedeckten Tagen, „-0“) und #359 geschlossen; für `13f0b31` bestanden 4.332 Tests (1 übersprungen) und Ruff. CI läuft für diesen Zielbranch nicht.
+- #360 – Die Kursreihen der Vergleichs-ETFs bleiben split-bereinigt, weil ihre Anteile nachgebildet sind; nur Reihen gehandelter Werte werden auf den Stand des Tages zurückgerechnet.
+- #360 – Nach einem Fehler bleibt die gespeicherte Reihe nutzbar, bis sie mehr als sieben Tage vor dem Stichtag endet; danach fehlt sie mit Grund (Festlegungen in ADR 0017).
+- #360 – `kurs_eur` wird als Handelskurs für geschätzte Reihen gelesen; ohne gültigen Wert gilt `betrag_eur` ÷ `stueck`.

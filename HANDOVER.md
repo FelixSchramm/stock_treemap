@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 360
-current_pr: null
+current_pr: 380
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -18,15 +18,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- **#360** (price and dividend histories for every traded instrument and five comparison ETFs): PR #380 from `issue-360-performance-prices`, ready for review (4363 passed, 1 skipped; ruff clean).
 
 ## Next step
 
-- Start **#360** (price and dividend histories for every traded instrument and five comparison ETFs) as `WORKER` on a new branch off `agents/depot-performance`. What the performance core expects from the series is in the spec's `## Learnings`.
+- Review **PR #380** as `REVIEWER` against the acceptance criteria of #360; the PR body has the evidence and a reviewer brief.
+- For the spec's `## Learnings` (needed by #361): `PerformancePrices.problem` must make the whole performance "n. v."; `load_performance_prices` reads without requests; `coordinator.journal` holds tables and ledger of the depot read.
 
 ## Open questions / decisions taken
 
-- (none)
+- A verified listing Yahoo no longer serves stays "n. v." and keeps each run partial until the owner clears `geprueft` (then it is estimated). Assumption of the worker, documented in ADR 0017 and `docs/PI_BACKEND.md`.
 
 ## Known pitfalls
 
