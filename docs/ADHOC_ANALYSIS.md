@@ -13,7 +13,8 @@ wird**. Python rechnet jede Zahl; das LLM bewertet, zitiert und schlägt Treiber
 | Prüfung | [`analysis_output.py`](../src/portfolio_dashboard/analysis_output.py) | `validate_output(output, bundle)`, nur Standardbibliothek |
 
 Nicht Teil von #154: Auftragswarteschlange, Pi-Worker, CLI-Aufruf, Oberfläche und die
-Umrechnung der Treiber in DCF-Annahmen. Die Ablage für Aufträge und Ergebnisse beschreibt
+Umrechnung der Treiber in DCF-Annahmen (seit #341: Abschnitt
+[Szenarien aus den Treibern](#szenarien-aus-den-treibern-341)). Die Ablage für Aufträge und Ergebnisse beschreibt
 der folgende Abschnitt, den CLI-Aufruf der Abschnitt
 [Modell-Einschätzung](#modell-einschätzung-155), die Ansicht in der Web-App der Abschnitt
 [Web-Oberfläche](#web-oberfläche-156).
@@ -273,8 +274,8 @@ abgelaufen) und `busy`.
 
 Die Ansicht gibt es bisher **nur im Demo-Modus**
 (`uv run --locked python -m portfolio_dashboard.web --demo`). Außerhalb der Demo zeigt die
-App keine Ad-hoc-Bedienelemente; Umrechnung der Treiber und echte Anbindung folgen mit #341
-und #342.
+App keine Ad-hoc-Bedienelemente; die echte Anbindung folgt mit #342. Die Ansicht rechnet die
+[Szenarien aus den Treibern](#szenarien-aus-den-treibern-341) noch nicht an.
 
 | Teil | Datei | Aufgabe |
 | --- | --- | --- |
@@ -483,6 +484,57 @@ spätere Umrechnung nicht scheitert. Die Begründung darf die eigenen Treiberwer
 Szenarios wiederholen; Zahlen in `investment_phase_reason` prüft dieselbe Regel mit
 den Zitaten der Begründung.
 
+## Szenarien aus den Treibern (#341)
+
+[`analysis_scenarios.py`](../src/portfolio_dashboard/analysis_scenarios.py) rechnet die
+Treiber einer Modellantwort gegen einen `FundamentalReportSet` in drei vorläufige
+DCF-Szenarien um. Das Modul speichert nichts, ruft nichts ab und startet kein Modell; die
+Web-App ruft es noch nicht auf (#342).
+
+`analysis_scenarios(output, bundle, report_set, price=..., policy=...)` prüft zuerst und
+rechnet dann mit `calculate_scenarios` und `compare_scenarios_to_price`
+([DCF-Rechner](DCF_CALCULATION.md), [Kursvergleich](PRICE_COMPARISON.md)). `bundle` ist das
+Faktenbündel, das das Modell erhalten hat; `policy.as_of` ist zugleich der
+Bewertungsstichtag t = 0.
+
+| Code (`AnalysisScenarioError`) | Auslöser; es wird nichts gerechnet |
+| --- | --- |
+| `invalid_analysis_output` | blockierender Befund oder eine Antwort, die auch der [CLI-Aufruf](#modell-einschätzung-155) verwirft (Größe, `NaN`, unlesbare Zeichen) |
+| `analysis_input_mismatch` | das Bündel gehört zu einem anderen Kürzel als der Report-Satz |
+| `revenue_base_unavailable` | kein passender Basisumsatz |
+
+**Basisumsatz** ist der neueste Jahresumsatz `revenue.FY…` des Bündels. Er muss positiv
+sein, in der Berichtswährung vorliegen und zum letzten Geschäftsjahr des Report-Satzes
+gehören (Stichtage höchstens 10 Tage auseinander). Ein älteres Jahr ersetzt ihn nie.
+
+Die fünf Prognosejahre beginnen wie im Szenario-Editor mit dem ersten Geschäftsjahr, das
+nicht vor t = 0 beginnt. Liegt dazwischen ein noch nicht berichtetes Jahr, erhält es kein
+eigenes Wachstum: Der Umsatz des ersten Prognosejahrs ist Basisumsatz × (1 + Wachstum 1).
+
+| Größe je Jahr t = 1 bis 5 | Rechnung |
+| --- | --- |
+| Umsatz | Umsatz(t−1) × (1 + `revenue_growth[t]`), Umsatz(0) = Basisumsatz |
+| EBIT | Umsatz × `ebit_margin[t]` |
+| D&A, Capex | Umsatz × `da_pct_revenue` bzw. `capex_pct_revenue` |
+| ΔNWC | `nwc_pct_revenue_change` × (Umsatz(t) − Umsatz(t−1)) |
+
+Im Folgejahr gilt NOPAT₆ = NOPAT₅ × (1 + g) und Netto-Reinvestition = NOPAT₆ × g ÷ ROIC.
+D&A wächst mit g, die ganze Netto-Reinvestition steht als Capex über der D&A (ΔNWC = 0).
+Nur bei negativem NOPAT₆ steht sie im ΔNWC, weil Capex nicht negativ sein kann; der Rechner
+sperrt diesen Fall ohnehin.
+
+- `investment_phase_reason` wird in die Annahmen übernommen und wirkt wie der Grund des
+  Eigentümers ([DCF-Rechner](DCF_CALCULATION.md)).
+- Ohne `confirmed_at` und `confirmation_reference` gibt es keinen Wert
+  (`scenario_confirmation`); das Modul bestätigt nie selbst.
+- Das Modell schlägt keine Sicherheitsmarge vor, deshalb gibt es keinen Zielpreis. Die
+  angezeigte Sicherheitsmarge ist der Abschlag des Kurses zum Modellwert
+  (`discount_to_model_percent`), negativ bei einem Kurs über dem Modellwert.
+
+[`analysis_demo.py`](../src/portfolio_dashboard/analysis_demo.py) liefert mit
+`demo_analysis()` ohne Netz ein erfundenes Bündel, eine gültige Antwort und die drei
+berechneten Szenarien.
+
 ## Tests
 
 `tests/test_request_client.py` (Ablage, Sitzungsschlüssel, Ablauf, Löschen) und
@@ -495,6 +547,9 @@ Ablauf, keine anderen Schreibzugriffe) mit nachgebildetem Yahoo und SEC.
 `tests/test_web_analysis.py` (Anzeigewerte, Abläufe und Ablehnungen der Demo) und
 `tests/test_web_js.py` (Ansicht im nachgebauten DOM: Zustände, Abfragegrenzen, drei Kürzel,
 Zustimmung, Text statt HTML, kein Speichern).
+
+`tests/test_analysis_scenarios.py` (Umrechnung, Ablehnungen, Basisumsatz und die drei
+Demo-Szenarien gegen eine eigene Nachrechnung).
 
 `tests/test_backend_adhoc_llm.py` (Freigaben, Datenschutz-Marker, Sperre, Tageslimit,
 Zeitlimit, Prüfung der Antwort) mit gestellter Uhr und einem Skript namens `claude` als
