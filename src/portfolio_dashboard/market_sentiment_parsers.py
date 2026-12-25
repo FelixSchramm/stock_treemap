@@ -41,10 +41,10 @@ def _berlin_day(fetched_at: datetime) -> date:
 def _decimal(raw: object) -> Decimal | None:
     """Read an exact finite number from text or a JSON number.
 
-    :param raw: text, ``int`` or ``Decimal``; floats and booleans are refused
+    :param raw: text or ``Decimal``; every other type is refused
     :return: the number, ``None`` if there is none
     """
-    if type(raw) not in (str, int, Decimal):
+    if not isinstance(raw, str | Decimal):
         return None
     try:
         value = Decimal(raw)
@@ -222,10 +222,10 @@ def parse_manual_sentiment(
     """
     today = _berlin_day(fetched_at)
     try:
-        entries = json.loads(raw_bytes.decode("utf-8-sig"), parse_float=Decimal,
-                             object_pairs_hook=_fields)
-    # Decimal raises an ArithmeticError for an absurd exponent.
-    except (ValueError, ArithmeticError, RecursionError):
+        # _decimal turns an unusable number into None, so it only costs its own entry.
+        entries = json.loads(raw_bytes.decode("utf-8-sig"), parse_float=_decimal,
+                             parse_int=_decimal, object_pairs_hook=_fields)
+    except (ValueError, RecursionError):
         entries = None
     if not isinstance(entries, list):
         return {key: SentimentReading(key, RetrievalKind.MANUAL, fetched_at=fetched_at,

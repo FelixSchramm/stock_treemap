@@ -213,6 +213,18 @@ def test_manual_rejects_a_defective_entry(changes, reason):
     assert REASON_TEXTS[reason]
 
 
+@pytest.mark.parametrize("literal", ["1e1000000000000000000", "9" * 5000],
+                         ids=["exponent", "digits"])
+def test_manual_absurd_number_only_rejects_its_own_entry(literal):
+    """A number beyond Python's limits must not make the whole file unreadable."""
+    raw = json.dumps([_entry(), _entry(indicator_id="vdax_new", value=14)])
+    readings, rejected = parse_manual_sentiment(
+        raw.replace('"value": 22', f'"value": {literal}').encode(), NOW)
+    assert readings["fear_and_greed"].reason == "manual_invalid_value"
+    assert readings["vdax_new"].value == Decimal("14")
+    assert rejected == ((0, "manual_invalid_value"),)
+
+
 def test_manual_rejects_a_repeated_key():
     """Two values in one object are ambiguous, so neither is taken."""
     raw = json.dumps([_entry()]).replace('"value": 22', '"value": 22, "value": 80').encode()
@@ -244,9 +256,8 @@ def test_manual_newest_valid_entry_wins(reverse):
 
 
 @pytest.mark.parametrize("raw", [
-    b"", b"not json", b"{}", b"\xff", b"[1e1000000000000000000]",
-    b"[" * 100_000 + b"]" * 100_000,
-], ids=["empty", "text", "object", "not utf-8", "exponent", "nesting"])
+    b"", b"not json", b"{}", b"\xff", b"[" * 100_000 + b"]" * 100_000,
+], ids=["empty", "text", "object", "not utf-8", "nesting"])
 def test_manual_unreadable_file(raw):
     """A broken file is reported on every indicator without raising."""
     readings, rejected = parse_manual_sentiment(raw, NOW)
