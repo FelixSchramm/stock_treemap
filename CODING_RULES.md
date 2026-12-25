@@ -13,6 +13,8 @@ Referenced from `AGENTS.md`; applies to every session and every role.
 
 ## Testing
 - Run `uv run --locked ruff check .` and `uv run --locked pytest` (as in CI). IP sockets are blocked in tests (`pytest-socket`); never use live network responses as fixtures.
+- Full suite on the Pi: `uv run --locked pytest -q --disable-warnings -n 3`, once at a time. `pytest-xdist` splits the tests; never split the files by hand or start several pytest processes, and use no more than 3 workers (about 1 GB RAM each). Without `-n` for single files.
+- `parametrize` values must be the same in every process (no `uuid4()`, current time or sets), or `-n` cannot collect the tests.
 - Write deterministic tests for financially meaningful calculations and import edge cases.
 - Report the exact commands and results; never claim an unrun check passed.
 

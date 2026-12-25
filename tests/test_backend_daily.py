@@ -363,7 +363,7 @@ assert "streamlit" not in sys.modules
     env = os.environ.copy()
     env.pop("PORTFOLIO_WATCHLIST_RANGE")
     result = subprocess.run(
-        [sys.executable, "-c", script], env=env, check=True, timeout=30,
+        [sys.executable, "-c", script], env=env, check=True, timeout=120,
         capture_output=True, text=True,
     )
     assert "synthetic private provider detail" not in result.stderr

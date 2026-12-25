@@ -224,7 +224,8 @@ def test_submit_refresh_matches_backend_parser():
         ("full", "MSFT", None),
         ("valuation", "MSFT", None),
         ("full", None, "not-a-uuid"),
-        ("full", None, str(uuid4()).upper()),
+        # Fixed: pytest-xdist needs the same test ids in every worker.
+        ("full", None, "3F2B8C1E-9D47-4A6B-8E05-7C1D2A9B4F60"),
     ],
 )
 def test_submit_refresh_rejects_invalid_inputs(kind, key, request_id):
