@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 341
-current_pr: 355
+next_role: WORKER
+current_issue: 342
+current_pr: null
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -13,15 +13,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #340 merged with PR #354 (merge commit `ce312dc`): `python -m portfolio_dashboard.backend adhoc` turns open `facts` jobs into dated public facts. 4055 passed, 1 skipped; ruff passed. No run against the real Yahoo or SEC, no browser check.
+- #341 merged with PR #355 (merge commit `0e27cf7`): `analysis_scenarios.analysis_scenarios` turns a validated model answer into three temporary DCF scenarios and compares them with one price; `analysis_demo.demo_analysis` is the offline demo. 4081 passed, 1 skipped; ruff passed. Not wired into the web app yet.
 
 ## In progress
 
-- #341: PR #355 (branch `issue-341-scenario-conversion`, commit `08ac19d`) is open and unreviewed. 4081 passed, 1 skipped; ruff passed.
+- Nothing.
 
 ## Next step
 
-- Review PR #355 as `REVIEWER`.
+- Start #342 (connect temporary analysis, model results and session-only DCF previews) as `WORKER`. It is the last issue of this run.
 
 ## Open questions / decisions taken
 
@@ -29,8 +29,9 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - For #342: the facts worker never confirms equity form or issuer kind, so its result has no report set and no filing events. The session has to confirm both and build the report set; `valuation.code` names the limitation. The web app cannot fetch, and the stored bundle holds the SEC company facts only as facts. The facts table does not show them; if #342 adds that section, the SEC failure codes in `fund.report_set` need German texts.
 - For the owner: a US listing whose issuer is not shown as US-based gets no reverse DCF (`listing_adr_possible`), because Yahoo rarely marks ADRs. Assumption of #340: rather block foreign common shares than value an ADR.
 - For #342: `analysis_scenarios` needs a report set, a price, a comparison policy and the session confirmation; without the confirmation every value is blocked.
-- #350 (follow-up, not in this run): `validate_output` is quadratic and raises on some malformed values. Until it is fixed, every caller needs the runner's guard; #355 reuses it.
-- Settled choices of #153, #155, #156, #261, #264 and #340 are in `docs/decisions.md`.
+- For #342 or the owner: #356 (follow-up, not in this run). The skill never says which fiscal year "year 1" is, so a running, unreported year gets no growth; in the demo that is 3 to 7 % of the value per share.
+- #350 (follow-up, not in this run): `validate_output` is quadratic and raises on some malformed values. Until it is fixed, every caller needs the runner's guard; `analysis_scenarios` already includes it.
+- Settled choices of #153, #155, #156, #261, #264, #340 and #341 are in `docs/decisions.md`.
 
 ## Known pitfalls
 
