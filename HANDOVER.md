@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 359
-current_pr: 379
+next_role: WORKER
+current_issue: 360
+current_pr: null
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -14,14 +14,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Done
 
 - **#358** (ADR 0017, disposal and lot records, performance core): PR #378 merged as `f5030f9`, issue closed (4303 passed, 1 skipped; ruff clean).
+- **#359** (time-weighted return, taxes, dividends, yearly figures, sales summary): PR #379 merged as `1a9ee5b`, issue closed (4332 passed, 1 skipped; ruff clean).
 
 ## In progress
 
-- **#359** (time-weighted return, taxes, dividends, yearly figures, sales summary): PR #379 open on `issue-359-performance-time-weighted`; full suite 4326 passed, 1 skipped, ruff clean.
+- (none)
 
 ## Next step
 
-- Review PR #379 as `REVIEWER` against #359; the judgement calls to check are listed in its reviewer brief.
+- Start **#360** (price and dividend histories for every traded instrument and five comparison ETFs) as `WORKER` on a new branch off `agents/depot-performance`. What the performance core expects from the series is in the spec's `## Learnings`.
 
 ## Open questions / decisions taken
 
@@ -30,6 +31,6 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Known pitfalls
 
 - Never force-push `agents/depot-performance`.
-- The full suite takes about 11 minutes on the Pi: run it in the background.
+- The full suite takes about 12 to 14 minutes on the Pi: run it in the background.
 - CI does not run for PRs against `agents/depot-performance`; the local full suite is the only check.
 - Issue PRs target `agents/depot-performance`, not the default branch; the reviewer closes issues manually after merging.
