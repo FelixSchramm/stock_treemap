@@ -219,3 +219,5 @@
 - #358 – Eine verknüpfte Einbuchung behält den jüngsten Anschaffungstag der übernommenen FIFO-Lose; eine Ausbuchung ohne Bezug steht als Abgang ohne Erlös bei den realisierten Ergebnissen.
 - #358 – Fehlt einer offenen Position der Wert, sind auch realisiert und offen „n. v.“; Wert und Gewinn der ETFs bleiben, nur der Vorsprung entfällt.
 - #358 – `performance.py` erwartet EUR-Kurse, wie sie am jeweiligen Tag galten (Splits und Umrechnung macht der Aufrufer), und schreibt sie ohne Altersgrenze fort; #360 darf ausgefallene Reihen nicht weiterreichen.
+- #358 – Eine Einbuchung ohne Bezug zählt mit ihrem `betrag_eur` als Nettokauf (ADR 0017). Die Epic-Spezifikation nennt nur Kauf, Sparplan und Verkauf; der Besitzer kann das noch anders festlegen.
+- #358 – PR #378 wurde als `f5030f9` in `agents/depot-performance` gemergt (Review-Fix in `411dc74`: XIRR nannte eine Rate, obwohl eine zweite Lösung die Null nur berührte; `e098686` ergänzt Tests für ungeschützte Zweige) und #358 geschlossen; für `e098686` bestanden 4.303 Tests (1 übersprungen) und Ruff. CI läuft für diesen Zielbranch nicht.

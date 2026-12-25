@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 358
-current_pr: 378
+next_role: WORKER
+current_issue: 359
+current_pr: null
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -13,22 +13,23 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- **#358** (ADR 0017, disposal and lot records, performance core): PR #378 merged as `f5030f9`, issue closed (4303 passed, 1 skipped; ruff clean).
 
 ## In progress
 
-- **#358** implemented on `issue-358-performance-core`, PR #378 waits for review (4296 passed, 1 skipped; ruff clean).
+- (nothing)
 
 ## Next step
 
-- Review PR #378 as `REVIEWER`.
+- Implement **#359** as `WORKER`: extend `src/portfolio_dashboard/performance.py` with time-weighted return, taxes, estimated dividends, yearly figures and the sales summary.
 
 ## Open questions / decisions taken
 
-- #358, assumption: a transfer-in without reference counts as a net purchase with its `betrag_eur`; the epic spec names only Kauf, Sparplan and Verkauf (recorded in ADR 0017, owner may revise).
+- (none)
 
 ## Known pitfalls
 
 - Never force-push `agents/depot-performance`.
 - The full suite takes about 11 minutes on the Pi: run it in the background.
+- CI does not run for PRs against `agents/depot-performance`; the local full suite is the only check.
 - Issue PRs target `agents/depot-performance`, not the default branch; the reviewer closes issues manually after merging.

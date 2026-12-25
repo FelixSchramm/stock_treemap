@@ -96,3 +96,9 @@ Everything is calculated from the journal, the Sheet and stored prices, without 
 - **Geldgewichtet / zeitgewichtet:** return on the money actually invested / return of the selection,
   independent of when money came in.
 - **Kursrisiko:** leverage exposure plus shares of one underlying, in percent of the portfolio value.
+
+## Learnings
+
+- `performance.py:build_performance` takes unadjusted EUR closes per ISIN, one value per open ISIN on `as_of` and the ETF closes. Key figures are `Figure(value, reason)`; curves hold complete days only, as plain `Decimal`. Closes are carried forward without an age limit, so callers must leave out failed or stale series.
+- `Ledger.sales` lists every disposal by day, including transfers-out nobody took over (proceeds 0). `Ledger.lots` holds the remaining FIFO lots; a linked transfer-in keeps the newest acquisition day, so lot days per ISIN are not always ascending.
+- `xirr` expects flows in day order with purchases negative and the current value last. It returns "n. v." below 365 days or unless exactly one rate solves the flows, so it does not fit a partial year as it is.
