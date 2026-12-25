@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 362
-current_pr: 382
+next_role: WORKER
+current_issue: 363
+current_pr: null
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -17,14 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#359** (time-weighted return, taxes, dividends, yearly figures, sales summary): PR #379 merged as `1a9ee5b`, issue closed (4332 passed, 1 skipped; ruff clean).
 - **#360** (price and dividend histories for every traded instrument and five comparison ETFs): PR #380 merged as `9f6d15a`, issue closed (4369 passed, 1 skipped; ruff clean).
 - **#361** (nightly step `depot-performance`, snapshot result, demo data): PR #381 merged as `263f002`, issue closed (4379 passed, 1 skipped; ruff clean).
+- **#362** (web app: Depot sub-area Rendite): PR #382 merged as `2e18077`, issue closed (4394 passed, 1 skipped; ruff clean).
 
 ## In progress
 
-- **#362** (web app: Depot sub-area Rendite): PR #382 open from `issue-362-web-depot-rendite` (4393 passed, 1 skipped; ruff clean).
+- Nothing. #363 has not been started.
 
 ## Next step
 
-- Review PR #382 against #362 as `REVIEWER`; its `## Reviewer brief` lists files, checks and doubts.
+- Implement #363 (pure risk core: concentration, leverage exposure, stress cases, volatility, holding periods) as `WORKER`, on a branch off `agents/depot-performance`.
 
 ## Open questions / decisions taken
 
