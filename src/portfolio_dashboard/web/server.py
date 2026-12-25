@@ -116,6 +116,10 @@ from portfolio_dashboard.web.views.depot_performance import (
     performance_view,
     total_result,
 )
+from portfolio_dashboard.web.views.depot_risk import (
+    NOT_CALCULATED_MESSAGE as RISK_NOT_CALCULATED_MESSAGE,
+)
+from portfolio_dashboard.web.views.depot_risk import risk_view
 from portfolio_dashboard.web.views.handbook import (
     IMAGE_PATH,
     handbook_images,
@@ -555,6 +559,22 @@ def create_app(
         if performance is None:
             return unavailable(NOT_CALCULATED_MESSAGE)
         return performance_view(performance)
+
+    @app.get("/api/depot/risk")
+    def depot_risk() -> dict[str, object]:
+        """Return the stored risk for Depot › Risiko; nothing is calculated here."""
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            try:
+                risk = coordinator.depot_risk()
+            except SnapshotError as exc:
+                return unavailable(str(exc))
+        if risk is None:
+            return unavailable(RISK_NOT_CALCULATED_MESSAGE)
+        return risk_view(risk)
 
     @app.get("/api/watchlist")
     def watchlist(period: str = DEFAULT_PERIOD) -> dict[str, object]:

@@ -4,6 +4,8 @@
  *
  * The levels are the table rows of a stored `hbar` panel. Their stored colours name the role of each level:
  * point of control (POC), value area around it and the rest.
+ *
+ * `shareBar` is the single bar of a named list, such as the concentration of Depot › Risiko.
  */
 import { svg } from "../js/dom.js";
 
@@ -53,4 +55,19 @@ export function profileBars(levels, { at, left, right, bottom, unit, paint }) {
     svg("text", { x: right, y: bottom + 13, "text-anchor": "end" }, label),
   ];
   return { bars, ticks };
+}
+
+/**
+ * Draw one bar across its container, without an axis; the text beside it says the figure.
+ *
+ * @param {number} length Filled share of the width in percent; the browser scales it with the page.
+ * @param {boolean} outlined Whether to draw the outline only, for a negative figure.
+ * @returns {Element} `<svg>`, hidden from screen readers since the text says the same.
+ */
+export function shareBar(length, outlined) {
+  return svg(
+    "svg",
+    { class: "share-bar", width: "100%", height: 10, "aria-hidden": "true" },
+    svg("rect", { x: 0, y: 1, width: `${length}%`, height: 8, class: outlined && "outlined" }),
+  );
 }
