@@ -1,6 +1,6 @@
 /**
- * Märkte view `#/maerkte`: market clock, calendar, breadth, treemap and tables of `GET /api/markets`,
- * and the index detail `#/maerkte/<index>` of `GET /api/markets/index/<name>`.
+ * Märkte view `#/maerkte`: market clock, calendar, breadth, treemap, tables and market sentiment of
+ * `GET /api/markets`, and the index detail `#/maerkte/<index>` of `GET /api/markets/index/<name>`.
  */
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
@@ -150,6 +150,41 @@ function symbolTable(symbols, label) {
   );
 }
 
+/** Build the card of one market-wide indicator; texts and badges come from the server. */
+function sentimentCard({
+  label, unit, rating, badges, warning, as_of: asOf, fetched_at: fetchedAt,
+  source_name: sourceName, source_url: sourceUrl, attribution, ...value
+}) {
+  return el(
+    "li",
+    { class: "kpi" },
+    el("p", { class: "kpi-label" }, label),
+    el("p", { class: "badges" }, badges.map((badge) => el("span", { class: "badge", "data-badge": badge }, badge))),
+    renderCell(value),
+    note(`Einheit: ${unit}`),
+    rating && note(`Einstufung: ${rating}`),
+    asOf && note(`Datenstand: ${asOf}`),
+    asOf && fetchedAt && note(`Abruf: ${fetchedAt}`),
+    warning && note(warning),
+    el(
+      "p",
+      { class: "note source" },
+      "Quelle: ",
+      el("a", { href: sourceUrl, target: "_blank", rel: "noopener" }, sourceName),
+      ` · ${attribution}`,
+    ),
+  );
+}
+
+/** Build the market-wide sentiment section; an older snapshot has no indicators. */
+function sentiment({ title, disclaimer, indicators, empty_note: emptyNote }) {
+  return [
+    el("h2", null, title),
+    note(disclaimer),
+    indicators.length ? el("ul", { class: "sentiment" }, indicators.map(sentimentCard)) : note(emptyNote),
+  ];
+}
+
 /**
  * Build everything below the Zeitraum. "Ansicht" picks the group of breadth, treemap and table.
  *
@@ -209,6 +244,7 @@ function marketsContent(data) {
     symbolTable(data.assets.symbols, data.assets.title),
     note(data.stand),
     handbookLinks(data.hints.groups),
+    ...sentiment(data.market_sentiment),
   ];
   update();
   return nodes;

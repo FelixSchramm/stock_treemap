@@ -26,6 +26,8 @@ Von oben nach unten (`web/static/js/markets.js`):
   allen vier Zeiträumen. Ein Index mit hinterlegten Mitgliedern führt per Kachel oder Name zu
   `#/maerkte/<Index>` (Name URL-kodiert), der [Indexdetailansicht](#indexdetail).
 - **Devisen & Rohstoffe:** Tabelle mit Kurs und allen vier Zeiträumen.
+- **Marktstimmung:** nach der Quellenzeile der Kurse vier Karten mit eigenen Quellen und Daten,
+  siehe [Marktstimmung](MARKET_SENTIMENT.md#anzeige). Streamlit zeigt sie nicht.
 
 Fehlende Werte stehen als „n. v.“ mit Grund.
 

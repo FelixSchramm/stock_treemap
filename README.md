@@ -99,6 +99,25 @@ Sprachmodells mit drei von der App gerechneten Szenarien. Alles gilt nur für di
 wird nicht gespeichert. Einschalten, Grenzen und Abschalten:
 [Ad-hoc-Analyse](docs/ADHOC_ANALYSIS.md#betrieb-342).
 
+## Marktstimmung
+
+Die Web-App zeigt am Ende von **Märkte** vier marktweite Kennzahlen: Fear & Greed Index (0–100),
+VIX (Punkte), VDAX-NEW (Punkte) und High-Yield-Spread USA (%). Sie sind keine Anlageberatung
+und kein Handelssignal, einen Gesamtwert gibt es nicht. Streamlit zeigt sie nicht.
+
+- **Quellen und Rechte:** Es wird nichts gescrapt. VIX und Spread kommen optional von FRED, je
+  Reihe erst nach Prüfung der Nutzungsbedingungen durch den Betreiber (`DEPOT_FRED_SERIES`,
+  Vorgabe aus). Fear & Greed und VDAX-NEW gibt es nur manuell.
+- **Manueller Ersatz:** private JSON-Datei auf dem Pi (`DEPOT_MANUAL_SENTIMENT_PATH`). Ein
+  aktueller Abrufwert geht vor, dann ein aktueller manueller, dann der jüngste gültige ältere
+  Wert; sonst „n. v.“ mit Grund, nie 0.
+- **Alter:** bis vier Berliner Kalendertage aktuell („Aktuell“ oder „Manuell“), ab fünf
+  „Veraltet“.
+- **Geprüfter Weg:** Pi-Lauf, Snapshot (Schema 3 und 2), `GET /api/markets` und Anzeige, offline
+  mit synthetischen Daten; die echten Anbieter sind ungeprüft.
+
+Datei-Schema, Betrieb, Rollback und Prüfbefehle: [Marktstimmung](docs/MARKET_SENTIMENT.md).
+
 ## Methodik
 
 ### 1. Bewertung in EUR
@@ -257,6 +276,6 @@ uv run --locked pytest                    # alle Tests, auf dem Pi mit -n 3 (dre
 - [Umsetzungsplan](PROJECT_PLAN.md) und [Backlog](docs/backlog/README.md)
 - [Architekturentscheidungen](docs/adr/README.md)
 - Datenvertrag: [Importschema](docs/DATA_SOURCE.md), [Fachmodelle](docs/DOMAIN_MODELS.md), [Sheet-Parser](docs/SHEET_PARSER.md), [Sheets-Adapter](docs/SHEETS_ADAPTER.md), [Instrumentzuordnung](docs/INSTRUMENT_MAPPING.md)
-- Marktdaten und Rechenregeln: [Marktdaten](docs/MARKET_DATA.md), [EUR-Bewertung](docs/EUR_VALUATION.md), [Kursperioden](docs/PRICE_PERIODS.md), [Technische Kennzahlen](docs/TECHNICALS.md), [Persönliche Rendite](docs/PERSONAL_RETURNS.md), [Regressionen](docs/DOMAIN_REGRESSIONS.md)
+- Marktdaten und Rechenregeln: [Marktdaten](docs/MARKET_DATA.md), [EUR-Bewertung](docs/EUR_VALUATION.md), [Kursperioden](docs/PRICE_PERIODS.md), [Technische Kennzahlen](docs/TECHNICALS.md), [Persönliche Rendite](docs/PERSONAL_RETURNS.md), [Marktstimmung](docs/MARKET_SENTIMENT.md), [Regressionen](docs/DOMAIN_REGRESSIONS.md)
 - Innerer Wert: [Fundamentaldaten](docs/FUNDAMENTAL_MODELS.md), [Feldvertrag](docs/INTRINSIC_VALUE.md), [Abdeckung](docs/FUNDAMENTALS_COVERAGE.md), [Adapter und Normalisierung](docs/FUNDAMENTALS_PROVIDER.md), [SEC EDGAR](docs/FUNDAMENTALS_EDGAR.md), [Cache und Ladepfad](docs/FUNDAMENTALS_CACHE.md), [DCF-Rechner](docs/DCF_CALCULATION.md), [Kursvergleich](docs/PRICE_COMPARISON.md), [private Szenarien](docs/PRIVATE_SCENARIOS.md), [Ad-hoc-Analyse: Faktenbündel und LLM-Prüfung](docs/ADHOC_ANALYSIS.md)
 - Oberfläche und Betrieb: [Handbuch und ⓘ-Hinweise](docs/HANDBOOK.md), [Treemap](docs/TREEMAP.md), [Watchlist-Ansicht](docs/WATCHLIST_VIEW.md), [Märkte-Ansicht](docs/MARKETS_VIEW.md), [Start-Ansicht der Web-App](docs/START_VIEW.md), [Bewertungsübersicht (Fundamental › Innerer Wert)](docs/VALUATION_OVERVIEW.md), [Detail- und Annahmenansicht](docs/VALUATION_DETAIL.md), [Watchlist-Kurse](docs/WATCHLIST_QUOTES.md), [Mobile Bedienung](docs/MOBILE_ACCESSIBILITY.md), [Container](docs/CONTAINER.md), [Streamlit Community Cloud](docs/COMMUNITY_CLOUD.md)

@@ -30,6 +30,29 @@ PORTFOLIO_SNAPSHOT_DIR='<Snapshot-Verzeichnis>' uv run --locked python -m portfo
 | `DEPOT_WEB_HOST` | Auf dem Pi ja | Adresse, auf der die App lauscht, Vorgabe `127.0.0.1`. Auf dem Pi seine Tailnet-Adresse. |
 | `DEPOT_WEB_PORT` | Nein | Port, Vorgabe 8505. |
 
+## Marktstimmung
+
+Am Ende von **Märkte** stehen vier marktweite Kennzahlen. Sie sind reine Information, keine
+Anlageberatung und kein Handelssignal.
+
+| Kennzahl | Einheit | Herkunft und Nutzungsrecht |
+|---|---|---|
+| Fear & Greed Index (USA) | 0–100 | nur manuell, CNN Business wird nicht abgerufen |
+| VIX | Punkte | manuell oder FRED-Reihe `VIXCLS` (Cboe), Abruf erst nach Freigabe |
+| VDAX-NEW | Punkte | nur manuell, STOXX wird nicht abgerufen |
+| High-Yield-Spread (USA) | % | manuell oder FRED-Reihe `BAMLH0A0HYM2` (ICE Data Indices), Abruf erst nach Freigabe |
+
+- **Manuelle Werte:** private JSON-Datei auf dem Pi mit `indicator_id`, `value`, `as_of`,
+  `recorded_at`, `source_url` (`https`) und optional `label`.
+- **Ersatzregel:** aktueller Abruf, sonst aktueller manueller Wert, sonst der jüngste gültige
+  ältere Wert mit Datum und Herkunft, sonst „n. v.“ mit Grund, nie 0.
+- **Alter:** bis vier Berliner Kalendertage „Aktuell“ bzw. „Manuell“, ab fünf „Veraltet“.
+- **Geprüfter Weg:** Pi-Lauf, Snapshot (Schema 3 und 2), `GET /api/markets` und Anzeige, offline
+  mit synthetischen Daten; die echten Anbieter sind ungeprüft.
+
+Die Web-App liest nur den Snapshot. Regeln, Datei-Schema, Betrieb, Rollback und Prüfbefehle:
+[Marktstimmung](MARKET_SENTIMENT.md).
+
 ## Betrieb auf dem Pi
 
 Voraussetzungen: Das [Pi-Backend](PI_BACKEND.md#installation-und-timer) ist eingerichtet, Tailscale
@@ -231,6 +254,7 @@ Einzelheiten: [Märkte](MARKETS_VIEW.md#web-app).
 - [x] Kurven für DAX, S&P 500, Devisen und Rohstoffe: nur auf „Start“; hier stehen Tabellen.
 - [x] Indexdetail (Stand, Kennzahlen, Treemap, Tabelle). Abweichung: keine Indexauswahl, kein
   Sortieren am Spaltenkopf, Kurve mit Achsen statt Fläche.
+- [x] [Marktstimmung](#marktstimmung): nur in der Web-App, Streamlit zeigt sie nicht.
 
 ### Technik
 

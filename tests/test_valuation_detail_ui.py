@@ -346,8 +346,9 @@ def test_unrelated_publication_preserves_the_valuation_stand(tmp_path, monkeypat
 
 
 def test_previous_schema_keeps_stored_detail_visible(tmp_path, monkeypatch):
-    """Render a schema-1 result whose editor document was never exported."""
+    """Render a previous-schema result whose editor document was never exported."""
     from test_snapshot_source import (
+        SNAPSHOT_SCHEMA,
         _configure_local_dir,
         _copy_demo_snapshot,
         _rewrite_core,
@@ -361,7 +362,7 @@ def test_previous_schema_keeps_stored_detail_visible(tmp_path, monkeypatch):
         "'$.scenarios[0].target_price', '$.scenarios[1].target_price', '$.scenarios[2].target_price') "
         "WHERE scope = 'valuation' AND key = ? AND name = 'detail'",
         (DEMO_VALUED_ID,),
-    ), schema=1)
+    ), schema=SNAPSHOT_SCHEMA - 1)
     app = open_detail(opened())
     assert metrics(app)["Wert je Aktie (Basis)"] == "135,15 EUR"
     assert metrics(app)["Zielpreis"] == "108,12 EUR"

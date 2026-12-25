@@ -302,6 +302,17 @@ math { font-family: math; font-size: 1.1em; }
 .table-scroll th a { display: block; margin: -12px 0; padding: 12px 0; }
 .treemap a:focus-visible rect { stroke: var(--accent); stroke-width: 4px; }
 
+/* Marktstimmung: one card per indicator; long citations and addresses break inside their card. */
+.sentiment {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-m); margin: 0; padding: 0;
+  list-style: none; overflow-wrap: anywhere;
+}
+.sentiment .source a { padding: var(--space-s) 0; } /* larger tap area, same line */
+/* A badge is always written out; the border colour only supports it. */
+.badges { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: var(--space-xs) 0; }
+.badge { padding: 0 var(--space-s); border: 1px solid var(--neutral-axis); border-radius: var(--radius-s); font-size: 12px; }
+.badge[data-badge="Veraltet"] { border: 2px solid var(--status-warning); font-weight: 700; }
+
 /* Innerer Wert: the four fields of the matrix, side by side where there is room. */
 .matrix { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); align-items: start; overflow-wrap: anywhere; }
 .matrix h3 { font-size: 15px; }
@@ -397,6 +408,7 @@ body:has(#sheet[open]) { overflow: hidden; }
   .clock { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .event-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sentiment { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-l); }
   #sheet-body .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .editor fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .table-scroll.symbols tr > :first-child { min-width: 14em; }

@@ -33,6 +33,8 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 |---|---|---|
 | `DEPOT_DB_PATH` | Ja | Pfad zur SQLite-Hauptdatenbank, etwa `<privates Verzeichnis>/master.sqlite`. |
 | `DEPOT_FETCH_PAUSE` | Nein | Sekunden zwischen einzelnen Yahoo-Abrufen im Analyseschritt. Standard ist 1. |
+| `DEPOT_FRED_SERIES` | Nein | Freigegebene FRED-Reihen der [Marktstimmung](MARKET_SENTIMENT.md), durch Komma getrennt: `VIXCLS`, `BAMLH0A0HYM2`. Ohne Angabe findet kein Abruf statt. Erst nach Prüfung der Nutzungsbedingungen je Reihe setzen. |
+| `DEPOT_MANUAL_SENTIMENT_PATH` | Nein | Pfad zur privaten JSON-Datei mit manuellen Werten der [Marktstimmung](MARKET_SENTIMENT.md#datei-mit-manuellen-werten). |
 | `R2_ACCOUNT_ID` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Cloudflare-Konto für den S3-Endpunkt `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Zugangsdaten mit Schreib- und Leserechten für den privaten R2-Bucket. |
 | `R2_BUCKET` | Für `daily`, `publish`, `poll` und aktive `live`-Läufe | Name des privaten Buckets. |
@@ -134,6 +136,13 @@ Berliner Datum beim Laufbeginn.
 - Der Wirtschaftskalender enthält Ereignistyp und Zeitpunkt vom Laufbeginn
   bis einschließlich 14 Tage danach. Die Verfügbarkeit der Yahoo-Termine
   steht separat im Marktstand.
+- Die [Marktstimmung](MARKET_SENTIMENT.md) enthält je Kennzahl einen Wert mit
+  Datum und Herkunft oder einen Grund. Der letzte gültige Wert je Kennzahl und
+  Quelle liegt in `datasets` unter `key="sentiment:<ID>"`, jeder Abrufversuch
+  in `fetches`. Fällt eine eingeschaltete Quelle aus, bleibt der übrige
+  Marktstand nutzbar. Trägt die gewählte Kennzahl deshalb einen Grund, endet
+  der Lauf mit `partial`. Ausgeschaltete Quellen beeinflussen den Laufstatus
+  nicht.
 
 `demo_markets()` liefert dieselbe Datenstruktur für den Demo-Snapshot.
 Kurse, Unternehmen und Termine für diese Ausgabe sind synthetisch.
@@ -247,7 +256,7 @@ Quellkonfiguration.
   (`comparison:*`) je Unternehmen. `<key>` ist das geprüfte Yahoo-Symbol mit
   Zeichen außerhalb `[A-Za-z0-9._-]` als `_`. Für registrierte Unternehmen
   ohne Analyseergebnisse ist die Ergebnistabelle leer und `as_of` ist `null`.
-- `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `1`),
+- `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `3`),
   `generated_at`, `code_version` sowie pro logischer Datei Objektname
   (`object`), `sha256`, Dateigröße (`size`) und Stichtag (`as_of`).
   `generated_at` ist der jüngste Abschluss- oder Startzeitpunkt der
@@ -265,6 +274,27 @@ Hash-Dateien erhalten.
 **Schemaregel:** Jede Änderung an den exportierten Tabellen oder Nutzdaten
 (einschließlich `ThemeData`, `ComparisonData`, `MarketBundle` und der übrigen
 Snapshot-Objekte) erhöht `SNAPSHOT_SCHEMA` in `portfolio_dashboard.backend.export`.
+Das gilt auch für neue Grundcodes in `market_sentiment.REASON_TEXTS`, weil ältere
+Leser unbekannte Codes ablehnen.
+
+**Reihenfolge bei einem neuen Schema (Leser zuerst):** Leser akzeptieren das aktuelle
+und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 3
+(Marktstimmung) gilt deshalb:
+
+1. Zuerst die Streamlit-App mit dem neuen Code ausliefern und prüfen, dass sie den
+   bisherigen Snapshot (Schema 2) weiter anzeigt.
+2. Danach auf dem Pi `./scripts/backend_update.sh` ausführen. Es veröffentlicht
+   Schema 3 und startet anschließend die Web-App neu; bis dahin zeigt sie kurz
+   „App und Daten passen nicht zusammen“. Ohne diesen Schritt holt der nächste
+   Tageslauf um 23:15 Uhr den Stand aus `origin/main` selbst, Schritt 1 muss also
+   vorher erledigt sein.
+3. Mit `verify` aus dem neuen Release prüfen. Vor der ersten Veröffentlichung
+   meldet es das bisherige Schema als unpassend.
+4. Erst dann bei Bedarf `DEPOT_FRED_SERIES` und `DEPOT_MANUAL_SENTIMENT_PATH` setzen.
+
+Der alte Code kann einen Marktstand mit Marktstimmung nicht lesen. Nach einer
+Rückkehr zum vorherigen Release deshalb sofort `daily` ausführen, damit er den
+Marktstand neu schreibt und veröffentlicht.
 
 `export --demo <Pfad>` erzeugt denselben Dateisatz ohne Zugangsdaten oder
 Netzwerk allein aus den synthetischen Demo-Fixtures (Depot, Watchlist,
@@ -384,6 +414,8 @@ folgenden Muster sind Platzhalter:
 ```dotenv
 DEPOT_DB_PATH=<Pfad-zur-master.sqlite>
 DEPOT_FETCH_PAUSE=<Sekunden-zwischen-Abrufen>
+DEPOT_FRED_SERIES=<Optionale-freigegebene-FRED-Reihen>
+DEPOT_MANUAL_SENTIMENT_PATH=<Optionaler-Pfad-zur-JSON-mit-manuellen-Werten>
 R2_ACCOUNT_ID=<R2-Konto-ID>
 R2_ACCESS_KEY_ID=<R2-Zugriffsschluessel-ID>
 R2_SECRET_ACCESS_KEY=<R2-Geheimschluessel>

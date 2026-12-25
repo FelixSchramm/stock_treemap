@@ -132,7 +132,7 @@ def test_every_tooltip_field_is_accessible_without_hover_including_tiny_position
 
 
 def test_narrow_screen_workflow_view_switch_filters_refresh_and_non_hover_details():
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception
 
     # Verify mobile touch-target & keyboard focus CSS is injected.

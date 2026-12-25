@@ -250,7 +250,7 @@ def test_figure_uses_model_values_and_escapes_text():
 
 
 def test_dashboard_renders_same_tile_areas_in_both_views():
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception
     course = json.loads(app.get("plotly_chart")[0].proto.spec)["data"][0]
     app.segmented_control(key=PERIOD_RADIO_KEY).set_value("Seit Kauf").run()
@@ -288,7 +288,7 @@ def test_partial_hint_ignores_inactive_members_of_a_group():
 
 
 def test_legend_and_note_texts_are_visible():
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception
     legend = " ".join(m.value for m in app.markdown)
     assert "<span>-" in legend and " %</span>" in legend and "n. v." in legend

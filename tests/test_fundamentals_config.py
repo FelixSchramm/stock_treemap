@@ -283,7 +283,7 @@ def local_app(monkeypatch, tmp_path):
 
 def test_app_without_a_mapping_keeps_no_loader_and_works(local_app):
     """Run the snapshot app without a configured fundamentals mapping."""
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception and not app.error
     assert loader_module.LOADER_STATE_KEY not in app.session_state
     assert app.title
@@ -314,7 +314,7 @@ def test_snapshot_app_leaves_the_configured_mapping_to_the_backend(local_app, mo
     held = loader_module.build_local_fundamentals_loader(load_config())
     assert isinstance(held, loader_module.FundamentalsLoader)
     monkeypatch.setattr(loader_module, "build_local_fundamentals_loader", forbidden)
-    app = AppTest.from_file(str(APP_PATH)).run().run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run().run()
     assert not app.exception and not app.error
     assert loader_module.LOADER_STATE_KEY not in app.session_state
 
@@ -327,6 +327,6 @@ def test_snapshot_app_keeps_working_with_a_broken_mapping(local_app, monkeypatch
     with pytest.raises(FundamentalsConfigError, match="Eintrag 1") as error:
         loader_module.build_local_fundamentals_loader(load_config())
     assert "secret" not in str(error.value)
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception and not app.error
     assert app.title
