@@ -22,9 +22,8 @@ der folgende Abschnitt, den CLI-Aufruf der Abschnitt
 ## Aufträge und Ergebnisse (#153)
 
 Die Web-App legt Ad-hoc-Aufträge nur lokal auf dem Pi ab und gibt Status und Ergebnis
-allein an die Browser-Sitzung heraus, die den Auftrag gestellt hat. Außerhalb der Demo gibt
-es noch keine Bedienelemente. Ein Auftrag bleibt „wartet“, bis der Betreiber den
-[Fakten-Worker](#fakten-worker-340) startet oder der Auftrag abläuft.
+allein an die Browser-Sitzung heraus, die den Auftrag gestellt hat. Ein Auftrag bleibt
+„wartet“, bis der Betreiber den [Ad-hoc-Lauf](#betrieb-342) startet oder der Auftrag abläuft.
 
 | Teil | Datei | Aufgabe |
 | --- | --- | --- |
@@ -44,13 +43,16 @@ Arbeitsspeicher und schreibt nie in `DEPOT_INPUTS_DIR` ([Demo](#demo)).
 
 | Aufruf | Eingabe | Antwort |
 | --- | --- | --- |
-| `POST /api/adhoc/requests` | JSON `{"kind": "facts", "ticker": " orcl "}`, keine weiteren Felder | `{"id", "ticker": "ORCL", "capability"}` |
+| `POST /api/adhoc/requests` | JSON `{"kind": "facts", "ticker": " orcl "}`; bei `assessment` zusätzlich `facts_id` und `consent` | `{"id", "ticker": "ORCL", "capability"}` |
 | `GET /api/adhoc/requests/<id>` | Kopfzeile `X-Adhoc-Capability` | `{"id", "status", "label", "reason", "code", "final"}` |
-| `GET /api/adhoc/requests/<id>/result` | Kopfzeile `X-Adhoc-Capability` | `{"id", "result"}`, sobald der Auftrag `done` ist |
+| `GET /api/adhoc/requests/<id>/result` | Kopfzeile `X-Adhoc-Capability` | `{"id", "result"}` mit fertigen Anzeigewerten, sobald der Auftrag `done` ist |
+| `POST /api/adhoc/requests/<id>/valuation` | Kopfzeile; JSON mit den [Bestätigungen](#bewertung-einer-sitzung-342) | vorläufiger Report-Satz mit Editor; 422 mit `errors` je Feld, solange etwas fehlt |
+| `POST /api/adhoc/requests/<id>/scenarios` | Kopfzeile; `<id>` einer Einschätzung; dieselben Bestätigungen | drei gerechnete Szenarien und ihre Formulare für den Editor |
+| `POST /api/dcf/preview` | Kopfzeile; `{"session": {"facts_id", "inputs"}, "draft"}` statt `{"identity", "draft"}` | ungespeicherte Vorschau |
 
-- `kind`: derzeit nur `facts`. Allein die Demo nimmt auch `assessment` mit `facts_id` und
-  `consent` (`true`) an und liefert unter `/result` fertige Anzeigewerte statt des
-  gespeicherten Ergebnisses.
+- `kind`: `facts` oder `assessment`. Eine Einschätzung braucht `consent` (`true`) und in
+  `facts_id` einen fertigen `facts`-Auftrag derselben Sitzung für dasselbe Kürzel, sonst 422.
+- Die drei letzten Aufrufe schreiben nichts. Die Bestätigungen kommen mit jedem Aufruf neu.
 - `ticker`: Leerzeichen am Rand fallen weg, Buchstaben werden groß. Danach gelten ein bis
   zehn Zeichen aus `A–Z`, `0–9`, Punkt und Bindestrich, beginnend mit Buchstabe oder
   Ziffer. Sonst 422; geschrieben wird dann nichts.
@@ -69,7 +71,7 @@ derselben Sitzung senden ihn in `X-Adhoc-Capability`. Der Browser darf ihn nur i
 Arbeitsspeicher halten. Er steht nie in Adresse oder Protokoll; die Dateien enthalten
 nur seinen SHA-256-Wert.
 
-Ein offener Auftrag derselben Sitzung für dasselbe Kürzel wird wiederverwendet (gleiche
+Ein offener Auftrag derselben Sitzung für dasselbe Kürzel (und dieselben Fakten) wird wiederverwendet (gleiche
 `id`); nach `done`, `failed` oder `rejected` entsteht ein neuer. Zwei Sitzungen teilen nie
 einen Auftrag. Ohne passenden Schlüssel, für unbekannte und für abgelaufene Aufträge
 antworten Status und Ergebnis gleich mit 404.
@@ -132,17 +134,24 @@ nirgends eingetragen.
 2. Mit den Yahoo-Metadaten das Listing prüfen: gleiches Kürzel, Aktie, Börsenplatz aus
    `watchlist_sheet.EXCHANGES`, dazu passende Währung.
 3. Daten mit `exploration.data.fetch` laden, bei US-Listings auch die Firmendaten der SEC.
-4. Das [Faktenbündel](#faktenbündel) bauen und mit `finish` speichern.
+4. Das [Faktenbündel](#faktenbündel) bauen, die Jahresabschlüsse und die datierte Aktienzahl
+   dazulegen und alles mit `finish` speichern.
 
 Fertige Aufträge werden nicht erneut abgerufen. Ein zweiter gleichzeitiger Lauf endet
 sofort. Ein Auftrag, den ein abgebrochener Lauf auf „läuft“ hinterließ, wird als
-`interrupted` beendet. Aufträge der Art `assessment` bleiben liegen.
+`interrupted` beendet. Aufträge der Art `assessment` bearbeitet danach derselbe Befehl
+([Betrieb](#betrieb-342)).
 
 ### Ergebnis
 
-`{"bundle": …, "valuation": {"code", "reason"}}`. `valuation` nennt, warum der Worker keinen
-inneren Wert liefert. Er kann Emittentenart und Aktienform nicht prüfen und erfindet sie
-nicht. Es gibt deshalb nie einen Report-Satz und nie ein DCF-Ergebnis.
+`{"bundle": …, "statements": …, "valuation": {"code", "reason"}}`. `valuation` nennt, warum
+der Worker keinen inneren Wert liefert. Er kann Emittentenart und Aktienform nicht prüfen und
+erfindet sie nicht. Es gibt deshalb nie einen Report-Satz und nie ein DCF-Ergebnis.
+
+`statements` sind die unveränderten Jahresabschlüsse von Yahoo mit der datierten Aktienzahl.
+Daraus baut die [Sitzung](#bewertung-einer-sitzung-342) ihren Report-Satz. `null` steht dort,
+wenn ein Teil fehlt oder ungültig ist und bei `issuer_bank`, `issuer_insurer`, `issuer_reit`
+und `listing_adr`. Weder Browser noch Modell erhalten dieses Feld.
 
 | Code | Ursache | Reverse DCF |
 | --- | --- | --- |
@@ -192,10 +201,11 @@ eines fertigen `facts`-Auftrags einmal von der lokalen `claude`-CLI einschätzen
 run_assessment(store, request_id, environ, *, timeout_seconds=900, daily_limit=5)
 ```
 
-**Noch nicht angeschlossen:** Kein Dienst, kein Timer und kein Endpunkt ruft die Funktion
-auf; außerhalb der Demo nimmt `POST /api/adhoc/requests` weiterhin nur `facts` an. Auch die Anmeldung der CLI
-fehlt noch: Der Prozess bekommt keine Zugangsdaten, ein echter Aufruf endet deshalb mit
-`cli_failed`.
+`run_assessments(store, environ)` ruft sie für jeden offenen Auftrag einmal auf; das tut nur
+der [Ad-hoc-Lauf](#betrieb-342), kein Dienst, Timer oder Endpunkt.
+
+**Die Anmeldung der CLI fehlt noch:** Der Prozess bekommt keine Zugangsdaten, ein echter
+Aufruf endet deshalb mit `cli_failed`. Wie er sich anmelden soll, entscheidet der Eigentümer.
 
 ### Einstellungen
 
@@ -270,23 +280,83 @@ Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
 Nur als Rückgabewert, ohne geschriebenen Status: `expired_input` (Auftrag unbekannt oder
 abgelaufen) und `busy`.
 
+## Betrieb (#342)
+
+Alles ist standardmäßig aus und wird einzeln eingeschaltet:
+
+| Schritt | Wirkung |
+| --- | --- |
+| `ADHOC_ENABLED=1` und `DEPOT_INPUTS_DIR` für die Web-App | Bedienelemente und Endpunkte |
+| `python -m portfolio_dashboard.backend adhoc` ([Aufruf](#fakten-worker-340)) von Hand | bearbeitet einmal die offenen Faktenaufträge, danach die offenen Einschätzungen |
+| zusätzlich `ADHOC_LLM_ENABLED=1` für diesen Befehl | erlaubt Modellstarts; sonst endet jede Einschätzung mit `llm_disabled` |
+
+Eine Einschätzung setzt fertige Fakten voraus. Eine neue Analyse braucht deshalb **zwei
+Läufe**: einen für die Fakten und nach der Zustimmung im Browser einen für das Modell.
+
+**Grenzen:** höchstens fünf Modellstarts je Tag, 15 Minuten je Start, 24 Stunden je Auftrag,
+drei Kürzel je Browser-Seite. Die Ansicht fragt 20 Minuten nach dem Status; danach das Kürzel
+erneut wählen, solange der Auftrag gültig ist.
+
+**Abschalten:** Den laufenden Befehl mit Strg+C beenden; der unterbrochene Auftrag endet beim
+nächsten Lauf als `interrupted`. `ADHOC_LLM_ENABLED` weglassen verhindert Modellstarts.
+`ADHOC_ENABLED` entfernen und die Web-App neu starten schaltet Bedienelemente und Endpunkte
+ab. Danach darf `DEPOT_INPUTS_DIR/adhoc/` gelöscht werden.
+
+## Bewertung einer Sitzung (#342)
+
+[`analysis_session.py`](../src/portfolio_dashboard/analysis_session.py) verbindet die
+Jahresabschlüsse des Fakten-Workers mit den Bestätigungen einer Browser-Sitzung zu einem
+vorläufigen Report-Satz. Eine gespeicherte Aktie braucht es dafür nicht. Der Weg gespeicherter
+Aktien ist unverändert.
+
+Nichts ist vorausgewählt oder vorausgefüllt. Fehlt eine Angabe, wird nichts gerechnet, und der
+Grund steht am Feld:
+
+| Angabe | Zulässig |
+| --- | --- |
+| Emittentenart | nur „Kein Finanzunternehmen“; Bank, Versicherer und REIT sperren |
+| Aktienform | nur „Stammaktie, kein ADR“ |
+| Stammaktienklassen | nur „Genau eine“ |
+| EBIT-Definition, Splitbasis, Leasing, Gesamtprüfung | je ein Häkchen |
+| Steuersatz je Geschäftsjahr, überschüssige Liquidität, nichtoperative Vermögenswerte, Vorzugs- und Minderheitsansprüche, Verwässerung | eigener Wert nach den Regeln der [manuellen Ergänzung](PRIVATE_SCENARIOS.md); auch eine 0 muss eingetragen werden |
+
+- Eine Angabe des Anbieters steht als Hinweis unter dem Feld und wird nie von selbst übernommen.
+- Banken, Versicherer, REITs und ADRs laut Yahoo sowie Listings ohne verwertbare Abschlüsse
+  erhalten statt des Formulars den Grund. `issuer_kind_unknown` und `listing_adr_possible`
+  sperren nur den Reverse DCF; hier entscheidet die Bestätigung.
+- Jedes Ergebnis trägt den Hinweis `session_confirmed_inputs`: bestätigt für diese Sitzung,
+  weder extern geprüft noch gespeichert.
+- Eine geänderte Angabe nimmt die Bestätigung samt Vorschau zurück. Ein Entwurf passt nur zu
+  den Fakten und Werten, mit denen er geöffnet wurde, sonst 409.
+
+**Szenarien des Modells:** Nach Einschätzung und Bestätigung rechnet die App die
+[drei Szenarien](#szenarien-aus-den-treibern-341) und zeigt Wert je Aktie, letzten Schlusskurs
+und Sicherheitsmarge. „Für diese Sitzung übernehmen“ schreibt die Annahmen in den Editor der
+Vorschau; das eigene Häkchen bleibt offen. Der Server prüft dabei erneut Sitzung, Ablauf,
+Fakten und Antwort. Eine abgelaufene oder fremde Sitzung erhält 404.
+
+Bestätigungen und Annahmen liegen nur im Arbeitsspeicher der Seite. Sie überstehen einen
+Wechsel der Ansicht, aber weder ein Neuladen noch das Verdrängen durch ein viertes Kürzel.
+
 ## Web-Oberfläche (#156)
 
-Die Ansicht gibt es bisher **nur im Demo-Modus**
-(`uv run --locked python -m portfolio_dashboard.web --demo`). Außerhalb der Demo zeigt die
-App keine Ad-hoc-Bedienelemente; die echte Anbindung folgt mit #342. Die Ansicht rechnet die
-[Szenarien aus den Treibern](#szenarien-aus-den-treibern-341) noch nicht an.
+Die Ansicht gibt es im Demo-Modus
+(`uv run --locked python -m portfolio_dashboard.web --demo`) und auf einem Server, der sie
+[eingeschaltet](#betrieb-342) hat.
 
 | Teil | Datei | Aufgabe |
 | --- | --- | --- |
-| Ansicht | [`web/static/js/adhoc.js`](../src/portfolio_dashboard/web/static/js/adhoc.js) | Kürzelfeld, Auswahl, Status, Tabellen, Zustimmung |
-| Anzeigewerte | [`web/views/adhoc.py`](../src/portfolio_dashboard/web/views/adhoc.py) | `facts_view`, `assessment_view` und der Demo-Ersatz `DemoAdhocClient` |
+| Ansicht | [`web/static/js/adhoc.js`](../src/portfolio_dashboard/web/static/js/adhoc.js) | Kürzelfeld, Auswahl, Status, Tabellen, Bestätigungen, Zustimmung, Übernahme |
+| Anzeigewerte | [`web/views/adhoc.py`](../src/portfolio_dashboard/web/views/adhoc.py) | `listing_view`, `session_view`, `assessment_view`, `proposal_view` und der Demo-Ersatz `DemoAdhocClient` |
 
 ### Bedienung
 
 - In **Technik**, **Fundamental** und **Sentiment** steht unter der Firmenauswahl das Feld
   „Ticker ad hoc“ (nicht bei „Innerer Wert“, das keine Firmenauswahl hat). Nach „Ad hoc
   laden“ ist das Kürzel gewählt und steht in der Auswahl unter „ad hoc“.
+- „Einschätzung zu … vorbereiten“ lädt die gewählte Firma aus Depot, Watchlist oder
+  Standardauswahl als Ad-hoc-Kürzel. Übermittelt wird nur ihr geprüftes öffentliches Kürzel,
+  weder Herkunft noch Bestand oder Annahmen. Ohne geprüftes Kürzel fehlt der Knopf.
 - Höchstens drei Kürzel; ein viertes verdrängt das älteste samt seinen Eingaben. Kürzel und
   Sitzungsschlüssel liegen nur im Arbeitsspeicher: Neu laden verwirft alles. Nichts davon
   kommt in die Adresse, den Browserspeicher oder das Sheet.
@@ -297,8 +367,8 @@ App keine Ad-hoc-Bedienelemente; die echte Anbindung folgt mit #342. Die Ansicht
   Nach 20 Minuten steht dort „Status unbekannt – später neu laden“.
 - Die Fakten stehen je Abschnitt in einer Tabelle mit Wert, Stand und Quelle; ein fehlender
   Wert ist „n. v.“ mit Grund.
-- Die Bewertung ist die ungespeicherte Vorschau des DCF-Editors, ohne Knopf zum Speichern.
-  Die Annahmen gelten nur für diese Sitzung. Für Banken gibt es keine Bewertung.
+- Die Bewertung ist die ungespeicherte Vorschau des DCF-Editors, ohne Knopf zum Speichern;
+  sie erscheint erst nach den [Bestätigungen](#bewertung-einer-sitzung-342).
 - „Analyse anfordern“ ist erst nach dem eigenen, nie vorausgewählten Häkchen aktiv. Die
   Antwort trägt „LLM-Einschätzung, keine geprüfte Kennzahl“, Modell, Skill-Version, Stand
   der Fakten und je Aussage ihre Quellen; eine Zahl, die nur eine Webquelle belegt, ist
@@ -310,8 +380,19 @@ App keine Ad-hoc-Bedienelemente; die echte Anbindung folgt mit #342. Die Ansicht
 `DemoAdhocClient` ersetzt Ablage und Pi-Worker: Die Aufträge bleiben im Arbeitsspeicher des
 Servers, jede Statusabfrage rückt einen Auftrag einen Schritt weiter (wartet, läuft, fertig).
 Fakten, Modellantwort und Bewertung sind erfunden; es gibt keinen Netz- oder Modellaufruf.
-`ADHOC_ENABLED` und `ADHOC_LLM_ENABLED` spielen keine Rolle. Die Bewertung zeigt die
-Musterwerte der Demo-Aktie, nicht Daten zum eingegebenen Kürzel.
+`ADHOC_ENABLED` und `ADHOC_LLM_ENABLED` spielen keine Rolle. Bewertungsstichtag ist der Stand
+der erfundenen Fakten, damit die Demo nicht veraltet.
+
+### Prüfung der Darstellung
+
+Am 25.12.2026 lief der ganze Weg der Demo mit Playwright 1.65.3 und dem headless Chromium bei
+390 und 1280 Pixeln Breite, jeweils hell und dunkel: Angebot zur gewählten Firma, Kürzel `ORCL`,
+leeres Formular (Fehler je Feld, kein Editor), Bestätigung, Einschätzung, Übernahme der
+Szenarien, Vorschau. In allen vier Varianten gab es keinen waagerechten Überlauf, keinen
+Eintrag im Browserspeicher und als einzige Konsolenmeldung die erwartete Antwort 422 auf das leere
+Formular. Danach erhielten die Auswahlfelder die Größe der
+Eingabefelder und die Übernahme eine Meldung; diese beiden Änderungen wurden bei 390 Pixeln hell
+und 1280 Pixeln dunkel erneut geprüft.
 
 | Kürzel | zeigt |
 | --- | --- |
@@ -488,8 +569,8 @@ den Zitaten der Begründung.
 
 [`analysis_scenarios.py`](../src/portfolio_dashboard/analysis_scenarios.py) rechnet die
 Treiber einer Modellantwort gegen einen `FundamentalReportSet` in drei vorläufige
-DCF-Szenarien um. Das Modul speichert nichts, ruft nichts ab und startet kein Modell; die
-Web-App ruft es noch nicht auf (#342).
+DCF-Szenarien um. Das Modul speichert nichts, ruft nichts ab und startet kein Modell. Die
+Web-App ruft es über die [Sitzung](#bewertung-einer-sitzung-342) auf.
 
 `analysis_scenarios(output, bundle, report_set, price=..., policy=...)` prüft zuerst und
 rechnet dann mit `calculate_scenarios` und `compare_scenarios_to_price`
@@ -543,6 +624,10 @@ vom `poll`), offline mit temporären Ordnern und zwei Sitzungen.
 
 `tests/test_backend_adhoc.py` (Listingprüfung, SEC-Regel, gesperrte Emittenten, Sitzung,
 Ablauf, keine anderen Schreibzugriffe) mit nachgebildetem Yahoo und SEC.
+
+`tests/test_web_adhoc_session.py` (ganzer Weg über den temporären Eingang: Bestätigungen,
+Vorschau, Szenarien, keine Schreibzugriffe, fremde und abgelaufene Sitzung, Modell aus,
+unbrauchbare Antwort, Zeitlimit) mit einem gestellten Programm `claude`.
 
 `tests/test_web_analysis.py` (Anzeigewerte, Abläufe und Ablehnungen der Demo) und
 `tests/test_web_js.py` (Ansicht im nachgebauten DOM: Zustände, Abfragegrenzen, drei Kürzel,

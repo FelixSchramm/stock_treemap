@@ -26,7 +26,7 @@ PORTFOLIO_SNAPSHOT_DIR='<Snapshot-Verzeichnis>' uv run --locked python -m portfo
 |---|---|---|
 | `PORTFOLIO_SNAPSHOT_DIR` | Ja, außer mit `--demo` | Verzeichnis des Snapshots. Auf dem Pi derselbe Pfad wie `DEPOT_SNAPSHOT_DIR`, der Spiegel des Backends. |
 | `DEPOT_INPUTS_DIR` | Für **Aktualisieren** und das Speichern von Annahmen | Eingabeverzeichnis des Backends, in das die App Aufträge und DCF-Annahmen schreibt. |
-| `ADHOC_ENABLED` | Nein | `1` schaltet die Endpunkte der [Ad-hoc-Analyse](ADHOC_ANALYSIS.md#standardmäßig-aus) ein, sofern `DEPOT_INPUTS_DIR` gesetzt ist. Vorgabe: aus. Die Demo zeigt die Ad-hoc-Bedienung unabhängig davon, mit [erfundenen Daten](ADHOC_ANALYSIS.md#web-oberfläche-156). |
+| `ADHOC_ENABLED` | Nein | `1` schaltet Bedienung und Endpunkte der [Ad-hoc-Analyse](ADHOC_ANALYSIS.md#betrieb-342) ein, sofern `DEPOT_INPUTS_DIR` gesetzt ist. Vorgabe: aus. Die Aufträge bearbeitet nur ein von Hand gestarteter Befehl; Modellstarts brauchen dort zusätzlich `ADHOC_LLM_ENABLED=1`. Die Demo zeigt die Ad-hoc-Bedienung unabhängig davon, mit [erfundenen Daten](ADHOC_ANALYSIS.md#web-oberfläche-156). |
 | `DEPOT_WEB_HOST` | Auf dem Pi ja | Adresse, auf der die App lauscht, Vorgabe `127.0.0.1`. Auf dem Pi seine Tailnet-Adresse. |
 | `DEPOT_WEB_PORT` | Nein | Port, Vorgabe 8505. |
 
