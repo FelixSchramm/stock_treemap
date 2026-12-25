@@ -82,6 +82,15 @@ Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Mom
 - Schätzung: Handelskurs ist `kurs_eur`, sonst `betrag_eur` ÷ `stueck`; bei mehreren Buchungen am Tag zählt die letzte. Ein Kurs von 0 gilt als fehlend. Eine Einbuchung zu 0 € und eine verknüpfte Ausbuchung ohne Kurs setzen keinen Kurs, eine Ausbuchung ohne Bezug und ohne Kurs setzt 0. Vor dem ersten und nach dem letzten bekannten Kurs bleibt die Reihe konstant. Ein undatierter Kurs aus `Kurse_manuell` gilt am Stichtag.
 - Der ausgewiesene Anteil ist der höchste Anteil, den alle geschätzten Werte zusammen an einem vollständigen Tag am Depotwert hatten.
 
+### Festlegungen aus dem Risikokern (#363)
+
+- Prozentwerte beziehen sich auf den Depotwert; mit Hebelprodukten ergeben die Klumpen mehr als 100 %. Ohne Depotwert (offene Position ohne Wert) gibt es nur noch Kursrisiko je Hebelprodukt und Haltedauer, bei fehlerhaftem Journal gar nichts.
+- Ein Hebelprodukt ist jede Position vom Typ `Derivat`; sein Basiswert ist `basiswert_isin`, sonst es selbst. Ohne Hebeldaten zählt es überall mit seinem Wert wie eine Long-Position, auch wenn es ein Short-Produkt ist. Sein Kursrisiko ist „n. v.“, ebenso die Summen, in denen es steckt. Ohne `basiswert_isin` hat es keine Kursreihe; die eigene Reihe eines Produkts zählt nie.
+- „Größte“ Basiswerte (Anteil der drei größten, Rückschlag der zwei größten) sind nur solche mit positivem Kursrisiko. Der Rückschlag des größten Hebel-Kursrisikos rechnet nur Produkte mit Hebeldaten zur Auswahl und braucht ein positives (Long-)Kursrisiko; er trifft dann alle Positionen dieses Basiswerts. Positionen ohne Kategorie bilden keine Kategorie für den Rückschlag.
+- Die „schwankungsstärkste Position“ ist eine einzelne Position: Schwankung des Basiswerts × Betrag des Kursrisikos ÷ Wert. Sie verliert die Hälfte ihres Werts.
+- Schwankung: Stichproben-Standardabweichung der Wochen der letzten 52 Kalenderwochen bis zum Stichtag, die **alle** verwendeten Reihen haben. Eine Reihe mit weniger als 26 solchen Wochen gilt als fehlend; bis 10 % der Positionssumme (Beträge) dürfen fehlen und zählen als unbewegt, ihr Risikobeitrag ist „n. v.“. Der MSCI World wird über dieselben Wochen gerechnet.
+- Haltedauer: „älter als 24 Monate“ heißt, der Kauftag liegt mehr als zwei Kalenderjahre zurück.
+
 ## Nicht enthalten
 
 Streamlit-Ansichten, Kontostand, Einzahlungen, Zinsen, Quellensteuer, Kaufthesen, Kauf- und Verkaufsempfehlungen, Umschichtungsvorschläge, Kursszenarien aus angenommenem Gewinn und Bewertung, Handelssperren beim Broker, Änderungen am Sheet oder neue Buchungsarten.
