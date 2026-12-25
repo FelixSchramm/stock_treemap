@@ -1,6 +1,7 @@
 # Depot › Rendite: Gesamtergebnis und ETF-Vergleich
 
-Status: Entwurf, noch nicht freigegeben. Alle Beispiele sind synthetisch.
+Status: am 25.12.2026 freigegeben, nur Web-App (Epic #357). Vertrag für die Umsetzung ist
+[`docs/specs/depot-performance.md`](../docs/specs/depot-performance.md). Alle Beispiele sind synthetisch.
 
 ## Ziel
 
@@ -41,7 +42,8 @@ Rechnung. Farben: die ersten drei Kategoriefarben aus `ci.json`, Nettokäufe `se
   Depotwert desselben Tageslaufs, damit Bestand und Rendite übereinstimmen.
 - **Splits:** Journal-Stückzahlen sind historisch, Yahoo-Schlusskurse splitbereinigt. Der Kurs eines
   Tages wird deshalb mit allen späteren Splitfaktoren multipliziert, auch wenn der Split nach dem
-  Verkauf liegt. Kurse und Splits stammen immer aus demselben Abruf.
+  Verkauf liegt. Kurse und Splits stammen immer aus demselben Abruf. Ein Split während der Haltedauer
+  braucht die in ADR 0012 offene Regel; bis dahin ist das Ergebnis „n. v.“ mit diesem Grund.
 - **ETF-Vergleich:** Jeder Nettokauf kauft am selben Tag ETF-Anteile zum Tagesschluss, jeder
   Nettoverkauf verkauft sie (Bruchstücke erlaubt, ohne Handelstag der letzte Schluss davor).
   MSCI World `EUNL.DE`, Nasdaq 100 `SXRV.DE`, beide thesaurierend in EUR. Würde der ETF-Bestand
@@ -84,8 +86,9 @@ Ansicht. Die App rechnet nichts nach.
 | 4 | Web-Ansicht | `web/views/depot_performance.py`, `web/server.py`, `static/js/depot-performance.js`, `router.js`, `shell.js`, `depot.js` | Route, Link und beide Diagramme bei 390 und 1280 px, hell und dunkel; Analyse-Tabs unverändert |
 | 5 | Doku und Abnahme | `docs/DEPOT_PERFORMANCE.md`, Handbuch 3.3, `docs/WEB_APP.md`, `scripts/web_screenshots.py` | Ruff und Pytest grün; der Besitzer vergleicht die echten Werte lokal mit seinem Depotbericht |
 
-Reihenfolge 1 bis 5, jedes Paket baut auf dem vorigen auf. In Paket 4 behandelt `shell.js` bisher
-jeden Tab mit `subs` als Analyse-Tab; die drei Analyse-Tabs bekommen dafür ein eigenes Kennzeichen.
+Reihenfolge 1 bis 5, jedes Paket baut auf dem vorigen auf. In Paket 4 bekommt der Tab „Depot“ in
+`router.js` wie „Märkte“ `open: true` und liest den zweiten Teil der Route selbst. `subs` bleibt den
+Analyse-Tabs vorbehalten, weil `shell.js` und `refresh.js` daran hängen.
 
 ## Nicht enthalten
 
@@ -94,7 +97,7 @@ jeden Tab mit `subs` als Analyse-Tab; die drei Analyse-Tabs bekommen dafür ein 
 - Zeitgewichtete Rendite: Bei sehr kleinem Anfangskapital hängt sie stark von einzelnen Tagen ab.
 - Liste der verkauften Werte, Stresstest, Klumpenrisiko: eigene Themen.
 
-## Offene Entscheidungen
+## Entscheidungen
 
-1. Nur Web-App (Vorschlag, wie in #129 und #148) oder auch Streamlit.
-2. Reihenfolge gegenüber #129 und #148; es läuft immer nur ein Relay-Lauf.
+- 25.12.2026: Umsetzung nur in der Web-App, Streamlit bleibt unverändert.
+- Reihenfolge laut Vorschlag: nach der Marktstimmung (#129); es läuft immer nur ein Relay-Lauf.
