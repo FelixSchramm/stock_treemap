@@ -681,6 +681,36 @@ def test_missing_figures_show_their_german_reason_and_the_notes_name_the_gaps():
     assert "Keine Kursreihe ist geschätzt." in notes
 
 
+def test_euro_charts_say_that_days_without_a_price_are_bridged():
+    """#362: a sold instrument without a series leaves a gap the line would hide."""
+    first, bought, sold, last = (
+        date(2025, 1, 3), date(2025, 2, 7), date(2025, 8, 1), date(2026, 3, 6))
+    closes = {first + timedelta(weeks=week): Decimal(100 + week) for week in range(62)}
+    performance = build_performance(
+        [
+            Transaction(
+                f"S{row}", day, isin, kind, Decimal(1), row, amount_eur=Decimal(100), tax_eur=tax)
+            for row, (day, isin, kind, tax) in enumerate((
+                (first, "XXDEMO000011", TransactionKind.BUY, None),
+                (bought, "XXDEMO000029", TransactionKind.BUY, None),
+                (sold, "XXDEMO000029", TransactionKind.SALE, Decimal(0)),
+            ), 1)
+        ],
+        as_of=last, values={"XXDEMO000011": Decimal(161)}, closes={"XXDEMO000011": closes},
+        etf_closes={symbol: closes for symbol in COMPARISON_ETFS},
+    )
+
+    charts = performance_view(replace(_stored_performance(), performance=performance))["charts"]
+
+    for chart in charts["euro"]:
+        days = chart["panel"]["series"][0]["x"]
+        assert days[-1] == "2026-03-06"
+        assert not [day for day in days if "2025-02-07" <= day < "2025-08-01"]
+        assert "überbrückt" in chart["note"]
+    demo = performance_view(_stored_performance())["charts"]["euro"]
+    assert [chart["note"] for chart in demo] == [None, None]
+
+
 def test_faulty_journal_leaves_only_reasons():
     """#362 AC5: with rejected rows every figure, table and chart says why, and nothing raises."""
     stored = _stored_performance()

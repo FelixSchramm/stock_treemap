@@ -45,6 +45,8 @@ Nettokäufe“ und „100 Euro seit dem ersten Kauf“, Rechenvarianten, Jahresw
   behält Farbe und Linienart.
 - **Gesamt**, **3 Jahre** und **1 Jahr** kürzen nur die Zeitachse der beiden Euro-Diagramme.
 - Live-Kurse ändern die Rendite nicht; untertags kann sie vom Depotwert im Bestand abweichen.
+- Fehlt an Tagen der Kurs einer gehaltenen Position, überbrücken die Linien diese Tage; das steht dann
+  unter den Euro-Diagrammen.
 - Ohne gespeichertes Ergebnis steht „noch nicht berechnet, nächster Tageslauf“ da, und Bestand lässt
   seine Zeile weg. Ein Wert ohne Zahl heißt „n. v.“ mit Grund.
 

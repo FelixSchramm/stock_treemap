@@ -216,15 +216,20 @@ def _euro_chart(
     :param title: Heading and accessible name.
     :param value_of: The figure of a curve point this chart shows.
     :param signed: Whether that figure is a gain or loss.
-    :return: Title, panel and the note why a curve ends early.
+    :return: Title, panel and the note why a curve ends early or bridges days.
     """
     performance = result.performance
     curve = performance.curve
     shown = {point.day: value_of(point) for point in curve}
-    reason = performance.value_eur.reason
+    note = None
+    if performance.value_eur.value is None:
+        note = f"Die Kurven enden am letzten vollständigen Tag: {performance.value_eur.reason}"
+    elif performance.twr.total_percent.value is None:
+        # The curves hold complete days only, so the kit draws a straight line over the others.
+        note = "Tage, an denen der Kurs einer gehaltenen Position fehlt, sind in den Kurven überbrückt."
     return {
         "title": title,
-        "note": reason and f"Die Kurven enden am letzten vollständigen Tag: {reason}",
+        "note": note,
         "panel": {
             "label": title,
             "series": [
