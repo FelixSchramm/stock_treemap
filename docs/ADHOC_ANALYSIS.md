@@ -327,7 +327,7 @@ Grund steht am Feld:
 - Jedes Ergebnis trägt den Hinweis `session_confirmed_inputs`: bestätigt für diese Sitzung,
   weder extern geprüft noch gespeichert.
 - Eine geänderte Angabe nimmt die Bestätigung samt Vorschau zurück. Ein Entwurf passt nur zu
-  den Fakten und Werten, mit denen er geöffnet wurde, sonst 409.
+  dem Kürzel, den Fakten und Werten, mit denen er geöffnet wurde, sonst 409.
 
 **Szenarien des Modells:** Nach Einschätzung und Bestätigung rechnet die App die
 [drei Szenarien](#szenarien-aus-den-treibern-341) und zeigt Wert je Aktie, letzten Schlusskurs
@@ -383,6 +383,14 @@ Fakten, Modellantwort und Bewertung sind erfunden; es gibt keinen Netz- oder Mod
 `ADHOC_ENABLED` und `ADHOC_LLM_ENABLED` spielen keine Rolle. Bewertungsstichtag ist der Stand
 der erfundenen Fakten, damit die Demo nicht veraltet.
 
+| Kürzel | zeigt |
+| --- | --- |
+| `ETF` | nicht unterstützt |
+| `FEHLER` | Datenabruf scheitert |
+| `BANK` | keine Bewertung |
+| `VERWORFEN` | Einschätzung verworfen |
+| jedes andere | Fakten, Bewertung und Einschätzung |
+
 ### Prüfung der Darstellung
 
 Am 25.12.2026 lief der ganze Weg der Demo mit Playwright 1.65.3 und dem headless Chromium bei
@@ -393,14 +401,6 @@ Eintrag im Browserspeicher und als einzige Konsolenmeldung die erwartete Antwort
 Formular. Danach erhielten die Auswahlfelder die Größe der
 Eingabefelder und die Übernahme eine Meldung; diese beiden Änderungen wurden bei 390 Pixeln hell
 und 1280 Pixeln dunkel erneut geprüft.
-
-| Kürzel | zeigt |
-| --- | --- |
-| `ETF` | nicht unterstützt |
-| `FEHLER` | Datenabruf scheitert |
-| `BANK` | keine Bewertung |
-| `VERWORFEN` | Einschätzung verworfen |
-| jedes andere | Fakten, Bewertung und Einschätzung |
 
 ## Faktenbündel
 
