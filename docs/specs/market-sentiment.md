@@ -25,3 +25,6 @@ Test synthetic fresh, stale, disabled, malformed and unavailable inputs. The bun
 - Parsers live in `market_sentiment_parsers.py`: `parse_fred_csv(indicator_id, raw_bytes, fetched_at)` returns one reading; `parse_manual_sentiment(raw_bytes, fetched_at)` returns `(readings, rejected)` with `(array index, reason code)` per rejected entry. `fetched_at` must be aware.
 - `parse_manual_sentiment` leaves out `vix` and `high_yield_spread` when the file does not name them; pass `readings.get(id)` to `choose_reading`. For a missing manual file pass `b"[]"`, as empty bytes mean `manual_file_unreadable`.
 - Only Fear & Greed has a range check (0–100). Values of the other indicators can be negative or very large.
+- `MarketBundle.sentiment` holds one reading per indicator in `CATALOG` order; it is `()` for a schema 2 snapshot. The payload has no citation, and a feed reading has `source_url=None`: take both from `CATALOG[indicator_id]`.
+- A reading with a value can also have a `reason`. It then names an outage, and on a stale value that may be the outage of the other source. Do not treat `reason` as "no value"; check `value is None`.
+- Any change to exported data, including a new code in `REASON_TEXTS`, raises `SNAPSHOT_SCHEMA` and needs a regenerated demo snapshot (command in `docs/PI_BACKEND.md`).

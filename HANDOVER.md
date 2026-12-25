@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 345
-current_pr: 372
+next_role: WORKER
+current_issue: 346
+current_pr: null
 integration_branch: agents/market-sentiment
 issues: [343, 344, 345, 346, 347]
 ---
@@ -15,14 +15,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 - **#343** (PR #370, merged): domain model `market_sentiment.py`, ADR 0016, `docs/MARKET_SENTIMENT.md`.
 - **#344** (PR #371, merged): parsers for FRED CSV and the manual JSON file in `market_sentiment_parsers.py`.
+- **#345** (PR #372, merged): fetch and retention in `backend/market_sentiment_fetch.py`, `MarketBundle.sentiment`, snapshot schema 3 and demo data.
 
 ## In progress
 
-- **#345** (PR #372, branch `issue-345-sentiment-backend`): fetch, retention, snapshot schema 3 and demo data; waiting for review.
+- Nothing. #346 has not been started.
 
 ## Next step
 
-- Review PR #372 as `REVIEWER`. The PR body lists the tests per acceptance criterion and two choices to check.
+- Start **#346** as `WORKER`: `market_sentiment` section in `GET /api/markets` and the Marktstimmung cards under Märkte. Read `## Learnings` in `docs/specs/market-sentiment.md` first. Baseline: 3935 tests (3934 passed, 1 skipped).
 
 ## Open questions / decisions taken
 
