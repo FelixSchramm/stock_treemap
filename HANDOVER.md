@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 363
-current_pr: null
+current_pr: 383
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -21,16 +21,17 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. #363 has not been started.
+- #363 (pure risk core `portfolio_risk.py`): PR #383 is open (4428 passed, 1 skipped; ruff clean).
 
 ## Next step
 
-- Implement #363 (pure risk core: concentration, leverage exposure, stress cases, volatility, holding periods) as `WORKER`, on a branch off `agents/depot-performance`.
+- Review PR #383 for #363 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
 - A verified listing Yahoo no longer serves stays "n. v." and keeps each run partial until the owner clears `geprueft` (then it is estimated). Assumption for the owner to confirm, documented in ADR 0017 and `docs/PI_BACKEND.md`.
 - #362: the gain chart also draws the Nettokäufe line, the literal reading of "the euro charts". Assumption for the owner to confirm; it flattens the gain curves when much more is invested than gained, and a dashed zero line would be the alternative.
+- #363: "most volatile position −50 %" is read as one position losing half its value; a short product without leverage data counts as long at its value. Assumptions for the owner to confirm, documented in ADR 0017.
 
 ## Known pitfalls
 
