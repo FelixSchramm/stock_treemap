@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-Stand: 23. Dezember 2026. **Angenommen** bedeutet für die Planung festgelegt, nicht bereits implementiert. Die Herkunft unterscheidet bestätigte Nutzerwünsche von technischen Entscheidungen. Offene Konfiguration ist ausdrücklich benannt.
+Stand: 25. Dezember 2026. **Angenommen** bedeutet für die Planung festgelegt, nicht bereits implementiert. Die Herkunft unterscheidet bestätigte Nutzerwünsche von technischen Entscheidungen. Offene Konfiguration ist ausdrücklich benannt.
 
 | ADR | Thema | Status | Herkunft |
 | --- | --- | --- | --- |
