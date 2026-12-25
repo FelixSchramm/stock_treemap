@@ -17,7 +17,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- #342 in PR #368 (branch `issue-342-adhoc-web-integration`): session valuation without a stored stock, assessments through the real inbox, three scenarios and their takeover into the preview. Full suite on `7418c41`: 4135 passed, 1 skipped, 1 failed (`test_adhoc_stays_out_of_the_poller_r2_and_the_database`, outdated fake result, fixed afterwards in the test only); ruff passed. The rerun of `tests/test_web_requests.py` was still running at this handover because the Pi was overloaded; its result is in the PR.
+- #342 in PR #368 (branch `issue-342-adhoc-web-integration`): session valuation without a stored stock, assessments through the real inbox, three scenarios and their takeover into the preview. Full suite, started on `cbd1131`: 4135 passed, 1 skipped, 1 failed (outdated fake result, fixed in the test only; then all 84 tests of `tests/test_web_requests.py` passed); ruff passed. No full run on the final commit.
 
 ## Next step
 
