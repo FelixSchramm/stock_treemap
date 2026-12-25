@@ -16,6 +16,25 @@ const DEBOUNCE = 600;
 // Per stock, as long as the page lives: the unsaved input on one stored state and the last save.
 const stocks = new Map();
 
+/** Drop the unsaved input kept under a key, for a stock the page forgets. */
+export function forgetDraft(key) {
+  stocks.delete(key);
+}
+
+/**
+ * Put calculated input into the editor of a stock as if it had been typed; nothing is saved.
+ *
+ * @param {string} key Key the editor keeps its input under.
+ * @param {object} proposal Forms of all scenarios with their `base_revision` and `data_version`; an editor on
+ *   another state drops them.
+ */
+export function applyDrafts(key, { base_revision: revision, data_version: version, scenarios }) {
+  const drafts = Object.fromEntries(scenarios.map(({ key: scenario, state, ...input }) => (
+    [scenario, { input, state, edited: true }]
+  )));
+  stocks.set(key, { basis: `${revision}/${version}`, open: true, run: {}, drafts });
+}
+
 /** Take over the stored forms; what was typed on the same stored state stays. */
 function stockState(identity, { base_revision: revision, data_version: version, scenarios }) {
   const basis = `${revision}/${version}`;
@@ -43,12 +62,20 @@ function stockState(identity, { base_revision: revision, data_version: version, 
  * @param {string} label Name of the chosen scenario.
  * @param {function(?object): void} showPreview Draws the preview of unsaved input, or the stored scenario.
  * @param {function(): void} reload Loads the stored detail again.
+ * @param {object} [options]
+ * @param {string} [options.key] Keeps the unsaved input apart from other forms on the same stock.
+ * @param {boolean} [options.savable] Without it there is no button to save, only the preview.
+ * @param {object} [options.basis] What the preview is calculated on, by default the stored stock.
+ * @param {function(): object} [options.headers] Further headers of the preview request.
  * @returns {Element} Collapsed form, or the note why there is none.
  */
-export function draftEditor(identity, editor, label, showPreview, reload) {
+export function draftEditor(
+  identity, editor, label, showPreview, reload,
+  { key = identity, savable = true, basis = { identity }, headers = () => ({}) } = {},
+) {
   if (editor.note) return note(editor.note);
   const scenario = editor.scenarios.find((one) => one.label === label);
-  const stock = stockState(identity, editor);
+  const stock = stockState(key, editor);
   const draft = stock.drafts[scenario.key];
   const { input } = draft;
   const fields = new Map();
@@ -71,7 +98,7 @@ export function draftEditor(identity, editor, label, showPreview, reload) {
     draft.request = (draft.request ?? 0) + 1;
     const { request } = draft;
     try {
-      const answer = await post("/api/dcf/preview", { identity, draft: body() });
+      const answer = await post("/api/dcf/preview", { ...basis, draft: body() }, headers());
       if (request !== draft.request) return;
       if (!answer.available) throw new Error(answer.message);
       draft.state = answer;
@@ -222,7 +249,7 @@ export function draftEditor(identity, editor, label, showPreview, reload) {
     if (text) message.removeAttribute("hidden");
     else message.setAttribute("hidden", "");
     const onclick = () => {
-      stocks.delete(identity);
+      forgetDraft(key);
       reload();
     };
     conflict.replaceChildren(...(stale ? [el("button", { type: "button", onclick }, "Gespeicherten Stand neu laden")] : []));
@@ -267,8 +294,7 @@ export function draftEditor(identity, editor, label, showPreview, reload) {
       formError,
       status,
       gaps,
-      button,
-      editor.save_disabled && note(editor.save_disabled),
+      savable && [button, editor.save_disabled && note(editor.save_disabled)],
       message,
       conflict,
     ),

@@ -203,7 +203,7 @@ Das ist keine Abdeckungs- oder Qualitätsgarantie.
 
 | Nr. | Tabelle | Quelle | Verfügbarkeit |
 |---|---|---|---|
-| 39 | Meldungen (SEC) | SEC EDGAR Submissions, mit Archivlink je Einreichung | Bestätigtes US-Listing (ADRs ausgenommen), CIK (SEC-Unternehmenskennung) und konfigurierter User-Agent. Bis zu 50 Einreichungen aus 365 Tagen zum Abrufstand. |
+| 39 | Meldungen (SEC) | SEC EDGAR Submissions, mit Archivlink je Einreichung | Bestätigtes US-Listing mit geprüfter Stammaktie (ADRs und ungeprüfte Aktienformen ausgenommen), CIK (SEC-Unternehmenskennung) und konfigurierter User-Agent. Bis zu 50 Einreichungen aus 365 Tagen zum Abrufstand. |
 
 ### Währungen und Perioden
 Kurse und Kerzen stehen in der bestätigten Handelswährung, Geschäftszahlen in

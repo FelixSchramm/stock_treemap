@@ -17,21 +17,25 @@ function errorMessage(status, answer) {
  * Fetch one API path.
  *
  * @param {string} path Same-origin path such as `/api/status`.
+ * @param {object} [headers] Further request headers, such as a session capability.
  * @returns {Promise<*>} Parsed JSON body; the cached one when the server answers `304`.
  * @throws {Error} With a German message when the server is unreachable, reports an error (its reason, if
- *   it gives one) or sends an unreadable body.
+ *   it gives one, and its `status`) or sends an unreadable body.
  */
-export async function api(path) {
+export async function api(path, headers = {}) {
   const cached = cache.get(path);
   let response;
   try {
-    response = await fetch(path, { headers: cached ? { "If-None-Match": cached.etag } : {} });
+    response = await fetch(path, { headers: cached ? { ...headers, "If-None-Match": cached.etag } : headers });
   } catch (cause) {
     throw new Error("Der Server ist nicht erreichbar.", { cause });
   }
   // Parsed anew for every call, so a caller changing its copy cannot alter the cache.
   if (response.status === 304 && cached) return JSON.parse(cached.text);
-  if (!response.ok) throw new Error(errorMessage(response.status, await response.json().catch(() => null)));
+  if (!response.ok) {
+    const message = errorMessage(response.status, await response.json().catch(() => null));
+    throw Object.assign(new Error(message), { status: response.status });
+  }
   let text;
   let body;
   try {
@@ -52,15 +56,16 @@ export async function api(path) {
  *
  * @param {string} path Same-origin path such as `/api/requests`.
  * @param {object} body Request body.
+ * @param {object} [headers] Further request headers, such as a session capability.
  * @returns {Promise<*>} Parsed JSON answer.
  * @throws {Error} With a German message, for a refusal the reason the server gives; a refusal also carries
  *   `status` and `body`, which may name more than its text.
  */
-export async function post(path, body) {
+export async function post(path, body, headers = {}) {
   let response;
   try {
     response = await fetch(path, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
     });
   } catch (cause) {
     throw new Error("Der Server ist nicht erreichbar.", { cause });

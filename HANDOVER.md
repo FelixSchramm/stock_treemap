@@ -2,27 +2,43 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/web-app
-issues: [219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242]
+integration_branch: agents/adhoc-analysis
+issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
 
 # HANDOVER
 
+Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
+Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
+
 ## Done
 
-- #242 closed. PR #333 merged into `agents/web-app` as `a353f7a` with the screenshot script and the parity checklist in [docs/WEB_APP.md](docs/WEB_APP.md).
+- #342 merged with PR #368 (merge commit `ec70cbd`): session valuation without a stored stock, assessments through the real inbox, three scenarios and their takeover into the preview. Tested on `9339e63`: 4136 passed, 1 skipped; ruff passed. Everything stays off until the operator enables it (`docs/ADHOC_ANALYSIS.md`, "Betrieb").
+- All issues of this run (#153, #155, #156, #261, #264, #340, #341, #342) are merged into `agents/adhoc-analysis`.
 
 ## In progress
 
-- None.
+- Nothing.
 
 ## Next step
 
-- The owner still needs to compare Streamlit and the web app side by side with real data and check the iPhone, including home-screen use.
+- For the owner: answer the open questions below and decide on merging `agents/adhoc-analysis` into `main`. Nothing is deployed.
 
-## Open questions
+## Open questions / decisions taken
 
-- The Pi memory cap depends on the owner enabling the memory cgroup. See [docs/WEB_APP.md](docs/WEB_APP.md#speichergrenze).
-- #301 tracks the CI trigger for this branch. #332 tracks the missed web-service restart after a failed publish.
-- The snapshot has no retrieval date for analyst and option data; after a failed fetch the „Datenstand“ can be newer than these values (also in Streamlit).
-- The parity checklist tracks formulas (#329), analysis key figures (#330), Depot SMA200 breadth (#334), analysis controls and help (#335), and refresh notes (#336).
+- For the owner: how does the isolated `claude` process on the Pi sign in? It gets no credentials today, so a real run ends with `cli_failed`. Assumption of #155 and #342: credentials stay out until this is decided.
+- For the owner: a US listing whose issuer is not shown as US-based gets no reverse DCF (`listing_adr_possible`), because Yahoo rarely marks ADRs. Assumption of #340: rather block foreign common shares than value an ADR.
+- For the owner: `issuer_kind_unknown` and `listing_adr_possible` block only the reverse DCF. In a session the explicit confirmation ("Kein Finanzunternehmen", "Stammaktie, kein ADR") decides. Assumption of #342.
+- For the owner: confirmations survive a change of view inside the page, but not a reload. Assumption of #342 for "drop confirmations on navigation away from the session".
+- For the owner: #356 (follow-up, not in this run). The skill never says which fiscal year "year 1" is, so a running, unreported year gets no growth; in the demo that is 3 to 7 % of the value per share.
+- #350 (follow-up, not in this run): `validate_output` is quadratic and raises on some malformed values. Until it is fixed, every caller needs the runner's guard; `analysis_scenarios` already includes it.
+- Settled choices of #153, #155, #156, #261, #264, #340, #341 and #342 are in `docs/decisions.md`.
+
+## Known pitfalls
+
+- Never force-push `agents/adhoc-analysis`.
+- Issue PRs target `agents/adhoc-analysis`, not the default branch; the reviewer closes issues manually after merging.
+- CI does not run for PRs against `agents/adhoc-analysis` (the workflow lists other branches), so the local test run is the only gate.
+- The full suite takes 9 to 14 minutes with `uv run --locked --with pytest-xdist pytest -n 3 --ignore=tests/test_request_client.py`; run `tests/test_request_client.py` as its own process, which may run at the same time.
+- A relay session ends after 30 minutes: commit and push early, and start the full suite in the background first.
+- Browser check without root: `uv run --no-project --with playwright==1.65.3`, plus `apt-get download` and `dpkg -x` into a temp folder for the libraries `ldd` misses, set as `LD_LIBRARY_PATH`.

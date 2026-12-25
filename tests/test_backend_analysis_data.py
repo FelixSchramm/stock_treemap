@@ -17,6 +17,7 @@ from test_edgar import CIK, companyfacts, fact, instant
 from yfinance.exceptions import YFRateLimitError
 
 from portfolio_dashboard import edgar
+from portfolio_dashboard.analysis_bundle import build_bundle
 from portfolio_dashboard.backend import analysis_codec, analysis_data, daily, store
 from portfolio_dashboard.backend.__main__ import main
 from portfolio_dashboard.backend.analysis_store import (
@@ -34,7 +35,9 @@ from portfolio_dashboard.config import (
     SourceConfig,
 )
 from portfolio_dashboard.exploration import data
+from portfolio_dashboard.exploration.charts import AnalysisUnavailable, build
 from portfolio_dashboard.exploration.demo import demo_bundle
+from portfolio_dashboard.web.views.adhoc import facts_view
 
 WEDNESDAY = datetime(2026, 12, 16, 10, tzinfo=UTC)
 BERLIN_SUNDAY = datetime(2026, 12, 19, 23, 30, tzinfo=UTC)
@@ -465,6 +468,70 @@ def test_sec_loader_results_and_last_good_on_error(settings, monkeypatch):
         )
         assert normalized.observations
         assert store.latest_fetch(db, A, "edgar_fundamentals").reason == edgar.STATUS_CIK_NOT_FOUND
+
+
+@pytest.mark.parametrize("exchange,equity_form,reason,events_calls,facts_calls", [
+    ("NYQ", None, edgar.STATUS_EQUITY_FORM_UNKNOWN, 0, 1),
+    ("NYQ", "adr", edgar.STATUS_ADR_UNSUPPORTED, 0, 0),
+    ("NYQ", "share", None, 1, 1),
+    ("GER", None, edgar.STATUS_US_ONLY, 0, 0),
+])
+def test_sec_requests_need_a_verified_equity_form(
+    settings, monkeypatch, exchange, equity_form, reason, events_calls, facts_calls,
+):
+    """AC1, AC2: only verified shares request filings; company facts stay independent."""
+    register(settings, A, exchange=exchange, currency="USD", equity_form=equity_form)
+    clock = FakeClock(BERLIN_SUNDAY)
+    yahoo = FakeYahoo(clock, exchange=exchange, currency="USD")
+    settings = replace(settings, app_config=replace(settings.app_config, sec_user_agent="Synthetic Agent"))
+    client = Mock(spec=edgar.EdgarClient)
+    client.fetch.return_value = edgar.EdgarFetch(clock(), status=edgar.STATUS_CIK_NOT_FOUND)
+    loader = Mock(return_value=(demo_bundle()["sec_events"], None))
+    monkeypatch.setattr(edgar, "EdgarClient", Mock(return_value=client))
+    monkeypatch.setattr(edgar, "filing_events", loader)
+    run(settings, clock, yahoo)
+    assert (loader.call_count, client.fetch.call_count) == (events_calls, facts_calls)
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = bundle_from_store(db, A)
+    assert bundle["errors"].get("sec_events") == reason
+    assert ("sec_events" in bundle) is (reason is None)
+
+
+@pytest.mark.parametrize("stored_form", [None, "share"])
+def test_stale_filings_are_hidden_for_an_unverified_equity_form(settings, stored_form):
+    """AC1, AC3: old filings and metadata never override the registry's unknown form."""
+    expected = demo_bundle() | {"equity_form": stored_form}
+    store_demo_bundle(settings, expected)
+    key = expected["symbol"]
+    register(settings, key, exchange="NYQ", currency="USD", equity_form=None)
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_dataset(db, key, "sec_events", None) is not None
+        bundle = bundle_from_store(db, key)
+    assert "sec_events" not in bundle
+    assert bundle["errors"]["sec_events"] == edgar.STATUS_EQUITY_FORM_UNKNOWN
+    with pytest.raises(AnalysisUnavailable, match=r"Aktienform ungeprüft \(edgar_equity_form_unknown\)"):
+        build(39, bundle)
+    facts = build_bundle(bundle, None, (), None, bundle.get("sec_events"),
+                         as_of=datetime.fromisoformat(bundle["retrieved_at"]))
+    count = {fact["id"]: fact for fact in facts["sections"]["sec_events"]}["sec.event_count"]
+    assert (count["value"], count["reason"]) == (None, edgar.STATUS_EQUITY_FORM_UNKNOWN)
+    assert "Aktienform ungeprüft (edgar_equity_form_unknown)." in str(facts_view({"bundle": facts}))
+
+
+@pytest.mark.parametrize("stored_reason,reason", [
+    (edgar.STATUS_EQUITY_FORM_UNKNOWN, None),
+    (edgar.STATUS_USER_AGENT_MISSING, edgar.STATUS_USER_AGENT_MISSING),
+])
+def test_stored_unknown_form_does_not_outlive_its_verification(settings, stored_reason, reason):
+    """A share verified after the last good fetch is no longer reported as unverified."""
+    expected = demo_bundle() | {"equity_form": None, "errors": {"sec_events": stored_reason}}
+    del expected["sec_events"]
+    store_demo_bundle(settings, expected)
+    key = expected["symbol"]
+    register(settings, key, exchange="NYQ", currency="USD", equity_form="share")
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = bundle_from_store(db, key)
+    assert bundle["errors"].get("sec_events") == reason
 
 
 @pytest.mark.parametrize("scale,metadata,reason", [

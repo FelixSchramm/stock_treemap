@@ -1,9 +1,12 @@
 """Unit and AppTest coverage for R2 refresh requests, polling and DCF saves (#205)."""
 
+import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +24,11 @@ from portfolio_dashboard import valuation_detail_view as dv
 from portfolio_dashboard import valuation_view as vv
 from portfolio_dashboard.backend import requests as backend_requests
 from portfolio_dashboard.backend import store as backend_store
+from portfolio_dashboard.backend.adhoc import (
+    ADHOC_LIFETIME,
+    AdhocStore,
+    normalize_ticker,
+)
 from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.fundamentals_cache import store_key
 from portfolio_dashboard.fundamentals_demo import DEMO_VALUED_ID
@@ -34,6 +42,7 @@ from portfolio_dashboard.request_client import (
     REQUESTS_PREFIX,
     STATUS_PREFIX,
     TIMEOUT_TEXT,
+    AdhocRequestClient,
     PendingRequest,
     RequestClient,
     RequestError,
@@ -619,3 +628,257 @@ def test_production_owner_gate_skips_request_client_for_unauthorized_visitors(mo
     app.run()
     assert not app.exception
     assert called == []
+
+
+# Ad-hoc requests (#153): local files, one capability per browser session, 24 hours of life.
+
+
+class _Clock:
+    """Settable reference clock."""
+
+    def __init__(self) -> None:
+        """Start at the fixed test time."""
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        """Return the current test time."""
+        return self.now
+
+
+def _adhoc(tmp_path: Path) -> tuple[AdhocRequestClient, AdhocStore, _Clock]:
+    """Build the client, the store a consumer uses and their clock."""
+    clock = _Clock()
+    store = AdhocStore(tmp_path / "inputs", clock=clock)
+    return AdhocRequestClient(store), store, clock
+
+
+def _adhoc_files(tmp_path: Path) -> list[str]:
+    """List every file and link below the ad-hoc folder."""
+    root = tmp_path / "inputs" / "adhoc"
+    return sorted(str(path.relative_to(root)) for path in root.rglob("*") if not path.is_dir() or path.is_symlink())
+
+
+@pytest.mark.parametrize(
+    ("typed", "ticker"),
+    [(" orcl ", "ORCL"), ("brk-b", "BRK-B"), ("sap.de", "SAP.DE"), ("0700.HK", "0700.HK"), ("a" * 10, "A" * 10)],
+)
+def test_adhoc_ticker_is_trimmed_and_upper_cased(typed, ticker):
+    """AC1: the stored form is upper case without surrounding blanks."""
+    assert normalize_ticker(typed) == ticker
+
+
+@pytest.mark.parametrize(
+    "typed", ["", "  ", "../BAD", ".A", "-A", "A" * 11, "A B", "A/B", "A_B", "A\nB", "ÄBC", "\u0131bm", "\ufb01"],
+)
+def test_adhoc_ticker_of_another_form_is_refused_before_writing(tmp_path, typed):
+    """AC1: no file for a symbol outside the accepted form, also if upper-casing would fix it."""
+    client, _, _ = _adhoc(tmp_path)
+
+    with pytest.raises(ValueError, match="Börsenkürzel"):
+        client.submit("facts", typed)
+
+    assert not (tmp_path / "inputs").exists()
+
+
+@pytest.mark.parametrize(
+    ("kind", "capability"), [("full", None), ("", None), ("facts", "short"), ("facts", "!" * 43), ("facts", "")],
+)
+def test_adhoc_unknown_kind_or_foreign_capability_is_refused_before_writing(tmp_path, kind, capability):
+    """An unknown kind and a capability that is not of the minted form write nothing."""
+    client, _, _ = _adhoc(tmp_path)
+
+    with pytest.raises(ValueError):
+        client.submit(kind, "ORCL", capability)
+
+    assert not (tmp_path / "inputs").exists()
+
+
+def test_adhoc_request_file_holds_the_hash_of_the_capability_only(tmp_path):
+    """The envelope is private to the owner and never holds the capability in clear text."""
+    client, _, _ = _adhoc(tmp_path)
+
+    job, capability = client.submit("facts", " orcl ")
+
+    assert UUID(job.id).version == 4
+    assert len(capability) == 43
+    assert _adhoc_files(tmp_path) == [f"requests/{job.id}.json"]
+    path = tmp_path / "inputs" / "adhoc" / "requests" / f"{job.id}.json"
+    assert capability.encode() not in path.read_bytes()
+    assert json.loads(path.read_bytes()) == {
+        "id": job.id, "kind": "facts", "ticker": "ORCL", "requested_at": NOW.isoformat(),
+        "session": hashlib.sha256(capability.encode()).hexdigest(),
+    }
+    for private in (path, path.parent, path.parent.parent):
+        assert private.stat().st_mode & 0o077 == 0
+    assert capability not in repr(job) and job.session not in repr(job)
+
+
+def test_adhoc_pending_request_is_reused_within_one_session_only(tmp_path):
+    """AC3: same session and ticker share one job until it ends; sessions never share."""
+    client, store, _ = _adhoc(tmp_path)
+    first, mine = client.submit("facts", "ORCL")
+    other, theirs = client.submit("facts", "ORCL")
+
+    assert theirs != mine and other.id != first.id
+    assert client.submit("facts", " orcl", mine)[0].id == first.id
+    assert client.submit("facts", "ORCL", theirs)[0].id == other.id
+    assert client.submit("facts", "MSFT", mine)[0].id not in {first.id, other.id}
+
+    store.report(first.id, "running")
+    assert client.submit("facts", "ORCL", mine)[0].id == first.id
+    for status in ("done", "failed", "rejected"):
+        current = client.submit("facts", "ORCL", mine)[0]
+        store.report(current.id, status)
+        assert client.submit("facts", "ORCL", mine)[0].id != current.id
+
+
+def test_adhoc_simultaneous_requests_of_one_session_share_one_file(tmp_path):
+    """Two requests arriving at once start one job."""
+    client, _, _ = _adhoc(tmp_path)
+    capability = "c" * 43
+
+    with ThreadPoolExecutor(8) as pool:
+        ids = {job.id for job, _ in pool.map(lambda _: client.submit("facts", "ORCL", capability), range(8))}
+
+    assert len(ids) == len(_adhoc_files(tmp_path)) == 1
+
+
+def test_adhoc_state_and_result_are_disclosed_to_the_originating_session_only(tmp_path):
+    """AC2: another or no capability learns nothing; the result shows once the job is done."""
+    client, store, _ = _adhoc(tmp_path)
+    job, mine = client.submit("facts", "ORCL")
+    _, theirs = client.submit("facts", "ORCL")
+    assert client.status(job.id, mine).state == "queued"
+    assert client.result(job.id, mine) is None
+
+    store.report(job.id, "running")
+    assert client.status(job.id, mine).state == "running"
+    assert store.finish(job.id, {"note": "synthetic"}) is True
+
+    assert client.status(job.id, mine).state == "done"
+    assert client.result(job.id, mine) == {"note": "synthetic"}
+    for capability in (theirs, None, "", "x" * 43, job.session):
+        assert client.status(job.id, capability) is None
+        assert client.result(job.id, capability) is None
+
+    store.report(job.id, "failed", reason="Testfehler", code="synthetic_failure")
+    failed = client.status(job.id, mine)
+    assert (failed.state, failed.label, failed.reason, failed.code) == (
+        "failed", "fehlgeschlagen: Testfehler", "Testfehler", "synthetic_failure",
+    )
+    assert client.result(job.id, mine) is None
+
+
+def test_adhoc_access_ends_after_24_hours_and_cleanup_removes_only_owned_expired_files(tmp_path):
+    """AC4: an injected clock expires the result; cleanup leaves fresh and foreign files."""
+    client, store, clock = _adhoc(tmp_path)
+    old, mine = client.submit("facts", "ORCL")
+    store.finish(old.id, {"note": "synthetic"})
+    clock.now = NOW + timedelta(hours=1)
+    fresh, _ = client.submit("facts", "MSFT", mine)
+    store.report(fresh.id, "running")
+    root = tmp_path / "inputs" / "adhoc"
+    orphan, leftover, linked, folder = (str(uuid4()) for _ in range(4))
+    target = tmp_path / "foreign.json"
+    target.write_text("{}")
+    (root / "results" / "notes.txt").write_text("foreign")
+    (root / "results" / "not-a-uuid.json").write_text("{}")
+    (root / "results" / f"{linked}.json").symlink_to(target)
+    (root / "results" / f"{folder}.json").mkdir()
+    (root / "results" / f"{orphan}.json").write_text("{}")
+    (root / "results" / f".{leftover}.json.abc_123.tmp").write_text("half")
+    written = (NOW + timedelta(minutes=30)).timestamp()
+    for path in (*root.rglob("*"), target):
+        os.utime(path, (written, written), follow_symlinks=False)
+    everything = _adhoc_files(tmp_path)
+
+    clock.now = NOW + ADHOC_LIFETIME - timedelta(seconds=1)
+    client.cleanup()
+    assert client.result(old.id, mine) == {"note": "synthetic"}
+    assert _adhoc_files(tmp_path) == everything
+
+    clock.now = NOW + ADHOC_LIFETIME
+    assert client.status(old.id, mine) is None
+    assert client.result(old.id, mine) is None
+    assert store.report(old.id, "done") is False
+    assert store.finish(old.id, {}) is False
+    client.cleanup()
+    assert set(everything) - set(_adhoc_files(tmp_path)) == {
+        f"requests/{old.id}.json", f"status/{old.id}.json", f"results/{old.id}.json",
+    }
+
+    # Without a request record, the time of the last write decides.
+    clock.now = NOW + timedelta(minutes=30) + ADHOC_LIFETIME
+    client.cleanup()
+    assert f"results/{orphan}.json" not in _adhoc_files(tmp_path)
+    assert f"results/.{leftover}.json.abc_123.tmp" not in _adhoc_files(tmp_path)
+    assert f"requests/{fresh.id}.json" in _adhoc_files(tmp_path)
+
+    clock.now = NOW + timedelta(hours=1) + ADHOC_LIFETIME
+    client.cleanup()
+    assert _adhoc_files(tmp_path) == sorted(
+        ["results/not-a-uuid.json", "results/notes.txt", f"results/{linked}.json"],
+    )
+    assert (root / "results" / f"{folder}.json").is_dir()
+    assert target.read_text() == "{}"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"kind": "full"},
+        {"ticker": "orcl"},
+        {"ticker": "../BAD"},
+        {"ticker": 5},
+        {"session": "plain"},
+        {"session": None},
+        {"requested_at": "gestern"},
+        {"requested_at": "2026-12-20T15:00:00"},
+        {"requested_at": 1},
+        {"id": "00000000-0000-4000-8000-000000000000"},
+        {"extra": True},
+        "{",
+        "[]",
+    ],
+)
+def test_adhoc_malformed_request_counts_as_absent(tmp_path, change):
+    """A consumer never receives a record that does not fit the wire format."""
+    client, store, _ = _adhoc(tmp_path)
+    job, capability = client.submit("facts", "ORCL")
+    path = tmp_path / "inputs" / "adhoc" / "requests" / f"{job.id}.json"
+    path.write_text(change if isinstance(change, str) else json.dumps(json.loads(path.read_bytes()) | change))
+
+    assert store.job(job.id) is None
+    assert store.pending() == []
+    assert client.status(job.id, capability) is None
+    assert store.report(job.id, "running") is False
+
+
+def test_adhoc_consumer_sees_pending_jobs_and_cannot_write_elsewhere(tmp_path):
+    """``pending`` is oldest first; ids are never paths and states come from a fixed set."""
+    client, store, clock = _adhoc(tmp_path)
+    first, _ = client.submit("facts", "ORCL")
+    clock.now = NOW + timedelta(minutes=1)
+    second, _ = client.submit("facts", "MSFT")
+
+    assert [job.id for job in store.pending()] == [first.id, second.id]
+    assert store.report("../escape", "running") is False
+    assert store.finish("../escape", {}) is False
+    with pytest.raises(ValueError):
+        store.report(first.id, "queued")
+    with pytest.raises(ValueError):
+        store.finish(first.id, {"value": float("nan")})
+    store.finish(first.id, {})
+    assert [job.id for job in store.pending()] == [second.id]
+    assert not list(tmp_path.rglob("escape*"))
+
+
+def test_adhoc_failed_write_is_reported_without_the_path(tmp_path):
+    """A disk error becomes the known German text."""
+    (tmp_path / "inputs").write_text("a file where the folder belongs")
+    client, _, _ = _adhoc(tmp_path)
+
+    with pytest.raises(RequestError) as error:
+        client.submit("facts", "ORCL")
+
+    assert str(error.value) == REQUEST_ERROR_TEXT

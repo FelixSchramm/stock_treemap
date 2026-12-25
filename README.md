@@ -93,6 +93,12 @@ Sie läuft auf dem Pi, liest denselben Snapshot und ist ohne Login ausschließli
 erreichbar. Lokal mit synthetischen Daten: `uv run --locked python -m portfolio_dashboard.web --demo`.
 Start, Betrieb und Fehlersuche: [Web-App](docs/WEB_APP.md).
 
+Standardmäßig ausgeschaltet ist die **Ad-hoc-Analyse**: Sie zeigt zu einem beliebigen Aktienkürzel
+datierte Fakten, eine DCF-Vorschau aus eigenen Bestätigungen und auf Wunsch die Einschätzung eines
+Sprachmodells mit drei von der App gerechneten Szenarien. Alles gilt nur für die Browser-Sitzung und
+wird nicht gespeichert. Einschalten, Grenzen und Abschalten:
+[Ad-hoc-Analyse](docs/ADHOC_ANALYSIS.md#betrieb-342).
+
 ## Methodik
 
 ### 1. Bewertung in EUR

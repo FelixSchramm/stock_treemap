@@ -5,9 +5,11 @@ from pathlib import Path
 
 import js_runtime
 import pytest
+from fastapi.testclient import TestClient
 from js_runtime import run_js
 
-from portfolio_dashboard.web.server import STATIC_DIR
+from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.web.server import STATIC_DIR, create_app
 
 FAKE_DOM = Path(__file__).resolve().parent / "fake_dom.mjs"
 MARKUP_PARSING_APIS = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write")
@@ -290,3 +292,616 @@ def test_js_tests_skip_without_node_or_bun(monkeypatch):
 
     with pytest.raises(pytest.skip.Exception, match="node or bun not found on PATH"):
         run_js("")
+
+
+# Ad-hoc tickers of the analysis tabs (#156). ``route(path, sent)`` of each script is the server; time
+# passes only through ``setTimeout``, so 20 minutes of polling take a moment.
+ADHOC_BROWSER = """
+const requests = [];
+const reply = (body, status = 200) => new Response(JSON.stringify(body), { status });
+const realTimeout = setTimeout;
+let clock = 0;
+Date.now = () => clock;
+globalThis.setTimeout = (run, delay) => setImmediate(() => { clock += delay; run(); });
+globalThis.clearTimeout = clearImmediate;
+globalThis.ResizeObserver = class { observe() {} };
+let filed = 0;
+globalThis.fetch = async (path, { method = "GET", headers = {}, body } = {}) => {
+  const sent = body ? JSON.parse(body) : null;
+  requests.push({ method, path, capability: headers["X-Adhoc-Capability"] ?? null, sent });
+  if (method === "POST" && path === "/api/adhoc/requests") {
+    const ticker = sent.ticker.trim().toUpperCase();
+    filed += 1;
+    return reply({ id: `${sent.kind}-${ticker}-${filed}`, ticker, capability: "secret-capability" });
+  }
+  return route(path, sent);
+};
+const settle = async () => {
+  let before;
+  do {
+    before = requests.length;
+    await new Promise((resolve) => realTimeout(resolve, 100));
+  } while (requests.length !== before);
+};
+const status = (state, extra = {}) => ({
+  status: state, label: { queued: "wartet", running: "läuft", done: "fertig" }[state] ?? state,
+  reason: null, code: null, final: !["queued", "running"].includes(state), ...extra,
+});
+const all = (node, tag) => node.tag ? [
+  ...(node.tag === tag ? [node] : []), ...node.children.flatMap((child) => all(child, tag)),
+] : [];
+const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+const asked = (prefix) => requests.filter(({ method, path }) => method === "GET" && path.startsWith(prefix)).length;
+const page = document.createElement("main");
+page.page = true;
+"""
+# The ticker field and a view on the page, for the scripts that import ``adhoc.js`` itself.
+ADHOC_PARTS = """
+const form = adhocForm("Hinweis", () => {});
+const load = async (ticker) => {
+  all(form, "input")[0].value = ticker;
+  await form.listeners.submit({ preventDefault() {} });
+};
+const open = (ticker) => {
+  chooseAdhoc(ticker);
+  page.replaceChildren(adhocView(ticker));
+};
+"""
+ADHOC_EXPORTS = "adhocChoice, adhocForm, adhocTickers, adhocView, chooseAdhoc"
+
+
+def _adhoc(script: str) -> object:
+    """Run ``script`` with ``adhoc.js`` in the fake browser."""
+    return _run("adhoc.js", ADHOC_EXPORTS, ADHOC_BROWSER + ADHOC_PARTS + script)
+
+
+def session_inputs(form: dict) -> dict:
+    """Answer the confirmation form of a session with values the model accepts."""
+    return {
+        "issuer_kind": "nonfinancial", "equity_form": "share", "class_count": "one",
+        **{check["key"]: True for check in form["checks"]},
+        "values": {item["key"]: "21" if "Prozent" in item["label"] else "0" for item in form["values"]},
+    }
+
+
+@pytest.fixture(scope="module")
+def adhoc_answers() -> dict:
+    """Return the real answers of the demo server for one ticker and its assessment."""
+    client = TestClient(create_app(SnapshotSource.from_demo()), client=("100.101.1.2", 50000))
+    headers: dict[str, str] = {}
+
+    def run(**body: object) -> tuple[str, dict]:
+        """File a request, ask until it is final and return its id and result."""
+        filed = client.post("/api/adhoc/requests", json=body, headers=headers).json()
+        headers["X-Adhoc-Capability"] = filed["capability"]
+        for _ in range(3):
+            client.get(f"/api/adhoc/requests/{filed['id']}", headers=headers)
+        return filed["id"], client.get(f"/api/adhoc/requests/{filed['id']}/result", headers=headers).json()["result"]
+
+    facts_id, facts = run(kind="facts", ticker="ORCL")
+    assessment_id, assessment = run(kind="assessment", ticker="ORCL", facts_id=facts_id, consent=True)
+    inputs = session_inputs(facts["valuation"]["form"])
+
+    def ask(path: str, body: dict) -> dict:
+        """Return the answer to one calculation of the session."""
+        response = client.post(path, json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    report = ask(f"/api/adhoc/requests/{facts_id}/valuation", inputs)
+    proposal = ask(f"/api/adhoc/requests/{assessment_id}/scenarios", inputs)
+    base = next(scenario for scenario in proposal["scenarios"] if scenario["key"] == "base")
+    preview = ask("/api/dcf/preview", {"session": {"facts_id": facts_id, "inputs": inputs}, "draft": {
+        "scenario": "base", "values": {**base["values"], "wacc": "11"}, "first_year_end": base["first_year_end"],
+        "base_revision": proposal["base_revision"], "data_version": proposal["data_version"],
+    }})
+    return {
+        "facts": facts, "assessment": assessment, "report": report, "proposal": proposal, "preview": preview,
+        "inputs": inputs,
+    }
+
+
+def _server(answers: dict) -> str:
+    """Serve finished requests with the real answers of the demo."""
+    return f"""
+const answers = {json.dumps(answers)};
+const route = (path) => {{
+  if (path.endsWith("/valuation")) return reply(answers.report);
+  if (path.endsWith("/scenarios")) return reply(answers.proposal);
+  if (path === "/api/dcf/preview") return reply(answers.preview);
+  if (path.endsWith("/result")) return reply({{ result: path.includes("/assessment-")
+    ? answers.assessment : answers.facts }});
+  return reply(status("done"));
+}};
+// Answer every question of the session form as the server test does, then send it.
+const confirm = async () => {{
+  const session = all(page, "form")[0];
+  const {{ choices, values, checks }} = answers.facts.valuation.form;
+  all(session, "select").forEach((select, index) => (
+    select.listeners.change({{ target: {{ value: answers.inputs[choices[index].key] }} }})));
+  const boxes = all(session, "input");
+  values.forEach(({{ key }}, index) => boxes[index].listeners.input({{ target: {{ value: answers.inputs.values[key] }} }}));
+  checks.forEach((_, index) => boxes[values.length + index].listeners.change({{ target: {{ checked: true }} }}));
+  await session.listeners.submit({{ preventDefault() {{}} }});
+  await settle();
+}};
+const named = (label) => all(page, "button").find((node) => text(node) === label);
+const assess = async () => {{
+  const consent = all(page, "label").find((label) => text(label).startsWith("Ich stimme zu"));
+  all(consent, "input")[0].checked = true;
+  await named("Analyse anfordern").listeners.click();
+  await settle();
+}};
+"""
+
+
+@pytest.mark.parametrize(
+    ("last", "shown"),
+    [
+        ({"state": "done"}, ["ORCL · ad hocDatenabruf wartet", "Stand der Fakten: 31.10.2026, 12:00 UTC"]),
+        (
+            {"state": "failed", "reason": "Nicht unterstützt: nur Aktien."},
+            ["ORCL · ad hocDatenabruf wartet", "ORCL · ad hocNicht unterstützt: nur Aktien."],
+        ),
+    ],
+)
+def test_adhoc_shows_each_state_and_stops_asking_at_the_end(adhoc_answers, last, shown):
+    """AC2: waiting, running, then done or failed with its German reason; nothing is asked afterwards."""
+    result = _adhoc(
+        _server(adhoc_answers).replace("const route", "const finished") + f"""
+        const last = {json.dumps(last)};
+        const answered = [status("queued"), status("running"), last.state === "done" ? status("done")
+          : status(last.state, {{ label: `fehlgeschlagen: ${{last.reason}}`, reason: last.reason }})];
+        const seen = [];
+        const route = (path) => {{
+          if (path.endsWith("/result") || !path.startsWith("/api/adhoc/requests/")) return finished(path);
+          seen.push(text(page));
+          return reply(answered.shift() ?? status("running"));
+        }};
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        console.log(JSON.stringify({{ seen, end: text(page), status: asked("/api/adhoc/requests/facts-ORCL-1") }}));
+        """
+    )
+
+    assert result["seen"][:3] == [
+        "ORCL · ad hocDatenabruf wartet", "ORCL · ad hocDatenabruf wartet", "ORCL · ad hocDatenabruf läuft",
+    ]
+    assert len(result["seen"]) == 3
+    assert shown[1] in result["end"]
+    # Three status questions, and only a finished request is asked for its result.
+    assert result["status"] == (4 if last["state"] == "done" else 3)
+
+
+def test_adhoc_stops_asking_when_the_selection_changes():
+    """AC2: the replaced view asks nothing more, the new one does."""
+    result = _adhoc(
+        """
+        let switched = false;
+        const route = (path) => {
+          if (path.includes("BBB")) return reply(status("failed", { reason: "Keine Daten." }));
+          if (asked("/api/adhoc/requests/facts-AAA") === 3 && !switched) {
+            switched = true;
+            queueMicrotask(() => open("BBB"));
+          }
+          return reply(status("running"));
+        };
+        await load("aaa");
+        await load("bbb");
+        open("AAA");
+        await settle();
+        console.log(JSON.stringify({
+          first: asked("/api/adhoc/requests/facts-AAA"), second: asked("/api/adhoc/requests/facts-BBB"),
+          shown: text(page),
+        }));
+        """
+    )
+
+    assert result == {"first": 3, "second": 1, "shown": "BBB · ad hocKeine Daten."}
+
+
+def test_adhoc_gives_up_after_20_minutes_and_does_not_start_again():
+    """AC2: a request that never ends is asked about for 20 minutes only."""
+    result = _adhoc(
+        """
+        const route = () => reply(status("running"));
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        const first = { asked: asked("/api/adhoc/"), minutes: clock / 60_000, shown: text(page) };
+        open("ORCL");
+        await settle();
+        console.log(JSON.stringify({ first, again: asked("/api/adhoc/"), shown: text(page) }));
+        """
+    )
+
+    shown = "ORCL · ad hocStatus unbekannt – später neu laden"
+    # One question every two seconds.
+    assert result == {"first": {"asked": 600, "minutes": 20, "shown": shown}, "again": 600, "shown": shown}
+
+
+def test_adhoc_request_that_is_gone_is_final_and_other_errors_are_not():
+    """An expired request stops the questions; an unreachable server does not."""
+    result = _adhoc(
+        """
+        const answers = [() => reply({ detail: "Störung" }, 503), () => reply({ detail: "Nicht verfügbar." }, 404)];
+        const route = () => answers.shift()();
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        console.log(JSON.stringify({ asked: asked("/api/adhoc/"), shown: text(page) }));
+        """
+    )
+
+    assert result == {"asked": 2, "shown": "ORCL · ad hocNicht verfügbar."}
+
+
+def test_adhoc_keeps_three_tickers_in_memory_only():
+    """AC1: a fourth ticker drops the oldest; nothing is stored and a reload starts empty."""
+    script = """
+        const route = () => reply(status("running"));
+        const stored = [];
+        const storage = new Proxy({}, { get: (_, name) => (...args) => stored.push([name, args]) });
+        Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
+        Object.defineProperty(globalThis, "sessionStorage", { value: storage, configurable: true });
+        const before = adhocTickers();
+        for (const ticker of ["orcl", "bbb", "ccc"]) await load(ticker);
+        const three = adhocTickers();
+        await load("ddd");
+        chooseAdhoc("ORCL");
+        const gone = adhocChoice();
+        await load("bbb");
+        console.log(JSON.stringify({
+          before, three, four: adhocTickers(), gone, chosen: adhocChoice(), stored, requests,
+        }));
+    """
+
+    result = _adhoc(script)
+
+    assert result["before"] == []
+    assert result["three"] == ["ORCL", "BBB", "CCC"]
+    assert result["four"] == ["CCC", "DDD", "BBB"]
+    assert (result["gone"], result["chosen"], result["stored"]) == (None, "BBB", [])
+    # The capability of the first answer travels as a header, never in a path.
+    assert [request["capability"] for request in result["requests"]] == [None] + ["secret-capability"] * 4
+    assert not [request for request in result["requests"] if "secret" in request["path"]]
+    # A reload is a new page: the module starts empty again.
+    assert _adhoc("console.log(JSON.stringify(adhocTickers()));") == []
+
+
+def test_adhoc_assessment_needs_the_ticked_consent(adhoc_answers):
+    """AC3: the box starts unticked, nothing is sent without it, and the answer names its sources."""
+    result = _adhoc(
+        _server(adhoc_answers) + """
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        const consent = all(page, "label").find((label) => text(label).startsWith("Ich stimme zu"));
+        const tick = all(consent, "input")[0];
+        const button = all(page, "button").find((node) => text(node) === "Analyse anfordern");
+        const start = { ticked: tick.attributes.checked ?? null, disabled: button.disabled };
+        const posts = () => requests.filter(({ method, sent }) => method === "POST" && sent.kind === "assessment");
+        await button.listeners.click();
+        const unticked = posts().length;
+        tick.checked = true;
+        tick.listeners.change({ target: tick });
+        const enabled = !button.disabled;
+        await button.listeners.click();
+        await settle();
+        // Source links only; the valuation links into the handbook.
+        const links = all(page, "a").map((link) => link.attributes).filter((link) => link.target);
+        console.log(JSON.stringify({
+          start, unticked, enabled, sent: posts().map(({ sent }) => sent), shown: text(page), links,
+          again: all(page, "button").filter((node) => text(node) === "Analyse anfordern").length,
+        }));
+        """
+    )
+
+    assert result["start"] == {"ticked": None, "disabled": True}
+    assert (result["unticked"], result["enabled"]) == (0, True)
+    assert result["sent"] == [{"kind": "assessment", "ticker": "ORCL", "facts_id": "facts-ORCL-1", "consent": True}]
+    for part in (
+        "LLM-Einschätzung, keine geprüfte Kennzahl",
+        "Modell: Demo (kein Modellaufruf)",
+        "Skill-Version: 1",
+        "Stand der Fakten: 31.10.2026, 12:00 UTC",
+        "Umsatz GJ 2026: 220,00 Mrd. USD · 30.06.2026 · Synthetisch",
+        "Zahl nur durch eine Webquelle belegt.",
+        "Treibervorschläge des Modells",
+    ):
+        assert part in result["shown"]
+    assert result["links"][0] == {
+        "href": "https://example.com/demo/geschaeftsmodell", "target": "_blank", "rel": "noopener noreferrer",
+    }
+    assert result["again"] == 0
+
+
+@pytest.mark.parametrize("where", ["status", "result"])
+def test_adhoc_discarded_assessment_shows_no_model_content(adhoc_answers, where):
+    """AC3: a failed run and a result the view rejects both say only that it was discarded."""
+    reason = "Ergebnis verworfen: Die Antwort des Modells hat die Prüfung nicht bestanden."
+    result = _adhoc(
+        _server(adhoc_answers).replace("const route", "const finished") + f"""
+        const where = {json.dumps(where)};
+        const reason = {json.dumps(reason)};
+        const route = (path) => {{
+          if (!path.includes("/assessment-")) return finished(path);
+          if (where === "status") return reply(status("failed", {{ reason }}));
+          return path.endsWith("/result") ? reply({{ result: {{ title: "T", rejected: reason }} }}) : finished(path);
+        }};
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        const consent = all(page, "label").find((label) => text(label).startsWith("Ich stimme zu"));
+        const tick = all(consent, "input")[0];
+        tick.checked = true;
+        await all(page, "button").find((node) => text(node) === "Analyse anfordern").listeners.click();
+        await settle();
+        const retry = all(page, "label").find((label) => text(label).startsWith("Ich stimme zu"));
+        console.log(JSON.stringify({{
+          shown: text(page), ticked: retry ? all(retry, "input")[0].checked ?? false : null,
+        }}));
+        """
+    )
+
+    assert reason in result["shown"]
+    assert "Zusammenfassung" not in result["shown"]
+    assert "Modell:" not in result["shown"]
+    # A failed run may be asked for again, with a new unticked consent.
+    assert result["ticked"] == (False if where == "status" else None)
+
+
+def test_adhoc_renders_unsafe_text_as_text(adhoc_answers):
+    """Data that looks like markup stays text, and only web links are followed."""
+    markup = "<img src=x onerror=alert(1)>"
+    answers = json.loads(json.dumps(adhoc_answers))
+    answers["facts"]["tables"][0]["rows"][0][0] = markup
+    statement = answers["assessment"]["sections"][0]["statements"][0]
+    statement["text"] = markup
+    statement["sources"] = [{"text": markup, "url": "javascript:alert(1)"}]
+
+    result = _adhoc(
+        _server(answers) + """
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        const consent = all(page, "label").find((label) => text(label).startsWith("Ich stimme zu"));
+        all(consent, "input")[0].checked = true;
+        await all(page, "button").find((node) => text(node) === "Analyse anfordern").listeners.click();
+        await settle();
+        const hostile = all(page, "a").filter((link) => text(link).includes("<img"));
+        console.log(JSON.stringify({
+          images: all(page, "img").length, literal: text(page).split("<img").length - 1,
+          hrefs: hostile.map((link) => link.attributes.href ?? null),
+        }));
+        """
+    )
+
+    assert result == {"images": 0, "literal": 3, "hrefs": [None]}
+
+
+def test_adhoc_preview_needs_the_confirmed_session_and_never_saves(adhoc_answers):
+    """#342 AC1: nothing is calculated before the confirmation, and there is no button that saves."""
+    result = _adhoc(
+        _server(adhoc_answers) + """
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        const editor = () => all(page, "details").find((node) => node.attributes.class === "editor");
+        const session = all(page, "form")[0];
+        const preset = [...all(session, "input").map((input) => input.attributes.value || input.attributes.checked),
+          ...all(session, "option").filter((option) => "selected" in option.attributes).map((o) => o.attributes.value),
+        ].filter(Boolean);
+        const before = Boolean(editor());
+        await confirm();
+        const buttons = all(editor(), "button").map(text);
+        const wacc = all(editor(), "input").find((input) => input.attributes.id === "draft-wacc");
+        wacc.listeners.input({ target: { value: "11" } });
+        await new Promise((resolve) => realTimeout(resolve, 200));
+        const shown = text(page);
+        const posts = requests.filter(({ method }) => method === "POST");
+        // A changed answer withdraws the confirmation and with it every figure.
+        all(all(page, "form")[0], "select")[0].listeners.change({ target: { value: "bank" } });
+        console.log(JSON.stringify({
+          preset, before, buttons, shown, posts: posts.map(({ path }) => path), sent: posts.at(-1).sent,
+          capability: posts.at(-1).capability, confirmed: posts[1].sent, after: Boolean(editor()),
+        }));
+        """
+    )
+
+    assert (result["preset"], result["before"], result["after"]) == ([], False, False)
+    assert not [label for label in result["buttons"] if "speichern" in label.lower()]
+    assert result["posts"] == [
+        "/api/adhoc/requests", "/api/adhoc/requests/facts-ORCL-1/valuation", "/api/dcf/preview",
+    ]
+    assert result["confirmed"] == adhoc_answers["inputs"]
+    assert result["sent"]["session"] == {"facts_id": "facts-ORCL-1", "inputs": adhoc_answers["inputs"]}
+    assert "identity" not in result["sent"]
+    assert (result["sent"]["draft"]["values"]["wacc"], result["capability"]) == ("11", "secret-capability")
+    assert "Die Annahmen gelten nur für diese Sitzung" in result["shown"]
+    assert "session_confirmed_inputs" in result["shown"]
+    assert "Gespeichert (Revision" not in result["shown"]
+
+
+def test_adhoc_refused_confirmation_names_each_field(adhoc_answers):
+    """#342 AC1: the reason of the server stands at the field, and there is still no editor."""
+    result = _adhoc(
+        _server(adhoc_answers).replace("const route", "const finished") + """
+        const route = (path) => path.endsWith("/valuation")
+          ? reply({ detail: "Es fehlen Bestätigungen.", errors: { reviewed: "Bitte bestätigen." } }, 422)
+          : finished(path);
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        await confirm();
+        console.log(JSON.stringify({
+          errors: all(page, "p").filter((node) => node.attributes.class === "field-error").map(text).filter(Boolean),
+          editor: all(page, "details").some((node) => node.attributes.class === "editor"),
+        }));
+        """
+    )
+
+    assert result == {"errors": ["Fehler: Bitte bestätigen.", "Es fehlen Bestätigungen."], "editor": False}
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_adhoc_proposal_fills_the_preview_only_while_the_server_accepts_it(adhoc_answers, refused):
+    """#342 AC2 and AC3: three scenarios appear, and taking them over asks the server again."""
+    result = _adhoc(
+        _server(adhoc_answers).replace("const route", "const finished") + f"""
+        let expired = false;
+        const route = (path) => expired && path.endsWith("/scenarios")
+          ? reply({{ detail: "Auftrag nicht verfügbar." }}, 404) : finished(path);
+        const wacc = () => all(page, "input").find((input) => input.attributes.id === "draft-wacc").attributes.value;
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        await assess();
+        const early = Boolean(named("Für diese Sitzung übernehmen"));
+        await confirm();
+        const before = wacc();
+        const shown = text(page);
+        expired = {json.dumps(refused)};
+        await named("Für diese Sitzung übernehmen").listeners.click();
+        await settle();
+        console.log(JSON.stringify({{ early, before, shown, after: wacc(), end: text(page) }}));
+        """
+    )
+
+    assert (result["early"], result["before"]) == (False, "")
+    assert "Szenarien aus den Treibern" in result["shown"]
+    assert "Sicherheitsmarge" in result["shown"]
+    assert result["after"] == ("" if refused else "9")
+    assert ("Auftrag nicht verfügbar." in result["end"]) is refused
+    assert ("Alle drei Szenarien stehen jetzt oben" in result["end"]) is not refused
+
+
+def test_adhoc_offer_of_a_company_sends_only_its_ticker():
+    """#342 AC4: the request of a stored company names nothing but the public ticker."""
+    result = _run(
+        "adhoc.js",
+        "adhocChoice, adhocOffer",
+        ADHOC_BROWSER + """
+        const route = () => reply(status("queued"));
+        let added = 0;
+        const click = (node) => all(node, "button")[0].listeners.click();
+        await click(adhocOffer("ORCL", () => { added += 1; }));
+        // Already loaded in this session: chosen again without a second request.
+        await click(adhocOffer("ORCL", () => { added += 1; }));
+        console.log(JSON.stringify({ added, chosen: adhocChoice(), sent: requests.map(({ sent }) => sent) }));
+        """,
+    )
+
+    assert result == {"added": 2, "chosen": "ORCL", "sent": [{"kind": "facts", "ticker": "ORCL"}]}
+
+
+def test_adhoc_choice_stands_in_the_company_picker_of_the_analysis_tabs(adhoc_answers):
+    """AC1 and AC4: a submitted ticker is chosen; companies and their controls work as before."""
+    client = TestClient(create_app(SnapshotSource.from_demo()))
+    api = {path: client.get(path).json() for path in ("/api/analysis/navigation", "/api/companies")}
+    result = _run(
+        "shell.js",
+        "showRoute",
+        ADHOC_BROWSER
+        + _server(adhoc_answers).replace("const route", "const adhoc")
+        + f"""
+        const api = {json.dumps(api)};
+        const route = (path) => {{
+          if (api[path]) return reply(api[path]);
+          if (path.startsWith("/api/analysis-help")) return reply({{ usage: {{ title: "x", body: "y" }}, glossary: [] }});
+          if (path.startsWith("/api/analysis/")) return reply({{ available: false, message: "Themen von MSFT" }});
+          return adhoc(path);
+        }};
+        const hashes = [];
+        globalThis.history = {{ replaceState: (_, __, hash) => hashes.push(hash) }};
+        const tabbar = document.createElement("nav");
+        const show = async (hash) => {{ showRoute(hash, tabbar, page); await settle(); }};
+        const picker = () => all(page, "label").find((label) => label.children[0].data === "Unternehmen").children[1];
+        const chosen = () => all(picker(), "option").filter((option) => "selected" in option.attributes)
+          .map((option) => option.attributes.value);
+        const controls = () => all(page, "label").filter((label) => /^(Vergleich|Währung|Zeitraum|Rendite)/
+          .test(label.children[0].data)).map((label) => [label.children[0].data, Boolean(label.hidden)]);
+        await show("#/technik/rendite-risiko?c=MSFT");
+        const before = {{ chosen: chosen(), groups: all(picker(), "optgroup").map((g) => g.attributes.label) }};
+        const form = all(page, "form")[0];
+        all(form, "input")[0].value = "orcl";
+        await form.listeners.submit({{ preventDefault() {{}} }});
+        await settle();
+        const added = {{
+          chosen: chosen(), groups: all(picker(), "optgroup").map((g) => g.attributes.label),
+          controls: controls(), shown: text(page),
+        }};
+        await show("#/sentiment/analysten?c=MSFT");
+        const sentiment = {{ chosen: chosen(), shown: text(page) }};
+        picker().listeners.change({{ target: {{ value: "MSFT" }} }});
+        await settle();
+        console.log(JSON.stringify({{
+          before, added, sentiment, hashes,
+          back: {{ chosen: chosen(), controls: controls(), shown: text(page) }},
+        }}));
+        """,
+    )
+
+    assert result["before"]["chosen"] == ["MSFT"]
+    assert "ad hoc" not in result["before"]["groups"]
+    assert result["added"]["chosen"] == ["adhoc:ORCL"]
+    assert result["added"]["groups"][-1] == "ad hoc"
+    assert result["added"]["controls"] and all(hidden for _, hidden in result["added"]["controls"])
+    assert "ORCL · ad hoc" in result["added"]["shown"]
+    assert "Themen von MSFT" not in result["added"]["shown"]
+    assert result["sentiment"]["chosen"] == ["adhoc:ORCL"]
+    assert "Stand der Fakten" in result["sentiment"]["shown"]
+    assert result["back"]["chosen"] == ["MSFT"]
+    assert "Themen von MSFT" in result["back"]["shown"]
+    assert "Stand der Fakten" not in result["back"]["shown"]
+    # The ticker is never written into the address.
+    assert not [address for address in result["hashes"] if "c=ORCL" in address or "adhoc" in address]
+
+
+def test_adhoc_ticker_that_arrives_after_a_tab_change_never_contradicts_the_picker(adhoc_answers):
+    """The next choice in the new tab draws the late ticker and shows it in the picker as well."""
+    client = TestClient(create_app(SnapshotSource.from_demo()))
+    api = {path: client.get(path).json() for path in ("/api/analysis/navigation", "/api/companies")}
+    result = _run(
+        "shell.js",
+        "showRoute",
+        ADHOC_BROWSER
+        + _server(adhoc_answers).replace("const route", "const adhoc")
+        + f"""
+        const api = {json.dumps(api)};
+        const route = (path) => {{
+          if (api[path]) return reply(api[path]);
+          if (path.startsWith("/api/analysis-help")) return reply({{ usage: {{ title: "x", body: "y" }}, glossary: [] }});
+          if (path.startsWith("/api/analysis/")) return reply({{ available: false, message: "Themen von MSFT" }});
+          return adhoc(path);
+        }};
+        globalThis.history = {{ replaceState() {{}} }};
+        const tabbar = document.createElement("nav");
+        const show = async (hash) => {{ showRoute(hash, tabbar, page); await settle(); }};
+        const labelled = (name) => all(page, "label").find((label) => label.children[0].data === name);
+        await show("#/technik/rendite-risiko?c=MSFT");
+        const answer = globalThis.fetch;
+        let release;
+        globalThis.fetch = async (...args) => {{
+          await new Promise((resolve) => {{ release = resolve; }});
+          return answer(...args);
+        }};
+        const form = all(page, "form")[0];
+        all(form, "input")[0].value = "orcl";
+        const submitted = form.listeners.submit({{ preventDefault() {{}} }});
+        globalThis.fetch = answer;
+        await show("#/technik/rendite-risiko?c=MSFT");
+        release();
+        await submitted;
+        labelled("Währung").children[1].listeners.change({{ target: {{ value: "USD" }} }});
+        await settle();
+        console.log(JSON.stringify({{
+          chosen: all(labelled("Unternehmen").children[1], "option")
+            .filter((option) => "selected" in option.attributes).map((option) => option.attributes.value),
+          shown: text(page).includes("ORCL · ad hocSynthetische"), hidden: Boolean(labelled("Währung").hidden),
+        }}));
+        """,
+    )
+
+    assert result == {"chosen": ["adhoc:ORCL"], "shown": True, "hidden": True}

@@ -230,13 +230,15 @@ math { font-family: math; font-size: 1.1em; }
 .table-scroll.md-table tbody tr { cursor: auto; }
 .table-scroll.md-table th, .table-scroll.md-table td { min-width: 6em; white-space: normal; }
 
-/* Stored DCF detail in the sheet: tables of read-only values. Words break only where they must, so a
-   narrow first column is not squeezed to single letters. */
+/* Stored DCF detail in the sheet and the ad-hoc view: tables of read-only values. Words break only where
+   they must, so a narrow first column is not squeezed to single letters. */
 #sheet-body h4 { margin: 0; font-size: 13px; }
-#sheet-body .table-scroll { overflow-wrap: normal; }
-#sheet-body .table-scroll tr > :first-child { min-width: 9em; background: var(--neutral-surface); }
+#sheet-body .table-scroll, .adhoc .table-scroll { overflow-wrap: normal; }
+#sheet-body .table-scroll tr > :first-child, .adhoc .table-scroll tr > :first-child { min-width: 9em; }
+#sheet-body .table-scroll tr > :first-child { background: var(--neutral-surface); }
 #sheet-body .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-#sheet-body .filters { grid-template-columns: minmax(0, 1fr); } /* side by side, a phone cuts the step off */
+/* Side by side, a phone cuts the step off. */
+#sheet-body .filters, .adhoc .filters { grid-template-columns: minmax(0, 1fr); }
 #sheet-body .segments { margin-top: 0; }
 
 /* DCF editor in the sheet (js/valuation-editor.js): one column on a phone, two where there is room. */
@@ -249,7 +251,7 @@ math { font-family: math; font-size: 1.1em; }
 .editor fieldset > p, .editor fieldset > div:not(.field) { grid-column: 1 / -1; }
 .field label { display: block; font-size: 13px; color: var(--neutral-ink-secondary); }
 /* 16 px: iOS zooms the page when a smaller field gets the focus. */
-.field input, .field textarea {
+.field input, .field select, .field textarea {
   display: block; width: 100%; min-height: 44px; margin-top: var(--space-xs); padding: var(--space-xs) var(--space-s);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m);
   background: var(--neutral-page); color: var(--neutral-ink); font: inherit; font-size: 16px;
@@ -262,6 +264,19 @@ math { font-family: math; font-size: 1.1em; }
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: var(--neutral-page);
 }
 .editor button:disabled { opacity: .5; cursor: default; }
+
+/* Ad-hoc tickers (js/adhoc.js). */
+.adhoc-form > div { display: flex; gap: var(--space-s); margin-top: var(--space-xs); }
+.adhoc-form input { flex: 1; min-width: 0; margin-top: 0; text-transform: uppercase; }
+.action {
+  min-height: 44px; padding: 0 var(--space-m);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: var(--neutral-surface);
+}
+.action:disabled { opacity: .5; cursor: default; }
+.adhoc h3 { margin: 0; font-size: 15px; }
+.adhoc h4 { margin: 0; font-size: 13px; }
+.adhoc .action { justify-self: start; }
+.adhoc .switch { display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
 
 /* Märkte: clock, calendar and symbol tables. */
 .clock, .events { margin: 0; padding: 0; list-style: none; }

@@ -57,6 +57,9 @@ def sec_coverage_status(bundle: dict) -> str | None:
         return edgar.STATUS_US_ONLY
     if bundle["equity_form"] == "adr":
         return edgar.STATUS_ADR_UNSUPPORTED
+    # Without a verified form an ADR would look like a company without filings.
+    if bundle["equity_form"] != "share":
+        return edgar.STATUS_EQUITY_FORM_UNKNOWN
     return None
 
 

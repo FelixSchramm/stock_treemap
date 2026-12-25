@@ -96,13 +96,20 @@ def _sec_events(symbol, user_agent, request):
     return events
 
 
-def _sec_fundamentals(client, symbol):
-    """Normalize the verified SEC entity's company-wide facts via #149 and #150."""
+def _sec_fundamentals(client, symbol, *, for_valuation=False):
+    """Normalize the verified SEC entity's company-wide facts via #149 and #150.
+
+    :param client: SEC client.
+    :param symbol: exchange ticker of a US listing.
+    :param for_valuation: keep only the newest unambiguous consecutive years.
+    :return: normalized company facts.
+    """
     fetch = client.fetch(symbol)
     if fetch.status is not None:
         raise data.DatasetUnavailable(fetch.status)
     result = edgar.normalize_company_facts(
         fetch, issuer_id=f"SEC:{fetch.cik}", consolidation_scope="SEC company facts",
+        for_valuation=for_valuation,
     )
     if result.status is not None:
         raise data.DatasetUnavailable(result.status)
@@ -176,13 +183,16 @@ def _refresh_company(db, company, *, ticker_factory, request, day, user_agent, s
         if not fetch("info", lambda: request(info)):
             return False
         metadata = bundle_metadata(company, request.clock())
-        if not user_agent and "sec_events" not in metadata["errors"]:
+        coverage = metadata["errors"].get("sec_events")
+        if not user_agent and coverage is None:
             metadata["errors"]["sec_events"] = edgar.STATUS_USER_AGENT_MISSING
         fetch("prices", lambda: request(lambda: data.fetch_history(stock)), metadata=metadata)
         calls = {name: partial(request, read) for name, read in data.dataset_calls(stock).items()}
         calls["options"] = lambda: data.fetch_options(stock, request.clock(), request)
-        if user_agent and "sec_events" not in metadata["errors"]:
+        if user_agent and coverage is None:
             calls["sec_events"] = lambda: request(lambda: _sec_events(symbol, user_agent, request))
+        # Company facts do not depend on the equity form, so an unverified one keeps them.
+        if user_agent and coverage in (None, edgar.STATUS_EQUITY_FORM_UNKNOWN):
             calls["edgar_fundamentals"] = lambda: request(lambda: _sec_fundamentals(sec_client, symbol))
         for name, read in calls.items():
             if name in _WEEKLY and not weekly:

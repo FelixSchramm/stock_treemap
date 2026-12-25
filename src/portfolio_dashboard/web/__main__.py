@@ -4,7 +4,9 @@
 choose the address. ``--demo`` serves the bundled synthetic snapshot and accepts port 0
 to let the OS choose a free port. Normal operation reads ``PORTFOLIO_SNAPSHOT_DIR``.
 "Aktualisieren" needs
-``DEPOT_INPUTS_DIR``, the local inbox of the backend.
+``DEPOT_INPUTS_DIR``, the local inbox of the backend. The ad-hoc endpoints (#153) are off
+unless ``ADHOC_ENABLED=1`` is set in addition to the inbox; ``--demo`` always answers them
+with invented data from memory (#156).
 """
 
 import argparse
@@ -14,7 +16,8 @@ from pathlib import Path
 
 import uvicorn
 
-from portfolio_dashboard.request_client import LocalRequestClient
+from portfolio_dashboard.backend.adhoc import AdhocStore
+from portfolio_dashboard.request_client import AdhocRequestClient, LocalRequestClient
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.web.server import create_app
 
@@ -61,14 +64,27 @@ def parse_settings(
     return SnapshotSource.from_dir(snapshot_dir), requests, host, port
 
 
+def adhoc_client(environ: Mapping[str, str]) -> AdhocRequestClient | None:
+    """Return the ad-hoc client only if the operator enabled it and an inbox is configured.
+
+    :param environ: Environment variables.
+    :return: Client of the ad-hoc requests, or ``None`` while the feature is off.
+    """
+    inputs_dir = environ.get("DEPOT_INPUTS_DIR", "").strip()
+    if environ.get("ADHOC_ENABLED", "").strip() != "1" or not inputs_dir:
+        return None
+    return AdhocRequestClient(AdhocStore(Path(inputs_dir)))
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Start uvicorn with the web app until the process is stopped.
 
     :param argv: Command line arguments without the program name; ``None`` uses ``sys.argv``.
     """
     source, requests, host, port = parse_settings(argv, os.environ)
+    app = create_app(source, requests=requests, adhoc=adhoc_client(os.environ))
     # Keep the peer address authentic: the write endpoints check it against the Tailnet.
-    uvicorn.run(create_app(source, requests=requests), host=host, port=port, proxy_headers=False)
+    uvicorn.run(app, host=host, port=port, proxy_headers=False)
 
 
 if __name__ == "__main__":

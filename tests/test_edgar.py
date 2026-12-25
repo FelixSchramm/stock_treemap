@@ -3,7 +3,9 @@
 import json
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 import requests
 import test_fundamentals_normalization as yf
@@ -24,6 +26,8 @@ from portfolio_dashboard.edgar import (
     normalize_company_facts,
     reconcile_sources,
 )
+from portfolio_dashboard.exploration import data
+from portfolio_dashboard.exploration.selection import Company
 from portfolio_dashboard.fundamentals import (
     CurrentSharesPeriod,
     FlowPeriod,
@@ -37,6 +41,7 @@ from portfolio_dashboard.fundamentals_normalization import (
     ProviderExpectation,
     normalize_statements,
 )
+from portfolio_dashboard.instruments import EquityForm
 from portfolio_dashboard.models import ValueStatus
 
 AGENT = "Synthetic Test Agent synthetic@example.invalid"
@@ -879,6 +884,34 @@ def test_filing_events_empty_result_is_distinct_from_coverage_and_transport_fail
     assert edgar.filing_events("SYNT", AGENT, fetcher, RETRIEVED) == ((), None)
     fetcher.answers[SUBMISSIONS] = TimeoutError("synthetic transport details")
     assert edgar.filing_events("SYNT", AGENT, fetcher, RETRIEVED) == ((), "timeout")
+
+
+@pytest.mark.parametrize("exchange,equity_form,status,sec_requests", [
+    ("NYQ", None, "edgar_equity_form_unknown", 0),
+    ("NYQ", EquityForm.ADR, "edgar_adr_unsupported", 0),
+    ("NYQ", EquityForm.SHARE, None, 2),
+    ("GER", None, "edgar_us_only", 0),
+])
+def test_live_fetch_requests_filings_only_for_a_verified_us_share(
+    monkeypatch, exchange, equity_form, status, sec_requests,
+):
+    """Ticker list and submissions are requested only for a verified US common share."""
+    fetcher = FakeFetcher({TICKERS_URL: TICKERS, SUBMISSIONS: submissions()})
+    monkeypatch.setattr(edgar, "_http_get", fetcher)
+    edgar._daily_filing_events.cache_clear()
+
+    def ticker(symbol):
+        """Offer matching listing metadata and one bar; every other resource fails."""
+        bars = pd.DataFrame({"Close": [1.0]}, index=pd.DatetimeIndex(["2026-11-30"]))
+        info = {"symbol": symbol, "exchange": exchange, "currency": "USD", "quoteType": "EQUITY"}
+        return SimpleNamespace(info=info, history=lambda **kwargs: bars)
+
+    company = Company("Synthetic", "SYNT", exchange, "USD", ("Watchlist",), "watchlist:2",
+                      Decimal(1), equity_form)
+    bundle = data.fetch(company, sec_user_agent=AGENT, ticker_factory=ticker, clock=lambda: RETRIEVED)
+    edgar._daily_filing_events.cache_clear()
+    assert len(fetcher.calls) == sec_requests
+    assert bundle["errors"].get("sec_events") == status
 
 
 def test_default_filing_events_cache_expires_on_the_next_utc_day(monkeypatch):
