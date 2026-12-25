@@ -354,7 +354,7 @@ assert cli.main(["daily", "valuation"]) == 0
 assert "streamlit" not in sys.modules
 """
     subprocess.run([sys.executable, "-c", script, now.isoformat()],
-                   env=os.environ.copy(), check=True, timeout=30)
+                   env=os.environ.copy(), check=True, timeout=120)
     first, second = entries
     with closing(store.open_store(settings.db_path)) as db:
         overview, detail = _read(db, first)

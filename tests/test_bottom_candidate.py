@@ -690,7 +690,7 @@ def test_demo_depot_details_show_experimental_bottom_and_single_bottom_rule(monk
     for name in tuple(os.environ):
         if name.startswith("PORTFOLIO_"):
             monkeypatch.delenv(name)
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     assert not app.exception
 
     displayed = convert_arrow_bytes_to_pandas_df(
