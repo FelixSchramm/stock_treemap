@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 344
-current_pr: null
+current_pr: 371
 integration_branch: agents/market-sentiment
 issues: [343, 344, 345, 346, 347]
 ---
@@ -17,12 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- **#344** (PR #371, open): parsers in `market_sentiment_parsers.py`; 3911 tests passed, 1 skipped, Ruff clean.
 
 ## Next step
 
-- Implement **#344** (pure parsers for FRED CSV and manual JSON) as `WORKER`. Reject future
-  observation dates there (spec); see `## Learnings` in `docs/specs/market-sentiment.md`.
+- Review PR **#371** as `REVIEWER`; the choices to check are in its `## Reviewer brief`.
 
 ## Open questions / decisions taken
 
