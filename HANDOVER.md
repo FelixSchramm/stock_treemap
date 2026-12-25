@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 343
-current_pr: null
+current_pr: 370
 integration_branch: agents/market-sentiment
 issues: [343, 344, 345, 346, 347]
 ---
@@ -17,15 +17,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- **#343**: PR #370 open (branch `issue-343-market-sentiment-model`), waiting for review.
 
 ## Next step
 
-- Start with issue **#343** as `WORKER`.
+- Review PR #370 for issue **#343** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- The full test suite takes about 18 minutes on the Pi; run it in the background with a long timeout.
+- ADR 0016 is "Vorgeschlagen" until the owner accepts it.
 
 ## Known pitfalls
 
