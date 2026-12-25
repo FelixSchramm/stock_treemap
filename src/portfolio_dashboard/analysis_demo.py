@@ -46,10 +46,12 @@ class DemoAnalysis:
 
 
 def _statement(text: str, *fact_ids: str) -> dict[str, object]:
+    """Statement of the output contract that cites only facts, no URLs."""
     return {"text": text, "fact_ids": list(fact_ids), "urls": []}
 
 
 def _drivers(growth: float, margin: float, wacc: float, terminal: float, roic: float, text: str) -> dict:
+    """Driver set with the same growth and margin in all five years."""
     return {
         "revenue_growth": [growth] * 5,
         "ebit_margin": [margin] * 5,
@@ -66,6 +68,7 @@ def _drivers(growth: float, margin: float, wacc: float, terminal: float, roic: f
 
 
 def _output() -> dict:
+    """Invented model answer that ``validate_output`` accepts for the demo bundle."""
     return {
         "schema_version": 1,
         "summary": [_statement("Erfundenes Beispiel: Der Umsatz ist zuletzt gewachsen.", "revenue.growth.FY2025")],

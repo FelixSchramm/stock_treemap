@@ -141,9 +141,11 @@ def scenario_assumptions(
     """
 
     def number(name: str) -> Decimal:
+        """Read one rate exactly as the model wrote it, without binary float digits."""
         return Decimal(str(drivers[name]))
 
     def series(name: str) -> tuple[Decimal, ...]:
+        """Read the five yearly rates in the same way."""
         return tuple(Decimal(str(value)) for value in drivers[name])
 
     revenue = forecast_revenue(base_revenue, series("revenue_growth"))
