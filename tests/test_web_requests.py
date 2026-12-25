@@ -51,6 +51,7 @@ from portfolio_dashboard.web.server import (
     UNKNOWN_ADHOC_MESSAGE,
     create_app,
 )
+from portfolio_dashboard.web.views.adhoc import _demo_facts
 
 NOW = datetime(2026, 10, 23, 13, 0, tzinfo=UTC)
 FULL = {"kind": "full", "key": None}
@@ -907,7 +908,7 @@ def test_adhoc_forwarded_or_foreign_post_is_forbidden(folders):
         {"json": {"kind": "facts", "ticker": "../BAD"}},
         {"json": {"kind": "full", "ticker": "ORCL"}},
         {"json": {"kind": "facts", "ticker": "ORCL", "extra": 1}},
-        # Assessments are filed by the demo only; the real inbox takes them with the final wiring.
+        # Its facts are unknown.
         {"json": {"kind": "assessment", "ticker": "ORCL", "facts_id": str(uuid4()), "consent": True}},
         {"json": {"kind": "facts", "ticker": "ORCL", "consent": False}},
         {"json": {"kind": "facts", "ticker": "ORCL", "facts_id": str(uuid4())}},
@@ -946,12 +947,11 @@ def test_adhoc_fake_consumer_serves_state_and_result_to_its_session_only(folders
     assert _private(client.get(f"{url}/result", headers=mine)) == refused
     store.report(request_id, "running")
     assert client.get(url, headers=mine).json()["label"] == "läuft"
-    store.finish(request_id, {"note": "synthetic"})
+    store.finish(request_id, _demo_facts("ORCL"))
 
     assert _private(client.get(url, headers=mine))[1]["status"] == "done"
-    assert _private(client.get(f"{url}/result", headers=mine)) == (
-        200, {"id": request_id, "result": {"note": "synthetic"}},
-    )
+    status, body = _private(client.get(f"{url}/result", headers=mine))
+    assert (status, body["id"], body["result"]["ticker"]) == (200, request_id, "ORCL")
     for headers in (theirs, {}, {ADHOC_HEADER: "x" * 43}):
         assert _private(other.get(url, headers=headers)) == refused
         assert _private(other.get(f"{url}/result", headers=headers)) == refused

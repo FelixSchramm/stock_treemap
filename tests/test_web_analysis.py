@@ -541,7 +541,7 @@ def _rows(view: dict, title: str) -> dict[str, list[dict]]:
 
 
 def test_only_the_demo_offers_the_adhoc_controls(tmp_path, demo):
-    """Live controls stay hidden until the final wiring."""
+    """Without the operator's opt-in a real server offers no ad-hoc controls."""
     assert "ETF" in demo.get("/api/companies").json()["adhoc"]["note"]
 
     real = _client(SnapshotSource.from_dir(_copy_demo_snapshot(tmp_path)))
@@ -558,7 +558,9 @@ def test_demo_adhoc_facts_are_dated_german_cells_with_reasons():
     assert view["ticker"] == "ORCL"
     assert view["note"].startswith("Synthetische Demonstration")
     assert view["as_of"] == "31.10.2026, 12:00 UTC"
-    assert view["valuation"]["identity"] == "DEMO-FUNDAMENTALS-E"
+    assert view["valuation"]["note"] is None
+    assert "Kürzel ORCL, Börsenplatz NYQ" in view["valuation"]["form"]["facts"]
+    assert "statements" not in view
     price = _rows(view, "Kurs")["Letzter Schlusskurs"]
     assert [cell["display"] for cell in price] == ["181,58 USD", "30.10.2026", "Synthetisch"]
     assert _rows(view, "Umsatz")["Umsatzwachstum GJ 2026"][0]["display"] == "8,64 %"
@@ -570,8 +572,6 @@ def test_demo_adhoc_facts_are_dated_german_cells_with_reasons():
         "reason": "Nicht in den Angaben des Anbieters enthalten.",
     }
     assert all(cell["display"] for table in view["tables"] for row in table["rows"] for cell in row[1:])
-    # The stored valuation the preview uses is there.
-    assert client.get(f"/api/valuation/{view['valuation']['identity']}").json()["editor"]["scenarios"]
 
 
 def test_demo_adhoc_bank_has_facts_but_no_valuation():
@@ -579,8 +579,8 @@ def test_demo_adhoc_bank_has_facts_but_no_valuation():
     _, _, view = _finished(_browser_session(), {}, kind="facts", ticker="bank")
 
     assert view["valuation"] == {
-        "identity": None,
-        "note": "Für Banken ist der DCF-Rechner nicht geeignet, deshalb gibt es keine Bewertung.",
+        "form": None,
+        "note": "Für Banken ist der DCF-Rechner nicht geeignet.",
     }
 
 
