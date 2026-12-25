@@ -99,8 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     daily.add_argument(
         "step", nargs="?",
         choices=(
-            "depot-watchlist", "depot-performance", "valuation", "analysis-data",
-            "analysis-results", "markets",
+            "depot-watchlist", "depot-performance", "depot-risk", "valuation",
+            "analysis-data", "analysis-results", "markets",
         ),
     )
     daily.add_argument("--only", metavar="UNTERNEHMENSSCHLÜSSEL", help="Analyse auf ein Unternehmen begrenzen")

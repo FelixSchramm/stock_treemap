@@ -64,6 +64,7 @@ from portfolio_dashboard.models import (
     ValueStatus,
 )
 from portfolio_dashboard.performance import DepotPerformance
+from portfolio_dashboard.portfolio_risk import DepotRisk
 from portfolio_dashboard.refresh import (
     DashboardBundle,
     _format_timestamp,
@@ -432,7 +433,7 @@ def _decode_core(
                 (scope, key, name): payload
                 for scope, key, name, payload in conn.execute(
                     "SELECT scope, key, name, payload FROM results WHERE scope IN ('analysis', 'valuation') "
-                    "OR (scope = 'depot' AND name = 'performance')"
+                    "OR (scope = 'depot' AND name IN ('performance', 'risk'))"
                 )
             }
             valuation_stamp = conn.execute(
@@ -1341,6 +1342,10 @@ class SnapshotCoordinator:
         if raw is not self._performance[0]:
             self._performance = raw, _decode_payload(DepotPerformance, raw)
         return self._performance[1]
+
+    def depot_risk(self) -> DepotRisk | None:
+        """Read the stored risk figures; None if the snapshot has none yet."""
+        return _decode_payload(DepotRisk, self._load_state().results.get(("depot", "", "risk")))
 
     def valuation_overview(self) -> ValuationOverview | None:
         """Read stored rows, KPIs and matrix from the core file."""

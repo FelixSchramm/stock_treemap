@@ -39,6 +39,7 @@ Backend-Lauf für einen anderen Bereich verschiebt diesen Zeitpunkt nicht.
 Die [Rendite](PI_BACKEND.md#rendite-im-tageslauf) ist eine zusätzliche Zeile der
 Kerndatei ohne neues Schema. `SnapshotCoordinator.depot_performance()` liefert sie
 oder `None`, wenn der Snapshot sie noch nicht hat. Live-Stände ändern sie nicht.
+Für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf) gilt dasselbe mit `depot_risk()`.
 
 Snapshot-Schema 2 ergänzt den Szenariostand für den Editor mit den gespeicherten manuellen
 Ergänzungen. Schema 3 ergänzt den Marktstand um die [Marktstimmung](MARKET_SENTIMENT.md);

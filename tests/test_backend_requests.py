@@ -156,6 +156,8 @@ def test_ac1_full_runs_selected_steps_and_publishes(queue, settings, sources, mo
     monkeypatch.setattr(daily, "_load_bundles", phases.load)
     phases.attach_mock(Mock(wraps=daily.refresh_depot_performance), "performance")
     monkeypatch.setattr(daily, "refresh_depot_performance", phases.performance)
+    phases.attach_mock(Mock(wraps=daily.refresh_depot_risk), "risk")
+    monkeypatch.setattr(daily, "refresh_depot_risk", phases.risk)
     request_id = _submit(bucket)
 
     assert cli.main(["poll"]) == 0

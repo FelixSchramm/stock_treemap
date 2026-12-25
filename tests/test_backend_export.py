@@ -479,14 +479,43 @@ def test_demo_performance_covers_every_part_and_exports_identically(tmp_path):
     assert stored.missing == {} and result.twr.total_percent.value is not None
 
 
+def test_demo_risk_covers_every_part_and_exports_identically(tmp_path):
+    """AC6 (#364): two categories, a leverage product, old and young lots, a report date."""
+    from portfolio_dashboard.portfolio_risk import DepotRisk
+
+    objects = []
+    for name in ("first", "second"):
+        export.export_demo(tmp_path / name)
+        manifest = json.loads((tmp_path / name / "manifest.json").read_text(encoding="utf-8"))
+        objects.append(tmp_path / name / manifest["files"]["core"]["object"])
+    assert objects[0].name == objects[1].name
+    assert objects[0].read_bytes() == objects[1].read_bytes()
+
+    with closing(_read_gz_sqlite(objects[0])) as conn:
+        conn.row_factory = sqlite3.Row
+        stored = store.get_result(conn, "depot", "", "risk", DepotRisk)
+    risk = stored.payload.risk
+    assert len({category.key for category in risk.categories}) == 2
+    assert len(risk.products) == 1 and risk.leverage_eur.value > 0
+    assert {lot.over_24_months for lot in risk.lots} == {True, False}
+    assert any(report.day > stored.as_of for report in stored.payload.report_dates)
+    assert all(case.effect_eur.value < 0 for case in risk.stress)
+    volatility = risk.volatility
+    assert volatility.percent.value > 0 and volatility.benchmark_percent.value > 0
+    assert abs(sum(c.percent.value for c in volatility.contributions) - 100) < 1
+    assert {lot.isin for lot in risk.lots} == set(stored.payload.names)
+
+
 def test_demo_snapshot_contains_only_synthetic_fixtures():
     """AC5: the committed demo snapshot matches the repository's synthetic fixtures only."""
     from portfolio_dashboard.backend import analysis_results, markets
     from portfolio_dashboard.backend.depot_performance import demo_depot_performance
+    from portfolio_dashboard.backend.depot_risk import demo_depot_risk
     from portfolio_dashboard.demo import demo_snapshot, demo_watchlist_bundle
     from portfolio_dashboard.exploration.demo import demo_bundle
     from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
     from portfolio_dashboard.performance import DepotPerformance
+    from portfolio_dashboard.portfolio_risk import DepotRisk
     from portfolio_dashboard.refresh import DashboardBundle
     from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 
@@ -507,6 +536,8 @@ def test_demo_snapshot_contains_only_synthetic_fixtures():
         performance = store.get_result(conn, "depot", "", "performance", DepotPerformance)
         values = [item.amount_eur for item in depot.payload.valuation.positions]
         assert performance.payload == demo_depot_performance(performance.as_of, values)
+        risk = store.get_result(conn, "depot", "", "risk", DepotRisk)
+        assert risk.payload == demo_depot_risk(risk.as_of, values)
         watchlist = store.get_result(conn, "watchlist", "", "bundle", WatchlistBundle)
         assert watchlist is not None and watchlist.payload == demo_watchlist_bundle()
         market = store.get_result(conn, "markets", "", "bundle", markets.MarketBundle)

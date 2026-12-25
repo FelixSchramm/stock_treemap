@@ -91,6 +91,15 @@ Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Mom
 - Schwankung: Stichproben-Standardabweichung der Wochen der letzten 52 Kalenderwochen bis zum Stichtag, die **alle** verwendeten Reihen haben. Eine Reihe mit weniger als 26 solchen Wochen gilt als fehlend; bis 10 % der Positionssumme (Beträge) dürfen fehlen und zählen als unbewegt, ihr Risikobeitrag ist „n. v.“. Für die Schwankung ohne Hebelprodukte gilt die Grenze für die übrigen Positionen allein. Der MSCI World wird über dieselben Wochen gerechnet.
 - Haltedauer: „älter als 24 Monate“ heißt, der Kauftag liegt mehr als zwei Kalenderjahre zurück.
 
+### Festlegungen aus dem Tageslauf (#364)
+
+- `fx_kauf` und `fx_jetzt` im Blatt `Derivate` sind Einheiten der Basiswert-Währung je Euro (wie EUR/USD); der Basiswert in Euro ist Kurs ÷ Wechselkurs.
+- Eine Woche gilt ab Samstag als abgeschlossen; ihre Rendite trägt dieses Datum. Sie vergleicht die letzten Schlusskurse zweier aufeinanderfolgender Wochen. Fehlt einer davon oder liegt ein Split dazwischen, entfällt die Woche.
+- Offene Positionen werden für die Schwankung mindestens über das letzte Jahr geladen, auch wenn sie jünger sind; sonst hätte ein Depot mit neuen Käufen monatelang keine Schwankung.
+- Kursreihen gibt es nur für je gehandelte Werte. Ein Basiswert, der selbst nie gekauft wurde, geschätzte Reihen und Reihen, die mehr als sieben Tage vor dem Stichtag enden (Basiswert verkauft), zählen als fehlend.
+- Ein fehlerhaftes Journal oder ein Split während der Haltedauer einer offenen Position macht das ganze Risiko „n. v.“. Eine Position ohne Zeile in `Instrumente` gilt als Position ohne Wert.
+- Berichtstermine liegen nach dem Stichtag; ein Termin am Stichtag selbst zählt nicht.
+
 ## Nicht enthalten
 
 Streamlit-Ansichten, Kontostand, Einzahlungen, Zinsen, Quellensteuer, Kaufthesen, Kauf- und Verkaufsempfehlungen, Umschichtungsvorschläge, Kursszenarien aus angenommenem Gewinn und Bewertung, Handelssperren beim Broker, Änderungen am Sheet oder neue Buchungsarten.
