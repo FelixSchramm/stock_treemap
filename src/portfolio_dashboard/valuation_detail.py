@@ -368,6 +368,7 @@ ISSUE_TEXT = {
     "calculation_input_unusable": "Eine Eingabe der Rechnung ist nicht verwertbar (Kapitalbrücke oder Aktienzahl)",
     "calculation_overflow": "Zahlenbereich der Rechnung überschritten",
     "annual_history_unavailable": "Keine verwertbaren Geschäftsjahre vom Anbieter",
+    "session_confirmed_inputs": "Angaben nur für diese Sitzung bestätigt, weder extern geprüft noch gespeichert",
 }
 _STATUS_PREFIX = {
     QualityStatus.MISSING: "Angabe fehlt",

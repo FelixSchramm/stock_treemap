@@ -3,7 +3,8 @@
 ``run_assessment`` takes one filed assessment job, sends the allowlisted facts of its
 originating request and the stock-analysis skill to one isolated ``claude`` process and
 stores the answer only if ``analysis_output.validate_output`` finds nothing blocking.
-Nothing calls it yet. It needs ``ADHOC_LLM_ENABLED=1`` and the consent of each request.
+``run_assessments`` does so for every open job of one worker run (#342). Both need
+``ADHOC_LLM_ENABLED=1`` and the consent of each request.
 Settings, limits and failure codes: ``docs/ADHOC_ANALYSIS.md``.
 """
 
@@ -295,3 +296,16 @@ def run_assessment(
             return "done" if store.finish(job.id, result) else "expired_input"
     except TimeoutError:
         return "busy"
+
+
+def run_assessments(store: AdhocStore, environ: Mapping[str, str]) -> int:
+    """Process every open assessment job once, oldest first.
+
+    :param store: Files of the ad-hoc requests.
+    :param environ: Environment as for ``run_assessment``.
+    :return: Number of jobs taken; a job another runner holds stays open.
+    """
+    jobs = [job for job in store.pending() if job.kind == ASSESSMENT_KIND]
+    for job in jobs:
+        run_assessment(store, job.id, environ)
+    return len(jobs)
