@@ -44,7 +44,7 @@ function comparisonSection({ title, texts, hints, table }) {
 }
 
 /** Build the historical figures with the capital bridge and their sources. */
-function historySection({ title, tables, sources }) {
+export function historySection({ title, tables, sources }) {
   return [el("h3", null, title), tables.map(detailTable), dataStatus(sources)];
 }
 

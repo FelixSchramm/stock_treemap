@@ -1,8 +1,9 @@
-"""Ad-hoc analysis in the web app (#156): view models and the fake adapter of the demo.
+"""Ad-hoc analysis in the web app (#156, #342): view models and the fake adapter of the demo.
 
 The view models turn a stored result of the #153 contract (the fact bundle of a ``facts``
-request, the model answer of an ``assessment`` request) into German value cells. So far only
-the demo shows them: there ``DemoAdhocClient`` stands in for the inbox and the Pi worker. It
+request, the model answer of an ``assessment`` request) into German value cells, and the
+temporary report of ``analysis_session`` into the preview editor and the three scenarios of
+the model. In the demo ``DemoAdhocClient`` stands in for the inbox and the Pi worker. It
 keeps everything in memory, invents every number and calls nothing.
 """
 
@@ -12,14 +13,29 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pandas as pd
+
 from portfolio_dashboard import valuation_detail as vd
 from portfolio_dashboard.analysis_bundle import build_bundle
+from portfolio_dashboard.analysis_scenarios import (
+    INPUT_MISMATCH,
+    INVALID_OUTPUT,
+    REVENUE_BASE_UNAVAILABLE,
+    AnalysisScenarioError,
+)
+from portfolio_dashboard.analysis_session import (
+    SESSION_ISSUE,
+    SessionUnavailable,
+    confirmation_form,
+    encode_statements,
+    proposal_form,
+    proposed_scenarios,
+)
 from portfolio_dashboard.backend.adhoc import (
     ASSESSMENT_KIND,
     DCF_BLOCKS,
     AdhocJob,
     AdhocStore,
-    normalize_ticker,
 )
 from portfolio_dashboard.backend.adhoc_llm import (
     FAILURES,
@@ -29,25 +45,59 @@ from portfolio_dashboard.backend.adhoc_llm import (
 )
 from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.selection import Company
-from portfolio_dashboard.fundamentals_demo import DEMO_VALUED_ID
 from portfolio_dashboard.instruments import EquityForm
+from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.refresh import _format_timestamp
 from portfolio_dashboard.request_client import AdhocRequestClient, RequestStatusView
 from portfolio_dashboard.treemap import NOT_AVAILABLE, _german
+from portfolio_dashboard.valuation_overview import ScenarioView, comparison_reason_text
+from portfolio_dashboard.valuation_snapshot import ValuationDetail
 from portfolio_dashboard.web.views.depot import _cell
+from portfolio_dashboard.web.views.valuation_detail import (
+    _calculation,
+    _history,
+    _limits,
+    _table,
+)
+from portfolio_dashboard.web.views.valuation_editor import (
+    Draft,
+    editor_view,
+    preview_view,
+)
 
 ASSESSMENT_TITLE = "LLM-Einschätzung, keine geprüfte Kennzahl"
 REJECTED_TEXT = FAILURES["invalid_output"][1]
 WEB_SOURCED_NOTE = "Zahl nur durch eine Webquelle belegt."
-DRIVERS_TITLE = "Treibervorschläge des Modells (nicht nachgerechnet)"
+DRIVERS_TITLE = "Treibervorschläge des Modells"
 DEMO_NOTE = (
     "Demo: Jedes Kürzel liefert erfundene Daten, nichts wird abgerufen oder gespeichert. Zum Ausprobieren: "
     "ETF (nicht unterstützt), FEHLER (Abruf scheitert), BANK (ohne Bewertung), "
     "VERWORFEN (Einschätzung verworfen)."
 )
 DEMO_FACTS_NOTE = "Synthetische Demonstration: Alle Angaben sind erfunden."
-DEMO_VALUATION_NOTE = "Demo: Die Bewertung zeigt erfundene Musterwerte, keine Daten zu diesem Kürzel."
-BANK_LIMITATION = "Für Banken ist der DCF-Rechner nicht geeignet, deshalb gibt es keine Bewertung."
+LIVE_NOTE = (
+    "Nur Aktien. Der Auftrag wartet, bis der Ad-hoc-Lauf auf dem Pi ihn bearbeitet; nach 24 Stunden "
+    "verfällt er. Kürzel und Angaben gelten nur für diese Sitzung."
+)
+FACTS_NOTE = "Angaben der Anbieter, nicht vom Eigentümer geprüft. Sie gelten nur für diese Sitzung."
+SESSION_NOTICE = vd.explain_issue(SESSION_ISSUE)
+SESSION_SAVE_NOTE = "Angaben einer Sitzung werden nicht gespeichert."
+NO_DRAFT_TEXT = "Noch keine Annahmen für diese Sitzung. „Annahmen bearbeiten“ rechnet eine Vorschau."
+PROPOSAL_TITLE = "Szenarien aus den Treibern (von der App gerechnet)"
+PROPOSAL_NOTE = (
+    "Die Treiber sind Vorschläge des Modells, gerechnet hat die App. Die Sicherheitsmarge ist der Abschlag "
+    "des letzten Schlusskurses zum Modellwert."
+)
+# Why a model answer gives no scenarios; the arithmetic has not run.
+PROPOSAL_FAILURES = {
+    INVALID_OUTPUT: REJECTED_TEXT,
+    INPUT_MISMATCH: "Die Einschätzung gehört zu einem anderen Kürzel.",
+    REVENUE_BASE_UNAVAILABLE: (
+        "Der letzte Jahresumsatz fehlt oder passt nicht zum letzten Geschäftsjahr der Bewertung, "
+        "deshalb gibt es keine Szenarien."
+    ),
+}
+PROPOSAL_OVERFLOW_TEXT = "Die Treiber ergeben Beträge außerhalb des Zahlenbereichs, deshalb gibt es keine Szenarien."
 DEMO_MODEL = "Demo (kein Modellaufruf)"
 # Demo symbols whose facts fail: code and German reason.
 DEMO_FAILURES = {
@@ -274,6 +324,141 @@ def facts_view(result: Mapping) -> dict[str, object]:
     }
 
 
+def listing_view(result: Mapping, now: datetime) -> dict[str, object]:
+    """Add to the facts what the session has to confirm for a valuation, or why there is none.
+
+    :param result: Stored result of a ``facts`` request.
+    :param now: Current time.
+    :return: ``facts_view`` with a note and ``valuation``: the ``form`` or its ``note``.
+    """
+    try:
+        valuation = {"form": confirmation_form(result, now), "note": None}
+    except SessionUnavailable as exc:
+        valuation = {"form": None, "note": str(exc)}
+    return {
+        **facts_view(result),
+        "note": DEMO_FACTS_NOTE if result["bundle"]["synthetic"] else FACTS_NOTE,
+        "valuation": valuation,
+    }
+
+
+def session_view(detail: ValuationDetail, now: datetime) -> dict[str, object]:
+    """Describe the temporary report of a session with an editor that cannot save.
+
+    :param detail: Report of ``analysis_session.session_detail``.
+    :param now: Valuation time.
+    :return: JSON-ready view model; its scenarios are empty until a draft is previewed.
+    """
+    report = detail.document.effective_report_set()
+    scenarios = []
+    for scenario in vd.SCENARIO_ORDER:
+        view = ScenarioView(scenario, vd.SCENARIO_LABELS[scenario], None, report.currency, NOT_AVAILABLE, None)
+        scenarios.append({
+            "label": view.label,
+            "notices": [],
+            "assumptions": None,
+            "calculation": {**_calculation(view, None, {}), "empty_note": NO_DRAFT_TEXT},
+            "sensitivity": None,
+            "limits": _limits(()),
+        })
+    return {
+        "notice": SESSION_NOTICE,
+        "data_notes": {
+            "label": "Offene Punkte und Hinweise zur Datenbasis",
+            "notes": list(detail.data_notes),
+            "empty_note": "Keine offenen Punkte.",
+        },
+        "history": _history(report, detail),
+        "scenario_choice": {"label": "Szenario", "default": vd.SCENARIO_LABELS[Scenario.BASE]},
+        "scenarios": scenarios,
+        "editor": editor_view(detail, now=now, save_blocked=SESSION_SAVE_NOTE),
+    }
+
+
+def session_preview(detail: ValuationDetail, draft: Draft, now: datetime) -> dict[str, object]:
+    """Calculate an unsaved draft on the temporary report and mark its result.
+
+    :param detail: Report of ``analysis_session.session_detail``.
+    :param draft: Input of one scenario.
+    :param now: Valuation time.
+    :return: Editor state as for a stored stock; its preview names the session inputs.
+    :raises DraftConflict: If the draft was opened on other confirmations or facts.
+    """
+    state = preview_view(detail, draft, now)
+    if state["preview"]:
+        state["preview"]["notices"].append(SESSION_NOTICE)
+    return state
+
+
+def proposal_view(
+    detail: ValuationDetail, result: Mapping, bundle: Mapping, now: datetime,
+) -> dict[str, object]:
+    """Value the three driver sets of a model answer on the temporary report.
+
+    :param detail: Report of ``analysis_session.session_detail``.
+    :param result: Stored result of the ``assessment`` request.
+    :param bundle: Fact bundle of the originating ``facts`` result.
+    :param now: Valuation time.
+    :return: Values with their margins, and one form per scenario for the preview editor.
+    :raises ValueError: With a German reason if the answer gives no scenarios.
+    """
+    document = detail.document
+    try:
+        proposed = proposed_scenarios(detail, result["output"], public_bundle(bundle), now)
+        forms = []
+        for assumptions in proposed.assumptions:
+            form = proposal_form(assumptions)
+            draft = Draft(
+                assumptions.scenario, dict(form.values), form.first_year_end.isoformat(),
+                document.revision, document.data_version, form.confirmed, form.investment_phase,
+            )
+            forms.append({
+                "key": assumptions.scenario.value,
+                "values": draft.values,
+                "first_year_end": draft.first_year_end,
+                "confirmed": draft.confirmed,
+                "investment_phase": draft.investment_phase,
+                "state": session_preview(detail, draft, now),
+            })
+    except AnalysisScenarioError as exc:
+        raise ValueError(PROPOSAL_FAILURES[exc.code]) from None
+    except ArithmeticError:
+        raise ValueError(PROPOSAL_OVERFLOW_TEXT) from None
+    rows: list[list[object]] = [["Wert je Aktie"], ["Letzter Schlusskurs"], ["Sicherheitsmarge"]]
+    for comparison in (proposed.comparisons.get(scenario) for scenario in vd.SCENARIO_ORDER):
+        blocked = " · ".join(vd.blocking_texts(comparison.calculation.result.issues)) or None
+        price, margin = comparison.price_major, comparison.discount_to_model_percent
+        cells = (
+            _cell(
+                vd.format_per_share(comparison.model_value, comparison.reporting_currency),
+                comparison.model_value, reason=blocked,
+            ),
+            _cell(
+                NOT_AVAILABLE if price is None else vd.format_per_share(price, comparison.price_currency),
+                price, reason="Kein Kurs vorhanden",
+            ),
+            _cell(
+                NOT_AVAILABLE if margin is None else f"{_german(margin, 2)} %", margin,
+                reason=None if margin is not None else blocked or (
+                    f"Kein Kursvergleich: {comparison_reason_text(comparison)}"
+                ),
+            ),
+        )
+        for row, cell in zip(rows, cells, strict=True):
+            row.append(cell)
+    return {
+        "title": PROPOSAL_TITLE,
+        "notes": [SESSION_NOTICE, PROPOSAL_NOTE],
+        "table": _table(
+            PROPOSAL_TITLE, ("Ergebnis", *(vd.SCENARIO_LABELS[scenario] for scenario in vd.SCENARIO_ORDER)), rows,
+        ),
+        "base_revision": document.revision,
+        "data_version": document.data_version,
+        "scenarios": forms,
+        "apply_label": "Für diese Sitzung übernehmen",
+    }
+
+
 def _driver(value: object) -> str:
     """Write one proposed driver; all numbers of a driver set are fractions."""
     if value is None:
@@ -439,12 +624,29 @@ _DEMO_OUTPUT = {
 
 
 def _demo_facts(ticker: str) -> dict[str, object]:
-    """Invent the facts of any ticker, in the form the Pi worker will store them (#340)."""
+    """Invent the facts of any ticker, in the form of ``backend.adhoc_facts``."""
     analysis = demo_bundle(Company(
         f"Synthetisch {ticker}", ticker, "NYQ", "USD", ("ad hoc",), ticker, equity_form=EquityForm.SHARE,
     ))
     as_of = datetime.fromisoformat(analysis["retrieved_at"])
-    return {"bundle": build_bundle(analysis, None, (), None, analysis["sec_events"], as_of=as_of)}
+    code = "issuer_bank" if ticker == "BANK" else "identity_unconfirmed"
+    # Rows a valuation needs and the demo of the analysis tabs does not have.
+    added = {
+        "cash": {"Depreciation And Amortization": 9e9},
+        "balance": {
+            "Current Assets": 90e9, "Current Liabilities": 60e9, "Current Debt": 5e9, "Ordinary Shares Number": 7e9,
+        },
+    }
+    statements = analysis | {
+        name: pd.concat([analysis[name], pd.DataFrame(rows, index=analysis[name].columns).T])
+        for name, rows in added.items()
+    }
+    statements["info"] = analysis["info"] | {"quoteType": "EQUITY"}
+    return {
+        "bundle": build_bundle(analysis, None, (), None, analysis["sec_events"], as_of=as_of),
+        "statements": encode_statements(statements, pd.Series([7e9], index=[pd.Timestamp(as_of.date())])),
+        "valuation": {"code": code, "reason": DCF_BLOCKS[code]},
+    }
 
 
 class _MemoryStore(AdhocStore):
@@ -482,41 +684,12 @@ class _MemoryStore(AdhocStore):
 class DemoAdhocClient(AdhocRequestClient):
     """The #153 contract over memory, with an invented consumer in place of the Pi.
 
-    Every status question moves a request one step: waiting, running, finished. Unlike the
-    real client it also files assessments, and its results are view models.
+    Every status question moves a request one step: waiting, running, finished.
     """
 
     def __init__(self, clock: Callable[[], datetime]) -> None:
         """Keep an empty in-memory inbox with the clock of the app."""
         super().__init__(_MemoryStore(clock))
-
-    def submit(
-        self, kind: str, ticker: str, capability: str | None = None, *,
-        facts_id: str | None = None, consent: bool | None = None,
-    ) -> tuple[AdhocJob, str]:
-        """File a facts request, or an assessment of finished facts of this session.
-
-        :param kind: ``facts`` or ``ASSESSMENT_KIND``.
-        :param ticker: Ticker as typed; it is normalized.
-        :param capability: Capability of the session, ``None`` for its first request.
-        :param facts_id: Assessment only: the finished ``facts`` request.
-        :param consent: Assessment only: ``True`` after the owner agreed to this one run.
-        :return: The job and the session capability.
-        :raises ValueError: With a German message if the request is not allowed.
-        """
-        if kind != ASSESSMENT_KIND:
-            return super().submit(kind, ticker, capability, facts_id=facts_id, consent=consent)
-        ticker = normalize_ticker(ticker)
-        if consent is not True:
-            raise ValueError(FAILURES["consent_missing"][1])
-        facts = self._owned(facts_id or "", capability)
-        if facts is None or (facts.kind, facts.ticker) != ("facts", ticker) or self._store.result(facts.id) is None:
-            raise ValueError(FAILURES["facts_unavailable"][1])
-        with self._lock:
-            job = next((job for job in self._store.pending() if job.facts_id == facts.id), None) or self._store.add(
-                ASSESSMENT_KIND, ticker, facts.session, facts_id=facts.id, consent=True,
-            )
-        return job, capability
 
     def status(self, request_id: str, capability: str | None) -> RequestStatusView | None:
         """Return the state of a request of this session, then let the invented consumer move on."""
@@ -548,28 +721,3 @@ class DemoAdhocClient(AdhocRequestClient):
             self._store.report(job.id, "failed", reason=reason, code=code)
         else:
             self._store.finish(job.id, _demo_facts(job.ticker))
-
-    def result(self, request_id: str, capability: str | None) -> dict[str, object] | None:
-        """Return the view model of a finished request of this session.
-
-        :param request_id: Request identifier.
-        :param capability: Capability of the asking session.
-        :return: ``facts_view`` with the valuation the preview editor uses, or
-            ``assessment_view``; ``None`` if this session has no result.
-        """
-        stored = super().result(request_id, capability)
-        if stored is None:
-            return None
-        job = self._store.job(request_id)
-        if job.kind == ASSESSMENT_KIND:
-            facts = self._store.result(job.facts_id)
-            return None if facts is None else assessment_view(stored, facts["bundle"])
-        bank = job.ticker == "BANK"
-        return {
-            **facts_view(stored),
-            "note": DEMO_FACTS_NOTE,
-            "valuation": {
-                "identity": None if bank else DEMO_VALUED_ID,
-                "note": BANK_LIMITATION if bank else DEMO_VALUATION_NOTE,
-            },
-        }

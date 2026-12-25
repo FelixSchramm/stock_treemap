@@ -3,7 +3,7 @@
  * keeps the navigation only and draws its own view. A chosen ad-hoc ticker replaces signals and themes
  * with the view of `adhoc.js`.
  */
-import { adhocChoice, adhocForm, adhocTickers, adhocView, chooseAdhoc } from "./adhoc.js";
+import { adhocChoice, adhocForm, adhocOffer, adhocTickers, adhocView, chooseAdhoc } from "./adhoc.js";
 import {
   analysisHash, analysisPath, CURRENCIES, MAX_COMPARISONS, RETURN_BASES, WINDOWS,
 } from "./analysis-state.js";
@@ -96,6 +96,7 @@ function analysisControls(catalog, effective, choice, change) {
     },
   }));
   const feedback = el("p", { class: "note analysis-wide", role: "status" });
+  const offer = el("div", { class: "analysis-wide" });
   const compared = effective.includes("compare") ?
     peers.map((select, index) => el("label", null, `Vergleich ${index + 1}`, select)) : [];
   // `update`, because an ad-hoc ticker may have arrived from the form of a tab left meanwhile.
@@ -113,6 +114,8 @@ function analysisControls(catalog, effective, choice, change) {
     feedback.replaceChildren(...(matches ? [] : ["Keine Unternehmen gefunden."]));
     const temporary = adhocChoice();
     company.replaceChildren(...companyOptions(catalog, term, temporary ? null : choice.company), ...adhocOptions());
+    const { ticker } = catalog.companies.find(({ key }) => key === choice.company) ?? {};
+    offer.replaceChildren(...(catalog.adhoc && ticker && !temporary ? [adhocOffer(ticker, update)] : []));
     // Comparison, currency and period change nothing on an ad-hoc ticker.
     for (const control of [...compared, ...others]) control.hidden = Boolean(temporary);
     peers.forEach((select, index) => {
@@ -140,8 +143,8 @@ function analysisControls(catalog, effective, choice, change) {
     searchField(search, "Name oder Kürzel", filterCompanies),
     feedback,
     el("label", { class: "analysis-wide" }, "Unternehmen", company),
-    // Only the demo offers ad-hoc tickers until the final wiring (#342).
-    catalog.adhoc && adhocForm(catalog.adhoc.note, update),
+    // Only the demo and a server with the operator's opt-in offer ad-hoc tickers.
+    catalog.adhoc && [offer, adhocForm(catalog.adhoc.note, update)],
     compared,
     others,
   );

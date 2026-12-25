@@ -17,6 +17,7 @@ from decimal import Decimal
 
 from portfolio_dashboard import edgar
 from portfolio_dashboard.analysis_bundle import build_bundle
+from portfolio_dashboard.analysis_session import HARD_BLOCKS, encode_statements
 from portfolio_dashboard.backend.adhoc import DCF_BLOCKS, AdhocStore
 from portfolio_dashboard.backend.analysis_data import _sec_fundamentals
 from portfolio_dashboard.backend.lock import backend_lock
@@ -93,6 +94,23 @@ def _dcf_block(company: Company, info: Mapping) -> str | None:
     return None
 
 
+def _statements(stock: object, analysis: Mapping, sleep: Callable[[float], None]) -> str | None:
+    """Keep the raw annual statements, from which a session may build its report (#342).
+
+    :param stock: Provider object of the accepted listing.
+    :param analysis: Loaded snapshot; only the dated share counts are requested in addition.
+    :param sleep: Pause before that request.
+    :return: Stored form, or ``None`` if the statements or the dated share counts are unusable.
+    """
+    sleep(1)
+    try:
+        shares = stock.get_shares_full()
+    except Exception as exc:
+        _LOG.warning("Ad-hoc-Aktienzahl nicht verfügbar (%s).", type(exc).__name__)
+        return None
+    return encode_statements(analysis, shares)
+
+
 def _facts(
     ticker: str, *, ticker_factory: Callable, sec_client: edgar.EdgarClient, sec_user_agent: str | None,
     sleep: Callable[[float], None], clock: Callable[[], datetime],
@@ -128,6 +146,7 @@ def _facts(
         "bundle": build_bundle(
             analysis, None, None, None, analysis.get("sec_events"), as_of=clock(), company_facts=company_facts,
         ),
+        "statements": None if code in HARD_BLOCKS else _statements(stock, analysis, sleep),
         "valuation": {"code": code, "reason": DCF_BLOCKS[code]},
     }
 

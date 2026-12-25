@@ -355,6 +355,15 @@ def _adhoc(script: str) -> object:
     return _run("adhoc.js", ADHOC_EXPORTS, ADHOC_BROWSER + ADHOC_PARTS + script)
 
 
+def session_inputs(form: dict) -> dict:
+    """Answer the confirmation form of a session with values the model accepts."""
+    return {
+        "issuer_kind": "nonfinancial", "equity_form": "share", "class_count": "one",
+        **{check["key"]: True for check in form["checks"]},
+        "values": {item["key"]: "21" if "Prozent" in item["label"] else "0" for item in form["values"]},
+    }
+
+
 @pytest.fixture(scope="module")
 def adhoc_answers() -> dict:
     """Return the real answers of the demo server for one ticker and its assessment."""
@@ -370,15 +379,26 @@ def adhoc_answers() -> dict:
         return filed["id"], client.get(f"/api/adhoc/requests/{filed['id']}/result", headers=headers).json()["result"]
 
     facts_id, facts = run(kind="facts", ticker="ORCL")
-    _, assessment = run(kind="assessment", ticker="ORCL", facts_id=facts_id, consent=True)
-    identity = facts["valuation"]["identity"]
-    valuation = client.get(f"/api/valuation/{identity}").json()
-    base = next(scenario for scenario in valuation["editor"]["scenarios"] if scenario["key"] == "base")
-    preview = client.post("/api/dcf/preview", json={"identity": identity, "draft": {
+    assessment_id, assessment = run(kind="assessment", ticker="ORCL", facts_id=facts_id, consent=True)
+    inputs = session_inputs(facts["valuation"]["form"])
+
+    def ask(path: str, body: dict) -> dict:
+        """Return the answer to one calculation of the session."""
+        response = client.post(path, json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    report = ask(f"/api/adhoc/requests/{facts_id}/valuation", inputs)
+    proposal = ask(f"/api/adhoc/requests/{assessment_id}/scenarios", inputs)
+    base = next(scenario for scenario in proposal["scenarios"] if scenario["key"] == "base")
+    preview = ask("/api/dcf/preview", {"session": {"facts_id": facts_id, "inputs": inputs}, "draft": {
         "scenario": "base", "values": {**base["values"], "wacc": "11"}, "first_year_end": base["first_year_end"],
-        "base_revision": valuation["editor"]["base_revision"], "data_version": valuation["editor"]["data_version"],
-    }}).json()
-    return {"facts": facts, "assessment": assessment, "valuation": valuation, "preview": preview}
+        "base_revision": proposal["base_revision"], "data_version": proposal["data_version"],
+    }})
+    return {
+        "facts": facts, "assessment": assessment, "report": report, "proposal": proposal, "preview": preview,
+        "inputs": inputs,
+    }
 
 
 def _server(answers: dict) -> str:
@@ -386,11 +406,31 @@ def _server(answers: dict) -> str:
     return f"""
 const answers = {json.dumps(answers)};
 const route = (path) => {{
-  if (path.startsWith("/api/valuation/")) return reply(answers.valuation);
+  if (path.endsWith("/valuation")) return reply(answers.report);
+  if (path.endsWith("/scenarios")) return reply(answers.proposal);
   if (path === "/api/dcf/preview") return reply(answers.preview);
   if (path.endsWith("/result")) return reply({{ result: path.includes("/assessment-")
     ? answers.assessment : answers.facts }});
   return reply(status("done"));
+}};
+// Answer every question of the session form as the server test does, then send it.
+const confirm = async () => {{
+  const session = all(page, "form")[0];
+  const {{ choices, values, checks }} = answers.facts.valuation.form;
+  all(session, "select").forEach((select, index) => (
+    select.listeners.change({{ target: {{ value: answers.inputs[choices[index].key] }} }})));
+  const boxes = all(session, "input");
+  values.forEach(({{ key }}, index) => boxes[index].listeners.input({{ target: {{ value: answers.inputs.values[key] }} }}));
+  checks.forEach((_, index) => boxes[values.length + index].listeners.change({{ target: {{ checked: true }} }}));
+  await session.listeners.submit({{ preventDefault() {{}} }});
+  await settle();
+}};
+const named = (label) => all(page, "button").find((node) => text(node) === label);
+const assess = async () => {{
+  const consent = all(page, "label").find((label) => text(label).startsWith("Ich stimme zu"));
+  all(consent, "input")[0].checked = true;
+  await named("Analyse anfordern").listeners.click();
+  await settle();
 }};
 """
 
@@ -568,7 +608,7 @@ def test_adhoc_assessment_needs_the_ticked_consent(adhoc_answers):
         "Stand der Fakten: 31.10.2026, 12:00 UTC",
         "Umsatz GJ 2026: 220,00 Mrd. USD · 30.06.2026 · Synthetisch",
         "Zahl nur durch eine Webquelle belegt.",
-        "Treibervorschläge des Modells (nicht nachgerechnet)",
+        "Treibervorschläge des Modells",
     ):
         assert part in result["shown"]
     assert result["links"][0] == {
@@ -641,33 +681,119 @@ def test_adhoc_renders_unsafe_text_as_text(adhoc_answers):
     assert result == {"images": 0, "literal": 3, "hrefs": [None]}
 
 
-def test_adhoc_preview_never_saves(adhoc_answers):
-    """AC4: the DCF editor previews unsaved input; there is no button that saves it."""
+def test_adhoc_preview_needs_the_confirmed_session_and_never_saves(adhoc_answers):
+    """#342 AC1: nothing is calculated before the confirmation, and there is no button that saves."""
     result = _adhoc(
         _server(adhoc_answers) + """
         await load("orcl");
         open("ORCL");
         await settle();
-        const editor = all(page, "details").find((node) => node.attributes.class === "editor");
-        const buttons = all(editor, "button").map(text);
-        const wacc = all(editor, "input").find((input) => input.attributes.id === "draft-wacc");
+        const editor = () => all(page, "details").find((node) => node.attributes.class === "editor");
+        const session = all(page, "form")[0];
+        const preset = [...all(session, "input").map((input) => input.attributes.value || input.attributes.checked),
+          ...all(session, "option").filter((option) => "selected" in option.attributes).map((o) => o.attributes.value),
+        ].filter(Boolean);
+        const before = Boolean(editor());
+        await confirm();
+        const buttons = all(editor(), "button").map(text);
+        const wacc = all(editor(), "input").find((input) => input.attributes.id === "draft-wacc");
         wacc.listeners.input({ target: { value: "11" } });
         await new Promise((resolve) => realTimeout(resolve, 200));
+        const shown = text(page);
+        const posts = requests.filter(({ method }) => method === "POST");
+        // A changed answer withdraws the confirmation and with it every figure.
+        all(all(page, "form")[0], "select")[0].listeners.change({ target: { value: "bank" } });
         console.log(JSON.stringify({
-          buttons, shown: text(page),
-          posts: requests.filter(({ method }) => method === "POST").map(({ path }) => path),
-          previewed: requests.find(({ path }) => path === "/api/dcf/preview").sent.draft.values.wacc,
+          preset, before, buttons, shown, posts: posts.map(({ path }) => path), sent: posts.at(-1).sent,
+          capability: posts.at(-1).capability, confirmed: posts[1].sent, after: Boolean(editor()),
         }));
         """
     )
 
+    assert (result["preset"], result["before"], result["after"]) == ([], False, False)
     assert not [label for label in result["buttons"] if "speichern" in label.lower()]
-    assert result["posts"] == ["/api/adhoc/requests", "/api/dcf/preview"]
-    assert result["previewed"] == "11"
+    assert result["posts"] == [
+        "/api/adhoc/requests", "/api/adhoc/requests/facts-ORCL-1/valuation", "/api/dcf/preview",
+    ]
+    assert result["confirmed"] == adhoc_answers["inputs"]
+    assert result["sent"]["session"] == {"facts_id": "facts-ORCL-1", "inputs": adhoc_answers["inputs"]}
+    assert "identity" not in result["sent"]
+    assert (result["sent"]["draft"]["values"]["wacc"], result["capability"]) == ("11", "secret-capability")
     assert "Die Annahmen gelten nur für diese Sitzung" in result["shown"]
-    assert "Demo: Die Bewertung zeigt erfundene Musterwerte" in result["shown"]
+    assert "session_confirmed_inputs" in result["shown"]
     assert "Gespeichert (Revision" not in result["shown"]
-    assert "Bewertung (Vorschau)" in result["shown"]
+
+
+def test_adhoc_refused_confirmation_names_each_field(adhoc_answers):
+    """#342 AC1: the reason of the server stands at the field, and there is still no editor."""
+    result = _adhoc(
+        _server(adhoc_answers).replace("const route", "const finished") + """
+        const route = (path) => path.endsWith("/valuation")
+          ? reply({ detail: "Es fehlen Bestätigungen.", errors: { reviewed: "Bitte bestätigen." } }, 422)
+          : finished(path);
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        await confirm();
+        console.log(JSON.stringify({
+          errors: all(page, "p").filter((node) => node.attributes.class === "field-error").map(text).filter(Boolean),
+          editor: all(page, "details").some((node) => node.attributes.class === "editor"),
+        }));
+        """
+    )
+
+    assert result == {"errors": ["Fehler: Bitte bestätigen.", "Es fehlen Bestätigungen."], "editor": False}
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_adhoc_proposal_fills_the_preview_only_while_the_server_accepts_it(adhoc_answers, refused):
+    """#342 AC2 and AC3: three scenarios appear, and taking them over asks the server again."""
+    result = _adhoc(
+        _server(adhoc_answers).replace("const route", "const finished") + f"""
+        let expired = false;
+        const route = (path) => expired && path.endsWith("/scenarios")
+          ? reply({{ detail: "Auftrag nicht verfügbar." }}, 404) : finished(path);
+        const wacc = () => all(page, "input").find((input) => input.attributes.id === "draft-wacc").attributes.value;
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        await assess();
+        const early = Boolean(named("Für diese Sitzung übernehmen"));
+        await confirm();
+        const before = wacc();
+        const shown = text(page);
+        expired = {json.dumps(refused)};
+        await named("Für diese Sitzung übernehmen").listeners.click();
+        await settle();
+        console.log(JSON.stringify({{ early, before, shown, after: wacc(), end: text(page) }}));
+        """
+    )
+
+    assert (result["early"], result["before"]) == (False, "")
+    assert "Szenarien aus den Treibern" in result["shown"]
+    assert "Sicherheitsmarge" in result["shown"]
+    assert result["after"] == ("" if refused else "9")
+    assert ("Auftrag nicht verfügbar." in result["end"]) is refused
+    assert ("Alle drei Szenarien stehen jetzt oben" in result["end"]) is not refused
+
+
+def test_adhoc_offer_of_a_company_sends_only_its_ticker():
+    """#342 AC4: the request of a stored company names nothing but the public ticker."""
+    result = _run(
+        "adhoc.js",
+        "adhocChoice, adhocOffer",
+        ADHOC_BROWSER + """
+        const route = () => reply(status("queued"));
+        let added = 0;
+        const click = (node) => all(node, "button")[0].listeners.click();
+        await click(adhocOffer("ORCL", () => { added += 1; }));
+        // Already loaded in this session: chosen again without a second request.
+        await click(adhocOffer("ORCL", () => { added += 1; }));
+        console.log(JSON.stringify({ added, chosen: adhocChoice(), sent: requests.map(({ sent }) => sent) }));
+        """,
+    )
+
+    assert result == {"added": 2, "chosen": "ORCL", "sent": [{"kind": "facts", "ticker": "ORCL"}]}
 
 
 def test_adhoc_choice_stands_in_the_company_picker_of_the_analysis_tabs(adhoc_answers):

@@ -1,17 +1,17 @@
 /**
- * Ad-hoc tickers of the analysis tabs (#156): the ticker field, the choices of this page and the view of
- * one ticker with its dated facts, the unsaved DCF preview and the optional model assessment.
+ * Ad-hoc tickers of the analysis tabs (#156, #342): the ticker field, the choices of this page and the view
+ * of one ticker with its dated facts, the confirmations of this session, the unsaved DCF preview and the
+ * optional model assessment with the scenarios the server calculates from it.
  *
- * So far only the demo shows it, where the server answers the contract of #153 with invented data.
- * Everything lives in memory, so a reload forgets every choice; nothing goes into the address or into
- * browser storage.
+ * Everything lives in memory, so a reload forgets every choice and confirmation; nothing goes into the
+ * address or into browser storage.
  */
 import { api, post } from "./api.js";
 import { el } from "./dom.js";
 import { followRequest } from "./refresh.js";
-import { detailTable, scenarioArea } from "./valuation-detail.js";
-import { draftEditor, forgetDraft } from "./valuation-editor.js";
-import { note } from "./view.js";
+import { detailTable, historySection, scenarioArea } from "./valuation-detail.js";
+import { applyDrafts, draftEditor, forgetDraft } from "./valuation-editor.js";
+import { dataStatus, note } from "./view.js";
 
 const MAX_LISTINGS = 3;
 const POLL_INTERVAL = 2_000;
@@ -20,7 +20,9 @@ const TIMEOUT_MESSAGE = "Status unbekannt – später neu laden";
 const SESSION_INTRO = "Die Annahmen gelten nur für diese Sitzung und werden nicht gespeichert.";
 const SESSION_CONFIRM = "Ich habe diese Annahmen für diese Sitzung geprüft.";
 
-// Oldest first: ticker -> {facts, assessment}, each a request {id, started, state, view, message}.
+// Oldest first: ticker -> {facts, assessment, inputs, report}. The first two are requests
+// {id, started, state, view, message}, `inputs` is the confirmation form as typed and `report` the
+// temporary valuation the server built from it; without a report nothing is confirmed.
 const listings = new Map();
 let capability = null;
 let chosen = null;
@@ -92,6 +94,34 @@ export function adhocForm(hint, added) {
     el("div", null, input, button),
     error,
     note(hint),
+  );
+}
+
+/**
+ * Offer the ad-hoc view of a company of the snapshot. Only its public ticker is sent.
+ *
+ * @param {string} ticker Verified ticker of the company.
+ * @param {function(): void} added Runs once the ticker is chosen.
+ * @returns {Element} Button with its explanation.
+ */
+export function adhocOffer(ticker, added) {
+  const error = el("p", { class: "field-error", role: "alert" });
+  const button = el("button", { type: "button", class: "action" }, `Einschätzung zu ${ticker} vorbereiten`);
+  button.addEventListener("click", async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      if (listings.has(ticker)) chooseAdhoc(ticker);
+      else await addTicker(ticker);
+      added();
+    } catch (cause) {
+      error.replaceChildren(cause.message);
+      button.disabled = false;
+    }
+  });
+  return el(
+    "div", { class: "field adhoc-offer" }, button, error,
+    note("Übermittelt nur das öffentliche Kürzel, weder Bestände noch Annahmen."),
   );
 }
 
@@ -178,41 +208,193 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
   // Separate parts, so a new state of the assessment leaves the form of the valuation alone.
   const facts = el("div", { class: "depot" });
   const valuation = el("div", { class: "position" });
+  const result = el("div", { class: "position" });
   const assessment = el("div", { class: "depot" });
   const node = el(
     "section", { class: "depot adhoc" }, el("h2", null, `${ticker} · ad hoc`), facts, valuation, assessment,
   );
 
-  /** Draw the unsaved DCF preview, or why this ticker has none. */
-  async function showValuation({ identity, note: text }) {
-    const title = el("h3", null, "Bewertung (Vorschau)");
-    if (!identity) {
-      valuation.replaceChildren(title, el("p", { class: "notice" }, text));
+  const valuationTitle = () => el("h3", null, "Bewertung (Vorschau)");
+  /** Send the confirmed inputs to a calculation of the server, which keeps none of them. */
+  const calculate = (id, what) => post(`/api/adhoc/requests/${id}/${what}`, listing.inputs, headers());
+
+  /**
+   * Build the confirmations of this session. Nothing is preselected; a changed answer withdraws the
+   * confirmation, so no result stays beside inputs it does not belong to.
+   */
+  function confirmationForm({ facts: lines, choices, values, checks }) {
+    const inputs = listing.inputs ??= {
+      ...Object.fromEntries(choices.map(({ key }) => [key, ""])),
+      ...Object.fromEntries(checks.map(({ key }) => [key, false])),
+      values: Object.fromEntries(values.map(({ key }) => [key, ""])),
+    };
+    const errors = new Map();
+    const formError = el("p", { class: "field-error", role: "alert" });
+    const button = el("button", { type: "submit", class: "action" }, "Für diese Sitzung bestätigen");
+    const change = (apply) => {
+      apply();
+      if (!listing.report) return;
+      listing.report = null;
+      forgetDraft(draftKey(ticker));
+      result.replaceChildren();
+      drawAssessment();
+    };
+    const errorOf = (key) => {
+      const error = el("p", { class: "field-error" });
+      errors.set(key, error);
+      return error;
+    };
+    const onsubmit = async (event) => {
+      event.preventDefault();
+      if (button.disabled) return;
+      button.disabled = true;
+      for (const error of [...errors.values(), formError]) error.replaceChildren();
+      const sent = JSON.stringify(inputs);
+      try {
+        const report = await calculate(listing.facts.id, "valuation");
+        // An answer to inputs changed meanwhile confirms nothing.
+        if (JSON.stringify(inputs) === sent) {
+          listing.report = report;
+          drawReport();
+          drawAssessment();
+        }
+      } catch (cause) {
+        formError.replaceChildren(cause.message);
+        for (const [key, text] of Object.entries(cause.body?.errors ?? {})) {
+          errors.get(key)?.replaceChildren(`Fehler: ${text}`);
+        }
+      }
+      button.disabled = false;
+    };
+    return el(
+      "form",
+      { class: "position adhoc-confirm", onsubmit },
+      note("Diese Angaben kann kein Anbieter belegen. Ohne sie wird nichts gerechnet, gespeichert werden sie nicht."),
+      el("ul", { class: "facts note" }, lines.map((line) => el("li", null, line))),
+      choices.map(({ key, label, options }) => el(
+        "div",
+        { class: "field" },
+        el("label", { for: `adhoc-${key}` }, label),
+        el(
+          "select",
+          { id: `adhoc-${key}`, onchange: (event) => change(() => { inputs[key] = event.target.value; }) },
+          el("option", { value: "", selected: !inputs[key] }, "Bitte wählen"),
+          options.map(({ value, label: text }) => el("option", { value, selected: inputs[key] === value }, text)),
+        ),
+        errorOf(key),
+      )),
+      values.map(({ key, label, help, suggestion }, index) => el(
+        "div",
+        { class: "field" },
+        el("label", { for: `adhoc-value-${index}` }, label),
+        el("input", {
+          id: `adhoc-value-${index}`,
+          type: "text",
+          value: inputs.values[key],
+          autocomplete: "off",
+          title: help,
+          oninput: (event) => change(() => { inputs.values[key] = event.target.value; }),
+        }),
+        errorOf(key),
+        suggestion && note(suggestion),
+      )),
+      checks.map(({ key, label }) => el("div", null, el(
+        "label",
+        { class: "switch" },
+        el("input", {
+          type: "checkbox",
+          checked: inputs[key],
+          onchange: (event) => change(() => { inputs[key] = event.target.checked; }),
+        }),
+        label,
+      ), errorOf(key))),
+      button,
+      formError,
+    );
+  }
+
+  /** Draw the temporary report with the unsaved preview; without a confirmation there is none. */
+  function drawReport() {
+    if (!listing.report) {
+      result.replaceChildren();
       return;
     }
-    valuation.replaceChildren(title, note("Bewertung wird geladen …"));
-    let data;
-    try {
-      data = await api(`/api/valuation/${encodeURIComponent(identity)}`);
-    } catch (error) {
-      data = { available: false, message: error.message };
-    }
-    if (!data.available) {
-      valuation.replaceChildren(title, note(data.message));
-      return;
-    }
-    const editing = data.editor && ((label, showResults) => draftEditor(
-      identity,
-      { ...data.editor, intro: [SESSION_INTRO], confirm_label: SESSION_CONFIRM },
+    const { notice, data_notes: notes, history, scenario_choice: choice, scenarios, editor } = listing.report;
+    const editing = (label, showResults) => draftEditor(
+      ticker,
+      { ...editor, intro: [SESSION_INTRO], confirm_label: SESSION_CONFIRM },
       label,
-      // Nothing was saved for this ticker, so no stored value stands beside the preview.
-      (preview) => showResults(preview && { ...preview, stored_note: null }),
-      () => showValuation({ identity, note: text }),
-      { key: draftKey(ticker), savable: false },
-    ));
-    const scenarios = data.scenarios.map((scenario) => ({ ...scenario, assumptions: null }));
-    valuation.replaceChildren(
-      title, el("p", { class: "notice" }, text), ...scenarioArea(data.scenario_choice, scenarios, editing),
+      showResults,
+      drawReport,
+      {
+        key: draftKey(ticker),
+        savable: false,
+        basis: { session: { facts_id: listing.facts.id, inputs: listing.inputs } },
+        headers,
+      },
+    );
+    result.replaceChildren(
+      el("p", { class: "notice" }, notice),
+      dataStatus(notes),
+      el("div", { class: "position" }, historySection(history)),
+      ...scenarioArea(choice, scenarios, editing),
+    );
+  }
+
+  /** Draw the confirmations and the preview, or why this ticker has none. */
+  function showValuation({ form, note: text }) {
+    if (!form) {
+      valuation.replaceChildren(valuationTitle(), el("p", { class: "notice" }, text));
+      return;
+    }
+    valuation.replaceChildren(valuationTitle(), confirmationForm(form), result);
+    drawReport();
+  }
+
+  /** Show the scenarios the server calculates from the drivers of the model, and offer to take them over. */
+  async function drawProposal(box) {
+    const { report, assessment: job } = listing;
+    if (!listing.facts.view.valuation.form) return;
+    if (!report) {
+      box.replaceChildren(note("Die App rechnet die drei Szenarien, sobald die Angaben zur Bewertung bestätigt sind."));
+      return;
+    }
+    // A changed confirmation or a new assessment makes an answer worthless.
+    const current = () => listing.report === report && listing.assessment === job;
+    const error = el("p", { class: "field-error", role: "alert" });
+    const taken = el("p", { class: "note", role: "status" });
+    box.replaceChildren(note("Szenarien werden gerechnet …"));
+    let proposal;
+    try {
+      proposal = await calculate(job.id, "scenarios");
+    } catch (cause) {
+      if (current()) box.replaceChildren(el("p", { class: "notice" }, cause.message));
+      return;
+    }
+    if (!current()) return;
+    const button = el("button", { type: "button", class: "action" }, proposal.apply_label);
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      error.replaceChildren();
+      taken.replaceChildren();
+      try {
+        // Asked again: the server refuses once the session has expired or no longer fits.
+        const fresh = await calculate(job.id, "scenarios");
+        if (current()) {
+          applyDrafts(draftKey(ticker), fresh);
+          drawReport();
+          // The editor stands far above this button.
+          taken.replaceChildren("Alle drei Szenarien stehen jetzt oben unter „Bewertung (Vorschau)“.");
+        }
+      } catch (cause) {
+        error.replaceChildren(cause.message);
+      }
+      button.disabled = false;
+    });
+    box.replaceChildren(
+      el("h4", null, proposal.title), ...proposal.notes.map(note), ...detailTable(proposal.table).filter(Boolean),
+      button, taken, error,
     );
   }
 
@@ -250,7 +432,14 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
     const over = job && (job.state?.status === "failed"
       || (!job.state?.final && Date.now() - job.started >= POLL_LIMIT));
     assessment.replaceChildren(el("h3", null, "Einschätzung durch ein Sprachmodell"));
-    if (job?.view) assessment.append(assessmentContent(job.view));
+    if (job?.view) {
+      assessment.append(assessmentContent(job.view));
+      if (!job.view.rejected) {
+        const proposal = el("div", { class: "position" });
+        assessment.append(proposal);
+        drawProposal(proposal);
+      }
+    }
     else if (job) assessment.append(el("p", { class: "notice", role: "status" }, statusText("Einschätzung", job)));
     if (!job || over) assessment.append(consentForm());
   }

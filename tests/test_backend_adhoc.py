@@ -85,6 +85,10 @@ class FakeYahoo:
                 """Return ten years of daily bars."""
                 return yahoo.read(symbol, "history", prices)
 
+            def get_shares_full(self) -> pd.Series:
+                """Return one dated share count."""
+                return yahoo.read(symbol, "shares", pd.Series([7e9], index=[pd.Timestamp("2026-10-29")]))
+
             def get_valuation_measures(self, **_) -> pd.DataFrame:
                 """Return the valuation history."""
                 return yahoo.read(symbol, "valuation", yahoo.data["valuation"])
@@ -143,6 +147,48 @@ def harness(tmp_path, monkeypatch) -> Harness:
     harness = Harness(tmp_path)
     monkeypatch.setattr(edgar, "_http_get", harness.sec)
     return harness
+
+
+# --- #342: raw statements for the report of a session ---
+
+
+@pytest.mark.parametrize(("info", "fail", "kept", "asked"), [
+    ({}, None, True, True),
+    ({"country": "Ireland"}, None, True, True),  # Only the session can say whether this is an ADR.
+    ({}, "shares", False, True),
+    ({"industryKey": "banks-regional", "sectorKey": "financial-services"}, None, False, False),
+])
+def test_statements_are_kept_unless_the_metadata_rule_the_model_out(harness, info, fail, kept, asked):
+    """Without usable statements the facts stay; a known bank causes no further request."""
+    harness.yahoo = FakeYahoo(info, fail=fail)
+    job = harness.store.add("facts", TICKER, MINE)
+
+    assert harness.run() == 1
+
+    result = harness.store.result(job.id)
+    assert harness.store.status(job.id)["status"] == "done"
+    assert (result["statements"] is not None) is kept
+    assert ((TICKER, "shares") in harness.yahoo.calls) is asked
+    # The model reads the bundle only.
+    assert "statements" not in public_bundle(result["bundle"])
+
+
+def test_command_runs_the_facts_and_then_the_assessments(harness, monkeypatch):
+    """One manual run serves both kinds in this order; without its own switch the model stays off."""
+    monkeypatch.setenv("ADHOC_ENABLED", "1")
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(harness.root))
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    monkeypatch.delenv("ADHOC_LLM_ENABLED", raising=False)
+    monkeypatch.setattr(cli, "AdhocStore", lambda path: AdhocStore(path, clock=lambda: NOW))
+    # The real worker pauses between its requests; here only the order counts.
+    monkeypatch.setattr(cli, "run_facts", lambda inbox, **_: inbox.report(facts.id, "failed", reason="x", code="x"))
+    facts = harness.store.add("facts", TICKER, MINE)
+    assessment = harness.store.add(ASSESSMENT_KIND, TICKER, MINE, facts_id=facts.id, consent=True)
+
+    assert cli.main(["adhoc"]) == 0
+
+    assert harness.store.status(facts.id)["status"] == "failed"
+    assert harness.store.status(assessment.id)["code"] == "llm_disabled"
 
 
 # --- AC1: listing, dated facts, reverse DCF ------------------------------------

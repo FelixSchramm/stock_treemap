@@ -17,6 +17,7 @@ from portfolio_dashboard.config import ConfigurationError
 from . import alerts, store
 from .adhoc import AdhocStore
 from .adhoc_facts import run_facts
+from .adhoc_llm import run_assessments
 from .daily import run_daily
 from .export import export_demo, export_from_path
 from .live import LiveTimeout, run_live
@@ -71,8 +72,11 @@ def _adhoc_command() -> int:
     if user_agent.startswith("<") or user_agent == "CHANGE_ME":
         print("Konfiguration ungültig: SEC_USER_AGENT.", file=sys.stderr)
         return 1
+    adhoc_store = AdhocStore(Path(inputs))
     try:
-        run_facts(AdhocStore(Path(inputs)), sec_user_agent=user_agent or None)
+        run_facts(adhoc_store, sec_user_agent=user_agent or None)
+        # Without ADHOC_LLM_ENABLED=1 this only reports that the model is off.
+        run_assessments(adhoc_store, os.environ)
     except (OSError, RuntimeError, ValueError):
         print("Ad-hoc-Aufträge konnten nicht verarbeitet werden.", file=sys.stderr)
         return 1

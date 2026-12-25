@@ -3,7 +3,8 @@
 ``run_assessment`` takes one filed assessment job, sends the allowlisted facts of its
 originating request and the stock-analysis skill to one isolated ``claude`` process and
 stores the answer only if ``analysis_output.validate_output`` finds nothing blocking.
-Nothing calls it yet. It needs ``ADHOC_LLM_ENABLED=1`` and the consent of each request.
+``run_assessments`` does so for every open job of one worker run (#342). Both need
+``ADHOC_LLM_ENABLED=1`` and the consent of each request.
 Settings, limits and failure codes: ``docs/ADHOC_ANALYSIS.md``.
 """
 
@@ -23,7 +24,13 @@ from zoneinfo import ZoneInfo
 
 from portfolio_dashboard.analysis_bundle import SCHEMA_VERSION, dumps
 from portfolio_dashboard.analysis_output import Finding, validate_output
-from portfolio_dashboard.backend.adhoc import ASSESSMENT_KIND, AdhocJob, AdhocStore
+from portfolio_dashboard.backend.adhoc import (
+    ASSESSMENT_KIND,
+    CONSENT_MISSING_TEXT,
+    FACTS_UNAVAILABLE_TEXT,
+    AdhocJob,
+    AdhocStore,
+)
 from portfolio_dashboard.backend.export import _write_atomic
 from portfolio_dashboard.backend.lock import backend_lock
 
@@ -63,8 +70,8 @@ Answer with the bare JSON object, without a Markdown code fence.
 # Code -> (reported status, German reason). ``rejected`` means that no model run started.
 FAILURES = {
     "llm_disabled": ("rejected", "Die Modell-Einschätzung ist auf dem Server nicht aktiviert."),
-    "consent_missing": ("rejected", "Die Zustimmung zur Modell-Einschätzung fehlt."),
-    "facts_unavailable": ("rejected", "Die zugehörigen Fakten sind für diese Sitzung nicht verfügbar."),
+    "consent_missing": ("rejected", CONSENT_MISSING_TEXT),
+    "facts_unavailable": ("rejected", FACTS_UNAVAILABLE_TEXT),
     "facts_invalid": ("rejected", "Die Fakten sind unvollständig oder passen nicht zum angefragten Kürzel."),
     "duplicate_request": ("rejected", "Zu diesen Fakten liegt bereits eine Einschätzung vor."),
     "runner_unavailable": ("rejected", "Das Modellprogramm oder der Skill fehlt auf dem Server."),
@@ -295,3 +302,16 @@ def run_assessment(
             return "done" if store.finish(job.id, result) else "expired_input"
     except TimeoutError:
         return "busy"
+
+
+def run_assessments(store: AdhocStore, environ: Mapping[str, str]) -> int:
+    """Process every open assessment job once, oldest first.
+
+    :param store: Files of the ad-hoc requests.
+    :param environ: Environment as for ``run_assessment``.
+    :return: Number of jobs taken; a job another runner holds stays open.
+    """
+    jobs = [job for job in store.pending() if job.kind == ASSESSMENT_KIND]
+    for job in jobs:
+        run_assessment(store, job.id, environ)
+    return len(jobs)

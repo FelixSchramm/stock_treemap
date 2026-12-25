@@ -23,6 +23,9 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from portfolio_dashboard.backend.adhoc import (
     ADHOC_KINDS,
+    ASSESSMENT_KIND,
+    CONSENT_MISSING_TEXT,
+    FACTS_UNAVAILABLE_TEXT,
     AdhocJob,
     AdhocStore,
     normalize_ticker,
@@ -409,18 +412,26 @@ class AdhocRequestClient:
         self, kind: str, ticker: str, capability: str | None = None, *,
         facts_id: str | None = None, consent: bool | None = None,
     ) -> tuple[AdhocJob, str]:
-        """File a request, or return the pending one of this session, kind and ticker.
+        """File a request, or return the pending one of this session, kind, ticker and facts.
 
-        :param kind: One of ``ADHOC_KINDS``.
+        :param kind: One of ``ADHOC_KINDS`` or ``ASSESSMENT_KIND``.
         :param ticker: Ticker as typed; it is normalized.
         :param capability: Capability of the session, ``None`` for its first request.
-        :param facts_id: Part of an assessment, which this client does not file (#342).
-        :param consent: Part of an assessment, which this client does not file (#342).
+        :param facts_id: Assessment only: the finished ``facts`` request of this session.
+        :param consent: Assessment only: ``True`` after the owner agreed to this one run.
         :return: The job and the session capability, which is new if none was passed.
+        :raises ValueError: With a German message if the request is not allowed.
         """
-        if kind not in ADHOC_KINDS or facts_id is not None or consent is not None:
+        assessment = kind == ASSESSMENT_KIND
+        if not assessment and (kind not in ADHOC_KINDS or facts_id is not None or consent is not None):
             raise ValueError("Unbekannte Auftragsart.")
         ticker = normalize_ticker(ticker)
+        if assessment:
+            if consent is not True:
+                raise ValueError(CONSENT_MISSING_TEXT)
+            facts = self.owned(facts_id or "", capability)
+            if facts is None or (facts.kind, facts.ticker) != ("facts", ticker) or self._store.result(facts.id) is None:
+                raise ValueError(FACTS_UNAVAILABLE_TEXT)
         if capability is None:
             capability = secrets.token_urlsafe(32)
         elif not _CAPABILITY_PATTERN.fullmatch(capability):
@@ -431,15 +442,20 @@ class AdhocRequestClient:
             try:
                 job = next(
                     (job for job in self._store.pending()
-                     if (job.session, job.kind, job.ticker) == (session, kind, ticker)),
+                     if (job.session, job.kind, job.ticker, job.facts_id) == (session, kind, ticker, facts_id)),
                     None,
-                ) or self._store.add(kind, ticker, session)
+                ) or self._store.add(kind, ticker, session, facts_id=facts_id, consent=assessment)
             except OSError:
                 raise RequestError(REQUEST_ERROR_TEXT) from None
         return job, capability
 
-    def _owned(self, request_id: str, capability: str | None) -> AdhocJob | None:
-        """Return the unexpired job if the capability is the one of its session."""
+    def owned(self, request_id: str, capability: str | None) -> AdhocJob | None:
+        """Return the unexpired job if the capability is the one of its session.
+
+        :param request_id: Request identifier.
+        :param capability: Capability of the asking session.
+        :return: The job, or ``None`` if this session has no such unexpired request.
+        """
         job = self._store.job(request_id)
         if job is None or capability is None or not hmac.compare_digest(job.session, _session_hash(capability)):
             return None
@@ -452,7 +468,7 @@ class AdhocRequestClient:
         :param capability: Capability of the asking session.
         :return: The state, or ``None`` if this session has no such unexpired request.
         """
-        job = self._owned(request_id, capability)
+        job = self.owned(request_id, capability)
         if job is None:
             return None
         now = self._store.now()
@@ -467,7 +483,7 @@ class AdhocRequestClient:
         :param capability: Capability of the asking session.
         :return: The result, or ``None`` if this session has none.
         """
-        job = self._owned(request_id, capability)
+        job = self.owned(request_id, capability)
         return None if job is None else self._store.result(job.id)
 
     def cleanup(self) -> None:

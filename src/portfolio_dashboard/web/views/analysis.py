@@ -12,6 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal, InvalidOperation, localcontext
 
+from portfolio_dashboard.backend.adhoc import normalize_ticker
 from portfolio_dashboard.exploration.charts import (
     DATA_ERRORS,
     GENERIC_FAILURE,
@@ -79,6 +80,14 @@ AREAS = {
 }
 
 
+def _adhoc_ticker(company: Company) -> str | None:
+    """Return the verified public ticker of a company if the ad-hoc analysis takes this form."""
+    try:
+        return normalize_ticker(company.symbol) if company.symbol and not company.reason else None
+    except ValueError:
+        return None
+
+
 def companies_view(companies: Iterable[Company]) -> dict[str, object]:
     """List the companies of the analysis tabs in Streamlit's order.
 
@@ -94,6 +103,8 @@ def companies_view(companies: Iterable[Company]) -> dict[str, object]:
         {
             "key": company.row_key,
             "name": company.name,
+            # All an ad-hoc assessment of this company sends (#342).
+            "ticker": _adhoc_ticker(company),
             "group": next(
                 (key for key, label in COMPANY_GROUPS.items() if label in company.origins), "standard"
             ),
