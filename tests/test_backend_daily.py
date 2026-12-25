@@ -293,6 +293,33 @@ def test_a_failed_price_request_stores_the_result_as_partial(settings, sources, 
     assert stored.payload.performance.twr.total_percent.value is None
 
 
+def test_an_etf_without_a_series_is_still_listed_with_a_reason(settings, sources, series):
+    """The comparison must not silently shrink to the ETFs that could be loaded."""
+    series.failures["EUNL.DE"] = OSError("synthetic private detail")
+    assert main(["daily", "depot-performance"]) == 0
+    _, stored, _ = _results(settings)
+    comparisons = {c.symbol: c.value_eur for c in stored.payload.performance.comparisons}
+    assert list(comparisons) == list(COMPARISON_ETFS)
+    assert comparisons["EUNL.DE"].value is None and comparisons["EUNL.DE"].reason
+    assert list(stored.payload.missing) == ["EUNL.DE"]
+
+
+def test_a_rejected_journal_row_makes_the_performance_unavailable(settings, sources, series):
+    """A row without an ISIN leaves every position valued, but the sums would be partial."""
+    sheet, _, _ = sources
+    transport = sheet()
+    depot, watchlist = transport.events
+    body = depot.json()
+    body["valueRanges"][1]["values"].append(
+        ["T00003", 46000, "", "Kauf", 1, "", "", "", 5, "", "", ""])
+    transport.events = iter((Response(body), watchlist))
+    assert main(["daily", "depot-performance"]) == 0
+    bundle, stored, _ = _results(settings)
+    assert bundle.payload.valuation.total_eur
+    assert stored.payload.performance.gain_eur == Figure(
+        None, "Das Journal enthält abgelehnte Zeilen.")
+
+
 def test_a_split_while_held_makes_the_whole_performance_unavailable(settings, sources, series):
     """The core cannot know about the split, so the step passes the reason on."""
     series.add("SYN1.DE", {date(2025, 12, 9): 100, DAY: 110}, splits={date(2026, 3, 2): 2})
