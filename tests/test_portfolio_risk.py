@@ -14,6 +14,7 @@ from portfolio_dashboard.portfolio_risk import (
     RiskPosition,
     StressRule,
     build_risk,
+    weekly_returns,
 )
 
 AS_OF = date(2026, 12, 25)
@@ -362,3 +363,46 @@ def test_the_result_survives_the_snapshot_codec():
         lots=[Lot(AS_OF, "A", D(10), D(1000))])
 
     assert decode(Risk, encode(result)) == result
+
+
+def test_the_reason_for_an_unusable_leverage_tab_reaches_every_leverage_figure():
+    result = build_risk(
+        [stock(), product()], as_of=AS_OF, lots=(), leverage={}, returns={}, benchmark={},
+        leverage_problem="Das Blatt fehlt.")
+
+    figures = [result.leverage_eur, result.products[0].exposure_eur, result.products[0].move_eur,
+               result.leverage_underlyings[0].exposure_eur]
+    assert {(figure.value, figure.reason) for figure in figures} == {(None, "Das Blatt fehlt.")}
+
+
+def test_weekly_returns_use_the_last_close_of_each_completed_week():
+    """2026-12-25 is a Friday, so its week is completed only on Saturday."""
+    closes = {
+        date(2026, 12, 4): D(100), date(2026, 12, 7): D(90), date(2026, 12, 10): D(110),
+        date(2026, 12, 18): D(99), date(2026, 12, 25): D(198)}
+
+    friday = weekly_returns(closes, AS_OF)
+    assert friday == {date(2026, 12, 12): D("0.1"), date(2026, 12, 19): D("-0.1")}
+    saturday = weekly_returns(closes, AS_OF + timedelta(days=1))
+    assert saturday == friday | {date(2026, 12, 26): D(1)}
+
+
+def test_weekly_returns_never_span_two_weeks_or_a_split():
+    fridays = [date(2026, 11, 6) + timedelta(weeks=n) for n in range(6)]
+    closes = dict.fromkeys(fridays, D(100))
+    weeks = [day + timedelta(days=1) for day in fridays]
+
+    gap = {day: close for day, close in closes.items() if day != fridays[2]}
+    assert list(weekly_returns(gap, AS_OF)) == [weeks[1], weeks[4], weeks[5]]
+    for split, lost in ((fridays[2], weeks[2]), (fridays[2] + timedelta(days=1), weeks[3])):
+        returns = weekly_returns(closes, AS_OF, splits=(split,))
+        assert list(returns) == [week for week in weeks[1:] if week != lost]
+
+
+@pytest.mark.parametrize("offset", range(7))
+def test_a_full_history_gives_52_returns_on_every_weekday(offset):
+    """The window of ``build_risk`` and the week keys must fit together."""
+    as_of = AS_OF + timedelta(days=offset)
+    closes = {as_of - timedelta(days=n): D(100 + n % 3) for n in range(54 * 7)}
+    start = as_of - timedelta(weeks=52)
+    assert sum(start < week <= as_of for week in weekly_returns(closes, as_of)) == 52

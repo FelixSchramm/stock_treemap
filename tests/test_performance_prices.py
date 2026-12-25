@@ -152,6 +152,16 @@ def test_sold_before_a_split_keeps_the_prices_and_dividends_of_that_time(db):
     assert not series.estimated and result.problem is None and result.missing == {}
 
 
+def test_an_open_position_gets_a_year_of_closes_for_the_risk_figures(db):
+    """However young it is; a sold one keeps its holding period (#364)."""
+    yahoo = Yahoo().add(SYMBOL, {d(2): 10, TODAY: 13}).add("SYN2.DE", {d(2): 10, d(4): 13})
+    sold = [book("T3", d(2), isin=ETF), book("T4", d(4), "Verkauf", isin=ETF)]
+    assert refresh(db, read([stock(), stock(ETF, "SYN2.DE")], [*HELD, *sold]), yahoo)
+    starts = {symbol: date.fromisoformat(start) for symbol, start, _ in yahoo.requests}
+    assert starts[SYMBOL] == starts["EUNL.DE"] == TODAY - timedelta(weeks=54)
+    assert starts["SYN2.DE"] == d(2) - timedelta(days=7)
+
+
 def test_the_split_day_itself_needs_no_correction(db):
     """AC1: bought on the split day; reverse and repeated splits multiply."""
     yahoo = Yahoo().add(SYMBOL, {d(2): 10, d(3): 11, d(5): 12, d(6): 13},
