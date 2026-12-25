@@ -323,6 +323,12 @@ def test_units_in_transit_stay_in_the_portfolio():
     assert result.comparisons[0].twr.total_percent.value == 20
 
 
+def test_a_rounding_residue_is_no_negative_zero_return():
+    result = run((txn("T1", DAY1, A, K.BUY, 1, 3),), values={A: d(3)},
+                 closes={A: prices((DAY1, 3), (DAY2, 1))}, etfs={}, as_of=DAY3)
+    assert str(result.twr.total_percent.value) == "0.000000"  # 1/3 * 3 is 1 - 1E-28
+
+
 def test_etf_index_ends_with_the_portfolio_curve():
     result = run(TRADES[:1], values={}, closes={A: prices((BUY_DAY, 100))})
     (etf,) = result.comparisons

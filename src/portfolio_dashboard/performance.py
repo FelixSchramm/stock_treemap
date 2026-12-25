@@ -368,7 +368,8 @@ def _compound(factors: Iterable[Decimal | None]) -> Decimal | None:
 
 def _percent(growth: Decimal) -> Figure:
     """A growth factor as return in percent."""
-    return Figure(((growth - 1) * _HUNDRED).quantize(_PRECISION))
+    # Adding zero turns a rounding residue of "-0" into 0, as in ``_rate``.
+    return Figure(((growth - 1) * _HUNDRED).quantize(_PRECISION) + _ZERO)
 
 
 def _time_weighted(
