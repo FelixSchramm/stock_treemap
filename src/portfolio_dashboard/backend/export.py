@@ -320,6 +320,7 @@ def _populate_demo_store(db: sqlite3.Connection) -> None:
     from . import analysis_results, markets, valuation
     from .depot_performance import demo_depot_performance
     from .depot_risk import demo_depot_risk
+    from .watchlist_risk import demo_watchlist_correlations
 
     day = DEMO_TIMESTAMP.astimezone(_BERLIN).date()
     snapshot = demo_snapshot()
@@ -412,6 +413,10 @@ def _populate_demo_store(db: sqlite3.Connection) -> None:
             "depot", "", "risk", day, demo_depot_risk(day, open_values)))
         store.upsert_result(db, store.Result("watchlist", "", "bundle", day, watchlist))
         store.upsert_snapshot(db, store.Snapshot(day, "watchlist", watchlist, DEMO_TIMESTAMP))
+        # The demo depot holds none of the demo Watchlist listings.
+        store.upsert_result(db, store.Result("watchlist", "", "held", day, ()))
+        store.upsert_result(db, store.Result(
+            "watchlist", "", "correlation", day, demo_watchlist_correlations()))
         store.upsert_result(db, store.Result("valuation", "", "overview", day, overview))
         store.upsert_snapshot(db, store.Snapshot(day, "valuation", overview, DEMO_TIMESTAMP))
         for key, detail_payload in details.items():

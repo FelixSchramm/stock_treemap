@@ -7,13 +7,16 @@ import pytest
 
 from portfolio_dashboard.backend.codec import decode, encode
 from portfolio_dashboard.ledger import Lot, Transaction, TransactionKind, build_ledger
+from portfolio_dashboard.performance import Figure
 from portfolio_dashboard.portfolio_risk import (
+    CORRELATION_WEEKS,
     Concentration,
     Leverage,
     Risk,
     RiskPosition,
     StressRule,
     build_risk,
+    correlations,
     weekly_returns,
 )
 
@@ -406,3 +409,54 @@ def test_a_full_history_gives_52_returns_on_every_weekday(offset):
     closes = {as_of - timedelta(days=n): D(100 + n % 3) for n in range(54 * 7)}
     start = as_of - timedelta(weeks=52)
     assert sum(start < week <= as_of for week in weekly_returns(closes, as_of)) == 52
+
+
+@pytest.mark.parametrize(("factor", "expected"), [("1", D(1)), ("-1", D(-1)), ("2", D(1))])
+def test_the_same_or_mirrored_returns_correlate_fully(factor, expected):
+    """AC3 (#366)."""
+    portfolio = weekly("0.01", "-0.02", "0.03")
+    other = {week: value * D(factor) for week, value in portfolio.items()}
+
+    assert [f.value for f in correlations(portfolio, other)] == [expected, expected]
+
+
+@pytest.mark.parametrize(("weeks", "available"), [
+    (49, (True, True)), (48, (False, True)), (25, (False, True)), (24, (False, False)),
+])
+def test_fewer_weeks_than_a_window_give_a_reason(weeks, available):
+    """AC3 (#366): both series must have every week of the window."""
+    portfolio = weekly("0.01", "-0.02", "0.03")
+    figures = correlations(portfolio, weekly("0.01", "-0.02", "0.03", weeks=weeks))
+
+    for count, figure, computed in zip(CORRELATION_WEEKS, figures, available, strict=True):
+        assert figure == (
+            figure if computed
+            else Figure(None, f"Weniger als {count} gemeinsame Wochenrenditen."))
+        assert (figure.value is not None) is computed
+
+
+def test_the_newest_common_weeks_fill_a_window():
+    """A week one series lacks is replaced by an older one; older weeks do not count."""
+    portfolio = weekly("0.01", "-0.02", "0.03")
+    other = dict(portfolio)
+    del other[AS_OF]
+    other[min(other)] = D(5)  # the oldest of 52, outside both windows
+
+    assert [f.value for f in correlations(portfolio, other)] == [D(1), D(1)]
+
+
+def test_returns_that_never_move_have_no_correlation():
+    figures = correlations(weekly("0.01", "-0.02"), weekly("0"))
+
+    assert set(figures) == {Figure(None, "Keine Kursbewegung im Zeitraum.")}
+
+
+def test_the_volatility_keeps_its_weekly_returns():
+    """The correlation reads the same returns, also after storing the result."""
+    series = weekly("0.01", "-0.02", "0.03")
+    result = risk([stock()], returns={"A": series})
+    unavailable = risk([stock()])
+
+    assert result.volatility.weekly == series
+    assert decode(Risk, encode(result)) == result
+    assert unavailable.volatility.weekly == {}

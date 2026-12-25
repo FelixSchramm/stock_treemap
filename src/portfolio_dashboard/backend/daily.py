@@ -50,6 +50,8 @@ from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
 from .markets import refresh_markets
 from .settings import BackendSettings
 from .valuation import PARTIAL_MESSAGE, refresh_valuation
+from .watchlist_risk import PARTIAL_MESSAGE as CORRELATION_PARTIAL_MESSAGE
+from .watchlist_risk import held_symbols, refresh_watchlist_correlations
 
 _BERLIN = ZoneInfo("Europe/Berlin")
 _WAIT_SECONDS = 600
@@ -234,7 +236,8 @@ def run_steps(
     try:
         settings = settings_loader()
         reasons = []
-        depot = journal = None
+        depot = journal = watchlist = None
+        histories = {}
         for step in steps:
             match step:
                 case "depot-watchlist":
@@ -248,10 +251,15 @@ def run_steps(
                     with db:
                         for scope, bundle in (("depot", depot), ("watchlist", watchlist)):
                             if bundle is None:
-                                db.execute("DELETE FROM results WHERE scope = ? AND key = '' AND name = 'bundle'", (scope,))
+                                # Only the Watchlist can be absent; its optional rows go too.
+                                db.execute("DELETE FROM results WHERE scope = 'watchlist'")
                             else:
                                 store.upsert_result(db, store.Result(scope, "", "bundle", day, bundle))
                                 store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, written_at))
+                        # Also in a request run, so a new purchase leaves the Watchlist filter.
+                        if watchlist is not None and journal is not None:
+                            store.upsert_result(db, store.Result(
+                                "watchlist", "", "held", day, held_symbols(journal)))
                         _register_companies(db, depot, watchlist, listings)
                         store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
                         save_daily_closes(db, day, histories)
@@ -271,6 +279,8 @@ def run_steps(
                         load_leverage=lambda: _load_leverage(settings.app_config, clock()),
                     ):
                         reasons.append(RISK_PARTIAL_MESSAGE)
+                    if not refresh_watchlist_correlations(db, watchlist, histories, day):
+                        reasons.append(CORRELATION_PARTIAL_MESSAGE)
                 case "valuation":
                     failure = "Innerer Wert konnte nicht vorbereitet werden. Depot- und Bewertungsdaten prüfen."
                     if not refresh_valuation(db, settings, day, clock):

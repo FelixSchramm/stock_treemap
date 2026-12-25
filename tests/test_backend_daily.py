@@ -8,11 +8,13 @@ import sys
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from unittest.mock import Mock
 
 import pandas as pd
 import pytest
+import test_watchlist_refresh
 from requests.exceptions import Timeout
 from test_performance_prices import Yahoo
 from test_refresh import _sheet_payload
@@ -26,6 +28,7 @@ from portfolio_dashboard.backend import (
     depot_risk,
     lock,
     store,
+    watchlist_risk,
 )
 from portfolio_dashboard.backend.__main__ import main
 from portfolio_dashboard.backend.analysis_store import save_dataset
@@ -656,6 +659,9 @@ def test_disabling_watchlist_clears_current_state_and_keeps_history(settings, so
     assert main(["daily", "depot-watchlist"]) == 0
     with closing(store.open_store(settings.db_path)) as db:
         assert store.get_result(db, "watchlist", "", "bundle", WatchlistBundle) is None
+        # The held listings (#366) go with it; the depot results stay.
+        assert store.get_result(db, "watchlist", "", "held", tuple[str, ...]) is None
+        assert db.execute("SELECT 1 FROM results WHERE scope = 'depot'").fetchone()
         assert store.get_snapshot(db, DAY, "watchlist", WatchlistBundle) is not None
         assert store.get_company(db, "SYN2.DE") is None
         assert store.get_company(db, "SAP.DE").sources == ("depot", "default")
@@ -815,3 +821,128 @@ def test_cli_rejects_invalid_arguments(argv):
     with pytest.raises(SystemExit) as error:
         main(argv)
     assert error.value.code == 2
+
+
+def _wavy(day):
+    """A price that is the same on every day of a week, so holidays do not matter."""
+    return 100 + (day.toordinal() - 1) // 7 * 4 % 11
+
+
+@pytest.fixture
+def twins(sources, series, monkeypatch):
+    """Depot stocks and Watchlist listings with one common price history; one
+    listing is quoted in USD."""
+    monkeypatch.setattr(test_watchlist_refresh, "close_of", _wavy)
+    days = (DAY - timedelta(days=n) for n in range(420))
+    closes = {day: _wavy(day) for day in days if day.weekday() < 5}
+    for symbol in DEPOT_SYMBOLS:
+        series.add(symbol, closes)
+    sheet, yahoo, _ = sources
+    yahoo.add("SYNUS", "NMS", "USD", exchangeTimezoneName="America/New_York")
+    transport = sheet()
+    depot, _, tab = transport.events
+    watchlist = payload([
+        row(name="Synthetic twin", symbol="SYN2.DE"),
+        row(name="Synthetic held", symbol="SAP.DE"),
+        row(name="Synthetic US", symbol="SYNUS", exchange="NMS", currency="USD"),
+    ])
+    transport.events = iter((depot, Response(watchlist), tab))
+    return depot
+
+
+def _save_usd_rate(settings):
+    """Store a constant EUR/USD history like the analysis step."""
+    index = pd.DatetimeIndex([DAY - timedelta(days=n) for n in range(500, -1, -1)])
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, "EURUSD=X", "prices", pd.DataFrame({"Close": 1.25}, index), DAY, NOW)
+
+
+def _watchlist_results(settings):
+    """The stored held symbols and correlations."""
+    with closing(store.open_store(settings.db_path)) as db:
+        return (
+            store.get_result(db, "watchlist", "", "held", tuple[str, ...]),
+            store.get_result(db, "watchlist", "", "correlation", dict[str, tuple[Figure, ...]]),
+        )
+
+
+def test_the_nightly_run_stores_held_listings_and_correlations(
+    settings, twins, series, monkeypatch
+):
+    """AC3 (#366): equal EUR returns correlate fully, also after converting USD."""
+    _save_usd_rate(settings)
+    run, _ = _full_run(settings, series, monkeypatch)
+    assert (run.status, run.error) == ("ok", None)
+    held, stored = _watchlist_results(settings)
+    assert held.payload == ("SAP.DE", "SYN1.DE")
+    assert stored.as_of == DAY
+    assert stored.payload == dict.fromkeys(("SYN2.DE", "SAP.DE", "SYNUS"), (Figure(Decimal(1)),) * 2)
+    # The histories of the Watchlist refresh are enough: no price request for them.
+    assert not {"SYN2.DE", "SYNUS", "EURUSD=X"} & {request[0] for request in series.requests}
+
+
+def test_a_currency_without_a_rate_history_gives_no_correlation(
+    settings, twins, series, monkeypatch
+):
+    """AC3 (#366)."""
+    _full_run(settings, series, monkeypatch)
+    stored = _watchlist_results(settings)[1].payload
+    reason = "Keine gespeicherte Wechselkurs-Historie für USD."
+    assert stored["SYNUS"] == (Figure(None, reason),) * 2
+    assert stored["SYN2.DE"] == (Figure(Decimal(1)),) * 2
+
+
+def test_a_complete_sale_releases_the_listing_without_the_risk_step(
+    settings, twins, series, monkeypatch
+):
+    """AC2 (#366): every run that reads the Watchlist renews the held listings."""
+    _full_run(settings, series, monkeypatch)
+    before = _watchlist_results(settings)
+    body = twins.json()
+    body["valueRanges"][1]["values"].append(
+        ["T00003", 46000, STOCK_2, "Verkauf", 2, "", "", "", 25, "", "", ""])
+    daily.build_readonly_session.return_value.events = iter(
+        (Response(body), Response(payload([row(symbol="SYN2.DE")])), Response({}, 400)))
+
+    assert main(["daily", "depot-watchlist"]) == 0
+
+    held, correlation = _watchlist_results(settings)
+    assert held.payload == ("SYN1.DE",)
+    assert correlation == before[1]
+
+
+def test_a_failing_correlation_keeps_the_old_result_and_publishes(
+    settings, twins, series, monkeypatch, caplog
+):
+    _full_run(settings, series, monkeypatch)
+    before = _watchlist_results(settings)[1]
+    monkeypatch.setattr(
+        watchlist_risk, "watchlist_correlations",
+        Mock(side_effect=RuntimeError("synthetic private detail")))
+    body = twins.json()
+    daily.build_readonly_session.return_value.events = iter(
+        (Response(body), Response(payload([row(symbol="SYN2.DE")])), Response({}, 400)))
+
+    with caplog.at_level(logging.WARNING):
+        run, publish = _full_run(settings, series, monkeypatch)
+
+    assert (run.status, run.error) == ("partial", watchlist_risk.PARTIAL_MESSAGE)
+    publish.assert_called_once()
+    assert "synthetic private detail" not in caplog.text
+    assert _watchlist_results(settings)[1] == before
+
+
+@pytest.mark.parametrize(("isin", "held"), [
+    ("XX0000000022", ("SAP.DE",)), ("XX0000000011", ("SYN1.DE",))])
+def test_a_faulty_journal_counts_as_held(isin, held):
+    """A rejected or inconsistent row cannot prove a sale."""
+    records = (
+        Mock(isin="XX0000000011", yahoo_symbol="syn1.de"),
+        Mock(isin="XX0000000022", yahoo_symbol="SAP.DE"),
+    )
+    for ledger, tables in (
+        (Mock(holdings={}, invalid=frozenset({isin})), Mock(incomplete=frozenset())),
+        (Mock(holdings={}, invalid=frozenset()), Mock(incomplete=frozenset({isin}))),
+    ):
+        tables.instruments = records
+        assert watchlist_risk.held_symbols(Mock(ledger=ledger, tables=tables)) == held
