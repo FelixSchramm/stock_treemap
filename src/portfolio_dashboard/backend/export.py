@@ -318,6 +318,7 @@ def _populate_demo_store(db: sqlite3.Connection) -> None:
     )
 
     from . import analysis_results, markets, valuation
+    from .depot_performance import demo_depot_performance
 
     day = DEMO_TIMESTAMP.astimezone(_BERLIN).date()
     snapshot = demo_snapshot()
@@ -403,6 +404,10 @@ def _populate_demo_store(db: sqlite3.Connection) -> None:
         store.upsert_result(db, store.Result("depot", "", "bundle", day, depot))
         store.upsert_result(db, store.Result("depot", "", "listings", day, registry))
         store.upsert_snapshot(db, store.Snapshot(day, "depot", depot, DEMO_TIMESTAMP))
+        store.upsert_result(db, store.Result(
+            "depot", "", "performance", day,
+            demo_depot_performance(day, [item.amount_eur for item in depot_val.positions]),
+        ))
         store.upsert_result(db, store.Result("watchlist", "", "bundle", day, watchlist))
         store.upsert_snapshot(db, store.Snapshot(day, "watchlist", watchlist, DEMO_TIMESTAMP))
         store.upsert_result(db, store.Result("valuation", "", "overview", day, overview))

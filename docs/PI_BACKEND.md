@@ -2,13 +2,15 @@
 
 Betriebshandbuch zum [Depot-Dashboard](../README.md). Der Besitzer führt den Tageslauf mit dem leseberechtigten Google-Servicekonto aus.
 Der Prozess liest das Depot-Journal und bei eingerichtetem Bereich die Watchlist.
-Danach aktualisiert er die Analysedaten der registrierten Unternehmen, bereitet
+Danach berechnet er die [Rendite](#rendite-im-tageslauf) und die Bewertung,
+aktualisiert die Analysedaten der registrierten Unternehmen, bereitet
 die Marktübersicht vor, veröffentlicht den Snapshot und sichert die Hauptdatenbank.
 Für die Kursabrufe gelten dieselben Zuordnungen und Qualitätsregeln wie im Dashboard.
 
 ```sh
 uv run --locked python -m portfolio_dashboard.backend daily
 uv run --locked python -m portfolio_dashboard.backend daily depot-watchlist
+uv run --locked python -m portfolio_dashboard.backend daily depot-performance
 uv run --locked python -m portfolio_dashboard.backend daily analysis-data
 uv run --locked python -m portfolio_dashboard.backend daily analysis-results
 uv run --locked python -m portfolio_dashboard.backend daily markets
@@ -16,7 +18,9 @@ uv run --locked python -m portfolio_dashboard.backend daily markets
 
 `--only <Unternehmensschlüssel>` und `--limit N` mit positivem `N` begrenzen
 den Analyseabruf und die Ergebnisberechnung. Der Schritt `depot-watchlist`
-verarbeitet den gesamten Depot- und Watchlist-Stand. `analysis-data` und
+verarbeitet den gesamten Depot- und Watchlist-Stand. `depot-performance` führt
+vorher `depot-watchlist` aus, weil das Journal nicht gespeichert wird und der
+letzte Rendite-Punkt zum gespeicherten Depot passen muss. `analysis-data` und
 `analysis-results` können mit der vorhandenen Firmenliste einzeln laufen.
 Bei einer Datenbank aus Version 1 liefert `depot-watchlist` die für den
 Analyseabruf erforderlichen geprüften Kursmetadaten nach.
@@ -92,8 +96,7 @@ Analyseabruf.
 
 `backend/performance_prices.py` liefert dem Rechenkern `performance.py` tägliche
 EUR-Schlusskurse und Bruttodividenden aller je gehandelten Wertpapiere und der
-fünf Vergleichs-ETFs ([ADR 0017](adr/0017-rendite-und-risiko.md)). Der Aufruf im
-Tageslauf folgt mit #361.
+fünf Vergleichs-ETFs ([ADR 0017](adr/0017-rendite-und-risiko.md)).
 
 - `refresh_performance_prices` ruft ab und speichert je ISIN oder ETF-Symbol unter
   `name="performance_prices"` in `datasets`. Offene Positionen und ETFs werden in
@@ -111,6 +114,23 @@ Tageslauf folgt mit #361.
 Liefert der Anbieter für ein geprüftes Listing dauerhaft nichts, etwa nach einem
 Delisting, bleibt der Lauf ein Teilergebnis. Ohne Datum in `geprueft` wird der Wert
 stattdessen geschätzt.
+
+## Rendite im Tageslauf
+
+`depot-performance` folgt auf `depot-watchlist` (`backend/depot_performance.py`).
+Der Schritt rechnet aus dem Journal desselben Sheet-Abrufs, den Werten des eben
+gespeicherten Depot-Bundles und den Kursreihen das Ergebnis und speichert es als
+`Result("depot", "", "performance")` in der Kerndatei. Der Wert des Stichtags ist
+damit der Depotwert. Neben den Kennzahlen stehen darin die Namen aller gehandelten
+Werte, die geschätzten Werte mit ihrem höchsten Depotanteil und der Grund je
+fehlender Kursreihe. Ein Split während der Haltedauer macht alle Zahlen „n. v.“.
+
+- Der Tageslauf ruft die Kursreihen ab. Ein `full`-Auftrag nutzt nur die
+  gespeicherten Reihen und erneuert den letzten Punkt, damit Bestand und Rendite
+  nach „Aktualisieren“ denselben Wert zeigen.
+- Scheitert ein Kursabruf oder der Schritt selbst, ist der Lauf ein Teilergebnis.
+  Depot, weitere Schritte und Veröffentlichung laufen weiter. Kann der Schritt
+  nichts speichern, bleibt das vorherige Ergebnis mit seinem Stichtag stehen.
 
 ## Analyseergebnisse
 
@@ -219,7 +239,7 @@ die Dateien atomar unter dem endgültigen Namen ab.
 
 | `kind` | `key` | Ablauf |
 | --- | --- | --- |
-| `full` | `null` | Depot und Watchlist, Märkte, Bewertung |
+| `full` | `null` | Depot und Watchlist, Rendite (ohne Kursreihenabruf), Märkte, Bewertung |
 | `company` | Registrierter Unternehmensschlüssel | Analysedaten und Analyseergebnisse für dieses Unternehmen |
 | `valuation` | `null` | Bewertung |
 
@@ -321,7 +341,7 @@ Rückkehr zum vorherigen Release deshalb sofort `daily` ausführen, damit er den
 Marktstand neu schreibt und veröffentlicht.
 
 `export --demo <Pfad>` erzeugt denselben Dateisatz ohne Zugangsdaten oder
-Netzwerk allein aus den synthetischen Demo-Fixtures (Depot, Watchlist,
+Netzwerk allein aus den synthetischen Demo-Fixtures (Depot, Rendite, Watchlist,
 Bewertung, `demo_markets()`, Analyse-Demo-Bündel für die Standardauswahl) mit
 festem Zeitstempel. Der eingecheckte Stand liegt unter
 `src/portfolio_dashboard/demo_snapshot/`.

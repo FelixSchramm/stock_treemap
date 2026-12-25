@@ -1,4 +1,5 @@
-"""Refresh and persist the daily Depot, Watchlist, valuation, analysis and market state."""
+"""Refresh and persist the daily Depot, performance, Watchlist, valuation, analysis
+and market state."""
 
 import sqlite3
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from portfolio_dashboard.models import (
     SnapshotStatus,
 )
 from portfolio_dashboard.refresh import DashboardBundle
+from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.sheets_session import (
     SheetsCredentialError,
     build_readonly_session,
@@ -34,6 +36,8 @@ from . import alerts, store
 from .analysis_data import refresh_analysis_data
 from .analysis_results import refresh_analysis_results
 from .analysis_store import company_key
+from .depot_performance import PARTIAL_MESSAGE as PERFORMANCE_PARTIAL_MESSAGE
+from .depot_performance import refresh_depot_performance
 from .live_data import save_daily_closes
 from .lock import backend_lock
 from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
@@ -52,7 +56,10 @@ class _DailyError(RuntimeError):
 
 def _load_bundles(
     config: AppConfig,
-) -> tuple[DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...], dict[Instrument, PriceHistory]]:
+) -> tuple[
+    DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...],
+    dict[Instrument, PriceHistory], JournalReadResult | None,
+]:
     """Refresh both configured sources using one authenticated read-only session."""
     with closing(build_readonly_session(config.source.credentials_file)) as session:
         coordinator = build_local_coordinator(config, session=session)
@@ -66,7 +73,7 @@ def _load_bundles(
     histories = coordinator.price_histories()
     if watchlist_coordinator is not None:
         histories.update(watchlist_coordinator.price_histories())
-    return depot, watchlist, coordinator.listings, histories
+    return depot, watchlist, coordinator.listings, histories, coordinator.journal
 
 
 def _partial(depot: DashboardBundle, watchlist: WatchlistBundle | None) -> bool:
@@ -179,9 +186,16 @@ def run_daily(
         run = new_run("daily", clock())
         with db:
             store.upsert_run(db, run)
-        steps = (step,) if step is not None else (
-            "depot-watchlist", "valuation", "analysis-data", "analysis-results", "markets",
-        )
+        if step is None:
+            steps = (
+                "depot-watchlist", "depot-performance", "valuation", "analysis-data",
+                "analysis-results", "markets",
+            )
+        elif step == "depot-performance":
+            # The journal is not stored, so the step needs the Sheet read of its own run.
+            steps = ("depot-watchlist", step)
+        else:
+            steps = (step,)
         return run_steps(
             db, settings.db_path, run, steps, settings_loader=lambda: settings, clock=clock,
             only=only, limit=limit, publish=publish if step is None else None,
@@ -208,11 +222,13 @@ def run_steps(
     try:
         settings = settings_loader()
         reasons = []
+        depot = journal = None
         for step in steps:
             match step:
                 case "depot-watchlist":
                     failure = "Depot und Watchlist konnten nicht geladen werden."
-                    depot, watchlist, listings, histories = _load_bundles(settings.app_config)
+                    depot, watchlist, listings, histories, journal = _load_bundles(
+                        settings.app_config)
                     if _partial(depot, watchlist):
                         reasons.append("Sheet- oder Kursdaten sind unvollständig.")
                     failure = "Der Tagesstand konnte nicht gespeichert werden."
@@ -228,6 +244,15 @@ def run_steps(
                         store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
                         save_daily_closes(db, day, histories)
                         store.prune_live_quotes(db, started)
+                case "depot-performance":
+                    options = {"ticker_factory": ticker_factory, "sleep": sleep}
+                    # A request run only renews the last point from the stored series.
+                    if not refresh_depot_performance(
+                        db, journal, depot, started, day, request_prices=run.kind == "daily",
+                        clock=clock, pause=settings.fetch_pause,
+                        **{name: value for name, value in options.items() if value is not None},
+                    ):
+                        reasons.append(PERFORMANCE_PARTIAL_MESSAGE)
                 case "valuation":
                     failure = "Innerer Wert konnte nicht vorbereitet werden. Depot- und Bewertungsdaten prüfen."
                     if not refresh_valuation(db, settings, day, clock):

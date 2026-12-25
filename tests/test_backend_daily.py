@@ -1,29 +1,36 @@
 """Offline tests of the daily CLI, coordination, persistence and process lock."""
 
+import logging
 import os
 import sqlite3
 import subprocess
 import sys
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from unittest.mock import Mock
 
 import pytest
+from test_performance_prices import Yahoo
 from test_refresh import _sheet_payload
 from test_watchlist_refresh import FakeYahoo, Response, Session, payload, row
 
 from portfolio_dashboard import local_source, watchlist_refresh
 from portfolio_dashboard.backend import __main__ as backend_cli
-from portfolio_dashboard.backend import daily, lock, store
+from portfolio_dashboard.backend import daily, depot_performance, lock, store
 from portfolio_dashboard.backend.__main__ import main
 from portfolio_dashboard.backend.live_data import DailyCloses
+from portfolio_dashboard.backend.performance_prices import (
+    COMPARISON_ETFS,
+    SPLIT_REASON,
+)
 from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import ConfigurationError, Mode, parse_watchlist_range
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.market_data import YFinanceProvider
 from portfolio_dashboard.models import ValueStatus
+from portfolio_dashboard.performance import DepotPerformance, Figure
 from portfolio_dashboard.refresh import DashboardBundle, PortfolioRefreshCoordinator
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.watchlist_refresh import WatchlistRefreshCoordinator
@@ -162,6 +169,8 @@ def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkey
         results.assert_not_called()
         return False
 
+    performance = Mock(return_value=True)
+    monkeypatch.setattr(daily, "refresh_depot_performance", performance)
     phase = Mock(side_effect=analysis)
     monkeypatch.setattr(daily, "refresh_analysis_data", phase)
     results = Mock(wraps=daily.refresh_analysis_results)
@@ -190,6 +199,8 @@ def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkey
     publisher.publish.side_effect = publish
     monkeypatch.setattr(backend_cli, "load_publisher", Mock(return_value=publisher))
     assert main(["daily"]) == int(publication_fails)
+    performance.assert_called_once()
+    assert performance.call_args.kwargs["request_prices"] is True
     phase.assert_called_once()
     results.assert_called_once()
     market_phase.assert_called_once()
@@ -229,6 +240,145 @@ def test_daily_failure_keeps_previous_results_and_snapshots(settings, sources, m
         failed, = (run for run in runs if run.status == "failed")
         assert failed.finished_at == NOW and failed.error
         assert {table: [tuple(r) for r in db.execute(f"SELECT * FROM {table}")] for table in tables} == before
+
+
+@pytest.fixture
+def series(monkeypatch):
+    """Serve the price series of both synthetic positions and the ETFs to the CLI."""
+    yahoo = Yahoo()
+    yahoo.now = NOW
+    for symbol in (*COMPARISON_ETFS, *DEPOT_SYMBOLS):
+        yahoo.add(symbol, {date(2025, 12, 9): 100, DAY: 110})
+    monkeypatch.setattr(
+        "portfolio_dashboard.backend.__main__.run_daily",
+        partial(daily.run_daily, clock=lambda: NOW, ticker_factory=yahoo.ticker, sleep=lambda _: None),
+    )
+    return yahoo
+
+
+def _results(settings):
+    """The stored depot bundle and performance with their dates, and all runs."""
+    with closing(store.open_store(settings.db_path)) as db:
+        return (
+            store.get_result(db, "depot", "", "bundle", DashboardBundle),
+            store.get_result(db, "depot", "", "performance", DepotPerformance),
+            _runs(db),
+        )
+
+
+def test_the_performance_ends_at_the_depot_total_of_the_same_run(settings, sources, series):
+    """AC1: the step alone refreshes the depot and stores a result that agrees with it."""
+    assert main(["daily", "depot-performance"]) == 0
+    bundle, stored, (run,) = _results(settings)
+    assert (run.status, run.error) == ("ok", None)
+    assert stored.as_of == bundle.as_of == DAY
+    result, total = stored.payload.performance, bundle.payload.valuation.total_eur
+    assert total and result.value_eur == Figure(total)
+    assert (result.curve[-1].day, result.curve[-1].value_eur) == (DAY, total)
+    assert [c.symbol for c in result.comparisons] == list(COMPARISON_ETFS)
+    assert all(c.value_eur.value for c in result.comparisons)
+    assert stored.payload.names == {
+        "XX0000000011": "Synthetic stock 1", "XX0000000022": "Synthetic stock 2"}
+    assert stored.payload.missing == {} and stored.payload.estimated == ()
+
+
+def test_a_failed_price_request_stores_the_result_as_partial(settings, sources, series):
+    """The other series and the depot values still give a result with a named gap."""
+    series.failures["SYN1.DE"] = OSError("synthetic private detail")
+    assert main(["daily", "depot-performance"]) == 0
+    _, stored, (run,) = _results(settings)
+    assert (run.status, run.error) == ("partial", depot_performance.PARTIAL_MESSAGE)
+    assert list(stored.payload.missing) == ["XX0000000011"]
+    assert stored.payload.performance.gain_eur.value is not None
+    assert stored.payload.performance.twr.total_percent.value is None
+
+
+def test_an_etf_without_a_series_is_still_listed_with_a_reason(settings, sources, series):
+    """The comparison must not silently shrink to the ETFs that could be loaded."""
+    series.failures["EUNL.DE"] = OSError("synthetic private detail")
+    assert main(["daily", "depot-performance"]) == 0
+    _, stored, _ = _results(settings)
+    comparisons = {c.symbol: c.value_eur for c in stored.payload.performance.comparisons}
+    assert list(comparisons) == list(COMPARISON_ETFS)
+    assert comparisons["EUNL.DE"].value is None and comparisons["EUNL.DE"].reason
+    assert list(stored.payload.missing) == ["EUNL.DE"]
+
+
+def test_a_rejected_journal_row_makes_the_performance_unavailable(settings, sources, series):
+    """A row without an ISIN leaves every position valued, but the sums would be partial."""
+    sheet, _, _ = sources
+    transport = sheet()
+    depot, watchlist = transport.events
+    body = depot.json()
+    body["valueRanges"][1]["values"].append(
+        ["T00003", 46000, "", "Kauf", 1, "", "", "", 5, "", "", ""])
+    transport.events = iter((Response(body), watchlist))
+    assert main(["daily", "depot-performance"]) == 0
+    bundle, stored, _ = _results(settings)
+    assert bundle.payload.valuation.total_eur
+    assert stored.payload.performance.gain_eur == Figure(
+        None, "Das Journal enthält abgelehnte Zeilen.")
+
+
+def test_a_split_while_held_makes_the_whole_performance_unavailable(settings, sources, series):
+    """The core cannot know about the split, so the step passes the reason on."""
+    series.add("SYN1.DE", {date(2025, 12, 9): 100, DAY: 110}, splits={date(2026, 3, 2): 2})
+    assert main(["daily", "depot-performance"]) == 0
+    _, stored, _ = _results(settings)
+    result = stored.payload.performance
+    assert result.value_eur == result.gain_eur == Figure(None, SPLIT_REASON)
+    assert result.curve == () and result.twr.total_percent.reason == SPLIT_REASON
+
+
+def test_a_failing_performance_step_keeps_the_old_result_and_publishes(
+    settings, sources, series, monkeypatch, caplog
+):
+    """AC3: the run is partial, the old result keeps its date and the depot goes out."""
+    sheet, _, _ = sources
+    assert main(["daily", "depot-performance"]) == 0
+    _, before, _ = _results(settings)
+
+    sheet()
+    later = NOW + timedelta(days=1)
+    monkeypatch.setattr(
+        depot_performance, "load_performance_prices",
+        Mock(side_effect=RuntimeError("synthetic private detail")),
+    )
+    for name in ("refresh_valuation", "refresh_analysis_data", "refresh_markets"):
+        monkeypatch.setattr(daily, name, Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
+    publish = Mock()
+    with caplog.at_level(logging.WARNING):
+        run = daily.run_daily(
+            settings, clock=lambda: later, publish=publish,
+            ticker_factory=series.ticker, sleep=lambda _: None,
+        )
+    assert (run.status, run.error) == ("partial", depot_performance.PARTIAL_MESSAGE)
+    publish.assert_called_once()
+    assert "synthetic private detail" not in caplog.text
+    bundle, after, _ = _results(settings)
+    assert bundle.as_of == later.date()
+    assert after == before and after.as_of == DAY
+    daily.refresh_markets.assert_called_once()
+
+
+def test_a_request_run_uses_the_stored_closes_only(settings, sources, series):
+    """AC4: a ``full`` request renews the last point without any price history request."""
+    sheet, _, _ = sources
+    assert main(["daily", "depot-performance"]) == 0
+    series.requests.clear()
+    sheet()
+    with closing(store.open_store(settings.db_path)) as db:
+        run = daily.run_steps(
+            db, settings.db_path, daily.new_run("request", NOW),
+            ("depot-watchlist", "depot-performance"), settings_loader=lambda: settings,
+            clock=lambda: NOW, ticker_factory=series.ticker,
+        )
+    assert (run.status, run.error) == ("ok", None)
+    assert series.requests == []
+    bundle, stored, _ = _results(settings)
+    assert stored.payload.performance.value_eur.value == bundle.payload.valuation.total_eur
+    assert stored.payload.performance.comparisons[0].value_eur.value
 
 
 def test_one_failing_quote_is_partial_with_missing_reason(settings, sources):
@@ -307,6 +457,7 @@ def test_failed_results_step_still_prunes_old_fetches(settings, sources, monkeyp
     old = NOW - timedelta(days=91)
     with closing(store.open_store(settings.db_path)) as db, db:
         store.record_fetch_failure(db, "SYN1.DE", "prices", old, "provider_error")
+    monkeypatch.setattr(daily, "refresh_depot_performance", Mock(return_value=True))
     monkeypatch.setattr(daily, "refresh_analysis_data", Mock(return_value=True))
     monkeypatch.setattr(daily, "refresh_analysis_results", Mock(side_effect=RuntimeError))
     publisher = Mock()

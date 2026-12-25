@@ -63,6 +63,7 @@ from portfolio_dashboard.models import (
     ValuationSource,
     ValueStatus,
 )
+from portfolio_dashboard.performance import DepotPerformance
 from portfolio_dashboard.refresh import (
     DashboardBundle,
     _format_timestamp,
@@ -416,7 +417,7 @@ def _decode_core(
     dict[tuple[str, str, str], str],
     datetime | None,
 ]:
-    """Read core bundles and retain analysis and valuation results for lazy decoding."""
+    """Read core bundles and retain optional results for lazy decoding."""
     with closing(_open_snapshot_db(compressed_bytes)) as conn:
         depot = _decode_result(conn, "depot", "bundle", DashboardBundle)
         if depot is None:
@@ -430,7 +431,8 @@ def _decode_core(
             results = {
                 (scope, key, name): payload
                 for scope, key, name, payload in conn.execute(
-                    "SELECT scope, key, name, payload FROM results WHERE scope IN ('analysis', 'valuation')"
+                    "SELECT scope, key, name, payload FROM results WHERE scope IN ('analysis', 'valuation') "
+                    "OR (scope = 'depot' AND name = 'performance')"
                 )
             }
             valuation_stamp = conn.execute(
@@ -1329,6 +1331,12 @@ class SnapshotCoordinator:
             return figures, None if raw_card is None else SignalCardData.from_json(raw_card)
         except (TypeError, ValueError, KeyError, RecursionError):
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
+
+    def depot_performance(self) -> DepotPerformance | None:
+        """Read the stored performance; None if the snapshot has none yet."""
+        return _decode_payload(
+            DepotPerformance, self._load_state().results.get(("depot", "", "performance")),
+        )
 
     def valuation_overview(self) -> ValuationOverview | None:
         """Read stored rows, KPIs and matrix from the core file."""
