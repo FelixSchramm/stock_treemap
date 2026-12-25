@@ -34,4 +34,5 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Known pitfalls
 
 - Never force-push `agents/market-sentiment`.
+- The Pi is often busy: always pass `default_timeout=30` to `AppTest` (the library default of 3 seconds fails under load).
 - Issue PRs target `agents/market-sentiment`, not the default branch; the reviewer closes issues manually after merging.
