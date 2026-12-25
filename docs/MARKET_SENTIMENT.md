@@ -1,0 +1,53 @@
+# Marktstimmung
+
+Vier marktweite Kennzahlen im Bereich [Märkte](MARKETS_VIEW.md) der Web-App
+([ADR 0016](adr/0016-marktstimmung.md), Epic #129). Sie beschreiben den Markt als Ganzes und
+haben nichts mit dem Tab `Sentiment` einer einzelnen Aktie zu tun.
+
+**Stand:** Umgesetzt ist das Fachmodell (`src/portfolio_dashboard/market_sentiment.py`, #343).
+Einlesen, Abruf, Speicherung und Anzeige folgen mit #344–#347; bis dahin zeigt die App diese
+Kennzahlen nicht.
+
+**Keine Empfehlung:** Die Werte sind reine Information. Sie sind weder Anlageberatung noch ein
+Kauf- oder Verkaufssignal; es gibt keinen Gesamtwert aus den vier Kennzahlen.
+
+## Kennzahlen und Quellen
+
+| Kennzahl (ID) | Einheit | Takt | Herkunft | Quellenangabe |
+|---|---|---|---|---|
+| Fear & Greed Index, USA (`fear_and_greed`) | 0–100 | täglich | nur manuell | [CNN Business](https://edition.cnn.com/markets/fear-and-greed) |
+| VIX (`vix`) | Punkte | täglich | FRED-Reihe `VIXCLS` (nach Freigabe) oder manuell | [Cboe, abgerufen über FRED](https://fred.stlouisfed.org/series/VIXCLS) |
+| VDAX-NEW (`vdax_new`) | Punkte | täglich | nur manuell | [STOXX](https://stoxx.com/index/DE000A0DMX99/) |
+| High-Yield-Spread, USA (`high_yield_spread`) | % | täglich | FRED-Reihe `BAMLH0A0HYM2` (nach Freigabe) oder manuell | [ICE BofA (ICE Data Indices), abgerufen über FRED](https://fred.stlouisfed.org/series/BAMLH0A0HYM2) |
+
+## Nutzungsrechte
+
+- Aus dieser Tabelle folgt kein Recht zum Scraping oder zur kommerziellen Nutzung. Die Links
+  dienen der Quellenangabe.
+- Fear & Greed und VDAX-NEW werden nie abgerufen. Ohne manuellen Wert steht „n. v.“ mit Grund.
+- Die FRED-Abrufe sind ausgeschaltet, bis der Betreiber die Nutzungsbedingungen der jeweiligen
+  Reihe geprüft und sie einzeln freigegeben hat.
+
+## Alter und Status
+
+Das Alter zählt in Berliner Kalendertagen vom Beobachtungsdatum bis heute, Wochenenden und
+Feiertage eingeschlossen. Bis einschließlich vier Tage gilt ein Wert als aktuell, ab fünf Tagen
+als veraltet.
+
+| Status | Bedeutung |
+|---|---|
+| `fresh` | höchstens vier Tage alt, aus dem freigegebenen Abruf |
+| `manual_fallback` | höchstens vier Tage alt, manuell erfasst |
+| `stale` | älter als vier Tage; Datum und Herkunft (auch „manuell“) bleiben sichtbar |
+| `unavailable` | kein Wert: „n. v.“ mit Grund, nie 0 |
+
+## Auswahl zwischen Abruf und manuellem Wert
+
+1. aktueller Wert aus dem Abruf,
+2. sonst aktueller manueller Wert,
+3. sonst der jüngste gültige ältere Wert mit Datum und Herkunft (bei gleichem Datum der Abruf),
+4. sonst „n. v.“ mit Grund.
+
+Keine Ersatzregel ändert ein Beobachtungsdatum. Eine Stufenbezeichnung wie „Extreme Fear“
+erscheint nur, wenn der manuelle Eintrag sie mitliefert; aus dem Zahlenwert wird keine
+abgeleitet.
