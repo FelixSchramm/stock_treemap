@@ -4,7 +4,7 @@ import json
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -20,6 +20,8 @@ from test_snapshot_source import (
 )
 
 from portfolio_dashboard.backend import codec
+from portfolio_dashboard.backend.performance_prices import COMPARISON_ETFS
+from portfolio_dashboard.ledger import Transaction, TransactionKind
 from portfolio_dashboard.models import (
     CostBasis,
     CostBasisStatus,
@@ -29,6 +31,7 @@ from portfolio_dashboard.models import (
     Valuation,
     ValueStatus,
 )
+from portfolio_dashboard.performance import DepotPerformance, build_performance
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.snapshot_source import (
@@ -41,6 +44,8 @@ from portfolio_dashboard.treemap import (
     TECH_RSI,
     TECH_TREND,
     TECHNICALS_NOTE,
+    format_eur,
+    format_percent,
     technical_reason_label,
 )
 from portfolio_dashboard.ui import (
@@ -52,6 +57,11 @@ from portfolio_dashboard.ui import (
 from portfolio_dashboard.valuations import value_portfolio
 from portfolio_dashboard.web.server import create_app
 from portfolio_dashboard.web.views.depot import depot_view
+from portfolio_dashboard.web.views.depot_performance import (
+    ETFS,
+    NOT_CALCULATED_MESSAGE,
+    performance_view,
+)
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 DAILY_AT = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
@@ -518,3 +528,214 @@ def test_unknown_reason_code_is_never_shown_raw():
     """A new reason code reads as a German fallback, not as its identifier."""
     assert technical_reason_label("something_new") == "Grund nicht verfügbar"
     assert technical_reason_label("stale_quote") == "Kurs/Historie veraltet"
+
+
+def _stored_performance() -> DepotPerformance:
+    """Return the decoded performance of the bundled demo snapshot."""
+    return SnapshotCoordinator(SnapshotSource.from_demo()).depot_performance()
+
+
+def _performance_row(tmp_path: Path, statement: str) -> Path:
+    """Copy the demo snapshot and run ``statement`` on its stored performance row."""
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(
+        directory,
+        lambda db: db.execute(f"{statement} WHERE scope = 'depot' AND name = 'performance'"),
+    )
+    return directory
+
+
+def _displays(row: list[dict]) -> list[str]:
+    """Return the shown texts of one table row."""
+    return [cell["display"] for cell in row]
+
+
+def test_demo_performance_shows_the_stored_figures_in_all_parts():
+    """#362 AC1: key figures, table, charts, variants, years, sales and notes match the result."""
+    stored = _stored_performance()
+    figures = stored.performance
+    response = _client(SnapshotSource.from_demo()).get("/api/depot/performance")
+    body = response.json()
+
+    assert response.status_code == 200
+    assert (body["available"], body["data_date"]) == (True, "23.10.2026")
+    msci, *_ = figures.comparisons
+    assert [(kpi["label"], kpi["display"]) for kpi in body["kpis"]] == [
+        ("Gesamtergebnis seit dem ersten Kauf", "+510,00 EUR"),
+        ("Vorsprung zum MSCI World", format_eur(msci.lead_eur.value, signed=True)),
+        ("Geldgewichtete Rendite pro Jahr", format_percent(figures.xirr_percent.value)),
+        ("Zeitgewichtet, Depot", format_percent(figures.twr.total_percent.value)),
+        ("Zeitgewichtet, MSCI World", format_percent(msci.twr.total_percent.value)),
+        ("Realisiert", "+30,00 EUR"),
+        ("Offen", "+480,00 EUR"),
+    ]
+    assert tuple(ETFS) == COMPARISON_ETFS
+    rows = body["comparison"]["rows"]
+    assert [row[0]["display"] for row in rows] == [
+        "Depot", "MSCI World", "FTSE All-World", "S&P 500", "Nasdaq 100", "DAX",
+    ]
+    assert _displays(rows[1]) == [
+        "MSCI World", format_eur(msci.value_eur.value),
+        format_eur(msci.gain_eur.value, signed=True), format_percent(msci.xirr_percent.value),
+        format_percent(msci.twr.total_percent.value), format_percent(msci.twr.annual_percent.value),
+    ]
+
+    charts = body["charts"]
+    assert charts["etf"]["options"] == ["Nasdaq 100", "FTSE All-World", "S&P 500", "DAX"]
+    assert [entry["from"] for entry in charts["ranges"]] == [None, "2023-10-24", "2025-10-23"]
+    value, gain = (chart["panel"] for chart in charts["euro"])
+    expected = [
+        ("Depot", "categorical:0", None),
+        ("MSCI World", "categorical:1", None),
+        ("FTSE All-World", "categorical:2", "FTSE All-World"),
+        ("S&P 500", "categorical:3", "S&P 500"),
+        ("Nasdaq 100", "categorical:4", "Nasdaq 100"),
+        ("DAX", "categorical:5", "DAX"),
+        ("Nettokäufe", "secondary", None),
+    ]
+    for panel in (value, gain):
+        assert [(s["name"], s["color"], s.get("option")) for s in panel["series"]] == expected
+        assert panel["series"][-1]["dash"] == "dash"
+        assert [o["x"] for o in panel["overlays"]] == [
+            trade.day.isoformat() for trade in figures.largest_trades
+        ]
+    assert value["series"][0]["text"][-1] == "2.000,00 EUR"
+    assert gain["series"][0]["text"][-1] == "+510,00 EUR"
+    assert len(value["series"][0]["x"]) == len(figures.curve)
+    assert value["overlays"][0]["text"] == "Nettokauf 540,00 EUR"
+    index = charts["index"]["panel"]["series"]
+    assert [s["name"] for s in index] == [name for name, *_ in expected[:-1]]
+    assert index[0]["y"][-1] == float(figures.twr.index[-1].level_eur)
+
+    assert [_displays(row)[:2] for row in body["variants"]["table"]["rows"]] == [
+        ["Vor Steuern, ohne Dividenden", "+510,00 EUR"],
+        ["Nach gebuchten Steuern", "+467,80 EUR"],
+        ["Mit geschätzten Dividenden", "+555,60 EUR"],
+    ]
+    assert [kpi["display"] for kpi in body["variants"]["kpis"]] == ["42,20 EUR", "45,60 EUR"]
+    years = body["years"]
+    assert [row[0]["display"] for row in years["table"]["rows"]] == ["2023", "2024", "2025", "2026"]
+    assert _displays(years["table"]["rows"][2])[:5] == [
+        "2025", "-640,00 EUR", "+179,46 EUR", "+180,00 EUR", "42,20 EUR",
+    ]
+    assert years["etf_table"]["columns"] == ["Jahr", "Depot", *(name for name, _ in ETFS.values())]
+    assert years["etf_table"]["rows"][0][2]["display"] == "+23,79 %"
+    sales = body["sales"]
+    assert [(k["label"], k["display"], k["note"]) for k in sales["kpis"]] == [
+        ("Gewinne", "+180,00 EUR", "Verkäufe: 2"), ("Verluste", "-150,00 EUR", "Verkäufe: 1"),
+    ]
+    best, weakest = sales["tables"]
+    assert (best["label"], _displays(best["rows"][0])) == (
+        "Fünf beste Werte", ["Demo-Zertifikat D", "+120,00 EUR"])
+    assert _displays(weakest["rows"][0]) == ["Demo-Aktie C", "-150,00 EUR"]
+
+    notes = " | ".join(body["notes"])
+    for text in (
+        "Stand 23.10.2026", "Geschätzte Kursreihen", "Demo-Zertifikat D", "17,63 %.",
+        "Dividenden sind geschätzt", "Alle Verkäufe haben einen Steuereintrag.",
+        "Tage mit wenig Kapital",
+    ):
+        assert text in notes
+
+
+def test_missing_figures_show_their_german_reason_and_the_notes_name_the_gaps():
+    """#362 AC5: an ETF without a series, a sale without a tax entry and an ISIN without a name."""
+    stored = _stored_performance()
+    reason = "Die Kursreihe endet zu früh."
+    bookings = (
+        (1, date(2026, 1, 2), TransactionKind.BUY, 4, "400", None),
+        (2, date(2026, 3, 6), TransactionKind.SALE, 2, "220", None),
+    )
+    performance = build_performance(
+        [
+            Transaction(
+                f"S{row}", day, "XXDEMO000011", kind, Decimal(units), row,
+                amount_eur=Decimal(amount), tax_eur=tax,
+            )
+            for row, day, kind, units, amount, tax in bookings
+        ],
+        as_of=date(2026, 3, 13),
+        values={"XXDEMO000011": Decimal("240")},
+        closes={"XXDEMO000011": {date(2026, 1, 2): Decimal(100), date(2026, 3, 6): Decimal(110)}},
+        etf_closes={symbol: {} for symbol in COMPARISON_ETFS},
+    )
+
+    body = performance_view(replace(
+        stored, performance=performance, names={}, estimated=(),
+        missing={"EUNL.DE": reason},
+    ))
+
+    lead, xirr, msci = body["kpis"][1], body["kpis"][2], body["kpis"][4]
+    for cell in (lead, msci):
+        assert (cell["display"], cell["reason"]) == ("n. v.", reason)
+    assert msci["note"] == f"pro Jahr n. v.: {reason}"
+    assert xirr["reason"] == "Weniger als ein Jahr Historie."
+    taxes = body["variants"]["kpis"][0]
+    assert taxes["display"] == "n. v."
+    assert taxes["reason"]
+    assert body["years"]["etf_table"]["rows"][0][2]["reason"] == reason
+    assert body["sales"]["tables"][0]["rows"][0][0]["display"] == "XXDEMO000011"
+    notes = " | ".join(body["notes"])
+    assert "Steuern nicht erfasst bei: XXDEMO000011 (06.03.2026)." in notes
+    assert f"Ohne Kursreihe: MSCI World. {reason}" in notes
+    assert "Keine Kursreihe ist geschätzt." in notes
+
+
+def test_faulty_journal_leaves_only_reasons():
+    """#362 AC5: with rejected rows every figure, table and chart says why, and nothing raises."""
+    stored = _stored_performance()
+    reason = "Das Journal enthält abgelehnte Zeilen."
+    performance = build_performance(
+        (), as_of=date(2026, 10, 23), values={}, closes={},
+        etf_closes={symbol: {} for symbol in COMPARISON_ETFS}, rejected_rows=1,
+    )
+
+    body = performance_view(replace(stored, performance=performance, estimated=()))
+
+    assert {(k["display"], k["reason"]) for k in body["kpis"]} == {("n. v.", reason)}
+    assert body["years"]["table"]["rows"] == []
+    assert body["years"]["table"]["empty"] == f"n. v.: {reason}"
+    assert body["sales"] == {"kpis": [], "tables": [], "note": f"n. v.: {reason}"}
+    value = body["charts"]["euro"][0]
+    assert all(series["x"] == [] for series in value["panel"]["series"])
+    assert value["panel"]["overlays"] == []
+    assert reason in value["note"]
+    assert "Alle Verkäufe haben einen Steuereintrag." not in body["notes"]
+
+
+def test_bestand_names_the_total_result_of_the_stored_run():
+    """#362: the line below the key figures, the same for every Zeitraum."""
+    line = {
+        "label": "Gesamtergebnis seit dem ersten Kauf", "note": "Stand 23.10.2026",
+        "display": "+510,00 EUR", "value": 510.0, "tone": "up",
+    }
+
+    assert _depot(SnapshotSource.from_demo(), "heute")["total_result"] == line
+    assert _depot(SnapshotSource.from_demo(), "seit-kauf")["total_result"] == line
+
+
+@pytest.mark.parametrize(("statement", "message"), [
+    ("DELETE FROM results", NOT_CALCULATED_MESSAGE),
+    ("UPDATE results SET payload = '{}'", SNAPSHOT_UNAVAILABLE_MESSAGE),
+])
+def test_without_usable_performance_rendite_says_why_and_bestand_omits_the_line(
+    tmp_path, statement, message
+):
+    """#362 AC4: no stored or a broken result is no 500 and leaves Bestand usable."""
+    source = SnapshotSource.from_dir(_performance_row(tmp_path, statement))
+    response = _client(source).get("/api/depot/performance")
+    bestand = _depot(source, "heute")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": False, "message": message}
+    assert "noch nicht berechnet, nächster Tageslauf" in NOT_CALCULATED_MESSAGE
+    assert bestand["available"] is True
+    assert bestand["total_result"] is None
+    assert bestand["positions"]
+
+
+def test_the_stored_performance_is_decoded_once_per_snapshot_version():
+    """Bestand asks on every load, so an unchanged snapshot is not decoded again."""
+    coordinator = SnapshotCoordinator(SnapshotSource.from_demo())
+
+    assert coordinator.depot_performance() is coordinator.depot_performance()

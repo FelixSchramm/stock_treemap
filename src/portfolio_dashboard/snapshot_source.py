@@ -1153,6 +1153,8 @@ class SnapshotCoordinator:
         self._demo = demo
         self._cached: _LoadedSnapshot | None = None
         self._pinned: _LoadedSnapshot | None = None
+        # Last decoded performance with the stored text it came from.
+        self._performance: tuple[str | None, DepotPerformance | None] = (None, None)
         self._analysis: OrderedDict[tuple[object, object, object], dict[str, str]] = OrderedDict()
 
     def _load_state(self, *, refresh: bool = False) -> _LoadedSnapshot:
@@ -1334,9 +1336,11 @@ class SnapshotCoordinator:
 
     def depot_performance(self) -> DepotPerformance | None:
         """Read the stored performance; None if the snapshot has none yet."""
-        return _decode_payload(
-            DepotPerformance, self._load_state().results.get(("depot", "", "performance")),
-        )
+        raw = self._load_state().results.get(("depot", "", "performance"))
+        # Decoding takes a few tenths of a second on the Pi and Bestand asks on every load.
+        if raw is not self._performance[0]:
+            self._performance = raw, _decode_payload(DepotPerformance, raw)
+        return self._performance[1]
 
     def valuation_overview(self) -> ValuationOverview | None:
         """Read stored rows, KPIs and matrix from the core file."""

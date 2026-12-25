@@ -367,3 +367,16 @@ def test_main_runs_uvicorn_without_trusting_proxy_headers(monkeypatch, port):
     web_main.main(["--demo"])
 
     assert calls == [{"host": "127.0.0.1", "port": port, "proxy_headers": False}]
+
+
+def test_performance_route_revalidates_and_needs_a_snapshot(tmp_path):
+    """#362: ``/api/depot/performance`` revalidates and caches like the other API answers."""
+    client = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT)
+    first = client.get("/api/depot/performance")
+    again = client.get("/api/depot/performance", headers={"If-None-Match": first.headers["etag"]})
+    empty = _client(SnapshotSource.from_dir(tmp_path), DEMO_GENERATED_AT).get("/api/depot/performance")
+
+    assert (first.status_code, again.status_code) == (200, 304)
+    assert first.headers["cache-control"] == client.get("/api/depot").headers["cache-control"]
+    assert empty.status_code == 200
+    assert empty.json()["available"] is False
