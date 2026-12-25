@@ -553,6 +553,27 @@ def test_read_selection_and_missing_core_sections(tmp_path):
     assert stripped.markets_loader().load_breadth("Weltindizes", "Heute") is None
 
 
+def test_the_performance_is_optional_and_decoded_only_on_request(tmp_path):
+    """AC2 (#361): no row means missing; a broken row does not block the depot."""
+    snap = _copy_demo_snapshot(tmp_path)
+    stored = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    total = stored.load().valuation.total_eur
+    assert stored.depot_performance().performance.value_eur.value == total
+
+    row = "results WHERE scope = 'depot' AND name = 'performance'"
+    _rewrite_core(snap, lambda conn: conn.execute(f"DELETE FROM {row}"))
+    missing = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    assert missing.load().valuation.total_eur == total
+    assert missing.depot_performance() is None
+
+    _rewrite_core(snap, lambda conn: conn.execute(
+        "INSERT INTO results VALUES ('depot', '', 'performance', '2026-10-23', '{}')"))
+    broken = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    assert broken.load().valuation.total_eur == total
+    with pytest.raises(snapshot_source.SnapshotError):
+        broken.depot_performance()
+
+
 # --- AC1: dir demo snapshot renders Depot, Watchlist, Märkte offline -------------
 
 

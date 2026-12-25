@@ -168,6 +168,20 @@ class Performance:
     missing_tax_entries: tuple[SaleRef, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class DepotPerformance:
+    """The stored result of a run: the figures plus what a view needs to name
+    instruments and disclose gaps. ``names`` is per ISIN, ``estimated`` lists
+    the ISINs with an estimated price series and ``missing`` holds the German
+    reason per ISIN or ETF symbol without a usable one."""
+
+    performance: Performance
+    names: Mapping[str, str]
+    estimated: tuple[str, ...]
+    largest_estimated_share_percent: Decimal | None
+    missing: Mapping[str, str]
+
+
 def xirr(flows: Sequence[tuple[date, Decimal]]) -> Figure:
     """Money-weighted return per 365-day year in percent.
 
@@ -610,6 +624,7 @@ def build_performance(
     etf_closes: Mapping[str, Mapping[date, Decimal]],
     dividends: Mapping[str, Mapping[date, Decimal]] | None = None,
     rejected_rows: int = 0,
+    problem: str | None = None,
 ) -> Performance:
     """Performance of the journal up to the valuation day.
 
@@ -621,10 +636,13 @@ def build_performance(
     :param etf_closes: EUR closes per comparison ETF symbol.
     :param dividends: estimated gross EUR per unit per traded ISIN and ex-date.
     :param rejected_rows: journal rows the parser refused.
-    :return: figures, curves and comparisons; all "n. v." for a faulty journal.
+    :param problem: why the quantities of a sound journal cannot be trusted,
+        e.g. a split while held.
+    :return: figures, curves and comparisons; all "n. v." for a faulty journal
+        or a given ``problem``.
     """
     ledger = build_ledger(transactions)
-    problem = _journal_problem(transactions, ledger, rejected_rows, as_of)
+    problem = _journal_problem(transactions, ledger, rejected_rows, as_of) or problem
     if problem is not None:
         missing = Figure(None, problem)
         variant = Variant(missing, missing)

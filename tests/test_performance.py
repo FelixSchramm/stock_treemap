@@ -548,3 +548,11 @@ def test_sales_ranking_is_shorter_and_counts_knock_outs_and_cent_rounding():
 def test_transaction_refuses_a_tax_that_is_no_decimal():
     with pytest.raises(ValueError, match="tax_eur"):
         Transaction("T1", BUY_DAY, A, K.SALE, d(1), 2, d(1), tax_eur=1.5)
+
+
+def test_a_given_problem_makes_everything_unavailable_but_a_faulty_journal_names_its_own():
+    split = run(problem="Synthetischer Grund.")
+    assert split.value_eur.reason == split.gain_eur.reason == "Synthetischer Grund."
+    assert split.curve == () and split.sales is None
+    faulty = run(problem="Synthetischer Grund.", rejected_rows=1)
+    assert faulty.value_eur.reason != "Synthetischer Grund."
