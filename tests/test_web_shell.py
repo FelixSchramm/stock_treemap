@@ -43,7 +43,9 @@ def test_router_reads_tabs_and_sub_areas_and_opens_start_for_anything_else():
         "#/xyz": ["start", None],
         "": ["start", None],
         "#/": ["start", None],
-        "#/depot/xyz": ["start", None],
+        # An open tab: its view reads the second part itself.
+        "#/depot/rendite": ["depot", "rendite"],
+        "#/depot/xyz": ["depot", "xyz"],
         "#/fundamental/xyz": ["start", None],
         # An inherited object property is not a sub-area.
         "#/technik/constructor": ["start", None],
@@ -129,6 +131,52 @@ def test_shell_marks_the_current_tab_and_names_the_sub_area():
     # The part after an open tab is data of its view, not a sub-area name.
     assert index["current"] == [["#/maerkte", "Märkte"]]
     assert "sub-area" not in index["view"]
+
+
+def test_depot_sub_areas_link_each_other_and_an_unknown_part_opens_bestand():
+    """AC3, AC7: both Depot areas carry the links; "Aktualisieren" files a full run on each."""
+    result = _run(
+        """
+        const { showRoute } = await load("shell.js");
+        const { refreshRequest } = await load("refresh.js");
+        const paths = [];
+        globalThis.fetch = async (path) => {
+          paths.push(path);
+          return new Response(JSON.stringify({ available: false, message: "Keine Daten" }));
+        };
+        const tabbar = document.createElement("nav");
+        const view = document.createElement("main");
+        const links = (node) => (node.tag === "a" ? [node] : (node.children ?? []).flatMap(links));
+        const show = async (hash) => {
+          paths.length = 0;
+          showRoute(hash, tabbar, view);
+          await new Promise(setImmediate);
+          return {
+            paths: [...paths],
+            links: links(view).map((a) => [a.attributes.href, a.attributes["aria-current"] ?? null]),
+            tab: tabbar.children.filter((a) => a.attributes["aria-current"]).map((a) => a.attributes.href),
+            refresh: refreshRequest(hash).kind,
+          };
+        };
+        console.log(JSON.stringify([
+          await show("#/depot"), await show("#/depot/rendite"), await show("#/depot/xyz"),
+        ]));
+        """
+    )
+    bestand, rendite, unknown = result
+
+    assert bestand == unknown == {
+        "paths": ["/api/depot?period=heute"],
+        "links": [["#/depot", "page"], ["#/depot/rendite", None]],
+        "tab": ["#/depot"],
+        "refresh": "full",
+    }
+    assert rendite == {
+        "paths": ["/api/depot/performance"],
+        "links": [["#/depot", None], ["#/depot/rendite", "page"]],
+        "tab": ["#/depot"],
+        "refresh": "full",
+    }
 
 
 def test_theme_override_beats_the_stored_choice_and_dark_is_the_default():
