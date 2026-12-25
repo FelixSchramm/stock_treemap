@@ -13,7 +13,7 @@ later splits and converts currencies.
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from math import exp, expm1, fsum
@@ -640,14 +640,19 @@ def build_performance(
         isin: {day: close for day, close in closes.get(isin, {}).items() if close >= 0}
         for isin in ledger.holdings
     }
-    paid = _dividends(transactions, dividends or {}, as_of)
+    # Units in transit still belong to the portfolio: a linked transfer-out leaves
+    # with its transfer-in, else the days between would look like a total loss.
+    arrivals = {txn.reference: txn.day for txn in transactions
+                if txn.kind is TransactionKind.TRANSFER_IN}
+    moves = [replace(txn, day=arrivals.get(txn.txn_id, txn.day)) for txn in transactions]
+    paid = _dividends(moves, dividends or {}, as_of)
     first = min(txn.day for txn in transactions)
     known = {txn.day for txn in transactions}.union(
         paid, *closes.values(), *etf_closes.values())
     shown = frozenset(day for day in known if first <= day < as_of) | {as_of}
     # Year ends are valued too, but are no points of a curve by themselves.
     year_ends = {date(year, 12, 31) for year in range(first.year, as_of.year)}
-    days = _daily(transactions, closes, sorted(shown | year_ends), value.value, unvalued)
+    days = _daily(moves, closes, sorted(shown | year_ends), value.value, unvalued)
     curve = _curve(days, flows, shown)
 
     factors = _portfolio_factors(days, bought, sold, paid)

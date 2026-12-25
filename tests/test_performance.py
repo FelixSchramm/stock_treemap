@@ -303,6 +303,23 @@ def test_days_without_capital_do_not_move_the_time_weighted_return():
     assert result.comparisons[0].twr.total_percent.value == 10
 
 
+def test_units_in_transit_stay_in_the_portfolio():
+    trades = (
+        txn("T1", DAY1, A, K.BUY, 1, 100),
+        txn("T2", DAY2, A, K.TRANSFER_OUT, 1),
+        txn("T3", DAY4, B, K.TRANSFER_IN, 1, reference="T2"),
+    )
+    closes = {A: prices((DAY1, 100)), B: prices((DAY4, 110))}
+    etf = prices((DAY1, 10), (DAY3, 11), (DAY5, 12))
+    result = run(trades, values={B: d(110)}, closes=closes, etfs={"ETF": etf}, as_of=DAY5,
+                 dividends={A: prices((DAY3, 1))})
+    # Without the units the days between would be a total loss of -100 %.
+    assert [p.value_eur for p in result.curve] == [100, 100, 100, 110, 110]
+    assert result.dividends_eur.value == 1
+    assert result.twr.total_percent.value == d("11.1")  # 1.01 * 1.10
+    assert result.comparisons[0].twr.total_percent.value == 20
+
+
 def test_annual_time_weighted_return_from_one_year_of_history():
     end = DAY1 + timedelta(days=730)
     result = run((txn("T1", DAY1, A, K.BUY, 1, 100),), values={A: d(121)},
