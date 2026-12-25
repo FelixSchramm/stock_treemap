@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 363
-current_pr: 383
+next_role: WORKER
+current_issue: 364
+current_pr: null
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -18,14 +18,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#360** (price and dividend histories for every traded instrument and five comparison ETFs): PR #380 merged as `9f6d15a`, issue closed (4369 passed, 1 skipped; ruff clean).
 - **#361** (nightly step `depot-performance`, snapshot result, demo data): PR #381 merged as `263f002`, issue closed (4379 passed, 1 skipped; ruff clean).
 - **#362** (web app: Depot sub-area Rendite): PR #382 merged as `2e18077`, issue closed (4394 passed, 1 skipped; ruff clean).
+- **#363** (pure risk core `portfolio_risk.py`): PR #383 merged as `9482658`, issue closed (4429 passed, 1 skipped, 1 timeout under load that passed when re-run, see #384; ruff clean).
 
 ## In progress
 
-- #363 (pure risk core `portfolio_risk.py`): PR #383 is open (4428 passed, 1 skipped; ruff clean).
+- Nothing.
 
 ## Next step
 
-- Review PR #383 for #363 as `REVIEWER`.
+- Implement #364 (optional Sheet tab `Derivate`, nightly step `depot-risk`, snapshot result, demo data) as `WORKER`.
 
 ## Open questions / decisions taken
 
@@ -36,6 +37,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Known pitfalls
 
 - Never force-push `agents/depot-performance`.
-- The full suite takes about 12 to 14 minutes on the Pi: run it in the background.
+- The full suite takes about 12 to 16 minutes on the Pi: run it in the background.
+- Node-based web tests can hit their 60 s timeout when the Pi is busy (#384); re-run the file alone before looking for a defect.
 - CI does not run for PRs against `agents/depot-performance`; the local full suite is the only check.
 - Issue PRs target `agents/depot-performance`, not the default branch; the reviewer closes issues manually after merging.
