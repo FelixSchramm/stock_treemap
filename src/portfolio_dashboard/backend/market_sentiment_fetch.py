@@ -17,9 +17,11 @@ import requests
 
 from portfolio_dashboard.market_sentiment import (
     CATALOG,
+    ReadingStatus,
     RetrievalKind,
     SentimentReading,
     choose_reading,
+    evaluate_status,
 )
 from portfolio_dashboard.market_sentiment_parsers import (
     FRED_SERIES,
@@ -105,6 +107,24 @@ def _remember(
     return reading if last is None else replace(last.payload, reason=reading.reason)
 
 
+def _choose(
+    feed: SentimentReading, manual: SentimentReading | None, now: datetime
+) -> SentimentReading:
+    """Choose the reading to show; a stale one also names the outage of the other source.
+
+    :param feed: feed reading or its retained value
+    :param manual: manual reading or its retained value, if there is one
+    :param now: start of the run
+    :return: the chosen reading with unchanged value and dates
+    """
+    chosen = choose_reading(feed, manual, now)
+    if chosen.reason is None and evaluate_status(chosen, now) is ReadingStatus.STALE:
+        for source in (feed, manual):
+            if source is not None and source.retrieval is not RetrievalKind.UNAPPROVED_DISABLED and source.reason:
+                return replace(chosen, reason=source.reason)
+    return chosen
+
+
 def refresh_sentiment(
     db: sqlite3.Connection, now: datetime, *, fred_series: Collection[str] = (),
     manual_path: Path | None = None, http_get: Callable | None = None,
@@ -122,7 +142,7 @@ def refresh_sentiment(
     feeds = {key: _fetch_feed(key, now, fred_series, http_get or requests.get) for key in CATALOG}
     with db:
         return tuple(
-            choose_reading(
+            _choose(
                 _remember(db, key, RetrievalKind.OFFICIAL_CSV, feeds[key], now),
                 _remember(db, key, RetrievalKind.MANUAL, manual.get(key), now),
                 now,

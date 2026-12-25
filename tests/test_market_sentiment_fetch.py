@@ -210,6 +210,25 @@ def test_feed_value_survives_while_a_manual_value_replaces_it(db, manual):
     assert evaluate_status(back, now) is ReadingStatus.STALE
 
 
+def test_stale_value_names_the_outage_of_the_other_source(db, manual, tmp_path):
+    """An outage stays visible when only a stale value of the other source is left."""
+    path = manual(entry("vix", "21.5", "2026-12-10"))
+    down = FakeFred({"VIXCLS": requests.Timeout("synthetic")})
+    reading = resolve(db, fred_series={"VIXCLS"}, manual_path=path, http_get=down)["vix"]
+    assert (reading.value, reading.as_of, reading.retrieval, reading.reason) == (
+        Decimal("21.5"), date(2026, 12, 10), RetrievalKind.MANUAL, "fred_unavailable",
+    )
+    # A feed that is switched off is no outage.
+    assert resolve(db, manual_path=path)["vix"].reason is None
+
+    old = FakeFred({"VIXCLS": b"DATE,VIXCLS\n2026-12-14,17.1\n"})
+    absent = {"manual_path": tmp_path / "absent.json", "http_get": old}
+    reading = resolve(db, fred_series={"VIXCLS"}, **absent)["vix"]
+    assert (reading.value, reading.retrieval, reading.reason) == (
+        Decimal("17.1"), RetrievalKind.OFFICIAL_CSV, "manual_file_missing",
+    )
+
+
 def test_rejected_entries_are_logged_without_their_content(db, manual, caplog):
     """The operator finds a rejected entry by position; values stay out of the log."""
     path = manual(entry("vdax_new", "19.80"), entry("private_name", "77.123"))

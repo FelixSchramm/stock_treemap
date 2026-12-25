@@ -140,9 +140,9 @@ Berliner Datum beim Laufbeginn.
   Datum und Herkunft oder einen Grund. Der letzte gültige Wert je Kennzahl und
   Quelle liegt in `datasets` unter `key="sentiment:<ID>"`, jeder Abrufversuch
   in `fetches`. Fällt eine eingeschaltete Quelle aus, bleibt der übrige
-  Marktstand nutzbar; liefert auch die andere Quelle keinen aktuellen Wert,
-  endet der Lauf mit `partial`. Ausgeschaltete Quellen beeinflussen den
-  Laufstatus nicht.
+  Marktstand nutzbar. Trägt die gewählte Kennzahl deshalb einen Grund, endet
+  der Lauf mit `partial`. Ausgeschaltete Quellen beeinflussen den Laufstatus
+  nicht.
 
 `demo_markets()` liefert dieselbe Datenstruktur für den Demo-Snapshot.
 Kurse, Unternehmen und Termine für diese Ausgabe sind synthetisch.

@@ -69,6 +69,7 @@ Das Backend merkt sich je Kennzahl und Quelle den letzten gültigen Wert.
 | Abruf schlägt fehl oder liefert keinen gültigen Wert | letzter Wert dieser Quelle mit unverändertem Datum und dem Grund des Ausfalls |
 | Datei fehlt, ist nicht lesbar oder der Eintrag ist ungültig | ebenso |
 | Reihe nicht freigegeben, Pfad nicht gesetzt oder Eintrag aus der lesbaren Datei entfernt | die Quelle gilt als zurückgezogen, ihr gemerkter Wert wird gelöscht |
+| eine Quelle fällt aus und die andere liefert nur einen veralteten Wert | der gewählte veraltete Wert nennt den Grund des Ausfalls |
 | noch kein gültiger Wert vorhanden | „n. v.“ mit Grund |
 
 Ein gültiger neuer Wert ersetzt den gemerkten immer, auch mit älterem Datum; so lässt sich ein
