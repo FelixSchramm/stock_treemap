@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 344
-current_pr: 371
+next_role: WORKER
+current_issue: 345
+current_pr: null
 integration_branch: agents/market-sentiment
 issues: [343, 344, 345, 346, 347]
 ---
@@ -14,14 +14,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Done
 
 - **#343** (PR #370, merged): domain model `market_sentiment.py`, ADR 0016, `docs/MARKET_SENTIMENT.md`.
+- **#344** (PR #371, merged): parsers for FRED CSV and the manual JSON file in `market_sentiment_parsers.py`.
 
 ## In progress
 
-- **#344** (PR #371, open): parsers in `market_sentiment_parsers.py`; 3911 tests passed, 1 skipped, Ruff clean.
+- Nothing.
 
 ## Next step
 
-- Review PR **#371** as `REVIEWER`; the choices to check are in its `## Reviewer brief`.
+- Implement **#345** as `WORKER` (fetch, SQLite storage, snapshot export, demo data); the parser interface is described in the body of PR #371.
 
 ## Open questions / decisions taken
 

@@ -22,3 +22,6 @@ Test synthetic fresh, stale, disabled, malformed and unavailable inputs. The bun
 - `market_sentiment.py` does not check for future dates: a future `as_of` counts as fresh. Parsers must reject it against `fetched_at`.
 - `SentimentReading.reason` accepts only keys of `REASON_TEXTS` (code -> German text), also when the codec decodes it. Add new codes there first.
 - Status is never stored: call `evaluate_status(reading, now)` with an aware `now`. A stale manual entry is `stale`; its provenance stays in `retrieval`.
+- Parsers live in `market_sentiment_parsers.py`: `parse_fred_csv(indicator_id, raw_bytes, fetched_at)` returns one reading; `parse_manual_sentiment(raw_bytes, fetched_at)` returns `(readings, rejected)` with `(array index, reason code)` per rejected entry. `fetched_at` must be aware.
+- `parse_manual_sentiment` leaves out `vix` and `high_yield_spread` when the file does not name them; pass `readings.get(id)` to `choose_reading`. For a missing manual file pass `b"[]"`, as empty bytes mean `manual_file_unreadable`.
+- Only Fear & Greed has a range check (0–100). Values of the other indicators can be negative or very large.
