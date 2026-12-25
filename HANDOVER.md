@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 347
-current_pr: null
+current_pr: 374
 integration_branch: agents/market-sentiment
 issues: [343, 344, 345, 346, 347]
 ---
@@ -20,15 +20,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. **#347** is the last issue of the epic and has not been started.
+- **#347** (last issue of the epic) is in PR #374, branch `issue-347-sentiment-e2e-docs`: offline end-to-end tests, German docs and operator checklist; no production code changes. Ruff clean, 3952 tests (3951 passed, 1 skipped) at `083369a`.
 
 ## Next step
 
-- Implement **#347** (end-to-end offline matrix and German documentation) as `WORKER` on a new branch off `agents/market-sentiment`. Baseline: 3949 tests (3948 passed, 1 skipped) and Ruff clean at `77d024a`.
+- Review PR #374 as `REVIEWER`. The rollback steps in the new checklist were derived from the script and units, not executed on the Pi.
 
 ## Open questions / decisions taken
 
-- The full test suite takes about 18 minutes on the Pi in one process, or about 6 minutes as three or four parallel pytest processes over separate file groups (own `--basetemp` each, `-p no:cacheprovider`). Run it with a long timeout. `/tmp` is a 4 GB RAM disk and one full run leaves about 2 GB there: delete the `--basetemp` directories after each run, or tests fail with "disk is full".
+- The full test suite takes about 18 minutes on the Pi in one process, or about 6 to 12 minutes as three or four parallel pytest processes over separate file groups (own `--basetemp` each, `-p no:cacheprovider`). Run it with a long timeout. `/tmp` is a 4 GB RAM disk and one full run leaves about 2 GB there: delete the `--basetemp` directories after each run, or tests fail with "disk is full".
 - ADR 0016 is "Vorgeschlagen" until the owner accepts it.
 - Owner: before `DEPOT_FRED_SERIES` is set on the Pi, check the terms of use of each FRED series. The feeds stay off until then; the download was only tested with synthetic responses.
 - Owner: the STOXX page linked for VDAX-NEW is titled "VDAX EUR". Keep the label "VDAX-NEW"? Assumption until answered: yes, as in the issues.
@@ -37,6 +37,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Known pitfalls
 
 - Never force-push `agents/market-sentiment`.
+- When splitting the test suite, check that no file group is empty: pytest without file arguments runs the whole suite.
 - The Pi is often busy: always pass `default_timeout=30` to `AppTest` (the library default of 3 seconds fails under load).
 - Issue PRs target `agents/market-sentiment`, not the default branch; the reviewer closes issues manually after merging.
 - Layout checks in a browser: the Playwright headless shell under `~/.cache/ms-playwright/` starts only with `LD_LIBRARY_PATH=$HOME/.local/lib/chromium-deps/root/usr/lib/aarch64-linux-gnu`. Choose the theme with `?theme=light` or `?theme=dark`; the app ignores the colour scheme of the browser.
