@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 342
-current_pr: 368
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/adhoc-analysis
 issues: [153, 155, 156, 261, 264, 340, 341, 342]
 ---
@@ -13,15 +13,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #341 merged with PR #355 (merge commit `0e27cf7`): `analysis_scenarios.analysis_scenarios` turns a validated model answer into three temporary DCF scenarios and compares them with one price; `analysis_demo.demo_analysis` is the offline demo. 4081 passed, 1 skipped; ruff passed. Not wired into the web app yet.
+- #342 merged with PR #368 (merge commit `ec70cbd`): session valuation without a stored stock, assessments through the real inbox, three scenarios and their takeover into the preview. Tested on `9339e63`: 4136 passed, 1 skipped; ruff passed. Everything stays off until the operator enables it (`docs/ADHOC_ANALYSIS.md`, "Betrieb").
+- All issues of this run (#153, #155, #156, #261, #264, #340, #341, #342) are merged into `agents/adhoc-analysis`.
 
 ## In progress
 
-- #342 in PR #368 (branch `issue-342-adhoc-web-integration`): session valuation without a stored stock, assessments through the real inbox, three scenarios and their takeover into the preview. Full suite, started on `cbd1131`: 4135 passed, 1 skipped, 1 failed (outdated fake result, fixed in the test only; then all 84 tests of `tests/test_web_requests.py` passed); ruff passed. No full run on the final commit.
+- Nothing.
 
 ## Next step
 
-- Review PR #368 against #342 as `REVIEWER`. It is the last issue of this run.
+- For the owner: answer the open questions below and decide on merging `agents/adhoc-analysis` into `main`. Nothing is deployed.
 
 ## Open questions / decisions taken
 

@@ -20,8 +20,8 @@ Local request contract (#153), isolated runner (#155), demo UI (#156), SEC eligi
 
 ## Learnings
 
-- The web view of facts and model answers is `web/views/adhoc.py` (`facts_view`, `assessment_view`) with `web/static/js/adhoc.js`. #342 should reuse both; `DemoAdhocClient` stays the demo's stand-in for the inbox and the Pi.
-- The controls appear only if `/api/companies` carries `adhoc`, which only the demo sends. The real client refuses `assessment`, `facts_id` and `consent` until #342.
+- The web view of facts and model answers is `web/views/adhoc.py` (`facts_view`, `assessment_view`) with `web/static/js/adhoc.js`. `DemoAdhocClient` stands in for the inbox and the Pi in the demo.
+- The controls appear only if `/api/companies` carries `adhoc`: in the demo and on a server with `ADHOC_ENABLED=1`.
 - `validate_output` sets no upper bound for some drivers, such as `nwc_pct_revenue_change`. Code that formats accepted drivers must handle huge values itself; `analysis_scenarios` already does for the calculation.
 - `exploration/data.py:sec_coverage_status` is the only gate for SEC filing events and needs `equity_form == "share"`. Company facts (`edgar_fundamentals`) are also fetched for an unknown form.
 - `bundle_from_store` takes the SEC coverage from the company registry, not from the stored bundle metadata, which can be older.
@@ -30,6 +30,8 @@ Local request contract (#153), isolated runner (#155), demo UI (#156), SEC eligi
 - `backend/adhoc_facts.py:run_facts` is the only consumer of `facts` jobs. Its result is `{"bundle", "valuation": {"code", "reason"}}`; the German texts of the codes are `DCF_BLOCKS` in `backend/adhoc.py`.
 - Consumers index facts by `id` (`analysis_output.fact_index`), so ids must be unique. SEC company facts for a bundle therefore need `for_valuation=True`, which drops years with an ambiguous end date.
 - `facts_view` shows only `SECTION_TITLES`; `fundamentals`, `dcf`, `reconciliation` and `data_quality` are in the bundle but not in the table.
-- `analysis_scenarios.py:analysis_scenarios` is the only conversion of model drivers into DCF scenarios. It raises `AnalysisScenarioError` with a code before any calculation; the codes have no German UI texts yet.
+- `analysis_scenarios.py:analysis_scenarios` is the only conversion of model drivers into DCF scenarios. It raises `AnalysisScenarioError` with a code before any calculation; their German texts are `PROPOSAL_FAILURES` in `web/views/adhoc.py`.
 - It needs the bundle the model received, a report set for the same Yahoo symbol and a revenue fact for the report set's last fiscal year. Without `confirmed_at` and `confirmation_reference` every value is blocked; `confirmed_at` must not be after `policy.as_of`, otherwise `ScenarioAssumptions` raises `ValueError`.
 - The shown margin of safety is `discount_to_model_percent` of the price comparison. `safety_margin` and the target price stay empty, because the model proposes none.
+- `analysis_session.py:session_detail` rebuilds the temporary report from `statements` and the confirmations for every request; nothing keeps it. `confirmation_form` lists what a session must confirm.
+- A draft fits a session report only by `data_version`. It must cover everything that identifies the report (ticker, retrieval, typed values), because the provider's report set id holds only the retrieval second.
