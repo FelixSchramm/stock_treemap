@@ -4,9 +4,9 @@ Vier marktweite Kennzahlen im Bereich [Märkte](MARKETS_VIEW.md) der Web-App
 ([ADR 0016](adr/0016-marktstimmung.md), Epic #129). Sie beschreiben den Markt als Ganzes und
 haben nichts mit dem Tab `Sentiment` einer einzelnen Aktie zu tun.
 
-**Stand:** Umgesetzt ist das Fachmodell (`src/portfolio_dashboard/market_sentiment.py`, #343).
-Einlesen, Abruf, Speicherung und Anzeige folgen mit #344–#347; bis dahin zeigt die App diese
-Kennzahlen nicht.
+**Stand:** Umgesetzt sind das Fachmodell (`src/portfolio_dashboard/market_sentiment.py`, #343)
+und das Einlesen (`src/portfolio_dashboard/market_sentiment_parsers.py`, #344). Abruf,
+Speicherung und Anzeige folgen mit #345–#347; bis dahin zeigt die App diese Kennzahlen nicht.
 
 **Keine Empfehlung:** Die Werte sind reine Information. Sie sind weder Anlageberatung noch ein
 Kauf- oder Verkaufssignal; es gibt keinen Gesamtwert aus den vier Kennzahlen.
@@ -51,3 +51,49 @@ als veraltet.
 Keine Ersatzregel ändert ein Beobachtungsdatum. Eine Stufenbezeichnung wie „Extreme Fear“
 erscheint nur, wenn der manuelle Eintrag sie mitliefert; aus dem Zahlenwert wird keine
 abgeleitet.
+
+## Einlesen
+
+Die Parser arbeiten nur auf übergebenen Dateiinhalten: kein Netz, kein Dateizugriff, Zahlen
+exakt als `Decimal`. Beobachtungsdaten und `recorded_at` nach dem Berliner Tag des Abrufs werden
+abgelehnt. Was abgelehnt wird, erscheint als „n. v.“ mit Grund, nie als 0.
+
+### FRED-CSV
+
+- Kopfzeile `DATE` oder `observation_date` und genau die erwartete Reihe (`VIXCLS` bzw.
+  `BAMLH0A0HYM2`); sonst gilt die Datei als nicht lesbar.
+- Zeilen mit `.` (fehlender Wert), ungültiger Zahl oder ungültigem Datum werden übersprungen.
+- Es zählt die gültige Beobachtung mit dem jüngsten Datum.
+
+### Datei mit manuellen Werten
+
+Eine JSON-Liste, die der Betreiber selbst pflegt. Beispiel mit erfundenen Werten:
+
+```json
+[
+  {
+    "indicator_id": "fear_and_greed",
+    "value": 22,
+    "as_of": "2026-12-23",
+    "recorded_at": "2026-12-23T18:00:00+01:00",
+    "source_url": "https://example.invalid/quelle",
+    "label": "Extreme Fear"
+  }
+]
+```
+
+| Feld | Pflicht | Regel |
+|---|---|---|
+| `indicator_id` | ja | eine der vier IDs aus der Tabelle oben |
+| `value` | ja | endliche Zahl, auch als Text (`"18.45"`); Fear & Greed 0–100 |
+| `as_of` | ja | Beobachtungsdatum `JJJJ-MM-TT`, nicht in der Zukunft |
+| `recorded_at` | ja | Erfassungszeit nach ISO 8601 mit Zeitzone, kein künftiger Tag |
+| `source_url` | ja | `https://` mit Hostnamen, ohne Zugangsdaten und Leerzeichen |
+| `label` | nein | Text, wird unverändert übernommen |
+
+- Andere oder doppelte Felder machen den Eintrag ungültig.
+- Jeder Eintrag wird einzeln geprüft; ein fehlerhafter Eintrag verwirft die übrigen nicht. Die
+  Position und der Grund jedes abgelehnten Eintrags werden zurückgemeldet.
+- Bei mehreren gültigen Einträgen einer Kennzahl gewinnt das jüngste `as_of`, dann das jüngste
+  `recorded_at`.
+- Ist die Datei keine JSON-Liste, steht bei allen vier Kennzahlen der Grund dafür.
