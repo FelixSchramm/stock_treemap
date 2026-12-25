@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 361
-current_pr: null
+current_pr: 381
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#361** (nightly step `depot-performance`, snapshot result, demo data): PR #381 from `issue-361-nightly-performance` awaits review (4377 passed, 1 skipped; ruff clean).
 
 ## Next step
 
-- Implement **#361** (nightly step `depot-performance`, snapshot result, demo data) as `WORKER`. Read the spec's `## Learnings` first; the last three bullets describe the series from #360.
+- Review PR #381 against #361 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
