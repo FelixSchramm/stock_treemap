@@ -300,14 +300,12 @@ def refresh_performance_prices(
 
 def _trade_price(txn: Transaction, linked: bool) -> Decimal | None:
     """Price per unit of one booking, by the statement or its amount."""
-    price = txn.price_eur
-    if price is None and txn.amount_eur is not None:
-        price = txn.amount_eur / txn.quantity
-    if txn.kind in INFLOWS:
-        return price or None  # a free allotment says nothing about the price
-    if price is None and not linked:
-        return _ZERO  # e.g. a knock-out: the journal books no proceeds
-    return price
+    price = txn.price_eur or (txn.amount_eur or _ZERO) / txn.quantity
+    if price:
+        return price
+    # A free allotment or a linked transfer says nothing about the price; any
+    # other outflow without proceeds is a total loss, e.g. a knock-out.
+    return None if linked or txn.kind in INFLOWS else _ZERO
 
 
 def _interpolated(

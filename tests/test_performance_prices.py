@@ -257,6 +257,31 @@ def test_estimates_follow_sales_knock_outs_and_transfers(db):
     assert result.estimated_count == 4 and result.largest_estimated_share_percent == 100
 
 
+@pytest.mark.parametrize(("amount", "price"), [(0, ""), ("", 0), (0, 0)])
+def test_a_linked_transfer_booked_at_zero_is_no_loss(db, amount, price):
+    """Its units move on to the other ISIN, so zero is not their price."""
+    sheet = read(
+        [[isin, "Synthetik", "Derivat", *[""] * 9] for isin in (DERIV, LOOSE)],
+        [
+            book("T1", d(2), isin=DERIV, amount=70),
+            book("T2", d(4), "Ausbuchung", isin=DERIV, amount=amount, price=price),
+            book("T3", d(4), "Einbuchung", isin=LOOSE, amount=amount, price=price, ref="T2"),
+        ],
+        [[LOOSE, "", 8]],
+    )
+    result = load_performance_prices(db, sheet, TODAY)
+    assert result.instruments[DERIV].closes == {d(2): 7, d(3): 7, d(4): 7}
+    assert set(result.instruments[LOOSE].closes.values()) == {8}
+
+
+def test_a_zero_trade_price_falls_back_to_the_amount(db):
+    """A buy that cost money was not free."""
+    sheet = read([[DERIV, "Synthetik", "Derivat", *[""] * 9]],
+                 [book("T1", d(2), isin=DERIV, amount=70, price=0)])
+    closes = load_performance_prices(db, sheet, TODAY).instruments[DERIV].closes
+    assert set(closes.values()) == {7}
+
+
 def test_without_any_own_price_there_is_no_series_and_no_share(db):
     """An allotment without a price stays "n. v."."""
     sheet = read([[DERIV, "Synthetik", "Derivat", *[""] * 9]],
