@@ -277,8 +277,7 @@ def test_expired_or_foreign_session_and_other_facts_cannot_reuse_a_proposal(sess
     changed = inputs | {"values": inputs["values"] | {next(iter(inputs["values"])): "7"}}
     for used, confirmed in ((other_id, others), (facts_id, changed)):
         answer = session.post("/api/dcf/preview", {"session": {"facts_id": used, "inputs": confirmed}, "draft": draft})
-        if used == facts_id:
-            assert (answer.status_code, answer.json()["detail"]) == (409, CONFLICT_TEXT)
+        assert (answer.status_code, answer.json()["detail"]) == (409, CONFLICT_TEXT)
     calls = (
         (f"{ADHOC}/{facts_id}/valuation", inputs),
         (f"{ADHOC}/{assessment_id}/scenarios", inputs),

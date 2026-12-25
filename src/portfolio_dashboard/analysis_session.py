@@ -276,8 +276,8 @@ def session_detail(result: Mapping, inputs: SessionInputs, now: datetime) -> Val
     :param result: Stored result of a ``facts`` request.
     :param inputs: Confirmations of the session.
     :param now: Valuation and confirmation time.
-    :return: Detail without scenarios. Its data version follows from the confirmations, so a
-        draft opened on others no longer fits.
+    :return: Detail without scenarios. Its data version follows from the listing and the
+        confirmations, so a draft opened on others no longer fits.
     :raises SessionUnavailable: If the listing gets no valuation whatever is confirmed.
     :raises SessionInputError: If a confirmation is missing or unusable; nothing is calculated.
     """
@@ -290,7 +290,9 @@ def session_detail(result: Mapping, inputs: SessionInputs, now: datetime) -> Val
     errors |= {key: UNCONFIRMED_TEXT for key in CHECKS if not getattr(inputs, key)}
     open_keys = [item.key for item in _open_items(_document(normalized, "form", now))]
     typed = {key: inputs.values.get(key, "").strip() for key in open_keys}
-    digest = hashlib.sha256(json.dumps(typed, sort_keys=True).encode()).hexdigest()[:16]
+    # With the ticker: two listings retrieved in the same second share the report set id.
+    ticker = result["bundle"]["ticker"]
+    digest = hashlib.sha256(json.dumps([ticker, typed], sort_keys=True).encode()).hexdigest()[:16]
     document = _document(normalized, f"session-{digest}", now)
     for item in _open_items(document):
         form = vd.ManualForm(typed[item.key], SESSION_REASON, SESSION_CONFIRMED, True)
