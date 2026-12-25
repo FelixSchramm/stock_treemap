@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 345
-current_pr: null
+current_pr: 372
 integration_branch: agents/market-sentiment
 issues: [343, 344, 345, 346, 347]
 ---
@@ -18,16 +18,17 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#345** (PR #372, branch `issue-345-sentiment-backend`): fetch, retention, snapshot schema 3 and demo data; waiting for review.
 
 ## Next step
 
-- Implement **#345** as `WORKER` (fetch, SQLite storage, snapshot export, demo data); the parser interface is described in the body of PR #371.
+- Review PR #372 as `REVIEWER`. The PR body lists the tests per acceptance criterion and two choices to check.
 
 ## Open questions / decisions taken
 
-- The full test suite takes about 18 minutes on the Pi; run it in the background with a long timeout.
+- The full test suite takes about 18 minutes on the Pi in one process, or about 8 minutes as separate pytest processes per file group, three at a time (own `--basetemp` each, `-p no:cacheprovider`). Run it in the background with a long timeout.
 - ADR 0016 is "Vorgeschlagen" until the owner accepts it.
+- Owner: before `DEPOT_FRED_SERIES` is set on the Pi, check the terms of use of each FRED series. The feeds stay off until then; the download was only tested with synthetic responses.
 - Owner: the STOXX page linked for VDAX-NEW is titled "VDAX EUR". Keep the label "VDAX-NEW"? Assumption until answered: yes, as in the issues.
 - CI does not run for PRs against `agents/market-sentiment` (`ci.yml` lists other branches); the local lint and test run is the only gate.
 
