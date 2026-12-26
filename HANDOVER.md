@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 412
-current_pr: 432
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -13,6 +13,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
+- #412: PR #432 merged into `agents/term-help` (`449c469`), issue closed. Full suite: 4764 passed, 1 skipped; ruff passed.
 - #403: PR #430 merged into `agents/term-help` (`5c22ef4`), issue closed. Full suite: 4721 passed, 1 skipped; ruff passed.
 - #401: PR #429 merged into `agents/term-help` (`51d1843`), issue closed. Full suite: 4718 passed, 1 skipped; ruff passed.
 - #400: PR #428 merged into `agents/term-help` (`ccf00ad`), issue closed. Full suite: 4707 passed, 1 skipped; ruff passed.
@@ -24,11 +25,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- #412 (last issue of the chain): PR #432 from `issue-412-ecb-ciss` is open for review. Full suite: 4764 passed, 1 skipped; ruff passed.
+- Nothing. All issues of the chain are merged into `agents/term-help`.
 
 ## Next step
 
-- Review PR #432 as `REVIEWER`; its description maps AC1-AC8 to tests and holds the reviewer brief.
+- Owner: review `agents/term-help` and decide on the merge into `main` and the rollout (points below).
 
 ## Open questions / decisions taken
 

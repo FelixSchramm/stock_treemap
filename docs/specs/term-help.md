@@ -75,3 +75,5 @@ starts with formulas. The Streamlit app had such a field (ⓘ, `docs/HANDBOOK.md
 - Every theme card has its term in `THEME_TERMS` (`web/views/analysis.py`); a new theme needs an entry there and a passage "Themenkarten" in the handbook. The text must agree with `_compute()` in `exploration/charts.py` and the detailed section.
 - A term text may link further sections as `[…](#anchor)`; the field renders Markdown. The length limit counts the visible words only.
 - Tests in `tests/test_handbook.py` fail on an unused term, a `title:` attribute in the browser code, a new `<details>` or a glossary figure without its place in the handbook (`GLOSSARY_COVER`).
+- Market sentiment: the stale limit (`stale_after_days`) and the shown `decimals` are fields of `IndicatorDefinition` in `CATALOG`; closed scales are in `_SCALES` (`market_sentiment_parsers.py`) and hold for feed and manual values. This replaces "only Fear & Greed has a range check" in `market-sentiment.md`.
+- Every run of the `markets` step asks the ECB without any setting. A test that runs it must replace `requests.get`, for example with `FakeFeeds` from `tests/test_market_sentiment_fetch.py`.
