@@ -1,7 +1,7 @@
 """Held listings and portfolio correlations of the Watchlist (ADR 0017).
 
-Both are optional rows of the core file. ``held_symbols`` needs the journal only
-and follows every run that reads the Watchlist. The correlations follow the step
+Both are optional rows of the core file. ``held_identifiers`` needs the journal
+only and follows every run that reads the Watchlist. The correlations follow the step
 ``depot-risk``: Watchlist histories of the same run, the exchange rate histories
 the analysis has stored and the portfolio returns of the stored risk. Nothing
 here requests a price.
@@ -42,17 +42,19 @@ NO_SERIES_REASON = "Keine Kursreihe."
 _LOG = logging.getLogger(__name__)
 
 
-def held_symbols(journal: JournalReadResult) -> tuple[str, ...]:
-    """Yahoo symbols in ``Instrumente`` of every ISIN the journal holds.
+def held_identifiers(journal: JournalReadResult) -> tuple[str, ...]:
+    """Every ISIN the journal holds and its Yahoo symbol in ``Instrumente``.
 
-    The Watchlist has no ISIN, so its Yahoo symbol is the only link. An ISIN with
-    a faulty journal counts as held, because a sale cannot be ruled out.
+    A Watchlist row is held if its ISIN or its symbol is among them. Both kinds
+    share one tuple, so a result stored with symbols only stays readable. An ISIN
+    with a faulty journal counts as held, because a sale cannot be ruled out.
     """
     held = {isin for isin, holding in journal.ledger.holdings.items() if holding.quantity}
     held |= journal.ledger.invalid | journal.tables.incomplete
-    return tuple(sorted({
+    symbols = {
         record.yahoo_symbol.upper() for record in journal.tables.instruments
-        if record.isin in held and record.yahoo_symbol}))
+        if record.isin in held and record.yahoo_symbol}
+    return tuple(sorted(held | symbols))
 
 
 def _eur_closes(

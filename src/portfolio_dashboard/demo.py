@@ -244,12 +244,12 @@ def demo_personal_performances(
 # Invented Watchlist rows in the sheet layout (A-D plus the optional columns):
 # German and US mappings, a Sheet-only value and a row without any value.
 _DEMO_WATCHLIST_ROWS = (
-    ("Demo-Aktie DE", "45,20", "1,10", "0,50", "DEMO-DE", "Aktie", "DEMOA.DE", "GER", "EUR", "Demo"),
-    ("Demo-ETF DE", "80,00", "-0,40", "-0,32", "DEMO-ETF", "ETF", "DEMOB.F", "FRA", "EUR", "Demo"),
-    ("Demo-Aktie US", "90,00", "2,15", "1,90", "DEMO-US", "Aktie", "DEMOC", "NMS", "USD", "Demo"),
-    ("Demo-Aktie NYSE", "30,50", "-1,75", "-0,54", "DEMO-NY", "Aktie", "DEMOD", "NYQ", "USD", "Demo"),
-    ("Demo-Krypto", "1500,00", "-2,30", "-35,00", None, None, None, None, None, None),
-    ("Demo-ohne Kurs", None, None, None, None, None, None, None, None, None),
+    ("Demo-Aktie DE", "45,20", "1,10", "0,50", "DEMO-DE", "Aktie", "DEMOA.DE", "GER", "EUR", "Demo", "XXDEMO000060"),
+    ("Demo-ETF DE", "80,00", "-0,40", "-0,32", "DEMO-ETF", "ETF", "DEMOB.F", "FRA", "EUR", "Demo", "XXDEMO000078"),
+    ("Demo-Aktie US", "90,00", "2,15", "1,90", "DEMO-US", "Aktie", "DEMOC", "NMS", "USD", "Demo", "XXDEMO000086"),
+    ("Demo-Aktie NYSE", "30,50", "-1,75", "-0,54", "DEMO-NY", "Aktie", "DEMOD", "NYQ", "USD", "Demo", "XXDEMO000094"),
+    ("Demo-Krypto", "1500,00", "-2,30", "-35,00", None, None, None, None, None, None, None),
+    ("Demo-ohne Kurs", None, None, None, None, None, None, None, None, None, None),
 )
 # Fixed invented course percentages per mapped row: Heute, Woche, Monat, Jahr.
 _DEMO_WATCHLIST_COURSE = {

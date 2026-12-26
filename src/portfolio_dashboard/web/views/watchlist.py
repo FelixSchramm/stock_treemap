@@ -97,26 +97,26 @@ def _correlation_cells(
 
 
 def _candidate_note(
-    entries: tuple[WatchlistEntry, ...], held_symbols: Collection[str] | None,
+    entries: tuple[WatchlistEntry, ...], held: Collection[str] | None,
 ) -> str:
     """Name the rule of the candidate filter and how many entries lack data for it.
 
-    :param held_symbols: None if the depot comparison is not stored; then every
+    :param held: None if the depot comparison is not stored; then every
         entry lacks it.
     """
-    missing = (len(entries) if held_symbols is None
+    missing = (len(entries) if held is None
                else sum(lacks_candidate_data(entry) for entry in entries))
-    unknown = " (Depotabgleich noch nicht berechnet)" if held_symbols is None else ""
+    unknown = " (Depotabgleich noch nicht berechnet)" if held is None else ""
     return (
         f"Filter „{CANDIDATE_FILTER_LABEL}“: mindestens {CANDIDATE_MIN_BELOW_HIGH} % unter dem "
-        "52-Wochen-Hoch, Kursmomentum 12–1 unter 0 % und nicht im Depot (Abgleich über das "
+        "52-Wochen-Hoch, Kursmomentum 12–1 unter 0 % und nicht im Depot (Abgleich über ISIN oder "
         "Yahoo-Symbol). Eine Auswahlregel, keine Empfehlung. Daten dafür fehlen bei "
         f"{missing} von {len(entries)} Einträgen{unknown}."
     )
 
 
 def _row(
-    row: WatchlistRow, entry: WatchlistEntry, held_symbols: Collection[str] | None,
+    row: WatchlistRow, entry: WatchlistEntry, held: Collection[str] | None,
     correlations: Mapping[str, tuple[Figure, ...]] | None,
 ) -> dict[str, object]:
     """Build one row with its cells, heatmap tile data and detail lines.
@@ -170,7 +170,7 @@ def _row(
         "kind": row.instrument_type,
         "category": row.category,
         "period": cells[SORT_BY_PERFORMANCE],
-        "candidate": is_candidate(entry, held_symbols),
+        "candidate": is_candidate(entry, held),
         "scale": {
             "low": _cell(format_percent(-model.scale_percent), -model.scale_percent, signed=True),
             "high": _cell(format_percent(model.scale_percent), model.scale_percent, signed=True),
@@ -219,14 +219,14 @@ def _kpis(
 
 
 def watchlist_view(
-    bundle: WatchlistBundle, period: str, held_symbols: Collection[str] | None = None,
+    bundle: WatchlistBundle, period: str, held: Collection[str] | None = None,
     correlations: Mapping[str, tuple[Figure, ...]] | None = None,
 ) -> dict[str, object]:
     """Build everything the Watchlist view shows for one Zeitraum.
 
     :param bundle: Loaded Watchlist state with newer live values applied.
     :param period: Key of ``PERIODS``.
-    :param held_symbols: Stored Yahoo symbols of the held securities, if any.
+    :param held: Stored ISINs and Yahoo symbols of the held securities, if any.
     :param correlations: Stored correlations per Yahoo symbol, if any.
     :return: JSON-ready view model.
     :raises KeyError: If ``period`` is not a key of ``PERIODS``.
@@ -268,11 +268,11 @@ def watchlist_view(
         },
         "candidate_filter": {
             "label": CANDIDATE_FILTER_LABEL,
-            "note": _candidate_note(entries, held_symbols),
+            "note": _candidate_note(entries, held),
         },
         "correlation_note": CORRELATION_NOTE,
         "rows": [
-            _row(row, by_row[row.source_row], held_symbols, correlations) for row in rows
+            _row(row, by_row[row.source_row], held, correlations) for row in rows
         ],
         "table_caption": (
             "n. v. = nicht verfügbar; fehlende Werte erscheinen nie als 0,00 %. "

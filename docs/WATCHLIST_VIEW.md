@@ -150,8 +150,9 @@ Nur die Web-App hat (#366, [ADR 0017](adr/0017-rendite-und-risiko.md)):
   Kursmomentum 12–1 unter 0 %, beide Werte vorhanden und nicht im Depot. Der Server markiert die
   Zeilen (`candidate`), der Browser filtert nur, zusammen mit Suche, Typ und Kategorie. Eine
   Zeile über der Liste nennt die Regel und wie vielen Einträgen die Daten dafür fehlen. Der
-  Filter ist eine Auswahlregel, keine Empfehlung. „Im Depot“ wird am Yahoo-Symbol aus
-  `Instrumente` erkannt.
+  Filter ist eine Auswahlregel, keine Empfehlung. „Im Depot“ wird an der ISIN der Zeile
+  (optionale Spalte `ISIN`) oder am Yahoo-Symbol aus `Instrumente` erkannt; ein Treffer genügt.
+  Die ISIN wird weder angezeigt noch an den Browser gesendet.
 - die Spalten **Korrelation Depot 49 W** und **25 W** hinter dem Abstand zum 52-Wochen-Hoch,
   aus wöchentlichen EUR-Renditen gegen das Depot mit heutigen Gewichten. „n. v.“ nennt den
   Grund, etwa zu wenige Wochen oder eine Währung ohne gespeicherte Wechselkurs-Historie.

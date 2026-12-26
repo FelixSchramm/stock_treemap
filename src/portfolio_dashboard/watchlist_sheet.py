@@ -37,6 +37,7 @@ from portfolio_dashboard.sheet_parser import (
 from portfolio_dashboard.sheet_parser import (
     _text as _cell_text,
 )
+from portfolio_dashboard.sheet_tables import _isin
 
 SHEET_VALUE_LABEL = "Sheet-Wert, Kursstand unbekannt"
 BASIC_HEADERS = (
@@ -46,8 +47,12 @@ BASIC_HEADERS = (
     "Nettoveränd. (EUR)",
 )
 _BASIC_FIELDS = ("name", "sheet_price_eur", "sheet_change_percent", "sheet_net_change_eur")
-OPTIONAL_HEADERS = ("Ticker", "Typ", "Yahoo-Symbol", "Handelsplatz", "Währung", "Kategorie")
-_OPTIONAL_FIELDS = ("ticker", "instrument_type", "symbol", "exchange", "currency", "category")
+OPTIONAL_HEADERS = (
+    "Ticker", "Typ", "Yahoo-Symbol", "Handelsplatz", "Währung", "Kategorie", "ISIN",
+)
+_OPTIONAL_FIELDS = (
+    "ticker", "instrument_type", "symbol", "exchange", "currency", "category", "isin",
+)
 _LAST_COLUMN = 20  # T; cells further right are ignored.
 
 # Yahoo exchangeName -> (exchange timezone, required Yahoo symbol suffix or None for
@@ -120,7 +125,8 @@ class WatchlistItem:
     ``sheet_price`` is an EUR Sheet value with unknown price time (see
     SHEET_VALUE_LABEL); a blank cell is MISSING without a warning. The sheet
     change is in percentage points; only a percent-formatted number is
-    converted from its fraction.
+    converted from its fraction. ``isin`` only serves the comparison with the
+    depot; an empty or invalid cell is None.
     """
 
     name: str
@@ -134,6 +140,7 @@ class WatchlistItem:
     instrument_type: InstrumentType | None = None
     category: str | None = None
     warnings: tuple[DataWarning, ...] = ()
+    isin: str | None = None
 
     def __post_init__(self) -> None:
         _text(self.name, "name")
@@ -152,7 +159,9 @@ class WatchlistItem:
             raise ValueError("a mapping exists exactly for MAPPED rows")
         if self.mapping is not None and not isinstance(self.mapping, WatchlistMapping):
             raise TypeError("mapping must be WatchlistMapping or None")
-        for value, name in ((self.ticker, "ticker"), (self.category, "category")):
+        for value, name in (
+            (self.ticker, "ticker"), (self.category, "category"), (self.isin, "isin"),
+        ):
             if value is not None:
                 _text(value, name)
         _warnings(self.warnings)
@@ -377,6 +386,8 @@ def parse_watchlist_rows(
             field: row[index] if index < len(row) else None
             for field, index in mapping.items()
         }
+        # An invalid ISIN counts as an empty cell: no warning and no echo of it.
+        cells["isin"] = _isin(cells.get("isin"))
         if all(_missing(cell) for cell in cells.values()):
             excluded.append(WatchlistExcludedRow(source_row, "empty"))
             continue
@@ -487,6 +498,7 @@ def parse_watchlist_rows(
                 instrument_type,
                 texts["category"],
                 tuple(row_warnings),
+                cells["isin"],
             )
         )
         warnings.extend(row_warnings)
