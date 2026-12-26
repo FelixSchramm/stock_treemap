@@ -1091,6 +1091,7 @@ def test_rendite_draws_all_parts_in_order_from_the_demo_answer():
           diamonds: classed(view, "marker").length,
           tables: classed(view, "figures").map((table) => table.attributes["aria-label"]),
           notes: tags(classed(view, "facts").at(-1), "li").length,
+          handbook: classed(view, "hints").flatMap((line) => tags(line, "a").map((a) => a.attributes.href)),
         }));
         """
     )
@@ -1113,6 +1114,7 @@ def test_rendite_draws_all_parts_in_order_from_the_demo_answer():
     assert "Depot +510,00 EUR" in gain
     assert "Depot" in index and "Nettokäufe" not in index
     assert result["diamonds"] == 6
+    assert result["handbook"] == ["#/handbuch/gesamtergebnis"]
     assert result["tables"] == [
         "Vergleich mit ETFs", "Rechenvarianten", "Jahr für Jahr", "Jahresrenditen der ETFs",
         "Fünf beste Werte", "Fünf schwächste Werte",
@@ -1223,6 +1225,7 @@ def test_risiko_draws_the_seven_parts_in_order_from_the_demo_answer():
           bars: classed(view, "share-bar").map((bar) => tags(bar, "rect")[0].attributes.width),
           cases: classed(view, "bar-list").flatMap((list) => classed(list, "kpi")).map(text),
           marked: classed(view, "badge").map(text),
+          handbook: classed(view, "hints").flatMap((line) => tags(line, "a").map((a) => a.attributes.href)),
         }));
         """
     )
@@ -1249,6 +1252,7 @@ def test_risiko_draws_the_seven_parts_in_order_from_the_demo_answer():
     for part in ("Basiswerte fallen um 20 %", "-525,22 EUR", "-24,09 %", "Betroffen: Demo-Aktie A"):
         assert part in result["cases"][0]
     assert result["marked"] == ["über 24 Monate"] * 4
+    assert result["handbook"] == ["#/handbuch/depotrisiko"]
 
 
 def test_risiko_marks_negative_bars_and_replaces_empty_parts_with_their_sentence():

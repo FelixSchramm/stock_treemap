@@ -5,6 +5,7 @@
 import { shareBar } from "../kit/hbar.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
+import { handbookLinks } from "./positions.js";
 import { figureTable, kpiTile, note, storedView } from "./view.js";
 
 /**
@@ -56,6 +57,7 @@ function riskContent(data) {
   return [
     el("div", { class: "kpis performance" }, data.kpis.map(kpiTile)),
     ...data.notes.map(note),
+    handbookLinks(data.hints),
     el("h2", null, "Klumpen"),
     ...data.concentration.flatMap((list) => [el("h3", null, list.title), figureList(list)]),
     el("h2", null, "Hebelprodukte"),

@@ -21,7 +21,7 @@ from portfolio_dashboard.treemap import (
     format_percent,
     import_warning_note,
 )
-from portfolio_dashboard.web.views.depot import _cell, _kpi
+from portfolio_dashboard.web.views.depot import _cell, _hints, _kpi
 from portfolio_dashboard.web.views.depot_performance import (
     _day,
     _money,
@@ -271,6 +271,7 @@ def risk_view(result: DepotRisk) -> dict[str, object]:
     """
     return {
         "available": True,
+        "hints": _hints("depotrisiko"),
         "kpis": _kpis(result),
         "notes": _notes(result),
         "concentration": _concentration(result),

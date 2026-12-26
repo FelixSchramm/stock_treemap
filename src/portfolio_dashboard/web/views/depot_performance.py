@@ -21,7 +21,7 @@ from portfolio_dashboard.performance import (
     TradeDay,
 )
 from portfolio_dashboard.treemap import NOT_AVAILABLE, format_eur, format_percent
-from portfolio_dashboard.web.views.depot import _cell, _kpi
+from portfolio_dashboard.web.views.depot import _cell, _hints, _kpi
 
 NOT_CALCULATED_MESSAGE = "Rendite noch nicht berechnet, nächster Tageslauf."
 TOTAL_LABEL = "Gesamtergebnis seit dem ersten Kauf"
@@ -458,6 +458,7 @@ def performance_view(result: DepotPerformance) -> dict[str, object]:
     empty = f"{NOT_AVAILABLE}: {performance.net_purchases_eur.reason or 'Grund nicht verfügbar'}"
     return {
         "available": True,
+        "hints": _hints("gesamtergebnis"),
         "data_date": _day(performance.as_of),
         "kpis": _kpis(result),
         "comparison": _comparison_table(result),

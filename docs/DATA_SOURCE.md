@@ -16,7 +16,7 @@ Entscheidung und Datenmodell: [ADR 0012](adr/0012-sheet-datenmodell.md). Code:
 | --- | --- | --- |
 | `Instrumente` | `isin`, `name`, `typ`, `aktienform`, `anteilsklasse`, `basiswert_isin`, `kategorie`, `google_symbol`, `yahoo_symbol`, `yahoo_handelsplatz`, `waehrung`, `geprueft` | Eine Zeile je Wertpapier. Die ISIN ist die `instrument_id`. Ein Listing gilt nur mit Datum in `geprueft` als geprüft. |
 | `Transaktionen` | `txn_id`, `datum`, `isin`, `art`, `stueck`, `kurs_eur`, `gebuehr_eur`, `steuern_eur`, `betrag_eur`, `bezug_txn_id`, `broker_ref`, `notiz` | Journal; Bestand und Einstand der verbleibenden Stücke nach FIFO. `kurs_eur` ist optional und dient nur der Kursschätzung für [Rendite](PI_BACKEND.md#kursreihen-für-die-rendite); ein ungültiger Wert wird gewarnt und durch `betrag_eur` ÷ `stueck` ersetzt. |
-| `Kurse_manuell` | `isin`, `datum`, `kurs_eur` | Gekennzeichneter EUR-Ersatzkurs; Formeln (z. B. GOOGLEFINANCE) erlaubt. |
+| `Kurse_manuell` | `isin`, `datum`, `kurs_eur` | Gekennzeichneter EUR-Ersatzkurs; Formeln (z. B. GOOGLEFINANCE) erlaubt. Ohne geprüftes Listing schätzt die [Rendite](DEPOT_PERFORMANCE.md#kursquellen) auch damit. |
 
 ## Regeln
 
@@ -31,7 +31,7 @@ Entscheidung und Datenmodell: [ADR 0012](adr/0012-sheet-datenmodell.md). Code:
 
 ### Optionales Blatt `Derivate`
 
-Hebeldaten für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf), nie ein Kurs des Produkts. Der Tageslauf liest das Blatt mit einem eigenen Abruf (`A1:H2000`); ohne das Blatt lädt das Depot unverändert.
+Hebeldaten für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf) (Web-App `#/depot/risiko`, [Rechenregeln und Beispiel](DEPOT_PERFORMANCE.md#risiko)), nie ein Kurs des Produkts. Der Tageslauf liest das Blatt mit einem eigenen Abruf (`A1:H2000`); ohne das Blatt lädt das Depot unverändert.
 
 | Spalte | Inhalt |
 | --- | --- |

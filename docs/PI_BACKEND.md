@@ -120,6 +120,10 @@ stattdessen geschätzt.
 
 ## Rendite im Tageslauf
 
+Die Web-App zeigt das Ergebnis unter `#/depot/rendite`, das [Risiko](#risiko-im-tageslauf) unter
+`#/depot/risiko`; ohne gespeicherte Zeile steht dort „noch nicht berechnet, nächster Tageslauf“.
+Rechenregeln und Beispiele: [Rendite und Risiko](DEPOT_PERFORMANCE.md).
+
 `depot-performance` folgt auf `depot-watchlist` (`backend/depot_performance.py`).
 Der Schritt rechnet aus dem Journal desselben Sheet-Abrufs, den Werten des eben
 gespeicherten Depot-Bundles und den Kursreihen das Ergebnis und speichert es als
