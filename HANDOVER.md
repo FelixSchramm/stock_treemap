@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 290
-current_pr: null
+current_pr: 418
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -26,14 +26,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- #290: PR #418 is open against `agents/cleanup` (branch `issue-290-live-reference-date`). It raises `SNAPSHOT_SCHEMA` to 4. 4613 passed, 1 skipped, ruff clean.
 
 ## Next step
 
-- Implement #290 (live quotes: carry the reference date of the change of the day) as `WORKER`.
+- Review PR #418 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
+- #290: for a missing reference date the Depot shows "n. v.", the Watchlist its usual "—" for absent values. AC3 says "n. v."; the worker left the Watchlist convention unchanged.
 - #123: the new `spreadsheets.get` request is checked only against the public API schema, not against the live API; the owner should check one live Watchlist read after deployment (it fails as "n. v.", not with wrong values).
 - Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap), #409 (the web label does not say that the first growth value is a total), #416 (after a rate decision passes, the following one can be missing until the next run) and #414 (live run and Technik signal card do not follow the time zone rule of #167; the card part needs an owner decision).
 
