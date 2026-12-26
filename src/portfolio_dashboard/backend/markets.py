@@ -272,7 +272,7 @@ def _demo_quote(item: MarketSymbol, index: int, day: date) -> MarketQuote:
 
 
 def _demo_sentiment(day: date) -> tuple[SentimentReading, ...]:
-    """Return invented readings for all indicators, two from the feed and two manual."""
+    """Return invented readings for all indicators, four from a feed and two manual."""
     def manual(indicator_id: str, value: str, label: str | None = None) -> SentimentReading:
         """Build a manual reading with a reserved example address as its source."""
         return SentimentReading(
@@ -287,7 +287,8 @@ def _demo_sentiment(day: date) -> tuple[SentimentReading, ...]:
         )
 
     return (manual("fear_and_greed", "61", "Greed"), feed("vix", "17.35"),
-            manual("vdax_new", "16.80"), feed("high_yield_spread", "3.05"))
+            manual("vdax_new", "16.80"), feed("high_yield_spread", "3.05"),
+            feed("ciss_euro", "0.042"), feed("ciss_us", "0.068"))
 
 
 def demo_markets() -> MarketBundle:

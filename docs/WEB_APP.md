@@ -98,7 +98,7 @@ Reihenfolge:
 
 ## Marktstimmung
 
-Am Ende von **Märkte** stehen vier marktweite Kennzahlen. Sie sind reine Information, keine
+Am Ende von **Märkte** stehen sechs marktweite Kennzahlen. Sie sind reine Information, keine
 Anlageberatung und kein Handelssignal.
 
 | Kennzahl | Einheit | Herkunft und Nutzungsrecht |
@@ -107,14 +107,16 @@ Anlageberatung und kein Handelssignal.
 | VIX | Punkte | manuell oder FRED-Reihe `VIXCLS` (Cboe), Abruf erst nach Freigabe |
 | VDAX-NEW | Punkte | nur manuell, STOXX wird nicht abgerufen |
 | High-Yield-Spread (USA) | % | manuell oder FRED-Reihe `BAMLH0A0HYM2` (ICE Data Indices), Abruf erst nach Freigabe |
+| Stressindex Euroraum und USA (EZB) | 0–1 | New CISS der EZB, frei nutzbar mit Quellenangabe, Abruf ohne Einstellung |
 
 - **Manuelle Werte:** private JSON-Datei auf dem Pi mit `indicator_id`, `value`, `as_of`,
   `recorded_at`, `source_url` (`https`) und optional `label`.
 - **Ersatzregel:** aktueller Abruf, sonst aktueller manueller Wert, sonst der jüngste gültige
   ältere Wert mit Datum und Herkunft, sonst „n. v.“ mit Grund, nie 0.
-- **Alter:** bis vier Berliner Kalendertage „Aktuell“ bzw. „Manuell“, ab fünf „Veraltet“.
+- **Alter:** bis vier Berliner Kalendertage „Aktuell“ bzw. „Manuell“, ab fünf „Veraltet“; beim
+  Stressindex bis 14 Tage, weil die EZB ihre Werte meist wöchentlich veröffentlicht.
 - **Geprüfter Weg:** Pi-Lauf, Snapshot (mit und ohne Kennzahlen), `GET /api/markets` und Anzeige, offline
-  mit synthetischen Daten; die echten Anbieter sind ungeprüft.
+  mit synthetischen Daten; von den echten Anbietern ist nur der EZB-Abruf einmal von Hand geprüft.
 
 Die Web-App liest nur den Snapshot. Regeln, Datei-Schema, Betrieb, Rollback und Prüfbefehle:
 [Marktstimmung](MARKET_SENTIMENT.md).

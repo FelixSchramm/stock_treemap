@@ -14,7 +14,7 @@ import pytest
 import requests
 from test_backend_daily import settings as settings
 from test_backend_export import _read_gz_sqlite
-from test_market_sentiment_fetch import BOTH, FakeFred
+from test_market_sentiment_fetch import BOTH, ECB_CSV, FakeFeeds
 from test_market_sentiment_fetch import entry as manual_entry
 from test_start_view import demo_bundle, quotes_for
 from test_watchlist_refresh import FakeYahoo, close_of
@@ -55,6 +55,12 @@ EVENTS = (
 )
 # Everything but the release before the look-back, the one after the window and the second decision.
 KEPT_EVENTS = (*EVENTS[1:4], EVENTS[5])
+
+
+@pytest.fixture(autouse=True)
+def fake_feeds(monkeypatch):
+    """Answer the sentiment requests of a run without a connection; the ECB is asked without any setting."""
+    monkeypatch.setattr(requests, "get", FakeFeeds())
 
 
 @pytest.fixture
@@ -200,6 +206,8 @@ def test_views_of_a_stored_run_show_recent_releases_and_the_next_decisions(
     )
     monkeypatch.setattr(market_overview, "load_quotes", lambda symbols, now, **kwargs: quotes_for(symbols))
     monkeypatch.setattr(economic_calendar, "load_yahoo_events", lambda start, end: yahoo)
+    # This run lies before the dates of the synthetic ECB answer, which would all count as future.
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
     assert daily.run_daily(settings, step="markets", clock=lambda: now).status == "ok"
     with closing(store.open_store(settings.db_path)) as db:
         bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
@@ -247,6 +255,7 @@ def test_demo_markets_is_complete_and_round_trips_without_providers(monkeypatch)
     assert bundle.events and not bundle.yahoo_events_available
     assert bundle == markets.demo_markets()
     assert [reading.indicator_id for reading in bundle.sentiment] == list(CATALOG)
+    assert all(reading.value is not None for reading in bundle.sentiment)
     assert {evaluate_status(reading, bundle.fetched_at) for reading in bundle.sentiment} == {
         ReadingStatus.FRESH, ReadingStatus.MANUAL_FALLBACK,
     }
@@ -301,11 +310,11 @@ def test_daily_stores_and_exports_all_sentiment_indicators(settings, plain_marke
     """AC1. The configured sources reach the exported snapshot with exact values and dates."""
     path = tmp_path / "sentiment.json"
     path.write_text(json.dumps([manual_entry("fear_and_greed", "22"), manual_entry("vdax_new", "19.80")]))
-    http = FakeFred()
+    http = FakeFeeds()
     monkeypatch.setattr(requests, "get", http)
     configured = replace(settings, fred_series=BOTH, manual_sentiment_path=path)
     assert daily.run_daily(configured, step="markets", clock=lambda: NOW).status == "ok"
-    assert http.calls == ["VIXCLS", "BAMLH0A0HYM2"]
+    assert http.calls == ["VIXCLS", "BAMLH0A0HYM2", "ECB"]
 
     manifest = export.export_from_path(settings.db_path, tmp_path / "snapshot")
     assert manifest["snapshot_schema"] == export.SNAPSHOT_SCHEMA
@@ -317,11 +326,13 @@ def test_daily_stores_and_exports_all_sentiment_indicators(settings, plain_marke
         ("vix", "18.450", "2026-12-22", RetrievalKind.OFFICIAL_CSV),
         ("vdax_new", "19.80", "2026-12-23", RetrievalKind.MANUAL),
         ("high_yield_spread", "3.05", "2026-12-22", RetrievalKind.OFFICIAL_CSV),
+        ("ciss_euro", "0.0147", "2026-12-18", RetrievalKind.OFFICIAL_CSV),
+        ("ciss_us", "0.0205", "2026-12-18", RetrievalKind.OFFICIAL_CSV),
     ]
     assert all(reading.fetched_at == NOW for reading in exported)
     # A feed reading is attributed by the catalog, a manual one also by its own source.
     assert [reading.source_url for reading in exported] == [
-        "https://example.invalid/index", None, "https://example.invalid/index", None,
+        "https://example.invalid/index", None, "https://example.invalid/index", None, None, None,
     ]
     assert all(CATALOG[reading.indicator_id].citation for reading in exported)
 
@@ -330,9 +341,9 @@ def test_failed_feed_is_partial_but_keeps_the_market_view(settings, plain_market
     """AC2. An outage marks the run incomplete and leaves quotes and the last value usable."""
     with closing(store.open_store(settings.db_path)) as db:
         refresh = partial(markets.refresh_markets, db, fred_series=BOTH)
-        assert refresh(NOW, http_get=FakeFred())
+        assert refresh(NOW, http_get=FakeFeeds())
         later = NOW + timedelta(days=1)
-        assert not refresh(later, http_get=FakeFred({"VIXCLS": requests.Timeout("synthetic")}))
+        assert not refresh(later, http_get=FakeFeeds({"VIXCLS": requests.Timeout("synthetic")}))
         bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
     assert bundle.fetched_at == later and bundle.groups["Weltindizes"].entries[0].status == "ok"
     vix = bundle.sentiment[1]
@@ -341,14 +352,27 @@ def test_failed_feed_is_partial_but_keeps_the_market_view(settings, plain_market
     )
 
 
-def test_disabled_sentiment_makes_no_request_and_stays_complete(settings, plain_markets, monkeypatch):
-    """AC5. Without configuration nothing is requested and every indicator has a reason."""
-    monkeypatch.setattr(requests, "get", Mock(side_effect=AssertionError("Unexpected request")))
+def test_disabled_sentiment_asks_only_the_ecb_and_stays_complete(settings, plain_markets, monkeypatch):
+    """AC5. Without configuration only the ECB is asked and every other indicator has a reason."""
+    http = FakeFeeds()
+    monkeypatch.setattr(requests, "get", http)
     assert daily.run_daily(settings, step="markets", clock=lambda: NOW).status == "ok"
+    assert http.calls == ["ECB"]
     with closing(store.open_store(settings.db_path)) as db:
         bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
     assert [reading.indicator_id for reading in bundle.sentiment] == list(CATALOG)
-    assert {(r.value, r.reason) for r in bundle.sentiment} == {(None, "feed_unapproved_no_manual")}
+    assert {(r.value, r.reason) for r in bundle.sentiment[:4]} == {(None, "feed_unapproved_no_manual")}
+    assert [str(r.value) for r in bundle.sentiment[4:]] == ["0.0147", "0.0205"]
+
+
+def test_failed_ecb_request_is_partial_but_keeps_the_market_view(settings, plain_markets, monkeypatch):
+    """#412 AC3: the outage marks the run incomplete; the quotes are stored all the same."""
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": requests.Timeout("synthetic")}))
+    run = daily.run_daily(settings, step="markets", clock=lambda: NOW)
+    assert run.status == "partial" and run.error == markets.PARTIAL_MESSAGE
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+    assert [r.reason for r in bundle.sentiment[4:]] == ["ecb_unavailable"] * 2
 
 
 def test_bundle_of_the_previous_schema_has_no_sentiment():
@@ -391,6 +415,6 @@ def sentiment_snapshot(plain_markets, tmp_path) -> Path:
             manual.write_text(json.dumps([
                 manual_entry("fear_and_greed", "22", as_of, label="Extreme Fear"),
             ]))
-            assert refresh(now, http_get=FakeFred(feeds)) is complete
+            assert refresh(now, http_get=FakeFeeds(feeds)) is complete
     export.export_from_path(database, tmp_path / "snapshot")
     return tmp_path / "snapshot"

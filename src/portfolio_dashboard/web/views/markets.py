@@ -38,6 +38,7 @@ from portfolio_dashboard.market_sentiment import (
 )
 from portfolio_dashboard.treemap import (
     NOT_AVAILABLE,
+    _german,
     color_scale,
     format_percent,
     format_price,
@@ -78,6 +79,8 @@ _SENTIMENT_TERMS = {
     "vix": "begriff-vix",
     "vdax_new": "begriff-vdax-new",
     "high_yield_spread": "begriff-high-yield-spread",
+    "ciss_euro": "begriff-stressindex",
+    "ciss_us": "begriff-stressindex",
 }
 # A manual file may hold any finite number; far larger ones break the formatter and JSON.
 _SENTIMENT_LIMIT = Decimal("1e15")
@@ -275,12 +278,13 @@ def _indicator(reading: SentimentReading, now: datetime) -> dict[str, object]:
         badges.append(_SENTIMENT_BADGES[ReadingStatus.MANUAL_FALLBACK])
     # A feed reading stores no address; a manual entry names its own.
     source_url = reading.source_url or definition.source_url
+    display = NOT_AVAILABLE if value is None else _german(value, definition.decimals)
     return {
         "id": definition.id,
         "label": definition.name,
         "term": _SENTIMENT_TERMS[definition.id],
         "unit": definition.unit,
-        **_cell(format_price(value, None), value, reason=reason),
+        **_cell(display, value, reason=reason),
         # A manual label may hold half an emoji (a lone surrogate), which UTF-8 cannot carry.
         "rating": reading.label and reading.label.encode("utf-8", "replace").decode(),
         "status": status.value,
@@ -294,10 +298,11 @@ def _indicator(reading: SentimentReading, now: datetime) -> dict[str, object]:
         ),
         "source_name": urlsplit(source_url).hostname,
         "source_url": source_url,
-        # A value typed in by hand was not retrieved through FRED, so it must not say so.
+        # A value typed in by hand was not retrieved through FRED, so it must not say so. The card
+        # writes "Quelle:" itself, which the ECB's prescribed wording starts with as well.
         "attribution": (
             definition.citation.partition(", abgerufen über ")[0] if manual else definition.citation
-        ),
+        ).removeprefix("Quelle: "),
     }
 
 

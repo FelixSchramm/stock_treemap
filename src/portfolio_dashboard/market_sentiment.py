@@ -16,10 +16,14 @@ from enum import StrEnum, auto
 from zoneinfo import ZoneInfo
 
 BERLIN = ZoneInfo("Europe/Berlin")
-# A value whose observation date is more Berlin calendar days old is stale.
+# A value whose observation date is more Berlin calendar days old is stale, unless its indicator sets
+# its own limit.
 STALE_AFTER_DAYS = 4
 # Reason code -> German text. A new way to miss a value needs an entry here.
 REASON_TEXTS = {
+    "ecb_no_valid_value": "Die EZB-Datei enthält keinen gültigen Wert.",
+    "ecb_unavailable": "Der EZB-Abruf ist fehlgeschlagen.",
+    "ecb_unreadable": "Die EZB-Datei ist nicht lesbar oder enthält nicht die erwarteten Spalten.",
     "fred_no_valid_value": "Die FRED-Datei enthält keinen gültigen Wert.",
     "feed_unapproved_no_manual": "Kein freigegebener Abruf und kein manueller Wert.",
     "fred_unavailable": "Der FRED-Abruf ist fehlgeschlagen.",
@@ -61,6 +65,8 @@ class IndicatorDefinition:
     source_url: str
     citation: str
     cadence: str = "täglich"
+    stale_after_days: int = STALE_AFTER_DAYS
+    decimals: int = 2  # shown decimal places
 
 
 CATALOG = {definition.id: definition for definition in (
@@ -85,6 +91,20 @@ CATALOG = {definition.id: definition for definition in (
         "https://fred.stlouisfed.org/series/BAMLH0A0HYM2",
         "ICE Data Indices, ICE BofA US High Yield Index Option-Adjusted Spread "
         "[BAMLH0A0HYM2], abgerufen über FRED, Federal Reserve Bank of St. Louis",
+    ),
+    # The ECB publishes the daily values of the New CISS about once a week, and typical values are
+    # near 0.01, so it needs a longer limit and one decimal more.
+    IndicatorDefinition(
+        "ciss_euro", "Stressindex Euroraum (EZB)", "0–1",
+        "https://data.ecb.europa.eu/data/datasets/CISS/CISS.D.U2.Z0Z.4F.EC.SS_CIN.IDX",
+        "Quelle: EZB-Statistik (ECB statistics), New CISS [CISS.D.U2.Z0Z.4F.EC.SS_CIN.IDX]",
+        "Tageswerte, meist wöchentlich veröffentlicht", stale_after_days=14, decimals=3,
+    ),
+    IndicatorDefinition(
+        "ciss_us", "Stressindex USA (EZB)", "0–1",
+        "https://data.ecb.europa.eu/data/datasets/CISS/CISS.D.US.Z0Z.4F.EC.SS_CIN.IDX",
+        "Quelle: EZB-Statistik (ECB statistics), New CISS [CISS.D.US.Z0Z.4F.EC.SS_CIN.IDX]",
+        "Tageswerte, meist wöchentlich veröffentlicht", stale_after_days=14, decimals=3,
     ),
 )}
 
@@ -149,7 +169,7 @@ def evaluate_status(reading: SentimentReading, now: datetime) -> ReadingStatus:
     age = age_days(reading, now)
     if age is None:
         return ReadingStatus.UNAVAILABLE
-    if age > STALE_AFTER_DAYS:
+    if age > CATALOG[reading.indicator_id].stale_after_days:
         return ReadingStatus.STALE
     if reading.retrieval is RetrievalKind.MANUAL:
         return ReadingStatus.MANUAL_FALLBACK

@@ -226,7 +226,8 @@ Berliner Datum beim Laufbeginn.
   filtern beim Aufruf nach der aktuellen Zeit. Die Verfügbarkeit der
   Yahoo-Termine steht separat im Marktstand.
 - Die [Marktstimmung](MARKET_SENTIMENT.md) enthält je Kennzahl einen Wert mit
-  Datum und Herkunft oder einen Grund. Der letzte gültige Wert je Kennzahl und
+  Datum und Herkunft oder einen Grund. Den Stressindex fragt jeder Lauf ohne
+  Einstellung mit einem Aufruf bei `data-api.ecb.europa.eu` ab. Der letzte gültige Wert je Kennzahl und
   Quelle liegt in `datasets` unter `key="sentiment:<ID>"`, jeder Abrufversuch
   in `fetches`. Fällt eine eingeschaltete Quelle aus, bleibt der übrige
   Marktstand nutzbar. Trägt die gewählte Kennzahl deshalb einen Grund, endet

@@ -1,10 +1,11 @@
-"""Pure parsers for the two inputs of the market sentiment indicators.
+"""Pure parsers for the three inputs of the market sentiment indicators.
 
-No network or file access: the caller passes the bytes of a FRED CSV download or
-of the operator's manual JSON file. A rejected input becomes a reading without a
-value and with a reason, never zero. Observation dates and ``recorded_at`` after
-the Berlin day of ``fetched_at`` are rejected, because ``market_sentiment``
-would count a future date as fresh. Formats: ``docs/MARKET_SENTIMENT.md``.
+No network or file access: the caller passes the bytes of a FRED CSV download, of
+the ECB CSV answer or of the operator's manual JSON file. A rejected input becomes
+a reading without a value and with a reason, never zero. Observation dates and
+``recorded_at`` after the Berlin day of ``fetched_at`` are rejected, because
+``market_sentiment`` would count a future date as fresh. Formats:
+``docs/MARKET_SENTIMENT.md``.
 """
 
 import csv
@@ -21,8 +22,16 @@ from portfolio_dashboard.market_sentiment import (
     SentimentReading,
 )
 
-# Indicators with an optional FRED adapter and their series; all others are manual only.
+# Indicators with an optional FRED adapter and their series.
 FRED_SERIES = {"vix": "VIXCLS", "high_yield_spread": "BAMLH0A0HYM2"}
+# Indicators that the ECB answers without approval, by their series key; all others are manual only.
+ECB_SERIES = {
+    "ciss_euro": "CISS.D.U2.Z0Z.4F.EC.SS_CIN.IDX",
+    "ciss_us": "CISS.D.US.Z0Z.4F.EC.SS_CIN.IDX",
+}
+_ECB_COLUMNS = {"KEY", "TIME_PERIOD", "OBS_VALUE"}
+# Indicators with a closed scale; a number outside it is no value.
+_SCALES = {"fear_and_greed": (0, 100)} | dict.fromkeys(ECB_SERIES, (0, 1))
 _MANUAL_FIELDS = {"indicator_id", "value", "as_of", "source_url", "label", "recorded_at"}
 
 
@@ -51,6 +60,19 @@ def _decimal(raw: object) -> Decimal | None:
     except InvalidOperation:
         return None
     return value if value.is_finite() else None
+
+
+def _in_scale(indicator_id: str, value: Decimal) -> bool:
+    """Say whether a number lies on the scale of its indicator, if that scale is closed.
+
+    :param indicator_id: catalog ID
+    :param value: finite number
+    :return: whether the number may be a value of the indicator
+    """
+    if indicator_id not in _SCALES:
+        return True
+    low, high = _SCALES[indicator_id]
+    return low <= value <= high
 
 
 def _day(raw: object, today: date) -> date | None:
@@ -153,6 +175,50 @@ def parse_fred_csv(indicator_id: str, raw_bytes: bytes, fetched_at: datetime) ->
     return SentimentReading(indicator_id, RetrievalKind.OFFICIAL_CSV, value, as_of, fetched_at)
 
 
+def parse_ecb_csv(raw_bytes: bytes, fetched_at: datetime) -> dict[str, SentimentReading]:
+    """Take the most recent valid observation of each CISS series from the ECB's CSV answer.
+
+    Columns are found by name. Empty, non-numeric, infinite and future rows, values
+    outside 0 to 1 and rows of other series are skipped.
+
+    :param raw_bytes: content of the answer
+    :param fetched_at: timezone-aware retrieval time
+    :return: one reading per ID in ``ECB_SERIES``, with its value or a reason
+    :raises ValueError: if ``fetched_at`` is naive
+    """
+    today = _berlin_day(fetched_at)
+
+    def gap(indicator_id: str, reason: str) -> SentimentReading:
+        """Build the reading of a series without a usable value."""
+        return SentimentReading(indicator_id, RetrievalKind.OFFICIAL_CSV,
+                                fetched_at=fetched_at, reason=reason)
+
+    try:
+        reader = csv.DictReader(io.StringIO(raw_bytes.decode("utf-8-sig"), newline=""), strict=True)
+        columns, rows = set(reader.fieldnames or ()), list(reader)
+    except (UnicodeDecodeError, csv.Error):
+        columns, rows = set(), []
+    if not _ECB_COLUMNS <= columns:
+        return {key: gap(key, "ecb_unreadable") for key in ECB_SERIES}
+    readings = {}
+    for indicator_id, series in ECB_SERIES.items():
+        observations = []
+        for row in rows:
+            if row["KEY"] != series:
+                continue
+            day, value = _day(row["TIME_PERIOD"], today), _decimal(row["OBS_VALUE"])
+            if day is not None and value is not None and _in_scale(indicator_id, value):
+                observations.append((day, value))
+        if not observations:
+            readings[indicator_id] = gap(indicator_id, "ecb_no_valid_value")
+            continue
+        as_of, value = max(observations, key=lambda observation: observation[0])
+        readings[indicator_id] = SentimentReading(
+            indicator_id, RetrievalKind.OFFICIAL_CSV, value, as_of, fetched_at,
+        )
+    return readings
+
+
 def _fields(pairs: list[tuple[str, object]]) -> dict:
     """Keep a JSON object; a repeated key adds a ``None`` key so the row is rejected.
 
@@ -182,7 +248,7 @@ def _manual_reading(entry: dict, indicator_id: str, fetched_at: datetime,
     if not entry.keys() <= _MANUAL_FIELDS or not isinstance(label, str | None):
         return gap("manual_invalid_entry")
     value = _decimal(entry.get("value"))
-    if value is None or (indicator_id == "fear_and_greed" and not 0 <= value <= 100):
+    if value is None or not _in_scale(indicator_id, value):
         return gap("manual_invalid_value")
     as_of = _day(entry.get("as_of"), today)
     recorded_at = _moment(entry.get("recorded_at"), today)
@@ -245,6 +311,6 @@ def parse_manual_sentiment(
         if current is None or _preference(reading) > _preference(current):
             readings[indicator_id] = reading
     for key in CATALOG:
-        if key not in FRED_SERIES:
+        if key not in FRED_SERIES and key not in ECB_SERIES:
             readings.setdefault(key, _unapproved(key, fetched_at))
     return readings, tuple(rejected)
