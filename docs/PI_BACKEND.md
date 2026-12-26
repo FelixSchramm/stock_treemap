@@ -488,6 +488,28 @@ Snapshot-Bereinigung unter `data/` möglich bleiben.
   Hauptdatenbank. `daily` wartet bis zu 600 Sekunden. Bei Ablauf beendet sich der
   Prozess mit Exitcode 1, bevor er die Datenbank öffnet.
 
+### Laufstatus im Spiegel
+
+Ein Lauf, der vor der Veröffentlichung scheitert, erreicht die Kerndatei nicht.
+Deshalb schreiben `daily`, `live` und die Aufträge von `poll` nach jedem Lauf
+eine kleine Datei in `DEPOT_SNAPSHOT_DIR`, auch wenn die Veröffentlichung
+fehlschlug: `run-daily.json`, `run-live.json` und `run-request.json`, jeweils
+mit dem letzten Lauf dieser Art. Die Datei wird atomar ersetzt und enthält
+`kind`, `status`, `started_at`, `finished_at` und in `reason` denselben festen
+deutschen Text wie das Laufprotokoll (oder `null`), ohne Ausnahmetexte, Pfade
+oder Schlüssel. Nach R2 gelangt sie nicht.
+
+- Ein erfolgreicher Teillauf (`daily <Schritt>`) veröffentlicht nichts und
+  schreibt keine Datei, damit er den Hinweis auf einen Fehlschlag nicht löscht.
+- Ohne `DEPOT_SNAPSHOT_DIR` entsteht keine Datei. Ein Befehl, der vor dem
+  Laufbeginn endet (Konfiguration, Sperre), und ein vom System abgebrochener
+  Prozess schreiben ebenfalls nichts. Einen unterbrochenen Auftragslauf trägt
+  der nächste `poll` nach.
+- Scheitert das Schreiben, bleibt das Ergebnis des Laufs unverändert; im
+  Protokoll steht „Laufstatus konnte nicht geschrieben werden.“
+
+Die [Web-App](WEB_APP.md#fehlgeschlagene-läufe) liest diese Dateien.
+
 ## Betrieb auf dem Raspberry Pi
 
 ### R2-Bucket und Zugangsdaten

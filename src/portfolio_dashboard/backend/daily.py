@@ -44,6 +44,7 @@ from .depot_performance import PARTIAL_MESSAGE as PERFORMANCE_PARTIAL_MESSAGE
 from .depot_performance import refresh_depot_performance
 from .depot_risk import PARTIAL_MESSAGE as RISK_PARTIAL_MESSAGE
 from .depot_risk import refresh_depot_risk
+from .export import write_run_status
 from .live_data import save_daily_closes
 from .lock import backend_lock
 from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
@@ -317,11 +318,15 @@ def run_steps(
                 else "Snapshot-Veröffentlichung fehlgeschlagen."
             )
             publish(db, db_path, day)
+            # A successful step run publishes nothing and so must not clear the notice of a failed run.
+            write_run_status(result)
         return result
     except Exception as exc:
         if isinstance(exc, (_DailyError, SheetsCredentialError)):
             failure = str(exc)
         result = replace(run, finished_at=clock(), status="failed", error=failure)
+        # Before the database write, which may be what failed.
+        write_run_status(result)
         with db:
             store.upsert_run(db, result)
         alerts.notify_run_failed(db, result.kind, result.finished_at)

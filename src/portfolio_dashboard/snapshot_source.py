@@ -28,7 +28,11 @@ from botocore.exceptions import BotoCoreError, ClientError
 from portfolio_dashboard.backend import store
 from portfolio_dashboard.backend.alerts import is_trading_day
 from portfolio_dashboard.backend.codec import decode
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR, SNAPSHOT_SCHEMA
+from portfolio_dashboard.backend.export import (
+    DEMO_SNAPSHOT_DIR,
+    RUN_STATUS_FILE,
+    SNAPSHOT_SCHEMA,
+)
 from portfolio_dashboard.backend.markets import (
     GroupBreadth,
     MarketBundle,
@@ -375,6 +379,26 @@ def _read_runs(conn: sqlite3.Connection) -> tuple[RunStatus, ...]:
             )
         )
     return tuple(result)
+
+
+def _parse_run_status(raw: bytes | None, kind: str) -> RunStatus | None:
+    """Decode the status file the backend wrote for ``kind``; a missing or broken one is ``None``."""
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        status, reason = data["status"], data["reason"]
+        started_at = _parse_generated_at(data["started_at"])
+        finished_at = _parse_generated_at(data["finished_at"])
+        if data["kind"] != kind:
+            return None
+    except (ValueError, OverflowError, RecursionError, KeyError, TypeError):
+        return None
+    if status not in ("ok", "partial", "failed") or started_at is None or finished_at is None:
+        return None
+    if reason is not None and not isinstance(reason, str):
+        return None
+    return RunStatus(kind, status, started_at, finished_at, reason if reason and reason.strip() else None)
 
 
 def _select_failed_run(runs: tuple[RunStatus, ...]) -> RunStatus | None:
@@ -1018,6 +1042,13 @@ class SnapshotSource:
         except SnapshotError:
             return None
 
+    def read_run_status(self) -> tuple[RunStatus, ...]:
+        """Read the run status files of the local mirror, uncached; the backend never puts them in R2."""
+        if self.name != "dir":
+            return ()
+        files = ((kind, self._read_daily(RUN_STATUS_FILE.format(kind))) for kind in _RUN_LABELS)
+        return tuple(run for kind, raw in files if (run := _parse_run_status(raw, kind)) is not None)
+
     def read_object(self, entry: Mapping[str, object], *, live: bool = False) -> bytes:
         """Fetch and verify a content-hashed object, caching its bytes by object name."""
         object_name = str(entry["object"])
@@ -1288,6 +1319,12 @@ class SnapshotCoordinator:
                 message=message,
                 version=(None, None),
             )
+        # Read at every call: a run that published nothing leaves both manifests unchanged (#289).
+        newest = max((run.finished_at or run.started_at for run in state.runs), default=None)
+        newer = tuple(
+            run for run in self._source.read_run_status() if newest is None or run.finished_at > newest
+        )
+        state = replace(state, runs=state.runs + newer)
         if pin:
             self._pinned = state
         banner = build_banner(
