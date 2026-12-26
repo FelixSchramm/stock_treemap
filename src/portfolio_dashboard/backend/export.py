@@ -3,6 +3,7 @@
 import gzip
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import tempfile
@@ -21,6 +22,9 @@ SNAPSHOT_SCHEMA = 4
 SNAPSHOT_DAYS = 400
 LAST_RUNS_LIMIT = 50
 _WAIT_SECONDS = 600
+# One file per run kind in the local mirror, so a successful live run does not hide a failed daily run.
+RUN_STATUS_FILE = "run-{}.json"
+_LOG = logging.getLogger(__name__)
 _BERLIN = ZoneInfo("Europe/Berlin")
 DEMO_SNAPSHOT_DIR = Path(__file__).resolve().parent.parent / "demo_snapshot"
 
@@ -89,6 +93,27 @@ def _write_atomic(path: Path, data: bytes) -> None:
         with suppress(OSError):
             os.unlink(tmp_name)
         raise
+
+
+def write_run_status(run: store.Run) -> None:
+    """Store how ``run`` ended in the local mirror, also when nothing could be published (#289).
+
+    Without ``DEPOT_SNAPSHOT_DIR`` there is no mirror and nothing is written. A failed write is
+    only logged, because it must not change the result of the run.
+
+    :param run: Finished run; ``error`` is one of the backend's fixed German texts.
+    """
+    mirror = os.environ.get("DEPOT_SNAPSHOT_DIR", "").strip()
+    if not mirror:
+        return
+    try:
+        data = json.dumps({
+            "kind": run.kind, "status": run.status, "started_at": run.started_at.isoformat(),
+            "finished_at": run.finished_at.isoformat(), "reason": run.error,
+        }).encode()
+        _write_atomic(Path(mirror).expanduser().resolve() / RUN_STATUS_FILE.format(run.kind), data)
+    except (OSError, RuntimeError, ValueError):
+        _LOG.warning("Laufstatus konnte nicht geschrieben werden.")
 
 
 def _write_object(

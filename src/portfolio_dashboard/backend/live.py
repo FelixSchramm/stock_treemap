@@ -30,7 +30,13 @@ from portfolio_dashboard.watchlist_sheet import EXCHANGES, WatchlistRowStatus
 from . import alerts, store
 from .analysis_store import company_key
 from .codec import encode
-from .export import LAST_RUNS_LIMIT, SNAPSHOT_SCHEMA, _write_atomic, _write_object
+from .export import (
+    LAST_RUNS_LIMIT,
+    SNAPSHOT_SCHEMA,
+    _write_atomic,
+    _write_object,
+    write_run_status,
+)
 from .live_data import DailyCloses, ListingKey, checked_quote, yahoo_quotes
 from .lock import backend_lock
 from .markets import GroupBreadth, MarketBundle, TradingSession, VenueSessions
@@ -429,6 +435,7 @@ def _run(
     except Exception:
         status, error = "failed", "Live-Lauf oder Veröffentlichung fehlgeschlagen."
     result = replace(run, finished_at=clock(), status=status, error=error)
+    write_run_status(result)
     with db:
         store.upsert_run(db, result)
     if result.status == "failed":

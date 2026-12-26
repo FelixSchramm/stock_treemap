@@ -30,6 +30,19 @@ PORTFOLIO_SNAPSHOT_DIR='<Snapshot-Verzeichnis>' uv run --locked python -m portfo
 | `DEPOT_WEB_HOST` | Auf dem Pi ja | Adresse, auf der die App lauscht, Vorgabe `127.0.0.1`. Auf dem Pi seine Tailnet-Adresse. |
 | `DEPOT_WEB_PORT` | Nein | Port, Vorgabe 8505. |
 
+## Fehlgeschlagene Läufe
+
+Die Statuszeile (`GET /api/status`) nennt einen fehlgeschlagenen Lauf mit
+seinem Grund, auch wenn er nichts veröffentlicht hat. Datenstand und Werte
+bleiben die des letzten guten Snapshots. Dazu liest die App die
+[Laufstatus-Dateien](PI_BACKEND.md#laufstatus-im-spiegel) des Spiegels und
+berücksichtigt jede, die jünger ist als alle Läufe im Snapshot. Fehlende,
+unlesbare oder ältere Dateien ändern nichts.
+
+Es gilt dieselbe Regel wie für die Läufe im Snapshot: Ein fehlgeschlagener
+Tageslauf bleibt sichtbar, bis ein Tageslauf gelingt. Ein fehlgeschlagener
+Live- oder Auftragslauf verschwindet mit dem nächsten erfolgreichen Lauf.
+
 ## Depot › Rendite
 
 **Depot** hat die Unterbereiche **Bestand** (`#/depot`), **Rendite** (`#/depot/rendite`) und

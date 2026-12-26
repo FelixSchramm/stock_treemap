@@ -29,7 +29,7 @@ from portfolio_dashboard.scenarios import (
 
 from . import alerts, store
 from .daily import new_run, run_steps
-from .export import _write_atomic
+from .export import _write_atomic, write_run_status
 from .lock import backend_lock
 from .r2 import Publisher, load_publisher
 from .settings import load_settings
@@ -570,6 +570,7 @@ def _scan(
                 with db:
                     store.upsert_run(db, run)
                     db.execute("UPDATE request_queue SET finished_at = ? WHERE run_id = ?", (finished, run.id))
+                write_run_status(run)
                 receipt = dict(receipt, finished_at=finished)
             _finish(files, request_id, entries, receipt, run)
             continue

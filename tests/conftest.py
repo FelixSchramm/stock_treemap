@@ -127,10 +127,11 @@ def real_copy(path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _clear_telegram_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ensure tests only send Telegram alerts when they explicitly configure credentials."""
+def _clear_operator_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ensure tests send Telegram alerts and write run status files only where they configure it."""
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    monkeypatch.delenv("DEPOT_SNAPSHOT_DIR", raising=False)
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
