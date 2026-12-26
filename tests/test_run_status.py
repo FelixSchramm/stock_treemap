@@ -180,6 +180,8 @@ def _status_file(**changes):
     _status_file(status="running"),
     _status_file(started_at=None),
     _status_file(finished_at="2026-12-15T23:15:00"),
+    _status_file(started_at="0001-01-01T00:00:00+14:00"),
+    _status_file(finished_at="9999-12-31T23:59:59-14:00"),
     _status_file(reason=1),
     _status_file(started_at=DAILY.isoformat(), finished_at=DAILY.isoformat()),
     _status_file(
@@ -187,7 +189,8 @@ def _status_file(**changes):
     ),
 ], ids=[
     "missing", "empty", "not-utf8", "list", "null", "incomplete", "nested", "other-kind", "running",
-    "no-start", "naive-end", "number-reason", "same-time", "older",
+    "no-start", "naive-end", "start-before-utc-range", "end-after-utc-range", "number-reason", "same-time",
+    "older",
 ])
 def test_missing_broken_or_older_status_file_changes_nothing(backend, data):
     """AC3: only a complete status newer than every published run counts."""

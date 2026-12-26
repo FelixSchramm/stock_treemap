@@ -392,7 +392,7 @@ def _parse_run_status(raw: bytes | None, kind: str) -> RunStatus | None:
         finished_at = _parse_generated_at(data["finished_at"])
         if data["kind"] != kind:
             return None
-    except (ValueError, RecursionError, KeyError, TypeError):
+    except (ValueError, OverflowError, RecursionError, KeyError, TypeError):
         return None
     if status not in ("ok", "partial", "failed") or started_at is None or finished_at is None:
         return None
