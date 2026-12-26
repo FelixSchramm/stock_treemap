@@ -367,7 +367,7 @@ def daily_sma200(
     if not window or has_unexpected_newer_bar(history, sessions, window[-1]):
         return Sma200Result(reason="calendar_incomplete")
     last_session = window[-1]
-    close_time = datetime.combine(last_session, sessions.close_time, tzinfo=local.tzinfo)
+    close_time = datetime.combine(last_session, sessions.close_on(last_session), tzinfo=local.tzinfo)
     # A cached bar fetched before its own close can still contain an intraday price.
     if history.provenance.retrieved_at < close_time:
         return Sma200Result(reason="stale_history")
@@ -463,7 +463,7 @@ def momentum_12_1(
     # Guard against a history fetched before the expected 1-month reference session closed,
     # including when that unclosed session is missing and would otherwise be bridged back.
     end_close_time = datetime.combine(
-        expected_end, sessions.close_time, tzinfo=local.tzinfo
+        expected_end, sessions.close_on(expected_end), tzinfo=local.tzinfo
     )
     if history.provenance.retrieved_at < end_close_time:
         return MomentumResult(
@@ -565,7 +565,7 @@ def _validated_52w_window(
             None,
         )
     # A cached bar fetched before the session close can still contain an intraday price.
-    close_time = datetime.combine(as_of_date, sessions.close_time, tzinfo=local.tzinfo)
+    close_time = datetime.combine(as_of_date, sessions.close_on(as_of_date), tzinfo=local.tzinfo)
     if history.provenance.retrieved_at < close_time:
         return (
             High52wResult(

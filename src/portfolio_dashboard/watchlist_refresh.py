@@ -131,7 +131,7 @@ def session_running(calendar: SessionCalendar, timezone: str, now: datetime) -> 
     local = now.astimezone(ZoneInfo(timezone))
     return (
         local.date() in calendar.sessions
-        and calendar.open_time <= local.time() < calendar.close_time
+        and calendar.open_time <= local.time() < calendar.close_on(local.date())
     )
 
 

@@ -192,11 +192,14 @@ def _venue_sessions(
                     continue
                 sessions[current] = None
                 if current in calendar.sessions:
+                    closes = calendar.close_on(current)
+                    # A half day that ends at the break (Hong Kong) has no break.
+                    pause = calendar.break_start is not None and calendar.break_end < closes
                     sessions[current] = TradingSession(
                         datetime.combine(current, calendar.open_time, zone),
-                        datetime.combine(current, calendar.close_time, zone),
-                        datetime.combine(current, calendar.break_start, zone) if calendar.break_start else None,
-                        datetime.combine(current, calendar.break_end, zone) if calendar.break_end else None,
+                        datetime.combine(current, closes, zone),
+                        datetime.combine(current, calendar.break_start, zone) if pause else None,
+                        datetime.combine(current, calendar.break_end, zone) if pause else None,
                     )
         results.append(VenueSessions(label, key, timezone, sessions))
     return tuple(results)

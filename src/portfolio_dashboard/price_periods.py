@@ -9,7 +9,7 @@ Every period returns either a percent or "n. v." with a stable reason code.
 
 import calendar
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -37,7 +37,8 @@ class PricePeriod(Enum):
 class SessionCalendar:
     """Expected regular sessions in exchange-local dates plus regular hours.
 
-    Early closes are not modelled; supply the actual close_time if needed.
+    ``early_closes`` maps a shortened trading day to its closing time; every
+    other day closes at ``close_time``. Ask ``close_on`` for a given day.
     ``break_start``..``break_end`` is an optional midday break (Tokyo, Hong
     Kong): no trading, so the market is not open, but the session has not
     finished either and the morning's last price stays today's current price.
@@ -53,6 +54,7 @@ class SessionCalendar:
     last_day: date
     break_start: time | None = None
     break_end: time | None = None
+    early_closes: Mapping[date, time] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
         if not all(type(day) is date for day in self.sessions):
@@ -67,6 +69,12 @@ class SessionCalendar:
             self.open_time < self.break_start < self.break_end < self.close_time
         ):
             raise ValueError("the break must lie within the regular hours")
+        if not all(self.open_time < close < self.close_time for close in self.early_closes.values()):
+            raise ValueError("an early close must lie within the regular hours")
+
+    def close_on(self, day: date) -> time:
+        """Closing time of the session on ``day`` (exchange-local)."""
+        return self.early_closes.get(day, self.close_time)
 
     def in_break(self, clock: time) -> bool:
         """True during the midday break (exchange-local ``clock``)."""
@@ -84,6 +92,7 @@ def session_calendar(
     last_day: date,
     break_start: time | None = None,
     break_end: time | None = None,
+    early_closes: Mapping[date, time] | None = None,
 ) -> SessionCalendar:
     return SessionCalendar(
         frozenset(sessions),
@@ -93,6 +102,7 @@ def session_calendar(
         last_day,
         break_start,
         break_end,
+        dict(early_closes or {}),
     )
 
 
@@ -114,7 +124,7 @@ def session_closed_between(
         day = first + timedelta(days=offset)
         if day not in sessions.sessions:
             continue
-        close = datetime.combine(day, sessions.close_time, tzinfo=zone)
+        close = datetime.combine(day, sessions.close_on(day), tzinfo=zone)
         if since < close.astimezone(UTC) <= until:
             return True
     return False
@@ -126,7 +136,7 @@ def completed_sessions(sessions: SessionCalendar, local: datetime) -> Iterable[d
     return (
         day
         for day in sessions.sessions
-        if day < today or (day == today and clock >= sessions.close_time)
+        if day < today or (day == today and clock >= sessions.close_on(day))
     )
 
 
@@ -225,7 +235,7 @@ def price_period_returns(
         today, clock = local.date(), local.time()
         in_session = (
             today in sessions.sessions
-            and sessions.open_time <= clock < sessions.close_time
+            and sessions.open_time <= clock < sessions.close_on(today)
         )
         # A midday break pauses trading, not the session: the quote stays current.
         running = in_session and not sessions.in_break(clock)
@@ -301,7 +311,7 @@ def _live_quote(history, quote, sessions, local):
     # A quote left from a previous session is not today's running price.
     if (
         observed.date() != local.date()
-        or not sessions.open_time <= observed.time() < sessions.close_time
+        or not sessions.open_time <= observed.time() < sessions.close_on(local.date())
         or observed > local
     ):
         return None, None, "stale_quote"
