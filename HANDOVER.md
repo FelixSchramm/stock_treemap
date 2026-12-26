@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 412
-current_pr: null
+current_pr: 432
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -24,11 +24,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. #403 is merged; #412 is the last issue of the chain.
+- #412 (last issue of the chain): PR #432 from `issue-412-ecb-ciss` is open for review. Full suite: 4764 passed, 1 skipped; ruff passed.
 
 ## Next step
 
-- Implement #412 (Märkte: ECB stress index CISS for the euro area and the USA) as `WORKER` on a new branch off `agents/term-help`. New figures and headings on that page need a term each (`docs/HANDBOOK.md`, "Neuer Begriff").
+- Review PR #432 as `REVIEWER`; its description maps AC1-AC8 to tests and holds the reviewer brief.
 
 ## Open questions / decisions taken
 
@@ -40,6 +40,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Follow-up #431 (no relay label): three texts say "Kalenderjahr" for the dividend yield, the code uses the last twelve months.
 - Follow-up #427 (no relay label): a sound live position shows the status "Kurszuordnung: App" instead of "OK".
 - Not verified: the term field on iOS Safari (needs the Popover API, iOS 17); the owner should try it once on the phone.
+- For the owner at rollout (#412): the daily run then asks `data-api.ecb.europa.eu` once, without any setting.
 - For the owner at rollout: `PORTFOLIO_WATCHLIST_RANGE` must include the column `ISIN`, and the Pi must have published snapshot schema 4 before the app with schema 5 is deployed (`docs/PI_BACKEND.md`).
 
 ## Known pitfalls
