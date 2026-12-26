@@ -767,3 +767,5 @@ def test_a_column_heading_opens_below_its_cell_with_the_text_of_its_term(demo):
     assert "es wurde mehr verkauft als gekauft" in terms["begriff-nettokaeufe"]["text"]
     assert "wie heute zusammengesetzt" in terms["begriff-schwankung"]["text"]
     assert terms["begriff-schwankung"]["detail"] == "depotrisiko"
+    # The same term heads "Rechenvarianten", where two rows do count taxes or dividends.
+    assert "Dividenden und Steuern nur, wenn es dabeisteht" in terms["begriff-geldgewichtet"]["text"]

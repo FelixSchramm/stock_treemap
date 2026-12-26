@@ -19,7 +19,7 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-geldgewichtet"></a>
-**Geldgewichtete Rendite pro Jahr.** Wie ein Sparzins: Mit wie viel Prozent im Jahr hat sich das eingesetzte Geld verzinst? Zeiten mit viel Geld im Depot zählen stärker als Zeiten mit wenig. Ein großer Kauf kurz vor einem Rückgang drückt die Zahl also deutlich. Verkaufte Werte zählen mit, Dividenden und Steuern nicht.
+**Geldgewichtete Rendite pro Jahr.** Wie ein Sparzins: Mit wie viel Prozent im Jahr hat sich das eingesetzte Geld verzinst? Zeiten mit viel Geld im Depot zählen stärker als Zeiten mit wenig. Ein großer Kauf kurz vor einem Rückgang drückt die Zahl also deutlich. Beim Depot zählen verkaufte Werte mit, Dividenden und Steuern nur, wenn es dabeisteht.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-zeitgewichtet"></a>
