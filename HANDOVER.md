@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 390
-current_pr: null
+current_pr: 405
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#390**: PR #405 open. Documentation only; 4542 passed, 1 skipped, ruff clean. The quoted `SEC_USER_AGENT` example is a comment in the env template, so the placeholder test stays unchanged.
 
 ## Next step
 
-- Implement issue **#390** (two rules in ADR 0017, loading of `depot-backend.env`) as `WORKER`, PR against `agents/cleanup`.
+- Review PR #405 for issue **#390** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
