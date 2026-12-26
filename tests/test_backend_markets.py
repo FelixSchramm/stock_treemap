@@ -308,7 +308,7 @@ def test_daily_stores_and_exports_all_sentiment_indicators(settings, plain_marke
     assert http.calls == ["VIXCLS", "BAMLH0A0HYM2"]
 
     manifest = export.export_from_path(settings.db_path, tmp_path / "snapshot")
-    assert manifest["snapshot_schema"] == 3
+    assert manifest["snapshot_schema"] == export.SNAPSHOT_SCHEMA
     with closing(_read_gz_sqlite(tmp_path / "snapshot" / manifest["files"]["core"]["object"])) as core:
         core.row_factory = sqlite3.Row
         exported = store.get_result(core, "markets", "", "bundle", markets.MarketBundle).payload.sentiment

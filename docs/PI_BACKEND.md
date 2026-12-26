@@ -253,7 +253,8 @@ Depot, Watchlist und Marktgruppen einschließlich Indexständen teilen sich den
 Yahoo-Sammelabruf für offene Handelsplätze. Rund um die Uhr gehandelte
 Marktsymbole werden während eines aktiven Laufs mit abgerufen. Indexmitglieder
 und Kurshistorien kommen weiterhin aus dem Tageslauf. Der Referenzschlusskurs
-für „Heute“ stammt aus den gespeicherten Tagesdaten oder aus `prices`.
+für „Heute“ stammt aus den gespeicherten Tagesdaten oder aus `prices`. Sein
+Datum steht in Depot und Watchlist als `reference_date` neben der Veränderung.
 Bei noch unvollständigem Referenzschlusskurs erscheint „Heute“ als „n. v.“.
 Die Depotbewertung verwendet die zuletzt gespeicherten FX-Kurse. Fehlerhafte
 oder verspätete Anbieterkurse lassen den letzten gültigen Wert samt Kurszeit
@@ -344,7 +345,7 @@ Quellkonfiguration.
   (`comparison:*`) je Unternehmen. `<key>` ist das geprüfte Yahoo-Symbol mit
   Zeichen außerhalb `[A-Za-z0-9._-]` als `_`. Für registrierte Unternehmen
   ohne Analyseergebnisse ist die Ergebnistabelle leer und `as_of` ist `null`.
-- `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `3`),
+- `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `4`),
   `generated_at`, `code_version` sowie pro logischer Datei Objektname
   (`object`), `sha256`, Dateigröße (`size`) und Stichtag (`as_of`).
   `generated_at` ist der jüngste Abschluss- oder Startzeitpunkt der
@@ -366,13 +367,13 @@ Das gilt auch für neue Grundcodes in `market_sentiment.REASON_TEXTS`, weil ält
 Leser unbekannte Codes ablehnen.
 
 **Reihenfolge bei einem neuen Schema (Leser zuerst):** Leser akzeptieren das aktuelle
-und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 3
-(Marktstimmung) gilt deshalb:
+und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 4
+(Referenzdatum der Live-Veränderung) gilt deshalb:
 
 1. Zuerst die Streamlit-App mit dem neuen Code ausliefern und prüfen, dass sie den
-   bisherigen Snapshot (Schema 2) weiter anzeigt.
+   bisherigen Snapshot (Schema 3) weiter anzeigt.
 2. Danach auf dem Pi `./scripts/backend_update.sh` ausführen. Es veröffentlicht
-   Schema 3 und startet anschließend die Web-App neu; bis dahin zeigt sie kurz
+   Schema 4 und startet anschließend die Web-App neu; bis dahin zeigt sie kurz
    „App und Daten passen nicht zusammen“. Ohne diesen Schritt holt der nächste
    Tageslauf um 23:15 Uhr den Stand aus `origin/main` selbst, Schritt 1 muss also
    vorher erledigt sein.
@@ -380,9 +381,9 @@ und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 3
    meldet es das bisherige Schema als unpassend.
 4. Erst dann bei Bedarf `DEPOT_FRED_SERIES` und `DEPOT_MANUAL_SENTIMENT_PATH` setzen.
 
-Der alte Code kann einen Marktstand mit Marktstimmung nicht lesen. Nach einer
-Rückkehr zum vorherigen Release deshalb sofort `daily` ausführen, damit er den
-Marktstand neu schreibt und veröffentlicht.
+Der alte Code lehnt Schema 4 ab. Nach einer Rückkehr zum vorherigen Release
+deshalb sofort `daily` ausführen, damit er den Stand neu schreibt und
+veröffentlicht.
 
 `export --demo <Pfad>` erzeugt denselben Dateisatz ohne Zugangsdaten oder
 Netzwerk allein aus den synthetischen Demo-Fixtures (Depot, Rendite, Risiko, Watchlist,

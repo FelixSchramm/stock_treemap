@@ -37,6 +37,7 @@ from portfolio_dashboard.snapshot_source import (
     trading_day_elapsed,
     validate_r2_settings,
 )
+from portfolio_dashboard.treemap import build_table_rows
 from portfolio_dashboard.ui import (
     AREA_RADIO_KEY,
     COURSE_PERIOD_KEY,
@@ -44,6 +45,7 @@ from portfolio_dashboard.ui import (
     WATCHLIST_BUNDLE_KEY,
 )
 from portfolio_dashboard.watchlist_quotes import WatchlistEntryStatus, WatchlistOrigin
+from portfolio_dashboard.watchlist_view import NO_VALUE, build_rows
 
 APP_PATH = Path(__file__).parents[1] / "app.py"
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -709,6 +711,38 @@ def test_newer_live_file_updates_today_and_banner_while_older_is_ignored(tmp_pat
     assert app.metric[0].value == "2.000,00 EUR"
 
 
+def test_live_file_of_the_previous_version_shows_no_reference_date(tmp_path):
+    """#290 AC3: a schema 3 live file has no ``reference_date`` and still loads."""
+    snap = _copy_demo_snapshot(tmp_path)
+    base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    newer_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    _write_live_snapshot(snap, newer_at, _build_live_payloads(base_coord, newer_at), schema=SNAPSHOT_SCHEMA - 1)
+
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: newer_at)
+    depot = coordinator.load()
+    performances = depot.performances_for("Kursentwicklung", "Heute")
+    assert performances[0].percent == Decimal("9.50")
+    assert {row.reference_date for row in build_table_rows(depot.valuation, performances)} == {"n. v."}
+    row = build_rows(coordinator.watchlist_bundle().entries, "Heute")[0]
+    # The Watchlist marks every absent value, this date included, with a dash.
+    assert (row.percent, row.reference_date) == (Decimal("7.77"), NO_VALUE)
+
+
+def test_malformed_live_reference_date_keeps_the_daily_state(tmp_path):
+    """#290: an unreadable date discards the area overlay like any other malformed field."""
+    snap = _copy_demo_snapshot(tmp_path)
+    base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    newer_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    payloads = _build_live_payloads(base_coord, newer_at)
+    for item in (*payloads["depot"]["positions"], *payloads["watchlist"]):
+        item["reference_date"] = "not-a-date"
+    _write_live_snapshot(snap, newer_at, payloads)
+
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: newer_at)
+    assert coordinator.load().valuation.total_eur == base_coord.load().valuation.total_eur
+    assert coordinator.watchlist_bundle().entries == base_coord.watchlist_bundle().entries
+
+
 def test_refresh_uses_one_manifest_for_banner_and_depot(tmp_path, monkeypatch):
     """Keep the rendered bundle on the version selected for the banner."""
     snap = _copy_demo_snapshot(tmp_path)
@@ -812,19 +846,19 @@ def test_schema_n_minus_1_renders_and_n_minus_2_blocks_tabs(tmp_path, monkeypatc
 
 
 def test_market_sentiment_is_read_and_missing_in_the_previous_schema(tmp_path):
-    """#345 AC3: schema 2 has no ``sentiment`` field and keeps the rest of the market view."""
+    """#345 AC3: a result without the ``sentiment`` field keeps the rest of the market view."""
     directory = _copy_demo_snapshot(tmp_path)
     current = SnapshotCoordinator(SnapshotSource.from_dir(directory)).markets_bundle()
     assert len(current.sentiment) == 4
 
     def drop_sentiment(conn):
-        """Write the market bundle as a schema 2 backend did."""
+        """Write the market bundle without the ``sentiment`` field."""
         where = "WHERE scope = 'markets' AND name = 'bundle'"
         payload = json.loads(conn.execute(f"SELECT payload FROM results {where}").fetchone()[0])
         del payload["sentiment"]
         conn.execute(f"UPDATE results SET payload = ? {where}", (json.dumps(payload),))
 
-    _rewrite_core(directory, drop_sentiment, schema=2)
+    _rewrite_core(directory, drop_sentiment, schema=SNAPSHOT_SCHEMA - 1)
     previous = SnapshotCoordinator(SnapshotSource.from_dir(directory)).markets_bundle()
     assert previous == replace(current, sentiment=())
 

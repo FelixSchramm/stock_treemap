@@ -46,7 +46,8 @@ from portfolio_dashboard.models import (
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.sheet_parser import NumberLocale
-from portfolio_dashboard.treemap import Performance
+from portfolio_dashboard.snapshot_source import _overlay_depot, _overlay_watchlist
+from portfolio_dashboard.treemap import Performance, build_table_rows
 from portfolio_dashboard.valuations import FxRate, value_portfolio
 from portfolio_dashboard.watchlist_quotes import (
     WatchlistBundle,
@@ -54,6 +55,7 @@ from portfolio_dashboard.watchlist_quotes import (
     sheet_entry,
 )
 from portfolio_dashboard.watchlist_sheet import parse_watchlist_rows
+from portfolio_dashboard.watchlist_view import build_rows
 
 BERLIN = ZoneInfo("Europe/Berlin")
 PREVIOUS = date(2026, 12, 14)
@@ -209,6 +211,70 @@ def _file(client, area):
     assert len(data) == entry["size"]
     assert entry["object"] == f"{area}-{entry['sha256'][:12]}.json.gz"
     return json.loads(gzip.decompress(data))
+
+
+def _shown_depot(path, client, at):
+    """Apply the published Depot file to the stored daily bundle, as the reader does."""
+    with closing(store.open_store(path)) as db:
+        daily = store.get_result(db, "depot", "", "bundle", DashboardBundle).payload
+    bundle = _overlay_depot(daily, _file(client, "depot"), at)
+    performances = bundle.performances_for("Kursentwicklung", "Heute")
+    reasons = bundle.reasons_for("Kursentwicklung", "Heute")
+    return build_table_rows(bundle.valuation, performances, period_reasons=reasons), reasons
+
+
+def _shown_watchlist(path, client, at):
+    """Apply the published Watchlist file to the stored daily bundle."""
+    with closing(store.open_store(path)) as db:
+        daily = store.get_result(db, "watchlist", "", "bundle", WatchlistBundle).payload
+    return build_rows(_overlay_watchlist(daily, _file(client, "watchlist"), at).entries, "Heute")
+
+
+def test_live_today_shows_the_reference_date_of_the_live_run(backend):
+    """#290 AC1: the daily Today refers to Wednesday, the Friday live run to Thursday."""
+    path, client, _, _, _, start = backend
+    wednesday, thursday = date(2026, 12, 16), date(2026, 12, 17)
+    nightly = datetime(2026, 12, 17, 23, 15, tzinfo=BERLIN)
+    with closing(store.open_store(path)) as db, db:
+        entry = _seed_watchlist(db)
+        watch = store.get_result(db, "watchlist", "", "bundle", WatchlistBundle)
+        today = replace(entry.periods[0], reference_date=wednesday)
+        entries = (replace(entry, periods=(today, *entry.periods[1:])), *watch.payload.entries[1:])
+        store.upsert_result(db, replace(watch, payload=replace(watch.payload, entries=entries)))
+        depot = store.get_result(db, "depot", "", "bundle", DashboardBundle)
+        performances = (Performance(Decimal(1), wednesday), Performance(Decimal(2), wednesday))
+        store.upsert_result(db, replace(depot, payload=replace(
+            depot.payload, course_performances={"Heute": performances},
+        )))
+        german = depot.payload.snapshot.positions[0].instrument
+        history = PriceHistory(
+            ValueStatus.AVAILABLE, Provenance(ValuationSource.PROVIDER, nightly, nightly, "yfinance"),
+            german.quote_unit, ZONES["GER"], AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            (HistoryPoint(thursday, Decimal(100), Decimal(0)),),
+        )
+        live_data.save_daily_closes(db, thursday, {german: history})
+        store.upsert_price(db, store.Price(NMS, thursday, None, None, None, Decimal(50), None, None))
+        store.upsert_run(db, store.Run("nightly", "daily", nightly, nightly, "ok", "synthetic"))
+
+    morning = datetime(2026, 12, 18, 10, tzinfo=BERLIN)
+    assert start(morning) == 0
+    rows, _ = _shown_depot(path, client, morning)
+    # The US holding still shows the daily change, so it keeps the daily date.
+    assert [row.reference_date for row in rows] == ["17.12.2026", "16.12.2026"]
+    assert _shown_watchlist(path, client, morning)[0].reference_date == "17.12.2026"
+
+    afternoon = morning.replace(hour=16)
+    assert start(afternoon) == 0
+    rows, _ = _shown_depot(path, client, afternoon)
+    assert [row.reference_date for row in rows] == ["17.12.2026", "17.12.2026"]
+
+    # A failed fetch reuses the stored live price together with its date.
+    later = afternoon + timedelta(minutes=15)
+    assert start(later, quotes=[]) == 0
+    assert _file(client, "depot")["positions"][0]["source"] == "cached_live"
+    rows, _ = _shown_depot(path, client, later)
+    assert [row.reference_date for row in rows] == ["17.12.2026", "17.12.2026"]
+    assert _shown_watchlist(path, client, later)[0].reference_date == "17.12.2026"
 
 
 def test_ac1_saturday_skips_provider_and_r2(backend):
@@ -402,6 +468,9 @@ def test_missing_or_zero_reference_keeps_valid_valuation(backend, close, reason)
     assert start(AFTERNOON) == 0
     american = _file(client, "depot")["positions"][1]
     assert (american["today"], american["today_reason"], Decimal(american["amount_eur"])) == (None, reason, 88)
+    assert american["reference_date"] is None
+    rows, reasons = _shown_depot(path, client, AFTERNOON)
+    assert (reasons[1], rows[1].reference_date) == (reason, "n. v.")
 
 
 def test_time_limit_marks_run_failed_and_releases_lock(backend, monkeypatch):

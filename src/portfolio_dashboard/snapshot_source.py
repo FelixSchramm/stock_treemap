@@ -562,9 +562,12 @@ def _overlay_depot(
                 (m for m in members if m.position.activity is PositionActivity.ACTIVE),
                 members[0],
             )
-            # The live file carries the return but no date for its reference close.
-            live_source = pos_updates.get(first.position.source_row, {}).get("source")
-            reference = daily_today_perfs[idx] if live_source == "daily" else Performance(None)
+            live_row = pos_updates.get(first.position.source_row, {})
+            if live_row.get("source") == "daily":
+                reference = daily_today_perfs[idx]
+            else:
+                # Files of the previous version have no reference date, which stays "n. v.".
+                reference = Performance(None, decode(date | None, live_row.get("reference_date")))
             updated_groups.append(
                 ValuationGroup(members, amount_eur, weight_fraction)
             )
@@ -633,6 +636,7 @@ def _overlay_watchlist(
                     today,
                     WatchlistOrigin.CACHED_PROVIDER if cached else WatchlistOrigin.PROVIDER,
                     reason,
+                    decode(date | None, row.get("reference_date")),
                 )
             price = decode(Decimal | None, row.get("price"))
             unit = decode(QuoteUnit | None, row.get("unit"))

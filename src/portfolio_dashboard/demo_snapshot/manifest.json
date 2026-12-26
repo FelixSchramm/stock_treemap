@@ -3,35 +3,35 @@
   "files": {
     "analysis/9988.HK": {
       "as_of": "2026-10-23",
-      "object": "analysis/9988.HK-2771a9ba6189.sqlite.gz",
-      "sha256": "2771a9ba61898780e3c7446cbc8991d934304ee54bfacd5958bf0872f9cf89aa",
-      "size": 2741926
+      "object": "analysis/9988.HK-0666d2160567.sqlite.gz",
+      "sha256": "0666d2160567d6b5709606bcc2e74bbc5ecd4cb26dd364a7e76cde9b3b449e77",
+      "size": 2741924
     },
     "analysis/MSFT": {
       "as_of": "2026-10-23",
-      "object": "analysis/MSFT-1114a5b5ca3b.sqlite.gz",
-      "sha256": "1114a5b5ca3b273e1865f758b751a9b59fb49882525f3c03b793a74097a6845d",
-      "size": 2766466
+      "object": "analysis/MSFT-22a9e454b6ae.sqlite.gz",
+      "sha256": "22a9e454b6aef3b6de5e706b0a630eccdd90931af43222063b77643472362817",
+      "size": 2766460
     },
     "analysis/ORCL": {
       "as_of": "2026-10-23",
-      "object": "analysis/ORCL-57e0ae239bb6.sqlite.gz",
-      "sha256": "57e0ae239bb6c4810118464d0ef785ea0c9f9d05891fab16eae7e21eb074506c",
-      "size": 2766163
+      "object": "analysis/ORCL-2d6c6f209b4c.sqlite.gz",
+      "sha256": "2d6c6f209b4c5daa7271561cd63801a4b63d03ecc6bfe933ae250410076cc058",
+      "size": 2766159
     },
     "analysis/SAP.DE": {
       "as_of": "2026-10-23",
-      "object": "analysis/SAP.DE-120fb0befc45.sqlite.gz",
-      "sha256": "120fb0befc455559500aca5bad474104738f1483fe2a57e225a82e84c484eeae",
-      "size": 2755525
+      "object": "analysis/SAP.DE-b97716f4a556.sqlite.gz",
+      "sha256": "b97716f4a55602a87b6554a9b619bbc714d61c8aac05f51c571b4cfdebefae03",
+      "size": 2755519
     },
     "core": {
       "as_of": "2026-10-23",
-      "object": "core-053a7342f502.sqlite.gz",
-      "sha256": "053a7342f50212a6e5a6e3eb7e4d4273afc330f614c4f8609285c4bbfbd43e46",
+      "object": "core-37e58cd3e7ec.sqlite.gz",
+      "sha256": "37e58cd3e7ec4adfaa767901725ab04765590c1c358044deac0b9d89382d25b2",
       "size": 153387
     }
   },
   "generated_at": "2026-10-23T12:00:00+00:00",
-  "snapshot_schema": 3
+  "snapshot_schema": 4
 }

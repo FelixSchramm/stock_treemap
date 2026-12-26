@@ -575,12 +575,12 @@ def test_routes_open_the_view_and_the_index_detail():
 
 
 def _previous_schema(tmp_path: Path) -> SnapshotSource:
-    """Copy the demo snapshot and write its market result as a schema 2 backend did."""
+    """Copy the demo snapshot and write its market result without indicators, in the previous schema."""
     return _downgrade(_copy_demo_snapshot(tmp_path))
 
 
 def _downgrade(directory: Path) -> SnapshotSource:
-    """Rewrite the market result of the snapshot in ``directory`` as schema 2."""
+    """Drop the indicators from the snapshot in ``directory`` and use the previous schema."""
 
     def drop_sentiment(conn):
         where = "WHERE scope = 'markets' AND name = 'bundle'"
@@ -706,7 +706,7 @@ def test_a_broken_character_in_a_rating_does_not_fail_the_answer():
 
 
 def test_previous_schema_answers_with_a_placeholder(tmp_path):
-    """#346 AC3: a schema 2 snapshot keeps the view and names the missing indicators."""
+    """#346 AC3: a snapshot without indicators keeps the view and names them as missing."""
     body = _get(_previous_schema(tmp_path))
 
     assert body["available"] and body["groups"]

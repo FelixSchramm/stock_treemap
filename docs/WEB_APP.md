@@ -98,7 +98,7 @@ Anlageberatung und kein Handelssignal.
 - **Ersatzregel:** aktueller Abruf, sonst aktueller manueller Wert, sonst der jüngste gültige
   ältere Wert mit Datum und Herkunft, sonst „n. v.“ mit Grund, nie 0.
 - **Alter:** bis vier Berliner Kalendertage „Aktuell“ bzw. „Manuell“, ab fünf „Veraltet“.
-- **Geprüfter Weg:** Pi-Lauf, Snapshot (Schema 3 und 2), `GET /api/markets` und Anzeige, offline
+- **Geprüfter Weg:** Pi-Lauf, Snapshot (mit und ohne Kennzahlen), `GET /api/markets` und Anzeige, offline
   mit synthetischen Daten; die echten Anbieter sind ungeprüft.
 
 Die Web-App liest nur den Snapshot. Regeln, Datei-Schema, Betrieb, Rollback und Prüfbefehle:
