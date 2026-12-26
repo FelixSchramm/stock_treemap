@@ -565,11 +565,42 @@ def test_server_marks_the_rows_of_the_candidate_filter():
         for entry in bundle.entries
     )
 
-    body = watchlist_view(replace(bundle, entries=pressed), "heute", ("DEMOC",))
+    # One listing is held by its symbol (Demo-Aktie US), one by its ISIN (Demo-Aktie DE).
+    body = watchlist_view(replace(bundle, entries=pressed), "heute", ("DEMOC", "XXDEMO000060"))
 
     assert sorted(row["name"] for row in body["rows"] if row["candidate"]) == [
-        "Demo-Aktie DE", "Demo-Aktie NYSE", "Demo-ETF DE"]
+        "Demo-Aktie NYSE", "Demo-ETF DE"]
+    assert "(Abgleich über ISIN oder Yahoo-Symbol)" in body["candidate_filter"]["note"]
     assert body["candidate_filter"]["note"].endswith("bei 2 von 6 Einträgen.")
+
+
+def test_the_isin_never_reaches_the_browser():
+    """#388: it only serves the depot comparison."""
+    assert any(entry.item.isin for entry in _bundle().entries)
+    assert "XXDEMO" not in _answer()
+
+
+def test_a_snapshot_from_before_the_isin_still_shows_the_watchlist(tmp_path):
+    """AC6 (#388): a result of symbols only and items without the field."""
+    def as_before(conn):
+        conn.execute(
+            "UPDATE results SET payload = ? WHERE scope = 'watchlist' AND name = 'held'",
+            ('["DEMOC"]',),
+        )
+        where = "WHERE scope = 'watchlist' AND name = 'bundle'"
+        (text,) = conn.execute(f"SELECT payload FROM results {where}").fetchone()
+        assert '"isin"' in text
+        bundle = json.loads(
+            text, object_hook=lambda node: {k: v for k, v in node.items() if k != "isin"})
+        conn.execute(f"UPDATE results SET payload = ? {where}", (json.dumps(bundle),))
+
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(directory, as_before)
+
+    response = _client(SnapshotSource.from_dir(directory)).get("/api/watchlist")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == _body()
 
 
 @pytest.mark.parametrize("statement", [

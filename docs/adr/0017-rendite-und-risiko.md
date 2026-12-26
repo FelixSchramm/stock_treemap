@@ -47,7 +47,7 @@ Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Mom
 
 ### Festlegungen zur Watchlist (#366)
 
-- Die Watchlist kennt keine ISIN. „Im Depot“ heißt deshalb: Das Yahoo-Symbol der Zeile steht in `Instrumente` bei einer gehaltenen ISIN. Name und Kürzel zählen nicht. Ein gehaltenes Papier ohne oder mit anderem `yahoo_symbol` (etwa anderer Handelsplatz) wird nicht erkannt.
+- „Im Depot“ (#388) heißt: Die ISIN der Zeile (optionale Watchlist-Spalte `ISIN`) wird gehalten, oder das Yahoo-Symbol der Zeile steht in `Instrumente` bei einer gehaltenen ISIN. Ein Treffer genügt, im Zweifel also ein Kandidat zu wenig. Name und Kürzel zählen nicht, eine ISIN wird nicht aus ihnen abgeleitet. Ohne ISIN in der Zeile bleibt ein gehaltenes Papier ohne oder mit anderem `yahoo_symbol` (etwa anderer Handelsplatz) unerkannt; ADR und Originalaktie (zwei ISINs) gelten als verschiedene Papiere.
 - Eine ISIN mit fehlerhaftem Journal (abgelehnte oder widersprüchliche Zeile) zählt als gehalten, weil ein Verkauf nicht belegt ist. Ohne gespeicherten Depotabgleich trifft kein Eintrag.
 - Den Depotabgleich erneuert jeder Lauf, der die Watchlist liest, die Korrelationen nur der Schritt `depot-risk`.
 - Die Korrelation vergleicht die Wochenrenditen der [Schwankung](#risiko) (heutige Gewichte) mit den Wochenrenditen des Werts aus den jüngsten 49 bzw. 25 Wochen, die beide haben. Ohne Depot-Schwankung ist sie mit deren Grund „n. v.“.

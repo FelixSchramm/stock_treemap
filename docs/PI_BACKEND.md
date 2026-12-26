@@ -165,7 +165,8 @@ Zwei zusätzliche Zeilen der Kerndatei für den Filter und die Spalten der
 [Watchlist der Web-App](WATCHLIST_VIEW.md#web-app) (`backend/watchlist_risk.py`,
 Regeln: [ADR 0017](adr/0017-rendite-und-risiko.md)). Beide rufen keine Kurse ab.
 
-- `Result("watchlist", "", "held")`: Yahoo-Symbole der gehaltenen Werte. Der Schritt
+- `Result("watchlist", "", "held")`: ISINs und Yahoo-Symbole der gehaltenen Werte in
+  einer Liste; ein älterer Stand nur mit Symbolen bleibt lesbar. Der Schritt
   `depot-watchlist` schreibt sie, also auch ein `full`-Auftrag.
 - `Result("watchlist", "", "correlation")`: je Yahoo-Symbol die Korrelation über 49
   und 25 Wochen. `depot-risk` schreibt sie nach dem Risiko desselben Tages aus den

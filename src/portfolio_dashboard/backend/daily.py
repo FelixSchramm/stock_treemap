@@ -52,7 +52,7 @@ from .markets import refresh_markets
 from .settings import BackendSettings
 from .valuation import PARTIAL_MESSAGE, refresh_valuation
 from .watchlist_risk import PARTIAL_MESSAGE as CORRELATION_PARTIAL_MESSAGE
-from .watchlist_risk import held_symbols, refresh_watchlist_correlations
+from .watchlist_risk import held_identifiers, refresh_watchlist_correlations
 
 _BERLIN = ZoneInfo("Europe/Berlin")
 _WAIT_SECONDS = 600
@@ -260,7 +260,7 @@ def run_steps(
                         # Also in a request run, so a new purchase leaves the Watchlist filter.
                         if watchlist is not None and journal is not None:
                             store.upsert_result(db, store.Result(
-                                "watchlist", "", "held", day, held_symbols(journal)))
+                                "watchlist", "", "held", day, held_identifiers(journal)))
                         _register_companies(db, depot, watchlist, listings)
                         store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
                         save_daily_closes(db, day, histories)

@@ -50,7 +50,8 @@ from portfolio_dashboard.watchlist_sheet import (
     parse_watchlist_rows,
 )
 
-FULL_HEADERS = (*BASIC_HEADERS, *OPTIONAL_HEADERS)
+# A tab up to column J, as ``row`` builds it; the column ISIN (K) has a test of its own.
+FULL_HEADERS = (*BASIC_HEADERS, *(header for header in OPTIONAL_HEADERS if header != "ISIN"))
 CLOSED = datetime(2026, 10, 28, 22, 0, tzinfo=UTC)  # Wed: 18:00 EDT, 23:00 CET
 RUNNING = datetime(2026, 10, 28, 15, 0, tzinfo=UTC)  # Wed: 11:00 EDT, 16:00 CET
 TIMEZONES = {"America/New_York": ("NMS", "NYQ"), "Europe/Berlin": ("GER", "FRA")}
@@ -1236,6 +1237,16 @@ def test_reader_numbers_and_percent_strings_follow_the_depot_semantics():
     first, second = reader(session, "Watchlist!A1:D300").read(CLOSED).items
     assert first.sheet_change_percent_points == second.sheet_change_percent_points == Decimal("1.5")
     assert first.sheet_price.price == second.sheet_price.price == Decimal("10.5")
+
+
+def test_reader_passes_the_isin_column_on_to_the_item():
+    """AC1 (#388)."""
+    session = Session(Response(payload(
+        [[*row(), " xx0000000011"]], (*FULL_HEADERS, "ISIN"))))
+
+    [item] = reader(session, "Watchlist!A1:K300").read(CLOSED).items
+
+    assert item.isin == "XX0000000011"
 
 
 def test_reader_clips_oversized_ranges_and_reports_partial():
