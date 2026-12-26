@@ -495,7 +495,9 @@ Die Lifecycle-Regel zum Löschen nach 14 Tagen und die Bucket-Lock-Regel mit
 
 Die Laufzeitkonfiguration liegt ausschließlich auf dem Pi unter
 `~/.config/depot-backend.env` mit Zugriffsrechten `0600`. Alle Werte im
-folgenden Muster sind Platzhalter:
+folgenden Muster sind Platzhalter. Werte mit Leerzeichen brauchen doppelte
+Anführungszeichen; so lesen systemd (`EnvironmentFile=`) und bash (`source`)
+denselben Wert. Ohne sie setzt `source` die Variable nicht.
 
 ```dotenv
 DEPOT_DB_PATH=<Pfad-zur-master.sqlite>
@@ -515,6 +517,8 @@ PORTFOLIO_SHEETS_CREDENTIALS_FILE=<Pfad-zur-Servicekonto-JSON>
 PORTFOLIO_WATCHLIST_RANGE=<Optionaler-Watchlist-A1-Bereich>
 PORTFOLIO_PRIVATE_DATA_DIR=<Optionales-privates-Datenverzeichnis>
 PORTFOLIO_FUNDAMENTALS_FILE=<Pfad-zur-Identitaets-TOML>
+# Mit Leerzeichen in doppelten Anführungszeichen, etwa:
+# SEC_USER_AGENT="Demo Name demo@example.invalid"
 SEC_USER_AGENT=<SEC-Kontaktkennung>
 TELEGRAM_BOT_TOKEN=<Telegram-Bot-Token>
 TELEGRAM_CHAT_ID=<Telegram-Chat-ID>
@@ -648,7 +652,9 @@ Die Umstellung erfolgt in dieser Reihenfolge durch den Besitzer:
    ./scripts/backend_update.sh --ref agents/pi-backend
    ./scripts/install_backend.sh
    ```
-3. **Ersten Tageslauf ausführen:**
+3. **Ersten Tageslauf ausführen:** Werte mit Leerzeichen müssen in der Env-Datei in
+   doppelten Anführungszeichen stehen ([Env-Vorlage](#env-vorlage)); das gilt für
+   systemd und bash.
    ```sh
    set -a && source ~/.config/depot-backend.env && set +a
    cd ~/.local/share/depot-backend/current
@@ -692,7 +698,8 @@ werden deshalb vor der Umstellung gesichert und in die private Ablage des Pi
      `PORTFOLIO_PRIVATE_DATA_DIR` über eine private Sitzung sichern; ist die
      Instanz bereits neu gestartet, existieren dort keine gespeicherten Szenarien
      mehr und sie werden nach der Umstellung im Editor neu angelegt.
-2. **Import auf den Pi:**
+2. **Import auf den Pi:** Auch hier gilt: Werte mit Leerzeichen stehen in der
+   Env-Datei in doppelten Anführungszeichen ([Env-Vorlage](#env-vorlage)).
    ```sh
    set -a && source ~/.config/depot-backend.env && set +a
    chmod 600 /pfad/export-private.sqlite3
