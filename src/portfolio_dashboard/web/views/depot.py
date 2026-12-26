@@ -9,10 +9,11 @@ the entry of ``fields`` to sort by, except "Name", which stands for the position
 a text column has no ``value`` and sorts by ``display``. ``scale`` holds the ends of the
 colour scale a position needs on its own; the widest one among the visible tiles is the
 scale Streamlit's ``color_scale`` yields for them, so the browser needs no rule or format.
-``hints`` names the handbook sections Streamlit explains next to the same figures.
+``term`` names the handbook passage a label, column heading or detail line opens; the key
+is left out where the name explains itself.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
 from portfolio_dashboard import handbook
@@ -24,9 +25,8 @@ from portfolio_dashboard.refresh import (
 )
 from portfolio_dashboard.technicals import Sma200Status
 from portfolio_dashboard.treemap import (
-    HIGH_52W_NOTE,
+    BOTTOM_CANDIDATE_LABEL,
     MOMENTUM_12_1_COLUMN,
-    MOMENTUM_12_1_NOTE,
     NO_CATEGORY_LABEL,
     NOT_AVAILABLE,
     SMA200_COLUMN,
@@ -39,7 +39,6 @@ from portfolio_dashboard.treemap import (
     TECH_SUPPORT,
     TECH_SUPPORT_DISTANCE,
     TECH_TREND,
-    TECHNICAL_SECTIONS,
     TECHNICALS_NOTE,
     TYPE_FILTER_OPTIONS,
     WEIGHT_COLUMN_LABEL,
@@ -84,6 +83,37 @@ SINCE_PURCHASE_PERIOD = "seit-kauf"
 # View names as ``DashboardBundle.performances_for`` knows them.
 _COURSE_VIEW = "Kursentwicklung"
 _PERSONAL_VIEW = "Meine Entwicklung"
+# Handbook passage per column of the list; "Alle Werte" in the sheet shows the same names.
+_FIELD_TERMS = {
+    "Seit Kauf (%)": "begriff-seit-kauf",
+    **{f"{period} (%)": "begriff-kursentwicklung" for period in PERIOD_KEY_TO_ENUM},
+    TECH_TREND: "begriff-trend",
+    **dict.fromkeys(
+        (TECH_SUPPORT, TECH_SUPPORT_DISTANCE, TECH_STRENGTH), "begriff-unterstuetzung",
+    ),
+    TECH_RSI: "begriff-rsi",
+    TECH_HIGH_DISTANCE: "begriff-hoch-52w",
+    SMA200_COLUMN: "begriff-sma200",
+    MOMENTUM_12_1_COLUMN: "begriff-momentum",
+    WEIGHT_COLUMN_LABEL: "begriff-anteil",
+    "Datenstand": "begriff-datenstand",
+    "Referenzdatum": "begriff-referenzdatum",
+    "Kurszuordnung": "begriff-kurszuordnung",
+    "Status": "begriff-status",
+}
+# The names that open the technical lines of the sheet, as the formatters of ``treemap`` write them.
+_LINE_TERMS = {
+    SMA200_COLUMN: "begriff-sma200",
+    MOMENTUM_12_1_COLUMN: "begriff-momentum",
+    "Trend": "begriff-trend",
+    "Nächste Unterstützung": "begriff-unterstuetzung",
+    "Unterstützungszonen": "begriff-unterstuetzung",
+    "RSI (14)": "begriff-rsi",
+    "Abstand 52W-Hoch": "begriff-hoch-52w",
+    "Kreuzungssignal": "begriff-kreuzung",
+    "Boden-Kandidat": "begriff-boden-kandidat",
+    BOTTOM_CANDIDATE_LABEL: "begriff-boden-kandidat",
+}
 
 
 def unavailable(message: str) -> dict[str, object]:
@@ -127,6 +157,31 @@ def _cell(
     if reason and NOT_AVAILABLE in display:
         cell["reason"] = reason
     return cell
+
+
+def _named(label: str, terms: Mapping[str, str]) -> dict[str, str]:
+    """Return a label and, where the handbook explains it, its term.
+
+    :param label: Visible name.
+    :param terms: Handbook passage per explained name.
+    :return: ``{label}``, plus ``term``.
+    """
+    term = terms.get(label)
+    return {"label": label, "term": term} if term else {"label": label}
+
+
+def _line(line: str, terms: Mapping[str, str]) -> dict[str, str]:
+    """Split one detail line of Streamlit behind its name, which can then carry a mark.
+
+    :param line: "<name>: <text>"; a name of ``terms`` may also be followed by " (<note>)".
+    :param terms: Handbook passage per explained name.
+    :return: ``{label, text}``, plus ``term``; label and text together are ``line``.
+    """
+    label = next(
+        (name for name in terms if line.startswith((f"{name}:", f"{name} ("))),
+        line.partition(":")[0],
+    )
+    return {**_named(label, terms), "text": line[len(label):]}
 
 
 def _technical_cells(row: PositionTableRow) -> dict[str, dict[str, object]]:
@@ -265,11 +320,17 @@ def _position(
             if warning.field == "instrumente" and warning.source_row in sheet_rows
         )),
         # Column order and set of the Streamlit table.
-        "fields": [{"label": label, **cells[label]} for label in row.to_display_dict()],
+        "fields": [
+            {**_named(label, _FIELD_TERMS), **cells[label]} for label in row.to_display_dict()
+        ],
         "technical_lines": [
-            format_sma200(sma200, named=True),
-            format_momentum_12_1(momentum, named=True),
-            *(technical_detail_lines(row.technicals) if row.technicals is not None else ()),
+            _line(line, _LINE_TERMS)
+            for line in (
+                # ``named`` leaves the name out of an available status.
+                f"{SMA200_COLUMN}: {format_sma200(sma200)}",
+                format_momentum_12_1(momentum, named=True),
+                *(technical_detail_lines(row.technicals) if row.technicals is not None else ()),
+            )
         ],
     }
 
@@ -316,6 +377,7 @@ def _kpis(kpis: PortfolioKpis, *, personal: bool) -> list[dict[str, object]]:
             "Bewerteter Depotwert",
             _cell(kpis.total_eur_label, kpis.total_eur, reason=kpis.total_status_note),
             kpis.total_status_note,
+            term="begriff-depotwert",
         ),
         _kpi(
             "Aktive Positionen",
@@ -331,8 +393,9 @@ def _kpis(kpis: PortfolioKpis, *, personal: bool) -> list[dict[str, object]]:
             display, None if performer is None else performer.percent,
             reason=note or kpis.performance_reference_label, signed=True,
         )
-        # The full name, since the line below may show only the ticker.
-        entries.append({**_kpi(label, cell, note), "help": performer and performer.name})
+        # The full name, since the line below may show only the ticker; the field shows it.
+        kpi = _kpi(label, cell, note, term="begriff-groesster-gewinner")
+        entries.append({**kpi, "help": performer and performer.name})
     if personal:
         coverage = kpis.personal_coverage_label
         entries += [
@@ -342,6 +405,7 @@ def _kpis(kpis: PortfolioKpis, *, personal: bool) -> list[dict[str, object]]:
                     kpis.personal_gain_label or NOT_AVAILABLE, kpis.personal_gain_eur,
                     reason=coverage, signed=True,
                 ),
+                term="begriff-seit-kauf",
             ),
             _kpi(
                 "Rendite seit Kauf (%)",
@@ -349,6 +413,7 @@ def _kpis(kpis: PortfolioKpis, *, personal: bool) -> list[dict[str, object]]:
                     kpis.personal_return_label or NOT_AVAILABLE, kpis.personal_return_percent,
                     reason=coverage, signed=True,
                 ),
+                term="begriff-seit-kauf",
             ),
             _kpi(
                 "Bewerteter Einstand",
@@ -432,7 +497,6 @@ def depot_view(bundle: DashboardBundle, period: str) -> dict[str, object]:
     ))
 
     kpis = build_kpis(valuation, performances, is_personal_view=personal, returns=returns)
-    notes = (MOMENTUM_12_1_NOTE, HIGH_52W_NOTE)
     return {
         "available": True,
         # Set when the Pi could not refresh and kept the previous state.
@@ -440,6 +504,7 @@ def depot_view(bundle: DashboardBundle, period: str) -> dict[str, object]:
         "period": period,
         "periods": [{"key": key, "label": name} for key, name in PERIODS.items()],
         "title": f"{view} · {label}",
+        "title_term": "begriff-seit-kauf" if personal else "begriff-kursentwicklung",
         "kpis": _kpis(kpis, personal=personal),
         "kpi_caption": (
             "Depotkennzahlen (ungefilterter Gesamtbestand) · "
@@ -474,12 +539,8 @@ def depot_view(bundle: DashboardBundle, period: str) -> dict[str, object]:
                 "Seit Kauf: Rendite in EUR; Jahr bis Heute: Kursentwicklung in Handelswährung."
             ),
         },
-        "table_notes": list(notes if signals is None else (TECHNICALS_NOTE, *notes)),
-        "hints": {
-            "period": _hints("rendite-seit-kauf" if personal else "kursperioden"),
-            "technical": _hints(*TECHNICAL_SECTIONS),
-            "sma200": _hints("sma200"),
-        },
+        # The method of the columns is in their terms and the handbook.
+        "table_notes": [] if signals is None else [TECHNICALS_NOTE],
         "data_status": {
             "label": "Datenstatus & Hinweise",
             "notes": list(build_status_notes(
