@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 384
-current_pr: 404
+next_role: WORKER
+current_issue: 390
+current_pr: null
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -14,14 +14,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Done
 
 - **#393**: PR #395 merged. Tests share the demo snapshot and skip disk syncs.
+- **#384**: PR #404 merged as `6a49384`, no review fixes. Node scripts may take 180 s, the ad-hoc command test no longer sleeps, fewer theme variants are drawn. For `2b3a75b`: 4542 passed, 1 skipped, ruff clean.
 
 ## In progress
 
-- **#384**: PR #404 is open from `issue-384-faster-checks`, awaiting review.
+- Nothing.
 
 ## Next step
 
-- Review PR **#404** for issue **#384** as `REVIEWER`.
+- Implement issue **#390** (two rules in ADR 0017, loading of `depot-backend.env`) as `WORKER`, PR against `agents/cleanup`.
 
 ## Open questions / decisions taken
 

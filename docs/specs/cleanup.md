@@ -40,4 +40,6 @@ the test suite cheaper first, because every later issue runs it several times.
 
 - Tests get their own snapshot directory from `copy_demo_snapshot(target)` in `tests/conftest.py`, or `copy_snapshot(demo_export_dir, target)` for a fresh export. The `analysis/` files are read-only hard links; call `real_copy(path)` before writing into one.
 - In tests `os.fsync` does nothing and `sqlite3.connect` runs with `synchronous = OFF`; subprocesses still sync. A damaged database must keep failing at its first use, not inside `connect`.
-- The GitHub CI does not run for pull requests against `agents/cleanup`; the full suite on the Pi (about 7 minutes with `-n 3`) is the only check before a merge.
+- The GitHub CI does not run for pull requests against `agents/cleanup`; the full suite on the Pi (about 6 minutes with `-n 3`) is the only check before a merge.
+- `run_facts` binds `sleep=time.sleep` at import, so patching `time.sleep` has no effect: pass a fake `sleep`. The fixture `real_sleeps` in `tests/test_backend_adhoc.py` records real calls on the test thread.
+- The frozen-figure test draws all four currency and return variants only for `VARIANT_THEMES` in `tests/theme_figures.py`; a theme that starts to depend on either control must be added there.
