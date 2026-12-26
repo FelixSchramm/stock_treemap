@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 402
-current_pr: null
+current_pr: 424
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- #402 ("n. v." opens its reason in the term field): PR #424 (`issue-402-reason-field` -> `agents/term-help`) awaits review. Full suite: 4690 passed, 1 skipped; Ruff passed.
 
 ## Next step
 
-- Implement issue **#402** ("n. v." opens its reason in the same field as a term) as `WORKER` on a branch off `agents/term-help`; the field is in `src/portfolio_dashboard/web/static/js/term.js`. Read `## Learnings` in `docs/specs/term-help.md` first.
+- Review PR #424 against issue #402 as `REVIEWER` (see its "Reviewer brief").
 
 ## Open questions / decisions taken
 
