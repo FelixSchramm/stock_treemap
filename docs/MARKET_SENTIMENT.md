@@ -73,7 +73,7 @@ Je Kennzahl eine Karte in der Reihenfolge der Tabelle oben:
 | Hinweis | Grund des Ausfalls, wenn ein gemerkter Wert gezeigt wird |
 | Quelle | Link mit dem Namen des Servers und die Quellenangabe; bei manuellen Werten die eingetragene Adresse und ohne den Zusatz „abgerufen über FRED“ |
 
-Ein Snapshot mit Schema 2 hat keine Kennzahlen; statt der Karten steht dann „Der gespeicherte
+Enthält der gespeicherte Marktstand keine Kennzahlen, steht statt der Karten „Der gespeicherte
 Marktstand enthält noch keine Stimmungsindikatoren.“. Eine Zahl ab 10^15 wird als „n. v.“ mit
 Grund gezeigt.
 
@@ -157,7 +157,7 @@ und `codec` → Snapshot-Export → `GET /api/markets` → `markets.js`.
 | High-Yield-Spread, fünf Tage alt, letzter Abruf fehlgeschlagen | „Veraltet“, letzter Wert mit seinem Datum und dem Grund des Ausfalls |
 | Fear & Greed aus der manuellen Datei | „Manuell“ mit mitgelieferter Einstufung |
 | VDAX-NEW ohne Eintrag | „n. v.“ mit Grund |
-| Snapshot mit Schema 2 | Hinweis statt der Karten, übrige Ansicht unverändert |
+| Marktstand ohne Stimmungsindikatoren | Hinweis statt der Karten, übrige Ansicht unverändert |
 | Demo-Snapshot | vier Karten, ohne Netzwerkverbindung und bei jedem Aufruf gleich |
 
 Wiederholen lässt sich die Prüfung ohne Zugangsdaten:
@@ -179,7 +179,7 @@ Nicht geprüft sind die echten Anbieter: Der FRED-Abruf lief nur gegen synthetis
 ## Checkliste für den Betrieb
 
 Alle Befehle laufen auf dem Pi. Die Variablen stehen in `~/.config/depot-backend.env` (Modus
-`0600`). Vorher muss der Stand mit Snapshot-Schema 3 in der
+`0600`). Vorher muss der Stand mit mindestens Snapshot-Schema 3 in der
 [dort beschriebenen Reihenfolge](PI_BACKEND.md#snapshot-export) ausgerollt sein.
 
 ### Abrufe freigeben und einschalten

@@ -65,13 +65,15 @@ class LivePrice:
     day: date
     percent: Decimal | None
     reason: str | None
+    reference_date: date | None = None  # Day of the close behind ``percent``.
 
     def display(self, source: str) -> dict:
         """Return the fields required by a reader of the live files."""
         stamp = self.observation.valuation
         return {
             "price": stamp.price, "unit": stamp.unit, "observed_at": stamp.provenance.observed_at,
-            "current_date": self.day, "today": self.percent, "today_reason": self.reason, "source": source,
+            "current_date": self.day, "today": self.percent, "today_reason": self.reason,
+            "reference_date": self.reference_date, "source": source,
         }
 
 
@@ -140,7 +142,7 @@ def _change(
         return LivePrice(observation, day, None, "missing_reference_close")
     if reference == 0:
         return LivePrice(observation, day, None, "zero_reference")
-    return LivePrice(observation, day, price_change_percent(observation.valuation.price, reference), None)
+    return LivePrice(observation, day, price_change_percent(observation.valuation.price, reference), None, previous)
 
 
 def _market_close_references(
