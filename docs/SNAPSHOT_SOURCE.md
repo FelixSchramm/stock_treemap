@@ -23,7 +23,11 @@ gekoppelten `valuation`-Auftrag ein. Bei einem Revisionskonflikt (`conflict`) ze
 Schaltflächen mit Hinweis deaktiviert; es wird nichts geschrieben. Im lokalen Modus ohne
 R2 lädt **Aktualisieren** direkt den lokalen Snapshot neu.
 
-Depot, Watchlist und Märkte verwenden die gespeicherten Tageswerte. Ein jüngerer Live-Stand ergänzt Kurse, EUR-Bewertung und die entsprechenden Werte für **Heute**. Für **Seit Kauf** stammen Bewertung und Rendite aus demselben Tagesstand. Fehlt bei einem Live-Kurs das Referenzdatum, erscheint es als „n. v.“. Börsenuhr, Wirtschaftstermine und Indexdetails stammen ebenfalls aus dem Snapshot.
+Depot, Watchlist und Märkte verwenden die gespeicherten Tageswerte. Ein jüngerer Live-Stand ergänzt Kurse, EUR-Bewertung und die entsprechenden Werte für **Heute**. In **Märkte** und auf der Startseite folgen auch **Woche**, **Monat**, **Jahr** und deren Marktbreite dem Live-Kurs ([Märkte-Ansicht](MARKETS_VIEW.md#web-app)). Für **Seit Kauf** stammen Bewertung und Rendite aus demselben Tagesstand. Zur Live-Veränderung **Heute** zeigen Depot und Watchlist das Datum ihres Referenzschlusskurses. Fehlt es (kein Referenzschlusskurs), steht im Depot „n. v.“ und in der Watchlist „—“. Börsenuhr, Wirtschaftstermine und Indexdetails stammen ebenfalls aus dem Snapshot.
+
+Ein Live-Stand gilt nur, wenn sein Manifest in `core_sha256` die geladene Kerndatei nennt.
+Nennt es eine andere oder keine (Live-Dateien der vorherigen Version), zeigt die App die
+Tageswerte mit ihrem eigenen Zeitstempel ([Live-Kurse](PI_BACKEND.md#live-kurse)).
 
 Über der Ansicht steht der jüngste verwendbare Datenstand in UTC. Der Hinweis nennt einen gespeicherten fehlgeschlagenen Lauf und warnt bei einem Tagesstand mit mehr als 24 Stunden auf Handelstagen in Deutschland oder den USA. Maßgeblich ist der Kalendertag in Berlin. Wochenenden und gemeinsame Börsenfeiertage zählen bei dieser Frist nicht mit. Vor der Anmeldung bleibt die öffentliche Marktstartseite verfügbar.
 
@@ -42,9 +46,9 @@ oder `None`, wenn der Snapshot sie noch nicht hat. Live-Stände ändern sie nich
 Für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf) gilt dasselbe mit `depot_risk()`.
 
 Snapshot-Schema 2 ergänzt den Szenariostand für den Editor mit den gespeicherten manuellen
-Ergänzungen. Schema 3 ergänzt den Marktstand um die [Marktstimmung](MARKET_SENTIMENT.md);
-in einem Snapshot mit Schema 2 fehlt sie, alles andere bleibt sichtbar. Schema 1 wird nicht
-mehr gelesen.
+Ergänzungen. Schema 3 ergänzt den Marktstand um die [Marktstimmung](MARKET_SENTIMENT.md).
+Schema 4 ergänzt die Live-Dateien um das Referenzdatum der Veränderung **Heute** und das
+Live-Manifest um die zugehörige Kerndatei. Die Schemas 1 und 2 werden nicht mehr gelesen.
 
 ## Aktualisieren in der Web-App (#238)
 

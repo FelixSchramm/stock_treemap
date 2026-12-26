@@ -2,8 +2,8 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/depot-performance
-issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
+integration_branch: agents/cleanup
+issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
 
 # HANDOVER
@@ -13,39 +13,36 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- **#358** (ADR 0017, disposal and lot records, performance core): PR #378 merged as `f5030f9`, issue closed (4303 passed, 1 skipped; ruff clean).
-- **#359** (time-weighted return, taxes, dividends, yearly figures, sales summary): PR #379 merged as `1a9ee5b`, issue closed (4332 passed, 1 skipped; ruff clean).
-- **#360** (price and dividend histories for every traded instrument and five comparison ETFs): PR #380 merged as `9f6d15a`, issue closed (4369 passed, 1 skipped; ruff clean).
-- **#361** (nightly step `depot-performance`, snapshot result, demo data): PR #381 merged as `263f002`, issue closed (4379 passed, 1 skipped; ruff clean).
-- **#362** (web app: Depot sub-area Rendite): PR #382 merged as `2e18077`, issue closed (4394 passed, 1 skipped; ruff clean).
-- **#363** (pure risk core `portfolio_risk.py`): PR #383 merged as `9482658`, issue closed (4429 passed, 1 skipped, 1 timeout under load that passed when re-run, see #384; ruff clean).
-- **#364** (optional Sheet tab `Derivate`, nightly step `depot-risk`, snapshot result, demo data): PR #385 merged as `cc6257b`, issue closed (4475 passed, 1 skipped; ruff clean).
-- **#365** (web app: Depot sub-area Risiko): PR #386 merged as `cf24da9`, issue closed (4487 passed, 1 skipped; ruff clean).
-- **#366** (Watchlist: filter for beaten-down candidates and correlation with the portfolio): PR #387 merged as `dcdd220`, issue closed (4516 passed, 1 skipped; ruff clean).
-- **#367** (end-to-end checks, handbook 3.3 and 3.4, documentation): PR #389 merged as `27fa1c7`, issue closed (4535 passed, 1 skipped; ruff clean).
+- **#393**: PR #395 merged. Tests share the demo snapshot and skip disk syncs.
+- **#384**: PR #404 merged as `6a49384`. Faster Node, ad-hoc and theme tests.
+- **#390**: PR #405 merged as `7c76d23`, no review fixes. Documentation only; for `193ced1`: 4542 passed, 1 skipped, ruff clean.
+- **#350**: PR #406 merged as `0159672`, review fix in `5e1076e` (two outdated comments). `validate_output` takes linear time in the text length and reports malformed values as findings; for `5e1076e`: 4547 passed, 1 skipped, ruff clean.
+- **#356**: PR #408 merged as `bab55ab`, review fixes in `b355f18` (skill: no compounded yearly rates in the rationale) and `588b5bd` (tests). The model is told the base year and forecast years 1 to 5; for `588b5bd`: 4555 passed, 1 skipped, ruff clean.
+- **#123**: PR #410 merged as `e538a3c`, review fix in `2d0eaf4` (a malformed number format type now fails instead of showing the fraction). The Watchlist reader scales percent-formatted cells in `Veränd. (%)`; for `2d0eaf4`: 4582 passed, 1 skipped, ruff clean.
+- **#166**: PR #411 merged as `5cbdb9d`, no review fixes. Shortened trading days use their real closing time (`SessionCalendar.close_on`); for `7c6dedd`: 4602 passed, 1 skipped, ruff clean.
+- **#167**: PR #413 merged as `5b9eb8b`, no review fixes. The Depot marks periods and technical signals as "n. v." when the history has the wrong exchange time zone; for `4a9efea`: 4604 passed, 1 skipped, ruff clean.
+- **#312**: PR #415 merged as `b388271`, no review fixes. The nightly run stores the releases the views filter (7 days back, 28 ahead, next Fed and ECB decision); for `5496790`: 4605 passed, 1 skipped, ruff clean.
+- **#315**: PR #417 merged as `7530d91`, review fix in `e73bec2` (after a daily run without a price, the reason beside a live price names the missing start close). With a live price, week, month and year of a market quote and their breadth compare it with the stored period start close; for `e73bec2`: 4610 passed, 1 skipped, ruff clean.
+- **#290**: PR #418 merged as `362df5e`, review fix in `12d02d2` (docs and test docstrings still named snapshot schema 2 as readable). The live files store `reference_date` with each Depot and Watchlist value; `SNAPSHOT_SCHEMA` is 4. For `12d02d2`: 4613 passed, 1 skipped, ruff clean.
+- **#291**: PR #419 merged as `1c82f9a`, review fix in `1f59fc7` (the check of the published core held a read transaction during the quote request, so a write by `alert` made the live run fail). The live run publishes only when the stored daily results are those of the last confirmed core, and names that core in `core_sha256`; the reader ignores a live state for any other core. For `1f59fc7`: 4631 passed, 1 skipped, ruff clean.
+- **#289**: PR #420 merged as `93ae787`, review fix in `9b44211` (a status file with a timestamp outside the UTC range made every page answer 500). The backend writes `run-<kind>.json` into the mirror and the web status line names a newer failed run; for `9b44211`: 4656 passed, 1 skipped, ruff clean.
 
 ## In progress
 
-- Nothing.
+- Nothing. All issues of the epic #392 are merged into `agents/cleanup`.
 
 ## Next step
 
-- All issues of the epic are merged into `agents/depot-performance`; the epic #357 is still open. The owner checks the real figures (checklist in `docs/DEPOT_PERFORMANCE.md`) and decides about merging the branch into `main`.
-- Follow-up outside the epic's issue list: #390 (two rule wordings in ADR 0017).
+- Owner: review `agents/cleanup`, merge it into `main` and deploy it. Snapshot schema 4 is not deployed yet.
 
 ## Open questions / decisions taken
 
-- A verified listing Yahoo no longer serves stays "n. v." and keeps each run partial until the owner clears `geprueft` (then it is estimated). Assumption for the owner to confirm, documented in ADR 0017 and `docs/PI_BACKEND.md`.
-- #362: the gain chart also draws the Nettokäufe line, the literal reading of "the euro charts". Assumption for the owner to confirm; it flattens the gain curves when much more is invested than gained, and a dashed zero line would be the alternative.
-- #363: "most volatile position −50 %" is read as one position losing half its value; a short product without leverage data counts as long at its value. Assumptions for the owner to confirm, documented in ADR 0017.
-- #364: `fx_kauf` and `fx_jetzt` in the tab `Derivate` are read as foreign currency per euro (like EUR/USD). Assumption for the owner to confirm, documented in `docs/DATA_SOURCE.md`.
-- #364: an underlying that was never traded itself has no price series (#360 loads traded instruments only), so above 10 % of the exposure volatility and risk contributions are "n. v.". Loading verified listings of such underlyings would need extra requests; the owner decides.
-- #366: the Watchlist has no ISIN, so "held" means the same Yahoo symbol as in `Instrumente`; a held security listed under another symbol still shows as a candidate. The owner decides in #388; documented in ADR 0017.
+- #289: checked only with a fake R2 and the status line code in Node, not with real R2 or a real browser.
+- #123: the new `spreadsheets.get` request is checked only against the public API schema, not against the live API; the owner should check one live Watchlist read after deployment (it fails as "n. v.", not with wrong values).
+- Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap), #409 (the web label does not say that the first growth value is a total), #416 (after a rate decision passes, the following one can be missing until the next run) and #414 (live run and Technik signal card do not follow the time zone rule of #167; the card part needs an owner decision).
 
 ## Known pitfalls
 
-- Never force-push `agents/depot-performance`.
-- The full suite takes about 12 to 16 minutes on the Pi: run it in the background.
-- Node-based web tests can hit their 60 s timeout when the Pi is busy (#384); re-run the file alone before looking for a defect.
-- CI does not run for PRs against `agents/depot-performance`; the local full suite is the only check.
-- Issue PRs target `agents/depot-performance`, not the default branch; the reviewer closes issues manually after merging.
+- Never force-push `agents/cleanup`.
+- `gh issue view <n>` fails without `--json` (deprecated Projects classic field).
+- Issue PRs target `agents/cleanup`, not the default branch; the reviewer closes issues manually after merging.

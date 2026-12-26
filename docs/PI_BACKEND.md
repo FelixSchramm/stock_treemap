@@ -217,11 +217,13 @@ Berliner Datum beim Laufbeginn.
   die Fläche. Fehlt eine gemeinsame Währung, sind die Kacheln gleich groß.
 - Die Börsenuhr erhält die regulären Öffnungs-, Schluss- und Pausenzeiten ab
   dem Stichtag für sieben Kalendertage. Eine belegte Schließung steht als
-  `null` im Ergebnis. Unbekannte Tage fehlen. Verkürzte Sitzungen verwenden
-  die regulären Zeiten wie in [PRICE_PERIODS.md](PRICE_PERIODS.md).
-- Der Wirtschaftskalender enthält Ereignistyp und Zeitpunkt vom Laufbeginn
-  bis einschließlich 14 Tage danach. Die Verfügbarkeit der Yahoo-Termine
-  steht separat im Marktstand.
+  `null` im Ergebnis. Unbekannte Tage fehlen. Verkürzte Sitzungen tragen ihren
+  früheren Schluss wie in [PRICE_PERIODS.md](PRICE_PERIODS.md#verkürzte-handelstage).
+- Der Wirtschaftskalender enthält die [Termine](ECONOMIC_CALENDAR.md) von
+  7 Tagen vor bis einschließlich 28 Tage nach dem Laufbeginn, dazu je den
+  nächsten Fed- und EZB-Entscheid, auch wenn er später liegt. Die Ansichten
+  filtern beim Aufruf nach der aktuellen Zeit. Die Verfügbarkeit der
+  Yahoo-Termine steht separat im Marktstand.
 - Die [Marktstimmung](MARKET_SENTIMENT.md) enthält je Kennzahl einen Wert mit
   Datum und Herkunft oder einen Grund. Der letzte gültige Wert je Kennzahl und
   Quelle liegt in `datasets` unter `key="sentiment:<ID>"`, jeder Abrufversuch
@@ -251,7 +253,8 @@ Depot, Watchlist und Marktgruppen einschließlich Indexständen teilen sich den
 Yahoo-Sammelabruf für offene Handelsplätze. Rund um die Uhr gehandelte
 Marktsymbole werden während eines aktiven Laufs mit abgerufen. Indexmitglieder
 und Kurshistorien kommen weiterhin aus dem Tageslauf. Der Referenzschlusskurs
-für „Heute“ stammt aus den gespeicherten Tagesdaten oder aus `prices`.
+für „Heute“ stammt aus den gespeicherten Tagesdaten oder aus `prices`. Sein
+Datum steht in Depot und Watchlist als `reference_date` neben der Veränderung.
 Bei noch unvollständigem Referenzschlusskurs erscheint „Heute“ als „n. v.“.
 Die Depotbewertung verwendet die zuletzt gespeicherten FX-Kurse. Fehlerhafte
 oder verspätete Anbieterkurse lassen den letzten gültigen Wert samt Kurszeit
@@ -264,6 +267,18 @@ R2 erhält unter `data/live/` je eine komprimierte JSON-Datei für `depot`,
 stehen als Dezimaltexte in den Dateien. Die beiden jüngsten Objektgenerationen
 bleiben lesbar. Ein konfigurierter lokaler Spiegel enthält dieselben Dateien
 unter `DEPOT_SNAPSHOT_DIR/live/`.
+
+Die Live-Dateien ordnen ihre Werte über Zeilennummern zu. Das Live-Manifest nennt
+deshalb in `core_sha256` die Kerndatei, zu der diese Zeilen gehören; die Apps
+ignorieren einen Live-Stand zu einer anderen Kerndatei. Vor dem Kursabruf vergleicht
+der Lauf die gespeicherten Ergebnisse für Depot, Watchlist und Märkte mit der zuletzt
+bestätigt veröffentlichten Kerndatei in `<Datenbankdatei>.snapshot`. Weichen sie ab
+(etwa nach einem abgebrochenen Tageslauf oder einem einzeln gestarteten Schritt wie
+`daily markets`) oder fehlt diese Datei, ruft er keine Kurse ab, lässt die
+veröffentlichten Live-Dateien unverändert und endet mit `failed` und
+„Keine Live-Kurse: Die gespeicherten Tagesdaten sind noch nicht veröffentlicht.“
+Nach der nächsten erfolgreichen Veröffentlichung (`daily`, `publish` oder ein Auftrag)
+erscheinen Live-Kurse von selbst wieder.
 
 ## Aktualisierungsaufträge
 
@@ -342,7 +357,7 @@ Quellkonfiguration.
   (`comparison:*`) je Unternehmen. `<key>` ist das geprüfte Yahoo-Symbol mit
   Zeichen außerhalb `[A-Za-z0-9._-]` als `_`. Für registrierte Unternehmen
   ohne Analyseergebnisse ist die Ergebnistabelle leer und `as_of` ist `null`.
-- `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `3`),
+- `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `4`),
   `generated_at`, `code_version` sowie pro logischer Datei Objektname
   (`object`), `sha256`, Dateigröße (`size`) und Stichtag (`as_of`).
   `generated_at` ist der jüngste Abschluss- oder Startzeitpunkt der
@@ -364,13 +379,14 @@ Das gilt auch für neue Grundcodes in `market_sentiment.REASON_TEXTS`, weil ält
 Leser unbekannte Codes ablehnen.
 
 **Reihenfolge bei einem neuen Schema (Leser zuerst):** Leser akzeptieren das aktuelle
-und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 3
-(Marktstimmung) gilt deshalb:
+und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 4
+(Referenzdatum der Live-Veränderung und `core_sha256` im Live-Manifest) gilt deshalb:
 
 1. Zuerst die Streamlit-App mit dem neuen Code ausliefern und prüfen, dass sie den
-   bisherigen Snapshot (Schema 2) weiter anzeigt.
+   bisherigen Snapshot (Schema 3) weiter anzeigt. Live-Kurse zeigt sie erst wieder,
+   wenn der Pi nach Schritt 2 ein Live-Manifest mit `core_sha256` schreibt.
 2. Danach auf dem Pi `./scripts/backend_update.sh` ausführen. Es veröffentlicht
-   Schema 3 und startet anschließend die Web-App neu; bis dahin zeigt sie kurz
+   Schema 4 und startet anschließend die Web-App neu; bis dahin zeigt sie kurz
    „App und Daten passen nicht zusammen“. Ohne diesen Schritt holt der nächste
    Tageslauf um 23:15 Uhr den Stand aus `origin/main` selbst, Schritt 1 muss also
    vorher erledigt sein.
@@ -378,9 +394,9 @@ und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 3
    meldet es das bisherige Schema als unpassend.
 4. Erst dann bei Bedarf `DEPOT_FRED_SERIES` und `DEPOT_MANUAL_SENTIMENT_PATH` setzen.
 
-Der alte Code kann einen Marktstand mit Marktstimmung nicht lesen. Nach einer
-Rückkehr zum vorherigen Release deshalb sofort `daily` ausführen, damit er den
-Marktstand neu schreibt und veröffentlicht.
+Der alte Code lehnt Schema 4 ab. Nach einer Rückkehr zum vorherigen Release
+deshalb sofort `daily` ausführen, damit er den Stand neu schreibt und
+veröffentlicht.
 
 `export --demo <Pfad>` erzeugt denselben Dateisatz ohne Zugangsdaten oder
 Netzwerk allein aus den synthetischen Demo-Fixtures (Depot, Rendite, Risiko, Watchlist,
@@ -472,6 +488,28 @@ Snapshot-Bereinigung unter `data/` möglich bleiben.
   Hauptdatenbank. `daily` wartet bis zu 600 Sekunden. Bei Ablauf beendet sich der
   Prozess mit Exitcode 1, bevor er die Datenbank öffnet.
 
+### Laufstatus im Spiegel
+
+Ein Lauf, der vor der Veröffentlichung scheitert, erreicht die Kerndatei nicht.
+Deshalb schreiben `daily`, `live` und die Aufträge von `poll` nach jedem Lauf
+eine kleine Datei in `DEPOT_SNAPSHOT_DIR`, auch wenn die Veröffentlichung
+fehlschlug: `run-daily.json`, `run-live.json` und `run-request.json`, jeweils
+mit dem letzten Lauf dieser Art. Die Datei wird atomar ersetzt und enthält
+`kind`, `status`, `started_at`, `finished_at` und in `reason` denselben festen
+deutschen Text wie das Laufprotokoll (oder `null`), ohne Ausnahmetexte, Pfade
+oder Schlüssel. Nach R2 gelangt sie nicht.
+
+- Ein erfolgreicher Teillauf (`daily <Schritt>`) veröffentlicht nichts und
+  schreibt keine Datei, damit er den Hinweis auf einen Fehlschlag nicht löscht.
+- Ohne `DEPOT_SNAPSHOT_DIR` entsteht keine Datei. Ein Befehl, der vor dem
+  Laufbeginn endet (Konfiguration, Sperre), und ein vom System abgebrochener
+  Prozess schreiben ebenfalls nichts. Einen unterbrochenen Auftragslauf trägt
+  der nächste `poll` nach.
+- Scheitert das Schreiben, bleibt das Ergebnis des Laufs unverändert; im
+  Protokoll steht „Laufstatus konnte nicht geschrieben werden.“
+
+Die [Web-App](WEB_APP.md#fehlgeschlagene-läufe) liest diese Dateien.
+
 ## Betrieb auf dem Raspberry Pi
 
 ### R2-Bucket und Zugangsdaten
@@ -495,7 +533,9 @@ Die Lifecycle-Regel zum Löschen nach 14 Tagen und die Bucket-Lock-Regel mit
 
 Die Laufzeitkonfiguration liegt ausschließlich auf dem Pi unter
 `~/.config/depot-backend.env` mit Zugriffsrechten `0600`. Alle Werte im
-folgenden Muster sind Platzhalter:
+folgenden Muster sind Platzhalter. Werte mit Leerzeichen brauchen doppelte
+Anführungszeichen; so lesen systemd (`EnvironmentFile=`) und bash (`source`)
+denselben Wert. Ohne sie setzt `source` die Variable nicht.
 
 ```dotenv
 DEPOT_DB_PATH=<Pfad-zur-master.sqlite>
@@ -515,6 +555,8 @@ PORTFOLIO_SHEETS_CREDENTIALS_FILE=<Pfad-zur-Servicekonto-JSON>
 PORTFOLIO_WATCHLIST_RANGE=<Optionaler-Watchlist-A1-Bereich>
 PORTFOLIO_PRIVATE_DATA_DIR=<Optionales-privates-Datenverzeichnis>
 PORTFOLIO_FUNDAMENTALS_FILE=<Pfad-zur-Identitaets-TOML>
+# Mit Leerzeichen in doppelten Anführungszeichen, etwa:
+# SEC_USER_AGENT="Demo Name demo@example.invalid"
 SEC_USER_AGENT=<SEC-Kontaktkennung>
 TELEGRAM_BOT_TOKEN=<Telegram-Bot-Token>
 TELEGRAM_CHAT_ID=<Telegram-Chat-ID>
@@ -632,7 +674,8 @@ systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer
 Nach einem erfolgreichen Tageslauf auf dem neuen Pfad kann die alte Datei
 archiviert oder entfernt werden. Die zugehörigen Verzeichnisse
 `<Datenbankdatei>.snapshot` und `<Datenbankdatei>.live` werden beim nächsten
-Export und Live-Lauf am neuen Ziel automatisch neu angelegt.
+Export und Live-Lauf am neuen Ziel automatisch neu angelegt. Bis zum ersten Export
+am neuen Ziel pausieren die Live-Kurse; `publish` holt ihn sofort nach.
 
 ## Umstellung
 
@@ -648,7 +691,9 @@ Die Umstellung erfolgt in dieser Reihenfolge durch den Besitzer:
    ./scripts/backend_update.sh --ref agents/pi-backend
    ./scripts/install_backend.sh
    ```
-3. **Ersten Tageslauf ausführen:**
+3. **Ersten Tageslauf ausführen:** Werte mit Leerzeichen müssen in der Env-Datei in
+   doppelten Anführungszeichen stehen ([Env-Vorlage](#env-vorlage)); das gilt für
+   systemd und bash.
    ```sh
    set -a && source ~/.config/depot-backend.env && set +a
    cd ~/.local/share/depot-backend/current
@@ -692,7 +737,8 @@ werden deshalb vor der Umstellung gesichert und in die private Ablage des Pi
      `PORTFOLIO_PRIVATE_DATA_DIR` über eine private Sitzung sichern; ist die
      Instanz bereits neu gestartet, existieren dort keine gespeicherten Szenarien
      mehr und sie werden nach der Umstellung im Editor neu angelegt.
-2. **Import auf den Pi:**
+2. **Import auf den Pi:** Auch hier gilt: Werte mit Leerzeichen stehen in der
+   Env-Datei in doppelten Anführungszeichen ([Env-Vorlage](#env-vorlage)).
    ```sh
    set -a && source ~/.config/depot-backend.env && set +a
    chmod 600 /pfad/export-private.sqlite3

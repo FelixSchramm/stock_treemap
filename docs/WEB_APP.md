@@ -30,6 +30,19 @@ PORTFOLIO_SNAPSHOT_DIR='<Snapshot-Verzeichnis>' uv run --locked python -m portfo
 | `DEPOT_WEB_HOST` | Auf dem Pi ja | Adresse, auf der die App lauscht, Vorgabe `127.0.0.1`. Auf dem Pi seine Tailnet-Adresse. |
 | `DEPOT_WEB_PORT` | Nein | Port, Vorgabe 8505. |
 
+## Fehlgeschlagene Läufe
+
+Die Statuszeile (`GET /api/status`) nennt einen fehlgeschlagenen Lauf mit
+seinem Grund, auch wenn er nichts veröffentlicht hat. Datenstand und Werte
+bleiben die des letzten guten Snapshots. Dazu liest die App die
+[Laufstatus-Dateien](PI_BACKEND.md#laufstatus-im-spiegel) des Spiegels und
+berücksichtigt jede, die jünger ist als alle Läufe im Snapshot. Fehlende,
+unlesbare oder ältere Dateien ändern nichts.
+
+Es gilt dieselbe Regel wie für die Läufe im Snapshot: Ein fehlgeschlagener
+Tageslauf bleibt sichtbar, bis ein Tageslauf gelingt. Ein fehlgeschlagener
+Live- oder Auftragslauf verschwindet mit dem nächsten erfolgreichen Lauf.
+
 ## Depot › Rendite
 
 **Depot** hat die Unterbereiche **Bestand** (`#/depot`), **Rendite** (`#/depot/rendite`) und
@@ -98,7 +111,7 @@ Anlageberatung und kein Handelssignal.
 - **Ersatzregel:** aktueller Abruf, sonst aktueller manueller Wert, sonst der jüngste gültige
   ältere Wert mit Datum und Herkunft, sonst „n. v.“ mit Grund, nie 0.
 - **Alter:** bis vier Berliner Kalendertage „Aktuell“ bzw. „Manuell“, ab fünf „Veraltet“.
-- **Geprüfter Weg:** Pi-Lauf, Snapshot (Schema 3 und 2), `GET /api/markets` und Anzeige, offline
+- **Geprüfter Weg:** Pi-Lauf, Snapshot (mit und ohne Kennzahlen), `GET /api/markets` und Anzeige, offline
   mit synthetischen Daten; die echten Anbieter sind ungeprüft.
 
 Die Web-App liest nur den Snapshot. Regeln, Datei-Schema, Betrieb, Rollback und Prüfbefehle:
@@ -266,8 +279,6 @@ Einzelheiten: [Start-Ansicht](START_VIEW.md#abweichungen-von-streamlit).
   eigener Zeitraum je Kachel (Vorgabe „Jahr“), DAX und S&P 500 als Linie statt Fläche, keine
   Werte beim Zeigen.
 - [x] Nächste Termine USA und Europa: unter den Kacheln statt darüber.
-- Offen in [#315](https://github.com/FelixSchramm/stock_treemap/issues/315): Bei Live-Kursen passen
-  die Veränderungen für Woche, Monat und Jahr nicht zu Kurs und Kurve.
 
 ### Depot
 

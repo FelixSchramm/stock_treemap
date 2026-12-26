@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 import streamlit as st
+from conftest import copy_demo_snapshot
 from streamlit.testing.v1 import AppTest
 
 import portfolio_dashboard.local_source as local_source
 import portfolio_dashboard.snapshot_source as snapshot_source
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import (
     ConfigurationError,
@@ -130,9 +130,7 @@ def test_local_coordinator_values_the_sheet_with_verified_remaining_cost(monkeyp
 def local_app(monkeypatch, tmp_path):
     """Provide an AppTest configured with a synthetic local snapshot."""
     snap = tmp_path / "snapshot"
-    import shutil
-
-    shutil.copytree(DEMO_SNAPSHOT_DIR, snap)
+    copy_demo_snapshot(snap)
     for name in tuple(os.environ):
         if name.startswith("PORTFOLIO_"):
             monkeypatch.delenv(name)

@@ -6,8 +6,9 @@ Streamlit-Startseite (`start_view`) und die nächsten Wirtschaftstermine. Unbeka
 
 `GET /api/start` (`web/views/start.py`) baut das View-Model aus demselben Marktstand wie die
 [Märkte-Ansicht](MARKETS_VIEW.md) und liefert je Kachel alle vier Zeiträume auf einmal. Eine
-neuere Live-Datei liefert Kurse und `Heute`. Ohne nutzbaren Snapshot oder ohne Marktstand darin
-antwortet der Endpunkt mit `available: false` und `message`.
+neuere Live-Datei liefert Kurse und `Heute`; die übrigen Zeiträume folgen dem Live-Kurs wie in der
+Märkte-Ansicht. Ohne nutzbaren Snapshot oder ohne Marktstand darin antwortet der Endpunkt mit
+`available: false` und `message`.
 
 Von oben nach unten (`web/static/js/start.js`):
 

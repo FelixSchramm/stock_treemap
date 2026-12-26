@@ -10,10 +10,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import requests as http_requests
+from test_backend_r2 import FakeS3
 
 from portfolio_dashboard.backend import __main__ as cli
 from portfolio_dashboard.backend import alerts, daily, live, markets, store
 from portfolio_dashboard.backend import requests as backend_requests
+from portfolio_dashboard.backend.r2 import Publisher
 from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -270,12 +272,15 @@ def test_update_failed_cli_and_hooks(db, tmp_path: Path, monkeypatch):
     bundle = markets.MarketBundle(datetime(2026, 12, 21, 8, 0, tzinfo=BERLIN), {"Europa": group}, {}, sessions, (), True)
     with db:
         store.upsert_result(db, store.Result("markets", "", "bundle", day, bundle))
+    Publisher(FakeS3(), "synthetic").publish_snapshot(db, db_path)
+    publish = Mock(side_effect=RuntimeError("publish failed"))
     live_result = live._run(
         db,
         db_path,
         lambda: datetime(2026, 12, 21, 10, 0, tzinfo=BERLIN),
         lambda _symbols: {},
-        Mock(side_effect=RuntimeError("publish failed")),
+        publish,
     )
+    publish.assert_called_once()
     assert live_result is not None and live_result.status == "failed"
     live_notified.assert_called_once()

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from conftest import real_copy
 from fastapi.testclient import TestClient
 from test_snapshot_source import (
     _copy_demo_snapshot,
@@ -288,7 +289,7 @@ def test_unreadable_company_file_is_named_and_does_not_break_another_company(tmp
     """A damaged file makes its company unavailable and, as a peer, only the comparison."""
     directory = _copy_demo_snapshot(tmp_path)
     entry = _load_manifest(directory)["files"]["analysis/ORCL"]
-    (directory / entry["object"]).write_bytes(b"corrupt")
+    real_copy(directory / entry["object"]).write_bytes(b"corrupt")
     client = _client(SnapshotSource.from_dir(directory))
 
     assert _analysis(client, "ORCL") == {"available": False, "message": SNAPSHOT_UNAVAILABLE_MESSAGE}
@@ -612,7 +613,7 @@ def test_demo_assessment_has_title_sources_timestamps_model_and_skill_version():
 
     assert (view["title"], view["rejected"]) == (ASSESSMENT_TITLE, None)
     assert view["meta"] == [
-        "Modell: Demo (kein Modellaufruf)", "Skill-Version: 1", "Stand der Fakten: 31.10.2026, 12:00 UTC",
+        "Modell: Demo (kein Modellaufruf)", "Skill-Version: 2", "Stand der Fakten: 31.10.2026, 12:00 UTC",
     ]
     assert [section["title"] for section in view["sections"]][:5] == [
         "Zusammenfassung", "Geschäftsmodell", "Risiken", "Plausibilität", "Ereignisse",

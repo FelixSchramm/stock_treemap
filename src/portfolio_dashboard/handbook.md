@@ -810,7 +810,7 @@ Technik ordnet Kurs, Trend, Dynamik, Schwankung und Handelsvolumen der gewählte
 | Volumen | 36 | Relatives Volumen | Tagesvolumen geteilt durch den Durchschnitt der 50 vorherigen gültigen Volumina | [4.14](#relatives-volumen), [exploration/calculations.py](exploration/calculations.py#relative_volume) |
 | Volumen | 37 | On-Balance-Volume (OBV) | Summe der Tagesvolumina mit dem Vorzeichen der Kursänderung | [4.15](#on-balance-volume), [exploration/calculations.py](exploration/calculations.py#on_balance_volume) |
 | Volumen | 38 | Volumenprofil | Volumen der jüngsten 252 Sitzungen in 24 Preisstufen mit Point of Control und 70-%-Value-Area | [4.16](#volumenprofil), [exploration/calculations.py](exploration/calculations.py#volume_profile) |
-| Rendite & Risiko | 01 | Kurs in Euro | USD-Schluss mal Tageswechselkurs, ohne Dividenden | [exploration/charts.py](exploration/charts.py#build) |
+| Rendite & Risiko | 01 | Kurs in Euro | USD-Schluss geteilt durch EUR/USD des Tages, ohne Dividenden | [exploration/charts.py](exploration/charts.py#build) |
 | Rendite & Risiko | 05 | Was wurde aus 100? | Kurse auf gemeinsamen Handelstagen, Start = 100 | [exploration/charts.py](exploration/charts.py#build) |
 | Rendite & Risiko | 06 | Monatsrenditen | letzte 12 abgeschlossene Kalendermonate aus Monatsultimo-Kursen, ohne Auffüllen | [exploration/calculations.py](exploration/calculations.py#monthly_returns) |
 | Rendite & Risiko | 07 | Verlust seit dem Hoch | Drawdown gegenüber dem bisherigen Höchstkurs | [exploration/calculations.py](exploration/calculations.py#drawdown) |

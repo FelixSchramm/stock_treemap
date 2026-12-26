@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -19,11 +18,12 @@ from zoneinfo import ZoneInfo
 import pytest
 import streamlit as st
 from botocore.exceptions import ClientError, EndpointConnectionError
+from conftest import copy_demo_snapshot
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import snapshot_source, start_view
 from portfolio_dashboard.backend import codec, markets
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR, SNAPSHOT_SCHEMA
+from portfolio_dashboard.backend.export import SNAPSHOT_SCHEMA
 from portfolio_dashboard.config import ConfigurationError, Mode, SourceKind, load_config
 from portfolio_dashboard.snapshot_source import (
     SCHEMA_MISMATCH_MESSAGE,
@@ -37,6 +37,7 @@ from portfolio_dashboard.snapshot_source import (
     trading_day_elapsed,
     validate_r2_settings,
 )
+from portfolio_dashboard.treemap import build_table_rows
 from portfolio_dashboard.ui import (
     AREA_RADIO_KEY,
     COURSE_PERIOD_KEY,
@@ -44,6 +45,7 @@ from portfolio_dashboard.ui import (
     WATCHLIST_BUNDLE_KEY,
 )
 from portfolio_dashboard.watchlist_quotes import WatchlistEntryStatus, WatchlistOrigin
+from portfolio_dashboard.watchlist_view import NO_VALUE, build_rows
 
 APP_PATH = Path(__file__).parents[1] / "app.py"
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -61,9 +63,7 @@ def test_snapshot_app_imports_valuation_results_without_backend_worker():
 
 def _copy_demo_snapshot(tmp_path: Path) -> Path:
     """Copy the bundled synthetic demo snapshot into an isolated directory."""
-    target = tmp_path / "snapshot"
-    shutil.copytree(DEMO_SNAPSHOT_DIR, target)
-    return target
+    return copy_demo_snapshot(tmp_path / "snapshot")
 
 
 def _load_manifest(directory: Path) -> dict:
@@ -141,7 +141,7 @@ def _write_live_snapshot(
     *,
     schema: int = SNAPSHOT_SCHEMA,
 ) -> dict:
-    """Write ``live/*.json.gz`` objects and ``live/manifest.json`` into ``directory``."""
+    """Write ``live/*.json.gz`` objects and a ``live/manifest.json`` for the current core of ``directory``."""
     live_dir = directory / "live"
     live_dir.mkdir(exist_ok=True)
     files = {}
@@ -163,6 +163,7 @@ def _write_live_snapshot(
         "snapshot_schema": schema,
         "generated_at": generated_at.isoformat(),
         "code_version": "0.1.0",
+        "core_sha256": _load_manifest(directory)["files"]["core"]["sha256"],
         "files": files,
     }
     (live_dir / "manifest.json").write_text(
@@ -711,6 +712,81 @@ def test_newer_live_file_updates_today_and_banner_while_older_is_ignored(tmp_pat
     assert app.metric[0].value == "2.000,00 EUR"
 
 
+def test_live_file_without_reference_date_shows_none(tmp_path):
+    """#290 AC3: live rows without ``reference_date`` still load and show no date."""
+    snap = _copy_demo_snapshot(tmp_path)
+    base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    newer_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    _write_live_snapshot(snap, newer_at, _build_live_payloads(base_coord, newer_at))
+
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: newer_at)
+    depot = coordinator.load()
+    performances = depot.performances_for("Kursentwicklung", "Heute")
+    assert performances[0].percent == Decimal("9.50")
+    assert {row.reference_date for row in build_table_rows(depot.valuation, performances)} == {"n. v."}
+    row = build_rows(coordinator.watchlist_bundle().entries, "Heute")[0]
+    # The Watchlist marks every absent value, this date included, with a dash.
+    assert (row.percent, row.reference_date) == (Decimal("7.77"), NO_VALUE)
+
+
+def _assert_shows_daily_state(snap: Path, live_at: datetime) -> None:
+    """Require the values and time stamp of the daily core in every area with live data."""
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: live_at)
+    banner = coordinator.status()
+    assert banner.available and banner.live_at is None
+    assert banner.effective_at == datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    assert coordinator.load().valuation.total_eur == Decimal("2000")
+    assert coordinator.watchlist_bundle().entries[0].period("Heute").percent != Decimal("7.77")
+    assert coordinator.markets_bundle().groups["Weltindizes"].entries[0].quote.percent("Heute") != Decimal("4.44")
+
+
+def test_live_state_of_another_core_is_ignored(tmp_path):
+    """#291 AC2: live rows for core A must not land on the rows of the loaded core B."""
+    snap = _copy_demo_snapshot(tmp_path)
+    live_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: live_at)
+    payloads = _build_live_payloads(coordinator, live_at)
+    _write_live_snapshot(snap, live_at, payloads)
+    assert coordinator.status(refresh=True).live_at == live_at
+
+    _rewrite_core(snap, lambda conn: conn.execute("DELETE FROM snapshots"))
+    _assert_shows_daily_state(snap, live_at)
+    # The running app drops the live values too, and shows them again once they name core B.
+    assert coordinator.status(refresh=True).live_at is None
+    assert coordinator.load().valuation.total_eur == Decimal("2000")
+    _write_live_snapshot(snap, live_at, payloads)
+    assert coordinator.status(refresh=True).live_at == live_at
+    assert coordinator.load().valuation.total_eur == Decimal("2100")
+
+
+@pytest.mark.parametrize("schema", [SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA - 1])
+@pytest.mark.parametrize("fields", [{}, {"core_sha256": None}, {"core_sha256": 5}])
+def test_live_manifest_without_a_core_is_ignored(tmp_path, schema, fields):
+    """#291 AC4: a live manifest of the previous version is no error and changes no value."""
+    snap = _copy_demo_snapshot(tmp_path)
+    live_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    payloads = _build_live_payloads(SnapshotCoordinator(SnapshotSource.from_dir(snap)), live_at)
+    manifest = _write_live_snapshot(snap, live_at, payloads, schema=schema)
+    del manifest["core_sha256"]
+    (snap / "live" / "manifest.json").write_text(json.dumps(manifest | fields), encoding="utf-8")
+    _assert_shows_daily_state(snap, live_at)
+
+
+def test_malformed_live_reference_date_keeps_the_daily_state(tmp_path):
+    """#290: an unreadable date discards the area overlay like any other malformed field."""
+    snap = _copy_demo_snapshot(tmp_path)
+    base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    newer_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    payloads = _build_live_payloads(base_coord, newer_at)
+    for item in (*payloads["depot"]["positions"], *payloads["watchlist"]):
+        item["reference_date"] = "not-a-date"
+    _write_live_snapshot(snap, newer_at, payloads)
+
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: newer_at)
+    assert coordinator.load().valuation.total_eur == base_coord.load().valuation.total_eur
+    assert coordinator.watchlist_bundle().entries == base_coord.watchlist_bundle().entries
+
+
 def test_refresh_uses_one_manifest_for_banner_and_depot(tmp_path, monkeypatch):
     """Keep the rendered bundle on the version selected for the banner."""
     snap = _copy_demo_snapshot(tmp_path)
@@ -814,19 +890,19 @@ def test_schema_n_minus_1_renders_and_n_minus_2_blocks_tabs(tmp_path, monkeypatc
 
 
 def test_market_sentiment_is_read_and_missing_in_the_previous_schema(tmp_path):
-    """#345 AC3: schema 2 has no ``sentiment`` field and keeps the rest of the market view."""
+    """#345 AC3: a result without the ``sentiment`` field keeps the rest of the market view."""
     directory = _copy_demo_snapshot(tmp_path)
     current = SnapshotCoordinator(SnapshotSource.from_dir(directory)).markets_bundle()
     assert len(current.sentiment) == 4
 
     def drop_sentiment(conn):
-        """Write the market bundle as a schema 2 backend did."""
+        """Write the market bundle without the ``sentiment`` field."""
         where = "WHERE scope = 'markets' AND name = 'bundle'"
         payload = json.loads(conn.execute(f"SELECT payload FROM results {where}").fetchone()[0])
         del payload["sentiment"]
         conn.execute(f"UPDATE results SET payload = ? {where}", (json.dumps(payload),))
 
-    _rewrite_core(directory, drop_sentiment, schema=2)
+    _rewrite_core(directory, drop_sentiment, schema=SNAPSHOT_SCHEMA - 1)
     previous = SnapshotCoordinator(SnapshotSource.from_dir(directory)).markets_bundle()
     assert previous == replace(current, sentiment=())
 

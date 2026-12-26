@@ -5,6 +5,8 @@ import copy
 import json
 import re
 import sys
+import time
+import timeit
 from pathlib import Path
 
 import pytest
@@ -60,6 +62,8 @@ def test_validator_accepts_the_skill_example(example, bundle):
          Finding("insecure_url", "summary[0]", "http://example.com/a")),
         ({"text": "Quelle.", "urls": ["ftp://example.com/a"]},
          Finding("invalid_url", "summary[0]", "ftp://example.com/a")),
+        ({"text": "Quelle.", "urls": ["https://[broken"]},
+         Finding("invalid_url", "summary[0]", "https://[broken")),
         ({"text": "  ", "urls": ["https://example.com"]},
          Finding("invalid_statement", "summary[0]", "text is required")),
         ({"text": "Text", "fact_ids": "fund.ebit.FY2026"},
@@ -146,6 +150,28 @@ def test_malformed_number_cannot_match():
     assert list(extract_numbers("Version 1.2.3")) == [("1.2.3", set())]
 
 
+def test_number_beyond_the_integer_digit_limit_is_a_finding(example, bundle):
+    digits = "9" * 5000  # int() raises above 4300 digits.
+    example["summary"] = [{"text": digits, "fact_ids": ["fund.ebit.FY2026"]}]
+    assert validate_output(example, bundle) == (
+        Finding("unverified_number", "summary[0]", digits),
+    )
+
+
+def test_long_statement_of_numbers_is_validated_in_linear_time(example, bundle):
+    """#350: quadratic run time would grow about fourfold with twice the length."""
+
+    def best_time(size: int) -> float:
+        example["summary"] = [{"text": "1 " * (size // 2), "fact_ids": ["fund.ebit.FY2026"]}]
+        assert len(validate_output(example, bundle)) == size // 2  # Every number is checked.
+        # CPU time: other test processes must not count.
+        return min(timeit.repeat(
+            lambda: validate_output(example, bundle), timer=time.process_time, number=1, repeat=3
+        ))
+
+    assert best_time(64 * 1024) < 3 * best_time(32 * 1024)
+
+
 def drivers(example: dict) -> dict:
     """:return: the base driver set with a rationale that repeats no driver value."""
     base = example["scenario_drivers"]["base"]
@@ -173,6 +199,8 @@ def test_driver_bounds_reject_wacc_and_growth(example, bundle):
         ({"revenue_growth": [0.08, 0.08]}, ["invalid_driver"]),
         ({"wacc": "0.09"}, ["invalid_driver"]),
         ({"wacc": True}, ["invalid_driver"]),
+        ({"wacc": 10**400}, ["invalid_driver"]),
+        ({"revenue_growth": [-(10**400), 0, 0, 0, 0]}, ["invalid_driver"]),
         ({"investment_phase_reason": ""}, ["invalid_driver"]),
         ({"rationale": None}, ["invalid_statement"]),
     ],

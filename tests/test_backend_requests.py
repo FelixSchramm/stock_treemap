@@ -360,6 +360,7 @@ def test_retry_after_status_write_failure_does_not_repeat_work(queue, monkeypatc
 def test_interrupted_run_is_marked_failed_for_all_members(queue, monkeypatch):
     """An interrupted dispatch is reported with its original run ID without redoing work."""
     bucket, publisher, _ = queue
+    monkeypatch.setenv("DEPOT_SNAPSHOT_DIR", str(publisher.mirror))
     phases = _dispatch_mocks(monkeypatch, publisher)
     phases.fetch.side_effect = KeyboardInterrupt
     ids = [_submit(bucket, kind="company", key="MSFT") for _ in range(2)]
@@ -371,6 +372,8 @@ def test_interrupted_run_is_marked_failed_for_all_members(queue, monkeypatch):
         assert (final["status"], final["run_id"]) == ("failed", running["run_id"])
     phases.fetch.assert_called_once()
     phases.publish.assert_not_called()
+    written = json.loads((publisher.mirror / "run-request.json").read_text())
+    assert (written["status"], written["reason"]) == ("failed", "Aktualisierung wurde unterbrochen.")
 
 
 def test_local_symlink_is_quarantined_without_reading_target(queue, monkeypatch, tmp_path):

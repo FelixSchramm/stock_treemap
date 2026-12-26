@@ -219,8 +219,7 @@ def _events(bundle: MarketBundle, now: datetime) -> dict[str, object]:
         notes.append(economic_calendar.YAHOO_MISSING_NOTE)
     return {
         "title": "Nächste Termine USA & Europa",
-        # The snapshot keeps the next 14 days only.
-        "empty_note": "Keine Termine in den nächsten 14 Tagen.",
+        "empty_note": "Keine Termine in den nächsten vier Wochen.",
         "released_label": "Zuletzt veröffentlicht",
         "columns": [
             {

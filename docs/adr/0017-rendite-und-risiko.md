@@ -28,7 +28,7 @@ Die Depot-Ansicht der Web-App erhält **Rendite** und **Risiko** neben **Bestand
 
 - **Splits:** Journalstückzahlen sind historisch, Kurse und Dividenden der Anbieter split-bereinigt. Sie werden mit allen Split-Verhältnissen nach dem jeweiligen Tag multipliziert, auch wenn das Instrument vor dem Split verkauft wurde. Kurse, Dividenden und Splits einer Reihe stammen aus demselben Abruf. Ein Split während der Haltedauer braucht die offene Regel aus 0012; bis dahin ist das Ergebnis „n. v.“ mit diesem Grund.
 - **Vergleichs-ETFs:** MSCI World `EUNL.DE`, FTSE All-World `VWCE.DE`, S&P 500 `SXR8.DE`, Nasdaq 100 `SXRV.DE`, DAX `EXS1.DE`, alle thesaurierend und in EUR auf Xetra. Jeder Nettokauf eines Tages kauft Anteile zum Schlusskurs dieses Tages, ein Nettoverkauf verkauft welche. Bruchstücke sind erlaubt; ohne Handelstag zählt der letzte frühere Schlusskurs. Negative Anteile: „n. v.“ mit Grund.
-- **Quelle je gehandeltem Instrument:** vom Besitzer geprüftes EUR-Listing, sonst geprüftes US-Listing × EUR/USD des Tages, sonst lineare Interpolation zwischen den eigenen Handelskursen und dem letzten Kurs aus `Kurse_manuell`. Interpolierte Instrumente werden gezählt und genannt. Das Depot selbst akzeptiert weiter nur EUR-Listings.
+- **Quelle je gehandeltem Instrument:** vom Besitzer geprüftes EUR-Listing, sonst geprüftes US-Listing, geteilt durch den EUR/USD-Kurs des Tages (110 USD bei EUR/USD 1,10 sind 100 EUR), sonst lineare Interpolation zwischen den eigenen Handelskursen und dem letzten Kurs aus `Kurse_manuell`. Interpolierte Instrumente werden gezählt und genannt. Das Depot selbst akzeptiert weiter nur EUR-Listings.
 
 ### Risiko
 
@@ -92,7 +92,7 @@ Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Mom
 
 ### Festlegungen aus dem Risikokern (#363)
 
-- Prozentwerte beziehen sich auf den Depotwert; mit Hebelprodukten ergeben die Klumpen mehr als 100 %. Ohne Depotwert (offene Position ohne Wert) gibt es nur noch Kursrisiko je Hebelprodukt und Haltedauer, bei fehlerhaftem Journal gar nichts.
+- Prozentwerte beziehen sich auf den Depotwert; mit Hebelprodukten können die Klumpen zusammen mehr als 100 % ergeben, mit Short-Produkten (negatives Kursrisiko) auch weniger. Ohne Depotwert (offene Position ohne Wert) gibt es nur noch Kursrisiko je Hebelprodukt und Haltedauer, bei fehlerhaftem Journal gar nichts.
 - Ein Hebelprodukt ist jede Position vom Typ `Derivat`; sein Basiswert ist `basiswert_isin`, sonst es selbst. Ohne Hebeldaten zählt es überall mit seinem Wert wie eine Long-Position, auch wenn es ein Short-Produkt ist. Sein Kursrisiko ist „n. v.“, ebenso die Summen, in denen es steckt. Ohne `basiswert_isin` hat es keine Kursreihe; die eigene Reihe eines Produkts zählt nie.
 - „Größte“ Basiswerte (Anteil der drei größten, Rückschlag der zwei größten) sind nur solche mit positivem Kursrisiko. Der Rückschlag des größten Hebel-Kursrisikos rechnet nur Produkte mit Hebeldaten zur Auswahl und braucht ein positives (Long-)Kursrisiko; er trifft dann alle Positionen dieses Basiswerts. Positionen ohne Kategorie bilden keine Kategorie für den Rückschlag; verliert keine Kategorie, ist er „n. v.“.
 - Die „schwankungsstärkste Position“ ist eine einzelne Position: Schwankung des Basiswerts × Betrag des Kursrisikos ÷ Wert. Sie verliert die Hälfte ihres Werts.

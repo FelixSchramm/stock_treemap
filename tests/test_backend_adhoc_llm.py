@@ -10,13 +10,14 @@ import re
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 
 import pytest
 from test_analysis_bundle import demo_fact_bundle
 
+from portfolio_dashboard.analysis_demo import demo_analysis
 from portfolio_dashboard.backend import adhoc_llm
 from portfolio_dashboard.backend.adhoc import (
     ADHOC_LIFETIME,
@@ -471,7 +472,7 @@ def test_helpers_writing_until_they_are_killed_leave_no_folder(harness, monkeypa
 def test_the_defaults_are_fifteen_minutes_and_five_starts():
     """AC3 and AC4: the limits that hold unless the caller sets others."""
     assert run_assessment.__kwdefaults__ == {"timeout_seconds": 900, "daily_limit": 5}
-    # Larger answers would keep the quadratic validator busy for minutes.
+    # The validator has no time limit; a runaway answer must not reach it.
     assert adhoc_llm.MAX_OUTPUT_BYTES == 64 * 1024
 
 
@@ -493,24 +494,27 @@ def test_malformed_output_yields_no_result(harness, text):
 
 
 @pytest.mark.parametrize(
-    "extra",
+    ("extra", "codes"),
     [
-        '"x": NaN',
-        '"x": 1e999',
-        r'"x": "\ud83d"',
-        f'"scenario_drivers": {{"base": {{"wacc": 1{"0" * 400}}}}}',
-        '"summary": [{"text": "Quelle.", "urls": ["https://[broken"]}]',
-        f'"x": "{"a" * adhoc_llm.MAX_OUTPUT_BYTES}"',
+        ('"x": NaN', ""),
+        ('"x": 1e999', ""),
+        (r'"x": "\ud83d"', ""),
+        (
+            f'"scenario_drivers": {{"base": {{"wacc": 1{"0" * 400}}}}}',
+            " (invalid_driver, invalid_statement, missing_driver, missing_scenario)",
+        ),
+        ('"summary": [{"text": "Quelle.", "urls": ["https://[broken"]}]', " (invalid_url)"),
+        (f'"x": "{"a" * adhoc_llm.MAX_OUTPUT_BYTES}"', ""),
     ],
     ids=["nan", "infinity", "lone surrogate", "integer beyond float", "broken url", "oversized"],
 )
-def test_values_the_validator_cannot_process_yield_no_result(harness, answer, extra):
+def test_malformed_values_yield_no_result(harness, answer, extra, codes):
     """AC5: an otherwise valid answer with such a value ends the job, not the worker."""
     harness.answer(json.dumps(answer)[:-1] + f", {extra}}}")
     request_id = harness.request()
     assert harness.run(request_id) == "invalid_output"
-    # Without finding codes: refused before the validator could finish.
-    assert harness.store.status(request_id)["reason"] == FAILURES["invalid_output"][1]
+    # Finding codes only if the answer got as far as the validator.
+    assert harness.store.status(request_id)["reason"] == FAILURES["invalid_output"][1] + codes
     assert harness.store.result(request_id) is None
 
 
@@ -554,9 +558,80 @@ def test_a_valid_result_keeps_citations_origin_and_warnings(harness, answer, bun
     assert harness.store.result(request_id) == {
         "output": answer,
         "model": "claude-opus-5-6",
-        "skill_version": 1,
+        "skill_version": 2,
         "as_of": bundle["as_of"],
         "warnings": [
             {"code": "web_sourced_number", "path": f"events[{len(answer['events']) - 1}]", "detail": "4,2"},
         ],
     }
+
+
+def revenue_facts(*ends: str) -> dict:
+    """:return: the part of a bundle the named fiscal years are derived from."""
+    facts = [{"id": f"revenue.FY{end[:4]}", "period": {"end": end}} for end in ends]
+    growth = [{"id": "revenue.growth.FY2099", "period": {"end": "2099-12-31"}}]
+    return {"sections": {"revenue": facts + growth}}
+
+
+def test_the_model_is_told_the_fiscal_years_of_the_calculation(harness):
+    """AC1 (#356): valuation date 2026-10-31 and reported FY2025 make FY2027 year 1."""
+    demo = demo_analysis()
+    # Already 1 November in Berlin: the calculation takes the UTC day, so the note must too.
+    harness.now = datetime(2026, 10, 31, 23, 30, tzinfo=UTC)
+    harness.bundle = demo.bundle
+    harness.answer(demo.output)
+    ticker = demo.bundle["ticker"]
+
+    assert harness.run(harness.request(harness.facts(ticker=ticker), ticker=ticker)) == "done"
+
+    argv = harness.calls()[0]["argv"]
+    prompt = argv[argv.index("--system-prompt") + 1]
+    assert "The valuation date is 2026-10-31. The base is FY2025" in prompt
+    assert "(ends 2025-12-31)" in prompt
+    assert "- year 1: FY2027, ends 2027-12-31" in prompt
+    assert "total growth from FY2025 to FY2027, also covering what is not reported yet in between: FY2026." in prompt
+    for year in demo.scenarios.assumptions[0].years:
+        assert f"- year {year.year}: FY{year.period.end.year}, ends {year.period.end}\n" in prompt
+
+
+@pytest.mark.parametrize(
+    ("today", "ends", "first", "sentence"),
+    [
+        (date(2026, 1, 1), ("2024-12-31", "2025-12-31"), "FY2026, ends 2026-12-31", "from FY2025 to FY2026."),
+        (date(2026, 7, 1), ("2026-06-30", "2025-06-30"), "FY2027, ends 2027-06-30", "from FY2026 to FY2027."),
+        (
+            date(2026, 10, 31), ("2023-12-31",), "FY2027, ends 2027-12-31",
+            "from FY2023 to FY2027, also covering what is not reported yet in between: FY2024, FY2025, FY2026.",
+        ),
+    ],
+    ids=["following-year", "june-year-end-unordered", "several-unreported"],
+)
+def test_year_one_follows_the_newest_revenue_year(today, ends, first, sentence):
+    """AC2 (#356): without an unreported year in between, year 1 is the directly following year."""
+    note = adhoc_llm._forecast_years(revenue_facts(*ends), today)
+
+    assert f"- year 1: {first}\n" in note
+    assert f"total growth {sentence}\n" in note
+
+
+def test_an_unknown_fiscal_year_end_is_said_and_no_year_is_invented():
+    """AC3 (#356): without an annual revenue fact the note names no year at all."""
+    bundle = {"sections": {"revenue": [{"id": "revenue", "value": None, "reason": "revenue_unavailable"}]}}
+
+    note = adhoc_llm._forecast_years(bundle, date(2026, 10, 31))
+
+    assert "The end of the last reported fiscal year is unknown" in note
+    assert not re.search(r"FY|\d{4}", note)
+
+
+@pytest.mark.parametrize("period", [None, {}, {"end": "soon"}], ids=["none", "no-end", "no-date"])
+def test_a_revenue_fact_without_a_usable_year_end_starts_no_model(harness, bundle, period):
+    """A damaged facts file ends the job; it neither guesses a year nor counts a start."""
+    harness.bundle = copy.deepcopy(bundle)
+    for fact in harness.bundle["sections"]["revenue"]:
+        fact["period"] = period
+    request_id = harness.request()
+
+    assert harness.run(request_id) == "facts_invalid"
+    assert harness.calls() == []
+    assert not (harness.store.root / "llm_starts.txt").exists()
