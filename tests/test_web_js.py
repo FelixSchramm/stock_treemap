@@ -323,7 +323,7 @@ const reason = (card) => {
 
 
 def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
-    """#346 AC4: disclaimer, four cards, badges and links; only the market endpoint is asked."""
+    """#346 AC4: disclaimer, the cards, badges and links; only the market endpoint is asked."""
     body = markets_body()
     cards = body["market_sentiment"]["indicators"]
     stale_manual, missing = cards[0], cards[1]
@@ -400,7 +400,9 @@ def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
 
     current = draw(SnapshotSource.from_dir(sentiment_snapshot))
     cards = current["cards"]
-    assert [badges for badges, *_ in cards] == [["Manuell"], ["Aktuell"], ["n. v."], ["Veraltet"]]
+    assert [badges for badges, *_ in cards] == [
+        ["Manuell"], ["Aktuell"], ["n. v."], ["Veraltet"], ["Aktuell"], ["Aktuell"],
+    ]
     assert [notes for _, notes, *_ in cards] == [
         ["Einheit: 0–100", "Einstufung: Extreme Fear", "Datenstand: 24.12.2026",
          "Abruf: 27.12.2026, 22:15 UTC"],
@@ -408,9 +410,12 @@ def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
         ["Einheit: Punkte"],
         ["Einheit: %", "Datenstand: 22.12.2026", "Abruf: 23.12.2026, 22:15 UTC",
          "Der FRED-Abruf ist fehlgeschlagen."],
+        ["Einheit: 0–1", "Datenstand: 18.12.2026", "Abruf: 27.12.2026, 22:15 UTC"],
+        ["Einheit: 0–1", "Datenstand: 18.12.2026", "Abruf: 27.12.2026, 22:15 UTC"],
     ]
     assert cards[2][3] == "Warum „n. v.“?Kein freigegebener Abruf und kein manueller Wert."
     assert "Quelle: fred.stlouisfed.org · Cboe" in cards[1][2]
+    assert "Quelle: data.ecb.europa.eu · EZB-Statistik (ECB statistics), New CISS [CISS.D.U2." in cards[4][2]
     assert "Stimmungsindikatoren sind keine Handelssignale." in current["notes"]
 
     previous = draw(_downgrade(sentiment_snapshot))
@@ -420,8 +425,8 @@ def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
     )
 
 
-def test_demo_draws_the_four_cards_offline_and_deterministically(monkeypatch):
-    """#347 AC2: the demo opens no connection and draws the same four cards every time."""
+def test_demo_draws_the_cards_offline_and_deterministically(monkeypatch):
+    """#347 AC2: the demo opens no connection and draws the same cards every time."""
     # Every Python client resolves a name first; yfinance uses curl, which bypasses Python sockets.
     network = Mock(side_effect=OSError("Unexpected network call"))
     monkeypatch.setattr(socket, "getaddrinfo", network)

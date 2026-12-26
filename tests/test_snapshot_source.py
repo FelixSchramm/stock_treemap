@@ -893,7 +893,7 @@ def test_market_sentiment_is_read_and_missing_in_the_previous_schema(tmp_path):
     """#345 AC3: a result without the ``sentiment`` field keeps the rest of the market view."""
     directory = _copy_demo_snapshot(tmp_path)
     current = SnapshotCoordinator(SnapshotSource.from_dir(directory)).markets_bundle()
-    assert len(current.sentiment) == 4
+    assert len(current.sentiment) == 6
 
     def drop_sentiment(conn):
         """Write the market bundle without the ``sentiment`` field."""

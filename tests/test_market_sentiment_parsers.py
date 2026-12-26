@@ -1,4 +1,4 @@
-"""FRED CSV and manual JSON parsers of the market sentiment indicators.
+"""FRED CSV, ECB CSV and manual JSON parsers of the market sentiment indicators.
 
 All inputs are synthetic.
 """
@@ -21,11 +21,20 @@ from portfolio_dashboard.market_sentiment import (
     evaluate_status,
 )
 from portfolio_dashboard.market_sentiment_parsers import (
+    ECB_SERIES,
+    parse_ecb_csv,
     parse_fred_csv,
     parse_manual_sentiment,
 )
 
 NOW = datetime(2026, 12, 24, 12, tzinfo=BERLIN)
+EURO, USA = ECB_SERIES["ciss_euro"], ECB_SERIES["ciss_us"]
+
+
+def _ecb(*rows: tuple, header: str = "KEY,FREQ,TIME_PERIOD,OBS_VALUE") -> bytes:
+    """Build a synthetic ECB answer from ``(series key, day, value)`` rows."""
+    lines = [header, *(f"{key},D,{day},{value}" for key, day, value in rows)]
+    return "\r\n".join(lines).encode()
 
 
 def _entry(**changes) -> dict:
@@ -121,7 +130,8 @@ def test_fred_rejects_an_unknown_indicator():
 
 @pytest.mark.parametrize("parse", [
     lambda now: parse_fred_csv("vix", b"", now), lambda now: parse_manual_sentiment(b"[]", now),
-], ids=["fred", "manual"])
+    lambda now: parse_ecb_csv(b"", now),
+], ids=["fred", "manual", "ecb"])
 def test_naive_retrieval_time_is_rejected(parse):
     """The future check needs an unambiguous Berlin day."""
     with pytest.raises(ValueError, match="timezone-aware"):
@@ -265,6 +275,79 @@ def test_manual_unreadable_file(raw):
     for reading in readings.values():
         assert (reading.value, reading.reason) == (None, "manual_file_unreadable")
     assert rejected == ()
+
+
+def test_ecb_takes_the_latest_date_of_each_series_exactly():
+    """#412 AC1: both series, the latest day each, whatever the order of the rows."""
+    readings = parse_ecb_csv(_ecb(
+        (EURO, "2026-12-18", "0.0147"), (EURO, "2026-12-17", "0.0153"),
+        (USA, "2026-12-17", "0.0210"), (USA, "2026-12-18", "0.02050"),
+    ), NOW)
+    assert list(readings) == ["ciss_euro", "ciss_us"]
+    assert {key: (str(r.value), r.as_of, r.reason) for key, r in readings.items()} == {
+        "ciss_euro": ("0.0147", date(2026, 12, 18), None),
+        "ciss_us": ("0.02050", date(2026, 12, 18), None),
+    }
+    assert all(r.retrieval is RetrievalKind.OFFICIAL_CSV and r.fetched_at == NOW
+               and r.indicator_id == key for key, r in readings.items())
+
+
+def test_ecb_finds_the_columns_by_name():
+    """The answer may order its columns differently and add others."""
+    raw = f"OBS_VALUE,EXTRA,TIME_PERIOD,KEY\n0.5,x,2026-12-18,{EURO}\n".encode("utf-8-sig")
+    assert parse_ecb_csv(raw, NOW)["ciss_euro"].value == Decimal("0.5")
+
+
+@pytest.mark.parametrize(("day", "value"), [
+    ("2026-12-19", ""), ("2026-12-19", "n/a"), ("2026-12-19", "NaN"), ("2026-12-19", "Infinity"),
+    ("2026-12-19", "-0.0001"), ("2026-12-19", "1.0001"), ("2026-12-25", "0.5"), ("", "0.5"),
+    ("19.12.2026", "0.5"),
+])
+def test_ecb_skips_unusable_rows(day, value):
+    """#412 AC4: a newer unusable row never replaces the last value and is never zero."""
+    good = (EURO, "2026-12-18", "0.0147")
+    reading = parse_ecb_csv(_ecb(good, (EURO, day, value)), NOW)["ciss_euro"]
+    assert (reading.value, reading.as_of) == (Decimal("0.0147"), date(2026, 12, 18))
+    alone = parse_ecb_csv(_ecb((EURO, day, value)), NOW)["ciss_euro"]
+    assert (alone.value, alone.as_of, alone.reason) == (None, None, "ecb_no_valid_value")
+
+
+@pytest.mark.parametrize("value", ["0", "1"])
+def test_ecb_keeps_the_ends_of_the_scale(value):
+    """Calm and full stress are values."""
+    reading = parse_ecb_csv(_ecb((EURO, "2026-12-18", value)), NOW)["ciss_euro"]
+    assert reading.value == Decimal(value)
+
+
+def test_ecb_missing_series_does_not_affect_the_other():
+    """#412 AC3: one series may be absent; rows of other series and short rows are ignored."""
+    raw = _ecb((USA, "2026-12-18", "0.02"), ("CISS.D.GB.OTHER", "2026-12-18", "0.3")) + b"\nshort"
+    readings = parse_ecb_csv(raw, NOW)
+    assert readings["ciss_us"].value == Decimal("0.02")
+    assert (readings["ciss_euro"].value, readings["ciss_euro"].reason) == (None, "ecb_no_valid_value")
+
+
+@pytest.mark.parametrize("raw", [
+    b"", b"\xff", b"<html>\n<body>maintenance</body>\n</html>", b'KEY,TIME_PERIOD,OBS_VALUE\n"a"b,1,2\n',
+    _ecb((EURO, "2026-12-18", "0.5"), header="KEY,FREQ,TIME_PERIOD,VALUE"),
+    _ecb((EURO, "2026-12-18", "0.5"), header="SERIES,FREQ,TIME_PERIOD,OBS_VALUE"),
+], ids=["empty", "not utf-8", "html", "broken csv", "no value column", "no key column"])
+def test_ecb_unreadable_answer(raw):
+    """#412 AC3: anything but the expected table is named on both series."""
+    readings = parse_ecb_csv(raw, NOW)
+    assert {key: (r.value, r.reason) for key, r in readings.items()} == dict.fromkeys(
+        ECB_SERIES, (None, "ecb_unreadable"))
+    assert REASON_TEXTS["ecb_unreadable"]
+
+
+@pytest.mark.parametrize(("value", "reason"), [
+    ("0", None), ("1", None), ("-0.1", "manual_invalid_value"), ("1.1", "manual_invalid_value"),
+])
+def test_manual_stress_index_stays_on_its_scale(value, reason):
+    """A typed-in CISS value obeys the same 0 to 1 scale as a retrieved one."""
+    readings, _ = _manual(_entry(indicator_id="ciss_us", value=value))
+    assert readings["ciss_us"].reason == reason
+    assert (readings["ciss_us"].value is None) is (reason is not None)
 
 
 def test_module_imports_no_network_or_third_party_code():

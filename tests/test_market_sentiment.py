@@ -37,17 +37,24 @@ def _gap(reason: str = "fred_no_valid_value",
     return SentimentReading("vix", retrieval, reason=reason)
 
 
-def test_catalog_defines_four_daily_indicators():
-    """Units, links, cadence and the FRED citations are explicit."""
+def test_catalog_defines_the_indicators():
+    """Units, links, cadence and the citations are explicit."""
     assert {key: d.unit for key, d in CATALOG.items()} == {
         "fear_and_greed": "0–100", "vix": "Punkte", "vdax_new": "Punkte",
-        "high_yield_spread": "%",
+        "high_yield_spread": "%", "ciss_euro": "0–1", "ciss_us": "0–1",
     }
+    assert list(CATALOG)[-2:] == ["ciss_euro", "ciss_us"]
     for key, definition in CATALOG.items():
         assert definition.id == key
         assert definition.name and definition.citation
         assert definition.source_url.startswith("https://")
-        assert definition.cadence == "täglich"
+        stress = key.startswith("ciss_")
+        assert definition.cadence == ("Tageswerte, meist wöchentlich veröffentlicht" if stress else "täglich")
+        assert (definition.stale_after_days, definition.decimals) == ((14, 3) if stress else (4, 2))
+    for key, area in (("ciss_euro", "U2"), ("ciss_us", "US")):
+        series = f"CISS.D.{area}.Z0Z.4F.EC.SS_CIN.IDX"
+        assert CATALOG[key].citation == f"Quelle: EZB-Statistik (ECB statistics), New CISS [{series}]"
+        assert CATALOG[key].source_url == f"https://data.ecb.europa.eu/data/datasets/CISS/{series}"
     assert "Cboe" in CATALOG["vix"].citation and "FRED" in CATALOG["vix"].citation
     assert "ICE BofA" in CATALOG["high_yield_spread"].citation
     assert "FRED" in CATALOG["high_yield_spread"].citation
@@ -61,6 +68,18 @@ def test_stale_after_four_calendar_days(age, status):
     """Exactly four days are still fresh."""
     assert evaluate_status(_reading(age), NOW) is status
     assert age_days(_reading(age), NOW) == age
+
+
+@pytest.mark.parametrize(("indicator_id", "age", "status"), [
+    ("ciss_euro", 14, ReadingStatus.FRESH), ("ciss_euro", 15, ReadingStatus.STALE),
+    ("ciss_us", 14, ReadingStatus.FRESH), ("ciss_us", 15, ReadingStatus.STALE),
+    ("vix", 5, ReadingStatus.STALE),
+])
+def test_stale_limit_is_set_per_indicator(indicator_id, age, status):
+    """#412 AC2: the weekly published stress index stays current for 14 days, the VIX for 4."""
+    reading = SentimentReading(indicator_id, RetrievalKind.OFFICIAL_CSV, Decimal("0.0147"),
+                               NOW.date() - timedelta(days=age))
+    assert evaluate_status(reading, NOW) is status
 
 
 def test_age_counts_berlin_days():

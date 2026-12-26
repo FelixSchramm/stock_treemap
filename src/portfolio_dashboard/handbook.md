@@ -262,6 +262,10 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 **High-Yield-Spread.** So viel mehr Zinsen müssen US-Firmen mit schwacher Bonität zahlen als der amerikanische Staat. Steigt der Aufschlag, haben Geldgeber mehr Sorge vor Ausfällen. Ein niedriger Wert zeigt, dass sie gelassen sind.
 [Mehr dazu](#marktstimmung)
 
+<a id="begriff-stressindex"></a>
+**Stressindex.** Der CISS der Europäischen Zentralbank misst, wie angespannt die Finanzmärkte im Euroraum und in den USA sind. 0 heißt ruhig, 1 heißt schwerer Stress. In ruhigen Zeiten liegt er meist unter 0,1, in der Finanzkrise 2008 lag er um 0,9. Über einzelne Aktien sagt er nichts.
+[Mehr dazu](#marktstimmung)
+
 <a id="begriffe-analyse"></a>
 ### Technik und Unternehmenskennzahlen
 
@@ -628,11 +632,11 @@ Das sind Unternehmensgrößen, keine offiziellen Indexgewichte mit Streubesitzfa
 <a id="marktstimmung"></a>
 ### 1.6 Marktstimmung
 
-**Definition.** Vier marktweite Kennzahlen zeigen am Ende von Märkte in der Web-App, wie angespannt oder gelassen die Börsen sind: der Fear & Greed Index (USA, 0 bis 100), der VIX (erwartete Schwankung des S&P 500), der VDAX-NEW (erwartete Schwankung des DAX) und der High-Yield-Spread (USA, Zinsaufschlag schwacher Schuldner in Prozent). Sie beschreiben die Stimmung und sind kein Signal zum Handeln. Es gibt keinen Gesamtwert.
+**Definition.** Sechs marktweite Kennzahlen zeigen am Ende von Märkte in der Web-App, wie angespannt oder gelassen die Börsen sind: der Fear & Greed Index (USA, 0 bis 100), der VIX (erwartete Schwankung des S&P 500), der VDAX-NEW (erwartete Schwankung des DAX), der High-Yield-Spread (USA, Zinsaufschlag schwacher Schuldner in Prozent) und der Stressindex CISS der EZB, getrennt für den Euroraum und die USA (0 bis 1). Sie beschreiben die Stimmung und sind kein Signal zum Handeln. Es gibt keinen Gesamtwert.
 
-**Regel.** Fear & Greed und VDAX-NEW werden nur von Hand erfasst. VIX und High-Yield-Spread kommen von FRED, sobald die Reihe freigegeben ist, sonst ebenfalls von Hand. Ein Wert gilt bis zum vierten Kalendertag nach seiner Beobachtung als aktuell, danach als veraltet. Ohne Wert steht „n. v.“ mit Grund, nie 0.
+**Regel.** Fear & Greed und VDAX-NEW werden nur von Hand erfasst. VIX und High-Yield-Spread kommen von FRED, sobald die Reihe freigegeben ist, sonst ebenfalls von Hand. Der Stressindex kommt ohne Freigabe von der EZB und steht mit drei Nachkommastellen da. Ein Wert gilt bis zum vierten Kalendertag nach seiner Beobachtung als aktuell, danach als veraltet; beim Stressindex bis zum 14. Tag, weil die EZB seine Tageswerte meist nur einmal je Woche veröffentlicht. Ohne Wert steht „n. v.“ mit Grund, nie 0.
 
-**Umsetzung.** `CATALOG` nennt die vier Kennzahlen mit Einheit und Quelle ([market_sentiment.py](market_sentiment.py#CATALOG)), `evaluate_status` bestimmt den Status ([market_sentiment.py](market_sentiment.py#evaluate_status)), `_market_sentiment` baut die Karten ([web/views/markets.py](web/views/markets.py#_market_sentiment)).
+**Umsetzung.** `CATALOG` nennt die sechs Kennzahlen mit Einheit und Quelle ([market_sentiment.py](market_sentiment.py#CATALOG)), `evaluate_status` bestimmt den Status ([market_sentiment.py](market_sentiment.py#evaluate_status)), `_market_sentiment` baut die Karten ([web/views/markets.py](web/views/markets.py#_market_sentiment)).
 
 <a id="kursentwicklung"></a>
 ## 2 Kursentwicklung

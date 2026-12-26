@@ -27,9 +27,9 @@
     },
     "core": {
       "as_of": "2026-10-23",
-      "object": "core-2d653643fc0f.sqlite.gz",
-      "sha256": "2d653643fc0fcb4c799b319d10b0f85cbc0bab27a0d6da5d19d71e4d40174df2",
-      "size": 153782
+      "object": "core-c3561fa5e548.sqlite.gz",
+      "sha256": "c3561fa5e54820da0831ee3b80169204a1b24a00d17948922b611df853350dc5",
+      "size": 153806
     }
   },
   "generated_at": "2026-10-23T12:00:00+00:00",
