@@ -474,8 +474,8 @@ einen Live-Kurs. `price.last_close`, `price.high_52w`, `price.low_52w` und der K
 Prüfung im Reverse DCF zählen ihn nicht. Sie stammen aus der letzten **abgeschlossenen**
 Sitzung zum Abrufzeitpunkt des Snapshots (`analysis["retrieved_at"]`, nicht `as_of`) nach
 dem Börsenkalender des Handelsplatzes, mit derselben Regel wie im Tab Technik
-([TECHNICALS.md](TECHNICALS.md)). Verkürzte Sitzungen sind nicht modelliert: Auch dann
-zählt der Schluss erst ab der üblichen Schlusszeit.
+([TECHNICALS.md](TECHNICALS.md)). An verkürzten Handelstagen zählt der Schluss ab der
+früheren Schlusszeit ([PRICE_PERIODS.md](PRICE_PERIODS.md#verkürzte-handelstage)).
 
 | Grund | Bedeutung | Letzter Schluss |
 | --- | --- | --- |

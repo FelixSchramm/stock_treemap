@@ -122,7 +122,7 @@ def test_us_calendars_share_hours_and_sessions_and_skip_weekends_and_holidays():
         date(2027, 3, 26),  # Good Friday 2027
     ]
     assert not set(closed) & reference.sessions
-    # Early closes are not modelled: they stay regular sessions.
+    # Shortened days stay sessions; only their closing time differs (#166).
     assert {date(2025, 11, 28), date(2025, 12, 24)} <= reference.sessions
 
 

@@ -217,8 +217,8 @@ Berliner Datum beim Laufbeginn.
   die Fläche. Fehlt eine gemeinsame Währung, sind die Kacheln gleich groß.
 - Die Börsenuhr erhält die regulären Öffnungs-, Schluss- und Pausenzeiten ab
   dem Stichtag für sieben Kalendertage. Eine belegte Schließung steht als
-  `null` im Ergebnis. Unbekannte Tage fehlen. Verkürzte Sitzungen verwenden
-  die regulären Zeiten wie in [PRICE_PERIODS.md](PRICE_PERIODS.md).
+  `null` im Ergebnis. Unbekannte Tage fehlen. Verkürzte Sitzungen tragen ihren
+  früheren Schluss wie in [PRICE_PERIODS.md](PRICE_PERIODS.md#verkürzte-handelstage).
 - Der Wirtschaftskalender enthält Ereignistyp und Zeitpunkt vom Laufbeginn
   bis einschließlich 14 Tage danach. Die Verfügbarkeit der Yahoo-Termine
   steht separat im Marktstand.

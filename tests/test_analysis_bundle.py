@@ -249,12 +249,12 @@ def test_completed_bar_enters_the_range_and_the_market_cap_check_after_the_close
 @pytest.mark.parametrize(
     ("retrieved_at", "day", "close"),
     [
-        # 14:00 New York: the early close at 13:00 is not modelled (docs/TECHNICALS.md).
-        ("2026-11-27T19:00:00+00:00", "2026-11-25", 100),
-        ("2026-11-27T21:00:00+00:00", "2026-11-27", 105),
+        # 12:30 and 14:00 New York around the early close at 13:00.
+        ("2026-11-27T17:30:00+00:00", "2026-11-25", 100),
+        ("2026-11-27T19:00:00+00:00", "2026-11-27", 105),
     ],
 )
-def test_shortened_session_counts_from_the_regular_closing_time(retrieved_at, day, close):
+def test_shortened_session_counts_from_the_early_closing_time(retrieved_at, day, close):
     """AC2: the day after Thanksgiving, the holiday itself having no bar."""
     analysis = session_inputs(retrieved_at, "2026-11-27", without=("2026-11-26",))
     last = session_facts(analysis)["price.last_close"]

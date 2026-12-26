@@ -33,8 +33,9 @@ Fällt der 1. Januar auf einen Samstag, bleibt die NYSE am 31. Dezember geöffne
 31.12.2021). Würde man den Tag als Feiertag führen, fehlte eine echte Sitzung im
 Kalender. Zusätzlich sind einzelne außerplanmäßige Ganztagsschließungen geführt (u. a.
 Trauertage 2018-12-05 und 2025-01-09, Sandy 2012-10-29/30, 9/11 2001-09-11..14).
-Vorzeitige Schlüsse (Tag nach Thanksgiving, Heiligabend) bleiben wie bei den deutschen
-Plätzen unmodelliert und zählen als reguläre Sitzung.
+Vorzeitige Schlüsse (Tag nach Thanksgiving, Heiligabend) gelten mit ihrer früheren
+Schlusszeit aus `exchange_calendars`, siehe
+[PRICE_PERIODS.md](PRICE_PERIODS.md#verkürzte-handelstage).
 
 Die Kalender gelten in **Börsen-Ortszeit**: Sitzungstage sind Daten am Handelsplatz,
 Öffnungszeiten Ortszeit. `watchlist_refresh.session_running(calendar, zeitzone, now)`
