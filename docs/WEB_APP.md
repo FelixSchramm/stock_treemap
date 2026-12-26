@@ -342,7 +342,9 @@ Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sen
 - [x] Diagramme. Abweichung: Werte durch Antippen oder Pfeiltasten, kein Zoomen, Reihen nicht über
   die Legende ausblendbar, eine Karte je Zeile statt zwei.
 - [x] Glossar-Aufklapper und „Bedienung und Einordnung“ samt Link zur Originalanalyse. Abweichung:
-  Der Text zur Bedienung beschreibt die Web-App.
+  Der Text zur Bedienung beschreibt die Web-App, und „Glossar – Kennzahlen“ entfällt (#403).
+- [x] Handbuchhinweise. Abweichung: statt ⓘ ist die Überschrift jeder Themenkarte ein
+  [antippbarer Begriff](HANDBOOK.md#begriffe-in-der-web-app).
 
 ### Fundamental
 

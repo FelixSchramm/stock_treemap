@@ -554,8 +554,9 @@ Handbuchabschnitte. Ein fehlender Wert zeigt seinen Grund beim Antippen.
 | `compare` | bis zu drei Schlüssel, mit Komma getrennt | keine |
 
 Ein Thema kommt als `ThemeData` (siehe oben). Der Server ergänzt nur, was die Streamlit-Karte
-beim Zeichnen ergänzt: ohne `takeaway` den ersten Satz des Hinweises und in der Demo die Quelle
-„Synthetische Demonstration“. Kennzahlen und Signalfelder sind Wertzellen. Ihr `value` ist
+beim Zeichnen ergänzt: ohne `takeaway` den ersten Satz des Hinweises, in der Demo die Quelle
+„Synthetische Demonstration“ und unter `term` den
+[Begriff](HANDBOOK.md#begriffe-in-der-web-app) hinter der Überschrift der Karte. Kennzahlen und Signalfelder sind Wertzellen. Ihr `value` ist
 `null`, weil der Pi nur den fertigen Text speichert.
 
 Unbekannte Auswahl und mehr als drei Vergleichsfirmen ergeben 422. Ein unbekanntes oder noch

@@ -77,8 +77,9 @@ Beide Endpunkte sind wie `POST /api/requests` nur aus dem Tailnet erreichbar
 ## Einheiten und Eingabe
 
 Beträge stehen in **Millionen der Berichtswährung** (`Mio. EUR`), Aktienzahlen in **Mio. Stück**, Raten in **Prozent**,
-der Wert je Aktie in der Berichtswährung. Die Einheit steht in jedem Feldlabel; **Felder und Einheiten erklärt** nennt
-zusätzlich Erklärung und Vorzeichenregel jedes Feldes ohne Hover (der Tooltip am Feld wiederholt sie). Zahlen: Ziffern mit
+der Wert je Aktie in der Berichtswährung. Die Einheit steht in jedem Feldlabel. In Streamlit nennt **Felder und Einheiten
+erklärt** zusätzlich Erklärung und Vorzeichenregel jedes Feldes ohne Hover (der Tooltip am Feld wiederholt sie); in der
+Web-App öffnet ein Tipp auf den Feldnamen diese Hilfe, und die Einheiten stehen über dem Formular. Zahlen: Ziffern mit
 Dezimalkomma oder -punkt, ohne Tausendertrennzeichen und ohne Einheit; Exponenten, `NaN`, `inf`, Texte und mehr als zwölf
 Nachkommastellen werden mit einer festen Erklärung abgelehnt (die Meldung enthält nie den eingegebenen Text). Intern
 rechnet nur `Decimal` (kein `float`). Ein leeres Pflichtfeld bleibt ein Fehler und wird nie zu 0.
