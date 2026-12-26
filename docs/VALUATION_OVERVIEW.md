@@ -56,6 +56,9 @@ Kennzahlen, den Kursvergleich in Worten und die Hinweise des Vergleichs (z. B. `
 der Modellwert sichtbar, der Vergleich zeigt den Grund (`Wechselkurs fehlt`); die Anwendung lädt noch keine
 Wechselkurse.
 
+In der Web-App stehen diese Erklärungen nicht über der Tabelle: Ein Tipp auf die Spalte oder Kennzahl öffnet
+sie als [Begriff](HANDBOOK.md#begriffe-in-der-web-app). Streamlit zeigt die Absätze weiterhin.
+
 ## Status: nie null, nie nur Farbe
 
 Fehlende Werte erscheinen als `n. v.` mit Grund, nie als `0`. Jede Zeile hat genau einen Status als Text:

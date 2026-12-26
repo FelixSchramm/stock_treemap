@@ -7,16 +7,20 @@
 import { api } from "./api.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
-import { handbookLinks, lines } from "./positions.js";
+import { lines, named } from "./positions.js";
 import { openSheet } from "./sheet.js";
+import { termHeading } from "./term.js";
 import { draftEditor } from "./valuation-editor.js";
 import { dataStatus, filterSelect, kpiTile, note } from "./view.js";
 
 // Lives as long as the page, so the next stock opens with the same scenario and step widths.
 const choice = { scenario: null, wacc: null, growth: null };
 
-/** Build a read-only table: a label per row, then its value cells. */
-export function detailTable({ title, caption, header, rows }) {
+/**
+ * Build a read-only table: a label per row, then its value cells. A column heading named in `terms` is a
+ * button that explains it.
+ */
+export function detailTable({ title, caption, header, rows, terms = {} }) {
   return [
     caption && note(caption),
     el(
@@ -26,7 +30,9 @@ export function detailTable({ title, caption, header, rows }) {
       el(
         "table",
         null,
-        el("thead", null, el("tr", null, header.map((column) => el("th", { scope: "col" }, column)))),
+        el("thead", null, el("tr", null, header.map((column) => (
+          el("th", { scope: "col" }, named({ label: column, term: terms[column] }))
+        )))),
         el("tbody", null, rows.map(([label, ...cells]) => el(
           "tr",
           null,
@@ -39,8 +45,8 @@ export function detailTable({ title, caption, header, rows }) {
 }
 
 /** Build the values of all scenarios and their comparison with the price. */
-function comparisonSection({ title, texts, hints, table }) {
-  return [el("h3", null, title), texts.map((text) => el("p", null, text)), handbookLinks(hints), detailTable(table)];
+function comparisonSection({ title, texts, table }) {
+  return [el("h3", null, title), texts.map((text) => el("p", null, text)), detailTable(table)];
 }
 
 /** Build the historical figures with the capital bridge and their sources. */
@@ -58,10 +64,9 @@ function assumptionsSection({ title, lines: texts, tables }) {
 }
 
 /** Build the "Rechenweg" of one scenario. */
-function calculationSection({ title, hints, empty_note: emptyNote, caption, kpis, steps, note: footnote }) {
+function calculationSection({ title, title_term: titleTerm, empty_note: emptyNote, caption, kpis, steps, note: footnote }) {
   return [
-    el("h3", null, title),
-    handbookLinks(hints),
+    termHeading("h3", title, titleTerm),
     emptyNote ? note(emptyNote) : [
       note(caption),
       el("div", { class: "kpis" }, kpis.map(kpiTile)),
@@ -77,7 +82,7 @@ function calculationSection({ title, hints, empty_note: emptyNote, caption, kpis
 }
 
 /** Build the sensitivity grid with its two step widths. */
-function sensitivitySection({ title, hints, text, wacc, growth, variants, footnote }) {
+function sensitivitySection({ title, title_term: titleTerm, text, wacc, growth, variants, footnote }) {
   const grid = el("div");
   function draw() {
     const variant = variants.find((one) => one.wacc === choice.wacc && one.growth === choice.growth);
@@ -98,7 +103,7 @@ function sensitivitySection({ title, hints, text, wacc, growth, variants, footno
   if (!growth.options.includes(choice.growth)) choice.growth = growth.default;
   const selects = [filterSelect(wacc, choice, "wacc", draw), filterSelect(growth, choice, "growth", draw)];
   draw();
-  return [el("h3", null, title), handbookLinks(hints), note(text), el("div", { class: "filters" }, selects), grid];
+  return [termHeading("h3", title, titleTerm), note(text), el("div", { class: "filters" }, selects), grid];
 }
 
 /** Build what follows from the assumptions of a stored or previewed scenario. */
@@ -172,13 +177,12 @@ function detailContent(data, overview, editing) {
 /**
  * Open the detail sheet of one overview row: its values as text at once, then the stored detail.
  *
- * @param {{name: string, ticker: ?string, detail_key: ?string, detail_lines: string[]}} row Row of
+ * @param {{name: string, ticker: ?string, detail_key: ?string, detail_lines: object[]}} row Row of
  *   `GET /api/valuation`; without a `detail_key` there is no stored detail.
- * @param {{anchor: string, label: string}[]} hints Handbook sections of the price figures.
  * @param {function(): void} refresh Loads the overview again.
  */
-export async function openDetail({ name, ticker, detail_key: key, detail_lines: details }, hints, refresh) {
-  const summary = (texts) => el("div", { class: "position" }, lines(texts), handbookLinks(hints));
+export async function openDetail({ name, ticker, detail_key: key, detail_lines: details }, refresh) {
+  const summary = (texts) => el("div", { class: "position" }, lines(texts));
   let overview = summary(details);
   const body = el("div", { class: "position" }, overview);
   openSheet(ticker ? `${name} (${ticker})` : name, body);

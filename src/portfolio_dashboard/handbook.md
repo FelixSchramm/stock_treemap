@@ -203,6 +203,108 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 **Unter Druck, nicht im Depot.** Ein Filter für Werte, die mindestens 20 % unter ihrem höchsten Schlusskurs der letzten 52 Wochen liegen, ein negatives Kursmomentum 12–1 haben und nicht im Depot sind. Fehlt eine der beiden Zahlen, fällt der Wert heraus. Das ist eine Auswahlregel, keine Empfehlung.
 [Mehr dazu](#watchlist-filter)
 
+<a id="begriffe-maerkte"></a>
+### Märkte
+
+<a id="begriff-boersenuhr"></a>
+**Börsenuhr.** Zeigt, ob die Börsen in Tokio, Hongkong, Frankfurt, London und New York gerade handeln. Die Uhrzeit ist die Ortszeit dort. „Unbekannt“ heißt, der gespeicherte Handelskalender reicht für diesen Tag nicht aus.
+[Mehr dazu](#boersenuhr)
+
+<a id="begriff-marktbreite"></a>
+**Im Plus.** So viele Werte der Gruppe sind im gewählten Zeitraum gestiegen. Daran sieht man, ob ein Anstieg von vielen getragen wird oder nur von wenigen. Werte ohne Kurs zählen weder als gestiegen noch als gefallen.
+[Mehr dazu](#marktbreite)
+
+<a id="begriff-staerkster-wert"></a>
+**Stärkster und Schwächster Wert.** Der Wert der Gruppe mit der höchsten und der mit der niedrigsten Veränderung im gewählten Zeitraum, gemessen in Prozent. Steigt alles, ist auch der schwächste im Plus, fällt alles, ist auch der stärkste im Minus. Werte ohne Kurs zählen nicht mit.
+[Mehr dazu](#marktbreite)
+
+<a id="begriff-weltindizes"></a>
+**Weltindizes.** Ein Index fasst die Kurse vieler Aktien eines Landes oder einer Region in einer Zahl zusammen, etwa der DAX. Alle Kacheln sind gleich groß, die Farbe zeigt die Veränderung im gewählten Zeitraum. Wo eine Mitgliederliste vorliegt, zeigt ein Antippen die größten Unternehmen des Index.
+[Mehr dazu](#weltindizes)
+
+<a id="begriff-branchen"></a>
+**Branchen.** Eine Branche fasst Firmen mit ähnlichem Geschäft zusammen, etwa Banken oder Energie. Für jede steht hier ein börsengehandelter Fonds, in den USA auf Aktien aus dem S&P 500, in Europa aus dem STOXX Europe 600. So sieht man, welche Branchen gerade besser oder schlechter laufen als andere.
+[Mehr dazu](#weltindizes)
+
+<a id="begriff-devisen-rohstoffe"></a>
+**Devisen und Rohstoffe.** Märkte, die fast rund um die Uhr handeln: der Wechselkurs von Euro zu Dollar, Gold, Öl der Sorte Brent und Bitcoin. „Heute“ vergleicht hier mit dem Kurs des vorigen Tages.
+[Mehr dazu](#weltindizes)
+
+<a id="begriff-indexstand"></a>
+**Indexstand.** Der jüngste vorliegende Punktestand des Index. Punkte sind kein Geldbetrag, wichtig ist, wie sie sich verändern. Darunter steht die Veränderung im gewählten Zeitraum, die Kurve zeigt das letzte Jahr.
+[Mehr dazu](#indexdetail)
+
+<a id="begriff-marktkapitalisierung"></a>
+**Marktkapitalisierung.** Was alle Aktien einer Firma zusammen an der Börse kosten: Kurs mal Anzahl der Aktien. Die Kachel oben zählt die Werte aller Unternehmen der Liste zusammen, soweit sie vorliegen. Große Zahlen heißen große Firmen, nicht unbedingt gute.
+[Mehr dazu](#indexdetail)
+
+<a id="begriff-indexunternehmen"></a>
+**Unternehmen.** So viele Firmen stehen in der Liste, höchstens die 50 größten des Index. Die Zeile darunter sagt, für wie viele davon eine Kursentwicklung vorliegt.
+[Mehr dazu](#indexdetail)
+
+<a id="begriff-indexanteil"></a>
+**Anteil im Index.** So viel Prozent macht diese Firma an der Summe der Börsenwerte aller Unternehmen der Liste aus. Danach richtet sich die Größe ihrer Kachel. Die offiziellen Gewichte des Index können anders sein, und bei verschiedenen Währungen gibt es keinen Anteil.
+[Mehr dazu](#indexdetail)
+
+<a id="begriff-fear-and-greed"></a>
+**Fear & Greed Index (USA).** Ein Stimmungswert von CNN für den US-Aktienmarkt auf einer Skala von 0 bis 100. Niedrige Werte heißen, die Anleger sind ängstlich, hohe, dass sie gierig und sehr zuversichtlich sind. Der Wert wird von Hand eingetragen und kann deshalb fehlen oder älter sein. Er beschreibt die Stimmung und ist kein Signal zum Handeln.
+[Mehr dazu](#marktstimmung)
+
+<a id="begriff-vix"></a>
+**VIX.** Zeigt, wie starke Schwankungen die Börse für den US-Index S&P 500 in den nächsten 30 Tagen erwartet, abgelesen an Optionspreisen. Hohe Werte heißen Nervosität, niedrige Ruhe. In welche Richtung die Kurse gehen, sagt der VIX nicht.
+[Mehr dazu](#marktstimmung)
+
+<a id="begriff-vdax-new"></a>
+**VDAX-NEW.** Zeigt, wie starke Schwankungen die Börse für den deutschen Index DAX in den nächsten 30 Tagen erwartet, abgelesen an Optionspreisen. Hohe Werte heißen Nervosität, niedrige Ruhe. In welche Richtung die Kurse gehen, sagt er nicht.
+[Mehr dazu](#marktstimmung)
+
+<a id="begriff-high-yield-spread"></a>
+**High-Yield-Spread.** So viel mehr Zinsen müssen US-Firmen mit schwacher Bonität zahlen als der amerikanische Staat. Steigt der Aufschlag, haben Geldgeber mehr Sorge vor Ausfällen. Ein niedriger Wert zeigt, dass sie gelassen sind.
+[Mehr dazu](#marktstimmung)
+
+<a id="begriffe-innerer-wert"></a>
+### Fundamental › Innerer Wert
+
+<a id="begriff-abdeckung-modellwert"></a>
+**Mit und ohne Modellwert.** Für wie viele der betrachteten Aktien die eigene Rechnung einen Wert liefert: „Mit Modellwert“ heißt in mindestens einem Szenario, „Alle drei Szenarien“ in allen dreien, „Ohne Modellwert“ in keinem. ETFs und Derivate zählen nicht mit. Der Modellwert ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#dcf)
+
+<a id="begriff-modellwert"></a>
+**Modellwert (Vorsichtig, Basis, Optimistisch).** Was eine Aktie nach einer eigenen Rechnung wert sein könnte: alle erwarteten künftigen Überschüsse der Firma, umgerechnet auf den Stichtag der Annahmen. Die drei Szenarien rechnen mit vorsichtigen, mittleren und optimistischen Annahmen. Es ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#szenarien)
+
+<a id="begriff-kurs-abschlag"></a>
+**Kurs-Abschlag zum Basiswert.** Wie weit der Kurs unter dem Modellwert liegt, gemessen am Modellwert; in der Übersicht zählt der mittlere (Basis). Beispiel: Kurs 80 €, Modellwert 100 €, also 20 % Abschlag. Eine negative Zahl heißt, der Kurs liegt darüber. Der Modellwert ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#kursvergleich)
+
+<a id="begriff-wert-ueber-kurs"></a>
+**Basiswert über Kurs.** Derselbe Abstand wie beim Kurs-Abschlag, aber gemessen am Kurs. Beispiel: Kurs 80 €, Modellwert 100 €, also liegt der Modellwert 25 % über dem Kurs. Eine negative Zahl heißt, er liegt darunter. Der Modellwert ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#kursvergleich)
+
+<a id="begriff-zielpreis"></a>
+**Zielpreis und Sicherheitsabschlag.** Der Modellwert minus ein selbst gewählter Puffer, der Sicherheitsabschlag; in der Übersicht zählt der mittlere Modellwert (Basis). Beispiel: Modellwert 100 €, Puffer 20 %, also Zielpreis 80 €. Der Puffer fängt Fehler in den Annahmen ab. Es ist eine Schätzung, keine Kursprognose und kein Kursziel von Analysten.
+[Mehr dazu](#zielpreis)
+
+<a id="begriff-wert-je-aktie"></a>
+**Wert je Aktie.** Was eine einzelne Aktie nach der eigenen Rechnung wert sein könnte, mit den Annahmen des jeweiligen Szenarios. Dafür wird der Wert der ganzen Firma nach Abzug der Schulden auf die Aktien verteilt. Es ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#dcf)
+
+<a id="begriff-terminalwert"></a>
+**Terminalwertanteil.** Wie viel vom Modellwert der Firma aus der fernen Zukunft stammt, also aus der Zeit nach den fünf geplanten Jahren. Je höher der Anteil, desto mehr hängt das Ergebnis an Annahmen, die sich schwer prüfen lassen. Ab 75 % weist die Seite darauf hin. Der Modellwert ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#dcf)
+
+<a id="begriff-matrix"></a>
+**Matrix aus Abschlag und Trend.** Vier Felder, die zwei Fragen verbinden. Die Zeilen: Ist im mittleren Szenario der Sicherheitsabschlag erreicht, liegt der Kurs also höchstens beim Zielpreis? Die Spalten: Liegt der letzte Schlusskurs über seinem Durchschnitt der letzten 200 Handelstage oder nicht? Die Zuordnung beruht auf einer Schätzung und ist weder Kursprognose noch Empfehlung.
+[Mehr dazu](#matrix)
+
+<a id="begriff-rechenweg"></a>
+**Rechenweg.** Zeigt Schritt für Schritt, wie aus den eigenen Annahmen der Wert je Aktie entsteht: erst die fünf geplanten Jahre, dann die Zeit danach, dann Schulden und Bargeld, zuletzt die Zahl der Aktien. Künftige Beträge werden abgezinst, weil Geld in ferner Zukunft heute weniger wert ist. Das Ergebnis ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#dcf)
+
+<a id="begriff-sensitivitaet"></a>
+**Sensitivität (WACC und Wachstum).** Zeigt, wie sich der Wert je Aktie ändert, wenn zwei Annahmen anders ausfallen. WACC ist die Verzinsung, die Geldgeber verlangen: Ein höherer WACC senkt in der Regel den Wert. Das Wachstum sagt, wie stark die Firma nach den fünf geplanten Jahren noch jedes Jahr zulegt. Schon kleine Änderungen verschieben die Schätzung oft deutlich, eine Kursprognose ist sie nicht.
+[Mehr dazu](#szenarien)
+
 <a id="konventionen"></a>
 ## Konventionen
 
@@ -334,6 +436,15 @@ Das sind Unternehmensgrößen, keine offiziellen Indexgewichte mit Streubesitzfa
 - `EVENT_TYPES` beschreibt die Terminarten mit Region, Gruppe und Einheit ([economic_calendar.py](economic_calendar.py#EVENT_TYPES)).
 - `merge_events` führt die Quellen zusammen ([economic_calendar.py](economic_calendar.py#merge_events)), `upcoming` wählt die kommenden Termine ([economic_calendar.py](economic_calendar.py#upcoming)), `last_released` die veröffentlichten ([economic_calendar.py](economic_calendar.py#last_released)).
 - `list_ends` warnt, wenn die gepflegte Liste in weniger als 60 Tagen endet ([economic_calendar.py](economic_calendar.py#list_ends)). `_render_events` zeigt beide Spalten ([start_view.py](start_view.py#_render_events)).
+
+<a id="marktstimmung"></a>
+### 1.6 Marktstimmung
+
+**Definition.** Vier marktweite Kennzahlen zeigen am Ende von Märkte in der Web-App, wie angespannt oder gelassen die Börsen sind: der Fear & Greed Index (USA, 0 bis 100), der VIX (erwartete Schwankung des S&P 500), der VDAX-NEW (erwartete Schwankung des DAX) und der High-Yield-Spread (USA, Zinsaufschlag schwacher Schuldner in Prozent). Sie beschreiben die Stimmung und sind kein Signal zum Handeln. Es gibt keinen Gesamtwert.
+
+**Regel.** Fear & Greed und VDAX-NEW werden nur von Hand erfasst. VIX und High-Yield-Spread kommen von FRED, sobald die Reihe freigegeben ist, sonst ebenfalls von Hand. Ein Wert gilt bis zum vierten Kalendertag nach seiner Beobachtung als aktuell, danach als veraltet. Ohne Wert steht „n. v.“ mit Grund, nie 0.
+
+**Umsetzung.** `CATALOG` nennt die vier Kennzahlen mit Einheit und Quelle ([market_sentiment.py](market_sentiment.py#CATALOG)), `evaluate_status` bestimmt den Status ([market_sentiment.py](market_sentiment.py#evaluate_status)), `_market_sentiment` baut die Karten ([web/views/markets.py](web/views/markets.py#_market_sentiment)).
 
 <a id="kursentwicklung"></a>
 ## 2 Kursentwicklung

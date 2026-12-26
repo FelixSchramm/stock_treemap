@@ -9,12 +9,18 @@ import { post } from "./api.js";
 import { el } from "./dom.js";
 import { lines } from "./positions.js";
 import { followRequest } from "./refresh.js";
+import { textButton } from "./term.js";
 import { note } from "./view.js";
 
 const DEBOUNCE = 600;
 
 // Per stock, as long as the page lives: the unsaved input on one stored state and the last save.
 const stocks = new Map();
+
+/** Name an input by the mark that opens its help; it is no `<label>`, so a tap leaves the input alone. */
+function helpName(text, help) {
+  return el("p", { class: "field-label" }, textButton(text, text, help));
+}
 
 /** Drop the unsaved input kept under a key, for a stock the page forgets. */
 export function forgetDraft(key) {
@@ -157,6 +163,7 @@ export function draftEditor(
       inputmode,
       autocomplete: "off",
       title: help,
+      "aria-label": text,
       "aria-describedby": `draft-${id}-error`,
       oninput: (event) => change(() => {
         input.values[id] = event.target.value;
@@ -164,21 +171,21 @@ export function draftEditor(
     }, multiline ? input.values[id] : null);
     const error = el("p", { id: `draft-${id}-error`, class: "field-error" });
     fields.set(id, { control, error });
-    return el("div", { class: "field" }, el("label", { for: `draft-${id}` }, text), control, error);
+    return el("div", { class: "field" }, helpName(text, help), control, error);
   }
 
-  /** Build one checkbox over a boolean of the form. */
+  /** Build one checkbox over a boolean of the form; with a help its text is the mark, not the label. */
   function checkbox(key, text, help, then) {
     const onchange = (event) => change(() => {
       input[key] = event.target.checked;
       then?.();
     });
-    return el(
-      "label",
-      { class: "switch", title: help },
-      el("input", { type: "checkbox", checked: input[key], onchange }),
-      text,
-    );
+    const box = el("input", {
+      type: "checkbox", checked: input[key], onchange, title: help, "aria-label": help ? text : null,
+    });
+    return help
+      ? el("div", { class: "switch" }, el("label", null, box), textButton(text, text, help))
+      : el("label", { class: "switch" }, box, text);
   }
 
   const { period, rates, terminal, phase, help } = editor;
@@ -190,6 +197,7 @@ export function draftEditor(
     min: period.min,
     max: period.max,
     title: period.help,
+    "aria-label": period.label,
     onchange: (event) => change(() => {
       input.first_year_end = event.target.value;
     }),
@@ -282,7 +290,7 @@ export function draftEditor(
       el("details", null, el("summary", null, help.label), note(help.caption), lines(help.lines)),
       scenario.notices.map((text) => el("p", { class: "notice" }, text)),
       el("h4", null, period.title),
-      el("div", { class: "field" }, el("label", { for: "draft-first-year-end" }, period.label), date, dateError),
+      el("div", { class: "field" }, helpName(period.label, period.help), date, dateError),
       note(period.caption),
       years.map(({ node }) => node),
       el("fieldset", null, el("legend", null, rates.title), rates.fields.map(field)),

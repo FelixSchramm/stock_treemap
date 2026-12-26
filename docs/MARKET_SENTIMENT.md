@@ -61,7 +61,8 @@ Web-App zeigt ihn als **Marktstimmung** am Ende von [Märkte](MARKETS_VIEW.md), 
 Zeitraum und Ansicht, mit dem Hinweis „Stimmungsindikatoren sind keine Handelssignale.“. Gelesen
 wird nur der Snapshot; der Browser fragt keinen Anbieter ab. Der Status wird beim Laden bestimmt.
 
-Je Kennzahl eine Karte in der Reihenfolge der Tabelle oben:
+Der Name jeder Kennzahl ist ein [antippbarer Begriff](HANDBOOK.md#begriffe-in-der-web-app), der zum Abschnitt
+`#marktstimmung` des Handbuchs führt. Je Kennzahl eine Karte in der Reihenfolge der Tabelle oben:
 
 | Angabe | Inhalt |
 |---|---|

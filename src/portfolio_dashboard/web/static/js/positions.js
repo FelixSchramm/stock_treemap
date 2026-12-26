@@ -55,7 +55,7 @@ export function sortPositions(positions, column, ascending) {
 }
 
 /** Build a name of the view model: with a `term` it is a button that explains it. */
-function named({ label, term }) {
+export function named({ label, term }) {
   return term ? termButton(label, term) : label;
 }
 

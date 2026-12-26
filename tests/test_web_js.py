@@ -310,11 +310,11 @@ def test_cell_shows_server_text_with_tone_class():
     assert node == {"tag": "span", "attributes": {"class": "cell tone-up"}, "children": ["+1,23 %"]}
 
 
-# Taps the "n. v." of a card and reads the field it opens.
+# Taps the "n. v." of a card, not the mark of its name, and reads the field it opens.
 _REASON = """
 globalThis.innerHeight = 844;
 const reason = (card) => {
-  const [mark] = byClass(card, "term");
+  const [mark] = byClass(card, "cell tone-na").flatMap((cell) => byClass(cell, "term"));
   if (!mark) return null;
   mark.listeners.click({ preventDefault() {}, detail: 1 });
   return text(document.body.children.find((one) => one.attributes.id === "term-field"));

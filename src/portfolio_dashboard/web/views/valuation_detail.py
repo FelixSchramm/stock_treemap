@@ -25,7 +25,8 @@ from portfolio_dashboard.valuation_snapshot import (
     ValuationDetail,
     source_check_lines,
 )
-from portfolio_dashboard.web.views.depot import _cell, _hints, _kpi
+from portfolio_dashboard.web.views.depot import _cell, _kpi
+from portfolio_dashboard.web.views.valuation import sheet_lines
 
 DEMO_DETAIL_NOTE = "Demo: Alle Annahmen, manuellen Werte und Zahlen sind erfunden (synthetisch)."
 _NO_SCENARIO_VALUE = "Für dieses Szenario liegt kein Wert vor"
@@ -33,6 +34,14 @@ _NO_STEP_VALUE = "Für diesen Rechenschritt liegt kein Wert vor"
 _NO_MARGIN = "Kein Sicherheitsabschlag eingetragen"
 # A grid cell without a value names the number of its reason below the grid.
 _GRID_NOTE = re.compile(r"n\. v\. \((\d+)\)")
+# Handbook passages of the columns of the price comparison.
+_COMPARISON_TERMS = {
+    "Wert je Aktie": "begriff-wert-je-aktie",
+    "Zielpreis": "begriff-zielpreis",
+    "Kurs zum Modellwert": "begriff-kurs-abschlag",
+    "Modellwert zum Kurs": "begriff-wert-ueber-kurs",
+    "Terminalwertanteil": "begriff-terminalwert",
+}
 
 
 def _table(title: str, header: Sequence[str], rows: list, caption: str | None = None) -> dict[str, object]:
@@ -124,8 +133,7 @@ def _price_comparison(row: OverviewRow, results: Mapping[Scenario, dict]) -> dic
             f"Persönlicher Zielpreis (Basis, gespeichert): {row.target_label} · "
             f"Sicherheitsabschlag: {row.margin_label}",
         ],
-        "hints": _hints("kursvergleich", "zielpreis"),
-        "table": _table(title, header, rows),
+        "table": {**_table(title, header, rows), "terms": _COMPARISON_TERMS},
     }
 
 
@@ -209,7 +217,7 @@ def _calculation(
     :param caption: Label of an unsaved preview; without it the section shows the stored state.
     :return: JSON-ready section; ``empty_note`` instead of the steps without a stored path.
     """
-    section = {"title": "Rechenweg", "hints": _hints("dcf", "zielpreis")}
+    section = {"title": "Rechenweg", "title_term": "begriff-rechenweg"}
     if saved is None or saved.calculation_path is None:
         return {**section, "empty_note": vd.NO_PATH_TEXT}
     path = saved.calculation_path
@@ -229,9 +237,9 @@ def _calculation(
         **section,
         "caption": caption or f"Szenario „{view.label}“ – gespeicherter Stand, unverändert.",
         "kpis": [
-            _kpi(f"Wert je Aktie ({view.label})", cells["value"]),
-            _kpi("Zielpreis", cells["target"]),
-            _kpi("Terminalwertanteil", cells["share"]),
+            _kpi(f"Wert je Aktie ({view.label})", cells["value"], term="begriff-wert-je-aktie"),
+            _kpi("Zielpreis", cells["target"], term="begriff-zielpreis"),
+            _kpi("Terminalwertanteil", cells["share"], term="begriff-terminalwert"),
         ],
         "steps": [
             {
@@ -279,7 +287,7 @@ def _sensitivity(saved: ScenarioDetail, currency: str) -> dict[str, object] | No
 
     return {
         "title": "Sensitivität: WACC und Wachstum",
-        "hints": _hints("szenarien"),
+        "title_term": "begriff-sensitivitaet",
         "text": vd.SENSITIVITY_TEXT,
         # The defaults are the middle widths, as in Streamlit.
         "wacc": steps(vd.STEP_WACC_LABEL, (v.wacc_step for v in saved.sensitivity), vd.WACC_STEPS[1]),
@@ -389,7 +397,7 @@ def detail_view(row: OverviewRow, detail: ValuationDetail, *, demo: bool) -> dic
         "demo_note": DEMO_DETAIL_NOTE if demo else None,
         "intro": vd.INTRO_TEXT,
         # As in the list, whose filter may no longer show the row after a save.
-        "detail_lines": list(row.detail_lines()[1:]),
+        "detail_lines": sheet_lines(row),
         "price_comparison": _price_comparison(row, results),
         "notice": None if report is not None else {"text": vd.NO_REPORT_TEXT, "lines": list(row.reasons)},
         "data_notes": {

@@ -24,10 +24,12 @@ from test_snapshot_source import (
 )
 from test_web_depot import DAILY_AT, _by_label, _cells, _client
 from test_web_markets import (
+    OPEN_MARKS,
     TUESDAY,
     _bundle,
     _snapshot_with,
     _streamlit_markets,
+    _terms_answer,
 )
 from test_web_treemap import _run, _view
 
@@ -464,3 +466,24 @@ def test_route_opens_the_detail_of_the_named_index(sub, requested):
     )
 
     assert result == [requested]
+
+
+def test_level_figures_and_member_columns_explain_themselves():
+    """#400: the marks of the index detail; the ``help`` of a figure is the detail line of its field."""
+    body = _body()
+
+    result = _index_view(
+        {PATH: body, "/api/handbook/terms": _terms_answer()},
+        OPEN_MARKS + "console.log(JSON.stringify(await openMarks(view)));",
+    )
+
+    assert [(label, title) for label, title, *_ in result] == [
+        ("DAX · Indexstand", "Indexstand"),
+        ("Marktkapitalisierung", "Marktkapitalisierung"),
+        ("Unternehmen", "Unternehmen"),
+        ("Kursentwicklung", "Kursentwicklung"),
+        ("Marktkapitalisierung", "Marktkapitalisierung"),
+        ("Anteil", "Anteil im Index"),
+    ]
+    for index, kpi in ((1, body["kpis"][0]), (2, body["kpis"][3])):
+        assert kpi["help"] in result[index][2]

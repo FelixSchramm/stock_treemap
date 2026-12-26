@@ -320,6 +320,7 @@ Einzelheiten: [Märkte](MARKETS_VIEW.md#web-app).
 - [x] Indexdetail (Stand, Kennzahlen, Treemap, Tabelle). Abweichung: keine Indexauswahl, kein
   Sortieren am Spaltenkopf, Kurve mit Achsen statt Fläche.
 - [x] [Marktstimmung](#marktstimmung): nur in der Web-App, Streamlit zeigt sie nicht.
+- [x] Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.
 
 ### Technik
 
@@ -350,6 +351,7 @@ Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sen
   als Textzeilen ohne Farbtöne.
 - [x] Innerer Wert, Detail: Szenarien, Geschäftszahlen, Quellen, Sensitivität, Modellgrenzen
   ([Detailansicht](VALUATION_DETAIL.md#web-app-237)).
+- [x] Innerer Wert, Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.
 
 Für die Themenkarten gelten die Punkte unter [Technik](#technik).
 

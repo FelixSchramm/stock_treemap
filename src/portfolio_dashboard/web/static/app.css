@@ -296,7 +296,11 @@ math { font-family: math; font-size: 1.1em; }
 }
 .editor legend { padding: 0 var(--space-xs); font-size: 13px; font-weight: 700; }
 .editor fieldset > p, .editor fieldset > div:not(.field) { grid-column: 1 / -1; }
-.field label { display: block; font-size: 13px; color: var(--neutral-ink-secondary); }
+.field label, .field-label { display: block; font-size: 13px; color: var(--neutral-ink-secondary); }
+/* The name is the mark: its area stays between the input above and its own. */
+.field-label .term::after { inset: -8px 0 -4px; }
+/* The box is a label of its own where the text is a mark: 44 px to tap without moving the row. */
+.switch > label { display: flex; margin: -12px; padding: 12px; }
 /* 16 px: iOS zooms the page when a smaller field gets the focus. */
 .field input, .field select, .field textarea {
   display: block; width: 100%; min-height: 44px; margin-top: var(--space-xs); padding: var(--space-xs) var(--space-s);
