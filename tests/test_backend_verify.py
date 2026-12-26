@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -16,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
+from conftest import copy_snapshot, real_copy
 from test_backend_r2 import FakeS3
 from test_dcf import AT, flat_case
 from test_fundamentals_config import entry as config_entry
@@ -73,20 +73,6 @@ def _seed_fresh_store(db_path: Path, now: datetime) -> None:
                 ),
             )
             store.upsert_result(db, store.Result("analysis", key, "theme:1:default", day, "{}"))
-
-
-@pytest.fixture(scope="module")
-def demo_export_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Export the synthetic demo snapshot once per test module for fast copying."""
-    target = tmp_path_factory.mktemp("demo_export") / "demo"
-    export.export_demo(target)
-    return target
-
-
-def _copy_demo(source: Path, dest: Path) -> Path:
-    """Copy the pre-built demo snapshot into an isolated test directory."""
-    shutil.copytree(source, dest)
-    return dest
 
 
 def _seed_two_stocks_three_revisions(private_dir: Path) -> list[tuple[str, int, str]]:
@@ -185,7 +171,7 @@ def test_verify_dir_passes_with_wall_clock_now(tmp_path: Path, capsys):
 
 def test_verify_fails_on_deleted_analysis_file(demo_export_dir: Path, tmp_path: Path, capsys):
     """AC2: A deleted analysis file fails with a German reason naming the file."""
-    snapshot_dir = _copy_demo(demo_export_dir, tmp_path / "demo")
+    snapshot_dir = copy_snapshot(demo_export_dir, tmp_path / "demo")
     manifest = _read_manifest(snapshot_dir)
     deleted_obj = manifest["files"]["analysis/MSFT"]["object"]
     (snapshot_dir / deleted_obj).unlink()
@@ -203,10 +189,10 @@ def test_verify_fails_on_deleted_analysis_file(demo_export_dir: Path, tmp_path: 
 
 def test_verify_fails_on_wrong_hash_and_tampered_bytes(demo_export_dir: Path, tmp_path: Path):
     """AC2: Wrong manifest sha256 or mutated object bytes fail naming the file."""
-    snapshot_dir = _copy_demo(demo_export_dir, tmp_path / "demo")
+    snapshot_dir = copy_snapshot(demo_export_dir, tmp_path / "demo")
     manifest = _read_manifest(snapshot_dir)
     target_obj = manifest["files"]["analysis/ORCL"]["object"]
-    path = snapshot_dir / target_obj
+    path = real_copy(snapshot_dir / target_obj)
     path.write_bytes(path.read_bytes() + b"tampered")
 
     result = verify.verify_directory(snapshot_dir, now=DEMO_TIMESTAMP + timedelta(hours=1))
@@ -215,7 +201,7 @@ def test_verify_fails_on_wrong_hash_and_tampered_bytes(demo_export_dir: Path, tm
     assert any("Dateigröße" in err and target_obj in err for err in result.errors)
 
     # Same size, wrong sha256 recorded in manifest.
-    snapshot_dir_b = _copy_demo(demo_export_dir, tmp_path / "demo_b")
+    snapshot_dir_b = copy_snapshot(demo_export_dir, tmp_path / "demo_b")
     manifest = _read_manifest(snapshot_dir_b)
     manifest["files"]["analysis/ORCL"]["sha256"] = "0" * 64
     _write_manifest(snapshot_dir_b, manifest)
@@ -227,7 +213,7 @@ def test_verify_fails_on_wrong_hash_and_tampered_bytes(demo_export_dir: Path, tm
 
 def test_verify_fails_on_higher_snapshot_schema(demo_export_dir: Path, tmp_path: Path):
     """AC2: A higher snapshot_schema fails with a German reason naming the version."""
-    snapshot_dir = _copy_demo(demo_export_dir, tmp_path / "demo")
+    snapshot_dir = copy_snapshot(demo_export_dir, tmp_path / "demo")
     manifest = _read_manifest(snapshot_dir)
     higher = SNAPSHOT_SCHEMA + 1
     manifest["snapshot_schema"] = higher
@@ -240,7 +226,7 @@ def test_verify_fails_on_higher_snapshot_schema(demo_export_dir: Path, tmp_path:
 
 def test_verify_checks_freshness_company_coverage_and_edge_cases(demo_export_dir: Path, tmp_path: Path):
     """Stale timestamp, future timestamp, missing manifest/core/company and symlinks fail."""
-    snapshot_dir = _copy_demo(demo_export_dir, tmp_path / "demo")
+    snapshot_dir = copy_snapshot(demo_export_dir, tmp_path / "demo")
 
     stale = verify.verify_directory(snapshot_dir, now=DEMO_TIMESTAMP + timedelta(hours=30))
     assert stale.ok is False
@@ -260,7 +246,7 @@ def test_verify_checks_freshness_company_coverage_and_edge_cases(demo_export_dir
 
     # Corrupt core objects (non-gzip, truncated gzip -> EOFError, corrupt deflate -> zlib.error)
     # fail cleanly with a German message naming the core object.
-    corrupt_dir = _copy_demo(demo_export_dir, tmp_path / "corrupt")
+    corrupt_dir = copy_snapshot(demo_export_dir, tmp_path / "corrupt")
     for payload in (b"not-gzip", b"\x1f\x8b\x08\x00", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff"):
         manifest = _read_manifest(corrupt_dir)
         core_obj = manifest["files"]["core"]["object"]
@@ -283,7 +269,7 @@ def test_verify_checks_freshness_company_coverage_and_edge_cases(demo_export_dir
     assert any("Manifest fehlt" in err for err in missing_dir.errors)
 
     # Symlinked object is rejected as absent.
-    link_dir = _copy_demo(demo_export_dir, tmp_path / "linked")
+    link_dir = copy_snapshot(demo_export_dir, tmp_path / "linked")
     link_manifest = _read_manifest(link_dir)
     obj_name = link_manifest["files"]["analysis/MSFT"]["object"]
     obj_path = link_dir / obj_name
