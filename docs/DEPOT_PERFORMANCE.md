@@ -99,7 +99,7 @@ Nettokäufe sind 1.000 − 700 = 300 €, der Wert 5 · 130 = 650 €. Der ETF k
 
 - **Kursrisiko eines Hebelprodukts:** Stück · Kaufkurs · Hebel beim Kauf · (Basiswert jetzt / Basiswert beim
   Kauf, beides in EUR), bei Short negativ. Eingaben aus dem optionalen Blatt `Derivate`; `fx_kauf` und
-  `fx_jetzt` sind Fremdwährung je Euro. Eine lineare Näherung, nie ein Preis des Produkts.
+  `fx_jetzt` sind Euro je Einheit der Fremdwährung. Eine lineare Näherung, nie ein Preis des Produkts.
 - **Klumpen:** je Basiswert (Aktien plus Kursrisiko) und je Kategorie, in Prozent des Depotwerts.
 - **Rückschläge,** je einzeln: die zwei größten Basiswerte −20 %; die Kategorie mit dem größten Verlust bei
   −25 %; die schwankungsstärkste Position −50 %; der Basiswert mit dem größten Kursrisiko aus

@@ -101,7 +101,7 @@ Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Mom
 
 ### Festlegungen aus dem Tageslauf (#364)
 
-- `fx_kauf` und `fx_jetzt` im Blatt `Derivate` sind Einheiten der Basiswert-Währung je Euro (wie EUR/USD); der Basiswert in Euro ist Kurs ÷ Wechselkurs.
+- `fx_kauf` und `fx_jetzt` im Blatt `Derivate` sind Euro je Einheit der Basiswert-Währung (wie `GOOGLEFINANCE("CURRENCY:USDEUR")`); der Basiswert in Euro ist Kurs × Wechselkurs. Am 26.12.2026 am Blatt des Eigentümers geprüft; die frühere Annahme (Fremdwährung je Euro) war falsch.
 - Eine Woche gilt ab Samstag als abgeschlossen; ihre Rendite trägt dieses Datum. Sie vergleicht die letzten Schlusskurse zweier aufeinanderfolgender Wochen. Fehlt einer davon oder liegt ein Split dazwischen, entfällt die Woche.
 - Offene Positionen werden für die Schwankung mindestens über das letzte Jahr geladen, auch wenn sie jünger sind; sonst hätte ein Depot mit neuen Käufen monatelang keine Schwankung.
 - Kursreihen gibt es nur für je gehandelte Werte. Ein Basiswert, der selbst nie gekauft wurde, geschätzte Reihen und Reihen, die mehr als sieben Tage vor dem Stichtag enden (Basiswert verkauft), zählen als fehlend.
