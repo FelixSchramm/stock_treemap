@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import pytest
 from conftest import copy_demo_snapshot, real_copy
 
 from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
@@ -66,3 +67,11 @@ def test_sqlite_connections_stay_without_disk_sync(tmp_path):
         assert db.execute("PRAGMA synchronous").fetchone() == (0,)
         db.execute("PRAGMA synchronous = FULL")
         assert db.execute("PRAGMA synchronous").fetchone() == (0,)
+
+
+def test_damaged_database_fails_at_first_use_and_not_while_connecting(tmp_path):
+    """Error handling after ``connect`` stays under test, as with a plain connection."""
+    path = tmp_path / "db.sqlite3"
+    path.write_bytes(b"synthetic-damaged-database")
+    with closing(sqlite3.connect(path)) as db, pytest.raises(sqlite3.DatabaseError, match="not a database"):
+        db.execute("PRAGMA user_version")

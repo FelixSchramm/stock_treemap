@@ -26,7 +26,9 @@ class _UnsyncedConnection(sqlite3.Connection):
     def __init__(self, *args: object, **kwargs: object) -> None:
         """Open the connection and switch disk syncs off."""
         super().__init__(*args, **kwargs)
-        super().execute("PRAGMA synchronous = OFF")
+        # The pragma reads the file. A damaged one must fail at its first real use, as in production.
+        with suppress(sqlite3.Error):
+            super().execute("PRAGMA synchronous = OFF")
 
     def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
         """Run ``sql``, replacing a later request for disk syncs.
