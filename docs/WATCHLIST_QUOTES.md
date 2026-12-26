@@ -98,7 +98,7 @@ Parser-`warnings`.
 | `DEMO` | erfundene Demo-Werte |
 
 - **Zeilen ohne Yahoo-Zuordnung** (`SHEET_ONLY`, `FALLBACK`): `Heute` zeigt `Veränd. (%)`
-  (Prozentpunkte unverändert) mit Herkunft `SHEET`, `price` ist `Letzter Kurs (EUR)`;
+  (in Prozentpunkten, siehe [Sheets-Abruf](#sheets-abruf)) mit Herkunft `SHEET`, `price` ist `Letzter Kurs (EUR)`;
   `Woche`, `Monat`, `Jahr` sind „n. v.“ (`unverified_mapping`). Fehlt der Sheet-Wert,
   ist `Heute` „n. v.“ (`sheet_value_missing`).
 - **Doppelte Yahoo-Symbole (`duplicate_yahoo_symbol`)**: Der Parser behält die
@@ -117,11 +117,17 @@ Parser-`warnings`.
 
 ## Sheets-Abruf
 
-- Gleiche Render-Optionen wie `JournalSheetsReader` (`valueRenderOption=UNFORMATTED_VALUE`,
-  `dateTimeRenderOption=SERIAL_NUMBER`), ein GET ohne Redirect und mit TLS-Prüfung,
-  neutrale Fehlercodes, keine Wiederholung. Die Konstante `SHEET_REQUEST_PARAMS` wird in
-  einem Test gegen die Anfrage des Depot-Adapters geprüft. Prozentspalten haben damit
-  dieselbe Semantik wie beim Depot (Prozentpunkte, nie skaliert).
+- Ein GET `spreadsheets.get` für genau den Watchlist-Bereich, ohne Redirect und mit
+  TLS-Prüfung, neutrale Fehlercodes, keine Wiederholung. Die Feldmaske in
+  `SHEET_REQUEST_PARAMS` liefert Werte (`effectiveValue`, unformatiert, Daten als
+  Seriennummer) und den Typ des Zahlenformats in derselben Antwort.
+- Nur in `Veränd. (%)`: Eine Zahlenzelle mit Formattyp `PERCENT` ist ein Bruchteil und wird
+  mit 100 multipliziert (`0,125` = 12,50 %). Zahlen ohne dieses Format (auch wenn das
+  Format in der Antwort fehlt) und Texte wie `12,5 %` sind bereits Prozentpunkte. Andere
+  Spalten werden nie skaliert, ebenso wenig wird aus der Größe des Werts geraten.
+- Leere Zellen am Ende zählen nicht, auch wenn sie formatiert sind. Ein Formelfehler ist
+  ein ungültiger Wert. Eine Antwort, die nicht diesem Aufbau entspricht, ergibt
+  `sheet_invalid_response`.
 - `PORTFOLIO_WATCHLIST_RANGE` erzwingt keine Zeilengrenze. Der Abruf begrenzt die Anfrage
   auf `MAX_WATCHLIST_ROWS` (2000 Zeilen inklusive Überschrift) ab der ersten Bereichszeile;
   größere Bereiche ergeben einen `PARTIAL`-Snapshot mit Warnung `watchlist_row_limit`.
