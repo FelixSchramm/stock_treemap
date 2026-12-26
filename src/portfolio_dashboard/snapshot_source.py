@@ -715,7 +715,9 @@ def _overlay_markets(
                         else:
                             # Never keep last night's change beside a live price.
                             percents[period] = starts[period] = None
-                            reasons.setdefault(period, "missing_reference_close")
+                            # Without a daily price the stored reason names that price, which now exists.
+                            if entry.quote.price is None or period not in reasons:
+                                reasons[period] = "missing_reference_close"
                 quote = replace(
                     entry.quote,
                     percents=percents,

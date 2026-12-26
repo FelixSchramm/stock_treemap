@@ -834,6 +834,27 @@ def test_live_price_without_a_start_close_shows_na_with_a_reason(tmp_path):
     assert round(quote.percent("Jahr"), 2) == Decimal("-1.04")
 
 
+def test_live_price_after_a_daily_run_without_a_price_names_the_missing_start_close(tmp_path):
+    """#315 AC2: the reason beside a live price never claims that there is no current price."""
+
+    def change(bundle):
+        """Store the DAX as the daily run does when its request fails."""
+        dax, *rest = (entry.quote for entry in bundle.groups["Weltindizes"].entries)
+        failed = MarketQuote(dax.item, dict.fromkeys(PERIOD_LABELS))
+        return replace(bundle, groups={**bundle.groups, "Weltindizes": _market_group((failed, *rest))})
+
+    _snapshot_with(tmp_path, change)
+    bundle = _with_live_dax(tmp_path / "snapshot")
+
+    fields = {
+        field["label"]: field for field in markets_view(bundle, "woche", LIVE_AT)["groups"][0]["symbols"][0]["fields"]
+    }
+    assert fields["Kurs"]["display"] == "95,00 Pkt."
+    for label in ("Woche", "Monat", "Jahr"):
+        assert fields[label]["display"] == NOT_AVAILABLE
+        assert fields[label]["reason"] == _reason("missing_reference_close") != _reason("quote_unavailable")
+
+
 @pytest.mark.parametrize(("source", "price"), [("daily", Decimal(95)), ("live", None)])
 def test_without_a_live_price_the_longer_periods_stay(tmp_path, source, price):
     """#315 AC3: a daily row or a live row without a price keeps changes, curves and breadth."""
