@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 393
-current_pr: 395
+next_role: WORKER
+current_issue: 384
+current_pr: null
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -13,15 +13,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- **#393**: PR #395 merged. Tests share the demo snapshot and skip disk syncs.
 
 ## In progress
 
-- **#393**: PR #395 (branch `issue-393-faster-tests`) is open and waits for review.
+- Nothing.
 
 ## Next step
 
-- Review PR #395 against issue **#393** as `REVIEWER`.
+- Implement issue **#384** as `WORKER` on a new branch from `agents/cleanup`.
 
 ## Open questions / decisions taken
 
