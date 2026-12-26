@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 400
-current_pr: null
+current_pr: 428
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -21,16 +21,17 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- #400: PR #428 (`issue-400-term-help-markets-valuation`) is open against `agents/term-help`. Full suite: 4707 passed, 1 skipped; ruff passed.
 
 ## Next step
 
-- Implement #400 (term help for Märkte and Innerer Wert) as `WORKER` on a branch off `agents/term-help`.
+- Review PR #428 as `REVIEWER` (see its `## Reviewer brief`).
 
 ## Open questions / decisions taken
 
 - Open for the owner: Risiko, Bestand and Watchlist mark terms but show no hint line "Gepunktet unterstrichen …" (#398 and #399 do not ask for one).
 - #399: unmarked because the issue's lists omit them: Watchlist "Größter Gewinner/Verlierer", "Referenzdatum", "Status"; Bestand "Bewerteter Einstand" and the line "Gesamtergebnis seit dem ersten Kauf" (`docs/specs/term-help-texts.md` names Bestand for that term). Worker and reviewer followed the issue; the terms for "Referenzdatum", "Status" and the winner exist, so a mark is one line each.
+- #400: the list "Felder und Einheiten erklärt" stays in the web editor although the spec keeps explanations out of `<details>` (#403 decides the allowed ones); "Größter Gewinner/Verlierer" in the index detail stay unmarked (not in the issue's list, the term exists).
 - Follow-up #427 (no relay label): a sound live position shows the status "Kurszuordnung: App" instead of "OK".
 - Not verified: the term field on iOS Safari (needs the Popover API, iOS 17); the owner should try it once on the phone.
 - For the owner at rollout: `PORTFOLIO_WATCHLIST_RANGE` must include the column `ISIN`, and the Pi must have published snapshot schema 4 before the app with schema 5 is deployed (`docs/PI_BACKEND.md`).
