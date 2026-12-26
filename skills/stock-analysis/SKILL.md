@@ -112,6 +112,8 @@ unknown, do not invent one.
 Ground each set in the bundle: recent growth, margins, the reverse DCF and analyst
 estimates. Keep `cautious` <= `base` <= `optimistic` in value terms. The rationale
 may repeat the set's own proposed values; any other number must be a cited fact.
+This also applies to the yearly rates you compounded into the first growth value:
+describe them in words, because writing them as numbers invalidates the whole answer.
 
 ## Output contract
 
