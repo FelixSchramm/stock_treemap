@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 402
-current_pr: 424
+next_role: WORKER
+current_issue: 398
+current_pr: null
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -13,16 +13,17 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #397: PR #423 merged into `agents/term-help` (`fda64f1`), issue closed. Full suite: 4686 passed, 1 skipped.
+- #402: PR #424 merged into `agents/term-help` (`6eda61a`), issue closed. Full suite: 4690 passed, 1 skipped.
+- #397: PR #423 merged (`fda64f1`), issue closed.
 - #388: PR #422 merged (`9f1bcb0`), issue closed.
 
 ## In progress
 
-- #402 ("n. v." opens its reason in the term field): PR #424 (`issue-402-reason-field` -> `agents/term-help`) awaits review. Full suite: 4690 passed, 1 skipped; Ruff passed.
+- (nothing in progress)
 
 ## Next step
 
-- Review PR #424 against issue #402 as `REVIEWER` (see its "Reviewer brief").
+- Implement #398 (term help for the tables of Rendite and for Risiko) as `WORKER`, on a branch off `agents/term-help`.
 
 ## Open questions / decisions taken
 

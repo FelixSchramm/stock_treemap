@@ -58,5 +58,7 @@ starts with formulas. The Streamlit app had such a field (ⓘ, `docs/HANDBOOK.md
 - After a change to exported data regenerate the demo snapshot (`python -m portfolio_dashboard.backend export --demo src/portfolio_dashboard/demo_snapshot`) and delete the files its manifest no longer names; the export keeps them.
 - The GitHub CI does not run for pull requests against `agents/term-help`; the full suite on the Pi (about 6 minutes with `-n 3`) is the only check before a merge.
 - A figure gets its mark by `term="begriff-…"` in `_kpi()` (`web/views/depot.py`) or by `termButton(label, anchor, detail)` (`js/term.js`). The field is placed next to `mark.closest(".kpi")`, else next to the mark itself, so a mark in a table heading still needs its heading cell there. Texts keep their no-break spaces.
-- `showRoute()` and the sheet's `close` event close the field. A redraw that bypasses them (`periodView`, `openSheet()` on an open sheet) must call `closeTerm()` as soon as it can replace marks.
+- `showRoute()`, the sheet's `close` event and a `MutationObserver` in `js/term.js` close the field; a redraw that removes the open mark needs no `closeTerm()` of its own.
+- `renderCell()` (`js/cell.js`) marks every cell with a `reason` its text does not name; the server sends one only if `display` contains "n. v.". Such marks are `.term` buttons too, so a test or selector for labels must not count every `.term`.
+- Tap areas in `app.css`: in a `.kpi` the label grows up and "n. v." down (8 px at most, or it reaches the label of the next tile); inside table cells the area fills the 44 px row.
 - New general rules for buttons need `:not(.term)`. Stacking: marks have no `z-index`, sticky first table column 1, page and sheet head 2, tab bar 3.
