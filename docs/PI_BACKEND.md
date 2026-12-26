@@ -52,7 +52,7 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `DEPOT_WEB_HOST`, `DEPOT_WEB_PORT` | Nein | Adresse (Tailnet-Adresse des Pi, Vorgabe `127.0.0.1`) und Port (Vorgabe 8505) der [Web-App](WEB_APP.md). |
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
-| `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:J300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
+| `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:K300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
 | `PORTFOLIO_PRIVATE_DATA_DIR` | Nein | Pfad zur privaten Ablage, etwa `<privates Verzeichnis>`. Für spätere Schritte vorgesehen. |
 | `PORTFOLIO_FUNDAMENTALS_FILE` | Nein | Pfad zur privaten Identitätskonfiguration, etwa `<Pfad zur TOML-Datei>`. Für spätere Schritte vorgesehen. |
 | `PORTFOLIO_QUOTES_TTL_SECONDS` | Nein | Abruffrist für Kurse, standardmäßig 60 Sekunden. |
