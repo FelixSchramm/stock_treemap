@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 397
-current_pr: 423
+next_role: WORKER
+current_issue: 402
+current_pr: null
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -13,19 +13,21 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #388: PR #422 merged into `agents/term-help` (`9f1bcb0`), issue closed. Full suite: 4675 passed, 1 skipped.
+- #397: PR #423 merged into `agents/term-help` (`fda64f1`), issue closed. Full suite: 4686 passed, 1 skipped.
+- #388: PR #422 merged (`9f1bcb0`), issue closed.
 
 ## In progress
 
-- #397: PR #423 (branch `issue-397-term-field`, commit `4eb95bb`) is open against `agents/term-help`. Full suite: 4686 passed, 1 skipped.
+- (none)
 
 ## Next step
 
-- Review PR **#423** for issue **#397** as `REVIEWER`; the PR body maps every acceptance criterion and has a reviewer brief.
+- Implement issue **#402** ("n. v." opens its reason in the same field as a term) as `WORKER` on a branch off `agents/term-help`; the field is in `src/portfolio_dashboard/web/static/js/term.js`. Read `## Learnings` in `docs/specs/term-help.md` first.
 
 ## Open questions / decisions taken
 
 - (none open)
+- Not verified: the term field on iOS Safari (needs the Popover API, iOS 17); the owner should try it once on the phone.
 - For the owner at rollout: `PORTFOLIO_WATCHLIST_RANGE` must include the column `ISIN`, and the Pi must have published snapshot schema 4 before the app with schema 5 is deployed (`docs/PI_BACKEND.md`).
 
 ## Known pitfalls
