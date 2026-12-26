@@ -333,7 +333,8 @@ Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sen
   etwas ändern.
 - [x] Erklärung, für welche Diagramme Währung, Renditebasis und Zeitraum gelten.
 - [x] Überschrift mit Unternehmen und Handelswährung und die Kennzahlenzeile über den Themen.
-  Abweichung: Ein Tipp auf den Namen einer Kennzahl öffnet ihre Erklärung.
+  Abweichung: Ein Tipp auf den Namen einer Kennzahl öffnet ihre
+  [Erklärung](HANDBOOK.md#begriffe-in-der-web-app), auch ohne Wert.
 - [x] Signale, Trend & Marken, Momentum, Volatilität, Volumen, Rendite & Risiko mit denselben
   Themen, Details, Tabellen, CSV und Quelle.
 - [x] Thema 8 „Rendite und Kursrisiko“: wie in Streamlit nutzt jede Zeile das eigene Kursfenster

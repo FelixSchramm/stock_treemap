@@ -262,6 +262,33 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 **High-Yield-Spread.** So viel mehr Zinsen müssen US-Firmen mit schwacher Bonität zahlen als der amerikanische Staat. Steigt der Aufschlag, haben Geldgeber mehr Sorge vor Ausfällen. Ein niedriger Wert zeigt, dass sie gelassen sind.
 [Mehr dazu](#marktstimmung)
 
+<a id="begriffe-analyse"></a>
+### Technik und Unternehmenskennzahlen
+
+<a id="begriff-sma"></a>
+**Gleitender Durchschnitt (SMA).** Der Durchschnitt der letzten 20, 50 oder 200 Schlusskurse. Er glättet das tägliche Auf und Ab, damit die Richtung zu erkennen ist. Je mehr Tage, desto ruhiger und träger die Linie.
+[Mehr dazu](#trend)
+
+<a id="begriff-widerstand"></a>
+**Widerstand.** Das Gegenstück zur Unterstützung: ein Kurs über dem heutigen, bei dem Anstiege früher gestoppt haben oder rechnerisch stoppen könnten. Steht der Kurs auf seinem höchsten Stand, gibt es darüber keinen.
+[Mehr dazu](#widerstaende)
+
+<a id="begriff-kgv"></a>
+**KGV.** Kurs geteilt durch den Gewinn je Aktie der letzten vier Quartale. Ein KGV von 20 heißt, man zahlt das Zwanzigfache eines Jahresgewinns. Hohe Werte bedeuten oft, dass viel Wachstum erwartet wird. Bei Verlust gibt es kein KGV.
+[Mehr dazu](#kgv)
+
+<a id="begriff-fcf-marge"></a>
+**FCF-Marge.** Wie viel von 100 € Umsatz am Jahresende als freies Geld übrig bleibt, nachdem laufende Kosten und Investitionen bezahlt sind. Mit diesem Geld kann eine Firma Schulden tilgen, Dividenden zahlen oder zukaufen. „Pp.“ darunter ist die Veränderung zum Vorjahr in Prozentpunkten. Die Balken zeigen die letzten Geschäftsjahre.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-roic"></a>
+**ROIC.** Wie viel Gewinn eine Firma im Jahr aus dem Geld macht, das in ihrem Geschäft steckt. 15 % heißt: 15 € nach Steuern auf je 100 € eingesetztes Kapital. Hohe Werte über viele Jahre sprechen für ein starkes Geschäft. Zwischen Branchen sind die Unterschiede groß.
+[Mehr dazu](#roic)
+
+<a id="begriff-dividendenrendite"></a>
+**Dividendenrendite.** Die Dividenden der letzten zwölf Monate im Verhältnis zum heutigen Kurs. 2 % heißt: 2 € Dividende auf 100 € Aktienwert. Sie steigt auch dann, wenn der Kurs fällt. Eine hohe Zahl allein ist deshalb noch kein gutes Zeichen.
+[Mehr dazu](#analyse-fundamental)
+
 <a id="begriffe-innerer-wert"></a>
 ### Fundamental › Innerer Wert
 

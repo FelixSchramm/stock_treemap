@@ -18,7 +18,7 @@ const DEBOUNCE = 600;
 const stocks = new Map();
 
 /** Name an input by the mark that opens its help; it is no `<label>`, so a tap leaves the input alone. */
-function helpName(text, help) {
+export function helpName(text, help) {
   return el("p", { class: "field-label" }, textButton(text, text, help));
 }
 

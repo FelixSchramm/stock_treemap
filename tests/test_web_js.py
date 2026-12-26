@@ -881,6 +881,36 @@ def test_adhoc_preview_needs_the_confirmed_session_and_never_saves(adhoc_answers
     assert "Gespeichert (Revision" not in result["shown"]
 
 
+def test_adhoc_inputs_explain_themselves_in_the_field(adhoc_answers):
+    """#401 AC4: the help of an input is no ``title``, which a phone never shows."""
+    values = adhoc_answers["facts"]["valuation"]["form"]["values"]
+    result = _adhoc(
+        _server(adhoc_answers) + """
+        globalThis.innerHeight = 844;
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        const session = all(page, "form")[0];
+        const inputs = all(session, "input").filter((input) => input.attributes.type === "text");
+        const marks = all(session, "p").filter((node) => node.attributes.class === "field-label")
+          .map((line) => line.children[0]);
+        console.log(JSON.stringify({
+          inputs: inputs.map((input) => [input.attributes["aria-label"], input.attributes.title ?? null]),
+          fields: marks.map((mark) => {
+            mark.listeners.click({ preventDefault() {}, detail: 1 });
+            const field = document.body.children.find((node) => node.attributes.id === "term-field");
+            const seen = field.children.map(text);
+            mark.listeners.click({ preventDefault() {}, detail: 1 });
+            return seen;
+          }),
+        }));
+        """
+    )
+
+    assert values and result["inputs"] == [[value["label"], None] for value in values]
+    assert result["fields"] == [[value["label"], value["help"]] for value in values]
+
+
 def test_adhoc_refused_confirmation_names_each_field(adhoc_answers):
     """#342 AC1: the reason of the server stands at the field, and there is still no editor."""
     result = _adhoc(

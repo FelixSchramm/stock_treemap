@@ -10,7 +10,7 @@ import { api, post } from "./api.js";
 import { el } from "./dom.js";
 import { followRequest } from "./refresh.js";
 import { detailTable, historySection, scenarioArea } from "./valuation-detail.js";
-import { applyDrafts, draftEditor, forgetDraft } from "./valuation-editor.js";
+import { applyDrafts, draftEditor, forgetDraft, helpName } from "./valuation-editor.js";
 import { dataStatus, note } from "./view.js";
 
 const MAX_LISTINGS = 3;
@@ -283,16 +283,15 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
         ),
         errorOf(key),
       )),
-      values.map(({ key, label, help, suggestion }, index) => el(
+      values.map(({ key, label, help, suggestion }) => el(
         "div",
         { class: "field" },
-        el("label", { for: `adhoc-value-${index}` }, label),
+        helpName(label, help),
         el("input", {
-          id: `adhoc-value-${index}`,
+          "aria-label": label,
           type: "text",
           value: inputs.values[key],
           autocomplete: "off",
-          title: help,
           oninput: (event) => change(() => { inputs.values[key] = event.target.value; }),
         }),
         errorOf(key),

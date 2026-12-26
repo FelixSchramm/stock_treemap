@@ -77,6 +77,21 @@ def _last(series):
     return float(series.iloc[-1])
 
 
+def _unavailable(label, help_text, reason):
+    """Build an "n. v." tile of a fundamental figure.
+
+    :param label: tile label
+    :param help_text: definition of the figure
+    :param reason: cause, or ``NA`` if there is none to name
+    :return: KeyFigure whose ``help`` is the definition with the cause behind it
+    """
+    return KeyFigure(
+        label,
+        help=f"{help_text} {reason}",
+        reason=_reason_text(None) if reason == NA else reason,
+    )
+
+
 def _periodic(bundle, topic, panel, column, label, unit, help_text, missing):
     """Build a fundamental tile from the latest period of a topic panel.
 
@@ -98,13 +113,13 @@ def _periodic(bundle, topic, panel, column, label, unit, help_text, missing):
         raw = build(topic, bundle).panels[panel].data[column]
     except DATA_ERRORS as exc:
         reason = str(exc) if isinstance(exc, AnalysisUnavailable) and str(exc) != GENERIC_FAILURE else NA
-        return KeyFigure(label, help=f"{help_text} {reason}")
+        return _unavailable(label, help_text, reason)
     raw = raw.replace([np.inf, -np.inf], np.nan)
     if raw.empty:
-        return KeyFigure(label, help=help_text)
+        return KeyFigure(label, help=help_text, reason=_reason_text(None))
     stamp = raw.index[-1]
     if pd.isna(raw.iloc[-1]):
-        return KeyFigure(label, help=f"{help_text} Stand {stamp:%d.%m.%Y}: {missing}")
+        return _unavailable(label, help_text, f"Stand {stamp:%d.%m.%Y}: {missing}")
     value = float(raw.iloc[-1])
     change = None
     # Only the directly preceding period is a valid comparison.
@@ -343,6 +358,7 @@ def _high_52w_figure(bundle, currency: str, *, sessions=None, now: datetime | No
             "area",
             "Abstand zum höchsten splitbereinigten Schlusskurs: "
             f"{NA} ({_reason_text('unexpected_gap')}).",
+            _reason_text("unexpected_gap"),
         )
 
     return KeyFigure(
@@ -353,6 +369,7 @@ def _high_52w_figure(bundle, currency: str, *, sessions=None, now: datetime | No
         "area",
         "Abstand zum höchsten splitbereinigten Schlusskurs der letzten 52 Kalenderwochen: "
         f"{NA} ({_reason_text(result.reason)}).",
+        _reason_text(result.reason),
     )
 
 
@@ -463,11 +480,10 @@ def _dividend(bundle):
             )
         series = dividend_yield(payouts, close).replace([np.inf, -np.inf], np.nan)
     except DATA_ERRORS as exc:
-        reason = str(exc) if isinstance(exc, AnalysisUnavailable) else NA
-        return KeyFigure(label, help=f"{help_text} {reason}")
+        return _unavailable(label, help_text, str(exc) if isinstance(exc, AnalysisUnavailable) else NA)
     value = _last(series)
     if value is None:
-        return KeyFigure(label, help=help_text)
+        return KeyFigure(label, help=help_text, reason=_reason_text(None))
     chart = [float(x) for x in series.dropna().tail(260)]
     return KeyFigure(
         label,

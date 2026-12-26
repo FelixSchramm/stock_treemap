@@ -83,6 +83,22 @@ def test_missing_resources_show_not_available_instead_of_numbers(bundle):
     assert figures["Kurs in USD · 1 Jahr"].value != NA
 
 
+def test_gaps_keep_the_reason_apart_from_the_definition(bundle):
+    """#401 AC2: ``help`` stays Streamlit's full tooltip, ``reason`` is the cause alone."""
+    bundle["info"]["financialCurrency"] = None
+    bundle["earnings"].iloc[-4:, bundle["earnings"].columns.get_loc("Reported EPS")] = -1.0
+    bundle["prices"][bundle["symbol"]] = bundle["prices"][bundle["symbol"]].tail(1)
+    figures = {f.label.partition(" · ")[0]: f for f in key_figures(bundle)}
+    gaps = [figure for figure in figures.values() if figure.value == NA]
+
+    assert {"KGV", "ROIC", "FCF-Marge", "Dividendenrendite"} <= {f.label for f in gaps}
+    for figure in gaps:
+        assert figure.reason and figure.reason != NA, figure.label
+        assert figure.reason in figure.help, figure.label
+        assert not figure.help.startswith(figure.reason), figure.label
+    assert figures["Kurs in USD"].reason is None
+
+
 def test_stale_last_value_is_not_reported(bundle):
     symbol = bundle["symbol"]
     # A missing last close must not fall back to an older dividend yield.
