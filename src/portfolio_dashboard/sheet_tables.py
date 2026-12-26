@@ -44,7 +44,8 @@ INSTRUMENTS_RANGE = "'Instrumente'!A1:L2000"
 TRANSACTIONS_RANGE = "'Transaktionen'!A1:L10000"
 PRICES_RANGE = "'Kurse_manuell'!A1:C2000"
 TABLE_RANGES = (INSTRUMENTS_RANGE, TRANSACTIONS_RANGE, PRICES_RANGE)
-LEVERAGE_RANGE = "'Derivate'!A1:H2000"
+# Up to Z: the owner's tab has further columns between the required ones.
+LEVERAGE_RANGE = "'Derivate'!A1:Z2000"
 
 INSTRUMENT_COLUMNS = (
     "isin", "name", "typ", "aktienform", "anteilsklasse", "basiswert_isin",
@@ -294,8 +295,8 @@ def parse_leverage(
 ) -> tuple[dict[str, Leverage], tuple[DataWarning, ...]]:
     """Parse the optional table Derivate; schema errors raise ``TableSchemaError``.
 
-    ``fx_kauf`` and ``fx_jetzt`` are units of the underlying's currency per EUR
-    (1 for EUR), as EUR/USD is quoted.
+    ``fx_kauf`` and ``fx_jetzt`` are EUR per unit of the underlying's currency
+    (1 for EUR), as ``GOOGLEFINANCE("CURRENCY:USDEUR")`` returns them.
 
     :return: leverage data per product ISIN and one warning per unusable row.
     """
@@ -322,7 +323,7 @@ def parse_leverage(
             continue
         factor, bought, fx_bought, price, now, fx_now = numbers
         leverage[isin] = Leverage(
-            direction == "short", factor, price, bought / fx_bought, now / fx_now)
+            direction == "short", factor, price, bought * fx_bought, now * fx_now)
     return leverage, tuple(warnings)
 
 
