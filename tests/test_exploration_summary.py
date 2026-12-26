@@ -99,6 +99,19 @@ def test_gaps_keep_the_reason_apart_from_the_definition(bundle):
     assert figures["Kurs in USD"].reason is None
 
 
+def test_gaps_without_a_known_cause_say_so_instead_of_repeating_the_definition(bundle):
+    """#401 AC2: neither a bare "n. v." nor the definition stands in for a missing cause."""
+    del bundle["earnings"]
+    close = bundle["prices"][bundle["symbol"]].columns.get_loc("Close")
+    bundle["prices"][bundle["symbol"]].iloc[-1, close] = float("nan")
+    figures = {f.label: f for f in key_figures(bundle)}
+
+    for label in ("KGV", "Dividendenrendite"):
+        assert (figures[label].value, figures[label].reason) == (NA, "Grund nicht verfügbar"), label
+    # Streamlit's tooltip stays as it was.
+    assert figures["KGV"].help.endswith(f"(wie Thema „Historisches KGV“). {NA}")
+
+
 def test_stale_last_value_is_not_reported(bundle):
     symbol = bundle["symbol"]
     # A missing last close must not fall back to an older dividend yield.
