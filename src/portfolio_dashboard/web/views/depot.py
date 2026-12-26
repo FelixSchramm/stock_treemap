@@ -16,7 +16,6 @@ is left out where the name explains itself.
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
-from portfolio_dashboard import handbook
 from portfolio_dashboard.models import SnapshotStatus
 from portfolio_dashboard.refresh import (
     DATA_UNAVAILABLE_TEXT,
@@ -333,19 +332,6 @@ def _position(
             )
         ],
     }
-
-
-def _hints(*anchors: str) -> list[dict[str, str]]:
-    """Name the handbook sections a Streamlit hint links to.
-
-    :param anchors: Section anchors in ``handbook.md``.
-    :return: Anchor and link label per section.
-    """
-    book = handbook.load()
-    return [
-        {"anchor": anchor, "label": handbook.summary(book.section(anchor)).label}
-        for anchor in anchors
-    ]
 
 
 def _kpi(

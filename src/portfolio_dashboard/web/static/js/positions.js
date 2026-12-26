@@ -66,16 +66,6 @@ export function lines(entries) {
   )));
 }
 
-/** Build the links into the handbook sections that explain the figures above. */
-export function handbookLinks(hints) {
-  return el(
-    "p",
-    { class: "hints" },
-    "Im Handbuch: ",
-    hints.map(({ anchor, label }) => el("a", { href: `#/handbuch/${anchor}` }, label)),
-  );
-}
-
 /**
  * Open the detail sheet of one position: its tile tooltip, technical lines, data status and all
  * table values.

@@ -7,6 +7,7 @@
  */
 import { api } from "./api.js";
 import { el } from "./dom.js";
+import { markdown } from "./markdown.js";
 
 const FIELD_ID = "term-field";
 const SEEN_KEY = "term-seen"; // localStorage: a field has been opened, so the hint line can go
@@ -174,7 +175,8 @@ async function openTerm(button, label, anchor, detail) {
     }
     content = [
       term.title,
-      el("p", null, term.text),
+      // Markdown, as a text may link further sections of the handbook.
+      ...markdown(term.text),
       detail && el("p", { class: "note" }, detail),
       el("a", { href: `#/handbuch/${term.detail}` }, "Mehr im Handbuch"),
     ];

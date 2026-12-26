@@ -815,7 +815,9 @@ def test_editor_seeds_each_scenario_with_the_stored_values_and_their_status():
     _, detail = _stored()
 
     assert (editor["base_revision"], editor["data_version"]) == (detail.revision, detail.document.data_version)
-    assert editor["intro"] == [vd.EDITOR_INTRO, KEEP_NOTE]
+    # #403: the list of field explanations is gone, each input has its mark; the units stay visible.
+    assert editor["intro"] == [vd.EDITOR_INTRO, vd.field_units_note("EUR"), KEEP_NOTE]
+    assert "help" not in editor
     assert list(editor["fields"]) == list(vd.FIELD_IDS)
     assert editor["fields"]["y1.ebit"]["label"] == "Jahr 1: EBIT (Mio. EUR)"
     # A phone keypad without a minus sign must not block a negative EBIT or NWC change.

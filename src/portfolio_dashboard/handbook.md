@@ -289,6 +289,167 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 **Dividendenrendite.** Die Dividenden der letzten zwölf Monate im Verhältnis zum heutigen Kurs. 2 % heißt: 2 € Dividende auf 100 € Aktienwert. Sie steigt auch dann, wenn der Kurs fällt. Eine hohe Zahl allein ist deshalb noch kein gutes Zeichen.
 [Mehr dazu](#analyse-fundamental)
 
+<a id="begriffe-karten-technik"></a>
+### Technik · Themenkarten
+
+<a id="begriff-karte-kurs-euro"></a>
+**Kurs in Euro.** Der Schlusskurs der Aktie im gewählten Zeitraum, jeden Tag in Euro umgerechnet. Die Linie enthält damit auch das Auf und Ab des Wechselkurses. Dividenden sind nicht eingerechnet.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriff-karte-trend"></a>
+**Trend und Unterstützungen.** Der Kurs mit seinen Durchschnitten der letzten 20, 50 und 200 Handelstage; Marken zeigen, wo sich die Linien über 50 und 200 Tage kreuzen ([Golden Cross und Death Cross](#kreuzungen)). Grüne Bänder sind [Unterstützungen](#unterstuetzungen) unter dem Kurs, rote [Widerstände](#widerstaende) darüber. Das jeweils nächste Band ist kräftiger gefärbt.
+[Mehr dazu](#trend)
+
+<a id="begriff-karte-macd"></a>
+**MACD (12/26/9).** Vergleicht einen schnellen mit einem trägeren Durchschnitt des Kurses, um zu zeigen, ob der Schwung zu- oder abnimmt. Liegt die MACD-Linie über der Signallinie, ihrem eigenen Durchschnitt, hat der Schwung zuletzt zugenommen, darunter hat er nachgelassen. Die Balken zeigen den Abstand beider Linien. Das ist keine Vorhersage.
+[Mehr dazu](#macd)
+
+<a id="begriff-karte-relative-staerke"></a>
+**Relative Stärke zum S&P 500.** Setzt die Aktie ins Verhältnis zum US-Index S&P 500, der Start zählt als 100. Über 100 heißt, die Aktie lief seit dem Start besser als der Index, unter 100 schlechter. Die zweite Linie ist der Durchschnitt der letzten 50 Tage. Währung und Dividenden folgen der Auswahl oben.
+[Mehr dazu](#relative-staerke)
+
+<a id="begriff-karte-bollinger"></a>
+**Bollinger-Bänder (20, 2).** Zwei Bänder um den Durchschnitt der letzten 20 Schlusskurse zeigen, wie stark der Kurs um ihn schwankt. Enge Bänder heißen eine ruhige Phase, weite eine unruhige. „Squeeze“ markiert Tage, an denen die Bänder so eng waren wie sonst nie in den letzten 126 Handelstagen. In welche Richtung es weitergeht, sagt das nicht.
+[Mehr dazu](#bollinger-baender)
+
+<a id="begriff-karte-atr"></a>
+**ATR (14) und Stop-Abstand.** Die übliche Spanne zwischen Tief und Hoch eines Tages samt Sprüngen über Nacht, gemittelt über rund 14 Handelstage. Die gestrichelte Linie liegt zwei solche Spannen unter dem Schlusskurs, das ist der Stop-Abstand. Er ist nur eine Rechengröße für die Schwankung und keine Empfehlung zu verkaufen.
+[Mehr dazu](#atr-stop-abstand)
+
+<a id="begriff-karte-kerzen"></a>
+**Kerzen und Volumen.** Die letzten 60 Handelstage, je Tag eine Kerze mit Start-, Höchst-, Tiefst- und Schlusskurs, dazu die Durchschnitte über 20 und 50 Tage. Eine hohle Kerze heißt, der Tag schloss mindestens so hoch, wie er begann, eine gefüllte heißt darunter. Die Balken zeigen, wie viele Aktien gehandelt wurden. Der gewählte Zeitraum ändert daran nichts.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriff-karte-relatives-volumen"></a>
+**Relatives Volumen.** Wie viel an einem Tag gehandelt wurde im Vergleich zum Durchschnitt der 50 Handelstage davor. 1 heißt normal, 2 doppelt so viel. Ungewöhnlich hohe Werte fallen oft mit Nachrichten zusammen, sagen aber nicht, wohin der Kurs geht.
+[Mehr dazu](#relatives-volumen)
+
+<a id="begriff-karte-obv"></a>
+**On-Balance-Volume (OBV).** Eine laufende Summe der gehandelten Aktien: An Tagen mit steigendem Kurs kommt die Menge dazu, an Tagen mit fallendem wird sie abgezogen. Steigt die Linie, wurde an guten Tagen mehr gehandelt als an schlechten. Die Höhe selbst sagt wenig, es zählt die Richtung.
+[Mehr dazu](#on-balance-volume)
+
+<a id="begriff-karte-volumenprofil"></a>
+**Volumenprofil.** Zeigt für die letzten 252 Handelstage, rund ein Jahr, in welchen Preisbereichen wie viele Aktien gehandelt wurden. „POC“ markiert die Stufe mit dem meisten Handel, die Fläche den Bereich darum, auf den mindestens 70 % des Handels entfallen. Der gewählte Zeitraum ändert daran nichts.
+[Mehr dazu](#volumenprofil)
+
+<a id="begriff-karte-aus-100"></a>
+**Was wurde aus 100?** Alle gewählten Aktien starten am selben Tag bei 100, so lassen sie sich trotz verschiedener Kurse vergleichen. Ein Stand von 130 heißt 30 % Zuwachs seit dem Start. Währung, Zeitraum und Dividenden folgen der Auswahl oben.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriff-karte-monatsrenditen"></a>
+**Monatsrenditen.** Um wie viel Prozent jede gewählte Aktie in jedem der letzten zwölf vollen Monate gestiegen oder gefallen ist. Grün steht für Gewinn, rot für Verlust, je kräftiger, desto mehr, bis höchstens 10 %. Der gewählte Zeitraum ändert daran nichts.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriff-karte-verlust-hoch"></a>
+**Verlust seit dem Hoch.** Wie weit der Kurs an jedem Tag unter dem höchsten Stand lag, den er bis dahin erreicht hatte. 0 heißt, er steht auf einem Hoch, −30 % heißt knapp ein Drittel darunter. So sieht man, wie tief Rückschläge waren und wie lange die Erholung dauerte. Frühere Höchststände zählen höchstens zehn Jahre zurück.
+[Mehr dazu](#kursrisiko)
+
+<a id="begriff-karte-rendite-risiko"></a>
+**Rendite und Kursrisiko.** Eine Tabelle, die je Aktie Ertrag und Risiko nebeneinanderstellt: Gewinn oder Verlust, Stärke der Schwankungen, tiefster Rückgang und Tage seit dem Höchststand der letzten zehn Jahre. Hohe Schwankung heißt, der Kurs schlug heftig aus. Jede Zeile endet am letzten Handelstag ihrer eigenen Börse.
+[Mehr dazu](#kursrisiko)
+
+<a id="begriff-karte-marktvergleich"></a>
+**Vergleich mit dem Markt.** Die Aktie und die US-Indizes S&P 500 und Nasdaq-100 starten bei 100. Die zweite Grafik zeigt, um wie viele Punkte die Aktie vorn oder hinten liegt, über null heißt vorn. Auch bei Firmen außerhalb der USA wird mit diesen US-Werten verglichen, nicht mit dem Heimatmarkt.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriffe-karten-fundamental"></a>
+### Fundamental · Themenkarten
+
+<a id="begriff-karte-wachstum-margen"></a>
+**Wachstum und Margen.** Umsatz ist der Wert von allem, was die Firma verkauft hat, Gewinn der Rest nach allen Kosten und Steuern. Die Margen sagen, wie viel Prozent vom Umsatz auf den verschiedenen Stufen übrig bleiben. Dazu kommt, wie stark der Umsatz gegenüber dem Vorjahr gewachsen ist, je Jahr und je Quartal.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-cashflow-investitionen"></a>
+**Cashflow und Investitionen.** Wie viel Geld das laufende Geschäft in jedem Jahr eingebracht hat, wie viel davon in Anlagen wie Gebäude oder Technik floss und was frei übrig blieb. Die zweite Grafik zeigt, wie viel Prozent vom Umsatz investiert wurden und frei übrig blieben.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-cashflow-quartal"></a>
+**Cashflow je Quartal.** Wie viel Geld das laufende Geschäft in jedem Quartal eingebracht hat, wie viel davon in Anlagen floss und was frei übrig blieb. Die zweite Grafik zählt jeweils vier Quartale zusammen, damit Schwankungen innerhalb eines Jahres weniger stören.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-ueberleitung"></a>
+**Cashflow-Überleitung.** Zeigt für das letzte Geschäftsjahr in drei Schritten, was vom Geld aus dem laufenden Geschäft nach den Investitionen in Anlagen übrig blieb. Der letzte Balken ist das frei verfügbare Geld. Ist er negativ, wurde mehr investiert, als das Geschäft einbrachte.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-gewinnqualitaet"></a>
+**Gewinnqualität.** Stellt den ausgewiesenen Gewinn neben das Geld, das wirklich hereinkam und frei übrig blieb. Liegt das Geld dauerhaft unter dem Gewinn, lohnt ein zweiter Blick. Die zweite Grafik zeigt, wie Bezahlung in Aktien und im Tagesgeschäft gebundenes Geld den Zufluss verändern.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-segmente"></a>
+**Geschäftsmodell und Segmente.** Soll zeigen, welche Geschäftsbereiche der Firma wie viel Umsatz und Gewinn bringen. Dafür ist noch keine Datenquelle angebunden. Deshalb bleibt die Karte leer und nennt nur den Grund.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-bilanz"></a>
+**Bilanz und Zinsdeckung.** Wie viele Schulden die Firma hat, wie viel Geld und kurzfristige Anlagen dagegenstehen und was nach Abzug bleibt. Die Zinsdeckung sagt, wie oft der Gewinn aus dem Geschäft die Zinsen bezahlen könnte, höher ist bequemer. Unter 1 heißt, das Geschäft verdient die Zinsen nicht.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-kapitalrendite"></a>
+**Kapitalrendite.** Wie viel die Firma im Jahr nach Steuern aus dem Geld macht, das in ihrem Geschäft steckt. Die zweite Grafik zeigt, wie viel Prozent vom Umsatz in Anlagen und in Forschung fließen. Hohe Renditen über viele Jahre sprechen für ein starkes Geschäft, zwischen Branchen sind die Unterschiede groß.
+[Mehr dazu](#roic)
+
+<a id="begriff-karte-kapitalverwendung"></a>
+**Kapitalverwendung.** Wofür die Firma ihr Geld ausgegeben hat: Rückkauf eigener Aktien, Dividenden und Übernahmen. Die Linie zeigt, was nach den Investitionen in Anlagen frei übrig war. Darunter steht getrennt, wie viele Schulden neu aufgenommen und wie viele zurückgezahlt wurden.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-je-aktie"></a>
+**Entwicklung je Aktie.** Wie viel Gewinn und freies Geld auf eine einzelne Aktie entfallen und wie sich die Zahl der Aktien ändert. Gibt die Firma neue aus, verteilt sich der Gewinn auf mehr Stücke, kauft sie eigene zurück, auf weniger. Gerechnet wird mit dem Jahresdurchschnitt, einschließlich der Aktien, die noch entstehen können.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-dividende-deckung"></a>
+**Dividende und Deckung.** Die Balken zeigen, was je Aktie ausgeschüttet wurde, die Linie, wie viel Prozent des Kurses das auf zwölf Monate war. Die Ausschüttungsquote sagt, wie viel vom Gewinn und vom freien Geld an die Aktionäre ging. Über 100 % heißt, es wurde mehr gezahlt, als in dem Jahr hereinkam.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-multiplikatoren"></a>
+**Bewertungsmultiplikatoren.** Wie teuer die Aktie im Verhältnis zu dem ist, was die Firma verdient, in drei Maßen: KGV mit den letzten Gewinnen, KGV mit geschätzten künftigen Gewinnen und Firmenwert samt Schulden im Verhältnis zum Gewinn vor Zinsen, Steuern und Abschreibungen. Die Werte liefert Yahoo. Hoch heißt oft, dass viel Wachstum erwartet wird.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-historisches-kgv"></a>
+**Historisches KGV.** Wie hoch das KGV an jedem Tag war, gerechnet mit den damals schon bekannten Gewinnen je Aktie der letzten vier Quartale. Die Linie „Historischer Median“ ist der mittlere Wert dieser Reihe. Sie zeigt, wie die Aktie früher bewertet war, und ist kein fairer Preis.
+[Mehr dazu](#kgv)
+
+<a id="begriff-karte-reverse-dcf"></a>
+**Reverse DCF.** Rechnet rückwärts: Wie stark müsste das freie Geld der Firma zehn Jahre lang wachsen, damit der heutige Kurs gerechtfertigt wäre? Das hängt davon ab, welche Rendite man verlangt, deshalb stehen mehrere Fälle nebeneinander. Ist zuletzt kein freies Geld geblieben, zeigt die Karte, wie viel es in drei Jahren sein müsste. Es ist eine grobe Schätzung und keine Kursprognose.
+[Mehr dazu](#reverse-dcf)
+
+<a id="begriff-karte-sec"></a>
+**Meldungen (SEC).** Die Pflichtmeldungen der letzten zwölf Monate an die US-Börsenaufsicht SEC, höchstens 50, die neueste zuerst. „Kritisch“ markiert Anlässe wie eine Insolvenz, einen Wechsel der Prüfer oder der Führung und verspätete oder korrigierte Berichte. Die Karte gibt es nur für geprüfte US-Aktien.
+[Mehr dazu](#sec-meldungen)
+
+<a id="begriffe-karten-sentiment"></a>
+### Sentiment · Themenkarten
+
+<a id="begriff-karte-konsens"></a>
+**Analysten-Konsens.** Was Analysten, also Fachleute bei Banken und Analysehäusern, gerade von der Aktie halten: ihre Kursziele neben dem heutigen Kurs und wie viele zum Kaufen, Halten oder Verkaufen raten. Das sind Meinungen. Die Spanne der Kursziele sagt nicht, wo der Kurs sicher landet.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-kursziele"></a>
+**Kurszieländerungen.** Die letzten zwölf gemeldeten Fälle, in denen ein Analysehaus sein Kursziel geändert oder bestätigt hat, mit dem Wert vorher und nachher. Die Tabelle nennt jede Meldung einzeln. Es sind Einzelstimmen, kein Durchschnitt aller Analysten.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-schaetzungen"></a>
+**Schätzungen und Revisionen.** Welchen Gewinn je Aktie und welchen Umsatz Analysten für das laufende und das nächste Geschäftsjahr erwarten, von der niedrigsten bis zur höchsten Schätzung. Dazu kommt, wie sich die Erwartungen in den letzten 90 Tagen verschoben haben und wie oft sie zuletzt angehoben oder gesenkt wurden. Schätzungen sind keine Zusagen.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-quartalsergebnisse"></a>
+**Kurs und Quartalsergebnisse.** Der Kurs in Euro mit einer Marke an den Tagen, an denen die Firma Quartalszahlen gemeldet hat. Grün heißt, der Gewinn je Aktie war mindestens so hoch wie von Analysten geschätzt, rot heißt darunter. Ob der Gewinn gewachsen ist, sagt die Marke nicht.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-reaktion-zahlen"></a>
+**Reaktion auf Quartalszahlen.** Jeder Punkt ist eine Meldung von Quartalszahlen: nach rechts, wie weit der Gewinn über oder unter der Schätzung lag, nach oben, wie sich der Kurs am ersten Handelstag danach bewegte. Die zweite Grafik zieht die Bewegung des US-Markts ab. Eine Ursache belegt das nicht. Bisher gibt es die Karte nur für US-Börsen.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-institutionen"></a>
+**Institutionelle Eigentümer.** Die zehn größten gemeldeten Aktienpakete von Fonds, Banken und anderen Großanlegern, als Anteil an der Firma. Die Tabelle nennt den Stichtag jeder Meldung und wie sich das Paket seit der vorherigen verändert hat. Die Angaben sind oft schon Monate alt.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-insider"></a>
+**Insider-Transaktionen.** Käufe und Verkäufe, die Menschen mit Einblick in die Firma, etwa Vorstände, mit deren Aktien gemeldet haben, je Monat im letzten Jahr. Verkäufe allein sind kein Warnzeichen, dafür gibt es viele Gründe. Die Meldungen können lückenhaft oder verspätet sein.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-optionen"></a>
+**Optionsvolatilität.** Aus den Preisen von Optionen, also Verträgen auf künftige Kurse, lässt sich ablesen, wie starke Schwankungen der Markt erwartet. Jeder Punkt ist eine Kaufoption, die genug gehandelt wird, nach vereinbartem Preis und Ablauftermin. Höher heißt mehr erwartete Unruhe. In welche Richtung, sagt die Zahl nicht.
+[Mehr dazu](#optionen)
+
 <a id="begriffe-innerer-wert"></a>
 ### Fundamental › Innerer Wert
 
@@ -1136,6 +1297,8 @@ Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 39 The
 
 Technik ordnet Kurs, Trend, Dynamik, Schwankung und Handelsvolumen der gewählten Aktie in sechs Bereichen. Die Rechenwege der neuen Kennzahlen stehen in Kapitel 4; die Tabelle nennt je Thema den Abschnitt. Trend, RSI, MACD, Relative Stärke, Bollinger-Bänder, ATR, relatives Volumen und OBV rechnen über die gesamte geladene Tageshistorie und schneiden erst danach auf den Zeitraum der Steuerleiste zu. Die Kerzen (60 Handelstage) und das Volumenprofil (252 Sitzungen) haben ein festes Fenster. Alle rechnen in Handelswährung, nur die Relative Stärke folgt der Währungs- und der Renditeauswahl.
 
+**Begriffe der Kurskarten.** Die **Kursrendite** ist die Veränderung des unbereinigten Schlusskurses ohne Dividenden. Die **Gesamtrendite-Näherung** ist die Veränderung der von Yahoo bereinigten Kurse („Adj Close“), ohne persönliche Steuern und Gebühren. **OHLC** steht für Eröffnung, Hoch, Tief und Schluss eines Handelstags.
+
 | Bereich | Nr. | Diagramm | Rechenweg | Handbuch und Code |
 | --- | --- | --- | --- | --- |
 | Signale | – | Signalkarte | 13 Felder mit Trend, Kurs, RSI, SMA20, SMA50, SMA200, nächster Unterstützung, nächstem Widerstand, Abstand zum 52-Wochen-Hoch, Kreuzung, SMA200-Status, Momentum 12–1 und Boden-Kandidat; dieselben Funktionen wie in Depot und Watchlist | [4.1](#trend) bis [4.9](#widerstaende), [exploration/technical_card.py](exploration/technical_card.py#bundle_signals) |
@@ -1205,6 +1368,24 @@ $$
 
 Der FCF des Anbieters muss bis auf 0,2 % oder 1 Mio. zu CFO minus Capex passen, sonst bleibt das Diagramm leer ([exploration/charts.py](exploration/charts.py#cash)). TTM gilt nur, wenn zwischen den Quartalen jeweils 60 bis 120 Tage liegen.
 
+**Begriffe aus den Abschlüssen.** Diese Größen kommen auf den Themenkarten vor.
+
+| Begriff | Bedeutung und Grenze |
+| --- | --- |
+| Umsatz | Gemeldete Erlöse einer Berichtsperiode; das ist noch kein Zahlungseingang. |
+| EBIT (Operating Income) | Ergebnis aus dem laufenden Geschäft vor Finanzierung und Steuern; es gilt die Definition des Anbieters. |
+| Nettogewinn (Net Income) | Gewinn nach Finanzierung, Steuern und sonstigen Effekten. |
+| Brutto-, operative und Nettomarge | Das jeweilige Ergebnis geteilt durch den Umsatz. |
+| CFO (Operating Cash Flow) | Zahlungsstrom aus der laufenden Geschäftstätigkeit. |
+| Capex | Bar bezahlte Investitionen. In der Cashflow-Überleitung als Abfluss, sonst als positiver Betrag. |
+| FCF (Free Cashflow) | CFO minus Capex. Kein garantierter nachhaltiger Ertrag. |
+| TTM (Trailing Twelve Months) | Summe von vier aufeinanderfolgenden Quartalen. Ein fehlendes Quartal unterbricht die Reihe. |
+| SBC (Stock Based Compensation) | Bezahlung in Aktien. Sie mindert den operativen Cashflow nicht, ist wirtschaftlich aber nicht kostenlos. |
+| Working Capital | Im Tagesgeschäft gebundenes Geld; gezeigt wird die gemeldete Wirkung auf den Cashflow. |
+| EPS | Gewinn je Aktie. Das EPS einer Quartalsmeldung und das verwässerte EPS des Abschlusses können verschieden definiert sein. |
+| Forward P/E | Kurs geteilt durch den geschätzten künftigen Gewinn je Aktie. |
+| EV/EBITDA | Unternehmenswert samt Schulden geteilt durch das Ergebnis vor Zinsen, Steuern und Abschreibungen. Investitionen bleiben außen vor. |
+
 <a id="roic"></a>
 **Kapitalrendite (ROIC).** Der ROIC setzt den operativen Gewinn nach Steuern ins Verhältnis zum investierten Kapital IC, gemittelt aus Anfangs- und Endbestand des Jahres. Er zeigt, wie viel ein Unternehmen auf das Kapital verdient, das in seinem Geschäft gebunden ist.
 
@@ -1255,6 +1436,8 @@ Die Formulare NT 10-K und NT 10-Q (verspätete Berichte) sowie 10-K/A und 10-Q/A
 ### 6.3 Sentiment
 
 Sentiment zeigt, was Analysten erwarten und was Eigentümer, Insider und der Optionsmarkt melden oder preisen. Analysten-, Eigentümer- und Optionsdaten sind Snapshots; Meldedatum und Abrufdatum sind unterschiedliche Größen.
+
+Die **Analysten-Spanne** reicht von der niedrigsten bis zur höchsten Schätzung und ist kein Konfidenzintervall. Der **Abrufstand** ist der Zeitpunkt unseres Abrufs, der **Meldestichtag** der Zeitpunkt der berichteten Information; beide können weit auseinanderliegen.
 
 | Bereich | Nr. | Diagramm | Rechenweg | Code |
 | --- | --- | --- | --- | --- |
