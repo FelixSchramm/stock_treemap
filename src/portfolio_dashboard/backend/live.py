@@ -34,6 +34,7 @@ from .export import LAST_RUNS_LIMIT, SNAPSHOT_SCHEMA, _write_atomic, _write_obje
 from .live_data import DailyCloses, ListingKey, checked_quote, yahoo_quotes
 from .lock import backend_lock
 from .markets import GroupBreadth, MarketBundle, TradingSession, VenueSessions
+from .r2 import published_core
 
 _BERLIN = ZoneInfo("Europe/Berlin")
 _US_VENUES = {"NMS", "NGM", "NCM", "ASE", "PCX"}
@@ -41,6 +42,10 @@ _US_VENUES = {"NMS", "NGM", "NCM", "ASE", "PCX"}
 
 class LiveTimeout(BaseException):
     """Stop the live run even inside a library that catches Exception."""
+
+
+class _UnpublishedDaily(Exception):
+    """The stored daily results differ from the published core."""
 
 
 @dataclass(frozen=True)
@@ -270,8 +275,8 @@ def _json(value) -> bytes:
     return json.dumps(encode(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _export(payloads: dict, directory: Path, db_path: Path, generated: datetime) -> dict:
-    """Write all live files and their manifest using the snapshot export conventions."""
+def _export(payloads: dict, directory: Path, db_path: Path, generated: datetime, core: str) -> dict:
+    """Write all live files and a manifest that names the daily core behind their rows."""
     files = {
         area: _write_object(directory, area, gzip.compress(_json(payload), mtime=0),
                             generated.astimezone(_BERLIN).date().isoformat(), db_path, suffix=".json.gz")
@@ -279,7 +284,7 @@ def _export(payloads: dict, directory: Path, db_path: Path, generated: datetime)
     }
     manifest = {
         "snapshot_schema": SNAPSHOT_SCHEMA, "generated_at": generated.isoformat(),
-        "code_version": version("portfolio-dashboard"), "files": files,
+        "code_version": version("portfolio-dashboard"), "core_sha256": core, "files": files,
     }
     path = directory / "manifest.json"
     if path.resolve() == db_path:
@@ -370,6 +375,10 @@ def _run(
         )
 
     try:
+        with db:  # End the read transaction: a write by another process must not fail this run.
+            core = published_core(db, db_path)
+        if core is None:
+            raise _UnpublishedDaily
         try:
             quotes = fetch(tuple(sorted({listing.symbol for listing in opened})))
         except Exception:
@@ -408,11 +417,15 @@ def _run(
             for area, payload in payloads.items():
                 store.upsert_live_quote(db, store.LiveQuote(area, now, payload))
 
-        publisher(db, db_path, lambda target: _export(payloads, target, db_path, now))
+        publisher(db, db_path, lambda target: _export(payloads, target, db_path, now, core))
         status = "partial" if failed else "ok"
         error = "Einzelne Live-Kurse konnten nicht aktualisiert werden." if failed else None
     except LiveTimeout:
         status, error = "failed", "Zeitlimit für den Live-Lauf erreicht."
+    except _UnpublishedDaily:
+        status, error = "failed", (
+            "Keine Live-Kurse: Die gespeicherten Tagesdaten sind noch nicht veröffentlicht."
+        )
     except Exception:
         status, error = "failed", "Live-Lauf oder Veröffentlichung fehlgeschlagen."
     result = replace(run, finished_at=clock(), status=status, error=error)

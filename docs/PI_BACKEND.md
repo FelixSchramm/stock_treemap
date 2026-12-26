@@ -268,6 +268,18 @@ stehen als Dezimaltexte in den Dateien. Die beiden jüngsten Objektgenerationen
 bleiben lesbar. Ein konfigurierter lokaler Spiegel enthält dieselben Dateien
 unter `DEPOT_SNAPSHOT_DIR/live/`.
 
+Die Live-Dateien ordnen ihre Werte über Zeilennummern zu. Das Live-Manifest nennt
+deshalb in `core_sha256` die Kerndatei, zu der diese Zeilen gehören; die Apps
+ignorieren einen Live-Stand zu einer anderen Kerndatei. Vor dem Kursabruf vergleicht
+der Lauf die gespeicherten Ergebnisse für Depot, Watchlist und Märkte mit der zuletzt
+bestätigt veröffentlichten Kerndatei in `<Datenbankdatei>.snapshot`. Weichen sie ab
+(etwa nach einem abgebrochenen Tageslauf oder einem einzeln gestarteten Schritt wie
+`daily markets`) oder fehlt diese Datei, ruft er keine Kurse ab, lässt die
+veröffentlichten Live-Dateien unverändert und endet mit `failed` und
+„Keine Live-Kurse: Die gespeicherten Tagesdaten sind noch nicht veröffentlicht.“
+Nach der nächsten erfolgreichen Veröffentlichung (`daily`, `publish` oder ein Auftrag)
+erscheinen Live-Kurse von selbst wieder.
+
 ## Aktualisierungsaufträge
 
 ```sh
@@ -368,10 +380,11 @@ Leser unbekannte Codes ablehnen.
 
 **Reihenfolge bei einem neuen Schema (Leser zuerst):** Leser akzeptieren das aktuelle
 und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 4
-(Referenzdatum der Live-Veränderung) gilt deshalb:
+(Referenzdatum der Live-Veränderung und `core_sha256` im Live-Manifest) gilt deshalb:
 
 1. Zuerst die Streamlit-App mit dem neuen Code ausliefern und prüfen, dass sie den
-   bisherigen Snapshot (Schema 3) weiter anzeigt.
+   bisherigen Snapshot (Schema 3) weiter anzeigt. Live-Kurse zeigt sie erst wieder,
+   wenn der Pi nach Schritt 2 ein Live-Manifest mit `core_sha256` schreibt.
 2. Danach auf dem Pi `./scripts/backend_update.sh` ausführen. Es veröffentlicht
    Schema 4 und startet anschließend die Web-App neu; bis dahin zeigt sie kurz
    „App und Daten passen nicht zusammen“. Ohne diesen Schritt holt der nächste
@@ -639,7 +652,8 @@ systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer
 Nach einem erfolgreichen Tageslauf auf dem neuen Pfad kann die alte Datei
 archiviert oder entfernt werden. Die zugehörigen Verzeichnisse
 `<Datenbankdatei>.snapshot` und `<Datenbankdatei>.live` werden beim nächsten
-Export und Live-Lauf am neuen Ziel automatisch neu angelegt.
+Export und Live-Lauf am neuen Ziel automatisch neu angelegt. Bis zum ersten Export
+am neuen Ziel pausieren die Live-Kurse; `publish` holt ihn sofort nach.
 
 ## Umstellung
 

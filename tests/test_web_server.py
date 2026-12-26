@@ -74,6 +74,7 @@ def _write_live(directory: Path, generated_at: datetime) -> None:
     manifest = {
         "snapshot_schema": SNAPSHOT_SCHEMA,
         "generated_at": generated_at.isoformat(),
+        "core_sha256": json.loads((directory / "manifest.json").read_text())["files"]["core"]["sha256"],
         "files": {"depot": {"object": name, "sha256": digest, "size": len(data)}},
     }
     (live / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")

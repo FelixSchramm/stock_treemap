@@ -46,7 +46,12 @@ from portfolio_dashboard.models import (
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.sheet_parser import NumberLocale
-from portfolio_dashboard.snapshot_source import _overlay_depot, _overlay_watchlist
+from portfolio_dashboard.snapshot_source import (
+    SnapshotCoordinator,
+    SnapshotSource,
+    _overlay_depot,
+    _overlay_watchlist,
+)
 from portfolio_dashboard.treemap import Performance, build_table_rows
 from portfolio_dashboard.valuations import FxRate, value_portfolio
 from portfolio_dashboard.watchlist_quotes import (
@@ -123,10 +128,10 @@ def _seed_depot(db):
     live_data.save_daily_closes(db, PREVIOUS, {german: history})
 
 
-def _seed_watchlist(db):
-    """Add one shared listing and one unmapped Sheet row to the daily view."""
+def _seed_watchlist(db, symbol=GER):
+    """Add one listing, by default shared with the Depot, and one unmapped Sheet row to the daily view."""
     snapshot = parse_watchlist_rows(
-        FULL_HEADERS, [row(symbol=GER), row(symbol="")], imported_at=DAILY, number_locale=NumberLocale.GERMAN,
+        FULL_HEADERS, [row(symbol=symbol), row(symbol="")], imported_at=DAILY, number_locale=NumberLocale.GERMAN,
     ).snapshot
     item, fallback = snapshot.items
     entry = demo_entry(item, (Decimal(2),) * 4, Decimal(100), QuoteUnit("EUR", Decimal(1)), PREVIOUS, DAILY)
@@ -157,6 +162,13 @@ def _seed_markets(db, *, member_quote=None, fetched_at=DAILY):
     store.upsert_result(db, store.Result("markets", "", "bundle", PREVIOUS, bundle))
 
 
+def _publish_daily(path, publisher):
+    """Publish the stored daily results as the nightly run does, outside the recorded live operations."""
+    with closing(store.open_store(path)) as db:
+        publisher.publish_snapshot(db, path)
+    publisher.client.operations.clear()
+
+
 @pytest.fixture
 def backend(tmp_path, monkeypatch):
     """Start the real CLI and production quote adapter against offline Yahoo and R2."""
@@ -169,6 +181,7 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.delenv("PORTFOLIO_SHEET_ID", raising=False)
     client = FakeS3()
     publisher = Publisher(client, "synthetic", tmp_path / "mirror")
+    _publish_daily(path, publisher)
     load_publisher = Mock(return_value=publisher)
     monkeypatch.setattr(cli, "load_publisher", load_publisher)
     monkeypatch.setattr(live_data, "drop_broken_yahoo_cookie", lambda: None)
@@ -232,7 +245,7 @@ def _shown_watchlist(path, client, at):
 
 def test_live_today_shows_the_reference_date_of_the_live_run(backend):
     """#290 AC1: the daily Today refers to Wednesday, the Friday live run to Thursday."""
-    path, client, _, _, _, start = backend
+    path, client, publisher, _, _, start = backend
     wednesday, thursday = date(2026, 12, 16), date(2026, 12, 17)
     nightly = datetime(2026, 12, 17, 23, 15, tzinfo=BERLIN)
     with closing(store.open_store(path)) as db, db:
@@ -255,6 +268,7 @@ def test_live_today_shows_the_reference_date_of_the_live_run(backend):
         live_data.save_daily_closes(db, thursday, {german: history})
         store.upsert_price(db, store.Price(NMS, thursday, None, None, None, Decimal(50), None, None))
         store.upsert_run(db, store.Run("nightly", "daily", nightly, nightly, "ok", "synthetic"))
+    _publish_daily(path, publisher)
 
     morning = datetime(2026, 12, 18, 10, tzinfo=BERLIN)
     assert start(morning) == 0
@@ -344,9 +358,10 @@ def test_live_selection_only_checks_one_candidate_per_holding(backend, monkeypat
 
 def test_watchlist_and_market_levels_share_the_quote_batch(backend):
     """Share the Depot quote with the Watchlist and include levels but skip index members."""
-    path, client, _, _, fetch, start = backend
+    path, client, publisher, _, fetch, start = backend
     with closing(store.open_store(path)) as db, db:
         _seed_markets(db, member_quote=_seed_watchlist(db), fetched_at=DAILY + timedelta(hours=2))
+    _publish_daily(path, publisher)
     assert start(AFTERNOON) == 0
     assert fetch.call_count == 1
     assert set(fetch.call_args.kwargs["params"]["symbols"].split(",")) == {GER, NMS, INDEX, ASSET}
@@ -360,9 +375,10 @@ def test_watchlist_and_market_levels_share_the_quote_batch(backend):
 
 def test_unfinished_daily_asset_bar_does_not_count_as_previous_close(backend):
     """Keep the live market price when the preceding daily bar is still provisional."""
-    path, client, _, _, _, start = backend
+    path, client, publisher, _, _, start = backend
     with closing(store.open_store(path)) as db, db:
         _seed_markets(db, member_quote=_seed_watchlist(db))
+    _publish_daily(path, publisher)
     assert start(AFTERNOON) == 0
     _, asset = _file(client, "markets")["Synthetische Märkte"]["entries"]
     assert (asset["price"], asset["today"], asset["today_reason"]) == ("180", None, "missing_reference_close")
@@ -414,7 +430,7 @@ def test_new_daily_baseline_removes_stale_live_quotes(backend):
 
 def test_stale_quote_preserves_newer_daily_observation(backend):
     """A delayed session quote cannot roll back a newer daily price."""
-    path, client, _, _, _, start = backend
+    path, client, publisher, _, _, start = backend
     observed = MORNING - timedelta(minutes=2)
     with closing(store.open_store(path)) as db, db:
         result = store.get_result(db, "depot", "", "bundle", DashboardBundle)
@@ -425,6 +441,7 @@ def test_stale_quote_preserves_newer_daily_observation(backend):
         ))
         snapshot = replace(bundle.snapshot, positions=(replace(german, valuation=valuation), american))
         store.upsert_result(db, replace(result, payload=replace(bundle, snapshot=snapshot)))
+    _publish_daily(path, publisher)
     delayed = _metadata(GER, "GER", "EUR", 90, MORNING - timedelta(minutes=5))
     assert start(MORNING, quotes=[delayed]) == 0
     german = _file(client, "depot")["positions"][0]
@@ -537,6 +554,142 @@ def test_interrupted_live_manifest_recovers_on_retry(backend, monkeypatch):
     assert mirrored.read_bytes() == client.objects[MANIFEST]
     for metadata in json.loads(remote)["files"].values():
         assert f"data/live/{metadata['object']}" in client.objects
+
+
+def _shown_row(source, at):
+    """Return symbol, Today and live time stamp of the first Watchlist row as an app reads it."""
+    coordinator = SnapshotCoordinator(source, clock=lambda: at)
+    live_at = coordinator.status().live_at
+    entry = coordinator.watchlist_bundle().entries[0]
+    return entry.item.mapping.symbol, entry.period("Heute").percent, live_at
+
+
+@pytest.mark.parametrize("lost", ["core", "manifest", "acknowledgement"])
+def test_unpublished_daily_results_keep_the_published_live_files(backend, monkeypatch, lost):
+    """#291 AC1, AC3 and AC5: a new symbol on a Watchlist row stays invisible until its core is published."""
+    path, client, publisher, load, fetch, start = backend
+    new = "SYNNEW.DE"
+    readers = {
+        "r2": lambda: SnapshotSource.from_r2(client, "synthetic"),
+        "mirror": lambda: SnapshotSource.from_dir(publisher.mirror),
+    }
+
+    def shown(at):
+        """Read the first Watchlist row through R2 and through the mirror."""
+        return {name: _shown_row(source(), at) for name, source in readers.items()}
+
+    def live_files():
+        """Return every live object in R2 and in the mirror."""
+        remote = {key: data for key, data in client.objects.items() if key.startswith("data/live/")}
+        return remote, {file.name: file.read_bytes() for file in (publisher.mirror / "live").iterdir()}
+
+    with closing(store.open_store(path)) as db, db:
+        _seed_watchlist(db)
+    _publish_daily(path, publisher)
+    assert start(MORNING) == 0
+    assert json.loads(client.objects[MANIFEST])["core_sha256"] == client.manifest()["files"]["core"]["sha256"]
+    old_row = (GER, Decimal("10.0"), MORNING)
+    assert shown(MORNING) == {"r2": old_row, "mirror": old_row}
+    before = live_files()
+
+    # The next daily run stores another symbol on the same row, then its publication breaks off.
+    put = client.put_object
+
+    def break_off(**kwargs):
+        """Fail before the core or manifest is written, or after the manifest was."""
+        breaks = kwargs["Key"].startswith("data/core-" if lost == "core" else "data/manifest.json")
+        if breaks and lost != "acknowledgement":
+            raise OSError("synthetic transport failure")
+        reply = put(**kwargs)
+        if breaks:
+            raise OSError("synthetic transport failure")
+        return reply
+
+    with closing(store.open_store(path)) as db, db:
+        _seed_watchlist(db, new)
+        store.upsert_company(db, store.Company(new, new, None, "Synthetic newcomer", "stock",
+                                              "EUR", "GER", ("watchlist",), Decimal(1), "share"))
+        store.upsert_price(db, store.Price(new, PREVIOUS, None, None, None, Decimal(100), None, None))
+    monkeypatch.setattr(client, "put_object", break_off)
+    with pytest.raises(OSError, match="synthetic transport failure"):
+        _publish_daily(path, publisher)
+    monkeypatch.setattr(client, "put_object", put)
+    client.operations.clear()
+    load.reset_mock()
+
+    quotes = [_metadata(new, "GER", "EUR", 150, AFTERNOON), _metadata(GER, "GER", "EUR", 120, AFTERNOON)]
+    assert start(AFTERNOON, quotes=quotes) == 1
+    fetch.assert_not_called()
+    load.assert_not_called()
+    assert not client.operations and live_files() == before
+    with closing(store.open_store(path)) as db:
+        status, error = db.execute(
+            "SELECT status, error FROM runs WHERE kind = 'live' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    assert (status, error) == (
+        "failed", "Keine Live-Kurse: Die gespeicherten Tagesdaten sind noch nicht veröffentlicht.",
+    )
+    # With only the acknowledgement lost, R2 already serves the new core with its daily value.
+    new_row = (new, Decimal(2), None) if lost == "acknowledgement" else old_row
+    assert shown(AFTERNOON) == {"r2": new_row, "mirror": old_row}
+
+    _publish_daily(path, publisher)
+    assert shown(AFTERNOON) == {name: (new, Decimal(2), None) for name in readers}
+    later = AFTERNOON + timedelta(minutes=15)
+    assert start(later, quotes=[_metadata(new, "GER", "EUR", 150, later)]) == 0
+    assert shown(later) == {name: (new, Decimal("50.0"), later) for name in readers}
+
+
+@pytest.mark.parametrize("scope_and_name", [
+    ("depot", "bundle"), ("depot", "listings"), ("watchlist", "bundle"), ("markets", "bundle"),
+])
+def test_every_daily_result_of_the_live_run_must_be_published(backend, scope_and_name):
+    """#291: a stored change to any result the live files build on holds them back."""
+    path, client, publisher, _, _, start = backend
+    with closing(store.open_store(path)) as db, db:
+        _seed_watchlist(db)
+    _publish_daily(path, publisher)
+    with closing(store.open_store(path)) as db, db:
+        changed = db.execute(
+            "UPDATE results SET payload = payload || ' ' WHERE scope = ? AND name = ?", scope_and_name
+        )
+        assert changed.rowcount == 1
+    assert start(MORNING) == 1
+    assert not client.operations
+
+
+@pytest.mark.parametrize("cause", ["never published", "missing file", "damaged file"])
+def test_live_run_needs_a_verifiable_published_core(backend, cause):
+    """#291: without proof of the published results the live run publishes nothing."""
+    path, client, _, _, _, start = backend
+    core = path.with_name(f"{path.name}.snapshot") / client.manifest()["files"]["core"]["object"]
+    if cause == "never published":
+        with closing(store.open_store(path)) as db, db:
+            db.execute("DELETE FROM snapshot_publications")
+    elif cause == "missing file":
+        core.unlink()
+    else:
+        core.write_bytes(core.read_bytes()[:-1])
+    assert start(MORNING) == 1
+    assert not client.operations
+
+
+def test_write_during_the_quote_request_does_not_fail_the_live_run(backend):
+    """#291: the check of the published core must not hold a read transaction; ``alert`` writes without the lock."""
+    path, *_ = backend
+    alert = store.Alert("synthetic", MORNING.date())
+
+    def fetch(_symbols):
+        """Let another process record an alert while the quotes are requested."""
+        with closing(store.open_store(path)) as other, other:
+            store.upsert_alert(other, alert)
+        return {}
+
+    publish = Mock()
+    assert live.run_live(path, clock=lambda: MORNING, fetch=fetch, publish=publish).status == "partial"
+    publish.assert_called_once()
+    with closing(store.open_store(path)) as db:
+        assert store.get_alert(db, alert.kind, alert.day) == alert
 
 
 def test_yahoo_batches_are_bounded_and_continue_after_bad_response(monkeypatch):

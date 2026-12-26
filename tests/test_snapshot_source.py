@@ -141,7 +141,7 @@ def _write_live_snapshot(
     *,
     schema: int = SNAPSHOT_SCHEMA,
 ) -> dict:
-    """Write ``live/*.json.gz`` objects and ``live/manifest.json`` into ``directory``."""
+    """Write ``live/*.json.gz`` objects and a ``live/manifest.json`` for the current core of ``directory``."""
     live_dir = directory / "live"
     live_dir.mkdir(exist_ok=True)
     files = {}
@@ -163,6 +163,7 @@ def _write_live_snapshot(
         "snapshot_schema": schema,
         "generated_at": generated_at.isoformat(),
         "code_version": "0.1.0",
+        "core_sha256": _load_manifest(directory)["files"]["core"]["sha256"],
         "files": files,
     }
     (live_dir / "manifest.json").write_text(
@@ -711,12 +712,12 @@ def test_newer_live_file_updates_today_and_banner_while_older_is_ignored(tmp_pat
     assert app.metric[0].value == "2.000,00 EUR"
 
 
-def test_live_file_of_the_previous_version_shows_no_reference_date(tmp_path):
-    """#290 AC3: a schema 3 live file has no ``reference_date`` and still loads."""
+def test_live_file_without_reference_date_shows_none(tmp_path):
+    """#290 AC3: live rows without ``reference_date`` still load and show no date."""
     snap = _copy_demo_snapshot(tmp_path)
     base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))
     newer_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
-    _write_live_snapshot(snap, newer_at, _build_live_payloads(base_coord, newer_at), schema=SNAPSHOT_SCHEMA - 1)
+    _write_live_snapshot(snap, newer_at, _build_live_payloads(base_coord, newer_at))
 
     coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: newer_at)
     depot = coordinator.load()
@@ -726,6 +727,49 @@ def test_live_file_of_the_previous_version_shows_no_reference_date(tmp_path):
     row = build_rows(coordinator.watchlist_bundle().entries, "Heute")[0]
     # The Watchlist marks every absent value, this date included, with a dash.
     assert (row.percent, row.reference_date) == (Decimal("7.77"), NO_VALUE)
+
+
+def _assert_shows_daily_state(snap: Path, live_at: datetime) -> None:
+    """Require the values and time stamp of the daily core in every area with live data."""
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: live_at)
+    banner = coordinator.status()
+    assert banner.available and banner.live_at is None
+    assert banner.effective_at == datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    assert coordinator.load().valuation.total_eur == Decimal("2000")
+    assert coordinator.watchlist_bundle().entries[0].period("Heute").percent != Decimal("7.77")
+    assert coordinator.markets_bundle().groups["Weltindizes"].entries[0].quote.percent("Heute") != Decimal("4.44")
+
+
+def test_live_state_of_another_core_is_ignored(tmp_path):
+    """#291 AC2: live rows for core A must not land on the rows of the loaded core B."""
+    snap = _copy_demo_snapshot(tmp_path)
+    live_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: live_at)
+    payloads = _build_live_payloads(coordinator, live_at)
+    _write_live_snapshot(snap, live_at, payloads)
+    assert coordinator.status(refresh=True).live_at == live_at
+
+    _rewrite_core(snap, lambda conn: conn.execute("DELETE FROM snapshots"))
+    _assert_shows_daily_state(snap, live_at)
+    # The running app drops the live values too, and shows them again once they name core B.
+    assert coordinator.status(refresh=True).live_at is None
+    assert coordinator.load().valuation.total_eur == Decimal("2000")
+    _write_live_snapshot(snap, live_at, payloads)
+    assert coordinator.status(refresh=True).live_at == live_at
+    assert coordinator.load().valuation.total_eur == Decimal("2100")
+
+
+@pytest.mark.parametrize("schema", [SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA - 1])
+@pytest.mark.parametrize("fields", [{}, {"core_sha256": None}, {"core_sha256": 5}])
+def test_live_manifest_without_a_core_is_ignored(tmp_path, schema, fields):
+    """#291 AC4: a live manifest of the previous version is no error and changes no value."""
+    snap = _copy_demo_snapshot(tmp_path)
+    live_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    payloads = _build_live_payloads(SnapshotCoordinator(SnapshotSource.from_dir(snap)), live_at)
+    manifest = _write_live_snapshot(snap, live_at, payloads, schema=schema)
+    del manifest["core_sha256"]
+    (snap / "live" / "manifest.json").write_text(json.dumps(manifest | fields), encoding="utf-8")
+    _assert_shows_daily_state(snap, live_at)
 
 
 def test_malformed_live_reference_date_keeps_the_daily_state(tmp_path):
