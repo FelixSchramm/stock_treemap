@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 399
-current_pr: null
+current_pr: 426
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -20,15 +20,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. #399 is next and not started.
+- #399: PR #426 open against `agents/term-help` (branch `issue-399-term-help-bestand-watchlist`). Full suite: 4698 passed, 1 skipped; ruff passed.
 
 ## Next step
 
-- Implement #399 as `WORKER`: term help for Bestand and Watchlist with their detail sheets, on a new branch from `agents/term-help`.
+- Review PR #426 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- Open for the owner: Risiko marks terms but shows no hint line "Gepunktet unterstrichen …" (#398 does not ask for one).
+- Open for the owner: Risiko, Bestand and Watchlist mark terms but show no hint line "Gepunktet unterstrichen …" (#398 and #399 do not ask for one).
+- #399: unmarked because the issue's lists omit them: Watchlist "Größter Gewinner/Verlierer", "Referenzdatum", "Status"; Bestand "Bewerteter Einstand" and the line "Gesamtergebnis seit dem ersten Kauf" (`docs/specs/term-help-texts.md` names Bestand for that term). The worker followed the issue.
 - Not verified: the term field on iOS Safari (needs the Popover API, iOS 17); the owner should try it once on the phone.
 - For the owner at rollout: `PORTFOLIO_WATCHLIST_RANGE` must include the column `ISIN`, and the Pi must have published snapshot schema 4 before the app with schema 5 is deployed (`docs/PI_BACKEND.md`).
 
