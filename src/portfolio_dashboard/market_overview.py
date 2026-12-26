@@ -18,7 +18,11 @@ from zoneinfo import ZoneInfo
 from exchange_calendars.exchange_calendar_xlon import XLONExchangeCalendar
 
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
-from portfolio_dashboard.local_source import _library_sessions, venue_calendars
+from portfolio_dashboard.local_source import (
+    _early_closes,
+    _library_sessions,
+    venue_calendars,
+)
 from portfolio_dashboard.market_data import YFinanceProvider, _ticker
 from portfolio_dashboard.models import (
     Instrument,
@@ -166,7 +170,9 @@ def market_calendars(today: date) -> dict[str, SessionCalendar]:
     window = calendars["GER"]
     span = _library_sessions(XLONExchangeCalendar, window.first_day, window.last_day)
     if span is not None:
-        calendars["LSE"] = session_calendar(span[0], *LONDON_HOURS, span[1], span[2])
+        calendars["LSE"] = session_calendar(
+            span[0], *LONDON_HOURS, span[1], span[2], early_closes=_early_closes(span, *LONDON_HOURS)
+        )
     return calendars
 
 
@@ -296,7 +302,7 @@ def market_clock(now: datetime, calendars: dict[str, SessionCalendar]) -> tuple[
         calendar = calendars.get(key)
         if calendar is None or not calendar.first_day <= local.date() <= calendar.last_day:
             status = "unbekannt"
-        elif local.date() in calendar.sessions and calendar.open_time <= local.time() < calendar.close_time:
+        elif local.date() in calendar.sessions and calendar.open_time <= local.time() < calendar.close_on(local.date()):
             status = "Mittagspause" if calendar.in_break(local.time()) else "offen"
         else:
             status = "geschlossen"

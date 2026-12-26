@@ -449,13 +449,12 @@ def _assert_same_snapshot_content(committed: bytes, regenerated: bytes, logical:
             assert difference is None, difference
 
 
-def test_demo_performance_covers_every_part_and_exports_identically(tmp_path):
+def test_demo_performance_covers_every_part_and_exports_identically(tmp_path, demo_export_dir):
     """AC5 (#361): several years, all kinds of bookings, five ETFs, one estimate."""
     from portfolio_dashboard.performance import DepotPerformance
     from portfolio_dashboard.refresh import DashboardBundle
 
-    first, second = tmp_path / "first", tmp_path / "second"
-    export.export_demo(first)
+    first, second = demo_export_dir, tmp_path / "second"
     export.export_demo(second)
     files = sorted(p.relative_to(first) for p in first.rglob("*") if p.is_file())
     assert files == sorted(p.relative_to(second) for p in second.rglob("*") if p.is_file())
@@ -479,15 +478,15 @@ def test_demo_performance_covers_every_part_and_exports_identically(tmp_path):
     assert stored.missing == {} and result.twr.total_percent.value is not None
 
 
-def test_demo_risk_covers_every_part_and_exports_identically(tmp_path):
+def test_demo_risk_covers_every_part_and_exports_identically(tmp_path, demo_export_dir):
     """AC6 (#364): two categories, a leverage product, old and young lots, a report date."""
     from portfolio_dashboard.portfolio_risk import DepotRisk
 
+    export.export_demo(tmp_path / "second")
     objects = []
-    for name in ("first", "second"):
-        export.export_demo(tmp_path / name)
-        manifest = json.loads((tmp_path / name / "manifest.json").read_text(encoding="utf-8"))
-        objects.append(tmp_path / name / manifest["files"]["core"]["object"])
+    for directory in (demo_export_dir, tmp_path / "second"):
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        objects.append(directory / manifest["files"]["core"]["object"])
     assert objects[0].name == objects[1].name
     assert objects[0].read_bytes() == objects[1].read_bytes()
 

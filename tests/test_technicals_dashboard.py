@@ -55,6 +55,7 @@ from portfolio_dashboard.treemap import (
     TECHNICALS_NOTE,
     Performance,
     build_comparison_table_rows,
+    build_table_rows,
     build_treemap,
     sort_table_rows,
 )
@@ -196,22 +197,57 @@ def _sma_history(last_price="100", *, count=200, retrieved_at=T0):
     )
 
 
-def test_depot_rejects_sma200_when_history_timezone_conflicts_with_venue(monkeypatch):
-    """A verified Frankfurt listing cannot use New York times to select its daily close."""
+def _load_with_history_zone(monkeypatch, zone):
+    """Refresh the synthetic Frankfurt listing, open at T0, with a history reporting ``zone``."""
     coordinator, cache, provider = _coordinator()
     fetch_history = provider.history
 
-    def wrong_zone(*args, **kwargs):
-        """Return synthetic bars with inconsistent exchange metadata."""
-        return replace(fetch_history(*args, **kwargs), exchange_timezone="America/New_York")
+    def with_zone(*args, **kwargs):
+        """Return synthetic bars with the given exchange metadata."""
+        return replace(fetch_history(*args, **kwargs), exchange_timezone=zone)
 
-    monkeypatch.setattr(provider, "history", wrong_zone)
+    monkeypatch.setattr(provider, "history", with_zone)
     bundle = coordinator.load(refresh=True)
     assert bundle.available
-    assert bundle.technical_signals[0].daily_sma200 == Sma200Result(
-        reason="exchange_timezone_mismatch"
-    )
     assert cache.history_lookups == provider.history_calls == 1
+    # The position value comes from the current quote, whatever the history says.
+    assert bundle.valuation.groups[0].amount_eur == Decimal("420")
+    return bundle
+
+
+def test_depot_rejects_history_when_its_timezone_conflicts_with_venue(monkeypatch):
+    """A verified Frankfurt listing cannot use New York times to select its daily closes."""
+    bundle = _load_with_history_zone(monkeypatch, "America/New_York")
+    signals = bundle.technical_signals[0]
+    assert signals == unavailable_signals("exchange_timezone_mismatch")
+    for label in COURSE_PERIODS:
+        assert bundle.course_performances[label][0].percent is None, label
+        assert bundle.period_reasons[label][0] == "exchange_timezone_mismatch", label
+        row = build_table_rows(
+            bundle.valuation, bundle.course_performances[label],
+            period_reasons=bundle.period_reasons[label],
+        )
+        status = {entry.name: entry.status for entry in row}["Synthetik Aktie"]
+        assert "Börsenzeitzone passt nicht zum Handelsplatz" in status, label
+
+
+def test_depot_keeps_results_when_history_timezone_matches_venue(monkeypatch):
+    bundle = _load_with_history_zone(monkeypatch, "Europe/Berlin")
+    for label in COURSE_PERIODS:
+        assert bundle.course_performances[label][0].percent is not None, label
+        assert bundle.period_reasons[label][0] is None, label
+    signals = bundle.technical_signals[0]
+    assert signals.trend is Trend.UP
+    assert signals.daily_sma200 == Sma200Result(Sma200Status.ABOVE)
+
+
+def test_depot_history_without_timezone_is_reported_as_missing_history(monkeypatch):
+    """No time zone is no contradiction: the reason stays the one for unusable histories."""
+    bundle = _load_with_history_zone(monkeypatch, None)
+    for label in COURSE_PERIODS:
+        assert bundle.period_reasons[label][0] == "history_unavailable", label
+    assert bundle.technical_signals[0].trend_reason == "history_unavailable"
+    assert bundle.technical_signals[0].daily_sma200.reason == "history_unavailable"
 
 
 def test_sma200_rejects_a_newer_bar_on_a_day_missing_from_the_calendar():

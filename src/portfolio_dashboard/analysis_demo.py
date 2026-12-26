@@ -51,9 +51,10 @@ def _statement(text: str, *fact_ids: str) -> dict[str, object]:
 
 
 def _drivers(growth: float, margin: float, wacc: float, terminal: float, roic: float, text: str) -> dict:
-    """Driver set with the same growth and margin in all five years."""
+    """Driver set with the same yearly growth and margin in all five forecast years."""
     return {
-        "revenue_growth": [growth] * 5,
+        # FY2025 is reported, year 1 is FY2027: the first value spans two years.
+        "revenue_growth": [round((1 + growth) ** 2 - 1, 6), *[growth] * 4],
         "ebit_margin": [margin] * 5,
         "tax_rate": 0.2,
         "da_pct_revenue": 0.02,

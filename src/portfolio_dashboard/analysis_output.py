@@ -7,8 +7,8 @@ rules are described in ``docs/ADHOC_ANALYSIS.md`` and
 ``skills/stock-analysis/SKILL.md``.
 """
 
-import math
 import re
+import sys
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -98,7 +98,8 @@ def _is_number(value: object) -> bool:
     return (
         isinstance(value, int | float)
         and not isinstance(value, bool)
-        and math.isfinite(value)
+        # False for NaN, infinity and integers beyond float range.
+        and abs(value) <= sys.float_info.max
     )
 
 
@@ -141,7 +142,9 @@ def _tokens(text: str) -> list[_Token]:
     tokens = []
     for match in _TOKEN.finditer(text):
         start, end = match.span()
-        before, rest = text[:start], text[end:]
+        # A few characters suffice ("Items ", " Milliarden"); copying the whole text
+        # for every number would take quadratic time.
+        before, rest = text[max(0, start - 8):start], text[end:end + 16]
         excluded = bool(
             (before and (before[-1].isalnum() or before[-1] == "_"))
             or re.search(r"[A-Za-z]-$", before)  # S-1, COVID-19
@@ -193,7 +196,7 @@ def extract_numbers(text: str) -> Iterator[tuple[str, set[float]]]:
         if token.excluded:
             continue
         plain = not token.percent and token.factor is None
-        if plain and token.text.isdigit() and 1900 <= int(token.text) <= 2100:
+        if plain and token.text.isdigit() and 1900 <= float(token.text) <= 2100:
             continue
         values = _readings(token.text)
         if token.percent:
@@ -259,7 +262,11 @@ def _statement(
             values.append(fact["value"])
     secure = False
     for url in urls:
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+        except ValueError:  # e.g. an unclosed bracket in the host
+            findings.append(Finding("invalid_url", path, url))
+            continue
         if parts.scheme == "https" and parts.hostname:
             secure = True
         else:

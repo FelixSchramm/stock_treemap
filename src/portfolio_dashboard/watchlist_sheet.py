@@ -7,7 +7,7 @@ check against the provider metadata; it establishes no verified instrument ID.
 """
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -119,7 +119,8 @@ class WatchlistItem:
 
     ``sheet_price`` is an EUR Sheet value with unknown price time (see
     SHEET_VALUE_LABEL); a blank cell is MISSING without a warning. The sheet
-    change is percentage points as read, never rescaled.
+    change is in percentage points; only a percent-formatted number is
+    converted from its fraction.
     """
 
     name: str
@@ -343,6 +344,7 @@ def parse_watchlist_rows(
     imported_at: datetime,
     number_locale: NumberLocale,
     header_row: int = 1,
+    percent_cells: Collection[tuple[int, int]] = frozenset(),
 ) -> WatchlistParseResult:
     """Parse header-relative watchlist rows using only supplied inputs.
 
@@ -351,6 +353,8 @@ def parse_watchlist_rows(
     a name is rejected (PARTIAL); every other problem keeps the row with a
     warning. Messages use fixed text, never raw cell values. Duplicate Yahoo
     symbols: the first valid row keeps the mapping, later ones fall back.
+    ``percent_cells`` names the cells with the number format PERCENT as
+    ``(source_row, column index)``; it matters only for ``Veränd. (%)``.
     """
     if type(header_row) is not int or header_row < 1:
         raise ValueError("header_row must be a positive integer")
@@ -407,9 +411,16 @@ def parse_watchlist_rows(
         row_warnings.extend(price_warnings)
         valuation = Valuation(price, price_status, provenance, _EUR, price_warnings)
 
-        change, change_status = _number(
-            cells["sheet_change_percent"], number_locale, percent=True
-        )
+        change_cell = cells["sheet_change_percent"]
+        change, change_status = _number(change_cell, number_locale, percent=True)
+        # A percent-formatted number is a fraction (0.125 shows as 12,50 %); text
+        # such as "12,5 %" already holds percentage points.
+        if (
+            change is not None
+            and not isinstance(change_cell, str)
+            and (source_row, mapping["sheet_change_percent"]) in percent_cells
+        ):
+            change *= 100
         if change is not None and change < -100:
             change, change_status = None, ValueStatus.INVALID
         if change_status is ValueStatus.INVALID:

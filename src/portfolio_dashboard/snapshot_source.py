@@ -28,12 +28,17 @@ from botocore.exceptions import BotoCoreError, ClientError
 from portfolio_dashboard.backend import store
 from portfolio_dashboard.backend.alerts import is_trading_day
 from portfolio_dashboard.backend.codec import decode
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR, SNAPSHOT_SCHEMA
+from portfolio_dashboard.backend.export import (
+    DEMO_SNAPSHOT_DIR,
+    RUN_STATUS_FILE,
+    SNAPSHOT_SCHEMA,
+)
 from portfolio_dashboard.backend.markets import (
     GroupBreadth,
     MarketBundle,
     MarketGroup,
     VenueSessions,
+    group_breadth,
 )
 from portfolio_dashboard.backend.r2 import _LIVE_OBJECT, _SNAPSHOT_OBJECT
 from portfolio_dashboard.backend.verify import (
@@ -51,7 +56,7 @@ from portfolio_dashboard.instruments import (
     _validate_registry,
     resolve_listing,
 )
-from portfolio_dashboard.market_overview import Breadth, MarketQuote
+from portfolio_dashboard.market_overview import Breadth, MarketQuote, period_curve
 from portfolio_dashboard.models import (
     DataWarning,
     PortfolioSnapshot,
@@ -65,6 +70,7 @@ from portfolio_dashboard.models import (
 )
 from portfolio_dashboard.performance import DepotPerformance, Figure
 from portfolio_dashboard.portfolio_risk import DepotRisk
+from portfolio_dashboard.price_periods import price_change_percent
 from portfolio_dashboard.refresh import (
     DashboardBundle,
     _format_timestamp,
@@ -74,6 +80,7 @@ from portfolio_dashboard.treemap import Performance
 from portfolio_dashboard.valuation_snapshot import ValuationDetail, ValuationOverview
 from portfolio_dashboard.valuations import EurValuationStatus, ValuationGroup
 from portfolio_dashboard.watchlist_quotes import (
+    PERIODS,
     WatchlistBundle,
     WatchlistEntry,
     WatchlistEntryStatus,
@@ -125,6 +132,7 @@ class SnapshotManifest:
     code_version: str | None
     files: dict[str, dict[str, object]]
     digest: str
+    core_sha256: str | None = None  # Live only: the daily core its rows belong to.
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,12 +306,14 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
         files[logical] = dict(entry)
 
     code_version = data.get("code_version")
+    core_sha256 = data.get("core_sha256")
     return SnapshotManifest(
         snapshot_schema=schema,
         generated_at=generated_at,
         code_version=code_version if isinstance(code_version, str) else None,
         files=files,
         digest=hashlib.sha256(raw).hexdigest(),
+        core_sha256=core_sha256 if isinstance(core_sha256, str) else None,
     )
 
 
@@ -369,6 +379,26 @@ def _read_runs(conn: sqlite3.Connection) -> tuple[RunStatus, ...]:
             )
         )
     return tuple(result)
+
+
+def _parse_run_status(raw: bytes | None, kind: str) -> RunStatus | None:
+    """Decode the status file the backend wrote for ``kind``; a missing or broken one is ``None``."""
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        status, reason = data["status"], data["reason"]
+        started_at = _parse_generated_at(data["started_at"])
+        finished_at = _parse_generated_at(data["finished_at"])
+        if data["kind"] != kind:
+            return None
+    except (ValueError, OverflowError, RecursionError, KeyError, TypeError):
+        return None
+    if status not in ("ok", "partial", "failed") or started_at is None or finished_at is None:
+        return None
+    if reason is not None and not isinstance(reason, str):
+        return None
+    return RunStatus(kind, status, started_at, finished_at, reason if reason and reason.strip() else None)
 
 
 def _select_failed_run(runs: tuple[RunStatus, ...]) -> RunStatus | None:
@@ -559,9 +589,12 @@ def _overlay_depot(
                 (m for m in members if m.position.activity is PositionActivity.ACTIVE),
                 members[0],
             )
-            # The live file carries the return but no date for its reference close.
-            live_source = pos_updates.get(first.position.source_row, {}).get("source")
-            reference = daily_today_perfs[idx] if live_source == "daily" else Performance(None)
+            live_row = pos_updates.get(first.position.source_row, {})
+            if live_row.get("source") == "daily":
+                reference = daily_today_perfs[idx]
+            else:
+                # Files of the previous version have no reference date, which stays "n. v.".
+                reference = Performance(None, decode(date | None, live_row.get("reference_date")))
             updated_groups.append(
                 ValuationGroup(members, amount_eur, weight_fraction)
             )
@@ -630,6 +663,7 @@ def _overlay_watchlist(
                     today,
                     WatchlistOrigin.CACHED_PROVIDER if cached else WatchlistOrigin.PROVIDER,
                     reason,
+                    decode(date | None, row.get("reference_date")),
                 )
             price = decode(Decimal | None, row.get("price"))
             unit = decode(QuoteUnit | None, row.get("unit"))
@@ -661,7 +695,16 @@ def _overlay_watchlist(
 def _overlay_markets(
     daily: MarketBundle, live_payload: object, live_at: datetime
 ) -> MarketBundle:
-    """Apply live market quotes and Today breadth to a decoded ``MarketBundle``."""
+    """Apply live market quotes to a decoded ``MarketBundle``.
+
+    The live file carries price and Today. Week, month and year compare a live price with the
+    stored close at the start of the period, and their breadth follows.
+
+    :param daily: Market result of the daily run.
+    :param live_payload: Decoded JSON of the live markets file.
+    :param live_at: Generation time of the live file.
+    :return: Updated bundle, or ``daily`` if the payload is unusable.
+    """
     if not isinstance(live_payload, dict):
         return daily
     try:
@@ -693,19 +736,36 @@ def _overlay_markets(
                     reasons["Heute"] = reason or "quote_unavailable"
                 else:
                     reasons.pop("Heute", None)
+                starts = dict(entry.quote.starts)
+                if price is not None:
+                    closes = dict(entry.quote.closes)
+                    for period in PERIODS[1:]:
+                        start_close = closes.get(entry.quote.start(period))
+                        if start_close:
+                            percents[period] = price_change_percent(price, start_close)
+                        else:
+                            # Never keep last night's change beside a live price.
+                            percents[period] = starts[period] = None
+                            # Without a daily price the stored reason names that price, which now exists.
+                            if entry.quote.price is None or period not in reasons:
+                                reasons[period] = "missing_reference_close"
                 quote = replace(
                     entry.quote,
                     percents=percents,
                     price=price if price is not None else entry.quote.price,
                     current_date=current_date or entry.quote.current_date,
+                    starts=starts,
                     reasons=reasons,
                 )
                 status = "ok" if quote.price is not None else entry.status
                 entry_reason = None if quote.price is not None else entry.reason
-                new_entries.append(
-                    replace(entry, quote=quote, status=status, reason=entry_reason)
-                )
+                new_entries.append(replace(
+                    entry, quote=quote, status=status, reason=entry_reason,
+                    year_curve=period_curve(quote, "Jahr") if price is not None else entry.year_curve,
+                ))
+            quotes = [entry.quote for entry in new_entries]
             breadth = dict(group.breadth)
+            breadth.update({period: group_breadth(quotes, period) for period in PERIODS[1:]})
             if "breadth" in raw_group:
                 breadth["Heute"] = decode(GroupBreadth, raw_group["breadth"])
             groups[name] = MarketGroup(tuple(new_entries), breadth)
@@ -982,6 +1042,13 @@ class SnapshotSource:
         except SnapshotError:
             return None
 
+    def read_run_status(self) -> tuple[RunStatus, ...]:
+        """Read the run status files of the local mirror, uncached; the backend never puts them in R2."""
+        if self.name != "dir":
+            return ()
+        files = ((kind, self._read_daily(RUN_STATUS_FILE.format(kind))) for kind in _RUN_LABELS)
+        return tuple(run for kind, raw in files if (run := _parse_run_status(raw, kind)) is not None)
+
     def read_object(self, entry: Mapping[str, object], *, live: bool = False) -> bytes:
         """Fetch and verify a content-hashed object, caching its bytes by object name."""
         object_name = str(entry["object"])
@@ -1168,6 +1235,8 @@ class SnapshotCoordinator:
         live_active = (
             live_manifest is not None
             and live_manifest.generated_at > daily_manifest.generated_at
+            # Live rows carry only row numbers, which another core can assign to other listings.
+            and live_manifest.core_sha256 == daily_manifest.files["core"]["sha256"]
         )
         effective_live = live_manifest if live_active else None
         version = (
@@ -1250,6 +1319,12 @@ class SnapshotCoordinator:
                 message=message,
                 version=(None, None),
             )
+        # Read at every call: a run that published nothing leaves both manifests unchanged (#289).
+        newest = max((run.finished_at or run.started_at for run in state.runs), default=None)
+        newer = tuple(
+            run for run in self._source.read_run_status() if newest is None or run.finished_at > newest
+        )
+        state = replace(state, runs=state.runs + newer)
         if pin:
             self._pinned = state
         banner = build_banner(

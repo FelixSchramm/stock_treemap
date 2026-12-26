@@ -12,10 +12,12 @@ from functools import lru_cache
 from dateutil.easter import easter
 from exchange_calendars.exchange_calendar_xams import XAMSExchangeCalendar
 from exchange_calendars.exchange_calendar_xbom import XBOMExchangeCalendar
+from exchange_calendars.exchange_calendar_xetr import XETRExchangeCalendar
 from exchange_calendars.exchange_calendar_xhkg import XHKGExchangeCalendar
 from exchange_calendars.exchange_calendar_xkrx import XKRXExchangeCalendar
 from exchange_calendars.exchange_calendar_xmad import XMADExchangeCalendar
 from exchange_calendars.exchange_calendar_xmil import XMILExchangeCalendar
+from exchange_calendars.exchange_calendar_xnys import XNYSExchangeCalendar
 from exchange_calendars.exchange_calendar_xpar import XPARExchangeCalendar
 from exchange_calendars.exchange_calendar_xswx import XSWXExchangeCalendar
 from exchange_calendars.exchange_calendar_xtai import XTAIExchangeCalendar
@@ -58,6 +60,9 @@ US_SPECIAL_CLOSURES = frozenset(
         date(2025, 1, 9),
     }
 )
+# Library calendars that supply only the early closes of venues whose sessions are
+# computed here. The other German venues keep their regular hours.
+EARLY_CLOSE_SOURCES = {"GER": XETRExchangeCalendar, **dict.fromkeys(US_VENUE_HOURS, XNYSExchangeCalendar)}
 # Further Watchlist/index exchanges (Yahoo exchangeName): regular hours in the
 # exchange's own time zone and the exchange_calendars class supplying holidays.
 # Midday breaks: LUNCH_BREAKS. Like the US venues they stay out of VENUE_HOURS.
@@ -153,13 +158,15 @@ def venue_calendar(venue: str, today: date) -> SessionCalendar | None:
             closed = set().union(*(us_holidays(year) for year in years)) | US_SPECIAL_CLOSURES
         days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
         sessions = [day for day in days if day.weekday() < 5 and day not in closed]
-        return session_calendar(sessions, opens, closes, first, last)
+        early = _venue_early_closes(venue, opens, closes, first, last)
+        return session_calendar(sessions, opens, closes, first, last, early_closes=early)
     if venue in INTL_VENUES:
         opens, closes, factory = INTL_VENUES[venue]
         span = _library_sessions(factory, first, last)
         if span is not None:
             return session_calendar(
-                span[0], opens, closes, span[1], span[2], *LUNCH_BREAKS.get(venue, ())
+                span[0], opens, closes, span[1], span[2], *LUNCH_BREAKS.get(venue, ()),
+                early_closes=_early_closes(span, opens, closes),
             )
     return None
 
@@ -169,7 +176,8 @@ def venue_calendars(today: date) -> dict[str, SessionCalendar]:
 
     German venues use Europe/Berlin dates and hours, US venues America/New_York,
     ``INTL_VENUES`` their own exchange time zone, with the midday break from
-    ``LUNCH_BREAKS``; early closes are modelled for none.
+    ``LUNCH_BREAKS``. Early closes come from ``exchange_calendars`` for the US
+    venues, Xetra and ``INTL_VENUES``.
     """
     first, last = today - timedelta(days=400), today + timedelta(days=366)
     years = range(first.year, last.year + 1)
@@ -181,18 +189,42 @@ def venue_calendars(today: date) -> dict[str, SessionCalendar]:
     for hours, closed in ((VENUE_HOURS, german_closed), (US_VENUE_HOURS, us_closed)):
         sessions = [day for day in days if day.weekday() < 5 and day not in closed]
         for venue, (opens, closes) in hours.items():
-            calendars[venue] = session_calendar(sessions, opens, closes, first, last)
+            early = _venue_early_closes(venue, opens, closes, first, last)
+            calendars[venue] = session_calendar(sessions, opens, closes, first, last, early_closes=early)
     for venue, (opens, closes, factory) in INTL_VENUES.items():
         span = _library_sessions(factory, first, last)
         if span is not None:  # without a span the venue stays unsupported
             calendars[venue] = session_calendar(
-                span[0], opens, closes, span[1], span[2], *LUNCH_BREAKS.get(venue, ())
+                span[0], opens, closes, span[1], span[2], *LUNCH_BREAKS.get(venue, ()),
+                early_closes=_early_closes(span, opens, closes),
             )
     return calendars
 
 
+def _early_closes(span: tuple | None, opens: time, closes: time) -> dict[date, time]:
+    """Early closes of a ``_library_sessions`` result that lie inside the regular hours.
+
+    :param span: Result of ``_library_sessions``, or ``None``.
+    :param opens: Regular opening time the app uses for the venue.
+    :param closes: Regular closing time the app uses for the venue.
+    :return: Closing time per shortened day; dates the library does not know are absent.
+    """
+    return {} if span is None else {day: close for day, close in span[3] if opens < close < closes}
+
+
+def _venue_early_closes(venue: str, opens: time, closes: time, first: date, last: date) -> dict[date, time]:
+    """Early closes for a venue whose sessions this module computes itself.
+
+    :return: Empty for a venue without an entry in ``EARLY_CLOSE_SOURCES``.
+    """
+    factory = EARLY_CLOSE_SOURCES.get(venue)
+    return _early_closes(None if factory is None else _library_sessions(factory, first, last), opens, closes)
+
+
 @lru_cache(maxsize=64)
-def _library_sessions(factory: type, first: date, last: date) -> tuple[frozenset[date], date, date] | None:
+def _library_sessions(
+    factory: type, first: date, last: date
+) -> tuple[frozenset[date], date, date, tuple[tuple[date, time], ...]] | None:
     """Regular sessions of one ``exchange_calendars`` exchange calendar class.
 
     The span is clipped to the years the library has holidays recorded for, so a
@@ -202,8 +234,9 @@ def _library_sessions(factory: type, first: date, last: date) -> tuple[frozenset
     :param factory: exchange_calendars class, e.g. from ``INTL_VENUES``.
     :param first: First requested exchange-local date.
     :param last: Last requested exchange-local date.
-    :return: Session dates plus the first and last date the set is complete for, or
-        ``None`` if the library covers no part of the requested span.
+    :return: Session dates, the first and last date the set is complete for and the
+        exchange-local closing time of each shortened day, or ``None`` if the library
+        covers no part of the requested span.
     """
     bound_min, bound_max = factory.bound_min(), factory.bound_max()
     span_first = max(first, bound_min.date()) if bound_min is not None else first
@@ -211,7 +244,11 @@ def _library_sessions(factory: type, first: date, last: date) -> tuple[frozenset
     if span_last < span_first:
         return None
     calendar = factory(start=span_first.isoformat(), end=span_last.isoformat())
-    return frozenset(day.date() for day in calendar.sessions), span_first, span_last
+    early = tuple(
+        (day.date(), calendar.session_close(day).tz_convert(calendar.tz).time())
+        for day in calendar.early_closes
+    )
+    return frozenset(day.date() for day in calendar.sessions), span_first, span_last, early
 
 
 # Supported depot venues and their required currency: German EUR listings only.

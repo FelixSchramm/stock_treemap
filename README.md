@@ -124,7 +124,7 @@ und kein Handelssignal, einen Gesamtwert gibt es nicht. Streamlit zeigt sie nich
   Wert; sonst „n. v.“ mit Grund, nie 0.
 - **Alter:** bis vier Berliner Kalendertage aktuell („Aktuell“ oder „Manuell“), ab fünf
   „Veraltet“.
-- **Geprüfter Weg:** Pi-Lauf, Snapshot (Schema 3 und 2), `GET /api/markets` und Anzeige, offline
+- **Geprüfter Weg:** Pi-Lauf, Snapshot (mit und ohne Kennzahlen), `GET /api/markets` und Anzeige, offline
   mit synthetischen Daten; die echten Anbieter sind ungeprüft.
 
 Datei-Schema, Betrieb, Rollback und Prüfbefehle: [Marktstimmung](docs/MARKET_SENTIMENT.md).

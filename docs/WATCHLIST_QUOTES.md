@@ -33,8 +33,9 @@ Fällt der 1. Januar auf einen Samstag, bleibt die NYSE am 31. Dezember geöffne
 31.12.2021). Würde man den Tag als Feiertag führen, fehlte eine echte Sitzung im
 Kalender. Zusätzlich sind einzelne außerplanmäßige Ganztagsschließungen geführt (u. a.
 Trauertage 2018-12-05 und 2025-01-09, Sandy 2012-10-29/30, 9/11 2001-09-11..14).
-Vorzeitige Schlüsse (Tag nach Thanksgiving, Heiligabend) bleiben wie bei den deutschen
-Plätzen unmodelliert und zählen als reguläre Sitzung.
+Vorzeitige Schlüsse (Tag nach Thanksgiving, Heiligabend) gelten mit ihrer früheren
+Schlusszeit aus `exchange_calendars`, siehe
+[PRICE_PERIODS.md](PRICE_PERIODS.md#verkürzte-handelstage).
 
 Die Kalender gelten in **Börsen-Ortszeit**: Sitzungstage sind Daten am Handelsplatz,
 Öffnungszeiten Ortszeit. `watchlist_refresh.session_running(calendar, zeitzone, now)`
@@ -98,7 +99,7 @@ Parser-`warnings`.
 | `DEMO` | erfundene Demo-Werte |
 
 - **Zeilen ohne Yahoo-Zuordnung** (`SHEET_ONLY`, `FALLBACK`): `Heute` zeigt `Veränd. (%)`
-  (Prozentpunkte unverändert) mit Herkunft `SHEET`, `price` ist `Letzter Kurs (EUR)`;
+  (in Prozentpunkten, siehe [Sheets-Abruf](#sheets-abruf)) mit Herkunft `SHEET`, `price` ist `Letzter Kurs (EUR)`;
   `Woche`, `Monat`, `Jahr` sind „n. v.“ (`unverified_mapping`). Fehlt der Sheet-Wert,
   ist `Heute` „n. v.“ (`sheet_value_missing`).
 - **Doppelte Yahoo-Symbole (`duplicate_yahoo_symbol`)**: Der Parser behält die
@@ -117,11 +118,17 @@ Parser-`warnings`.
 
 ## Sheets-Abruf
 
-- Gleiche Render-Optionen wie `JournalSheetsReader` (`valueRenderOption=UNFORMATTED_VALUE`,
-  `dateTimeRenderOption=SERIAL_NUMBER`), ein GET ohne Redirect und mit TLS-Prüfung,
-  neutrale Fehlercodes, keine Wiederholung. Die Konstante `SHEET_REQUEST_PARAMS` wird in
-  einem Test gegen die Anfrage des Depot-Adapters geprüft. Prozentspalten haben damit
-  dieselbe Semantik wie beim Depot (Prozentpunkte, nie skaliert).
+- Ein GET `spreadsheets.get` für genau den Watchlist-Bereich, ohne Redirect und mit
+  TLS-Prüfung, neutrale Fehlercodes, keine Wiederholung. Die Feldmaske in
+  `SHEET_REQUEST_PARAMS` liefert Werte (`effectiveValue`, unformatiert, Daten als
+  Seriennummer) und den Typ des Zahlenformats in derselben Antwort.
+- Nur in `Veränd. (%)`: Eine Zahlenzelle mit Formattyp `PERCENT` ist ein Bruchteil und wird
+  mit 100 multipliziert (`0,125` = 12,50 %). Zahlen ohne dieses Format (auch wenn das
+  Format in der Antwort fehlt) und Texte wie `12,5 %` sind bereits Prozentpunkte. Andere
+  Spalten werden nie skaliert, ebenso wenig wird aus der Größe des Werts geraten.
+- Leere Zellen am Ende zählen nicht, auch wenn sie formatiert sind. Ein Formelfehler ist
+  ein ungültiger Wert. Eine Antwort, die nicht diesem Aufbau entspricht, ergibt
+  `sheet_invalid_response`.
 - `PORTFOLIO_WATCHLIST_RANGE` erzwingt keine Zeilengrenze. Der Abruf begrenzt die Anfrage
   auf `MAX_WATCHLIST_ROWS` (2000 Zeilen inklusive Überschrift) ab der ersten Bereichszeile;
   größere Bereiche ergeben einen `PARTIAL`-Snapshot mit Warnung `watchlist_row_limit`.

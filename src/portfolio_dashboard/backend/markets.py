@@ -1,7 +1,7 @@
 """Prepare the public market tab and its synthetic equivalent for snapshot storage."""
 
 import sqlite3
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -153,16 +153,24 @@ def _market_entry(quote: MarketQuote) -> MarketEntry:
     )
 
 
+def group_breadth(quotes: Sequence[MarketQuote], period: str) -> GroupBreadth:
+    """Count the breadth of one period and name the extremes by their symbols.
+
+    :param quotes: Quotes of one market group.
+    :param period: Zeitraum label.
+    :return: Breadth as the market bundle stores it.
+    """
+    row = market_overview.breadth(quotes, period)
+    return GroupBreadth(
+        row.up, row.down, row.quoted, row.total,
+        row.best.item.symbol if row.best else None,
+        row.worst.item.symbol if row.worst else None,
+    )
+
+
 def _market_group(quotes: tuple[MarketQuote, ...]) -> MarketGroup:
     """Store period breadth with symbol references into the group's entries."""
-    periods = {}
-    for period in PERIODS:
-        row = market_overview.breadth(quotes, period)
-        periods[period] = GroupBreadth(
-            row.up, row.down, row.quoted, row.total,
-            row.best.item.symbol if row.best else None,
-            row.worst.item.symbol if row.worst else None,
-        )
+    periods = {period: group_breadth(quotes, period) for period in PERIODS}
     return MarketGroup(tuple(map(_market_entry, quotes)), periods)
 
 
@@ -192,11 +200,14 @@ def _venue_sessions(
                     continue
                 sessions[current] = None
                 if current in calendar.sessions:
+                    closes = calendar.close_on(current)
+                    # A half day that ends at the break (Hong Kong) has no break.
+                    pause = calendar.break_start is not None and calendar.break_end < closes
                     sessions[current] = TradingSession(
                         datetime.combine(current, calendar.open_time, zone),
-                        datetime.combine(current, calendar.close_time, zone),
-                        datetime.combine(current, calendar.break_start, zone) if calendar.break_start else None,
-                        datetime.combine(current, calendar.break_end, zone) if calendar.break_end else None,
+                        datetime.combine(current, closes, zone),
+                        datetime.combine(current, calendar.break_start, zone) if pause else None,
+                        datetime.combine(current, calendar.break_end, zone) if pause else None,
                     )
         results.append(VenueSessions(label, key, timezone, sessions))
     return tuple(results)
@@ -222,13 +233,15 @@ def refresh_markets(
     )
     indices = {name: _market_index(loader.load(name)) for name in loader.list_indices()}
     events, yahoo_available = economic_calendar.load_events(day)
-    until = now + timedelta(days=14)
-    upcoming = tuple(event for event in events if now <= event.when <= until)
+    # The views filter by their own time: keep the recent releases and everything they may announce.
+    since = now - timedelta(days=economic_calendar.LOOKBACK_DAYS)
+    ahead = [event for column in economic_calendar.upcoming(events, now).values() for event in column]
+    kept = tuple(event for event in events if since <= event.when < now or event in ahead)
     sentiment = refresh_sentiment(
         db, now, fred_series=fred_series, manual_path=manual_sentiment_path, http_get=http_get,
     )
     bundle = MarketBundle(
-        now, groups, indices, _venue_sessions(day, calendars), upcoming, yahoo_available, sentiment,
+        now, groups, indices, _venue_sessions(day, calendars), kept, yahoo_available, sentiment,
     )
     with db:
         store.upsert_result(db, store.Result("markets", "", "bundle", day, bundle))

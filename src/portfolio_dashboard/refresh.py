@@ -42,10 +42,6 @@ from portfolio_dashboard.quote_cache import (
 )
 from portfolio_dashboard.returns import PortfolioReturns, portfolio_returns
 from portfolio_dashboard.technicals import (
-    BottomCandidateResult,
-    High52wResult,
-    MomentumResult,
-    Sma200Result,
     TechnicalSignals,
     daily_sma200,
     experimental_bottom_candidate,
@@ -119,6 +115,10 @@ def _listing_period_results(
         return _missing_periods("calendar_incomplete")
     history = cache.history(listing.instrument, calendar.first_day, calendar.last_day,
                             refresh=refresh, sessions=calendar)
+    exchange = EXCHANGES.get(venue)
+    # Session dates and "today" would be read on the wrong clock.
+    if exchange and history.exchange_timezone and history.exchange_timezone != exchange[0]:
+        return _missing_periods("exchange_timezone_mismatch")
     results = price_period_returns(history, quote_obs, calendar, now)
     perfs, reasons = {}, {}
     for label, period in PERIOD_KEY_TO_ENUM.items():
@@ -126,25 +126,15 @@ def _listing_period_results(
         perfs[label] = replace(performance_from_period(result), warnings=history.warnings)
         reasons[label] = result.reason
     technicals = _listing_technicals(history, results[PricePeriod.TODAY], calendar)
-    exchange = EXCHANGES.get(venue)
-    if exchange and history.exchange_timezone and history.exchange_timezone != exchange[0]:
-        daily = Sma200Result(reason="exchange_timezone_mismatch")
-        momentum = MomentumResult(reason="exchange_timezone_mismatch")
-        high_52w = High52wResult(reason="exchange_timezone_mismatch")
-        bottom = BottomCandidateResult(reason="exchange_timezone_mismatch")
-    else:
-        daily = daily_sma200(history, calendar, now)
-        momentum = momentum_12_1(history, calendar, now)
-        high_52w = high_52w_distance(history, calendar, now)
-        bottom = experimental_bottom_candidate(history, calendar, now)
+    high_52w = high_52w_distance(history, calendar, now)
     return perfs, reasons, replace(
         technicals,
-        daily_sma200=daily,
-        momentum_12_1=momentum,
+        daily_sma200=daily_sma200(history, calendar, now),
+        momentum_12_1=momentum_12_1(history, calendar, now),
         high_52w=high_52w,
         high_distance_percent=high_52w.percent,
         high_reason=high_52w.reason,
-        bottom_candidate=bottom,
+        bottom_candidate=experimental_bottom_candidate(history, calendar, now),
     )
 
 

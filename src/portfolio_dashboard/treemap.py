@@ -164,6 +164,7 @@ _PERIOD_REASON_LABELS = {
     "calendar_incomplete": "Handelskalender unvollständig",
     "unverified_instrument": "Keine Kurszuordnung",
     "history_unavailable": "Historie fehlt",
+    "exchange_timezone_mismatch": "Börsenzeitzone passt nicht zum Handelsplatz",
 }
 
 # Only these fixed labels may describe a rejected provider quote. Never display

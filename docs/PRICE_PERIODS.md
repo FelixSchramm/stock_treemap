@@ -18,8 +18,9 @@ Quote-Gründe), bleiben `current_date` und `market_open` erhalten.
   FX und Dividenden fließen nicht ein.
 - `sessions`: `SessionCalendar` mit erwarteten regulären Handelstagen
   (lokale Börsendaten, explizit vom Aufrufer, keine Kalenderbibliothek) sowie
-  Öffnungs-/Schlusszeit, optional eine Mittagspause (`break_start`/`break_end`).
-  Vorzeitige Schlüsse werden nicht modelliert.
+  Öffnungs-/Schlusszeit, optional eine Mittagspause (`break_start`/`break_end`)
+  und je verkürztem Handelstag ein früherer Schluss (`early_closes`, siehe
+  [Verkürzte Handelstage](#verkürzte-handelstage)).
   `first_day`/`last_day` geben die Abdeckung des Kalenders an. Liegt das lokale
   Börsendatum außerhalb, reicht ein Zieltag vor `first_day`, oder enthält die
   Historie neuere Balken an Tagen, die der Kalender nicht führt, ergibt sich
@@ -32,6 +33,18 @@ Quote-Gründe), bleiben `current_date` und `market_open` erhalten.
   die Sitzungstage; die Abdeckung endet dort, wo die Bibliothek Feiertage kennt.
 - `now`: zeitzonenbewusster Zeitpunkt (injiziert); die Börsenzeitzone stammt
   aus der Historie.
+
+### Verkürzte Handelstage
+
+An verkürzten Tagen gilt für alle Vergleiche mit der Schlusszeit der frühere
+Schluss dieses Tages (`SessionCalendar.close_on`): laufende Sitzung, letzter
+abgeschlossener Handelstag, Frische einer Historie, Börsenuhr und gespeicherte
+Sitzungszeiten. Die Zeiten stammen aus `exchange_calendars` (#166): US-Plätze aus
+`XNYS`, Xetra (`GER`) aus `XETR`, die übrigen Plätze und London aus ihrem eigenen
+Börsenkalender. Tage, die die Bibliothek nicht kennt, behalten die reguläre
+Schlusszeit. Endet ein halber Tag bis zum Ende der Mittagspause (Hongkong), hat er
+keine Pause. Nicht modelliert sind späte Eröffnungen, außerplanmäßige Schließungen
+und frühere Schlüsse der übrigen deutschen Plätze (`FRA`, `STU`, `MUN`, `DUS`).
 
 ## Regeln
 
@@ -61,3 +74,9 @@ Quote-Gründe), bleiben `current_date` und `market_open` erhalten.
 `missing_current_close`, `missing_reference_close` (Heute), `insufficient_history`
 (Historie beginnt nach dem Zieltag, z. B. neu gelistet), `unexpected_gap`,
 `zero_reference`.
+
+Im Depot gilt außerdem `exchange_timezone_mismatch`: Meldet die Historie eine
+andere Zeitzone als der Handelsplatz (`watchlist_sheet.EXCHANGES`), sind alle
+vier Perioden und alle technischen Signale „n. v.“, auch Trend, Unterstützungen,
+Widerstände und RSI. Die Bewertung der Position aus dem aktuellen Kurs bleibt
+davon unberührt.

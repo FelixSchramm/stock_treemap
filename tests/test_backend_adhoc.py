@@ -1,8 +1,11 @@
 """Facts worker of the ad-hoc analysis (#340): fake Yahoo, fake SEC, temporary inbox."""
 
 import json
+import sys
 import tempfile
+import time
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
@@ -445,8 +448,35 @@ def test_second_worker_and_assessments_are_left_alone(harness):
     assert harness.store.status(assessment.id) is None
 
 
+@pytest.fixture
+def real_sleeps():
+    """Record calls of the real ``time.sleep``, also through a reference bound at import.
+
+    Patching ``time.sleep`` would miss such a reference, like the default of ``run_facts``.
+    """
+    calls = []
+    sleep = time.sleep
+
+    def watch(_frame, event, arg):
+        """Note every call of the built-in."""
+        if event == "c_call" and arg is sleep:
+            calls.append(arg)
+
+    previous = sys.getprofile()
+    sys.setprofile(watch)
+    yield calls
+    sys.setprofile(previous)
+
+
+def test_real_sleep_watch_sees_a_reference_bound_earlier(real_sleeps):
+    """The guard of the command test cannot pass just because it sees nothing."""
+    bound = time.sleep
+    bound(0)
+    assert real_sleeps == [bound]
+
+
 @pytest.mark.parametrize("fail", [None, "info", "history"])
-def test_command_writes_only_ad_hoc_files(harness, monkeypatch, fail):
+def test_command_writes_only_ad_hoc_files(harness, monkeypatch, real_sleeps, fail):
     """AC4: no database, Sheet or R2 access and no other file, also on failure."""
     def forbidden(*_, **__):
         """Fail on any access to shared data."""
@@ -462,7 +492,8 @@ def test_command_writes_only_ad_hoc_files(harness, monkeypatch, fail):
     monkeypatch.setenv("ADHOC_ENABLED", "1")
     monkeypatch.setenv("DEPOT_INPUTS_DIR", str(harness.root))
     monkeypatch.setattr(cli, "AdhocStore", lambda path: AdhocStore(path, clock=lambda: NOW))
-    monkeypatch.setattr(adhoc_facts.time, "sleep", lambda _: None)
+    # The command has no pause option, so the worker it calls gets the fake.
+    monkeypatch.setattr(cli, "run_facts", partial(run_facts, sleep=lambda _: None))
     harness.yahoo = FakeYahoo(fail=fail)
     locations = []
     monkeypatch.setattr(yfinance, "Ticker", harness.yahoo.ticker)
@@ -471,6 +502,7 @@ def test_command_writes_only_ad_hoc_files(harness, monkeypatch, fail):
     job = harness.store.add("facts", TICKER, MINE)
 
     assert cli.main(["adhoc"]) == 0
+    assert real_sleeps == []
 
     folders = ("requests", "status", "results") if fail is None else ("requests", "status")
     assert harness.files() == {
