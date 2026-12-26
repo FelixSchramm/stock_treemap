@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 384
-current_pr: null
+current_pr: 404
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#384**: PR #404 is open from `issue-384-faster-checks`, awaiting review.
 
 ## Next step
 
-- Implement issue **#384** as `WORKER` on a new branch from `agents/cleanup`.
+- Review PR **#404** for issue **#384** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
