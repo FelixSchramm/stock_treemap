@@ -737,9 +737,11 @@ def default_first_year_end(originals: FundamentalReportSet, today: date) -> date
         and o.period.kind is PeriodKind.FISCAL_YEAR
         and o.period.complete
     ]
-    if not ends:
-        return add_years(today, 1)
-    last = max(ends)
+    return first_year_end_after(max(ends), today) if ends else add_years(today, 1)
+
+
+def first_year_end_after(last: date, today: date) -> date:
+    """End of the first fiscal year after the one ending ``last`` that starts on or after ``today``."""
     for k in range(1, 200):
         if add_years(last, k - 1) + timedelta(days=1) >= today:
             return add_years(last, k)

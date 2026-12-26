@@ -143,7 +143,10 @@ def test_unknown_ticker_reaches_an_unsaved_preview_without_a_stored_position(ses
     assert report.headers["Cache-Control"] == "no-store"
     assert report.json()["notice"] == SESSION_NOTICE
     assert "session_confirmed_inputs" in SESSION_NOTICE
-    proposal = session.post(f"{ADHOC}/{session.assessment(request_id)}/scenarios", inputs).json()
+    # The base rate the pinned value was derived with: equal drivers still give equal numbers (#356).
+    output = copy.deepcopy(_DEMO_OUTPUT)
+    output["scenario_drivers"]["base"]["revenue_growth"][0] = 0.08
+    proposal = session.post(f"{ADHOC}/{session.assessment(request_id, output)}/scenarios", inputs).json()
     preview = session.post("/api/dcf/preview", {
         "session": {"facts_id": request_id, "inputs": inputs}, "draft": session.draft(proposal),
     }).json()

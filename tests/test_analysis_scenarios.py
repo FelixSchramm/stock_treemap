@@ -251,7 +251,8 @@ def hand_value(growth, margin, wacc, terminal, roic):
     """Independent derivation for the demo company (1000 m revenue, 10 m shares)."""
     previous, explicit = 1000e6, 0.0
     for year in range(1, 6):
-        revenue = previous * (1 + growth)
+        # Year 1 is FY2027: its rate spans the unreported FY2026 too.
+        revenue = previous * (1 + growth) ** (2 if year == 1 else 1)
         flow = revenue * (margin * 0.8 + 0.02 - 0.044) - 0.1 * (revenue - previous)
         explicit += flow / (1 + wacc) ** year
         previous = revenue

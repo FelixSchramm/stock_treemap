@@ -613,7 +613,7 @@ def test_demo_assessment_has_title_sources_timestamps_model_and_skill_version():
 
     assert (view["title"], view["rejected"]) == (ASSESSMENT_TITLE, None)
     assert view["meta"] == [
-        "Modell: Demo (kein Modellaufruf)", "Skill-Version: 1", "Stand der Fakten: 31.10.2026, 12:00 UTC",
+        "Modell: Demo (kein Modellaufruf)", "Skill-Version: 2", "Stand der Fakten: 31.10.2026, 12:00 UTC",
     ]
     assert [section["title"] for section in view["sections"]][:5] == [
         "Zusammenfassung", "Geschäftsmodell", "Risiken", "Plausibilität", "Ereignisse",

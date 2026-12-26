@@ -608,16 +608,16 @@ _DEMO_OUTPUT = {
     )],
     "scenario_drivers": {
         "cautious": _demo_drivers(
-            [0.06, 0.05, 0.05, 0.04, 0.04], 0.3, 0.1, 0.02, 0.12,
-            "Das Wachstum bleibt unter dem letzten Umsatzplus von 8,64 %.",
+            [0.1236, 0.05, 0.05, 0.04, 0.04], 0.3, 0.1, 0.02, 0.12,
+            "Das Jahreswachstum bleibt unter dem letzten Umsatzplus von 8,64 %.",
         ),
         "base": _demo_drivers(
-            [0.08, 0.08, 0.07, 0.06, 0.05], 0.32, 0.09, 0.025, 0.15,
-            "Das Wachstum startet nahe dem letzten Umsatzplus von 8,64 % und normalisiert sich.",
+            [0.1664, 0.08, 0.07, 0.06, 0.05], 0.32, 0.09, 0.025, 0.15,
+            "Das Jahreswachstum startet nahe dem letzten Umsatzplus von 8,64 % und normalisiert sich.",
         ),
         "optimistic": _demo_drivers(
-            [0.1, 0.1, 0.09, 0.08, 0.07], 0.34, 0.08, 0.03, 0.18,
-            "Das Wachstum liegt über dem letzten Umsatzplus von 8,64 %.",
+            [0.21, 0.1, 0.09, 0.08, 0.07], 0.34, 0.08, 0.03, 0.18,
+            "Das Jahreswachstum liegt über dem letzten Umsatzplus von 8,64 %.",
         ),
     },
 }
@@ -713,7 +713,7 @@ class DemoAdhocClient(AdhocRequestClient):
                 self._store.report(job.id, status, reason=reason, code="invalid_output")
             else:
                 self._store.finish(job.id, {
-                    "output": _DEMO_OUTPUT, "model": DEMO_MODEL, "skill_version": 1,
+                    "output": _DEMO_OUTPUT, "model": DEMO_MODEL, "skill_version": 2,
                     "as_of": facts["bundle"]["as_of"], "warnings": [],
                 })
         elif failure := DEMO_FAILURES.get(job.ticker):

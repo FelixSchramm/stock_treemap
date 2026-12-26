@@ -234,13 +234,27 @@ Sitzung gehören und noch gültig sein.
   Abschnitten und Feldern. Es fehlen der Abschnitt `dcf` (seine Werte folgen aus
   persönlichen Annahmen) und Qualitätshinweise auf manuelle Ergänzungen oder offene
   Bestätigungen. Die Antwort wird gegen genau dieses gekürzte Bündel geprüft.
-- Als Systemprompt den Text des Skills und einen festen Zusatz: keine Werkzeuge, kein Web,
-  nur URLs aus dem Bündel. Aussagen aus Modellwissen zitieren `identity.name` und sind
-  damit nicht belegt.
+- Als Systemprompt den Text des Skills, einen festen Zusatz (keine Werkzeuge, kein Web,
+  nur URLs aus dem Bündel; Aussagen aus Modellwissen zitieren `identity.name` und sind
+  damit nicht belegt) und die [Prognosejahre](#prognosejahre-356).
 - Nichts weiter. Der Prozess läuft ohne Shell und ohne Werkzeuge in einem neuen, leeren
   Ordner, der zugleich sein `HOME` ist und danach gelöscht wird. Er erbt keine
   Umgebungsvariablen, also auch keinen API-Schlüssel, und lädt weder Projektanweisungen
   noch Einstellungen oder MCP-Server.
+
+### Prognosejahre (#356)
+
+Der Zusatz nennt Bewertungsstichtag (Tag des Modelllaufs, UTC), das Basisjahr und die
+Geschäftsjahresenden der Jahre 1 bis 5 nach derselben Regel wie die
+[Umrechnung](#szenarien-aus-den-treibern-341) (`first_year_end_after`, `year_period`). Er
+sagt, dass `revenue_growth[0]` das gesamte Wachstum vom Basisjahr bis Jahr 1 ist, und nennt
+die noch nicht berichteten Jahre dazwischen. Das Basisjahr ist das neueste `revenue.FY…`
+des Bündels. Fehlt ein solcher Fakt, steht im Zusatz, dass das Geschäftsjahresende
+unbekannt ist, und er nennt kein Jahr. Hat ein Umsatzfakt kein lesbares Stichtagsdatum,
+endet der Auftrag mit `facts_invalid`, ohne Modellstart.
+
+Gerechnet wird erst beim Anzeigen, bis zu 24 Stunden später. Fällt der Beginn eines
+Geschäftsjahrs dazwischen, ist Jahr 1 dort schon das folgende Jahr.
 
 ### Ablauf und Grenzen
 
@@ -489,12 +503,15 @@ durchsucht das JSON.
 
 ## Skill
 
-`skills/stock-analysis/SKILL.md` (Englisch, Skill-Version 1) beschreibt das Bündel,
+`skills/stock-analysis/SKILL.md` (Englisch, Skill-Version 2) beschreibt das Bündel,
 das Vorgehen nach Value-Investing (Geschäftsmodell, Burggraben, Fundamentaldaten,
 Multiples, Lesen des DCF, Sicherheitsmarge), die Plausibilitätsprüfungen
 (Einmaleffekte, Quellenabweichungen, Restatements, unplausible Annahmen), die
 Websuche nach aktuellen Ereignissen mit URLs, drei Treibervorschläge und den
-Ausgabevertrag. Alle Texte der Antwort sind deutsch. Das JSON-Beispiel ist auf das
+Ausgabevertrag. Jahr 1 ist das erste Geschäftsjahr, das nicht vor dem Bewertungsstichtag
+beginnt; `revenue_growth[0]` ist das gesamte Wachstum vom letzten berichteten Geschäftsjahr
+bis Jahr 1, auch über ein noch nicht berichtetes Jahr hinweg. Alle Texte der Antwort sind
+deutsch. Das JSON-Beispiel ist auf das
 synthetische Demo-Bündel abgestimmt; ein Test liest es aus der Datei und prüft es.
 
 ## Ausgabevertrag und Prüfung
@@ -589,8 +606,9 @@ sein, in der Berichtswährung vorliegen und zum letzten Geschäftsjahr des Repor
 gehören (Stichtage höchstens 10 Tage auseinander). Ein älteres Jahr ersetzt ihn nie.
 
 Die fünf Prognosejahre beginnen wie im Szenario-Editor mit dem ersten Geschäftsjahr, das
-nicht vor t = 0 beginnt. Liegt dazwischen ein noch nicht berichtetes Jahr, erhält es kein
-eigenes Wachstum: Der Umsatz des ersten Prognosejahrs ist Basisumsatz × (1 + Wachstum 1).
+nicht vor t = 0 beginnt. Liegt dazwischen ein noch nicht berichtetes Jahr, erhält es keine
+eigene Rate: Der Umsatz des ersten Prognosejahrs ist Basisumsatz × (1 + Wachstum 1).
+`revenue_growth[0]` umfasst deshalb auch dieses Jahr; Skill und Lauf sagen das dem Modell.
 
 | Größe je Jahr t = 1 bis 5 | Rechnung |
 | --- | --- |
@@ -614,7 +632,7 @@ sperrt diesen Fall ohnehin.
 
 [`analysis_demo.py`](../src/portfolio_dashboard/analysis_demo.py) liefert mit
 `demo_analysis()` ohne Netz ein erfundenes Bündel, eine gültige Antwort und die drei
-berechneten Szenarien.
+berechneten Szenarien. Ihr erster Wachstumswert umfasst zwei Jahre (FY2026 und FY2027).
 
 ## Tests
 

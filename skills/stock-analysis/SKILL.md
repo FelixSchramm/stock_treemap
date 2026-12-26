@@ -5,7 +5,7 @@ description: Value-investing assessment of one listed company from a verified fa
 
 # Stock analysis from a fact bundle
 
-Skill version: 1. Output schema version: 1.
+Skill version: 2. Output schema version: 1.
 
 You receive a **fact bundle**: JSON that Python built from verified sources (Yahoo,
 SEC EDGAR, the app's DCF). You assess, cite and propose. You never compute new
@@ -84,11 +84,20 @@ https URL of a primary or reputable source. Link SEC filings via the matching
 ## Scenario drivers
 
 Propose one driver set each for `cautious`, `base` and `optimistic`. All rates are
-fractions (0.08 = 8 %):
+fractions (0.08 = 8 %).
+
+**Forecast years.** Year 1 is the first fiscal year that starts on or after the
+valuation date (the day of the assessment); years 2 to 5 follow it. The last
+reported fiscal year is the period of the newest `revenue.FY…` fact. The first
+value, `revenue_growth[0]`, is the **total** growth from that year to year 1, also
+if an unreported fiscal year lies between: then compound the growth of all these
+years into this one value. The other four values are yearly rates. If this prompt
+lists the forecast years, use exactly those. If the last fiscal year end is
+unknown, do not invent one.
 
 | Driver | Meaning | Allowed |
 | --- | --- | --- |
-| `revenue_growth` | five values, years 1 to 5 | each > -1 |
+| `revenue_growth` | five values, years 1 to 5; the first is the total since the last reported year | each > -1 |
 | `ebit_margin` | five values, years 1 to 5 | each -1 to 1 |
 | `tax_rate` | operating tax rate | 0 to below 1 |
 | `da_pct_revenue` | D&A in % of revenue | >= 0 |
@@ -187,7 +196,7 @@ Example (built for the app's synthetic demo bundle; its numbers are invented):
   ],
   "scenario_drivers": {
     "cautious": {
-      "revenue_growth": [0.06, 0.05, 0.05, 0.04, 0.04],
+      "revenue_growth": [0.1236, 0.05, 0.05, 0.04, 0.04],
       "ebit_margin": [0.30, 0.30, 0.30, 0.30, 0.30],
       "tax_rate": 0.20,
       "da_pct_revenue": 0.04,
@@ -198,13 +207,13 @@ Example (built for the app's synthetic demo bundle; its numbers are invented):
       "sustainable_roic": 0.12,
       "investment_phase_reason": null,
       "rationale": {
-        "text": "Wachstum unter dem letzten Umsatzplus von 8,64 %, von 6 % auf 4 % sinkend; WACC 10 %.",
+        "text": "Jahreswachstum unter dem letzten Umsatzplus von 8,64 %: 12,36 % im ersten Wert über zwei Geschäftsjahre, dann von 5 % auf 4 % sinkend; WACC 10 %.",
         "fact_ids": ["revenue.growth.FY2026"],
         "urls": []
       }
     },
     "base": {
-      "revenue_growth": [0.08, 0.08, 0.07, 0.06, 0.05],
+      "revenue_growth": [0.1664, 0.08, 0.07, 0.06, 0.05],
       "ebit_margin": [0.32, 0.32, 0.32, 0.32, 0.32],
       "tax_rate": 0.20,
       "da_pct_revenue": 0.04,
@@ -215,13 +224,13 @@ Example (built for the app's synthetic demo bundle; its numbers are invented):
       "sustainable_roic": 0.15,
       "investment_phase_reason": null,
       "rationale": {
-        "text": "Wachstum nahe dem letzten Umsatzplus von 8,64 %, danach Normalisierung auf 5 %; bei 9 % Rendite preist der Markt 5,15 % Wachstum ein.",
+        "text": "Jahreswachstum nahe dem letzten Umsatzplus von 8,64 % (erster Wert 16,64 % über zwei Geschäftsjahre), danach Normalisierung auf 5 %; bei 9 % Rendite preist der Markt 5,15 % Wachstum ein.",
         "fact_ids": ["revenue.growth.FY2026", "rdcf.discount_rate.r09", "rdcf.implied_growth.r09"],
         "urls": []
       }
     },
     "optimistic": {
-      "revenue_growth": [0.10, 0.10, 0.09, 0.08, 0.07],
+      "revenue_growth": [0.21, 0.10, 0.09, 0.08, 0.07],
       "ebit_margin": [0.34, 0.34, 0.34, 0.34, 0.34],
       "tax_rate": 0.20,
       "da_pct_revenue": 0.04,
@@ -232,7 +241,7 @@ Example (built for the app's synthetic demo bundle; its numbers are invented):
       "sustainable_roic": 0.18,
       "investment_phase_reason": null,
       "rationale": {
-        "text": "Wachstum über dem letzten Umsatzplus von 8,64 % mit bis zu 10 %; Analysten erwarten für das laufende Jahr im Mittel 12 USD Gewinn je Aktie.",
+        "text": "Jahreswachstum über dem letzten Umsatzplus von 8,64 % (erster Wert 21 % über zwei Geschäftsjahre), dann bis zu 10 %; Analysten erwarten für das laufende Jahr im Mittel 12 USD Gewinn je Aktie.",
         "fact_ids": ["revenue.growth.FY2026", "estimate.eps.current_year.avg"],
         "urls": []
       }
