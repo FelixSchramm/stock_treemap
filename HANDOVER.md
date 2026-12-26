@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 167
-current_pr: null
+current_pr: 413
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -23,16 +23,17 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing open.
+- **#167**: PR #413 (`issue-167-history-timezone`, `4a9efea`) is open. 4604 passed, 1 skipped, ruff clean.
 
 ## Next step
 
-- Implement #167 (reject a price history from the wrong exchange time zone) as `WORKER`.
+- Review PR #413 for #167 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
 - #123: the new `spreadsheets.get` request is checked only against the public API schema, not against the live API; the owner should check one live Watchlist read after deployment (it fails as "n. v.", not with wrong values).
 - Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap) and #409 (the web label does not say that the first growth value is a total).
+- #167, outside its scope and checked by code reading only: the live run (`backend/live.py`) may still compute "Heute" from stored analysis prices for a listing with a mismatched history, and the Technik signal card still shows trend, support and RSI.
 
 ## Known pitfalls
 
