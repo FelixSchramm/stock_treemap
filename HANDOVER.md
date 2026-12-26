@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 315
-current_pr: 417
+next_role: WORKER
+current_issue: 290
+current_pr: null
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -22,14 +22,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#166**: PR #411 merged as `5cbdb9d`, no review fixes. Shortened trading days use their real closing time (`SessionCalendar.close_on`); for `7c6dedd`: 4602 passed, 1 skipped, ruff clean.
 - **#167**: PR #413 merged as `5b9eb8b`, no review fixes. The Depot marks periods and technical signals as "n. v." when the history has the wrong exchange time zone; for `4a9efea`: 4604 passed, 1 skipped, ruff clean.
 - **#312**: PR #415 merged as `b388271`, no review fixes. The nightly run stores the releases the views filter (7 days back, 28 ahead, next Fed and ECB decision); for `5496790`: 4605 passed, 1 skipped, ruff clean.
+- **#315**: PR #417 merged as `7530d91`, review fix in `e73bec2` (after a daily run without a price, the reason beside a live price names the missing start close). With a live price, week, month and year of a market quote and their breadth compare it with the stored period start close; for `e73bec2`: 4610 passed, 1 skipped, ruff clean.
 
 ## In progress
 
-- **#315**: PR #417 open at `806224e`. With a live price, week, month and year of a market quote and their breadth compare it with the stored period start close; 4609 passed, 1 skipped, ruff clean.
+- Nothing.
 
 ## Next step
 
-- Review PR #417 for #315 as `REVIEWER`.
+- Implement #290 (live quotes: carry the reference date of the change of the day) as `WORKER`.
 
 ## Open questions / decisions taken
 
