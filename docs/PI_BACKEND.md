@@ -273,8 +273,9 @@ deshalb in `core_sha256` die Kerndatei, zu der diese Zeilen gehören; die Apps
 ignorieren einen Live-Stand zu einer anderen Kerndatei. Vor dem Kursabruf vergleicht
 der Lauf die gespeicherten Ergebnisse für Depot, Watchlist und Märkte mit der zuletzt
 bestätigt veröffentlichten Kerndatei in `<Datenbankdatei>.snapshot`. Weichen sie ab
-(etwa nach einem abgebrochenen Tageslauf) oder fehlt diese Datei, ruft er keine Kurse
-ab, lässt die veröffentlichten Live-Dateien unverändert und endet mit `failed` und
+(etwa nach einem abgebrochenen Tageslauf oder einem einzeln gestarteten Schritt wie
+`daily markets`) oder fehlt diese Datei, ruft er keine Kurse ab, lässt die
+veröffentlichten Live-Dateien unverändert und endet mit `failed` und
 „Keine Live-Kurse: Die gespeicherten Tagesdaten sind noch nicht veröffentlicht.“
 Nach der nächsten erfolgreichen Veröffentlichung (`daily`, `publish` oder ein Auftrag)
 erscheinen Live-Kurse von selbst wieder.

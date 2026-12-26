@@ -674,6 +674,24 @@ def test_live_run_needs_a_verifiable_published_core(backend, cause):
     assert not client.operations
 
 
+def test_write_during_the_quote_request_does_not_fail_the_live_run(backend):
+    """#291: the check of the published core must not hold a read transaction; ``alert`` writes without the lock."""
+    path, *_ = backend
+    alert = store.Alert("synthetic", MORNING.date())
+
+    def fetch(_symbols):
+        """Let another process record an alert while the quotes are requested."""
+        with closing(store.open_store(path)) as other, other:
+            store.upsert_alert(other, alert)
+        return {}
+
+    publish = Mock()
+    assert live.run_live(path, clock=lambda: MORNING, fetch=fetch, publish=publish).status == "partial"
+    publish.assert_called_once()
+    with closing(store.open_store(path)) as db:
+        assert store.get_alert(db, alert.kind, alert.day) == alert
+
+
 def test_yahoo_batches_are_bounded_and_continue_after_bad_response(monkeypatch):
     """An invalid batch cannot starve the following symbols."""
     symbols = tuple(f"SYN{i}" for i in range(51))

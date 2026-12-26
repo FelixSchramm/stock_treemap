@@ -375,7 +375,8 @@ def _run(
         )
 
     try:
-        core = published_core(db, db_path)
+        with db:  # End the read transaction: a write by another process must not fail this run.
+            core = published_core(db, db_path)
         if core is None:
             raise _UnpublishedDaily
         try:
