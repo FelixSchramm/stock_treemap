@@ -46,3 +46,6 @@ the test suite cheaper first, because every later issue runs it several times.
 - `~/.config/depot-backend.env` is read by systemd and by bash `source`: values with spaces need double quotes. Every active line of the dotenv template in `docs/PI_BACKEND.md` must be a `<...>` placeholder (`tests/test_backend_ops.py`), so examples are comment lines.
 - `_tokens` in `analysis_output.py` reads only 8 characters before and 16 after a number. A longer prefix rule or scale word needs a wider slice.
 - `validate_output` reports malformed values as findings and should not raise; the 64 KiB cap and the exception guard in `backend/adhoc_llm.py` stay as a second line of defence.
+- `first_year_end_after` in `valuation_detail.py` is the one rule for forecast year 1; the scenario editor, `analysis_scenarios` and the prompt note in `backend/adhoc_llm.py` all use it, with the UTC day as valuation date.
+- A number in a driver rationale must be a driver value of the same scenario or a cited fact, otherwise the whole answer is rejected. A skill change that makes the model derive further numbers must tell it not to write them.
+- A new skill version also changes `skill_version` of the demo in `web/views/adhoc.py`, `docs/ADHOC_ANALYSIS.md` and the version checks in `test_backend_adhoc_llm.py`, `test_web_analysis.py` and `test_web_js.py`.

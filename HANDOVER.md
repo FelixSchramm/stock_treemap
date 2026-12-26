@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 356
-current_pr: 408
+next_role: WORKER
+current_issue: 123
+current_pr: null
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -17,18 +17,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#384**: PR #404 merged as `6a49384`. Faster Node, ad-hoc and theme tests.
 - **#390**: PR #405 merged as `7c76d23`, no review fixes. Documentation only; for `193ced1`: 4542 passed, 1 skipped, ruff clean.
 - **#350**: PR #406 merged as `0159672`, review fix in `5e1076e` (two outdated comments). `validate_output` takes linear time in the text length and reports malformed values as findings; for `5e1076e`: 4547 passed, 1 skipped, ruff clean.
+- **#356**: PR #408 merged as `bab55ab`, review fixes in `b355f18` (skill: no compounded yearly rates in the rationale) and `588b5bd` (tests). The model is told the base year and forecast years 1 to 5; for `588b5bd`: 4555 passed, 1 skipped, ruff clean.
 
 ## In progress
 
-- **#356**: PR #408 open against `agents/cleanup` (branch `issue-356-forecast-years`). Full suite 4555 passed, 1 skipped, ruff clean.
+- Nothing. #123 has not been started.
 
 ## Next step
 
-- Review PR #408 as `REVIEWER`; the reviewer brief in its body names the open doubts.
+- Start #123 (Watchlist: read real percent cells from the Sheet correctly) as `WORKER` on a new branch from `agents/cleanup`.
 
 ## Open questions / decisions taken
 
-- None. Follow-up outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap).
+- None. Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap) and #409 (the web label does not say that the first growth value is a total).
 
 ## Known pitfalls
 
