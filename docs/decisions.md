@@ -254,3 +254,4 @@
 - #291 – Als veröffentlicht gilt nur eine bestätigte Kerndatei. Ging nur die Bestätigung von R2 verloren, pausieren die Live-Kurse bis zur nächsten Veröffentlichung, weil der Spiegel dann noch den vorherigen Stand hat (PR #419).
 - #291 – Live-Dateien ohne `core_sha256` (Schema 3) werden ignoriert; das ersetzt die Vorgabe der Epic-Spezifikation, dass sie weiter laden (PR #419).
 - #291 – Ein wegen unveröffentlichter Tagesdaten pausierter Live-Lauf endet mit `failed` statt `partial`, damit die Pause auffällt; er nutzt die eine `run_failed`-Warnung des Tages (PR #419).
+- #289 – Der Laufstatus liegt je Laufart in einer eigenen Datei, damit ein erfolgreicher Live-Lauf einen fehlgeschlagenen Tageslauf nicht verdeckt. Ein erfolgreicher Teillauf (`daily <Schritt>`) schreibt keinen Status, weil er nichts veröffentlicht; der Hinweis auf einen Fehlschlag bleibt bis zum nächsten erfolgreichen Tageslauf (PR #420).

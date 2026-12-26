@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 289
-current_pr: 420
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -25,18 +25,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#315**: PR #417 merged as `7530d91`, review fix in `e73bec2` (after a daily run without a price, the reason beside a live price names the missing start close). With a live price, week, month and year of a market quote and their breadth compare it with the stored period start close; for `e73bec2`: 4610 passed, 1 skipped, ruff clean.
 - **#290**: PR #418 merged as `362df5e`, review fix in `12d02d2` (docs and test docstrings still named snapshot schema 2 as readable). The live files store `reference_date` with each Depot and Watchlist value; `SNAPSHOT_SCHEMA` is 4. For `12d02d2`: 4613 passed, 1 skipped, ruff clean.
 - **#291**: PR #419 merged as `1c82f9a`, review fix in `1f59fc7` (the check of the published core held a read transaction during the quote request, so a write by `alert` made the live run fail). The live run publishes only when the stored daily results are those of the last confirmed core, and names that core in `core_sha256`; the reader ignores a live state for any other core. For `1f59fc7`: 4631 passed, 1 skipped, ruff clean.
+- **#289**: PR #420 merged as `93ae787`, review fix in `9b44211` (a status file with a timestamp outside the UTC range made every page answer 500). The backend writes `run-<kind>.json` into the mirror and the web status line names a newer failed run; for `9b44211`: 4656 passed, 1 skipped, ruff clean.
 
 ## In progress
 
-- **#289**: PR #420 open (branch `issue-289-run-status`). The backend writes `run-<kind>.json` into the mirror and the web status line shows a newer failed run; full suite 4654 passed, 1 skipped, ruff clean.
+- Nothing. All issues of the epic #392 are merged into `agents/cleanup`.
 
 ## Next step
 
-- Review PR #420 for #289 as `REVIEWER` (last issue of the epic).
+- Owner: review `agents/cleanup`, merge it into `main` and deploy it. Snapshot schema 4 is not deployed yet.
 
 ## Open questions / decisions taken
 
-- #289, assumptions to check in PR #420: one status file per run kind, so a failed daily run stays until a daily run succeeds (AC2 read that way); a successful `daily <step>` writes no status because it publishes nothing.
+- #289: checked only with a fake R2 and the status line code in Node, not with real R2 or a real browser.
 - #123: the new `spreadsheets.get` request is checked only against the public API schema, not against the live API; the owner should check one live Watchlist read after deployment (it fails as "n. v.", not with wrong values).
 - Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap), #409 (the web label does not say that the first growth value is a total), #416 (after a rate decision passes, the following one can be missing until the next run) and #414 (live run and Technik signal card do not follow the time zone rule of #167; the card part needs an owner decision).
 
