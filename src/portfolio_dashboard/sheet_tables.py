@@ -1,4 +1,5 @@
-"""Pure parsing of the ADR-0012 tables Instrumente, Transaktionen and Kurse_manuell.
+"""Pure parsing of the ADR-0012 tables Instrumente, Transaktionen and Kurse_manuell
+and of the optional table Derivate (ADR 0017).
 
 The ISIN is the instrument ID. A Yahoo listing becomes a verified listing only
 when the owner set ``geprueft``; names, tickers and rows never establish
@@ -36,12 +37,14 @@ from portfolio_dashboard.models import (
     ValuationSource,
     ValueStatus,
 )
+from portfolio_dashboard.portfolio_risk import Leverage
 from portfolio_dashboard.sheet_parser import NumberLocale, _missing, _number, _text
 
 INSTRUMENTS_RANGE = "'Instrumente'!A1:L2000"
 TRANSACTIONS_RANGE = "'Transaktionen'!A1:L10000"
 PRICES_RANGE = "'Kurse_manuell'!A1:C2000"
 TABLE_RANGES = (INSTRUMENTS_RANGE, TRANSACTIONS_RANGE, PRICES_RANGE)
+LEVERAGE_RANGE = "'Derivate'!A1:H2000"
 
 INSTRUMENT_COLUMNS = (
     "isin", "name", "typ", "aktienform", "anteilsklasse", "basiswert_isin",
@@ -53,6 +56,10 @@ TRANSACTION_COLUMNS = (
     "steuern_eur", "betrag_eur", "bezug_txn_id", "broker_ref", "notiz",
 )
 PRICE_COLUMNS = ("isin", "datum", "kurs_eur")
+LEVERAGE_COLUMNS = (
+    "isin", "richtung", "hebel_kauf", "basiswert_kauf", "fx_kauf", "kurs_kauf_eur",
+    "basiswert_jetzt", "fx_jetzt",
+)
 
 _ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 _TYPES = {
@@ -241,11 +248,26 @@ def parse_tables(
                 "Transaktion unvollständig oder ungültig; Bestand dieser ISIN nicht verfügbar.",
                 "transaktionen", row))
             continue
+        # Tax changes no holding, so a bad cell must not reject the row.
+        tax, tax_status = _number(cells["steuern_eur"], _LOCALE, euro=True)
+        if tax_status is ValueStatus.INVALID:
+            warnings.append(_warning(
+                "invalid_tax", "steuern_eur ist keine Zahl; Steuer gilt als nicht erfasst.",
+                "transaktionen", row))
+        price, price_status = _number(cells["kurs_eur"], _LOCALE, euro=True)
+        if price_status is ValueStatus.INVALID or (price is not None and price < 0):
+            price = None
+            warnings.append(_warning(
+                "invalid_trade_price",
+                "kurs_eur ist kein gültiger Kurs; Handelskurs aus betrag_eur und stueck.",
+                "transaktionen", row))
         journal.append(Transaction(
             txn_id, day, isin, kind, quantity, row,
             amount_eur=amount,
             reference=_text(cells["bezug_txn_id"]),
             broker_ref=_text(cells["broker_ref"]),
+            tax_eur=tax,
+            price_eur=price,
         ))
 
     manual: list[ManualPrice] = []
@@ -265,6 +287,43 @@ def parse_tables(
 
     return Tables(tuple(records), tuple(journal), tuple(manual), tuple(warnings),
                   frozenset(incomplete), rejected)
+
+
+def parse_leverage(
+    rows: Sequence[Sequence[object]],
+) -> tuple[dict[str, Leverage], tuple[DataWarning, ...]]:
+    """Parse the optional table Derivate; schema errors raise ``TableSchemaError``.
+
+    ``fx_kauf`` and ``fx_jetzt`` are units of the underlying's currency per EUR
+    (1 for EUR), as EUR/USD is quoted.
+
+    :return: leverage data per product ISIN and one warning per unusable row.
+    """
+    leverage: dict[str, Leverage] = {}
+    warnings: list[DataWarning] = []
+    for row, cells in _rows(rows, LEVERAGE_COLUMNS, "derivate", 1):
+        isin = _isin(cells["isin"])
+        direction = (_text(cells["richtung"]) or "").casefold()
+        numbers = [
+            _number(cells[name], _LOCALE, euro=name == "kurs_kauf_eur")[0]
+            for name in LEVERAGE_COLUMNS[2:]
+        ]
+        if isin is None or direction not in ("long", "short") or any(
+            number is None or number <= 0 for number in numbers
+        ):
+            warnings.append(_warning(
+                "invalid_leverage",
+                "Hebeldaten unvollständig oder ungültig; Zeile ignoriert.", "derivate", row))
+            continue
+        if isin in leverage:
+            warnings.append(_warning(
+                "duplicate_isin", "ISIN mehrfach vorhanden; spätere Zeile ignoriert.",
+                "derivate", row))
+            continue
+        factor, bought, fx_bought, price, now, fx_now = numbers
+        leverage[isin] = Leverage(
+            direction == "short", factor, price, bought / fx_bought, now / fx_now)
+    return leverage, tuple(warnings)
 
 
 def verified_listings(

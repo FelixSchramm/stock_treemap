@@ -10,6 +10,12 @@ werden als `UNFORMATTED_VALUE` abgerufen, Daten als Seriennummer; Formeln liefer
 ihre berechneten Werte. JSON-Dezimalzahlen gehen als `Decimal` an die
 [Tabellen-Parser](SHEET_PARSER.md).
 
+`read_leverage` liest das optionale Blatt
+[`Derivate`](DATA_SOURCE.md#optionales-blatt-derivate) nach demselben Vertrag, aber
+mit einem eigenen GET: Ein unbekanntes Blatt lässt den ganzen `batchGet` mit
+HTTP 400 scheitern. Jeder Fehler wird zu einer Warnung ohne Zeilennummer;
+`complete` ist nur bei einem fehlenden Blatt trotzdem wahr.
+
 ## Expliziter Aufrufvertrag
 
 Der Host übergibt `SourceConfig` mit `kind=SourceKind.GOOGLE_SHEETS` und privater
@@ -21,7 +27,9 @@ mehr Zeilen oder Spalten als angefordert gelten als ungültige Antwort.
 `read(attempted_at=...)` benötigt einen expliziten Zeitzonen-Zeitstempel für den
 Abruf/Import. Er ersetzt niemals den tatsächlichen Kurszeitpunkt. Das Ergebnis
 `JournalReadResult` enthält den Snapshot und die im selben Abruf gelesenen
-geprüften Listings; ein Fehler liefert einen `FAILED`-Snapshot ohne Listings.
+geprüften Listings, Tabellen (`tables`) und das Journal (`ledger`); ein Fehler
+liefert einen `FAILED`-Snapshot ohne diese Angaben. Der Koordinator bietet das
+Ergebnis zum aktuellen Bestand als `journal` an, ohne zweiten Abruf.
 
 Die injizierte Session stellt für den Adapter ausschließlich `get` bereit und
 folgt dem Vertrag einer `requests.Session`. Der **autorisierte Host** muss sie

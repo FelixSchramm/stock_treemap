@@ -24,7 +24,7 @@ const PRICE_SHARE = 0.62; // width of the price series beside a volume profile, 
 const PANE_HEIGHTS = [0.75, 0.25];
 const DAY = 86400000;
 const MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
-const DASHES = { solid: null, dot: "2 4", dash: "6 4", dashdot: "6 4 2 4" };
+export const DASHES = { solid: null, dot: "2 4", dash: "6 4", dashdot: "6 4 2 4" };
 const TOKENS = {
   up: "--finance-up",
   down: "--finance-down",

@@ -1,5 +1,6 @@
 /**
  * Watchlist view `#/watchlist`: Zeitraum, KPIs, filters, heatmap treemap and list of `GET /api/watchlist`.
+ * The server marks the rows of the candidate filter; the view only filters.
  */
 import { el } from "./dom.js";
 import { handbookLinks, lines, positionTable, searchPositions, sortPositions } from "./positions.js";
@@ -7,7 +8,9 @@ import { openSheet } from "./sheet.js";
 import { dataStatus, filterSelect, kpiTile, note, ORDERS, periodView, searchField, treemapArea } from "./view.js";
 
 // Lives as long as the page, so changing tabs keeps the choices; a new start begins with "Heute".
-const choice = { period: "heute", instrument_type: null, category: null, search: "", sort: null, order: null };
+const choice = {
+  period: "heute", instrument_type: null, category: null, candidates: false, search: "", sort: null, order: null,
+};
 
 /**
  * Build the view and load its data.
@@ -58,7 +61,8 @@ function watchlistContent(data) {
     const selected = data.rows.filter(
       (row) =>
         (choice.instrument_type === allTypes || row.kind === choice.instrument_type) &&
-        (choice.category === allCategories || row.category === choice.category),
+        (choice.category === allCategories || row.category === choice.category) &&
+        (!choice.candidates || row.candidate),
     );
     const shown = sortPositions(
       searchPositions(selected, choice.search), choice.sort, choice.order === ORDERS[1],
@@ -78,7 +82,7 @@ function watchlistContent(data) {
     map.draw();
 
     const filtered = choice.search.trim() || choice.instrument_type !== allTypes ||
-      choice.category !== allCategories;
+      choice.category !== allCategories || choice.candidates;
     const count = filtered
       ? `${shown.length} von ${data.rows.length} Einträgen sichtbar`
       : `Alle ${data.rows.length} Einträge`;
@@ -89,6 +93,17 @@ function watchlistContent(data) {
         : note("Keine Watchlist-Einträge für die aktuelle Filterauswahl."),
     );
   }
+
+  const onchange = (event) => {
+    choice.candidates = event.target.checked;
+    update();
+  };
+  const candidates = el(
+    "label",
+    { class: "switch" },
+    el("input", { type: "checkbox", checked: choice.candidates, onchange }),
+    data.candidate_filter.label,
+  );
 
   const nodes = [
     ...head,
@@ -102,12 +117,15 @@ function watchlistContent(data) {
       filterSelect(category, choice, "category", update),
       filterSelect(sort, choice, "sort", update),
       filterSelect({ label: "Reihenfolge", options: ORDERS }, choice, "order", update),
+      candidates,
     ),
     el("h2", null, data.heatmap_title),
     mapArea,
     el("h2", null, "Watchlist-Übersicht"),
+    note(data.candidate_filter.note),
     list,
     ...data.table_notes.map(note),
+    note(data.correlation_note),
     dataStatus(data.data_status),
   ];
   update();

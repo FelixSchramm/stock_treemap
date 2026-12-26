@@ -1,4 +1,5 @@
-"""Refresh and persist the daily Depot, Watchlist, valuation, analysis and market state."""
+"""Refresh and persist the daily Depot, performance, risk, Watchlist, valuation,
+analysis and market state."""
 
 import sqlite3
 from collections.abc import Callable
@@ -23,6 +24,11 @@ from portfolio_dashboard.models import (
     SnapshotStatus,
 )
 from portfolio_dashboard.refresh import DashboardBundle
+from portfolio_dashboard.sheets_adapter import (
+    JournalReadResult,
+    LeverageReadResult,
+    read_leverage,
+)
 from portfolio_dashboard.sheets_session import (
     SheetsCredentialError,
     build_readonly_session,
@@ -34,12 +40,18 @@ from . import alerts, store
 from .analysis_data import refresh_analysis_data
 from .analysis_results import refresh_analysis_results
 from .analysis_store import company_key
+from .depot_performance import PARTIAL_MESSAGE as PERFORMANCE_PARTIAL_MESSAGE
+from .depot_performance import refresh_depot_performance
+from .depot_risk import PARTIAL_MESSAGE as RISK_PARTIAL_MESSAGE
+from .depot_risk import refresh_depot_risk
 from .live_data import save_daily_closes
 from .lock import backend_lock
 from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
 from .markets import refresh_markets
 from .settings import BackendSettings
 from .valuation import PARTIAL_MESSAGE, refresh_valuation
+from .watchlist_risk import PARTIAL_MESSAGE as CORRELATION_PARTIAL_MESSAGE
+from .watchlist_risk import held_symbols, refresh_watchlist_correlations
 
 _BERLIN = ZoneInfo("Europe/Berlin")
 _WAIT_SECONDS = 600
@@ -52,7 +64,10 @@ class _DailyError(RuntimeError):
 
 def _load_bundles(
     config: AppConfig,
-) -> tuple[DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...], dict[Instrument, PriceHistory]]:
+) -> tuple[
+    DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...],
+    dict[Instrument, PriceHistory], JournalReadResult | None,
+]:
     """Refresh both configured sources using one authenticated read-only session."""
     with closing(build_readonly_session(config.source.credentials_file)) as session:
         coordinator = build_local_coordinator(config, session=session)
@@ -66,7 +81,13 @@ def _load_bundles(
     histories = coordinator.price_histories()
     if watchlist_coordinator is not None:
         histories.update(watchlist_coordinator.price_histories())
-    return depot, watchlist, coordinator.listings, histories
+    return depot, watchlist, coordinator.listings, histories, coordinator.journal
+
+
+def _load_leverage(config: AppConfig, now: datetime) -> LeverageReadResult:
+    """Read the optional tab Derivate with a session of its own."""
+    with closing(build_readonly_session(config.source.credentials_file)) as session:
+        return read_leverage(config.source, session, attempted_at=now)
 
 
 def _partial(depot: DashboardBundle, watchlist: WatchlistBundle | None) -> bool:
@@ -179,9 +200,16 @@ def run_daily(
         run = new_run("daily", clock())
         with db:
             store.upsert_run(db, run)
-        steps = (step,) if step is not None else (
-            "depot-watchlist", "valuation", "analysis-data", "analysis-results", "markets",
-        )
+        if step is None:
+            steps = (
+                "depot-watchlist", "depot-performance", "depot-risk", "valuation",
+                "analysis-data", "analysis-results", "markets",
+            )
+        elif step in ("depot-performance", "depot-risk"):
+            # The journal is not stored, so the step needs the Sheet read of its own run.
+            steps = ("depot-watchlist", step)
+        else:
+            steps = (step,)
         return run_steps(
             db, settings.db_path, run, steps, settings_loader=lambda: settings, clock=clock,
             only=only, limit=limit, publish=publish if step is None else None,
@@ -208,11 +236,14 @@ def run_steps(
     try:
         settings = settings_loader()
         reasons = []
+        depot = journal = watchlist = None
+        histories = {}
         for step in steps:
             match step:
                 case "depot-watchlist":
                     failure = "Depot und Watchlist konnten nicht geladen werden."
-                    depot, watchlist, listings, histories = _load_bundles(settings.app_config)
+                    depot, watchlist, listings, histories, journal = _load_bundles(
+                        settings.app_config)
                     if _partial(depot, watchlist):
                         reasons.append("Sheet- oder Kursdaten sind unvollständig.")
                     failure = "Der Tagesstand konnte nicht gespeichert werden."
@@ -220,14 +251,36 @@ def run_steps(
                     with db:
                         for scope, bundle in (("depot", depot), ("watchlist", watchlist)):
                             if bundle is None:
-                                db.execute("DELETE FROM results WHERE scope = ? AND key = '' AND name = 'bundle'", (scope,))
+                                # Only the Watchlist can be absent; its optional rows go too.
+                                db.execute("DELETE FROM results WHERE scope = 'watchlist'")
                             else:
                                 store.upsert_result(db, store.Result(scope, "", "bundle", day, bundle))
                                 store.upsert_snapshot(db, store.Snapshot(day, scope, bundle, written_at))
+                        # Also in a request run, so a new purchase leaves the Watchlist filter.
+                        if watchlist is not None and journal is not None:
+                            store.upsert_result(db, store.Result(
+                                "watchlist", "", "held", day, held_symbols(journal)))
                         _register_companies(db, depot, watchlist, listings)
                         store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
                         save_daily_closes(db, day, histories)
                         store.prune_live_quotes(db, started)
+                case "depot-performance":
+                    options = {"ticker_factory": ticker_factory, "sleep": sleep}
+                    # A request run only renews the last point from the stored series.
+                    if not refresh_depot_performance(
+                        db, journal, depot, started, day, request_prices=run.kind == "daily",
+                        clock=clock, pause=settings.fetch_pause,
+                        **{name: value for name, value in options.items() if value is not None},
+                    ):
+                        reasons.append(PERFORMANCE_PARTIAL_MESSAGE)
+                case "depot-risk":
+                    if not refresh_depot_risk(
+                        db, journal, depot, day,
+                        load_leverage=lambda: _load_leverage(settings.app_config, clock()),
+                    ):
+                        reasons.append(RISK_PARTIAL_MESSAGE)
+                    if not refresh_watchlist_correlations(db, watchlist, histories, day):
+                        reasons.append(CORRELATION_PARTIAL_MESSAGE)
                 case "valuation":
                     failure = "Innerer Wert konnte nicht vorbereitet werden. Depot- und Bewertungsdaten prüfen."
                     if not refresh_valuation(db, settings, day, clock):

@@ -2,13 +2,17 @@
 
 Betriebshandbuch zum [Depot-Dashboard](../README.md). Der Besitzer führt den Tageslauf mit dem leseberechtigten Google-Servicekonto aus.
 Der Prozess liest das Depot-Journal und bei eingerichtetem Bereich die Watchlist.
-Danach aktualisiert er die Analysedaten der registrierten Unternehmen, bereitet
+Danach berechnet er die [Rendite](#rendite-im-tageslauf), das
+[Risiko](#risiko-im-tageslauf) und die Bewertung,
+aktualisiert die Analysedaten der registrierten Unternehmen, bereitet
 die Marktübersicht vor, veröffentlicht den Snapshot und sichert die Hauptdatenbank.
 Für die Kursabrufe gelten dieselben Zuordnungen und Qualitätsregeln wie im Dashboard.
 
 ```sh
 uv run --locked python -m portfolio_dashboard.backend daily
 uv run --locked python -m portfolio_dashboard.backend daily depot-watchlist
+uv run --locked python -m portfolio_dashboard.backend daily depot-performance
+uv run --locked python -m portfolio_dashboard.backend daily depot-risk
 uv run --locked python -m portfolio_dashboard.backend daily analysis-data
 uv run --locked python -m portfolio_dashboard.backend daily analysis-results
 uv run --locked python -m portfolio_dashboard.backend daily markets
@@ -16,7 +20,9 @@ uv run --locked python -m portfolio_dashboard.backend daily markets
 
 `--only <Unternehmensschlüssel>` und `--limit N` mit positivem `N` begrenzen
 den Analyseabruf und die Ergebnisberechnung. Der Schritt `depot-watchlist`
-verarbeitet den gesamten Depot- und Watchlist-Stand. `analysis-data` und
+verarbeitet den gesamten Depot- und Watchlist-Stand. `depot-performance` und
+`depot-risk` führen vorher `depot-watchlist` aus, weil das Journal nicht gespeichert
+wird und ihr Depotwert zum gespeicherten Depot passen muss. `analysis-data` und
 `analysis-results` können mit der vorhandenen Firmenliste einzeln laufen.
 Bei einer Datenbank aus Version 1 liefert `depot-watchlist` die für den
 Analyseabruf erforderlichen geprüften Kursmetadaten nach.
@@ -87,6 +93,86 @@ Fassung samt Abrufzeitpunkt erhalten. `bundle_from_store` liest diesen
 Stand aus SQLite für nachfolgende Berechnungen. Der Analyselauf entfernt
 Abrufversuche, die bei Laufbeginn älter als 90 Tage sind, direkt nach dem
 Analyseabruf.
+
+## Kursreihen für die Rendite
+
+`backend/performance_prices.py` liefert dem Rechenkern `performance.py` tägliche
+EUR-Schlusskurse und Bruttodividenden aller je gehandelten Wertpapiere und der
+fünf Vergleichs-ETFs ([ADR 0017](adr/0017-rendite-und-risiko.md)).
+
+- `refresh_performance_prices` ruft ab und speichert je ISIN oder ETF-Symbol unter
+  `name="performance_prices"` in `datasets`. Offene Positionen und ETFs werden in
+  jedem Lauf vollständig geladen, für die Schwankung im [Risiko](#risiko-im-tageslauf)
+  mindestens über das letzte Jahr, verkaufte Werte einmal für ihre Haltedauer und
+  erneut nur, wenn sich der Zeitraum im Journal oder das Listing ändert. Es gelten
+  Pause, Wiederholung und Abbruch des Analyseabrufs, aber höchstens eine Stunde.
+  Ein Fehler oder eine zu früh endende Reihe behält die gespeicherte Reihe und
+  ergibt `False` (Teilergebnis).
+- `load_performance_prices` liest die Reihen ohne Abruf, schätzt Werte ohne
+  Listing und nennt für jede fehlende Reihe einen Grund. Endet eine Reihe mehr als
+  sieben Tage vor dem Stichtag oder dem Verkauf, fehlt sie ebenfalls.
+- US-Listings gelten nur hier; das Depot nimmt weiter nur EUR-Listings an.
+- Das Protokoll nennt nur Anzahlen.
+
+Liefert der Anbieter für ein geprüftes Listing dauerhaft nichts, etwa nach einem
+Delisting, bleibt der Lauf ein Teilergebnis. Ohne Datum in `geprueft` wird der Wert
+stattdessen geschätzt.
+
+## Rendite im Tageslauf
+
+Die Web-App zeigt das Ergebnis unter `#/depot/rendite`, das [Risiko](#risiko-im-tageslauf) unter
+`#/depot/risiko`; ohne gespeicherte Zeile steht dort „noch nicht berechnet, nächster Tageslauf“.
+Rechenregeln und Beispiele: [Rendite und Risiko](DEPOT_PERFORMANCE.md).
+
+`depot-performance` folgt auf `depot-watchlist` (`backend/depot_performance.py`).
+Der Schritt rechnet aus dem Journal desselben Sheet-Abrufs, den Werten des eben
+gespeicherten Depot-Bundles und den Kursreihen das Ergebnis und speichert es als
+`Result("depot", "", "performance")` in der Kerndatei. Der Wert des Stichtags ist
+damit der Depotwert. Neben den Kennzahlen stehen darin die Namen aller gehandelten
+Werte, die geschätzten Werte mit ihrem höchsten Depotanteil und der Grund je
+fehlender Kursreihe. Ein Split während der Haltedauer macht alle Zahlen „n. v.“.
+
+- Der Tageslauf ruft die Kursreihen ab. Ein `full`-Auftrag nutzt nur die
+  gespeicherten Reihen und erneuert den letzten Punkt, damit Bestand und Rendite
+  nach „Aktualisieren“ denselben Wert zeigen.
+- Scheitert ein Kursabruf oder der Schritt selbst, ist der Lauf ein Teilergebnis.
+  Depot, weitere Schritte und Veröffentlichung laufen weiter. Kann der Schritt
+  nichts speichern, bleibt das vorherige Ergebnis mit seinem Stichtag stehen.
+
+## Risiko im Tageslauf
+
+`depot-risk` folgt auf `depot-performance` (`backend/depot_risk.py`) und speichert
+`Result("depot", "", "risk")` in der Kerndatei. Der Schritt rechnet aus dem Journal
+und den Depotwerten desselben Laufs, den gespeicherten Kursreihen der Rendite und
+dem optionalen Blatt [`Derivate`](DATA_SOURCE.md#optionales-blatt-derivate). Er ruft
+keine Kurse ab. Regeln: [ADR 0017](adr/0017-rendite-und-risiko.md).
+
+- **Blatt `Derivate`:** eigener Lesezugriff nach dem Depot, damit ein fehlendes Blatt
+  das Depot nicht betrifft. Fehlt das Blatt, ist das kein Fehler. Sind Überschriften
+  falsch oder scheitert der Abruf, ist der Lauf ein Teilergebnis. In allen drei Fällen
+  sind nur die Hebelzahlen „n. v.“ mit Grund. Ungültige Zeilen betreffen nur ihr
+  Produkt und stehen mit Zeilennummer in `leverage_warnings`.
+- **Berichtstermine:** nächster Termin nach dem Stichtag aus den gespeicherten
+  `earnings`-Daten des geprüften Listings, also vom Analyseabruf des Vortags; sonst
+  „n. v.“ mit Grund.
+- Scheitert der Schritt, ist der Lauf ein Teilergebnis und das vorherige Ergebnis
+  bleibt mit seinem Stichtag stehen. Ein `full`-Auftrag führt den Schritt nicht aus;
+  bis zum nächsten Tageslauf kann der Depotwert im Risiko daher vom Bestand abweichen.
+
+## Watchlist: Depotabgleich und Korrelation
+
+Zwei zusätzliche Zeilen der Kerndatei für den Filter und die Spalten der
+[Watchlist der Web-App](WATCHLIST_VIEW.md#web-app) (`backend/watchlist_risk.py`,
+Regeln: [ADR 0017](adr/0017-rendite-und-risiko.md)). Beide rufen keine Kurse ab.
+
+- `Result("watchlist", "", "held")`: Yahoo-Symbole der gehaltenen Werte. Der Schritt
+  `depot-watchlist` schreibt sie, also auch ein `full`-Auftrag.
+- `Result("watchlist", "", "correlation")`: je Yahoo-Symbol die Korrelation über 49
+  und 25 Wochen. `depot-risk` schreibt sie nach dem Risiko desselben Tages aus den
+  Kurshistorien des Watchlist-Abrufs und den gespeicherten Wechselkursreihen. Ein
+  Fehler ergibt ein Teilergebnis, das vorherige Ergebnis bleibt.
+
+Ohne eingerichtete Watchlist entfallen beide Zeilen.
 
 ## Analyseergebnisse
 
@@ -195,7 +281,7 @@ die Dateien atomar unter dem endgültigen Namen ab.
 
 | `kind` | `key` | Ablauf |
 | --- | --- | --- |
-| `full` | `null` | Depot und Watchlist, Märkte, Bewertung |
+| `full` | `null` | Depot und Watchlist, Rendite (ohne Kursreihenabruf), Märkte, Bewertung |
 | `company` | Registrierter Unternehmensschlüssel | Analysedaten und Analyseergebnisse für dieses Unternehmen |
 | `valuation` | `null` | Bewertung |
 
@@ -297,7 +383,7 @@ Rückkehr zum vorherigen Release deshalb sofort `daily` ausführen, damit er den
 Marktstand neu schreibt und veröffentlicht.
 
 `export --demo <Pfad>` erzeugt denselben Dateisatz ohne Zugangsdaten oder
-Netzwerk allein aus den synthetischen Demo-Fixtures (Depot, Watchlist,
+Netzwerk allein aus den synthetischen Demo-Fixtures (Depot, Rendite, Risiko, Watchlist,
 Bewertung, `demo_markets()`, Analyse-Demo-Bündel für die Standardauswahl) mit
 festem Zeitstempel. Der eingecheckte Stand liegt unter
 `src/portfolio_dashboard/demo_snapshot/`.

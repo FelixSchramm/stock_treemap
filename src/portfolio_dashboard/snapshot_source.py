@@ -63,6 +63,8 @@ from portfolio_dashboard.models import (
     ValuationSource,
     ValueStatus,
 )
+from portfolio_dashboard.performance import DepotPerformance, Figure
+from portfolio_dashboard.portfolio_risk import DepotRisk
 from portfolio_dashboard.refresh import (
     DashboardBundle,
     _format_timestamp,
@@ -416,7 +418,7 @@ def _decode_core(
     dict[tuple[str, str, str], str],
     datetime | None,
 ]:
-    """Read core bundles and retain analysis and valuation results for lazy decoding."""
+    """Read core bundles and retain optional results for lazy decoding."""
     with closing(_open_snapshot_db(compressed_bytes)) as conn:
         depot = _decode_result(conn, "depot", "bundle", DashboardBundle)
         if depot is None:
@@ -430,7 +432,9 @@ def _decode_core(
             results = {
                 (scope, key, name): payload
                 for scope, key, name, payload in conn.execute(
-                    "SELECT scope, key, name, payload FROM results WHERE scope IN ('analysis', 'valuation')"
+                    "SELECT scope, key, name, payload FROM results WHERE scope IN ('analysis', 'valuation') "
+                    "OR (scope = 'depot' AND name IN ('performance', 'risk')) "
+                    "OR (scope = 'watchlist' AND name IN ('held', 'correlation'))"
                 )
             }
             valuation_stamp = conn.execute(
@@ -1151,6 +1155,8 @@ class SnapshotCoordinator:
         self._demo = demo
         self._cached: _LoadedSnapshot | None = None
         self._pinned: _LoadedSnapshot | None = None
+        # Last decoded performance with the stored text it came from.
+        self._performance: tuple[str | None, DepotPerformance | None] = (None, None)
         self._analysis: OrderedDict[tuple[object, object, object], dict[str, str]] = OrderedDict()
 
     def _load_state(self, *, refresh: bool = False) -> _LoadedSnapshot:
@@ -1329,6 +1335,29 @@ class SnapshotCoordinator:
             return figures, None if raw_card is None else SignalCardData.from_json(raw_card)
         except (TypeError, ValueError, KeyError, RecursionError):
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
+
+    def depot_performance(self) -> DepotPerformance | None:
+        """Read the stored performance; None if the snapshot has none yet."""
+        raw = self._load_state().results.get(("depot", "", "performance"))
+        # Decoding takes a few tenths of a second on the Pi and Bestand asks on every load.
+        if raw is not self._performance[0]:
+            self._performance = raw, _decode_payload(DepotPerformance, raw)
+        return self._performance[1]
+
+    def depot_risk(self) -> DepotRisk | None:
+        """Read the stored risk figures; None if the snapshot has none yet."""
+        return _decode_payload(DepotRisk, self._load_state().results.get(("depot", "", "risk")))
+
+    def watchlist_held(self) -> tuple[str, ...] | None:
+        """Read the Yahoo symbols of the held securities; None if not stored yet."""
+        return _decode_payload(
+            tuple[str, ...], self._load_state().results.get(("watchlist", "", "held")))
+
+    def watchlist_correlations(self) -> dict[str, tuple[Figure, ...]] | None:
+        """Read the correlations per Yahoo symbol; None if not stored yet."""
+        return _decode_payload(
+            dict[str, tuple[Figure, ...]],
+            self._load_state().results.get(("watchlist", "", "correlation")))
 
     def valuation_overview(self) -> ValuationOverview | None:
         """Read stored rows, KPIs and matrix from the core file."""
