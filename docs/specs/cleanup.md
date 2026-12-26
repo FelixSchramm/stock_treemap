@@ -43,3 +43,4 @@ the test suite cheaper first, because every later issue runs it several times.
 - The GitHub CI does not run for pull requests against `agents/cleanup`; the full suite on the Pi (about 6 minutes with `-n 3`) is the only check before a merge.
 - `run_facts` binds `sleep=time.sleep` at import, so patching `time.sleep` has no effect: pass a fake `sleep`. The fixture `real_sleeps` in `tests/test_backend_adhoc.py` records real calls on the test thread.
 - The frozen-figure test draws all four currency and return variants only for `VARIANT_THEMES` in `tests/theme_figures.py`; a theme that starts to depend on either control must be added there.
+- `~/.config/depot-backend.env` is read by systemd and by bash `source`: values with spaces need double quotes. Every active line of the dotenv template in `docs/PI_BACKEND.md` must be a `<...>` placeholder (`tests/test_backend_ops.py`), so examples are comment lines.
