@@ -18,6 +18,7 @@ import tempfile
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict
+from datetime import date, timezone
 from pathlib import Path
 from time import monotonic, sleep
 from zoneinfo import ZoneInfo
@@ -33,6 +34,11 @@ from portfolio_dashboard.backend.adhoc import (
 )
 from portfolio_dashboard.backend.export import _write_atomic
 from portfolio_dashboard.backend.lock import backend_lock
+from portfolio_dashboard.valuation_detail import (
+    YEARS,
+    first_year_end_after,
+    year_period,
+)
 
 MODEL = "claude-opus-5-6"
 TIMEOUT_SECONDS = 900
@@ -113,6 +119,39 @@ def public_bundle(bundle: Mapping) -> dict[str, object]:
     }
 
 
+def _forecast_years(bundle: Mapping, valuation_date: date) -> str:
+    """Name the fiscal years of the driver sets by the rule of ``analysis_scenarios``.
+
+    :param bundle: Facts the model receives.
+    :param valuation_date: t = 0 of the valuation, expected to be the day of the model run.
+    :return: Addition to the system prompt; without an annual revenue fact it names no year.
+    """
+    ends = [fact["period"]["end"] for fact in bundle["sections"]["revenue"] if fact["id"].startswith("revenue.FY")]
+    if not ends:
+        return (
+            "\n## Forecast years\n\nThe end of the last reported fiscal year is unknown: the bundle has no annual "
+            "revenue fact. Do not name or assume fiscal years for years 1 to 5.\n"
+        )
+    # The newest revenue is the base the conversion compounds on.
+    last = date.fromisoformat(max(ends))
+    first = first_year_end_after(last, valuation_date)
+    years = [year_period(first, number).end for number in range(1, YEARS + 1)]
+    between = ", ".join(f"FY{year}" for year in range(last.year + 1, first.year))
+    return "\n".join((
+        "",
+        "## Forecast years",
+        "",
+        f"The valuation date is {valuation_date}. The base is FY{last.year}, the newest fiscal year in `revenue` "
+        f"(ends {last}). The driver sets refer to these fiscal years:",
+        "",
+        *(f"- year {number}: FY{end.year}, ends {end}" for number, end in enumerate(years, 1)),
+        "",
+        f"`revenue_growth[0]` is the total growth from FY{last.year} to FY{first.year}"
+        + (f", also covering what is not reported yet in between: {between}." if between else "."),
+        "",
+    ))
+
+
 def _originating_facts(store: AdhocStore, job: AdhocJob) -> dict[str, object]:
     """Return the public facts of the request the job refers to.
 
@@ -150,11 +189,11 @@ def _count_start(store: AdhocStore, daily_limit: int) -> None:
     _write_atomic(path, b"\n".join([*starts, today]))
 
 
-def _run_cli(executable: str, skill: str, facts: str, timeout_seconds: float) -> bytes:
+def _run_cli(executable: str, system_prompt: str, facts: str, timeout_seconds: float) -> bytes:
     """Run the CLI once in an empty folder and return what it printed.
 
     :param executable: Path of the ``claude`` program.
-    :param skill: Text of the skill.
+    :param system_prompt: Skill and the notes about this run.
     :param facts: Canonical JSON of the public facts, passed on standard input.
     :param timeout_seconds: Limit after which the whole process group is killed.
     :return: Standard output, at most one byte more than ``MAX_OUTPUT_BYTES``.
@@ -170,7 +209,7 @@ def _run_cli(executable: str, skill: str, facts: str, timeout_seconds: float) ->
         process = subprocess.Popen(
             [
                 "claude", "--print", "--model", MODEL, "--output-format", "text",
-                "--system-prompt", skill + _RUN_NOTE,
+                "--system-prompt", system_prompt,
                 "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
                 "--safe-mode", "--setting-sources", "", "--no-session-persistence",
             ],
@@ -240,6 +279,10 @@ def _assess(
     if not job.consent:
         raise _Failure("consent_missing")
     bundle = _originating_facts(store, job)
+    try:
+        forecast_years = _forecast_years(bundle, store.now().astimezone(timezone.utc).date())
+    except (KeyError, TypeError, ValueError):
+        raise _Failure("facts_invalid") from None
     executable = shutil.which("claude", path=environ.get("PATH", ""))
     if executable is None or not SKILL_PATH.is_file():
         raise _Failure("runner_unavailable")
@@ -247,7 +290,7 @@ def _assess(
     _count_start(store, daily_limit)
     store.report(job.id, "running")
     try:
-        raw = _run_cli(executable, skill, dumps(bundle), timeout_seconds)
+        raw = _run_cli(executable, skill + _RUN_NOTE + forecast_years, dumps(bundle), timeout_seconds)
     except OSError:
         raise _Failure("cli_failed") from None
     output, findings = _checked_output(raw, bundle)
