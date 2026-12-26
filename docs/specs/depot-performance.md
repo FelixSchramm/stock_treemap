@@ -53,10 +53,10 @@ Everything is calculated from the journal, the Sheet and stored prices, without 
   `SXRV.DE`, DAX `EXS1.DE`, all accumulating and quoted in EUR on Xetra. Each day's net purchase buys units
   at that day's close, a net sale sells units. Fractions are allowed; without a session the last earlier
   close counts. Negative units: "n. v." with reason.
-- **Source per traded instrument:** owner-verified EUR listing, else owner-verified US listing × EUR/USD of
-  the day, else linear interpolation between the owner's trade prices and the latest `Kurse_manuell`
-  price. Interpolated instruments are counted and disclosed. The depot itself still accepts EUR
-  listings only.
+- **Source per traded instrument:** owner-verified EUR listing, else owner-verified US listing divided by
+  EUR/USD of the day (110 USD at EUR/USD 1.10 is 100 EUR), else linear interpolation between the owner's
+  trade prices and the latest `Kurse_manuell` price. Interpolated instruments are counted and disclosed.
+  The depot itself still accepts EUR listings only.
 
 ### Risk
 - **Leverage exposure:** units × purchase price × leverage at purchase × (underlying now ÷ underlying at

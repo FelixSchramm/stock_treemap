@@ -188,7 +188,9 @@ Alle Befehle laufen auf dem Pi. Die Variablen stehen in `~/.config/depot-backend
   privat festhalten. Ohne Freigabe bleibt die Reihe aus.
 - [ ] Nur freigegebene Reihen eintragen: `DEPOT_FRED_SERIES=VIXCLS` oder
   `DEPOT_FRED_SERIES=VIXCLS,BAMLH0A0HYM2`.
-- [ ] Sofort anwenden, sonst gilt die Änderung ab dem nächsten Tageslauf:
+- [ ] Sofort anwenden, sonst gilt die Änderung ab dem nächsten Tageslauf. Werte mit
+  Leerzeichen müssen in der Env-Datei in doppelten Anführungszeichen stehen; so lesen
+  sie systemd und bash, ohne sie setzt `source` die Variable nicht:
 
   ```sh
   set -a && source ~/.config/depot-backend.env && set +a
