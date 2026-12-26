@@ -576,7 +576,8 @@ def revenue_facts(*ends: str) -> dict:
 def test_the_model_is_told_the_fiscal_years_of_the_calculation(harness):
     """AC1 (#356): valuation date 2026-10-31 and reported FY2025 make FY2027 year 1."""
     demo = demo_analysis()
-    harness.now = datetime(2026, 10, 31, 12, tzinfo=UTC)
+    # Already 1 November in Berlin: the calculation takes the UTC day, so the note must too.
+    harness.now = datetime(2026, 10, 31, 23, 30, tzinfo=UTC)
     harness.bundle = demo.bundle
     harness.answer(demo.output)
     ticker = demo.bundle["ticker"]
@@ -633,3 +634,4 @@ def test_a_revenue_fact_without_a_usable_year_end_starts_no_model(harness, bundl
 
     assert harness.run(request_id) == "facts_invalid"
     assert harness.calls() == []
+    assert not (harness.store.root / "llm_starts.txt").exists()
