@@ -12,6 +12,9 @@ starts with formulas. The Streamlit app had such a field (ⓘ, `docs/HANDBOOK.md
 - A tap elsewhere, Escape or scrolling the page closes the field. Page, scroll position and an open sheet stay as they are.
 - The pages look calmer than before: no added icons, and the lines "Im Handbuch: …" are gone.
 - All texts live in `src/portfolio_dashboard/handbook.md`; code holds only the anchors.
+- One way to open an explanation: terms and the reason of "n. v." use the same field, look and closing rules. A `<details>`
+  only holds further content (lists, tables, forms), never the explanation of a word or a figure.
+- No explanation exists only as a `title` attribute, which a phone never shows (exception: the theme switch).
 
 ## Non-goals
 - Streamlit pages (beyond keeping them working), new figures, changed calculations or changed labels.
@@ -21,18 +24,23 @@ starts with formulas. The Streamlit app had such a field (ⓘ, `docs/HANDBOOK.md
 
 ## Constraints
 - **Look:** the label itself is the button: same font, size and colour as now, with a thin dotted underline in a muted token
-  colour. No icon. Marking must not change the height or wrapping of a tile or table row. The tap area is enlarged
-  without moving the layout (aim for 44 px, at least 24 px).
-- **Field:** one shared element for the whole app, a small card next to the tapped label (at most 340 px wide, 16 px away
-  from the screen edges, above the label if there is no room below). Title, text, link "Mehr im Handbuch". No close button.
+  colour. No icon. The open label gets a solid accent underline. Marking must not change the height or wrapping of a tile or
+  table row. The tap area is enlarged without moving the layout (aim for 44 px, at least 24 px) and is as wide as the text, not the tile. No browser tap
+  highlight. If label and "n. v." stand in one tile, their tap areas do not overlap (label grows up, "n. v." down).
+- **Field:** one shared element for the whole app, a small card below the whole tile of the tapped label, so the explained
+  value stays visible (in a table below the heading cell; above if there is no room below). At most 360 px wide, 16 px from
+  the screen edges, at most half the screen high, then it scrolls inside. It may cover the tab bar. Title, text, optional
+  muted detail line ("Stand 30.06.2026"), link "Mehr im Handbuch". No close button.
   Existing tokens, light and dark. At most one field is open; a tap on another term replaces it, a second tap on the same
   term closes it.
 - **Native means:** the browser's Popover API (`popover="auto"`), no library. An open modal `<dialog>` makes everything outside
-  it inert, so inside the detail sheet the field must be a child of that dialog.
+  it inert, so inside the detail sheet the field must be a child of that dialog. Light dismiss by touch
+  has been unreliable on iOS (WebKit bug 267688): also close with our own `pointerdown` listener (capture). The first tap
+  outside only closes: swallow the click that follows, except on another mark, which switches directly.
 - **Accessibility:** labels are real `<button>` elements, reachable by keyboard; Escape closes and the focus returns.
 - **DOM:** only through `el()` and `markdown()`; never parsed HTML.
-- **Texts:** two to four short sentences, at most 450 characters, everyday German. Say what the figure tells, what counts in
-  and, where it helps, how to read high and low. No formula, no code or module name, no unexplained jargon, no buy or
+- **Texts:** `term-help-texts.md` holds the checked texts; the rest follows the same style: two to four short
+  sentences, at most 450 characters, everyday German. Say what the figure tells, what counts in and, where it helps, how to read high and low. No formula, no code or module name, no unexplained jargon, no buy or
   sell advice. They must agree with the detailed section and the code; if in doubt the code wins.
 - The repository is public: invented examples only, no holdings or figures of the owner.
 
@@ -41,3 +49,5 @@ starts with formulas. The Streamlit app had such a field (ⓘ, `docs/HANDBOOK.md
 - **Detail section:** the existing handbook section a term links to, for example `#gesamtergebnis`.
 - **Mark:** the dotted underline that shows a label can be tapped.
 - **Field:** the small card with the explanation.
+- **Reason:** the text behind "n. v.". It opens in the field under the title "Warum „n. v.“?", without a handbook link. No mark
+  if the visible text already contains the reason.
