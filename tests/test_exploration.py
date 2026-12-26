@@ -1722,12 +1722,13 @@ def test_frozen_figures_cover_exactly_the_converted_themes():
     "case", theme_figures.cases(), ids=lambda case: theme_figures.key(*case)
 )
 def test_converted_themes_draw_the_figures_of_the_previous_build(case):
-    """AC1: stored, read back and drawn, every variant matches the frozen build."""
+    """AC1: stored, read back and drawn, every theme matches the frozen build."""
     symbol, number, months = case
     bundle = theme_figures.company_bundle(symbol)
     entry = FROZEN_FIGURES[theme_figures.key(*case)]
     detailed = number in theme_figures.TECHNIK_SEC
-    for currency, total in theme_figures.VARIANTS:
+    variant_dependent = number in theme_figures.VARIANT_THEMES
+    for currency, total in theme_figures.VARIANTS if variant_dependent else theme_figures.VARIANTS[:1]:
         expected = (
             entry["variants"][theme_figures._variant_key(currency, total)]
             if "variants" in entry
@@ -1740,10 +1741,19 @@ def test_converted_themes_draw_the_figures_of_the_previous_build(case):
             # The month rows now come from independent company snapshots.
             expected = {**expected, "note": theme.note}
         theme_figures.same(expected, theme_figures.outcome(lambda: render_theme(stored), detailed))
-        theme_figures.same(
-            expected,
-            theme_figures.outcome(lambda c=currency, t=total: build(number, bundle, c, t, months), detailed),
-        )
+    if not variant_dependent:
+        # Equal data for the opposite controls, so the one drawn variant stands for all of them.
+        assert compute_theme(number, bundle, "USD", False, months) == theme
+
+
+def test_build_draws_the_frozen_figure_for_the_selected_controls():
+    """``build`` passes currency, return basis and window on; no default draws this figure."""
+    bundle = theme_figures.company_bundle("MSFT")
+    variants = FROZEN_FIGURES[theme_figures.key("MSFT", 33, 6)]["variants"]
+    theme_figures.same(
+        variants[theme_figures._variant_key("USD", False)],
+        theme_figures.outcome(lambda: build(33, bundle, "USD", False, 6), detailed=True),
+    )
 
 
 @pytest.mark.parametrize("symbol", theme_figures.SYMBOLS)
