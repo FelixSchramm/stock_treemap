@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 398
-current_pr: 425
+next_role: WORKER
+current_issue: 399
+current_pr: null
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -13,17 +13,18 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- #402: PR #424 merged into `agents/term-help` (`6eda61a`), issue closed. Full suite: 4690 passed, 1 skipped.
+- #398: PR #425 merged into `agents/term-help` (`f62f2ab`), issue closed. Full suite: 4691 passed, 1 skipped.
+- #402: PR #424 merged (`6eda61a`), issue closed.
 - #397: PR #423 merged (`fda64f1`), issue closed.
 - #388: PR #422 merged (`9f1bcb0`), issue closed.
 
 ## In progress
 
-- #398: PR #425 open against `agents/term-help` (branch `issue-398-term-help-tables-risk`), waiting for review. Full suite: 4691 passed, 1 skipped; Ruff clean.
+- Nothing. #399 is next and not started.
 
 ## Next step
 
-- Review PR #425 as `REVIEWER`; see its reviewer brief (8 new term texts, one deviation for "Geldgewichtet" in "Jahr für Jahr").
+- Implement #399 as `WORKER`: term help for Bestand and Watchlist with their detail sheets, on a new branch from `agents/term-help`.
 
 ## Open questions / decisions taken
 
