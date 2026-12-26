@@ -584,6 +584,16 @@ def test_demo_performance_shows_the_stored_figures_in_all_parts():
         ("Realisiert", "+30,00 EUR"),
         ("Offen", "+480,00 EUR"),
     ]
+    # #397 AC1: every tile at the top names its term; the two time-weighted ones share one.
+    assert [kpi["term"] for kpi in body["kpis"]] == [
+        f"begriff-{name}" for name in (
+            "gesamtergebnis", "vorsprung", "geldgewichtet", "zeitgewichtet", "zeitgewichtet",
+            "realisiert", "offen",
+        )
+    ]
+    # The other tiles of the page are left as they are, and the line "Im Handbuch" is gone.
+    assert not any("term" in kpi for kpi in body["variants"]["kpis"] + body["sales"]["kpis"])
+    assert "hints" not in body
     assert tuple(ETFS) == COMPARISON_ETFS
     rows = body["comparison"]["rows"]
     assert [row[0]["display"] for row in rows] == [

@@ -123,6 +123,27 @@ h2 { font-size: 20px; }
 .filters .switch { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
 .switch input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--brand-forest); }
 
+/* Term help (js/term.js): the label itself is the button, marked by a dotted line instead of an icon. */
+.term {
+  position: relative; /* anchors the larger tap area */
+  margin: 0; padding: 0; border: 0; background: none; text-align: left; -webkit-tap-highlight-color: transparent;
+  text-decoration: underline dotted var(--neutral-ink-muted); text-decoration-thickness: 1px; text-underline-offset: 4px;
+}
+.term[aria-expanded="true"] { text-decoration: underline solid var(--accent); text-decoration-thickness: 2px; }
+/* 44 px high without moving anything, and as wide as the text. */
+.term::after { content: ""; position: absolute; inset: -16px 0 -10px; }
+.kpi:has(.cell summary) .term::after { bottom: 0; } /* the tap area of "n. v." begins below */
+/* The field: placed by term.js next to the tile of its label. */
+.term-field {
+  position: fixed; inset: auto; width: min(360px, calc(100vw - 32px)); max-height: 50dvh; margin: 0;
+  padding: var(--space-m); overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-l);
+  background: var(--neutral-surface); color: var(--neutral-ink); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.term-field:popover-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
+.term-field h3 { margin: 0; font-size: 15px; }
+.term-field a { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; }
+
 /* Depot: links to the sub-areas (js/depot.js) and the result line below the key figures of Bestand. */
 .depot-area > div > .segments { margin-top: 0; }
 .total-result > .cell { font-weight: 700; }
@@ -159,7 +180,7 @@ h2 { font-size: 20px; }
 }
 .theme-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
 .theme-panel summary { cursor: pointer; }
-.theme-panel button {
+.theme-panel button:not(.term) {
   justify-self: start; min-height: 44px; margin-top: var(--space-xs); padding: 0 var(--space-s);
   border: 1px solid var(--neutral-border); border-radius: var(--radius-m); background: var(--neutral-surface);
 }
@@ -210,8 +231,8 @@ h2 { font-size: 20px; }
 }
 .table-scroll thead th { color: var(--neutral-ink-secondary); font-weight: 400; }
 .table-scroll tbody tr { cursor: pointer; }
-.table-scroll tr > :first-child { position: sticky; left: 0; background: var(--neutral-page); white-space: normal; }
-.table-scroll th button {
+.table-scroll tr > :first-child { position: sticky; z-index: 1; left: 0; background: var(--neutral-page); white-space: normal; }
+.table-scroll th button:not(.term) {
   display: block; width: 30vw; max-width: 220px; padding: 0; border: 0; background: none;
   color: var(--accent); font-weight: 700; line-height: inherit; text-align: left; overflow-wrap: anywhere;
 }
@@ -279,7 +300,7 @@ math { font-family: math; font-size: 1.1em; }
 .field [aria-invalid="true"] { border-color: var(--down); }
 .field-error { font-size: 13px; color: var(--down); }
 .editor .switch { display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
-.editor button {
+.editor button:not(.term) {
   justify-self: start; min-height: 44px; padding: 0 var(--space-m);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: var(--neutral-page);
 }
@@ -360,7 +381,7 @@ h1 + .depot { margin-top: var(--space-m); }
 .sparkline polyline { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
 /* Each Zeitraum is its own button with its change; the line above the chosen one marks the curve. */
 .tile-periods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: var(--space-xs); font-size: 13px; }
-.tile-periods button {
+.tile-periods button:not(.term) {
   min-height: 48px; padding: var(--space-xs) 0; border: 0; border-top: 3px solid transparent;
   background: none; text-align: left;
 }
@@ -398,11 +419,11 @@ body:has(#sheet[open]) { overflow: hidden; }
 /* Covers the dialog completely: only a click on the backdrop hits the dialog itself. */
 .sheet-box { padding: 0 var(--space-m) calc(env(safe-area-inset-bottom) + var(--space-l)); }
 .sheet-head {
-  /* Above the sticky first column of a table in the sheet, which follows it in the document. */
-  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
+  /* Above the sticky first column of a table in the sheet and the positioned marks, which follow it. */
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
   padding: var(--space-m) 0 var(--space-s); background: var(--neutral-surface);
 }
-.sheet-head button {
+.sheet-head button:not(.term) {
   flex: none; min-height: 36px; padding: 0 var(--space-m);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: none;
 }

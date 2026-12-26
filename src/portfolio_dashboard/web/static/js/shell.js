@@ -11,6 +11,7 @@ import { handbookView } from "./handbook.js";
 import { indexView, marketsView } from "./markets.js";
 import { parseRoute, TABS } from "./router.js";
 import { startView } from "./start.js";
+import { closeTerm } from "./term.js";
 import { watchlistView } from "./watchlist.js";
 
 // View builder per tab id, given the second part of the route; analysis tabs share one view.
@@ -46,6 +47,8 @@ function updateAnalysisLinks(tabbar) {
  */
 export function showRoute(hash, tabbar, view) {
   const { tab, sub, query } = parseRoute(hash);
+  // The new page has other labels, after a change of the route as after a refresh of the data.
+  closeTerm();
   if (tab.id !== "handbuch") origin = { href: hash.startsWith("#/") ? hash : `#/${tab.id}`, name: tab.name };
   // Without a section it was opened by the tab bar, not by a hint: there is nothing to go back to.
   else if (sub === null) origin = null;

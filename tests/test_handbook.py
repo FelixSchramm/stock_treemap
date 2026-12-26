@@ -97,6 +97,63 @@ def test_summary_takes_definition_and_first_formula():
         book.section("fehlt")
 
 
+TERMS_SAMPLE = """# Titel
+<a id="begriffe"></a>
+## Begriffe kurz erklärt
+
+<a id="begriffe-seite"></a>
+### Seite
+
+<a id="begriff-eins"></a>
+**Eins.** Erster Satz. Zweiter
+Satz.
+[Mehr dazu](#ziel)
+
+<a id="ziel"></a>
+## Ziel
+
+<a id="passage"></a>
+**Kein Begriff.** Außerhalb des Kapitels.
+"""
+
+
+def test_terms_are_the_passages_of_their_chapter_without_lead_and_link():
+    assert handbook.terms(handbook.parse(TERMS_SAMPLE)) == (
+        handbook.Term("begriff-eins", "Eins", "Erster Satz. Zweiter Satz.", "ziel"),
+    )
+    with pytest.raises(ValueError, match="Begriff ohne Link am Ende: begriff-eins"):
+        handbook.terms(handbook.parse(TERMS_SAMPLE.replace("[Mehr dazu](#ziel)", "Ohne Link.")))
+
+
+def test_every_term_is_short_plain_and_leads_to_a_section():
+    """#397 AC6."""
+    book = handbook.load()
+    terms = handbook.terms(book)
+    details = {section.anchor for section in book.sections} - {term.anchor for term in terms}
+
+    assert len(terms) >= 6
+    assert len({term.title for term in terms}) == len(terms)
+    for term in terms:
+        assert term.anchor.startswith("begriff-") and term.title != term.anchor, term.anchor
+        assert 2 <= len(re.split(r"(?<=[.!?])\s+", term.text)) <= 4, term.anchor
+        assert len(term.text) <= 450, term.anchor
+        assert not re.search(r"[$`=\\_*\[\]<>]|\.py\b", term.text), term.anchor
+        assert term.detail in details, term.anchor
+
+
+def test_every_term_of_a_view_model_is_in_the_handbook():
+    """#397 AC6: a view model cannot name a term the handbook does not know."""
+    used = {
+        node.value
+        for path in (handbook.PACKAGE_DIR / "web").rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("begriff-")
+    }
+
+    assert used
+    assert used - {term.anchor for term in handbook.terms(handbook.load())} == set()
+
+
 def test_blocks_separate_images_from_markdown():
     body = handbook.parse(SAMPLE).section("passage").body
     assert handbook.blocks(body) == [

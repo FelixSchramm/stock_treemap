@@ -21,7 +21,7 @@ from portfolio_dashboard.performance import (
     TradeDay,
 )
 from portfolio_dashboard.treemap import NOT_AVAILABLE, format_eur, format_percent
-from portfolio_dashboard.web.views.depot import _cell, _hints, _kpi
+from portfolio_dashboard.web.views.depot import _cell, _kpi
 
 NOT_CALCULATED_MESSAGE = "Rendite noch nicht berechnet, nächster Tageslauf."
 TOTAL_LABEL = "Gesamtergebnis seit dem ersten Kauf"
@@ -109,23 +109,32 @@ def _kpis(result: DepotPerformance) -> list[dict[str, object]]:
     return [
         _kpi(
             TOTAL_LABEL, _money(performance.gain_eur, signed=True),
-            "Wert minus Nettokäufe, vor Steuern, ohne Dividenden",
+            "Wert minus Nettokäufe, vor Steuern, ohne Dividenden", term="begriff-gesamtergebnis",
         ),
         _kpi(
             "Vorsprung zum MSCI World", _money(msci.lead_eur, signed=True, reason=reason),
-            "gleiche Käufe und Verkäufe im ETF",
+            "gleiche Käufe und Verkäufe im ETF", term="begriff-vorsprung",
         ),
-        _kpi("Geldgewichtete Rendite pro Jahr", _percent(performance.xirr_percent)),
+        _kpi(
+            "Geldgewichtete Rendite pro Jahr", _percent(performance.xirr_percent),
+            term="begriff-geldgewichtet",
+        ),
         _kpi(
             "Zeitgewichtet, Depot", _percent(performance.twr.total_percent),
-            _annual_note(performance.twr),
+            _annual_note(performance.twr), term="begriff-zeitgewichtet",
         ),
         _kpi(
             "Zeitgewichtet, MSCI World", _percent(msci.twr.total_percent, reason),
-            _annual_note(msci.twr, reason),
+            _annual_note(msci.twr, reason), term="begriff-zeitgewichtet",
         ),
-        _kpi("Realisiert", _money(performance.realized_eur, signed=True), "verkaufte Stücke, FIFO"),
-        _kpi("Offen", _money(performance.open_eur, signed=True), "gehaltene Stücke"),
+        _kpi(
+            "Realisiert", _money(performance.realized_eur, signed=True), "verkaufte Stücke, FIFO",
+            term="begriff-realisiert",
+        ),
+        _kpi(
+            "Offen", _money(performance.open_eur, signed=True), "gehaltene Stücke",
+            term="begriff-offen",
+        ),
     ]
 
 
@@ -458,7 +467,6 @@ def performance_view(result: DepotPerformance) -> dict[str, object]:
     empty = f"{NOT_AVAILABLE}: {performance.net_purchases_eur.reason or 'Grund nicht verfügbar'}"
     return {
         "available": True,
-        "hints": _hints("gesamtergebnis"),
         "data_date": _day(performance.as_of),
         "kpis": _kpis(result),
         "comparison": _comparison_table(result),

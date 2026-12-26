@@ -4,10 +4,13 @@ import json
 import re
 
 import pytest
+from fastapi.testclient import TestClient
 from test_web_shell import _client, _run
 
 from portfolio_dashboard import handbook
 from portfolio_dashboard.exploration.charts import HANDBOOK_SECTIONS
+from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.web.server import create_app
 
 
 @pytest.fixture(scope="module")
@@ -72,6 +75,18 @@ def test_api_serves_the_pictures_of_the_handbook_and_no_other_file(demo, book):
     assert picture.headers["content-type"].startswith("image/svg+xml")
     assert picture.content == (handbook.PACKAGE_DIR / "handbook_dcf.svg").read_bytes()
     assert demo.get("/api/handbook/images/dcf.py").status_code == 404
+
+
+def test_api_serves_the_terms_without_a_snapshot(tmp_path):
+    response = TestClient(create_app(SnapshotSource.from_dir(tmp_path))).get("/api/handbook/terms")
+
+    assert response.status_code == 200
+    terms = response.json()
+    assert list(terms) == [term.anchor for term in handbook.terms(handbook.load())]
+    offen = terms["begriff-offen"]
+    assert (offen["title"], offen["detail"]) == ("Offen", "gesamtergebnis")
+    assert offen["text"].startswith("Gewinn oder Verlust der Stücke")
+    assert "Mehr dazu" not in offen["text"]
 
 
 def test_every_anchor_of_an_analysis_hint_exists_in_the_api_handbook(demo, book):
@@ -392,3 +407,262 @@ def test_unreadable_formula_stays_visible_as_source(source):
     """#329: nothing disappears and nothing hangs on a command or bracket the converter cannot read."""
     assert _render(f"$$\n{source}\n$$") == [_node("pre", _node("code", source))]
     assert _render(f"${source}$") == [_node("p", _node("code", source))]
+
+
+# Terms as the server sends them, and a page with a sheet; ``tap`` is a pointer tap, ``key`` a key press.
+_TERM_PAGE = """
+const { termButton, termHint, loadTerms, closeTerm } = await load("term.js");
+const { kpiTile } = await load("view.js");
+const { el } = await load("dom.js");
+const TERMS = {
+  "begriff-a": { title: "Alpha", text: "Erster Satz. Zweiter Satz.", detail: "abschnitt-a" },
+  "begriff-b": { title: "Beta", text: "Noch ein Satz. Und einer.", detail: "abschnitt-b" },
+};
+let fetched = 0;
+let broken = false;
+globalThis.fetch = async (path) => {
+  if (path !== "/api/handbook/terms") return new Response(JSON.stringify({ available: false, message: "-" }));
+  fetched += 1;
+  return broken
+    ? new Response(JSON.stringify({ detail: "Kaputt." }), { status: 500 })
+    : new Response(JSON.stringify(TERMS));
+};
+const stored = {};
+const storage = { getItem: (key) => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; } };
+Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
+globalThis.innerHeight = 844;
+document.documentElement.clientWidth = 390;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const tile = (label, term, more = {}) => kpiTile({ label, display: "1 EUR", tone: "neutral", term, ...more });
+const [one, two] = [tile("A-Kachel", "begriff-a"), tile("B-Kachel", "begriff-b", { note: "n", help: "Voller Name" })];
+const elsewhere = el("p", null, "woanders");
+document.body.append(one, two, elsewhere);
+const [first, second] = [one, two].map((node) => node.children[0].children[0]);
+const field = () => [...document.body.children, ...(globalThis.dialog?.children ?? [])]
+  .find((node) => node.attributes.id === "term-field");
+const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+const read = () => field()?.open
+  ? field().children.map((node) => node.tag === "a" ? [text(node), node.attributes.href] : text(node))
+  : null;
+const expanded = () => [first, second].map((node) => node.attributes["aria-expanded"]);
+const eventOn = (target, detail = 1) => ({
+  target, detail, stopped: false, prevented: false,
+  preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; },
+});
+let pointerHeld = false; // whether the last pointerdown was kept from the page
+const tap = async (target, detail = 1) => {
+  const pointer = eventOn(target, detail);
+  document.listeners.pointerdown?.(pointer);
+  pointerHeld = pointer.stopped && pointer.prevented;
+  const click = eventOn(target, detail);
+  document.listeners.click?.(click);
+  const swallowed = click.stopped && click.prevented;
+  if (!click.stopped) target.listeners.click?.(click);
+  await settle();
+  return swallowed;
+};
+const key = (name) => {
+  let prevented = false;
+  document.listeners.keydown?.({ key: name, preventDefault: () => { prevented = true; } });
+  return prevented;
+};
+"""
+
+
+def _terms_page(body: str) -> dict:
+    """Run ``body`` on the page of ``_TERM_PAGE`` and return the ``result`` it fills."""
+    return _run(f"{_TERM_PAGE}\nconst result = {{}};\n{body}\nconsole.log(JSON.stringify(result));")
+
+
+def test_a_tap_on_a_mark_opens_switches_and_closes_the_one_field():
+    """#397 AC1, AC2, AC10: title, text, detail line and link; one field, one expanded mark."""
+    result = _terms_page("""
+        result.button = first.attributes;
+        await tap(first);
+        result.first = [read(), expanded()];
+        result.switched = [await tap(second), read(), expanded()];
+        result.again = [await tap(second), read(), expanded()];
+        await tap(first, 0);
+        result.focus = document.activeElement === field();
+        result.fields = document.body.children.filter((node) => node.attributes.id === "term-field").length;
+        field().hidePopover();  // as the browser does for showModal()
+        result.native = expanded();
+        result.fetched = fetched;
+    """)
+
+    assert result["button"] == {
+        "type": "button", "class": "term", "popovertarget": "term-field", "aria-expanded": "false",
+    }
+    assert result["first"] == [
+        ["Alpha", "Erster Satz. Zweiter Satz.", ["Mehr im Handbuch", "#/handbuch/abschnitt-a"]],
+        ["true", "false"],
+    ]
+    assert result["switched"] == [
+        False,
+        ["Beta", "Noch ein Satz. Und einer.", "Voller Name", ["Mehr im Handbuch", "#/handbuch/abschnitt-b"]],
+        ["false", "true"],
+    ]
+    assert result["again"] == [False, None, ["false", "false"]]
+    assert result["focus"] is True
+    assert (result["fields"], result["native"], result["fetched"]) == (1, ["false", "false"], 1)
+
+
+def test_the_field_closes_on_a_tap_elsewhere_escape_scrolling_and_a_new_page():
+    """#397 AC2: the first tap elsewhere only closes; scrolling inside the field moves no label."""
+    result = _terms_page("""
+        const open = async () => { closeTerm(); await tap(first); };
+        const isOpen = () => read() !== null;
+        await open();
+        result.inside = [await tap(field().children[1]), isOpen(), pointerHeld];
+        result.elsewhere = [await tap(elsewhere), pointerHeld, isOpen(), await tap(elsewhere), pointerHeld];
+        await open();
+        document.listeners.pointerdown(eventOn(elsewhere));
+        document.listeners.pointercancel({});  // the tap became a swipe
+        let stopped = false;
+        document.listeners.click({ preventDefault() {}, stopPropagation() { stopped = true; } });
+        result.swipe = [stopped, isOpen()];
+        await open();
+        result.otherKey = [key("Tab"), isOpen()];
+        document.activeElement = null;
+        result.escape = [key("Escape"), isOpen(), document.activeElement === first, key("Escape")];
+        first.rect = { top: 100, left: 40 };
+        await open();
+        const scrolled = (rect) => {
+          first.rect = rect;
+          document.listeners.scroll({});
+          return isOpen();
+        };
+        result.scroll = [scrolled({ top: 100, left: 40 }), scrolled({ top: 76, left: 40 }), scrolled({ top: 75, left: 40 })];
+        await open();
+        result.sideways = [scrolled({ top: 75, left: 65 })];
+        const { showRoute } = await load("shell.js");
+        await open();
+        showRoute("#/watchlist", el("nav"), el("main"));
+        result.redraw = [isOpen(), expanded()];
+    """)
+
+    assert result["inside"] == [False, True, False]
+    assert result["elsewhere"] == [True, True, False, False, False]
+    assert result["swipe"] == [False, False]
+    assert result["otherKey"] == [False, True]
+    assert result["escape"] == [True, False, True, False]
+    assert result["scroll"] == [True, True, False]
+    assert result["sideways"] == [False]
+    assert result["redraw"] == [False, ["false", "false"]]
+
+
+def test_in_the_sheet_the_field_is_a_child_of_the_dialog_and_closes_with_it():
+    """#397 AC3."""
+    result = _terms_page("""
+        globalThis.dialog = el("dialog");
+        const content = el("p", null, "Inhalt");
+        const mark = termButton("Im Blatt", "begriff-a");
+        dialog.append(el("div", null, mark, content));
+        document.body.append(dialog);
+        await tap(mark);
+        result.host = [field().parent === dialog, read()[0]];
+        result.content = [await tap(content), read()];
+        await tap(mark);
+        dialog.listeners.close();
+        result.closed = [read(), mark.attributes["aria-expanded"]];
+        await tap(first);
+        result.back = [field().parent === document.body, dialog.children.length];
+    """)
+
+    assert result["host"] == [True, "Alpha"]
+    assert result["content"] == [True, None]
+    assert result["closed"] == [None, "false"]
+    assert result["back"] == [True, 1]
+
+
+def test_terms_that_cannot_be_loaded_show_the_reason_and_the_next_tap_tries_again():
+    """#397 AC5; the same for a term the loaded list does not have."""
+    result = _terms_page("""
+        broken = true;
+        await loadTerms().catch(() => {});  // the load ahead of the first tap
+        await tap(first);
+        result.failed = [read(), fetched];
+        await tap(first);
+        broken = false;
+        await tap(first);
+        result.retried = [read()[0], fetched];
+        const unknown = termButton("Neu", "begriff-neu");
+        document.body.append(unknown);
+        await tap(unknown);
+        result.unknown = read();
+        TERMS["begriff-neu"] = { title: "Neuer Begriff", text: "A. B.", detail: "neu" };
+        closeTerm();
+        await tap(unknown);
+        result.reloaded = [read()[0], fetched];
+    """)
+
+    assert result["failed"] == [["A-Kachel", "Kaputt."], 2]
+    assert result["retried"] == ["Alpha", 3]
+    assert result["unknown"] == ["Neu", "Für diesen Begriff gibt es keine Erklärung."]
+    assert result["reloaded"] == ["Neuer Begriff", 4]
+
+
+def test_the_hint_line_goes_once_a_field_was_opened_and_stays_without_storage():
+    result = _terms_page("""
+        result.before = text(termHint());
+        await tap(first);
+        result.after = termHint();
+        closeTerm();
+        const blocked = () => { throw new Error("blocked"); };
+        Object.defineProperty(globalThis, "localStorage", { value: { getItem: blocked, setItem: blocked } });
+        await tap(first);
+        result.blocked = [read()[0], text(termHint())];
+    """)
+
+    line = "Gepunktet unterstrichen: antippen für eine kurze Erklärung."
+    assert result == {"before": line, "after": None, "blocked": ["Alpha", line]}
+
+
+def test_a_tile_without_a_term_is_as_before_and_one_with_a_term_has_no_title():
+    """#397 AC4."""
+    result = _terms_page("""
+        result.plain = tile("Depotwert", undefined, { note: "ABC", help: "Voller Name" });
+        result.marked = two.children.at(-1).attributes;
+    """)
+
+    assert result["plain"] == _node(
+        "div",
+        _node("p", "Depotwert", class_="kpi-label"),
+        _node("span", "1 EUR", class_="cell tone-neutral"),
+        _node("p", "ABC", class_="kpi-note", title="Voller Name"),
+        class_="kpi",
+    )
+    assert result["marked"] == {"class": "kpi-note"}
+
+
+def test_the_field_stands_below_the_tile_or_above_it_and_never_over_its_value():
+    """#397 AC8: 16 px to the edges of a 390 px screen."""
+    size, screen = {"width": 358, "height": 200}, {"width": 390, "height": 844}
+    cases = {
+        "top": ({"left": 16}, {"top": 100, "bottom": 180}, size),
+        "bottom": ({"left": 16}, {"top": 700, "bottom": 780}, size),
+        "right": ({"left": 207}, {"top": 100, "bottom": 180}, size),
+        "narrow": ({"left": 207}, {"top": 100, "bottom": 180}, {"width": 250, "height": 200}),
+        "cramped": ({"left": 16}, {"top": 150, "bottom": 700}, size),
+        "cramped_below": ({"left": 16}, {"top": 100, "bottom": 700}, size),
+    }
+
+    result = _run(
+        f"""
+        const {{ fieldPosition }} = await load("term.js");
+        const cases = {json.dumps(cases)};
+        console.log(JSON.stringify(Object.fromEntries(Object.entries(cases).map(
+          ([name, [label, tile, size]]) => [name, fieldPosition(label, tile, size, {json.dumps(screen)})],
+        ))));
+        """
+    )
+
+    assert result == {
+        "top": {"left": 16, "top": 188, "maxHeight": 200},
+        "bottom": {"left": 16, "top": 492, "maxHeight": 200},
+        "right": {"left": 16, "top": 188, "maxHeight": 200},
+        "narrow": {"left": 124, "top": 188, "maxHeight": 200},
+        # Fits nowhere: the side with more room, and the field scrolls inside.
+        "cramped": {"left": 16, "top": 16, "maxHeight": 126},
+        "cramped_below": {"left": 16, "top": 708, "maxHeight": 120},
+    }
