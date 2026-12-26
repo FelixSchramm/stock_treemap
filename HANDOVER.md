@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 401
-current_pr: 429
+next_role: WORKER
+current_issue: 403
+current_pr: null
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -13,6 +13,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
+- #401: PR #429 merged into `agents/term-help` (`51d1843`), issue closed. Full suite: 4718 passed, 1 skipped; ruff passed.
 - #400: PR #428 merged into `agents/term-help` (`ccf00ad`), issue closed. Full suite: 4707 passed, 1 skipped; ruff passed.
 - #399: PR #426 merged into `agents/term-help` (`98109de`), issue closed. Full suite: 4699 passed, 1 skipped; ruff passed.
 - #398: PR #425 merged into `agents/term-help` (`f62f2ab`), issue closed. Full suite: 4691 passed, 1 skipped.
@@ -22,17 +23,18 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- #401: PR #429 (`issue-401-term-help-analysis`) is open against `agents/term-help`. Full suite: 4717 passed, 1 skipped; ruff passed.
+- Nothing. #403 has not been started.
 
 ## Next step
 
-- Review PR #429 for #401 as `REVIEWER`; its description ends with the reviewer brief.
+- Implement #403 (term help for the theme cards; retire "Im Handbuch: …" and "Glossar – Kennzahlen" on the web pages) as `WORKER` on a new branch off `agents/term-help`.
 
 ## Open questions / decisions taken
 
-- Open for the owner: Risiko, Bestand, Watchlist and (PR #429) the company figures and signal card mark terms but show no hint line "Gepunktet unterstrichen …" (#398, #399 and #401 do not ask for one).
+- Open for the owner: Risiko, Bestand, Watchlist and the company figures and signal card mark terms but show no hint line "Gepunktet unterstrichen …" (#398, #399 and #401 do not ask for one).
 - #399: unmarked because the issue's lists omit them: Watchlist "Größter Gewinner/Verlierer", "Referenzdatum", "Status"; Bestand "Bewerteter Einstand" and the line "Gesamtergebnis seit dem ersten Kauf" (`docs/specs/term-help-texts.md` names Bestand for that term). Worker and reviewer followed the issue; the terms for "Referenzdatum", "Status" and the winner exist, so a mark is one line each.
 - #400: the list "Felder und Einheiten erklärt" stays in the web editor although the spec keeps explanations out of `<details>` (#403 decides the allowed ones); "Größter Gewinner/Verlierer" in the index detail stay unmarked (not in the issue's list, the term exists).
+- #401: with a shorter history the term of "Abstand zum Hoch" still says "52 Wochen"; the tile label ("seit …") and the detail line ("kürzere Historie") correct it. "Kurs" on the signal card stays unmarked.
 - Follow-up #427 (no relay label): a sound live position shows the status "Kurszuordnung: App" instead of "OK".
 - Not verified: the term field on iOS Safari (needs the Popover API, iOS 17); the owner should try it once on the phone.
 - For the owner at rollout: `PORTFOLIO_WATCHLIST_RANGE` must include the column `ISIN`, and the Pi must have published snapshot schema 4 before the app with schema 5 is deployed (`docs/PI_BACKEND.md`).
