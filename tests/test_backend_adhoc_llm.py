@@ -471,7 +471,7 @@ def test_helpers_writing_until_they_are_killed_leave_no_folder(harness, monkeypa
 def test_the_defaults_are_fifteen_minutes_and_five_starts():
     """AC3 and AC4: the limits that hold unless the caller sets others."""
     assert run_assessment.__kwdefaults__ == {"timeout_seconds": 900, "daily_limit": 5}
-    # Larger answers would keep the quadratic validator busy for minutes.
+    # The validator has no time limit; a runaway answer must not reach it.
     assert adhoc_llm.MAX_OUTPUT_BYTES == 64 * 1024
 
 
