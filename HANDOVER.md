@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 290
-current_pr: 418
+next_role: WORKER
+current_issue: 291
+current_pr: null
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -23,18 +23,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#167**: PR #413 merged as `5b9eb8b`, no review fixes. The Depot marks periods and technical signals as "n. v." when the history has the wrong exchange time zone; for `4a9efea`: 4604 passed, 1 skipped, ruff clean.
 - **#312**: PR #415 merged as `b388271`, no review fixes. The nightly run stores the releases the views filter (7 days back, 28 ahead, next Fed and ECB decision); for `5496790`: 4605 passed, 1 skipped, ruff clean.
 - **#315**: PR #417 merged as `7530d91`, review fix in `e73bec2` (after a daily run without a price, the reason beside a live price names the missing start close). With a live price, week, month and year of a market quote and their breadth compare it with the stored period start close; for `e73bec2`: 4610 passed, 1 skipped, ruff clean.
+- **#290**: PR #418 merged as `362df5e`, review fix in `12d02d2` (docs and test docstrings still named snapshot schema 2 as readable). The live files store `reference_date` with each Depot and Watchlist value; `SNAPSHOT_SCHEMA` is 4. For `12d02d2`: 4613 passed, 1 skipped, ruff clean.
 
 ## In progress
 
-- #290: PR #418 is open against `agents/cleanup` (branch `issue-290-live-reference-date`). It raises `SNAPSHOT_SCHEMA` to 4. 4613 passed, 1 skipped, ruff clean.
+- Nothing. #291 has not been started.
 
 ## Next step
 
-- Review PR #418 as `REVIEWER`.
+- Implement #291 as `WORKER` (live manifest names the daily core it was built from). Extend schema 4, do not raise it again.
 
 ## Open questions / decisions taken
 
-- #290: for a missing reference date the Depot shows "n. v.", the Watchlist its usual "—" for absent values. AC3 says "n. v."; the worker left the Watchlist convention unchanged.
+- #291: its AC4 ignores a live manifest without the new field, so the schema 3 live file in `test_live_file_of_the_previous_version_shows_no_reference_date` (#290 AC3) will no longer reach the overlay. Adapt that test instead of dropping it.
 - #123: the new `spreadsheets.get` request is checked only against the public API schema, not against the live API; the owner should check one live Watchlist read after deployment (it fails as "n. v.", not with wrong values).
 - Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap), #409 (the web label does not say that the first growth value is a total), #416 (after a rate decision passes, the following one can be missing until the next run) and #414 (live run and Technik signal card do not follow the time zone rule of #167; the card part needs an owner decision).
 
