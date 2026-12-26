@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from test_web_shell import _client, _run
 
 from portfolio_dashboard import handbook
-from portfolio_dashboard.exploration.charts import HANDBOOK_SECTIONS
+from portfolio_dashboard.exploration.charts import HANDBOOK_SECTIONS, TITLES
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.web.server import create_app
 
@@ -89,8 +89,8 @@ def test_api_serves_the_terms_without_a_snapshot(tmp_path):
     assert "Mehr dazu" not in offen["text"]
 
 
-def test_every_anchor_of_an_analysis_hint_exists_in_the_api_handbook(demo, book):
-    """AC2: theme cards, and signal fields by their terms (#401), link only into sections the handbook has."""
+def test_every_theme_card_names_a_term_that_leads_to_its_sections(demo, book):
+    """#403 AC1, AC2; signal fields by their terms (#401) link only into sections the handbook has."""
     cards, fields = {}, []
     for tab in demo.get("/api/analysis/navigation").json()["tabs"]:
         for sub in tab["subs"]:
@@ -98,16 +98,20 @@ def test_every_anchor_of_an_analysis_hint_exists_in_the_api_handbook(demo, book)
                 continue
             body = demo.get("/api/analysis/MSFT", params={"tab": tab["key"], "sub": sub["key"]}).json()
             for theme in body["themes"]:
-                cards[theme["number"]] = [hint["anchor"] for hint in theme["hints"]]
+                cards[theme["number"]] = (tab["key"], theme["term"])
             fields += body["signals"]["fields"] if body["signals"] else []
-
-    # As in Streamlit, every mapped theme card names its passages, the others none.
-    assert {number: anchors for number, anchors in cards.items() if anchors} == {
-        number: [value] if isinstance(value, str) else list(value)
-        for number, value in HANDBOOK_SECTIONS.items()
-    }
-    used = {anchor for anchors in cards.values() for anchor in anchors}
     terms = demo.get("/api/handbook/terms").json()
+    used = set()
+
+    assert set(cards) == set(TITLES)
+    for number, (tab, term) in cards.items():
+        links = {terms[term]["detail"], *re.findall(r"\]\(#([a-z0-9-]+)\)", terms[term]["text"])}
+        sections = HANDBOOK_SECTIONS.get(number, ())
+        own = {sections} if isinstance(sections, str) else set(sections)
+        # Without a section of its own a card leads to the chapter of its area.
+        assert links == (own or {f"analyse-{tab}"}), number
+        used |= links
+    assert terms[cards[31][1]]["detail"] == "rsi"
     used |= {terms[field["term"]]["detail"] for field in fields if "term" in field}
     assert len(fields) > 10
     assert used - {section["anchor"] for section in book["sections"]} == set()
@@ -346,22 +350,29 @@ def test_handbook_names_a_failed_request(demo):
     assert result["children"] == [_node("p", "Der Server ist nicht erreichbar.", class_="note")]
 
 
-@pytest.mark.parametrize("hints", [[], [{"anchor": "macd", "label": "4.10 MACD (12/26/9)"}]])
-def test_theme_card_links_its_handbook_sections_also_when_unavailable(hints):
-    theme = {"title": "MACD", "status": "unavailable", "reason": "n. v.", "hints": hints}
-
-    card = _run(
-        f"""
+def test_theme_card_heading_opens_its_field_also_when_unavailable(demo):
+    """#403 AC1, AC2: the RSI card leads to its section; the trend card links all four of its sections."""
+    terms = demo.get("/api/handbook/terms").json()
+    result = _terms_page(f"""
+        Object.assign(TERMS, {json.dumps(terms)});
         const {{ renderTheme }} = await load("theme.js");
-        console.log(JSON.stringify(renderTheme({json.dumps(theme)})));
-        """
-    )
+        const links = (node) => node.tag === "a" ? [node.attributes.href] : (node.children ?? []).flatMap(links);
+        for (const term of ["begriff-rsi", "begriff-karte-trend"]) {{
+          const card = renderTheme({{ title: term, term, status: "unavailable", reason: "n. v." }});
+          document.body.append(card);
+          const [heading] = card.children;
+          await tap(heading.children[0]);
+          result[term] = [heading.tag, heading.children[0].attributes.class, links(field())];
+          closeTerm();
+        }}
+        result.plain = renderTheme({{ title: "Ohne", status: "unavailable", reason: "n. v." }}).children[0];
+    """)
 
-    links = [
-        _node("p", "Im Handbuch: ", _node("a", hint["label"], href="#/handbuch/macd"), class_="hints")
-        for hint in hints
-    ]
-    assert card["children"] == [_node("h2", "MACD"), *links, _node("p", "n. v.", class_="notice")]
+    assert result["begriff-rsi"] == ["h2", "term", ["#/handbuch/rsi"]]
+    assert result["begriff-karte-trend"] == ["h2", "term", [
+        f"#/handbuch/{anchor}" for anchor in ("kreuzungen", "unterstuetzungen", "widerstaende", "trend")
+    ]]
+    assert result["plain"] == _node("h2", "Ohne")
 
 
 def _formula(source: str) -> list:
@@ -696,7 +707,7 @@ def test_a_tile_without_a_term_is_as_before_and_one_with_a_term_has_no_title():
         "div",
         _node("p", "Depotwert", class_="kpi-label"),
         _node("span", "1 EUR", class_="cell tone-neutral"),
-        _node("p", "ABC", class_="kpi-note", title="Voller Name"),
+        _node("p", "ABC", class_="kpi-note"),
         class_="kpi",
     )
     assert result["marked"] == {"class": "kpi-note"}

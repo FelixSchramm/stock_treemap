@@ -619,12 +619,17 @@ NOT_SAVED_TEXT = (
 )
 
 
-def field_help_caption(currency: str) -> str:
-    """Say in which units the fields are filled in."""
+def field_units_note(currency: str) -> str:
+    """Say in which units and notation the fields are filled in."""
     return (
         f"Beträge in Mio. {currency} (Dezimalkomma oder -punkt, ohne Tausendertrennzeichen), "
-        "Raten in Prozent. Die Hilfe steht auch als Tooltip am Feld, hier ohne Hover."
+        "Raten in Prozent."
     )
+
+
+def field_help_caption(currency: str) -> str:
+    """Head the list of field explanations with the units."""
+    return f"{field_units_note(currency)} Die Hilfe steht auch als Tooltip am Feld, hier ohne Hover."
 
 
 def field_help_lines(currency: str) -> list[str]:

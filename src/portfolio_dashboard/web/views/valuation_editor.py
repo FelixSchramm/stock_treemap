@@ -306,12 +306,7 @@ def editor_view(
     return {
         "note": None,
         "title": "Annahmen bearbeiten",
-        "intro": [vd.EDITOR_INTRO, KEEP_NOTE],
-        "help": {
-            "label": vd.FIELD_HELP_LABEL,
-            "caption": vd.field_help_caption(currency),
-            "lines": [line.replace("**", "") for line in vd.field_help_lines(currency)],
-        },
+        "intro": [vd.EDITOR_INTRO, vd.field_units_note(currency), KEEP_NOTE],
         "base_revision": document.revision,
         "data_version": document.data_version,
         "save_disabled": save_blocked,

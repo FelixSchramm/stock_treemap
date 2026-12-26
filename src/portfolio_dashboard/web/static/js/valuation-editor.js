@@ -162,7 +162,6 @@ export function draftEditor(
       maxlength: maxLength,
       inputmode,
       autocomplete: "off",
-      title: help,
       "aria-label": text,
       "aria-describedby": `draft-${id}-error`,
       oninput: (event) => change(() => {
@@ -181,14 +180,14 @@ export function draftEditor(
       then?.();
     });
     const box = el("input", {
-      type: "checkbox", checked: input[key], onchange, title: help, "aria-label": help ? text : null,
+      type: "checkbox", checked: input[key], onchange, "aria-label": help ? text : null,
     });
     return help
       ? el("div", { class: "switch" }, el("label", null, box), textButton(text, text, help))
       : el("label", { class: "switch" }, box, text);
   }
 
-  const { period, rates, terminal, phase, help } = editor;
+  const { period, rates, terminal, phase } = editor;
   const dateError = el("p", { class: "field-error" });
   const date = el("input", {
     id: "draft-first-year-end",
@@ -196,7 +195,6 @@ export function draftEditor(
     value: input.first_year_end,
     min: period.min,
     max: period.max,
-    title: period.help,
     "aria-label": period.label,
     onchange: (event) => change(() => {
       input.first_year_end = event.target.value;
@@ -287,7 +285,6 @@ export function draftEditor(
       "div",
       { class: "position" },
       editor.intro.map(note),
-      el("details", null, el("summary", null, help.label), note(help.caption), lines(help.lines)),
       scenario.notices.map((text) => el("p", { class: "notice" }, text)),
       el("h4", null, period.title),
       el("div", { class: "field" }, helpName(period.label, period.help), date, dateError),

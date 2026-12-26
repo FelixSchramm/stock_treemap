@@ -561,12 +561,16 @@ def test_without_a_snapshot_or_companies_both_endpoints_say_so(tmp_path):
 
 
 def test_help_carries_the_texts_of_streamlit(demo):
-    """#335: glossary and classification are shared; only the operation is worded for the web app."""
+    """#335: glossary and classification are shared; only the operation is worded for the web app.
+
+    #403 AC4: the glossary of key figures is left out, the marks and the handbook explain it.
+    """
     body = demo.get("/api/analysis-help").json()
 
     glossary = (Path(view.__file__).with_name("glossary.md")).read_text(encoding="utf-8")
     assert [section["title"] for section in body["glossary"]] == [
-        f"Glossar – {line[3:]}" for line in glossary.splitlines() if line.startswith("## ")
+        f"Glossar – {line[3:]}" for line in glossary.splitlines()
+        if line.startswith("## ") and line != "## Kennzahlen"
     ]
     assert all(section["body"] in glossary for section in body["glossary"])
     assert body["usage"]["title"] == "Bedienung und Einordnung"

@@ -16,7 +16,6 @@ from portfolio_dashboard.backend.adhoc import normalize_ticker
 from portfolio_dashboard.exploration.charts import (
     DATA_ERRORS,
     GENERIC_FAILURE,
-    HANDBOOK_SECTIONS,
     SEC_EVENTS_TOPIC,
     SIGNAL_AREA,
     TAB_GROUPS,
@@ -48,12 +47,54 @@ from portfolio_dashboard.exploration.theme_data import (
     ThemeData,
 )
 from portfolio_dashboard.treemap import NOT_AVAILABLE, _german, technical_reason_label
-from portfolio_dashboard.web.views.depot import _cell, _hints, _named, unavailable
+from portfolio_dashboard.web.views.depot import _cell, _named, unavailable
 
 CURRENCIES = ("EUR", "USD")
 MAX_COMPARISONS = 3
 MISSING_PANEL_VALUE = "Kein Wert in den gespeicherten Paneldaten."
 NO_COMPANIES_MESSAGE = "Keine Unternehmen im Snapshot verfügbar."
+# The term behind the heading of each theme card (#403).
+THEME_TERMS = {
+    1: "begriff-karte-kurs-euro",
+    2: "begriff-karte-quartalsergebnisse",
+    3: "begriff-karte-cashflow-quartal",
+    4: "begriff-karte-kerzen",
+    5: "begriff-karte-aus-100",
+    6: "begriff-karte-monatsrenditen",
+    7: "begriff-karte-verlust-hoch",
+    8: "begriff-karte-rendite-risiko",
+    9: "begriff-karte-cashflow-investitionen",
+    10: "begriff-karte-wachstum-margen",
+    11: "begriff-karte-reaktion-zahlen",
+    12: "begriff-karte-historisches-kgv",
+    13: "begriff-karte-marktvergleich",
+    14: "begriff-karte-dividende-deckung",
+    15: "begriff-karte-konsens",
+    16: "begriff-karte-kursziele",
+    17: "begriff-karte-insider",
+    18: "begriff-karte-institutionen",
+    19: "begriff-karte-optionen",
+    20: "begriff-karte-bilanz",
+    21: "begriff-karte-kapitalrendite",
+    22: "begriff-karte-gewinnqualitaet",
+    23: "begriff-karte-kapitalverwendung",
+    24: "begriff-karte-je-aktie",
+    25: "begriff-karte-schaetzungen",
+    26: "begriff-karte-multiplikatoren",
+    27: "begriff-karte-reverse-dcf",
+    28: "begriff-karte-segmente",
+    29: "begriff-karte-ueberleitung",
+    30: "begriff-karte-trend",
+    31: "begriff-rsi",
+    32: "begriff-karte-macd",
+    33: "begriff-karte-relative-staerke",
+    34: "begriff-karte-bollinger",
+    35: "begriff-karte-atr",
+    36: "begriff-karte-relatives-volumen",
+    37: "begriff-karte-obv",
+    38: "begriff-karte-volumenprofil",
+    SEC_EVENTS_TOPIC: "begriff-karte-sec",
+}
 USAGE_TEXT = (
     "Antippen oder die Pfeiltasten zeigen Einzelwerte. Alle Werte als Tabelle und der CSV-Download "
     "stehen in jeder Karte unter ‚Details‘."
@@ -165,13 +206,19 @@ def _controls(themes: Iterable[int]) -> list[str]:
 
 
 def help_view() -> dict[str, object]:
-    """Return the help below the cards; only the operation differs from Streamlit.
+    """Return the help below the cards.
+
+    Other than in Streamlit the operation is worded for the web app, and the glossary of key figures is left
+    out: the marks and the handbook explain them.
 
     :return: JSON-ready view model with Markdown texts.
     """
     return {
         "usage": {"title": HELP_TITLE, "body": "\n\n".join((USAGE_TEXT, CONTEXT_TEXT, SOURCE_TEXT))},
-        "glossary": [{"title": f"Glossar – {title}", "body": body} for title, body in glossary_sections()],
+        "glossary": [
+            {"title": f"Glossar – {title}", "body": body}
+            for title, body in glossary_sections() if title != "Kennzahlen"
+        ],
     }
 
 
@@ -460,8 +507,7 @@ def _theme_view(theme: ThemeData) -> dict:
     """Keep the stored drawing hints and add web-only presentation data."""
     data = json.loads(theme.to_json())
     data["panel_views"] = [_panel_view(panel) for panel in data["panels"]]
-    sections = HANDBOOK_SECTIONS.get(theme.number, ())
-    data["hints"] = _hints(*((sections,) if isinstance(sections, str) else sections))
+    data["term"] = THEME_TERMS.get(theme.number)
     if theme.number == SEC_EVENTS_TOPIC:
         # As in Streamlit: the running number of a filing says nothing.
         for view in data["panel_views"]:

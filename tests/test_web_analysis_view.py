@@ -173,6 +173,7 @@ def _cards(demo, tmp_path, company, sub, *, tab="fundamental"):
           links: all(card, "a").filter((link) => !isHint(link))
             .map(({{ attributes }}) => [attributes.href, attributes.target, attributes.rel]),
           handbook: all(card, "a").filter(isHint).map(({{ attributes }}) => attributes.href),
+          marked: all(all(card, "h2")[0], "button").length,
         }}))));
         """,
         catalog=demo.get("/api/companies").json(),
@@ -209,7 +210,8 @@ def test_filings_table_opens_documents_in_a_new_tab_without_row_numbers(demo, tm
         [f"https://example.invalid/sec/{name}.htm", "_blank", "noopener"]
         for name in ("fuehrungswechsel", "quartalsbericht")
     ]
-    assert card["handbook"] == ["#/handbuch/sec-meldungen"]
+    # #403: the mark on the heading replaces the link below it.
+    assert (card["marked"], card["handbook"]) == (1, [])
 
 
 def test_filings_of_a_non_us_company_show_the_stored_reason(demo, tmp_path):
@@ -217,7 +219,7 @@ def test_filings_of_a_non_us_company_show_the_stored_reason(demo, tmp_path):
     _, cards = _cards(demo, tmp_path, "SAP.DE", "meldungen")
 
     assert cards == [{
-        "title": "Meldungen (SEC)", "panels": [], "columns": [], "links": [], "handbook": ["#/handbuch/sec-meldungen"],
+        "title": "Meldungen (SEC)", "panels": [], "columns": [], "links": [], "handbook": [], "marked": 1,
         "notices": ["Noch nicht angebunden (edgar_us_only)."],
     }]
 
@@ -246,7 +248,7 @@ def test_company_without_options_shows_the_stored_reason(demo, monkeypatch, tmp_
     _, cards = _cards(demo, tmp_path, "MSFT", "optionen", tab="sentiment")
 
     assert cards == [{
-        "title": "Optionsvolatilität", "panels": [], "columns": [], "links": [], "handbook": ["#/handbuch/optionen"],
+        "title": "Optionsvolatilität", "panels": [], "columns": [], "links": [], "handbook": [], "marked": 1,
         "notices": ["Keine Optionsquotes erfüllen die Qualitätsfilter."],
     }]
 
@@ -702,3 +704,37 @@ def test_glossary_stays_without_a_company_catalogue(demo):
     )
 
     assert texts == ["Glossar – X"]
+
+
+def test_more_in_the_handbook_leads_back_to_the_same_company_and_area(demo, tmp_path):
+    """#403 AC6: the link in the field of a theme card keeps the choice behind «Zurück zu …»."""
+    payload_file = tmp_path / "momentum.json"
+    payload_file.write_text(json.dumps(_analysis(demo, "MSFT", tab="technik", sub="momentum")), encoding="utf-8")
+
+    result = _browser(
+        demo,
+        """
+        globalThis.innerHeight = 844;
+        document.createElement("div").constructor.prototype.clientWidth = 350;
+        globalThis.ResizeObserver = class { observe() {} };
+        await show("#/technik/momentum?c=B&compare=");
+        const [mark] = all(all(all(view, "article")[0], "h2")[0], "button");
+        mark.listeners.click({ preventDefault() {}, detail: 1 });
+        await tick();
+        const field = document.body.children.find((node) => node.attributes.id === "term-field");
+        const more = all(field, "a")[0].attributes.href;
+        await show(more);
+        const [back] = all(view, "a").filter((link) => text(link).startsWith("Zurück"));
+        await show(back.attributes.href);
+        console.log(JSON.stringify({
+          more, back: [text(back), back.attributes.href], company: selected("Unternehmen"),
+          areas: all(view, "a").filter((link) => link.attributes["aria-current"]).map(text),
+        }));
+        """,
+        payload_file=payload_file,
+    )
+
+    assert result == {
+        "more": "#/handbuch/rsi", "back": ["Zurück zu Technik", "#/technik/momentum?c=B&compare="],
+        "company": "B", "areas": ["Momentum"],
+    }
