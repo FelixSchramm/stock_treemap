@@ -1,6 +1,6 @@
 /**
  * Term help: the mark on a label and the one small field with its explanation from the handbook chapter
- * "Begriffe kurz erklärt" (`GET /api/handbook/terms`).
+ * "Begriffe kurz erklärt" (`GET /api/handbook/terms`). The reason of an "n. v." opens in the same field.
  *
  * The field is a native `popover="auto"`. Light dismiss by touch is unreliable on iOS (WebKit bug 267688), so a
  * tap outside is caught here as well, and neither it nor its click reaches the page: the first tap only closes.
@@ -86,6 +86,10 @@ function createField() {
     id: FIELD_ID, class: "term-field", popover: "auto", role: "dialog", "aria-labelledby": "term-title",
     tabindex: "-1",
   });
+  // New data or another choice can replace the part of the page the mark stands in.
+  new MutationObserver(() => {
+    if (mark && !mark.isConnected) closeTerm();
+  }).observe(document.body, { childList: true, subtree: true });
   // Not "toggle": it fires later, when the field of another mark may be open already.
   node.addEventListener("beforetoggle", (event) => {
     if (event.newState !== "closed") return;
@@ -142,8 +146,8 @@ function show(title, ...content) {
   Object.assign(field.style, { left: `${left}px`, top: `${top}px`, maxHeight: `${maxHeight}px` });
 }
 
-/** Open the field for one mark and fill it as soon as the terms are there. */
-async function openTerm(button, label, anchor, detail) {
+/** Open the field next to one mark; `show()` fills it. */
+function openField(button) {
   field ??= createField();
   // An open modal dialog makes everything outside it inert, so the field has to live in there.
   const host = button.closest("dialog") ?? document.body;
@@ -154,6 +158,11 @@ async function openTerm(button, label, anchor, detail) {
   button.setAttribute("aria-expanded", "true");
   field.showPopover();
   rememberSeen();
+}
+
+/** Open the field for one term and fill it as soon as the terms are there. */
+async function openTerm(button, label, anchor, detail) {
+  openField(button);
   show(label, el("p", { class: "note" }, "Erklärung wird geladen …"));
   let content;
   try {
@@ -176,14 +185,13 @@ async function openTerm(button, label, anchor, detail) {
 }
 
 /**
- * Build the mark: the label itself as a button.
+ * Build a mark: a button that opens the field and closes it on a second tap.
  *
  * @param {string} label Visible text.
- * @param {string} anchor Term anchor in the handbook.
- * @param {string} [detail] Muted line below the explanation, such as the full name behind a figure.
- * @returns {Element} Button that opens and closes the field.
+ * @param {function(Element): void} open Opens the field next to the button and fills it.
+ * @returns {Element} Button.
  */
-export function termButton(label, anchor, detail) {
+function markButton(label, open) {
   const button = el("button", {
     type: "button",
     class: "term",
@@ -195,10 +203,36 @@ export function termButton(label, anchor, detail) {
       const again = mark === button;
       closeTerm();
       if (again) return;
-      openTerm(button, label, anchor, detail);
-      // A click without a pointer comes from the keyboard: the link in the field is its next stop.
+      open(button);
+      // A click without a pointer comes from the keyboard: the field, or its link, is the next stop.
       if (event.detail === 0) field.focus();
     },
   }, label);
   return button;
+}
+
+/**
+ * Build the mark of a term: the label itself as a button.
+ *
+ * @param {string} label Visible text.
+ * @param {string} anchor Term anchor in the handbook.
+ * @param {string} [detail] Muted line below the explanation, such as the full name behind a figure.
+ * @returns {Element} Button that opens and closes the field.
+ */
+export function termButton(label, anchor, detail) {
+  return markButton(label, (button) => openTerm(button, label, anchor, detail));
+}
+
+/**
+ * Build the mark of a value without a figure: the text itself, mostly "n. v.", as a button.
+ *
+ * @param {string} display Visible text.
+ * @param {string} reason Cause given by the server.
+ * @returns {Element} Button that opens and closes the field with the reason.
+ */
+export function reasonButton(display, reason) {
+  return markButton(display, (button) => {
+    openField(button);
+    show("Warum „n. v.“?", el("p", null, reason));
+  });
 }

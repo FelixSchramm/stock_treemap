@@ -51,7 +51,7 @@ function marketTile(data, periods, fallback) {
       chosen.set(data.name, key);
       show(key);
     };
-    // Plain text, as a button must not hold the <details> of a missing value: choosing it shows the reason.
+    // Plain text, as a button must not hold the mark of a missing value: once chosen, the value above has it.
     const { display, tone } = data.periods[key].change;
     return el(
       "button",

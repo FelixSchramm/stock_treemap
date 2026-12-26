@@ -401,6 +401,7 @@ def test_view_draws_every_period_the_server_delivers():
             sameButton: periods.children.includes(button),
             title: text(all(view, "h2")[0]),
             kpis: byClass(view, "kpi").map((kpi) => text(kpi)),
+            marks: byClass(view, "kpi").map((kpi) => byClass(kpi, "term").length),
             switches: all(view, "input").filter((input) => input.attributes.type === "checkbox").length,
             labels: labels(view),
             text: text(view),
@@ -416,9 +417,9 @@ def test_view_draws_every_period_the_server_delivers():
         body = answers[_path(key)]
         assert (seen["pressed"], seen["sameButton"]) == ([label], True)
         assert seen["title"] == body["title"]
-        assert seen["kpis"] == [
-            kpi["label"] + kpi["display"] + kpi.get("reason", "") + (kpi["note"] or "")
-            for kpi in body["kpis"]
+        assert seen["kpis"] == [kpi["label"] + kpi["display"] + (kpi["note"] or "") for kpi in body["kpis"]]
+        assert seen["marks"] == [
+            int("reason" in kpi and kpi["reason"] not in (kpi["note"] or "")) for kpi in body["kpis"]
         ]
         # "Seit Kauf" has no switch and keeps tiles without a value.
         assert seen["switches"] == (key != "seit-kauf")

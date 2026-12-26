@@ -313,7 +313,7 @@ def test_position_without_a_tile_shows_its_values_and_import_warnings():
 
 
 def test_tiles_open_the_sheet_by_tap_and_keyboard_but_a_reason_does_not():
-    """A tile is a button; a tap on "n. v." in the table only shows its reason."""
+    """A tile is a button; a tap on "n. v." in the table only opens its reason (#402 AC2)."""
     result = _list_view(
         _body(),
         """
@@ -331,7 +331,8 @@ def test_tiles_open_the_sheet_by_tap_and_keyboard_but_a_reason_does_not():
         probe(() => press(" "));
         probe(() => press("Tab"));
         probe(() => tap(rows(view)[1]));
-        probe(() => tap(rows(view)[1], {}));
+        const [row] = rows(view).filter((one) => byClass(one, "term").length);
+        probe(() => row.listeners.click({ target: byClass(row, "term")[0] }));
         console.log(JSON.stringify({
           opened, role: tile.attributes.role, tabindex: tile.attributes.tabindex,
         }));

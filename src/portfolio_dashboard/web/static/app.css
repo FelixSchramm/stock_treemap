@@ -81,9 +81,6 @@ h2 { font-size: 20px; }
 .tone-up { color: var(--up); }
 .tone-down { color: var(--down); }
 .tone-na { color: var(--neutral-ink-secondary); }
-.cell summary { cursor: pointer; list-style: none; text-decoration: underline dotted; text-underline-offset: 4px; }
-.cell summary::-webkit-details-marker { display: none; }
-.cell-reason { display: block; font-size: 13px; font-weight: 400; }
 
 /* Depot: every grid column may shrink below its content, so nothing widens a 390 px page. */
 .depot { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-m); }
@@ -123,7 +120,8 @@ h2 { font-size: 20px; }
 .filters .switch { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
 .switch input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--brand-forest); }
 
-/* Term help (js/term.js): the label itself is the button, marked by a dotted line instead of an icon. */
+/* Term help (js/term.js): the label itself is the button, marked by a dotted line instead of an icon;
+   an "n. v." with a reason is such a button as well (js/cell.js). */
 .term {
   position: relative; /* anchors the larger tap area */
   margin: 0; padding: 0; border: 0; background: none; text-align: left; -webkit-tap-highlight-color: transparent;
@@ -132,7 +130,12 @@ h2 { font-size: 20px; }
 .term[aria-expanded="true"] { text-decoration: underline solid var(--accent); text-decoration-thickness: 2px; }
 /* 44 px high without moving anything, and as wide as the text. */
 .term::after { content: ""; position: absolute; inset: -16px 0 -10px; }
-.kpi:has(.cell summary) .term::after { bottom: 0; } /* the tap area of "n. v." begins below */
+/* "n. v." stands in lists below each other, so its area stays small: just above 24 px. */
+.cell .term::after { inset: -3px 0; }
+.table-scroll .cell .term::after { inset: -12px 0; } /* the whole row of 44 px */
+/* A label and "n. v." in one tile must not overlap: the label grows up, "n. v." down. */
+.kpi > .cell .term::after { top: 0; bottom: -8px; } /* more would reach the label of the next tile */
+.kpi:has(.cell .term) > .kpi-label .term::after { bottom: 0; }
 /* The field: placed by term.js next to the tile of its label. */
 .term-field {
   position: fixed; inset: auto; width: min(360px, calc(100vw - 32px)); max-height: 50dvh; margin: 0;
@@ -236,7 +239,6 @@ h2 { font-size: 20px; }
   display: block; width: 30vw; max-width: 220px; padding: 0; border: 0; background: none;
   color: var(--accent); font-weight: 700; line-height: inherit; text-align: left; overflow-wrap: anywhere;
 }
-.table-scroll .cell-reason { min-width: 12em; white-space: normal; }
 
 /* Detail sheet of a position, and the data status below the list. */
 .position { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); overflow-wrap: anywhere; }
@@ -369,7 +371,7 @@ h1 + .depot { margin-top: var(--space-m); }
 .tile h3 { margin: 0; font-size: 15px; }
 /* The link covers the tile; what is positioned after it stays on top and keeps its own taps. */
 .tile-link::after { content: ""; position: absolute; inset: 0; }
-.tile details, .tile .tile-periods { position: relative; }
+.tile .tile-periods { position: relative; }
 .tile-price { font-size: 28px; line-height: 1.15; font-weight: 700; font-variant-numeric: proportional-nums; }
 .tile-change { display: flex; align-items: baseline; gap: var(--space-s); }
 .tile-curve { min-height: 56px; }

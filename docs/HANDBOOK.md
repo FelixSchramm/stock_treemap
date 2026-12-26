@@ -68,8 +68,8 @@ LaTeX-Befehle, die das Handbuch verwendet; eine Formel mit einem anderen erschei
 
 Ein Tipp auf eine gepunktet unterstrichene Bezeichnung öffnet ein kleines Feld mit ihrer Erklärung,
 ohne die Seite zu verlassen. Bisher tragen die sieben Kennzahlen oben in Depot › Rendite die
-Markierung. Die Texte stehen im Kapitel **Begriffe kurz erklärt** (`#begriffe`); der Code kennt nur
-die Anker.
+Markierung, dazu jedes „n. v.“ mit Grund. Die Texte stehen im Kapitel **Begriffe kurz erklärt**
+(`#begriffe`); der Code kennt nur die Anker.
 
 - **Feld:** Titel, Text, bei Bedarf eine gedämpfte Zusatzzeile und **Mehr im Handbuch**. Es steht
   unter der ganzen Kachel, sonst darüber, und verdeckt ihren Wert nicht. Im Detail-Blatt liegt es im
@@ -77,6 +77,10 @@ die Anker.
 - **Schließen:** ein Tipp daneben (er bewirkt sonst nichts), ein zweiter Tipp auf dieselbe
   Bezeichnung, Escape, mehr als 24 px Scrollen, ein Seitenwechsel, neue Daten oder das Schließen des
   Blatts.
+- **„n. v.“:** Ein Tipp öffnet im selben Feld **Warum „n. v.“?** mit dem Grund, ohne Link ins
+  Handbuch; die Regeln zum Feld gelten ebenso. Nennt der sichtbare Text oder die Zeile darunter den
+  Grund schon, gibt es keine Markierung. Auf den Zeitraum-Knöpfen der Startseite bleibt „n. v.“
+  Text; den Grund trägt nach der Wahl der Wert darüber.
 - **Hinweis:** Unter den Werten steht „Gepunktet unterstrichen: antippen für eine kurze Erklärung.“,
   bis einmal ein Feld offen war (im Browser gemerkt).
 - **Technik:** `GET /api/handbook/terms` liefert je Anker Titel, Text und Zielabschnitt und braucht

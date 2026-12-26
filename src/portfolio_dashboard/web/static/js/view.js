@@ -24,7 +24,8 @@ export function kpiTile(kpi) {
     "div",
     { class: "kpi" },
     el("p", { class: "kpi-label" }, kpi.term ? termButton(kpi.label, kpi.term, kpi.help) : kpi.label),
-    renderCell(kpi),
+    // A note below that already gives the reason leaves nothing for a mark to add.
+    renderCell(kpi.note?.includes(kpi.reason) ? { ...kpi, reason: undefined } : kpi),
     // A phone shows no `title`: with a term, `help` is a line of its field instead.
     kpi.note && el("p", { class: "kpi-note", title: kpi.term ? null : kpi.help }, kpi.note),
   );

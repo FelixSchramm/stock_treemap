@@ -99,6 +99,17 @@ class Element {
   }
 }
 
+// Only the wiring: a test that changed the page reports it itself with `observed.callback()`.
+globalThis.MutationObserver = class {
+  constructor(callback) {
+    this.callback = callback;
+  }
+
+  observe(target, options) {
+    globalThis.observed = { target, options, callback: this.callback };
+  }
+};
+
 globalThis.document = {
   body: new Element("body"),
   documentElement: {},

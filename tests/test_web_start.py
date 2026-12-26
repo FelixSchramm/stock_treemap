@@ -374,7 +374,7 @@ def test_chosen_period_of_a_tile_survives_leaving_the_view():
 
 
 def test_missing_change_is_plain_text_on_its_button_and_gives_its_reason_once_chosen():
-    """A button must not hold the ``<details>`` of "n. v."; the change line above shows the reason."""
+    """A button must not hold the mark of "n. v."; the change line above carries it (#402)."""
     body = _body()
     body["tiles"][0]["periods"]["heute"]["change"] = {
         "display": "n. v.", "value": None, "tone": "na", "reason": "Kurs fehlt",
@@ -384,13 +384,22 @@ def test_missing_change_is_plain_text_on_its_button_and_gives_its_reason_once_ch
         body,
         """
         const [tile] = cards();
-        const nested = all(tile, "button").flatMap((button) => all(button, "details")).length;
+        const periods = () => all(byClass(tile, "tile-periods")[0], "button");
+        const nested = periods().flatMap((button) => button.children.flatMap((one) => all(one, "button"))).length;
         click(tile, "Heute");
-        console.log(JSON.stringify({ nested, button: text(all(tile, "button")[0]), change: change(tile) }));
+        const [mark] = byClass(byClass(tile, "tile-change")[0], "term");
+        globalThis.innerHeight = 844;
+        mark.listeners.click({ preventDefault() {}, detail: 1 });
+        const field = document.body.children.find((one) => one.attributes.id === "term-field");
+        console.log(JSON.stringify({
+          nested, button: text(periods()[0]), change: change(tile), reason: text(field),
+        }));
         """,
     )
 
-    assert result == {"nested": 0, "button": "Heute n. v.", "change": "n. v.Kurs fehltHeute"}
+    assert result == {
+        "nested": 0, "button": "Heute n. v.", "change": "n. v.Heute", "reason": "Warum „n. v.“?Kurs fehlt",
+    }
 
 
 def test_period_without_a_curve_says_so():
