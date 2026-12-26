@@ -38,6 +38,18 @@ def _body(markdown: str) -> str:
     )
 
 
+def handbook_terms(book: handbook.Handbook) -> dict[str, dict[str, str]]:
+    """Build the short explanations of the term fields.
+
+    :param book: Parsed handbook.
+    :return: Title, text and detail anchor per term anchor.
+    """
+    return {
+        term.anchor: {"title": term.title, "text": term.text, "detail": term.detail}
+        for term in handbook.terms(book)
+    }
+
+
 def handbook_view(book: handbook.Handbook) -> dict[str, object]:
     """Build the whole handbook for the browser.
 

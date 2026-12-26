@@ -1091,7 +1091,9 @@ def test_rendite_draws_all_parts_in_order_from_the_demo_answer():
           diamonds: classed(view, "marker").length,
           tables: classed(view, "figures").map((table) => table.attributes["aria-label"]),
           notes: tags(classed(view, "facts").at(-1), "li").length,
-          handbook: classed(view, "hints").flatMap((line) => tags(line, "a").map((a) => a.attributes.href)),
+          handbook: classed(view, "hints").length,
+          marks: classed(view, "term").map(text),
+          hint: tags(view, "p").map(text).filter((line) => line.startsWith("Gepunktet")),
         }));
         """
     )
@@ -1114,7 +1116,13 @@ def test_rendite_draws_all_parts_in_order_from_the_demo_answer():
     assert "Depot +510,00 EUR" in gain
     assert "Depot" in index and "Nettokäufe" not in index
     assert result["diamonds"] == 6
-    assert result["handbook"] == ["#/handbuch/gesamtergebnis"]
+    # #397: the labels of the seven top tiles replace the line "Im Handbuch"; a hint explains the mark.
+    assert result["handbook"] == 0
+    assert result["marks"] == [
+        "Gesamtergebnis seit dem ersten Kauf", "Vorsprung zum MSCI World", "Geldgewichtete Rendite pro Jahr",
+        "Zeitgewichtet, Depot", "Zeitgewichtet, MSCI World", "Realisiert", "Offen",
+    ]
+    assert result["hint"] == ["Gepunktet unterstrichen: antippen für eine kurze Erklärung."]
     assert result["tables"] == [
         "Vergleich mit ETFs", "Rechenvarianten", "Jahr für Jahr", "Jahresrenditen der ETFs",
         "Fünf beste Werte", "Fünf schwächste Werte",

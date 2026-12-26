@@ -7,6 +7,7 @@ import { legend, render } from "../kit/treemap.js";
 import { api } from "./api.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
+import { termButton } from "./term.js";
 
 // Streamlit's "Sortierung" descends; a click on its column headers also ascends.
 export const ORDERS = ["Absteigend", "Aufsteigend"];
@@ -17,14 +18,15 @@ export function note(text) {
   return el("p", { class: "note" }, text);
 }
 
-/** Build one KPI tile. */
+/** Build one KPI tile; with a `term` its label is a button that explains it. */
 export function kpiTile(kpi) {
   return el(
     "div",
     { class: "kpi" },
-    el("p", { class: "kpi-label" }, kpi.label),
+    el("p", { class: "kpi-label" }, kpi.term ? termButton(kpi.label, kpi.term, kpi.help) : kpi.label),
     renderCell(kpi),
-    kpi.note && el("p", { class: "kpi-note", title: kpi.help }, kpi.note),
+    // A phone shows no `title`: with a term, `help` is a line of its field instead.
+    kpi.note && el("p", { class: "kpi-note", title: kpi.term ? null : kpi.help }, kpi.note),
   );
 }
 

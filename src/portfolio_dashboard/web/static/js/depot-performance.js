@@ -4,7 +4,7 @@
  */
 import { color, DASHES } from "../kit/line.js";
 import { el, svg } from "./dom.js";
-import { handbookLinks } from "./positions.js";
+import { termHint } from "./term.js";
 import { figureTable, filterSelect, kpiTile, lineArea, note, storedView } from "./view.js";
 
 // Lives as long as the page, like the choices of Bestand.
@@ -105,10 +105,11 @@ function chartArea({ etf, ranges, euro, index }) {
  */
 function performanceContent(data) {
   const { comparison, variants, years, sales } = data;
+  const hint = termHint();
   return [
     el("div", { class: "kpis performance" }, data.kpis.map(kpiTile)),
     note(`Stand ${data.data_date}`),
-    handbookLinks(data.hints),
+    ...(hint ? [hint] : []),
     el("h2", null, "Vergleich mit fünf ETFs"),
     figureTable(comparison),
     note(comparison.note),

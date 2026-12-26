@@ -123,6 +123,7 @@ from portfolio_dashboard.web.views.depot_risk import risk_view
 from portfolio_dashboard.web.views.handbook import (
     IMAGE_PATH,
     handbook_images,
+    handbook_terms,
     handbook_view,
 )
 from portfolio_dashboard.web.views.markets import index_view, markets_view
@@ -503,6 +504,11 @@ def create_app(
     def handbook_sections() -> dict[str, object]:
         """Return title, introduction and sections of ``handbook.md``; it needs no snapshot."""
         return handbook_view(handbook.load())
+
+    @app.get("/api/handbook/terms")
+    def term_explanations() -> dict[str, dict[str, str]]:
+        """Return the short explanation per term anchor; it needs no snapshot."""
+        return handbook_terms(handbook.load())
 
     @app.get(IMAGE_PATH + "{name}")
     def handbook_image(name: str) -> FileResponse:

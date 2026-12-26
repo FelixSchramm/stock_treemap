@@ -2,6 +2,38 @@
 
 Das Dashboard rechnet in sechs Bereichen, vom Markt bis zur einzelnen Bilanz. Jedes Kapitel führt ein Werkzeug in drei Schritten ein: Definition, Formel und Umsetzung in Python mit Datei und Zeile.
 
+<a id="begriffe"></a>
+## Begriffe kurz erklärt
+
+Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstrichene Bezeichnung antippt. Sie sind nach Seiten geordnet; „Mehr dazu“ führt zum ausführlichen Abschnitt.
+
+<a id="begriffe-rendite"></a>
+### Depot › Rendite
+
+<a id="begriff-gesamtergebnis"></a>
+**Gesamtergebnis.** Was das Depot seit dem ersten Kauf insgesamt gebracht hat: heutiger Wert plus alle Verkäufe minus alle Käufe. Auch längst verkaufte Werte zählen mit. Gerechnet ist vor Steuern und ohne Dividenden.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-vorsprung"></a>
+**Vorsprung zum MSCI World.** So viel Euro mehr oder weniger hat das Depot gebracht als ein ETF auf den MSCI World, der an denselben Tagen für dieselben Beträge ge- und verkauft worden wäre. Verkaufte Werte zählen mit, nicht nur die heutigen Positionen. Im ETF stecken Dividenden schon drin, beim Depot fehlen sie hier. Das kostet das Depot im Vergleich etwas.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-geldgewichtet"></a>
+**Geldgewichtete Rendite pro Jahr.** Wie ein Sparzins: Mit wie viel Prozent im Jahr hat sich das eingesetzte Geld verzinst? Zeiten mit viel Geld im Depot zählen stärker als Zeiten mit wenig. Ein großer Kauf kurz vor einem Rückgang drückt die Zahl also deutlich. Verkaufte Werte zählen mit, Dividenden und Steuern nicht.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-zeitgewichtet"></a>
+**Zeitgewichtete Rendite.** Zeigt, wie gut die Auswahl der Werte war, egal wann wie viel Geld im Depot lag. Jeder Tag zählt gleich viel, als hätte man am Anfang 100 € angelegt und nie etwas nachgekauft oder entnommen. Verkaufte Werte und geschätzte Dividenden sind enthalten. Tage mit sehr wenig Geld im Depot können die Zahl stark verschieben.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-realisiert"></a>
+**Realisiert.** Gewinn oder Verlust aus allem, was schon verkauft oder wertlos ausgebucht ist. Dabei gelten die zuerst gekauften Stücke als zuerst verkauft. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-offen"></a>
+**Offen.** Gewinn oder Verlust der Stücke, die noch im Depot liegen: heutiger Wert minus das, was sie gekostet haben. Die Zahl steht erst fest, wenn verkauft wird. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
+[Mehr dazu](#gesamtergebnis)
+
 <a id="konventionen"></a>
 ## Konventionen
 

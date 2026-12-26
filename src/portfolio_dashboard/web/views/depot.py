@@ -287,9 +287,21 @@ def _hints(*anchors: str) -> list[dict[str, str]]:
     ]
 
 
-def _kpi(label: str, cell: dict[str, object], note: str | None = None) -> dict[str, object]:
-    """Join a KPI label and its small line below with the value cell."""
-    return {"label": label, **cell, "note": note}
+def _kpi(
+    label: str, cell: dict[str, object], note: str | None = None, term: str | None = None,
+) -> dict[str, object]:
+    """Join a KPI label and its small line below with the value cell.
+
+    :param label: Name of the figure.
+    :param cell: Value cell.
+    :param note: Small line below the value.
+    :param term: Handbook passage the label opens; without one the key is left out.
+    :return: JSON-ready KPI.
+    """
+    kpi = {"label": label, **cell, "note": note}
+    if term:
+        kpi["term"] = term
+    return kpi
 
 
 def _kpis(kpis: PortfolioKpis, *, personal: bool) -> list[dict[str, object]]:

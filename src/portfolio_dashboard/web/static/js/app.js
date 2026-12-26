@@ -6,6 +6,7 @@ import { parseRoute } from "./router.js";
 import { closeSheet } from "./sheet.js";
 import { showRoute, toggleTheme } from "./shell.js";
 import { showStatus, watchStatus } from "./status.js";
+import { loadTerms } from "./term.js";
 import { watchVersion } from "./version.js";
 
 const tabbar = document.getElementById("tabbar");
@@ -48,6 +49,8 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
 });
 
 render();
+// Ahead of the first tap on a label; a failure is shown by that tap, which tries again.
+loadTerms().catch(() => {});
 syncThemeColor();
 watchStatus(status);
 // Unlike render(), this keeps an open sheet: the user may be reading it when the run ends.

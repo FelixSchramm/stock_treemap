@@ -54,14 +54,38 @@ führt **Zurück zu …** auf die Adresse, von der der Link kam, samt gewählter
 Tableiste oder nach einem Neuladen geöffnet, gibt es kein **Zurück**. Ein Detail-Blatt schließt
 beim Wechsel ins Handbuch und bleibt nach **Zurück** geschlossen.
 
-Depot › Rendite und Risiko gibt es nur in der Web-App; sie verlinken die Abschnitte 3.3
-(`#gesamtergebnis`) und 3.4 (`#depotrisiko`). Den Watchlist-Filter beschreibt die Passage
+Depot › Rendite und Risiko gibt es nur in der Web-App. Risiko verlinkt Abschnitt 3.4
+(`#depotrisiko`), Rendite erklärt die Kennzahlen oben mit [Begriffen](#begriffe-in-der-web-app), die zu
+3.3 (`#gesamtergebnis`) führen. Den Watchlist-Filter beschreibt die Passage
 `#watchlist-filter` in Abschnitt 2.2.
 
 Der Browser rendert mit `web/static/js/markdown.js` ohne `innerHTML`. Formeln
 wandelt `web/static/js/math.js` in MathML um, das der Browser selbst setzt. Es kennt nur die
 LaTeX-Befehle, die das Handbuch verwendet; eine Formel mit einem anderen erscheint als Quelltext, und
 `tests/test_web_handbook.py` schlägt fehl. Teile zwischen `\qquad` stehen auf dem Handy untereinander.
+
+## Begriffe in der Web-App
+
+Ein Tipp auf eine gepunktet unterstrichene Bezeichnung öffnet ein kleines Feld mit ihrer Erklärung,
+ohne die Seite zu verlassen. Bisher tragen die sieben Kennzahlen oben in Depot › Rendite die
+Markierung. Die Texte stehen im Kapitel **Begriffe kurz erklärt** (`#begriffe`); der Code kennt nur
+die Anker.
+
+- **Feld:** Titel, Text, bei Bedarf eine gedämpfte Zusatzzeile und **Mehr im Handbuch**. Es steht
+  unter der ganzen Kachel, sonst darüber, und verdeckt ihren Wert nicht. Im Detail-Blatt liegt es im
+  Blatt selbst.
+- **Schließen:** ein Tipp daneben (er bewirkt sonst nichts), ein zweiter Tipp auf dieselbe
+  Bezeichnung, Escape, mehr als 24 px Scrollen, ein Seitenwechsel, neue Daten oder das Schließen des
+  Blatts.
+- **Hinweis:** Unter den Werten steht „Gepunktet unterstrichen: antippen für eine kurze Erklärung.“,
+  bis einmal ein Feld offen war (im Browser gemerkt).
+- **Technik:** `GET /api/handbook/terms` liefert je Anker Titel, Text und Zielabschnitt und braucht
+  keinen Snapshot. Die App lädt die Texte nach der ersten Ansicht; scheitert das, zeigt das Feld den
+  Fehler, und das nächste Öffnen versucht es erneut. Ein View-Model nennt den Begriff mit `term`
+  (`begriff-…`), den Rest macht `web/static/js/term.js` mit der Popover-API.
+- **Neuer Begriff:** im Kapitel unter der Überschrift seiner Seite eine Passage anlegen: Anker
+  `begriff-…`, fetter Titel mit Punkt, zwei bis vier Sätze (höchstens 450 Zeichen, ohne Formel und
+  Code) und als letzte Zeile der Link `[Mehr dazu](#…)`.
 
 ## Regeln für `handbook.md`
 
@@ -116,6 +140,8 @@ dass jeder Codeverweis, jeder In-Page-Link und jedes Bild auflöst, dass jeder A
 allen Kapiteln und Abschnitten sowie Sprung und Rückweg aus Depot, Watchlist, Technik,
 Fundamental und der Detail- und Annahmenansicht (ungespeicherte Eingaben bleiben erhalten).
 [`tests/test_web_handbook.py`](../tests/test_web_handbook.py) prüft in der Web-App den Endpunkt,
-den Renderer (auch am ganzen `handbook.md`), die Anker der Analyse-Hinweise und den Rückweg.
+den Renderer (auch am ganzen `handbook.md`), die Anker der Analyse-Hinweise, den Rückweg und das
+Feld der Begriffe. Die Regeln der Begriffe und dass jedes `term` eines View-Models existiert, prüft
+`tests/test_handbook.py`.
 „Zurück zu …“ bleibt bei weiteren Läufen stehen und entfällt, sobald die Ansicht über
 **Ansicht** gewechselt wird.
