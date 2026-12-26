@@ -251,3 +251,5 @@
 - #312 – Der Nachtlauf speichert die Wirtschaftstermine von 7 Tagen vor bis 28 Tagen nach dem Lauf und den nächsten Fed- und EZB-Entscheid (ersetzt die 14 Tage aus #198; Vorschlag aus dem Befund, der Besitzerentscheid stand offen); den übernächsten Entscheid speichert er nicht zusätzlich (#416, PR #415).
 - #315 – Mit Live-Kurs rechnen Woche, Monat und Jahr der Marktwerte samt Marktbreite gegen den gespeicherten Schlusskurs am Zeitraumanfang des Tageslaufs; der Zeitraumanfang wandert mit dem neuen Handelstag nicht mit (PR #417).
 - #290 – Die Live-Dateien speichern zu jedem Depot- und Watchlist-Wert das Datum des Referenzschlusskurses (Snapshot-Schema 4). Fehlt es, zeigt das Depot „n. v.“, die Watchlist wie bei jedem fehlenden Datum „—“ (PR #418).
+- #291 – Als veröffentlicht gilt nur eine bestätigte Kerndatei. Ging nur die Bestätigung von R2 verloren, pausieren die Live-Kurse bis zur nächsten Veröffentlichung, weil der Spiegel dann noch den vorherigen Stand hat (PR #419).
+- #291 – Live-Dateien ohne `core_sha256` (Schema 3) werden ignoriert; das ersetzt die Vorgabe der Epic-Spezifikation, dass sie weiter laden (PR #419).
