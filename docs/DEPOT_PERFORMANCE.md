@@ -12,7 +12,8 @@ manuelle Pflege aus Journal, Sheet und gespeicherten Kursen im nächtlichen Lauf
 ### Rechenregeln
 
 - **Nettokäufe:** `betrag_eur` von Kauf und Sparplan (mit Gebühren) minus `betrag_eur` von Verkauf. Eine
-  Ausbuchung mit verknüpfter Einbuchung ist kein Zahlungsstrom.
+  Ausbuchung mit verknüpfter Einbuchung ist kein Zahlungsstrom. Eine Einbuchung ohne Bezug zählt mit ihrem
+  `betrag_eur` als Kauf, eine Ausbuchung ohne Bezug ist ein Abgang ohne Erlös.
 - **Gewinn:** Wert minus Nettokäufe. **Realisiert** ist das FIFO-Ergebnis abgegebener Stücke, **offen** der
   Wert minus FIFO-Einstand der gehaltenen; zusammen ergeben sie den Gewinn.
 - **Wert eines Tages:** Stückzahl nach den Buchungen des Tages mal Schlusskurs in EUR. Der letzte Punkt ist
@@ -33,7 +34,8 @@ manuelle Pflege aus Journal, Sheet und gespeicherten Kursen im nächtlichen Lauf
 Je gehandeltem Instrument gilt die erste verfügbare Quelle. Kurse kommen von Yahoo über `yfinance`.
 
 1. Vom Besitzer geprüftes EUR-Listing (`geprueft` in `Instrumente`).
-2. Geprüftes US-Listing mal EUR/USD des Tages. US-Listings zählen nur hier, nie als Depotkurs.
+2. Geprüftes US-Listing, geteilt durch den EUR/USD-Kurs des Tages. US-Listings zählen nur hier, nie als
+   Depotkurs.
 3. Ohne geprüftes Listing: lineare **Schätzung** zwischen den eigenen Handelskursen und dem letzten Kurs aus
    `Kurse_manuell`. Die Seite nennt geschätzte Werte und ihren höchsten Anteil am Depotwert.
 
@@ -117,7 +119,9 @@ Nettokäufe sind 1.000 − 700 = 300 €, der Wert 5 · 130 = 650 €. Der ETF k
 - Haben mehr als 10 % der Positionssumme keine Kursreihe, sind Schwankung und Beiträge „n. v.“. Geschätzte
   Reihen und Basiswerte, die selbst nie gehandelt wurden, haben keine.
 - Ohne das Blatt `Derivate` sind die Zahlen der Hebelprodukte „n. v.“, der Rest läuft weiter.
-- Ein fehlerhaftes Journal oder ein Split während der Haltedauer macht alles „n. v.“.
+- Ein Hebelprodukt ohne Hebeldaten (Blatt oder Zeile fehlt oder ist ungültig) zählt in Klumpen, Rückschlägen
+  und Schwankung mit seinem Wert wie eine Long-Position, auch wenn es ein Short-Produkt ist.
+- Ein fehlerhaftes Journal oder ein Split während der Haltedauer einer offenen Position macht alles „n. v.“.
 - „Im Depot“ heißt für den Watchlist-Filter: gleiches Yahoo-Symbol in `Instrumente`.
 - Die Werte sind keine Anlageberatung; die Rückschläge überschneiden sich und dürfen nicht addiert werden.
 
@@ -217,7 +221,8 @@ Stichtag des Reports vergleichen.
 - [ ] Vergleich mit den fünf ETFs: Endwert, Gewinn und Renditen
 - [ ] Jahr für Jahr: Nettokäufe, Gewinn, realisiert, Steuern, Renditen
 - [ ] Verkäufe: Zahl und Summen der Gewinne und Verluste, die Ranglisten
-- [ ] Diagramme: Verlauf von Wert, Gewinn und Nettokäufen passt zu den Käufen
+- [ ] Diagramme: Verlauf von Wert, Gewinn und Nettokäufen passt zu den Käufen; „100 Euro seit dem ersten
+      Kauf“
 
 **Risiko** (`#/depot/risiko`)
 
@@ -231,7 +236,8 @@ Stichtag des Reports vergleichen.
 - [ ] Hebelprodukte: Wert, Kursrisiko, Wirkung von 1 %; Hinweise zum Blatt `Derivate`
 - [ ] Rückschläge und Risikobeiträge
 - [ ] Haltedauer je Kauf und Termine der nächsten Quartalszahlen
-- [ ] Watchlist: Filtertreffer entsprechen der Regel, gehaltene Werte fehlen
+- [ ] Watchlist: Filtertreffer entsprechen der Regel, gehaltene Werte fehlen; „Korrelation Depot 49 W“ und
+      „Korrelation Depot 25 W“
 
 **Ergebnis melden.** Im Issue steht nur „bestanden“ oder eine Beschreibung ohne echte Daten: welche Kennzahl,
 ob sie höher oder niedriger ist als erwartet, ob der Unterschied nach Rundung oder deutlich aussieht, und

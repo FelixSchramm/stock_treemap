@@ -295,7 +295,7 @@ $$
 
 **Definition.** Das Gesamtergebnis ist, was das Depot über alle Käufe, Verkäufe und Verluste gebracht hat: der Wert heute minus die Nettokäufe. Anders als die Rendite seit Kauf zählt es verkaufte Positionen mit.
 
-**Formel.** Mit dem Wert V, den Käufen und Sparplänen K (mit Gebühren) und den Verkaufserlösen S gilt:
+**Formel.** Mit dem Wert V, den Käufen und Sparplänen K (mit Gebühren, dazu Einbuchungen ohne Bezug mit ihrem Betrag) und den Verkaufserlösen S gilt:
 
 $$
 G = V - (K - S)
@@ -326,7 +326,7 @@ Ein Tag ohne Kapital zählt als 1. Die Zahl reagiert stark auf Tage mit wenig Ka
 **Regeln.**
 
 - Abgelehnte oder widersprüchliche Journalzeilen machen alle Ergebnisse „n. v.“, ebenso ein Split während der Haltedauer. Eine Teilsumme gibt es nie.
-- Kurse kommen aus dem geprüften EUR-Listing, sonst aus dem geprüften US-Listing mal EUR/USD, sonst werden sie linear zwischen den eigenen Handelskursen geschätzt. Geschätzte Werte nennt die Seite.
+- Kurse kommen aus dem geprüften EUR-Listing, sonst aus dem geprüften US-Listing, geteilt durch EUR/USD, sonst werden sie linear zwischen den eigenen Handelskursen geschätzt. Geschätzte Werte nennt die Seite.
 - Berechnet wird im nächtlichen Lauf. Live-Kurse ändern das Ergebnis nicht.
 - Ein durchgerechnetes Beispiel steht in [docs/DEPOT_PERFORMANCE.md](../../docs/DEPOT_PERFORMANCE.md).
 
@@ -349,9 +349,9 @@ $$
 
 Die Eingaben stehen im optionalen Blatt `Derivate`. E ist eine Näherung, nie ein Preis des Produkts.
 
-**Klumpen.** Je Basiswert zählen Aktien und Kursrisiko zusammen, je Kategorie ebenso; die Anteile beziehen sich auf den Depotwert und ergeben mit Hebelprodukten mehr als 100 %.
+**Klumpen.** Je Basiswert zählen Aktien und Kursrisiko zusammen, je Kategorie ebenso; die Anteile beziehen sich auf den Depotwert. Weil bei Hebelprodukten das Kursrisiko statt des Werts zählt, ergeben sie zusammen dann nicht 100 %.
 
-**Rückschläge.** Fünf Fälle, jeder für sich: die zwei größten Basiswerte fallen um 20 %; die Kategorie, die dabei am meisten verliert, fällt um 25 %; die schwankungsstärkste Position verliert die Hälfte ihres Werts; der Basiswert mit dem größten Kursrisiko aus Hebelprodukten fällt um 20 %; alle Hebelprodukte werden wertlos. Ein Long-Produkt verliert höchstens seinen Wert.
+**Rückschläge.** Fünf Fälle, jeder für sich: die zwei größten Basiswerte fallen um 20 %; die Kategorie mit dem größten Verlust fällt um 25 %; die schwankungsstärkste Position verliert die Hälfte ihres Werts; der Basiswert mit dem größten Kursrisiko aus Hebelprodukten fällt um 20 %; alle Hebelprodukte werden wertlos. Ein Long-Produkt verliert höchstens seinen Wert.
 
 **Schwankung.** Die Standardabweichung der wöchentlichen Depotrenditen in Euro aus den letzten 52 Kalenderwochen, auf ein Jahr gerechnet; mindestens 26 Wochen, die alle verwendeten Reihen haben:
 
@@ -371,7 +371,8 @@ $$
 
 - Haben mehr als 10 % der Positionssumme keine Kursreihe, sind Schwankung und Beiträge „n. v.“. Geschätzte Reihen zählen als fehlend.
 - Haltedauer ist das Alter der verbleibenden FIFO-Lose; über 24 Monate alte sind markiert. Berichtstermine sind die nächsten gespeicherten Termine der gehaltenen Aktien.
-- Ein fehlerhaftes Journal macht alles „n. v.“. Fehlt das Blatt `Derivate`, sind nur die Zahlen der Hebelprodukte „n. v.“.
+- Ein fehlerhaftes Journal oder ein Split während der Haltedauer einer offenen Position macht alles „n. v.“. Fehlt das Blatt `Derivate`, sind nur die Zahlen der Hebelprodukte „n. v.“.
+- Ein Hebelprodukt ohne Hebeldaten zählt in Klumpen, Rückschlägen und Schwankung mit seinem Wert wie eine Long-Position, auch wenn es ein Short-Produkt ist.
 - Ein durchgerechnetes Beispiel steht in [docs/DEPOT_PERFORMANCE.md](../../docs/DEPOT_PERFORMANCE.md).
 
 **Umsetzung.**
