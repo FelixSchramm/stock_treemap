@@ -201,7 +201,7 @@ def _checked_drivers(output: object, bundle: Mapping) -> Mapping:
     """Return ``scenario_drivers`` of an output without blocking finding.
 
     The guard of the runner also covers what ``validate_output`` does not limit itself:
-    size, non-finite numbers, lone surrogates and the values it raises on.
+    size, non-finite numbers and lone surrogates.
     """
     try:
         raw = json.dumps(output, ensure_ascii=False).encode("utf-8", "surrogatepass")

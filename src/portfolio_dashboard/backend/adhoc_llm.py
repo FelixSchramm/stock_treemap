@@ -221,7 +221,8 @@ def _checked_output(raw: bytes, bundle: Mapping) -> tuple[dict[str, object], tup
         # Refuses NaN, infinity and lone surrogates, which the result file or the web API cannot hold.
         json.dumps(output, allow_nan=False, ensure_ascii=False).encode()
         findings = validate_output(output, bundle)
-    # The validator itself raises on a malformed URL host and on integers beyond float.
+    # Raised by the size check and JSON; for the validator, which reports malformed values
+    # as findings, this is a second line of defence.
     except (ValueError, OverflowError, RecursionError):
         raise _Failure("invalid_output") from None
     blocking = sorted({finding.code for finding in findings if finding.blocking})

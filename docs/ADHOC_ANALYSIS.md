@@ -518,7 +518,7 @@ blockiert nicht.
 | `insecure_url`, `invalid_url` | `http://` bzw. kein `https://` mit Host |
 | `unverified_number` | Zahl im Text passt zu keinem zitierten Fakt |
 | `web_sourced_number` | Zahl nur durch eine URL belegt (zulässig, markiert) |
-| `missing_scenario`, `missing_driver`, `invalid_driver` | Szenario oder Treiber fehlt, falscher Typ oder nicht fünf Jahreswerte |
+| `missing_scenario`, `missing_driver`, `invalid_driver` | Szenario oder Treiber fehlt, falscher Typ, nicht fünf Jahreswerte oder Zahl außerhalb des Float-Bereichs |
 | `driver_out_of_bounds_<treiber>` | Treiber außerhalb der Grenzen |
 | `growth_not_below_wacc`, `roic_not_above_growth` | g ≥ WACC bzw. ROIC ≤ g |
 

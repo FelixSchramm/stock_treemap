@@ -493,24 +493,27 @@ def test_malformed_output_yields_no_result(harness, text):
 
 
 @pytest.mark.parametrize(
-    "extra",
+    ("extra", "codes"),
     [
-        '"x": NaN',
-        '"x": 1e999',
-        r'"x": "\ud83d"',
-        f'"scenario_drivers": {{"base": {{"wacc": 1{"0" * 400}}}}}',
-        '"summary": [{"text": "Quelle.", "urls": ["https://[broken"]}]',
-        f'"x": "{"a" * adhoc_llm.MAX_OUTPUT_BYTES}"',
+        ('"x": NaN', ""),
+        ('"x": 1e999', ""),
+        (r'"x": "\ud83d"', ""),
+        (
+            f'"scenario_drivers": {{"base": {{"wacc": 1{"0" * 400}}}}}',
+            " (invalid_driver, invalid_statement, missing_driver, missing_scenario)",
+        ),
+        ('"summary": [{"text": "Quelle.", "urls": ["https://[broken"]}]', " (invalid_url)"),
+        (f'"x": "{"a" * adhoc_llm.MAX_OUTPUT_BYTES}"', ""),
     ],
     ids=["nan", "infinity", "lone surrogate", "integer beyond float", "broken url", "oversized"],
 )
-def test_values_the_validator_cannot_process_yield_no_result(harness, answer, extra):
+def test_malformed_values_yield_no_result(harness, answer, extra, codes):
     """AC5: an otherwise valid answer with such a value ends the job, not the worker."""
     harness.answer(json.dumps(answer)[:-1] + f", {extra}}}")
     request_id = harness.request()
     assert harness.run(request_id) == "invalid_output"
-    # Without finding codes: refused before the validator could finish.
-    assert harness.store.status(request_id)["reason"] == FAILURES["invalid_output"][1]
+    # Finding codes only if the answer got as far as the validator.
+    assert harness.store.status(request_id)["reason"] == FAILURES["invalid_output"][1] + codes
     assert harness.store.result(request_id) is None
 
 
