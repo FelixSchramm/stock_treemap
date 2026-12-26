@@ -7,6 +7,77 @@ Das Dashboard rechnet in sechs Bereichen, vom Markt bis zur einzelnen Bilanz. Je
 
 Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstrichene Bezeichnung antippt. Sie sind nach Seiten geordnet; „Mehr dazu“ führt zum ausführlichen Abschnitt.
 
+<a id="begriffe-bestand"></a>
+### Depot › Bestand
+
+<a id="begriff-depotwert"></a>
+**Bewerteter Depotwert.** Der heutige Wert aller gehaltenen Positionen in Euro: Stückzahl mal Kurs, bei fremden Währungen umgerechnet. Positionen ohne Kurs oder Wechselkurs fehlen in der Summe. Die Zeile darunter sagt, ob alles bewertet ist und ob ältere Kurse oder Werte aus dem Sheet darin stecken. Filter ändern die Zahl nicht.
+[Mehr dazu](#eur-bewertung)
+
+<a id="begriff-groesster-gewinner"></a>
+**Größter Gewinner und Verlierer.** Der Wert mit dem höchsten Plus und der mit dem tiefsten Minus im gewählten Zeitraum, gemessen in Prozent, nicht in Euro. Ein kleiner Posten kann hier also vor einem großen stehen. Werte ohne Angabe zählen nicht mit. Gibt es gar kein Plus oder gar kein Minus, steht dort keine Zahl.
+[Mehr dazu](#kennzahlen)
+
+<a id="begriff-kursentwicklung"></a>
+**Kursentwicklung.** Um wie viel Prozent sich der Kurs im gewählten Zeitraum verändert hat, vom Schlusskurs am Anfang bis jetzt. Dividenden und Wechselkurse sind nicht enthalten. „Heute“ vergleicht mit dem Schluss des vorigen Handelstags.
+[Mehr dazu](#kursperioden)
+
+<a id="begriff-seit-kauf"></a>
+**Seit Kauf.** Gewinn oder Verlust gegenüber dem Kaufpreis der Stücke, die noch im Depot liegen. Schon verkaufte Stücke, Dividenden und Steuern zählen nicht mit. Die Zahl sagt nicht, wie lange der Kauf her ist.
+[Mehr dazu](#rendite-seit-kauf)
+
+<a id="begriff-anteil"></a>
+**Anteil am bewerteten Gesamtdepot.** So viel von 100 € Depotwert stecken in dieser Position. Gerechnet wird mit allen Positionen, die einen Wert haben, auch wenn ein Filter gerade weniger zeigt. Fehlt bei einer Position der Wert, sind die Anteile der anderen etwas zu hoch.
+[Mehr dazu](#eur-bewertung)
+
+<a id="begriff-trend"></a>
+**Trend.** Fasst die Richtung des Kurses in einem Wort zusammen. Dafür wird der Kurs mit seinem Durchschnitt der letzten 50 und 200 Handelstage verglichen. „Stabilisierung“ heißt: nach einem Rückgang kein neues Tief und wieder etwas Halt. Der Trend beschreibt die Vergangenheit, er sagt nichts voraus.
+[Mehr dazu](#trend)
+
+<a id="begriff-sma200"></a>
+**SMA200.** Der Durchschnitt der letzten 200 Schlusskurse, also etwa der letzten zehn Monate. „Über SMA200“ heißt, der Kurs liegt höher als dieser Durchschnitt, der längere Weg zeigt eher nach oben. „Unter SMA200“ heißt das Gegenteil.
+[Mehr dazu](#sma200)
+
+<a id="begriff-rsi"></a>
+**RSI (14).** Vergleicht auf einer Skala von 0 bis 100, wie stark die Kursgewinne und die Verluste der letzten Handelstage waren. Über 70 gilt als „überkauft“: Der Kurs ist zuletzt schnell gestiegen. Unter 30 gilt als „überverkauft“: Er ist schnell gefallen. Beides kann lange so bleiben und ist kein Signal zum Handeln.
+[Mehr dazu](#rsi)
+
+<a id="begriff-momentum"></a>
+**Kursmomentum 12–1.** Wie sich der Kurs von vor zwölf Monaten bis vor einem Monat verändert hat. Der letzte Monat bleibt draußen, weil kurze Bewegungen sich oft wieder umkehren. Eine positive Zahl heißt, der Wert lief über den längeren Zeitraum gut.
+[Mehr dazu](#momentum)
+
+<a id="begriff-hoch-52w"></a>
+**Abstand zum 52-Wochen-Hoch.** Wie weit der letzte Schlusskurs unter dem höchsten Schlusskurs der letzten 52 Wochen liegt. 0 % heißt, er steht gerade auf diesem Hoch. −20 % heißt, er liegt ein Fünftel darunter.
+[Mehr dazu](#hoch-52w)
+
+<a id="begriff-unterstuetzung"></a>
+**Unterstützung.** Ein Kurs unter dem heutigen, bei dem ein Rückgang früher schon gestoppt hat oder rechnerisch stoppen könnte. Die Stärke von 1 bis 4 zählt, wie viele Rechenwege auf dieselbe Stelle zeigen. Eine Garantie ist das nicht, der Kurs kann auch durchfallen.
+[Mehr dazu](#unterstuetzungen)
+
+<a id="begriff-kreuzung"></a>
+**Golden Cross und Death Cross.** Zwei Durchschnittslinien kreuzen sich, die der letzten 50 und die der letzten 200 Handelstage. Geht die kürzere nach oben durch, heißt das Golden Cross, nach unten Death Cross. Gemeldet wird nur, was in den letzten 20 Handelstagen passiert ist.
+[Mehr dazu](#kreuzungen)
+
+<a id="begriff-boden-kandidat"></a>
+**Boden-Kandidat.** Ein Versuch, das mögliche Ende eines Kursrutsches zu erkennen. Drei Bedingungen müssen erfüllt sein: mindestens 20 % unter dem 52-Wochen-Hoch, Kurs wieder über dem Durchschnitt der letzten 50 Tage und das letzte Tief höher als das davor. „2/3“ heißt, zwei davon gelten. Das ist eine Beobachtung, keine Empfehlung.
+[Mehr dazu](#boden-kandidat)
+
+<a id="begriff-datenstand"></a>
+**Datenstand.** Von wann der Kurs stammt, mit dem die Position bewertet ist. Gehören mehrere Zeilen zusammen, zählt der älteste Kurs. Steht „Kursstand unbekannt“ da, ist kein sicherer Zeitpunkt bekannt, etwa bei einem Wert aus dem Sheet. Die Zeit, zu der die Daten abgeholt wurden, ist damit nicht gemeint.
+[Mehr dazu](#konventionen)
+
+<a id="begriff-referenzdatum"></a>
+**Referenzdatum.** Der Tag, mit dessen Schlusskurs der heutige Kurs verglichen wird, um die Veränderung eines Zeitraums zu berechnen. Fällt der gesuchte Tag auf ein Wochenende oder einen Feiertag, zählt der letzte Handelstag davor. Jeder Zeitraum hat sein eigenes Datum.
+[Mehr dazu](#kursperioden)
+
+<a id="begriff-kurszuordnung"></a>
+**Kurszuordnung.** Unter welchem Kürzel und an welchem Handelsplatz die Kurse für diese Position geholt werden. „App“ heißt, es gilt die geprüfte Zuordnung aus dem Tab „Instrumente“ im Sheet. Ohne Zuordnung gibt es keine Kurse vom Anbieter und keine Kennzahlen aus dem Kursverlauf.
+[Mehr dazu](#konventionen)
+
+<a id="begriff-status"></a>
+**Status.** Sagt, ob bei dieser Position Daten fehlen oder nur eingeschränkt gelten. „OK“ oder nur „Kurszuordnung: App“ heißt: nichts zu melden. Sonst steht da der Grund, zum Beispiel ein fehlender Kurs, ein älterer gespeicherter Kurs oder ein Wert aus dem Sheet. Bewertet werden die Daten, nicht die Anlage.
+[Mehr dazu](#eur-bewertung)
+
 <a id="begriffe-rendite"></a>
 ### Depot › Rendite
 
@@ -108,6 +179,29 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 <a id="begriff-haltedauer"></a>
 **Haltedauer.** Wie lange die noch gehaltenen Stücke schon im Depot liegen, je Kauf in Tagen, der älteste zuerst. Als verkauft gelten immer die zuerst gekauften Stücke, deshalb stehen hier nur die Reste. Markiert ist, was länger als 24 Monate gehalten wird.
 [Mehr dazu](#depotrisiko)
+
+<a id="begriffe-watchlist"></a>
+### Watchlist
+
+<a id="begriff-datenabdeckung"></a>
+**Datenabdeckung.** Bei wie vielen Werten der Watchlist für den gewählten Zeitraum eine Kursentwicklung vorliegt. „5 von 6“ heißt, bei einem fehlt sie. Werte aus dem Sheet zählen mit, auch wenn ihr Kursstand unbekannt ist. Fehlende Werte erscheinen nie als 0 %.
+[Mehr dazu](#kennzahlen)
+
+<a id="begriff-korrelation"></a>
+**Korrelation mit dem Depot.** Zeigt, ob sich der Wert in den letzten 49 oder 25 gemeinsamen Wochen ähnlich bewegt hat wie das Depot. Nahe 1 heißt fast immer in dieselbe Richtung, um 0 kein Zusammenhang, unter 0 eher entgegengesetzt. Ein Wert nahe 1 bringt wenig Ausgleich ins Depot.
+[Mehr dazu](#watchlist-filter)
+
+<a id="begriff-quelle"></a>
+**Quelle.** Woher der Wert des gewählten Zeitraums kommt: vom Kursanbieter Yahoo, aus einem früher gespeicherten Stand oder als Ersatzwert aus dem Sheet. Beim Ersatzwert ist unbekannt, von wann er ist. Fehlt der Wert, steht hier der Grund.
+[Mehr dazu](#konventionen)
+
+<a id="begriff-kursstand"></a>
+**Kursstand.** Der Handelstag, von dem der gezeigte Kurs stammt. „Börse geöffnet“ heißt, der Kurs kann sich an diesem Tag noch ändern. „Zwischengespeichert“ heißt, es konnte kein neuer Kurs geholt werden und der frühere wird gezeigt. Bei einem Ersatzwert aus dem Sheet ist der Tag unbekannt.
+[Mehr dazu](#kursperioden)
+
+<a id="begriff-unter-druck"></a>
+**Unter Druck, nicht im Depot.** Ein Filter für Werte, die mindestens 20 % unter ihrem höchsten Schlusskurs der letzten 52 Wochen liegen, ein negatives Kursmomentum 12–1 haben und nicht im Depot sind. Fehlt eine der beiden Zahlen, fällt der Wert heraus. Das ist eine Auswahlregel, keine Empfehlung.
+[Mehr dazu](#watchlist-filter)
 
 <a id="konventionen"></a>
 ## Konventionen

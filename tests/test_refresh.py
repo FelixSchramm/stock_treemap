@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from portfolio_dashboard import handbook
 from portfolio_dashboard.config import (
     AppConfig,
     CacheTTLs,
@@ -565,6 +566,16 @@ def test_rejected_history_retains_safe_cause_in_all_status_surfaces(code, reason
             assert "Kursabruf fehlgeschlagen" not in text
             assert code not in text
             assert "SYNTHETIC PRIVATE HISTORY" not in text
+
+
+def test_the_status_term_names_what_a_sound_mapped_position_shows():
+    """#399: a refresh names the mapping of every mapped position, so its status is never "OK"."""
+    bundle, _ = _course_status_bundle(mapped=True, history_code="provider_failure")
+    (row,) = build_table_rows(bundle.valuation, (Performance(Decimal(1)),))
+    text = {term.anchor: term.text for term in handbook.terms(handbook.load())}["begriff-status"]
+
+    assert row.status == "Kurszuordnung: App"
+    assert f"„OK“ oder nur „{row.status}“ heißt: nichts zu melden." in text
 
 
 def test_refresh_failure_retains_previous_atomic_bundle_with_age_or_shows_unavailable():

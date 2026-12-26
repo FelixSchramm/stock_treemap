@@ -48,7 +48,9 @@ Abschnitt. `GET /api/handbook` liefert Titel, Einleitung und Abschnitte (Anker, 
 Markdown) aus `handbook.parse`; Codeverweise sind dort wie in Streamlit zu GitHub-Links mit Zeile
 aufgelöst, Bilder liegen unter `/api/handbook/images/`. Der Snapshot wird dafür nicht gebraucht.
 
-Statt des ⓘ steht unter den Werten die Zeile **Im Handbuch: …** mit einem Link je Abschnitt, auch
+Depot › Bestand und die Watchlist erklären ihre Bezeichnungen samt Detail-Blatt mit
+[Begriffen](#begriffe-in-der-web-app); auf den übrigen Seiten steht statt des ⓘ unter den Werten die
+Zeile **Im Handbuch: …** mit einem Link je Abschnitt, auch
 auf den Themenkarten (`HANDBOOK_SECTIONS` in `exploration/charts.py`). Am geöffneten Abschnitt
 führt **Zurück zu …** auf die Adresse, von der der Link kam, samt gewählter Firma. Über die
 Tableiste oder nach einem Neuladen geöffnet, gibt es kein **Zurück**. Ein Detail-Blatt schließt
@@ -67,10 +69,11 @@ LaTeX-Befehle, die das Handbuch verwendet; eine Formel mit einem anderen erschei
 ## Begriffe in der Web-App
 
 Ein Tipp auf eine gepunktet unterstrichene Bezeichnung öffnet ein kleines Feld mit ihrer Erklärung,
-ohne die Seite zu verlassen. Bisher tragen Depot › Rendite und Risiko die Markierung an Kennzahlen,
-Spalten- und Abschnittsüberschriften, dazu auf allen Seiten jedes „n. v.“ mit Grund. Zeilennamen,
-„Anlage“, „Jahr“, „Aktie“, „Termin“, die ETF-Namen und die Listen der fünf besten und schwächsten Werte
-bleiben ohne. Die Texte stehen im Kapitel **Begriffe kurz erklärt** (`#begriffe`); der Code kennt nur
+ohne die Seite zu verlassen. Bisher tragen Depot (Bestand, Rendite, Risiko) und Watchlist die
+Markierung an Kennzahlen, Spalten- und Abschnittsüberschriften, dazu auf allen Seiten jedes „n. v.“
+mit Grund. In den Detail-Blättern von Bestand und Watchlist sind die Namen der Zeilen markiert, im
+Bestand auch die von „Alle Werte“. Zeilen einer Tabelle, „Anlage“, „Jahr“, „Aktie“, „Termin“, die
+ETF-Namen und die Listen der fünf besten und schwächsten Werte bleiben ohne. Die Texte stehen im Kapitel **Begriffe kurz erklärt** (`#begriffe`); der Code kennt nur
 die Anker.
 
 - **Feld:** Titel, Text, bei Bedarf eine gedämpfte Zusatzzeile und **Mehr im Handbuch**. Es steht
@@ -89,7 +92,8 @@ die Anker.
   keinen Snapshot. Die App lädt die Texte nach der ersten Ansicht; scheitert das, zeigt das Feld den
   Fehler, und das nächste Öffnen versucht es erneut. Ein View-Model nennt den Begriff mit `term`
   (`begriff-…`), eine Tabelle mit `terms` je Spaltenüberschrift; feste Abschnittsüberschriften im
-  Browser nennen den Anker selbst (`termHeading`). Den Rest macht `web/static/js/term.js` mit der
+  Browser nennen den Anker selbst (`termHeading`). Die Zeilen eines Detail-Blatts kommen als
+  `{label, text, term}`, die Überschrift des Zeitraums nennt ihr Begriff in `title_term`. Den Rest macht `web/static/js/term.js` mit der
   Popover-API.
 - **Neuer Begriff:** im Kapitel unter der Überschrift seiner Seite eine Passage anlegen: Anker
   `begriff-…`, fetter Titel mit Punkt, zwei bis vier Sätze (höchstens 450 Zeichen, ohne Formel und

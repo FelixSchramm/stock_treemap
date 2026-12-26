@@ -295,7 +295,8 @@ Einzelheiten: [Start-Ansicht](START_VIEW.md#abweichungen-von-streamlit).
   Spaltenkopf.
 - [x] Positionsdetails ohne Hover: Tipp auf Kachel oder Zeile öffnet das Detail-Blatt.
 - [x] Datenstatus & Hinweise.
-- [x] Handbuchhinweise. Abweichung: nur im Detail-Blatt, nicht an den Überschriften.
+- [x] Handbuchhinweise. Abweichung: statt ⓘ [antippbare Begriffe](HANDBOOK.md#begriffe-in-der-web-app)
+  an Kennzahlen, Spaltenköpfen und im Detail-Blatt.
 
 ### Watchlist
 
@@ -306,7 +307,7 @@ Einzelheiten: [Watchlist](WATCHLIST_VIEW.md#web-app).
 - [x] Heatmap. Abweichung: immer 480 px hoch, kein Kürzel auf der Kachel.
 - [x] Übersichtstabelle. Abweichung: kein Sortieren am Spaltenkopf.
 - [x] Details ohne Hover (Detail-Blatt) und Datenstatus & Hinweise.
-- [x] Handbuchhinweise. Abweichung: nur im Detail-Blatt.
+- [x] Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.
 
 ### Märkte
 

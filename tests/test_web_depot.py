@@ -49,6 +49,7 @@ from portfolio_dashboard.snapshot_source import (
 )
 from portfolio_dashboard.technicals import unavailable_signals
 from portfolio_dashboard.treemap import (
+    BOTTOM_CANDIDATE_LABEL,
     TECH_RSI,
     TECH_TREND,
     TECHNICALS_NOTE,
@@ -64,7 +65,7 @@ from portfolio_dashboard.ui import (
 )
 from portfolio_dashboard.valuations import value_portfolio
 from portfolio_dashboard.web.server import create_app
-from portfolio_dashboard.web.views.depot import depot_view
+from portfolio_dashboard.web.views.depot import _LINE_TERMS, _line, depot_view
 from portfolio_dashboard.web.views.depot_performance import (
     ETFS,
     NOT_CALCULATED_MESSAGE,
@@ -235,7 +236,7 @@ def test_demo_positions_carry_cells_tooltip_and_technical_lines():
     assert first["tooltip"][0] == "Demo-Aktie A (DEMO-A)"
     assert "Entwicklung: +1,25 %" in first["tooltip"]
     assert first["tooltip"][-1] == "Über SMA200"
-    assert any(line.startswith("Unterstützungszonen: ") for line in first["technical_lines"])
+    assert any(line["label"] == "Unterstützungszonen" for line in first["technical_lines"])
     assert body["hide_missing"]["note"] == (
         "0 Positionen (0,00 EUR) ohne Kursentwicklung ausgeblendet"
     )
@@ -292,8 +293,10 @@ def test_since_purchase_returns_the_personal_gain_cells(tmp_path):
 
     assert kpis["G/V seit Kauf (EUR)"] == {
         "label": "G/V seit Kauf (EUR)", "display": "+200,00 EUR", "value": 200.0,
-        "tone": "up", "note": None,
+        "tone": "up", "note": None, "term": "begriff-seit-kauf",
     }
+    assert kpis["Rendite seit Kauf (%)"]["term"] == "begriff-seit-kauf"
+    assert body["title_term"] == "begriff-seit-kauf"
     assert kpis["Rendite seit Kauf (%)"]["display"] == "+20,00 %"
     assert kpis["Bewerteter Einstand"]["display"] == "1.000,00 EUR"
     assert body["coverage_note"] == (
@@ -436,11 +439,86 @@ def test_without_technical_signals_the_technical_columns_are_left_out():
 
     labels = [field["label"] for field in position["fields"]]
     assert TECH_TREND not in labels and "SMA200" in labels
-    assert TECHNICALS_NOTE not in body["table_notes"]
+    assert body["table_notes"] == []
     assert position["technical_lines"] == [
-        "SMA200: n. v. (Kurshistorie nicht verfügbar)",
-        "Kursmomentum 12–1 (%): n. v. (Kurshistorie nicht verfügbar)",
+        {
+            "label": "SMA200", "term": "begriff-sma200",
+            "text": ": n. v. (Kurshistorie nicht verfügbar)",
+        },
+        {
+            "label": "Kursmomentum 12–1 (%)", "term": "begriff-momentum",
+            "text": ": n. v. (Kurshistorie nicht verfügbar)",
+        },
     ]
+
+
+def test_every_explained_name_of_the_depot_carries_its_term():
+    """#399: figures, columns and technical lines name their term; plain names carry none."""
+    body = _depot(SnapshotSource.from_demo(), "heute")
+    position = body["positions"][0]
+    kpis = _by_label(body["kpis"])
+
+    assert {kpi["label"]: kpi.get("term") for kpi in body["kpis"]} == {
+        "Bewerteter Depotwert": "begriff-depotwert",
+        "Aktive Positionen": None,
+        "Größter Gewinner": "begriff-groesster-gewinner",
+        "Größter Verlierer": "begriff-groesster-gewinner",
+    }
+    # The full name goes into the detail line of the field.
+    assert kpis["Größter Gewinner"]["help"] == "Demo-Aktie A"
+    assert body["title_term"] == "begriff-kursentwicklung"
+    # The method paragraphs are gone; the note that nothing here is advice stays.
+    assert body["table_notes"] == [TECHNICALS_NOTE]
+    assert "Keine Anlageempfehlung" in TECHNICALS_NOTE
+    columns = {
+        field["label"]: field["term"].removeprefix("begriff-")
+        for field in position["fields"] if "term" in field
+    }
+    assert columns == {
+        "Seit Kauf (%)": "seit-kauf",
+        **{f"{period} (%)": "kursentwicklung" for period in ("Jahr", "Monat", "Woche", "Heute")},
+        "Trend": "trend",
+        "Nächste Unterstützung": "unterstuetzung",
+        "Abstand Unterstützung (%)": "unterstuetzung",
+        "Stärke": "unterstuetzung",
+        "RSI (14)": "rsi",
+        "Abstand 52W-Hoch (%)": "hoch-52w",
+        "SMA200": "sma200",
+        "Kursmomentum 12–1 (%)": "momentum",
+        "Anteil am bewerteten Gesamtdepot (%)": "anteil",
+        "Datenstand": "datenstand",
+        "Referenzdatum": "referenzdatum",
+        "Kurszuordnung": "kurszuordnung",
+        "Status": "status",
+    }
+    assert [
+        (line["label"], line["term"].removeprefix("begriff-"))
+        for line in position["technical_lines"]
+    ] == [
+        ("SMA200", "sma200"),
+        ("Kursmomentum 12–1 (%)", "momentum"),
+        ("Trend", "trend"),
+        ("Nächste Unterstützung", "unterstuetzung"),
+        ("Unterstützungszonen", "unterstuetzung"),
+        ("RSI (14)", "rsi"),
+        ("Abstand 52W-Hoch", "hoch-52w"),
+        ("Kreuzungssignal", "kreuzung"),
+        ("Boden-Kandidat", "boden-kandidat"),
+    ]
+
+
+@pytest.mark.parametrize(("line", "label"), [
+    (f"{BOTTOM_CANDIDATE_LABEL} (experimentelle Beobachtung): a: b", BOTTOM_CANDIDATE_LABEL),
+    ("Boden-Kandidat (experimentelle Beobachtung): n. v. (x)", "Boden-Kandidat"),
+    ("Typ: ETF", "Typ"),
+    ("Hinweis: Datum: offen", "Hinweis"),
+])
+def test_a_detail_line_splits_behind_its_name(line, label):
+    """#399: label and text are the line of Streamlit; only an explained name has a term."""
+    split = _line(line, _LINE_TERMS)
+
+    assert (split["label"], split["label"] + split["text"]) == (label, line)
+    assert split.get("term") == _LINE_TERMS.get(label)
 
 
 def test_uncategorised_position_matches_the_extra_category_option():

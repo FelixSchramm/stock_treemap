@@ -21,7 +21,7 @@ from test_snapshot_source import (
     _write_live_snapshot,
 )
 from test_web_depot import DAILY_AT, _by_label, _cells, _client
-from test_web_positions import SHEET, _demo_streamlit
+from test_web_positions import FIELD, SHEET, _demo_streamlit
 from test_web_treemap import _run, _view
 
 from portfolio_dashboard.backend.export import SNAPSHOT_SCHEMA
@@ -82,6 +82,11 @@ def _rows_by_name(body: dict) -> dict[str, dict]:
     return {row["name"]: row for row in body["rows"]}
 
 
+def _texts(lines: list[dict]) -> list[str]:
+    """Return the detail lines as they read on the page."""
+    return [line["label"] + line["text"] for line in lines]
+
+
 def _streamlit_watchlist(monkeypatch, period: str) -> AppTest:
     """Open the Watchlist of the Streamlit demo in one Zeitraum."""
     app = _demo_streamlit(monkeypatch)
@@ -118,7 +123,6 @@ def test_api_has_the_rows_and_kpi_texts_of_watchlist_view(monkeypatch, key):
     ]
     captions = [caption.value for caption in app.caption]
     assert set(body["kpi_captions"]) <= set(captions)
-    assert set(body["table_notes"]) <= set(captions)
 
 
 @pytest.mark.parametrize("key", PERIODS)
@@ -157,7 +161,7 @@ def test_every_missing_value_names_its_reason():
     cells = _by_label(_rows_by_name(_body("woche"))[SHEET_ROW]["fields"])
     assert cells["Kursentwicklung (%)"] == {
         "label": "Kursentwicklung (%)", "display": "n. v.", "value": None, "tone": "na",
-        "reason": "keine Yahoo-Zuordnung im Blatt",
+        "reason": "keine Yahoo-Zuordnung im Blatt", "term": "begriff-kursentwicklung",
     }
     # "na" lets the browser sort a missing ticker last.
     assert cells["Ticker"] == {"label": "Ticker", "display": "—", "value": None, "tone": "na"}
@@ -174,7 +178,7 @@ def test_sheet_fallback_value_shows_the_streamlit_source_label(monkeypatch):
     assert cells["Kurs"]["display"] == streamlit_row["Kurs"]
     assert cells["Kurs"]["display"].endswith("(Sheet)")
     assert row["tag"] == "Sheet-Wert"
-    assert f"Quelle: {SHEET_VALUE_LABEL}" in row["detail_lines"]
+    assert f"Quelle: {SHEET_VALUE_LABEL}" in _texts(row["detail_lines"])
     assert f"Quelle: {SHEET_VALUE_LABEL}" in row["tooltip"]
 
     result = _list_view(
@@ -191,7 +195,7 @@ def test_sheet_fallback_value_shows_the_streamlit_source_label(monkeypatch):
 
     assert SHEET_VALUE_LABEL in result["cells"]
     assert result["tile"] == [SHEET_ROW, "-2,30 %", "Sheet-Wert"]
-    assert result["sheet"] == row["detail_lines"]
+    assert result["sheet"] == _texts(row["detail_lines"])
 
 
 def test_data_status_notes_are_those_of_streamlit():
@@ -452,13 +456,13 @@ def test_view_draws_every_period_the_server_delivers():
         assert seen["kpis"] == [kpi["label"] for kpi in body["kpis"]]
         # Every row keeps its tile, also without a value.
         assert seen["tiles"] == 6
-        for expected in (*body["kpi_captions"], body["heatmap_title"], *body["table_notes"]):
+        for expected in (*body["kpi_captions"], body["heatmap_title"]):
             assert expected in seen["text"]
         assert not re.search("undefined|null|NaN|object", seen["text"])
 
 
 def test_tap_on_a_tile_or_row_opens_the_detail_sheet():
-    """The sheet names the row and lists every value and period, with the handbook links."""
+    """The sheet names the row and lists every value and period; no line leads away."""
     body = _body()
 
     result = _list_view(
@@ -480,17 +484,16 @@ def test_tap_on_a_tile_or_row_opens_the_detail_sheet():
     )
 
     first, last = body["rows"][0], body["rows"][-1]
-    links = [f"#/handbuch/{anchor}" for anchor in ("kursperioden", "sma200", "momentum", "hoch-52w")]
     assert result["fromTile"] == {
         "title": f"{first['name']} ({first['ticker']})",
-        "lines": first["detail_lines"],
-        "links": links,
+        "lines": _texts(first["detail_lines"]),
+        "links": [],
     }
     assert (result["fromRow"]["title"], result["fromRow"]["lines"]) == (
-        last["name"], last["detail_lines"],
+        last["name"], _texts(last["detail_lines"]),
     )
     # All four periods are listed, so nothing needs another request.
-    assert all(any(line.startswith(f"{label}: ") for line in first["detail_lines"]) for label in PERIOD_LABELS)
+    assert set(PERIOD_LABELS) <= {line["label"] for line in first["detail_lines"]}
     # A tap on "n. v." in the list shows the reason, not the sheet.
     assert result["reason"] is False
 
@@ -671,3 +674,55 @@ def test_candidate_filter_combines_with_search_type_and_category():
     assert any(note.startswith("2 von 6 Einträgen sichtbar") for note in result["counted"])
     assert body["candidate_filter"]["note"] in result["counted"]
     assert result["kept"] == [True, 2]
+
+
+def test_headings_and_sheet_lines_carry_their_marks():
+    """#399 AC3, AC7: every explained column and sheet line is a button, and no other."""
+    body = _body()
+    terms = _client(SnapshotSource.from_demo()).get("/api/handbook/terms").json()
+    row = body["rows"][0]
+    name = json.dumps(body["candidate_filter"]["label"])
+
+    result = _view(
+        {"/api/watchlist?period=heute": body, "/api/handbook/terms": terms},
+        f"""{SHEET}{FIELD}
+        const {{ watchlistView }} = await load("js/watchlist.js");
+        const view = watchlistView();
+        await flush();
+        const marks = (root) => byClass(root, "term").map(text);
+        const head = all(view, "thead")[0];
+        const heads = all(head, "th").filter((th) => marks(th).length).map(text);
+        await press(mark(head, "Korrelation Depot 49 W"));
+        const explained = shown();
+        const tiles_ = byClass(view, "kpi").map((kpi) => all(kpi, "p").slice(0, 1).flatMap(marks));
+        const [rule] = byClass(view, "note").filter((one) => marks(one).includes({name}));
+        const [toggle] = byClass(view, "switch");
+        tap(rows(view)[0]);
+        console.log(JSON.stringify({{
+          heads, explained, opened: sheet.open, tiles: tiles_, rule: text(rule), toggle: marks(toggle),
+          title: marks(all(sheetBody, "h3")[0]),
+          lines: all(sheetBody, "li").map((item) => [marks(item), text(item)]),
+        }}));
+        """,
+    )
+
+    assert result["heads"] == [
+        "Kursentwicklung (%)", "SMA200", "Kursmomentum 12–1 (%)", "Abstand 52W-Hoch (%)",
+        *CORRELATION_COLUMNS, "Quelle", "Kursstand",
+    ]
+    title, explanation, _ = result["explained"]
+    assert title == "Korrelation mit dem Depot"
+    for part in ("Nahe 1", "um 0 kein Zusammenhang", "unter 0 eher entgegengesetzt"):
+        assert part in explanation
+    assert result["tiles"] == [[], [body["kpis"][1]["label"]], [], []]
+    assert result["rule"] == body["candidate_filter"]["note"]
+    assert result["toggle"] == []
+    assert result["title"] == [body["title"]]
+    assert result["lines"] == [
+        [[line["label"]] if "term" in line else [], line["label"] + line["text"]]
+        for line in row["detail_lines"]
+    ]
+    assert [line["label"] for line in row["detail_lines"] if "term" in line] == [
+        "SMA200", "Kursmomentum 12–1 (%)", "Abstand 52W-Hoch", "Kursentwicklung Heute", "Quelle",
+        "Kursstand", *PERIOD_LABELS,
+    ]

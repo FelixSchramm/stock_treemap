@@ -136,6 +136,10 @@ h2 { font-size: 20px; }
 /* A label and "n. v." in one tile must not overlap: the label grows up, "n. v." down. */
 .kpi > .cell .term::after { top: 0; bottom: -8px; } /* more would reach the label of the next tile */
 .kpi:has(.cell .term) > .kpi-label .term::after { bottom: 0; }
+/* The names of the sheet stand line below line: lines of 24 px give each mark an area of its own. */
+.position .facts li { line-height: 24px; }
+.position .facts .term::after { inset: 0; }
+.position dt .term::after { inset: -2px 0; }
 /* The field: placed by term.js next to the tile of its label. */
 .term-field {
   position: fixed; inset: auto; width: min(360px, calc(100vw - 32px)); max-height: 50dvh; margin: 0;

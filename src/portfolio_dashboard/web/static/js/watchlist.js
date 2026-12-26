@@ -3,8 +3,9 @@
  * The server marks the rows of the candidate filter; the view only filters.
  */
 import { el } from "./dom.js";
-import { handbookLinks, lines, positionTable, searchPositions, sortPositions } from "./positions.js";
+import { lines, positionTable, searchPositions, sortPositions } from "./positions.js";
 import { openSheet } from "./sheet.js";
+import { termButton, termHeading } from "./term.js";
 import { dataStatus, filterSelect, kpiTile, note, ORDERS, periodView, searchField, treemapArea } from "./view.js";
 
 // Lives as long as the page, so changing tabs keeps the choices; a new start begins with "Heute".
@@ -22,16 +23,14 @@ export function watchlistView() {
 }
 
 /** Open the detail sheet of one row: every value and all four periods as text, without hover. */
-function openRow({ name, ticker, detail_lines: details }, { title, hints }) {
+function openRow({ name, ticker, detail_lines: details }, { title, title_term: titleTerm }) {
   openSheet(
     ticker ? `${name} (${ticker})` : name,
     el(
       "div",
       { class: "position" },
-      el("h3", null, title),
+      termHeading("h3", title, titleTerm),
       lines(details),
-      handbookLinks(hints.period),
-      handbookLinks(hints.technical),
     ),
   );
 }
@@ -104,6 +103,9 @@ function watchlistContent(data) {
     el("input", { type: "checkbox", checked: choice.candidates, onchange }),
     data.candidate_filter.label,
   );
+  // The switch stays a plain switch: the name in the note next to it opens the term.
+  const { label, term, note: rule } = data.candidate_filter;
+  const [before, after] = rule.split(label);
 
   const nodes = [
     ...head,
@@ -119,13 +121,11 @@ function watchlistContent(data) {
       filterSelect({ label: "Reihenfolge", options: ORDERS }, choice, "order", update),
       candidates,
     ),
+    el("p", { class: "note" }, before, termButton(label, term), after),
     el("h2", null, data.heatmap_title),
     mapArea,
     el("h2", null, "Watchlist-Übersicht"),
-    note(data.candidate_filter.note),
     list,
-    ...data.table_notes.map(note),
-    note(data.correlation_note),
     dataStatus(data.data_status),
   ];
   update();
