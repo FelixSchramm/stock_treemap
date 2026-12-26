@@ -23,7 +23,7 @@ gekoppelten `valuation`-Auftrag ein. Bei einem Revisionskonflikt (`conflict`) ze
 Schaltflächen mit Hinweis deaktiviert; es wird nichts geschrieben. Im lokalen Modus ohne
 R2 lädt **Aktualisieren** direkt den lokalen Snapshot neu.
 
-Depot, Watchlist und Märkte verwenden die gespeicherten Tageswerte. Ein jüngerer Live-Stand ergänzt Kurse, EUR-Bewertung und die entsprechenden Werte für **Heute**. Für **Seit Kauf** stammen Bewertung und Rendite aus demselben Tagesstand. Fehlt bei einem Live-Kurs das Referenzdatum, erscheint es als „n. v.“. Börsenuhr, Wirtschaftstermine und Indexdetails stammen ebenfalls aus dem Snapshot.
+Depot, Watchlist und Märkte verwenden die gespeicherten Tageswerte. Ein jüngerer Live-Stand ergänzt Kurse, EUR-Bewertung und die entsprechenden Werte für **Heute**. In **Märkte** und auf der Startseite folgen auch **Woche**, **Monat**, **Jahr** und deren Marktbreite dem Live-Kurs ([Märkte-Ansicht](MARKETS_VIEW.md#web-app)). Für **Seit Kauf** stammen Bewertung und Rendite aus demselben Tagesstand. Fehlt bei einem Live-Kurs das Referenzdatum, erscheint es als „n. v.“. Börsenuhr, Wirtschaftstermine und Indexdetails stammen ebenfalls aus dem Snapshot.
 
 Über der Ansicht steht der jüngste verwendbare Datenstand in UTC. Der Hinweis nennt einen gespeicherten fehlgeschlagenen Lauf und warnt bei einem Tagesstand mit mehr als 24 Stunden auf Handelstagen in Deutschland oder den USA. Maßgeblich ist der Kalendertag in Berlin. Wochenenden und gemeinsame Börsenfeiertage zählen bei dieser Frist nicht mit. Vor der Anmeldung bleibt die öffentliche Marktstartseite verfügbar.
 

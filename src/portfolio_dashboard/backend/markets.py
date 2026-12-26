@@ -1,7 +1,7 @@
 """Prepare the public market tab and its synthetic equivalent for snapshot storage."""
 
 import sqlite3
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -153,16 +153,24 @@ def _market_entry(quote: MarketQuote) -> MarketEntry:
     )
 
 
+def group_breadth(quotes: Sequence[MarketQuote], period: str) -> GroupBreadth:
+    """Count the breadth of one period and name the extremes by their symbols.
+
+    :param quotes: Quotes of one market group.
+    :param period: Zeitraum label.
+    :return: Breadth as the market bundle stores it.
+    """
+    row = market_overview.breadth(quotes, period)
+    return GroupBreadth(
+        row.up, row.down, row.quoted, row.total,
+        row.best.item.symbol if row.best else None,
+        row.worst.item.symbol if row.worst else None,
+    )
+
+
 def _market_group(quotes: tuple[MarketQuote, ...]) -> MarketGroup:
     """Store period breadth with symbol references into the group's entries."""
-    periods = {}
-    for period in PERIODS:
-        row = market_overview.breadth(quotes, period)
-        periods[period] = GroupBreadth(
-            row.up, row.down, row.quoted, row.total,
-            row.best.item.symbol if row.best else None,
-            row.worst.item.symbol if row.worst else None,
-        )
+    periods = {period: group_breadth(quotes, period) for period in PERIODS}
     return MarketGroup(tuple(map(_market_entry, quotes)), periods)
 
 

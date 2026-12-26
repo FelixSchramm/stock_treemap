@@ -266,8 +266,6 @@ Einzelheiten: [Start-Ansicht](START_VIEW.md#abweichungen-von-streamlit).
   eigener Zeitraum je Kachel (Vorgabe „Jahr“), DAX und S&P 500 als Linie statt Fläche, keine
   Werte beim Zeigen.
 - [x] Nächste Termine USA und Europa: unter den Kacheln statt darüber.
-- Offen in [#315](https://github.com/FelixSchramm/stock_treemap/issues/315): Bei Live-Kursen passen
-  die Veränderungen für Woche, Monat und Jahr nicht zu Kurs und Kurve.
 
 ### Depot
 

@@ -9,7 +9,10 @@ Europa sowie Devisen und Rohstoffe. In Streamlit zeichnet ihn `start_view.render
 
 `#/maerkte` der Web-App ([ADR 0015](adr/0015-web-app.md), #226) liest denselben Stand.
 `GET /api/markets?period=heute|woche|monat|jahr` (`web/views/markets.py`) baut das View-Model;
-Vorgabe ist `heute`, eine neuere Live-Datei liefert Kurse und `Heute`. Uhr, Termine, Preise und
+Vorgabe ist `heute`, eine neuere Live-Datei liefert Kurse und `Heute`. Mit Live-Kurs rechnen
+auch `Woche`, `Monat` und `Jahr` samt Marktbreite neu: Live-Kurs gegen den gespeicherten
+Schlusskurs am Zeitraumanfang des Tageslaufs (#315). Fehlt dieser, steht „n. v.“ mit Grund. Das
+gilt ebenso in Streamlit und in der [Start-Ansicht](START_VIEW.md). Uhr, Termine, Preise und
 Prozentwerte kommen aus den Funktionen, die auch Streamlit nutzt (`backend.markets.venue_clocks`,
 `economic_calendar.event_texts`, `market_overview.price_label`). Ein anderer `period` ergibt 422,
 ohne nutzbaren Snapshot oder ohne Marktstand darin antwortet der Endpunkt mit
