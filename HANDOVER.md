@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 123
-current_pr: null
+current_pr: 410
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -21,15 +21,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. #123 has not been started.
+- **#123**: PR #410 open for review (branch `issue-123-percent-cells`). The Watchlist reader scales percent-formatted cells in `Veränd. (%)`; for `8f4c0ff`: 4581 passed, 1 skipped, ruff clean.
 
 ## Next step
 
-- Start #123 (Watchlist: read real percent cells from the Sheet correctly) as `WORKER` on a new branch from `agents/cleanup`.
+- Review PR #410 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- None. Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap) and #409 (the web label does not say that the first growth value is a total).
+- #123: the new `spreadsheets.get` request is checked only against the public API schema, not against the live API; the owner should check one live Watchlist read after deployment (it fails as "n. v.", not with wrong values).
+- Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap) and #409 (the web label does not say that the first growth value is a total).
 
 ## Known pitfalls
 
