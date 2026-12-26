@@ -9,7 +9,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -50,6 +50,7 @@ from portfolio_dashboard.snapshot_source import (
 from portfolio_dashboard.treemap import NOT_AVAILABLE, format_percent
 from portfolio_dashboard.watchlist_quotes import PERIODS as PERIOD_LABELS
 from portfolio_dashboard.web.views.markets import PERIODS, _reason, markets_view
+from portfolio_dashboard.web.views.start import start_view as web_start_view
 
 BERLIN = ZoneInfo("Europe/Berlin")
 # The demo snapshot stores the sessions from Friday 2026-10-23 for seven days.
@@ -360,7 +361,7 @@ def test_index_detail_flag_and_caption_follow_the_snapshot():
 
 
 def test_today_includes_a_newer_live_file(tmp_path):
-    """The live overlay reaches "Heute" and leaves the other periods, as in Streamlit (#203)."""
+    """The live overlay reaches "Heute" (#203), and the week change follows the live price (#315)."""
     directory = _copy_demo_snapshot(tmp_path)
     coordinator = SnapshotCoordinator(SnapshotSource.from_dir(directory))
     live_at = DAILY_AT + timedelta(minutes=30)
@@ -370,7 +371,7 @@ def test_today_includes_a_newer_live_file(tmp_path):
     today, week = (_symbols(_get(source, key))["Weltindizes/DAX"] for key in ("heute", "woche"))
 
     assert today["period"] != _symbols(_body())["Weltindizes/DAX"]["period"]
-    assert week["period"] == _symbols(_body("woche"))["Weltindizes/DAX"]["period"]
+    assert week["period"]["display"] == "+12,24 %"  # live 110 against the stored week close 98
 
 
 @pytest.mark.parametrize("period", ["seit-kauf", "Heute", ""])
@@ -760,3 +761,108 @@ def test_the_pi_run_reaches_the_answer_with_every_state(sentiment_snapshot):
     previous = _get(_downgrade(sentiment_snapshot), now=AFTER_OUTAGE)
     assert previous["available"] and previous["groups"] == body["groups"]
     assert previous["market_sentiment"] == {**body["market_sentiment"], "indicators": []}
+
+
+NEXT_DAY = date(2026, 10, 26)  # the first trading day after the demo state
+LIVE_AT = datetime(2026, 10, 26, 9, 0, tzinfo=UTC)
+
+
+def _with_live_dax(directory: Path, *, source: str = "live", price: Decimal | None = Decimal(95)) -> MarketBundle:
+    """Add a live file with one DAX quote of the next trading day and return the merged markets."""
+    row = {
+        "symbol": "^GDAXI", "price": price, "unit": None, "observed_at": LIVE_AT,
+        "current_date": NEXT_DAY, "today": Decimal(-5), "today_reason": None,
+        "source": source, "quote_reason": None,
+    }
+    _write_live_snapshot(directory, LIVE_AT, {"markets": {"Weltindizes": {"entries": [row]}}})
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(directory), clock=lambda: LIVE_AT)
+    return coordinator.markets_bundle()
+
+
+def test_live_price_moves_week_month_and_year_with_their_curves_and_breadth(tmp_path):
+    """#315 AC1: both apps' shared state compares the live price with the stored start closes."""
+    daily = _bundle().groups["Weltindizes"]
+    bundle = _with_live_dax(_copy_demo_snapshot(tmp_path))
+    group = bundle.groups["Weltindizes"]
+    dax = group.entries[0]
+
+    assert dax.quote.item.symbol == "^GDAXI" and daily.entries[0].quote.price == 100
+    assert [round(dax.quote.percent(label), 2) for label in ("Woche", "Monat", "Jahr")] == [
+        Decimal("-3.06"), Decimal("-2.06"), Decimal("-1.04"),
+    ]
+    for label in ("Woche", "Monat", "Jahr"):
+        assert market_overview.period_curve(dax.quote, label)[-1] == (NEXT_DAY, Decimal(95))
+        before, after = daily.breadth[label], group.breadth[label]
+        assert (after.up, after.down) == (before.up - 1, before.down + 1)  # DAX turns negative
+    assert group.breadth["Woche"].worst == "^GDAXI" != daily.breadth["Woche"].worst
+    assert dax.year_curve[-1] == (NEXT_DAY, Decimal(95))
+
+    table = markets_view(bundle, "woche", LIVE_AT)["groups"][0]["symbols"][0]
+    assert table["period"]["display"] == format_percent(dax.quote.percent("Woche"))
+    tile = web_start_view(bundle, LIVE_AT)["tiles"][0]
+    assert tile["name"] == "DAX"
+    for key in ("woche", "monat", "jahr"):
+        assert tile["periods"][key]["change"]["display"] == format_percent(dax.quote.percent(PERIODS[key]))
+        assert tile["periods"][key]["curve"][-1] == 95.0
+
+
+def test_live_price_without_a_start_close_shows_na_with_a_reason(tmp_path):
+    """#315 AC2: last night's change never stays beside a live price."""
+
+    def change(bundle):
+        """Drop the DAX week close; the daily run had no month reference at all."""
+        group = bundle.groups["Weltindizes"]
+        dax, *rest = group.entries
+        quote = dax.quote
+        quote = replace(
+            quote,
+            closes=tuple(point for point in quote.closes if point[0] != quote.start("Woche")),
+            percents={**quote.percents, "Monat": None},
+            starts={**quote.starts, "Monat": None},
+            reasons={**quote.reasons, "Monat": "insufficient_history"},
+        )
+        entries = (replace(dax, quote=quote), *rest)
+        return replace(bundle, groups={**bundle.groups, "Weltindizes": replace(group, entries=entries)})
+
+    _snapshot_with(tmp_path, change)
+    quote = _with_live_dax(tmp_path / "snapshot").groups["Weltindizes"].entries[0].quote
+
+    assert quote.percent("Woche") is None and quote.percent("Monat") is None
+    assert quote.reasons["Woche"] == "missing_reference_close"
+    assert quote.reasons["Monat"] == "insufficient_history"
+    assert market_overview.period_curve(quote, "Woche") == ()
+    assert round(quote.percent("Jahr"), 2) == Decimal("-1.04")
+
+
+def test_live_price_after_a_daily_run_without_a_price_names_the_missing_start_close(tmp_path):
+    """#315 AC2: the reason beside a live price never claims that there is no current price."""
+
+    def change(bundle):
+        """Store the DAX as the daily run does when its request fails."""
+        dax, *rest = (entry.quote for entry in bundle.groups["Weltindizes"].entries)
+        failed = MarketQuote(dax.item, dict.fromkeys(PERIOD_LABELS))
+        return replace(bundle, groups={**bundle.groups, "Weltindizes": _market_group((failed, *rest))})
+
+    _snapshot_with(tmp_path, change)
+    bundle = _with_live_dax(tmp_path / "snapshot")
+
+    fields = {
+        field["label"]: field for field in markets_view(bundle, "woche", LIVE_AT)["groups"][0]["symbols"][0]["fields"]
+    }
+    assert fields["Kurs"]["display"] == "95,00 Pkt."
+    for label in ("Woche", "Monat", "Jahr"):
+        assert fields[label]["display"] == NOT_AVAILABLE
+        assert fields[label]["reason"] == _reason("missing_reference_close") != _reason("quote_unavailable")
+
+
+@pytest.mark.parametrize(("source", "price"), [("daily", Decimal(95)), ("live", None)])
+def test_without_a_live_price_the_longer_periods_stay(tmp_path, source, price):
+    """#315 AC3: a daily row or a live row without a price keeps changes, curves and breadth."""
+    daily = _bundle().groups["Weltindizes"]
+    group = _with_live_dax(_copy_demo_snapshot(tmp_path), source=source, price=price).groups["Weltindizes"]
+
+    for label in ("Woche", "Monat", "Jahr"):
+        assert group.entries[0].quote.percent(label) == daily.entries[0].quote.percent(label)
+        assert group.entries[0].quote.start(label) == daily.entries[0].quote.start(label)
+        assert group.breadth[label] == daily.breadth[label]
+    assert group.entries[0].year_curve == daily.entries[0].year_curve

@@ -34,6 +34,7 @@ from portfolio_dashboard.backend.markets import (
     MarketBundle,
     MarketGroup,
     VenueSessions,
+    group_breadth,
 )
 from portfolio_dashboard.backend.r2 import _LIVE_OBJECT, _SNAPSHOT_OBJECT
 from portfolio_dashboard.backend.verify import (
@@ -51,7 +52,7 @@ from portfolio_dashboard.instruments import (
     _validate_registry,
     resolve_listing,
 )
-from portfolio_dashboard.market_overview import Breadth, MarketQuote
+from portfolio_dashboard.market_overview import Breadth, MarketQuote, period_curve
 from portfolio_dashboard.models import (
     DataWarning,
     PortfolioSnapshot,
@@ -65,6 +66,7 @@ from portfolio_dashboard.models import (
 )
 from portfolio_dashboard.performance import DepotPerformance, Figure
 from portfolio_dashboard.portfolio_risk import DepotRisk
+from portfolio_dashboard.price_periods import price_change_percent
 from portfolio_dashboard.refresh import (
     DashboardBundle,
     _format_timestamp,
@@ -74,6 +76,7 @@ from portfolio_dashboard.treemap import Performance
 from portfolio_dashboard.valuation_snapshot import ValuationDetail, ValuationOverview
 from portfolio_dashboard.valuations import EurValuationStatus, ValuationGroup
 from portfolio_dashboard.watchlist_quotes import (
+    PERIODS,
     WatchlistBundle,
     WatchlistEntry,
     WatchlistEntryStatus,
@@ -661,7 +664,16 @@ def _overlay_watchlist(
 def _overlay_markets(
     daily: MarketBundle, live_payload: object, live_at: datetime
 ) -> MarketBundle:
-    """Apply live market quotes and Today breadth to a decoded ``MarketBundle``."""
+    """Apply live market quotes to a decoded ``MarketBundle``.
+
+    The live file carries price and Today. Week, month and year compare a live price with the
+    stored close at the start of the period, and their breadth follows.
+
+    :param daily: Market result of the daily run.
+    :param live_payload: Decoded JSON of the live markets file.
+    :param live_at: Generation time of the live file.
+    :return: Updated bundle, or ``daily`` if the payload is unusable.
+    """
     if not isinstance(live_payload, dict):
         return daily
     try:
@@ -693,19 +705,36 @@ def _overlay_markets(
                     reasons["Heute"] = reason or "quote_unavailable"
                 else:
                     reasons.pop("Heute", None)
+                starts = dict(entry.quote.starts)
+                if price is not None:
+                    closes = dict(entry.quote.closes)
+                    for period in PERIODS[1:]:
+                        start_close = closes.get(entry.quote.start(period))
+                        if start_close:
+                            percents[period] = price_change_percent(price, start_close)
+                        else:
+                            # Never keep last night's change beside a live price.
+                            percents[period] = starts[period] = None
+                            # Without a daily price the stored reason names that price, which now exists.
+                            if entry.quote.price is None or period not in reasons:
+                                reasons[period] = "missing_reference_close"
                 quote = replace(
                     entry.quote,
                     percents=percents,
                     price=price if price is not None else entry.quote.price,
                     current_date=current_date or entry.quote.current_date,
+                    starts=starts,
                     reasons=reasons,
                 )
                 status = "ok" if quote.price is not None else entry.status
                 entry_reason = None if quote.price is not None else entry.reason
-                new_entries.append(
-                    replace(entry, quote=quote, status=status, reason=entry_reason)
-                )
+                new_entries.append(replace(
+                    entry, quote=quote, status=status, reason=entry_reason,
+                    year_curve=period_curve(quote, "Jahr") if price is not None else entry.year_curve,
+                ))
+            quotes = [entry.quote for entry in new_entries]
             breadth = dict(group.breadth)
+            breadth.update({period: group_breadth(quotes, period) for period in PERIODS[1:]})
             if "breadth" in raw_group:
                 breadth["Heute"] = decode(GroupBreadth, raw_group["breadth"])
             groups[name] = MarketGroup(tuple(new_entries), breadth)
