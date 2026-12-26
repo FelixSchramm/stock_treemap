@@ -591,9 +591,36 @@ def test_demo_performance_shows_the_stored_figures_in_all_parts():
             "realisiert", "offen",
         )
     ]
-    # The other tiles of the page are left as they are, and the line "Im Handbuch" is gone.
-    assert not any("term" in kpi for kpi in body["variants"]["kpis"] + body["sales"]["kpis"])
+    # #398 AC3: the other figures of the scope name their term, the sales tiles do not.
+    assert [kpi["term"] for kpi in body["variants"]["kpis"]] == [
+        "begriff-steuern", "begriff-dividenden-geschaetzt"]
+    assert not any("term" in kpi for kpi in body["sales"]["kpis"])
     assert "hints" not in body
+    assert body["comparison"]["terms"] == {
+        "Endwert": "begriff-endwert",
+        "Gewinn": "begriff-gewinn",
+        "Geldgewichtet pro Jahr": "begriff-geldgewichtet",
+        "Zeitgewichtet gesamt": "begriff-zeitgewichtet",
+        "Zeitgewichtet pro Jahr": "begriff-zeitgewichtet-jahr",
+    }
+    assert body["variants"]["table"]["terms"] == {
+        "Gewinn": "begriff-gewinn", "Geldgewichtet pro Jahr": "begriff-geldgewichtet"}
+    # A year is not annualised, so its money-weighted return has its own term.
+    assert body["years"]["table"]["terms"] == {
+        "Nettokäufe": "begriff-nettokaeufe",
+        "Gewinn": "begriff-gewinn",
+        "Realisiert": "begriff-realisiert",
+        "Steuern": "begriff-steuern",
+        "Geldgewichtet": "begriff-geldgewichtet-kalenderjahr",
+        "Zeitgewichtet": "begriff-zeitgewichtet",
+    }
+    assert not any("terms" in table for table in [body["years"]["etf_table"], *body["sales"]["tables"]])
+    # Every named column exists, or its mark would silently be missing.
+    for table in (body["comparison"], body["variants"]["table"], body["years"]["table"]):
+        assert set(table["terms"]) <= set(table["columns"])
+    charts = body["charts"]
+    assert [chart["term"] for chart in (*charts["euro"], charts["index"])] == [
+        None, "begriff-nettokaeufe", "begriff-zeitgewichtet"]
     assert tuple(ETFS) == COMPARISON_ETFS
     rows = body["comparison"]["rows"]
     assert [row[0]["display"] for row in rows] == [
@@ -821,6 +848,20 @@ def test_demo_risk_shows_the_stored_figures_in_all_seven_parts():
 
     assert response.status_code == 200
     assert body["available"] is True
+    # #398 AC3, AC5: every tile and both columns of the scope name their term; the handbook line is gone.
+    assert [kpi["term"] for kpi in body["kpis"]] == [
+        f"begriff-{name}" for name in (
+            "basiswerte", "schwankung", "schwankung", "schwankung-ohne-hebel", "schwaechste-woche",
+            "kursrisiko-hebel",
+        )
+    ]
+    assert body["leverage"]["table"]["terms"] == {
+        "Kursrisiko": "begriff-kursrisiko-hebel",
+        "Bei +1 % im Basiswert": "begriff-plus-ein-prozent",
+    }
+    assert set(body["leverage"]["table"]["terms"]) <= set(body["leverage"]["table"]["columns"])
+    assert "terms" not in body["reports"]
+    assert "hints" not in body
     assert [(kpi["label"], kpi["display"]) for kpi in body["kpis"]] == [
         ("Drei größte Basiswerte", share(risk.top_three_percent)),
         ("Schwankung pro Jahr, Depot", share(risk.volatility.percent)),

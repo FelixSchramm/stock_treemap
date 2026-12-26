@@ -6,7 +6,7 @@ charts are panels for ``static/kit/line.js`` with the final readout text per poi
 are rows of cells. The browser only picks the comparison ETF, crops the time axis and draws.
 """
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -72,9 +72,21 @@ def _name(result: DepotPerformance, key: str) -> str:
 
 def _table(
     label: str, columns: Iterable[str], rows: list, empty: str = "Keine Einträge.",
+    terms: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
-    """Describe one table; the first cell of a row is its heading."""
-    return {"label": label, "columns": list(columns), "rows": rows, "empty": empty}
+    """Describe one table; the first cell of a row is its heading.
+
+    :param label: Accessible name of the table.
+    :param columns: Column headings.
+    :param rows: Rows of value cells.
+    :param empty: Sentence shown instead of a table without rows.
+    :param terms: Handbook passage per column heading that opens one; without any the key is left out.
+    :return: Table of the view model.
+    """
+    table = {"label": label, "columns": list(columns), "rows": rows, "empty": empty}
+    if terms:
+        table["terms"] = dict(terms)
+    return table
 
 
 def total_result(result: DepotPerformance | None) -> dict[str, object] | None:
@@ -170,6 +182,13 @@ def _comparison_table(result: DepotPerformance) -> dict[str, object]:
                     for c in performance.comparisons
                 ),
             ],
+            terms={
+                "Endwert": "begriff-endwert",
+                "Gewinn": "begriff-gewinn",
+                "Geldgewichtet pro Jahr": "begriff-geldgewichtet",
+                "Zeitgewichtet gesamt": "begriff-zeitgewichtet",
+                "Zeitgewichtet pro Jahr": "begriff-zeitgewichtet-jahr",
+            },
         ),
         "note": (
             "Jeder ETF kauft und verkauft an denselben Tagen für dieselben Beträge. Die "
@@ -217,7 +236,7 @@ def _trade_text(trade: TradeDay) -> str:
 
 def _euro_chart(
     result: DepotPerformance, title: str, value_of: Callable[[Point], Decimal], *,
-    signed: bool = False,
+    signed: bool = False, term: str | None = None,
 ) -> dict[str, object]:
     """Build a chart in euros: portfolio, ETFs, net purchases and the largest trade days.
 
@@ -225,7 +244,8 @@ def _euro_chart(
     :param title: Heading and accessible name.
     :param value_of: The figure of a curve point this chart shows.
     :param signed: Whether that figure is a gain or loss.
-    :return: Title, panel and the note why a curve ends early or bridges days.
+    :param term: Handbook passage the heading opens; without one the heading is plain text.
+    :return: Title, term, panel and the note why a curve ends early or bridges days.
     """
     performance = result.performance
     curve = performance.curve
@@ -238,6 +258,7 @@ def _euro_chart(
         note = "Tage, an denen der Kurs einer gehaltenen Position fehlt, sind in den Kurven überbrückt."
     return {
         "title": title,
+        "term": term,
         "note": note,
         "panel": {
             "label": title,
@@ -270,6 +291,7 @@ def _index_chart(result: DepotPerformance) -> dict[str, object]:
     reason = performance.twr.total_percent.reason
     return {
         "title": title,
+        "term": "begriff-zeitgewichtet",
         "note": "Zeitgewichtet, mit geschätzten Dividenden."
         + (f" Depot {NOT_AVAILABLE}: {reason}" if reason else ""),
         "panel": {
@@ -306,7 +328,7 @@ def _charts(result: DepotPerformance) -> dict[str, object]:
             _euro_chart(result, "Wert der Anlagen in Euro", lambda point: point.value_eur),
             _euro_chart(
                 result, "Gewinn oder Verlust nach Abzug der Nettokäufe",
-                lambda point: point.gain_eur, signed=True,
+                lambda point: point.gain_eur, signed=True, term="begriff-nettokaeufe",
             ),
         ],
         "index": _index_chart(result),
@@ -330,10 +352,16 @@ def _variants(performance: Performance) -> dict[str, object]:
         )
     ]
     return {
-        "table": _table("Rechenvarianten", ("Variante", "Gewinn", "Geldgewichtet pro Jahr"), rows),
+        "table": _table(
+            "Rechenvarianten", ("Variante", "Gewinn", "Geldgewichtet pro Jahr"), rows,
+            terms={"Gewinn": "begriff-gewinn", "Geldgewichtet pro Jahr": "begriff-geldgewichtet"},
+        ),
         "kpis": [
-            _kpi("Gebuchte Steuern", _money(performance.taxes_eur)),
-            _kpi("Geschätzte Dividenden", _money(performance.dividends_eur)),
+            _kpi("Gebuchte Steuern", _money(performance.taxes_eur), term="begriff-steuern"),
+            _kpi(
+                "Geschätzte Dividenden", _money(performance.dividends_eur),
+                term="begriff-dividenden-geschaetzt",
+            ),
         ],
     }
 
@@ -357,6 +385,15 @@ def _years(result: DepotPerformance, empty: str) -> dict[str, object]:
                 for year in performance.years
             ],
             empty,
+            terms={
+                "Nettokäufe": "begriff-nettokaeufe",
+                "Gewinn": "begriff-gewinn",
+                "Realisiert": "begriff-realisiert",
+                "Steuern": "begriff-steuern",
+                # Not annualised, unlike the column of the comparison.
+                "Geldgewichtet": "begriff-geldgewichtet-kalenderjahr",
+                "Zeitgewichtet": "begriff-zeitgewichtet",
+            },
         ),
         "etf_table": _table(
             "Jahresrenditen der ETFs",

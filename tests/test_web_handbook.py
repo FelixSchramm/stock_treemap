@@ -732,3 +732,38 @@ def test_the_field_stands_below_the_tile_or_above_it_and_never_over_its_value():
         "cramped": {"left": 16, "top": 16, "maxHeight": 126},
         "cramped_below": {"left": 16, "top": 708, "maxHeight": 120},
     }
+
+
+def test_a_column_heading_opens_below_its_cell_with_the_text_of_its_term(demo):
+    """#398 AC1, AC2, AC4, AC7: real texts and table of the demo; the field leaves the heading cell free."""
+    terms = demo.get("/api/handbook/terms").json()
+    table = demo.get("/api/depot/performance").json()["comparison"]
+
+    result = _terms_page(f"""
+        Object.assign(TERMS, {json.dumps(terms)});
+        const {{ figureTable }} = await load("view.js");
+        const node = figureTable({json.dumps(table)});
+        document.body.append(node);
+        const all = (root, tag) => [...(root.tag === tag ? [root] : []),
+          ...(root.children ?? []).flatMap((child) => all(child, tag))];
+        const headings = all(node, "thead").flatMap((head) => all(head, "th"));
+        result.marked = headings.map((th) => th.children[0].tag ?? th.children[0].data);
+        const cell = headings.at(-1);
+        const button = cell.children[0];
+        cell.rect = {{ top: 300, bottom: 344 }};
+        button.rect = {{ top: 312, bottom: 332, left: 200 }};
+        await tap(button);
+        result.field = read();
+        result.top = field().style.top;
+    """)
+
+    assert result["marked"] == ["Anlage", "button", "button", "button", "button", "button"]
+    title, text, link = result["field"]
+    assert title == "Zeitgewichtete Rendite pro Jahr"
+    assert text.startswith("Die zeitgewichtete Rendite, umgerechnet auf ein Jahr.")
+    assert link == ["Mehr im Handbuch", "#/handbuch/gesamtergebnis"]
+    assert result["top"] == "352px"  # 8 px below the cell, not below the label
+    assert terms["begriff-nettokaeufe"]["text"].startswith("Alle Käufe minus alle Verkäufe")
+    assert "es wurde mehr verkauft als gekauft" in terms["begriff-nettokaeufe"]["text"]
+    assert "wie heute zusammengesetzt" in terms["begriff-schwankung"]["text"]
+    assert terms["begriff-schwankung"]["detail"] == "depotrisiko"

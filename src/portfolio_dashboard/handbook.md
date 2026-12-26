@@ -34,6 +34,81 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 **Offen.** Gewinn oder Verlust der Stücke, die noch im Depot liegen: heutiger Wert minus das, was sie gekostet haben. Die Zahl steht erst fest, wenn verkauft wird. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
 [Mehr dazu](#gesamtergebnis)
 
+<a id="begriff-nettokaeufe"></a>
+**Nettokäufe.** Alle Käufe minus alle Verkäufe im selben Zeitraum. Eine positive Zahl heißt, es kam Geld ins Depot. Eine negative heißt, es wurde mehr verkauft als gekauft.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-etf-vergleich"></a>
+**Vergleich mit ETFs.** Was wäre, wenn jeder Kauf und jeder Verkauf stattdessen in diesen ETF gegangen wäre, am selben Tag und mit demselben Betrag? So ist der Zeitpunkt für alle gleich und es zählt nur, worin das Geld steckte. Der Endwert zeigt, was heute im Depot läge.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-endwert"></a>
+**Endwert.** Was am Ende da ist: beim Depot der Wert aller gehaltenen Stücke, bei einem ETF der Wert der Anteile, die dieselben Käufe und Verkäufe ergeben hätten. Der Stand ist der der letzten nächtlichen Berechnung, Live-Kurse ändern ihn nicht.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-gewinn"></a>
+**Gewinn.** Gewinn oder Verlust in Euro: Wert am Ende minus Wert am Anfang minus das, was unterm Strich dazugekauft wurde. Nachkaufen allein ist also noch kein Gewinn. Beim Depot zählen Steuern und Dividenden nur mit, wenn die Zeile das sagt, in einem ETF stecken die Dividenden schon drin.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-zeitgewichtet-jahr"></a>
+**Zeitgewichtete Rendite pro Jahr.** Die zeitgewichtete Rendite, umgerechnet auf ein Jahr. So viel Prozent Jahr für Jahr, mit Zinseszins, ergäben zusammen die gesamte zeitgewichtete Rendite. So lassen sich auch verschieden lange Zeiträume vergleichen.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-geldgewichtet-kalenderjahr"></a>
+**Geldgewichtete Rendite im Kalenderjahr.** Wie sich das eingesetzte Geld in diesem einen Kalenderjahr verzinst hat. Zeiten mit viel Geld im Depot zählen stärker als Zeiten mit wenig. Das erste und das laufende Jahr sind kürzer und werden nicht auf ein volles Jahr hochgerechnet.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-steuern"></a>
+**Gebuchte Steuern.** Die Steuern, die laut den Buchungen bei Verkäufen abgezogen wurden. Nichts davon wird geschätzt, und Steuern auf noch nicht verkaufte Stücke oder auf Dividenden fehlen. Verkäufe ohne Steuerangabe zählen nicht mit, die Seite nennt sie unter „Hinweise“.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-dividenden-geschaetzt"></a>
+**Geschätzte Dividenden.** Dividenden stehen nicht in den Buchungen und werden deshalb geschätzt: gehaltene Stücke mal Dividende je Stück, vor Steuern. Im Gesamtergebnis sind sie nicht enthalten, in der zeitgewichteten Rendite schon.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-rechenvarianten"></a>
+**Rechenvarianten.** Dasselbe Ergebnis auf drei Arten gerechnet. Die erste Zeile ist wie oben auf der Seite, vor Steuern und ohne Dividenden. Die zweite zieht die gebuchten Steuern ab, die dritte zählt stattdessen die geschätzten Dividenden dazu.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriffe-risiko"></a>
+### Depot › Risiko
+
+<a id="begriff-basiswerte"></a>
+**Basiswert.** Die Aktie oder der Index, von dem ein Wert abhängt. Aktie und Hebelprodukt auf dieselbe Firma zählen hier zusammen. Weil Hebelprodukte mit ihrem Kursrisiko zählen, können die Anteile zusammen über 100 % liegen. Ein hoher Anteil heißt, dass viel an wenigen Namen hängt.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-schwankung"></a>
+**Schwankung pro Jahr.** Wie stark der Wert von Woche zu Woche auf und ab ging, hochgerechnet auf ein Jahr. Je höher die Zahl, desto heftiger die Ausschläge, nach oben wie nach unten. Gerechnet wird mit den Kursen der letzten 52 Wochen und so, als wäre das Depot die ganze Zeit wie heute zusammengesetzt gewesen. Der MSCI World daneben dient als Maßstab.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-schwankung-ohne-hebel"></a>
+**Schwankung ohne Hebelprodukte.** Dieselbe Rechnung wie bei der Schwankung pro Jahr, nur zählen alle Hebelprodukte wie Bargeld, das sich nicht bewegt. Der Unterschied zur Schwankung des Depots zeigt, ob die Hebelprodukte mehr Unruhe hineinbringen oder sie dämpfen.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-schwaechste-woche"></a>
+**Schwächste Woche.** Das schlechteste Wochenergebnis aus den letzten 52 Wochen. Gerechnet wird mit der heutigen Zusammensetzung des Depots. Die Zahl sagt also, was so eine Woche mit dem heutigen Depot gemacht hätte, nicht was damals wirklich passiert ist.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-kursrisiko-hebel"></a>
+**Kursrisiko der Hebelprodukte.** Hebelprodukte bewegen mehr Geld, als sie gekostet haben. Die Zahl zeigt, wie viel Euro in Aktien ungefähr dieselbe Bewegung ergäben: Bei 600 € Kursrisiko und 1 % Kursanstieg sind es rund 6 € Gewinn, bei 1 % Rückgang rund 6 € Verlust. Produkte, die auf fallende Kurse setzen, werden abgezogen. Es ist eine Näherung, kein Preis.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-plus-ein-prozent"></a>
+**Bei +1 % im Basiswert.** So viel Euro gewinnt oder verliert das Hebelprodukt ungefähr, wenn die Aktie oder der Index dahinter um 1 % steigt. Ein Minus heißt, das Produkt setzt auf fallende Kurse. Fällt der Kurs um 1 %, dreht sich das Vorzeichen um. Es ist eine Näherung, kein Preis.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-rueckschlaege"></a>
+**Rückschläge.** Fünf Was-wäre-wenn-Fälle: Was würde das heutige Depot verlieren, wenn genau das passiert und alles andere gleich bleibt? Die Fälle überschneiden sich, deshalb darf man sie nicht zusammenzählen. Sie sagen nichts darüber, wie wahrscheinlich ein Rückschlag ist.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-risikobeitrag"></a>
+**Risikobeitrag.** Wie viel jeder Basiswert zum Auf und Ab des ganzen Depots beiträgt, zusammen 100 %. Ein kleiner Posten mit wilden Kursen kann mehr beitragen als ein großer ruhiger. Steht „dämpft“ dabei, hat er die Schwankung verringert.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-haltedauer"></a>
+**Haltedauer.** Wie lange die noch gehaltenen Stücke schon im Depot liegen, je Kauf in Tagen, der älteste zuerst. Als verkauft gelten immer die zuerst gekauften Stücke, deshalb stehen hier nur die Reste. Markiert ist, was länger als 24 Monate gehalten wird.
+[Mehr dazu](#depotrisiko)
+
 <a id="konventionen"></a>
 ## Konventionen
 

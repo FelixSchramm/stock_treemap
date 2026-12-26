@@ -142,16 +142,22 @@ def test_every_term_is_short_plain_and_leads_to_a_section():
 
 
 def test_every_term_of_a_view_model_is_in_the_handbook():
-    """#397 AC6: a view model cannot name a term the handbook does not know."""
+    """#397 AC6: a view model cannot name a term the handbook does not know; #398: nor can a heading."""
     used = {
         node.value
         for path in (handbook.PACKAGE_DIR / "web").rglob("*.py")
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("begriff-")
     }
+    # Section headings are literals of the browser code.
+    headings = {
+        anchor
+        for path in (handbook.PACKAGE_DIR / "web" / "static" / "js").glob("*.js")
+        for anchor in re.findall(r'"(begriff-[a-z0-9-]+)"', path.read_text(encoding="utf-8"))
+    }
 
-    assert used
-    assert used - {term.anchor for term in handbook.terms(handbook.load())} == set()
+    assert used and headings
+    assert (used | headings) - {term.anchor for term in handbook.terms(handbook.load())} == set()
 
 
 def test_blocks_separate_images_from_markdown():

@@ -5,7 +5,7 @@
 import { shareBar } from "../kit/hbar.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
-import { handbookLinks } from "./positions.js";
+import { termHeading } from "./term.js";
 import { figureTable, kpiTile, note, storedView } from "./view.js";
 
 /**
@@ -57,18 +57,17 @@ function riskContent(data) {
   return [
     el("div", { class: "kpis performance" }, data.kpis.map(kpiTile)),
     ...data.notes.map(note),
-    handbookLinks(data.hints),
-    el("h2", null, "Klumpen"),
+    termHeading("h2", "Klumpen", "begriff-basiswerte"),
     ...data.concentration.flatMap((list) => [el("h3", null, list.title), figureList(list)]),
     el("h2", null, "Hebelprodukte"),
     figureTable(leverage.table),
     ...leverage.notes.map(note),
-    el("h2", null, "Rückschläge"),
+    termHeading("h2", "Rückschläge", "begriff-rueckschlaege"),
     stressList(data.stress),
-    el("h2", null, "Risikobeitrag je Basiswert"),
+    termHeading("h2", "Risikobeitrag je Basiswert", "begriff-risikobeitrag"),
     note("Anteil jedes Basiswerts an der Schwankung des Depots, zusammen 100 %."),
     figureList(contributions),
-    el("h2", null, "Haltedauer je Kauf"),
+    termHeading("h2", "Haltedauer je Kauf", "begriff-haltedauer"),
     figureList(holdings),
     el("h2", null, "Nächste Quartalszahlen"),
     figureTable(reports),

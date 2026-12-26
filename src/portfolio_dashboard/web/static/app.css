@@ -132,7 +132,7 @@ h2 { font-size: 20px; }
 .term::after { content: ""; position: absolute; inset: -16px 0 -10px; }
 /* "n. v." stands in lists below each other, so its area stays small: just above 24 px. */
 .cell .term::after { inset: -3px 0; }
-.table-scroll .cell .term::after { inset: -12px 0; } /* the whole row of 44 px */
+.table-scroll .cell .term::after, .table-scroll thead .term::after { inset: -12px 0; } /* the whole row of 44 px */
 /* A label and "n. v." in one tile must not overlap: the label grows up, "n. v." down. */
 .kpi > .cell .term::after { top: 0; bottom: -8px; } /* more would reach the label of the next tile */
 .kpi:has(.cell .term) > .kpi-label .term::after { bottom: 0; }

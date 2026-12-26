@@ -47,8 +47,11 @@ export function storedView(name, path, build) {
   return content;
 }
 
-/** Build a table of value cells; the first cell of a row is its heading. */
-export function figureTable({ label, columns, rows, empty }) {
+/**
+ * Build a table of value cells; the first cell of a row is its heading. A column heading named in `terms`
+ * is a button that explains it.
+ */
+export function figureTable({ label, columns, rows, empty, terms = {} }) {
   if (!rows.length) return note(empty);
   return el(
     "div",
@@ -57,7 +60,9 @@ export function figureTable({ label, columns, rows, empty }) {
     el(
       "table",
       null,
-      el("thead", null, el("tr", null, columns.map((column) => el("th", { scope: "col" }, column)))),
+      el("thead", null, el("tr", null, columns.map((column) => (
+        el("th", { scope: "col" }, terms[column] ? termButton(column, terms[column]) : column)
+      )))),
       el("tbody", null, rows.map(([first, ...rest]) => el(
         "tr",
         null,

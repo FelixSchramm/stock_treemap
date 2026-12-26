@@ -139,7 +139,8 @@ function show(title, ...content) {
   field.style.maxHeight = "";
   const { left, top, maxHeight } = fieldPosition(
     mark.getBoundingClientRect(),
-    (mark.closest(".kpi") ?? mark).getBoundingClientRect(),
+    // In a table the field goes below the whole heading cell.
+    (mark.closest(".kpi") ?? mark.closest("th") ?? mark).getBoundingClientRect(),
     field.getBoundingClientRect(),
     { width: document.documentElement.clientWidth, height: innerHeight },
   );
@@ -221,6 +222,18 @@ function markButton(label, open) {
  */
 export function termButton(label, anchor, detail) {
   return markButton(label, (button) => openTerm(button, label, anchor, detail));
+}
+
+/**
+ * Build a section heading; with a term its text is the mark.
+ *
+ * @param {string} tag Heading element, `h2` or `h3`.
+ * @param {string} label Visible text.
+ * @param {string} [anchor] Term anchor in the handbook.
+ * @returns {Element} Heading.
+ */
+export function termHeading(tag, label, anchor) {
+  return el(tag, null, anchor ? termButton(label, anchor) : label);
 }
 
 /**

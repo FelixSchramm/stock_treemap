@@ -51,10 +51,10 @@ Kennzahlen von Bestand steht „Gesamtergebnis seit
 dem ersten Kauf“ mit Link auf Rendite.
 
 Rechenregeln, Kursquellen, Grenzen, je ein durchgerechnetes Beispiel und die Checkliste für den Abgleich
-mit dem eigenen Report: [Rendite und Risiko](DEPOT_PERFORMANCE.md). Risiko verlinkt unter „Im
-Handbuch: …“ seinen Abschnitt (3.4). In Rendite öffnet ein Tipp auf die Bezeichnung einer der sieben
-Kennzahlen oben ein Feld mit ihrer [Erklärung](HANDBOOK.md#begriffe-in-der-web-app) und dem Sprung zu
-Abschnitt 3.3. Die [Watchlist](WATCHLIST_VIEW.md#web-app) hat dazu den
+mit dem eigenen Report: [Rendite und Risiko](DEPOT_PERFORMANCE.md). In Rendite und Risiko öffnet ein
+Tipp auf eine gepunktet unterstrichene Kennzahl, Spalten- oder Abschnittsüberschrift ein Feld mit ihrer
+[Erklärung](HANDBOOK.md#begriffe-in-der-web-app) und dem Sprung zu Abschnitt 3.3 (Rendite) oder 3.4
+(Risiko). Die [Watchlist](WATCHLIST_VIEW.md#web-app) hat dazu den
 Filter „Unter Druck, nicht im Depot“ und die Korrelation mit dem Depot.
 
 Rendite zeigt nur das im [Tageslauf gespeicherte Ergebnis](PI_BACKEND.md#rendite-im-tageslauf)
