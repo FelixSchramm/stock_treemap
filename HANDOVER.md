@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 350
-current_pr: null
+current_pr: 406
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -19,15 +19,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#350**: PR #406 open (`issue-350-linear-validate-output`); 4547 passed, 1 skipped, ruff clean.
 
 ## Next step
 
-- Implement issue **#350** (ad-hoc analysis: `validate_output` in linear time, findings instead of exceptions) as `WORKER`, PR against `agents/cleanup`.
+- Review PR #406 for issue **#350** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- None.
+- #350: `_matches` still costs numbers x cited values (repeated fact ids: 18 s in a synthetic case); left out as outside the `_tokens` scope, see PR #406.
 
 ## Known pitfalls
 
