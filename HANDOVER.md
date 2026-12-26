@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 398
-current_pr: null
+current_pr: 425
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -19,15 +19,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing in progress)
+- #398: PR #425 open against `agents/term-help` (branch `issue-398-term-help-tables-risk`), waiting for review. Full suite: 4691 passed, 1 skipped; Ruff clean.
 
 ## Next step
 
-- Implement #398 (term help for the tables of Rendite and for Risiko) as `WORKER`, on a branch off `agents/term-help`.
+- Review PR #425 as `REVIEWER`; see its reviewer brief (8 new term texts, one deviation for "Geldgewichtet" in "Jahr für Jahr").
 
 ## Open questions / decisions taken
 
-- (none open)
+- Open for the owner: Risiko marks terms but shows no hint line "Gepunktet unterstrichen …" (#398 does not ask for one).
 - Not verified: the term field on iOS Safari (needs the Popover API, iOS 17); the owner should try it once on the phone.
 - For the owner at rollout: `PORTFOLIO_WATCHLIST_RANGE` must include the column `ISIN`, and the Pi must have published snapshot schema 4 before the app with schema 5 is deployed (`docs/PI_BACKEND.md`).
 
