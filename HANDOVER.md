@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 401
-current_pr: null
+current_pr: 429
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -22,15 +22,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing; #401 has not been started.
+- #401: PR #429 (`issue-401-term-help-analysis`) is open against `agents/term-help`. Full suite: 4717 passed, 1 skipped; ruff passed.
 
 ## Next step
 
-- Implement #401 (term help for the company figures and the signal card) as `WORKER`, branched off `agents/term-help`. Their texts in `docs/specs/term-help-texts.md` are not in the handbook yet.
+- Review PR #429 for #401 as `REVIEWER`; its description ends with the reviewer brief.
 
 ## Open questions / decisions taken
 
-- Open for the owner: Risiko, Bestand and Watchlist mark terms but show no hint line "Gepunktet unterstrichen …" (#398 and #399 do not ask for one).
+- Open for the owner: Risiko, Bestand, Watchlist and (PR #429) the company figures and signal card mark terms but show no hint line "Gepunktet unterstrichen …" (#398, #399 and #401 do not ask for one).
 - #399: unmarked because the issue's lists omit them: Watchlist "Größter Gewinner/Verlierer", "Referenzdatum", "Status"; Bestand "Bewerteter Einstand" and the line "Gesamtergebnis seit dem ersten Kauf" (`docs/specs/term-help-texts.md` names Bestand for that term). Worker and reviewer followed the issue; the terms for "Referenzdatum", "Status" and the winner exist, so a mark is one line each.
 - #400: the list "Felder und Einheiten erklärt" stays in the web editor although the spec keeps explanations out of `<details>` (#403 decides the allowed ones); "Größter Gewinner/Verlierer" in the index detail stay unmarked (not in the issue's list, the term exists).
 - Follow-up #427 (no relay label): a sound live position shows the status "Kurszuordnung: App" instead of "OK".
