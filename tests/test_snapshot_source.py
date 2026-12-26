@@ -846,13 +846,13 @@ def test_schema_n_minus_1_renders_and_n_minus_2_blocks_tabs(tmp_path, monkeypatc
 
 
 def test_market_sentiment_is_read_and_missing_in_the_previous_schema(tmp_path):
-    """#345 AC3: schema 2 has no ``sentiment`` field and keeps the rest of the market view."""
+    """#345 AC3: a result without the ``sentiment`` field keeps the rest of the market view."""
     directory = _copy_demo_snapshot(tmp_path)
     current = SnapshotCoordinator(SnapshotSource.from_dir(directory)).markets_bundle()
     assert len(current.sentiment) == 4
 
     def drop_sentiment(conn):
-        """Write the market bundle as a schema 2 backend did."""
+        """Write the market bundle without the ``sentiment`` field."""
         where = "WHERE scope = 'markets' AND name = 'bundle'"
         payload = json.loads(conn.execute(f"SELECT payload FROM results {where}").fetchone()[0])
         del payload["sentiment"]
