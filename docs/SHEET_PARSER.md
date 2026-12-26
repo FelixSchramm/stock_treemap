@@ -128,7 +128,7 @@ Prozess mit gesperrten UI-/Provider-Paketen und gesperrtem Netzwerk.
 
 ## Watchlist-Parser
 
-`portfolio_dashboard.watchlist_sheet.parse_watchlist_rows(headers, rows, imported_at=..., number_locale=NumberLocale.GERMAN, header_row=1)`
+`portfolio_dashboard.watchlist_sheet.parse_watchlist_rows(headers, rows, imported_at=..., number_locale=NumberLocale.GERMAN, header_row=1, percent_cells=frozenset())`
 liest das Watchlist-Blatt nach [ADR 0011](adr/0011-watchlist.md) mit denselben
 Eigenschaften wie der Depot-Parser: keine Quelle, kein Netzwerk, keine Uhr, feste
 Warnungstexte ohne Zellwerte, Zahlenformat nur über `NumberLocale`. Schema und

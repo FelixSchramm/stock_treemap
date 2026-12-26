@@ -3,11 +3,11 @@
 The Watchlist tab (``PORTFOLIO_WATCHLIST_RANGE``) is read through the same
 read-only service-account session as the depot, as unformatted values together
 with their number format, which alone marks a percent fraction. Rows with a
-complete, consistent Yahoo mapping become
-technical ``VerifiedListing`` keys; the provider then checks symbol, exchangeName
-and currency of every response against the Sheet entry, and the exchange timezone
-is checked against the Handelsplatz. Quotes and histories go through
-``QuoteCache`` (TTL, backoff, last valid state with age) and
+complete, consistent Yahoo mapping become technical ``VerifiedListing`` keys; the
+provider then checks symbol, exchangeName and currency of every response against
+the Sheet entry, and the exchange timezone is checked against the Handelsplatz.
+Quotes and histories go through ``QuoteCache`` (TTL, backoff, last valid state
+with age) and
 ``price_period_returns``. Rows without a usable mapping, and rows whose provider
 data are missing or contradict the Sheet, show the labelled Sheet value for
 ``Heute`` and "n. v." for the other periods. Watchlist periods are pure price
@@ -157,7 +157,10 @@ def _cell(cell: object) -> tuple[object, bool]:
     number_format = cell_format.get("numberFormat", {})
     if not isinstance(number_format, dict):
         raise ValueError("invalid cell format")
-    percent = number_format.get("type") == "PERCENT"
+    format_type = number_format.get("type", "")
+    if not isinstance(format_type, str):
+        raise ValueError("invalid cell format")
+    percent = format_type == "PERCENT"
     if not value:
         return None, percent
     (kind, content), = value.items()

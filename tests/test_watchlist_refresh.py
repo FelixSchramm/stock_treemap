@@ -1325,6 +1325,7 @@ def test_reader_http_failures_are_neutral_and_not_retried(status, code):
                 grid({"values": [{"effectiveValue": {"numberValue": 1, "boolValue": True}}]}),
                 grid({"values": [{"effectiveFormat": SECRET}]}),
                 grid({"values": [{"effectiveFormat": {"numberFormat": SECRET}}]}),
+                grid({"values": [{"effectiveFormat": {"numberFormat": {"type": [SECRET]}}}]}),
             )
         ),
     ],
