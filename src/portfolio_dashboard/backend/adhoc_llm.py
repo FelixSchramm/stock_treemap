@@ -37,7 +37,7 @@ from portfolio_dashboard.backend.lock import backend_lock
 MODEL = "claude-opus-5-6"
 TIMEOUT_SECONDS = 900
 DAILY_LIMIT = 5
-# Real answers have a few KiB. The validator is quadratic in the length of a statement and
+# Real answers have a few KiB. The validator compares every number with every cited value and
 # has no time limit, so a runaway answer must not reach it.
 MAX_OUTPUT_BYTES = 64 * 1024
 SKILL_PATH = Path(__file__).resolve().parents[3] / "skills" / "stock-analysis" / "SKILL.md"
@@ -221,7 +221,8 @@ def _checked_output(raw: bytes, bundle: Mapping) -> tuple[dict[str, object], tup
         # Refuses NaN, infinity and lone surrogates, which the result file or the web API cannot hold.
         json.dumps(output, allow_nan=False, ensure_ascii=False).encode()
         findings = validate_output(output, bundle)
-    # The validator itself raises on a malformed URL host and on integers beyond float.
+    # Raised by the size check and JSON; for the validator, which reports malformed values
+    # as findings, this is a second line of defence.
     except (ValueError, OverflowError, RecursionError):
         raise _Failure("invalid_output") from None
     blocking = sorted({finding.code for finding in findings if finding.blocking})
