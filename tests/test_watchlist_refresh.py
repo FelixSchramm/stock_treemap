@@ -19,15 +19,13 @@ from requests.exceptions import Timeout
 from portfolio_dashboard import watchlist_refresh
 from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import CacheTTLs, SourceConfig, SourceKind
-from portfolio_dashboard.local_source import DEPOT_VENUES, venue_calendars
+from portfolio_dashboard.local_source import venue_calendars
 from portfolio_dashboard.market_data import YFinanceProvider
 from portfolio_dashboard.models import SnapshotStatus
 from portfolio_dashboard.sheet_parser import NumberLocale
-from portfolio_dashboard.sheets_adapter import (
-    JournalSheetsReader,
-    SheetsConfigurationError,
-)
+from portfolio_dashboard.sheets_adapter import SheetsConfigurationError
 from portfolio_dashboard.technicals import Sma200Result, Sma200Status
+from portfolio_dashboard.treemap import format_percent
 from portfolio_dashboard.watchlist_quotes import (
     DATA_UNAVAILABLE_TEXT,
     PERIODS,
@@ -365,7 +363,7 @@ def test_four_column_rows_show_the_labelled_sheet_value_and_no_other_periods():
 
 
 def test_sheet_percentage_value_is_not_rescaled():
-    # UNFORMATTED_VALUE delivers 1.5 for "1,5": percentage points stay as read.
+    # Without a percent format, percentage points stay as read.
     env = Env([["Fonds", 12.5, Decimal("1.5"), 0]], headers=BASIC_HEADERS)
     assert env.load().entries[0].period("Heute").percent == Decimal("1.5")
 
@@ -1137,34 +1135,96 @@ def reader(session, cell_range="Watchlist!A1:J300", **kwargs):
     return WatchlistSheetsReader(source(cell_range), session, **kwargs)
 
 
+def cell(value=None, number_format=None):
+    """One synthetic ``CellData``; a dict is passed through as it is."""
+    if isinstance(value, dict):
+        return value
+    data = {}
+    if value is not None:
+        kind = {str: "stringValue", bool: "boolValue"}.get(type(value), "numberValue")
+        data["effectiveValue"] = {kind: value}
+    if number_format is not None:
+        data["effectiveFormat"] = {"numberFormat": {"type": number_format}}
+    return data
+
+
+def grid(*row_data):
+    """A ``spreadsheets.get`` response of one range with these ``rowData`` entries."""
+    return {"sheets": [{"data": [{"rowData": list(row_data)}]}]}
+
+
 def payload(rows, headers=FULL_HEADERS):
-    return {"majorDimension": "ROWS", "values": [list(headers), *rows]}
+    return grid(*({"values": [cell(value) for value in line]} for line in [headers, *rows]))
 
 
-def test_reader_requests_exactly_the_configured_range_with_the_depot_render_options():
+def test_reader_requests_values_and_formats_of_exactly_the_configured_range():
     session = Session(Response(payload([row()])))
     snapshot = reader(session).read(CLOSED)
     (url, kwargs), = session.calls
-    assert url.endswith("/values/Watchlist%21A1%3AJ300")
-    assert kwargs["params"] == SHEET_REQUEST_PARAMS
+    assert url.endswith("/synthetic-private-source?ranges=Watchlist%21A1%3AJ300")
+    assert kwargs["params"] == SHEET_REQUEST_PARAMS == {
+        "fields": "sheets(data(rowData(values(effectiveValue,effectiveFormat/numberFormat/type))))"
+    }
     assert kwargs["allow_redirects"] is False and kwargs["verify"] is True
     assert kwargs["timeout"] == 10
     assert snapshot.status is SnapshotStatus.COMPLETE and len(snapshot.items) == 1
     assert snapshot.items[0].mapping.symbol == "SYN.DE"
 
 
-def test_reader_uses_the_same_value_render_options_as_the_depot_reader():
-    depot_session = Session(Response({"valueRanges": [{"majorDimension": "ROWS"}] * 3}))
-    JournalSheetsReader(source("Watchlist!A1:J300"), depot_session, DEPOT_VENUES).read(
-        attempted_at=CLOSED
+@pytest.mark.parametrize(
+    "fraction,points,shown",
+    [(0.125, "12.5", "+12,50 %"), (-0.03, "-3", "-3,00 %"), (0, "0", "0,00 %")],
+)
+def test_percent_formatted_cells_reach_heute_as_percentage_points(fraction, points, shown):
+    """AC1 (#123): from the fetch to the displayed ``Heute`` value."""
+    line = ["Fonds", 9.5, cell(fraction, "PERCENT"), 0.05]
+    coordinator = WatchlistRefreshCoordinator(
+        reader(Session(Response(payload([line], BASIC_HEADERS))), "Watchlist!A1:D300").read,
+        calendars=venue_calendars(date(2026, 10, 28)),
+        clock=lambda: CLOSED,
     )
-    watchlist_session = Session(Response({"majorDimension": "ROWS", "values": []}))
-    reader(watchlist_session).read(CLOSED)
-    depot, watchlist = depot_session.calls[0][1], watchlist_session.calls[0][1]
-    for key in ("majorDimension", "valueRenderOption", "dateTimeRenderOption"):
-        assert watchlist["params"][key] == depot["params"][key]
-    assert watchlist["params"]["valueRenderOption"] == "UNFORMATTED_VALUE"
-    assert set(depot) == set(watchlist)
+    today = coordinator.load().entries[0].period("Heute")
+    assert today.percent == Decimal(points) and today.origin is WatchlistOrigin.SHEET
+    assert format_percent(today.percent) == shown
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        cell(12.5),
+        cell(12.5, "NUMBER"),
+        cell("12,5 %"),
+        cell("12,5 %", "PERCENT"),  # a text is never a fraction
+        {"effectiveValue": {"numberValue": 12.5}, "effectiveFormat": {}},
+        {"effectiveValue": {"numberValue": 12.5}, "effectiveFormat": {"numberFormat": {}}},
+    ],
+)
+def test_cells_without_a_percent_number_are_not_rescaled(change):
+    """AC2, AC3 (#123): points, percent texts and missing formats stay as read."""
+    session = Session(Response(payload([["Fonds", 9.5, change, 0.05]], BASIC_HEADERS)))
+    item, = reader(session, "Watchlist!A1:D300").read(CLOSED).items
+    assert item.sheet_change_percent_points == Decimal("12.5")
+
+
+def test_percent_format_scales_only_the_change_column_of_the_right_row():
+    """AC4 (#123): a range below row 1 keeps its sheet row numbers."""
+    percent = [cell(0.5, "PERCENT") for _ in range(3)]
+    rows = [["A", 1.5, 1.5, 0.5], ["B", *percent]]
+    session = Session(Response(payload(rows, BASIC_HEADERS)))
+    first, second = reader(session, "Watchlist!A3:D300").read(CLOSED).items
+    assert (first.source_row, second.source_row) == (4, 5)
+    assert first.sheet_change_percent_points == Decimal("1.5")
+    assert second.sheet_change_percent_points == 50
+    assert second.sheet_price.price == second.sheet_net_change_eur == Decimal("0.5")
+
+
+def test_reader_keeps_a_formula_error_as_an_invalid_value_without_its_message():
+    error = {"effectiveValue": {"errorValue": {"type": "REF", "message": SECRET}}}
+    session = Session(Response(payload([["Fonds", 9.5, error, 0.05]], BASIC_HEADERS)))
+    snapshot = reader(session, "Watchlist!A1:D300").read(CLOSED)
+    assert snapshot.items[0].sheet_change_percent_points is None
+    assert [w.code for w in snapshot.warnings] == ["invalid_change"]
+    assert SECRET not in repr(snapshot)
 
 
 def test_reader_numbers_and_percent_strings_follow_the_depot_semantics():
@@ -1203,13 +1263,20 @@ def test_reader_small_row_limit_bounds_the_request():
 
 
 def test_reader_clipping_does_not_hide_a_failed_schema():
-    session = Session(Response({"majorDimension": "ROWS", "values": [["Falsch"]]}))
+    session = Session(Response(payload([], ["Falsch"])))
     snapshot = reader(session, "Watchlist!A1:T99999999").read(CLOSED)
     assert snapshot.status is SnapshotStatus.FAILED and not snapshot.items
 
 
-def test_reader_empty_range_is_a_successful_empty_watchlist():
-    snapshot = reader(Session(Response({"majorDimension": "ROWS"}))).read(CLOSED)
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"sheets": [{"data": [{}]}]},
+        grid({}, {"values": [{}, cell(number_format="PERCENT")]}),  # formats only
+    ],
+)
+def test_reader_empty_range_is_a_successful_empty_watchlist(body):
+    snapshot = reader(Session(Response(body))).read(CLOSED)
     assert snapshot.status is SnapshotStatus.COMPLETE and snapshot.items == ()
 
 
@@ -1238,10 +1305,28 @@ def test_reader_http_failures_are_neutral_and_not_retried(status, code):
         (Timeout(SECRET), "sheet_timeout"),
         (ConnectionError(SECRET), "sheet_transport_error"),
         (Response(raw="not json " + SECRET), "sheet_invalid_response"),
-        (Response({"majorDimension": "COLUMNS", "values": []}), "sheet_invalid_response"),
-        (Response({"majorDimension": "ROWS", "values": [["a"] * 11]}), "sheet_invalid_response"),
-        (Response({"majorDimension": "ROWS", "values": [[["nested"]]]}), "sheet_invalid_response"),
-        (Response({"majorDimension": "ROWS", "values": ["row"]}), "sheet_invalid_response"),
+        *(
+            (Response(body), "sheet_invalid_response")
+            for body in (
+                [SECRET],
+                {},
+                {"sheets": []},
+                {"sheets": [{"data": []}]},
+                {"sheets": [{"data": [{}, {}]}]},
+                {"sheets": [{"data": [{"rowData": {}}]}]},
+                grid(SECRET),
+                grid({"values": SECRET}),
+                grid({"values": [{}] * 11}),
+                grid({"values": [SECRET]}),
+                grid({"values": [{"effectiveValue": SECRET}]}),
+                grid({"values": [{"effectiveValue": {"numberValue": SECRET}}]}),
+                grid({"values": [{"effectiveValue": {"stringValue": [SECRET]}}]}),
+                grid({"values": [{"effectiveValue": {"formulaValue": SECRET}}]}),
+                grid({"values": [{"effectiveValue": {"numberValue": 1, "boolValue": True}}]}),
+                grid({"values": [{"effectiveFormat": SECRET}]}),
+                grid({"values": [{"effectiveFormat": {"numberFormat": SECRET}}]}),
+            )
+        ),
     ],
 )
 def test_reader_transport_and_response_problems_yield_failed_snapshots(event, code):
@@ -1328,7 +1413,7 @@ def test_local_builder_uses_the_read_only_service_account_session(monkeypatch):
     bundle = coordinator.load()
     assert bundle.available and bundle.entries[0].status is WatchlistEntryStatus.SHEET_VALUE
     assert bundle.entries[0].price == Decimal("9.5")
-    assert session.calls[0][1]["params"]["valueRenderOption"] == "UNFORMATTED_VALUE"
+    assert session.calls[0][1]["params"] == SHEET_REQUEST_PARAMS
 
 
 def test_production_builder_reads_the_service_account_secret_section(monkeypatch):

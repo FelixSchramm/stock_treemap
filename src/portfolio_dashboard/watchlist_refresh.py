@@ -1,12 +1,13 @@
 """Watchlist refresh: Sheet tab, yfinance quotes and the four price periods (#84).
 
 The Watchlist tab (``PORTFOLIO_WATCHLIST_RANGE``) is read through the same
-read-only service-account session and the same ``UNFORMATTED_VALUE`` rendering as
-the depot, so number semantics match. Rows with a complete, consistent Yahoo
-mapping become technical ``VerifiedListing`` keys; the provider then checks
-symbol, exchangeName and currency of every response against the Sheet entry, and
-the exchange timezone is checked against the Handelsplatz. Quotes and histories
-go through ``QuoteCache`` (TTL, backoff, last valid state with age) and
+read-only service-account session as the depot, as unformatted values together
+with their number format, which alone marks a percent fraction. Rows with a
+complete, consistent Yahoo mapping become
+technical ``VerifiedListing`` keys; the provider then checks symbol, exchangeName
+and currency of every response against the Sheet entry, and the exchange timezone
+is checked against the Handelsplatz. Quotes and histories go through
+``QuoteCache`` (TTL, backoff, last valid state with age) and
 ``price_period_returns``. Rows without a usable mapping, and rows whose provider
 data are missing or contradict the Sheet, show the labelled Sheet value for
 ``Heute`` and "n. v." for the other periods. Watchlist periods are pure price
@@ -96,12 +97,18 @@ if TYPE_CHECKING:
 # Safety bound on rows requested per refresh. PORTFOLIO_WATCHLIST_RANGE enforces
 # no row limit (ADR 0011); a larger range is clipped here and reported as PARTIAL.
 MAX_WATCHLIST_ROWS = 2_000
-# Same query as SheetsAdapter.read, so cell values (percentages!) read identically.
+# ``effectiveValue`` is the unformatted value (dates as serial numbers, as in the
+# depot read); only the number format tells a percent fraction from points.
 SHEET_REQUEST_PARAMS = {
-    "majorDimension": "ROWS",
-    "valueRenderOption": "UNFORMATTED_VALUE",
-    "dateTimeRenderOption": "SERIAL_NUMBER",
-    "fields": "majorDimension,values",
+    "fields": "sheets(data(rowData(values("
+    "effectiveValue,effectiveFormat/numberFormat/type))))",
+}
+# Scalar ``ExtendedValue`` kinds of a cell and their decoded JSON types.
+_CELL_VALUE_TYPES = {
+    "numberValue": (int, Decimal),
+    "stringValue": (str,),
+    "boolValue": (bool,),
+    "errorValue": (dict,),
 }
 # Provider/response codes meaning "Yahoo describes another instrument than the Sheet".
 METADATA_MISMATCH_CODES = frozenset(
@@ -132,6 +139,62 @@ def _failed_snapshot(attempted_at: datetime, result) -> WatchlistSnapshot:
     return WatchlistSnapshot(
         attempted_at, SnapshotStatus.FAILED, warnings=result.snapshot.warnings
     )
+
+
+def _cell(cell: object) -> tuple[object, bool]:
+    """Read one ``CellData`` of a grid response.
+
+    :param cell: decoded JSON object; an empty cell has no ``effectiveValue``.
+    :return: the scalar value or None, and whether the number format is PERCENT.
+    :raises ValueError: if the cell is malformed.
+    """
+    if not isinstance(cell, dict):
+        raise ValueError("invalid cell")
+    value = cell.get("effectiveValue", {})
+    cell_format = cell.get("effectiveFormat", {})
+    if not isinstance(value, dict) or len(value) > 1 or not isinstance(cell_format, dict):
+        raise ValueError("invalid cell")
+    number_format = cell_format.get("numberFormat", {})
+    if not isinstance(number_format, dict):
+        raise ValueError("invalid cell format")
+    percent = number_format.get("type") == "PERCENT"
+    if not value:
+        return None, percent
+    (kind, content), = value.items()
+    if type(content) not in _CELL_VALUE_TYPES.get(kind, ()):
+        raise ValueError("invalid cell value")
+    # A formula error stays a text, so numeric columns report it as invalid.
+    return ("#ERROR!" if kind == "errorValue" else content), percent
+
+
+def _grid(
+    payload: object, row_count: int, column_count: int
+) -> list[list[tuple[object, bool]]]:
+    """Cells of a ``spreadsheets.get`` response for exactly one range.
+
+    :param payload: decoded response body.
+    :param row_count: number of requested rows; more are rejected.
+    :param column_count: number of requested columns; more are rejected.
+    :return: ``(value, is percent)`` per cell, without trailing rows that hold
+        no value (a formatted but empty range is an empty Watchlist).
+    :raises ValueError: if the response is malformed.
+    """
+    match payload:
+        case {"sheets": [{"data": [dict() as data]}]}:
+            row_data = data.get("rowData", [])
+        case _:
+            raise ValueError("invalid envelope")
+    if not isinstance(row_data, list) or len(row_data) > row_count:
+        raise ValueError("invalid rows")
+    rows = []
+    for entry in row_data:
+        cells = entry.get("values", []) if isinstance(entry, dict) else None
+        if not isinstance(cells, list) or len(cells) > column_count:
+            raise ValueError("invalid row")
+        rows.append([_cell(cell) for cell in cells])
+    while rows and all(value is None for value, _ in rows[-1]):
+        rows.pop()
+    return rows
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -189,7 +252,7 @@ class WatchlistSheetsReader:
             self,
             "_url",
             "https://sheets.googleapis.com/v4/spreadsheets/"
-            f"{quote(source_id, safe='')}/values/{quote(cell_range, safe='')}",
+            f"{quote(source_id, safe='')}?ranges={quote(cell_range, safe='')}",
         )
 
     def read(self, attempted_at: datetime) -> WatchlistSnapshot:
@@ -241,32 +304,26 @@ class WatchlistSheetsReader:
                     "Sheet read could not be completed.",
                 ),
             )
-        if not isinstance(payload, dict) or payload.get("majorDimension") != "ROWS":
+        try:
+            grid = _grid(payload, self._row_count, self._column_count)
+        except ValueError:
             return self._invalid(attempted_at)
-        rows = payload.get("values", [])
-        if (
-            not isinstance(rows, list)
-            or len(rows) > self._row_count
-            or any(
-                not isinstance(row, list)
-                or len(row) > self._column_count
-                or any(
-                    type(cell) not in (str, int, float, Decimal, bool, type(None))
-                    for cell in row
-                )
-                for row in rows
-            )
-        ):
-            return self._invalid(attempted_at)
-        if not rows:
+        if not grid:
             snapshot = WatchlistSnapshot(attempted_at, SnapshotStatus.COMPLETE)
         else:
+            rows = [[value for value, _ in cells] for cells in grid]
             snapshot = parse_watchlist_rows(
                 rows[0],
                 rows[1:],
                 imported_at=attempted_at,
                 number_locale=self.number_locale,
                 header_row=self._header_row,
+                percent_cells={
+                    (source_row, column)
+                    for source_row, cells in enumerate(grid, start=self._header_row)
+                    for column, (_, percent) in enumerate(cells)
+                    if percent
+                },
             ).snapshot
         if self._clipped and snapshot.status is not SnapshotStatus.FAILED:
             note = DataWarning(

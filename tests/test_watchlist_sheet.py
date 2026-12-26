@@ -83,6 +83,18 @@ def test_basic_four_column_rows_are_valid_sheet_fallbacks():
     assert SHEET_VALUE_LABEL == "Sheet-Wert, Kursstand unbekannt"
 
 
+@pytest.mark.parametrize(
+    "value,points,warnings",
+    [(-1, Decimal("-100"), []), (Decimal("-1.01"), None, ["invalid_change"])],
+)
+def test_percent_fraction_is_scaled_before_the_lower_bound(value, points, warnings):
+    (item,) = parse(
+        [["Synthetik AG", None, value, None]], headers=BASIC_HEADERS, percent_cells={(2, 2)}
+    ).snapshot.items
+    assert item.sheet_change_percent_points == points
+    assert codes(item) == warnings
+
+
 def test_blank_basic_values_are_missing_without_warnings_and_blank_rows_ignored():
     result = parse(
         [["Synthetik AG", None, "k. A.", ""], [None, "", None, None], []],

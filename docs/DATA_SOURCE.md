@@ -56,7 +56,7 @@ Die Watchlist liegt in einem eigenen Blatt derselben Datei und wird über `PORTF
 | --- | --- | --- |
 | A–D (Grundspalten, je genau einmal) | `Position` | Name, **Pflicht** |
 | | `Letzter Kurs (EUR)` | optionaler Sheet-Kurs, gekennzeichneter Ersatzwert „Sheet-Wert, Kursstand unbekannt“ |
-| | `Veränd. (%)` | optionale Sheet-Tagesänderung in Prozentpunkten (20 = 20 %, nicht skaliert) |
+| | `Veränd. (%)` | optionale Sheet-Tagesänderung in Prozentpunkten (20 = 20 %). Eine Zahlenzelle mit Zellformat Prozent ist ein Bruchteil und wird mit 100 multipliziert (0,125 = 12,50 %) |
 | | `Nettoveränd. (EUR)` | optionale Sheet-Tagesänderung in EUR |
 | ab E, über Überschrift (je höchstens einmal, bis Spalte T) | `Ticker` | Anzeige, keine ID |
 | | `Typ` | `Aktie`, `ETF`; `Derivat` erhält keine Zuordnung |
