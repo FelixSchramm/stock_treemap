@@ -106,9 +106,10 @@ stehen im Kapitel **Begriffe kurz erklärt** (`#begriffe`); der Code kennt nur d
   `{label, text, term}`, die Überschrift des Zeitraums nennt ihr Begriff in `title_term`. Den Rest
   macht `web/static/js/term.js` mit der Popover-API.
 - **Neuer Begriff:** im Kapitel unter der Überschrift seiner Seite eine Passage anlegen: Anker
-  `begriff-…`, fetter Titel mit Punkt, zwei bis vier Sätze (höchstens 450 sichtbare Zeichen, ohne
-  Formel und Code; Links nur auf Anker `(#…)`) und als letzte Zeile der Link `[Mehr dazu](#…)`. Dann
-  den Anker dort nennen, wo die Bezeichnung entsteht (`term`, `terms`, `termHeading`, `THEME_TERMS`):
+  `begriff-…`, fetter Titel mit Punkt (oder Fragezeichen), zwei bis vier Sätze (höchstens 450
+  sichtbare Zeichen, ohne Formel und Code; Links nur auf Anker `(#…)`) und als letzte Zeile der Link
+  `[Mehr dazu](#…)`. Dann den Anker dort nennen, wo die Bezeichnung entsteht (`term`, `terms`,
+  `termHeading`, `THEME_TERMS`):
   Jeder Begriff braucht eine Markierung.
 
 ### Was nicht in ein Feld gehört

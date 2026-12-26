@@ -305,11 +305,11 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 [Mehr dazu](#macd)
 
 <a id="begriff-karte-relative-staerke"></a>
-**Relative Stärke zum S&P 500.** Setzt die Aktie ins Verhältnis zum US-Index S&P 500, beide starten bei 100. Über 100 heißt, die Aktie lief seit dem Start besser als der Index, unter 100 schlechter. Die zweite Linie ist der Durchschnitt der letzten 50 Tage. Währung und Dividenden folgen der Auswahl oben.
+**Relative Stärke zum S&P 500.** Setzt die Aktie ins Verhältnis zum US-Index S&P 500, der Start zählt als 100. Über 100 heißt, die Aktie lief seit dem Start besser als der Index, unter 100 schlechter. Die zweite Linie ist der Durchschnitt der letzten 50 Tage. Währung und Dividenden folgen der Auswahl oben.
 [Mehr dazu](#relative-staerke)
 
 <a id="begriff-karte-bollinger"></a>
-**Bollinger-Bänder (20, 2).** Zwei Bänder um den Durchschnitt der letzten 20 Schlusskurse zeigen, wie stark der Kurs um ihn schwankt. Enge Bänder heißen eine ruhige Phase, weite eine unruhige. „Squeeze“ markiert Tage, an denen die Bänder so eng waren wie nie in den 126 Handelstagen davor. In welche Richtung es weitergeht, sagt das nicht.
+**Bollinger-Bänder (20, 2).** Zwei Bänder um den Durchschnitt der letzten 20 Schlusskurse zeigen, wie stark der Kurs um ihn schwankt. Enge Bänder heißen eine ruhige Phase, weite eine unruhige. „Squeeze“ markiert Tage, an denen die Bänder so eng waren wie sonst nie in den letzten 126 Handelstagen. In welche Richtung es weitergeht, sagt das nicht.
 [Mehr dazu](#bollinger-baender)
 
 <a id="begriff-karte-atr"></a>
@@ -329,11 +329,11 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 [Mehr dazu](#on-balance-volume)
 
 <a id="begriff-karte-volumenprofil"></a>
-**Volumenprofil.** Zeigt für die letzten 252 Handelstage, rund ein Jahr, in welchen Preisbereichen wie viele Aktien gehandelt wurden. „POC“ markiert die Stufe mit dem meisten Handel, die Fläche den Bereich mit mindestens 70 % davon. Der gewählte Zeitraum ändert daran nichts.
+**Volumenprofil.** Zeigt für die letzten 252 Handelstage, rund ein Jahr, in welchen Preisbereichen wie viele Aktien gehandelt wurden. „POC“ markiert die Stufe mit dem meisten Handel, die Fläche den Bereich darum, auf den mindestens 70 % des Handels entfallen. Der gewählte Zeitraum ändert daran nichts.
 [Mehr dazu](#volumenprofil)
 
 <a id="begriff-karte-aus-100"></a>
-**Was wurde aus 100?.** Alle gewählten Aktien starten am selben Tag bei 100, so lassen sie sich trotz verschiedener Kurse vergleichen. Ein Stand von 130 heißt 30 % Zuwachs seit dem Start. Währung, Zeitraum und Dividenden folgen der Auswahl oben.
+**Was wurde aus 100?** Alle gewählten Aktien starten am selben Tag bei 100, so lassen sie sich trotz verschiedener Kurse vergleichen. Ein Stand von 130 heißt 30 % Zuwachs seit dem Start. Währung, Zeitraum und Dividenden folgen der Auswahl oben.
 [Mehr dazu](#analyse-technik)
 
 <a id="begriff-karte-monatsrenditen"></a>
@@ -356,7 +356,7 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 ### Fundamental · Themenkarten
 
 <a id="begriff-karte-wachstum-margen"></a>
-**Wachstum und Margen.** Umsatz ist alles, was die Firma eingenommen hat, Gewinn der Rest nach allen Kosten und Steuern. Die Margen sagen, wie viel Prozent vom Umsatz auf den verschiedenen Stufen übrig bleiben. Dazu kommt, wie stark der Umsatz gegenüber dem Vorjahr gewachsen ist, je Jahr und je Quartal.
+**Wachstum und Margen.** Umsatz ist der Wert von allem, was die Firma verkauft hat, Gewinn der Rest nach allen Kosten und Steuern. Die Margen sagen, wie viel Prozent vom Umsatz auf den verschiedenen Stufen übrig bleiben. Dazu kommt, wie stark der Umsatz gegenüber dem Vorjahr gewachsen ist, je Jahr und je Quartal.
 [Mehr dazu](#analyse-fundamental)
 
 <a id="begriff-karte-cashflow-investitionen"></a>

@@ -36,7 +36,7 @@ TERMS_ANCHOR = "begriffe"
 
 _ANCHOR = re.compile(r'<a id="([a-z0-9-]+)"></a>')
 _HEADING = re.compile(r"(#{1,3}) (.+)")
-_LEAD = re.compile(r"^\*\*(.+?)\.\*\*\s*")
+_LEAD = re.compile(r"^\*\*(.+?)(?:\.|(?<=\?))\*\*\s*")
 _IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 _LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)")
 _NUMBER = re.compile(r"^\d+(\.\d+)* ")

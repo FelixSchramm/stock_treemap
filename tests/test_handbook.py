@@ -122,6 +122,9 @@ def test_terms_are_the_passages_of_their_chapter_without_lead_and_link():
     assert handbook.terms(handbook.parse(TERMS_SAMPLE)) == (
         handbook.Term("begriff-eins", "Eins", "Erster Satz mit 100\u00a0€. Zweiter Satz.", "ziel"),
     )
+    # #403: a title that is a question ends with its own mark.
+    question = handbook.terms(handbook.parse(TERMS_SAMPLE.replace("**Eins.**", "**Was wurde aus 100?**")))
+    assert (question[0].title, question[0].text[:5]) == ("Was wurde aus 100?", "Erste")
     with pytest.raises(ValueError, match="Begriff ohne Link am Ende: begriff-eins"):
         handbook.terms(handbook.parse(TERMS_SAMPLE.replace("[Mehr dazu](#ziel)", "Ohne Link.")))
 
