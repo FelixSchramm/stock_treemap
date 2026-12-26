@@ -2,12 +2,13 @@
  * Hash routes `#/<tab>` and `#/<tab>/<sub-area>` with an optional query; anything unknown opens Start.
  *
  * `subs` lists the fixed sub-areas of an analysis tab (the same names as in Streamlit). `open` tabs take
- * any second part, which their view reads itself (`#/maerkte/<index>`, `#/handbuch/<anchor>`).
+ * any second part, which their view reads itself (`#/depot/rendite`, `#/maerkte/<index>`,
+ * `#/handbuch/<anchor>`).
  */
 
 export const TABS = [
   { id: "start", name: "Start" },
-  { id: "depot", name: "Depot" },
+  { id: "depot", name: "Depot", open: true },
   { id: "watchlist", name: "Watchlist" },
   { id: "maerkte", name: "Märkte", open: true },
   {

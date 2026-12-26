@@ -1,6 +1,7 @@
 /**
  * Depot view `#/depot`: Zeitraum, KPIs, filters, treemap and position list of `GET /api/depot`.
  */
+import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
 import { handbookLinks, openPosition, positionTable, searchPositions, sortPositions } from "./positions.js";
 import { dataStatus, filterSelect, kpiTile, note, ORDERS, periodView, searchField, treemapArea } from "./view.js";
@@ -10,6 +11,35 @@ const choice = {
   period: "heute", instrument_type: null, category: null, hideMissing: null,
   search: "", sort: null, order: null,
 };
+
+/**
+ * Build the links between the sub-areas, shown at the top of every Depot view.
+ *
+ * @param {?string} sub Second part of the route; anything but "rendite" and "risiko" is Bestand.
+ * @returns {Element} Navigation.
+ */
+export function depotNav(sub) {
+  const link = (href, name, current) => el("a", { href, "aria-current": current && "page" }, name);
+  return el(
+    "nav",
+    { class: "analysis-nav", "aria-label": "Depot-Bereiche" },
+    link("#/depot", "Bestand", sub !== "rendite" && sub !== "risiko"),
+    link("#/depot/rendite", "Rendite", sub === "rendite"),
+    link("#/depot/risiko", "Risiko", sub === "risiko"),
+  );
+}
+
+/** Build the line with the result since the first purchase, which leads to Rendite. */
+function totalResult(total) {
+  return el(
+    "div",
+    { class: "total-result" },
+    `${total.label}: `,
+    renderCell(total),
+    ` (${total.note}) · `,
+    el("a", { href: "#/depot/rendite" }, "Rendite ansehen"),
+  );
+}
 
 /**
  * Build the view and load its data.
@@ -111,6 +141,8 @@ function depotContent(data) {
     el("div", { class: "kpis lead" }, data.kpis.map(kpiTile)),
     note(data.kpi_caption),
     ...(data.coverage_note ? [note(data.coverage_note)] : []),
+    // Null without a stored result.
+    ...(data.total_result ? [totalResult(data.total_result)] : []),
     el(
       "div",
       { class: "filters" },

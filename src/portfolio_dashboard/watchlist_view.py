@@ -10,7 +10,7 @@ rows, so it always agrees with the table.
 """
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -61,6 +61,10 @@ SORT_FIELDS = (
     SORT_BY_NAME,
     SORT_BY_TICKER,
 )
+
+# "Unter Druck, nicht im Depot" (ADR 0017): a fixed selection rule, no rating.
+CANDIDATE_FILTER_LABEL = "Unter Druck, nicht im Depot"
+CANDIDATE_MIN_BELOW_HIGH = Decimal(20)
 
 # Every Watchlist value gets the same tile area: there is no EUR position value.
 HEATMAP_TILE_WEIGHT = Decimal(1)
@@ -314,6 +318,26 @@ def matches(entry: WatchlistEntry, criteria: FilterCriteria) -> bool:
         if not any(query in token.lower() for token in tokens if token):
             return False
     return True
+
+
+def lacks_candidate_data(entry: WatchlistEntry) -> bool:
+    """Whether a value the candidate rule needs is missing."""
+    return entry.high_52w.percent is None or entry.momentum_12_1.percent is None
+
+
+def is_candidate(entry: WatchlistEntry, held_symbols: Collection[str] | None) -> bool:
+    """At least 20 % below the 52-week high, negative 12-1 momentum and not held.
+
+    :param held_symbols: Yahoo symbols of the held securities; None if unknown,
+        then no entry matches.
+    """
+    if held_symbols is None or lacks_candidate_data(entry):
+        return False
+    return (
+        entry.high_52w.percent <= -CANDIDATE_MIN_BELOW_HIGH
+        and entry.momentum_12_1.percent < 0
+        and _symbol(entry) not in held_symbols
+    )
 
 
 def _period_line(entry: WatchlistEntry, value: WatchlistPeriodValue) -> str:

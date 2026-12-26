@@ -1,5 +1,6 @@
 """Watchlist view model (#85): filters, sorting, KPIs, labels; synthetic and offline."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -7,6 +8,7 @@ import pytest
 
 from portfolio_dashboard.models import DataWarning, QuoteUnit
 from portfolio_dashboard.sheet_parser import NumberLocale
+from portfolio_dashboard.technicals import High52wResult, MomentumResult
 from portfolio_dashboard.treemap import (
     ALL_FILTER,
     MISSING_COLOR,
@@ -40,6 +42,8 @@ from portfolio_dashboard.watchlist_view import (
     build_rows,
     build_status_notes,
     build_watchlist_treemap,
+    is_candidate,
+    lacks_candidate_data,
     sort_rows,
 )
 
@@ -437,3 +441,42 @@ def test_heatmap_tiles_are_exactly_the_filtered_table_rows(criteria, expected):
 def test_heatmap_of_no_rows_is_empty_with_the_minimum_scale():
     model = build_watchlist_treemap(())
     assert model.tiles == () and model.scale_percent == Decimal(1) and not model.capped
+
+
+def _pressed(high, momentum):
+    """A mapped row with the given 52-week distance and 12-1 momentum."""
+    return replace(
+        entries()[0],  # Yahoo symbol ALP.DE
+        high_52w=High52wResult(None if high is None else Decimal(high),
+                               reason="insufficient_history" if high is None else None),
+        momentum_12_1=MomentumResult(None if momentum is None else Decimal(momentum),
+                                     reason="insufficient_history" if momentum is None else None),
+    )
+
+
+@pytest.mark.parametrize(("high", "momentum", "matches_rule"), [
+    ("-20", "-0.01", True),
+    ("-55.5", "-30", True),
+    ("-19.99", "-30", False),
+    ("-20", "0", False),
+    ("-20", "0.01", False),
+    (None, "-30", False),
+    ("-55", None, False),
+])
+def test_candidate_needs_20_percent_below_the_high_and_negative_momentum(
+    high, momentum, matches_rule
+):
+    """AC1 (#366)."""
+    entry = _pressed(high, momentum)
+
+    assert is_candidate(entry, ()) is matches_rule
+    assert lacks_candidate_data(entry) is (high is None or momentum is None)
+
+
+def test_a_held_listing_or_an_unknown_depot_never_matches():
+    """AC2 (#366)."""
+    entry = _pressed("-30", "-5")
+
+    assert not is_candidate(entry, ("ALP.DE",))
+    assert not is_candidate(entry, None)
+    assert is_candidate(entry, ("OTHER.DE",))

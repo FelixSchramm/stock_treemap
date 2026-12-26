@@ -54,6 +54,10 @@ führt **Zurück zu …** auf die Adresse, von der der Link kam, samt gewählter
 Tableiste oder nach einem Neuladen geöffnet, gibt es kein **Zurück**. Ein Detail-Blatt schließt
 beim Wechsel ins Handbuch und bleibt nach **Zurück** geschlossen.
 
+Depot › Rendite und Risiko gibt es nur in der Web-App; sie verlinken die Abschnitte 3.3
+(`#gesamtergebnis`) und 3.4 (`#depotrisiko`). Den Watchlist-Filter beschreibt die Passage
+`#watchlist-filter` in Abschnitt 2.2.
+
 Der Browser rendert mit `web/static/js/markdown.js` ohne `innerHTML`. Formeln
 wandelt `web/static/js/math.js` in MathML um, das der Browser selbst setzt. Es kennt nur die
 LaTeX-Befehle, die das Handbuch verwendet; eine Formel mit einem anderen erscheint als Quelltext, und

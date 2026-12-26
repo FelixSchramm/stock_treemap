@@ -15,8 +15,8 @@ Entscheidung und Datenmodell: [ADR 0012](adr/0012-sheet-datenmodell.md). Code:
 | Tabelle | Spalten | Verwendung |
 | --- | --- | --- |
 | `Instrumente` | `isin`, `name`, `typ`, `aktienform`, `anteilsklasse`, `basiswert_isin`, `kategorie`, `google_symbol`, `yahoo_symbol`, `yahoo_handelsplatz`, `waehrung`, `geprueft` | Eine Zeile je Wertpapier. Die ISIN ist die `instrument_id`. Ein Listing gilt nur mit Datum in `geprueft` als geprüft. |
-| `Transaktionen` | `txn_id`, `datum`, `isin`, `art`, `stueck`, `kurs_eur`, `gebuehr_eur`, `steuern_eur`, `betrag_eur`, `bezug_txn_id`, `broker_ref`, `notiz` | Journal; Bestand und Einstand der verbleibenden Stücke nach FIFO. |
-| `Kurse_manuell` | `isin`, `datum`, `kurs_eur` | Gekennzeichneter EUR-Ersatzkurs; Formeln (z. B. GOOGLEFINANCE) erlaubt. |
+| `Transaktionen` | `txn_id`, `datum`, `isin`, `art`, `stueck`, `kurs_eur`, `gebuehr_eur`, `steuern_eur`, `betrag_eur`, `bezug_txn_id`, `broker_ref`, `notiz` | Journal; Bestand und Einstand der verbleibenden Stücke nach FIFO. `kurs_eur` ist optional und dient nur der Kursschätzung für [Rendite](PI_BACKEND.md#kursreihen-für-die-rendite); ein ungültiger Wert wird gewarnt und durch `betrag_eur` ÷ `stueck` ersetzt. |
+| `Kurse_manuell` | `isin`, `datum`, `kurs_eur` | Gekennzeichneter EUR-Ersatzkurs; Formeln (z. B. GOOGLEFINANCE) erlaubt. Ohne geprüftes Listing schätzt die [Rendite](DEPOT_PERFORMANCE.md#kursquellen) auch damit. |
 
 ## Regeln
 
@@ -28,6 +28,21 @@ Entscheidung und Datenmodell: [ADR 0012](adr/0012-sheet-datenmodell.md). Code:
 - **Sheet-Kurs:** Je ISIN gewinnt der jüngste datierte Eintrag, ohne datierten Eintrag der letzte undatierte. Ohne Datum gilt „Sheet-Wert, Kursstand unbekannt“. Fehlt jeder Kurs, bleibt die Bewertung `MISSING`.
 - **Zahlen und Daten:** Zahlen als Zahl oder deutsch formatierter Text; Daten als Sheets-Seriennummer, `TT.MM.JJJJ` oder ISO.
 - Warnungen nennen Tabelle, Feld und Zeile, nie Zellwerte. Echte Daten gehören weder in Tests noch in Logs.
+
+### Optionales Blatt `Derivate`
+
+Hebeldaten für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf) (Web-App `#/depot/risiko`, [Rechenregeln und Beispiel](DEPOT_PERFORMANCE.md#risiko)), nie ein Kurs des Produkts. Der Tageslauf liest das Blatt mit einem eigenen Abruf (`A1:H2000`); ohne das Blatt lädt das Depot unverändert.
+
+| Spalte | Inhalt |
+| --- | --- |
+| `isin` | ISIN des Hebelprodukts; der Basiswert steht in `Instrumente` unter `basiswert_isin` |
+| `richtung` | `long` oder `short` |
+| `hebel_kauf` | Hebel beim Kauf |
+| `basiswert_kauf`, `basiswert_jetzt` | Kurs des Basiswerts beim Kauf und heute, in seiner Währung |
+| `fx_kauf`, `fx_jetzt` | Einheiten dieser Währung je Euro (wie EUR/USD), bei Kursen in Euro `1` |
+| `kurs_kauf_eur` | Kaufkurs des Produkts je Stück in Euro |
+
+Alle Spalten sind Pflicht, die Reihenfolge ist frei, Formeln sind erlaubt. Zahlen müssen größer als 0 sein. Eine ungültige Zeile macht nur die Hebelzahlen ihres Produkts „n. v.“; bei doppelter ISIN zählt die erste gültige Zeile.
 
 Das frühere Depotblatt (Spalten A–M) bleibt im Sheet als Formelansicht und wird von der App nicht mehr gelesen.
 

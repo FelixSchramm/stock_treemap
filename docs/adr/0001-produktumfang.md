@@ -1,7 +1,7 @@
 # ADR 0001: direkt online als persönliches Depot-Dashboard
 
 - **Datum:** 2026-10-23
-- **Status:** Angenommen
+- **Status:** Angenommen; der Ausschluss historischer Transaktionsrenditen ist durch [ADR 0017](0017-rendite-und-risiko.md) aufgehoben
 - **Herkunft:** Nutzerwünsche; Abgrenzung des ersten Umfangs als technische Planung.
 
 ## Kontext

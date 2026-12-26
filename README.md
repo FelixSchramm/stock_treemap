@@ -29,6 +29,17 @@ Unternehmensauswahl, Vergleiche und Zeitraum, jede Ansicht gliedert ihre Themen 
 | Märkte | nur im Live-Modus: Weltindizes, Sektoren, Anlageklassen und Indexdetail |
 | Handbuch | Definition, Formel und Umsetzung jeder Kennzahl |
 
+## Web-App: Rendite und Risiko
+
+Die [Web-App](docs/WEB_APP.md) zeigt denselben Snapshot wie Streamlit und zusätzlich unter **Depot**
+die Bereiche **Rendite** (`#/depot/rendite`: Gesamtergebnis seit dem ersten Kauf, geld- und
+zeitgewichtete Rendite, Vergleich mit fünf ETFs, Jahreswerte, Verkäufe) und **Risiko**
+(`#/depot/risiko`: Klumpen, Hebelprodukte, Rückschläge, Schwankung, Haltedauer, Quartalszahlen), in der
+Watchlist einen Filter „Unter Druck, nicht im Depot“. Alles berechnet der nächtliche Lauf in den
+Schritten `depot-performance` und `depot-risk`; die Web-App rechnet nichts. Das optionale Sheet-Blatt
+`Derivate` liefert die Hebeldaten, ohne es sind nur diese Zahlen „n. v.“.
+Details: [Rendite und Risiko](docs/DEPOT_PERFORMANCE.md).
+
 ## Startseite vor dem Login
 
 Ohne Anmeldung zeigt die Live-App die Anmeldeseite mit Google-Login und dem Hinweis „Marktdaten sind zurzeit nicht verfügbar“; sie liest vor dem Login weder Secrets noch R2 oder Yahoo Finance. Nach dem Login mit Besitzerprüfung zeigt der Bereich **Märkte** den vom Pi-Backend vorberechneten Marktstand (nicht im Demo-Modus). Der Marktstand umfasst die **Börsenuhr** (Tokio, Hongkong, Frankfurt, London, New York mit Status offen, Mittagspause oder geschlossen), **Nächste Termine USA & Europa** (siehe [Wirtschaftstermine](docs/ECONOMIC_CALENDAR.md)), die **Marktbreite**, gleich große Kacheln für **Weltindizes**, **Branchen USA** und **Branchen Europa** im Zeitraum Heute, Woche, Monat oder Jahr sowie Verlaufskacheln für **DAX, S&P 500, EUR/USD, Gold, Brent und Bitcoin**. Ein Klick auf eine Indexkachel öffnet die bis zu **50 größten Unternehmen** des Index aus `index_members.csv` (Stand 14.11.2026) mit Indexstand, Kennzahlen, Treemap nach Marktkapitalisierung und Liste; der URL-Parameter `?index=DAX` hält die Ansicht. Die Daten werden vollständig im [Pi-Backend](docs/PI_BACKEND.md) geladen und berechnet und über den Snapshot bereitgestellt.
@@ -146,7 +157,7 @@ Gewinn/Verlust (EUR) = Positionswert − verbleibender Einstand
 Seit Kauf (%)        = (Positionswert / verbleibender Einstand − 1) × 100
 ```
 
-Depotsummen verwenden für Wert und Einstand dieselbe Menge gültiger Positionen. Einzelrenditen werden nicht gemittelt. Realisierte Gewinne, Ausschüttungen und Steuern sind bewusst nicht enthalten. Details: [Persönliche Rendite](docs/PERSONAL_RETURNS.md).
+Depotsummen verwenden für Wert und Einstand dieselbe Menge gültiger Positionen. Einzelrenditen werden nicht gemittelt. Realisierte Gewinne, Ausschüttungen und Steuern sind hier bewusst nicht enthalten; sie stehen unter [Depot › Rendite](docs/DEPOT_PERFORMANCE.md) der Web-App. Details: [Persönliche Rendite](docs/PERSONAL_RETURNS.md).
 
 ### 4. Innerer Wert (FCFF-DCF, Rechenkern)
 
@@ -239,7 +250,8 @@ erDiagram
 ```
 
 - **Schlüssel:** Die ISIN identifiziert das Wertpapier, die `txn_id` die Transaktion. Positionen haben keine eigene ID, sie sind die Summe der Transaktionen je ISIN.
-- **Abgeleitet statt gepflegt:** Stückzahl und Einstand der verbleibenden Stücke (FIFO) berechnet das Pi-Backend aus dem Journal; den realisierten Gewinn/Verlust rechnet das Journal mit, angezeigt wird er noch nicht. Ein Umtausch ist eine Ausbuchung plus eine verknüpfte Einbuchung, die den Einstand übernimmt.
+- **Abgeleitet statt gepflegt:** Stückzahl und Einstand der verbleibenden Stücke (FIFO) berechnet das Pi-Backend aus dem Journal; den realisierten Gewinn/Verlust zeigt die Web-App unter Depot › Rendite. Ein Umtausch ist eine Ausbuchung plus eine verknüpfte Einbuchung, die den Einstand übernimmt.
+- **Optionales Blatt:** `Derivate` enthält die Hebeldaten für das Depotrisiko ([Spalten](docs/DATA_SOURCE.md#optionales-blatt-derivate)).
 - **Geprüfte Kurszuordnung:** Live-Kurse gibt es nur für Instrumente, bei denen der Besitzer `geprueft` gesetzt hat. Der Abgleich gegen die Antwort des Kursanbieters bleibt bestehen.
 - **Ansichten:** Das bisherige Depotblatt bleibt als Formelansicht für den Menschen und wird vom Pi-Backend nicht gelesen. `Kurse_manuell` darf GOOGLEFINANCE-Formeln als Ersatzkurs enthalten. Die Agenten-Blätter hängen ebenfalls über die ISIN an `Instrumente`.
 
@@ -252,6 +264,7 @@ erDiagram
 | Login und Besitzerprüfung | umgesetzt |
 | FCFF-DCF, Szenarien, Sensitivität, Kursvergleich | Rechenkern umgesetzt und getestet; Übersicht unter Fundamental › Innerer Wert und Detail- und Annahmenansicht (Editor, Rechenweg, Sensitivität) umgesetzt; echte Annahmen trägt der Besitzer bei Nutzung ein |
 | Watchlist aus dem Sheet | Kursabruf, Ansicht und Heatmap umgesetzt |
+| Rendite und Risiko in der Web-App | umgesetzt und offline geprüft; der Abgleich der echten Werte beim Besitzer steht aus ([Checkliste](docs/DEPOT_PERFORMANCE.md#checkliste-für-den-abgleich-mit-dem-eigenen-report)) |
 | Sheet-Datenmodell mit Transaktionsjournal ([ADR 0012](docs/adr/0012-sheet-datenmodell.md)) | umgesetzt: Bestand und FIFO-Einstand aus dem Journal, Kurszuordnung aus `Instrumente` |
 | Fundamentaldaten (yfinance) | Abdeckung geprüft, Abruf, Normalisierung und geschützter Cache umgesetzt; Bewertungsübersicht und Annahmenerfassung umgesetzt; dauerhafte Speicherung für Szenarien im Pi-Backend umgesetzt (`inputs/assumptions/` → private Szenario-Ablage, Rückspielung über den Snapshot) |
 
@@ -271,6 +284,7 @@ uv run --locked pytest                    # alle Tests, auf dem Pi mit -n 3 (dre
 ## Weiterführende Dokumentation
 
 - [Entwicklung, Betrieb und Konfiguration](docs/DEVELOPMENT.md): Betriebsmodi, Umgebungsvariablen, Kurszuordnung, Login, PR-Ablauf
+- [Web-App](docs/WEB_APP.md) und [Rendite und Risiko](docs/DEPOT_PERFORMANCE.md): Ansichten, Rechenregeln, Kursquellen und Checkliste
 - [Pi-Backend](docs/PI_BACKEND.md): Tageslauf, Live-Kurse, Aufträge, Snapshot-Export, R2-Veröffentlichung, Systemd-Betrieb und Protokolle
 - [Snapshot-Quelle](docs/SNAPSHOT_SOURCE.md): wie die App den veröffentlichten Snapshot liest
 - [Umsetzungsplan](PROJECT_PLAN.md) und [Backlog](docs/backlog/README.md)

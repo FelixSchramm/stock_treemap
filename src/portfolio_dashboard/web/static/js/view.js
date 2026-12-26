@@ -1,6 +1,6 @@
 /**
- * Parts the Depot, Watchlist, Märkte and Innerer-Wert views share: Zeitraum, KPI tiles, filter fields, treemap area, line
- * chart area and data status.
+ * Parts the Depot, Watchlist, Märkte and Innerer-Wert views share: Zeitraum, KPI tiles, filter fields, tables of value
+ * cells, treemap area, line chart area and data status.
  */
 import { render as renderLines } from "../kit/line.js";
 import { legend, render } from "../kit/treemap.js";
@@ -25,6 +25,43 @@ export function kpiTile(kpi) {
     el("p", { class: "kpi-label" }, kpi.label),
     renderCell(kpi),
     kpi.note && el("p", { class: "kpi-note", title: kpi.help }, kpi.note),
+  );
+}
+
+/**
+ * Build a view over the stored result of one endpoint, which has no Zeitraum.
+ *
+ * @param {string} name Name for the loading text.
+ * @param {string} path API path.
+ * @param {function(object): Node[]} build Builder of an available view model.
+ * @returns {Element} View that fills itself once the server has answered.
+ */
+export function storedView(name, path, build) {
+  const content = el("div", { class: "depot" }, note(`${name} wird geladen …`));
+  api(path)
+    .catch((error) => ({ available: false, message: error.message }))
+    .then((data) => content.replaceChildren(...(data.available ? build(data) : [note(data.message)])));
+  return content;
+}
+
+/** Build a table of value cells; the first cell of a row is its heading. */
+export function figureTable({ label, columns, rows, empty }) {
+  if (!rows.length) return note(empty);
+  return el(
+    "div",
+    // Focusable, so a keyboard user can scroll to the columns off screen.
+    { class: "table-scroll figures", role: "region", "aria-label": label, tabindex: "0" },
+    el(
+      "table",
+      null,
+      el("thead", null, el("tr", null, columns.map((column) => el("th", { scope: "col" }, column)))),
+      el("tbody", null, rows.map(([first, ...rest]) => el(
+        "tr",
+        null,
+        el("th", { scope: "row" }, renderCell(first)),
+        rest.map((cell) => el("td", null, renderCell(cell))),
+      ))),
+    ),
   );
 }
 

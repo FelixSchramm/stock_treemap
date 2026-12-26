@@ -207,6 +207,11 @@ $$
 - `contrast_ratio` und `_relative_luminance` setzen WCAG 2.1 um ([treemap.py](treemap.py#contrast_ratio), [treemap.py](treemap.py#_relative_luminance)).
 - `build_watchlist_treemap` gibt jeder Watchlist-Zeile dasselbe Gewicht ([watchlist_view.py](watchlist_view.py#build_watchlist_treemap)). `treemap_figure` zeichnet beide mit Plotly ([ui.py](ui.py#treemap_figure)).
 
+<a id="watchlist-filter"></a>
+**Filter „Unter Druck, nicht im Depot“.** Nur in der Web-App lässt sich die Watchlist auf Werte einschränken, die mindestens 20 % unter ihrem 52-Wochen-Hoch liegen, ein negatives Kursmomentum 12–1 haben und nicht im Depot sind. Beide Werte müssen vorhanden sein; die Seite nennt, bei wie vielen Einträgen sie fehlen. „Im Depot“ heißt: Das Yahoo-Symbol steht in `Instrumente` bei einer gehaltenen ISIN. Name und Kürzel zählen nicht, ein gehaltenes Papier mit anderem Symbol wird deshalb nicht erkannt. Die Spalten „Korrelation Depot 49 W“ und „Korrelation Depot 25 W“ vergleichen die Wochenrenditen des Werts in EUR mit denen des Depots mit heutigen Gewichten ([Kapitel 3.4](#depotrisiko)). Filter und Korrelation sind Rechenregeln, keine Empfehlung.
+
+Umsetzung: `is_candidate` ([watchlist_view.py](watchlist_view.py#is_candidate)), `held_symbols` ([backend/watchlist_risk.py](backend/watchlist_risk.py#held_symbols)) und `correlations` ([portfolio_risk.py](portfolio_risk.py#correlations)).
+
 <a id="kennzahlen"></a>
 ### 2.3 Kennzahlen
 
@@ -224,7 +229,7 @@ $$
 <a id="depot-und-rendite"></a>
 ## 3 Depot und Rendite
 
-Das Depot wird in EUR bewertet und gewichtet. Die Rendite seit Kauf vergleicht diesen Wert mit dem bestätigten Einstand. Beide Rechnungen sind exakt und erfinden weder Kurs noch Wechselkurs noch Einstand.
+Das Depot wird in EUR bewertet und gewichtet. Die Rendite seit Kauf vergleicht diesen Wert mit dem bestätigten Einstand. Beide Rechnungen sind exakt und erfinden weder Kurs noch Wechselkurs noch Einstand. [Gesamtergebnis](#gesamtergebnis) und [Depotrisiko](#depotrisiko) zeigt die Web-App unter Depot › Rendite und Risiko.
 
 <a id="eur-bewertung"></a>
 ### 3.1 EUR-Bewertung und Gewichtung
@@ -284,6 +289,96 @@ $$
 - `personal_return` prüft Status und Einstand und rechnet G und r ([returns.py](returns.py#personal_return)), mit `_gain` ([returns.py](returns.py#_gain)) und `_percent` ([returns.py](returns.py#_percent)).
 - `_aggregate` summiert Gruppen und Depot ([returns.py](returns.py#_aggregate)), `portfolio_returns` führt alles zusammen ([returns.py](returns.py#portfolio_returns)).
 - `personal_performances` liefert die Werte für die Ansicht „Seit Kauf“ ([treemap.py](treemap.py#personal_performances)).
+
+<a id="gesamtergebnis"></a>
+### 3.3 Gesamtergebnis und ETF-Vergleich
+
+**Definition.** Das Gesamtergebnis ist, was das Depot über alle Käufe, Verkäufe und Verluste gebracht hat: der Wert heute minus die Nettokäufe. Anders als die Rendite seit Kauf zählt es verkaufte Positionen mit.
+
+**Formel.** Mit dem Wert V, den Käufen und Sparplänen K (mit Gebühren, dazu Einbuchungen ohne Bezug mit ihrem Betrag) und den Verkaufserlösen S gilt:
+
+$$
+G = V - (K - S)
+$$
+
+Realisiert ist das FIFO-Ergebnis der abgegebenen Stücke, offen der Wert minus Einstand der gehaltenen. Zusammen ergeben sie G.
+
+**Geldgewichtete Rendite pro Jahr.** Sie berücksichtigt, wann wie viel Geld floss (XIRR). Mit den Zahlungen C (Käufe negativ, Verkäufe und der Wert heute positiv) und den Tagen d seit der ersten Zahlung ist sie die Rate x, für die gilt:
+
+$$
+\sum_i \frac{C_i}{(1 + x)^{d_i / 365}} = 0
+$$
+
+Unter einem Jahr Historie oder ohne eindeutige Lösung steht „n. v.“.
+
+**Zeitgewichtete Rendite.** Sie zeigt die Auswahl der Werte, unabhängig davon, wann Geld floss. Jeder Tag zählt mit seinem Faktor f aus dem Wert V, den Verkäufen S, den geschätzten Dividenden D, dem Vortageswert und den Käufen K:
+
+$$
+f_t = \frac{V_t + S_t + D_t}{V_{t-1} + K_t}, \qquad r_{\text{zeit}} = 100 \cdot (f_1 \cdot f_2 \cdot \dots \cdot f_n - 1)
+$$
+
+Ein Tag ohne Kapital zählt als 1. Die Zahl reagiert stark auf Tage mit wenig Kapital.
+
+**ETF-Vergleich.** Jeder Nettokauf eines Tages kauft Anteile zum Schlusskurs, ein Nettoverkauf verkauft welche. Verglichen wird mit fünf thesaurierenden ETFs in Euro: MSCI World (`EUNL.DE`), FTSE All-World (`VWCE.DE`), S&P 500 (`SXR8.DE`), Nasdaq 100 (`SXRV.DE`) und DAX (`EXS1.DE`). Ein Vorsprung in Euro hängt am Zeitpunkt der Käufe, deshalb steht die zeitgewichtete Rendite daneben.
+
+**Varianten.** Die Hauptzahlen sind vor Steuern und ohne Dividenden. Daneben stehen das Ergebnis nach den gebuchten Steuern der Verkäufe und mit geschätzten Dividenden (vor dem Ex-Tag gehaltene Stücke mal Bruttodividende in Euro).
+
+**Regeln.**
+
+- Abgelehnte oder widersprüchliche Journalzeilen machen alle Ergebnisse „n. v.“, ebenso ein Split während der Haltedauer. Eine Teilsumme gibt es nie.
+- Kurse kommen aus dem geprüften EUR-Listing, sonst aus dem geprüften US-Listing, geteilt durch EUR/USD, sonst werden sie linear zwischen den eigenen Handelskursen geschätzt. Geschätzte Werte nennt die Seite.
+- Berechnet wird im nächtlichen Lauf. Live-Kurse ändern das Ergebnis nicht.
+- Ein durchgerechnetes Beispiel steht in [docs/DEPOT_PERFORMANCE.md](../../docs/DEPOT_PERFORMANCE.md).
+
+**Umsetzung.**
+
+- `build_performance` rechnet alle Zahlen ([performance.py](performance.py#build_performance)), `xirr` die geldgewichtete Rendite ([performance.py](performance.py#xirr)), `_time_weighted` die zeitgewichtete ([performance.py](performance.py#_time_weighted)) und `_comparison` die ETF-Nachbildung ([performance.py](performance.py#_comparison)).
+- Kursreihen laden und lesen `refresh_performance_prices` und `load_performance_prices` ([backend/performance_prices.py](backend/performance_prices.py#load_performance_prices)).
+- Den Lauf speichert `refresh_depot_performance` ([backend/depot_performance.py](backend/depot_performance.py#refresh_depot_performance)), die Seite baut `performance_view` ([web/views/depot_performance.py](web/views/depot_performance.py#performance_view)).
+
+<a id="depotrisiko"></a>
+### 3.4 Depotrisiko
+
+**Definition.** Das Depotrisiko zeigt, worin sich das Geld ballt, was Hebelprodukte und Rückschläge kosten können und wie stark das Depot schwankt. Alle Zahlen sind lineare Näherungen mit den heutigen Gewichten und keine Anlageberatung.
+
+**Formel.** Das Kursrisiko E eines Hebelprodukts folgt aus Stückzahl n, Kaufkurs P, Hebel H beim Kauf und dem Basiswert U beim Kauf und jetzt, beides in Euro. Bei einem Short-Produkt ist E negativ:
+
+$$
+E = n \cdot P \cdot H \cdot \frac{U_{\text{jetzt}}}{U_{\text{Kauf}}}
+$$
+
+Die Eingaben stehen im optionalen Blatt `Derivate`. E ist eine Näherung, nie ein Preis des Produkts.
+
+**Klumpen.** Je Basiswert zählen Aktien und Kursrisiko zusammen, je Kategorie ebenso; die Anteile beziehen sich auf den Depotwert. Weil bei Hebelprodukten das Kursrisiko statt des Werts zählt, ergeben sie zusammen dann nicht 100 %.
+
+**Rückschläge.** Fünf Fälle, jeder für sich: die zwei größten Basiswerte fallen um 20 %; die Kategorie mit dem größten Verlust fällt um 25 %; die schwankungsstärkste Position verliert die Hälfte ihres Werts; der Basiswert mit dem größten Kursrisiko aus Hebelprodukten fällt um 20 %; alle Hebelprodukte werden wertlos. Ein Long-Produkt verliert höchstens seinen Wert.
+
+**Schwankung.** Die Standardabweichung der wöchentlichen Depotrenditen in Euro aus den letzten 52 Kalenderwochen, auf ein Jahr gerechnet; mindestens 26 Wochen, die alle verwendeten Reihen haben:
+
+$$
+\sigma_{\text{Jahr}} = \sqrt{52} \cdot \operatorname{Stabw}(r_{\text{Depot}})
+$$
+
+Daneben stehen der MSCI World über dieselben Wochen, die schwächste Woche und die Schwankung, wenn alle Hebelprodukte Bargeld wären.
+
+**Risikobeitrag.** Der Anteil eines Basiswerts u mit Gewicht w (Kursrisiko durch Depotwert) an der Varianz der Depotrendite; zusammen 100 %:
+
+$$
+b_u = 100 \cdot \frac{\operatorname{Cov}(w_u \cdot r_u, r_{\text{Depot}})}{\operatorname{Var}(r_{\text{Depot}})}
+$$
+
+**Regeln.**
+
+- Haben mehr als 10 % der Positionssumme keine Kursreihe, sind Schwankung und Beiträge „n. v.“. Geschätzte Reihen zählen als fehlend.
+- Haltedauer ist das Alter der verbleibenden FIFO-Lose; über 24 Monate alte sind markiert. Berichtstermine sind die nächsten gespeicherten Termine der gehaltenen Aktien.
+- Ein fehlerhaftes Journal oder ein Split während der Haltedauer einer offenen Position macht alles „n. v.“. Fehlt das Blatt `Derivate`, sind nur die Zahlen der Hebelprodukte „n. v.“.
+- Ein Hebelprodukt ohne Hebeldaten zählt in Klumpen, Rückschlägen und Schwankung mit seinem Wert wie eine Long-Position, auch wenn es ein Short-Produkt ist.
+- Ein durchgerechnetes Beispiel steht in [docs/DEPOT_PERFORMANCE.md](../../docs/DEPOT_PERFORMANCE.md).
+
+**Umsetzung.**
+
+- `build_risk` rechnet alle Zahlen ([portfolio_risk.py](portfolio_risk.py#build_risk)), mit `_stress` für die Rückschläge ([portfolio_risk.py](portfolio_risk.py#_stress)), `_volatility` für Schwankung und Beiträge ([portfolio_risk.py](portfolio_risk.py#_volatility)) und `Leverage.exposure` für das Kursrisiko ([portfolio_risk.py](portfolio_risk.py#Leverage.exposure)).
+- Das Blatt `Derivate` liest `parse_leverage` ([sheet_tables.py](sheet_tables.py#parse_leverage)). Den Lauf speichert `refresh_depot_risk` ([backend/depot_risk.py](backend/depot_risk.py#refresh_depot_risk)), die Seite baut `risk_view` ([web/views/depot_risk.py](web/views/depot_risk.py#risk_view)).
 
 <a id="technische-analyse"></a>
 ## 4 Technische Analyse
@@ -855,6 +950,7 @@ $$
 - [docs/PRICE_PERIODS.md](../../docs/PRICE_PERIODS.md): Kursperioden und Lückenregeln
 - [docs/EUR_VALUATION.md](../../docs/EUR_VALUATION.md) und [docs/PERSONAL_RETURNS.md](../../docs/PERSONAL_RETURNS.md): Bewertung und Rendite seit Kauf
 - [docs/TREEMAP.md](../../docs/TREEMAP.md): Treemap, Farbskala und Kennzahlen
+- [docs/DEPOT_PERFORMANCE.md](../../docs/DEPOT_PERFORMANCE.md): Gesamtergebnis, ETF-Vergleich und Depotrisiko
 - [docs/DCF_CALCULATION.md](../../docs/DCF_CALCULATION.md), [docs/PRICE_COMPARISON.md](../../docs/PRICE_COMPARISON.md) und [docs/adr/0010-innerer-wert-fcff.md](../../docs/adr/0010-innerer-wert-fcff.md): FCFF-DCF und Kursvergleich
 - [docs/EXPLORATION.md](../../docs/EXPLORATION.md): Technik, Fundamental und Sentiment
 - [docs/ECONOMIC_CALENDAR.md](../../docs/ECONOMIC_CALENDAR.md): Wirtschaftskalender

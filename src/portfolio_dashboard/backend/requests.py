@@ -44,7 +44,7 @@ _ASSUMPTION_OVERSIZED = "Annahmen-Datei ist größer als 64 KiB."
 _RETENTION = timedelta(days=7)
 _BERLIN = ZoneInfo("Europe/Berlin")
 _STEPS = {
-    "full": ("depot-watchlist", "markets", "valuation"),
+    "full": ("depot-watchlist", "depot-performance", "markets", "valuation"),
     "company": ("analysis-data", "analysis-results"),
     "valuation": ("valuation",),
 }

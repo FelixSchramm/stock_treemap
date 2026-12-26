@@ -7,8 +7,17 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from portfolio_dashboard.config import CacheTTLs, SourceConfig, SourceKind
+from portfolio_dashboard.config import (
+    AppConfig,
+    CacheTTLs,
+    LoginConfig,
+    Mode,
+    Provider,
+    SourceConfig,
+    SourceKind,
+)
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
+from portfolio_dashboard.local_source import build_local_coordinator
 from portfolio_dashboard.market_data import (
     AdjustmentBasis,
     FxObservation,
@@ -49,7 +58,7 @@ from portfolio_dashboard.sheet_tables import (
     PRICE_COLUMNS,
     TRANSACTION_COLUMNS,
 )
-from portfolio_dashboard.sheets_adapter import JournalSheetsReader
+from portfolio_dashboard.sheets_adapter import JournalSheetsReader, read_leverage
 from portfolio_dashboard.treemap import (
     SHEET_UNKNOWN_QUOTE_STATUS,
     Performance,
@@ -742,3 +751,50 @@ def test_refresh_button_in_demo_dashboard_runs_cleanly_offline():
     assert any("Demo-Modus" in c.value for c in app.caption)
     _ = render_dashboard
     _ = _sample_calendar
+
+
+def test_coordinator_passes_the_journal_of_the_holdings_and_quotes_no_us_listing():
+    """The journal costs no second request; a US listing stays at its Sheet price."""
+    payload = _sheet_payload(
+        [["Synthetik Aktie", "", "Aktie", 10, "", "", 100, 1000, 800, "", "", "Tech"]])
+    row = payload["valueRanges"][0]["values"][1]
+    row[3], row[8:] = "share", ["SYN", "NMS", "USD", 46000]
+    session = _ReadOnlySheetSession(
+        [_ReadOnlySheetResponse(200, payload), _ReadOnlySheetResponse(503, {})])
+    config = AppConfig(
+        Mode.LOCAL, SourceConfig(SourceKind.GOOGLE_SHEETS, "synthetic-source"),
+        Provider.YFINANCE, CacheTTLs(), LoginConfig())
+    coordinator = build_local_coordinator(config, session=session)
+    assert coordinator.journal is None and coordinator.listings == ()
+
+    bundle = coordinator.load(refresh=True)
+    journal = coordinator.journal
+    assert len(session.calls) == 1
+    assert [t.quantity for t in journal.tables.transactions] == [10]
+    assert [h.quantity for h in journal.ledger.holdings.values()] == [10]
+    assert journal.tables.instruments[0].yahoo_venue == "NMS"
+    assert coordinator.listings == () and coordinator.price_histories() == {}
+    assert bundle.valuation.total_eur == 1000
+
+    # A failed read keeps the journal of the holdings still shown.
+    assert coordinator.load(refresh=True).using_cached_stand
+    assert len(session.calls) == 2 and coordinator.journal is journal
+
+
+def test_the_depot_neither_requests_nor_needs_the_leverage_tab():
+    """AC1 (#364): the depot loads the same whether the tab Derivate exists or not."""
+    payload = _sheet_payload(
+        [["Synthetik Aktie", "", "Aktie", 10, "", "", 100, 1000, 800, "", "", "Tech"]])
+    session = _ReadOnlySheetSession([
+        _ReadOnlySheetResponse(200, payload), _ReadOnlySheetResponse(400, {}),
+        _ReadOnlySheetResponse(200, payload)])
+    config = AppConfig(
+        Mode.LOCAL, SourceConfig(SourceKind.GOOGLE_SHEETS, "synthetic-source"),
+        Provider.YFINANCE, CacheTTLs(), LoginConfig())
+    coordinator = build_local_coordinator(config, session=session)
+    assert coordinator.load(refresh=True).valuation.total_eur == 1000
+    assert not read_leverage(
+        config.source, session, attempted_at=datetime(2026, 10, 23, tzinfo=UTC)).leverage
+    bundle = coordinator.load(refresh=True)
+    assert bundle.valuation.total_eur == 1000 and not bundle.using_cached_stand
+    assert ["Derivate" in call["url"] for call in session.calls] == [False, True, False]

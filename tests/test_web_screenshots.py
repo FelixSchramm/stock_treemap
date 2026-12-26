@@ -101,6 +101,10 @@ def test_script_covers_every_route_of_the_router():
         "  ? Object.keys(tab.subs).map((sub) => `${tab.id}/${sub}`) : [tab.id])));"
     )
     details = [route for route in web_screenshots.ROUTES if route.startswith("maerkte/")]
+    # Depot is an open tab, so ``router.js`` does not list its sub-areas.
+    depot = {"depot/rendite", "depot/risiko"}
+    listed = [r for r in web_screenshots.ROUTES if r not in details and r not in depot]
 
-    assert [route for route in web_screenshots.ROUTES if route not in details] == routes
+    assert depot <= set(web_screenshots.ROUTES)
+    assert listed == routes
     assert details == [f"maerkte/{name}" for name in index_members.members()]

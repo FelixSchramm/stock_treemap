@@ -111,6 +111,15 @@ from portfolio_dashboard.web.views.depot import (
     depot_view,
     unavailable,
 )
+from portfolio_dashboard.web.views.depot_performance import (
+    NOT_CALCULATED_MESSAGE,
+    performance_view,
+    total_result,
+)
+from portfolio_dashboard.web.views.depot_risk import (
+    NOT_CALCULATED_MESSAGE as RISK_NOT_CALCULATED_MESSAGE,
+)
+from portfolio_dashboard.web.views.depot_risk import risk_view
 from portfolio_dashboard.web.views.handbook import (
     IMAGE_PATH,
     handbook_images,
@@ -525,7 +534,47 @@ def create_app(
             if not banner.available:
                 return unavailable(banner.message)
             bundle = coordinator.load(daily=period == SINCE_PURCHASE_PERIOD)
-        return depot_view(bundle, period)
+            try:
+                performance = coordinator.depot_performance()
+            except SnapshotError:
+                # Bestand works without it; Rendite names the broken result.
+                performance = None
+        view = depot_view(bundle, period)
+        if view["available"]:
+            view["total_result"] = total_result(performance)
+        return view
+
+    @app.get("/api/depot/performance")
+    def depot_performance() -> dict[str, object]:
+        """Return the stored performance for Depot › Rendite; nothing is calculated here."""
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            try:
+                performance = coordinator.depot_performance()
+            except SnapshotError as exc:
+                return unavailable(str(exc))
+        if performance is None:
+            return unavailable(NOT_CALCULATED_MESSAGE)
+        return performance_view(performance)
+
+    @app.get("/api/depot/risk")
+    def depot_risk() -> dict[str, object]:
+        """Return the stored risk for Depot › Risiko; nothing is calculated here."""
+        with coordinator_lock:
+            # Pinned, so availability and data describe one snapshot version.
+            banner = coordinator.status(pin=True)
+            if not banner.available:
+                return unavailable(banner.message)
+            try:
+                risk = coordinator.depot_risk()
+            except SnapshotError as exc:
+                return unavailable(str(exc))
+        if risk is None:
+            return unavailable(RISK_NOT_CALCULATED_MESSAGE)
+        return risk_view(risk)
 
     @app.get("/api/watchlist")
     def watchlist(period: str = DEFAULT_PERIOD) -> dict[str, object]:
@@ -538,7 +587,13 @@ def create_app(
             if not banner.available:
                 return unavailable(banner.message)
             bundle = coordinator.watchlist_bundle()
-        return watchlist_view(bundle, period)
+            try:
+                held = coordinator.watchlist_held()
+                correlations = coordinator.watchlist_correlations()
+            except SnapshotError:
+                # The Watchlist works without them.
+                held = correlations = None
+        return watchlist_view(bundle, period, held, correlations)
 
     @app.get("/api/markets")
     def markets(period: str = DEFAULT_PERIOD) -> dict[str, object]:

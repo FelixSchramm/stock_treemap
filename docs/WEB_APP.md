@@ -30,6 +30,57 @@ PORTFOLIO_SNAPSHOT_DIR='<Snapshot-Verzeichnis>' uv run --locked python -m portfo
 | `DEPOT_WEB_HOST` | Auf dem Pi ja | Adresse, auf der die App lauscht, Vorgabe `127.0.0.1`. Auf dem Pi seine Tailnet-Adresse. |
 | `DEPOT_WEB_PORT` | Nein | Port, Vorgabe 8505. |
 
+## Depot › Rendite
+
+**Depot** hat die Unterbereiche **Bestand** (`#/depot`), **Rendite** (`#/depot/rendite`) und
+[**Risiko**](#depot--risiko) (`#/depot/risiko`); ein unbekannter zweiter Teil öffnet Bestand. Unter den
+Kennzahlen von Bestand steht „Gesamtergebnis seit
+dem ersten Kauf“ mit Link auf Rendite.
+
+Rechenregeln, Kursquellen, Grenzen, je ein durchgerechnetes Beispiel und die Checkliste für den Abgleich
+mit dem eigenen Report: [Rendite und Risiko](DEPOT_PERFORMANCE.md). Beide Seiten verlinken unter „Im
+Handbuch: …“ ihren Abschnitt (3.3 bzw. 3.4). Die [Watchlist](WATCHLIST_VIEW.md#web-app) hat dazu den
+Filter „Unter Druck, nicht im Depot“ und die Korrelation mit dem Depot.
+
+Rendite zeigt nur das im [Tageslauf gespeicherte Ergebnis](PI_BACKEND.md#rendite-im-tageslauf)
+(`GET /api/depot/performance`, Rechenregeln in [ADR 0017](adr/0017-rendite-und-risiko.md)): Kennzahlen,
+Vergleich mit fünf ETFs, die Diagramme „Wert der Anlagen in Euro“, „Gewinn oder Verlust nach Abzug der
+Nettokäufe“ und „100 Euro seit dem ersten Kauf“, Rechenvarianten, Jahreswerte, Verkäufe und Hinweise.
+
+- Die Diagramme zeigen Depot, MSCI World und einen wählbaren ETF (Vorgabe Nasdaq 100); jede Reihe
+  behält Farbe und Linienart.
+- **Gesamt**, **3 Jahre** und **1 Jahr** kürzen nur die Zeitachse der beiden Euro-Diagramme.
+- Live-Kurse ändern die Rendite nicht; untertags kann sie vom Depotwert im Bestand abweichen.
+- Fehlt an Tagen der Kurs einer gehaltenen Position, überbrücken die Linien diese Tage; das steht dann
+  unter den Euro-Diagrammen.
+- Ohne gespeichertes Ergebnis steht „noch nicht berechnet, nächster Tageslauf“ da, und Bestand lässt
+  seine Zeile weg. Ein Wert ohne Zahl heißt „n. v.“ mit Grund.
+
+## Depot › Risiko
+
+Risiko zeigt nur das im [Tageslauf gespeicherte Ergebnis](PI_BACKEND.md#risiko-im-tageslauf)
+(`GET /api/depot/risk`, Rechenregeln in [ADR 0017](adr/0017-rendite-und-risiko.md)), in dieser
+Reihenfolge:
+
+1. Kennzahlen: Anteil der drei größten Basiswerte, Schwankung pro Jahr neben dem MSCI World und ohne
+   Hebelprodukte, schwächste Woche, Kursrisiko der Hebelprodukte.
+2. Klumpen je Basiswert und je Kategorie als waagrechte Balken.
+3. Hebelprodukte mit Wert, Kursrisiko und Wirkung von +1 % im Basiswert, dazu die Hinweise zum Blatt
+   `Derivate`.
+4. Rückschläge mit der Regel in Worten, Euro, Prozent und den betroffenen Namen.
+5. Risikobeitrag je Basiswert.
+6. Haltedauer je Kauf, ältester zuerst, mit der Marke „über 24 Monate“.
+7. Nächste Quartalszahlen der offenen Aktien, der nächste Termin zuerst.
+
+- Alle Zahlen sind lineare Näherungen mit den heutigen Gewichten. Die Rückschläge überschneiden sich
+  und dürfen nicht addiert werden. Nichts davon ist eine Anlageberatung.
+- Ein negativer Balken ist nur umrandet und heißt „netto short“ (Klumpen) oder „dämpft“ (Risikobeitrag).
+- Ohne gespeichertes Ergebnis steht „noch nicht berechnet, nächster Tageslauf“ da. Ohne
+  Hebelprodukte sagt Teil 3 das, statt eine leere Tabelle zu zeigen. Ein Wert ohne Zahl heißt „n. v.“
+  mit Grund.
+- **Aktualisieren** erneuert das Risiko nicht, erst der nächste Tageslauf; die Prozente beziehen sich
+  auf den dort genannten Depotwert, der vom Bestand abweichen kann.
+
 ## Marktstimmung
 
 Am Ende von **Märkte** stehen vier marktweite Kennzahlen. Sie sind reine Information, keine
@@ -190,7 +241,7 @@ uv run --locked python scripts/web_screenshots.py <Zielverzeichnis>
 Das Skript startet die App mit `--demo` auf einem freien Port von `127.0.0.1` und nimmt mit
 `chromium --headless --screenshot` die Startseite, alle Tabs und Unterbereiche sowie alle
 Indexdetails bei 390 und 1280 px in Dunkel und Hell auf. Die Dateinamen folgen dem Muster
-`<Route>-<Breite>-<Thema>.png` (124 Bilder). `--route depot` (mehrfach möglich) beschränkt auf
+`<Route>-<Breite>-<Thema>.png` (132 Bilder). `--route depot` (mehrfach möglich) beschränkt auf
 einzelne Routen, etwa `--route 'maerkte/S&P 500'`. `--height` ändert die Bildhöhe (Vorgabe 3000 px, längere
 Ansichten sind unten abgeschnitten). Es braucht ein `chromium` im `PATH`, sonst endet es mit
 `chromium not found on PATH`. Detail-Blätter und der DCF-Editor öffnen erst nach einem Tipp und

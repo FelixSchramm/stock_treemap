@@ -154,10 +154,16 @@ def test_ac1_full_runs_selected_steps_and_publishes(queue, settings, sources, mo
     phases = _dispatch_mocks(monkeypatch, publisher)
     phases.attach_mock(Mock(wraps=daily._load_bundles), "load")
     monkeypatch.setattr(daily, "_load_bundles", phases.load)
+    phases.attach_mock(Mock(wraps=daily.refresh_depot_performance), "performance")
+    monkeypatch.setattr(daily, "refresh_depot_performance", phases.performance)
+    phases.attach_mock(Mock(wraps=daily.refresh_depot_risk), "risk")
+    monkeypatch.setattr(daily, "refresh_depot_risk", phases.risk)
     request_id = _submit(bucket)
 
     assert cli.main(["poll"]) == 0
-    assert [record[0] for record in phases.mock_calls] == ["load", "markets", "valuation", "publish"]
+    assert [record[0] for record in phases.mock_calls] == [
+        "load", "performance", "markets", "valuation", "publish"]
+    assert phases.performance.call_args.kwargs["request_prices"] is False
     assert bucket.manifest()["files"]["core"]["object"]
     queued, running, done = _history(bucket, request_id)
     assert [entry["status"] for entry in (queued, running, done)] == ["queued", "running", "done"]
@@ -500,7 +506,7 @@ def assumptions_queue(tmp_path, monkeypatch):
     )
     portfolio = value_portfolio(snapshot, listings)
     bundle = DashboardBundle(True, snapshot, portfolio, portfolio_returns(portfolio), {}, {}, AT)
-    monkeypatch.setattr(daily, "_load_bundles", Mock(return_value=(bundle, None, listings, {})))
+    monkeypatch.setattr(daily, "_load_bundles", Mock(return_value=(bundle, None, listings, {}, None)))
     assert daily.run_daily(settings, step="depot-watchlist", clock=lambda: AT).status == "ok"
 
     def fake_load(instruments, *, refresh):

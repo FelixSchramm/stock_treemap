@@ -20,6 +20,7 @@ Stand: 25. Dezember 2026. **Angenommen** bedeutet für die Planung festgelegt, n
 | [0014](0014-pi-backend-und-r2.md) | Pi-Backend rechnet vorab, Cloudflare R2 als einzige Datenquelle der App; ersetzt Teile von 0004, 0005, 0009 | Umgesetzt (Epic #191) | Besitzerentscheidungen 18.12.2026; Formate und Prüfregeln technisch |
 | [0015](0015-web-app.md) | Web-App auf dem Pi mit FastAPI, liest nur den Snapshot; ergänzt 0003 und 0014 | Angenommen; Umsetzung Epic #208 | Besitzerentscheidungen 18.12.2026; Endpunkte und Caching technisch |
 | [0016](0016-marktstimmung.md) | Marktstimmung unter Märkte: vier Kennzahlen aus ausdrücklich freigegebenen Quellen oder manuellen Werten; ergänzt 0014 und 0015 | Vorgeschlagen; Umsetzung Epic #129 | Epic #129 und Spezifikation; Datentypen und Auswahlregeln technisch |
+| [0017](0017-rendite-und-risiko.md) | Rendite und Risiko im Depot: Nettokäufe, ETF-Vergleich, realisierte Gewinne, Risikoregeln; ergänzt 0001 und 0007 | Angenommen; Umsetzung Epic #357 | Besitzerentscheidungen 25.12.2026; Rechenregeln technisch |
 
 ## Verbindliche Nutzerentscheidungen
 

@@ -1,30 +1,53 @@
 """Offline tests of the daily CLI, coordination, persistence and process lock."""
 
+import logging
 import os
 import sqlite3
 import subprocess
 import sys
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from unittest.mock import Mock
 
+import pandas as pd
 import pytest
+import test_watchlist_refresh
+from requests.exceptions import Timeout
+from test_performance_prices import Yahoo
 from test_refresh import _sheet_payload
 from test_watchlist_refresh import FakeYahoo, Response, Session, payload, row
 
 from portfolio_dashboard import local_source, watchlist_refresh
 from portfolio_dashboard.backend import __main__ as backend_cli
-from portfolio_dashboard.backend import daily, lock, store
+from portfolio_dashboard.backend import (
+    daily,
+    depot_performance,
+    depot_risk,
+    lock,
+    store,
+    watchlist_risk,
+)
 from portfolio_dashboard.backend.__main__ import main
+from portfolio_dashboard.backend.analysis_store import save_dataset
 from portfolio_dashboard.backend.live_data import DailyCloses
+from portfolio_dashboard.backend.performance_prices import (
+    COMPARISON_ETFS,
+    SPLIT_REASON,
+    PerformancePrices,
+    PriceSeries,
+)
 from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import ConfigurationError, Mode, parse_watchlist_range
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.market_data import YFinanceProvider
 from portfolio_dashboard.models import ValueStatus
+from portfolio_dashboard.performance import DepotPerformance, Figure
+from portfolio_dashboard.portfolio_risk import DepotRisk, ReportDate
 from portfolio_dashboard.refresh import DashboardBundle, PortfolioRefreshCoordinator
+from portfolio_dashboard.sheet_tables import LEVERAGE_COLUMNS
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.watchlist_refresh import WatchlistRefreshCoordinator
 
@@ -96,10 +119,12 @@ def sources(settings, monkeypatch):
     monkeypatch.setattr(daily, "build_local_coordinator", build_depot)
 
     def sheet(fail=None):
-        """Install a fresh session with an optional HTTP failure for one scope."""
+        """Install a fresh session with an optional HTTP failure for one scope;
+        the tab Derivate does not exist."""
         transport = Session(
             Response(depot_payload, 503 if fail == "depot" else 200),
             Response(watch_payload, 503 if fail == "watchlist" else 200),
+            Response({}, 400),
         )
         transport.close = Mock()
         monkeypatch.setattr(daily, "build_readonly_session", Mock(return_value=transport))
@@ -162,6 +187,8 @@ def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkey
         results.assert_not_called()
         return False
 
+    performance = Mock(return_value=True)
+    monkeypatch.setattr(daily, "refresh_depot_performance", performance)
     phase = Mock(side_effect=analysis)
     monkeypatch.setattr(daily, "refresh_analysis_data", phase)
     results = Mock(wraps=daily.refresh_analysis_results)
@@ -190,6 +217,8 @@ def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkey
     publisher.publish.side_effect = publish
     monkeypatch.setattr(backend_cli, "load_publisher", Mock(return_value=publisher))
     assert main(["daily"]) == int(publication_fails)
+    performance.assert_called_once()
+    assert performance.call_args.kwargs["request_prices"] is True
     phase.assert_called_once()
     results.assert_called_once()
     market_phase.assert_called_once()
@@ -229,6 +258,342 @@ def test_daily_failure_keeps_previous_results_and_snapshots(settings, sources, m
         failed, = (run for run in runs if run.status == "failed")
         assert failed.finished_at == NOW and failed.error
         assert {table: [tuple(r) for r in db.execute(f"SELECT * FROM {table}")] for table in tables} == before
+
+
+@pytest.fixture
+def series(monkeypatch):
+    """Serve the price series of both synthetic positions and the ETFs to the CLI."""
+    yahoo = Yahoo()
+    yahoo.now = NOW
+    for symbol in (*COMPARISON_ETFS, *DEPOT_SYMBOLS):
+        yahoo.add(symbol, {date(2025, 12, 9): 100, DAY: 110})
+    monkeypatch.setattr(
+        "portfolio_dashboard.backend.__main__.run_daily",
+        partial(daily.run_daily, clock=lambda: NOW, ticker_factory=yahoo.ticker, sleep=lambda _: None),
+    )
+    return yahoo
+
+
+def _results(settings):
+    """The stored depot bundle and performance with their dates, and all runs."""
+    with closing(store.open_store(settings.db_path)) as db:
+        return (
+            store.get_result(db, "depot", "", "bundle", DashboardBundle),
+            store.get_result(db, "depot", "", "performance", DepotPerformance),
+            _runs(db),
+        )
+
+
+def test_the_performance_ends_at_the_depot_total_of_the_same_run(settings, sources, series):
+    """AC1: the step alone refreshes the depot and stores a result that agrees with it."""
+    assert main(["daily", "depot-performance"]) == 0
+    bundle, stored, (run,) = _results(settings)
+    assert (run.status, run.error) == ("ok", None)
+    assert stored.as_of == bundle.as_of == DAY
+    result, total = stored.payload.performance, bundle.payload.valuation.total_eur
+    assert total and result.value_eur == Figure(total)
+    assert (result.curve[-1].day, result.curve[-1].value_eur) == (DAY, total)
+    assert [c.symbol for c in result.comparisons] == list(COMPARISON_ETFS)
+    assert all(c.value_eur.value for c in result.comparisons)
+    assert stored.payload.names == {
+        "XX0000000011": "Synthetic stock 1", "XX0000000022": "Synthetic stock 2"}
+    assert stored.payload.missing == {} and stored.payload.estimated == ()
+
+
+def test_a_failed_price_request_stores_the_result_as_partial(settings, sources, series):
+    """The other series and the depot values still give a result with a named gap."""
+    series.failures["SYN1.DE"] = OSError("synthetic private detail")
+    assert main(["daily", "depot-performance"]) == 0
+    _, stored, (run,) = _results(settings)
+    assert (run.status, run.error) == ("partial", depot_performance.PARTIAL_MESSAGE)
+    assert list(stored.payload.missing) == ["XX0000000011"]
+    assert stored.payload.performance.gain_eur.value is not None
+    assert stored.payload.performance.twr.total_percent.value is None
+
+
+def test_an_etf_without_a_series_is_still_listed_with_a_reason(settings, sources, series):
+    """The comparison must not silently shrink to the ETFs that could be loaded."""
+    series.failures["EUNL.DE"] = OSError("synthetic private detail")
+    assert main(["daily", "depot-performance"]) == 0
+    _, stored, _ = _results(settings)
+    comparisons = {c.symbol: c.value_eur for c in stored.payload.performance.comparisons}
+    assert list(comparisons) == list(COMPARISON_ETFS)
+    assert comparisons["EUNL.DE"].value is None and comparisons["EUNL.DE"].reason
+    assert list(stored.payload.missing) == ["EUNL.DE"]
+
+
+def test_a_rejected_journal_row_makes_the_performance_unavailable(settings, sources, series):
+    """A row without an ISIN leaves every position valued, but the sums would be partial."""
+    sheet, _, _ = sources
+    transport = sheet()
+    depot, watchlist, _ = transport.events
+    body = depot.json()
+    body["valueRanges"][1]["values"].append(
+        ["T00003", 46000, "", "Kauf", 1, "", "", "", 5, "", "", ""])
+    transport.events = iter((Response(body), watchlist))
+    assert main(["daily", "depot-performance"]) == 0
+    bundle, stored, _ = _results(settings)
+    assert bundle.payload.valuation.total_eur
+    assert stored.payload.performance.gain_eur == Figure(
+        None, "Das Journal enthält abgelehnte Zeilen.")
+
+
+def test_a_split_while_held_makes_the_whole_performance_unavailable(settings, sources, series):
+    """The core cannot know about the split, so the step passes the reason on."""
+    series.add("SYN1.DE", {date(2025, 12, 9): 100, DAY: 110}, splits={date(2026, 3, 2): 2})
+    assert main(["daily", "depot-performance"]) == 0
+    _, stored, _ = _results(settings)
+    result = stored.payload.performance
+    assert result.value_eur == result.gain_eur == Figure(None, SPLIT_REASON)
+    assert result.curve == () and result.twr.total_percent.reason == SPLIT_REASON
+
+
+def test_a_failing_performance_step_keeps_the_old_result_and_publishes(
+    settings, sources, series, monkeypatch, caplog
+):
+    """AC3: the run is partial, the old result keeps its date and the depot goes out."""
+    sheet, _, _ = sources
+    assert main(["daily", "depot-performance"]) == 0
+    _, before, _ = _results(settings)
+
+    sheet()
+    later = NOW + timedelta(days=1)
+    monkeypatch.setattr(
+        depot_performance, "load_performance_prices",
+        Mock(side_effect=RuntimeError("synthetic private detail")),
+    )
+    for name in ("refresh_valuation", "refresh_analysis_data", "refresh_markets"):
+        monkeypatch.setattr(daily, name, Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
+    publish = Mock()
+    with caplog.at_level(logging.WARNING):
+        run = daily.run_daily(
+            settings, clock=lambda: later, publish=publish,
+            ticker_factory=series.ticker, sleep=lambda _: None,
+        )
+    assert (run.status, run.error) == ("partial", depot_performance.PARTIAL_MESSAGE)
+    publish.assert_called_once()
+    assert "synthetic private detail" not in caplog.text
+    bundle, after, _ = _results(settings)
+    assert bundle.as_of == later.date()
+    assert after == before and after.as_of == DAY
+    daily.refresh_markets.assert_called_once()
+
+
+def test_a_request_run_uses_the_stored_closes_only(settings, sources, series):
+    """AC4: a ``full`` request renews the last point without any price history request."""
+    sheet, _, _ = sources
+    assert main(["daily", "depot-performance"]) == 0
+    series.requests.clear()
+    sheet()
+    with closing(store.open_store(settings.db_path)) as db:
+        run = daily.run_steps(
+            db, settings.db_path, daily.new_run("request", NOW),
+            ("depot-watchlist", "depot-performance"), settings_loader=lambda: settings,
+            clock=lambda: NOW, ticker_factory=series.ticker,
+        )
+    assert (run.status, run.error) == ("ok", None)
+    assert series.requests == []
+    bundle, stored, _ = _results(settings)
+    assert stored.payload.performance.value_eur.value == bundle.payload.valuation.total_eur
+    assert stored.payload.performance.comparisons[0].value_eur.value
+
+
+STOCK_1, STOCK_2, PRODUCT = "XX0000000011", "XX0000000022", "XX0000000033"
+LEVERAGE_ROW = [PRODUCT, "long", 4, 100, 1, 3, 110, 1]
+
+
+def _tab(*rows, headers=LEVERAGE_COLUMNS):
+    """A response of the tab Derivate."""
+    return Response({"valueRanges": [{"majorDimension": "ROWS", "values": [list(headers), *rows]}]})
+
+
+def _with_product(sheet, tab):
+    """Add a leverage product on the first stock and answer the tab with ``tab``."""
+    transport = sheet()
+    depot, watchlist, _ = transport.events
+    body = depot.json()
+    for table, line in zip(body["valueRanges"], (
+        [PRODUCT, "Synthetic product", "Derivat", "", "", STOCK_1, "Hebel", "", "", "", "", ""],
+        ["T00003", 46000, PRODUCT, "Kauf", 50, "", "", "", 150, "", "", ""],
+        [PRODUCT, "", 4],
+    )):
+        if line not in table["values"]:
+            table["values"].append(line)
+    transport.events = iter((Response(body), watchlist, tab))
+    return transport
+
+
+def _risk(settings):
+    """The stored risk row and the depot bundle, and the newest run."""
+    with closing(store.open_store(settings.db_path)) as db:
+        return (
+            store.get_result(db, "depot", "", "risk", DepotRisk),
+            store.get_result(db, "depot", "", "bundle", DashboardBundle),
+            _runs(db)[-1],
+        )
+
+
+def _weekly_closes(series, *symbols):
+    """Give the symbols a close on every Wednesday of more than a year."""
+    for n, symbol in enumerate(symbols):
+        series.add(symbol, {DAY - timedelta(weeks=w): 100 + (w * (n + 2)) % 7 for w in range(60)})
+
+
+def _full_run(settings, series, monkeypatch, *, now=NOW):
+    """A complete nightly run whose later steps are replaced."""
+    for name in ("refresh_valuation", "refresh_analysis_data", "refresh_markets"):
+        monkeypatch.setattr(daily, name, Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
+    publish = Mock()
+    run = daily.run_daily(settings, clock=lambda: now, publish=publish,
+                          ticker_factory=series.ticker, sleep=lambda _: None)
+    return run, publish
+
+
+def test_the_nightly_risk_agrees_with_the_depot_of_the_same_run(
+    settings, sources, series, monkeypatch
+):
+    """AC3 (#364): journal, tab, depot values, series and names end in one result."""
+    _with_product(sources[0], _tab(LEVERAGE_ROW))
+    _weekly_closes(series, *COMPARISON_ETFS, *DEPOT_SYMBOLS)
+    run, publish = _full_run(settings, series, monkeypatch)
+    assert (run.status, run.error) == ("ok", None)
+    publish.assert_called_once()
+    stored, bundle, _ = _risk(settings)
+    assert stored.as_of == bundle.as_of == DAY
+    risk, total = stored.payload.risk, bundle.payload.valuation.total_eur
+    assert total and risk.value_eur == Figure(total)
+    # 50 units at 3 EUR with leverage 4, the underlying rose by 10 %.
+    assert risk.leverage_eur.value == risk.products[0].exposure_eur.value == 660
+    assert risk.products[0].underlying == STOCK_1
+    assert [c.key for c in risk.categories if c.exposure_eur == 660] == ["Hebel"]
+    assert risk.volatility.percent.value and risk.volatility.benchmark_percent.value
+    assert abs(sum(c.percent.value for c in risk.volatility.contributions) - 100) < 1
+    assert [lot.isin for lot in risk.lots] == [STOCK_1, STOCK_2, PRODUCT]
+    assert stored.payload.names == {
+        STOCK_1: "Synthetic stock 1", STOCK_2: "Synthetic stock 2", PRODUCT: "Synthetic product"}
+    assert stored.payload.leverage_warnings == ()
+
+
+@pytest.mark.parametrize(("tab", "status", "reason"), [
+    (Response({}, 400), "ok", "Das Blatt Derivate fehlt."),
+    (_tab(headers=["isin"]), "partial",
+     "derivate: Spalte 'richtung' fehlt oder ist mehrfach vorhanden."),
+    (Timeout("synthetic private detail"), "partial",
+     "Das Blatt Derivate konnte nicht gelesen werden."),
+], ids=["missing", "header", "timeout"])
+def test_an_unusable_leverage_tab_costs_only_the_leverage_figures(
+    settings, sources, series, tab, status, reason
+):
+    """AC1 (#364): the depot and the other figures stay; the reason is stored."""
+    _with_product(sources[0], tab)
+    assert main(["daily", "depot-risk"]) == 0
+    stored, bundle, run = _risk(settings)
+    assert (run.status, run.error) == (
+        status, None if status == "ok" else depot_risk.PARTIAL_MESSAGE)
+    assert len(bundle.payload.snapshot.positions) == 3
+    risk = stored.payload.risk
+    assert risk.value_eur == Figure(bundle.payload.valuation.total_eur)
+    assert risk.leverage_eur == risk.products[0].exposure_eur == Figure(None, reason)
+    assert [w.message for w in stored.payload.leverage_warnings] == [reason]
+
+
+def test_an_invalid_leverage_row_is_stored_with_its_number(settings, sources, series):
+    """AC2 (#364): the other rows still count and the run is complete."""
+    _with_product(sources[0], _tab([STOCK_2, "synthetic private detail"], LEVERAGE_ROW))
+    assert main(["daily", "depot-risk"]) == 0
+    stored, _, run = _risk(settings)
+    assert run.status == "ok"
+    assert stored.payload.risk.leverage_eur.value == 660
+    assert [w.source_row for w in stored.payload.leverage_warnings] == [2]
+    assert "synthetic private detail" not in repr(stored)
+
+
+def test_a_failing_risk_step_keeps_the_old_result_and_publishes(
+    settings, sources, series, monkeypatch, caplog
+):
+    """AC4 (#364): the run is partial and the depot and later steps go on."""
+    assert main(["daily", "depot-risk"]) == 0
+    before, _, _ = _risk(settings)
+    assert before.as_of == DAY
+    sources[0]()
+    monkeypatch.setattr(
+        depot_risk, "build_risk", Mock(side_effect=RuntimeError("synthetic private detail")))
+    later = NOW + timedelta(days=1)
+    with caplog.at_level(logging.WARNING):
+        run, publish = _full_run(settings, series, monkeypatch, now=later)
+    assert (run.status, run.error) == ("partial", depot_risk.PARTIAL_MESSAGE)
+    publish.assert_called_once()
+    daily.refresh_markets.assert_called_once()
+    assert "synthetic private detail" not in caplog.text
+    after, bundle, _ = _risk(settings)
+    assert after == before and bundle.as_of == later.date()
+
+
+def test_only_future_report_dates_are_stored(settings, sources, series):
+    """AC5 (#364): today is no future date; every stock without one says why."""
+    def save(symbol, *days):
+        """Store an earnings frame like the analysis step."""
+        index = pd.DatetimeIndex(days, tz="America/New_York")
+        with closing(store.open_store(settings.db_path)) as db, db:
+            save_dataset(db, symbol, "earnings", pd.DataFrame({"Reported EPS": 1.0}, index), DAY, NOW)
+
+    save("SYN1.DE", "2027-01-29 16:30", "2026-10-29 07:00", "2026-10-28 16:30", "2026-07-29")
+    _with_product(sources[0], _tab(LEVERAGE_ROW))
+    assert main(["daily", "depot-risk"]) == 0
+    first, second = _risk(settings)[0].payload.report_dates  # none for the product
+    assert first == ReportDate(STOCK_1, date(2026, 10, 29))
+    assert second == ReportDate(STOCK_2, None, depot_risk.NO_REPORT_DATES_REASON)
+
+    save("SAP.DE", "2026-10-28 23:30", "2026-07-29")
+    transport = sources[0]()
+    depot, watchlist, tab = transport.events
+    body = depot.json()
+    body["valueRanges"][0]["values"][1][11] = ""  # the first listing is no longer verified
+    transport.events = iter((Response(body), watchlist, tab))
+    assert main(["daily", "depot-risk"]) == 0
+    assert _risk(settings)[0].payload.report_dates[:2] == (
+        ReportDate(STOCK_1, None, depot_risk.NO_LISTING_REASON),
+        ReportDate(STOCK_2, None, depot_risk.NO_FUTURE_REPORT_REASON))
+
+
+@pytest.mark.parametrize(("line", "reason"), [
+    # Held, but without a row in Instrumente: the depot total leaves it out.
+    (["T00003", 46000, "XX0000000044", "Kauf", 1, "", "", "", 5, "", "", ""],
+     "Mindestens eine offene Position hat keinen Wert."),
+    (["T00003", 46000, "", "Kauf", 1, "", "", "", 5, "", "", ""],
+     "Das Journal enthält abgelehnte Zeilen."),
+], ids=["unknown", "rejected"])
+def test_an_incomplete_journal_gives_no_partial_risk(settings, sources, series, line, reason):
+    """The depot still has a total, but the risk must not be taken from a part."""
+    transport = sources[0]()
+    depot, watchlist, tab = transport.events
+    body = depot.json()
+    body["valueRanges"][1]["values"].append(line)
+    transport.events = iter((Response(body), watchlist, tab))
+    assert main(["daily", "depot-risk"]) == 0
+    stored, bundle, _ = _risk(settings)
+    assert bundle.payload.valuation.total_eur
+    assert stored.payload.risk.value_eur == Figure(None, reason)
+
+
+def test_a_split_while_held_makes_the_risk_unavailable(settings, sources, series, monkeypatch):
+    """The journal quantity is wrong after the split, so every weight would be too."""
+    series.add("SYN1.DE", {date(2025, 12, 9): 100, DAY: 110}, splits={date(2026, 3, 2): 2})
+    _full_run(settings, series, monkeypatch)
+    assert _risk(settings)[0].payload.risk.value_eur == Figure(None, SPLIT_REASON)
+
+
+def test_an_underlying_sold_long_ago_has_no_weekly_returns():
+    """Its series ends with the sale and would cut the window of all others."""
+    closes = {DAY - timedelta(weeks=w): 100 for w in range(2, 60)}
+    prices = PerformancePrices({"A": PriceSeries(closes, {})}, {}, {}, 0, None)
+    assert depot_risk._returns(prices, "A", DAY) == {}
+    current = {"A": PriceSeries(closes | {DAY: 100}, {}), "B": PriceSeries({DAY: 1}, {}, True)}
+    prices = replace(prices, instruments=current)
+    assert depot_risk._returns(prices, "A", DAY)
+    assert depot_risk._returns(prices, "B", DAY) == depot_risk._returns(prices, "C", DAY) == {}
 
 
 def test_one_failing_quote_is_partial_with_missing_reason(settings, sources):
@@ -294,6 +659,9 @@ def test_disabling_watchlist_clears_current_state_and_keeps_history(settings, so
     assert main(["daily", "depot-watchlist"]) == 0
     with closing(store.open_store(settings.db_path)) as db:
         assert store.get_result(db, "watchlist", "", "bundle", WatchlistBundle) is None
+        # The held listings (#366) go with it; the depot results stay.
+        assert store.get_result(db, "watchlist", "", "held", tuple[str, ...]) is None
+        assert db.execute("SELECT 1 FROM results WHERE scope = 'depot'").fetchone()
         assert store.get_snapshot(db, DAY, "watchlist", WatchlistBundle) is not None
         assert store.get_company(db, "SYN2.DE") is None
         assert store.get_company(db, "SAP.DE").sources == ("depot", "default")
@@ -307,6 +675,7 @@ def test_failed_results_step_still_prunes_old_fetches(settings, sources, monkeyp
     old = NOW - timedelta(days=91)
     with closing(store.open_store(settings.db_path)) as db, db:
         store.record_fetch_failure(db, "SYN1.DE", "prices", old, "provider_error")
+    monkeypatch.setattr(daily, "refresh_depot_performance", Mock(return_value=True))
     monkeypatch.setattr(daily, "refresh_analysis_data", Mock(return_value=True))
     monkeypatch.setattr(daily, "refresh_analysis_results", Mock(side_effect=RuntimeError))
     publisher = Mock()
@@ -452,3 +821,128 @@ def test_cli_rejects_invalid_arguments(argv):
     with pytest.raises(SystemExit) as error:
         main(argv)
     assert error.value.code == 2
+
+
+def _wavy(day):
+    """A price that is the same on every day of a week, so holidays do not matter."""
+    return 100 + (day.toordinal() - 1) // 7 * 4 % 11
+
+
+@pytest.fixture
+def twins(sources, series, monkeypatch):
+    """Depot stocks and Watchlist listings with one common price history; one
+    listing is quoted in USD."""
+    monkeypatch.setattr(test_watchlist_refresh, "close_of", _wavy)
+    days = (DAY - timedelta(days=n) for n in range(420))
+    closes = {day: _wavy(day) for day in days if day.weekday() < 5}
+    for symbol in DEPOT_SYMBOLS:
+        series.add(symbol, closes)
+    sheet, yahoo, _ = sources
+    yahoo.add("SYNUS", "NMS", "USD", exchangeTimezoneName="America/New_York")
+    transport = sheet()
+    depot, _, tab = transport.events
+    watchlist = payload([
+        row(name="Synthetic twin", symbol="SYN2.DE"),
+        row(name="Synthetic held", symbol="SAP.DE"),
+        row(name="Synthetic US", symbol="SYNUS", exchange="NMS", currency="USD"),
+    ])
+    transport.events = iter((depot, Response(watchlist), tab))
+    return depot
+
+
+def _save_usd_rate(settings):
+    """Store a constant EUR/USD history like the analysis step."""
+    index = pd.DatetimeIndex([DAY - timedelta(days=n) for n in range(500, -1, -1)])
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, "EURUSD=X", "prices", pd.DataFrame({"Close": 1.25}, index), DAY, NOW)
+
+
+def _watchlist_results(settings):
+    """The stored held symbols and correlations."""
+    with closing(store.open_store(settings.db_path)) as db:
+        return (
+            store.get_result(db, "watchlist", "", "held", tuple[str, ...]),
+            store.get_result(db, "watchlist", "", "correlation", dict[str, tuple[Figure, ...]]),
+        )
+
+
+def test_the_nightly_run_stores_held_listings_and_correlations(
+    settings, twins, series, monkeypatch
+):
+    """AC3 (#366): equal EUR returns correlate fully, also after converting USD."""
+    _save_usd_rate(settings)
+    run, _ = _full_run(settings, series, monkeypatch)
+    assert (run.status, run.error) == ("ok", None)
+    held, stored = _watchlist_results(settings)
+    assert held.payload == ("SAP.DE", "SYN1.DE")
+    assert stored.as_of == DAY
+    assert stored.payload == dict.fromkeys(("SYN2.DE", "SAP.DE", "SYNUS"), (Figure(Decimal(1)),) * 2)
+    # The histories of the Watchlist refresh are enough: no price request for them.
+    assert not {"SYN2.DE", "SYNUS", "EURUSD=X"} & {request[0] for request in series.requests}
+
+
+def test_a_currency_without_a_rate_history_gives_no_correlation(
+    settings, twins, series, monkeypatch
+):
+    """AC3 (#366)."""
+    _full_run(settings, series, monkeypatch)
+    stored = _watchlist_results(settings)[1].payload
+    reason = "Keine gespeicherte Wechselkurs-Historie für USD."
+    assert stored["SYNUS"] == (Figure(None, reason),) * 2
+    assert stored["SYN2.DE"] == (Figure(Decimal(1)),) * 2
+
+
+def test_a_complete_sale_releases_the_listing_without_the_risk_step(
+    settings, twins, series, monkeypatch
+):
+    """AC2 (#366): every run that reads the Watchlist renews the held listings."""
+    _full_run(settings, series, monkeypatch)
+    before = _watchlist_results(settings)
+    body = twins.json()
+    body["valueRanges"][1]["values"].append(
+        ["T00003", 46000, STOCK_2, "Verkauf", 2, "", "", "", 25, "", "", ""])
+    daily.build_readonly_session.return_value.events = iter(
+        (Response(body), Response(payload([row(symbol="SYN2.DE")])), Response({}, 400)))
+
+    assert main(["daily", "depot-watchlist"]) == 0
+
+    held, correlation = _watchlist_results(settings)
+    assert held.payload == ("SYN1.DE",)
+    assert correlation == before[1]
+
+
+def test_a_failing_correlation_keeps_the_old_result_and_publishes(
+    settings, twins, series, monkeypatch, caplog
+):
+    _full_run(settings, series, monkeypatch)
+    before = _watchlist_results(settings)[1]
+    monkeypatch.setattr(
+        watchlist_risk, "watchlist_correlations",
+        Mock(side_effect=RuntimeError("synthetic private detail")))
+    body = twins.json()
+    daily.build_readonly_session.return_value.events = iter(
+        (Response(body), Response(payload([row(symbol="SYN2.DE")])), Response({}, 400)))
+
+    with caplog.at_level(logging.WARNING):
+        run, publish = _full_run(settings, series, monkeypatch)
+
+    assert (run.status, run.error) == ("partial", watchlist_risk.PARTIAL_MESSAGE)
+    publish.assert_called_once()
+    assert "synthetic private detail" not in caplog.text
+    assert _watchlist_results(settings)[1] == before
+
+
+@pytest.mark.parametrize(("isin", "held"), [
+    ("XX0000000022", ("SAP.DE",)), ("XX0000000011", ("SYN1.DE",))])
+def test_a_faulty_journal_counts_as_held(isin, held):
+    """A rejected or inconsistent row cannot prove a sale."""
+    records = (
+        Mock(isin="XX0000000011", yahoo_symbol="syn1.de"),
+        Mock(isin="XX0000000022", yahoo_symbol="SAP.DE"),
+    )
+    for ledger, tables in (
+        (Mock(holdings={}, invalid=frozenset({isin})), Mock(incomplete=frozenset())),
+        (Mock(holdings={}, invalid=frozenset()), Mock(incomplete=frozenset({isin}))),
+    ):
+        tables.instruments = records
+        assert watchlist_risk.held_symbols(Mock(ledger=ledger, tables=tables)) == held

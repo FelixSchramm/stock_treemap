@@ -3,7 +3,9 @@
  */
 import { analysisView } from "./analysis.js";
 import { analysisHash, readAnalysisChoice } from "./analysis-state.js";
-import { depotView } from "./depot.js";
+import { performanceView } from "./depot-performance.js";
+import { riskView } from "./depot-risk.js";
+import { depotNav, depotView } from "./depot.js";
 import { el } from "./dom.js";
 import { handbookView } from "./handbook.js";
 import { indexView, marketsView } from "./markets.js";
@@ -14,7 +16,9 @@ import { watchlistView } from "./watchlist.js";
 // View builder per tab id, given the second part of the route; analysis tabs share one view.
 const VIEWS = {
   start: startView,
-  depot: depotView,
+  // An unknown second part opens Bestand.
+  depot: (sub) => el("div", { class: "depot depot-area" }, depotNav(sub),
+    sub === "rendite" ? performanceView() : sub === "risiko" ? riskView() : depotView()),
   watchlist: watchlistView,
   maerkte: (sub) => (sub === null ? marketsView() : indexView(sub)),
   handbuch: (sub) => handbookView(sub, origin),

@@ -157,6 +157,20 @@ def _ticker(symbol: str) -> Ticker:
     return yfinance.Ticker(symbol)
 
 
+def _fill_newest_close(frame: pd.DataFrame, metadata: Mapping) -> pd.DataFrame:
+    """Fill the newest bar's missing close from quote metadata of the same session."""
+    price, stamp = metadata.get("regularMarketPrice"), metadata.get("regularMarketTime")
+    last = frame.index[-1]
+    if (
+        isinstance(stamp, datetime) and stamp.tzinfo is not None
+        and isinstance(last, pd.Timestamp) and last.tzinfo is not None
+        and stamp.astimezone(last.tzinfo).date() == last.date()
+    ):
+        frame = frame.copy()
+        frame.loc[last, "Close"] = price
+    return frame
+
+
 class _DailyBars:
     """Yahoo ticker that tolerates daily rows without a close.
 
@@ -180,16 +194,7 @@ class _DailyBars:
         if not isinstance(frame, pd.DataFrame) or frame.empty or "Close" not in frame:
             return frame
         if pd.isna(frame["Close"].iloc[-1]):
-            metadata = self._ticker.get_history_metadata()
-            price, stamp = metadata.get("regularMarketPrice"), metadata.get("regularMarketTime")
-            last = frame.index[-1]
-            if (
-                isinstance(stamp, datetime) and stamp.tzinfo is not None
-                and isinstance(last, pd.Timestamp) and last.tzinfo is not None
-                and stamp.astimezone(last.tzinfo).date() == last.date()
-            ):
-                frame = frame.copy()
-                frame.loc[last, "Close"] = price
+            frame = _fill_newest_close(frame, self._ticker.get_history_metadata())
         return frame.dropna(subset=["Close"])
 
     def get_history_metadata(self):

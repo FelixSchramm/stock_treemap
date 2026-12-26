@@ -2,8 +2,8 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/market-sentiment
-issues: [343, 344, 345, 346, 347]
+integration_branch: agents/depot-performance
+issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
 
 # HANDOVER
@@ -13,11 +13,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- **#343** (PR #370, merged): domain model `market_sentiment.py`, ADR 0016, `docs/MARKET_SENTIMENT.md`.
-- **#344** (PR #371, merged): parsers for FRED CSV and the manual JSON file in `market_sentiment_parsers.py`.
-- **#345** (PR #372, merged): fetch and retention in `backend/market_sentiment_fetch.py`, `MarketBundle.sentiment`, snapshot schema 3 and demo data.
-- **#346** (PR #373, merged as `f0f90f9`): `market_sentiment` in `GET /api/markets` and the Marktstimmung cards in the web app.
-- **#347** (PR #374, merged as `8728db9`): offline end-to-end tests, German docs and operator checklist. All five issues of the epic are merged into `agents/market-sentiment`.
+- **#358** (ADR 0017, disposal and lot records, performance core): PR #378 merged as `f5030f9`, issue closed (4303 passed, 1 skipped; ruff clean).
+- **#359** (time-weighted return, taxes, dividends, yearly figures, sales summary): PR #379 merged as `1a9ee5b`, issue closed (4332 passed, 1 skipped; ruff clean).
+- **#360** (price and dividend histories for every traded instrument and five comparison ETFs): PR #380 merged as `9f6d15a`, issue closed (4369 passed, 1 skipped; ruff clean).
+- **#361** (nightly step `depot-performance`, snapshot result, demo data): PR #381 merged as `263f002`, issue closed (4379 passed, 1 skipped; ruff clean).
+- **#362** (web app: Depot sub-area Rendite): PR #382 merged as `2e18077`, issue closed (4394 passed, 1 skipped; ruff clean).
+- **#363** (pure risk core `portfolio_risk.py`): PR #383 merged as `9482658`, issue closed (4429 passed, 1 skipped, 1 timeout under load that passed when re-run, see #384; ruff clean).
+- **#364** (optional Sheet tab `Derivate`, nightly step `depot-risk`, snapshot result, demo data): PR #385 merged as `cc6257b`, issue closed (4475 passed, 1 skipped; ruff clean).
+- **#365** (web app: Depot sub-area Risiko): PR #386 merged as `cf24da9`, issue closed (4487 passed, 1 skipped; ruff clean).
+- **#366** (Watchlist: filter for beaten-down candidates and correlation with the portfolio): PR #387 merged as `dcdd220`, issue closed (4516 passed, 1 skipped; ruff clean).
+- **#367** (end-to-end checks, handbook 3.3 and 3.4, documentation): PR #389 merged as `27fa1c7`, issue closed (4535 passed, 1 skipped; ruff clean).
 
 ## In progress
 
@@ -25,22 +30,22 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Next step
 
-- Owner: merge `agents/market-sentiment` into `main` when wanted. The snapshot schema changes to 3, so follow the reader-first order in `docs/PI_BACKEND.md` ("Snapshot-Export"): the Pi timer deploys `origin/main` at 23:15, so the Streamlit app must be updated and checked before that run.
+- All issues of the epic are merged into `agents/depot-performance`; the epic #357 is still open. The owner checks the real figures (checklist in `docs/DEPOT_PERFORMANCE.md`) and decides about merging the branch into `main`.
+- Follow-up outside the epic's issue list: #390 (two rule wordings in ADR 0017).
 
-## Open questions
+## Open questions / decisions taken
 
-- ADR 0016 is "Vorgeschlagen" until the owner accepts it.
-- Owner: before `DEPOT_FRED_SERIES` is set on the Pi, check the terms of use of each FRED series. The feeds stay off until then; the download was only tested with synthetic responses.
-- Owner: the STOXX page linked for VDAX-NEW is titled "VDAX EUR". Keep the label "VDAX-NEW"? Assumption until answered: yes, as in the issues.
-- The rollback steps in the operator checklist were checked against the script and units, not executed on the Pi.
-- Follow-up #375 (no relay label): loading the env file with `source` drops unquoted values with spaces.
+- A verified listing Yahoo no longer serves stays "n. v." and keeps each run partial until the owner clears `geprueft` (then it is estimated). Assumption for the owner to confirm, documented in ADR 0017 and `docs/PI_BACKEND.md`.
+- #362: the gain chart also draws the Nettokäufe line, the literal reading of "the euro charts". Assumption for the owner to confirm; it flattens the gain curves when much more is invested than gained, and a dashed zero line would be the alternative.
+- #363: "most volatile position −50 %" is read as one position losing half its value; a short product without leverage data counts as long at its value. Assumptions for the owner to confirm, documented in ADR 0017.
+- #364: `fx_kauf` and `fx_jetzt` in the tab `Derivate` are read as foreign currency per euro (like EUR/USD). Assumption for the owner to confirm, documented in `docs/DATA_SOURCE.md`.
+- #364: an underlying that was never traded itself has no price series (#360 loads traded instruments only), so above 10 % of the exposure volatility and risk contributions are "n. v.". Loading verified listings of such underlyings would need extra requests; the owner decides.
+- #366: the Watchlist has no ISIN, so "held" means the same Yahoo symbol as in `Instrumente`; a held security listed under another symbol still shows as a candidate. The owner decides in #388; documented in ADR 0017.
 
 ## Known pitfalls
 
-- Never force-push `agents/market-sentiment`.
-- CI does not run for PRs against `agents/market-sentiment` (`ci.yml` lists other branches); the local lint and test run is the only gate.
-- The full test suite takes about 18 minutes on the Pi in one process, or about 10 minutes as three parallel pytest processes over separate file groups (own `--basetemp` each, `-p no:cacheprovider`). Run it with a long timeout. `/tmp` is a 4 GB RAM disk and one full run leaves about 2 GB there: delete the `--basetemp` directories after each run, or tests fail with "disk is full".
-- When splitting the test suite, check that no file group is empty: pytest without file arguments runs the whole suite.
-- The Pi is often busy: always pass `default_timeout=30` to `AppTest` (the library default of 3 seconds fails under load).
-- Issue PRs target `agents/market-sentiment`, not the default branch; the reviewer closes issues manually after merging.
-- Layout checks in a browser: the Playwright headless shell under `~/.cache/ms-playwright/` starts only with `LD_LIBRARY_PATH=$HOME/.local/lib/chromium-deps/root/usr/lib/aarch64-linux-gnu`. Choose the theme with `?theme=light` or `?theme=dark`; the app ignores the colour scheme of the browser.
+- Never force-push `agents/depot-performance`.
+- The full suite takes about 12 to 16 minutes on the Pi: run it in the background.
+- Node-based web tests can hit their 60 s timeout when the Pi is busy (#384); re-run the file alone before looking for a defect.
+- CI does not run for PRs against `agents/depot-performance`; the local full suite is the only check.
+- Issue PRs target `agents/depot-performance`, not the default branch; the reviewer closes issues manually after merging.
