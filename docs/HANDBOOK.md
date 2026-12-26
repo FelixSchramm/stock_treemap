@@ -54,9 +54,9 @@ führt **Zurück zu …** auf die Adresse, von der der Link kam, samt gewählter
 Tableiste oder nach einem Neuladen geöffnet, gibt es kein **Zurück**. Ein Detail-Blatt schließt
 beim Wechsel ins Handbuch und bleibt nach **Zurück** geschlossen.
 
-Depot › Rendite und Risiko gibt es nur in der Web-App. Risiko verlinkt Abschnitt 3.4
-(`#depotrisiko`), Rendite erklärt die Kennzahlen oben mit [Begriffen](#begriffe-in-der-web-app), die zu
-3.3 (`#gesamtergebnis`) führen. Den Watchlist-Filter beschreibt die Passage
+Depot › Rendite und Risiko gibt es nur in der Web-App. Beide erklären ihre Bezeichnungen mit
+[Begriffen](#begriffe-in-der-web-app), die zu 3.3 (`#gesamtergebnis`, Rendite) oder 3.4
+(`#depotrisiko`, Risiko) führen. Den Watchlist-Filter beschreibt die Passage
 `#watchlist-filter` in Abschnitt 2.2.
 
 Der Browser rendert mit `web/static/js/markdown.js` ohne `innerHTML`. Formeln
@@ -67,13 +67,15 @@ LaTeX-Befehle, die das Handbuch verwendet; eine Formel mit einem anderen erschei
 ## Begriffe in der Web-App
 
 Ein Tipp auf eine gepunktet unterstrichene Bezeichnung öffnet ein kleines Feld mit ihrer Erklärung,
-ohne die Seite zu verlassen. Bisher tragen die sieben Kennzahlen oben in Depot › Rendite die
-Markierung, dazu jedes „n. v.“ mit Grund. Die Texte stehen im Kapitel **Begriffe kurz erklärt**
-(`#begriffe`); der Code kennt nur die Anker.
+ohne die Seite zu verlassen. Bisher tragen Depot › Rendite und Risiko die Markierung an Kennzahlen,
+Spalten- und Abschnittsüberschriften, dazu auf allen Seiten jedes „n. v.“ mit Grund. Zeilennamen,
+„Anlage“, „Jahr“, „Aktie“, „Termin“, die ETF-Namen und die Listen der fünf besten und schwächsten Werte
+bleiben ohne. Die Texte stehen im Kapitel **Begriffe kurz erklärt** (`#begriffe`); der Code kennt nur
+die Anker.
 
 - **Feld:** Titel, Text, bei Bedarf eine gedämpfte Zusatzzeile und **Mehr im Handbuch**. Es steht
-  unter der ganzen Kachel, sonst darüber, und verdeckt ihren Wert nicht. Im Detail-Blatt liegt es im
-  Blatt selbst.
+  unter der ganzen Kachel oder, in einer Tabelle, unter der Überschriftzelle, sonst darüber, und
+  verdeckt ihren Wert nicht. Im Detail-Blatt liegt es im Blatt selbst.
 - **Schließen:** ein Tipp daneben (er bewirkt sonst nichts), ein zweiter Tipp auf dieselbe
   Bezeichnung, Escape, mehr als 24 px Scrollen, ein Seitenwechsel, neue Daten oder das Schließen des
   Blatts.
@@ -86,7 +88,9 @@ Markierung, dazu jedes „n. v.“ mit Grund. Die Texte stehen im Kapitel **Begr
 - **Technik:** `GET /api/handbook/terms` liefert je Anker Titel, Text und Zielabschnitt und braucht
   keinen Snapshot. Die App lädt die Texte nach der ersten Ansicht; scheitert das, zeigt das Feld den
   Fehler, und das nächste Öffnen versucht es erneut. Ein View-Model nennt den Begriff mit `term`
-  (`begriff-…`), den Rest macht `web/static/js/term.js` mit der Popover-API.
+  (`begriff-…`), eine Tabelle mit `terms` je Spaltenüberschrift; feste Abschnittsüberschriften im
+  Browser nennen den Anker selbst (`termHeading`). Den Rest macht `web/static/js/term.js` mit der
+  Popover-API.
 - **Neuer Begriff:** im Kapitel unter der Überschrift seiner Seite eine Passage anlegen: Anker
   `begriff-…`, fetter Titel mit Punkt, zwei bis vier Sätze (höchstens 450 Zeichen, ohne Formel und
   Code) und als letzte Zeile der Link `[Mehr dazu](#…)`.

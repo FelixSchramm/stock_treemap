@@ -1142,9 +1142,16 @@ def test_rendite_draws_all_parts_in_order_from_the_demo_answer():
     assert result["diamonds"] == 6
     # #397: the labels of the seven top tiles replace the line "Im Handbuch"; a hint explains the mark.
     assert result["handbook"] == 0
+    # #398 AC3: then headings and columns in page order; row names, "Anlage", "Jahr" and the ETF names have none.
     assert result["marks"] == [
         "Gesamtergebnis seit dem ersten Kauf", "Vorsprung zum MSCI World", "Geldgewichtete Rendite pro Jahr",
         "Zeitgewichtet, Depot", "Zeitgewichtet, MSCI World", "Realisiert", "Offen",
+        "Vergleich mit fünf ETFs",
+        "Endwert", "Gewinn", "Geldgewichtet pro Jahr", "Zeitgewichtet gesamt", "Zeitgewichtet pro Jahr",
+        "Gewinn oder Verlust nach Abzug der Nettokäufe", "100 Euro seit dem ersten Kauf",
+        "Rechenvarianten", "Gewinn", "Geldgewichtet pro Jahr",
+        "Gebuchte Steuern", "Geschätzte Dividenden",
+        "Nettokäufe", "Gewinn", "Realisiert", "Steuern", "Geldgewichtet", "Zeitgewichtet",
     ]
     assert result["hint"] == ["Gepunktet unterstrichen: antippen für eine kurze Erklärung."]
     assert result["tables"] == [
@@ -1257,7 +1264,8 @@ def test_risiko_draws_the_seven_parts_in_order_from_the_demo_answer():
           bars: classed(view, "share-bar").map((bar) => tags(bar, "rect")[0].attributes.width),
           cases: classed(view, "bar-list").flatMap((list) => classed(list, "kpi")).map(text),
           marked: classed(view, "badge").map(text),
-          handbook: classed(view, "hints").flatMap((line) => tags(line, "a").map((a) => a.attributes.href)),
+          handbook: classed(view, "hints").length,
+          marks: classed(view, "term").map(text),
         }));
         """
     )
@@ -1284,7 +1292,14 @@ def test_risiko_draws_the_seven_parts_in_order_from_the_demo_answer():
     for part in ("Basiswerte fallen um 20 %", "-525,22 EUR", "-24,09 %", "Betroffen: Demo-Aktie A"):
         assert part in result["cases"][0]
     assert result["marked"] == ["über 24 Monate"] * 4
-    assert result["handbook"] == ["#/handbuch/depotrisiko"]
+    # #398 AC3, AC5: tiles, headings and the two columns; "Aktie", "Termin" and the names have none.
+    assert result["handbook"] == 0
+    assert result["marks"] == [
+        "Drei größte Basiswerte", "Schwankung pro Jahr, Depot", "Schwankung pro Jahr, MSCI World",
+        "Schwankung ohne Hebelprodukte", "Schwächste Woche", "Kursrisiko der Hebelprodukte",
+        "Klumpen", "Kursrisiko", "Bei +1 % im Basiswert", "Rückschläge", "Risikobeitrag je Basiswert",
+        "Haltedauer je Kauf",
+    ]
 
 
 def test_risiko_marks_negative_bars_and_replaces_empty_parts_with_their_sentence():

@@ -21,7 +21,7 @@ from portfolio_dashboard.treemap import (
     format_percent,
     import_warning_note,
 )
-from portfolio_dashboard.web.views.depot import _cell, _hints, _kpi
+from portfolio_dashboard.web.views.depot import _cell, _kpi
 from portfolio_dashboard.web.views.depot_performance import (
     _day,
     _money,
@@ -74,20 +74,25 @@ def _kpis(result: DepotRisk) -> list[dict[str, object]]:
         _kpi(
             "Drei größte Basiswerte", _share(risk.top_three_percent),
             "Anteil am Depotwert, Aktie plus Kursrisiko der Hebelprodukte",
+            term="begriff-basiswerte",
         ),
-        _kpi("Schwankung pro Jahr, Depot", _share(volatility.percent)),
-        _kpi("Schwankung pro Jahr, MSCI World", _share(volatility.benchmark_percent)),
+        _kpi("Schwankung pro Jahr, Depot", _share(volatility.percent), term="begriff-schwankung"),
+        _kpi(
+            "Schwankung pro Jahr, MSCI World", _share(volatility.benchmark_percent),
+            term="begriff-schwankung",
+        ),
         _kpi(
             "Schwankung ohne Hebelprodukte", _share(volatility.without_leverage_percent),
-            "Hebelprodukte wie Geld gerechnet",
+            "Hebelprodukte wie Geld gerechnet", term="begriff-schwankung-ohne-hebel",
         ),
         _kpi(
             "Schwächste Woche", _percent(volatility.worst_week_percent),
-            None if week is None else f"Woche bis {_day(week)}",
+            None if week is None else f"Woche bis {_day(week)}", term="begriff-schwaechste-woche",
         ),
         _kpi(
             "Kursrisiko der Hebelprodukte", _money(risk.leverage_eur),
             "netto; negativ heißt, sie gewinnen bei fallenden Kursen",
+            term="begriff-kursrisiko-hebel",
         ),
     ]
 
@@ -166,6 +171,10 @@ def _leverage(result: DepotRisk) -> dict[str, object]:
             ("Produkt", "Basiswert", "Wert", "Kursrisiko", "Bei +1 % im Basiswert"),
             rows,
             _missing(_journal_reason(risk), NO_LEVERAGE_MESSAGE),
+            terms={
+                "Kursrisiko": "begriff-kursrisiko-hebel",
+                "Bei +1 % im Basiswert": "begriff-plus-ein-prozent",
+            },
         ),
         "notes": [
             # A note without a row concerns the whole tab, which only matters with products.
@@ -271,7 +280,6 @@ def risk_view(result: DepotRisk) -> dict[str, object]:
     """
     return {
         "available": True,
-        "hints": _hints("depotrisiko"),
         "kpis": _kpis(result),
         "notes": _notes(result),
         "concentration": _concentration(result),
