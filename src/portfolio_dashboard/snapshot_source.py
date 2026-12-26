@@ -128,6 +128,7 @@ class SnapshotManifest:
     code_version: str | None
     files: dict[str, dict[str, object]]
     digest: str
+    core_sha256: str | None = None  # Live only: the daily core its rows belong to.
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,12 +302,14 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
         files[logical] = dict(entry)
 
     code_version = data.get("code_version")
+    core_sha256 = data.get("core_sha256")
     return SnapshotManifest(
         snapshot_schema=schema,
         generated_at=generated_at,
         code_version=code_version if isinstance(code_version, str) else None,
         files=files,
         digest=hashlib.sha256(raw).hexdigest(),
+        core_sha256=core_sha256 if isinstance(core_sha256, str) else None,
     )
 
 
@@ -1201,6 +1204,8 @@ class SnapshotCoordinator:
         live_active = (
             live_manifest is not None
             and live_manifest.generated_at > daily_manifest.generated_at
+            # Live rows carry only row numbers, which another core can assign to other listings.
+            and live_manifest.core_sha256 == daily_manifest.files["core"]["sha256"]
         )
         effective_live = live_manifest if live_active else None
         version = (

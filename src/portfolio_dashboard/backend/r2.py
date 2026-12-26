@@ -32,6 +32,10 @@ _SNAPSHOT_OBJECT = re.compile(r"(?:core|analysis/[A-Za-z0-9._-]+)-[0-9a-f]{12}\.
 _LIVE_OBJECT = re.compile(r"(?:depot|watchlist|markets)-[0-9a-f]{12}\.json\.gz")
 _BACKUP_FILE = re.compile(r"master-\d{4}-\d{2}-\d{2}\.sqlite\.gz")
 _BERLIN = ZoneInfo("Europe/Berlin")
+# The daily results a live run combines with its quotes.
+_LIVE_BASE_QUERY = """SELECT scope, name, payload FROM results WHERE key = '' AND (scope, name) IN (VALUES
+    ('depot', 'bundle'), ('depot', 'listings'), ('watchlist', 'bundle'), ('markets', 'bundle'))
+    ORDER BY scope, name"""
 
 
 def _files(manifest: dict, pattern: re.Pattern, suffix: str) -> dict[str, tuple[int, str]]:
@@ -49,6 +53,38 @@ def _files(manifest: dict, pattern: re.Pattern, suffix: str) -> dict[str, tuple[
 def _matches(data: bytes, metadata: tuple[int, str]) -> bool:
     """Check the exact bytes against the exporter's size and digest."""
     return (len(data), hashlib.sha256(data).hexdigest()) == metadata
+
+
+def _snapshot_cache(db_path: Path) -> Path:
+    """Return the directory that keeps the published daily objects beside the master database."""
+    return db_path.with_name(f"{db_path.name}.snapshot")
+
+
+def published_core(db: sqlite3.Connection, db_path: Path) -> str | None:
+    """Name the published core that holds the daily results a live run would read now.
+
+    Only a confirmed publication counts. After a lost acknowledgement the core may already be
+    in R2, but the mirror still has the previous one.
+
+    :param db: Open master database connection.
+    :param db_path: Path to the master database.
+    :return: SHA-256 of the core file, or ``None`` if the stored results are not published.
+    """
+    current = db.execute("SELECT manifest FROM snapshot_publications WHERE slot = 1").fetchone()
+    if current is None:
+        return None
+    entry = json.loads(current[0])["files"]["core"]
+    try:
+        data = (_snapshot_cache(db_path) / entry["object"]).read_bytes()
+    except FileNotFoundError:
+        return None
+    if not _matches(data, (entry["size"], entry["sha256"])):
+        return None
+    with closing(sqlite3.connect(":memory:")) as core:
+        core.deserialize(gzip.decompress(data))
+        published = core.execute(_LIVE_BASE_QUERY).fetchall()
+    stored = [tuple(row) for row in db.execute(_LIVE_BASE_QUERY)]
+    return entry["sha256"] if stored == published else None
 
 
 def _promote(db: sqlite3.Connection, table: str) -> None:
@@ -152,7 +188,7 @@ class Publisher:
         else:
             table, prefix, suffix = "snapshot_publications", "data/", ".sqlite.gz"
             pattern, paths = _SNAPSHOT_OBJECT, ("core-*.sqlite.gz", "analysis/*.sqlite.gz")
-            cache = db_path.with_name(f"{db_path.name}.snapshot")
+            cache = _snapshot_cache(db_path)
             mirror = self.mirror
         manifest_key = prefix + "manifest.json"
         if (mirror == cache or cache.is_symlink() or (cache / "analysis").is_symlink()
