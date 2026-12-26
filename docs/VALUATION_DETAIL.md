@@ -40,7 +40,8 @@ Zukunftsannahmen im [Editor](#editor-in-der-web-app-239).
 
 - Inhalt: Szenariowerte mit beiden Kursvergleichs-Größen, Datenbasis-Hinweise, historische Geschäftszahlen mit Kapitalbrücke
   und Quellen, manuelle Ergänzungen (eingeklappt) sowie je Szenario Annahmen mit Revision, Rechenweg, Sensitivität und
-  Modellgrenzen. Handbuchlinks: Kursvergleich, Zielpreis, FCFF-DCF, Szenarien.
+  Modellgrenzen. Statt Handbuchlinks sind die Namen der Zeilen, Spalten, Ergebnisse und die Überschriften
+  Rechenweg und Sensitivität [antippbare Begriffe](HANDBOOK.md#begriffe-in-der-web-app).
 - Das Szenario (Vorgabe Basis) und die Schrittweiten wählt der Browser aus der einen Antwort; die gespeicherten
   Sensitivitätsraster aller neun Schrittweiten sind enthalten.
 - Jedes „n. v.“ nennt beim Antippen seinen Grund. Die Werte der Übersichtszeile bleiben unter **Alle Werte der Übersicht**.
@@ -52,7 +53,7 @@ Zukunftsannahmen im [Editor](#editor-in-der-web-app-239).
 
 **Annahmen bearbeiten** im Detail-Blatt öffnet für das gewählte Szenario dieselben Felder wie Streamlit
 ([Editor](#editor-für-die-drei-szenarien)), mit denselben Prüfungen, Fehlertexten, Hilfen und Statussätzen; sie stehen in
-`valuation_detail`. Manuelle Ergänzungen lassen sich nur in Streamlit pflegen. Ohne aktuellen Szenariostand im Snapshot
+`valuation_detail`. Ein Tipp auf den Namen eines Feldes öffnet seine Hilfe. Manuelle Ergänzungen lassen sich nur in Streamlit pflegen. Ohne aktuellen Szenariostand im Snapshot
 erscheint statt des Formulars ein Hinweis.
 
 - **Vorschau:** Nach einer kurzen Tipp-Pause (600 ms) sendet der Browser die Eingaben an `POST /api/dcf/preview`

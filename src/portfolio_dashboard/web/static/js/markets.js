@@ -4,7 +4,8 @@
  */
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
-import { handbookLinks } from "./positions.js";
+import { named } from "./positions.js";
+import { termHeading } from "./term.js";
 import { kpiTile, lineArea, note, periodView, treemapArea } from "./view.js";
 
 // Lives as long as the page, so changing tabs keeps the choices; a new start begins with "Heute".
@@ -41,12 +42,12 @@ export function indexView(sub) {
 }
 
 /** Build the current level of the index with its change and the one-year curve. */
-function indexLevel({ label, help, period, change, curve, ...value }) {
+function indexLevel({ label, term, help, period, change, curve, ...value }) {
   return [
     el(
       "div",
       { class: "kpi" },
-      el("p", { class: "kpi-label" }, label),
+      el("p", { class: "kpi-label" }, named({ label, term })),
       renderCell(value),
       el("p", { class: "kpi-note" }, renderCell(change), ` ${period}`),
     ),
@@ -139,7 +140,7 @@ function symbolTable(symbols, label) {
     el(
       "table",
       null,
-      el("thead", null, el("tr", null, symbols[0].fields.map((field) => el("th", { scope: "col" }, field.label)))),
+      el("thead", null, el("tr", null, symbols[0].fields.map((field) => el("th", { scope: "col" }, named(field))))),
       el("tbody", null, symbols.map((symbol) => el(
         "tr",
         null,
@@ -152,13 +153,13 @@ function symbolTable(symbols, label) {
 
 /** Build the card of one market-wide indicator; texts and badges come from the server. */
 function sentimentCard({
-  label, unit, rating, badges, warning, as_of: asOf, fetched_at: fetchedAt,
+  label, term, unit, rating, badges, warning, as_of: asOf, fetched_at: fetchedAt,
   source_name: sourceName, source_url: sourceUrl, attribution, ...value
 }) {
   return el(
     "li",
     { class: "kpi" },
-    el("p", { class: "kpi-label" }, label),
+    el("p", { class: "kpi-label" }, named({ label, term })),
     el("p", { class: "badges" }, badges.map((badge) => el("span", { class: "badge", "data-badge": badge }, badge))),
     renderCell(value),
     note(`Einheit: ${unit}`),
@@ -213,7 +214,8 @@ function marketsContent(data) {
     for (const button of switcher.children) {
       button.setAttribute("aria-pressed", button.getAttribute("value") === choice.group);
     }
-    const { title, kpis, symbols, caption } = data.groups.find((group) => group.name === choice.group);
+    const { title, title_term: titleTerm, kpis, symbols, caption } =
+      data.groups.find((group) => group.name === choice.group);
     const tiles = symbols.map((symbol) => ({
       name: symbol.name,
       value: 1, // indices and sector ETFs have no common size: every tile gets the same area
@@ -224,7 +226,7 @@ function marketsContent(data) {
       href: detailHref(symbol),
     }));
     groupArea.replaceChildren(
-      el("h2", null, title),
+      termHeading("h2", title, titleTerm),
       el("div", { class: "kpis" }, kpis.map(kpiTile)),
       ...map.show(tiles),
       note(caption),
@@ -235,15 +237,14 @@ function marketsContent(data) {
 
   const nodes = [
     ...(data.clock.length
-      ? [el("h2", null, "Börsenuhr"), clock(data.clock), handbookLinks(data.hints.clock)]
+      ? [termHeading("h2", "Börsenuhr", "begriff-boersenuhr"), clock(data.clock)]
       : []),
     ...calendar(data.events),
     switcher,
     groupArea,
-    el("h2", null, data.assets.title),
+    termHeading("h2", data.assets.title, data.assets.title_term),
     symbolTable(data.assets.symbols, data.assets.title),
     note(data.stand),
-    handbookLinks(data.hints.groups),
     ...sentiment(data.market_sentiment),
   ];
   update();

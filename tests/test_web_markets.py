@@ -60,6 +60,29 @@ SATURDAY = datetime(2026, 10, 24, 10, 0, tzinfo=BERLIN)
 AFTER_OUTAGE = datetime(2026, 12, 27, 22, 30, tzinfo=UTC)
 VENUES = ("Tokio", "Hongkong", "Frankfurt", "London", "New York")
 PATH = "/api/markets?period=heute"
+# Taps every mark below ``root`` and reads the field it opens: [label, title, text, links]; an "n. v." is
+# skipped. Needs ``all``, ``byClass`` and ``text``.
+OPEN_MARKS = """
+globalThis.innerHeight = 844;
+const openMarks = async (root, field = () => document.body.children.find((one) => one.attributes.id === "term-field")) => {
+  const seen = [];
+  for (const mark of byClass(root, "term")) {
+    mark.listeners.click({ preventDefault() {}, detail: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const [title, ...rest] = field().children;
+    if (!text(title).startsWith("Warum")) {
+      seen.push([text(mark), text(title), rest.map(text).join(" "), all(field(), "a").map((a) => a.attributes.href)]);
+    }
+    mark.listeners.click({ preventDefault() {}, detail: 1 });
+  }
+  return seen;
+};
+"""
+
+
+def _terms_answer() -> dict:
+    """Return the server's explanations of all terms."""
+    return _client(SnapshotSource.from_demo()).get("/api/handbook/terms").json()
 
 
 def _bundle() -> MarketBundle:
@@ -126,7 +149,7 @@ def test_every_group_has_its_symbols_with_period_cells(key):
                 assert fields[period]["display"] == format_percent(entry.quote.percent(period))
             assert fields["Kurs"]["display"] == market_overview.price_label(entry.quote)
             assert symbol["period"] == {
-                name: value for name, value in fields[label].items() if name != "label"
+                name: value for name, value in fields[label].items() if name not in ("label", "term")
             }
 
 
@@ -867,3 +890,55 @@ def test_without_a_live_price_the_longer_periods_stay(tmp_path, source, price):
         assert group.entries[0].quote.start(label) == daily.entries[0].quote.start(label)
         assert group.breadth[label] == daily.breadth[label]
     assert group.entries[0].year_curve == daily.entries[0].year_curve
+
+
+def test_names_carry_their_terms_instead_of_a_hint_line():
+    """#400: headings, breadth figures, period columns and sentiment cards name their handbook term."""
+    body = _body()
+
+    assert "hints" not in body
+    assert [group["title_term"] for group in body["groups"]] == [
+        "begriff-weltindizes", "begriff-branchen", "begriff-branchen",
+    ]
+    assert body["assets"]["title_term"] == "begriff-devisen-rohstoffe"
+    assert [kpi["term"] for kpi in body["groups"][0]["kpis"]] == [
+        "begriff-marktbreite", "begriff-staerkster-wert", "begriff-staerkster-wert",
+    ]
+    fields = body["groups"][0]["symbols"][0]["fields"]
+    assert {field["label"]: field["term"] for field in fields if "term" in field} == dict.fromkeys(
+        PERIOD_LABELS, "begriff-kursentwicklung"
+    )
+    assert [one["term"] for one in body["market_sentiment"]["indicators"]] == [
+        "begriff-fear-and-greed", "begriff-vix", "begriff-vdax-new", "begriff-high-yield-spread",
+    ]
+
+
+def test_marks_explain_the_figures_and_lead_to_the_sections_linked_before():
+    """#400 AC1, AC5: every mark of all three groups; the former "Im Handbuch" targets stay reachable."""
+    result = _markets_view(
+        {PATH: _body(), "/api/handbook/terms": _terms_answer()},
+        OPEN_MARKS + """
+        const seen = [];
+        for (const button of groupButtons()) {
+          button.listeners.click();
+          seen.push(...await openMarks(view));
+        }
+        console.log(JSON.stringify({ seen, hints: byClass(view, "hints").length }));
+        """,
+    )
+
+    fields = {label: (title, explanation, links) for label, title, explanation, links in result["seen"]}
+    assert {
+        "Börsenuhr", "Weltindizes · Heute", "Branchen USA · Heute", "Branchen Europa · Heute",
+        "Devisen & Rohstoffe", "Im Plus", "Stärkster Wert", "Schwächster Wert", *PERIOD_LABELS,
+        *(definition.name for definition in CATALOG.values()),
+    } == set(fields)
+    title, explanation, links = fields["VIX"]
+    assert title == "VIX" and links == ["#/handbuch/marktstimmung"]
+    assert "Hohe Werte heißen Nervosität" in explanation and "sagt der VIX nicht" in explanation
+    # The help of the server is the detail line of the field.
+    assert "Werte mit positiver Entwicklung" in fields["Im Plus"][1]
+    assert {f"#/handbuch/{anchor}" for anchor in ("boersenuhr", "marktbreite", "weltindizes")} <= {
+        link for *_, links in result["seen"] for link in links
+    }
+    assert result["hints"] == 0

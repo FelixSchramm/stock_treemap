@@ -139,8 +139,8 @@ function show(title, ...content) {
   field.style.maxHeight = "";
   const { left, top, maxHeight } = fieldPosition(
     mark.getBoundingClientRect(),
-    // In a table the field goes below the whole heading cell.
-    (mark.closest(".kpi") ?? mark.closest("th") ?? mark).getBoundingClientRect(),
+    // In a table the field goes below the whole heading cell, at an input below the input.
+    (mark.closest(".kpi") ?? mark.closest(".field") ?? mark.closest("th") ?? mark).getBoundingClientRect(),
     field.getBoundingClientRect(),
     { width: document.documentElement.clientWidth, height: innerHeight },
   );
@@ -237,6 +237,21 @@ export function termHeading(tag, label, anchor) {
 }
 
 /**
+ * Build a mark whose explanation the view already holds, without a way into the handbook.
+ *
+ * @param {string} label Visible text.
+ * @param {string} title Heading of the field.
+ * @param {string} text Explanation.
+ * @returns {Element} Button that opens and closes the field.
+ */
+export function textButton(label, title, text) {
+  return markButton(label, (button) => {
+    openField(button);
+    show(title, el("p", null, text));
+  });
+}
+
+/**
  * Build the mark of a value without a figure: the text itself, mostly "n. v.", as a button.
  *
  * @param {string} display Visible text.
@@ -244,8 +259,5 @@ export function termHeading(tag, label, anchor) {
  * @returns {Element} Button that opens and closes the field with the reason.
  */
 export function reasonButton(display, reason) {
-  return markButton(display, (button) => {
-    openField(button);
-    show("Warum „n. v.“?", el("p", null, reason));
-  });
+  return textButton(display, "Warum „n. v.“?", reason);
 }

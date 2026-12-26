@@ -6,7 +6,8 @@
  */
 import { api } from "./api.js";
 import { el } from "./dom.js";
-import { handbookLinks, positionTable } from "./positions.js";
+import { positionTable } from "./positions.js";
+import { termHeading } from "./term.js";
 import { openDetail } from "./valuation-detail.js";
 import { dataStatus, filterSelect, kpiTile, note, searchField } from "./view.js";
 
@@ -16,15 +17,14 @@ const choice = { scope: null, search: "", show: null, sort: null, order: null };
 let reloadList;
 
 /** Build the 2x2 matrix, two fields side by side on a wide screen, and the titles outside it. */
-function matrixArea({ title, hints, caption, empty_note: emptyNote, cells, cell_empty_note: cellEmptyNote, summary, unassigned }) {
+function matrixArea({ title, title_term: titleTerm, caption, empty_note: emptyNote, cells, cell_empty_note: cellEmptyNote, summary, unassigned }) {
   const entry = ({ heading, listing, lines: texts }) => (
     el("li", null, el("strong", null, heading), listing, texts.map((text) => el("p", null, text)))
   );
   return el(
     "section",
     { class: "depot" },
-    el("h2", null, title),
-    handbookLinks(hints),
+    termHeading("h2", title, titleTerm),
     note(caption),
     emptyNote ? note(emptyNote) : [
       el("div", { class: "matrix" }, cells.map((cell) => el(
@@ -45,13 +45,11 @@ function valuationContent(data) {
   return [
     el("div", { class: "kpis" }, data.kpis.map(kpiTile)),
     ...data.kpi_captions.map(note),
-    note(data.measures.text),
-    handbookLinks(data.measures.hints),
     matrixArea(data.matrix),
     el("h2", null, data.table_title),
     note(data.table_caption),
     data.rows.length
-      ? positionTable(data.rows, (row) => openDetail(row, data.measures.hints, () => reloadList()), data.table_title)
+      ? positionTable(data.rows, (row) => openDetail(row, () => reloadList()), data.table_title)
       : note(data.no_rows_note),
     dataStatus(data.excluded),
     dataStatus(data.data_status),
@@ -90,8 +88,7 @@ export function valuationView() {
       // Redrawn with every answer: a newer snapshot brings its own time.
       head.replaceChildren(
         ...(data.demo_note ? [el("p", { class: "notice" }, data.demo_note)] : []),
-        note(data.explain.text),
-        handbookLinks(data.explain.hints),
+        note(data.explain),
         note(data.stand),
       );
       if (!data.empty_note && !filters.children.length) {
