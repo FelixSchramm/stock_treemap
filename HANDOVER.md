@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 356
-current_pr: null
+current_pr: 408
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -20,11 +20,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#356**: PR #408 open against `agents/cleanup` (branch `issue-356-forecast-years`). Full suite 4555 passed, 1 skipped, ruff clean.
 
 ## Next step
 
-- Implement issue **#356** (ad-hoc analysis: tell the model which fiscal years the forecast covers) as `WORKER`, PR against `agents/cleanup`.
+- Review PR #408 as `REVIEWER`; the reviewer brief in its body names the open doubts.
 
 ## Open questions / decisions taken
 
