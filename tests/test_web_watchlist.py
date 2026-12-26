@@ -24,6 +24,7 @@ from test_web_depot import DAILY_AT, _by_label, _cells, _client
 from test_web_positions import SHEET, _demo_streamlit
 from test_web_treemap import _run, _view
 
+from portfolio_dashboard.backend.export import SNAPSHOT_SCHEMA
 from portfolio_dashboard.snapshot_source import (
     SNAPSHOT_UNAVAILABLE_MESSAGE,
     SnapshotCoordinator,
@@ -595,7 +596,7 @@ def test_a_snapshot_from_before_the_isin_still_shows_the_watchlist(tmp_path):
         conn.execute(f"UPDATE results SET payload = ? {where}", (json.dumps(bundle),))
 
     directory = _copy_demo_snapshot(tmp_path)
-    _rewrite_core(directory, as_before)
+    _rewrite_core(directory, as_before, schema=SNAPSHOT_SCHEMA - 1)
 
     response = _client(SnapshotSource.from_dir(directory)).get("/api/watchlist")
 

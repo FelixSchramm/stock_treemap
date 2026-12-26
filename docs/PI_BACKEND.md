@@ -358,7 +358,7 @@ Quellkonfiguration.
   (`comparison:*`) je Unternehmen. `<key>` ist das geprüfte Yahoo-Symbol mit
   Zeichen außerhalb `[A-Za-z0-9._-]` als `_`. Für registrierte Unternehmen
   ohne Analyseergebnisse ist die Ergebnistabelle leer und `as_of` ist `null`.
-- `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `4`),
+- `manifest.json`: enthält `snapshot_schema` (`SNAPSHOT_SCHEMA`, aktuell `5`),
   `generated_at`, `code_version` sowie pro logischer Datei Objektname
   (`object`), `sha256`, Dateigröße (`size`) und Stichtag (`as_of`).
   `generated_at` ist der jüngste Abschluss- oder Startzeitpunkt der
@@ -380,14 +380,14 @@ Das gilt auch für neue Grundcodes in `market_sentiment.REASON_TEXTS`, weil ält
 Leser unbekannte Codes ablehnen.
 
 **Reihenfolge bei einem neuen Schema (Leser zuerst):** Leser akzeptieren das aktuelle
-und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 4
-(Referenzdatum der Live-Veränderung und `core_sha256` im Live-Manifest) gilt deshalb:
+und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 5
+(ISIN der Watchlist-Einträge) gilt deshalb:
 
 1. Zuerst die Streamlit-App mit dem neuen Code ausliefern und prüfen, dass sie den
-   bisherigen Snapshot (Schema 3) weiter anzeigt. Live-Kurse zeigt sie erst wieder,
-   wenn der Pi nach Schritt 2 ein Live-Manifest mit `core_sha256` schreibt.
+   bisherigen Snapshot (Schema 4) weiter anzeigt. Schema 3 liest sie nicht mehr; der
+   Pi muss also vorher Schema 4 veröffentlicht haben.
 2. Danach auf dem Pi `./scripts/backend_update.sh` ausführen. Es veröffentlicht
-   Schema 4 und startet anschließend die Web-App neu; bis dahin zeigt sie kurz
+   Schema 5 und startet anschließend die Web-App neu; bis dahin zeigt sie kurz
    „App und Daten passen nicht zusammen“. Ohne diesen Schritt holt der nächste
    Tageslauf um 23:15 Uhr den Stand aus `origin/main` selbst, Schritt 1 muss also
    vorher erledigt sein.
@@ -395,7 +395,7 @@ und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 4
    meldet es das bisherige Schema als unpassend.
 4. Erst dann bei Bedarf `DEPOT_FRED_SERIES` und `DEPOT_MANUAL_SENTIMENT_PATH` setzen.
 
-Der alte Code lehnt Schema 4 ab. Nach einer Rückkehr zum vorherigen Release
+Der alte Code lehnt Schema 5 ab. Nach einer Rückkehr zum vorherigen Release
 deshalb sofort `daily` ausführen, damit er den Stand neu schreibt und
 veröffentlicht.
 

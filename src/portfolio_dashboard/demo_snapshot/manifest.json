@@ -3,35 +3,35 @@
   "files": {
     "analysis/9988.HK": {
       "as_of": "2026-10-23",
-      "object": "analysis/9988.HK-0666d2160567.sqlite.gz",
-      "sha256": "0666d2160567d6b5709606bcc2e74bbc5ecd4cb26dd364a7e76cde9b3b449e77",
-      "size": 2741924
+      "object": "analysis/9988.HK-4710b46fcc4f.sqlite.gz",
+      "sha256": "4710b46fcc4f76ad8c8491cd7821b6e28ceabf56aec6623798d3e25548bd9be5",
+      "size": 2741925
     },
     "analysis/MSFT": {
       "as_of": "2026-10-23",
-      "object": "analysis/MSFT-22a9e454b6ae.sqlite.gz",
-      "sha256": "22a9e454b6aef3b6de5e706b0a630eccdd90931af43222063b77643472362817",
-      "size": 2766460
+      "object": "analysis/MSFT-76d87570e0aa.sqlite.gz",
+      "sha256": "76d87570e0aab4be58617a8f7cb3ad851956805ed900499f8e72f09dbc8616c5",
+      "size": 2766462
     },
     "analysis/ORCL": {
       "as_of": "2026-10-23",
-      "object": "analysis/ORCL-2d6c6f209b4c.sqlite.gz",
-      "sha256": "2d6c6f209b4c5daa7271561cd63801a4b63d03ecc6bfe933ae250410076cc058",
-      "size": 2766159
+      "object": "analysis/ORCL-8d636e65ebb1.sqlite.gz",
+      "sha256": "8d636e65ebb14c5dcf233b19b65ea33495379d1f22f69e8ccf0b20b01a167f0b",
+      "size": 2766158
     },
     "analysis/SAP.DE": {
       "as_of": "2026-10-23",
-      "object": "analysis/SAP.DE-b97716f4a556.sqlite.gz",
-      "sha256": "b97716f4a55602a87b6554a9b619bbc714d61c8aac05f51c571b4cfdebefae03",
-      "size": 2755519
+      "object": "analysis/SAP.DE-9a7f3ae94225.sqlite.gz",
+      "sha256": "9a7f3ae9422540d26f85d157062f8d9ff23a8003e8a87de5b3d632f5b2e797ea",
+      "size": 2755522
     },
     "core": {
       "as_of": "2026-10-23",
-      "object": "core-9ceecb2e4c99.sqlite.gz",
-      "sha256": "9ceecb2e4c9905aee1bbd4b62988ce4e2120ddf92136b806c214d4b6a27ba345",
-      "size": 153537
+      "object": "core-b5f0c31f7dff.sqlite.gz",
+      "sha256": "b5f0c31f7dfffb00f4ca7465cce757ede358cc614c40cf81ebcd9f56a7b55cee",
+      "size": 153539
     }
   },
   "generated_at": "2026-10-23T12:00:00+00:00",
-  "snapshot_schema": 4
+  "snapshot_schema": 5
 }
