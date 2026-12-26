@@ -253,3 +253,4 @@
 - #290 – Die Live-Dateien speichern zu jedem Depot- und Watchlist-Wert das Datum des Referenzschlusskurses (Snapshot-Schema 4). Fehlt es, zeigt das Depot „n. v.“, die Watchlist wie bei jedem fehlenden Datum „—“ (PR #418).
 - #291 – Als veröffentlicht gilt nur eine bestätigte Kerndatei. Ging nur die Bestätigung von R2 verloren, pausieren die Live-Kurse bis zur nächsten Veröffentlichung, weil der Spiegel dann noch den vorherigen Stand hat (PR #419).
 - #291 – Live-Dateien ohne `core_sha256` (Schema 3) werden ignoriert; das ersetzt die Vorgabe der Epic-Spezifikation, dass sie weiter laden (PR #419).
+- #291 – Ein wegen unveröffentlichter Tagesdaten pausierter Live-Lauf endet mit `failed` statt `partial`, damit die Pause auffällt; er nutzt die eine `run_failed`-Warnung des Tages (PR #419).

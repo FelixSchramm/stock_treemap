@@ -59,6 +59,9 @@ the test suite cheaper first, because every later issue runs it several times.
 - `_overlay_markets` in `snapshot_source.py` is the one place where live market prices meet the daily state; both apps read its result. With a live price it recomputes `Woche`, `Monat`, `Jahr`, `year_curve` and, through `group_breadth`, their breadth. The period start stays that of the daily run.
 - `starts["Heute"]` of a market quote is still the date of the daily run beside a live price; `_curve` in `web/views/start.py` works around it.
 - `_with_live_dax` in `tests/test_web_markets.py` merges one live DAX row into a snapshot directory; `_snapshot_with` changes the stored daily markets first.
-- `SNAPSHOT_SCHEMA` is 4 since #290. Only schemas 4 and 3 load (`SUPPORTED_SCHEMAS` in `snapshot_source.py`, daily and live manifests alike); tests use `SNAPSHOT_SCHEMA - 1` for the previous version, not a number.
+- `SNAPSHOT_SCHEMA` is 4 since #290. Only schemas 4 and 3 load (`SUPPORTED_SCHEMAS` in `snapshot_source.py`), and a live manifest also needs `core_sha256` of the loaded core, so schema 3 live files are ignored (#291); tests use `SNAPSHOT_SCHEMA - 1` for the previous version, not a number.
 - `_shown_depot` and `_shown_watchlist` in `tests/test_backend_live.py` apply the published live files to the stored daily bundle and return the rows the apps show.
 - A new field with a default in `LivePrice` or another stored dataclass decodes from older rows; the older code rejects rows with an unknown field.
+- `published_core` in `backend/r2.py` returns the last confirmed core only if it holds the stored daily results. Tests that change daily results must call `_publish_daily(path, publisher)` in `tests/test_backend_live.py` before a live run.
+- `open_store` sets `autocommit = False`, so a plain `SELECT` keeps a read transaction open. Wrap reads before a slow network call in `with db:`; otherwise a write by a process without the backend lock (`alert`) makes the next write fail.
+- `_run` in `backend/live.py` swallows every exception of `fetch`; a test that acts inside a fake `fetch` must check its effect afterwards.

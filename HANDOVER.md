@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 291
-current_pr: 419
+next_role: WORKER
+current_issue: 289
+current_pr: null
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -24,18 +24,18 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#312**: PR #415 merged as `b388271`, no review fixes. The nightly run stores the releases the views filter (7 days back, 28 ahead, next Fed and ECB decision); for `5496790`: 4605 passed, 1 skipped, ruff clean.
 - **#315**: PR #417 merged as `7530d91`, review fix in `e73bec2` (after a daily run without a price, the reason beside a live price names the missing start close). With a live price, week, month and year of a market quote and their breadth compare it with the stored period start close; for `e73bec2`: 4610 passed, 1 skipped, ruff clean.
 - **#290**: PR #418 merged as `362df5e`, review fix in `12d02d2` (docs and test docstrings still named snapshot schema 2 as readable). The live files store `reference_date` with each Depot and Watchlist value; `SNAPSHOT_SCHEMA` is 4. For `12d02d2`: 4613 passed, 1 skipped, ruff clean.
+- **#291**: PR #419 merged as `1c82f9a`, review fix in `1f59fc7` (the check of the published core held a read transaction during the quote request, so a write by `alert` made the live run fail). The live run publishes only when the stored daily results are those of the last confirmed core, and names that core in `core_sha256`; the reader ignores a live state for any other core. For `1f59fc7`: 4631 passed, 1 skipped, ruff clean.
 
 ## In progress
 
-- **#291**: PR #419 (`issue-291-bind-live-to-core`, `e0b82ea`) is open and waits for review. The live run publishes only when the stored daily results are those of the last confirmed core, and names that core in `core_sha256`; the reader ignores a live state for any other core. For `e0b82ea`: 4630 passed, 1 skipped, ruff clean.
+- Nothing. No open PR.
 
 ## Next step
 
-- Review PR #419 for #291 as `REVIEWER`.
+- Implement #289 as `WORKER` (last issue of the epic): show in the web app that the last backend run failed.
 
 ## Open questions / decisions taken
 
-- #291: a paused live run counts as `failed`, so it exits with 1 every 15 minutes and uses the one `run_failed` alert of that day. Chosen because nothing is published; `partial` would hide it.
 - #123: the new `spreadsheets.get` request is checked only against the public API schema, not against the live API; the owner should check one live Watchlist read after deployment (it fails as "n. v.", not with wrong values).
 - Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap), #409 (the web label does not say that the first growth value is a total), #416 (after a rate decision passes, the following one can be missing until the next run) and #414 (live run and Technik signal card do not follow the time zone rule of #167; the card part needs an owner decision).
 
