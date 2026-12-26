@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 289
-current_pr: null
+current_pr: 420
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -28,14 +28,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. No open PR.
+- **#289**: PR #420 open (branch `issue-289-run-status`). The backend writes `run-<kind>.json` into the mirror and the web status line shows a newer failed run; full suite 4654 passed, 1 skipped, ruff clean.
 
 ## Next step
 
-- Implement #289 as `WORKER` (last issue of the epic): show in the web app that the last backend run failed.
+- Review PR #420 for #289 as `REVIEWER` (last issue of the epic).
 
 ## Open questions / decisions taken
 
+- #289, assumptions to check in PR #420: one status file per run kind, so a failed daily run stays until a daily run succeeds (AC2 read that way); a successful `daily <step>` writes no status because it publishes nothing.
 - #123: the new `spreadsheets.get` request is checked only against the public API schema, not against the live API; the owner should check one live Watchlist read after deployment (it fails as "n. v.", not with wrong values).
 - Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap), #409 (the web label does not say that the first growth value is a total), #416 (after a rate decision passes, the following one can be missing until the next run) and #414 (live run and Technik signal card do not follow the time zone rule of #167; the card part needs an owner decision).
 
