@@ -72,3 +72,6 @@ starts with formulas. The Streamlit app had such a field (ⓘ, `docs/HANDBOOK.md
 - `OPEN_MARKS` in `tests/test_web_markets.py` taps every mark below a node and returns label, title, text and links; use it to hold the list of handbook targets of a page.
 - Key figures of a company: the server sends `term` and `help`, the detail line with only the date of the stored help (`_figure()` in `web/views/analysis.py`). `KeyFigure.reason` is the cause of an "n. v." alone, `KeyFigure.help` stays Streamlit's tooltip. The signal card takes its terms from `SIGNAL_TERMS`.
 - An input with a help text takes `helpName(label, help)` (`js/valuation-editor.js`) above it and its name by `aria-label`; the ad-hoc form uses it too.
+- Every theme card has its term in `THEME_TERMS` (`web/views/analysis.py`); a new theme needs an entry there and a passage "Themenkarten" in the handbook. The text must agree with `_compute()` in `exploration/charts.py` and the detailed section.
+- A term text may link further sections as `[…](#anchor)`; the field renders Markdown. The length limit counts the visible words only.
+- Tests in `tests/test_handbook.py` fail on an unused term, a `title:` attribute in the browser code, a new `<details>` or a glossary figure without its place in the handbook (`GLOSSARY_COVER`).
