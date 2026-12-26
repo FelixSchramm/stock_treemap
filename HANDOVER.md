@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 403
-current_pr: null
+current_pr: 430
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -23,17 +23,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing. #403 has not been started.
+- #403: PR #430 (`issue-403-term-help-theme-cards`) is open. Full suite: 4721 passed, 1 skipped; ruff passed.
 
 ## Next step
 
-- Implement #403 (term help for the theme cards; retire "Im Handbuch: …" and "Glossar – Kennzahlen" on the web pages) as `WORKER` on a new branch off `agents/term-help`.
+- Review PR #430 as `REVIEWER`; its 38 new card texts are not in `docs/specs/term-help-texts.md`, so check them against `exploration/charts.py`.
 
 ## Open questions / decisions taken
 
 - Open for the owner: Risiko, Bestand, Watchlist and the company figures and signal card mark terms but show no hint line "Gepunktet unterstrichen …" (#398, #399 and #401 do not ask for one).
 - #399: unmarked because the issue's lists omit them: Watchlist "Größter Gewinner/Verlierer", "Referenzdatum", "Status"; Bestand "Bewerteter Einstand" and the line "Gesamtergebnis seit dem ersten Kauf" (`docs/specs/term-help-texts.md` names Bestand for that term). Worker and reviewer followed the issue; the terms for "Referenzdatum", "Status" and the winner exist, so a mark is one line each.
-- #400: the list "Felder und Einheiten erklärt" stays in the web editor although the spec keeps explanations out of `<details>` (#403 decides the allowed ones); "Größter Gewinner/Verlierer" in the index detail stay unmarked (not in the issue's list, the term exists).
+- #400: "Größter Gewinner/Verlierer" in the index detail stay unmarked (not in the issue's list, the term exists).
+- #403: PR #430 removes the list "Felder und Einheiten erklärt" and the hover `title`s from the web editor. "Glossar – Diagramme" still explains charts in a `<details>` (the issue names only "Kennzahlen"); the owner may drop it too.
+- #403: the glossary and theme 14's note say "Kalenderjahr" for dividends, `dividend_yield` uses the last twelve months; not changed.
 - #401: with a shorter history the term of "Abstand zum Hoch" still says "52 Wochen"; the tile label ("seit …") and the detail line ("kürzere Historie") correct it. "Kurs" on the signal card stays unmarked.
 - Follow-up #427 (no relay label): a sound live position shows the status "Kurszuordnung: App" instead of "OK".
 - Not verified: the term field on iOS Safari (needs the Popover API, iOS 17); the owner should try it once on the phone.
