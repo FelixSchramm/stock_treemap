@@ -212,8 +212,9 @@ def terms(book: Handbook) -> tuple[Term, ...]:
             link = _DETAIL.search(section.body)
             if link is None:
                 raise ValueError(f"Begriff ohne Link am Ende: {section.anchor}")
-            text = _LEAD.sub("", section.body[:link.start()], count=1)
-            result.append(Term(section.anchor, section.title, " ".join(text.split()), link.group(1)))
+            # Only line breaks are joined: split() would also drop the no-break space of "100 €".
+            text = _LEAD.sub("", section.body[:link.start()], count=1).replace("\n", " ")
+            result.append(Term(section.anchor, section.title, text, link.group(1)))
     return tuple(result)
 
 

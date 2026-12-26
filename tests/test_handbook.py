@@ -105,7 +105,7 @@ TERMS_SAMPLE = """# Titel
 ### Seite
 
 <a id="begriff-eins"></a>
-**Eins.** Erster Satz. Zweiter
+**Eins.** Erster Satz mit 100\u00a0€. Zweiter
 Satz.
 [Mehr dazu](#ziel)
 
@@ -119,7 +119,7 @@ Satz.
 
 def test_terms_are_the_passages_of_their_chapter_without_lead_and_link():
     assert handbook.terms(handbook.parse(TERMS_SAMPLE)) == (
-        handbook.Term("begriff-eins", "Eins", "Erster Satz. Zweiter Satz.", "ziel"),
+        handbook.Term("begriff-eins", "Eins", "Erster Satz mit 100\u00a0€. Zweiter Satz.", "ziel"),
     )
     with pytest.raises(ValueError, match="Begriff ohne Link am Ende: begriff-eins"):
         handbook.terms(handbook.parse(TERMS_SAMPLE.replace("[Mehr dazu](#ziel)", "Ohne Link.")))
