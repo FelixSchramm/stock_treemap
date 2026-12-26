@@ -31,7 +31,7 @@ Entscheidung und Datenmodell: [ADR 0012](adr/0012-sheet-datenmodell.md). Code:
 
 ### Optionales Blatt `Derivate`
 
-Hebeldaten für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf) (Web-App `#/depot/risiko`, [Rechenregeln und Beispiel](DEPOT_PERFORMANCE.md#risiko)), nie ein Kurs des Produkts. Der Tageslauf liest das Blatt mit einem eigenen Abruf (`A1:H2000`); ohne das Blatt lädt das Depot unverändert.
+Hebeldaten für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf) (Web-App `#/depot/risiko`, [Rechenregeln und Beispiel](DEPOT_PERFORMANCE.md#risiko)), nie ein Kurs des Produkts. Der Tageslauf liest das Blatt mit einem eigenen Abruf (`A1:Z2000`); ohne das Blatt lädt das Depot unverändert.
 
 | Spalte | Inhalt |
 | --- | --- |
@@ -39,10 +39,10 @@ Hebeldaten für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf) (Web-App `#/depo
 | `richtung` | `long` oder `short` |
 | `hebel_kauf` | Hebel beim Kauf |
 | `basiswert_kauf`, `basiswert_jetzt` | Kurs des Basiswerts beim Kauf und heute, in seiner Währung |
-| `fx_kauf`, `fx_jetzt` | Einheiten dieser Währung je Euro (wie EUR/USD), bei Kursen in Euro `1` |
+| `fx_kauf`, `fx_jetzt` | Euro je Einheit dieser Währung (wie `GOOGLEFINANCE("CURRENCY:USDEUR")`), bei Kursen in Euro `1` |
 | `kurs_kauf_eur` | Kaufkurs des Produkts je Stück in Euro |
 
-Alle Spalten sind Pflicht, die Reihenfolge ist frei, Formeln sind erlaubt. Zahlen müssen größer als 0 sein. Eine ungültige Zeile macht nur die Hebelzahlen ihres Produkts „n. v.“; bei doppelter ISIN zählt die erste gültige Zeile.
+Alle Spalten sind Pflicht, die Reihenfolge ist frei, weitere Spalten bis Z werden ignoriert, Formeln sind erlaubt. Zahlen müssen größer als 0 sein. Eine ungültige Zeile macht nur die Hebelzahlen ihres Produkts „n. v.“; bei doppelter ISIN zählt die erste gültige Zeile.
 
 Das frühere Depotblatt (Spalten A–M) bleibt im Sheet als Formelansicht und wird von der App nicht mehr gelesen.
 

@@ -18,6 +18,7 @@ from portfolio_dashboard.portfolio_risk import Leverage
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
     LEVERAGE_COLUMNS,
+    LEVERAGE_RANGE,
     PRICE_COLUMNS,
     TABLE_RANGES,
     TRANSACTION_COLUMNS,
@@ -256,8 +257,8 @@ def test_reader_failures_are_neutral(response, code):
     assert "synthetic-private-detail" not in repr(result) + result.snapshot.warnings[0].message
 
 
-def leverage_row(isin=DERIV, direction="Long", factor=4, bought=110, fx_bought="1,10",
-                 price="3,00 €", now=132, fx_now=1.2):
+def leverage_row(isin=DERIV, direction="Long", factor=4, bought=125, fx_bought="0,80",
+                 price="3,00 €", now=137.5, fx_now=0.8):
     """One row of the optional tab Derivate with an underlying in USD."""
     return [isin, direction, factor, bought, fx_bought, price, now, fx_now]
 
@@ -289,6 +290,18 @@ def test_the_first_of_two_leverage_rows_counts():
         list(LEVERAGE_COLUMNS), leverage_row(factor=4), leverage_row(factor=9)])
     assert leverage[DERIV].factor == 4
     assert (warning.code, warning.source_row) == ("duplicate_isin", 3)
+
+
+def test_further_columns_between_the_required_ones_are_ignored():
+    """The owner's tab ends at N; every required column must be inside the range."""
+    headers = ["isin", "name", "basiswert_symbol", "basiswert_waehrung", "basispreis_waehrung",
+               "richtung", "hebel_kauf", "basiswert_kauf", "fx_kauf", "kurs_kauf_eur",
+               "basiswert_jetzt", "fx_jetzt", "kurs_geschaetzt_eur", "veraenderung_seit_kauf"]
+    cells = dict(zip(LEVERAGE_COLUMNS, leverage_row(), strict=True))
+    leverage, warnings = parse_leverage([headers, [cells.get(name, "") for name in headers]])
+    assert (list(leverage), warnings) == ([DERIV], ())
+    last_column = LEVERAGE_RANGE.split(":")[1][0]
+    assert ord(last_column) - ord("A") + 1 >= len(headers)
 
 
 def test_the_leverage_tab_has_its_own_single_request():
