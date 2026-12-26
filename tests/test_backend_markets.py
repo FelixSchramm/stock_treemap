@@ -39,16 +39,22 @@ from portfolio_dashboard.market_sentiment import (
 )
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
 from portfolio_dashboard.watchlist_quotes import PERIODS
+from portfolio_dashboard.web.views.markets import markets_view
 
 NOW = datetime(2026, 12, 23, 22, 15, tzinfo=UTC)
 DAY = date(2026, 12, 23)
 GROUPS = {**market_overview.GROUPS, market_overview.ASSETS_GROUP: market_overview.ASSETS}
 EVENTS = (
-    EconomicEvent("us_jobs", NOW - timedelta(seconds=1)),
+    EconomicEvent("us_jobs", NOW - timedelta(days=7, seconds=1)),
+    EconomicEvent("us_pce", NOW - timedelta(days=7)),
     EconomicEvent("us_cpi", NOW + timedelta(days=1), last=Decimal("0.3")),
-    EconomicEvent("de_zew", NOW + timedelta(days=14), time_known=False),
-    EconomicEvent("ecb_rate", NOW + timedelta(days=14, seconds=1)),
+    EconomicEvent("de_zew", NOW + timedelta(days=28), time_known=False),
+    EconomicEvent("de_cpi", NOW + timedelta(days=28, seconds=1)),
+    EconomicEvent("ecb_rate", NOW + timedelta(days=60)),
+    EconomicEvent("ecb_rate", NOW + timedelta(days=90)),
 )
+# Everything but the release before the look-back, the one after the window and the second decision.
+KEPT_EVENTS = (*EVENTS[1:4], EVENTS[5])
 
 
 @pytest.fixture
@@ -173,12 +179,45 @@ def test_missing_calendar_dates_remain_unknown():
     assert next(venue.days for venue in schedules if venue.key == "JPX") == {}
 
 
-def test_daily_keeps_the_next_fourteen_days_of_typed_events(market_run):
-    """AC4. Both calendar bounds and the release's type and date are preserved."""
-    assert market_run.yahoo_events_available and market_run.events == EVENTS[1:3]
+def test_daily_keeps_the_release_window_and_the_next_rate_decision(market_run):
+    """#312: both calendar bounds and the release's type and date are preserved."""
+    assert market_run.yahoo_events_available and market_run.events == KEPT_EVENTS
     assert [(event.key, event.when.date()) for event in market_run.events] == [
-        ("us_cpi", date(2026, 12, 24)), ("de_zew", date(2027, 1, 6)),
+        ("us_pce", date(2026, 12, 16)), ("us_cpi", date(2026, 12, 24)), ("de_zew", date(2027, 1, 20)),
+        ("ecb_rate", date(2027, 2, 21)),
     ]
+
+
+def test_views_of_a_stored_run_show_recent_releases_and_the_next_decisions(
+    settings, index_provider, monkeypatch,
+):
+    """#312 AC1-AC3: run with the official list and synthetic Yahoo events, then open the page."""
+    now = datetime(2026, 11, 17, 6, 0, tzinfo=BERLIN)
+    yahoo = (
+        EconomicEvent("de_zew", now - timedelta(days=8), actual=Decimal("1.5")),
+        EconomicEvent("de_cpi", now - timedelta(days=3), actual=Decimal("2.5")),
+        EconomicEvent("ez_gdp", now + timedelta(hours=1)),
+    )
+    monkeypatch.setattr(market_overview, "load_quotes", lambda symbols, now, **kwargs: quotes_for(symbols))
+    monkeypatch.setattr(economic_calendar, "load_yahoo_events", lambda start, end: yahoo)
+    assert daily.run_daily(settings, step="markets", clock=lambda: now).status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+
+    def page(at, part):
+        """Return name and day of each entry the page shows at ``at``, per column."""
+        return [[(entry["name"], entry["when"][3:9]) for entry in column[part]]
+                for column in markets_view(bundle, "heute", at)["events"]["columns"]]
+
+    zew, cpi = yahoo[:2]
+    assert zew not in bundle.events and cpi in bundle.events
+    assert page(now, "upcoming") == [
+        [("US-PCE-Inflation", "25.11."), ("US-Arbeitsmarktbericht", "04.12."),
+         ("Fed-Zinsentscheid", "09.12."), ("US-Inflation (CPI)", "10.12.")],
+        [("BIP Eurozone (Schnellschätzung)", "17.11."), ("EZB-Zinsentscheid", "17.12.")],
+    ]
+    assert page(now, "released") == [[], [("Inflation Deutschland (vorläufig)", "14.11.")]]
+    assert page(now + timedelta(hours=2), "upcoming")[1] == [("EZB-Zinsentscheid", "17.12.")]
 
 
 def test_demo_markets_is_complete_and_round_trips_without_providers(monkeypatch):
@@ -247,7 +286,7 @@ def test_missing_yahoo_events_preserve_the_official_dates(settings, index_provid
     assert run.status == "partial" and run.error == markets.PARTIAL_MESSAGE
     with closing(store.open_store(settings.db_path)) as db:
         result = store.get_result(db, "markets", "", "bundle", markets.MarketBundle)
-        assert result.payload.events == EVENTS[1:3]
+        assert result.payload.events == KEPT_EVENTS
         assert not result.payload.yahoo_events_available
 
 

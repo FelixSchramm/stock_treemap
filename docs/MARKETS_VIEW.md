@@ -77,8 +77,10 @@ Eine Legende zeichnet das Kit noch nicht.
 
 ## Grenzen
 
-Der Snapshot enthält nur Termine vom Laufbeginn bis 14 Tage danach. „Zuletzt veröffentlicht“
-bleibt deshalb in beiden Oberflächen leer, und ein späterer Zinsentscheid fehlt.
+Der Snapshot enthält die Termine von 7 Tagen vor bis 28 Tagen nach dem Laufbeginn und je den
+nächsten Fed- und EZB-Entscheid. Beide Oberflächen filtern beim Aufruf nach der aktuellen Zeit.
+„Zuletzt veröffentlicht“ zeigt nur Werte, die beim Lauf schon vorlagen. Liegt ein Zinsentscheid
+zwischen Lauf und Aufruf, kann der übernächste bis zum folgenden Lauf fehlen.
 
 ## Prüfung
 
