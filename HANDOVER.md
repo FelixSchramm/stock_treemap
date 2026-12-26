@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 315
-current_pr: null
+current_pr: 417
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -25,11 +25,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- **#315**: PR #417 open at `806224e`. With a live price, week, month and year of a market quote and their breadth compare it with the stored period start close; 4609 passed, 1 skipped, ruff clean.
 
 ## Next step
 
-- Implement #315 (Märkte: week, month and year changes follow the live price) as `WORKER`.
+- Review PR #417 for #315 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
