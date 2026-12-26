@@ -225,13 +225,15 @@ def refresh_markets(
     )
     indices = {name: _market_index(loader.load(name)) for name in loader.list_indices()}
     events, yahoo_available = economic_calendar.load_events(day)
-    until = now + timedelta(days=14)
-    upcoming = tuple(event for event in events if now <= event.when <= until)
+    # The views filter by their own time: keep the recent releases and everything they may announce.
+    since = now - timedelta(days=economic_calendar.LOOKBACK_DAYS)
+    ahead = [event for column in economic_calendar.upcoming(events, now).values() for event in column]
+    kept = tuple(event for event in events if since <= event.when < now or event in ahead)
     sentiment = refresh_sentiment(
         db, now, fred_series=fred_series, manual_path=manual_sentiment_path, http_get=http_get,
     )
     bundle = MarketBundle(
-        now, groups, indices, _venue_sessions(day, calendars), upcoming, yahoo_available, sentiment,
+        now, groups, indices, _venue_sessions(day, calendars), kept, yahoo_available, sentiment,
     )
     with db:
         store.upsert_result(db, store.Result("markets", "", "bundle", day, bundle))

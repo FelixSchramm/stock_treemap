@@ -244,7 +244,7 @@ def _events_of_two_weeks() -> tuple[EconomicEvent, ...]:
     )
 
 
-def test_events_of_the_next_14_days_are_listed_with_german_dates(tmp_path):
+def test_events_are_listed_with_german_dates(tmp_path):
     """AC3: one column per region with date, distance, values and the released ones apart."""
     source = _snapshot_with(
         tmp_path,
@@ -285,6 +285,7 @@ def test_events_of_the_next_14_days_are_listed_with_german_dates(tmp_path):
     }]
     assert europe["released"] == []
     assert events["notes"] == [economic_calendar.SOURCE_NOTE]
+    assert events["empty_note"] == "Keine Termine in den nächsten vier Wochen."
 
 
 def test_missing_yahoo_events_are_named():
@@ -533,7 +534,7 @@ def test_view_shows_missing_values_released_events_and_no_empty_clock():
     assert "Börsenuhr" not in result["headings"]
     assert result["released"] == [["Zuletzt veröffentlicht", 1]]
     assert result["dax"] == [f"{NOT_AVAILABLE}kein aktueller Kurs"] * 2
-    assert "Keine Termine in den nächsten 14 Tagen." not in result["text"]
+    assert "Keine Termine in den nächsten vier Wochen." not in result["text"]
 
 
 def test_unavailable_markets_show_only_the_reason():

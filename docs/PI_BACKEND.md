@@ -219,9 +219,11 @@ Berliner Datum beim Laufbeginn.
   dem Stichtag für sieben Kalendertage. Eine belegte Schließung steht als
   `null` im Ergebnis. Unbekannte Tage fehlen. Verkürzte Sitzungen tragen ihren
   früheren Schluss wie in [PRICE_PERIODS.md](PRICE_PERIODS.md#verkürzte-handelstage).
-- Der Wirtschaftskalender enthält Ereignistyp und Zeitpunkt vom Laufbeginn
-  bis einschließlich 14 Tage danach. Die Verfügbarkeit der Yahoo-Termine
-  steht separat im Marktstand.
+- Der Wirtschaftskalender enthält die [Termine](ECONOMIC_CALENDAR.md) von
+  7 Tagen vor bis einschließlich 28 Tage nach dem Laufbeginn, dazu je den
+  nächsten Fed- und EZB-Entscheid, auch wenn er später liegt. Die Ansichten
+  filtern beim Aufruf nach der aktuellen Zeit. Die Verfügbarkeit der
+  Yahoo-Termine steht separat im Marktstand.
 - Die [Marktstimmung](MARKET_SENTIMENT.md) enthält je Kennzahl einen Wert mit
   Datum und Herkunft oder einen Grund. Der letzte gültige Wert je Kennzahl und
   Quelle liegt in `datasets` unter `key="sentiment:<ID>"`, jeder Abrufversuch
