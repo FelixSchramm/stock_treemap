@@ -71,11 +71,11 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 [Mehr dazu](#kursperioden)
 
 <a id="begriff-kurszuordnung"></a>
-**Kurszuordnung.** Unter welchem Kürzel und an welchem Handelsplatz die Kurse für diese Position geholt werden. „App“ heißt, die Zuordnung ist in der App hinterlegt, „Sheet-Ersatz“, dass sie aus dem Sheet stammt. Ohne Zuordnung gibt es keine Kurse vom Anbieter und keine Kennzahlen aus dem Kursverlauf.
+**Kurszuordnung.** Unter welchem Kürzel und an welchem Handelsplatz die Kurse für diese Position geholt werden. „App“ heißt, es gilt die geprüfte Zuordnung aus dem Tab „Instrumente“ im Sheet. Ohne Zuordnung gibt es keine Kurse vom Anbieter und keine Kennzahlen aus dem Kursverlauf.
 [Mehr dazu](#konventionen)
 
 <a id="begriff-status"></a>
-**Status.** Sagt, ob bei dieser Position Daten fehlen oder nur eingeschränkt gelten. „OK“ heißt: nichts zu melden. Sonst steht da der Grund, zum Beispiel ein fehlender Kurs, ein älterer gespeicherter Kurs oder ein Wert aus dem Sheet. Bewertet werden die Daten, nicht die Anlage.
+**Status.** Sagt, ob bei dieser Position Daten fehlen oder nur eingeschränkt gelten. „OK“ oder nur „Kurszuordnung: App“ heißt: nichts zu melden. Sonst steht da der Grund, zum Beispiel ein fehlender Kurs, ein älterer gespeicherter Kurs oder ein Wert aus dem Sheet. Bewertet werden die Daten, nicht die Anlage.
 [Mehr dazu](#eur-bewertung)
 
 <a id="begriffe-rendite"></a>
