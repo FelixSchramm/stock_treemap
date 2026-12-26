@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 388
-current_pr: 422
+next_role: WORKER
+current_issue: 397
+current_pr: null
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -13,19 +13,20 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- #388: PR #422 merged into `agents/term-help` (`9f1bcb0`), issue closed. Full suite: 4675 passed, 1 skipped.
 
 ## In progress
 
-- #388: PR #422 (`issue-388-watchlist-isin`) is open and waits for review.
+- (nothing)
 
 ## Next step
 
-- Review PR #422 for issue **#388** as `REVIEWER`.
+- Implement issue **#397** as `WORKER`: small field with the handbook text, first on Depot › Rendite.
 
 ## Open questions / decisions taken
 
 - (none open)
+- For the owner at rollout: `PORTFOLIO_WATCHLIST_RANGE` must include the column `ISIN`, and the Pi must have published snapshot schema 4 before the app with schema 5 is deployed (`docs/PI_BACKEND.md`).
 
 ## Known pitfalls
 

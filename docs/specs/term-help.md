@@ -51,3 +51,9 @@ starts with formulas. The Streamlit app had such a field (ⓘ, `docs/HANDBOOK.md
 - **Field:** the small card with the explanation.
 - **Reason:** the text behind "n. v.". It opens in the field under the title "Warum „n. v.“?", without a handbook link. No mark
   if the visible text already contains the reason.
+
+## Learnings
+
+- `SNAPSHOT_SCHEMA` is 5 on `agents/term-help` (4 on `main`). A new field on an exported dataclass needs a bump, because older readers reject unknown fields; later issues of this epic extend schema 5. A new optional result row needs none.
+- After a change to exported data regenerate the demo snapshot (`python -m portfolio_dashboard.backend export --demo src/portfolio_dashboard/demo_snapshot`) and delete the files its manifest no longer names; the export keeps them.
+- The GitHub CI does not run for pull requests against `agents/term-help`; the full suite on the Pi (about 6 minutes with `-n 3`) is the only check before a merge.
