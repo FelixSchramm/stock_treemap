@@ -13,6 +13,7 @@ from test_valuation_ui import opened
 
 from portfolio_dashboard import handbook, handbook_view, ui
 from portfolio_dashboard.exploration import view as exploration_view
+from portfolio_dashboard.exploration.help_texts import glossary_sections
 from portfolio_dashboard.ui import (
     AREA_RADIO_KEY,
     COURSE_PERIOD_KEY,
@@ -95,6 +96,153 @@ def test_summary_takes_definition_and_first_formula():
     )
     with pytest.raises(KeyError):
         book.section("fehlt")
+
+
+TERMS_SAMPLE = """# Titel
+<a id="begriffe"></a>
+## Begriffe kurz erklärt
+
+<a id="begriffe-seite"></a>
+### Seite
+
+<a id="begriff-eins"></a>
+**Eins.** Erster Satz mit 100\u00a0€. Zweiter
+Satz.
+[Mehr dazu](#ziel)
+
+<a id="ziel"></a>
+## Ziel
+
+<a id="passage"></a>
+**Kein Begriff.** Außerhalb des Kapitels.
+"""
+
+
+def test_terms_are_the_passages_of_their_chapter_without_lead_and_link():
+    assert handbook.terms(handbook.parse(TERMS_SAMPLE)) == (
+        handbook.Term("begriff-eins", "Eins", "Erster Satz mit 100\u00a0€. Zweiter Satz.", "ziel"),
+    )
+    # #403: a title that is a question ends with its own mark.
+    question = handbook.terms(handbook.parse(TERMS_SAMPLE.replace("**Eins.**", "**Was wurde aus 100?**")))
+    assert (question[0].title, question[0].text[:5]) == ("Was wurde aus 100?", "Erste")
+    with pytest.raises(ValueError, match="Begriff ohne Link am Ende: begriff-eins"):
+        handbook.terms(handbook.parse(TERMS_SAMPLE.replace("[Mehr dazu](#ziel)", "Ohne Link.")))
+
+
+def test_every_term_is_short_plain_and_leads_to_a_section():
+    """#397 AC6; #403: a text may link further sections, which counts by its visible words."""
+    book = handbook.load()
+    terms = handbook.terms(book)
+    details = {section.anchor for section in book.sections} - {term.anchor for term in terms}
+
+    assert len(terms) >= 6
+    assert len({term.title for term in terms}) == len(terms)
+    for term in terms:
+        assert term.anchor.startswith("begriff-") and term.title != term.anchor, term.anchor
+        text = re.sub(r"\[([^\]]+)\]\(#[a-z0-9-]+\)", r"\1", term.text)
+        assert 2 <= len(re.split(r"(?<=[.!?])\s+", text)) <= 4, term.anchor
+        assert len(text) <= 450, term.anchor
+        assert not re.search(r"[$`=\\_*\[\]<>]|\.py\b", text), term.anchor
+        assert {term.detail, *re.findall(r"\]\(#([a-z0-9-]+)\)", term.text)} <= details, term.anchor
+
+
+def test_every_term_of_a_view_model_is_in_the_handbook():
+    """#397 AC6: a view model cannot name a term the handbook does not know; #398: nor can a heading.
+
+    #403 AC5: and no term of the handbook is left without a mark.
+    """
+    used = {
+        node.value
+        for path in (handbook.PACKAGE_DIR / "web").rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("begriff-")
+    }
+    # Section headings are literals of the browser code.
+    headings = {
+        anchor
+        for path in (handbook.PACKAGE_DIR / "web" / "static" / "js").glob("*.js")
+        for anchor in re.findall(r'"(begriff-[a-z0-9-]+)"', path.read_text(encoding="utf-8"))
+    }
+
+    assert used and headings
+    assert (used | headings) == {term.anchor for term in handbook.terms(handbook.load())}
+
+
+# #403 AC4: where each entry of "Glossar – Kennzahlen", which the web pages no longer show, is explained now:
+# name in the glossary -> section or term and words that must stand there.
+GLOSSARY_COVER = {
+    "Umsatz": ("analyse-fundamental", "| Umsatz |"),
+    "EBIT / Operating Income": ("analyse-fundamental", "EBIT (Operating Income)"),
+    "Nettogewinn / Net Income": ("analyse-fundamental", "Nettogewinn (Net Income)"),
+    "Brutto-, operative und Nettomarge": ("analyse-fundamental", "Brutto-, operative und Nettomarge"),
+    "CFO / Operating Cash Flow": ("analyse-fundamental", "CFO (Operating Cash Flow)"),
+    "Capex": ("analyse-fundamental", "| Capex |"),
+    "FCF / Free Cash Flow": ("analyse-fundamental", "FCF (Free Cashflow)"),
+    "TTM": ("analyse-fundamental", "TTM (Trailing Twelve Months)"),
+    "ROIC": ("roic", "Kapitalrendite (ROIC)"),
+    "SBC / Stock Based Compensation": ("analyse-fundamental", "SBC (Stock Based Compensation)"),
+    "Working Capital": ("analyse-fundamental", "| Working Capital |"),
+    "EPS": ("analyse-fundamental", "| EPS |"),
+    "KGV / P/E": ("kgv", "Kurs-Gewinn-Verhältnis"),
+    "Forward P/E": ("analyse-fundamental", "| Forward P/E |"),
+    "EV/EBITDA": ("analyse-fundamental", "| EV/EBITDA |"),
+    "Reverse DCF": ("reverse-dcf", "vom FCFF-Modell"),
+    "Kursrendite": ("analyse-technik", "**Kursrendite**"),
+    "Gesamtrendite-Näherung": ("analyse-technik", "**Gesamtrendite-Näherung**"),
+    "Drawdown": ("kursrisiko", "Drawdown"),
+    "Volatilität": ("kursrisiko", "Volatilität"),
+    "OHLC / SMA": ("analyse-technik", "**OHLC**"),
+    "EPS-Überraschung": ("analyse-sentiment", "EPS-Überraschung"),
+    "Dividendenrendite TTM": ("begriff-dividendenrendite", "letzten zwölf Monate"),
+    "Analysten-Spanne": ("analyse-sentiment", "**Analysten-Spanne**"),
+    "Implizite Volatilität (IV)": ("optionen", "implizite Volatilität"),
+    "Abrufstand / Meldestichtag": ("analyse-sentiment", "**Meldestichtag**"),
+}
+
+
+def test_every_glossary_figure_the_web_no_longer_lists_is_explained():
+    """#403 AC4: a new glossary entry needs its place in the handbook as well."""
+    body = dict(glossary_sections())["Kennzahlen"]
+    names = [line.split("|")[1].strip() for line in body.splitlines()[2:] if line.startswith("|")]
+    book = handbook.load()
+
+    assert names == list(GLOSSARY_COVER)
+    for name, (anchor, words) in GLOSSARY_COVER.items():
+        assert words in book.section(anchor).body, name
+
+
+def test_no_web_page_explains_in_a_title_attribute_or_an_old_hint_line():
+    """#403 AC3, AC5: a phone shows no ``title``; only the theme switch has one."""
+    static = handbook.PACKAGE_DIR / "web" / "static"
+    for path in static.rglob("*.js"):
+        source = path.read_text(encoding="utf-8")
+        # ``{ title: heading }`` takes a key of an answer apart, it sets nothing.
+        assert not re.search(r"""(?<![\w.$-])title:(?!\s*heading\b)|\.title\s*=|Attribute\(\s*["']title""", source), path.name
+        assert "Im Handbuch: " not in source and "handbookLinks" not in source, path.name
+    page = (static / "index.html").read_text(encoding="utf-8")
+    assert re.findall(r'\stitle="([^"]*)"', page) == ["Hell oder dunkel"]
+
+
+def test_details_hold_further_content_only():
+    """#403 AC5: lists, tables and forms; a new ``<details>`` needs its place here and in the docs."""
+    static = handbook.PACKAGE_DIR / "web" / "static"
+    found = {
+        path.name: count
+        for path in (static / "js").glob("*.js")
+        if (count := len(re.findall(r"""el\(\s*["']details["']""", path.read_text(encoding="utf-8"))))
+    }
+
+    assert found == {
+        "analysis.js": 1,  # usage notes and the glossaries of charts and sources
+        "handbook.js": 1,  # table of contents
+        "markets.js": 1,  # released events
+        "positions.js": 1,  # all values of a position
+        "theme.js": 1,  # table and CSV of a chart
+        "valuation-detail.js": 1,  # all values of the overview
+        "valuation-editor.js": 1,  # the form
+        "view.js": 1,  # data status
+    }
+    assert "<details" not in (static / "index.html").read_text(encoding="utf-8")
 
 
 def test_blocks_separate_images_from_markdown():

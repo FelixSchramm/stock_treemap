@@ -325,13 +325,24 @@ def test_header_and_signal_card_carry_the_stored_texts(demo, stored, key):
     assert (body["tab"], body["sub"], body["themes"]) == ("technik", "signale", [])
     assert body["company"]["key"] == key
     assert [
-        (tile["label"], tile["display"], tile["delta"] and tile["delta"]["display"], tile["help"])
+        (tile["label"], tile["display"], tile["delta"] and tile["delta"]["display"])
         for tile in body["key_figures"]["figures"]
-    ] == [(figure.label, figure.value, figure.delta, figure.help) for figure in figures.figures]
+    ] == [(figure.label, figure.value, figure.delta) for figure in figures.figures]
+    assert [tile["term"] for tile in body["key_figures"]["figures"]] == [
+        f"begriff-{name}"
+        for name in ("kursentwicklung", "hoch-52w", "kgv", "fcf-marge", "roic", "dividendenrendite")
+    ]
     assert [
-        (field["label"], field["display"], field["detail"], field["hints"][0]["anchor"])
-        for field in body["signals"]["fields"]
-    ] == [(field.label, field.value, field.detail, field.anchor) for field in card.fields]
+        (field["label"], field["display"], field["detail"]) for field in body["signals"]["fields"]
+    ] == [(field.label, field.value, field.detail) for field in card.fields]
+    # #401 AC6: no label names a term the handbook lacks.
+    marked = [*body["key_figures"]["figures"], *body["signals"]["fields"]]
+    assert {item["term"] for item in marked if "term" in item} <= set(demo.get("/api/handbook/terms").json())
+    # The stored technical help stays on the server; the field only says how old the figure is.
+    assert all(
+        tile["help"] is None or (tile["help"] in figure.help and len(tile["help"]) < 50)
+        for tile, figure in zip(body["key_figures"]["figures"], figures.figures, strict=True)
+    )
     assert body["signals"]["note"] == SIGNAL_CARD_NOTE
     assert body["signals"]["reason"] == card.reason
     for cell, field in zip(body["signals"]["fields"], card.fields, strict=True):
@@ -341,6 +352,71 @@ def test_header_and_signal_card_carry_the_stored_texts(demo, stored, key):
     missing = [cell for cell in _cells(body) if cell["display"].startswith(NOT_AVAILABLE)]
     assert missing
     assert all(cell["tone"] == "na" and cell["reason"] for cell in missing)
+
+
+def test_signal_card_terms_still_lead_to_every_former_handbook_section(demo, stored):
+    """#401 AC3: each section the card linked is the "Mehr im Handbuch" of one of its terms."""
+    anchors = {
+        "trend", "rsi", "unterstuetzungen", "widerstaende", "hoch-52w", "kreuzungen", "sma200",
+        "momentum", "boden-kandidat",
+    }
+    fields = _analysis(demo, tab="technik")["signals"]["fields"]
+    terms = demo.get("/api/handbook/terms").json()
+
+    assert {field.anchor for field in stored.analysis_header("MSFT")[1].fields} == anchors
+    assert anchors <= {terms[field["term"]]["detail"] for field in fields if "term" in field}
+    assert [field["label"] for field in fields if "term" not in field] == ["Kurs"]
+
+
+@pytest.mark.parametrize(
+    ("label", "help_text", "term", "detail"),
+    [
+        ("Kurs · seit 01.02.2026", "Letzter Schlusskurs am 30.10.2026 in Handelswährung.",
+         "begriff-kursentwicklung", "Letzter Schlusskurs am 30.10.2026"),
+        ("Abstand zum Hoch · seit 01.02.2026",
+         "… (12,00 USD am 03.03.2026, Stand 30.10.2026; kürzere Historie); Kurve: …",
+         "begriff-hoch-52w", "Stand 30.10.2026; kürzere Historie"),
+        ("Dividendenrendite", "Ex-Dividenden / Kurs. Yahoo meldet keine.", "begriff-dividendenrendite", None),
+        ("Neue Kennzahl", "Stand 30.10.2026.", None, "Stand 30.10.2026"),
+    ],
+)
+def test_key_figure_takes_its_term_and_date_from_label_and_help(label, help_text, term, detail):
+    """#401: the label names the term, the field only the date of the stored help."""
+    [tile] = _key_figures(KeyFiguresData((KeyFigure(label, "1", help=help_text),)))["figures"]
+
+    assert (tile.get("term"), tile["help"]) == (term, detail)
+
+
+def test_gap_of_a_key_figure_names_only_its_reason(demo):
+    """#401 AC2: the reason stands without the definition; a figure stored without one still has its help."""
+    help_text = "Definition. Stand 30.06.2026: Verlust."
+    new, old = _key_figures(KeyFiguresData((
+        KeyFigure("KGV", help=help_text, reason="Stand 30.06.2026: Verlust."),
+        KeyFigure("KGV", help=help_text),
+    )))["figures"]
+
+    assert (new["reason"], new["help"]) == ("Stand 30.06.2026: Verlust.", "Stand 30.06.2026")
+    assert (old["reason"], old["help"]) == (help_text, "Stand 30.06.2026")
+
+
+def test_snapshot_stored_before_the_reason_field_still_renders(tmp_path):
+    """#401 AC2: key figures of an older snapshot lack ``reason``."""
+    def drop_reasons(conn):
+        """Rewrite every stored header into the old form."""
+        rows = conn.execute("SELECT rowid, payload FROM results WHERE name = 'key_figures'").fetchall()
+        for rowid, payload in rows:
+            data = json.loads(payload)
+            for figure in data["figures"]:
+                del figure["reason"]
+            conn.execute("UPDATE results SET payload = ? WHERE rowid = ?", (json.dumps(data), rowid))
+
+    directory = _copy_demo_snapshot(tmp_path)
+    _rewrite_core(directory, drop_reasons)
+
+    figures = _analysis(_client(SnapshotSource.from_dir(directory)), "SAP.DE")["key_figures"]["figures"]
+
+    missing = [figure for figure in figures if figure["display"] == NOT_AVAILABLE]
+    assert missing and all(figure["reason"] and figure["term"] for figure in missing)
 
 
 def test_signal_card_is_part_of_its_own_sub_area_only(demo):
@@ -485,12 +561,16 @@ def test_without_a_snapshot_or_companies_both_endpoints_say_so(tmp_path):
 
 
 def test_help_carries_the_texts_of_streamlit(demo):
-    """#335: glossary and classification are shared; only the operation is worded for the web app."""
+    """#335: glossary and classification are shared; only the operation is worded for the web app.
+
+    #403 AC4: the glossary of key figures is left out, the marks and the handbook explain it.
+    """
     body = demo.get("/api/analysis-help").json()
 
     glossary = (Path(view.__file__).with_name("glossary.md")).read_text(encoding="utf-8")
     assert [section["title"] for section in body["glossary"]] == [
-        f"Glossar – {line[3:]}" for line in glossary.splitlines() if line.startswith("## ")
+        f"Glossar – {line[3:]}" for line in glossary.splitlines()
+        if line.startswith("## ") and line != "## Kennzahlen"
     ]
     assert all(section["body"] in glossary for section in body["glossary"])
     assert body["usage"]["title"] == "Bedienung und Einordnung"

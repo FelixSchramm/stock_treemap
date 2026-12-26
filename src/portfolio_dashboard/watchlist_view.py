@@ -325,18 +325,19 @@ def lacks_candidate_data(entry: WatchlistEntry) -> bool:
     return entry.high_52w.percent is None or entry.momentum_12_1.percent is None
 
 
-def is_candidate(entry: WatchlistEntry, held_symbols: Collection[str] | None) -> bool:
+def is_candidate(entry: WatchlistEntry, held: Collection[str] | None) -> bool:
     """At least 20 % below the 52-week high, negative 12-1 momentum and not held.
 
-    :param held_symbols: Yahoo symbols of the held securities; None if unknown,
+    :param held: ISINs and Yahoo symbols of the held securities; None if unknown,
         then no entry matches.
     """
-    if held_symbols is None or lacks_candidate_data(entry):
+    if held is None or lacks_candidate_data(entry):
         return False
     return (
         entry.high_52w.percent <= -CANDIDATE_MIN_BELOW_HIGH
         and entry.momentum_12_1.percent < 0
-        and _symbol(entry) not in held_symbols
+        and entry.item.isin not in held
+        and _symbol(entry) not in held
     )
 
 

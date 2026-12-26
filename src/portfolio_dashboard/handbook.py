@@ -15,6 +15,8 @@ Conventions inside ``handbook.md``:
   and the link points to that line on GitHub ``main``; a running state other
   than ``main`` (a local branch) can be a few lines off there.
 - An image stands alone on its line: ``![Alt text](file.svg)``.
+- A passage of the chapter ``begriffe`` is a term the web app explains in a small field. Its last
+  line links to the section that says more.
 """
 
 from __future__ import annotations
@@ -30,14 +32,16 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 HANDBOOK_PATH = PACKAGE_DIR / "handbook.md"
 REPOSITORY_URL = "https://github.com/FelixSchramm/stock_treemap/blob/main/"
 PACKAGE_PATH = "src/portfolio_dashboard"
+TERMS_ANCHOR = "begriffe"
 
 _ANCHOR = re.compile(r'<a id="([a-z0-9-]+)"></a>')
 _HEADING = re.compile(r"(#{1,3}) (.+)")
-_LEAD = re.compile(r"^\*\*(.+?)\.\*\*\s*")
+_LEAD = re.compile(r"^\*\*(.+?)(?:\.|(?<=\?))\*\*\s*")
 _IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 _LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)")
 _NUMBER = re.compile(r"^\d+(\.\d+)* ")
 _FORMULA = re.compile(r"^\$\$\n(.+?)\n\$\$$", re.S | re.M)
+_DETAIL = re.compile(r"\s*\[[^\]]+\]\(#([a-z0-9-]+)\)$")
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,22 @@ class Summary:
     text: str
     formula: str | None
     label: str
+
+
+@dataclass(frozen=True)
+class Term:
+    """One passage of the chapter "Begriffe kurz erklärt".
+
+    :param anchor: Section anchor, ``begriff-<name>``.
+    :param title: Bold lead of the passage.
+    :param text: Explanation without lead and last link; it may link further sections as Markdown ``(#anchor)``.
+    :param detail: Anchor of the section the last line links to.
+    """
+
+    anchor: str
+    title: str
+    text: str
+    detail: str
 
 
 @dataclass(frozen=True)
@@ -175,6 +195,27 @@ def summary(section: Section) -> Summary:
     number = _NUMBER.match(section.place)
     label = f"{number.group(0)}{title}" if number else title
     return Summary(section.anchor, title, text, formula.group(1) if formula else None, label)
+
+
+def terms(book: Handbook) -> tuple[Term, ...]:
+    """Read the passages of the chapter "Begriffe kurz erklärt"; its headings only group them.
+
+    :param book: Parsed handbook.
+    :return: The terms in document order.
+    :raises ValueError: If a passage does not end with a link to a section.
+    """
+    result, inside = [], False
+    for section in book.sections:
+        if section.level == 2:
+            inside = section.anchor == TERMS_ANCHOR
+        elif inside and section.level == 0:
+            link = _DETAIL.search(section.body)
+            if link is None:
+                raise ValueError(f"Begriff ohne Link am Ende: {section.anchor}")
+            # Only line breaks are joined: split() would also drop the no-break space of "100 €".
+            text = _LEAD.sub("", section.body[:link.start()], count=1).replace("\n", " ")
+            result.append(Term(section.anchor, section.title, text, link.group(1)))
+    return tuple(result)
 
 
 def code_line(path: Path, symbol: str) -> int | None:

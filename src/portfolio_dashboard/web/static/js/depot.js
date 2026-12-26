@@ -3,7 +3,7 @@
  */
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
-import { handbookLinks, openPosition, positionTable, searchPositions, sortPositions } from "./positions.js";
+import { openPosition, positionTable, searchPositions, sortPositions } from "./positions.js";
 import { dataStatus, filterSelect, kpiTile, note, ORDERS, periodView, searchField, treemapArea } from "./view.js";
 
 // Lives as long as the page, so changing tabs keeps the choices; a new start begins with "Heute".
@@ -97,7 +97,6 @@ function depotContent(data) {
         `${evaluable.filter((position) => position.above_sma200).length} von ${evaluable.length} auswertbaren ` +
         `Positionen über dem SMA200 · ${selected.length - evaluable.length} ohne ausreichende Daten`,
       ),
-      handbookLinks(data.hints.sma200),
     );
     const valued = selected.filter((position) => position.value_eur.value > 0);
     const hiding = hide && choice.hideMissing;

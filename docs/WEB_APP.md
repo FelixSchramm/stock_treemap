@@ -51,8 +51,10 @@ Kennzahlen von Bestand steht „Gesamtergebnis seit
 dem ersten Kauf“ mit Link auf Rendite.
 
 Rechenregeln, Kursquellen, Grenzen, je ein durchgerechnetes Beispiel und die Checkliste für den Abgleich
-mit dem eigenen Report: [Rendite und Risiko](DEPOT_PERFORMANCE.md). Beide Seiten verlinken unter „Im
-Handbuch: …“ ihren Abschnitt (3.3 bzw. 3.4). Die [Watchlist](WATCHLIST_VIEW.md#web-app) hat dazu den
+mit dem eigenen Report: [Rendite und Risiko](DEPOT_PERFORMANCE.md). In Rendite und Risiko öffnet ein
+Tipp auf eine gepunktet unterstrichene Kennzahl, Spalten- oder Abschnittsüberschrift ein Feld mit ihrer
+[Erklärung](HANDBOOK.md#begriffe-in-der-web-app) und dem Sprung zu Abschnitt 3.3 (Rendite) oder 3.4
+(Risiko). Die [Watchlist](WATCHLIST_VIEW.md#web-app) hat dazu den
 Filter „Unter Druck, nicht im Depot“ und die Korrelation mit dem Depot.
 
 Rendite zeigt nur das im [Tageslauf gespeicherte Ergebnis](PI_BACKEND.md#rendite-im-tageslauf)
@@ -96,7 +98,7 @@ Reihenfolge:
 
 ## Marktstimmung
 
-Am Ende von **Märkte** stehen vier marktweite Kennzahlen. Sie sind reine Information, keine
+Am Ende von **Märkte** stehen sechs marktweite Kennzahlen. Sie sind reine Information, keine
 Anlageberatung und kein Handelssignal.
 
 | Kennzahl | Einheit | Herkunft und Nutzungsrecht |
@@ -105,14 +107,16 @@ Anlageberatung und kein Handelssignal.
 | VIX | Punkte | manuell oder FRED-Reihe `VIXCLS` (Cboe), Abruf erst nach Freigabe |
 | VDAX-NEW | Punkte | nur manuell, STOXX wird nicht abgerufen |
 | High-Yield-Spread (USA) | % | manuell oder FRED-Reihe `BAMLH0A0HYM2` (ICE Data Indices), Abruf erst nach Freigabe |
+| Stressindex Euroraum und USA (EZB) | 0–1 | New CISS der EZB, frei nutzbar mit Quellenangabe, Abruf ohne Einstellung |
 
 - **Manuelle Werte:** private JSON-Datei auf dem Pi mit `indicator_id`, `value`, `as_of`,
   `recorded_at`, `source_url` (`https`) und optional `label`.
 - **Ersatzregel:** aktueller Abruf, sonst aktueller manueller Wert, sonst der jüngste gültige
   ältere Wert mit Datum und Herkunft, sonst „n. v.“ mit Grund, nie 0.
-- **Alter:** bis vier Berliner Kalendertage „Aktuell“ bzw. „Manuell“, ab fünf „Veraltet“.
+- **Alter:** bis vier Berliner Kalendertage „Aktuell“ bzw. „Manuell“, ab fünf „Veraltet“; beim
+  Stressindex bis 14 Tage, weil die EZB ihre Werte meist wöchentlich veröffentlicht.
 - **Geprüfter Weg:** Pi-Lauf, Snapshot (mit und ohne Kennzahlen), `GET /api/markets` und Anzeige, offline
-  mit synthetischen Daten; die echten Anbieter sind ungeprüft.
+  mit synthetischen Daten; von den echten Anbietern ist nur der EZB-Abruf einmal von Hand geprüft.
 
 Die Web-App liest nur den Snapshot. Regeln, Datei-Schema, Betrieb, Rollback und Prüfbefehle:
 [Marktstimmung](MARKET_SENTIMENT.md).
@@ -293,7 +297,8 @@ Einzelheiten: [Start-Ansicht](START_VIEW.md#abweichungen-von-streamlit).
   Spaltenkopf.
 - [x] Positionsdetails ohne Hover: Tipp auf Kachel oder Zeile öffnet das Detail-Blatt.
 - [x] Datenstatus & Hinweise.
-- [x] Handbuchhinweise. Abweichung: nur im Detail-Blatt, nicht an den Überschriften.
+- [x] Handbuchhinweise. Abweichung: statt ⓘ [antippbare Begriffe](HANDBOOK.md#begriffe-in-der-web-app)
+  an Kennzahlen, Spaltenköpfen und im Detail-Blatt.
 
 ### Watchlist
 
@@ -304,7 +309,7 @@ Einzelheiten: [Watchlist](WATCHLIST_VIEW.md#web-app).
 - [x] Heatmap. Abweichung: immer 480 px hoch, kein Kürzel auf der Kachel.
 - [x] Übersichtstabelle. Abweichung: kein Sortieren am Spaltenkopf.
 - [x] Details ohne Hover (Detail-Blatt) und Datenstatus & Hinweise.
-- [x] Handbuchhinweise. Abweichung: nur im Detail-Blatt.
+- [x] Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.
 
 ### Märkte
 
@@ -317,6 +322,7 @@ Einzelheiten: [Märkte](MARKETS_VIEW.md#web-app).
 - [x] Indexdetail (Stand, Kennzahlen, Treemap, Tabelle). Abweichung: keine Indexauswahl, kein
   Sortieren am Spaltenkopf, Kurve mit Achsen statt Fläche.
 - [x] [Marktstimmung](#marktstimmung): nur in der Web-App, Streamlit zeigt sie nicht.
+- [x] Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.
 
 ### Technik
 
@@ -329,7 +335,8 @@ Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sen
   etwas ändern.
 - [x] Erklärung, für welche Diagramme Währung, Renditebasis und Zeitraum gelten.
 - [x] Überschrift mit Unternehmen und Handelswährung und die Kennzahlenzeile über den Themen.
-  Abweichung: Ein Tipp auf den Namen einer Kennzahl öffnet ihre Erklärung.
+  Abweichung: Ein Tipp auf den Namen einer Kennzahl öffnet ihre
+  [Erklärung](HANDBOOK.md#begriffe-in-der-web-app), auch ohne Wert.
 - [x] Signale, Trend & Marken, Momentum, Volatilität, Volumen, Rendite & Risiko mit denselben
   Themen, Details, Tabellen, CSV und Quelle.
 - [x] Thema 8 „Rendite und Kursrisiko“: wie in Streamlit nutzt jede Zeile das eigene Kursfenster
@@ -337,7 +344,9 @@ Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sen
 - [x] Diagramme. Abweichung: Werte durch Antippen oder Pfeiltasten, kein Zoomen, Reihen nicht über
   die Legende ausblendbar, eine Karte je Zeile statt zwei.
 - [x] Glossar-Aufklapper und „Bedienung und Einordnung“ samt Link zur Originalanalyse. Abweichung:
-  Der Text zur Bedienung beschreibt die Web-App.
+  Der Text zur Bedienung beschreibt die Web-App, und „Glossar – Kennzahlen“ entfällt (#403).
+- [x] Handbuchhinweise. Abweichung: statt ⓘ ist die Überschrift jeder Themenkarte ein
+  [antippbarer Begriff](HANDBOOK.md#begriffe-in-der-web-app).
 
 ### Fundamental
 
@@ -347,6 +356,7 @@ Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sen
   als Textzeilen ohne Farbtöne.
 - [x] Innerer Wert, Detail: Szenarien, Geschäftszahlen, Quellen, Sensitivität, Modellgrenzen
   ([Detailansicht](VALUATION_DETAIL.md#web-app-237)).
+- [x] Innerer Wert, Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.
 
 Für die Themenkarten gelten die Punkte unter [Technik](#technik).
 

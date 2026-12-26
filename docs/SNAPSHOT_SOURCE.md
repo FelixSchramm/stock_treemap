@@ -48,7 +48,8 @@ Für das [Risiko](PI_BACKEND.md#risiko-im-tageslauf) gilt dasselbe mit `depot_ri
 Snapshot-Schema 2 ergänzt den Szenariostand für den Editor mit den gespeicherten manuellen
 Ergänzungen. Schema 3 ergänzt den Marktstand um die [Marktstimmung](MARKET_SENTIMENT.md).
 Schema 4 ergänzt die Live-Dateien um das Referenzdatum der Veränderung **Heute** und das
-Live-Manifest um die zugehörige Kerndatei. Die Schemas 1 und 2 werden nicht mehr gelesen.
+Live-Manifest um die zugehörige Kerndatei. Schema 5 ergänzt die Watchlist-Einträge um die ISIN.
+Die Schemas 1 bis 3 werden nicht mehr gelesen.
 
 ## Aktualisieren in der Web-App (#238)
 

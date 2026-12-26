@@ -81,9 +81,6 @@ h2 { font-size: 20px; }
 .tone-up { color: var(--up); }
 .tone-down { color: var(--down); }
 .tone-na { color: var(--neutral-ink-secondary); }
-.cell summary { cursor: pointer; list-style: none; text-decoration: underline dotted; text-underline-offset: 4px; }
-.cell summary::-webkit-details-marker { display: none; }
-.cell-reason { display: block; font-size: 13px; font-weight: 400; }
 
 /* Depot: every grid column may shrink below its content, so nothing widens a 390 px page. */
 .depot { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-m); }
@@ -123,6 +120,37 @@ h2 { font-size: 20px; }
 .filters .switch { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
 .switch input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--brand-forest); }
 
+/* Term help (js/term.js): the label itself is the button, marked by a dotted line instead of an icon;
+   an "n. v." with a reason is such a button as well (js/cell.js). */
+.term {
+  position: relative; /* anchors the larger tap area */
+  margin: 0; padding: 0; border: 0; background: none; text-align: left; -webkit-tap-highlight-color: transparent;
+  text-decoration: underline dotted var(--neutral-ink-muted); text-decoration-thickness: 1px; text-underline-offset: 4px;
+}
+.term[aria-expanded="true"] { text-decoration: underline solid var(--accent); text-decoration-thickness: 2px; }
+/* 44 px high without moving anything, and as wide as the text. */
+.term::after { content: ""; position: absolute; inset: -16px 0 -10px; }
+/* "n. v." stands in lists below each other, so its area stays small: just above 24 px. */
+.cell .term::after { inset: -3px 0; }
+.table-scroll .cell .term::after, .table-scroll thead .term::after { inset: -12px 0; } /* the whole row of 44 px */
+/* A label and "n. v." in one tile must not overlap: the label grows up, "n. v." down. */
+.kpi > .cell .term::after { top: 0; bottom: -8px; } /* more would reach the label of the next tile */
+.kpi:has(.cell .term) > .kpi-label .term::after { bottom: 0; }
+/* The names of the sheet stand line below line: lines of 24 px give each mark an area of its own. */
+.position .facts li { line-height: 24px; }
+.position .facts .term::after { inset: 0; }
+.position dt .term::after { inset: -2px 0; }
+/* The field: placed by term.js next to the tile of its label. */
+.term-field {
+  position: fixed; inset: auto; width: min(360px, calc(100vw - 32px)); max-height: 50dvh; margin: 0;
+  padding: var(--space-m); overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-l);
+  background: var(--neutral-surface); color: var(--neutral-ink); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.term-field:popover-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
+.term-field h3 { margin: 0; font-size: 15px; }
+.term-field > a { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; }
+
 /* Depot: links to the sub-areas (js/depot.js) and the result line below the key figures of Bestand. */
 .depot-area > div > .segments { margin-top: 0; }
 .total-result > .cell { font-weight: 700; }
@@ -159,7 +187,7 @@ h2 { font-size: 20px; }
 }
 .theme-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
 .theme-panel summary { cursor: pointer; }
-.theme-panel button {
+.theme-panel button:not(.term) {
   justify-self: start; min-height: 44px; margin-top: var(--space-xs); padding: 0 var(--space-s);
   border: 1px solid var(--neutral-border); border-radius: var(--radius-m); background: var(--neutral-surface);
 }
@@ -210,19 +238,16 @@ h2 { font-size: 20px; }
 }
 .table-scroll thead th { color: var(--neutral-ink-secondary); font-weight: 400; }
 .table-scroll tbody tr { cursor: pointer; }
-.table-scroll tr > :first-child { position: sticky; left: 0; background: var(--neutral-page); white-space: normal; }
-.table-scroll th button {
+.table-scroll tr > :first-child { position: sticky; z-index: 1; left: 0; background: var(--neutral-page); white-space: normal; }
+.table-scroll th button:not(.term) {
   display: block; width: 30vw; max-width: 220px; padding: 0; border: 0; background: none;
   color: var(--accent); font-weight: 700; line-height: inherit; text-align: left; overflow-wrap: anywhere;
 }
-.table-scroll .cell-reason { min-width: 12em; white-space: normal; }
 
 /* Detail sheet of a position, and the data status below the list. */
 .position { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); overflow-wrap: anywhere; }
 .position h3 { margin-top: var(--space-s); font-size: 15px; }
 .facts { margin: 0; padding-left: var(--space-m); }
-.hints { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-m); font-size: 13px; }
-.hints a { display: inline-flex; align-items: center; min-height: 44px; }
 .position dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-xs) var(--space-m); margin: var(--space-s) 0 0; }
 .position dt { color: var(--neutral-ink-secondary); }
 .position dd { margin: 0; }
@@ -269,7 +294,11 @@ math { font-family: math; font-size: 1.1em; }
 }
 .editor legend { padding: 0 var(--space-xs); font-size: 13px; font-weight: 700; }
 .editor fieldset > p, .editor fieldset > div:not(.field) { grid-column: 1 / -1; }
-.field label { display: block; font-size: 13px; color: var(--neutral-ink-secondary); }
+.field label, .field-label { display: block; font-size: 13px; color: var(--neutral-ink-secondary); }
+/* The name is the mark: its area stays between the input above and its own. */
+.field-label .term::after { inset: -8px 0 -4px; }
+/* The box is a label of its own where the text is a mark: 44 px to tap without moving the row. */
+.switch > label { display: flex; margin: -12px; padding: 12px; }
 /* 16 px: iOS zooms the page when a smaller field gets the focus. */
 .field input, .field select, .field textarea {
   display: block; width: 100%; min-height: 44px; margin-top: var(--space-xs); padding: var(--space-xs) var(--space-s);
@@ -279,7 +308,7 @@ math { font-family: math; font-size: 1.1em; }
 .field [aria-invalid="true"] { border-color: var(--down); }
 .field-error { font-size: 13px; color: var(--down); }
 .editor .switch { display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
-.editor button {
+.editor button:not(.term) {
   justify-self: start; min-height: 44px; padding: 0 var(--space-m);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: var(--neutral-page);
 }
@@ -348,19 +377,18 @@ h1 + .depot { margin-top: var(--space-m); }
 .tile h3 { margin: 0; font-size: 15px; }
 /* The link covers the tile; what is positioned after it stays on top and keeps its own taps. */
 .tile-link::after { content: ""; position: absolute; inset: 0; }
-.tile details, .tile .tile-periods { position: relative; }
+.tile .tile-periods { position: relative; }
 .tile-price { font-size: 28px; line-height: 1.15; font-weight: 700; font-variant-numeric: proportional-nums; }
 .tile-change { display: flex; align-items: baseline; gap: var(--space-s); }
 .tile-curve { min-height: 56px; }
 .sparkline rect { fill: var(--neutral-axis); }
 .key-figures { margin-bottom: var(--space-m); }
 .key-figures .sparkline { height: 32px; margin-top: var(--space-xs); color: var(--neutral-ink-secondary); }
-.kpi-help summary { cursor: pointer; }
 .sparkline { display: block; width: 100%; height: 56px; }
 .sparkline polyline { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
 /* Each Zeitraum is its own button with its change; the line above the chosen one marks the curve. */
 .tile-periods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: var(--space-xs); font-size: 13px; }
-.tile-periods button {
+.tile-periods button:not(.term) {
   min-height: 48px; padding: var(--space-xs) 0; border: 0; border-top: 3px solid transparent;
   background: none; text-align: left;
 }
@@ -398,11 +426,11 @@ body:has(#sheet[open]) { overflow: hidden; }
 /* Covers the dialog completely: only a click on the backdrop hits the dialog itself. */
 .sheet-box { padding: 0 var(--space-m) calc(env(safe-area-inset-bottom) + var(--space-l)); }
 .sheet-head {
-  /* Above the sticky first column of a table in the sheet, which follows it in the document. */
-  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
+  /* Above the sticky first column of a table in the sheet and the positioned marks, which follow it. */
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--space-m);
   padding: var(--space-m) 0 var(--space-s); background: var(--neutral-surface);
 }
-.sheet-head button {
+.sheet-head button:not(.term) {
   flex: none; min-height: 36px; padding: 0 var(--space-m);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: none;
 }

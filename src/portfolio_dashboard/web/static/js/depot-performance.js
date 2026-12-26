@@ -4,7 +4,7 @@
  */
 import { color, DASHES } from "../kit/line.js";
 import { el, svg } from "./dom.js";
-import { handbookLinks } from "./positions.js";
+import { termHeading, termHint } from "./term.js";
 import { figureTable, filterSelect, kpiTile, lineArea, note, storedView } from "./view.js";
 
 // Lives as long as the page, like the choices of Bestand.
@@ -62,9 +62,9 @@ function chartLegend({ series, overlays }) {
 }
 
 /** Build heading, legend, chart and note of one chart. */
-function chartNodes({ title, panel, note: text }, from) {
+function chartNodes({ title, term, panel, note: text }, from) {
   const shown = visiblePanel(panel, choice.etf, from);
-  return [el("h2", null, title), chartLegend(shown), lineArea(shown), ...(text ? [note(text)] : [])];
+  return [termHeading("h2", title, term), chartLegend(shown), lineArea(shown), ...(text ? [note(text)] : [])];
 }
 
 /** Build the three charts with the choice of the ETF and of the crop of the euro charts. */
@@ -105,15 +105,16 @@ function chartArea({ etf, ranges, euro, index }) {
  */
 function performanceContent(data) {
   const { comparison, variants, years, sales } = data;
+  const hint = termHint();
   return [
     el("div", { class: "kpis performance" }, data.kpis.map(kpiTile)),
     note(`Stand ${data.data_date}`),
-    handbookLinks(data.hints),
-    el("h2", null, "Vergleich mit fünf ETFs"),
+    ...(hint ? [hint] : []),
+    termHeading("h2", "Vergleich mit fünf ETFs", "begriff-etf-vergleich"),
     figureTable(comparison),
     note(comparison.note),
     ...chartArea(data.charts),
-    el("h2", null, "Rechenvarianten"),
+    termHeading("h2", "Rechenvarianten", "begriff-rechenvarianten"),
     figureTable(variants.table),
     el("div", { class: "kpis" }, variants.kpis.map(kpiTile)),
     el("h2", null, "Jahr für Jahr"),

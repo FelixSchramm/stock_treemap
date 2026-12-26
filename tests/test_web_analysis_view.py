@@ -8,7 +8,9 @@ from test_web_shell import _client, _run
 
 from portfolio_dashboard.exploration.charts import TAB_GROUPS, TITLES, compute_theme
 from portfolio_dashboard.exploration.demo import demo_bundle
+from portfolio_dashboard.exploration.key_figures_data import KeyFigure, KeyFiguresData
 from portfolio_dashboard.exploration.theme_data import ThemeData, Zone
+from portfolio_dashboard.web.views.analysis import _key_figures
 
 CATALOG = {
     "available": True,
@@ -68,6 +70,8 @@ def _browser(demo, script, *, catalog=CATALOG, payload=SIGNALS, payload_file=Non
             "/api/analysis/navigation": navigation,
             "/api/companies": catalog,
             "/api/analysis-help": {json.dumps(HELP)},
+            "/api/handbook": {json.dumps(demo.get("/api/handbook").json())},
+            "/api/handbook/terms": {json.dumps(demo.get("/api/handbook/terms").json())},
           }}[path] ?? payload;
           return new Response(JSON.stringify(body));
         }};
@@ -169,6 +173,7 @@ def _cards(demo, tmp_path, company, sub, *, tab="fundamental"):
           links: all(card, "a").filter((link) => !isHint(link))
             .map(({{ attributes }}) => [attributes.href, attributes.target, attributes.rel]),
           handbook: all(card, "a").filter(isHint).map(({{ attributes }}) => attributes.href),
+          marked: all(all(card, "h2")[0], "button").length,
         }}))));
         """,
         catalog=demo.get("/api/companies").json(),
@@ -205,7 +210,8 @@ def test_filings_table_opens_documents_in_a_new_tab_without_row_numbers(demo, tm
         [f"https://example.invalid/sec/{name}.htm", "_blank", "noopener"]
         for name in ("fuehrungswechsel", "quartalsbericht")
     ]
-    assert card["handbook"] == ["#/handbuch/sec-meldungen"]
+    # #403: the mark on the heading replaces the link below it.
+    assert (card["marked"], card["handbook"]) == (1, [])
 
 
 def test_filings_of_a_non_us_company_show_the_stored_reason(demo, tmp_path):
@@ -213,7 +219,7 @@ def test_filings_of_a_non_us_company_show_the_stored_reason(demo, tmp_path):
     _, cards = _cards(demo, tmp_path, "SAP.DE", "meldungen")
 
     assert cards == [{
-        "title": "Meldungen (SEC)", "panels": [], "columns": [], "links": [], "handbook": ["#/handbuch/sec-meldungen"],
+        "title": "Meldungen (SEC)", "panels": [], "columns": [], "links": [], "handbook": [], "marked": 1,
         "notices": ["Noch nicht angebunden (edgar_us_only)."],
     }]
 
@@ -242,7 +248,7 @@ def test_company_without_options_shows_the_stored_reason(demo, monkeypatch, tmp_
     _, cards = _cards(demo, tmp_path, "MSFT", "optionen", tab="sentiment")
 
     assert cards == [{
-        "title": "Optionsvolatilität", "panels": [], "columns": [], "links": [], "handbook": ["#/handbuch/optionen"],
+        "title": "Optionsvolatilität", "panels": [], "columns": [], "links": [], "handbook": [], "marked": 1,
         "notices": ["Keine Optionsquotes erfüllen die Qualitätsfilter."],
     }]
 
@@ -425,7 +431,7 @@ def test_grouped_search_and_three_distinct_comparisons(demo):
 
 
 def test_signal_card_renders_all_payload_fields_in_order(demo):
-    """AC3: each stored label, value, detail, reason and handbook link reaches the UI."""
+    """AC3: each stored label, value, detail and reason reaches the UI; a label with a term is a mark."""
     payload = _analysis(demo, "MSFT", tab="technik", sub="signale")
     result = _browser(
         demo,
@@ -437,10 +443,11 @@ def test_signal_card_renders_all_payload_fields_in_order(demo):
           const [label, value, ...rest] = tile.children;
           return {
             label: text(label),
-            display: text(value.tag === "details" ? value.children[0] : value),
-            reason: value.tag === "details" ? text(value.children[1]) : null,
-            detail: rest.length > 1 ? text(rest[0]) : null,
-            hints: all(tile, "a").map((link) => [link.attributes.href, text(link)]),
+            display: text(value),
+            marked: value.children[0].tag === "button",
+            detail: rest.length ? text(rest[0]) : null,
+            term: label.children[0].tag === "button",
+            links: all(tile, "a").length,
           };
         });
         console.log(JSON.stringify({ fields, paragraphs: all(view, "p").map(text) }));
@@ -454,9 +461,12 @@ def test_signal_card_renders_all_payload_fields_in_order(demo):
         {
             "label": field["label"],
             "display": field["display"],
-            "reason": field.get("reason"),
+            # A text that names its reason itself has no mark (#402 AC4).
+            "marked": bool(field.get("reason")) and field["reason"] not in field["display"],
             "detail": field["detail"],
-            "hints": [[f"#/handbuch/{hint['anchor']}", hint["label"]] for hint in field["hints"]],
+            # The line "Im Handbuch: …" is gone; the label leads there instead.
+            "term": "term" in field,
+            "links": 0,
         }
         for field in card["fields"]
     ]
@@ -531,7 +541,7 @@ def test_analysis_fetch_failure_shows_the_client_message(demo, endpoint):
 
 
 def test_company_header_shows_every_stored_key_figure_above_the_themes(demo):
-    """#330: heading, listing and tiles with the texts of Streamlit; "n. v." opens its reason, a value its help."""
+    """#330: heading, listing and tiles; the label is a mark with and without a value (#401 AC4)."""
     payload = _analysis(demo, "MSFT", tab="fundamental", sub="bewertung")
     payload["themes"] = []
     figures = payload["key_figures"]["figures"]
@@ -548,6 +558,8 @@ def test_company_header_shows_every_stored_key_figure_above_the_themes(demo):
           heading: [text(all(section, "h2")[0]), text(all(section, "p")[0])],
           tiles: all(section, "div").filter((node) => node.attributes.class === "kpi").map((tile) => ({
             text: text(tile), lines: all(tile, "polyline").length, bars: all(tile, "rect").length,
+            marks: all(tile, "button").length,
+            folded: all(tile, "details").length + all(tile, "summary").length,
           })),
         }));
         """,
@@ -556,14 +568,53 @@ def test_company_header_shows_every_stored_key_figure_above_the_themes(demo):
 
     assert result["heading"] == ["Microsoft", "Fundamental · MSFT · USD"]
     assert [tile["text"] for tile in result["tiles"]] == [
-        f"{figure['label']}{'' if figure.get('reason') else figure['help']}{figure['display']}"
-        f"{figure.get('reason') or ''}{figure['delta']['display'] if figure['delta'] else ''}"
+        f"{figure['label']}{figure['display']}{figure['delta']['display'] if figure['delta'] else ''}"
         for figure in figures
     ]
+    assert [tile["marks"] for tile in result["tiles"]] == [1 + bool(figure.get("reason")) for figure in figures]
+    assert [tile["folded"] for tile in result["tiles"]] == [0] * len(figures)
     assert [(tile["lines"], tile["bars"]) for tile in result["tiles"]] == [
         (0, 0) if not figure["chart"] else (0, len(figure["chart"])) if figure["chart_type"] == "bar" else (1, 0)
         for figure in figures
     ]
+
+
+def test_a_tap_explains_a_figure_and_a_gap_names_only_its_reason(demo):
+    """#401 AC1, AC2, AC5: ROIC and a KGV without value explain themselves; the handbook keeps the company."""
+    payload = _analysis(demo, "MSFT", tab="technik", sub="signale")
+    payload["key_figures"] = _key_figures(KeyFiguresData((
+        KeyFigure("KGV", help="Kurs / EPS. Stand 30.06.2026: Verlust.", reason="Stand 30.06.2026: Verlust."),
+        KeyFigure("ROIC", "12,0 %", help="NOPAT / Kapital. Stand 30.06.2026."),
+    )))
+    result = _browser(
+        demo,
+        """
+        globalThis.innerHeight = 844;
+        await show("#/technik/signale?c=B&compare=");
+        const tap = async (name) => {
+          const mark = all(view, "button").find((node) => text(node) === name);
+          mark.listeners.click({ preventDefault() {}, detail: 1 });
+          await tick();
+          const field = document.body.children.find((node) => node.attributes.id === "term-field");
+          const seen = { text: field.children.map(text), links: all(field, "a").map((a) => a.attributes.href) };
+          mark.listeners.click({ preventDefault() {}, detail: 1 });
+          return seen;
+        };
+        const fields = { roic: await tap("ROIC"), kgv: await tap("KGV"), gap: await tap("n. v.") };
+        await show(fields.roic.links[0]);
+        const back = all(view, "a").filter((a) => text(a).startsWith("Zurück zu"));
+        console.log(JSON.stringify({ ...fields, back: back.map((a) => [text(a), a.attributes.href]) }));
+        """,
+        payload=payload,
+    )
+
+    title, explanation, detail, link = result["roic"]["text"]
+    assert (title, detail, link) == ("ROIC", "Stand 30.06.2026", "Mehr im Handbuch")
+    assert "Gewinn eine Firma" in explanation and "Hohe Werte" in explanation
+    assert result["roic"]["links"] == ["#/handbuch/roic"]
+    assert result["kgv"]["text"][0] == "KGV" and "Kurs geteilt durch den Gewinn" in result["kgv"]["text"][1]
+    assert result["gap"] == {"text": ["Warum „n. v.“?", "Stand 30.06.2026: Verlust."], "links": []}
+    assert result["back"] == [["Zurück zu Technik", "#/technik/signale?c=B&compare="]]
 
 
 def test_missing_key_figures_name_their_reason(demo):
@@ -653,3 +704,37 @@ def test_glossary_stays_without_a_company_catalogue(demo):
     )
 
     assert texts == ["Glossar – X"]
+
+
+def test_more_in_the_handbook_leads_back_to_the_same_company_and_area(demo, tmp_path):
+    """#403 AC6: the link in the field of a theme card keeps the choice behind «Zurück zu …»."""
+    payload_file = tmp_path / "momentum.json"
+    payload_file.write_text(json.dumps(_analysis(demo, "MSFT", tab="technik", sub="momentum")), encoding="utf-8")
+
+    result = _browser(
+        demo,
+        """
+        globalThis.innerHeight = 844;
+        document.createElement("div").constructor.prototype.clientWidth = 350;
+        globalThis.ResizeObserver = class { observe() {} };
+        await show("#/technik/momentum?c=B&compare=");
+        const [mark] = all(all(all(view, "article")[0], "h2")[0], "button");
+        mark.listeners.click({ preventDefault() {}, detail: 1 });
+        await tick();
+        const field = document.body.children.find((node) => node.attributes.id === "term-field");
+        const more = all(field, "a")[0].attributes.href;
+        await show(more);
+        const [back] = all(view, "a").filter((link) => text(link).startsWith("Zurück"));
+        await show(back.attributes.href);
+        console.log(JSON.stringify({
+          more, back: [text(back), back.attributes.href], company: selected("Unternehmen"),
+          areas: all(view, "a").filter((link) => link.attributes["aria-current"]).map(text),
+        }));
+        """,
+        payload_file=payload_file,
+    )
+
+    assert result == {
+        "more": "#/handbuch/rsi", "back": ["Zurück zu Technik", "#/technik/momentum?c=B&compare="],
+        "company": "B", "areas": ["Momentum"],
+    }

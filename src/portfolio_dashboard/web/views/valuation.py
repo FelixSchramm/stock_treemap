@@ -14,7 +14,6 @@ from portfolio_dashboard.refresh import _format_timestamp
 from portfolio_dashboard.valuation_overview import (
     ALL_ASSIGNED_NOTE,
     ALL_VALUED_NOTE,
-    COVERAGE_CAPTION,
     DEMO_VIEW_NOTE,
     EXCLUDED_EXPLANATION,
     EXPLAIN_TEXT,
@@ -24,7 +23,6 @@ from portfolio_dashboard.valuation_overview import (
     MATRIX_EMPTY_NOTE,
     MATRIX_ROW_ORDER,
     MATRIX_TITLE,
-    MEASURES_TEXT,
     MISSING_STAMP_TEXT,
     NO_EXCLUDED_NOTE,
     NO_ROWS_NOTE,
@@ -50,7 +48,35 @@ from portfolio_dashboard.valuation_overview import (
     unassigned_texts,
 )
 from portfolio_dashboard.valuation_snapshot import ValuationOverview
-from portfolio_dashboard.web.views.depot import _cell, _hints, _kpi
+from portfolio_dashboard.web.views.depot import _cell, _kpi, _line, _named
+
+# Handbook passages of the names this view marks, in the table and in the lines of a row's sheet.
+_COLUMN_TERMS = {
+    "Vorsichtig": "begriff-modellwert",
+    "Basis": "begriff-modellwert",
+    "Optimistisch": "begriff-modellwert",
+    "Kurs-Abschlag zum Basiswert (% des Basiswerts)": "begriff-kurs-abschlag",
+    "Basiswert über Kurs (% des Kurses)": "begriff-wert-ueber-kurs",
+    "Zielpreis (Basis)": "begriff-zielpreis",
+}
+_LINE_TERMS = {
+    "Modellwert Vorsichtig": "begriff-modellwert",
+    "Modellwert Basis": "begriff-modellwert",
+    "Modellwert Optimistisch": "begriff-modellwert",
+    "Kursvergleich": "begriff-kurs-abschlag",
+    "Persönlicher Zielpreis": "begriff-zielpreis",
+    "Sicherheitsabschlag": "begriff-zielpreis",
+    "Trend": "begriff-sma200",
+}
+
+
+def sheet_lines(row: OverviewRow) -> list[dict[str, str]]:
+    """Split the lines of a row's sheet behind their names, which can then carry a mark.
+
+    :param row: Row of the overview.
+    :return: ``{label, text, term}`` per line without the heading; ``term`` only for an explained name.
+    """
+    return [_line(line, _LINE_TERMS) for line in row.detail_lines()[1:]]
 
 
 def _row(row: OverviewRow) -> dict[str, object]:
@@ -84,11 +110,10 @@ def _row(row: OverviewRow) -> dict[str, object]:
         # Names the stored detail at ``/api/valuation/<detail_key>``; ``None`` without one.
         "detail_key": row.detail_key,
         "fields": [
-            {"label": label, **_cell(display, value, reason=reason)}
+            {**_named(label, _COLUMN_TERMS), **_cell(display, value, reason=reason)}
             for (label, display), (value, reason) in zip(row.to_display_dict().items(), facts, strict=True)
         ],
-        # The first line is the heading of the sheet.
-        "detail_lines": list(row.detail_lines()[1:]),
+        "detail_lines": sheet_lines(row),
     }
 
 
@@ -98,6 +123,7 @@ def _kpis(figures: Coverage) -> list[dict[str, object]]:
     :param figures: Coverage of the rows in the current filter.
     :return: KPIs in display order.
     """
+    term = "begriff-abdeckung-modellwert"
     return [
         _kpi("Betrachtete Aktien", _cell(str(figures.considered), figures.considered)),
         _kpi(
@@ -106,9 +132,10 @@ def _kpis(figures: Coverage) -> list[dict[str, object]]:
                 figures.coverage_label, figures.valued if figures.considered else None,
                 reason="Keine Aktie im aktuellen Filter",
             ),
+            term=term,
         ),
-        _kpi("Alle drei Szenarien", _cell(str(figures.complete), figures.complete)),
-        _kpi("Ohne Modellwert", _cell(str(figures.without), figures.without)),
+        _kpi("Alle drei Szenarien", _cell(str(figures.complete), figures.complete), term=term),
+        _kpi("Ohne Modellwert", _cell(str(figures.without), figures.without), term=term),
     ]
 
 
@@ -129,7 +156,7 @@ def _matrix(matrix: ValuationTrendMatrix) -> dict[str, object]:
             cells.append({"title": f"{cell.title} ({len(cell.entries)})", "entries": entries})
     return {
         "title": MATRIX_TITLE,
-        "hints": _hints("matrix"),
+        "title_term": "begriff-matrix",
         "caption": MATRIX_CAPTION,
         "empty_note": None if matrix.considered_count else MATRIX_EMPTY_NOTE,
         "cells": cells,
@@ -177,7 +204,7 @@ def valuation_view(
     return {
         "available": True,
         "demo_note": DEMO_VIEW_NOTE if demo else None,
-        "explain": {"text": EXPLAIN_TEXT, "hints": _hints("dcf")},
+        "explain": EXPLAIN_TEXT,
         "stand": f"Bewertungsstand: {stamp}",
         # The first option of each filter is its default.
         "filters": {
@@ -188,8 +215,7 @@ def valuation_view(
         },
         "empty_note": None if rows else NO_ROWS_NOTE,
         "kpis": _kpis(figures),
-        "kpi_captions": [COVERAGE_CAPTION, *([excluded] if excluded else [])],
-        "measures": {"text": MEASURES_TEXT, "hints": _hints("kursvergleich", "zielpreis")},
+        "kpi_captions": [excluded] if excluded else [],
         "matrix": _matrix(filter_matrix(overview.matrix, considered)),
         "table_title": "Bewertungsübersicht",
         "table_caption": table_caption(len(considered), filtered=filtered),

@@ -480,3 +480,26 @@ def test_a_held_listing_or_an_unknown_depot_never_matches():
     assert not is_candidate(entry, ("ALP.DE",))
     assert not is_candidate(entry, None)
     assert is_candidate(entry, ("OTHER.DE",))
+
+
+@pytest.mark.parametrize(("isin", "symbol", "held", "matches_rule"), [
+    # AC1: another listing of a held ISIN.
+    ("XX0000000011", "SYN1", ("SYN1.DE", "XX0000000011"), False),
+    # AC2: the held security has no yahoo_symbol.
+    ("XX0000000011", "SYN1", ("XX0000000011",), False),
+    # AC3 and AC6: the symbol alone still counts, also in a result of symbols only.
+    (None, "SYN1.DE", ("SYN1.DE",), False),
+    ("XX0000000022", "SYN1.DE", ("SYN1.DE", "XX0000000011"), False),
+    # AC3: both differ from everything held.
+    ("XX0000000022", "SYN2", ("SYN1.DE", "XX0000000011"), True),
+])
+def test_a_row_is_held_if_its_isin_or_yahoo_symbol_matches(isin, symbol, held, matches_rule):
+    """#388."""
+    exchange, currency = ("GER", "EUR") if symbol.endswith(".DE") else ("NYQ", "USD")
+    [item] = parse([["Synthetic AG", "1", "1", "1", "SYN", "Aktie", symbol, exchange, currency,
+                     "Demo", isin]])
+    entry = replace(provider_entry(item), high_52w=High52wResult(Decimal(-30)),
+                    momentum_12_1=MomentumResult(Decimal(-5)))
+
+    assert entry.item.mapping is not None
+    assert is_candidate(entry, held) is matches_rule

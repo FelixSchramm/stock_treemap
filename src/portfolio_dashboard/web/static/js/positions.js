@@ -4,6 +4,7 @@
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
 import { openSheet } from "./sheet.js";
+import { termButton, termHeading } from "./term.js";
 
 /**
  * Keep the positions whose name or ticker contains the query, ignoring case. A position with its own
@@ -53,19 +54,16 @@ export function sortPositions(positions, column, ascending) {
   });
 }
 
-/** Build one line of text per entry. */
-export function lines(entries) {
-  return el("ul", { class: "facts" }, entries.map((entry) => el("li", null, entry)));
+/** Build a name of the view model: with a `term` it is a button that explains it. */
+export function named({ label, term }) {
+  return term ? termButton(label, term) : label;
 }
 
-/** Build the links into the handbook sections that explain the figures above. */
-export function handbookLinks(hints) {
-  return el(
-    "p",
-    { class: "hints" },
-    "Im Handbuch: ",
-    hints.map(({ anchor, label }) => el("a", { href: `#/handbuch/${anchor}` }, label)),
-  );
+/** Build one line per entry: a text, or `{label, text, term}` whose label may carry a mark. */
+export function lines(entries) {
+  return el("ul", { class: "facts" }, entries.map((entry) => (
+    el("li", null, typeof entry === "string" ? entry : [named(entry), entry.text])
+  )));
 }
 
 /**
@@ -73,33 +71,31 @@ export function handbookLinks(hints) {
  * table values.
  *
  * @param {object} position Position of the view model.
- * @param {object} data View model it belongs to, for the title and the handbook sections.
+ * @param {object} data View model it belongs to, for the title and its term.
  */
-export function openPosition(position, { title, hints }) {
+export function openPosition(position, { title, title_term: titleTerm }) {
   const { name, ticker, tooltip, fields } = position;
-  const status = fields.find((field) => field.label === "Status").display;
+  const status = fields.find((field) => field.label === "Status");
   openSheet(
     ticker ? `${name} (${ticker})` : name,
     el(
       "div",
       { class: "position" },
-      el("h3", null, title),
+      termHeading("h3", title, titleTerm),
       // The first tooltip line is the heading of the sheet.
       tooltip.length
         ? lines(tooltip.slice(1))
         : el("p", { class: "note" }, "Ohne positiven EUR-Wert keine Kachel; alle Werte stehen unten."),
-      handbookLinks(hints.period),
       el("h3", null, "Technik"),
       lines(position.technical_lines),
-      handbookLinks(hints.technical),
       el("h3", null, "Datenstatus"),
-      lines([`Status: ${status}`, ...position.warnings]),
+      lines([{ ...status, text: `: ${status.display}` }, ...position.warnings]),
       // Without a tooltip this is the only place with the position's values.
       el(
         "details",
         { open: !tooltip.length },
         el("summary", null, "Alle Werte"),
-        el("dl", null, fields.map((field) => [el("dt", null, field.label), el("dd", null, renderCell(field))])),
+        el("dl", null, fields.map((field) => [el("dt", null, named(field)), el("dd", null, renderCell(field))])),
       ),
     ),
   );
@@ -114,11 +110,10 @@ export function openPosition(position, { title, hints }) {
  * @returns {Element} Scrollable table.
  */
 export function positionTable(positions, open, label = "Positionsübersicht") {
-  const [instrument, ...columns] = positions[0].fields.map((field) => field.label);
   const row = (position) => {
     // A tap on "n. v." shows its reason instead of the sheet.
     const onclick = (event) => {
-      if (!event.target.closest("details")) open(position);
+      if (!event.target.closest(".term")) open(position);
     };
     return el(
       "tr",
@@ -135,7 +130,7 @@ export function positionTable(positions, open, label = "Positionsübersicht") {
     el(
       "table",
       null,
-      el("thead", null, el("tr", null, [instrument, ...columns].map((label) => el("th", { scope: "col" }, label)))),
+      el("thead", null, el("tr", null, positions[0].fields.map((field) => el("th", { scope: "col" }, named(field))))),
       el("tbody", null, positions.map(row)),
     ),
   );

@@ -1,9 +1,10 @@
 """Collect the market sentiment readings of one run and keep the last valid values.
 
-The optional FRED feeds are off unless the operator approved the series, and the
-manual JSON file is read only if a path is configured. The table ``datasets`` keeps
-the last valid reading per indicator and source, so an outage falls back to it with
-its original dates. Rules: ``docs/MARKET_SENTIMENT.md``.
+The ECB stress index needs no approval and is asked once per run. The optional FRED
+feeds are off unless the operator approved the series, and the manual JSON file is
+read only if a path is configured. The table ``datasets`` keeps the last valid
+reading per indicator and source, so an outage falls back to it with its original
+dates. Rules: ``docs/MARKET_SENTIMENT.md``.
 """
 
 import logging
@@ -24,7 +25,9 @@ from portfolio_dashboard.market_sentiment import (
     evaluate_status,
 )
 from portfolio_dashboard.market_sentiment_parsers import (
+    ECB_SERIES,
     FRED_SERIES,
+    parse_ecb_csv,
     parse_fred_csv,
     parse_manual_sentiment,
 )
@@ -33,6 +36,9 @@ from . import store
 
 _LOG = logging.getLogger(__name__)
 _FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+# Both series in one request; the last observations bridge gaps at the end.
+_ECB_URL = "https://data-api.ecb.europa.eu/service/data/CISS/D.U2+US.Z0Z.4F.EC.SS_CIN.IDX"
+_ECB_PARAMS = {"lastNObservations": 10, "format": "csvdata", "detail": "dataonly"}
 _TIMEOUT_SECONDS = 15
 
 
@@ -58,6 +64,22 @@ def _fetch_feed(
         return SentimentReading(indicator_id, RetrievalKind.OFFICIAL_CSV,
                                 fetched_at=now, reason="fred_unavailable")
     return parse_fred_csv(indicator_id, response.content, now)
+
+
+def _fetch_ecb(now: datetime, http_get: Callable) -> dict[str, SentimentReading]:
+    """Request both CISS series with one call; they need no key and no approval.
+
+    :param now: start of the run
+    :param http_get: transport with the signature of ``requests.get``
+    :return: by indicator ID the observation, or a gap with its reason
+    """
+    try:
+        response = http_get(_ECB_URL, params=_ECB_PARAMS, timeout=_TIMEOUT_SECONDS)
+        response.raise_for_status()
+    except requests.RequestException:
+        return {key: SentimentReading(key, RetrievalKind.OFFICIAL_CSV,
+                                      fetched_at=now, reason="ecb_unavailable") for key in ECB_SERIES}
+    return parse_ecb_csv(response.content, now)
 
 
 def _read_manual(path: Path | None, now: datetime) -> dict[str, SentimentReading]:
@@ -139,7 +161,9 @@ def refresh_sentiment(
     :return: one reading per indicator in catalog order
     """
     manual = _read_manual(manual_path, now)
-    feeds = {key: _fetch_feed(key, now, fred_series, http_get or requests.get) for key in CATALOG}
+    get = http_get or requests.get
+    feeds = {key: _fetch_feed(key, now, fred_series, get) for key in CATALOG if key not in ECB_SERIES}
+    feeds |= _fetch_ecb(now, get)
     with db:
         return tuple(
             _choose(

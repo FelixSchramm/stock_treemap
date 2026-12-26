@@ -5,13 +5,14 @@ import os
 from dataclasses import replace
 
 from streamlit.testing.v1 import AppTest
-from test_web_depot import APP_PATH, _demo_bundle, _depot, _revalued
+from test_web_depot import APP_PATH, _client, _demo_bundle, _depot, _revalued
 from test_web_treemap import _body, _path, _view
 
+from portfolio_dashboard import handbook
 from portfolio_dashboard.models import DataWarning
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.treemap import WEIGHT_COLUMN_LABEL
-from portfolio_dashboard.ui import FILTER_TYPE_KEY, TECHNICAL_SECTIONS
+from portfolio_dashboard.ui import FILTER_TYPE_KEY
 from portfolio_dashboard.web.views.depot import depot_view
 
 # Stand-ins for the dialog of ``index.html`` and helpers to read list and sheet.
@@ -28,6 +29,22 @@ const select = (view, label, value) => {
   const found = all(view, "label").find((one) => text(one).startsWith(label));
   all(found, "select")[0].listeners.change({ target: { value } });
 };
+"""
+
+# Puts the sheet into a dialog, opens marks as a tap does and reads the one field; needs ``SHEET``.
+FIELD = """
+globalThis.innerHeight = 844;
+const dialog = document.createElement("dialog");
+dialog.append(sheetBody);
+const mark = (root, name) => byClass(root, "term").find((one) => text(one) === name);
+const field = () => [...document.body.children, ...dialog.children]
+  .find((node) => node.attributes.id === "term-field");
+const shown = () => (field()?.open ? field().children.map(text) : null);
+const event = (target) => ({
+  target, detail: 1, stopped: false,
+  preventDefault() {}, stopPropagation() { this.stopped = true; },
+});
+const press = async (button) => { button.listeners.click(event(button)); await flush(); };
 """
 
 
@@ -242,7 +259,7 @@ def test_sheet_of_a_demo_position_shows_every_streamlit_tooltip_field(monkeypatc
 
 
 def test_sheet_shows_technical_lines_status_and_handbook_links():
-    """The sheet carries technical lines, data status, all values and the handbook links."""
+    """The sheet carries technical lines, data status and all values; no line leads away."""
     body = _depot(SnapshotSource.from_demo(), "heute")
     position = body["positions"][0]
 
@@ -252,20 +269,24 @@ def test_sheet_shows_technical_lines_status_and_handbook_links():
         tap(rows(view)[0]);
         console.log(JSON.stringify({
           open: sheet.open, lines: items(), labels: all(sheetBody, "dt").map(text),
-          links: all(sheetBody, "a").map((link) => [link.attributes.href, text(link)]),
-          headings: all(sheetBody, "h3").map(text),
+          links: all(sheetBody, "a").length, headings: all(sheetBody, "h3").map(text),
+          marked: all(sheetBody, "dt").flatMap((term) => byClass(term, "term")).map(text),
+          status: all(sheetBody, "li").map((item) => byClass(item, "term").map(text)).at(-1),
         }));
         """,
     )
 
     assert result["open"]
     assert result["headings"] == [body["title"], "Technik", "Datenstatus"]
-    assert set(position["technical_lines"]) <= set(result["lines"])
+    assert {line["label"] + line["text"] for line in position["technical_lines"]} <= set(
+        result["lines"]
+    )
     (status,) = [field for field in position["fields"] if field["label"] == "Status"]
     assert f"Status: {status['display']}" in result["lines"]
     assert result["labels"] == [field["label"] for field in position["fields"]]
-    hints = [*body["hints"]["period"], *body["hints"]["technical"]]
-    assert result["links"] == [[f"#/handbuch/{h['anchor']}", h["label"]] for h in hints]
+    assert result["links"] == 0
+    assert result["marked"] == [field["label"] for field in position["fields"] if "term" in field]
+    assert result["status"] == ["Status"]
 
 
 def test_position_without_a_tile_shows_its_values_and_import_warnings():
@@ -313,7 +334,7 @@ def test_position_without_a_tile_shows_its_values_and_import_warnings():
 
 
 def test_tiles_open_the_sheet_by_tap_and_keyboard_but_a_reason_does_not():
-    """A tile is a button; a tap on "n. v." in the table only shows its reason."""
+    """A tile is a button; a tap on "n. v." in the table only opens its reason (#402 AC2)."""
     result = _list_view(
         _body(),
         """
@@ -331,7 +352,8 @@ def test_tiles_open_the_sheet_by_tap_and_keyboard_but_a_reason_does_not():
         probe(() => press(" "));
         probe(() => press("Tab"));
         probe(() => tap(rows(view)[1]));
-        probe(() => tap(rows(view)[1], {}));
+        const [row] = rows(view).filter((one) => byClass(one, "term").length);
+        probe(() => row.listeners.click({ target: byClass(row, "term")[0] }));
         console.log(JSON.stringify({
           opened, role: tile.attributes.role, tabindex: tile.attributes.tabindex,
         }));
@@ -346,11 +368,65 @@ def test_tiles_open_the_sheet_by_tap_and_keyboard_but_a_reason_does_not():
     }
 
 
-def test_hints_follow_the_view_and_the_technical_hint_of_streamlit():
-    """The period hint is the one of the chosen view; the technical ones are Streamlit's."""
-    today = _depot(SnapshotSource.from_demo(), "heute")["hints"]
-    since = _depot(SnapshotSource.from_demo(), "seit-kauf")["hints"]
+def _terms(node: object) -> set[str]:
+    """Return every term a view model names, wherever it stands."""
+    if isinstance(node, list):
+        return set().union(*map(_terms, node))
+    if not isinstance(node, dict):
+        return set()
+    own = {value for key, value in node.items() if key in ("term", "title_term")}
+    return own.union(*map(_terms, node.values()))
 
-    assert today["period"] == [{"anchor": "kursperioden", "label": "2.1 Kursperioden"}]
-    assert [hint["anchor"] for hint in since["period"]] == ["rendite-seit-kauf"]
-    assert tuple(hint["anchor"] for hint in today["technical"]) == TECHNICAL_SECTIONS
+
+def test_every_section_the_pages_linked_before_is_still_reachable_from_them():
+    """#399 AC4, AC6: each term exists and leads on to the sections of the former links."""
+    detail = {term.anchor: term.detail for term in handbook.terms(handbook.load())}
+    client = _client(SnapshotSource.from_demo())
+    both = {"kursperioden", "sma200", "momentum", "hoch-52w"}
+    pages = {
+        "/api/depot": both | {
+            "rendite-seit-kauf", "trend", "unterstuetzungen", "rsi", "kreuzungen",
+            "boden-kandidat",
+        },
+        "/api/watchlist": both,
+    }
+
+    for path, linked in pages.items():
+        used = _terms(client.get(path).json())
+        assert used <= set(detail), path
+        assert linked <= {detail[anchor] for anchor in used}, path
+
+
+def test_a_heading_and_a_name_in_the_sheet_open_their_field_and_nothing_else():
+    """#399 AC1, AC2: a heading opens no position; in the sheet a tap beside closes the field."""
+    terms = _client(SnapshotSource.from_demo()).get("/api/handbook/terms").json()
+
+    result = _view(
+        {_path("heute"): _depot(SnapshotSource.from_demo(), "heute"), "/api/handbook/terms": terms},
+        f"""{SHEET}{FIELD}
+        const view = depotView();
+        await flush();
+        const head = all(view, "thead")[0];
+        await press(mark(head, "RSI (14)"));
+        const heading = {{ field: shown(), sheet: sheet.open, row: "click" in all(head, "tr")[0].listeners }};
+        tap(rows(view)[0]);
+        const [values] = all(sheetBody, "details");
+        await press(mark(values, "SMA200"));
+        const inSheet = {{ field: shown(), inside: field().parent === dialog }};
+        const beside = all(values, "dd")[0];
+        const [pointer, click] = [event(beside), event(beside)];
+        document.listeners.pointerdown(pointer);
+        document.listeners.click(click);
+        console.log(JSON.stringify({{
+          heading, inSheet, after: [shown(), pointer.stopped, click.stopped, sheet.open],
+        }}));
+        """,
+    )
+
+    title, explanation, _ = result["heading"]["field"]
+    assert title == "RSI (14)"
+    assert "Über 70" in explanation and "Unter 30" in explanation
+    assert (result["heading"]["sheet"], result["heading"]["row"]) == (False, False)
+    assert result["inSheet"]["field"][0] == "SMA200"
+    assert result["inSheet"]["inside"] is True
+    assert result["after"] == [None, True, True, True]

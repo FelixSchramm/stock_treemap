@@ -2,8 +2,8 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/cleanup
-issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
+integration_branch: agents/term-help
+issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
 
 # HANDOVER
@@ -13,36 +13,39 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- **#393**: PR #395 merged. Tests share the demo snapshot and skip disk syncs.
-- **#384**: PR #404 merged as `6a49384`. Faster Node, ad-hoc and theme tests.
-- **#390**: PR #405 merged as `7c76d23`, no review fixes. Documentation only; for `193ced1`: 4542 passed, 1 skipped, ruff clean.
-- **#350**: PR #406 merged as `0159672`, review fix in `5e1076e` (two outdated comments). `validate_output` takes linear time in the text length and reports malformed values as findings; for `5e1076e`: 4547 passed, 1 skipped, ruff clean.
-- **#356**: PR #408 merged as `bab55ab`, review fixes in `b355f18` (skill: no compounded yearly rates in the rationale) and `588b5bd` (tests). The model is told the base year and forecast years 1 to 5; for `588b5bd`: 4555 passed, 1 skipped, ruff clean.
-- **#123**: PR #410 merged as `e538a3c`, review fix in `2d0eaf4` (a malformed number format type now fails instead of showing the fraction). The Watchlist reader scales percent-formatted cells in `Veränd. (%)`; for `2d0eaf4`: 4582 passed, 1 skipped, ruff clean.
-- **#166**: PR #411 merged as `5cbdb9d`, no review fixes. Shortened trading days use their real closing time (`SessionCalendar.close_on`); for `7c6dedd`: 4602 passed, 1 skipped, ruff clean.
-- **#167**: PR #413 merged as `5b9eb8b`, no review fixes. The Depot marks periods and technical signals as "n. v." when the history has the wrong exchange time zone; for `4a9efea`: 4604 passed, 1 skipped, ruff clean.
-- **#312**: PR #415 merged as `b388271`, no review fixes. The nightly run stores the releases the views filter (7 days back, 28 ahead, next Fed and ECB decision); for `5496790`: 4605 passed, 1 skipped, ruff clean.
-- **#315**: PR #417 merged as `7530d91`, review fix in `e73bec2` (after a daily run without a price, the reason beside a live price names the missing start close). With a live price, week, month and year of a market quote and their breadth compare it with the stored period start close; for `e73bec2`: 4610 passed, 1 skipped, ruff clean.
-- **#290**: PR #418 merged as `362df5e`, review fix in `12d02d2` (docs and test docstrings still named snapshot schema 2 as readable). The live files store `reference_date` with each Depot and Watchlist value; `SNAPSHOT_SCHEMA` is 4. For `12d02d2`: 4613 passed, 1 skipped, ruff clean.
-- **#291**: PR #419 merged as `1c82f9a`, review fix in `1f59fc7` (the check of the published core held a read transaction during the quote request, so a write by `alert` made the live run fail). The live run publishes only when the stored daily results are those of the last confirmed core, and names that core in `core_sha256`; the reader ignores a live state for any other core. For `1f59fc7`: 4631 passed, 1 skipped, ruff clean.
-- **#289**: PR #420 merged as `93ae787`, review fix in `9b44211` (a status file with a timestamp outside the UTC range made every page answer 500). The backend writes `run-<kind>.json` into the mirror and the web status line names a newer failed run; for `9b44211`: 4656 passed, 1 skipped, ruff clean.
+- #412: PR #432 merged into `agents/term-help` (`449c469`), issue closed. Full suite: 4764 passed, 1 skipped; ruff passed.
+- #403: PR #430 merged into `agents/term-help` (`5c22ef4`), issue closed. Full suite: 4721 passed, 1 skipped; ruff passed.
+- #401: PR #429 merged into `agents/term-help` (`51d1843`), issue closed. Full suite: 4718 passed, 1 skipped; ruff passed.
+- #400: PR #428 merged into `agents/term-help` (`ccf00ad`), issue closed. Full suite: 4707 passed, 1 skipped; ruff passed.
+- #399: PR #426 merged into `agents/term-help` (`98109de`), issue closed. Full suite: 4699 passed, 1 skipped; ruff passed.
+- #398: PR #425 merged into `agents/term-help` (`f62f2ab`), issue closed. Full suite: 4691 passed, 1 skipped.
+- #402: PR #424 merged (`6eda61a`), issue closed.
+- #397: PR #423 merged (`fda64f1`), issue closed.
+- #388: PR #422 merged (`9f1bcb0`), issue closed.
 
 ## In progress
 
-- Nothing. All issues of the epic #392 are merged into `agents/cleanup`.
+- Nothing. All issues of the chain are merged into `agents/term-help`.
 
 ## Next step
 
-- Owner: review `agents/cleanup`, merge it into `main` and deploy it. Snapshot schema 4 is not deployed yet.
+- Owner: review `agents/term-help` and decide on the merge into `main` and the rollout (points below).
 
 ## Open questions / decisions taken
 
-- #289: checked only with a fake R2 and the status line code in Node, not with real R2 or a real browser.
-- #123: the new `spreadsheets.get` request is checked only against the public API schema, not against the live API; the owner should check one live Watchlist read after deployment (it fails as "n. v.", not with wrong values).
-- Follow-ups outside this epic's issue list: #407 (`_matches` compares every number with every repeated citation; low impact because of the 64 KiB cap), #409 (the web label does not say that the first growth value is a total), #416 (after a rate decision passes, the following one can be missing until the next run) and #414 (live run and Technik signal card do not follow the time zone rule of #167; the card part needs an owner decision).
+- Open for the owner: Risiko, Bestand, Watchlist and the company figures and signal card mark terms but show no hint line "Gepunktet unterstrichen …" (#398, #399 and #401 do not ask for one).
+- #399: unmarked because the issue's lists omit them: Watchlist "Größter Gewinner/Verlierer", "Referenzdatum", "Status"; Bestand "Bewerteter Einstand" and the line "Gesamtergebnis seit dem ersten Kauf" (`docs/specs/term-help-texts.md` names Bestand for that term). Worker and reviewer followed the issue; the terms for "Referenzdatum", "Status" and the winner exist, so a mark is one line each.
+- #400: "Größter Gewinner/Verlierer" in the index detail stay unmarked (not in the issue's list, the term exists).
+- #403: "Glossar – Diagramme" still explains charts in a `<details>` (the issue names only "Kennzahlen"); the owner may drop it too, as every card now has its term.
+- #401: with a shorter history the term of "Abstand zum Hoch" still says "52 Wochen"; the tile label ("seit …") and the detail line ("kürzere Historie") correct it. "Kurs" on the signal card stays unmarked.
+- Follow-up #431 (no relay label): three texts say "Kalenderjahr" for the dividend yield, the code uses the last twelve months.
+- Follow-up #427 (no relay label): a sound live position shows the status "Kurszuordnung: App" instead of "OK".
+- Not verified: the term field on iOS Safari (needs the Popover API, iOS 17); the owner should try it once on the phone.
+- For the owner at rollout (#412): the daily run then asks `data-api.ecb.europa.eu` once, without any setting.
+- For the owner at rollout: `PORTFOLIO_WATCHLIST_RANGE` must include the column `ISIN`, and the Pi must have published snapshot schema 4 before the app with schema 5 is deployed (`docs/PI_BACKEND.md`).
 
 ## Known pitfalls
 
-- Never force-push `agents/cleanup`.
-- `gh issue view <n>` fails without `--json` (deprecated Projects classic field).
-- Issue PRs target `agents/cleanup`, not the default branch; the reviewer closes issues manually after merging.
+- Never force-push `agents/term-help`.
+- Issue PRs target `agents/term-help`, not the default branch; the reviewer closes issues manually after merging.
+- `gh issue view <n>` fails here (Projects classic deprecation); use `gh issue view <n> --json title,body,state,labels` (no comments).

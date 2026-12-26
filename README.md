@@ -112,20 +112,22 @@ wird nicht gespeichert. Einschalten, Grenzen und Abschalten:
 
 ## Marktstimmung
 
-Die Web-App zeigt am Ende von **Märkte** vier marktweite Kennzahlen: Fear & Greed Index (0–100),
-VIX (Punkte), VDAX-NEW (Punkte) und High-Yield-Spread USA (%). Sie sind keine Anlageberatung
+Die Web-App zeigt am Ende von **Märkte** sechs marktweite Kennzahlen: Fear & Greed Index (0–100),
+VIX (Punkte), VDAX-NEW (Punkte), High-Yield-Spread USA (%) und den Stressindex CISS der EZB für
+den Euroraum und die USA (0–1). Sie sind keine Anlageberatung
 und kein Handelssignal, einen Gesamtwert gibt es nicht. Streamlit zeigt sie nicht.
 
 - **Quellen und Rechte:** Es wird nichts gescrapt. VIX und Spread kommen optional von FRED, je
   Reihe erst nach Prüfung der Nutzungsbedingungen durch den Betreiber (`DEPOT_FRED_SERIES`,
-  Vorgabe aus). Fear & Greed und VDAX-NEW gibt es nur manuell.
+  Vorgabe aus). Fear & Greed und VDAX-NEW gibt es nur manuell. Der Stressindex kommt ohne
+  Einstellung von der EZB, mit Quellenangabe.
 - **Manueller Ersatz:** private JSON-Datei auf dem Pi (`DEPOT_MANUAL_SENTIMENT_PATH`). Ein
   aktueller Abrufwert geht vor, dann ein aktueller manueller, dann der jüngste gültige ältere
   Wert; sonst „n. v.“ mit Grund, nie 0.
 - **Alter:** bis vier Berliner Kalendertage aktuell („Aktuell“ oder „Manuell“), ab fünf
-  „Veraltet“.
+  „Veraltet“; beim Stressindex bis 14 Tage.
 - **Geprüfter Weg:** Pi-Lauf, Snapshot (mit und ohne Kennzahlen), `GET /api/markets` und Anzeige, offline
-  mit synthetischen Daten; die echten Anbieter sind ungeprüft.
+  mit synthetischen Daten; von den echten Anbietern ist nur der EZB-Abruf einmal von Hand geprüft.
 
 Datei-Schema, Betrieb, Rollback und Prüfbefehle: [Marktstimmung](docs/MARKET_SENTIMENT.md).
 

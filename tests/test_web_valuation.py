@@ -17,11 +17,13 @@ from test_dcf import AT, base_report, doc_plan
 from test_snapshot_source import _copy_demo_snapshot, _rewrite_core
 from test_valuation_ui import expander_labels, metrics, opened
 from test_web_depot import _by_label, _cells, _client
-from test_web_positions import SHEET, _demo_streamlit
+from test_web_markets import OPEN_MARKS
+from test_web_positions import FIELD, SHEET, _demo_streamlit
 from test_web_shell import _run
 
 import portfolio_dashboard.valuation_detail as vd
 import portfolio_dashboard.valuation_view as streamlit_view
+from portfolio_dashboard import handbook
 from portfolio_dashboard.dcf import (
     LIMIT_INVESTMENT_PHASE,
     MODEL_VERSION,
@@ -114,6 +116,11 @@ def _texts(table: dict) -> list[list[str]]:
     return [[label, *(cell["display"] for cell in cells)] for label, *cells in table["rows"]]
 
 
+def _lines(lines: list[dict]) -> list[str]:
+    """Return the sheet lines as they read on the page."""
+    return [line["label"] + line["text"] for line in lines]
+
+
 def _scenarios(body: dict) -> dict[str, dict]:
     """Index the scenarios of a detail answer by their label."""
     return {scenario["label"]: scenario for scenario in body["scenarios"]}
@@ -173,10 +180,10 @@ def test_default_answer_holds_the_stored_rows_and_the_stored_texts():
     rows = [row for row in sort_rows(_overview().rows) if row.considered]
 
     assert [_displays(row) for row in body["rows"]] == [row.to_display_dict() for row in rows]
-    assert [row["detail_lines"] for row in body["rows"]] == [list(row.detail_lines()[1:]) for row in rows]
+    assert [_lines(row["detail_lines"]) for row in body["rows"]] == [list(row.detail_lines()[1:]) for row in rows]
     assert body["stand"] == "Bewertungsstand: 23.10.2026, 12:00 UTC"
     assert body["demo_note"] and body["empty_note"] is None
-    assert [hint["anchor"] for hint in body["matrix"]["hints"]] == ["matrix"]
+    assert body["matrix"]["title_term"] == "begriff-matrix"
 
 
 def test_a_stock_without_assumptions_says_so():
@@ -273,7 +280,7 @@ def test_detail_shows_the_stored_base_value_and_the_price_comparison():
     ]
     assert shown["Basis"][0] == vd.format_per_share(base.value_per_share, "EUR")
     assert shown["Basis"][2:4] == list(base.comparison_labels)
-    assert [hint["anchor"] for hint in comparison["hints"]] == ["kursvergleich", "zielpreis"]
+    assert set(comparison["table"]["terms"]) == set(comparison["table"]["header"][1:])
     assert body["demo_note"] == DEMO_DETAIL_NOTE and body["notice"] is None
 
 
@@ -312,7 +319,11 @@ def test_detail_shows_history_assumptions_path_and_sensitivity_as_stored():
     assert steps[1]["note"] == f"Terminalwertanteil am operativen Wert: {path.terminal_share}"
     assert scenarios["Optimistisch"]["calculation"]["steps"][1]["warning"].startswith("Terminalwertdominanz")
     assert base["calculation"]["kpis"][0]["display"] == "135,15 EUR"
-    assert [hint["anchor"] for hint in base["calculation"]["hints"]] == ["dcf", "zielpreis"]
+    assert base["calculation"]["title_term"] == "begriff-rechenweg"
+    assert [kpi["term"] for kpi in base["calculation"]["kpis"]] == [
+        "begriff-wert-je-aktie", "begriff-zielpreis", "begriff-terminalwert",
+    ]
+    assert base["sensitivity"]["title_term"] == "begriff-sensitivitaet"
 
     sensitivity = base["sensitivity"]
     assert (sensitivity["wacc"]["default"], sensitivity["growth"]["default"]) == (
@@ -529,6 +540,7 @@ def _browser(script: str, *queries: dict[str, str], details: tuple[str, ...] = (
     paths = ["/api/analysis/navigation", "/api/companies", "/api/valuation?"]
     paths += [f"/api/valuation?{urlencode(query)}" for query in queries]
     paths += [f"/api/valuation/{key}" for key in details]
+    paths.append("/api/handbook/terms")
     answers = {path: client.get(path).json() for path in paths}
     return _run(
         f"""
@@ -571,6 +583,7 @@ def test_view_shows_kpis_matrix_and_table_without_company_controls():
           entries: classed(view, "matrix").flatMap((matrix) => all(matrix, "strong")).map(text),
           headings: all(view, "h2").map(text),
           table: rows(view).map((row) => [text(all(row, "th")[0]), ...all(row, "td").map(text)]),
+          marks: rows(view).map((row) => all(row, "td").map((cell) => all(cell, "button").length)),
           sections: all(view, "summary").map(text).filter((label) => label.endsWith(")")),
           sheet: [sheetTitle.textContent, items()],
           requests,
@@ -585,14 +598,17 @@ def test_view_shows_kpis_matrix_and_table_without_company_controls():
         entry["heading"] for cell in body["matrix"]["cells"] for entry in cell["entries"]
     ]
     assert shown["headings"] == [body["matrix"]["title"], body["table_title"]]
-    # A cell with a reason shows its text and, after a tap, the reason.
+    # A cell with a reason shows its text and carries the mark that opens the reason.
     assert shown["table"] == [
-        [row["name"], *(field["display"] + field.get("reason", "") for field in row["fields"][1:])]
+        [row["name"], *(field["display"] for field in row["fields"][1:])] for row in body["rows"]
+    ]
+    assert shown["marks"] == [
+        [int("reason" in field and field["reason"] not in field["display"]) for field in row["fields"][1:]]
         for row in body["rows"]
     ]
     assert shown["sections"][-2:] == ["Ausgeschlossene Produktarten (2)", "Datenstatus & Hinweise (4)"]
     first = body["rows"][0]
-    assert shown["sheet"] == [f"{first['name']} ({first['ticker']})", first["detail_lines"]]
+    assert shown["sheet"] == [f"{first['name']} ({first['ticker']})", _lines(first["detail_lines"])]
     assert shown["requests"] == [
         "/api/analysis/navigation", "/api/companies", "/api/valuation?",
         f"/api/valuation/{first['detail_key']}",
@@ -636,7 +652,8 @@ def test_sheet_shows_the_stored_detail_and_switches_scenario_and_steps():
         "Sensitivität: WACC und Wachstum", "Modellgrenzen",
     ]
     assert detail["price_comparison"]["texts"][0] in first["paragraphs"]
-    assert {"#/handbuch/kursvergleich", "#/handbuch/zielpreis"} <= set(first["links"])
+    # #400: the marks replace the lines "Im Handbuch"; no field is open yet.
+    assert first["links"] == []
     assert first["pressed"] == ["Basis"]
     assert first["kpis"][0] == ["Wert je Aktie (Basis)", "135,15 EUR"]
     assert shown["wide"] == _texts(wide["table"])
@@ -668,9 +685,9 @@ def test_sheet_keeps_the_values_of_the_row_without_a_stored_detail():
         console.log(JSON.stringify({{ failed, items: items(), requests }}));
     """, again, details=())
 
-    assert shown["failed"]["items"] == first["detail_lines"]
+    assert shown["failed"]["items"] == _lines(first["detail_lines"])
     assert shown["failed"]["notes"][-1] == MISSING_DETAIL_MESSAGE
-    assert shown["items"] == second["detail_lines"]
+    assert shown["items"] == _lines(second["detail_lines"])
     assert shown["requests"] == []
 
 
@@ -798,7 +815,9 @@ def test_editor_seeds_each_scenario_with_the_stored_values_and_their_status():
     _, detail = _stored()
 
     assert (editor["base_revision"], editor["data_version"]) == (detail.revision, detail.document.data_version)
-    assert editor["intro"] == [vd.EDITOR_INTRO, KEEP_NOTE]
+    # #403: the list of field explanations is gone, each input has its mark; the units stay visible.
+    assert editor["intro"] == [vd.EDITOR_INTRO, vd.field_units_note("EUR"), KEEP_NOTE]
+    assert "help" not in editor
     assert list(editor["fields"]) == list(vd.FIELD_IDS)
     assert editor["fields"]["y1.ebit"]["label"] == "Jahr 1: EBIT (Mio. EUR)"
     # A phone keypad without a minus sign must not block a negative EBIT or NWC change.
@@ -1143,3 +1162,182 @@ def test_a_preview_refused_during_an_own_save_does_not_end_the_wait():
     """)
 
     assert shown == [True, True, False]
+
+
+def _terms(node: object) -> set[str]:
+    """Collect every handbook anchor a view model names."""
+    if isinstance(node, list):
+        return set().union(*map(_terms, node))
+    if not isinstance(node, dict):
+        return set()
+    own = {node[key] for key in ("term", "title_term") if key in node} | set(node.get("terms", {}).values())
+    return own.union(*map(_terms, node.values()))
+
+
+def test_names_carry_their_terms_instead_of_the_measure_paragraphs():
+    """#400: KPIs, columns, matrix and sheet lines name their term; the paragraphs above the table are gone."""
+    body = _body()
+
+    assert "measures" not in body and isinstance(body["explain"], str)
+    assert not any("Abdeckung =" in caption for caption in body["kpi_captions"])
+    assert [kpi.get("term") for kpi in body["kpis"]] == [None, *["begriff-abdeckung-modellwert"] * 3]
+    row = body["rows"][0]
+    assert {field["label"]: field["term"] for field in row["fields"] if "term" in field} == {
+        **dict.fromkeys(("Vorsichtig", "Basis", "Optimistisch"), "begriff-modellwert"),
+        "Kurs-Abschlag zum Basiswert (% des Basiswerts)": "begriff-kurs-abschlag",
+        "Basiswert über Kurs (% des Kurses)": "begriff-wert-ueber-kurs",
+        "Zielpreis (Basis)": "begriff-zielpreis",
+    }
+    assert [(line["label"], line["term"]) for line in row["detail_lines"] if "term" in line] == [
+        ("Modellwert Vorsichtig", "begriff-modellwert"),
+        ("Modellwert Basis", "begriff-modellwert"),
+        ("Modellwert Optimistisch", "begriff-modellwert"),
+        ("Kursvergleich", "begriff-kurs-abschlag"),
+        ("Persönlicher Zielpreis", "begriff-zielpreis"),
+        ("Sicherheitsabschlag", "begriff-zielpreis"),
+        ("Trend", "begriff-sma200"),
+    ]
+    assert _detail_body()["price_comparison"]["table"]["terms"] == {
+        "Wert je Aktie": "begriff-wert-je-aktie",
+        "Zielpreis": "begriff-zielpreis",
+        "Kurs zum Modellwert": "begriff-kurs-abschlag",
+        "Modellwert zum Kurs": "begriff-wert-ueber-kurs",
+        "Terminalwertanteil": "begriff-terminalwert",
+    }
+
+
+def test_model_terms_say_estimate_and_both_measures_what_they_refer_to():
+    """#400 AC2, AC3."""
+    texts = {term.anchor: term.text for term in handbook.terms(handbook.load())}
+
+    model = (_terms(_body()) | _terms(_detail_body())) - {"begriff-sma200"}
+    assert len(model) >= 10
+    for anchor in model:
+        assert "Schätzung" in texts[anchor] and "Kursprognose" in texts[anchor], anchor
+    below, above = texts["begriff-kurs-abschlag"], texts["begriff-wert-ueber-kurs"]
+    for explanation in (below, above):
+        assert "Kurs 80\u00a0€, Modellwert 100\u00a0€" in explanation
+    assert "gemessen am Modellwert" in below and "20\u00a0% Abschlag" in below
+    assert "gemessen am Kurs" in above and "25\u00a0% über dem Kurs" in above
+
+
+def test_marks_of_page_and_sheet_lead_to_the_sections_linked_before():
+    """#400 AC4, AC5: the former "Im Handbuch" targets stay reachable; in the sheet the field is its child."""
+    shown = _browser(f"""
+        const byClass = (node, name) => (node.children ?? []).flatMap(
+          (child) => [...(child.attributes?.class === name ? [child] : []), ...byClass(child, name)],
+        );
+        const flush = tick;
+        {FIELD}
+        {OPEN_MARKS}
+        const page = await openMarks(view, field);
+        tap(rows(view)[0]);
+        await tick();
+        const detail = await openMarks(sheetBody, field);
+        console.log(JSON.stringify({{
+          page, detail, inDialog: field().parent === dialog, open: sheet.open,
+          hints: [view, sheetBody].map((root) => byClass(root, "hints").length),
+        }}));
+    """)
+
+    def links(marks: list) -> set[str]:
+        return {link.removeprefix("#/handbuch/") for *_, found in marks for link in found}
+
+    assert links(shown["page"]) | links(shown["detail"]) >= {
+        "dcf", "kursvergleich", "zielpreis", "matrix", "szenarien",
+    }
+    # The sheet explains its figures itself, since the page below it is out of reach.
+    assert links(shown["detail"]) >= {"dcf", "kursvergleich", "zielpreis", "szenarien"}
+    assert shown["inDialog"] and shown["open"]
+    assert shown["hints"] == [0, 0]
+
+
+# The sheet in a dialog, the one field and the DCF editor of the first stock; needs ``EDITING``.
+EDITOR_MARKS = """
+globalThis.innerHeight = 844;
+const dialog = document.createElement("dialog");
+dialog.append(sheetBody);
+const field = () => [...document.body.children, ...dialog.children]
+  .find((node) => node.attributes.id === "term-field");
+const termsIn = (node) => all(node, "button").filter((button) => button.attributes.class === "term");
+const touch = (mark) => mark.listeners.click({ preventDefault() {}, detail: 1 });
+tap(rows(view)[0]);
+await tick();
+const editor = all(sheetBody, "details").find((one) => one.attributes.class === "editor");
+"""
+
+
+def test_every_editor_input_has_a_mark_with_its_help_that_leaves_the_input_alone():
+    """#400 AC7: the mark is no part of a label; the field names the input and holds its help, without a link."""
+    editor = _demo_editor()
+
+    shown = _browser(EDITING + EDITOR_MARKS + """
+        const seen = [];
+        const plain = [];
+        for (const control of [...all(editor, "input"), ...all(editor, "textarea")]) {
+          const name = control.attributes["aria-label"];
+          if (!name) { plain.push(control.parent.children.map(text).join("")); continue; }
+          const wrapper = control.parent.tag === "label" ? control.parent.parent : control.parent;
+          const [mark] = termsIn(wrapper);
+          wrapper.rect = { top: 100, bottom: 300 };
+          document.activeElement = null;
+          touch(mark);
+          const [title, explanation, ...rest] = field().children;
+          seen.push({
+            id: control.attributes.id ?? null, name, mark: text(mark), title: text(title), help: text(explanation),
+            more: rest.length, label: mark.closest("label") !== null, focused: document.activeElement === control,
+            below: field().style.top,
+          });
+          touch(mark);
+        }
+        await elapse();
+        console.log(JSON.stringify({ seen, plain, posted }));
+    """)
+
+    helps = {
+        **{f"draft-{key}": (value["label"], value["help"]) for key, value in editor["fields"].items()},
+        "draft-first-year-end": (editor["period"]["label"], editor["period"]["help"]),
+        None: (editor["phase"]["label"], editor["phase"]["help"]),
+    }
+    assert {one["id"]: (one["name"], one["help"]) for one in shown["seen"]} == helps
+    assert len(shown["seen"]) == len(helps)
+    for one in shown["seen"]:
+        assert one["mark"] == one["title"] == one["name"], one
+        assert (one["more"], one["label"], one["focused"]) == (0, False, False), one
+    # A text field is explained below the input, which so stays visible.
+    assert {one["below"] for one in shown["seen"] if one["id"]} == {"308px"}
+    # Only the confirmation explains itself; no preview was asked, so no input changed.
+    assert shown["plain"] == [editor["confirm_label"]]
+    assert shown["posted"] == []
+
+
+def test_a_field_in_the_sheet_keeps_the_unsaved_entries():
+    """#400 AC4: a tap on a term neither redraws the sheet nor drops what was typed."""
+    editor = _demo_editor()
+    state = _preview(_draft(editor, fields={"margin": "30"}))
+
+    shown = _browser(EDITING + EDITOR_MARKS + f"""
+        replies = [[200, {json.dumps(state)}]];
+        type("margin", "30");
+        await elapse();
+        const input = byId("draft-margin");
+        const before = kpis();
+        const results = termsIn(sheetBody).find((mark) => text(mark).startsWith("Wert je Aktie ("));
+        touch(results);
+        await tick();
+        const explained = text(field().children[0]);
+        const inDialog = field().parent === dialog;
+        touch(results);
+        press("Optimistisch");
+        press("Basis");
+        await elapse();
+        console.log(JSON.stringify({{
+          explained, inDialog, open: sheet.open, same: byId("draft-margin").attributes.value,
+          kept: kpis().join() === before.join(), posted: posted.length, first: input.attributes.id,
+        }}));
+    """)
+
+    assert shown == {
+        "explained": "Wert je Aktie", "inDialog": True, "open": True, "same": "30", "kept": True,
+        "posted": 1, "first": "draft-margin",
+    }

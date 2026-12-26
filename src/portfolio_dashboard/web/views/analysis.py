@@ -16,7 +16,6 @@ from portfolio_dashboard.backend.adhoc import normalize_ticker
 from portfolio_dashboard.exploration.charts import (
     DATA_ERRORS,
     GENERIC_FAILURE,
-    HANDBOOK_SECTIONS,
     SEC_EVENTS_TOPIC,
     SIGNAL_AREA,
     TAB_GROUPS,
@@ -48,18 +47,85 @@ from portfolio_dashboard.exploration.theme_data import (
     ThemeData,
 )
 from portfolio_dashboard.treemap import NOT_AVAILABLE, _german, technical_reason_label
-from portfolio_dashboard.web.views.depot import _cell, _hints, unavailable
+from portfolio_dashboard.web.views.depot import _cell, _named, unavailable
 
 CURRENCIES = ("EUR", "USD")
 MAX_COMPARISONS = 3
 MISSING_PANEL_VALUE = "Kein Wert in den gespeicherten Paneldaten."
 NO_COMPANIES_MESSAGE = "Keine Unternehmen im Snapshot verfügbar."
+# The term behind the heading of each theme card (#403).
+THEME_TERMS = {
+    1: "begriff-karte-kurs-euro",
+    2: "begriff-karte-quartalsergebnisse",
+    3: "begriff-karte-cashflow-quartal",
+    4: "begriff-karte-kerzen",
+    5: "begriff-karte-aus-100",
+    6: "begriff-karte-monatsrenditen",
+    7: "begriff-karte-verlust-hoch",
+    8: "begriff-karte-rendite-risiko",
+    9: "begriff-karte-cashflow-investitionen",
+    10: "begriff-karte-wachstum-margen",
+    11: "begriff-karte-reaktion-zahlen",
+    12: "begriff-karte-historisches-kgv",
+    13: "begriff-karte-marktvergleich",
+    14: "begriff-karte-dividende-deckung",
+    15: "begriff-karte-konsens",
+    16: "begriff-karte-kursziele",
+    17: "begriff-karte-insider",
+    18: "begriff-karte-institutionen",
+    19: "begriff-karte-optionen",
+    20: "begriff-karte-bilanz",
+    21: "begriff-karte-kapitalrendite",
+    22: "begriff-karte-gewinnqualitaet",
+    23: "begriff-karte-kapitalverwendung",
+    24: "begriff-karte-je-aktie",
+    25: "begriff-karte-schaetzungen",
+    26: "begriff-karte-multiplikatoren",
+    27: "begriff-karte-reverse-dcf",
+    28: "begriff-karte-segmente",
+    29: "begriff-karte-ueberleitung",
+    30: "begriff-karte-trend",
+    31: "begriff-rsi",
+    32: "begriff-karte-macd",
+    33: "begriff-karte-relative-staerke",
+    34: "begriff-karte-bollinger",
+    35: "begriff-karte-atr",
+    36: "begriff-karte-relatives-volumen",
+    37: "begriff-karte-obv",
+    38: "begriff-karte-volumenprofil",
+    SEC_EVENTS_TOPIC: "begriff-karte-sec",
+}
 USAGE_TEXT = (
     "Antippen oder die Pfeiltasten zeigen Einzelwerte. Alle Werte als Tabelle und der CSV-Download "
     "stehen in jeder Karte unter ‚Details‘."
 )
 # Group keys of the company picker with their labels, in display order.
 COMPANY_GROUPS = {"depot": "Depot", "watchlist": "Watchlist", "standard": "Standardauswahl"}
+# Handbook passage per field of the signal card; "Kurs" explains itself.
+SIGNAL_TERMS = {
+    "Trend": "begriff-trend",
+    "RSI (14)": "begriff-rsi",
+    "SMA20": "begriff-sma",
+    "SMA50": "begriff-sma",
+    "SMA200": "begriff-sma200",
+    "Nächste Unterstützung": "begriff-unterstuetzung",
+    "Nächster Widerstand": "begriff-widerstand",
+    "Abstand zum 52-Wochen-Hoch": "begriff-hoch-52w",
+    "Golden/Death Cross": "begriff-kreuzung",
+    "SMA200-Status": "begriff-sma200",
+    "Momentum 12–1": "begriff-momentum",
+    "Boden-Kandidat": "begriff-boden-kandidat",
+}
+# Per key figure of the company header, by its label before " · " (a shorter history, the period).
+FIGURE_TERMS = {
+    "Abstand zum Hoch": "begriff-hoch-52w",
+    "KGV": "begriff-kgv",
+    "FCF-Marge": "begriff-fcf-marge",
+    "ROIC": "begriff-roic",
+    "Dividendenrendite": "begriff-dividendenrendite",
+}
+# A stored help is Streamlit's technical text; the field of the term only takes over how old the figure is.
+_AS_OF = re.compile(r"Stand \d{2}\.\d{2}\.\d{4}(?:; kürzere Historie)?|Letzter Schlusskurs am \d{2}\.\d{2}\.\d{4}")
 # Sub-areas without themes: one shows the signal card, the other has its own endpoint.
 _SPECIAL = {SIGNAL_AREA: "signals", VALUATION_AREA: "valuation"}
 
@@ -140,13 +206,19 @@ def _controls(themes: Iterable[int]) -> list[str]:
 
 
 def help_view() -> dict[str, object]:
-    """Return the help below the cards; only the operation differs from Streamlit.
+    """Return the help below the cards.
+
+    Other than in Streamlit the operation is worded for the web app, and the glossary of key figures is left
+    out: the marks and the handbook explain them.
 
     :return: JSON-ready view model with Markdown texts.
     """
     return {
         "usage": {"title": HELP_TITLE, "body": "\n\n".join((USAGE_TEXT, CONTEXT_TEXT, SOURCE_TEXT))},
-        "glossary": [{"title": f"Glossar – {title}", "body": body} for title, body in glossary_sections()],
+        "glossary": [
+            {"title": f"Glossar – {title}", "body": body}
+            for title, body in glossary_sections() if title != "Kennzahlen"
+        ],
     }
 
 
@@ -194,20 +266,30 @@ def needs_comparisons(themes: Iterable[int]) -> bool:
 
 
 def _figure(figure: KeyFigure) -> dict[str, object]:
-    """Build one key figure tile; its help text names the reason of an "n. v."."""
+    """Build one key figure tile.
+
+    :param figure: Stored key figure.
+    :return: Cell with its label, ``term`` of the label and ``help``, the detail line of that term.
+        An "n. v." has ``reason``; a figure stored without its own one falls back to its help.
+    """
     delta = None
     if figure.delta is not None:
         # The stored change is text only: its sign is the tone, and "+0,0 %" has none.
         moved = re.search("[1-9]", figure.delta)
         tone = "neutral" if not moved else "down" if figure.delta.startswith("-") else "up"
         delta = {**_cell(figure.delta), "tone": tone}
+    name = figure.label.partition(" · ")[0]
+    # The label of the price names its currency: "Kurs in USD".
+    term = "begriff-kursentwicklung" if name.split(" ")[0] == "Kurs" else FIGURE_TERMS.get(name)
+    as_of = _AS_OF.search(figure.help)
     return {
         "label": figure.label,
-        **_cell(figure.value, reason=figure.help),
+        **({"term": term} if term else {}),
+        **_cell(figure.value, reason=figure.reason or figure.help),
         "delta": delta,
         "chart": figure.chart or [],
         "chart_type": figure.chart_type,
-        "help": figure.help,
+        "help": as_of and as_of.group(),
     }
 
 
@@ -230,7 +312,7 @@ def _signal(field: CardField) -> dict[str, object]:
     if field.value.startswith(NOT_AVAILABLE):
         # The stored text goes on after "n. v.", which ``_cell`` takes for a value.
         cell["tone"] = "na"
-    return {"label": field.label, **cell, "detail": field.detail, "hints": _hints(field.anchor)}
+    return {**_named(field.label, SIGNAL_TERMS), **cell, "detail": field.detail}
 
 
 def _signals(card: SignalCardData | None) -> dict[str, object]:
@@ -425,8 +507,7 @@ def _theme_view(theme: ThemeData) -> dict:
     """Keep the stored drawing hints and add web-only presentation data."""
     data = json.loads(theme.to_json())
     data["panel_views"] = [_panel_view(panel) for panel in data["panels"]]
-    sections = HANDBOOK_SECTIONS.get(theme.number, ())
-    data["hints"] = _hints(*((sections,) if isinstance(sections, str) else sections))
+    data["term"] = THEME_TERMS.get(theme.number)
     if theme.number == SEC_EVENTS_TOPIC:
         # As in Streamlit: the running number of a filing says nothing.
         for view in data["panel_views"]:

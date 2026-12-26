@@ -129,11 +129,15 @@ def _kpis(body):
 
 
 def _linked_sections(client, body):
-    """Titles of the served handbook sections the page links to."""
+    """Titles of the served handbook sections the page links to, by a hint line or a term."""
     book = handbook.load()
     served = {section["anchor"] for section in client.get("/api/handbook").json()["sections"]}
-    assert {hint["anchor"] for hint in body["hints"]} <= served
-    return [book.section(hint["anchor"]).title for hint in body["hints"]]
+    terms = client.get("/api/handbook/terms").json()
+    anchors = list(dict.fromkeys(
+        [hint["anchor"] for hint in body.get("hints", [])]
+        + [terms[kpi["term"]]["detail"] for kpi in body["kpis"] if "term" in kpi]))
+    assert set(anchors) <= served
+    return [book.section(anchor).title for anchor in anchors]
 
 
 def _displays(*tables):

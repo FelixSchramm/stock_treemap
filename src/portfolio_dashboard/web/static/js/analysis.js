@@ -12,7 +12,8 @@ import { api } from "./api.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
 import { markdown } from "./markdown.js";
-import { handbookLinks } from "./positions.js";
+import { named } from "./positions.js";
+import { termButton } from "./term.js";
 import { renderTheme } from "./theme.js";
 import { valuationView } from "./valuation.js";
 import { filterSelect, note, searchField } from "./view.js";
@@ -20,7 +21,7 @@ import { filterSelect, note, searchField } from "./view.js";
 // Value prefix of the ad-hoc tickers in the company picker, which no key of the catalogue has.
 const ADHOC = "adhoc:";
 
-/** Render the fields in snapshot order, including their details and handbook links. */
+/** Render the fields in snapshot order with their details; a label with a term explains itself on a tap. */
 function signalCard({ fields, reason, note: caption }) {
   return el(
     "section",
@@ -30,10 +31,9 @@ function signalCard({ fields, reason, note: caption }) {
       el("div", { class: "kpis" }, fields.map((field) => el(
         "div",
         { class: "kpi" },
-        el("p", { class: "kpi-label" }, field.label),
+        el("p", { class: "kpi-label" }, named(field)),
         renderCell(field),
         field.detail && el("p", { class: "kpi-note" }, field.detail),
-        handbookLinks(field.hints),
       ))),
       note(caption),
     ],
@@ -162,11 +162,8 @@ function companyHeader({ company, key_figures: header }, tabName) {
       : el("div", { class: "kpis key-figures" }, header.figures.map((figure) => el(
         "div",
         { class: "kpi" },
-        // The help opens on tap; an "n. v." already opens it as its reason.
-        figure.help && !figure.reason
-          ? el("details", { class: "kpi-help" },
-            el("summary", { class: "kpi-label" }, figure.label), el("p", { class: "kpi-note" }, figure.help))
-          : el("p", { class: "kpi-label" }, figure.label),
+        el("p", { class: "kpi-label" },
+          figure.term ? termButton(figure.label, figure.term, figure.help) : figure.label),
         renderCell(figure),
         figure.delta && el("p", { class: "kpi-note" }, renderCell(figure.delta)),
         sparkline(figure.chart, `Verlauf ${figure.label}`, figure.chart_type === "bar"),

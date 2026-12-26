@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -378,6 +379,47 @@ def test_invalid_row_does_not_reserve_its_symbol():
         WatchlistRowStatus.FALLBACK,
         WatchlistRowStatus.MAPPED,
     ]
+
+
+@pytest.mark.parametrize(("cell", "isin"), [
+    ("XX0000000011", "XX0000000011"),
+    ("  xx0000000011 ", "XX0000000011"),
+    ("not-an-isin", None),
+    ("XX000000001", None),
+    ("", None),
+    (None, None),
+    (12, None),
+])
+def test_isin_is_optional_and_changes_nothing_else(cell, isin):
+    """AC4 (#388)."""
+    headers = tuple(header for header in FULL_HEADERS if header != "ISIN")
+    without = parse([row()], headers=headers).snapshot
+    snapshot = parse([[*row(), cell]]).snapshot
+
+    (item,) = snapshot.items
+    assert item.isin == isin and without.items[0].isin is None
+    assert replace(item, isin=None) == without.items[0]
+    assert snapshot.status is without.status and snapshot.warnings == without.warnings == ()
+
+
+def test_a_row_with_only_an_invalid_isin_is_blank():
+    """AC4 (#388)."""
+    result = parse([[*[None] * 10, "not-an-isin"]])
+
+    assert [excluded.reason for excluded in result.excluded_rows] == ["empty"]
+    assert result.snapshot.items == () and result.snapshot.warnings == ()
+
+
+def test_duplicate_isin_header_is_noted_and_column_unread():
+    """AC5 (#388)."""
+    result = parse(
+        [["Synthetik AG", "1", "1", "1", "XX0000000011", "XX0000000022"]],
+        headers=(*BASIC_HEADERS, "ISIN", "ISIN"),
+    )
+
+    (warning,) = result.snapshot.warnings
+    assert (warning.code, warning.field, warning.source_row) == ("duplicate_column", "isin", 1)
+    assert result.snapshot.items[0].isin is None
 
 
 def test_warnings_never_contain_raw_cell_values():

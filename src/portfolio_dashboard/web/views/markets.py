@@ -38,6 +38,7 @@ from portfolio_dashboard.market_sentiment import (
 )
 from portfolio_dashboard.treemap import (
     NOT_AVAILABLE,
+    _german,
     color_scale,
     format_percent,
     format_price,
@@ -45,7 +46,7 @@ from portfolio_dashboard.treemap import (
 )
 from portfolio_dashboard.watchlist_quotes import PERIODS as PERIOD_LABELS
 from portfolio_dashboard.watchlist_view import reason_label
-from portfolio_dashboard.web.views.depot import _cell, _hints, _kpi, unavailable
+from portfolio_dashboard.web.views.depot import _cell, _kpi, _named, unavailable
 from portfolio_dashboard.web.views.watchlist import PERIODS
 
 # Codes of ``price_periods`` and of the market job that the shared labels do not name.
@@ -60,6 +61,26 @@ _SENTIMENT_BADGES = {
     ReadingStatus.STALE: "Veraltet",
     ReadingStatus.MANUAL_FALLBACK: "Manuell",
     ReadingStatus.UNAVAILABLE: NOT_AVAILABLE,
+}
+# Handbook passages of the names this view marks; the browser code names the heading "Börsenuhr".
+_GROUP_TERMS = {
+    "Weltindizes": "begriff-weltindizes",
+    "Branchen USA": "begriff-branchen",
+    "Branchen Europa": "begriff-branchen",
+}
+_COLUMN_TERMS = {
+    **dict.fromkeys(PERIOD_LABELS, "begriff-kursentwicklung"),
+    "Kursentwicklung": "begriff-kursentwicklung",
+    "Marktkapitalisierung": "begriff-marktkapitalisierung",
+    "Anteil": "begriff-indexanteil",
+}
+_SENTIMENT_TERMS = {
+    "fear_and_greed": "begriff-fear-and-greed",
+    "vix": "begriff-vix",
+    "vdax_new": "begriff-vdax-new",
+    "high_yield_spread": "begriff-high-yield-spread",
+    "ciss_euro": "begriff-stressindex",
+    "ciss_us": "begriff-stressindex",
 }
 # A manual file may hold any finite number; far larger ones break the formatter and JSON.
 _SENTIMENT_LIMIT = Decimal("1e15")
@@ -129,7 +150,7 @@ def _symbol(
         "fields": [
             {"label": "Name", **_cell(name)},
             {"label": "Kurs", **price},
-            *({"label": period, **cell} for period, cell in percents.items()),
+            *({**_named(period, _COLUMN_TERMS), **cell} for period, cell in percents.items()),
         ],
     }
 
@@ -148,13 +169,16 @@ def _breadth(name: str, group: MarketGroup, label: str) -> list[dict[str, object
         "Im Plus",
         _cell(f"{summary.up} von {summary.total}", summary.up),
         f"{summary.down} im Minus · {summary.total - summary.quoted} ohne Kurs",
+        term="begriff-marktbreite",
     )
     entries = [{**up, "help": f"{name}, {label}: Werte mit positiver Entwicklung; n. v. zählt nicht."}]
     for title, symbol in (("Stärkster Wert", summary.best), ("Schwächster Wert", summary.worst)):
         quote = quotes.get(symbol)
         percent = quote.percent(label) if quote else None
         cell = _cell(format_percent(percent), percent, reason=_NO_MOVE, signed=True)
-        entries.append(_kpi(title, cell, quote.item.name if quote else _NO_MOVE))
+        entries.append(
+            _kpi(title, cell, quote.item.name if quote else _NO_MOVE, term="begriff-staerkster-wert")
+        )
     return entries
 
 
@@ -182,6 +206,7 @@ def _group(
     return {
         "name": name,
         "title": f"{name} · {label}",
+        "title_term": _GROUP_TERMS[name],
         "kpis": _breadth(name, group, label),
         "symbols": symbols,
         "caption": caption,
@@ -253,11 +278,13 @@ def _indicator(reading: SentimentReading, now: datetime) -> dict[str, object]:
         badges.append(_SENTIMENT_BADGES[ReadingStatus.MANUAL_FALLBACK])
     # A feed reading stores no address; a manual entry names its own.
     source_url = reading.source_url or definition.source_url
+    display = NOT_AVAILABLE if value is None else _german(value, definition.decimals)
     return {
         "id": definition.id,
         "label": definition.name,
+        "term": _SENTIMENT_TERMS[definition.id],
         "unit": definition.unit,
-        **_cell(format_price(value, None), value, reason=reason),
+        **_cell(display, value, reason=reason),
         # A manual label may hold half an emoji (a lone surrogate), which UTF-8 cannot carry.
         "rating": reading.label and reading.label.encode("utf-8", "replace").decode(),
         "status": status.value,
@@ -271,10 +298,11 @@ def _indicator(reading: SentimentReading, now: datetime) -> dict[str, object]:
         ),
         "source_name": urlsplit(source_url).hostname,
         "source_url": source_url,
-        # A value typed in by hand was not retrieved through FRED, so it must not say so.
+        # A value typed in by hand was not retrieved through FRED, so it must not say so. The card
+        # writes "Quelle:" itself, which the ECB's prescribed wording starts with as well.
         "attribution": (
             definition.citation.partition(", abgerufen über ")[0] if manual else definition.citation
-        ),
+        ).removeprefix("Quelle: "),
     }
 
 
@@ -336,14 +364,11 @@ def markets_view(bundle: MarketBundle | None, period: str, now: datetime) -> dic
         ],
         "assets": {
             "title": assets,
+            "title_term": "begriff-devisen-rohstoffe",
             "symbols": [_symbol(entry, label, ()) for entry in bundle.groups[assets].entries],
         },
         "market_sentiment": _market_sentiment(bundle.sentiment, now),
         "stand": _stand(bundle),
-        "hints": {
-            "clock": _hints("boersenuhr"),
-            "groups": _hints("marktbreite", "weltindizes"),
-        },
     }
 
 
@@ -364,6 +389,7 @@ def _level(bundle: MarketBundle, name: str, label: str) -> dict[str, object] | N
     change = quote.percent(label)
     return {
         "label": f"{name} · Indexstand",
+        "term": "begriff-indexstand",
         **_cell(market_overview.price_label(quote), quote.price),
         "period": label,
         "change": _cell(
@@ -401,7 +427,7 @@ def _index_kpis(index: MarketIndex, label: str) -> list[dict[str, object]]:
         NOT_AVAILABLE if total is None else money_label(total, index.cap_currency), total, reason=covered,
     )
     entries = [{
-        **_kpi("Marktkapitalisierung", cap, covered),
+        **_kpi("Marktkapitalisierung", cap, covered, term="begriff-marktkapitalisierung"),
         "help": "Summe verfügbarer Unternehmenswerte. Keine offizielle Indexgewichtung.",
     }]
     for title, move, missing in (
@@ -412,7 +438,10 @@ def _index_kpis(index: MarketIndex, label: str) -> list[dict[str, object]]:
         cell = _cell(format_percent(percent), percent, reason=missing, signed=True)
         entries.append(_kpi(title, cell, move.name if move else missing))
     entries.append({
-        **_kpi("Unternehmen", _cell(str(size), size), f"{kpis.quoted}/{size} mit Kursentwicklung ({label})"),
+        **_kpi(
+            "Unternehmen", _cell(str(size), size), f"{kpis.quoted}/{size} mit Kursentwicklung ({label})",
+            term="begriff-indexunternehmen",
+        ),
         "help": "Unternehmen in der angezeigten Liste; keine Depotpositionen.",
     })
     return entries
@@ -457,7 +486,7 @@ def _member(row: IndexRow, share: Decimal | None, label: str, *, comparable: boo
     }
     return {
         "name": row.constituent.name,
-        "fields": [{"label": name, **cell} for name, cell in cells.items()],
+        "fields": [{**_named(name, _COLUMN_TERMS), **cell} for name, cell in cells.items()],
     }
 
 

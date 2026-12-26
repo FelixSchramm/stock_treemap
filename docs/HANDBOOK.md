@@ -48,20 +48,89 @@ Abschnitt. `GET /api/handbook` liefert Titel, Einleitung und Abschnitte (Anker, 
 Markdown) aus `handbook.parse`; Codeverweise sind dort wie in Streamlit zu GitHub-Links mit Zeile
 aufgelöst, Bilder liegen unter `/api/handbook/images/`. Der Snapshot wird dafür nicht gebraucht.
 
-Statt des ⓘ steht unter den Werten die Zeile **Im Handbuch: …** mit einem Link je Abschnitt, auch
-auf den Themenkarten (`HANDBOOK_SECTIONS` in `exploration/charts.py`). Am geöffneten Abschnitt
-führt **Zurück zu …** auf die Adresse, von der der Link kam, samt gewählter Firma. Über die
-Tableiste oder nach einem Neuladen geöffnet, gibt es kein **Zurück**. Ein Detail-Blatt schließt
-beim Wechsel ins Handbuch und bleibt nach **Zurück** geschlossen.
-
-Depot › Rendite und Risiko gibt es nur in der Web-App; sie verlinken die Abschnitte 3.3
-(`#gesamtergebnis`) und 3.4 (`#depotrisiko`). Den Watchlist-Filter beschreibt die Passage
-`#watchlist-filter` in Abschnitt 2.2.
+Statt des ⓘ und ohne die frühere Zeile „Im Handbuch: …“ erklären die Seiten ihre Bezeichnungen mit
+[Begriffen](#begriffe-in-der-web-app): Ein Tipp öffnet das Feld, **Mehr im Handbuch** führt zum
+Abschnitt. Am geöffneten Abschnitt führt **Zurück zu …** auf die Adresse, von der der Link kam, samt
+gewählter Firma und Unterbereich. Über die Tableiste oder nach einem Neuladen geöffnet, gibt es kein
+**Zurück**. Ein Detail-Blatt schließt beim Wechsel ins Handbuch und bleibt nach **Zurück**
+geschlossen. Den Watchlist-Filter beschreibt die Passage `#watchlist-filter` in Abschnitt 2.2.
 
 Der Browser rendert mit `web/static/js/markdown.js` ohne `innerHTML`. Formeln
 wandelt `web/static/js/math.js` in MathML um, das der Browser selbst setzt. Es kennt nur die
 LaTeX-Befehle, die das Handbuch verwendet; eine Formel mit einem anderen erscheint als Quelltext, und
 `tests/test_web_handbook.py` schlägt fehl. Teile zwischen `\qquad` stehen auf dem Handy untereinander.
+
+## Begriffe in der Web-App
+
+Ein Tipp auf eine gepunktet unterstrichene Bezeichnung öffnet ein kleines Feld mit ihrer Erklärung,
+ohne die Seite zu verlassen. Die Markierung tragen Kennzahlen, Spalten- und Abschnittsüberschriften
+in Depot (Bestand, Rendite, Risiko), Watchlist, Märkte (samt Indexdetail) und Fundamental › Innerer
+Wert, die Kennzahlen eines Unternehmens, die Signalkarte und die Überschrift jeder Themenkarte in
+Technik, Fundamental und Sentiment, dazu auf allen Seiten jedes „n. v.“ mit Grund. Im Blatt von
+Innerer Wert sind auch die Zeilen der Übersichtswerte und die Ergebnisse des Rechenwegs markiert; die
+Ad-hoc-Analyse zeigt dieselben Teile. In den Detail-Blättern von Bestand und Watchlist sind die Namen
+der Zeilen markiert, im Bestand auch die von „Alle Werte“. Zeilen einer Tabelle, „Anlage“, „Jahr“,
+„Aktie“, „Termin“, die ETF-Namen, die Listen der fünf besten und schwächsten Werte sowie Größter
+Gewinner und Verlierer im Indexdetail bleiben ohne, ebenso „Kurs“ auf der Signalkarte. Die Texte
+stehen im Kapitel **Begriffe kurz erklärt** (`#begriffe`); der Code kennt nur die Anker.
+
+- **Feld:** Titel, Text, bei Bedarf eine gedämpfte Zusatzzeile und **Mehr im Handbuch**. Es steht
+  unter der ganzen Kachel oder, in einer Tabelle, unter der Überschriftzelle, sonst darüber, und
+  verdeckt ihren Wert nicht. Im Detail-Blatt liegt es im Blatt selbst.
+- **Themenkarten:** Jede Karte hat einen Begriff (`THEME_TERMS` in `web/views/analysis.py`, RSI nutzt
+  den der Signalkarte). Er führt zum Abschnitt aus `HANDBOOK_SECTIONS`, ohne eigenen Abschnitt zum
+  Kapitel der Ansicht (6.1 bis 6.3). Gehören mehrere Abschnitte zu einer Karte (Trend), verlinkt der
+  Text die übrigen.
+- **Schließen:** ein Tipp daneben (er bewirkt sonst nichts), ein zweiter Tipp auf dieselbe
+  Bezeichnung, Escape, mehr als 24 px Scrollen, ein Seitenwechsel, neue Daten oder das Schließen des
+  Blatts.
+- **„n. v.“:** Ein Tipp öffnet im selben Feld **Warum „n. v.“?** mit dem Grund, ohne Link ins
+  Handbuch; die Regeln zum Feld gelten ebenso. Nennt der sichtbare Text oder die Zeile darunter den
+  Grund schon, gibt es keine Markierung. Auf den Zeitraum-Knöpfen der Startseite bleibt „n. v.“
+  Text; den Grund trägt nach der Wahl der Wert darüber.
+- **Kennzahlen eines Unternehmens:** Die Zusatzzeile nennt nur den Stand (beim Kurs das Datum des
+  Schlusskurses); der technische Hilfetext bleibt der Streamlit-App. Bei „n. v.“ trägt die Bezeichnung
+  die Erklärung und „n. v.“ nur den Grund (`KeyFigure.reason`). Ein Snapshot aus der Zeit vor diesem
+  Feld zeigt als Grund den ganzen Hilfetext.
+- **Eingaben:** Im Annahmen-Editor von Innerer Wert und in den Angaben der Ad-hoc-Analyse ist der Name
+  jedes Feldes markiert. Er öffnet die Hilfe des Feldes ohne Link ins Handbuch. Die Markierung gehört
+  zu keinem `<label>`, ein Tipp lässt das Eingabefeld also in Ruhe; das Kontrollkästchen trägt seinen
+  Namen als `aria-label`.
+- **Hinweis:** Unter den Werten steht „Gepunktet unterstrichen: antippen für eine kurze Erklärung.“,
+  bis einmal ein Feld offen war (im Browser gemerkt).
+- **Technik:** `GET /api/handbook/terms` liefert je Anker Titel, Text und Zielabschnitt und braucht
+  keinen Snapshot. Die App lädt die Texte nach der ersten Ansicht; scheitert das, zeigt das Feld den
+  Fehler, und das nächste Öffnen versucht es erneut. Ein View-Model nennt den Begriff mit `term`
+  (`begriff-…`), eine Tabelle mit `terms` je Spaltenüberschrift; feste Abschnittsüberschriften im
+  Browser nennen den Anker selbst (`termHeading`). Die Zeilen eines Detail-Blatts kommen als
+  `{label, text, term}`, die Überschrift des Zeitraums nennt ihr Begriff in `title_term`. Den Rest
+  macht `web/static/js/term.js` mit der Popover-API.
+- **Neuer Begriff:** im Kapitel unter der Überschrift seiner Seite eine Passage anlegen: Anker
+  `begriff-…`, fetter Titel mit Punkt (oder Fragezeichen), zwei bis vier Sätze (höchstens 450
+  sichtbare Zeichen, ohne Formel und Code; Links nur auf Anker `(#…)`) und als letzte Zeile der Link
+  `[Mehr dazu](#…)`. Dann den Anker dort nennen, wo die Bezeichnung entsteht (`term`, `terms`,
+  `termHeading`, `THEME_TERMS`):
+  Jeder Begriff braucht eine Markierung.
+
+### Was nicht in ein Feld gehört
+
+Die Erklärung eines Wortes oder einer Zahl steht im Feld, nie hinter einem Aufklapper oder nur in
+einem `title`-Attribut, das ein Handy nicht zeigt (Ausnahme: der Schalter Hell oder dunkel). Ein
+`<details>` enthält nur Weiteres:
+
+| Aufklapper | Inhalt |
+| --- | --- |
+| „Bedienung und Einordnung“, „Glossar – Diagramme“, „Glossar – Datenquellen“ (Analyse) | Hinweise, Tabellen, Link |
+| „Details“ (Diagramm einer Themenkarte) | Tabelle und CSV-Download |
+| „Alle Werte“ (Position), „Alle Werte der Übersicht“ (Innerer Wert) | Wertelisten |
+| „Datenstatus“ und verwandte Listen | Meldungen zum Datenstand |
+| „Zuletzt veröffentlicht“ (Märkte) | Terminliste |
+| „Annahmen bearbeiten“ (Innerer Wert) | Formular |
+| „Inhalt“ (Handbuch) | Inhaltsverzeichnis |
+
+„Glossar – Kennzahlen“ zeigt nur noch Streamlit: Seine Einträge stehen in den Begriffen und in
+Kapitel 6 des Handbuchs. Die frühere Liste „Felder und Einheiten erklärt“ im Editor entfällt ebenfalls,
+weil jedes Feld seine Hilfe selbst öffnet; die Einheiten stehen sichtbar über dem Formular.
 
 ## Regeln für `handbook.md`
 
@@ -116,6 +185,9 @@ dass jeder Codeverweis, jeder In-Page-Link und jedes Bild auflöst, dass jeder A
 allen Kapiteln und Abschnitten sowie Sprung und Rückweg aus Depot, Watchlist, Technik,
 Fundamental und der Detail- und Annahmenansicht (ungespeicherte Eingaben bleiben erhalten).
 [`tests/test_web_handbook.py`](../tests/test_web_handbook.py) prüft in der Web-App den Endpunkt,
-den Renderer (auch am ganzen `handbook.md`), die Anker der Analyse-Hinweise und den Rückweg.
+den Renderer (auch am ganzen `handbook.md`), die Begriffe der Themenkarten, den Rückweg und das
+Feld der Begriffe. Die Regeln der Begriffe, dass jedes `term` eines View-Models existiert und jeder
+Begriff eine Markierung hat, die erlaubten `<details>`, das fehlende `title` und die Abdeckung von
+„Glossar – Kennzahlen“ prüft `tests/test_handbook.py`.
 „Zurück zu …“ bleibt bei weiteren Läufen stehen und entfällt, sobald die Ansicht über
 **Ansicht** gewechselt wird.

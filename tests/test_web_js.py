@@ -268,8 +268,8 @@ def test_api_reports_failures_in_german():
     ]
 
 
-def test_cell_without_value_shows_reason_as_title_and_expandable_text():
-    """AC4: "n. v." carries its reason as ``title`` and as text that opens on tap."""
+def test_cell_without_value_is_a_mark_for_its_reason():
+    """#402 AC1: "n. v." with a reason is a button, without ``title`` and ``<details>``."""
     node = _run(
         "cell.js",
         "renderCell",
@@ -277,14 +277,26 @@ def test_cell_without_value_shows_reason_as_title_and_expandable_text():
         "{ display: 'n. v.', value: null, tone: 'na', reason: 'Kurs fehlt' })));",
     )
 
+    mark = {"type": "button", "class": "term", "popovertarget": "term-field", "aria-expanded": "false"}
     assert node == {
-        "tag": "details",
-        "attributes": {"class": "cell tone-na", "title": "Kurs fehlt"},
-        "children": [
-            {"tag": "summary", "attributes": {}, "children": ["n. v."]},
-            {"tag": "span", "attributes": {"class": "cell-reason"}, "children": ["Kurs fehlt"]},
-        ],
+        "tag": "span",
+        "attributes": {"class": "cell tone-na"},
+        "children": [{"tag": "button", "attributes": mark, "children": ["n. v."]}],
     }
+
+
+def test_cell_that_names_its_reason_has_no_mark():
+    """#402 AC4."""
+    display = "n. v. – kein Widerstand über dem Kurs"
+
+    node = _run(
+        "cell.js",
+        "renderCell",
+        f"console.log(JSON.stringify(renderCell({{ display: {json.dumps(display)}, tone: 'na', "
+        "reason: 'kein Widerstand über dem Kurs' })));",
+    )
+
+    assert node == {"tag": "span", "attributes": {"class": "cell tone-na"}, "children": [display]}
 
 
 def test_cell_shows_server_text_with_tone_class():
@@ -298,8 +310,20 @@ def test_cell_shows_server_text_with_tone_class():
     assert node == {"tag": "span", "attributes": {"class": "cell tone-up"}, "children": ["+1,23 %"]}
 
 
+# Taps the "n. v." of a card, not the mark of its name, and reads the field it opens.
+_REASON = """
+globalThis.innerHeight = 844;
+const reason = (card) => {
+  const [mark] = byClass(card, "cell tone-na").flatMap((cell) => byClass(cell, "term"));
+  if (!mark) return null;
+  mark.listeners.click({ preventDefault() {}, detail: 1 });
+  return text(document.body.children.find((one) => one.attributes.id === "term-field"));
+};
+"""
+
+
 def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
-    """#346 AC4: disclaimer, four cards, badges and links; only the market endpoint is asked."""
+    """#346 AC4: disclaimer, the cards, badges and links; only the market endpoint is asked."""
     body = markets_body()
     cards = body["market_sentiment"]["indicators"]
     stale_manual, missing = cards[0], cards[1]
@@ -311,7 +335,7 @@ def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
 
     result = _markets_view(
         {MARKETS_PATH: body},
-        """
+        _REASON + """
         const list = byClass(view, "sentiment")[0];
         console.log(JSON.stringify({
           disclaimer: notes(view).filter((one) => one.includes("Handelssignale")),
@@ -323,7 +347,7 @@ def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
             notes: notes(card),
             source: text(byClass(card, "note source")[0]),
             links: all(card, "a").map((link) => link.attributes),
-            text: text(card),
+            reason: reason(card),
           })),
           text: text(view),
           requests,
@@ -349,7 +373,7 @@ def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
     ]
     # Without a value there is no data date to show; the cell opens its reason.
     assert drawn[1]["notes"] == ["Einheit: Punkte"]
-    assert "n. v.Synthetischer Grund" in drawn[1]["text"]
+    assert drawn[1]["reason"] == "Warum „n. v.“?Synthetischer Grund"
     assert not re.search("undefined|null|NaN|object Object", result["text"])
     # The company Sentiment tab has its own endpoint, which this view never asks.
     assert result["requests"] == [MARKETS_PATH]
@@ -362,12 +386,12 @@ def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
         """Draw the server's answer for ``source`` and collect the sentiment texts."""
         return _markets_view(
             {MARKETS_PATH: markets_get(source, now=AFTER_OUTAGE)},
-            """
+            _REASON + """
             const badges = (card) => all(card, "span")
               .filter((one) => one.attributes.class === "badge").map(text);
             console.log(JSON.stringify({
               cards: byClass(view, "sentiment").flatMap((list) => list.children.map((card) => [
-                badges(card), notes(card), text(card),
+                badges(card), notes(card), text(card), reason(card),
               ])),
               notes: notes(view),
             }));
@@ -376,17 +400,22 @@ def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
 
     current = draw(SnapshotSource.from_dir(sentiment_snapshot))
     cards = current["cards"]
-    assert [badges for badges, _, _ in cards] == [["Manuell"], ["Aktuell"], ["n. v."], ["Veraltet"]]
-    assert [notes for _, notes, _ in cards] == [
+    assert [badges for badges, *_ in cards] == [
+        ["Manuell"], ["Aktuell"], ["n. v."], ["Veraltet"], ["Aktuell"], ["Aktuell"],
+    ]
+    assert [notes for _, notes, *_ in cards] == [
         ["Einheit: 0–100", "Einstufung: Extreme Fear", "Datenstand: 24.12.2026",
          "Abruf: 27.12.2026, 22:15 UTC"],
         ["Einheit: Punkte", "Datenstand: 23.12.2026", "Abruf: 27.12.2026, 22:15 UTC"],
         ["Einheit: Punkte"],
         ["Einheit: %", "Datenstand: 22.12.2026", "Abruf: 23.12.2026, 22:15 UTC",
          "Der FRED-Abruf ist fehlgeschlagen."],
+        ["Einheit: 0–1", "Datenstand: 18.12.2026", "Abruf: 27.12.2026, 22:15 UTC"],
+        ["Einheit: 0–1", "Datenstand: 18.12.2026", "Abruf: 27.12.2026, 22:15 UTC"],
     ]
-    assert "n. v.Kein freigegebener Abruf und kein manueller Wert." in cards[2][2]
+    assert cards[2][3] == "Warum „n. v.“?Kein freigegebener Abruf und kein manueller Wert."
     assert "Quelle: fred.stlouisfed.org · Cboe" in cards[1][2]
+    assert "Quelle: data.ecb.europa.eu · EZB-Statistik (ECB statistics), New CISS [CISS.D.U2." in cards[4][2]
     assert "Stimmungsindikatoren sind keine Handelssignale." in current["notes"]
 
     previous = draw(_downgrade(sentiment_snapshot))
@@ -396,8 +425,8 @@ def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
     )
 
 
-def test_demo_draws_the_four_cards_offline_and_deterministically(monkeypatch):
-    """#347 AC2: the demo opens no connection and draws the same four cards every time."""
+def test_demo_draws_the_cards_offline_and_deterministically(monkeypatch):
+    """#347 AC2: the demo opens no connection and draws the same cards every time."""
     # Every Python client resolves a name first; yfinance uses curl, which bypasses Python sockets.
     network = Mock(side_effect=OSError("Unexpected network call"))
     monkeypatch.setattr(socket, "getaddrinfo", network)
@@ -857,6 +886,36 @@ def test_adhoc_preview_needs_the_confirmed_session_and_never_saves(adhoc_answers
     assert "Gespeichert (Revision" not in result["shown"]
 
 
+def test_adhoc_inputs_explain_themselves_in_the_field(adhoc_answers):
+    """#401 AC4: the help of an input is no ``title``, which a phone never shows."""
+    values = adhoc_answers["facts"]["valuation"]["form"]["values"]
+    result = _adhoc(
+        _server(adhoc_answers) + """
+        globalThis.innerHeight = 844;
+        await load("orcl");
+        open("ORCL");
+        await settle();
+        const session = all(page, "form")[0];
+        const inputs = all(session, "input").filter((input) => input.attributes.type === "text");
+        const marks = all(session, "p").filter((node) => node.attributes.class === "field-label")
+          .map((line) => line.children[0]);
+        console.log(JSON.stringify({
+          inputs: inputs.map((input) => [input.attributes["aria-label"], input.attributes.title ?? null]),
+          fields: marks.map((mark) => {
+            mark.listeners.click({ preventDefault() {}, detail: 1 });
+            const field = document.body.children.find((node) => node.attributes.id === "term-field");
+            const seen = field.children.map(text);
+            mark.listeners.click({ preventDefault() {}, detail: 1 });
+            return seen;
+          }),
+        }));
+        """
+    )
+
+    assert values and result["inputs"] == [[value["label"], None] for value in values]
+    assert result["fields"] == [[value["label"], value["help"]] for value in values]
+
+
 def test_adhoc_refused_confirmation_names_each_field(adhoc_answers):
     """#342 AC1: the reason of the server stands at the field, and there is still no editor."""
     result = _adhoc(
@@ -1091,7 +1150,9 @@ def test_rendite_draws_all_parts_in_order_from_the_demo_answer():
           diamonds: classed(view, "marker").length,
           tables: classed(view, "figures").map((table) => table.attributes["aria-label"]),
           notes: tags(classed(view, "facts").at(-1), "li").length,
-          handbook: classed(view, "hints").flatMap((line) => tags(line, "a").map((a) => a.attributes.href)),
+          handbook: classed(view, "hints").length,
+          marks: classed(view, "term").map(text),
+          hint: tags(view, "p").map(text).filter((line) => line.startsWith("Gepunktet")),
         }));
         """
     )
@@ -1114,7 +1175,20 @@ def test_rendite_draws_all_parts_in_order_from_the_demo_answer():
     assert "Depot +510,00 EUR" in gain
     assert "Depot" in index and "Nettokäufe" not in index
     assert result["diamonds"] == 6
-    assert result["handbook"] == ["#/handbuch/gesamtergebnis"]
+    # #397: the labels of the seven top tiles replace the line "Im Handbuch"; a hint explains the mark.
+    assert result["handbook"] == 0
+    # #398 AC3: then headings and columns in page order; row names, "Anlage", "Jahr" and the ETF names have none.
+    assert result["marks"] == [
+        "Gesamtergebnis seit dem ersten Kauf", "Vorsprung zum MSCI World", "Geldgewichtete Rendite pro Jahr",
+        "Zeitgewichtet, Depot", "Zeitgewichtet, MSCI World", "Realisiert", "Offen",
+        "Vergleich mit fünf ETFs",
+        "Endwert", "Gewinn", "Geldgewichtet pro Jahr", "Zeitgewichtet gesamt", "Zeitgewichtet pro Jahr",
+        "Gewinn oder Verlust nach Abzug der Nettokäufe", "100 Euro seit dem ersten Kauf",
+        "Rechenvarianten", "Gewinn", "Geldgewichtet pro Jahr",
+        "Gebuchte Steuern", "Geschätzte Dividenden",
+        "Nettokäufe", "Gewinn", "Realisiert", "Steuern", "Geldgewichtet", "Zeitgewichtet",
+    ]
+    assert result["hint"] == ["Gepunktet unterstrichen: antippen für eine kurze Erklärung."]
     assert result["tables"] == [
         "Vergleich mit ETFs", "Rechenvarianten", "Jahr für Jahr", "Jahresrenditen der ETFs",
         "Fünf beste Werte", "Fünf schwächste Werte",
@@ -1225,7 +1299,8 @@ def test_risiko_draws_the_seven_parts_in_order_from_the_demo_answer():
           bars: classed(view, "share-bar").map((bar) => tags(bar, "rect")[0].attributes.width),
           cases: classed(view, "bar-list").flatMap((list) => classed(list, "kpi")).map(text),
           marked: classed(view, "badge").map(text),
-          handbook: classed(view, "hints").flatMap((line) => tags(line, "a").map((a) => a.attributes.href)),
+          handbook: classed(view, "hints").length,
+          marks: classed(view, "term").map(text),
         }));
         """
     )
@@ -1252,7 +1327,14 @@ def test_risiko_draws_the_seven_parts_in_order_from_the_demo_answer():
     for part in ("Basiswerte fallen um 20 %", "-525,22 EUR", "-24,09 %", "Betroffen: Demo-Aktie A"):
         assert part in result["cases"][0]
     assert result["marked"] == ["über 24 Monate"] * 4
-    assert result["handbook"] == ["#/handbuch/depotrisiko"]
+    # #398 AC3, AC5: tiles, headings and the two columns; "Aktie", "Termin" and the names have none.
+    assert result["handbook"] == 0
+    assert result["marks"] == [
+        "Drei größte Basiswerte", "Schwankung pro Jahr, Depot", "Schwankung pro Jahr, MSCI World",
+        "Schwankung ohne Hebelprodukte", "Schwächste Woche", "Kursrisiko der Hebelprodukte",
+        "Klumpen", "Kursrisiko", "Bei +1 % im Basiswert", "Rückschläge", "Risikobeitrag je Basiswert",
+        "Haltedauer je Kauf",
+    ]
 
 
 def test_risiko_marks_negative_bars_and_replaces_empty_parts_with_their_sentence():

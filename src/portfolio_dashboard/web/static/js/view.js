@@ -7,6 +7,7 @@ import { legend, render } from "../kit/treemap.js";
 import { api } from "./api.js";
 import { renderCell } from "./cell.js";
 import { el } from "./dom.js";
+import { termButton } from "./term.js";
 
 // Streamlit's "Sortierung" descends; a click on its column headers also ascends.
 export const ORDERS = ["Absteigend", "Aufsteigend"];
@@ -17,14 +18,16 @@ export function note(text) {
   return el("p", { class: "note" }, text);
 }
 
-/** Build one KPI tile. */
+/** Build one KPI tile; with a `term` its label is a button that explains it. */
 export function kpiTile(kpi) {
   return el(
     "div",
     { class: "kpi" },
-    el("p", { class: "kpi-label" }, kpi.label),
-    renderCell(kpi),
-    kpi.note && el("p", { class: "kpi-note", title: kpi.help }, kpi.note),
+    el("p", { class: "kpi-label" }, kpi.term ? termButton(kpi.label, kpi.term, kpi.help) : kpi.label),
+    // A note below that already gives the reason leaves nothing for a mark to add.
+    renderCell(kpi.note?.includes(kpi.reason) ? { ...kpi, reason: undefined } : kpi),
+    // A phone shows no `title`, so `help` is a line of the term's field.
+    kpi.note && el("p", { class: "kpi-note" }, kpi.note),
   );
 }
 
@@ -44,8 +47,11 @@ export function storedView(name, path, build) {
   return content;
 }
 
-/** Build a table of value cells; the first cell of a row is its heading. */
-export function figureTable({ label, columns, rows, empty }) {
+/**
+ * Build a table of value cells; the first cell of a row is its heading. A column heading named in `terms`
+ * is a button that explains it.
+ */
+export function figureTable({ label, columns, rows, empty, terms = {} }) {
   if (!rows.length) return note(empty);
   return el(
     "div",
@@ -54,7 +60,9 @@ export function figureTable({ label, columns, rows, empty }) {
     el(
       "table",
       null,
-      el("thead", null, el("tr", null, columns.map((column) => el("th", { scope: "col" }, column)))),
+      el("thead", null, el("tr", null, columns.map((column) => (
+        el("th", { scope: "col" }, terms[column] ? termButton(column, terms[column]) : column)
+      )))),
       el("tbody", null, rows.map(([first, ...rest]) => el(
         "tr",
         null,

@@ -401,6 +401,7 @@ def test_view_draws_every_period_the_server_delivers():
             sameButton: periods.children.includes(button),
             title: text(all(view, "h2")[0]),
             kpis: byClass(view, "kpi").map((kpi) => text(kpi)),
+            marks: byClass(view, "kpi").map((kpi) => byClass(kpi, "term").length),
             switches: all(view, "input").filter((input) => input.attributes.type === "checkbox").length,
             labels: labels(view),
             text: text(view),
@@ -416,8 +417,9 @@ def test_view_draws_every_period_the_server_delivers():
         body = answers[_path(key)]
         assert (seen["pressed"], seen["sameButton"]) == ([label], True)
         assert seen["title"] == body["title"]
-        assert seen["kpis"] == [
-            kpi["label"] + kpi["display"] + kpi.get("reason", "") + (kpi["note"] or "")
+        assert seen["kpis"] == [kpi["label"] + kpi["display"] + (kpi["note"] or "") for kpi in body["kpis"]]
+        assert seen["marks"] == [
+            ("term" in kpi) + ("reason" in kpi and kpi["reason"] not in (kpi["note"] or ""))
             for kpi in body["kpis"]
         ]
         # "Seit Kauf" has no switch and keeps tiles without a value.
@@ -635,7 +637,7 @@ def test_sma200_breadth_counts_the_filtered_positions_like_streamlit():
           all(view, "select")[0].listeners.change({ target: { value } });
           seen.push(breadth());
         }
-        const links = all(byClass(view, "breadth")[0], "a").map((link) => link.attributes.href);
+        const links = all(byClass(view, "breadth")[0], "a").length;
         console.log(JSON.stringify({ seen, links }));
         """,
     )
@@ -646,4 +648,5 @@ def test_sma200_breadth_counts_the_filtered_positions_like_streamlit():
         "0 von 0 auswertbaren Positionen über dem SMA200 · 1 ohne ausreichende Daten",
         "0 von 0 auswertbaren Positionen über dem SMA200 · 0 ohne ausreichende Daten",
     ]
-    assert shown["links"] == ["#/handbuch/sma200"]
+    # The line "Im Handbuch" is gone; the column "SMA200" explains the term.
+    assert shown["links"] == 0

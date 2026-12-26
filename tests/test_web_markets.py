@@ -60,6 +60,29 @@ SATURDAY = datetime(2026, 10, 24, 10, 0, tzinfo=BERLIN)
 AFTER_OUTAGE = datetime(2026, 12, 27, 22, 30, tzinfo=UTC)
 VENUES = ("Tokio", "Hongkong", "Frankfurt", "London", "New York")
 PATH = "/api/markets?period=heute"
+# Taps every mark below ``root`` and reads the field it opens: [label, title, text, links]; an "n. v." is
+# skipped. Needs ``all``, ``byClass`` and ``text``.
+OPEN_MARKS = """
+globalThis.innerHeight = 844;
+const openMarks = async (root, field = () => document.body.children.find((one) => one.attributes.id === "term-field")) => {
+  const seen = [];
+  for (const mark of byClass(root, "term")) {
+    mark.listeners.click({ preventDefault() {}, detail: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const [title, ...rest] = field().children;
+    if (!text(title).startsWith("Warum")) {
+      seen.push([text(mark), text(title), rest.map(text).join(" "), all(field(), "a").map((a) => a.attributes.href)]);
+    }
+    mark.listeners.click({ preventDefault() {}, detail: 1 });
+  }
+  return seen;
+};
+"""
+
+
+def _terms_answer() -> dict:
+    """Return the server's explanations of all terms."""
+    return _client(SnapshotSource.from_demo()).get("/api/handbook/terms").json()
 
 
 def _bundle() -> MarketBundle:
@@ -126,7 +149,7 @@ def test_every_group_has_its_symbols_with_period_cells(key):
                 assert fields[period]["display"] == format_percent(entry.quote.percent(period))
             assert fields["Kurs"]["display"] == market_overview.price_label(entry.quote)
             assert symbol["period"] == {
-                name: value for name, value in fields[label].items() if name != "label"
+                name: value for name, value in fields[label].items() if name not in ("label", "term")
             }
 
 
@@ -526,7 +549,8 @@ def test_view_shows_missing_values_released_events_and_no_empty_clock():
           headings: all(view, "h2").map(text),
           released: all(view, "details").filter((one) => one.attributes.class === "data-status")
             .map((one) => [text(all(one, "summary")[0]), all(one, "li").length]),
-          dax: all(all(view, "tbody")[0], "tr")[0].children.slice(1, 3).map((cell) => text(cell)),
+          dax: all(all(view, "tbody")[0], "tr")[0].children.slice(1, 3)
+            .map((cell) => [text(cell), all(cell, "button").map((mark) => mark.attributes.class)]),
           text: text(view),
         }));
         """,
@@ -534,7 +558,7 @@ def test_view_shows_missing_values_released_events_and_no_empty_clock():
 
     assert "Börsenuhr" not in result["headings"]
     assert result["released"] == [["Zuletzt veröffentlicht", 1]]
-    assert result["dax"] == [f"{NOT_AVAILABLE}kein aktueller Kurs"] * 2
+    assert result["dax"] == [[NOT_AVAILABLE, ["term"]]] * 2
     assert "Keine Termine in den nächsten vier Wochen." not in result["text"]
 
 
@@ -609,7 +633,7 @@ def _reading(indicator_id="vix", retrieval=RetrievalKind.OFFICIAL_CSV, value="17
     )
 
 
-def test_demo_snapshot_shows_all_four_indicators_with_source_and_dates():
+def test_demo_snapshot_shows_all_indicators_with_source_and_dates():
     """#346 AC1: every indicator carries its text, unit, source, attribution and both dates."""
     section = _get(SnapshotSource.from_demo(), now=SATURDAY)["market_sentiment"]
     cards = section["indicators"]
@@ -622,14 +646,16 @@ def test_demo_snapshot_shows_all_four_indicators_with_source_and_dates():
     assert [(card["display"], card["unit"], card["tone"]) for card in cards] == [
         ("61,00", "0–100", "neutral"), ("17,35", "Punkte", "neutral"),
         ("16,80", "Punkte", "neutral"), ("3,05", "%", "neutral"),
+        ("0,042", "0–1", "neutral"), ("0,068", "0–1", "neutral"),
     ]
     assert [(card["status"], card["retrieval_kind"], card["badges"]) for card in cards] == [
         ("manual_fallback", "manual", ["Manuell"]), ("fresh", "official_csv", ["Aktuell"]),
         ("manual_fallback", "manual", ["Manuell"]), ("fresh", "official_csv", ["Aktuell"]),
+        ("fresh", "official_csv", ["Aktuell"]), ("fresh", "official_csv", ["Aktuell"]),
     ]
-    assert [card["as_of"] for card in cards] == ["23.10.2026", "22.10.2026"] * 2
+    assert [card["as_of"] for card in cards] == ["23.10.2026", "22.10.2026"] * 2 + ["22.10.2026"] * 2
     assert {card["fetched_at"] for card in cards} == {"23.10.2026, 12:00 UTC"}
-    assert [card["rating"] for card in cards] == ["Greed", None, None, None]
+    assert [card["rating"] for card in cards] == ["Greed", None, None, None, None, None]
     assert all(card["warning"] is None and "reason" not in card for card in cards)
     # A manual entry names its own address; a feed reading takes the one of the catalog.
     assert [(card["source_name"], card["source_url"]) for card in cards] == [
@@ -637,6 +663,13 @@ def test_demo_snapshot_shows_all_four_indicators_with_source_and_dates():
         ("fred.stlouisfed.org", CATALOG["vix"].source_url),
         ("example.invalid", "https://example.invalid/demo"),
         ("fred.stlouisfed.org", CATALOG["high_yield_spread"].source_url),
+        ("data.ecb.europa.eu", CATALOG["ciss_euro"].source_url),
+        ("data.ecb.europa.eu", CATALOG["ciss_us"].source_url),
+    ]
+    # #412 AC6: the ECB is named; the card writes "Quelle:" before the citation itself.
+    assert [card["attribution"] for card in cards[4:]] == [
+        f"EZB-Statistik (ECB statistics), New CISS [CISS.D.{area}.Z0Z.4F.EC.SS_CIN.IDX]"
+        for area in ("U2", "US")
     ]
     assert cards[1]["attribution"] == CATALOG["vix"].citation
     assert cards[3]["attribution"] == CATALOG["high_yield_spread"].citation
@@ -652,6 +685,8 @@ def test_a_typed_in_value_is_not_attributed_to_fred():
 @pytest.mark.parametrize(("retrieval", "reason"), [
     (RetrievalKind.UNAPPROVED_DISABLED, "feed_unapproved_no_manual"),
     (RetrievalKind.OFFICIAL_CSV, "fred_unavailable"),
+    (RetrievalKind.OFFICIAL_CSV, "ecb_unavailable"),
+    (RetrievalKind.OFFICIAL_CSV, "ecb_unreadable"),
     (RetrievalKind.MANUAL, "manual_invalid_value"),
 ])
 def test_a_missing_value_says_why_and_is_never_zero(retrieval, reason):
@@ -676,6 +711,31 @@ def test_a_value_older_than_four_days_is_stale(retrieval, badges):
 
     assert (card["status"], card["badges"]) == ("stale", badges)
     assert (card["as_of"], card["fetched_at"]) == ("19.10.2026", "23.10.2026, 12:00 UTC")
+
+
+@pytest.mark.parametrize(("age", "badges"), [(14, ["Aktuell"]), (15, ["Veraltet"])])
+def test_the_stress_index_shows_three_decimals_and_stays_current_for_two_weeks(age, badges):
+    """#412 AC1, AC2: "0,015" with the exact number behind it, and 14 days before it is stale."""
+    euro, vix = _cards(_reading("ciss_euro", value="0.0147", age=age), _reading(age=5))
+
+    assert (euro["label"], euro["display"], euro["value"]) == ("Stressindex Euroraum (EZB)", "0,015", 0.0147)
+    assert euro["badges"] == badges and vix["badges"] == ["Veraltet"]
+
+
+def test_a_snapshot_with_the_four_older_readings_still_answers(tmp_path):
+    """#412 AC6: a market state written before the stress index shows the four cards it holds."""
+    directory = _copy_demo_snapshot(tmp_path)
+
+    def drop_stress_index(conn):
+        where = "WHERE scope = 'markets' AND name = 'bundle'"
+        payload = json.loads(conn.execute(f"SELECT payload FROM results {where}").fetchone()[0])
+        payload["sentiment"] = payload["sentiment"][:4]
+        conn.execute(f"UPDATE results SET payload = ? {where}", (json.dumps(payload),))
+
+    _rewrite_core(directory, drop_stress_index, schema=SNAPSHOT_SCHEMA - 1)
+    body = _get(SnapshotSource.from_dir(directory), now=SATURDAY)
+
+    assert [card["id"] for card in body["market_sentiment"]["indicators"]] == list(CATALOG)[:4]
 
 
 def test_a_retained_value_names_the_outage():
@@ -746,6 +806,9 @@ def test_the_pi_run_reaches_the_answer_with_every_state(sentiment_snapshot):
         ("vdax_new", NOT_AVAILABLE, "Punkte", "unavailable", [NOT_AVAILABLE], None, second_run, None),
         ("high_yield_spread", "3,05", "%", "stale", ["Veraltet"],
          "22.12.2026", first_run, "Der FRED-Abruf ist fehlgeschlagen."),
+        # Nine days old and still current; halves round to the even digit.
+        ("ciss_euro", "0,015", "0–1", "fresh", ["Aktuell"], "18.12.2026", second_run, None),
+        ("ciss_us", "0,020", "0–1", "fresh", ["Aktuell"], "18.12.2026", second_run, None),
     ]
     assert [card["attribution"] for card in cards] == [
         "CNN Business, Fear & Greed Index",
@@ -754,6 +817,8 @@ def test_the_pi_run_reaches_the_answer_with_every_state(sentiment_snapshot):
         "STOXX, VDAX-NEW",
         "ICE Data Indices, ICE BofA US High Yield Index Option-Adjusted Spread "
         "[BAMLH0A0HYM2], abgerufen über FRED, Federal Reserve Bank of St. Louis",
+        "EZB-Statistik (ECB statistics), New CISS [CISS.D.U2.Z0Z.4F.EC.SS_CIN.IDX]",
+        "EZB-Statistik (ECB statistics), New CISS [CISS.D.US.Z0Z.4F.EC.SS_CIN.IDX]",
     ]
     assert cards[0]["rating"] == "Extreme Fear"
     assert cards[2]["reason"] == "Kein freigegebener Abruf und kein manueller Wert."
@@ -866,3 +931,61 @@ def test_without_a_live_price_the_longer_periods_stay(tmp_path, source, price):
         assert group.entries[0].quote.start(label) == daily.entries[0].quote.start(label)
         assert group.breadth[label] == daily.breadth[label]
     assert group.entries[0].year_curve == daily.entries[0].year_curve
+
+
+def test_names_carry_their_terms_instead_of_a_hint_line():
+    """#400: headings, breadth figures, period columns and sentiment cards name their handbook term."""
+    body = _body()
+
+    assert "hints" not in body
+    assert [group["title_term"] for group in body["groups"]] == [
+        "begriff-weltindizes", "begriff-branchen", "begriff-branchen",
+    ]
+    assert body["assets"]["title_term"] == "begriff-devisen-rohstoffe"
+    assert [kpi["term"] for kpi in body["groups"][0]["kpis"]] == [
+        "begriff-marktbreite", "begriff-staerkster-wert", "begriff-staerkster-wert",
+    ]
+    fields = body["groups"][0]["symbols"][0]["fields"]
+    assert {field["label"]: field["term"] for field in fields if "term" in field} == dict.fromkeys(
+        PERIOD_LABELS, "begriff-kursentwicklung"
+    )
+    assert [one["term"] for one in body["market_sentiment"]["indicators"]] == [
+        "begriff-fear-and-greed", "begriff-vix", "begriff-vdax-new", "begriff-high-yield-spread",
+        "begriff-stressindex", "begriff-stressindex",
+    ]
+
+
+def test_marks_explain_the_figures_and_lead_to_the_sections_linked_before():
+    """#400 AC1, AC5: every mark of all three groups; the former "Im Handbuch" targets stay reachable."""
+    result = _markets_view(
+        {PATH: _body(), "/api/handbook/terms": _terms_answer()},
+        OPEN_MARKS + """
+        const seen = [];
+        for (const button of groupButtons()) {
+          button.listeners.click();
+          seen.push(...await openMarks(view));
+        }
+        console.log(JSON.stringify({ seen, hints: byClass(view, "hints").length }));
+        """,
+    )
+
+    fields = {label: (title, explanation, links) for label, title, explanation, links in result["seen"]}
+    assert {
+        "Börsenuhr", "Weltindizes · Heute", "Branchen USA · Heute", "Branchen Europa · Heute",
+        "Devisen & Rohstoffe", "Im Plus", "Stärkster Wert", "Schwächster Wert", *PERIOD_LABELS,
+        *(definition.name for definition in CATALOG.values()),
+    } == set(fields)
+    # #412 AC7: both cards share one term.
+    for name in ("Stressindex Euroraum (EZB)", "Stressindex USA (EZB)"):
+        title, explanation, links = fields[name]
+        assert title == "Stressindex" and links == ["#/handbuch/marktstimmung"]
+        assert "Mehr im Handbuch" in explanation and "Über einzelne Aktien sagt er nichts" in explanation
+    title, explanation, links = fields["VIX"]
+    assert title == "VIX" and links == ["#/handbuch/marktstimmung"]
+    assert "Hohe Werte heißen Nervosität" in explanation and "sagt der VIX nicht" in explanation
+    # The help of the server is the detail line of the field.
+    assert "Werte mit positiver Entwicklung" in fields["Im Plus"][1]
+    assert {f"#/handbuch/{anchor}" for anchor in ("boersenuhr", "marktbreite", "weltindizes")} <= {
+        link for *_, links in result["seen"] for link in links
+    }
+    assert result["hints"] == 0

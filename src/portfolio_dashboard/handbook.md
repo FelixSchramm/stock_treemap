@@ -2,6 +2,501 @@
 
 Das Dashboard rechnet in sechs Bereichen, vom Markt bis zur einzelnen Bilanz. Jedes Kapitel führt ein Werkzeug in drei Schritten ein: Definition, Formel und Umsetzung in Python mit Datei und Zeile.
 
+<a id="begriffe"></a>
+## Begriffe kurz erklärt
+
+Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstrichene Bezeichnung antippt. Sie sind nach Seiten geordnet; „Mehr dazu“ führt zum ausführlichen Abschnitt.
+
+<a id="begriffe-bestand"></a>
+### Depot › Bestand
+
+<a id="begriff-depotwert"></a>
+**Bewerteter Depotwert.** Der heutige Wert aller gehaltenen Positionen in Euro: Stückzahl mal Kurs, bei fremden Währungen umgerechnet. Positionen ohne Kurs oder Wechselkurs fehlen in der Summe. Die Zeile darunter sagt, ob alles bewertet ist und ob ältere Kurse oder Werte aus dem Sheet darin stecken. Filter ändern die Zahl nicht.
+[Mehr dazu](#eur-bewertung)
+
+<a id="begriff-groesster-gewinner"></a>
+**Größter Gewinner und Verlierer.** Der Wert mit dem höchsten Plus und der mit dem tiefsten Minus im gewählten Zeitraum, gemessen in Prozent, nicht in Euro. Ein kleiner Posten kann hier also vor einem großen stehen. Werte ohne Angabe zählen nicht mit. Gibt es gar kein Plus oder gar kein Minus, steht dort keine Zahl.
+[Mehr dazu](#kennzahlen)
+
+<a id="begriff-kursentwicklung"></a>
+**Kursentwicklung.** Um wie viel Prozent sich der Kurs im gewählten Zeitraum verändert hat, vom Schlusskurs am Anfang bis jetzt. Dividenden und Wechselkurse sind nicht enthalten. „Heute“ vergleicht mit dem Schluss des vorigen Handelstags.
+[Mehr dazu](#kursperioden)
+
+<a id="begriff-seit-kauf"></a>
+**Seit Kauf.** Gewinn oder Verlust gegenüber dem Kaufpreis der Stücke, die noch im Depot liegen. Schon verkaufte Stücke, Dividenden und Steuern zählen nicht mit. Die Zahl sagt nicht, wie lange der Kauf her ist.
+[Mehr dazu](#rendite-seit-kauf)
+
+<a id="begriff-anteil"></a>
+**Anteil am bewerteten Gesamtdepot.** So viel von 100 € Depotwert stecken in dieser Position. Gerechnet wird mit allen Positionen, die einen Wert haben, auch wenn ein Filter gerade weniger zeigt. Fehlt bei einer Position der Wert, sind die Anteile der anderen etwas zu hoch.
+[Mehr dazu](#eur-bewertung)
+
+<a id="begriff-trend"></a>
+**Trend.** Fasst die Richtung des Kurses in einem Wort zusammen. Dafür wird der Kurs mit seinem Durchschnitt der letzten 50 und 200 Handelstage verglichen. „Stabilisierung“ heißt: nach einem Rückgang kein neues Tief und wieder etwas Halt. Der Trend beschreibt die Vergangenheit, er sagt nichts voraus.
+[Mehr dazu](#trend)
+
+<a id="begriff-sma200"></a>
+**SMA200.** Der Durchschnitt der letzten 200 Schlusskurse, also etwa der letzten zehn Monate. „Über SMA200“ heißt, der Kurs liegt höher als dieser Durchschnitt, der längere Weg zeigt eher nach oben. „Unter SMA200“ heißt das Gegenteil.
+[Mehr dazu](#sma200)
+
+<a id="begriff-rsi"></a>
+**RSI (14).** Vergleicht auf einer Skala von 0 bis 100, wie stark die Kursgewinne und die Verluste der letzten Handelstage waren. Über 70 gilt als „überkauft“: Der Kurs ist zuletzt schnell gestiegen. Unter 30 gilt als „überverkauft“: Er ist schnell gefallen. Beides kann lange so bleiben und ist kein Signal zum Handeln.
+[Mehr dazu](#rsi)
+
+<a id="begriff-momentum"></a>
+**Kursmomentum 12–1.** Wie sich der Kurs von vor zwölf Monaten bis vor einem Monat verändert hat. Der letzte Monat bleibt draußen, weil kurze Bewegungen sich oft wieder umkehren. Eine positive Zahl heißt, der Wert lief über den längeren Zeitraum gut.
+[Mehr dazu](#momentum)
+
+<a id="begriff-hoch-52w"></a>
+**Abstand zum 52-Wochen-Hoch.** Wie weit der letzte Schlusskurs unter dem höchsten Schlusskurs der letzten 52 Wochen liegt. 0 % heißt, er steht gerade auf diesem Hoch. −20 % heißt, er liegt ein Fünftel darunter.
+[Mehr dazu](#hoch-52w)
+
+<a id="begriff-unterstuetzung"></a>
+**Unterstützung.** Ein Kurs unter dem heutigen, bei dem ein Rückgang früher schon gestoppt hat oder rechnerisch stoppen könnte. Die Stärke von 1 bis 4 zählt, wie viele Rechenwege auf dieselbe Stelle zeigen. Eine Garantie ist das nicht, der Kurs kann auch durchfallen.
+[Mehr dazu](#unterstuetzungen)
+
+<a id="begriff-kreuzung"></a>
+**Golden Cross und Death Cross.** Zwei Durchschnittslinien kreuzen sich, die der letzten 50 und die der letzten 200 Handelstage. Geht die kürzere nach oben durch, heißt das Golden Cross, nach unten Death Cross. Gemeldet wird nur, was in den letzten 20 Handelstagen passiert ist.
+[Mehr dazu](#kreuzungen)
+
+<a id="begriff-boden-kandidat"></a>
+**Boden-Kandidat.** Ein Versuch, das mögliche Ende eines Kursrutsches zu erkennen. Drei Bedingungen müssen erfüllt sein: mindestens 20 % unter dem 52-Wochen-Hoch, Kurs wieder über dem Durchschnitt der letzten 50 Tage und das letzte Tief höher als das davor. „2/3“ heißt, zwei davon gelten. Das ist eine Beobachtung, keine Empfehlung.
+[Mehr dazu](#boden-kandidat)
+
+<a id="begriff-datenstand"></a>
+**Datenstand.** Von wann der Kurs stammt, mit dem die Position bewertet ist. Gehören mehrere Zeilen zusammen, zählt der älteste Kurs. Steht „Kursstand unbekannt“ da, ist kein sicherer Zeitpunkt bekannt, etwa bei einem Wert aus dem Sheet. Die Zeit, zu der die Daten abgeholt wurden, ist damit nicht gemeint.
+[Mehr dazu](#konventionen)
+
+<a id="begriff-referenzdatum"></a>
+**Referenzdatum.** Der Tag, mit dessen Schlusskurs der heutige Kurs verglichen wird, um die Veränderung eines Zeitraums zu berechnen. Fällt der gesuchte Tag auf ein Wochenende oder einen Feiertag, zählt der letzte Handelstag davor. Jeder Zeitraum hat sein eigenes Datum.
+[Mehr dazu](#kursperioden)
+
+<a id="begriff-kurszuordnung"></a>
+**Kurszuordnung.** Unter welchem Kürzel und an welchem Handelsplatz die Kurse für diese Position geholt werden. „App“ heißt, es gilt die geprüfte Zuordnung aus dem Tab „Instrumente“ im Sheet. Ohne Zuordnung gibt es keine Kurse vom Anbieter und keine Kennzahlen aus dem Kursverlauf.
+[Mehr dazu](#konventionen)
+
+<a id="begriff-status"></a>
+**Status.** Sagt, ob bei dieser Position Daten fehlen oder nur eingeschränkt gelten. „OK“ oder nur „Kurszuordnung: App“ heißt: nichts zu melden. Sonst steht da der Grund, zum Beispiel ein fehlender Kurs, ein älterer gespeicherter Kurs oder ein Wert aus dem Sheet. Bewertet werden die Daten, nicht die Anlage.
+[Mehr dazu](#eur-bewertung)
+
+<a id="begriffe-rendite"></a>
+### Depot › Rendite
+
+<a id="begriff-gesamtergebnis"></a>
+**Gesamtergebnis.** Was das Depot seit dem ersten Kauf insgesamt gebracht hat: heutiger Wert plus alle Verkäufe minus alle Käufe. Auch längst verkaufte Werte zählen mit. Gerechnet ist vor Steuern und ohne Dividenden.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-vorsprung"></a>
+**Vorsprung zum MSCI World.** So viel Euro mehr oder weniger hat das Depot gebracht als ein ETF auf den MSCI World, der an denselben Tagen für dieselben Beträge ge- und verkauft worden wäre. Verkaufte Werte zählen mit, nicht nur die heutigen Positionen. Im ETF stecken Dividenden schon drin, beim Depot fehlen sie hier. Das kostet das Depot im Vergleich etwas.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-geldgewichtet"></a>
+**Geldgewichtete Rendite pro Jahr.** Wie ein Sparzins: Mit wie viel Prozent im Jahr hat sich das eingesetzte Geld verzinst? Zeiten mit viel Geld im Depot zählen stärker als Zeiten mit wenig. Ein großer Kauf kurz vor einem Rückgang drückt die Zahl also deutlich. Beim Depot zählen verkaufte Werte mit, Dividenden und Steuern nur, wenn es dabeisteht.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-zeitgewichtet"></a>
+**Zeitgewichtete Rendite.** Zeigt, wie gut die Auswahl der Werte war, egal wann wie viel Geld im Depot lag. Jeder Tag zählt gleich viel, als hätte man am Anfang 100 € angelegt und nie etwas nachgekauft oder entnommen. Verkaufte Werte und geschätzte Dividenden sind enthalten. Tage mit sehr wenig Geld im Depot können die Zahl stark verschieben.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-realisiert"></a>
+**Realisiert.** Gewinn oder Verlust aus allem, was schon verkauft oder wertlos ausgebucht ist. Dabei gelten die zuerst gekauften Stücke als zuerst verkauft. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-offen"></a>
+**Offen.** Gewinn oder Verlust der Stücke, die noch im Depot liegen: heutiger Wert minus das, was sie gekostet haben. Die Zahl steht erst fest, wenn verkauft wird. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-nettokaeufe"></a>
+**Nettokäufe.** Alle Käufe minus alle Verkäufe im selben Zeitraum. Eine positive Zahl heißt, es kam Geld ins Depot. Eine negative heißt, es wurde mehr verkauft als gekauft.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-etf-vergleich"></a>
+**Vergleich mit ETFs.** Was wäre, wenn jeder Kauf und jeder Verkauf stattdessen in diesen ETF gegangen wäre, am selben Tag und mit demselben Betrag? So ist der Zeitpunkt für alle gleich und es zählt nur, worin das Geld steckte. Der Endwert zeigt, was heute im Depot läge.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-endwert"></a>
+**Endwert.** Was am Ende da ist: beim Depot der Wert aller gehaltenen Stücke, bei einem ETF der Wert der Anteile, die dieselben Käufe und Verkäufe ergeben hätten. Der Stand ist der der letzten nächtlichen Berechnung, Live-Kurse ändern ihn nicht.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-gewinn"></a>
+**Gewinn.** Gewinn oder Verlust in Euro: Wert am Ende minus Wert am Anfang minus das, was unterm Strich dazugekauft wurde. Nachkaufen allein ist also noch kein Gewinn. Beim Depot zählen Steuern und Dividenden nur mit, wenn die Zeile das sagt, in einem ETF stecken die Dividenden schon drin.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-zeitgewichtet-jahr"></a>
+**Zeitgewichtete Rendite pro Jahr.** Die zeitgewichtete Rendite, umgerechnet auf ein Jahr. So viel Prozent Jahr für Jahr, mit Zinseszins, ergäben zusammen die gesamte zeitgewichtete Rendite. So lassen sich auch verschieden lange Zeiträume vergleichen.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-geldgewichtet-kalenderjahr"></a>
+**Geldgewichtete Rendite im Kalenderjahr.** Wie sich das eingesetzte Geld in diesem einen Kalenderjahr verzinst hat. Zeiten mit viel Geld im Depot zählen stärker als Zeiten mit wenig. Das erste und das laufende Jahr sind kürzer und werden nicht auf ein volles Jahr hochgerechnet.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-steuern"></a>
+**Gebuchte Steuern.** Die Steuern, die laut den Buchungen bei Verkäufen abgezogen wurden. Nichts davon wird geschätzt, und Steuern auf noch nicht verkaufte Stücke oder auf Dividenden fehlen. Verkäufe ohne Steuerangabe zählen nicht mit, die Seite nennt sie unter „Hinweise“.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-dividenden-geschaetzt"></a>
+**Geschätzte Dividenden.** Dividenden stehen nicht in den Buchungen und werden deshalb geschätzt: gehaltene Stücke mal Dividende je Stück, vor Steuern. Im Gesamtergebnis sind sie nicht enthalten, in der zeitgewichteten Rendite schon.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriff-rechenvarianten"></a>
+**Rechenvarianten.** Dasselbe Ergebnis auf drei Arten gerechnet. Die erste Zeile ist wie oben auf der Seite, vor Steuern und ohne Dividenden. Die zweite zieht die gebuchten Steuern ab, die dritte zählt stattdessen die geschätzten Dividenden dazu.
+[Mehr dazu](#gesamtergebnis)
+
+<a id="begriffe-risiko"></a>
+### Depot › Risiko
+
+<a id="begriff-basiswerte"></a>
+**Basiswert.** Die Aktie oder der Index, von dem ein Wert abhängt. Aktie und Hebelprodukt auf dieselbe Firma zählen hier zusammen. Weil Hebelprodukte mit ihrem Kursrisiko zählen, können die Anteile zusammen über 100 % liegen. Ein hoher Anteil heißt, dass viel an wenigen Namen hängt.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-schwankung"></a>
+**Schwankung pro Jahr.** Wie stark der Wert von Woche zu Woche auf und ab ging, hochgerechnet auf ein Jahr. Je höher die Zahl, desto heftiger die Ausschläge, nach oben wie nach unten. Gerechnet wird mit den Kursen der letzten 52 Wochen und so, als wäre das Depot die ganze Zeit wie heute zusammengesetzt gewesen. Der MSCI World daneben dient als Maßstab.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-schwankung-ohne-hebel"></a>
+**Schwankung ohne Hebelprodukte.** Dieselbe Rechnung wie bei der Schwankung pro Jahr, nur zählen alle Hebelprodukte wie Bargeld, das sich nicht bewegt. Der Unterschied zur Schwankung des Depots zeigt, ob die Hebelprodukte mehr Unruhe hineinbringen oder sie dämpfen.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-schwaechste-woche"></a>
+**Schwächste Woche.** Das schlechteste Wochenergebnis aus den letzten 52 Wochen. Gerechnet wird mit der heutigen Zusammensetzung des Depots. Die Zahl sagt also, was so eine Woche mit dem heutigen Depot gemacht hätte, nicht was damals wirklich passiert ist.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-kursrisiko-hebel"></a>
+**Kursrisiko der Hebelprodukte.** Hebelprodukte bewegen mehr Geld, als sie gekostet haben. Die Zahl zeigt, wie viel Euro in Aktien ungefähr dieselbe Bewegung ergäben: Bei 600 € Kursrisiko und 1 % Kursanstieg sind es rund 6 € Gewinn, bei 1 % Rückgang rund 6 € Verlust. Produkte, die auf fallende Kurse setzen, werden abgezogen. Es ist eine Näherung, kein Preis.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-plus-ein-prozent"></a>
+**Bei +1 % im Basiswert.** So viel Euro gewinnt oder verliert das Hebelprodukt ungefähr, wenn die Aktie oder der Index dahinter um 1 % steigt. Ein Minus heißt, das Produkt setzt auf fallende Kurse. Fällt der Kurs um 1 %, dreht sich das Vorzeichen um. Es ist eine Näherung, kein Preis.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-rueckschlaege"></a>
+**Rückschläge.** Fünf Was-wäre-wenn-Fälle: Was würde das heutige Depot verlieren, wenn genau das passiert und alles andere gleich bleibt? Die Fälle überschneiden sich, deshalb darf man sie nicht zusammenzählen. Sie sagen nichts darüber, wie wahrscheinlich ein Rückschlag ist.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-risikobeitrag"></a>
+**Risikobeitrag.** Wie viel jeder Basiswert zum Auf und Ab des ganzen Depots beiträgt, zusammen 100 %. Ein kleiner Posten mit wilden Kursen kann mehr beitragen als ein großer ruhiger. Steht „dämpft“ dabei, hat er die Schwankung verringert.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriff-haltedauer"></a>
+**Haltedauer.** Wie lange die noch gehaltenen Stücke schon im Depot liegen, je Kauf in Tagen, der älteste zuerst. Als verkauft gelten immer die zuerst gekauften Stücke, deshalb stehen hier nur die Reste. Markiert ist, was länger als 24 Monate gehalten wird.
+[Mehr dazu](#depotrisiko)
+
+<a id="begriffe-watchlist"></a>
+### Watchlist
+
+<a id="begriff-datenabdeckung"></a>
+**Datenabdeckung.** Bei wie vielen Werten der Watchlist für den gewählten Zeitraum eine Kursentwicklung vorliegt. „5 von 6“ heißt, bei einem fehlt sie. Werte aus dem Sheet zählen mit, auch wenn ihr Kursstand unbekannt ist. Fehlende Werte erscheinen nie als 0 %.
+[Mehr dazu](#kennzahlen)
+
+<a id="begriff-korrelation"></a>
+**Korrelation mit dem Depot.** Zeigt, ob sich der Wert in den letzten 49 oder 25 gemeinsamen Wochen ähnlich bewegt hat wie das Depot. Nahe 1 heißt fast immer in dieselbe Richtung, um 0 kein Zusammenhang, unter 0 eher entgegengesetzt. Ein Wert nahe 1 bringt wenig Ausgleich ins Depot.
+[Mehr dazu](#watchlist-filter)
+
+<a id="begriff-quelle"></a>
+**Quelle.** Woher der Wert des gewählten Zeitraums kommt: vom Kursanbieter Yahoo, aus einem früher gespeicherten Stand oder als Ersatzwert aus dem Sheet. Beim Ersatzwert ist unbekannt, von wann er ist. Fehlt der Wert, steht hier der Grund.
+[Mehr dazu](#konventionen)
+
+<a id="begriff-kursstand"></a>
+**Kursstand.** Der Handelstag, von dem der gezeigte Kurs stammt. „Börse geöffnet“ heißt, der Kurs kann sich an diesem Tag noch ändern. „Zwischengespeichert“ heißt, es konnte kein neuer Kurs geholt werden und der frühere wird gezeigt. Bei einem Ersatzwert aus dem Sheet ist der Tag unbekannt.
+[Mehr dazu](#kursperioden)
+
+<a id="begriff-unter-druck"></a>
+**Unter Druck, nicht im Depot.** Ein Filter für Werte, die mindestens 20 % unter ihrem höchsten Schlusskurs der letzten 52 Wochen liegen, ein negatives Kursmomentum 12–1 haben und nicht im Depot sind. Fehlt eine der beiden Zahlen, fällt der Wert heraus. Das ist eine Auswahlregel, keine Empfehlung.
+[Mehr dazu](#watchlist-filter)
+
+<a id="begriffe-maerkte"></a>
+### Märkte
+
+<a id="begriff-boersenuhr"></a>
+**Börsenuhr.** Zeigt, ob die Börsen in Tokio, Hongkong, Frankfurt, London und New York gerade handeln. Die Uhrzeit ist die Ortszeit dort. „Unbekannt“ heißt, der gespeicherte Handelskalender reicht für diesen Tag nicht aus.
+[Mehr dazu](#boersenuhr)
+
+<a id="begriff-marktbreite"></a>
+**Im Plus.** So viele Werte der Gruppe sind im gewählten Zeitraum gestiegen. Daran sieht man, ob ein Anstieg von vielen getragen wird oder nur von wenigen. Werte ohne Kurs zählen weder als gestiegen noch als gefallen.
+[Mehr dazu](#marktbreite)
+
+<a id="begriff-staerkster-wert"></a>
+**Stärkster und Schwächster Wert.** Der Wert der Gruppe mit der höchsten und der mit der niedrigsten Veränderung im gewählten Zeitraum, gemessen in Prozent. Steigt alles, ist auch der schwächste im Plus, fällt alles, ist auch der stärkste im Minus. Werte ohne Kurs zählen nicht mit.
+[Mehr dazu](#marktbreite)
+
+<a id="begriff-weltindizes"></a>
+**Weltindizes.** Ein Index fasst die Kurse vieler Aktien eines Landes oder einer Region in einer Zahl zusammen, etwa der DAX. Alle Kacheln sind gleich groß, die Farbe zeigt die Veränderung im gewählten Zeitraum. Wo eine Mitgliederliste vorliegt, zeigt ein Antippen die größten Unternehmen des Index.
+[Mehr dazu](#weltindizes)
+
+<a id="begriff-branchen"></a>
+**Branchen.** Eine Branche fasst Firmen mit ähnlichem Geschäft zusammen, etwa Banken oder Energie. Für jede steht hier ein börsengehandelter Fonds, in den USA auf Aktien aus dem S&P 500, in Europa aus dem STOXX Europe 600. So sieht man, welche Branchen gerade besser oder schlechter laufen als andere.
+[Mehr dazu](#weltindizes)
+
+<a id="begriff-devisen-rohstoffe"></a>
+**Devisen und Rohstoffe.** Märkte, die fast rund um die Uhr handeln: der Wechselkurs von Euro zu Dollar, Gold, Öl der Sorte Brent und Bitcoin. „Heute“ vergleicht hier mit dem Kurs des vorigen Tages.
+[Mehr dazu](#weltindizes)
+
+<a id="begriff-indexstand"></a>
+**Indexstand.** Der jüngste vorliegende Punktestand des Index. Punkte sind kein Geldbetrag, wichtig ist, wie sie sich verändern. Darunter steht die Veränderung im gewählten Zeitraum, die Kurve zeigt das letzte Jahr.
+[Mehr dazu](#indexdetail)
+
+<a id="begriff-marktkapitalisierung"></a>
+**Marktkapitalisierung.** Was alle Aktien einer Firma zusammen an der Börse kosten: Kurs mal Anzahl der Aktien. Die Kachel oben zählt die Werte aller Unternehmen der Liste zusammen, soweit sie vorliegen. Große Zahlen heißen große Firmen, nicht unbedingt gute.
+[Mehr dazu](#indexdetail)
+
+<a id="begriff-indexunternehmen"></a>
+**Unternehmen.** So viele Firmen stehen in der Liste, höchstens die 50 größten des Index. Die Zeile darunter sagt, für wie viele davon eine Kursentwicklung vorliegt.
+[Mehr dazu](#indexdetail)
+
+<a id="begriff-indexanteil"></a>
+**Anteil im Index.** So viel Prozent macht diese Firma an der Summe der Börsenwerte aller Unternehmen der Liste aus. Danach richtet sich die Größe ihrer Kachel. Die offiziellen Gewichte des Index können anders sein, und bei verschiedenen Währungen gibt es keinen Anteil.
+[Mehr dazu](#indexdetail)
+
+<a id="begriff-fear-and-greed"></a>
+**Fear & Greed Index (USA).** Ein Stimmungswert von CNN für den US-Aktienmarkt auf einer Skala von 0 bis 100. Niedrige Werte heißen, die Anleger sind ängstlich, hohe, dass sie gierig und sehr zuversichtlich sind. Der Wert wird von Hand eingetragen und kann deshalb fehlen oder älter sein. Er beschreibt die Stimmung und ist kein Signal zum Handeln.
+[Mehr dazu](#marktstimmung)
+
+<a id="begriff-vix"></a>
+**VIX.** Zeigt, wie starke Schwankungen die Börse für den US-Index S&P 500 in den nächsten 30 Tagen erwartet, abgelesen an Optionspreisen. Hohe Werte heißen Nervosität, niedrige Ruhe. In welche Richtung die Kurse gehen, sagt der VIX nicht.
+[Mehr dazu](#marktstimmung)
+
+<a id="begriff-vdax-new"></a>
+**VDAX-NEW.** Zeigt, wie starke Schwankungen die Börse für den deutschen Index DAX in den nächsten 30 Tagen erwartet, abgelesen an Optionspreisen. Hohe Werte heißen Nervosität, niedrige Ruhe. In welche Richtung die Kurse gehen, sagt er nicht.
+[Mehr dazu](#marktstimmung)
+
+<a id="begriff-high-yield-spread"></a>
+**High-Yield-Spread.** So viel mehr Zinsen müssen US-Firmen mit schwacher Bonität zahlen als der amerikanische Staat. Steigt der Aufschlag, haben Geldgeber mehr Sorge vor Ausfällen. Ein niedriger Wert zeigt, dass sie gelassen sind.
+[Mehr dazu](#marktstimmung)
+
+<a id="begriff-stressindex"></a>
+**Stressindex.** Der CISS der Europäischen Zentralbank misst, wie angespannt die Finanzmärkte im Euroraum und in den USA sind. 0 heißt ruhig, 1 heißt schwerer Stress. In ruhigen Zeiten liegt er meist unter 0,1, in der Finanzkrise 2008 lag er um 0,9. Über einzelne Aktien sagt er nichts.
+[Mehr dazu](#marktstimmung)
+
+<a id="begriffe-analyse"></a>
+### Technik und Unternehmenskennzahlen
+
+<a id="begriff-sma"></a>
+**Gleitender Durchschnitt (SMA).** Der Durchschnitt der letzten 20, 50 oder 200 Schlusskurse. Er glättet das tägliche Auf und Ab, damit die Richtung zu erkennen ist. Je mehr Tage, desto ruhiger und träger die Linie.
+[Mehr dazu](#trend)
+
+<a id="begriff-widerstand"></a>
+**Widerstand.** Das Gegenstück zur Unterstützung: ein Kurs über dem heutigen, bei dem Anstiege früher gestoppt haben oder rechnerisch stoppen könnten. Steht der Kurs auf seinem höchsten Stand, gibt es darüber keinen.
+[Mehr dazu](#widerstaende)
+
+<a id="begriff-kgv"></a>
+**KGV.** Kurs geteilt durch den Gewinn je Aktie der letzten vier Quartale. Ein KGV von 20 heißt, man zahlt das Zwanzigfache eines Jahresgewinns. Hohe Werte bedeuten oft, dass viel Wachstum erwartet wird. Bei Verlust gibt es kein KGV.
+[Mehr dazu](#kgv)
+
+<a id="begriff-fcf-marge"></a>
+**FCF-Marge.** Wie viel von 100 € Umsatz am Jahresende als freies Geld übrig bleibt, nachdem laufende Kosten und Investitionen bezahlt sind. Mit diesem Geld kann eine Firma Schulden tilgen, Dividenden zahlen oder zukaufen. „Pp.“ darunter ist die Veränderung zum Vorjahr in Prozentpunkten. Die Balken zeigen die letzten Geschäftsjahre.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-roic"></a>
+**ROIC.** Wie viel Gewinn eine Firma im Jahr aus dem Geld macht, das in ihrem Geschäft steckt. 15 % heißt: 15 € nach Steuern auf je 100 € eingesetztes Kapital. Hohe Werte über viele Jahre sprechen für ein starkes Geschäft. Zwischen Branchen sind die Unterschiede groß.
+[Mehr dazu](#roic)
+
+<a id="begriff-dividendenrendite"></a>
+**Dividendenrendite.** Die Dividenden der letzten zwölf Monate im Verhältnis zum heutigen Kurs. 2 % heißt: 2 € Dividende auf 100 € Aktienwert. Sie steigt auch dann, wenn der Kurs fällt. Eine hohe Zahl allein ist deshalb noch kein gutes Zeichen.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriffe-karten-technik"></a>
+### Technik · Themenkarten
+
+<a id="begriff-karte-kurs-euro"></a>
+**Kurs in Euro.** Der Schlusskurs der Aktie im gewählten Zeitraum, jeden Tag in Euro umgerechnet. Die Linie enthält damit auch das Auf und Ab des Wechselkurses. Dividenden sind nicht eingerechnet.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriff-karte-trend"></a>
+**Trend und Unterstützungen.** Der Kurs mit seinen Durchschnitten der letzten 20, 50 und 200 Handelstage; Marken zeigen, wo sich die Linien über 50 und 200 Tage kreuzen ([Golden Cross und Death Cross](#kreuzungen)). Grüne Bänder sind [Unterstützungen](#unterstuetzungen) unter dem Kurs, rote [Widerstände](#widerstaende) darüber. Das jeweils nächste Band ist kräftiger gefärbt.
+[Mehr dazu](#trend)
+
+<a id="begriff-karte-macd"></a>
+**MACD (12/26/9).** Vergleicht einen schnellen mit einem trägeren Durchschnitt des Kurses, um zu zeigen, ob der Schwung zu- oder abnimmt. Liegt die MACD-Linie über der Signallinie, ihrem eigenen Durchschnitt, hat der Schwung zuletzt zugenommen, darunter hat er nachgelassen. Die Balken zeigen den Abstand beider Linien. Das ist keine Vorhersage.
+[Mehr dazu](#macd)
+
+<a id="begriff-karte-relative-staerke"></a>
+**Relative Stärke zum S&P 500.** Setzt die Aktie ins Verhältnis zum US-Index S&P 500, der Start zählt als 100. Über 100 heißt, die Aktie lief seit dem Start besser als der Index, unter 100 schlechter. Die zweite Linie ist der Durchschnitt der letzten 50 Tage. Währung und Dividenden folgen der Auswahl oben.
+[Mehr dazu](#relative-staerke)
+
+<a id="begriff-karte-bollinger"></a>
+**Bollinger-Bänder (20, 2).** Zwei Bänder um den Durchschnitt der letzten 20 Schlusskurse zeigen, wie stark der Kurs um ihn schwankt. Enge Bänder heißen eine ruhige Phase, weite eine unruhige. „Squeeze“ markiert Tage, an denen die Bänder so eng waren wie sonst nie in den letzten 126 Handelstagen. In welche Richtung es weitergeht, sagt das nicht.
+[Mehr dazu](#bollinger-baender)
+
+<a id="begriff-karte-atr"></a>
+**ATR (14) und Stop-Abstand.** Die übliche Spanne zwischen Tief und Hoch eines Tages samt Sprüngen über Nacht, gemittelt über rund 14 Handelstage. Die gestrichelte Linie liegt zwei solche Spannen unter dem Schlusskurs, das ist der Stop-Abstand. Er ist nur eine Rechengröße für die Schwankung und keine Empfehlung zu verkaufen.
+[Mehr dazu](#atr-stop-abstand)
+
+<a id="begriff-karte-kerzen"></a>
+**Kerzen und Volumen.** Die letzten 60 Handelstage, je Tag eine Kerze mit Start-, Höchst-, Tiefst- und Schlusskurs, dazu die Durchschnitte über 20 und 50 Tage. Eine hohle Kerze heißt, der Tag schloss mindestens so hoch, wie er begann, eine gefüllte heißt darunter. Die Balken zeigen, wie viele Aktien gehandelt wurden. Der gewählte Zeitraum ändert daran nichts.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriff-karte-relatives-volumen"></a>
+**Relatives Volumen.** Wie viel an einem Tag gehandelt wurde im Vergleich zum Durchschnitt der 50 Handelstage davor. 1 heißt normal, 2 doppelt so viel. Ungewöhnlich hohe Werte fallen oft mit Nachrichten zusammen, sagen aber nicht, wohin der Kurs geht.
+[Mehr dazu](#relatives-volumen)
+
+<a id="begriff-karte-obv"></a>
+**On-Balance-Volume (OBV).** Eine laufende Summe der gehandelten Aktien: An Tagen mit steigendem Kurs kommt die Menge dazu, an Tagen mit fallendem wird sie abgezogen. Steigt die Linie, wurde an guten Tagen mehr gehandelt als an schlechten. Die Höhe selbst sagt wenig, es zählt die Richtung.
+[Mehr dazu](#on-balance-volume)
+
+<a id="begriff-karte-volumenprofil"></a>
+**Volumenprofil.** Zeigt für die letzten 252 Handelstage, rund ein Jahr, in welchen Preisbereichen wie viele Aktien gehandelt wurden. „POC“ markiert die Stufe mit dem meisten Handel, die Fläche den Bereich darum, auf den mindestens 70 % des Handels entfallen. Der gewählte Zeitraum ändert daran nichts.
+[Mehr dazu](#volumenprofil)
+
+<a id="begriff-karte-aus-100"></a>
+**Was wurde aus 100?** Alle gewählten Aktien starten am selben Tag bei 100, so lassen sie sich trotz verschiedener Kurse vergleichen. Ein Stand von 130 heißt 30 % Zuwachs seit dem Start. Währung, Zeitraum und Dividenden folgen der Auswahl oben.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriff-karte-monatsrenditen"></a>
+**Monatsrenditen.** Um wie viel Prozent jede gewählte Aktie in jedem der letzten zwölf vollen Monate gestiegen oder gefallen ist. Grün steht für Gewinn, rot für Verlust, je kräftiger, desto mehr, bis höchstens 10 %. Der gewählte Zeitraum ändert daran nichts.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriff-karte-verlust-hoch"></a>
+**Verlust seit dem Hoch.** Wie weit der Kurs an jedem Tag unter dem höchsten Stand lag, den er bis dahin erreicht hatte. 0 heißt, er steht auf einem Hoch, −30 % heißt knapp ein Drittel darunter. So sieht man, wie tief Rückschläge waren und wie lange die Erholung dauerte. Frühere Höchststände zählen höchstens zehn Jahre zurück.
+[Mehr dazu](#kursrisiko)
+
+<a id="begriff-karte-rendite-risiko"></a>
+**Rendite und Kursrisiko.** Eine Tabelle, die je Aktie Ertrag und Risiko nebeneinanderstellt: Gewinn oder Verlust, Stärke der Schwankungen, tiefster Rückgang und Tage seit dem Höchststand der letzten zehn Jahre. Hohe Schwankung heißt, der Kurs schlug heftig aus. Jede Zeile endet am letzten Handelstag ihrer eigenen Börse.
+[Mehr dazu](#kursrisiko)
+
+<a id="begriff-karte-marktvergleich"></a>
+**Vergleich mit dem Markt.** Die Aktie und die US-Indizes S&P 500 und Nasdaq-100 starten bei 100. Die zweite Grafik zeigt, um wie viele Punkte die Aktie vorn oder hinten liegt, über null heißt vorn. Auch bei Firmen außerhalb der USA wird mit diesen US-Werten verglichen, nicht mit dem Heimatmarkt.
+[Mehr dazu](#analyse-technik)
+
+<a id="begriffe-karten-fundamental"></a>
+### Fundamental · Themenkarten
+
+<a id="begriff-karte-wachstum-margen"></a>
+**Wachstum und Margen.** Umsatz ist der Wert von allem, was die Firma verkauft hat, Gewinn der Rest nach allen Kosten und Steuern. Die Margen sagen, wie viel Prozent vom Umsatz auf den verschiedenen Stufen übrig bleiben. Dazu kommt, wie stark der Umsatz gegenüber dem Vorjahr gewachsen ist, je Jahr und je Quartal.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-cashflow-investitionen"></a>
+**Cashflow und Investitionen.** Wie viel Geld das laufende Geschäft in jedem Jahr eingebracht hat, wie viel davon in Anlagen wie Gebäude oder Technik floss und was frei übrig blieb. Die zweite Grafik zeigt, wie viel Prozent vom Umsatz investiert wurden und frei übrig blieben.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-cashflow-quartal"></a>
+**Cashflow je Quartal.** Wie viel Geld das laufende Geschäft in jedem Quartal eingebracht hat, wie viel davon in Anlagen floss und was frei übrig blieb. Die zweite Grafik zählt jeweils vier Quartale zusammen, damit Schwankungen innerhalb eines Jahres weniger stören.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-ueberleitung"></a>
+**Cashflow-Überleitung.** Zeigt für das letzte Geschäftsjahr in drei Schritten, was vom Geld aus dem laufenden Geschäft nach den Investitionen in Anlagen übrig blieb. Der letzte Balken ist das frei verfügbare Geld. Ist er negativ, wurde mehr investiert, als das Geschäft einbrachte.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-gewinnqualitaet"></a>
+**Gewinnqualität.** Stellt den ausgewiesenen Gewinn neben das Geld, das wirklich hereinkam und frei übrig blieb. Liegt das Geld dauerhaft unter dem Gewinn, lohnt ein zweiter Blick. Die zweite Grafik zeigt, wie Bezahlung in Aktien und im Tagesgeschäft gebundenes Geld den Zufluss verändern.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-segmente"></a>
+**Geschäftsmodell und Segmente.** Soll zeigen, welche Geschäftsbereiche der Firma wie viel Umsatz und Gewinn bringen. Dafür ist noch keine Datenquelle angebunden. Deshalb bleibt die Karte leer und nennt nur den Grund.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-bilanz"></a>
+**Bilanz und Zinsdeckung.** Wie viele Schulden die Firma hat, wie viel Geld und kurzfristige Anlagen dagegenstehen und was nach Abzug bleibt. Die Zinsdeckung sagt, wie oft der Gewinn aus dem Geschäft die Zinsen bezahlen könnte, höher ist bequemer. Unter 1 heißt, das Geschäft verdient die Zinsen nicht.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-kapitalrendite"></a>
+**Kapitalrendite.** Wie viel die Firma im Jahr nach Steuern aus dem Geld macht, das in ihrem Geschäft steckt. Die zweite Grafik zeigt, wie viel Prozent vom Umsatz in Anlagen und in Forschung fließen. Hohe Renditen über viele Jahre sprechen für ein starkes Geschäft, zwischen Branchen sind die Unterschiede groß.
+[Mehr dazu](#roic)
+
+<a id="begriff-karte-kapitalverwendung"></a>
+**Kapitalverwendung.** Wofür die Firma ihr Geld ausgegeben hat: Rückkauf eigener Aktien, Dividenden und Übernahmen. Die Linie zeigt, was nach den Investitionen in Anlagen frei übrig war. Darunter steht getrennt, wie viele Schulden neu aufgenommen und wie viele zurückgezahlt wurden.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-je-aktie"></a>
+**Entwicklung je Aktie.** Wie viel Gewinn und freies Geld auf eine einzelne Aktie entfallen und wie sich die Zahl der Aktien ändert. Gibt die Firma neue aus, verteilt sich der Gewinn auf mehr Stücke, kauft sie eigene zurück, auf weniger. Gerechnet wird mit dem Jahresdurchschnitt, einschließlich der Aktien, die noch entstehen können.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-dividende-deckung"></a>
+**Dividende und Deckung.** Die Balken zeigen, was je Aktie ausgeschüttet wurde, die Linie, wie viel Prozent des Kurses das auf zwölf Monate war. Die Ausschüttungsquote sagt, wie viel vom Gewinn und vom freien Geld an die Aktionäre ging. Über 100 % heißt, es wurde mehr gezahlt, als in dem Jahr hereinkam.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-multiplikatoren"></a>
+**Bewertungsmultiplikatoren.** Wie teuer die Aktie im Verhältnis zu dem ist, was die Firma verdient, in drei Maßen: KGV mit den letzten Gewinnen, KGV mit geschätzten künftigen Gewinnen und Firmenwert samt Schulden im Verhältnis zum Gewinn vor Zinsen, Steuern und Abschreibungen. Die Werte liefert Yahoo. Hoch heißt oft, dass viel Wachstum erwartet wird.
+[Mehr dazu](#analyse-fundamental)
+
+<a id="begriff-karte-historisches-kgv"></a>
+**Historisches KGV.** Wie hoch das KGV an jedem Tag war, gerechnet mit den damals schon bekannten Gewinnen je Aktie der letzten vier Quartale. Die Linie „Historischer Median“ ist der mittlere Wert dieser Reihe. Sie zeigt, wie die Aktie früher bewertet war, und ist kein fairer Preis.
+[Mehr dazu](#kgv)
+
+<a id="begriff-karte-reverse-dcf"></a>
+**Reverse DCF.** Rechnet rückwärts: Wie stark müsste das freie Geld der Firma zehn Jahre lang wachsen, damit der heutige Kurs gerechtfertigt wäre? Das hängt davon ab, welche Rendite man verlangt, deshalb stehen mehrere Fälle nebeneinander. Ist zuletzt kein freies Geld geblieben, zeigt die Karte, wie viel es in drei Jahren sein müsste. Es ist eine grobe Schätzung und keine Kursprognose.
+[Mehr dazu](#reverse-dcf)
+
+<a id="begriff-karte-sec"></a>
+**Meldungen (SEC).** Die Pflichtmeldungen der letzten zwölf Monate an die US-Börsenaufsicht SEC, höchstens 50, die neueste zuerst. „Kritisch“ markiert Anlässe wie eine Insolvenz, einen Wechsel der Prüfer oder der Führung und verspätete oder korrigierte Berichte. Die Karte gibt es nur für geprüfte US-Aktien.
+[Mehr dazu](#sec-meldungen)
+
+<a id="begriffe-karten-sentiment"></a>
+### Sentiment · Themenkarten
+
+<a id="begriff-karte-konsens"></a>
+**Analysten-Konsens.** Was Analysten, also Fachleute bei Banken und Analysehäusern, gerade von der Aktie halten: ihre Kursziele neben dem heutigen Kurs und wie viele zum Kaufen, Halten oder Verkaufen raten. Das sind Meinungen. Die Spanne der Kursziele sagt nicht, wo der Kurs sicher landet.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-kursziele"></a>
+**Kurszieländerungen.** Die letzten zwölf gemeldeten Fälle, in denen ein Analysehaus sein Kursziel geändert oder bestätigt hat, mit dem Wert vorher und nachher. Die Tabelle nennt jede Meldung einzeln. Es sind Einzelstimmen, kein Durchschnitt aller Analysten.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-schaetzungen"></a>
+**Schätzungen und Revisionen.** Welchen Gewinn je Aktie und welchen Umsatz Analysten für das laufende und das nächste Geschäftsjahr erwarten, von der niedrigsten bis zur höchsten Schätzung. Dazu kommt, wie sich die Erwartungen in den letzten 90 Tagen verschoben haben und wie oft sie zuletzt angehoben oder gesenkt wurden. Schätzungen sind keine Zusagen.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-quartalsergebnisse"></a>
+**Kurs und Quartalsergebnisse.** Der Kurs in Euro mit einer Marke an den Tagen, an denen die Firma Quartalszahlen gemeldet hat. Grün heißt, der Gewinn je Aktie war mindestens so hoch wie von Analysten geschätzt, rot heißt darunter. Ob der Gewinn gewachsen ist, sagt die Marke nicht.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-reaktion-zahlen"></a>
+**Reaktion auf Quartalszahlen.** Jeder Punkt ist eine Meldung von Quartalszahlen: nach rechts, wie weit der Gewinn über oder unter der Schätzung lag, nach oben, wie sich der Kurs am ersten Handelstag danach bewegte. Die zweite Grafik zieht die Bewegung des US-Markts ab. Eine Ursache belegt das nicht. Bisher gibt es die Karte nur für US-Börsen.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-institutionen"></a>
+**Institutionelle Eigentümer.** Die zehn größten gemeldeten Aktienpakete von Fonds, Banken und anderen Großanlegern, als Anteil an der Firma. Die Tabelle nennt den Stichtag jeder Meldung und wie sich das Paket seit der vorherigen verändert hat. Die Angaben sind oft schon Monate alt.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-insider"></a>
+**Insider-Transaktionen.** Käufe und Verkäufe, die Menschen mit Einblick in die Firma, etwa Vorstände, mit deren Aktien gemeldet haben, je Monat im letzten Jahr. Verkäufe allein sind kein Warnzeichen, dafür gibt es viele Gründe. Die Meldungen können lückenhaft oder verspätet sein.
+[Mehr dazu](#analyse-sentiment)
+
+<a id="begriff-karte-optionen"></a>
+**Optionsvolatilität.** Aus den Preisen von Optionen, also Verträgen auf künftige Kurse, lässt sich ablesen, wie starke Schwankungen der Markt erwartet. Jeder Punkt ist eine Kaufoption, die genug gehandelt wird, nach vereinbartem Preis und Ablauftermin. Höher heißt mehr erwartete Unruhe. In welche Richtung, sagt die Zahl nicht.
+[Mehr dazu](#optionen)
+
+<a id="begriffe-innerer-wert"></a>
+### Fundamental › Innerer Wert
+
+<a id="begriff-abdeckung-modellwert"></a>
+**Mit und ohne Modellwert.** Für wie viele der betrachteten Aktien die eigene Rechnung einen Wert liefert: „Mit Modellwert“ heißt in mindestens einem Szenario, „Alle drei Szenarien“ in allen dreien, „Ohne Modellwert“ in keinem. ETFs und Derivate zählen nicht mit. Der Modellwert ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#dcf)
+
+<a id="begriff-modellwert"></a>
+**Modellwert (Vorsichtig, Basis, Optimistisch).** Was eine Aktie nach einer eigenen Rechnung wert sein könnte: alle erwarteten künftigen Überschüsse der Firma, umgerechnet auf den Stichtag der Annahmen. Die drei Szenarien rechnen mit vorsichtigen, mittleren und optimistischen Annahmen. Es ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#szenarien)
+
+<a id="begriff-kurs-abschlag"></a>
+**Kurs-Abschlag zum Basiswert.** Wie weit der Kurs unter dem Modellwert liegt, gemessen am Modellwert; in der Übersicht zählt der mittlere (Basis). Beispiel: Kurs 80 €, Modellwert 100 €, also 20 % Abschlag. Eine negative Zahl heißt, der Kurs liegt darüber. Der Modellwert ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#kursvergleich)
+
+<a id="begriff-wert-ueber-kurs"></a>
+**Basiswert über Kurs.** Derselbe Abstand wie beim Kurs-Abschlag, aber gemessen am Kurs. Beispiel: Kurs 80 €, Modellwert 100 €, also liegt der Modellwert 25 % über dem Kurs. Eine negative Zahl heißt, er liegt darunter. Der Modellwert ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#kursvergleich)
+
+<a id="begriff-zielpreis"></a>
+**Zielpreis und Sicherheitsabschlag.** Der Modellwert minus ein selbst gewählter Puffer, der Sicherheitsabschlag; in der Übersicht zählt der mittlere Modellwert (Basis). Beispiel: Modellwert 100 €, Puffer 20 %, also Zielpreis 80 €. Der Puffer fängt Fehler in den Annahmen ab. Es ist eine Schätzung, keine Kursprognose und kein Kursziel von Analysten.
+[Mehr dazu](#zielpreis)
+
+<a id="begriff-wert-je-aktie"></a>
+**Wert je Aktie.** Was eine einzelne Aktie nach der eigenen Rechnung wert sein könnte, mit den Annahmen des jeweiligen Szenarios. Dafür wird der Wert der ganzen Firma nach Abzug der Schulden auf die Aktien verteilt. Es ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#dcf)
+
+<a id="begriff-terminalwert"></a>
+**Terminalwertanteil.** Wie viel vom Modellwert der Firma aus der fernen Zukunft stammt, also aus der Zeit nach den fünf geplanten Jahren. Je höher der Anteil, desto mehr hängt das Ergebnis an Annahmen, die sich schwer prüfen lassen. Ab 75 % weist die Seite darauf hin. Der Modellwert ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#dcf)
+
+<a id="begriff-matrix"></a>
+**Matrix aus Abschlag und Trend.** Vier Felder, die zwei Fragen verbinden. Die Zeilen: Ist im mittleren Szenario der Sicherheitsabschlag erreicht, liegt der Kurs also höchstens beim Zielpreis? Die Spalten: Liegt der letzte Schlusskurs über seinem Durchschnitt der letzten 200 Handelstage oder nicht? Die Zuordnung beruht auf einer Schätzung und ist weder Kursprognose noch Empfehlung.
+[Mehr dazu](#matrix)
+
+<a id="begriff-rechenweg"></a>
+**Rechenweg.** Zeigt Schritt für Schritt, wie aus den eigenen Annahmen der Wert je Aktie entsteht: erst die fünf geplanten Jahre, dann die Zeit danach, dann Schulden und Bargeld, zuletzt die Zahl der Aktien. Künftige Beträge werden abgezinst, weil Geld in ferner Zukunft heute weniger wert ist. Das Ergebnis ist eine Schätzung und keine Kursprognose.
+[Mehr dazu](#dcf)
+
+<a id="begriff-sensitivitaet"></a>
+**Sensitivität (WACC und Wachstum).** Zeigt, wie sich der Wert je Aktie ändert, wenn zwei Annahmen anders ausfallen. WACC ist die Verzinsung, die Geldgeber verlangen: Ein höherer WACC senkt in der Regel den Wert. Das Wachstum sagt, wie stark die Firma nach den fünf geplanten Jahren noch jedes Jahr zulegt. Schon kleine Änderungen verschieben die Schätzung oft deutlich, eine Kursprognose ist sie nicht.
+[Mehr dazu](#szenarien)
+
 <a id="konventionen"></a>
 ## Konventionen
 
@@ -134,6 +629,15 @@ Das sind Unternehmensgrößen, keine offiziellen Indexgewichte mit Streubesitzfa
 - `merge_events` führt die Quellen zusammen ([economic_calendar.py](economic_calendar.py#merge_events)), `upcoming` wählt die kommenden Termine ([economic_calendar.py](economic_calendar.py#upcoming)), `last_released` die veröffentlichten ([economic_calendar.py](economic_calendar.py#last_released)).
 - `list_ends` warnt, wenn die gepflegte Liste in weniger als 60 Tagen endet ([economic_calendar.py](economic_calendar.py#list_ends)). `_render_events` zeigt beide Spalten ([start_view.py](start_view.py#_render_events)).
 
+<a id="marktstimmung"></a>
+### 1.6 Marktstimmung
+
+**Definition.** Sechs marktweite Kennzahlen zeigen am Ende von Märkte in der Web-App, wie angespannt oder gelassen die Börsen sind: der Fear & Greed Index (USA, 0 bis 100), der VIX (erwartete Schwankung des S&P 500), der VDAX-NEW (erwartete Schwankung des DAX), der High-Yield-Spread (USA, Zinsaufschlag schwacher Schuldner in Prozent) und der Stressindex CISS der EZB, getrennt für den Euroraum und die USA (0 bis 1). Sie beschreiben die Stimmung und sind kein Signal zum Handeln. Es gibt keinen Gesamtwert.
+
+**Regel.** Fear & Greed und VDAX-NEW werden nur von Hand erfasst. VIX und High-Yield-Spread kommen von FRED, sobald die Reihe freigegeben ist, sonst ebenfalls von Hand. Der Stressindex kommt ohne Freigabe von der EZB und steht mit drei Nachkommastellen da. Ein Wert gilt bis zum vierten Kalendertag nach seiner Beobachtung als aktuell, danach als veraltet; beim Stressindex bis zum 14. Tag, weil die EZB seine Tageswerte meist nur einmal je Woche veröffentlicht. Ohne Wert steht „n. v.“ mit Grund, nie 0.
+
+**Umsetzung.** `CATALOG` nennt die sechs Kennzahlen mit Einheit und Quelle ([market_sentiment.py](market_sentiment.py#CATALOG)), `evaluate_status` bestimmt den Status ([market_sentiment.py](market_sentiment.py#evaluate_status)), `_market_sentiment` baut die Karten ([web/views/markets.py](web/views/markets.py#_market_sentiment)).
+
 <a id="kursentwicklung"></a>
 ## 2 Kursentwicklung
 
@@ -208,9 +712,9 @@ $$
 - `build_watchlist_treemap` gibt jeder Watchlist-Zeile dasselbe Gewicht ([watchlist_view.py](watchlist_view.py#build_watchlist_treemap)). `treemap_figure` zeichnet beide mit Plotly ([ui.py](ui.py#treemap_figure)).
 
 <a id="watchlist-filter"></a>
-**Filter „Unter Druck, nicht im Depot“.** Nur in der Web-App lässt sich die Watchlist auf Werte einschränken, die mindestens 20 % unter ihrem 52-Wochen-Hoch liegen, ein negatives Kursmomentum 12–1 haben und nicht im Depot sind. Beide Werte müssen vorhanden sein; die Seite nennt, bei wie vielen Einträgen sie fehlen. „Im Depot“ heißt: Das Yahoo-Symbol steht in `Instrumente` bei einer gehaltenen ISIN. Name und Kürzel zählen nicht, ein gehaltenes Papier mit anderem Symbol wird deshalb nicht erkannt. Die Spalten „Korrelation Depot 49 W“ und „Korrelation Depot 25 W“ vergleichen die Wochenrenditen des Werts in EUR mit denen des Depots mit heutigen Gewichten ([Kapitel 3.4](#depotrisiko)). Filter und Korrelation sind Rechenregeln, keine Empfehlung.
+**Filter „Unter Druck, nicht im Depot“.** Nur in der Web-App lässt sich die Watchlist auf Werte einschränken, die mindestens 20 % unter ihrem 52-Wochen-Hoch liegen, ein negatives Kursmomentum 12–1 haben und nicht im Depot sind. Beide Werte müssen vorhanden sein; die Seite nennt, bei wie vielen Einträgen sie fehlen. „Im Depot“ heißt: Die ISIN aus der optionalen Watchlist-Spalte `ISIN` wird gehalten, oder das Yahoo-Symbol der Zeile steht in `Instrumente` bei einer gehaltenen ISIN. Name und Kürzel zählen nicht. Ohne ISIN in der Zeile wird ein gehaltenes Papier mit anderem Symbol nicht erkannt; ADR und Originalaktie haben verschiedene ISINs und gelten als verschiedene Papiere. Die Spalten „Korrelation Depot 49 W“ und „Korrelation Depot 25 W“ vergleichen die Wochenrenditen des Werts in EUR mit denen des Depots mit heutigen Gewichten ([Kapitel 3.4](#depotrisiko)). Filter und Korrelation sind Rechenregeln, keine Empfehlung.
 
-Umsetzung: `is_candidate` ([watchlist_view.py](watchlist_view.py#is_candidate)), `held_symbols` ([backend/watchlist_risk.py](backend/watchlist_risk.py#held_symbols)) und `correlations` ([portfolio_risk.py](portfolio_risk.py#correlations)).
+Umsetzung: `is_candidate` ([watchlist_view.py](watchlist_view.py#is_candidate)), `held_identifiers` ([backend/watchlist_risk.py](backend/watchlist_risk.py#held_identifiers)) und `correlations` ([portfolio_risk.py](portfolio_risk.py#correlations)).
 
 <a id="kennzahlen"></a>
 ### 2.3 Kennzahlen
@@ -797,6 +1301,8 @@ Die Ansichten „Technik“, „Fundamental“ und „Sentiment“ zeigen 39 The
 
 Technik ordnet Kurs, Trend, Dynamik, Schwankung und Handelsvolumen der gewählten Aktie in sechs Bereichen. Die Rechenwege der neuen Kennzahlen stehen in Kapitel 4; die Tabelle nennt je Thema den Abschnitt. Trend, RSI, MACD, Relative Stärke, Bollinger-Bänder, ATR, relatives Volumen und OBV rechnen über die gesamte geladene Tageshistorie und schneiden erst danach auf den Zeitraum der Steuerleiste zu. Die Kerzen (60 Handelstage) und das Volumenprofil (252 Sitzungen) haben ein festes Fenster. Alle rechnen in Handelswährung, nur die Relative Stärke folgt der Währungs- und der Renditeauswahl.
 
+**Begriffe der Kurskarten.** Die **Kursrendite** ist die Veränderung des unbereinigten Schlusskurses ohne Dividenden. Die **Gesamtrendite-Näherung** ist die Veränderung der von Yahoo bereinigten Kurse („Adj Close“), ohne persönliche Steuern und Gebühren. **OHLC** steht für Eröffnung, Hoch, Tief und Schluss eines Handelstags.
+
 | Bereich | Nr. | Diagramm | Rechenweg | Handbuch und Code |
 | --- | --- | --- | --- | --- |
 | Signale | – | Signalkarte | 13 Felder mit Trend, Kurs, RSI, SMA20, SMA50, SMA200, nächster Unterstützung, nächstem Widerstand, Abstand zum 52-Wochen-Hoch, Kreuzung, SMA200-Status, Momentum 12–1 und Boden-Kandidat; dieselben Funktionen wie in Depot und Watchlist | [4.1](#trend) bis [4.9](#widerstaende), [exploration/technical_card.py](exploration/technical_card.py#bundle_signals) |
@@ -866,6 +1372,24 @@ $$
 
 Der FCF des Anbieters muss bis auf 0,2 % oder 1 Mio. zu CFO minus Capex passen, sonst bleibt das Diagramm leer ([exploration/charts.py](exploration/charts.py#cash)). TTM gilt nur, wenn zwischen den Quartalen jeweils 60 bis 120 Tage liegen.
 
+**Begriffe aus den Abschlüssen.** Diese Größen kommen auf den Themenkarten vor.
+
+| Begriff | Bedeutung und Grenze |
+| --- | --- |
+| Umsatz | Gemeldete Erlöse einer Berichtsperiode; das ist noch kein Zahlungseingang. |
+| EBIT (Operating Income) | Ergebnis aus dem laufenden Geschäft vor Finanzierung und Steuern; es gilt die Definition des Anbieters. |
+| Nettogewinn (Net Income) | Gewinn nach Finanzierung, Steuern und sonstigen Effekten. |
+| Brutto-, operative und Nettomarge | Das jeweilige Ergebnis geteilt durch den Umsatz. |
+| CFO (Operating Cash Flow) | Zahlungsstrom aus der laufenden Geschäftstätigkeit. |
+| Capex | Bar bezahlte Investitionen. In der Cashflow-Überleitung als Abfluss, sonst als positiver Betrag. |
+| FCF (Free Cashflow) | CFO minus Capex. Kein garantierter nachhaltiger Ertrag. |
+| TTM (Trailing Twelve Months) | Summe von vier aufeinanderfolgenden Quartalen. Ein fehlendes Quartal unterbricht die Reihe. |
+| SBC (Stock Based Compensation) | Bezahlung in Aktien. Sie mindert den operativen Cashflow nicht, ist wirtschaftlich aber nicht kostenlos. |
+| Working Capital | Im Tagesgeschäft gebundenes Geld; gezeigt wird die gemeldete Wirkung auf den Cashflow. |
+| EPS | Gewinn je Aktie. Das EPS einer Quartalsmeldung und das verwässerte EPS des Abschlusses können verschieden definiert sein. |
+| Forward P/E | Kurs geteilt durch den geschätzten künftigen Gewinn je Aktie. |
+| EV/EBITDA | Unternehmenswert samt Schulden geteilt durch das Ergebnis vor Zinsen, Steuern und Abschreibungen. Investitionen bleiben außen vor. |
+
 <a id="roic"></a>
 **Kapitalrendite (ROIC).** Der ROIC setzt den operativen Gewinn nach Steuern ins Verhältnis zum investierten Kapital IC, gemittelt aus Anfangs- und Endbestand des Jahres. Er zeigt, wie viel ein Unternehmen auf das Kapital verdient, das in seinem Geschäft gebunden ist.
 
@@ -916,6 +1440,8 @@ Die Formulare NT 10-K und NT 10-Q (verspätete Berichte) sowie 10-K/A und 10-Q/A
 ### 6.3 Sentiment
 
 Sentiment zeigt, was Analysten erwarten und was Eigentümer, Insider und der Optionsmarkt melden oder preisen. Analysten-, Eigentümer- und Optionsdaten sind Snapshots; Meldedatum und Abrufdatum sind unterschiedliche Größen.
+
+Die **Analysten-Spanne** reicht von der niedrigsten bis zur höchsten Schätzung und ist kein Konfidenzintervall. Der **Abrufstand** ist der Zeitpunkt unseres Abrufs, der **Meldestichtag** der Zeitpunkt der berichteten Information; beide können weit auseinanderliegen.
 
 | Bereich | Nr. | Diagramm | Rechenweg | Code |
 | --- | --- | --- | --- | --- |

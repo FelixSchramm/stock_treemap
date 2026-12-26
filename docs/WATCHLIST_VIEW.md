@@ -142,16 +142,21 @@ darin antwortet der Endpunkt mit `available: false` und `message`.
 
 Der Browser (`web/static/js/watchlist.js`) filtert und sortiert wie `matches` und `sort_rows`;
 Heatmap und Tabelle zeigen immer dieselben Zeilen in derselben Reihenfolge. Ein Tipp auf Kachel
-oder Zeile öffnet das Detail-Sheet mit den Zeilen aus `Watchlist-Details ohne Hover`.
+oder Zeile öffnet das Detail-Sheet mit den Zeilen aus `Watchlist-Details ohne Hover`, je als
+`{label, text, term}`. Statt „Im Handbuch: …“ sind Spaltenköpfe, Zeilennamen im Sheet, die
+Kennzahl „Datenabdeckung“ und der Filtername in der Regelzeile unter dem Schalter antippbar
+([Begriffe](HANDBOOK.md#begriffe-in-der-web-app)). Die Methodik-Absätze unter der Tabelle stehen
+im Handbuch (2.2, 4.3, 4.4) und in den Begriffen.
 
 Nur die Web-App hat (#366, [ADR 0017](adr/0017-rendite-und-risiko.md)):
 
 - den Schalter **Unter Druck, nicht im Depot**: mindestens 20 % unter dem 52-Wochen-Hoch,
   Kursmomentum 12–1 unter 0 %, beide Werte vorhanden und nicht im Depot. Der Server markiert die
   Zeilen (`candidate`), der Browser filtert nur, zusammen mit Suche, Typ und Kategorie. Eine
-  Zeile über der Liste nennt die Regel und wie vielen Einträgen die Daten dafür fehlen. Der
-  Filter ist eine Auswahlregel, keine Empfehlung. „Im Depot“ wird am Yahoo-Symbol aus
-  `Instrumente` erkannt.
+  Zeile unter dem Schalter nennt die Regel und wie vielen Einträgen die Daten dafür fehlen. Der
+  Filter ist eine Auswahlregel, keine Empfehlung. „Im Depot“ wird an der ISIN der Zeile
+  (optionale Spalte `ISIN`) oder am Yahoo-Symbol aus `Instrumente` erkannt; ein Treffer genügt.
+  Die ISIN wird weder angezeigt noch an den Browser gesendet.
 - die Spalten **Korrelation Depot 49 W** und **25 W** hinter dem Abstand zum 52-Wochen-Hoch,
   aus wöchentlichen EUR-Renditen gegen das Depot mit heutigen Gewichten. „n. v.“ nennt den
   Grund, etwa zu wenige Wochen oder eine Währung ohne gespeicherte Wechselkurs-Historie.

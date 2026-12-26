@@ -1424,7 +1424,7 @@ class SnapshotCoordinator:
         return _decode_payload(DepotRisk, self._load_state().results.get(("depot", "", "risk")))
 
     def watchlist_held(self) -> tuple[str, ...] | None:
-        """Read the Yahoo symbols of the held securities; None if not stored yet."""
+        """Read the ISINs and Yahoo symbols of the held securities; None if not stored yet."""
         return _decode_payload(
             tuple[str, ...], self._load_state().results.get(("watchlist", "", "held")))
 

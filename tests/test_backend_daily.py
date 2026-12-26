@@ -874,7 +874,7 @@ def test_the_nightly_run_stores_held_listings_and_correlations(
     run, _ = _full_run(settings, series, monkeypatch)
     assert (run.status, run.error) == ("ok", None)
     held, stored = _watchlist_results(settings)
-    assert held.payload == ("SAP.DE", "SYN1.DE")
+    assert held.payload == ("SAP.DE", "SYN1.DE", STOCK_1, STOCK_2)
     assert stored.as_of == DAY
     assert stored.payload == dict.fromkeys(("SYN2.DE", "SAP.DE", "SYNUS"), (Figure(Decimal(1)),) * 2)
     # The histories of the Watchlist refresh are enough: no price request for them.
@@ -907,7 +907,7 @@ def test_a_complete_sale_releases_the_listing_without_the_risk_step(
     assert main(["daily", "depot-watchlist"]) == 0
 
     held, correlation = _watchlist_results(settings)
-    assert held.payload == ("SYN1.DE",)
+    assert held.payload == ("SYN1.DE", STOCK_1)
     assert correlation == before[1]
 
 
@@ -933,7 +933,8 @@ def test_a_failing_correlation_keeps_the_old_result_and_publishes(
 
 
 @pytest.mark.parametrize(("isin", "held"), [
-    ("XX0000000022", ("SAP.DE",)), ("XX0000000011", ("SYN1.DE",))])
+    ("XX0000000022", ("SAP.DE", "XX0000000022")),
+    ("XX0000000011", ("SYN1.DE", "XX0000000011"))])
 def test_a_faulty_journal_counts_as_held(isin, held):
     """A rejected or inconsistent row cannot prove a sale."""
     records = (
@@ -945,4 +946,14 @@ def test_a_faulty_journal_counts_as_held(isin, held):
         (Mock(holdings={}, invalid=frozenset()), Mock(incomplete=frozenset({isin}))),
     ):
         tables.instruments = records
-        assert watchlist_risk.held_symbols(Mock(ledger=ledger, tables=tables)) == held
+        assert watchlist_risk.held_identifiers(Mock(ledger=ledger, tables=tables)) == held
+
+
+def test_a_held_security_without_a_yahoo_symbol_is_known_by_its_isin():
+    """AC2 (#388): a sold security leaves neither its ISIN nor its symbol."""
+    ledger = Mock(
+        holdings={STOCK_1: Mock(quantity=1), STOCK_2: Mock(quantity=0)}, invalid=frozenset())
+    tables = Mock(incomplete=frozenset(), instruments=(
+        Mock(isin=STOCK_1, yahoo_symbol=None), Mock(isin=STOCK_2, yahoo_symbol="SAP.DE")))
+
+    assert watchlist_risk.held_identifiers(Mock(ledger=ledger, tables=tables)) == (STOCK_1,)

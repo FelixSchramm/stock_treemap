@@ -5,7 +5,8 @@ and notes come from the ``watchlist_view`` functions Streamlit uses, so both app
 the same text. Value cells are those of ``views.depot``. The browser filters and sorts
 the delivered rows like ``watchlist_view.matches`` and ``sort_rows`` and formats nothing:
 ``search`` holds the texts its search looks into, ``scale`` the colour scale a row needs
-on its own and ``detail_lines`` the lines of "Watchlist-Details ohne Hover".
+on its own and ``detail_lines`` the lines of "Watchlist-Details ohne Hover", split into
+name and text so that the name can open its ``term``.
 
 Only the web app has the candidate filter and the correlation columns (ADR 0017); both
 read stored results, and the browser only filters the rows marked here.
@@ -16,9 +17,7 @@ from collections.abc import Collection, Mapping
 from portfolio_dashboard.performance import Figure
 from portfolio_dashboard.portfolio_risk import CORRELATION_WEEKS
 from portfolio_dashboard.treemap import (
-    HIGH_52W_NOTE,
     MOMENTUM_12_1_COLUMN,
-    MOMENTUM_12_1_NOTE,
     NOT_AVAILABLE,
     SMA200_COLUMN,
     TECH_HIGH_DISTANCE,
@@ -56,8 +55,9 @@ from portfolio_dashboard.web.views.depot import PERIODS as DEPOT_PERIODS
 from portfolio_dashboard.web.views.depot import (
     SINCE_PURCHASE_PERIOD,
     _cell,
-    _hints,
     _kpi,
+    _line,
+    _named,
     unavailable,
 )
 
@@ -66,11 +66,28 @@ PERIODS = {key: label for key, label in DEPOT_PERIODS.items() if key != SINCE_PU
 
 CORRELATION_COLUMNS = tuple(f"Korrelation Depot {weeks} W" for weeks in CORRELATION_WEEKS)
 NOT_CALCULATED_REASON = "Noch nicht berechnet."
-CORRELATION_NOTE = (
-    "Korrelation Depot: Wochenrenditen in EUR gegen das Depot mit heutigen Gewichten, über die "
-    "jüngsten 49 bzw. 25 gemeinsamen Wochen. 1 heißt gleichläufig, 0 ohne Zusammenhang, "
-    "−1 gegenläufig."
-)
+# Handbook passage per column of the list.
+_FIELD_TERMS = {
+    SORT_BY_PERFORMANCE: "begriff-kursentwicklung",
+    SMA200_COLUMN: "begriff-sma200",
+    MOMENTUM_12_1_COLUMN: "begriff-momentum",
+    TECH_HIGH_DISTANCE: "begriff-hoch-52w",
+    **dict.fromkeys(CORRELATION_COLUMNS, "begriff-korrelation"),
+    "Quelle": "begriff-quelle",
+    "Kursstand": "begriff-kursstand",
+}
+# The names that open the lines of the sheet; the four periods follow as lines of their own.
+_LINE_TERMS = {
+    SMA200_COLUMN: "begriff-sma200",
+    MOMENTUM_12_1_COLUMN: "begriff-momentum",
+    "Abstand 52W-Hoch": "begriff-hoch-52w",
+    **{
+        name: "begriff-kursentwicklung"
+        for period in PERIODS.values() for name in (period, f"Kursentwicklung {period}")
+    },
+    "Quelle": "begriff-quelle",
+    "Kursstand": "begriff-kursstand",
+}
 
 
 def _correlation_cells(
@@ -97,26 +114,26 @@ def _correlation_cells(
 
 
 def _candidate_note(
-    entries: tuple[WatchlistEntry, ...], held_symbols: Collection[str] | None,
+    entries: tuple[WatchlistEntry, ...], held: Collection[str] | None,
 ) -> str:
     """Name the rule of the candidate filter and how many entries lack data for it.
 
-    :param held_symbols: None if the depot comparison is not stored; then every
+    :param held: None if the depot comparison is not stored; then every
         entry lacks it.
     """
-    missing = (len(entries) if held_symbols is None
+    missing = (len(entries) if held is None
                else sum(lacks_candidate_data(entry) for entry in entries))
-    unknown = " (Depotabgleich noch nicht berechnet)" if held_symbols is None else ""
+    unknown = " (Depotabgleich noch nicht berechnet)" if held is None else ""
     return (
         f"Filter „{CANDIDATE_FILTER_LABEL}“: mindestens {CANDIDATE_MIN_BELOW_HIGH} % unter dem "
-        "52-Wochen-Hoch, Kursmomentum 12–1 unter 0 % und nicht im Depot (Abgleich über das "
+        "52-Wochen-Hoch, Kursmomentum 12–1 unter 0 % und nicht im Depot (Abgleich über ISIN oder "
         "Yahoo-Symbol). Eine Auswahlregel, keine Empfehlung. Daten dafür fehlen bei "
         f"{missing} von {len(entries)} Einträgen{unknown}."
     )
 
 
 def _row(
-    row: WatchlistRow, entry: WatchlistEntry, held_symbols: Collection[str] | None,
+    row: WatchlistRow, entry: WatchlistEntry, held: Collection[str] | None,
     correlations: Mapping[str, tuple[Figure, ...]] | None,
 ) -> dict[str, object]:
     """Build one row with its cells, heatmap tile data and detail lines.
@@ -170,7 +187,7 @@ def _row(
         "kind": row.instrument_type,
         "category": row.category,
         "period": cells[SORT_BY_PERFORMANCE],
-        "candidate": is_candidate(entry, held_symbols),
+        "candidate": is_candidate(entry, held),
         "scale": {
             "low": _cell(format_percent(-model.scale_percent), -model.scale_percent, signed=True),
             "high": _cell(format_percent(model.scale_percent), model.scale_percent, signed=True),
@@ -178,9 +195,9 @@ def _row(
         "tag": _HEATMAP_ORIGIN_TAGS.get(row.origin),
         "tooltip": list(model.tiles[0].tooltip),
         # Columns of the Streamlit table, plus the correlations behind the 52-week distance.
-        "fields": [{"label": label, **cells[label]} for label in columns],
+        "fields": [{**_named(label, _FIELD_TERMS), **cells[label]} for label in columns],
         # The first line is the heading of the sheet.
-        "detail_lines": list(row.detail_lines()[1:]),
+        "detail_lines": [_line(line, _LINE_TERMS) for line in row.detail_lines()[1:]],
     }
 
 
@@ -201,6 +218,7 @@ def _kpis(
             f"Datenabdeckung ({period})",
             _cell(kpis.coverage_label, len(measured)),
             kpis.coverage_note,
+            term="begriff-datenabdeckung",
         ),
     ]
     for label, percent, display, note in (
@@ -219,14 +237,14 @@ def _kpis(
 
 
 def watchlist_view(
-    bundle: WatchlistBundle, period: str, held_symbols: Collection[str] | None = None,
+    bundle: WatchlistBundle, period: str, held: Collection[str] | None = None,
     correlations: Mapping[str, tuple[Figure, ...]] | None = None,
 ) -> dict[str, object]:
     """Build everything the Watchlist view shows for one Zeitraum.
 
     :param bundle: Loaded Watchlist state with newer live values applied.
     :param period: Key of ``PERIODS``.
-    :param held_symbols: Stored Yahoo symbols of the held securities, if any.
+    :param held: Stored ISINs and Yahoo symbols of the held securities, if any.
     :param correlations: Stored correlations per Yahoo symbol, if any.
     :return: JSON-ready view model.
     :raises KeyError: If ``period`` is not a key of ``PERIODS``.
@@ -250,6 +268,7 @@ def watchlist_view(
         "period": period,
         "periods": [{"key": key, "label": name} for key, name in PERIODS.items()],
         "title": f"Watchlist · {label}",
+        "title_term": "begriff-kursentwicklung",
         "heatmap_title": f"Watchlist-Heatmap · {label}",
         "empty_note": None if entries else "Das Watchlist-Blatt enthält keine Einträge.",
         "kpis": _kpis(kpis, rows, label),
@@ -268,21 +287,16 @@ def watchlist_view(
         },
         "candidate_filter": {
             "label": CANDIDATE_FILTER_LABEL,
-            "note": _candidate_note(entries, held_symbols),
+            "term": "begriff-unter-druck",
+            "note": _candidate_note(entries, held),
         },
-        "correlation_note": CORRELATION_NOTE,
         "rows": [
-            _row(row, by_row[row.source_row], held_symbols, correlations) for row in rows
+            _row(row, by_row[row.source_row], held, correlations) for row in rows
         ],
         "table_caption": (
             "n. v. = nicht verfügbar; fehlende Werte erscheinen nie als 0,00 %. "
             "Spalte „Quelle“ nennt die Herkunft des Werts der gewählten Periode."
         ),
-        "table_notes": [MOMENTUM_12_1_NOTE, HIGH_52W_NOTE],
-        "hints": {
-            "period": _hints("kursperioden"),
-            "technical": _hints("sma200", "momentum", "hoch-52w"),
-        },
         "data_status": {
             "label": "Datenstatus & Hinweise",
             "notes": list(build_status_notes(entries, bundle.snapshot.warnings)),

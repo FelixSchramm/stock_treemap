@@ -40,7 +40,8 @@ Zukunftsannahmen im [Editor](#editor-in-der-web-app-239).
 
 - Inhalt: Szenariowerte mit beiden Kursvergleichs-Größen, Datenbasis-Hinweise, historische Geschäftszahlen mit Kapitalbrücke
   und Quellen, manuelle Ergänzungen (eingeklappt) sowie je Szenario Annahmen mit Revision, Rechenweg, Sensitivität und
-  Modellgrenzen. Handbuchlinks: Kursvergleich, Zielpreis, FCFF-DCF, Szenarien.
+  Modellgrenzen. Statt Handbuchlinks sind die Namen der Zeilen, Spalten, Ergebnisse und die Überschriften
+  Rechenweg und Sensitivität [antippbare Begriffe](HANDBOOK.md#begriffe-in-der-web-app).
 - Das Szenario (Vorgabe Basis) und die Schrittweiten wählt der Browser aus der einen Antwort; die gespeicherten
   Sensitivitätsraster aller neun Schrittweiten sind enthalten.
 - Jedes „n. v.“ nennt beim Antippen seinen Grund. Die Werte der Übersichtszeile bleiben unter **Alle Werte der Übersicht**.
@@ -52,7 +53,7 @@ Zukunftsannahmen im [Editor](#editor-in-der-web-app-239).
 
 **Annahmen bearbeiten** im Detail-Blatt öffnet für das gewählte Szenario dieselben Felder wie Streamlit
 ([Editor](#editor-für-die-drei-szenarien)), mit denselben Prüfungen, Fehlertexten, Hilfen und Statussätzen; sie stehen in
-`valuation_detail`. Manuelle Ergänzungen lassen sich nur in Streamlit pflegen. Ohne aktuellen Szenariostand im Snapshot
+`valuation_detail`. Ein Tipp auf den Namen eines Feldes öffnet seine Hilfe. Manuelle Ergänzungen lassen sich nur in Streamlit pflegen. Ohne aktuellen Szenariostand im Snapshot
 erscheint statt des Formulars ein Hinweis.
 
 - **Vorschau:** Nach einer kurzen Tipp-Pause (600 ms) sendet der Browser die Eingaben an `POST /api/dcf/preview`
@@ -76,8 +77,9 @@ Beide Endpunkte sind wie `POST /api/requests` nur aus dem Tailnet erreichbar
 ## Einheiten und Eingabe
 
 Beträge stehen in **Millionen der Berichtswährung** (`Mio. EUR`), Aktienzahlen in **Mio. Stück**, Raten in **Prozent**,
-der Wert je Aktie in der Berichtswährung. Die Einheit steht in jedem Feldlabel; **Felder und Einheiten erklärt** nennt
-zusätzlich Erklärung und Vorzeichenregel jedes Feldes ohne Hover (der Tooltip am Feld wiederholt sie). Zahlen: Ziffern mit
+der Wert je Aktie in der Berichtswährung. Die Einheit steht in jedem Feldlabel. In Streamlit nennt **Felder und Einheiten
+erklärt** zusätzlich Erklärung und Vorzeichenregel jedes Feldes ohne Hover (der Tooltip am Feld wiederholt sie); in der
+Web-App öffnet ein Tipp auf den Feldnamen diese Hilfe, und die Einheiten stehen über dem Formular. Zahlen: Ziffern mit
 Dezimalkomma oder -punkt, ohne Tausendertrennzeichen und ohne Einheit; Exponenten, `NaN`, `inf`, Texte und mehr als zwölf
 Nachkommastellen werden mit einer festen Erklärung abgelehnt (die Meldung enthält nie den eingegebenen Text). Intern
 rechnet nur `Decimal` (kein `float`). Ein leeres Pflichtfeld bleibt ein Fehler und wird nie zu 0.

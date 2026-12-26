@@ -18,6 +18,7 @@ class Element {
     this.attributes = {};
     this.listeners = {};
     this.children = [];
+    this.style = {};
   }
 
   setAttribute(name, value) {
@@ -38,7 +39,11 @@ class Element {
 
   append(...nodes) {
     const added = nodes.map((node) => (typeof node === "object" ? node : new Text(String(node))));
-    for (const node of added) node.parent = this;
+    for (const node of added) {
+      // As in the browser a node has one parent: appending it again moves it.
+      if (node.parent) node.parent.children = node.parent.children.filter((child) => child !== node);
+      node.parent = this;
+    }
     this.children.push(...added);
   }
 
@@ -51,6 +56,34 @@ class Element {
   // As in the browser: whether the node still hangs below the page, which a test marks with `page`.
   get isConnected() {
     return this.page === true || Boolean(this.parent?.isConnected);
+  }
+
+  // Popover API: "beforetoggle" is fired at once, as in the browser.
+  showPopover() {
+    this.listeners.beforetoggle?.({ newState: "open" });
+    this.open = true;
+  }
+
+  hidePopover() {
+    this.listeners.beforetoggle?.({ newState: "closed" });
+    this.open = false;
+  }
+
+  // Only a tag name or one class, the selectors the code under test asks for.
+  closest(selector) {
+    const hit = selector.startsWith(".")
+      ? (this.attributes.class ?? "").split(" ").includes(selector.slice(1))
+      : this.tag === selector;
+    return hit ? this : this.parent?.closest(selector) ?? null;
+  }
+
+  // A test sets `rect` where the position matters.
+  getBoundingClientRect() {
+    return { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0, ...this.rect };
+  }
+
+  focus() {
+    globalThis.document.activeElement = this;
   }
 
   scrollIntoView() {
@@ -66,7 +99,24 @@ class Element {
   }
 }
 
+// Only the wiring: a test that changed the page reports it itself with `observed.callback()`.
+globalThis.MutationObserver = class {
+  constructor(callback) {
+    this.callback = callback;
+  }
+
+  observe(target, options) {
+    globalThis.observed = { target, options, callback: this.callback };
+  }
+};
+
 globalThis.document = {
+  body: new Element("body"),
+  documentElement: {},
+  listeners: {},
+  addEventListener(type, listener) {
+    this.listeners[type] = listener;
+  },
   querySelector: () => null,
   createElement: (tag) => new Element(tag),
   createElementNS: (namespace, tag) => new Element(tag),
