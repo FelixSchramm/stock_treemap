@@ -571,6 +571,7 @@ def test_view_shows_kpis_matrix_and_table_without_company_controls():
           entries: classed(view, "matrix").flatMap((matrix) => all(matrix, "strong")).map(text),
           headings: all(view, "h2").map(text),
           table: rows(view).map((row) => [text(all(row, "th")[0]), ...all(row, "td").map(text)]),
+          marks: rows(view).map((row) => all(row, "td").map((cell) => all(cell, "button").length)),
           sections: all(view, "summary").map(text).filter((label) => label.endsWith(")")),
           sheet: [sheetTitle.textContent, items()],
           requests,
@@ -585,9 +586,12 @@ def test_view_shows_kpis_matrix_and_table_without_company_controls():
         entry["heading"] for cell in body["matrix"]["cells"] for entry in cell["entries"]
     ]
     assert shown["headings"] == [body["matrix"]["title"], body["table_title"]]
-    # A cell with a reason shows its text and, after a tap, the reason.
+    # A cell with a reason shows its text and carries the mark that opens the reason.
     assert shown["table"] == [
-        [row["name"], *(field["display"] + field.get("reason", "") for field in row["fields"][1:])]
+        [row["name"], *(field["display"] for field in row["fields"][1:])] for row in body["rows"]
+    ]
+    assert shown["marks"] == [
+        [int("reason" in field and field["reason"] not in field["display"]) for field in row["fields"][1:]]
         for row in body["rows"]
     ]
     assert shown["sections"][-2:] == ["Ausgeschlossene Produktarten (2)", "Datenstatus & Hinweise (4)"]

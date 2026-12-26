@@ -567,12 +567,78 @@ def test_in_the_sheet_the_field_is_a_child_of_the_dialog_and_closes_with_it():
         result.closed = [read(), mark.attributes["aria-expanded"]];
         await tap(first);
         result.back = [field().parent === document.body, dialog.children.length];
+        const { renderCell } = await load("cell.js");
+        const cell = renderCell({ display: "n. v.", tone: "na", reason: "Kurs fehlt" });
+        dialog.append(cell);
+        await tap(cell.children[0]);
+        result.reason = [field().parent === dialog, read()];
     """)
 
     assert result["host"] == [True, "Alpha"]
     assert result["content"] == [True, None]
     assert result["closed"] == [None, "false"]
     assert result["back"] == [True, 1]
+    assert result["reason"] == [True, ["Warum „n. v.“?", "Kurs fehlt"]]
+
+
+def test_a_reason_opens_in_the_same_field_without_a_handbook_link():
+    """#402 AC1, AC3: one field; the marked label and "n. v." of a tile each open their own text."""
+    result = _terms_page("""
+        const missing = tile("C-Kachel", "begriff-a", { display: "n. v.", tone: "na", reason: "Kurs fehlt" });
+        document.body.append(missing);
+        const [name, reason] = [0, 1].map((i) => missing.children[i].children[0]);
+        await tap(reason);
+        result.reason = [read(), fetched, reason.attributes["aria-expanded"]];
+        result.switched = [await tap(name), read()[0], reason.attributes["aria-expanded"]];
+        result.back = [await tap(reason), read()[0], name.attributes["aria-expanded"]];
+        result.again = [await tap(reason), read()];
+        await tap(reason, 0);
+        result.keyboard = [document.activeElement === field(), key("Escape"), read(),
+            document.activeElement === reason];
+        await tap(reason);
+        result.elsewhere = [await tap(elsewhere), read()];
+    """)
+
+    field = ["Warum „n. v.“?", "Kurs fehlt"]
+    assert result["reason"] == [field, 0, "true"]
+    assert result["switched"] == [False, "Alpha", "false"]
+    assert result["back"] == [False, "Warum „n. v.“?", "false"]
+    assert result["again"] == [False, None]
+    assert result["keyboard"] == [True, True, None, True]
+    assert result["elsewhere"] == [True, None]
+
+
+def test_a_tile_whose_note_gives_the_reason_has_no_mark():
+    """#402 AC4: the note below the value is visible text of the same cell."""
+    result = _terms_page("""
+        const value = (note) => kpiTile(
+          { label: "L", display: "n. v.", tone: "na", reason: "keine < 0 %", note },
+        ).children[1].children[0];
+        result.values = ["keine < 0 %", "Stand heute", null].map((note) => value(note).tag ?? value(note).data);
+    """)
+
+    assert result["values"] == ["n. v.", "button", "button"]
+
+
+def test_a_redraw_that_removes_the_open_mark_closes_the_field():
+    """#402 AC1: "n. v." stands in parts that new data replaces, unlike the labels of the figures."""
+    result = _terms_page("""
+        document.body.page = true;
+        await tap(first);
+        result.watched = [observed.target === document.body, observed.options];
+        observed.callback();  // a change elsewhere keeps the field
+        result.kept = read()[0];
+        one.replaceChildren();
+        observed.callback();
+        result.gone = [read(), first.attributes["aria-expanded"]];
+        observed.callback();  // nothing open
+    """)
+
+    assert result == {
+        "watched": [True, {"childList": True, "subtree": True}],
+        "kept": "Alpha",
+        "gone": [None, "false"],
+    }
 
 
 def test_terms_that_cannot_be_loaded_show_the_reason_and_the_next_tap_tries_again():

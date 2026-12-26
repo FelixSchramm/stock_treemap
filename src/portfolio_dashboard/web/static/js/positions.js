@@ -118,7 +118,7 @@ export function positionTable(positions, open, label = "Positionsübersicht") {
   const row = (position) => {
     // A tap on "n. v." shows its reason instead of the sheet.
     const onclick = (event) => {
-      if (!event.target.closest("details")) open(position);
+      if (!event.target.closest(".term")) open(position);
     };
     return el(
       "tr",

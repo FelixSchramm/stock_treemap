@@ -142,17 +142,20 @@ def test_details_and_csv_use_stored_rows_with_safe_links_and_formula_text():
         toggle();
         toggle();
         const links = all(card, "a").map((link) => link.attributes.href ?? null);
-        const cells = all(card, "td").map((cell) => text(all(cell, "summary")[0] ?? cell));
+        const cells = all(card, "td").map(text);
+        const [mark] = all(card, "button").filter((one) => one.attributes.class === "term");
         let file, download, revoked;
         URL.createObjectURL = (blob) => { file = blob; return "blob:test"; };
         URL.revokeObjectURL = (url) => { revoked = url; };
         document.createElement("a").constructor.prototype.click = function () { download = this.attributes; };
-        all(card, "button")[0].listeners.click();
+        all(card, "button").find((one) => one.attributes.class !== "term").listeners.click();
         await new Promise((done) => setTimeout(done, 0));
+        globalThis.innerHeight = 844;
+        mark.listeners.click({ preventDefault() {}, detail: 1 });
         console.log(JSON.stringify({
           closed, stillClosed, cells, links, download, revoked, type: file.type, csv: await file.text(),
           tables: all(card, "table").length, copy: all(card, "p").map(text),
-          missing: all(card, "details").find((details) => details.attributes.title).attributes.title,
+          missing: text(document.body.children.find((one) => one.attributes.id === "term-field")),
         }));
         """,
     )
@@ -169,7 +172,7 @@ def test_details_and_csv_use_stored_rows_with_safe_links_and_formula_text():
             'B,,Eintrag,true,javascript:alert(1),1234.5,1\r\n'
         ),
         "copy": ["Ergebnis.", "Hinweis zum Thema.", "03.01.2026 · Linie 100,00", "Quelle: Synthetische Daten"],
-        "missing": "Kein Wert in den gespeicherten Paneldaten.",
+        "missing": "Warum „n. v.“?Kein Wert in den gespeicherten Paneldaten.",
     }
 
 

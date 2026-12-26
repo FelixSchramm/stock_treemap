@@ -437,8 +437,8 @@ def test_signal_card_renders_all_payload_fields_in_order(demo):
           const [label, value, ...rest] = tile.children;
           return {
             label: text(label),
-            display: text(value.tag === "details" ? value.children[0] : value),
-            reason: value.tag === "details" ? text(value.children[1]) : null,
+            display: text(value),
+            marked: value.children[0].tag === "button",
             detail: rest.length > 1 ? text(rest[0]) : null,
             hints: all(tile, "a").map((link) => [link.attributes.href, text(link)]),
           };
@@ -454,7 +454,8 @@ def test_signal_card_renders_all_payload_fields_in_order(demo):
         {
             "label": field["label"],
             "display": field["display"],
-            "reason": field.get("reason"),
+            # A text that names its reason itself has no mark (#402 AC4).
+            "marked": bool(field.get("reason")) and field["reason"] not in field["display"],
             "detail": field["detail"],
             "hints": [[f"#/handbuch/{hint['anchor']}", hint["label"]] for hint in field["hints"]],
         }
@@ -548,6 +549,7 @@ def test_company_header_shows_every_stored_key_figure_above_the_themes(demo):
           heading: [text(all(section, "h2")[0]), text(all(section, "p")[0])],
           tiles: all(section, "div").filter((node) => node.attributes.class === "kpi").map((tile) => ({
             text: text(tile), lines: all(tile, "polyline").length, bars: all(tile, "rect").length,
+            marks: all(tile, "button").length,
           })),
         }));
         """,
@@ -557,9 +559,10 @@ def test_company_header_shows_every_stored_key_figure_above_the_themes(demo):
     assert result["heading"] == ["Microsoft", "Fundamental · MSFT · USD"]
     assert [tile["text"] for tile in result["tiles"]] == [
         f"{figure['label']}{'' if figure.get('reason') else figure['help']}{figure['display']}"
-        f"{figure.get('reason') or ''}{figure['delta']['display'] if figure['delta'] else ''}"
+        f"{figure['delta']['display'] if figure['delta'] else ''}"
         for figure in figures
     ]
+    assert [tile["marks"] for tile in result["tiles"]] == [int(bool(figure.get("reason"))) for figure in figures]
     assert [(tile["lines"], tile["bars"]) for tile in result["tiles"]] == [
         (0, 0) if not figure["chart"] else (0, len(figure["chart"])) if figure["chart_type"] == "bar" else (1, 0)
         for figure in figures

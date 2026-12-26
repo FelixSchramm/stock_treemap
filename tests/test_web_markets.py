@@ -526,7 +526,8 @@ def test_view_shows_missing_values_released_events_and_no_empty_clock():
           headings: all(view, "h2").map(text),
           released: all(view, "details").filter((one) => one.attributes.class === "data-status")
             .map((one) => [text(all(one, "summary")[0]), all(one, "li").length]),
-          dax: all(all(view, "tbody")[0], "tr")[0].children.slice(1, 3).map((cell) => text(cell)),
+          dax: all(all(view, "tbody")[0], "tr")[0].children.slice(1, 3)
+            .map((cell) => [text(cell), all(cell, "button").map((mark) => mark.attributes.class)]),
           text: text(view),
         }));
         """,
@@ -534,7 +535,7 @@ def test_view_shows_missing_values_released_events_and_no_empty_clock():
 
     assert "Börsenuhr" not in result["headings"]
     assert result["released"] == [["Zuletzt veröffentlicht", 1]]
-    assert result["dax"] == [f"{NOT_AVAILABLE}kein aktueller Kurs"] * 2
+    assert result["dax"] == [[NOT_AVAILABLE, ["term"]]] * 2
     assert "Keine Termine in den nächsten vier Wochen." not in result["text"]
 
 

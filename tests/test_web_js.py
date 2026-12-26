@@ -268,8 +268,8 @@ def test_api_reports_failures_in_german():
     ]
 
 
-def test_cell_without_value_shows_reason_as_title_and_expandable_text():
-    """AC4: "n. v." carries its reason as ``title`` and as text that opens on tap."""
+def test_cell_without_value_is_a_mark_for_its_reason():
+    """#402 AC1: "n. v." with a reason is a button, without ``title`` and ``<details>``."""
     node = _run(
         "cell.js",
         "renderCell",
@@ -277,14 +277,26 @@ def test_cell_without_value_shows_reason_as_title_and_expandable_text():
         "{ display: 'n. v.', value: null, tone: 'na', reason: 'Kurs fehlt' })));",
     )
 
+    mark = {"type": "button", "class": "term", "popovertarget": "term-field", "aria-expanded": "false"}
     assert node == {
-        "tag": "details",
-        "attributes": {"class": "cell tone-na", "title": "Kurs fehlt"},
-        "children": [
-            {"tag": "summary", "attributes": {}, "children": ["n. v."]},
-            {"tag": "span", "attributes": {"class": "cell-reason"}, "children": ["Kurs fehlt"]},
-        ],
+        "tag": "span",
+        "attributes": {"class": "cell tone-na"},
+        "children": [{"tag": "button", "attributes": mark, "children": ["n. v."]}],
     }
+
+
+def test_cell_that_names_its_reason_has_no_mark():
+    """#402 AC4."""
+    display = "n. v. – kein Widerstand über dem Kurs"
+
+    node = _run(
+        "cell.js",
+        "renderCell",
+        f"console.log(JSON.stringify(renderCell({{ display: {json.dumps(display)}, tone: 'na', "
+        "reason: 'kein Widerstand über dem Kurs' })));",
+    )
+
+    assert node == {"tag": "span", "attributes": {"class": "cell tone-na"}, "children": [display]}
 
 
 def test_cell_shows_server_text_with_tone_class():
@@ -296,6 +308,18 @@ def test_cell_shows_server_text_with_tone_class():
     )
 
     assert node == {"tag": "span", "attributes": {"class": "cell tone-up"}, "children": ["+1,23 %"]}
+
+
+# Taps the "n. v." of a card and reads the field it opens.
+_REASON = """
+globalThis.innerHeight = 844;
+const reason = (card) => {
+  const [mark] = byClass(card, "term");
+  if (!mark) return null;
+  mark.listeners.click({ preventDefault() {}, detail: 1 });
+  return text(document.body.children.find((one) => one.attributes.id === "term-field"));
+};
+"""
 
 
 def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
@@ -311,7 +335,7 @@ def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
 
     result = _markets_view(
         {MARKETS_PATH: body},
-        """
+        _REASON + """
         const list = byClass(view, "sentiment")[0];
         console.log(JSON.stringify({
           disclaimer: notes(view).filter((one) => one.includes("Handelssignale")),
@@ -323,7 +347,7 @@ def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
             notes: notes(card),
             source: text(byClass(card, "note source")[0]),
             links: all(card, "a").map((link) => link.attributes),
-            text: text(card),
+            reason: reason(card),
           })),
           text: text(view),
           requests,
@@ -349,7 +373,7 @@ def test_markets_view_draws_sentiment_cards_with_badges_and_source_links():
     ]
     # Without a value there is no data date to show; the cell opens its reason.
     assert drawn[1]["notes"] == ["Einheit: Punkte"]
-    assert "n. v.Synthetischer Grund" in drawn[1]["text"]
+    assert drawn[1]["reason"] == "Warum „n. v.“?Synthetischer Grund"
     assert not re.search("undefined|null|NaN|object Object", result["text"])
     # The company Sentiment tab has its own endpoint, which this view never asks.
     assert result["requests"] == [MARKETS_PATH]
@@ -362,12 +386,12 @@ def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
         """Draw the server's answer for ``source`` and collect the sentiment texts."""
         return _markets_view(
             {MARKETS_PATH: markets_get(source, now=AFTER_OUTAGE)},
-            """
+            _REASON + """
             const badges = (card) => all(card, "span")
               .filter((one) => one.attributes.class === "badge").map(text);
             console.log(JSON.stringify({
               cards: byClass(view, "sentiment").flatMap((list) => list.children.map((card) => [
-                badges(card), notes(card), text(card),
+                badges(card), notes(card), text(card), reason(card),
               ])),
               notes: notes(view),
             }));
@@ -376,8 +400,8 @@ def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
 
     current = draw(SnapshotSource.from_dir(sentiment_snapshot))
     cards = current["cards"]
-    assert [badges for badges, _, _ in cards] == [["Manuell"], ["Aktuell"], ["n. v."], ["Veraltet"]]
-    assert [notes for _, notes, _ in cards] == [
+    assert [badges for badges, *_ in cards] == [["Manuell"], ["Aktuell"], ["n. v."], ["Veraltet"]]
+    assert [notes for _, notes, *_ in cards] == [
         ["Einheit: 0–100", "Einstufung: Extreme Fear", "Datenstand: 24.12.2026",
          "Abruf: 27.12.2026, 22:15 UTC"],
         ["Einheit: Punkte", "Datenstand: 23.12.2026", "Abruf: 27.12.2026, 22:15 UTC"],
@@ -385,7 +409,7 @@ def test_markets_view_draws_the_states_of_a_pi_run(sentiment_snapshot):
         ["Einheit: %", "Datenstand: 22.12.2026", "Abruf: 23.12.2026, 22:15 UTC",
          "Der FRED-Abruf ist fehlgeschlagen."],
     ]
-    assert "n. v.Kein freigegebener Abruf und kein manueller Wert." in cards[2][2]
+    assert cards[2][3] == "Warum „n. v.“?Kein freigegebener Abruf und kein manueller Wert."
     assert "Quelle: fred.stlouisfed.org · Cboe" in cards[1][2]
     assert "Stimmungsindikatoren sind keine Handelssignale." in current["notes"]
 
