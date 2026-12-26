@@ -74,3 +74,9 @@ und frühere Schlüsse der übrigen deutschen Plätze (`FRA`, `STU`, `MUN`, `DUS
 `missing_current_close`, `missing_reference_close` (Heute), `insufficient_history`
 (Historie beginnt nach dem Zieltag, z. B. neu gelistet), `unexpected_gap`,
 `zero_reference`.
+
+Im Depot gilt außerdem `exchange_timezone_mismatch`: Meldet die Historie eine
+andere Zeitzone als der Handelsplatz (`watchlist_sheet.EXCHANGES`), sind alle
+vier Perioden und alle technischen Signale „n. v.“, auch Trend, Unterstützungen,
+Widerstände und RSI. Die Bewertung der Position aus dem aktuellen Kurs bleibt
+davon unberührt.
