@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 400
-current_pr: 428
+next_role: WORKER
+current_issue: 401
+current_pr: null
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -13,6 +13,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
+- #400: PR #428 merged into `agents/term-help` (`ccf00ad`), issue closed. Full suite: 4707 passed, 1 skipped; ruff passed.
 - #399: PR #426 merged into `agents/term-help` (`98109de`), issue closed. Full suite: 4699 passed, 1 skipped; ruff passed.
 - #398: PR #425 merged into `agents/term-help` (`f62f2ab`), issue closed. Full suite: 4691 passed, 1 skipped.
 - #402: PR #424 merged (`6eda61a`), issue closed.
@@ -21,11 +22,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- #400: PR #428 (`issue-400-term-help-markets-valuation`) is open against `agents/term-help`. Full suite: 4707 passed, 1 skipped; ruff passed.
+- Nothing; #401 has not been started.
 
 ## Next step
 
-- Review PR #428 as `REVIEWER` (see its `## Reviewer brief`).
+- Implement #401 (term help for the company figures and the signal card) as `WORKER`, branched off `agents/term-help`. Their texts in `docs/specs/term-help-texts.md` are not in the handbook yet.
 
 ## Open questions / decisions taken
 
