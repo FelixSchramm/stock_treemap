@@ -386,7 +386,6 @@ h1 + .depot { margin-top: var(--space-m); }
 .sparkline rect { fill: var(--neutral-axis); }
 .key-figures { margin-bottom: var(--space-m); }
 .key-figures .sparkline { height: 32px; margin-top: var(--space-xs); color: var(--neutral-ink-secondary); }
-.kpi-help summary { cursor: pointer; }
 .sparkline { display: block; width: 100%; height: 56px; }
 .sparkline polyline { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
 /* Each Zeitraum is its own button with its change; the line above the chosen one marks the curve. */

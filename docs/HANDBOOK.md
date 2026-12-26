@@ -49,9 +49,10 @@ Markdown) aus `handbook.parse`; Codeverweise sind dort wie in Streamlit zu GitHu
 aufgelöst, Bilder liegen unter `/api/handbook/images/`. Der Snapshot wird dafür nicht gebraucht.
 
 Depot › Bestand, Watchlist, Märkte (samt Indexdetail) und Fundamental › Innerer Wert erklären ihre
-Bezeichnungen samt Detail-Blatt mit [Begriffen](#begriffe-in-der-web-app); in Technik, Fundamental und
-Sentiment steht statt des ⓘ unter den Werten die Zeile **Im Handbuch: …** mit einem Link je Abschnitt,
-auch auf den Themenkarten (`HANDBOOK_SECTIONS` in `exploration/charts.py`). Am geöffneten Abschnitt
+Bezeichnungen samt Detail-Blatt mit [Begriffen](#begriffe-in-der-web-app), ebenso die Kennzahlen eines
+Unternehmens und die Signalkarte in Technik, Fundamental und Sentiment. Auf den Themenkarten dort steht
+statt des ⓘ die Zeile **Im Handbuch: …** mit einem Link je Abschnitt
+(`HANDBOOK_SECTIONS` in `exploration/charts.py`). Am geöffneten Abschnitt
 führt **Zurück zu …** auf die Adresse, von der der Link kam, samt gewählter Firma. Über die
 Tableiste oder nach einem Neuladen geöffnet, gibt es kein **Zurück**. Ein Detail-Blatt schließt
 beim Wechsel ins Handbuch und bleibt nach **Zurück** geschlossen.
@@ -70,13 +71,14 @@ LaTeX-Befehle, die das Handbuch verwendet; eine Formel mit einem anderen erschei
 
 Ein Tipp auf eine gepunktet unterstrichene Bezeichnung öffnet ein kleines Feld mit ihrer Erklärung,
 ohne die Seite zu verlassen. Bisher tragen Depot (Bestand, Rendite, Risiko), Watchlist, Märkte (samt
-Indexdetail) und Fundamental › Innerer Wert die Markierung an Kennzahlen, Spalten- und
+Indexdetail), Fundamental › Innerer Wert, die Signalkarte in Technik und die Kennzahlen eines Unternehmens
+die Markierung an Kennzahlen, Spalten- und
 Abschnittsüberschriften, dazu auf allen Seiten jedes „n. v.“ mit Grund. Im Blatt von Innerer Wert sind
 auch die Zeilen der Übersichtswerte und die Ergebnisse des Rechenwegs markiert; die Ad-hoc-Analyse
 zeigt dieselben Teile. In den Detail-Blättern von Bestand und Watchlist sind die Namen der Zeilen markiert, im
 Bestand auch die von „Alle Werte“. Zeilen einer Tabelle, „Anlage“, „Jahr“, „Aktie“, „Termin“, die
 ETF-Namen, die Listen der fünf besten und schwächsten Werte sowie Größter Gewinner und Verlierer im
-Indexdetail bleiben ohne. Die Texte stehen im Kapitel **Begriffe kurz erklärt** (`#begriffe`); der Code kennt nur
+Indexdetail bleiben ohne, ebenso „Kurs“ auf der Signalkarte. Die Texte stehen im Kapitel **Begriffe kurz erklärt** (`#begriffe`); der Code kennt nur
 die Anker.
 
 - **Feld:** Titel, Text, bei Bedarf eine gedämpfte Zusatzzeile und **Mehr im Handbuch**. Es steht
@@ -89,8 +91,12 @@ die Anker.
   Handbuch; die Regeln zum Feld gelten ebenso. Nennt der sichtbare Text oder die Zeile darunter den
   Grund schon, gibt es keine Markierung. Auf den Zeitraum-Knöpfen der Startseite bleibt „n. v.“
   Text; den Grund trägt nach der Wahl der Wert darüber.
-- **Eingaben:** Im Annahmen-Editor von Innerer Wert ist der Name jedes Feldes markiert. Er öffnet die
-  Hilfe des Feldes ohne Link ins Handbuch. Die Markierung gehört zu keinem `<label>`, ein Tipp lässt
+- **Kennzahlen eines Unternehmens:** Die Zusatzzeile nennt nur den Stand (beim Kurs das Datum des
+  Schlusskurses); der technische Hilfetext bleibt der Streamlit-App. Bei „n. v.“ trägt die Bezeichnung
+  die Erklärung und „n. v.“ nur den Grund (`KeyFigure.reason`). Ein Snapshot aus der Zeit vor diesem
+  Feld zeigt als Grund den ganzen Hilfetext.
+- **Eingaben:** Im Annahmen-Editor von Innerer Wert und in den Angaben der Ad-hoc-Analyse ist der Name
+  jedes Feldes markiert. Er öffnet die Hilfe des Feldes ohne Link ins Handbuch. Die Markierung gehört zu keinem `<label>`, ein Tipp lässt
   das Eingabefeld also in Ruhe; das Kontrollkästchen trägt seinen Namen als `aria-label`.
 - **Hinweis:** Unter den Werten steht „Gepunktet unterstrichen: antippen für eine kurze Erklärung.“,
   bis einmal ein Feld offen war (im Browser gemerkt).

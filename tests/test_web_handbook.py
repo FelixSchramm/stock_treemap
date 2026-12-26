@@ -90,7 +90,7 @@ def test_api_serves_the_terms_without_a_snapshot(tmp_path):
 
 
 def test_every_anchor_of_an_analysis_hint_exists_in_the_api_handbook(demo, book):
-    """AC2: signal fields and theme cards link only into sections the handbook has."""
+    """AC2: theme cards, and signal fields by their terms (#401), link only into sections the handbook has."""
     cards, fields = {}, []
     for tab in demo.get("/api/analysis/navigation").json()["tabs"]:
         for sub in tab["subs"]:
@@ -107,7 +107,8 @@ def test_every_anchor_of_an_analysis_hint_exists_in_the_api_handbook(demo, book)
         for number, value in HANDBOOK_SECTIONS.items()
     }
     used = {anchor for anchors in cards.values() for anchor in anchors}
-    used |= {hint["anchor"] for field in fields for hint in field["hints"]}
+    terms = demo.get("/api/handbook/terms").json()
+    used |= {terms[field["term"]]["detail"] for field in fields if "term" in field}
     assert len(fields) > 10
     assert used - {section["anchor"] for section in book["sections"]} == set()
 

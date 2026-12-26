@@ -7,7 +7,11 @@ NA = "n. v."
 
 @dataclass
 class KeyFigure:
-    """One KPI tile with preformatted texts and an optional sparkline."""
+    """One KPI tile with preformatted texts and an optional sparkline.
+
+    ``help`` is Streamlit's tooltip and may end in the cause of an "n. v."; ``reason`` is that cause
+    alone. It is ``None`` with a value and in snapshots stored before the field existed.
+    """
 
     label: str
     value: str = NA
@@ -15,6 +19,7 @@ class KeyFigure:
     chart: list[float] | None = None
     chart_type: str = "line"
     help: str = ""
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
