@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 397
-current_pr: null
+current_pr: 423
 integration_branch: agents/term-help
 issues: [388, 397, 402, 398, 399, 400, 401, 403, 412]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- #397: PR #423 (branch `issue-397-term-field`, commit `4eb95bb`) is open against `agents/term-help`. Full suite: 4686 passed, 1 skipped.
 
 ## Next step
 
-- Implement issue **#397** as `WORKER`: small field with the handbook text, first on Depot › Rendite.
+- Review PR **#423** for issue **#397** as `REVIEWER`; the PR body maps every acceptance criterion and has a reviewer brief.
 
 ## Open questions / decisions taken
 
