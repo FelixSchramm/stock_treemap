@@ -9,7 +9,6 @@ import gzip
 import hashlib
 import json
 import os
-import shutil
 import socket
 import sqlite3
 from contextlib import closing
@@ -18,12 +17,12 @@ from pathlib import Path
 
 import pytest
 import streamlit as st
+from conftest import copy_demo_snapshot
 from streamlit.testing.v1 import AppTest
 from test_watchlist_view import STAMP, entries
 
 import portfolio_dashboard.ui as ui
 from portfolio_dashboard.backend import codec
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.local_source import venue_calendars
 from portfolio_dashboard.models import DataWarning, SnapshotStatus
 from portfolio_dashboard.sheet_parser import NumberLocale
@@ -143,7 +142,7 @@ class ForbiddenProvider:
 
 def _write_snapshot_watchlist(target: Path, bundle: WatchlistBundle | None) -> Path:
     """Copy the demo snapshot into ``target`` and replace (or delete) its Watchlist row."""
-    shutil.copytree(DEMO_SNAPSHOT_DIR, target)
+    copy_demo_snapshot(target)
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
     core_path = target / manifest["files"]["core"]["object"]
     raw = gzip.decompress(core_path.read_bytes())

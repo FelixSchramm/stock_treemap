@@ -4,7 +4,6 @@ import gzip
 import hashlib
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -14,9 +13,10 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 
 import pytest
+from conftest import copy_demo_snapshot
 from fastapi.testclient import TestClient
 
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR, SNAPSHOT_SCHEMA
+from portfolio_dashboard.backend.export import SNAPSHOT_SCHEMA
 from portfolio_dashboard.snapshot_source import (
     SCHEMA_MISMATCH_MESSAGE,
     SNAPSHOT_UNAVAILABLE_MESSAGE,
@@ -35,9 +35,7 @@ def _client(source: SnapshotSource, now: datetime) -> TestClient:
 
 def _copy_demo_snapshot(tmp_path: Path) -> Path:
     """Copy the bundled synthetic demo snapshot into an isolated directory."""
-    target = tmp_path / "snapshot"
-    shutil.copytree(DEMO_SNAPSHOT_DIR, target)
-    return target
+    return copy_demo_snapshot(tmp_path / "snapshot")
 
 
 def _update_manifest(directory: Path, **fields: object) -> dict:

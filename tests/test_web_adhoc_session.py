@@ -2,11 +2,11 @@
 
 import copy
 import json
-import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from conftest import copy_demo_snapshot
 from fastapi.testclient import TestClient
 from test_web_js import session_inputs
 
@@ -16,7 +16,6 @@ from portfolio_dashboard.backend.adhoc_llm import (
     run_assessment,
     run_assessments,
 )
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.exploration.selection import Company
 from portfolio_dashboard.request_client import CONFLICT_TEXT, AdhocRequestClient
 from portfolio_dashboard.snapshot_source import SnapshotSource
@@ -49,7 +48,7 @@ class Session:
         """Copy the demo snapshot, so every file the server might write is seen."""
         self.now = NOW
         self.root = tmp_path
-        shutil.copytree(DEMO_SNAPSHOT_DIR, tmp_path / "snapshot")
+        copy_demo_snapshot(tmp_path / "snapshot")
         self.store = AdhocStore(tmp_path / "inputs", clock=lambda: self.now)
         self.app = create_app(
             SnapshotSource.from_dir(tmp_path / "snapshot", clock=lambda: self.now),

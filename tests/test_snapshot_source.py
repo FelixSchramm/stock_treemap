@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -19,11 +18,12 @@ from zoneinfo import ZoneInfo
 import pytest
 import streamlit as st
 from botocore.exceptions import ClientError, EndpointConnectionError
+from conftest import copy_demo_snapshot
 from streamlit.testing.v1 import AppTest
 
 from portfolio_dashboard import snapshot_source, start_view
 from portfolio_dashboard.backend import codec, markets
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR, SNAPSHOT_SCHEMA
+from portfolio_dashboard.backend.export import SNAPSHOT_SCHEMA
 from portfolio_dashboard.config import ConfigurationError, Mode, SourceKind, load_config
 from portfolio_dashboard.snapshot_source import (
     SCHEMA_MISMATCH_MESSAGE,
@@ -61,9 +61,7 @@ def test_snapshot_app_imports_valuation_results_without_backend_worker():
 
 def _copy_demo_snapshot(tmp_path: Path) -> Path:
     """Copy the bundled synthetic demo snapshot into an isolated directory."""
-    target = tmp_path / "snapshot"
-    shutil.copytree(DEMO_SNAPSHOT_DIR, target)
-    return target
+    return copy_demo_snapshot(tmp_path / "snapshot")
 
 
 def _load_manifest(directory: Path) -> dict:

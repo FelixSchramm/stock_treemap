@@ -1,7 +1,6 @@
 """Tests for "Aktualisieren" in the web app: Tailnet guard, request files, status and the header button."""
 
 import json
-import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -10,6 +9,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from conftest import copy_demo_snapshot
 from fastapi.testclient import TestClient
 from js_runtime import run_js
 from test_backend_daily import settings as settings
@@ -21,7 +21,6 @@ from test_backend_requests import queue as queue
 from portfolio_dashboard import request_client
 from portfolio_dashboard.backend import __main__ as cli
 from portfolio_dashboard.backend.adhoc import ADHOC_LIFETIME, AdhocStore
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.fundamentals_cache import store_key
 from portfolio_dashboard.intrinsic_models import Scenario
 from portfolio_dashboard.request_client import (
@@ -63,7 +62,7 @@ FAKE_DOM = Path(__file__).resolve().parent / "fake_dom.mjs"
 def folders(tmp_path):
     """Return a private inbox that does not exist yet and a copy of the demo snapshot as real data."""
     snapshot = tmp_path / "snapshot"
-    shutil.copytree(DEMO_SNAPSHOT_DIR, snapshot)
+    copy_demo_snapshot(snapshot)
     return tmp_path / "web-inputs", snapshot
 
 
