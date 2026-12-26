@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 166
-current_pr: 411
+next_role: WORKER
+current_issue: 167
+current_pr: null
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -19,14 +19,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#350**: PR #406 merged as `0159672`, review fix in `5e1076e` (two outdated comments). `validate_output` takes linear time in the text length and reports malformed values as findings; for `5e1076e`: 4547 passed, 1 skipped, ruff clean.
 - **#356**: PR #408 merged as `bab55ab`, review fixes in `b355f18` (skill: no compounded yearly rates in the rationale) and `588b5bd` (tests). The model is told the base year and forecast years 1 to 5; for `588b5bd`: 4555 passed, 1 skipped, ruff clean.
 - **#123**: PR #410 merged as `e538a3c`, review fix in `2d0eaf4` (a malformed number format type now fails instead of showing the fraction). The Watchlist reader scales percent-formatted cells in `Veränd. (%)`; for `2d0eaf4`: 4582 passed, 1 skipped, ruff clean.
+- **#166**: PR #411 merged as `5cbdb9d`, no review fixes. Shortened trading days use their real closing time (`SessionCalendar.close_on`); for `7c6dedd`: 4602 passed, 1 skipped, ruff clean.
 
 ## In progress
 
-- **#166**: PR #411 (branch `issue-166-early-closes`) is open for review. Worker evidence: 4602 passed, 1 skipped, ruff clean.
+- Nothing open.
 
 ## Next step
 
-- Review PR #411 for #166 as `REVIEWER`.
+- Implement #167 (reject a price history from the wrong exchange time zone) as `WORKER`.
 
 ## Open questions / decisions taken
 
