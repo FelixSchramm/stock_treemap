@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 367
-current_pr: 389
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/depot-performance
 issues: [358, 359, 360, 361, 362, 363, 364, 365, 366, 367]
 ---
@@ -22,14 +22,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#364** (optional Sheet tab `Derivate`, nightly step `depot-risk`, snapshot result, demo data): PR #385 merged as `cc6257b`, issue closed (4475 passed, 1 skipped; ruff clean).
 - **#365** (web app: Depot sub-area Risiko): PR #386 merged as `cf24da9`, issue closed (4487 passed, 1 skipped; ruff clean).
 - **#366** (Watchlist: filter for beaten-down candidates and correlation with the portfolio): PR #387 merged as `dcdd220`, issue closed (4516 passed, 1 skipped; ruff clean).
+- **#367** (end-to-end checks, handbook 3.3 and 3.4, documentation): PR #389 merged as `27fa1c7`, issue closed (4535 passed, 1 skipped; ruff clean).
 
 ## In progress
 
-- **#367** (end-to-end checks, handbook 3.3 and 3.4, documentation): PR #389, branch `issue-367-depot-docs-e2e` (4535 passed, 1 skipped; ruff clean).
+- Nothing.
 
 ## Next step
 
-- Review and merge PR #389 as `REVIEWER`; #367 is the last issue of the epic. The owner's check of the real figures (checklist in `docs/DEPOT_PERFORMANCE.md`) stays with the owner.
+- All issues of the epic are merged into `agents/depot-performance`; the epic #357 is still open. The owner checks the real figures (checklist in `docs/DEPOT_PERFORMANCE.md`) and decides about merging the branch into `main`.
+- Follow-up outside the epic's issue list: #390 (two rule wordings in ADR 0017).
 
 ## Open questions / decisions taken
 

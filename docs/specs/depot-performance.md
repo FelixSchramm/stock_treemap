@@ -126,3 +126,6 @@ Everything is calculated from the journal, the Sheet and stored prices, without 
 - `backend/watchlist_risk.py` stores `Result("watchlist", "", "held")` (every run that reads the Watchlist) and `"correlation"` (only after `depot-risk` of the same day). `SnapshotCoordinator.watchlist_held()` and `watchlist_correlations()` return None without the row.
 - `Volatility.weekly` holds the weekly portfolio returns behind the volatility; `portfolio_risk.correlations` compares them with any `weekly_returns` keyed by Saturday.
 - The candidate rule is `watchlist_view.is_candidate`; "held" is an equal Yahoo symbol in `Instrumente` (open decision #388). No demo row matches the filter, so a test has to mark rows itself.
+- `docs/DEPOT_PERFORMANCE.md` and handbook 3.3/3.4 state the rules. `tests/test_depot_docs.py` requires the result rows of both examples and every key-figure label in the checklist; rule prose is untested, so change it with the code.
+- State rules as the code applies them, not in spec shorthand: a US close is divided by EUR/USD, a transfer-in without reference is a purchase, a leverage product without data counts long at its value.
+- `tests/test_depot_end_to_end.py` runs the nightly steps on a synthetic Sheet (fixtures of `test_backend_daily`) and reads the exported snapshot through the API.
