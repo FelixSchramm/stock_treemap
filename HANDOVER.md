@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 166
-current_pr: null
+current_pr: 411
 integration_branch: agents/cleanup
 issues: [393, 384, 390, 350, 356, 123, 166, 167, 312, 315, 290, 291, 289]
 ---
@@ -22,11 +22,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#166**: PR #411 (branch `issue-166-early-closes`) is open for review. Worker evidence: 4602 passed, 1 skipped, ruff clean.
 
 ## Next step
 
-- Implement #166 (real closing time on shortened trading days) as `WORKER`.
+- Review PR #411 for #166 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
