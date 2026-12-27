@@ -207,7 +207,7 @@ def extract_numbers(text: str) -> Iterator[tuple[str, set[float]]]:
         yield token.text, values
 
 
-def _matches(values: set[float], facts: list[float]) -> bool:
+def _matches(values: set[float], facts: set[float]) -> bool:
     return any(
         abs(value - abs(fact)) <= NUMBER_TOLERANCE * abs(fact)
         for value in values
@@ -218,8 +218,10 @@ def _matches(values: set[float], facts: list[float]) -> bool:
 def _check_numbers(
     text: str, facts: list[float], url_backed: bool, path: str, findings: list
 ) -> None:
+    # One citation repeated thousands of times would cost numbers x citations steps.
+    distinct = set(facts)
     for token, values in extract_numbers(text):
-        if not _matches(values, facts):
+        if not _matches(values, distinct):
             code = WEB_SOURCED_NUMBER if url_backed else "unverified_number"
             findings.append(Finding(code, path, token))
 
