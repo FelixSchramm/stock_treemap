@@ -69,6 +69,10 @@ ASSESSMENT_TITLE = "LLM-Einschätzung, keine geprüfte Kennzahl"
 REJECTED_TEXT = FAILURES["invalid_output"][1]
 WEB_SOURCED_NOTE = "Zahl nur durch eine Webquelle belegt."
 DRIVERS_TITLE = "Treibervorschläge des Modells"
+DRIVERS_CAPTION = (
+    "Beim Umsatzwachstum ist der erste Wert das gesamte Wachstum seit dem letzten berichteten "
+    "Geschäftsjahr, auch über ein noch nicht berichtetes Jahr hinweg."
+)
 DEMO_NOTE = (
     "Demo: Jedes Kürzel liefert erfundene Daten, nichts wird abgerufen oder gespeichert. Zum Ausprobieren: "
     "ETF (nicht unterstützt), FEHLER (Abruf scheitert), BANK (ohne Bewertung), "
@@ -546,7 +550,7 @@ def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
         "sections": sections,
         "drivers": {
             "title": DRIVERS_TITLE,
-            "caption": None,
+            "caption": DRIVERS_CAPTION,
             "header": ["Treiber", *SCENARIOS.values()],
             "rows": [[label, *map(_cell, values[name])] for name, label in DRIVER_LABELS.items()],
         },
