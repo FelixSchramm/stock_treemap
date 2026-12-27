@@ -1,5 +1,6 @@
 """Yahoo and SEC snapshots for verified listings; no import-time I/O."""
 
+import json
 import re
 from functools import partial
 from importlib.metadata import version
@@ -27,6 +28,10 @@ FX = {
 
 # Resources where an empty result is a valid answer rather than a failure.
 EMPTY_IS_ANSWER = {"dividends"}
+# Optional Yahoo datasets where empty or 404 "no fundamentals" does not fail a run.
+OPTIONAL_DATASETS = frozenset({
+    "filings", "actions", "insiders", "recommendations", "holders", "major", "targets",
+})
 BENCHMARKS = {"SPY", "QQQ", "^GSPC", "^NDX"}
 
 
@@ -89,9 +94,42 @@ def fetch_history(stock):
     return frame
 
 
+def _is_no_fundamentals_404(error: BaseException) -> bool:
+    """Recognize Yahoo's HTTP 404 answer saying no fundamentals exist for the symbol."""
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) != 404:
+        return False
+    text = getattr(response, "text", None)
+    try:
+        if isinstance(text, str):
+            payload = json.loads(text)
+        elif callable(getattr(response, "json", None)):
+            payload = response.json()
+        else:
+            return False
+    except ValueError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    summary = payload.get("quoteSummary")
+    err = summary.get("error") if isinstance(summary, dict) else None
+    if not isinstance(err, dict):
+        return False
+    return (
+        err.get("code") == "Not Found"
+        and isinstance(err.get("description"), str)
+        and err["description"].startswith("No fundamentals data found for symbol:")
+    )
+
+
 def _dataset_value(name, read):
     """Reject missing resources except a valid empty dividend history."""
-    value = read()
+    try:
+        value = read()
+    except Exception as exc:
+        if name in OPTIONAL_DATASETS and _is_no_fundamentals_404(exc):
+            raise DatasetUnavailable("provider_empty") from None
+        raise
     if value is None or (len(value) == 0 and name not in EMPTY_IS_ANSWER):
         raise DatasetUnavailable("provider_empty")
     return value

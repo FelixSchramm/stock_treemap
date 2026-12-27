@@ -116,8 +116,11 @@ def _sec_fundamentals(client, symbol, *, for_valuation=False):
     return result
 
 
-def _record(db, key, name, read, *, day, clock, metadata=None):
-    """Fetch independently, commit a valid result, or record a sanitized reason."""
+def _record_reason(db, key, name, read, *, day, clock, metadata=None):
+    """Fetch independently, commit a valid result, or record a sanitized reason.
+
+    :return: ``None`` when stored, otherwise the recorded failure reason.
+    """
     try:
         value = read()
         if name == "earnings" and (
@@ -142,10 +145,15 @@ def _record(db, key, name, read, *, day, clock, metadata=None):
         # Provider exception text can contain private data.
         reason = classify_error(exc)
     else:
-        return True
+        return None
     with db:
         store.record_fetch_failure(db, key, name, clock(), reason)
-    return False
+    return reason
+
+
+def _record(db, key, name, read, *, day, clock, metadata=None):
+    """Fetch and store one dataset, returning whether the read succeeded."""
+    return _record_reason(db, key, name, read, day=day, clock=clock, metadata=metadata) is None
 
 
 def _log_company(fetched, skipped, failed):
@@ -160,7 +168,7 @@ def _refresh_company(db, company, *, ticker_factory, request, day, user_agent, s
     listing = Company(company.name, symbol, company.exchange, company.currency, (), key, company.scale)
     fetched, failed = [], []
     planned = ("info", "prices", *data.DATASET_NAMES, "options", "sec_events", "edgar_fundamentals")
-    record = partial(_record, db, key, day=day, clock=request.clock)
+    record = partial(_record_reason, db, key, day=day, clock=request.clock)
     weekly = weekly_refresh_due(db, key, day)
     stock = None
 
@@ -175,9 +183,13 @@ def _refresh_company(db, company, *, ticker_factory, request, day, user_agent, s
 
     def fetch(name, read, *, metadata=None):
         """Record outcome for the company's single summary line."""
-        ok = record(name, read, metadata=metadata)
-        (fetched if ok else failed).append(name)
-        return ok
+        reason = record(name, read, metadata=metadata)
+        if reason is None:
+            fetched.append(name)
+        elif not (name in data.OPTIONAL_DATASETS and reason == "provider_empty"):
+            # Some listings genuinely lack optional Yahoo datasets.
+            failed.append(name)
+        return reason is None
 
     try:
         if not fetch("info", lambda: request(info)):

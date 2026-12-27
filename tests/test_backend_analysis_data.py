@@ -570,6 +570,175 @@ def test_cli_selects_analysis_step_and_company(settings, monkeypatch):
     reader.assert_not_called()
 
 
+def _http_error(status_code, *, text=None, payload=None, message="private synthetic provider detail"):
+    """Build an exception shaped like a requests/curl_cffi HTTPError."""
+    class _FakeResponse:
+        def __init__(self):
+            self.status_code = status_code
+            self.text = text
+
+        def json(self):
+            if payload is not None:
+                return payload
+            if text is not None:
+                return json.loads(text)
+            raise ValueError("no json")
+
+    error = RuntimeError(message)
+    error.response = _FakeResponse()
+    return error
+
+
+def _no_fundamentals_error(symbol, *, json_only=False):
+    """Build Yahoo's quoteSummary 404 for a symbol lacking fundamentals data."""
+    payload = {
+        "quoteSummary": {
+            "result": None,
+            "error": {
+                "code": "Not Found",
+                "description": f"No fundamentals data found for symbol: {symbol}",
+            },
+        }
+    }
+    text = None if json_only else json.dumps(payload)
+    return _http_error(404, text=text, payload=payload if json_only else None,
+                       message=f"404 Client Error for {symbol}: secret-url")
+
+
+def test_optional_missing_and_empty_datasets_stay_ok(settings, caplog):
+    """AC1, AC2: optional 404 no-fundamentals and empty answers record provider_empty without partial."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock, {
+        "filings": Mock(side_effect=_no_fundamentals_error(A)),
+        "actions": Mock(side_effect=_no_fundamentals_error(A, json_only=True)),
+        "insiders": lambda _: pd.DataFrame(),
+    })
+    with caplog.at_level("INFO", logger=analysis_data.__name__):
+        assert run(settings, clock, yahoo).status == "ok"
+    assert "secret-url" not in caplog.text
+    assert A not in caplog.text
+    assert "fehlgeschlagen=" in caplog.text
+    record_line = caplog.records[0].getMessage()
+    failed_part = record_line.split("fehlgeschlagen=", 1)[1]
+    assert failed_part == ""
+    skipped_part = record_line.split("übersprungen=", 1)[1].split(" · ", 1)[0]
+    for name in ("filings", "actions", "insiders"):
+        assert name in skipped_part.split(",")
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = bundle_from_store(db, A)
+        for name in ("filings", "actions", "insiders"):
+            attempt = store.latest_fetch(db, A, name)
+            assert (attempt.status, attempt.reason) == ("failed", "provider_empty")
+            assert bundle["errors"][name] == "provider_empty"
+            assert name not in bundle
+
+
+@pytest.mark.parametrize("name", sorted(data.OPTIONAL_DATASETS))
+def test_every_optional_dataset_accepts_provider_empty(settings, name):
+    """All seven optional datasets treat empty answers as non-fatal."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock, {name: lambda _: []})
+    assert run(settings, clock, yahoo).status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.latest_fetch(db, A, name).reason == "provider_empty"
+
+
+@pytest.mark.parametrize("case", [
+    "http_500", "connection_error", "http_404_html", "http_404_other_desc",
+    "http_404_wrong_root", "http_404_no_body",
+])
+def test_optional_real_errors_make_run_partial(settings, caplog, case):
+    """AC3: HTTP 500, connection errors and unexpected 404s stay provider_error and partial."""
+    errors = {
+        "http_500": _http_error(500, text="<html>500 private synthetic detail</html>"),
+        "connection_error": ConnectionError("private synthetic connection failure"),
+        "http_404_html": _http_error(404, text="<html>404 Not Found private synthetic</html>"),
+        "http_404_other_desc": _http_error(404, text=json.dumps({
+            "quoteSummary": {"result": None, "error": {"code": "Not Found", "description": "Other 404"}},
+        })),
+        "http_404_wrong_root": _http_error(404, text=json.dumps({"other": {"error": {"code": "Not Found"}}})),
+        "http_404_no_body": _http_error(404),
+    }
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock, {"actions": Mock(side_effect=errors[case])})
+    with caplog.at_level("INFO", logger=analysis_data.__name__):
+        assert run(settings, clock, yahoo).status == "partial"
+    assert "private synthetic" not in caplog.text
+    assert "fehlgeschlagen=actions" in caplog.text
+    with closing(store.open_store(settings.db_path)) as db:
+        attempt = store.latest_fetch(db, A, "actions")
+        assert (attempt.status, attempt.reason) == ("failed", "provider_error")
+
+
+@pytest.mark.parametrize("name,kind", [
+    ("info", "404"),
+    ("info", "empty"),
+    ("prices", "404"),
+    ("prices", "empty"),
+    ("income", "404"),
+    ("income", "empty"),
+])
+def test_required_resources_still_fail_on_404_or_empty(settings, name, kind):
+    """AC4: info, prices and statements stay failures on 404 or empty answers."""
+    if kind == "404":
+        fault = Mock(side_effect=_no_fundamentals_error(A))
+    elif name == "info":
+        fault = lambda _: {}  # noqa: E731
+    elif name == "prices":
+        fault = lambda _: HISTORY.iloc[:0]  # noqa: E731
+    else:
+        fault = lambda _: pd.DataFrame()  # noqa: E731
+    register(settings, A)
+    clock = FakeClock(BERLIN_SUNDAY)
+    yahoo = FakeYahoo(clock, {name: fault})
+    assert run(settings, clock, yahoo).status == "partial"
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.latest_fetch(db, A, name).status == "failed"
+
+
+def test_optional_dataset_429_still_counts_as_throttle(settings):
+    """AC5: HTTP 429 on optional datasets retries and triggers the five-throttle stop."""
+    register(settings, A, B, C)
+    clock = FakeClock(WEDNESDAY)
+    rate_limit = _http_error(429, text="rate limited")
+    yahoo = FakeYahoo(clock, {"actions": Mock(side_effect=rate_limit),
+                              "insiders": Mock(side_effect=rate_limit),
+                              "holders": Mock(side_effect=rate_limit)})
+    assert run(settings, clock, yahoo).status == "partial"
+    assert clock.sleeps.count(60) == 2
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.latest_fetch(db, A, "actions").reason == "yahoo_rate_limited"
+        assert store.latest_fetch(db, A, "insiders").reason == "yahoo_rate_limited"
+        for pending in (A, B, C):
+            assert store.latest_fetch(db, pending, "analysis-data").reason == "yahoo_throttle_limit"
+
+
+def test_optional_provider_empty_preserves_last_good_value(settings, caplog):
+    """AC6: previously stored optional data remains intact and no exception text leaks."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    stored = pd.DataFrame({"Firm": ["Synthetic Bank"]})
+    before = clock() - timedelta(days=2)
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, A, "actions", stored, before.date(), before)
+    yahoo = FakeYahoo(clock, {"actions": Mock(side_effect=_no_fundamentals_error(A))})
+    with caplog.at_level("INFO", logger=analysis_data.__name__):
+        assert run(settings, clock, yahoo).status == "ok"
+    assert "secret-url" not in caplog.text
+    assert A not in caplog.text
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = bundle_from_store(db, A)
+        assert_frame_equal(bundle["actions"], stored)
+        assert "actions" not in bundle["errors"]
+        attempt = store.latest_fetch(db, A, "actions")
+        assert (attempt.status, attempt.reason) == ("failed", "provider_empty")
+        assert "secret-url" not in (attempt.reason or "")
+        assert A not in (attempt.reason or "")
+
+
 def test_store_migrates_existing_company_with_unknown_quote_unit(settings):
     """Keep v1 companies and require their quote metadata to be refreshed."""
     with closing(sqlite3.connect(settings.db_path)) as db, db:
