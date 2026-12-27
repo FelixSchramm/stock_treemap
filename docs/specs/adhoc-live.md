@@ -33,3 +33,5 @@ The ad-hoc analysis of a single share is built but needs manual runs on the Pi a
 - `ci.yml` does not run for PRs to `agents/adhoc-live`; the local full suite and ruff are the only checks.
 - Theme notes (`a.note` in `exploration/charts.py`) are stored results: a changed note needs a new demo export (`docs/DEVELOPMENT.md`) and the same text in `tests/theme_figures.json`.
 - The demo export is reproducible: unchanged code gives the same file hashes, so a diff in `demo_snapshot/` shows exactly what a change did.
+- A table of a web view explains itself through its `caption`: `detailTable` in `web/static/js/valuation-detail.js` draws it as a note above the table, so no JavaScript change is needed.
+- `revenue_growth[0]` runs from the last reported fiscal year to forecast year 1 and may cover two years; the demo base case shows it (16.64 % is twice 8 %, compounded).
