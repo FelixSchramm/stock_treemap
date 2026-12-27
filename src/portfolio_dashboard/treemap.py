@@ -940,16 +940,6 @@ def group_status_label(
         if member.position.valuation is not None
         for warning in member.position.valuation.warnings
     }
-    if "listing_source_sheet" in warning_codes:
-        notes.append("Kurszuordnung: Sheet-Ersatz")
-    elif "listing_source_app" in warning_codes:
-        notes.append("Kurszuordnung: App")
-    if "sheet_alternative_rejected" in warning_codes:
-        alternative_codes = {code.removeprefix("sheet_alternative_") for code in warning_codes
-                             if code.startswith("sheet_alternative_")}
-        causes = [label for code, label in _MARKET_FAILURE_LABELS.items() if code in alternative_codes]
-        detail = f" ({', '.join(causes)})" if causes else ""
-        notes.append(f"Sheet-Ersatzzuordnung ohne zusätzliche nutzbare Perioden{detail}")
     if "missing_quote_mapping" in warning_codes or period_reason == "unverified_instrument":
         notes.append("Keine Kurszuordnung")
     if (
@@ -1613,11 +1603,9 @@ def build_table_rows(
                 status=status_str,
                 source_row=first.source_row,
                 quote_mapping=(
-                    ("Sheet-Ersatz" if any(w.code == "listing_source_sheet" for w in first.warnings)
-                     else "App")
-                    + f" · {first.instrument.provider_mapping.provider}"
-                    + f" · {first.instrument.provider_mapping.symbol}"
-                    + f" · {first.instrument.trading_venue}"
+                    f"{first.instrument.provider_mapping.provider}"
+                    f" · {first.instrument.provider_mapping.symbol}"
+                    f" · {first.instrument.trading_venue}"
                     if first.instrument.provider_mapping is not None else "Keine Kurszuordnung"
                 ),
                 technicals=technicals,
