@@ -623,7 +623,8 @@ def _rows(view: dict, title: str) -> dict[str, list[dict]]:
 
 def test_only_the_demo_offers_the_adhoc_controls(tmp_path, demo):
     """Without the operator's opt-in a real server offers no ad-hoc controls."""
-    assert "ETF" in demo.get("/api/companies").json()["adhoc"]["note"]
+    offered = demo.get("/api/companies").json()["adhoc"]
+    assert "ETF" in offered["note"] and offered["live"] is False
 
     real = _client(SnapshotSource.from_dir(_copy_demo_snapshot(tmp_path)))
 

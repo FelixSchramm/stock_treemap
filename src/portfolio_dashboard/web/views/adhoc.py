@@ -80,8 +80,8 @@ DEMO_NOTE = (
 )
 DEMO_FACTS_NOTE = "Synthetische Demonstration: Alle Angaben sind erfunden."
 LIVE_NOTE = (
-    "Nur Aktien. Der Auftrag wartet, bis der Ad-hoc-Lauf auf dem Pi ihn bearbeitet; nach 24 Stunden "
-    "verfällt er. Kürzel und Angaben gelten nur für diese Sitzung."
+    "Nur Aktien. Der Pi bearbeitet den Auftrag von selbst, die Fakten stehen meist nach etwa einer Minute da. "
+    "Nach 24 Stunden verfällt er. Kürzel und Angaben gelten nur für diese Sitzung."
 )
 FACTS_NOTE = "Angaben der Anbieter, nicht vom Eigentümer geprüft. Sie gelten nur für diese Sitzung."
 SESSION_NOTICE = vd.explain_issue(SESSION_ISSUE)

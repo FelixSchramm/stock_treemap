@@ -17,6 +17,13 @@ const MAX_LISTINGS = 3;
 const POLL_INTERVAL = 2_000;
 const POLL_LIMIT = 20 * 60_000;
 const TIMEOUT_MESSAGE = "Status unbekannt – später neu laden";
+// Far longer than the minute between two runs of the timer on the Pi.
+const STALL_LIMIT = 5 * 60_000;
+const QUEUED_HINT = "Der Pi startet den Auftrag von selbst, meist innerhalb einer Minute.";
+const STALLED_HINT = "Der Lauf auf dem Pi scheint nicht aktiv zu sein. Der Auftrag bleibt gültig.";
+const FACTS_RUNNING_HINT = "Die Fakten stehen meist nach etwa einer Minute da.";
+const ASSESSMENT_RUNNING_HINT = "Das Sprachmodell kann einige Minuten brauchen.";
+const LIMIT_NOTE = "Höchstens fünf Einschätzungen pro Tag.";
 const SESSION_INTRO = "Die Annahmen gelten nur für diese Sitzung und werden nicht gespeichert.";
 const SESSION_CONFIRM = "Ich habe diese Annahmen für diese Sitzung geprüft.";
 
@@ -125,12 +132,26 @@ export function adhocOffer(ticker, added) {
   );
 }
 
-/** Name the state of a request; the reason of a failure speaks for itself. */
-function statusText(name, job) {
+/** Say what an open state means where a timer on the Pi works on the requests. */
+function timerHint(job, runningHint) {
+  const state = job.state?.status;
+  if (state === "running") return runningHint;
+  // Only the server knows that a request is still waiting.
+  if (state === "queued" && Date.now() - job.started >= STALL_LIMIT) return STALLED_HINT;
+  return !state || state === "queued" ? QUEUED_HINT : null;
+}
+
+/**
+ * Name the state of a request; the reason of a failure speaks for itself. `runningHint` is given for a
+ * `live` server only, so the demo keeps its short states.
+ */
+function statusText(name, job, live, runningHint) {
   if (job.state?.status === "failed" && job.state.reason) return job.state.reason;
   if (job.message) return job.message;
   if (!job.state?.final && Date.now() - job.started >= POLL_LIMIT) return TIMEOUT_MESSAGE;
-  return `${name} ${job.state?.label ?? "wartet"}`;
+  const label = `${name} ${job.state?.label ?? "wartet"}`;
+  const hint = live && timerHint(job, runningHint);
+  return hint ? `${label}. ${hint}` : label;
 }
 
 /** A 404 is final: the request has expired or the server has forgotten it. */
@@ -200,10 +221,12 @@ function assessmentContent({ title, rejected, meta, sections, drivers }) {
  * Build the view of one ticker of this page. It follows the requests of the ticker while it is shown.
  *
  * @param {string} ticker One of `adhocTickers()`.
- * @param {number} interval Milliseconds between two questions for a state.
+ * @param {object} [options]
+ * @param {boolean} [options.live] A server whose Pi answers on a timer, not the demo.
+ * @param {number} [options.interval] Milliseconds between two questions for a state.
  * @returns {Element} View that fills itself.
  */
-export function adhocView(ticker, interval = POLL_INTERVAL) {
+export function adhocView(ticker, { live = false, interval = POLL_INTERVAL } = {}) {
   const listing = listings.get(ticker);
   // Separate parts, so a new state of the assessment leaves the form of the valuation alone.
   const facts = el("div", { class: "depot" });
@@ -422,7 +445,10 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
       }
     });
     const consent = `Ich stimme zu, dass ein Sprachmodell die öffentlichen Fakten zu ${ticker} auswertet.`;
-    return el("div", { class: "position" }, el("label", { class: "switch" }, box, consent), button, error);
+    return el(
+      "div", { class: "position" }, live && note(LIMIT_NOTE),
+      el("label", { class: "switch" }, box, consent), button, error,
+    );
   }
 
   /** Show the request for an assessment, its state or its answer. */
@@ -439,7 +465,10 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
         drawProposal(proposal);
       }
     }
-    else if (job) assessment.append(el("p", { class: "notice", role: "status" }, statusText("Einschätzung", job)));
+    else if (job) {
+      const text = statusText("Einschätzung", job, live, ASSESSMENT_RUNNING_HINT);
+      assessment.append(el("p", { class: "notice", role: "status" }, text));
+    }
     if (!job || over) assessment.append(consentForm());
   }
 
@@ -447,7 +476,8 @@ export function adhocView(ticker, interval = POLL_INTERVAL) {
   function drawFacts() {
     const { view } = listing.facts;
     if (!view) {
-      facts.replaceChildren(el("p", { class: "notice", role: "status" }, statusText("Datenabruf", listing.facts)));
+      const text = statusText("Datenabruf", listing.facts, live, FACTS_RUNNING_HINT);
+      facts.replaceChildren(el("p", { class: "notice", role: "status" }, text));
       return;
     }
     facts.replaceChildren(

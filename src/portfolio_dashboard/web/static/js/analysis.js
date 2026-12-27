@@ -205,7 +205,7 @@ export function analysisView(tab, sub, choice, updateRoute) {
       const request = ++latest;
       const temporary = adhocChoice();
       if (temporary) {
-        content.replaceChildren(adhocView(temporary));
+        content.replaceChildren(adhocView(temporary, { live: catalog.adhoc.live }));
         return;
       }
       if (!catalog.companies.some(({ key }) => key === choice.company)) {

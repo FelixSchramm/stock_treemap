@@ -5,13 +5,19 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from conftest import copy_demo_snapshot
 from fastapi.testclient import TestClient
+from test_backend_adhoc import AGENT, SEC_ANSWERS, FakeYahoo
+from test_edgar import FakeFetcher
 from test_web_js import session_inputs
 
+from portfolio_dashboard import edgar
 from portfolio_dashboard.backend.adhoc import ADHOC_LIFETIME, AdhocStore
+from portfolio_dashboard.backend.adhoc_facts import run_facts
 from portfolio_dashboard.backend.adhoc_llm import (
+    DAILY_LIMIT,
     FAILURES,
     run_assessment,
     run_assessments,
@@ -125,7 +131,7 @@ def fake_cli(folder: Path, script: str) -> dict[str, str]:
 def test_unknown_ticker_reaches_an_unsaved_preview_without_a_stored_position(session):
     """AC1: submission, state, dated facts, confirmations and preview; no stored stock has this ticker."""
     catalogue = session.client.get("/api/companies").json()
-    assert catalogue["adhoc"] == {"note": LIVE_NOTE}
+    assert catalogue["adhoc"] == {"note": LIVE_NOTE, "live": True}
     assert TICKER not in {company["ticker"] for company in catalogue["companies"]}
     request_id = session.file(kind="facts", ticker="adhx")
     assert session.status(request_id)["status"] == "queued"
@@ -238,6 +244,88 @@ def test_consented_model_run_gives_sources_and_three_calculated_scenarios(sessio
     assert values == sorted(values) and len(values) == 3
     assert margins == pytest.approx([(1 - price / value) * 100 for price, value in zip(prices, values)])
     assert SESSION_NOTICE in proposal["notes"]
+
+
+def test_a_ticker_runs_to_scenarios_and_no_model_starts_before_the_consent(session, tmp_path):
+    """#438: the whole flow offline, with the two steps of one run of the timer on the Pi."""
+    output = copy.deepcopy(_DEMO_OUTPUT)
+    output["events"] = []  # The invented provider knows no SEC event to cite.
+    answer, started = tmp_path / "answer.json", tmp_path / "started"
+    answer.write_text(json.dumps(output))
+    environ = fake_cli(tmp_path / "bin", f"echo start >> '{started}'\nexec cat '{answer}'")
+    yahoo = FakeYahoo()
+    # Rows a valuation needs and the demo snapshot behind the fake provider does not have.
+    for name, rows in (
+        ("cash", {"Depreciation And Amortization": 9e9}),
+        ("balance", {
+            "Current Assets": 90e9, "Current Liabilities": 60e9, "Current Debt": 5e9, "Ordinary Shares Number": 7e9,
+        }),
+    ):
+        frame = yahoo.data[name]
+        yahoo.data[name] = pd.concat([frame, pd.DataFrame(rows, index=frame.columns).T])
+    sec = edgar.EdgarClient(
+        AGENT, fetcher=FakeFetcher(dict(SEC_ANSWERS)), clock=session.store.now, throttle=edgar.RequestThrottle(0),
+    )
+
+    def timer_run() -> None:
+        """Do what ``python -m portfolio_dashboard.backend adhoc`` does."""
+        run_facts(
+            session.store, sec_user_agent=AGENT, ticker_factory=yahoo.ticker, sec_client=sec, sleep=lambda _: None,
+        )
+        run_assessments(session.store, environ)
+
+    facts_id = session.file(kind="facts", ticker="orcl")
+    assert session.status(facts_id)["status"] == "queued"
+    timer_run()
+    assert session.status(facts_id)["status"] == "done"
+    assert yahoo.calls
+    inputs = session_inputs(session.result(facts_id)["valuation"]["form"])
+
+    wanted = {"kind": "assessment", "ticker": "ORCL", "facts_id": facts_id}
+    assert session.post(ADHOC, wanted | {"consent": False}).status_code == 422
+    timer_run()
+    assert not started.exists()
+
+    request_id = session.file(**wanted, consent=True)
+    assert not started.exists()
+    timer_run()
+    timer_run()
+
+    assert started.read_text() == "start\n"
+    assert session.status(request_id)["status"] == "done"
+    assert session.result(request_id)["sections"]
+    response = session.post(f"{ADHOC}/{request_id}/scenarios", inputs)
+    assert response.status_code == 200, response.text
+    proposal = response.json()
+    assert [scenario["key"] for scenario in proposal["scenarios"]] == ["cautious", "base", "optimistic"]
+    values = [cell["value"] for cell in proposal["table"]["rows"][0][1:]]
+    assert len(values) == 3 and values == sorted(values)
+
+
+@pytest.mark.parametrize(("code", "meaning"), [
+    ("login_missing", "Auf dem Pi fehlt die Anmeldung"),
+    ("daily_limit_reached", "Die fünf Einschätzungen für heute sind aufgebraucht. Ab morgen geht es wieder."),
+])
+def test_refused_assessment_says_what_it_means_and_shows_no_model_content(session, tmp_path, code, meaning):
+    """#438: missing login and used-up day are explained; neither starts a program or has a result."""
+    facts_id, inputs = session.facts()
+    request_id = session.file(kind="assessment", ticker=TICKER, facts_id=facts_id, consent=True)
+    started = tmp_path / "started"
+    environ = fake_cli(tmp_path / "bin", f": > '{started}'")
+    if code == "login_missing":
+        del environ["CLAUDE_CODE_OAUTH_TOKEN"]
+    else:
+        assert DAILY_LIMIT == 5  # The texts say "fünf".
+        (session.store.root / "llm_starts.txt").write_text("\n".join([NOW.date().isoformat()] * DAILY_LIMIT))
+
+    run_assessments(session.store, environ)
+
+    state = session.status(request_id)
+    assert (state["status"], state["code"]) == ("failed", code)
+    assert meaning in state["reason"]
+    assert not started.exists()
+    assert session.client.get(f"{ADHOC}/{request_id}/result", headers=session.headers).status_code == 404
+    assert session.post(f"{ADHOC}/{request_id}/scenarios", inputs).status_code == 404
 
 
 def test_stored_answer_with_a_blocking_finding_gives_no_scenarios(session):
