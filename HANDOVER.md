@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 435
-current_pr: 444
+next_role: WORKER
+current_issue: 436
+current_pr: null
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -18,14 +18,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#409**: PR #441 merged, issue closed. A caption above the driver table says the first growth value is a total.
 - **#407**: PR #442 merged, issue closed. Each number is compared with the distinct cited values only; findings stay unchanged.
 - **#416**: PR #443 merged, issue closed. `refresh_markets` keeps the next two future decisions per `RATE_KEYS`.
+- **#435**: PR #444 merged, issue closed. Missing optional Yahoo datasets (`provider_empty` / HTTP 404 "No fundamentals data found") no longer mark the nightly run as `partial`.
 
 ## In progress
 
-- **#435**: PR #444 open against `agents/adhoc-live` (`issue-435-optional-yahoo-empty`).
+- (none)
 
 ## Next step
 
-- Review PR #444 for #435 as `REVIEWER`.
+- Pick up #436 as `WORKER`.
 
 ## Open questions / decisions taken
 
