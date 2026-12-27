@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 437
-current_pr: null
+current_pr: 446
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -23,11 +23,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- **#437**: PR #446 open on `issue-437-adhoc-systemd-timer` -> `agents/adhoc-live`. Adds opt-in `depot-adhoc.service`/`depot-adhoc.timer`, `--adhoc` flag in `install_backend.sh`, operator docs, and offline tests.
 
 ## Next step
 
-- Start issue #437 as `WORKER`.
+- Review PR #446 for issue #437 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
