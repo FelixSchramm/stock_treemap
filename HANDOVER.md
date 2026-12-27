@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 407
-current_pr: null
+current_pr: 442
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- **#407**: PR #442 open (branch `issue-407-distinct-cited-values`). Each number is compared with the distinct cited values only; full suite and ruff pass.
 
 ## Next step
 
-- Implement issue #407 as `WORKER` on a new branch off `agents/adhoc-live`: `validate_output` compares every number with every repeated citation.
+- Review PR #442 as `REVIEWER`, then merge into `agents/adhoc-live` and close issue #407.
 
 ## Open questions / decisions taken
 
