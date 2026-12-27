@@ -78,7 +78,7 @@ class Harness:
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
         self.store = AdhocStore(tmp_path / "PRIVATE-PATH", clock=lambda: self.now)
-        self.environ = {"ADHOC_LLM_ENABLED": "1", "PATH": str(self.bin)}
+        self.environ = {"ADHOC_LLM_ENABLED": "1", "CLAUDE_CODE_OAUTH_TOKEN": "test-token", "PATH": str(self.bin)}
         self.answer(answer)
         self.exit_code(0)
         self.install(RECORDING_CLI.format(python=sys.executable, log=str(self.log)))
@@ -192,6 +192,33 @@ def test_without_consent_nothing_starts(harness):
     _refused(harness, harness.request(consent=False), "consent_missing")
     job = harness.store.add(ASSESSMENT_KIND, TICKER, MINE, facts_id=harness.facts())
     _refused(harness, job.id, "consent_missing")
+
+
+@pytest.mark.parametrize("token", [None, "", "   "], ids=["missing", "empty", "spaces"])
+def test_without_a_token_nothing_starts(harness, token):
+    """AC2 (#436): a missing or blank subscription token rejects without counting a start."""
+    harness.environ.pop("CLAUDE_CODE_OAUTH_TOKEN")
+    if token is not None:
+        harness.environ["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    _refused(harness, harness.request(), "login_missing")
+    counter = harness.store.root / "llm_starts.txt"
+    counter.write_text("2026-12-20")
+    request_id = harness.request()
+    assert harness.run(request_id) == "login_missing"
+    assert harness.store.status(request_id) == {
+        "id": request_id, "status": "rejected", "reason": FAILURES["login_missing"][1], "code": "login_missing",
+    }
+    assert counter.read_text() == "2026-12-20"
+    assert harness.calls() == []
+
+
+def test_disabled_or_unconsented_runs_keep_their_codes_without_a_token(harness):
+    """AC3 (#436): server flag and consent are still reported first without a token."""
+    harness.environ.pop("CLAUDE_CODE_OAUTH_TOKEN")
+    harness.environ.pop("ADHOC_LLM_ENABLED")
+    _refused(harness, harness.request(), "llm_disabled")
+    harness.environ["ADHOC_LLM_ENABLED"] = "1"
+    _refused(harness, harness.request(consent=False), "consent_missing")
 
 
 def test_facts_of_another_session_start_nothing(harness):
@@ -326,9 +353,63 @@ def test_the_cli_runs_with_fixed_arguments_in_an_empty_folder(harness):
         assert call["files"] == []
         assert call["env"].pop("PATH") == "/bin:/usr/bin"
         assert call["env"].pop("HOME") == call["env"].pop("TMPDIR") == call["cwd"]
-        assert call["env"] == {"LANG": "C.UTF-8", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        assert call["env"] == {
+            "LANG": "C.UTF-8",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_OAUTH_TOKEN": "test-token",
+        }
         assert not Path(call["cwd"]).exists()
     assert first["cwd"] != second["cwd"]
+
+
+def test_only_the_subscription_token_reaches_the_cli(harness):
+    """AC1 (#436): neither a marker variable nor ``ANTHROPIC_API_KEY`` passes into the process."""
+    harness.environ |= {"MARKER_VAR": "PRIVATE-MARKER", "ANTHROPIC_API_KEY": "PRIVATE-API-KEY"}
+
+    assert harness.run(harness.request()) == "done"
+
+    (call,) = harness.calls()
+    env = call["env"]
+    assert env.pop("PATH") == "/bin:/usr/bin"
+    assert env.pop("HOME") == env.pop("TMPDIR") == call["cwd"]
+    assert env == {
+        "LANG": "C.UTF-8",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_OAUTH_TOKEN": "test-token",
+    }
+
+
+@pytest.mark.parametrize("outcome", ["done", "cli_failed", "cli_timeout"])
+def test_the_token_never_leaves_the_process_environment(harness, capsys, caplog, outcome):
+    """AC4 (#436): the token stays out of argv, prompt, stdin, store files, output and logs."""
+    token = "secret-oauth-marker-436"
+    harness.environ["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    timeout = 900
+    if outcome == "cli_failed":
+        harness.exit_code(1)
+    elif outcome == "cli_timeout":
+        (harness.log / "wait").touch()
+        timeout = 1
+    request_id = harness.request()
+
+    try:
+        assert harness.run(request_id, timeout_seconds=timeout) == outcome
+    finally:
+        (harness.log / "wait").unlink(missing_ok=True)
+
+    (call,) = harness.calls()
+    assert token not in json.dumps({key: value for key, value in call.items() if key != "env"})
+    assert harness.store.status(request_id)["status"] == ("done" if outcome == "done" else "failed")
+    if outcome == "done":
+        assert harness.store.result(request_id) is not None
+    files = [path for path in harness.store.root.rglob("*") if path.is_file()]
+    assert files
+    for path in files:
+        assert token.encode() not in path.read_bytes()
+    captured = capsys.readouterr()
+    assert token not in captured.out
+    assert token not in captured.err
+    assert token not in caplog.text
 
 
 def test_a_failing_cli_yields_no_result_and_leaves_no_folder(harness):
