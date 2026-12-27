@@ -28,7 +28,7 @@ const SESSION_INTRO = "Die Annahmen gelten nur für diese Sitzung und werden nic
 const SESSION_CONFIRM = "Ich habe diese Annahmen für diese Sitzung geprüft.";
 
 // Oldest first: ticker -> {facts, assessment, inputs, report}. The first two are requests
-// {id, started, state, view, message}, `inputs` is the confirmation form as typed and `report` the
+// {id, started, answered, state, view, message}, `inputs` is the confirmation form as typed and `report` the
 // temporary valuation the server built from it; without a report nothing is confirmed.
 const listings = new Map();
 let capability = null;
@@ -136,8 +136,8 @@ export function adhocOffer(ticker, added) {
 function timerHint(job, runningHint) {
   const state = job.state?.status;
   if (state === "running") return runningHint;
-  // Only the server knows that a request is still waiting.
-  if (state === "queued" && Date.now() - job.started >= STALL_LIMIT) return STALLED_HINT;
+  // Only the server knows that a request is still waiting, so the time of its last answer counts.
+  if (state === "queued" && job.answered - job.started >= STALL_LIMIT) return STALLED_HINT;
   return !state || state === "queued" ? QUEUED_HINT : null;
 }
 
@@ -169,7 +169,7 @@ async function follow(job, node, draw, interval) {
   if (!job.state?.final && Date.now() - job.started < POLL_LIMIT) {
     await followRequest(job.id, job.started, (state) => {
       if (state.error) job.message = state.error.message;
-      else Object.assign(job, { state, message: null });
+      else Object.assign(job, { state, message: null, answered: Date.now() });
       draw();
     }, interval, POLL_LIMIT, {
       ask: () => api(path, headers()).catch(gone),

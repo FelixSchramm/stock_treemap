@@ -665,6 +665,33 @@ def test_adhoc_names_a_stopped_timer_after_five_minutes(live):
     ]
 
 
+def test_adhoc_never_calls_the_timer_stopped_on_an_old_answer():
+    """#438: a "wartet" read minutes ago says nothing about now; only a new answer brings the hint."""
+    result = _adhoc(
+        """
+        const route = () => {
+          if (asked("/api/adhoc/") === 2) page.replaceChildren();  // The reader leaves the view.
+          return reply(status("queued"));
+        };
+        await load("orcl");
+        open("ORCL", { live: true });
+        await settle();
+        const left = asked("/api/adhoc/");
+        clock = 360_000;
+        open("ORCL", { live: true });
+        const back = text(page);
+        while (asked("/api/adhoc/") === left) await new Promise((resolve) => realTimeout(resolve, 1));
+        await new Promise(setImmediate);
+        console.log(JSON.stringify({ left, back, answered: text(page) }));
+        page.replaceChildren();
+        """
+    )
+
+    assert result["left"] == 2
+    assert "Der Pi startet den Auftrag von selbst" in result["back"]
+    assert "scheint nicht aktiv zu sein" in result["answered"]
+
+
 @pytest.mark.parametrize("live", [True, False])
 def test_adhoc_names_the_daily_limit_before_the_consent(adhoc_answers, live):
     """#438: a real server names the limit above the box and explains a running assessment."""
