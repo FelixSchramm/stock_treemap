@@ -23,7 +23,8 @@ der folgende Abschnitt, den CLI-Aufruf der Abschnitt
 
 Die Web-App legt Ad-hoc-Aufträge nur lokal auf dem Pi ab und gibt Status und Ergebnis
 allein an die Browser-Sitzung heraus, die den Auftrag gestellt hat. Ein Auftrag bleibt
-„wartet“, bis der Betreiber den [Ad-hoc-Lauf](#betrieb-342) startet oder der Auftrag abläuft.
+„wartet“, bis ein [Ad-hoc-Lauf](#betrieb-342) ihn bearbeitet (auf dem Pi startet ihn der
+optionale Timer, sonst ein Aufruf von Hand) oder der Auftrag abläuft.
 
 | Teil | Datei | Aufgabe |
 | --- | --- | --- |
@@ -312,7 +313,8 @@ Alles ist standardmäßig aus und wird einzeln eingeschaltet:
 | `~/.config/claude-token.env` (Modus `0600`) | hält `CLAUDE_CODE_OAUTH_TOKEN`; nur `depot-adhoc.service` lädt sie als optionale `EnvironmentFile=-` |
 
 Eine Einschätzung setzt fertige Fakten voraus. Eine neue Analyse braucht deshalb **zwei
-Läufe**: einen für die Fakten und nach der Zustimmung im Browser einen für das Modell.
+Läufe**: einen für die Fakten und nach der Zustimmung im Browser einen für das Modell. Mit
+Timer startet der Pi beide von selbst.
 Der optionale Timer prüft im Minutentakt auf offene Aufträge. Ist der Dienst beim
 Timertermin noch aktiv, läuft die bestehende Instanz weiter.
 
@@ -411,6 +413,16 @@ Die Ansicht gibt es im Demo-Modus
 - Der Status wird alle zwei Sekunden abgefragt, bis der Auftrag fertig oder fehlgeschlagen
   ist, höchstens 20 Minuten lang und nur, solange die Ansicht des Kürzels angezeigt wird.
   Nach 20 Minuten steht dort „Status unbekannt – später neu laden“.
+- Auf einem echten Server (`adhoc.live` in `GET /api/companies`) erklärt die Ansicht den
+  Stand: Ein wartender Auftrag startet von selbst, meist innerhalb einer Minute; die Fakten
+  brauchen etwa eine Minute, das Modell einige Minuten. Wartet ein Auftrag fünf Minuten
+  nach dem Absenden noch, steht dort, dass der Lauf auf dem Pi nicht aktiv zu sein scheint
+  und der Auftrag gültig bleibt; der Hinweis verschwindet mit dem nächsten Zustand. Er kann
+  auch erscheinen, während der Lauf noch an einem früheren Modellstart arbeitet. Die Demo
+  zeigt diese Zusätze nicht.
+- Über der Zustimmung steht auf einem echten Server „Höchstens fünf Einschätzungen pro
+  Tag.“. Ist das Limit erreicht oder fehlt die Anmeldung auf dem Pi, nennt die Ansicht genau
+  das und zeigt keinen Inhalt des Modells.
 - Die Fakten stehen je Abschnitt in einer Tabelle mit Wert, Stand und Quelle; ein fehlender
   Wert ist „n. v.“ mit Grund.
 - Die Bewertung ist die ungespeicherte Vorschau des DCF-Editors, ohne Knopf zum Speichern;
