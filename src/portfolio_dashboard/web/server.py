@@ -755,7 +755,9 @@ def create_app(
         # Without the operator's opt-in the browser shows no ad-hoc controls.
         if adhoc is None:
             return view
-        return {**view, "adhoc": {"note": DEMO_NOTE if source.name == "demo" else LIVE_NOTE}}
+        # ``live``: the Pi answers on a timer, so the browser explains its waiting states.
+        demo = source.name == "demo"
+        return {**view, "adhoc": {"note": DEMO_NOTE if demo else LIVE_NOTE, "live": not demo}}
 
     @app.get("/api/analysis-help")
     def analysis_help() -> dict[str, object]:

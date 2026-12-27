@@ -81,8 +81,13 @@ FAILURES = {
     "facts_invalid": ("rejected", "Die Fakten sind unvollständig oder passen nicht zum angefragten Kürzel."),
     "duplicate_request": ("rejected", "Zu diesen Fakten liegt bereits eine Einschätzung vor."),
     "runner_unavailable": ("rejected", "Das Modellprogramm oder der Skill fehlt auf dem Server."),
-    "login_missing": ("rejected", "Die Anmeldung für das Modellprogramm fehlt auf dem Server."),
-    "daily_limit_reached": ("rejected", "Das Tageslimit für Modell-Einschätzungen ist erreicht."),
+    "login_missing": ("rejected", (
+        "Auf dem Pi fehlt die Anmeldung für das Sprachmodell. Bis sie dort eingerichtet ist, gibt es keine "
+        "Einschätzung."
+    )),
+    "daily_limit_reached": ("rejected", (
+        "Die fünf Einschätzungen für heute sind aufgebraucht. Ab morgen geht es wieder."
+    )),
     "interrupted": ("failed", "Die Modell-Einschätzung wurde unterbrochen."),
     "cli_failed": ("failed", "Das Modellprogramm ist fehlgeschlagen."),
     "cli_timeout": ("failed", "Das Modellprogramm hat das Zeitlimit überschritten."),

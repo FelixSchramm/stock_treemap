@@ -533,7 +533,7 @@ def test_the_sixth_start_of_a_berlin_day_is_refused(harness):
     assert harness.run(sixth) == "daily_limit_reached"
     assert harness.store.status(sixth) == {
         "id": sixth, "status": "rejected", "code": "daily_limit_reached",
-        "reason": "Das Tageslimit für Modell-Einschätzungen ist erreicht.",
+        "reason": "Die fünf Einschätzungen für heute sind aufgebraucht. Ab morgen geht es wieder.",
     }
     assert len(harness.calls()) == 5
 
