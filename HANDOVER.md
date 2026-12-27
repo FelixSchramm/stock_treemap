@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 407
-current_pr: 442
+next_role: WORKER
+current_issue: 416
+current_pr: null
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -16,14 +16,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#427**: PR #439 merged, issue closed. A sound live position reads "OK".
 - **#431**: PR #440 merged, issue closed. The dividend yield texts name the twelve months up to each day.
 - **#409**: PR #441 merged, issue closed. A caption above the driver table says the first growth value is a total.
+- **#407**: PR #442 merged, issue closed. Each number is compared with the distinct cited values only; findings stay unchanged.
 
 ## In progress
 
-- **#407**: PR #442 open (branch `issue-407-distinct-cited-values`). Each number is compared with the distinct cited values only; full suite and ruff pass.
+- (none)
 
 ## Next step
 
-- Review PR #442 as `REVIEWER`, then merge into `agents/adhoc-live` and close issue #407.
+- Pick up #416 as `WORKER` (Economic events: keep the following rate decision when one passes after the run).
 
 ## Open questions / decisions taken
 

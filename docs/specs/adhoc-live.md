@@ -35,3 +35,4 @@ The ad-hoc analysis of a single share is built but needs manual runs on the Pi a
 - The demo export is reproducible: unchanged code gives the same file hashes, so a diff in `demo_snapshot/` shows exactly what a change did.
 - A table of a web view explains itself through its `caption`: `detailTable` in `web/static/js/valuation-detail.js` draws it as a note above the table, so no JavaScript change is needed.
 - `revenue_growth[0]` runs from the last reported fiscal year to forecast year 1 and may cover two years; the demo base case shows it (16.64 % is twice 8 %, compounded).
+- `analysis_output._check_numbers` deduplicates cited values (`set(facts)`) rather than `fact_ids` in `_statement`, so duplicate `unknown_fact_id` findings stay intact and in order while avoiding repeated value comparisons.
