@@ -26,3 +26,8 @@ The ad-hoc analysis of a single share is built but needs manual runs on the Pi a
 - **Ad-hoc run**: `python -m portfolio_dashboard.backend adhoc`; works on open facts requests, then on open assessments.
 - **Facts / assessment**: the two request kinds. An assessment needs finished facts of the same browser session and consent.
 - **partial**: run status in the table `runs` when a phase was incomplete.
+
+## Learnings
+- `treemap.group_status_label` returns "OK" only without any note, and `build_status_notes` lists every other row; a note there means a finding, never plain information.
+- `_course_status_bundle` in `tests/test_refresh.py` builds a one-position refresh offline; pass `market_provider=_FakeMarketProvider(history_bars=...)` for a sound position.
+- `ci.yml` does not run for PRs to `agents/adhoc-live`; the local full suite and ruff are the only checks.

@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 427
-current_pr: 439
+next_role: WORKER
+current_issue: 431
+current_pr: null
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -13,15 +13,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- **#427**: PR #439 merged, issue closed. A sound live position reads "OK".
 
 ## In progress
 
-- **#427**: PR #439 is open and awaits review (full suite and ruff passed).
+- (none)
 
 ## Next step
 
-- Review PR **#439** for issue **#427** as `REVIEWER`.
+- Implement issue **#431** as `WORKER`.
 
 ## Open questions / decisions taken
 
