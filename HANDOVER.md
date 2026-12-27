@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 431
-current_pr: null
+current_pr: 440
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- **#431**: PR #440 open against `agents/adhoc-live`, waiting for review.
 
 ## Next step
 
-- Implement issue **#431** as `WORKER`.
+- Review PR #440 (issue #431) as `REVIEWER`.
 
 ## Open questions / decisions taken
 
