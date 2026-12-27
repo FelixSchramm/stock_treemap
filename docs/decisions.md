@@ -273,3 +273,4 @@
 - #435 – Fehlende optionale Yahoo-Datensätze mit `provider_empty` gelten im Nachtlauf als übersprungen (PR #444).
 - #436 – Die isolierte CLI verwendet `CLAUDE_CODE_OAUTH_TOKEN` als einzige Zugangsdaten. Ein fehlender oder leerer Token ergibt `login_missing` und verbraucht keinen Modellstart (PR #445).
 - #437 – `scripts/install_backend.sh --adhoc` installiert beide Ad-hoc-Units und aktiviert den Minutentimer. Nur `depot-adhoc.service` lädt die optionale Token-Datei (PR #446).
+- #438 – `GET /api/companies` nennt mit `adhoc.live`, ob der Pi von selbst antwortet; nur dann erklärt die Web-App Wartezustände und Tageslimit. Der Hinweis auf einen inaktiven Lauf zählt ab der letzten Antwort des Servers, nicht ab der aktuellen Uhrzeit (PR #448).

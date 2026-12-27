@@ -43,3 +43,6 @@ The ad-hoc analysis of a single share is built but needs manual runs on the Pi a
 - `backend.adhoc_llm._run_cli` passes only `CLAUDE_CODE_OAUTH_TOKEN` alongside the minimal `env` (`HOME`, `TMPDIR`, `PATH`, `LANG`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`); `stderr` goes to `DEVNULL` and `from None` suppresses exception chaining.
 - `depot-adhoc.timer` übernimmt den Minutentakt von `depot-poll.timer`. Ist der Ad-hoc-Dienst beim Timertermin aktiv, läuft dieselbe Instanz weiter.
 - `tests/test_backend_ops.py` verwendet für `systemd-analyze --user verify` ein temporäres `XDG_RUNTIME_DIR`, damit die Unit-Prüfung auch ohne Anmeldesitzung läuft.
+- `adhocView(ticker, { live, interval })` in `web/static/js/adhoc.js` shows the timer texts only for `live`, which comes from `adhoc.live` in `GET /api/companies`; `adhoc` is missing there without the opt-in, so read it with `?.`.
+- A request of the page keeps `started` and `answered`; judge an old state by `answered`, because the view stops polling while it is not shown.
+- `ADHOC_BROWSER` in `tests/test_web_js.py` moves its fake clock only through `setTimeout`, so minutes of polling run at once; `test_a_ticker_runs_to_scenarios_and_no_model_starts_before_the_consent` is the offline end-to-end test.
