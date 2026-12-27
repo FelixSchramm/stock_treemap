@@ -82,9 +82,16 @@ Zwischen Unternehmen liegen mindestens zwei Sekunden. Nach Yahoo-Drosselung
 wird der einzelne Abruf nach 60 Sekunden einmal wiederholt. Fünf aufeinander-
 folgende Drosselungsfehler oder drei Stunden im Analyseschritt beenden die
 Phase. Offene Unternehmen erhalten den Abrufstatus `rate_limited`, der Lauf
-endet mit `partial`. Andere Anbieterfehler werden als `failed` mit einem
-Grundcode gespeichert. Die Protokollzeile je Unternehmen nennt geladene,
-übersprungene und fehlgeschlagene Datensätze.
+endet mit `partial`. Andere Anbieterfehler werden als `failed` mit einem Grundcode gespeichert.
+Fehlt ein optionaler Yahoo-Datensatz (`filings`, `actions`, `insiders`,
+`recommendations`, `holders`, `major`, `targets`) – leer oder als HTTP 404 mit
+„No fundamentals data found“ –, wird er als `provider_empty` gespeichert und
+in der Web-App angezeigt, macht den Lauf aber nicht zu `partial`. Ein Lauf
+endet mit `partial`, wenn ein Abruf tatsächlich scheitert (z. B. HTTP 500,
+Verbindungsfehler, Drosselung oder Budgetende) oder wenn `info`, `prices`
+oder ein Jahres- bzw. Quartalsabschluss fehlt oder leer ist. Die Protokollzeile
+je Unternehmen nennt geladene, übersprungene (einschließlich leerer optionaler
+Datensätze) und fehlgeschlagene Datensätze.
 
 `prices` hält die OHLCV-Tageswerte. `datasets` hält die Analysedatensätze,
 einschließlich der vollständigen Kursrahmen im pandas-JSON-Format `split`
