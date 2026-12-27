@@ -119,7 +119,7 @@ def fake_cli(folder: Path, script: str) -> dict[str, str]:
     folder.mkdir()
     (folder / "claude").write_text(f"#!/bin/sh\n{script}\n")
     (folder / "claude").chmod(0o700)
-    return {"ADHOC_LLM_ENABLED": "1", "PATH": str(folder)}
+    return {"ADHOC_LLM_ENABLED": "1", "CLAUDE_CODE_OAUTH_TOKEN": "test-token", "PATH": str(folder)}
 
 
 def test_unknown_ticker_reaches_an_unsaved_preview_without_a_stored_position(session):

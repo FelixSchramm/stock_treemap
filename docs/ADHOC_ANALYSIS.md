@@ -204,14 +204,15 @@ run_assessment(store, request_id, environ, *, timeout_seconds=900, daily_limit=5
 `run_assessments(store, environ)` ruft sie für jeden offenen Auftrag einmal auf; das tut nur
 der [Ad-hoc-Lauf](#betrieb-342), kein Dienst, Timer oder Endpunkt.
 
-**Die Anmeldung der CLI fehlt noch:** Der Prozess bekommt keine Zugangsdaten, ein echter
-Aufruf endet deshalb mit `cli_failed`. Wie er sich anmelden soll, entscheidet der Eigentümer.
+Der Prozess meldet sich mit dem Abo-Token des Eigentümers aus `CLAUDE_CODE_OAUTH_TOKEN` an;
+andere Zugangsdaten (etwa API-Schlüssel) erhält er nicht.
 
 ### Einstellungen
 
 | Einstellung | Vorgabe | Bedeutung |
 | --- | --- | --- |
 | `ADHOC_LLM_ENABLED` | aus | Nur der Wert `1` erlaubt Modellstarts, unabhängig von `ADHOC_ENABLED`. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | fehlt | Abo-Token für die Anmeldung der `claude`-CLI; fehlt es oder ist es leer, endet der Auftrag mit `login_missing`, ohne Prozessstart. |
 | `PATH` | – | Hier wird das Programm `claude` gesucht. Name, Argumente und Modell stehen fest im Code. |
 | `timeout_seconds` | 900 | Zeitlimit; danach endet die ganze Prozessgruppe. |
 | `daily_limit` | 5 | Modellstarts je Kalendertag in Berlin. |
@@ -239,8 +240,10 @@ Sitzung gehören und noch gültig sein.
   damit nicht belegt) und die [Prognosejahre](#prognosejahre-356).
 - Nichts weiter. Der Prozess läuft ohne Shell und ohne Werkzeuge in einem neuen, leeren
   Ordner, der zugleich sein `HOME` ist und danach gelöscht wird. Er erbt keine
-  Umgebungsvariablen, also auch keinen API-Schlüssel, und lädt weder Projektanweisungen
-  noch Einstellungen oder MCP-Server.
+  Umgebungsvariablen, sondern erhält neben den festen Minimalwerten (`HOME`, `TMPDIR`,
+  `PATH`, `LANG`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`) allein
+  `CLAUDE_CODE_OAUTH_TOKEN` – also keinen API-Schlüssel. Er lädt weder
+  Projektanweisungen noch Einstellungen oder MCP-Server.
 
 ### Prognosejahre (#356)
 
@@ -285,6 +288,7 @@ Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
 | `facts_invalid` | `rejected` | Bündel unvollständig, andere Schemaversion oder anderes Kürzel. |
 | `duplicate_request` | `rejected` | Zu diesen Fakten liegt bereits eine Einschätzung vor. |
 | `runner_unavailable` | `rejected` | `claude` steht nicht im `PATH`, oder die Skill-Datei fehlt. |
+| `login_missing` | `rejected` | `CLAUDE_CODE_OAUTH_TOKEN` fehlt oder ist leer. |
 | `daily_limit_reached` | `rejected` | Tageslimit erreicht. |
 | `interrupted` | `failed` | Ein früherer Lauf brach ab, zum Beispiel durch einen Neustart; er wird nicht wiederholt. |
 | `cli_failed` | `failed` | Die CLI ließ sich nicht ausführen oder endete mit einem Fehlercode (steht im Grund). |
