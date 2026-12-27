@@ -114,8 +114,13 @@ def test_systemd_units_pass_systemd_analyze_verify(tmp_path: Path):
         pytest.skip("systemd-analyze is not installed")
     runtime = tmp_path / "runtime"
     runtime.mkdir(mode=0o700)
-    # The verifier needs a runtime directory even without a logged-in user session.
-    env = {**os.environ, "XDG_RUNTIME_DIR": str(runtime)}
+    # The verifier looks up the update script below %h, so the test must not depend on an installed backend.
+    home = tmp_path / "home"
+    current = home / ".local" / "share" / "depot-backend" / "current"
+    current.parent.mkdir(parents=True)
+    current.symlink_to(ROOT)
+    # It also needs a runtime directory even without a logged-in user session.
+    env = {**os.environ, "HOME": str(home), "XDG_RUNTIME_DIR": str(runtime)}
     env.pop("DBUS_SESSION_BUS_ADDRESS", None)
     result = subprocess.run(
         [analyzer, "--user", "verify", *sorted(UNITS_DIR.iterdir())],
