@@ -108,8 +108,9 @@ oder in eine Datenbank.
 ## Fakten-Worker (#340)
 
 [`backend/adhoc_facts.py`](../src/portfolio_dashboard/backend/adhoc_facts.py) verarbeitet auf
-dem Pi die offenen `facts`-Aufträge, je Lauf jeden einmal, älteste zuerst. **Kein Dienst und
-kein Timer startet ihn**, nur dieser Aufruf:
+dem Pi die offenen `facts`-Aufträge, je Lauf jeden einmal, älteste zuerst. **Standardmäßig ist
+kein Dienst und kein Timer aktiv**; optional richtet `./scripts/install_backend.sh --adhoc`
+den Minutentimer `depot-adhoc.timer` ein ([Betrieb](#betrieb-342)). Von Hand:
 
 ```sh
 ADHOC_ENABLED=1 DEPOT_INPUTS_DIR=<Eingabeverzeichnis> SEC_USER_AGENT=<Kontakt> \
@@ -202,7 +203,8 @@ run_assessment(store, request_id, environ, *, timeout_seconds=900, daily_limit=5
 ```
 
 `run_assessments(store, environ)` ruft sie für jeden offenen Auftrag einmal auf; das tut nur
-der [Ad-hoc-Lauf](#betrieb-342), kein Dienst, Timer oder Endpunkt.
+der [Ad-hoc-Lauf](#betrieb-342), standardmäßig kein aktiver Dienst, Timer oder Endpunkt
+(optional `depot-adhoc.timer` über `./scripts/install_backend.sh --adhoc`).
 
 Der Prozess meldet sich mit dem Abo-Token des Eigentümers aus `CLAUDE_CODE_OAUTH_TOKEN` an;
 andere Zugangsdaten (etwa API-Schlüssel) erhält er nicht.
@@ -305,20 +307,39 @@ Alles ist standardmäßig aus und wird einzeln eingeschaltet:
 | Schritt | Wirkung |
 | --- | --- |
 | `ADHOC_ENABLED=1` und `DEPOT_INPUTS_DIR` für die Web-App | Bedienelemente und Endpunkte |
-| `python -m portfolio_dashboard.backend adhoc` ([Aufruf](#fakten-worker-340)) von Hand | bearbeitet einmal die offenen Faktenaufträge, danach die offenen Einschätzungen |
+| `python -m portfolio_dashboard.backend adhoc` ([Aufruf](#fakten-worker-340)) von Hand oder per optionalem `depot-adhoc.timer` | bearbeitet einmal die offenen Faktenaufträge, danach die offenen Einschätzungen |
 | zusätzlich `ADHOC_LLM_ENABLED=1` für diesen Befehl | erlaubt Modellstarts; sonst endet jede Einschätzung mit `llm_disabled` |
+| `~/.config/claude-token.env` (Modus `0600`) | hält `CLAUDE_CODE_OAUTH_TOKEN`; nur `depot-adhoc.service` lädt sie als optionale `EnvironmentFile=-` |
 
 Eine Einschätzung setzt fertige Fakten voraus. Eine neue Analyse braucht deshalb **zwei
 Läufe**: einen für die Fakten und nach der Zustimmung im Browser einen für das Modell.
+Mit dem optionalen Timer laufen beide innerhalb der nächsten Minute nach Auftrag bzw.
+Zustimmung.
+
+**Timer einrichten und prüfen:** `scripts/install_backend.sh` installiert und aktiviert
+`depot-adhoc.service` und `depot-adhoc.timer` nur mit `--adhoc` (kombinierbar mit `--web`):
+
+```sh
+chmod 600 ~/.config/claude-token.env
+./scripts/install_backend.sh --adhoc
+systemctl --user list-timers 'depot-*'
+journalctl --user -u depot-adhoc.service -n 100
+```
+
+Ohne `claude-token.env` laufen die Fakten weiter; Einschätzungen enden dann mit
+`login_missing`, ohne Prozessstart. Die Backend-Sperre bleibt frei, sodass `poll` nie wartet;
+`TimeoutStartSec=5400` lässt Platz für fünf Läufe à 900 Sekunden plus Faktenabruf.
 
 **Grenzen:** höchstens fünf Modellstarts je Tag, 15 Minuten je Start, 24 Stunden je Auftrag,
 drei Kürzel je Browser-Seite. Die Ansicht fragt 20 Minuten nach dem Status; danach das Kürzel
 erneut wählen, solange der Auftrag gültig ist.
 
-**Abschalten:** Den laufenden Befehl mit Strg+C beenden; der unterbrochene Auftrag endet beim
-nächsten Lauf als `interrupted`. `ADHOC_LLM_ENABLED` weglassen verhindert Modellstarts.
-`ADHOC_ENABLED` entfernen und die Web-App neu starten schaltet Bedienelemente und Endpunkte
-ab. Danach darf `DEPOT_INPUTS_DIR/adhoc/` gelöscht werden.
+**Abschalten:** Den Timer mit `systemctl --user disable --now depot-adhoc.timer` deaktivieren
+und einen laufenden Dienst mit `systemctl --user stop depot-adhoc.service` (von Hand mit
+Strg+C) beenden; der unterbrochene Auftrag endet beim nächsten Lauf als `interrupted`.
+`ADHOC_LLM_ENABLED` weglassen verhindert Modellstarts. `ADHOC_ENABLED` entfernen und die
+Web-App neu starten schaltet Bedienelemente und Endpunkte ab. Danach darf
+`DEPOT_INPUTS_DIR/adhoc/` gelöscht werden.
 
 ## Bewertung einer Sitzung (#342)
 
