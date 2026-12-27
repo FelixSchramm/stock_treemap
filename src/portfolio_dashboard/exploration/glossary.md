@@ -23,7 +23,7 @@
 | Volatilität | Stichprobenstandardabweichung täglicher Log-Renditen × √252; kein Maß für Insolvenzrisiko. |
 | OHLC / SMA | Eröffnung, Hoch, Tief, Schluss / gleitender Durchschnitt von 20 oder 50 Handelstagen. |
 | EPS-Überraschung | Berichtetes EPS relativ zur Analystenschätzung; kein EPS-Wachstum. |
-| Dividendenrendite TTM | Tatsächliche Ausschüttungen des vorangegangenen Kalenderjahres / Kurs. Nicht letzte Rate × 4. |
+| Dividendenrendite TTM | Tatsächliche Ausschüttungen der zwölf Monate bis zum jeweiligen Tag / Kurs. Nicht letzte Rate × 4. |
 | Analysten-Spanne | Niedrigste bis höchste Schätzung; **kein** Konfidenzintervall. |
 | Implizite Volatilität (IV) | In Optionspreisen enthaltene annualisierte Schwankungserwartung. Keine Richtungsprognose. |
 | Abrufstand / Meldestichtag | Zeitpunkt unseres Abrufs / Zeitpunkt der berichteten Information. Beide können weit auseinanderliegen. |
