@@ -70,7 +70,7 @@ def trailing_four(frame):
 
 
 def dividend_yield(dividends, close):
-    """Calculate actual ex-dividends over the prior calendar year / price.
+    """Calculate actual ex-dividends of the twelve months up to each day / price.
 
     :param dividends: full ex-dividend history
     :param close: split-consistent USD closes
