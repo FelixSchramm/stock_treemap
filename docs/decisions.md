@@ -267,3 +267,9 @@
 - #412 – Die Karte lässt das „Quelle:“ am Anfang der vorgeschriebenen EZB-Angabe weg, weil sie das Wort selbst schreibt; der Katalog hält die Angabe vollständig. Manuelle Einträge gelten auch für `ciss_*` (gleiche Skala 0 bis 1), und ohne neues Feld bleibt das Snapshot-Schema 5 (PR #432).
 - #427 – Eine einwandfreie Live-Position hat den Status „OK“; auch die Spalte „Kurszuordnung“ nennt „App“ nicht mehr, sondern nur Anbieter, Symbol und Handelsplatz. Ersetzt den Stand aus #399 (PR #439).
 - #416 – Der Nachtlauf speichert die nächsten zwei Fed- und EZB-Entscheide je Schlüssel, damit nach einem Entscheid der übernächste auch außerhalb der 28 Tage sichtbar bleibt; `economic_calendar.upcoming` zeigt weiter nur den nächsten. Ersetzt die Grenze aus #312 (PR #443).
+- #431 – Die Texte zur Dividendenrendite nennen die zwölf Monate bis zum jeweiligen Stichtag (PR #440).
+- #409 – Ein Hinweis über der Treibertabelle kennzeichnet den ersten Wachstumswert als Gesamtwachstum seit dem letzten berichteten Geschäftsjahr (PR #441).
+- #407 – Die Zahlenprüfung vergleicht jede Zahl mit den unterschiedlichen zitierten Werten und erhält alle Befunde in ihrer Reihenfolge (PR #442).
+- #435 – Fehlende optionale Yahoo-Datensätze mit `provider_empty` gelten im Nachtlauf als übersprungen (PR #444).
+- #436 – Die isolierte CLI verwendet `CLAUDE_CODE_OAUTH_TOKEN` als einzige Zugangsdaten. Ein fehlender oder leerer Token ergibt `login_missing` und verbraucht keinen Modellstart (PR #445).
+- #437 – `scripts/install_backend.sh --adhoc` installiert beide Ad-hoc-Units und aktiviert den Minutentimer. Nur `depot-adhoc.service` lädt die optionale Token-Datei (PR #446).

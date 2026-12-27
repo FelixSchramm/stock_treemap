@@ -41,3 +41,5 @@ The ad-hoc analysis of a single share is built but needs manual runs on the Pi a
 - `backend.analysis_data._record_reason` returns the sanitized failure reason (while `_record` stays boolean for `backend/performance_prices.py`); `provider_empty` on `OPTIONAL_DATASETS` is persisted in `fetches`, logged under `übersprungen`, and does not mark the run as `partial`.
 - `backend.adhoc_llm._assess` checks stripped `CLAUDE_CODE_OAUTH_TOKEN` from `environ` after `runner_unavailable` and before `_count_start`, rejecting missing or blank values with `login_missing` (`rejected`) without updating `llm_starts.txt`.
 - `backend.adhoc_llm._run_cli` passes only `CLAUDE_CODE_OAUTH_TOKEN` alongside the minimal `env` (`HOME`, `TMPDIR`, `PATH`, `LANG`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`); `stderr` goes to `DEVNULL` and `from None` suppresses exception chaining.
+- `depot-adhoc.timer` übernimmt den Minutentakt von `depot-poll.timer`. Ist der Ad-hoc-Dienst beim Timertermin aktiv, läuft dieselbe Instanz weiter.
+- `tests/test_backend_ops.py` verwendet für `systemd-analyze --user verify` ein temporäres `XDG_RUNTIME_DIR`, damit die Unit-Prüfung auch ohne Anmeldesitzung läuft.
