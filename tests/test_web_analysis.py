@@ -708,6 +708,10 @@ def test_demo_assessment_has_title_sources_timestamps_model_and_skill_version():
     assert view["drivers"]["header"] == ["Treiber", "Vorsichtig", "Basis", "Optimistisch"]
     wacc = next(row for row in view["drivers"]["rows"] if row[0] == "Kapitalkosten (WACC)")
     assert [cell["display"] for cell in wacc[1:]] == ["10,00 %", "9,00 %", "8,00 %"]
+    # The first growth value covers two fiscal years at 8 % each, and the caption says so (#409).
+    growth = next(row for row in view["drivers"]["rows"] if row[0].startswith("Umsatzwachstum"))
+    assert growth[2]["display"].startswith("16,64 % · 8,00 %")
+    assert "erste Wert das gesamte Wachstum seit dem letzten berichteten" in view["drivers"]["caption"]
 
 
 def test_demo_assessment_needs_consent_and_finished_facts_of_the_same_session():

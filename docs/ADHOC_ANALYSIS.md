@@ -387,7 +387,9 @@ Die Ansicht gibt es im Demo-Modus
   Antwort trägt „LLM-Einschätzung, keine geprüfte Kennzahl“, Modell, Skill-Version, Stand
   der Fakten und je Aussage ihre Quellen; eine Zahl, die nur eine Webquelle belegt, ist
   markiert. Vor der Anzeige wird die Antwort wie im Runner erneut geprüft. Eine abgelehnte
-  Antwort zeigt nur „Ergebnis verworfen: …“ und keinen Inhalt des Modells.
+  Antwort zeigt nur „Ergebnis verworfen: …“ und keinen Inhalt des Modells. Über der
+  Treibertabelle steht, dass der erste Wert beim Umsatzwachstum das gesamte Wachstum seit dem
+  letzten berichteten Geschäftsjahr ist (#409).
 
 ### Demo
 
