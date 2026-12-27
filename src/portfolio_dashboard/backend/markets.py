@@ -233,9 +233,15 @@ def refresh_markets(
     )
     indices = {name: _market_index(loader.load(name)) for name in loader.list_indices()}
     events, yahoo_available = economic_calendar.load_events(day)
-    # The views filter by their own time: keep the recent releases and everything they may announce.
+    # The views filter by their own time: keep recent releases, the window, and two decisions per
+    # rate key so the following one stays visible after the next one passes.
     since = now - timedelta(days=economic_calendar.LOOKBACK_DAYS)
-    ahead = [event for column in economic_calendar.upcoming(events, now).values() for event in column]
+    ahead = {event for column in economic_calendar.upcoming(events, now).values() for event in column}
+    for key in economic_calendar.RATE_KEYS:
+        ahead.update(sorted(
+            (event for event in events if event.when >= now and event.key == key),
+            key=lambda event: event.when,
+        )[:2])
     kept = tuple(event for event in events if since <= event.when < now or event in ahead)
     sentiment = refresh_sentiment(
         db, now, fred_series=fred_series, manual_path=manual_sentiment_path, http_get=http_get,
