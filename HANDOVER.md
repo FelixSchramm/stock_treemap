@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 435
-current_pr: null
+current_pr: 444
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -21,11 +21,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- **#435**: PR #444 open against `agents/adhoc-live` (`issue-435-optional-yahoo-empty`).
 
 ## Next step
 
-- Implement #435 as `WORKER`.
+- Review PR #444 for #435 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
