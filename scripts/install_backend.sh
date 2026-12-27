@@ -2,9 +2,11 @@
 set -euo pipefail
 
 WEB=0
+ADHOC=0
 for arg in "$@"; do
     case "$arg" in
         --web) WEB=1 ;;
+        --adhoc) ADHOC=1 ;;
         *)
             echo "Unknown argument: $arg" >&2
             exit 2
@@ -34,15 +36,22 @@ fi
 
 mkdir -p "$UNIT_DST"
 for unit in "$UNIT_SRC"/*.service "$UNIT_SRC"/*.timer; do
+    name="$(basename "$unit")"
     # backend_update.sh restarts, and thereby starts, an installed web unit: only on request.
-    if [ "$(basename "$unit")" = "depot-web.service" ] && [ "$WEB" -eq 0 ]; then
+    if [ "$name" = "depot-web.service" ] && [ "$WEB" -eq 0 ]; then
         continue
     fi
-    install -m 0644 "$unit" "$UNIT_DST/$(basename "$unit")"
+    if { [ "$name" = "depot-adhoc.service" ] || [ "$name" = "depot-adhoc.timer" ]; } && [ "$ADHOC" -eq 0 ]; then
+        continue
+    fi
+    install -m 0644 "$unit" "$UNIT_DST/$name"
 done
 
 systemctl --user daemon-reload
 systemctl --user enable --now depot-daily.timer depot-live.timer depot-poll.timer
 if [ "$WEB" -eq 1 ]; then
     systemctl --user enable --now depot-web.service
+fi
+if [ "$ADHOC" -eq 1 ]; then
+    systemctl --user enable --now depot-adhoc.timer
 fi

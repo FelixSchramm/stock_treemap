@@ -458,6 +458,35 @@ def test_one_job_at_a_time_under_a_lock_of_its_own(harness, tmp_path):
     assert len(harness.calls()) == 2
 
 
+def test_second_adhoc_command_while_assessment_runs_exits_without_second_process(harness, tmp_path, monkeypatch):
+    """AC5 (#437): while an assessment holds llm.lock, poll's lock is free and a second adhoc exits cleanly."""
+    from portfolio_dashboard.backend import __main__ as cli
+
+    first, second = harness.request(), harness.request()
+    for name in ("ADHOC_LLM_ENABLED", "CLAUDE_CODE_OAUTH_TOKEN", "PATH"):
+        monkeypatch.setenv(name, harness.environ[name])
+    monkeypatch.setenv("ADHOC_ENABLED", "1")
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(harness.store.root.parent))
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    monkeypatch.setattr(cli, "AdhocStore", lambda _inputs: harness.store)
+    (harness.log / "wait").touch()
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(harness.run, first)
+        try:
+            deadline = monotonic() + 30
+            while not harness.calls() and monotonic() < deadline:
+                sleep(0.01)
+            assert harness.store.status(first)["status"] == "running"
+            with backend_lock(tmp_path / "depot.db"):
+                pass
+            assert cli.main(["adhoc"]) == 0
+            assert harness.store.status(second) is None
+            assert len(harness.calls()) == 1
+        finally:
+            (harness.log / "wait").unlink()
+        assert running.result() == "done"
+
+
 def test_a_duplicate_does_not_start_the_model_again(harness):
     """AC3: neither the same job nor a second request for the same facts starts a run."""
     facts_id = harness.facts()

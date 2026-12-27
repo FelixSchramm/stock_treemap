@@ -586,7 +586,8 @@ chmod 600 ~/.config/depot-backend.env
 `scripts/install_backend.sh` prüft Existenz und Modus `0600` von
 `~/.config/depot-backend.env`, kopiert die Units aus `deploy/systemd/` nach
 `~/.config/systemd/user/`, lädt systemd neu und aktiviert die Timer. Mit `--web` kommt
-`depot-web.service` für die [Web-App](WEB_APP.md) hinzu:
+`depot-web.service` für die [Web-App](WEB_APP.md) hinzu, mit `--adhoc` die beiden Units
+für den [Ad-hoc-Lauf](ADHOC_ANALYSIS.md#betrieb-342) (beide Optionen sind kombinierbar):
 
 - `depot-daily.timer`: täglich 23:15 Europe/Berlin (`Persistent=true`).
   `depot-daily.service` startet vorab `depot-update.service` per
@@ -597,9 +598,22 @@ chmod 600 ~/.config/depot-backend.env
   15 Minuten. Asiatische Handelsplätze liegen außerhalb dieses Fensters und
   werden nicht live abgerufen.
 - `depot-poll.timer`: jede Minute.
+- `depot-adhoc.timer` (nur mit `--adhoc`): jede Minute; startet
+  `depot-adhoc.service` mit `TimeoutStartSec=5400` und eigenen Sperren unter
+  `DEPOT_INPUTS_DIR/adhoc/`, sodass `poll` nicht blockiert wird.
 
 Alle Services setzen `EnvironmentFile=%h/.config/depot-backend.env`,
 `UMask=0077` und `WorkingDirectory=%h/.local/share/depot-backend/current`.
+Allein `depot-adhoc.service` lädt zusätzlich optional
+`EnvironmentFile=-%h/.config/claude-token.env` für `CLAUDE_CODE_OAUTH_TOKEN`; die Datei
+muss Modus `0600` haben (`chmod 600 ~/.config/claude-token.env`). Prüfen und Abschalten
+des optionalen Timers:
+
+```sh
+systemctl --user list-timers 'depot-*'
+journalctl --user -u depot-adhoc.service -n 100
+systemctl --user disable --now depot-adhoc.timer
+```
 
 ### Geprüftes Code-Update
 
@@ -641,6 +655,7 @@ der Versand aus.
 journalctl --user -u 'depot-*'
 journalctl --user -u depot-daily.service -n 100
 journalctl --user -u depot-update.service -n 100
+journalctl --user -u depot-adhoc.service -n 100
 systemctl --user list-timers 'depot-*'
 ```
 
