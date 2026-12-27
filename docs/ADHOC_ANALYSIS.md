@@ -313,22 +313,29 @@ Alles ist standardmäßig aus und wird einzeln eingeschaltet:
 
 Eine Einschätzung setzt fertige Fakten voraus. Eine neue Analyse braucht deshalb **zwei
 Läufe**: einen für die Fakten und nach der Zustimmung im Browser einen für das Modell.
-Mit dem optionalen Timer laufen beide innerhalb der nächsten Minute nach Auftrag bzw.
-Zustimmung.
+Der optionale Timer prüft im Minutentakt auf offene Aufträge. Ist der Dienst beim
+Timertermin noch aktiv, läuft die bestehende Instanz weiter.
+
+Für den Timer in `~/.config/depot-backend.env` den Schalter `ADHOC_ENABLED=1` und dasselbe
+`DEPOT_INPUTS_DIR` wie für die Web-App setzen. Für Modellstarts zusätzlich
+`ADHOC_LLM_ENABLED=1` setzen. Der Dienst findet `claude` beispielsweise in
+`~/.local/bin`. Die optionale Datei `~/.config/claude-token.env` mit Modus `0600` anlegen,
+bevor der Token als `CLAUDE_CODE_OAUTH_TOKEN=<Abo-Token>` eingetragen wird.
 
 **Timer einrichten und prüfen:** `scripts/install_backend.sh` installiert und aktiviert
-`depot-adhoc.service` und `depot-adhoc.timer` nur mit `--adhoc` (kombinierbar mit `--web`):
+mit `--adhoc` den Timer und installiert den zugehörigen Dienst. Die Option ist mit
+`--web` kombinierbar.
 
 ```sh
-chmod 600 ~/.config/claude-token.env
 ./scripts/install_backend.sh --adhoc
 systemctl --user list-timers 'depot-*'
 journalctl --user -u depot-adhoc.service -n 100
 ```
 
-Ohne `claude-token.env` laufen die Fakten weiter; Einschätzungen enden dann mit
-`login_missing`, ohne Prozessstart. Die Backend-Sperre bleibt frei, sodass `poll` nie wartet;
-`TimeoutStartSec=5400` lässt Platz für fünf Läufe à 900 Sekunden plus Faktenabruf.
+Die Fakten laufen auch ohne Token-Datei. Fehlt bei ansonsten gültiger Modellkonfiguration
+der Token, endet die Einschätzung mit `login_missing`. Der Ad-hoc-Lauf und `poll`
+verwenden getrennte Sperren. `TimeoutStartSec=5400` lässt Platz für fünf Modellstarts à
+900 Sekunden plus Faktenabruf.
 
 **Grenzen:** höchstens fünf Modellstarts je Tag, 15 Minuten je Start, 24 Stunden je Auftrag,
 drei Kürzel je Browser-Seite. Die Ansicht fragt 20 Minuten nach dem Status; danach das Kürzel

@@ -112,14 +112,15 @@ def test_systemd_units_pass_systemd_analyze_verify(tmp_path: Path):
     analyzer = shutil.which("systemd-analyze")
     if analyzer is None:
         pytest.skip("systemd-analyze is not installed")
-    unit_dir = tmp_path / "units"
-    unit_dir.mkdir()
-    unit_paths = []
-    for path in sorted(UNITS_DIR.iterdir()):
-        target = unit_dir / path.name
-        target.write_bytes(path.read_bytes())
-        unit_paths.append(str(target))
-    result = subprocess.run([analyzer, "--user", "verify", *unit_paths], capture_output=True, text=True)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(mode=0o700)
+    # The verifier needs a runtime directory even without a logged-in user session.
+    env = {**os.environ, "XDG_RUNTIME_DIR": str(runtime)}
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    result = subprocess.run(
+        [analyzer, "--user", "verify", *sorted(UNITS_DIR.iterdir())],
+        env=env, capture_output=True, text=True,
+    )
     assert result.returncode == 0, result.stderr or result.stdout
 
 
