@@ -52,9 +52,10 @@ EVENTS = (
     EconomicEvent("de_cpi", NOW + timedelta(days=28, seconds=1)),
     EconomicEvent("ecb_rate", NOW + timedelta(days=60)),
     EconomicEvent("ecb_rate", NOW + timedelta(days=90)),
+    EconomicEvent("ecb_rate", NOW + timedelta(days=120)),
 )
-# Everything but the release before the look-back, the one after the window and the second decision.
-KEPT_EVENTS = (*EVENTS[1:4], EVENTS[5])
+# Everything but the release before the look-back, the one after the window and the third decision.
+KEPT_EVENTS = (*EVENTS[1:4], *EVENTS[5:7])
 
 
 @pytest.fixture(autouse=True)
@@ -185,12 +186,12 @@ def test_missing_calendar_dates_remain_unknown():
     assert next(venue.days for venue in schedules if venue.key == "JPX") == {}
 
 
-def test_daily_keeps_the_release_window_and_the_next_rate_decision(market_run):
-    """#312: both calendar bounds and the release's type and date are preserved."""
+def test_daily_keeps_the_release_window_and_the_next_two_rate_decisions(market_run):
+    """#312, #416: keep both calendar bounds and the next two rate decisions, dropping the third."""
     assert market_run.yahoo_events_available and market_run.events == KEPT_EVENTS
     assert [(event.key, event.when.date()) for event in market_run.events] == [
         ("us_pce", date(2026, 12, 16)), ("us_cpi", date(2026, 12, 24)), ("de_zew", date(2027, 1, 20)),
-        ("ecb_rate", date(2027, 2, 21)),
+        ("ecb_rate", date(2027, 2, 21)), ("ecb_rate", date(2027, 3, 23)),
     ]
 
 
@@ -226,6 +227,36 @@ def test_views_of_a_stored_run_show_recent_releases_and_the_next_decisions(
     ]
     assert page(now, "released") == [[], [("Inflation Deutschland (vorläufig)", "14.11.")]]
     assert page(now + timedelta(hours=2), "upcoming")[1] == [("EZB-Zinsentscheid", "17.12.")]
+
+
+def test_following_rate_decision_survives_after_next_one_passes(
+    settings, index_provider, monkeypatch,
+):
+    """#416: keep the second decision per key so the views stay populated after the first passes."""
+    run_at = datetime(2026, 12, 17, 6, 0, tzinfo=BERLIN)
+    monkeypatch.setattr(market_overview, "load_quotes", lambda symbols, now, **kwargs: quotes_for(symbols))
+    # Return one past Yahoo event so the run stays "ok" (otherwise yahoo_available is False).
+    monkeypatch.setattr(
+        economic_calendar, "load_yahoo_events",
+        lambda start, end: (EconomicEvent("de_cpi", run_at - timedelta(days=3), actual=Decimal("2.5")),),
+    )
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+    assert daily.run_daily(settings, step="markets", clock=lambda: run_at).status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+
+    def rates(at, column_index):
+        """Return (name, DD.MM.) pairs for rate decisions shown in ``column_index`` at ``at``."""
+        column = markets_view(bundle, "heute", at)["events"]["columns"][column_index]["upcoming"]
+        return [(entry["name"], entry["when"][3:9]) for entry in column if entry["rate"]]
+
+    # Before the 14:15 ECB decision, only the next decision per key is shown.
+    assert rates(run_at, 0) == [("Fed-Zinsentscheid", "27.01.")]
+    assert rates(run_at, 1) == [("EZB-Zinsentscheid", "17.12.")]
+    # After the ECB decision passes at 14:15, the following one (04.02.) is still in the snapshot.
+    assert rates(datetime(2026, 12, 17, 15, 0, tzinfo=BERLIN), 1) == [("EZB-Zinsentscheid", "04.02.")]
+    # Same for the Fed after 27.01. passes.
+    assert rates(datetime(2027, 1, 28, 6, 0, tzinfo=BERLIN), 0) == [("Fed-Zinsentscheid", "17.03.")]
 
 
 def test_demo_markets_is_complete_and_round_trips_without_providers(monkeypatch):
