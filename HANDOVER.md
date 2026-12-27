@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 436
-current_pr: 445
+next_role: WORKER
+current_issue: 437
+current_pr: null
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -19,14 +19,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#407**: PR #442 merged, issue closed. Each number is compared with the distinct cited values only; findings stay unchanged.
 - **#416**: PR #443 merged, issue closed. `refresh_markets` keeps the next two future decisions per `RATE_KEYS`.
 - **#435**: PR #444 merged, issue closed. Missing optional Yahoo datasets (`provider_empty` / HTTP 404 "No fundamentals data found") no longer mark the nightly run as `partial`.
+- **#436**: PR #445 merged, issue closed. Isolated ad-hoc CLI signs in with only `CLAUDE_CODE_OAUTH_TOKEN` and rejects missing/blank tokens with `login_missing` without counting a start.
 
 ## In progress
 
-- **#436**: PR #445 open against `agents/adhoc-live` (`issue-436-cli-oauth-token`).
+- (none)
 
 ## Next step
 
-- Review PR #445 for #436 as `REVIEWER`.
+- Start issue #437 as `WORKER`.
 
 ## Open questions / decisions taken
 
