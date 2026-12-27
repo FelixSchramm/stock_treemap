@@ -205,7 +205,8 @@ export function analysisView(tab, sub, choice, updateRoute) {
       const request = ++latest;
       const temporary = adhocChoice();
       if (temporary) {
-        content.replaceChildren(adhocView(temporary, { live: catalog.adhoc.live }));
+        // A server restarted without the opt-in no longer names it.
+        content.replaceChildren(adhocView(temporary, { live: catalog.adhoc?.live }));
         return;
       }
       if (!catalog.companies.some(({ key }) => key === choice.company)) {

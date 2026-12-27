@@ -1211,12 +1211,16 @@ def test_adhoc_waiting_texts_follow_the_catalogue_of_the_server(live):
         }};
         await form.listeners.submit({{ preventDefault() {{}} }});
         await settle();
-        console.log(JSON.stringify(drawn[0]));
+        delete api["/api/companies"].adhoc;  // The operator withdraws the opt-in; the page stays open.
+        showRoute("#/technik/momentum?c=MSFT", document.createElement("nav"), page);
+        await settle();
+        console.log(JSON.stringify({{ waiting: drawn[0], withdrawn: text(page) }}));
         """,
     )
 
-    assert "Datenabruf wartet" in result
-    assert ("Datenabruf wartet. Der Pi startet den Auftrag von selbst" in result) is live
+    assert "Datenabruf wartet" in result["waiting"]
+    assert ("Datenabruf wartet. Der Pi startet den Auftrag von selbst" in result["waiting"]) is live
+    assert "ORCL · ad hocAus." in result["withdrawn"]
 
 
 # Draws every chart at once, as the browser does after layout, and reads the built page.
