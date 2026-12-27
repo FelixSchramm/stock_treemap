@@ -31,3 +31,5 @@ The ad-hoc analysis of a single share is built but needs manual runs on the Pi a
 - `treemap.group_status_label` returns "OK" only without any note, and `build_status_notes` lists every other row; a note there means a finding, never plain information.
 - `_course_status_bundle` in `tests/test_refresh.py` builds a one-position refresh offline; pass `market_provider=_FakeMarketProvider(history_bars=...)` for a sound position.
 - `ci.yml` does not run for PRs to `agents/adhoc-live`; the local full suite and ruff are the only checks.
+- Theme notes (`a.note` in `exploration/charts.py`) are stored results: a changed note needs a new demo export (`docs/DEVELOPMENT.md`) and the same text in `tests/theme_figures.json`.
+- The demo export is reproducible: unchanged code gives the same file hashes, so a diff in `demo_snapshot/` shows exactly what a change did.
