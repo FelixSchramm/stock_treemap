@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 438
-current_pr: null
+current_pr: 448
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -14,8 +14,8 @@ issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 
 ## In progress
 
-- **#438** is queued for the worker.
+- **#438** is implemented in PR #448 and waits for review.
 
 ## Next step
 
-- Read #438 and implement its acceptance criteria as `WORKER`.
+- Review PR #448 against the acceptance criteria of #438 as `REVIEWER`.
