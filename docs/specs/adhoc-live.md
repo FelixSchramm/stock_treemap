@@ -1,0 +1,28 @@
+# Ad-hoc analysis goes live, follow-ups
+
+Epic: #434. Integration branch: `agents/adhoc-live`.
+
+## Goal
+The ad-hoc analysis of a single share is built but needs manual runs on the Pi and has no login for the model. After this epic hal answers a request on its own. The epic also clears small follow-ups from earlier reviews.
+
+## Success criteria
+- Ticker, facts, consent, assessment and scenarios work without a command on the Pi, proven offline with fakes.
+- The nightly run is `partial` only if something really failed.
+- Texts and status names say what the code does (#407, #409, #416, #427, #431).
+
+## Non-goals
+- Activation on hal, a real model call, deployment, merge to `main`: separate steps by the owner's session.
+- Streamlit changes beyond shared texts, FRED series, buy or sell advice, saving assessments.
+
+## Constraints
+- Off by default. Consent per request, at most five model starts per Berlin day. No paid API and no fallback to another provider.
+- The token is a secret: only in the environment of `depot-adhoc.service` and of the isolated process.
+- Only allowlisted public facts reach the model (`docs/ADHOC_ANALYSIS.md`).
+- Tests are offline and synthetic. No real holdings, provider responses, tokens or private paths in GitHub.
+- No new dependency. Never run `systemctl`, the installer or `~/.config` changes on the host.
+- German UI and operator docs, English code and tests.
+
+## Glossary
+- **Ad-hoc run**: `python -m portfolio_dashboard.backend adhoc`; works on open facts requests, then on open assessments.
+- **Facts / assessment**: the two request kinds. An assessment needs finished facts of the same browser session and consent.
+- **partial**: run status in the table `runs` when a phase was incomplete.
