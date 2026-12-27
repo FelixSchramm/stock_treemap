@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 416
-current_pr: 443
+next_role: WORKER
+current_issue: 435
+current_pr: null
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -17,14 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - **#431**: PR #440 merged, issue closed. The dividend yield texts name the twelve months up to each day.
 - **#409**: PR #441 merged, issue closed. A caption above the driver table says the first growth value is a total.
 - **#407**: PR #442 merged, issue closed. Each number is compared with the distinct cited values only; findings stay unchanged.
+- **#416**: PR #443 merged, issue closed. `refresh_markets` keeps the next two future decisions per `RATE_KEYS`.
 
 ## In progress
 
-- **#416**: PR #443 open on `issue-416-keep-next-two-rates` (`refresh_markets` keeps the next two decisions per `RATE_KEYS`, docs updated, ruff and full suite passed).
+- (none)
 
 ## Next step
 
-- Review PR #443 for #416 as `REVIEWER`.
+- Implement #435 as `WORKER`.
 
 ## Open questions / decisions taken
 
