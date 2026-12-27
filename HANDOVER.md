@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 416
-current_pr: null
+current_pr: 443
 integration_branch: agents/adhoc-live
 issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
 ---
@@ -20,11 +20,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- **#416**: PR #443 open on `issue-416-keep-next-two-rates` (`refresh_markets` keeps the next two decisions per `RATE_KEYS`, docs updated, ruff and full suite passed).
 
 ## Next step
 
-- Pick up #416 as `WORKER` (Economic events: keep the following rate decision when one passes after the run).
+- Review PR #443 for #416 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
