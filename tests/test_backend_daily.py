@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -957,3 +958,31 @@ def test_a_held_security_without_a_yahoo_symbol_is_known_by_its_isin():
         Mock(isin=STOCK_1, yahoo_symbol=None), Mock(isin=STOCK_2, yahoo_symbol="SAP.DE")))
 
     assert watchlist_risk.held_identifiers(Mock(ledger=ledger, tables=tables)) == (STOCK_1,)
+
+
+def test_runs_hide_only_the_deprecations_inside_yfinance():
+    """yfinance shows them again when it is imported, so the order is tested in a new process."""
+    code = """
+import warnings
+from portfolio_dashboard.backend.daily import _hide_yfinance_deprecations
+
+def warn(module, category):
+    warnings.warn_explicit(f"{module} {category.__name__}", category, "file.py", 1, module=module, registry={})
+
+import pandas.errors
+import yfinance
+warn("yfinance.utils", pandas.errors.Pandas4Warning)
+_hide_yfinance_deprecations()
+warnings.filterwarnings("default", category=DeprecationWarning, module="portfolio_dashboard")
+for module in ("yfinance.utils", "portfolio_dashboard.daily"):
+    for category in (pandas.errors.Pandas4Warning, UserWarning, FutureWarning):
+        warn(module, category)
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    shown = re.findall(r"Warning: (\S+) (\w+)", result.stderr)
+    assert shown == [
+        ("yfinance.utils", "Pandas4Warning"),  # before the filter: the test sees what it hides
+        ("yfinance.utils", "UserWarning"), ("yfinance.utils", "FutureWarning"),
+        ("portfolio_dashboard.daily", "Pandas4Warning"),
+        ("portfolio_dashboard.daily", "UserWarning"), ("portfolio_dashboard.daily", "FutureWarning"),
+    ]

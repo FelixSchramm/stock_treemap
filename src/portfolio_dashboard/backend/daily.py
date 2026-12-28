@@ -2,6 +2,7 @@
 analysis and market state."""
 
 import sqlite3
+import warnings
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import replace
@@ -223,6 +224,18 @@ def new_run(kind: str, started: datetime) -> store.Run:
     return store.Run(uuid4().hex, kind, started, None, "running", version("portfolio-dashboard"))
 
 
+def _hide_yfinance_deprecations() -> None:
+    """Keep the deprecation warnings yfinance causes in its own code out of the journal.
+
+    A run logged thousands of them and nobody here can act on them. yfinance adds a filter that
+    shows them when it is imported, so this one must come later, and ``PYTHONWARNINGS`` has no
+    effect. Other warnings, those of our own code and the test suite are not affected.
+    """
+    import yfinance  # noqa: F401
+
+    warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"yfinance\.")
+
+
 def run_steps(
     db: sqlite3.Connection, db_path: Path, run: store.Run, steps: tuple[str, ...], *,
     settings_loader: Callable[[], BackendSettings], clock: Callable[[], datetime],
@@ -231,6 +244,7 @@ def run_steps(
     ticker_factory=None, sleep=None,
 ) -> store.Run:
     """Refresh selected phases and optionally publish under the caller's lock."""
+    _hide_yfinance_deprecations()
     started = run.started_at
     day = started.astimezone(_BERLIN).date()
     failure = "Backend-Konfiguration konnte nicht geladen werden."

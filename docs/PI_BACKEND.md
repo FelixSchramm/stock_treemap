@@ -695,6 +695,10 @@ Steht `depot-poll.path` auf `failed`, konnte der Dienst mehrmals schnell nachein
 starten, etwa ohne Env-Datei. Aufträge holt dann nur der Timer; nach der Behebung
 `systemctl --user restart depot-poll.path` ausführen.
 
+`daily` und `poll` blenden die Veraltungshinweise aus, die yfinance in seinem eigenen Code
+auslöst (`DeprecationWarning`); alle anderen Warnungen bleiben im Protokoll, und die Testsuite
+zeigt auch diese.
+
 ### Wiederherstellung aus einer Sicherung
 
 Die täglichen Sicherungen enthalten `runs`, `companies`, `prices`, `datasets`,
