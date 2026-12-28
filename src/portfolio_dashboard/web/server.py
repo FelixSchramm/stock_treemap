@@ -460,7 +460,8 @@ def create_app(
     app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     # Inside the compression, so the ETag belongs to the content and not to its encoding.
     app.add_middleware(_ApiRevalidation)
-    app.add_middleware(GZipMiddleware)
+    # Level 5 saves most of the time of the default 9 for about 5 % more bytes.
+    app.add_middleware(GZipMiddleware, compresslevel=5)
     app.add_middleware(_WriteGuard)
     # Outermost, so a refusal of the write guard is marked as well.
     app.add_middleware(_PrivateNoStore)
