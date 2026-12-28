@@ -1221,6 +1221,8 @@ class SnapshotCoordinator:
         self._clock = clock
         self._demo = demo
         self._cached: _LoadedSnapshot | None = None
+        # The decoded daily core by its metadata: a newer live file changes only the values laid over it.
+        self._core: tuple[tuple[object, object, object] | None, tuple] = (None, ())
         self._pinned: _LoadedSnapshot | None = None
         # Last decoded performance with the stored text it came from.
         self._performance: tuple[str | None, DepotPerformance | None] = (None, None)
@@ -1250,8 +1252,11 @@ class SnapshotCoordinator:
             and (cached.retry_live_at is None or now < cached.retry_live_at)
         ):
             return cached
-        core_bytes = self._source.read_object(daily_manifest.files["core"])
-        depot, listings, watchlist, markets, runs, companies, results, valuation_at = _decode_core(core_bytes)
+        core = daily_manifest.files["core"]
+        core_key = core["object"], core["sha256"], core.get("size")
+        if self._core[0] != core_key:
+            self._core = core_key, _decode_core(self._source.read_object(core))
+        depot, listings, watchlist, markets, runs, companies, results, valuation_at = self._core[1]
         daily_depot = depot
         retry_live_at = None
         if effective_live is not None:

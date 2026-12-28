@@ -712,6 +712,51 @@ def test_newer_live_file_updates_today_and_banner_while_older_is_ignored(tmp_pat
     assert app.metric[0].value == "2.000,00 EUR"
 
 
+def test_live_runs_reuse_the_decoded_core_without_keeping_older_live_values(tmp_path, monkeypatch):
+    """Every live file is laid over the untouched daily core, which is decoded once per core file."""
+    snap = _copy_demo_snapshot(tmp_path)
+    now = datetime(2026, 10, 23, 12, 45, tzinfo=UTC)
+    decoded = []
+    decode_core = snapshot_source._decode_core
+    monkeypatch.setattr(snapshot_source, "_decode_core", lambda data: decoded.append(1) or decode_core(data))
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: now)
+    daily = coordinator.load(), coordinator.watchlist_bundle(), coordinator.markets_bundle()
+    before = codec.encode(daily)
+    payloads = _build_live_payloads(coordinator, now)
+
+    _write_live_snapshot(snap, now - timedelta(minutes=30), payloads)
+    assert coordinator.load(refresh=True).valuation.total_eur == Decimal("2100")
+    assert coordinator.load(daily=True) is daily[0]
+    # The next live file names no Watchlist, whose earlier live values must go.
+    payloads["depot"]["total_eur"] = Decimal("2200")
+    del payloads["watchlist"]
+    _write_live_snapshot(snap, now - timedelta(minutes=15), payloads)
+    assert coordinator.load(refresh=True).valuation.total_eur == Decimal("2200")
+    fresh = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: now)
+    fresh_state = fresh.load(), fresh.watchlist_bundle(), fresh.markets_bundle()
+    state = coordinator.load(), coordinator.watchlist_bundle(), coordinator.markets_bundle()
+    assert codec.encode(state) == codec.encode(fresh_state)
+    assert state[1] == daily[1]
+    assert codec.encode(daily) == before
+    assert len(decoded) == 2  # once per coordinator
+
+    _rewrite_core(snap, lambda conn: conn.execute("DELETE FROM runs"))
+    assert coordinator.load(refresh=True).valuation.total_eur == Decimal("2000")
+    assert coordinator.last_run is None and len(decoded) == 3
+
+
+def test_a_broken_core_is_not_kept_as_decoded(tmp_path):
+    """After an unreadable core the next request reads the file again."""
+    snap = _copy_demo_snapshot(tmp_path)
+    path = snap / _load_manifest(snap)["files"]["core"]["object"]
+    intact = path.read_bytes()
+    path.write_bytes(b"corrupt")
+    coordinator = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    assert not coordinator.status().available
+    path.write_bytes(intact)
+    assert coordinator.status().available
+
+
 def test_live_file_without_reference_date_shows_none(tmp_path):
     """#290 AC3: live rows without ``reference_date`` still load and show no date."""
     snap = _copy_demo_snapshot(tmp_path)
