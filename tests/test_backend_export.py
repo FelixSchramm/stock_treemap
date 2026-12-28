@@ -190,6 +190,30 @@ def test_core_keeps_400_day_snapshots_and_bounded_runs_per_kind(tmp_path):
         assert "live-09" not in run_ids
 
 
+def test_core_carries_the_time_but_not_the_payload_of_a_day(tmp_path):
+    """The core does not grow with the content of past days, which the master database keeps."""
+    db_path = tmp_path / "master.sqlite"
+    _seed_store(db_path)
+    first = export.export_from_path(db_path, tmp_path / "first")
+    payload = {"d": [f"{i:x}" for i in range(20_000)]}
+    with closing(store.open_store(db_path)) as db, db:
+        for offset in range(1, 31):
+            stamp = NOW - timedelta(days=offset)
+            store.upsert_snapshot(db, store.Snapshot(DAY - timedelta(days=offset), "valuation", payload, stamp))
+
+    manifest = export.export_from_path(db_path, tmp_path / "later")
+    assert manifest["files"]["core"]["size"] < first["files"]["core"]["size"] + 2_000
+    with closing(_read_gz_sqlite(tmp_path / "later" / manifest["files"]["core"]["object"])) as conn:
+        rows = conn.execute("SELECT day, kind, payload, written_at FROM snapshots WHERE day < ?", (DAY.isoformat(),))
+        assert set(rows) == {
+            ((DAY - timedelta(days=offset)).isoformat(), "valuation", "null", (NOW - timedelta(days=offset)).isoformat())
+            for offset in range(1, 31)
+        }
+    with closing(store.open_store(db_path)) as db:
+        for offset in range(1, 31):
+            assert store.get_snapshot(db, DAY - timedelta(days=offset), "valuation", dict[str, list[str]]).payload == payload
+
+
 def test_export_includes_company_without_results(tmp_path):
     """A daily run limited to another company still exports an empty analysis file."""
     db_path = tmp_path / "master.sqlite"

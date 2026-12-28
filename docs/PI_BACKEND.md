@@ -363,8 +363,11 @@ Quellkonfiguration.
   Bereichen `depot`, `watchlist`, `valuation` (inkl. gespeicherter Annahmen in
   den Details) und `markets`, die Analyse-Zusammenfassungen (`signal_card`,
   `key_figures`), die letzten Läufe (`runs`, letzte 50 sowie der jeweils letzte
-  Lauf pro Laufart) und Tagesstände (`snapshots`) der letzten 400 Tage ab dem
-  jüngsten gespeicherten Tag einschließlich.
+  Lauf pro Laufart) und die Zeitpunkte der Tagesstände (`snapshots`) der letzten
+  400 Tage ab dem jüngsten gespeicherten Tag einschließlich. Ihr Inhalt (`payload`)
+  steht dort als `null`: Kein Leser braucht ihn, und die Kerndatei wüchse sonst mit
+  jedem Tag. Die Hauptdatenbank und ihre Sicherungen behalten alle Tagesstände
+  vollständig.
 - `analysis/<key>-<sha12>.sqlite.gz`: Themen- (`theme:*`) und Vergleichsdaten
   (`comparison:*`) je Unternehmen. `<key>` ist das geprüfte Yahoo-Symbol mit
   Zeichen außerhalb `[A-Za-z0-9._-]` als `_`. Für registrierte Unternehmen
@@ -389,6 +392,14 @@ Hash-Dateien erhalten.
 Snapshot-Objekte) erhöht `SNAPSHOT_SCHEMA` in `portfolio_dashboard.backend.export`.
 Das gilt auch für neue Grundcodes in `market_sentiment.REASON_TEXTS`, weil ältere
 Leser unbekannte Codes ablehnen.
+
+Keine neue Nummer braucht eine Änderung nur, wenn jeder Leser des aktuellen und des
+vorherigen Schemas nachweislich beide Fassungen gleich versteht. Das gilt für den seit
+dem 28.12.2026 leeren Inhalt der Tagesstände: Alle Leser fragen aus `snapshots` nur `day`,
+`kind` und `written_at` ab. Neue und alte Leser zeigen deshalb alte und neue Dateien mit
+denselben Werten, die Reihenfolge der Auslieferung ist beliebig, und nach einer Rückkehr
+zum vorherigen Release schreibt der nächste Export die Inhalte wieder aus der
+Hauptdatenbank in die Kerndatei. Schema bleibt 5.
 
 **Reihenfolge bei einem neuen Schema (Leser zuerst):** Leser akzeptieren das aktuelle
 und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 5
