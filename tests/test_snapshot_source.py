@@ -757,6 +757,17 @@ def test_a_broken_core_is_not_kept_as_decoded(tmp_path):
     assert coordinator.status().available
 
 
+def test_local_sources_keep_few_raw_files_and_r2_many(tmp_path):
+    """Only files that are slow to fetch stay in memory beside their decoded content."""
+    snap = _copy_demo_snapshot(tmp_path)
+    coordinator = SnapshotCoordinator(source := SnapshotSource.from_dir(snap))
+    keys = [name.removeprefix("analysis/") for name in _load_manifest(snap)["files"] if name != "core"]
+    first = [coordinator.analysis_results(key) for key in keys]
+    assert len(keys) == 4 and len(source._object_cache._entries) == 2
+    assert all(coordinator.analysis_results(key) is texts for key, texts in zip(keys, first, strict=True))
+    assert SnapshotSource.from_r2(None, "b")._object_cache._max_entries == 32
+
+
 def test_live_file_without_reference_date_shows_none(tmp_path):
     """#290 AC3: live rows without ``reference_date`` still load and show no date."""
     snap = _copy_demo_snapshot(tmp_path)

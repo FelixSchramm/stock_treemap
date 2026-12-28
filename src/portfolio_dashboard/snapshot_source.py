@@ -91,6 +91,8 @@ from portfolio_dashboard.watchlist_sheet import WatchlistSnapshot
 
 MANIFEST_TTL_SECONDS = 60
 DEFAULT_OBJECT_CACHE_SIZE = 32
+# A local file is read again in a millisecond, so its bytes need not stay beside the decoded content.
+LOCAL_OBJECT_CACHE_SIZE = 2
 ANALYSIS_CACHE_SIZE = 8
 MAX_TRADING_AGE = timedelta(hours=24)
 SUPPORTED_SCHEMAS = (SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA - 1)
@@ -954,7 +956,7 @@ class SnapshotSource:
         directory: str | Path,
         *,
         manifest_ttl_seconds: float = MANIFEST_TTL_SECONDS,
-        max_entries: int = DEFAULT_OBJECT_CACHE_SIZE,
+        max_entries: int = LOCAL_OBJECT_CACHE_SIZE,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> "SnapshotSource":
         """Create a source reading a local snapshot directory (``PORTFOLIO_SNAPSHOT_DIR``)."""
@@ -981,7 +983,7 @@ class SnapshotSource:
         cls,
         *,
         manifest_ttl_seconds: float = MANIFEST_TTL_SECONDS,
-        max_entries: int = DEFAULT_OBJECT_CACHE_SIZE,
+        max_entries: int = LOCAL_OBJECT_CACHE_SIZE,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> "SnapshotSource":
         """Create a source reading the bundled synthetic ``demo_snapshot/`` directory."""
