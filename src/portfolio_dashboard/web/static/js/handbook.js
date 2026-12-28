@@ -44,7 +44,9 @@ export function handbookView(anchor, origin) {
     const index = sections.findIndex((section) => section.anchor === anchor);
     const parts = sections.map((section, at) => el(
       "section",
-      null,
+      // The browser puts off the layout of the sections below. Those above the asked one need their real
+      // height at once, or the text would jump when the reader scrolls up.
+      { class: at > index && "below" },
       at === index && back,
       section.level > 0 && el(`h${section.level}`, null, section.title),
       markdown(section.body),
