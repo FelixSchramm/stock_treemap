@@ -573,7 +573,7 @@ Werte ohne Kurs zählen weder zu N₊ noch zu N₋. Daneben stehen der stärkste
 
 **Definition.** Die Übersicht verfolgt 15 Weltindizes in Europa, Amerika und Asien sowie 11 US-Sektoren über die Select-Sector-SPDR-ETFs. Hinzu kommen 19 europäische Sektoren über die iShares-STOXX-Europe-600-Sektor-ETFs und EUR/USD, Gold, Brent und Bitcoin. Die Sektor-ETFs ersetzen Sektorindizes, die Yahoo nicht verlässlich führt.
 
-**Formel.** Indizes und ETFs nutzen die Kursperioden aus [Kapitel 2.1](#kursperioden). Devisen, Rohstoffe und Krypto handeln rund um die Uhr. „Heute“ ist für sie die Veränderung zum vorherigen Tagesbalken. Woche, Monat und Jahr vergleichen mit dem letzten Tagesschluss am oder vor demselben Zieldatum wie in Kapitel 2.1:
+**Formel.** Indizes und ETFs nutzen die Kursperioden aus [Kapitel 2.1](#kursperioden). Devisen, Rohstoffe und Krypto handeln rund um die Uhr. „Heute“ ist für sie die Veränderung zum vorherigen Tagesbalken. Das gilt auch für Euro Stoxx 50 und STOXX Europe 600, weil deren Tagesbalken bei Yahoo keinem Börsenkalender folgen. Woche, Monat und Jahr vergleichen mit dem letzten Tagesschluss am oder vor demselben Zieldatum wie in Kapitel 2.1:
 
 $$
 r = 100 \cdot \left( \frac{P_{\text{letzter}}}{P_{\text{ref}}} - 1 \right), \qquad P_{\text{ref}} = \text{letzter Tagesschluss am oder vor dem Ziel}
@@ -587,7 +587,7 @@ Reichen die Tagesschlüsse nicht bis zum Ziel zurück, gibt es für den Zeitraum
 
 - Geprüfte Symbole: `WORLD_INDICES` ([market_overview.py](market_overview.py#WORLD_INDICES)), `US_SECTORS` ([market_overview.py](market_overview.py#US_SECTORS)), `EUROPE_SECTORS` ([market_overview.py](market_overview.py#EUROPE_SECTORS)), `ASSETS` ([market_overview.py](market_overview.py#ASSETS)).
 - `_fetch` lädt Historie und Kurs je Symbol und verwirft Antworten mit falscher Zeitzone ([market_overview.py](market_overview.py#_fetch)). `load_quotes` ruft bis zu acht Symbole parallel ab ([market_overview.py](market_overview.py#load_quotes)).
-- `_close_period` rechnet Woche, Monat und Jahr der rund um die Uhr gehandelten Märkte ([market_overview.py](market_overview.py#_close_period)), `_last_year` kürzt die Tagesschlüsse auf ein Jahr ab dem Jahresvergleichskurs ([market_overview.py](market_overview.py#_last_year)).
+- `_close_period` rechnet Woche, Monat und Jahr der rund um die Uhr gehandelten Märkte und der beiden STOXX-Indizes ([market_overview.py](market_overview.py#_close_period)), `_last_year` kürzt die Tagesschlüsse auf ein Jahr ab dem Jahresvergleichskurs ([market_overview.py](market_overview.py#_last_year)).
 - `build_market_figure` baut die Treemap ([start_view.py](start_view.py#build_market_figure)), `_render_trend_tile` die Kacheln ([start_view.py](start_view.py#_render_trend_tile)) und `_period_curve` deren Kurve vom Vergleichskurs bis zum aktuellen Kurs ([start_view.py](start_view.py#_period_curve)).
 
 <a id="indexdetail"></a>

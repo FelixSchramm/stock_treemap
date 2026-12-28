@@ -211,6 +211,24 @@ def test_missing_invalid_or_conflicting_metadata_is_unavailable(
     assert result.valuation.provenance.observed_at is None
 
 
+@pytest.mark.parametrize("changes,available", [
+    ({"currency": None, "instrumentType": "INDEX"}, True),
+    ({"currency": "EUR", "instrumentType": "INDEX"}, False),
+    ({"currency": None, "instrumentType": "EQUITY"}, False),
+])
+def test_only_an_index_may_lack_its_currency(setup_provider, changes, available):
+    """An index level is in points; a different currency and other instruments stay rejected."""
+    provider, instrument, ticker = setup_provider
+    ticker.metadata.update(changes)
+    quote, history = provider.latest_quote(instrument).valuation, provider.history(instrument, START, END)
+    expected = ValueStatus.AVAILABLE if available else ValueStatus.MISSING
+    assert quote.status is history.status is expected
+    if available:
+        assert quote.unit == history.unit == USD
+    else:
+        assert code(quote) == code(history) == "unknown_or_conflicting_unit"
+
+
 def test_explicit_zero_quote_is_available(setup_provider):
     provider, instrument, ticker = setup_provider
     ticker.metadata["regularMarketPrice"] = 0

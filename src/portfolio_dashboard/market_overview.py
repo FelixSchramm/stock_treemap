@@ -65,7 +65,7 @@ class MarketSymbol:
 WORLD_INDICES = (
     MarketSymbol("DAX", "^GDAXI", "Europa", "GER", "EUR", BERLIN, "GER"),
     MarketSymbol("MDAX", "^MDAXI", "Europa", "GER", "EUR", BERLIN, "GER"),
-    # STOXX indices follow the Eurex trading days, which equal the German closures.
+    # GER gives the STOXX indices their trading hours only, see DAILY_BAR_INDICES.
     MarketSymbol("Euro Stoxx 50", "^STOXX50E", "Europa", "ZRH", "EUR", "Europe/Zurich", "GER"),
     MarketSymbol("STOXX Europe 600", "^STOXX", "Europa", "ZRH", "EUR", "Europe/Zurich", "GER"),
     MarketSymbol("FTSE 100", "^FTSE", "Europa", "FGI", "GBP", "Europe/London", "LSE"),
@@ -80,6 +80,9 @@ WORLD_INDICES = (
     MarketSymbol("KOSPI", "^KS11", "Asien", "KSC", "KRW", "Asia/Seoul", "KSC"),
     MarketSymbol("Nifty 50", "^NSEI", "Asien", "NSI", "INR", "Asia/Kolkata", "NSI"),
 )
+# Yahoo's daily bars of these indices follow no exchange calendar: there is one for 24 December 2026,
+# when Xetra was closed, and none for some German trading days. Changes use the bars as they are.
+DAILY_BAR_INDICES = frozenset({"^STOXX50E", "^STOXX"})
 # Select Sector SPDR ETFs (NYSE Arca) for the eleven S&P 500 sectors.
 US_SECTORS = tuple(
     MarketSymbol(name, symbol, "USA", "PCX", "USD", NY, "PCX")
@@ -191,7 +194,9 @@ def _listing(item: MarketSymbol) -> VerifiedListing:
 
 
 def _close_period(closes, period: str) -> tuple[Decimal | None, date | None]:
-    """24-hour market: change since the last daily close on or before the period's target date.
+    """Change since the last daily close on or before the period's target date, without a calendar.
+
+    Used for 24-hour markets and ``DAILY_BAR_INDICES``.
 
     :param closes: Daily closes, oldest first.
     :param period: ``Woche``, ``Monat`` or ``Jahr``.
@@ -227,7 +232,7 @@ def _fetch(item, now, calendars, ticker_factory) -> MarketQuote:
         if history.status is not ValueStatus.AVAILABLE or history.exchange_timezone != item.timezone:
             return empty
         closes = tuple((point.session_date, point.close) for point in history.points)
-        if calendar is None:
+        if calendar is None or item.symbol in DAILY_BAR_INDICES:
             (_, previous), (day, last) = closes[-2:]
             change = (last - previous) / previous * 100 if previous else None
             percents, starts = {**empty.percents, "Heute": change}, {}

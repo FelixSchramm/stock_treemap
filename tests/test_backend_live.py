@@ -373,6 +373,32 @@ def test_watchlist_and_market_levels_share_the_quote_batch(backend):
     assert (group["breadth"]["up"], group["breadth"]["down"]) == (1, 1)
 
 
+@pytest.mark.parametrize("symbol,reference,percent", [("^STOXX", 160, 25), (INDEX, 100, 100)])
+def test_live_change_of_a_stoxx_index_uses_its_previous_daily_bar(backend, symbol, reference, percent):
+    """A STOXX bar on a day without a session is the reference, as in the daily run."""
+    path, *_ = backend
+    unit = QuoteUnit("EUR", Decimal(1))
+    listing = live.LiveListing(("GER", symbol, unit), ZONES["GER"], "GER")
+    sessions = markets._venue_sessions(PREVIOUS - timedelta(days=7), market_calendars(PREVIOUS), days=9)
+    venue = next(venue for venue in sessions if venue.key == "GER")
+    monday, sunday = MORNING - timedelta(days=1), PREVIOUS - timedelta(days=1)
+    quote = {**_metadata(symbol, "GER", None, 200, monday), "quoteType": "INDEX"}
+    observation = live_data.checked_quote({symbol: quote}, listing.key, listing.timezone, monday)
+    closes = {PREVIOUS - timedelta(days=3): Decimal(100), sunday: Decimal(160)}
+    with closing(store.open_store(path)) as db:
+        price = live._change(db, listing, observation, venue, {}, closes)
+    assert closes[price.reference_date] == reference
+    assert price.percent == percent
+
+
+@pytest.mark.parametrize("changes", [{"currency": "USD", "quoteType": "INDEX"}, {"currency": None}])
+def test_live_quote_with_a_wrong_or_missing_currency_is_rejected(changes):
+    """Only an index may lack its currency, and never contradict it."""
+    row = {**_metadata(INDEX, "GER", "EUR", 200, MORNING), **changes}
+    key = ("GER", INDEX, QuoteUnit("EUR", Decimal(1)))
+    assert live_data.checked_quote({INDEX: row}, key, ZONES["GER"], MORNING) is None
+
+
 def test_unfinished_daily_asset_bar_does_not_count_as_previous_close(backend):
     """Keep the live market price when the preceding daily bar is still provisional."""
     path, client, publisher, _, _, start = backend

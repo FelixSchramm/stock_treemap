@@ -1,5 +1,6 @@
 """Start-page market data with synthetic Yahoo boundaries; all IP sockets stay blocked."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -11,6 +12,7 @@ from portfolio_dashboard import market_overview
 from portfolio_dashboard.market_overview import (
     ASSETS,
     CLOCK,
+    DAILY_BAR_INDICES,
     EUROPE_SECTORS,
     GROUPS,
     US_SECTORS,
@@ -117,6 +119,26 @@ def test_24_hour_market_compares_with_the_previous_daily_bar():
     week = Decimal(str(close_of(date(2026, 10, 21))))
     assert quote.start("Woche") == date(2026, 10, 21)
     assert quote.percent("Woche") == (last - week) / week * 100
+
+
+@pytest.mark.parametrize("symbol", sorted(DAILY_BAR_INDICES))
+@pytest.mark.parametrize("extra,missing,reference", [
+    (date(2026, 10, 28), None, date(2026, 10, 27)),  # a bar on a day the exchange calendar calls closed
+    (None, date(2026, 10, 27), date(2026, 10, 26)),  # no bar on a trading day
+])
+def test_stoxx_indices_follow_their_own_daily_bars(symbol, extra, missing, reference):
+    """Yahoo's STOXX bars match no exchange calendar, so a different day must not empty the tile."""
+    german = CALENDARS["GER"]
+    calendars = {**CALENDARS, "GER": replace(german, sessions=german.sessions - {extra})}
+    bars = replace(german, sessions=german.sessions - {missing})
+    item = next(item for item in WORLD_INDICES if item.symbol == symbol)
+    yahoo = FakeYahoo({"BARS": bars}, lambda: CLOSED)
+    yahoo.add(symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone, frame_exchange="BARS")
+    (quote,) = load_quotes((item,), CLOSED, ticker_factory=yahoo.factory, calendars=calendars)
+    last, previous = (Decimal(str(close_of(day))) for day in (date(2026, 10, 28), reference))
+    assert (quote.price, quote.current_date) == (last, date(2026, 10, 28))
+    assert quote.percent("Heute") == (last - previous) / previous * 100
+    assert all(quote.percent(period) is not None for period in PERIODS) and not quote.reasons
 
 
 def test_24_hour_market_with_weekend_bars_keeps_a_whole_year():

@@ -83,7 +83,7 @@ def checked_quote(
             or row.get("exchangeTimezoneName") != timezone):
         return None
     try:
-        _check_unit(row.get("currency"), unit)
+        _check_unit(row.get("currency"), unit, index=row.get("quoteType") == "INDEX")
         return YFinanceProvider((), clock=lambda: now)._quote_from_metadata(row, ZoneInfo(timezone), unit)
     except _Unavailable:
         return None

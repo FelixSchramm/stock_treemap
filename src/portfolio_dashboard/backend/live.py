@@ -132,10 +132,13 @@ def _change(
     db: sqlite3.Connection, listing: LiveListing, observation: PriceObservation,
     venue: VenueSessions | None, closes: dict[date, Decimal], market_closes: dict[date, Decimal | None],
 ) -> LivePrice:
-    """Use the previous regular session close, never an older substitute."""
+    """Use the previous regular session close, never an older substitute.
+
+    24-hour markets and ``DAILY_BAR_INDICES`` have no sessions to go by and use the previous daily bar.
+    """
     observed = observation.valuation.provenance.observed_at
     day = observed.astimezone(ZoneInfo(listing.timezone)).date()
-    if venue is None:
+    if venue is None or listing.symbol in market_overview.DAILY_BAR_INDICES:
         previous = max((d for d in market_closes if d < day), default=None)
     else:
         previous = max((d for d, session in venue.days.items() if d < day and session), default=None)
