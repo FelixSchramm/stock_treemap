@@ -22,18 +22,21 @@ export function performanceView() {
 /**
  * Keep the series of the chosen ETF and the points from a day on; nothing is calculated.
  *
- * @param {object} panel Panel of `kit/line.js`; a series with `option` belongs to that ETF.
+ * @param {object} panel Panel of `kit/line.js`, but the `x` of a series is its position in `days`; a series
+ *   with `option` belongs to that ETF.
+ * @param {string[][]} days Ascending ISO days the series share.
  * @param {string} etf Chosen ETF.
  * @param {?string} from First ISO day to show, null for all.
  * @returns {object} Panel to draw.
  */
-export function visiblePanel(panel, etf, from) {
+export function visiblePanel(panel, days, etf, from) {
   const inRange = (day) => from === null || day >= from;
   return {
     ...panel,
     series: panel.series.filter((one) => !one.option || one.option === etf).map((one) => {
-      const start = one.x.filter((day) => !inRange(day)).length; // days ascend
-      return { ...one, x: one.x.slice(start), y: one.y.slice(start), text: one.text.slice(start) };
+      const x = days[one.x];
+      const start = x.filter((day) => !inRange(day)).length; // days ascend
+      return { ...one, x: x.slice(start), y: one.y.slice(start), text: one.text.slice(start) };
     }),
     overlays: panel.overlays.filter((one) => inRange(one.x)),
   };
@@ -62,13 +65,13 @@ function chartLegend({ series, overlays }) {
 }
 
 /** Build heading, legend, chart and note of one chart. */
-function chartNodes({ title, term, panel, note: text }, from) {
-  const shown = visiblePanel(panel, choice.etf, from);
+function chartNodes({ title, term, panel, note: text }, days, from) {
+  const shown = visiblePanel(panel, days, choice.etf, from);
   return [termHeading("h2", title, term), chartLegend(shown), lineArea(shown), ...(text ? [note(text)] : [])];
 }
 
 /** Build the three charts with the choice of the ETF and of the crop of the euro charts. */
-function chartArea({ etf, ranges, euro, index }) {
+function chartArea({ etf, ranges, days, euro, index }) {
   const charts = el("div", { class: "depot" });
   const buttons = ranges.map(({ label }) => el("button", {
     type: "button",
@@ -84,7 +87,7 @@ function chartArea({ etf, ranges, euro, index }) {
       button.setAttribute("aria-pressed", ranges[i].label === choice.range);
     }
     const { from } = ranges.find((range) => range.label === choice.range);
-    charts.replaceChildren(...euro.flatMap((chart) => chartNodes(chart, from)), ...chartNodes(index, null));
+    charts.replaceChildren(...euro.flatMap((chart) => chartNodes(chart, days, from)), ...chartNodes(index, days, null));
   }
 
   // Sets `choice.etf`, so it is built before the first drawing.

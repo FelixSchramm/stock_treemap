@@ -6,6 +6,9 @@ import { el } from "./dom.js";
 import { openSheet } from "./sheet.js";
 import { termButton, termHeading } from "./term.js";
 
+// Rows a long list draws at first: more than a phone shows at once, few enough to lay out quickly.
+const FIRST_ROWS = 20;
+
 /**
  * Keep the positions whose name or ticker contains the query, ignoring case. A position with its own
  * `search` texts (Watchlist) is matched against those instead.
@@ -107,9 +110,11 @@ export function openPosition(position, { title, title_term: titleTerm }) {
  * @param {object[]} positions Positions to list, at least one.
  * @param {function(object): void} open Opens the sheet of a position.
  * @param {string} [label] Accessible name of the table.
+ * @param {{all: boolean}} [choice] Remembered choices of a view with a long list. Until `all` is set, only the
+ *   first rows are drawn, with a button for the others below them.
  * @returns {Element} Scrollable table.
  */
-export function positionTable(positions, open, label = "Positionsübersicht") {
+export function positionTable(positions, open, label = "Positionsübersicht", choice = { all: true }) {
   const row = (position) => {
     // A tap on "n. v." shows its reason instead of the sheet.
     const onclick = (event) => {
@@ -123,7 +128,8 @@ export function positionTable(positions, open, label = "Positionsübersicht") {
       position.fields.slice(1).map((field) => el("td", null, renderCell(field))),
     );
   };
-  return el(
+  const body = el("tbody", null, (choice.all ? positions : positions.slice(0, FIRST_ROWS)).map(row));
+  const table = el(
     "div",
     // Focusable, so a keyboard user can scroll to the columns off screen.
     { class: "table-scroll", role: "region", "aria-label": label, tabindex: "0" },
@@ -131,7 +137,19 @@ export function positionTable(positions, open, label = "Positionsübersicht") {
       "table",
       null,
       el("thead", null, el("tr", null, positions[0].fields.map((field) => el("th", { scope: "col" }, named(field))))),
-      el("tbody", null, positions.map(row)),
+      body,
     ),
   );
+  if (body.children.length === positions.length) return table;
+  const list = el("div", { class: "depot" }, table);
+  const onclick = () => {
+    choice.all = true;
+    const added = positions.slice(FIRST_ROWS).map(row);
+    body.append(...added);
+    list.replaceChildren(table);
+    // The button is gone: go on at the first new row, which a screen reader then reads.
+    added[0].children[0].children[0].focus({ preventScroll: true });
+  };
+  list.append(el("button", { type: "button", class: "action", onclick }, `Alle anzeigen (${positions.length})`));
+  return list;
 }

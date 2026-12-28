@@ -26,7 +26,7 @@ PORTFOLIO_SNAPSHOT_DIR='<Snapshot-Verzeichnis>' uv run --locked python -m portfo
 |---|---|---|
 | `PORTFOLIO_SNAPSHOT_DIR` | Ja, außer mit `--demo` | Verzeichnis des Snapshots. Auf dem Pi derselbe Pfad wie `DEPOT_SNAPSHOT_DIR`, der Spiegel des Backends. |
 | `DEPOT_INPUTS_DIR` | Für **Aktualisieren** und das Speichern von Annahmen | Eingabeverzeichnis des Backends, in das die App Aufträge und DCF-Annahmen schreibt. |
-| `ADHOC_ENABLED` | Nein | `1` schaltet Bedienung und Endpunkte der [Ad-hoc-Analyse](ADHOC_ANALYSIS.md#betrieb-342) ein, sofern `DEPOT_INPUTS_DIR` gesetzt ist. Vorgabe: aus. Die Aufträge bearbeitet der optionale Timer `depot-adhoc.timer` oder ein Aufruf von Hand; Modellstarts brauchen dort zusätzlich `ADHOC_LLM_ENABLED=1`. Die Demo zeigt die Ad-hoc-Bedienung unabhängig davon, mit [erfundenen Daten](ADHOC_ANALYSIS.md#web-oberfläche-156). |
+| `ADHOC_ENABLED` | Nein | `1` schaltet Bedienung und Endpunkte der [Ad-hoc-Analyse](ADHOC_ANALYSIS.md#betrieb-342) ein, sofern `DEPOT_INPUTS_DIR` gesetzt ist. Vorgabe: aus. Die Aufträge bearbeiten die optionalen Units `depot-adhoc.path` und `depot-adhoc.timer` oder ein Aufruf von Hand; Modellstarts brauchen dort zusätzlich `ADHOC_LLM_ENABLED=1`. Die Demo zeigt die Ad-hoc-Bedienung unabhängig davon, mit [erfundenen Daten](ADHOC_ANALYSIS.md#web-oberfläche-156). |
 | `DEPOT_WEB_HOST` | Auf dem Pi ja | Adresse, auf der die App lauscht, Vorgabe `127.0.0.1`. Auf dem Pi seine Tailnet-Adresse. |
 | `DEPOT_WEB_PORT` | Nein | Port, Vorgabe 8505. |
 
@@ -150,12 +150,14 @@ erst der nächste `daily`- oder `publish`-Lauf das Verzeichnis.
 ```
 
 Das Skript installiert zusätzlich zu den Backend-Units `depot-web.service` und aktiviert den
-Dienst. Ohne `--web` bleibt die Web-App außen vor. Der Dienst
+Dienst. Ohne `--web` bleibt die Web-App außen vor. Lief der Dienst schon, übernimmt er eine
+geänderte Unit erst mit einem Neustart. Der Dienst
 
 - startet `python -m portfolio_dashboard.web` aus `~/.local/share/depot-backend/current`,
 - lauscht auf `DEPOT_WEB_HOST`, Port 8505,
 - startet nach einem Fehler alle 10 Sekunden neu (nach einem Boot, bis die Tailnet-Adresse da ist),
 - legt Dateien nur für den Besitzer lesbar an (`UMask=0077`),
+- weckt mit `DEPOT_WAKE_DIR` nach einem Auftrag sofort [`depot-poll`](PI_BACKEND.md#aktualisierungsaufträge),
 - darf höchstens 300 MiB Arbeitsspeicher belegen (`MemoryMax=300M`, siehe
   [Speichergrenze](#speichergrenze)).
 
@@ -169,8 +171,10 @@ systemctl --user restart depot-web.service
 
 Nach einem erfolgreichen Code-Update startet [`backend_update.sh`](PI_BACKEND.md#geprüftes-code-update)
 den Dienst neu. Eine geöffnete App bemerkt den neuen Stand über `/api/version` und lädt sich
-innerhalb einer Minute neu. Geänderte Unit-Dateien übernimmt das Update nicht; dafür
-`install_backend.sh --web` erneut ausführen und den Dienst neu starten.
+innerhalb einer Minute neu. Skripte, Stile und Schrift behält der Browser dauerhaft, weil ihr Pfad
+eine Version aus ihrem Inhalt trägt ([ADR 0015](adr/0015-web-app.md)); nach einem Update holt er sie
+unter dem neuen Pfad, der Browser-Cache muss nie geleert werden. Geänderte Unit-Dateien übernimmt das
+Update nicht; dafür `install_backend.sh --web` erneut ausführen und den Dienst neu starten.
 
 ### Abschalten
 
@@ -245,7 +249,7 @@ journalctl --user -u depot-web.service -f
 | Protokoll: `address already in use` | Ein anderes Programm belegt den Port: `ss -ltnp 'sport = :8505'`. |
 | Statuszeile meldet keinen oder einen alten Datenstand | `PORTFOLIO_SNAPSHOT_DIR` prüfen; dann die Backend-Läufe (`journalctl --user -u 'depot-*'`). |
 | „Aktualisieren ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt.“ | Variable in der Env-Datei eintragen, Dienst neu starten. |
-| Ein Auftrag bleibt auf „wartet“ | `PORTFOLIO_SNAPSHOT_DIR` und `DEPOT_SNAPSHOT_DIR` müssen gleich sein, `depot-poll.timer` muss laufen (`systemctl --user list-timers 'depot-*'`). |
+| Ein Auftrag bleibt auf „wartet“ | `PORTFOLIO_SNAPSHOT_DIR` und `DEPOT_SNAPSHOT_DIR` müssen gleich sein, `depot-poll.timer` muss laufen (`systemctl --user list-timers 'depot-*'`). Startet er erst nach Minuten, `systemctl --user status depot-poll.path` prüfen. |
 | „Aufträge sind nur direkt aus dem Tailnet möglich.“ | Der Zugriff läuft über einen Proxy oder eine Adresse außerhalb des Tailnets; die [Tailnet-URL](#tailnet-url) direkt aufrufen. |
 | Protokoll: `oom-kill` | Siehe [Speichergrenze](#speichergrenze). |
 
@@ -307,7 +311,7 @@ Einzelheiten: [Watchlist](WATCHLIST_VIEW.md#web-app).
 - [x] Zeitraum (vier Kurszeiträume). Abweichung: eigene Wahl nur für die Watchlist.
 - [x] Kennzahlen, Suche, Filter, Sortierung.
 - [x] Heatmap. Abweichung: immer 480 px hoch, kein Kürzel auf der Kachel.
-- [x] Übersichtstabelle. Abweichung: kein Sortieren am Spaltenkopf.
+- [x] Übersichtstabelle. Abweichung: kein Sortieren am Spaltenkopf, zuerst 20 Zeilen mit „Alle anzeigen“.
 - [x] Details ohne Hover (Detail-Blatt) und Datenstatus & Hinweise.
 - [x] Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.
 
@@ -353,7 +357,7 @@ Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sen
 - [x] Geschäft, Kapital & Bilanz, Bewertung, Meldungen (Tabelle mit „Dokument öffnen“).
 - [x] Innerer Wert, Übersicht: Kennzahlen, Filter, Matrix, Tabelle, ausgeschlossene Produktarten,
   Datenstatus. Abweichung: keine Wahl „Darstellung“ (Zeilentipp öffnet das Blatt), Matrixeinträge
-  als Textzeilen ohne Farbtöne.
+  als Textzeilen ohne Farbtöne, Tabelle zuerst mit 20 Zeilen und „Alle anzeigen“.
 - [x] Innerer Wert, Detail: Szenarien, Geschäftszahlen, Quellen, Sensitivität, Modellgrenzen
   ([Detailansicht](VALUATION_DETAIL.md#web-app-237)).
 - [x] Innerer Wert, Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.

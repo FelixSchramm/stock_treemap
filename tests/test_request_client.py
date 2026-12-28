@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -43,6 +44,7 @@ from portfolio_dashboard.request_client import (
     STATUS_PREFIX,
     TIMEOUT_TEXT,
     AdhocRequestClient,
+    LocalRequestClient,
     PendingRequest,
     RequestClient,
     RequestError,
@@ -651,6 +653,53 @@ def _adhoc(tmp_path: Path) -> tuple[AdhocRequestClient, AdhocStore, _Clock]:
     clock = _Clock()
     store = AdhocStore(tmp_path / "inputs", clock=clock)
     return AdhocRequestClient(store), store, clock
+
+
+@pytest.fixture
+def wake_dir(tmp_path, monkeypatch) -> Path:
+    """Return the directory of the markers, which does not exist yet, as the unit files name it."""
+    monkeypatch.setenv("DEPOT_WAKE_DIR", str(tmp_path / "state" / "wake"))
+    return tmp_path / "state" / "wake"
+
+
+def test_a_filed_request_leaves_the_marker_that_starts_its_service(tmp_path, wake_dir):
+    """The marker follows the request, so the run it starts finds the file."""
+    seen = []
+    client = LocalRequestClient(tmp_path / "inputs", tmp_path / "snapshot")
+    with patch.object(request_client, "wake", lambda name: seen.append(
+        (name, len(list((tmp_path / "inputs" / "requests").glob("*.json")))))):
+        client.submit_refresh("full")
+        client.submit_refresh("full")  # the pending request again: nothing new to start
+    assert seen == [("poll", 1)]
+
+    client.submit_refresh("valuation")
+    _adhoc(tmp_path)[0].submit("facts", "ORCL")
+    assert sorted(path.name for path in wake_dir.iterdir()) == ["adhoc", "poll"]
+    assert wake_dir.stat().st_mode & 0o777 == 0o700
+
+
+def test_saved_assumptions_start_one_run_after_both_files(tmp_path, wake_dir):
+    """A run between the two files would take the assumptions without their request."""
+    writes = []
+    client = LocalRequestClient(tmp_path / "inputs", tmp_path / "snapshot")
+    write = request_client._write_atomic
+    with (
+        patch.object(request_client, "_write_atomic", lambda path, data: (writes.append(path.parent.name), write(path, data))),
+        patch.object(request_client, "wake", writes.append),
+    ):
+        client.submit_assumptions(vd.new_document(flat_case()[0], AT), base_revision=0)
+    assert writes[1:] == ["requests", "poll"] and len(writes) == 3
+
+
+def test_a_request_is_filed_without_a_marker_too(tmp_path, monkeypatch):
+    """No directory configured, or one that cannot be written: the timer finds the request."""
+    client = LocalRequestClient(tmp_path / "inputs", tmp_path / "snapshot")
+    monkeypatch.delenv("DEPOT_WAKE_DIR", raising=False)
+    client.submit_refresh("full")
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv("DEPOT_WAKE_DIR", str(tmp_path / "file" / "wake"))
+    client.submit_refresh("valuation")
+    assert len(list((tmp_path / "inputs" / "requests").glob("*.json"))) == 2
 
 
 def _adhoc_files(tmp_path: Path) -> list[str]:

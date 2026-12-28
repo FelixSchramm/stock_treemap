@@ -7,10 +7,11 @@ assumptions and, when enabled, ad-hoc requests in ``DEPOT_INPUTS_DIR``, for clie
 Tailnet; it also deletes expired ad-hoc files (#153). The demo answers ad-hoc requests from
 memory with invented data (#156). The confirmations of an ad-hoc session arrive with every
 calculation and are kept nowhere (#342).
-Static files from ``web/static/`` are served with
-ETag revalidation, ``Cache-Control: no-cache`` and gzip; ``/static/tokens.css``
-and ``/manifest.webmanifest`` are generated from ``ci.json`` with the same rules, which
-also apply to the JSON answers below ``/api/``.
+``/`` names the files of ``web/static/`` below ``/assets/<version>/``, where the version is
+a hash of their content and a browser keeps them for good (``_Assets``). ``/`` itself, the same
+files below ``/static/``, ``/manifest.webmanifest`` and the JSON answers below ``/api/`` are
+served with ETag revalidation and ``Cache-Control: no-cache``. ``tokens.css`` and the manifest
+are generated from ``ci.json``.
 See ADR 0015.
 """
 
@@ -22,9 +23,11 @@ import os
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import version as package_version
 from ipaddress import ip_address, ip_network
+from mimetypes import guess_type
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -299,8 +302,8 @@ class _RevalidatedStaticFiles(StaticFiles):
     ) -> Response:
         """Return the file or ``304 Not Modified``, both marked ``Cache-Control: no-cache``.
 
-        Files keep their names across deploys (no build step, no hashed names), so
-        the browser must ask every time; the ETag keeps that a body-less ``304``.
+        Below ``/static`` files keep their names across deploys, so the browser must ask
+        every time; the ETag keeps that a body-less ``304``.
 
         :param full_path: Resolved file path inside the static directory.
         :param stat_result: ``os.stat`` result of that file.
@@ -326,6 +329,67 @@ def _revalidated(request: Request, body: bytes, media_type: str) -> Response:
     if etag in request.headers.get("if-none-match", ""):
         return Response(status_code=304, headers=headers)
     return Response(body, media_type=media_type, headers=headers)
+
+
+@dataclass(frozen=True, slots=True)
+class _Release:
+    """The files of one state of ``web/static/`` and the page that names them."""
+
+    modified_at: datetime
+    version: str
+    files: dict[str, bytes]
+    index: bytes
+
+
+class _Assets:
+    """The files of ``web/static/`` in memory, below a path that names their content.
+
+    A browser keeps such a file without asking again. That is safe because one version stands
+    for one set of bytes: they are served as they were hashed, even if a file changes on disk
+    meanwhile, and a path with another version is not found instead of answered with new content.
+    ES modules import each other by relative paths, so all modules of a page share its version.
+    """
+
+    def __init__(self, directory: Path, stylesheet: bytes) -> None:
+        """Remember the directory and the generated ``tokens.css``."""
+        self._directory = directory
+        self._stylesheet = stylesheet
+        self._release: _Release | None = None
+
+    def current(self) -> _Release:
+        """Return the files as they are now, read again after a change on disk."""
+        modified_at = static_modified_at(self._directory)
+        release = self._release
+        if release is None or release.modified_at != modified_at:
+            files = {
+                path.relative_to(self._directory).as_posix(): path.read_bytes()
+                for path in sorted(self._directory.rglob("*")) if path.is_file()
+            }
+            files["tokens.css"] = self._stylesheet
+            digest = hashlib.sha256()
+            for name, content in files.items():
+                digest.update(f"{name}\0{len(content)}\0".encode() + content)
+            version = digest.hexdigest()[:16]
+            index = files["index.html"].replace(b'"/static/', f'"/assets/{version}/'.encode())
+            self._release = release = _Release(modified_at, version, files, index)
+        return release
+
+    def response(self, version: str, name: str) -> Response:
+        """Answer with one file of the current version.
+
+        :param version: Version in the requested path.
+        :param name: Path of the file below ``web/static/``.
+        :return: The file, to be kept for a year without asking again.
+        """
+        release = self._release or self.current()
+        content = release.files.get(name) if version == release.version else None
+        if content is None:
+            # Never kept: after a rollback the same path is right again.
+            raise HTTPException(status_code=404, headers={"Cache-Control": "no-store"})
+        return Response(
+            content, media_type=guess_type(name)[0] or "application/octet-stream",
+            headers={"Cache-Control": "max-age=31536000, immutable"},
+        )
 
 
 def _utc_now() -> datetime:
@@ -430,6 +494,7 @@ def create_app(
     code_version = package_version("portfolio-dashboard")
     static_files = _RevalidatedStaticFiles(directory=STATIC_DIR)
     stylesheet = tokens_css(CI).encode()
+    assets = _Assets(STATIC_DIR, stylesheet)
     manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
 
     if source.name == "demo":
@@ -460,7 +525,8 @@ def create_app(
     app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     # Inside the compression, so the ETag belongs to the content and not to its encoding.
     app.add_middleware(_ApiRevalidation)
-    app.add_middleware(GZipMiddleware)
+    # Level 5 saves most of the time of the default 9 for about 5 % more bytes.
+    app.add_middleware(GZipMiddleware, compresslevel=5)
     app.add_middleware(_WriteGuard)
     # Outermost, so a refusal of the write guard is marked as well.
     app.add_middleware(_PrivateNoStore)
@@ -494,10 +560,12 @@ def create_app(
 
     @app.get("/api/version")
     def version() -> dict[str, str]:
-        """Return the code version and the newest static file time, so open apps notice a deploy."""
+        """Return the code version and the state of the static files, so open apps notice a deploy."""
+        release = assets.current()
         return {
             "code_version": code_version,
-            "static_modified_at": static_modified_at(STATIC_DIR).isoformat(),
+            "static_modified_at": release.modified_at.isoformat(),
+            "assets": release.version,
         }
 
     @app.get("/api/handbook")
@@ -984,10 +1052,15 @@ def create_app(
         """Serve the manifest at the root, so its scope covers the whole app."""
         return _revalidated(request, manifest, "application/manifest+json")
 
+    @app.get("/assets/{version}/{name:path}")
+    def asset(version: str, name: str) -> Response:
+        """Serve one static file under the version the page names, for good."""
+        return assets.response(version, name)
+
     @app.get("/")
-    async def index(request: Request) -> Response:
-        """Serve ``index.html`` with the same revalidation and compression as ``/static``."""
-        return await static_files.get_response("index.html", request.scope)
+    def index(request: Request) -> Response:
+        """Serve ``index.html`` with revalidation; it names the current version of every file."""
+        return _revalidated(request, assets.current().index, "text/html")
 
     app.mount("/static", static_files, name="static")
     return app

@@ -2,7 +2,8 @@
 Description=Depot-Backend Ad-hoc-Analyse-Timer
 
 [Timer]
-OnCalendar=*:*:00
+# Reserve: a new request starts the service at once through depot-adhoc.path.
+OnCalendar=*:0/5
 
 [Install]
 WantedBy=timers.target

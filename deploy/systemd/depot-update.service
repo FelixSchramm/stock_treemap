@@ -8,5 +8,8 @@ Type=oneshot
 EnvironmentFile=%h/.config/depot-backend.env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 UMask=0077
+# The test suite runs for many minutes; the apps on the Pi go first.
+Nice=19
+IOSchedulingClass=idle
 WorkingDirectory=%h/.local/share/depot-backend/current
 ExecStart=%h/.local/share/depot-backend/current/scripts/backend_update.sh

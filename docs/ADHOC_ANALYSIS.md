@@ -111,7 +111,7 @@ oder in eine Datenbank.
 [`backend/adhoc_facts.py`](../src/portfolio_dashboard/backend/adhoc_facts.py) verarbeitet auf
 dem Pi die offenen `facts`-Aufträge, je Lauf jeden einmal, älteste zuerst. **Standardmäßig ist
 kein Dienst und kein Timer aktiv**; optional richtet `./scripts/install_backend.sh --adhoc`
-den Minutentimer `depot-adhoc.timer` ein ([Betrieb](#betrieb-342)). Von Hand:
+`depot-adhoc.path` und `depot-adhoc.timer` ein ([Betrieb](#betrieb-342)). Von Hand:
 
 ```sh
 ADHOC_ENABLED=1 DEPOT_INPUTS_DIR=<Eingabeverzeichnis> SEC_USER_AGENT=<Kontakt> \
@@ -308,15 +308,17 @@ Alles ist standardmäßig aus und wird einzeln eingeschaltet:
 | Schritt | Wirkung |
 | --- | --- |
 | `ADHOC_ENABLED=1` und `DEPOT_INPUTS_DIR` für die Web-App | Bedienelemente und Endpunkte |
-| `python -m portfolio_dashboard.backend adhoc` ([Aufruf](#fakten-worker-340)) von Hand oder per optionalem `depot-adhoc.timer` | bearbeitet einmal die offenen Faktenaufträge, danach die offenen Einschätzungen |
+| `python -m portfolio_dashboard.backend adhoc` ([Aufruf](#fakten-worker-340)) von Hand oder per optionalen Units `depot-adhoc.path` und `depot-adhoc.timer` | bearbeitet einmal die offenen Faktenaufträge, danach die offenen Einschätzungen |
 | zusätzlich `ADHOC_LLM_ENABLED=1` für diesen Befehl | erlaubt Modellstarts; sonst endet jede Einschätzung mit `llm_disabled` |
 | `~/.config/claude-token.env` (Modus `0600`) | hält `CLAUDE_CODE_OAUTH_TOKEN`; nur `depot-adhoc.service` lädt sie als optionale `EnvironmentFile=-` |
 
 Eine Einschätzung setzt fertige Fakten voraus. Eine neue Analyse braucht deshalb **zwei
 Läufe**: einen für die Fakten und nach der Zustimmung im Browser einen für das Modell. Mit
 Timer startet der Pi beide von selbst.
-Der optionale Timer prüft im Minutentakt auf offene Aufträge. Ist der Dienst beim
-Timertermin noch aktiv, läuft die bestehende Instanz weiter.
+Mit den optionalen Units startet ein neuer Auftrag den Dienst sofort, auf demselben Weg wie
+[`poll`](PI_BACKEND.md#aktualisierungsaufträge); ein Auftrag während eines Laufs löst danach
+einen weiteren aus. Der Timer prüft alle fünf Minuten als Reserve. Ist der Dienst dann noch
+aktiv, läuft die bestehende Instanz weiter.
 
 Für den Timer in `~/.config/depot-backend.env` den Schalter `ADHOC_ENABLED=1` und dasselbe
 `DEPOT_INPUTS_DIR` wie für die Web-App setzen. Für Modellstarts zusätzlich
@@ -325,7 +327,7 @@ Für den Timer in `~/.config/depot-backend.env` den Schalter `ADHOC_ENABLED=1` u
 bevor der Token als `CLAUDE_CODE_OAUTH_TOKEN=<Abo-Token>` eingetragen wird.
 
 **Timer einrichten und prüfen:** `scripts/install_backend.sh` installiert und aktiviert
-mit `--adhoc` den Timer und installiert den zugehörigen Dienst. Die Option ist mit
+mit `--adhoc` Timer und Pfad-Unit und installiert den zugehörigen Dienst. Die Option ist mit
 `--web` kombinierbar.
 
 ```sh
@@ -343,7 +345,8 @@ verwenden getrennte Sperren. `TimeoutStartSec=5400` lässt Platz für fünf Mode
 drei Kürzel je Browser-Seite. Die Ansicht fragt 20 Minuten nach dem Status; danach das Kürzel
 erneut wählen, solange der Auftrag gültig ist.
 
-**Abschalten:** Den Timer mit `systemctl --user disable --now depot-adhoc.timer` deaktivieren
+**Abschalten:** Timer und Pfad-Unit mit
+`systemctl --user disable --now depot-adhoc.timer depot-adhoc.path` deaktivieren
 und einen laufenden Dienst mit `systemctl --user stop depot-adhoc.service` (von Hand mit
 Strg+C) beenden; der unterbrochene Auftrag endet beim nächsten Lauf als `interrupted`.
 `ADHOC_LLM_ENABLED` weglassen verhindert Modellstarts. `ADHOC_ENABLED` entfernen und die
@@ -414,7 +417,7 @@ Die Ansicht gibt es im Demo-Modus
   ist, höchstens 20 Minuten lang und nur, solange die Ansicht des Kürzels angezeigt wird.
   Nach 20 Minuten steht dort „Status unbekannt – später neu laden“.
 - Auf einem echten Server (`adhoc.live` in `GET /api/companies`) erklärt die Ansicht den
-  Stand: Ein wartender Auftrag startet von selbst, meist innerhalb einer Minute; die Fakten
+  Stand: Ein wartender Auftrag startet von selbst, mit den Units aus [Betrieb](#betrieb-342) sofort; die Fakten
   brauchen etwa eine Minute, das Modell einige Minuten. Wartet ein Auftrag fünf Minuten
   nach dem Absenden noch, steht dort, dass der Lauf auf dem Pi nicht aktiv zu sein scheint
   und der Auftrag gültig bleibt; der Hinweis verschwindet mit dem nächsten Zustand. Er kann

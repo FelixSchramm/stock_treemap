@@ -33,6 +33,7 @@ from .export import _write_atomic, write_run_status
 from .lock import backend_lock
 from .r2 import Publisher, load_publisher
 from .settings import load_settings
+from .wake import wake
 
 _INBOX = "inputs/requests/"
 _ASSUMPTIONS = "inputs/assumptions/"
@@ -42,6 +43,8 @@ _MAX_BYTES = 4096
 _ASSUMPTION_MAX_BYTES = 64 * 1024
 _ASSUMPTION_OVERSIZED = "Annahmen-Datei ist größer als 64 KiB."
 _RETENTION = timedelta(days=7)
+# Longer than most live runs, so a request filed during one starts right after it.
+_LOCK_WAIT_SECONDS = 120
 _BERLIN = ZoneInfo("Europe/Berlin")
 _STEPS = {
     "full": ("depot-watchlist", "depot-performance", "markets", "valuation"),
@@ -700,10 +703,15 @@ def _open_local(stack: ExitStack, path: Path | str, *, parent: int | None = None
 def run_poll(
     db_path: Path, inputs_dir: Path | None = None, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
-    """Poll under the shared lock and return immediately when another command owns it."""
+    """Poll under the shared lock.
+
+    When another command owns the lock, wait for it a while if a local request is there, otherwise
+    return immediately; the timer tries again.
+    """
+    waiting = inputs_dir is not None and any((inputs_dir / "requests").glob("*.json"))
     with ExitStack() as stack:
         try:
-            stack.enter_context(backend_lock(db_path))
+            stack.enter_context(backend_lock(db_path, wait_seconds=_LOCK_WAIT_SECONDS if waiting else 0))
         except TimeoutError:
             return 0
         publisher = load_publisher()
@@ -715,9 +723,11 @@ def run_poll(
         now = clock().astimezone(UTC)
         _check_once(db, now)
         accepted_assumptions, rejected_assumption_ids = _scan_assumptions(db, files, now)
-        failed = _dispatch(
-            db, files, _scan(db, files, now, accepted_assumptions, rejected_assumption_ids), clock,
-        )
+        pending = _scan(db, files, now, accepted_assumptions, rejected_assumption_ids)
+        failed = _dispatch(db, files, pending, clock)
+        if len({(request.kind, request.key) for request, _, _ in pending.values()}) > 1:
+            # Only the oldest kind ran. The next run takes the next one, and the lock is free in between.
+            wake("poll")
         cutoff = now - _RETENTION
         files.prune(cutoff)
         with db:

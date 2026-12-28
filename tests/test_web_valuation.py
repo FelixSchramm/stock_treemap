@@ -702,10 +702,16 @@ def test_filters_request_the_chosen_rows_and_keep_their_fields():
         select(view, "Anzeige", {json.dumps(SHOW_UNVALUED)});
         await tick();
         const unvalued = listed(view);
-        search.listeners.input({{ target: {{ value: "us" }} }});
-        await tick();
+        requests.length = 0;
+        // One request after the last letter, not one for each.
+        for (const value of ["u", "us"]) {{
+          search.listeners.input({{ target: {{ value }} }});
+          await tick();
+        }}
+        const early = requests.length;
+        await new Promise((resolve) => setTimeout(resolve, 300));
         console.log(JSON.stringify({{
-          unvalued, searched: listed(view), kept: all(view, "input")[0] === search,
+          requests: [early, requests.length], unvalued, searched: listed(view), kept: all(view, "input")[0] === search,
         }}));
         """,
         unvalued,
@@ -713,10 +719,51 @@ def test_filters_request_the_chosen_rows_and_keep_their_fields():
     )
 
     assert shown == {
+        "requests": [0, 1],
         "unvalued": [row["name"] for row in _body(**unvalued)["rows"]],
         "searched": ["Demo-Aktie US"],
         "kept": True,
     }
+
+
+def test_a_choice_while_typing_asks_once_with_the_typed_text():
+    """A select changed during the pause sends the text along and the pause ends."""
+    query = {"scope": "Alle", "q": "us", "show": SHOW_UNVALUED, "sort": "Name", "order": "Aufsteigend"}
+
+    shown = _browser(
+        f"""
+        requests.length = 0;
+        all(view, "input")[0].listeners.input({{ target: {{ value: "us" }} }});
+        select(view, "Anzeige", {json.dumps(SHOW_UNVALUED)});
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        console.log(JSON.stringify([requests, listed(view)]));
+        """,
+        query,
+    )
+
+    assert shown == [[f"/api/valuation?{urlencode(query)}"], ["Demo-Aktie US"]]
+
+
+def test_a_long_overview_starts_with_20_rows():
+    """The button below the table adds the other rows, also for the next visit."""
+    again = {"scope": "Alle", "show": "Alle Einträge", "sort": "Name", "order": "Aufsteigend"}
+
+    shown = _browser(f"""
+        const more = () => all(view, "button").filter((button) => text(button).startsWith("Alle anzeigen"));
+        const path = {json.dumps(f"/api/valuation?{urlencode(again)}")};
+        const [first] = answers[path].rows;
+        answers[path].rows = Array.from({{ length: 30 }}, (_, index) => ({{ ...first, name: `Demo ${{index}}` }}));
+        const open = async () => {{ showRoute("#/fundamental/innerer-wert", tabbar, view); await tick(); }};
+        await open();
+        const seen = [[listed(view).length, more().map(text)]];
+        more()[0].listeners.click();
+        seen.push([listed(view).length, more().map(text)]);
+        await open();
+        seen.push([listed(view).length, more().map(text)]);
+        console.log(JSON.stringify(seen));
+    """, again)
+
+    assert shown == [[20, ["Alle anzeigen (30)"]], [30, []], [30, []]]
 
 
 def test_an_answer_from_a_newer_snapshot_updates_the_valuation_stand():

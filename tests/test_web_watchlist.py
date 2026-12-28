@@ -421,6 +421,76 @@ def test_choices_survive_a_tab_change_and_fall_back_without_the_option():
     assert result == [[["Demo-Krypto", "Demo-ohne Kurs"], "demo-"], 6]
 
 
+def _long_body(count: int) -> dict:
+    """Return the demo answer with ``count`` synthetic rows named "Wert 00", "Wert 01", …"""
+    body = _body()
+    [first] = [row for row in body["rows"] if row["name"] == SHEET_ROW]
+    names = [f"Wert {index:02}" for index in range(count)]
+    body["rows"] = [
+        {**first, "id": index, "name": name, "ticker": None, "search": [name]}
+        for index, name in enumerate(names)
+    ]
+    return body
+
+
+MORE = """
+const more = (root = view) => all(root, "button").filter((button) => text(button).startsWith("Alle anzeigen"));
+"""
+
+
+def test_a_long_list_starts_with_20_rows_and_shows_all_on_request():
+    """Tiles, count, search and order cover all rows; the button adds the rows left out."""
+    result = _list_view(
+        _long_body(45),
+        MORE + """
+        const search = all(view, "input")[0].listeners.input;
+        const seen = {};
+        const state = () => [listed(view).length, listed(view)[0], names(view).length, more().map(text)];
+        seen.start = [...state(), notes(view).some((line) => line.startsWith("Alle 45 Einträge"))];
+        search({ target: { value: "wert 4" } });
+        seen.found = state();
+        search({ target: { value: "" } });
+        select(view, "Sortierung", "Name");
+        select(view, "Reihenfolge", "Absteigend");
+        seen.sorted = state();
+        const [button] = more();
+        seen.button = button.attributes;
+        button.listeners.click();
+        seen.all = state();
+        seen.order = listed(view);
+        // The keyboard goes on at the first new row, whose tap opens its sheet.
+        seen.focus = text(document.activeElement);
+        tap(rows(view)[44]);
+        seen.sheet = sheetTitle.textContent;
+        console.log(JSON.stringify(seen));
+        """,
+    )
+
+    assert result["start"] == [20, "Wert 00", 45, ["Alle anzeigen (45)"], True]
+    assert result["found"] == [5, "Wert 40", 5, []]
+    assert result["sorted"] == [20, "Wert 44", 45, ["Alle anzeigen (45)"]]
+    assert result["button"] == {"type": "button", "class": "action"}
+    assert result["all"] == [45, "Wert 44", 45, []]
+    assert result["order"] == [f"Wert {index:02}" for index in reversed(range(45))]
+    assert (result["focus"], result["sheet"]) == ("Wert 24", "Wert 00")
+
+
+def test_the_choice_to_show_all_rows_survives_search_and_tab_change():
+    """Once asked for, the whole list stays, as search, filters and order do."""
+    result = _list_view(
+        _long_body(21),
+        MORE + """
+        more()[0].listeners.click();
+        for (const value of ["wert 1", ""]) all(view, "input")[0].listeners.input({ target: { value } });
+        const next = watchlistView();
+        await flush();
+        console.log(JSON.stringify([[view, next].map((one) => [listed(one).length, more(one).length])]));
+        """,
+    )
+
+    assert result == [[[21, 0], [21, 0]]]
+
+
 def test_view_draws_every_period_the_server_delivers():
     """The requested paths are valid for the server, and no field the view reads is missing."""
     answers = {f"/api/watchlist?period={key}": _body(key) for key in PERIODS}

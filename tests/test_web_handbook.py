@@ -319,6 +319,23 @@ def test_jump_leaves_room_for_the_sticky_status_bar(demo, book):
     assert result == ["scroll-margin-top: 92px"]
 
 
+def test_only_sections_below_the_asked_one_may_be_laid_out_later(demo, book):
+    """The height of a section above a jump must be known, or the text moves when scrolling up."""
+    result = _browse(demo, book, """
+        const seen = [];
+        for (const hash of ["#/handbuch", "#/handbuch/macd"]) {
+          await show(hash);
+          const sections = all(view, "section");
+          const at = sections.findIndex((node) => node.scrolled);
+          const below = sections.map((node) => node.attributes.class === "below");
+          seen.push([below.slice(0, at + 1).some(Boolean), below.slice(at + 1).every(Boolean)]);
+        }
+        console.log(JSON.stringify(seen));
+    """)
+
+    assert result == [[False, True], [False, True]]
+
+
 def test_back_keeps_the_company_the_analysis_tab_wrote_into_the_address(demo, book):
     """The analysis tabs replace the address without a new route; «Zurück» must follow that."""
     companies = {

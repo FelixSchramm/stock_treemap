@@ -11,6 +11,7 @@ import { dataStatus, filterSelect, kpiTile, note, ORDERS, periodView, searchFiel
 // Lives as long as the page, so changing tabs keeps the choices; a new start begins with "Heute".
 const choice = {
   period: "heute", instrument_type: null, category: null, candidates: false, search: "", sort: null, order: null,
+  all: false,
 };
 
 /**
@@ -88,7 +89,7 @@ function watchlistContent(data) {
     list.replaceChildren(
       note(`${count} · ${data.table_caption}`),
       shown.length
-        ? positionTable(shown, (row) => openRow(row, data), "Watchlist-Übersicht")
+        ? positionTable(shown, (row) => openRow(row, data), "Watchlist-Übersicht", choice)
         : note("Keine Watchlist-Einträge für die aktuelle Filterauswahl."),
     );
   }

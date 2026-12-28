@@ -6,7 +6,7 @@
    weight, so the browser draws bold itself; Δ and a few signs come from the system font. */
 @font-face {
   font-family: "Questrial"; font-weight: 400; font-display: swap;
-  src: url("/static/fonts/Questrial-Regular.woff2") format("woff2");
+  src: url("fonts/Questrial-Regular.woff2") format("woff2");
 }
 
 :root {
@@ -257,6 +257,8 @@ h2 { font-size: 20px; }
 /* Handbuch (js/handbook.js): running text; wide formulas, code and tables scroll. */
 .handbook { max-width: 860px; overflow-wrap: anywhere; }
 .handbook section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); }
+/* Laid out only near the screen; 360 px is the mean height on a phone. */
+.handbook .below { content-visibility: auto; contain-intrinsic-size: auto 360px; }
 .handbook ul, .handbook ol { margin: 0; padding-left: var(--space-l); }
 .handbook pre {
   margin: 0; padding: var(--space-s); overflow-x: auto; font-size: 13px;

@@ -298,8 +298,16 @@ erscheinen Live-Kurse von selbst wieder.
 uv run --locked python -m portfolio_dashboard.backend poll
 ```
 
-Der vorgesehene Minutentimer startet `poll`. Bei belegter Backend-Sperre
-endet der Befehl sofort mit Exitcode 0. Er liest `inputs/requests/<uuid4>.json`
+Ein Auftrag aus der Web-App startet `poll` sofort: Sie legt nach der Auftragsdatei die
+leere Datei `poll` in `DEPOT_WAKE_DIR` ab, und `depot-poll.path` startet den Dienst, solange
+es diese Datei gibt. Der Dienst löscht sie, bevor er nach Aufträgen sucht. Ein Auftrag
+während eines Laufs legt sie neu an und löst danach einen weiteren Lauf aus; ein beim
+Neustart des Pi wartender startet nach dem Boot. Der Timer bleibt als Reserve und holt
+Aufträge aus R2 (gehostete Streamlit-App), die deshalb bis zu fünf Minuten warten.
+
+Bei belegter Backend-Sperre wartet `poll` bis zu zwei Minuten, wenn ein lokaler Auftrag
+vorliegt, etwa auf das Ende eines Live-Laufs; sonst und nach dieser Zeit endet der Befehl
+mit Exitcode 0, und der Timer versucht es wieder. Er liest `inputs/requests/<uuid4>.json`
 in R2 und optional `DEPOT_INPUTS_DIR/requests/<uuid4>.json`. Beide Eingänge
 erwarten UTF-8-JSON mit höchstens 4 KiB und den Feldern `id`, `kind`,
 `key` und `requested_at`. Die UUID4 entspricht dem Dateinamen.
@@ -314,7 +322,8 @@ die Dateien atomar unter dem endgültigen Namen ab.
 
 Der älteste gültige Auftrag bestimmt den Lauf. Alle ausstehenden Aufträge
 derselben Art mit demselben Schlüssel teilen sich einen Lauf. Danach folgt
-der Snapshot-Export mit Veröffentlichung. Pro Berliner Kalendertag starten
+der Snapshot-Export mit Veröffentlichung. Warten noch Aufträge anderer Art,
+startet gleich der nächste Lauf; dazwischen ist die Sperre frei. Pro Berliner Kalendertag starten
 höchstens sechs `full`-Läufe, einschließlich fehlgeschlagener Läufe. Darüber
 hinaus erhalten Aufträge `rate_limited`.
 
@@ -363,8 +372,11 @@ Quellkonfiguration.
   Bereichen `depot`, `watchlist`, `valuation` (inkl. gespeicherter Annahmen in
   den Details) und `markets`, die Analyse-Zusammenfassungen (`signal_card`,
   `key_figures`), die letzten Läufe (`runs`, letzte 50 sowie der jeweils letzte
-  Lauf pro Laufart) und Tagesstände (`snapshots`) der letzten 400 Tage ab dem
-  jüngsten gespeicherten Tag einschließlich.
+  Lauf pro Laufart) und die Zeitpunkte der Tagesstände (`snapshots`) der letzten
+  400 Tage ab dem jüngsten gespeicherten Tag einschließlich. Ihr Inhalt (`payload`)
+  steht dort als `null`: Kein Leser braucht ihn, und die Kerndatei wüchse sonst mit
+  jedem Tag. Die Hauptdatenbank und ihre Sicherungen behalten alle Tagesstände
+  vollständig.
 - `analysis/<key>-<sha12>.sqlite.gz`: Themen- (`theme:*`) und Vergleichsdaten
   (`comparison:*`) je Unternehmen. `<key>` ist das geprüfte Yahoo-Symbol mit
   Zeichen außerhalb `[A-Za-z0-9._-]` als `_`. Für registrierte Unternehmen
@@ -389,6 +401,14 @@ Hash-Dateien erhalten.
 Snapshot-Objekte) erhöht `SNAPSHOT_SCHEMA` in `portfolio_dashboard.backend.export`.
 Das gilt auch für neue Grundcodes in `market_sentiment.REASON_TEXTS`, weil ältere
 Leser unbekannte Codes ablehnen.
+
+Keine neue Nummer braucht eine Änderung nur, wenn jeder Leser des aktuellen und des
+vorherigen Schemas nachweislich beide Fassungen gleich versteht. Das gilt für den seit
+dem 28.12.2026 leeren Inhalt der Tagesstände: Alle Leser fragen aus `snapshots` nur `day`,
+`kind` und `written_at` ab. Neue und alte Leser zeigen deshalb alte und neue Dateien mit
+denselben Werten, die Reihenfolge der Auslieferung ist beliebig, und nach einer Rückkehr
+zum vorherigen Release schreibt der nächste Export die Inhalte wieder aus der
+Hauptdatenbank in die Kerndatei. Schema bleibt 5.
 
 **Reihenfolge bei einem neuen Schema (Leser zuerst):** Leser akzeptieren das aktuelle
 und das vorherige Schema, ein alter Leser lehnt das neue ab. Für Schema 5
@@ -588,20 +608,28 @@ chmod 600 ~/.config/depot-backend.env
 
 `scripts/install_backend.sh` prüft Existenz und Modus `0600` von
 `~/.config/depot-backend.env`, kopiert die Units aus `deploy/systemd/` nach
-`~/.config/systemd/user/`, lädt systemd neu und aktiviert die Timer. Mit `--web` kommt
-`depot-web.service` für die [Web-App](WEB_APP.md) hinzu, mit `--adhoc` die beiden Units
-für den [Ad-hoc-Lauf](ADHOC_ANALYSIS.md#betrieb-342) (beide Optionen sind kombinierbar):
+`~/.config/systemd/user/`, lädt systemd neu und aktiviert Timer und Pfad-Units. Mit `--web` kommt
+`depot-web.service` für die [Web-App](WEB_APP.md) hinzu, mit `--adhoc` die drei Units
+für den [Ad-hoc-Lauf](ADHOC_ANALYSIS.md#betrieb-342) (beide Optionen sind kombinierbar).
+Ein erneuter Aufruf bringt eine bestehende Installation auf den Stand der Units im Repo;
+geänderte Timer gelten sofort. Nur die laufende Web-App braucht danach
+`systemctl --user restart depot-web.service`:
 
 - `depot-daily.timer`: täglich 23:15 Europe/Berlin (`Persistent=true`).
   `depot-daily.service` startet vorab `depot-update.service` per
   `ExecStartPre=-/usr/bin/systemctl --user start depot-update.service`, sodass
   ein fehlgeschlagenes Code-Update den Tageslauf auf der bisherigen Version
-  nicht blockiert.
+  nicht blockiert. Das Update läuft mit niedrigster Priorität (`Nice=19`,
+  `IOSchedulingClass=idle`), damit die Testsuite die Apps auf dem Pi nicht bremst.
 - `depot-live.timer`: montags bis freitags 08:00–22:15 Europe/Berlin alle
   15 Minuten. Asiatische Handelsplätze liegen außerhalb dieses Fensters und
   werden nicht live abgerufen.
-- `depot-poll.timer`: jede Minute.
-- `depot-adhoc.timer` (nur mit `--adhoc`): jede Minute; startet
+- `depot-poll.path`: startet `depot-poll.service`, sobald die Web-App einen
+  [Auftrag](#aktualisierungsaufträge) ablegt. Die Units setzen `DEPOT_WAKE_DIR` auf
+  `~/.local/share/depot-backend/wake`; ohne die Variable, etwa beim Start von Hand,
+  bleibt es beim Timer.
+- `depot-poll.timer`: alle fünf Minuten als Reserve.
+- `depot-adhoc.path` und `depot-adhoc.timer` (nur mit `--adhoc`): ebenso; starten
   `depot-adhoc.service` mit `TimeoutStartSec=5400` und eigenen Sperren unter
   `DEPOT_INPUTS_DIR/adhoc/`, sodass `poll` nicht blockiert wird.
 
@@ -610,12 +638,12 @@ Alle Services setzen `EnvironmentFile=%h/.config/depot-backend.env`,
 Allein `depot-adhoc.service` lädt zusätzlich optional
 `EnvironmentFile=-%h/.config/claude-token.env` für `CLAUDE_CODE_OAUTH_TOKEN`; die Datei
 muss Modus `0600` haben (`chmod 600 ~/.config/claude-token.env`). Prüfen und Abschalten
-des optionalen Timers:
+der optionalen Ad-hoc-Units:
 
 ```sh
 systemctl --user list-timers 'depot-*'
 journalctl --user -u depot-adhoc.service -n 100
-systemctl --user disable --now depot-adhoc.timer
+systemctl --user disable --now depot-adhoc.timer depot-adhoc.path
 ```
 
 ### Geprüftes Code-Update
@@ -660,7 +688,16 @@ journalctl --user -u depot-daily.service -n 100
 journalctl --user -u depot-update.service -n 100
 journalctl --user -u depot-adhoc.service -n 100
 systemctl --user list-timers 'depot-*'
+systemctl --user status depot-poll.path
 ```
+
+Steht `depot-poll.path` auf `failed`, konnte der Dienst mehrmals schnell nacheinander nicht
+starten, etwa ohne Env-Datei. Aufträge holt dann nur der Timer; nach der Behebung
+`systemctl --user restart depot-poll.path` ausführen.
+
+`daily` und `poll` blenden die Veraltungshinweise aus, die yfinance in seinem eigenen Code
+auslöst (`DeprecationWarning`); alle anderen Warnungen bleiben im Protokoll, und die Testsuite
+zeigt auch diese.
 
 ### Wiederherstellung aus einer Sicherung
 
@@ -670,7 +707,7 @@ Die täglichen Sicherungen enthalten `runs`, `companies`, `prices`, `datasets`,
 durch den nächsten `daily`-Lauf neu aufgebaut.
 
 ```sh
-systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer depot-daily.service depot-live.service depot-poll.service
+systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer depot-poll.path depot-daily.service depot-live.service depot-poll.service
 umask 077
 tmp_restore="$(mktemp "$(dirname "$DEPOT_DB_PATH")/.restore.XXXXXX")"
 gunzip -c ~/.local/share/depot-backend/backups/master-<YYYY-MM-DD>.sqlite.gz > "$tmp_restore"
@@ -678,7 +715,7 @@ mv -f "$tmp_restore" "$DEPOT_DB_PATH"
 chmod 0600 "$DEPOT_DB_PATH"
 rm -f "${DEPOT_DB_PATH}-wal" "${DEPOT_DB_PATH}-shm"
 systemctl --user start depot-daily.service
-systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer
+systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer depot-poll.path
 ```
 
 Liegt die Sicherung nur noch in R2, wird sie zuvor unter
@@ -687,7 +724,7 @@ Liegt die Sicherung nur noch in R2, wird sie zuvor unter
 ### Umzug von `DEPOT_DB_PATH` auf die SSD
 
 ```sh
-systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer depot-daily.service depot-live.service depot-poll.service
+systemctl --user stop depot-daily.timer depot-live.timer depot-poll.timer depot-poll.path depot-daily.service depot-live.service depot-poll.service
 mkdir -p <SSD-Verzeichnis>
 chmod 0700 <SSD-Verzeichnis>
 umask 077
@@ -695,7 +732,7 @@ python3 -c 'import sqlite3, sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.conne
   "<alter-Pfad>/master.sqlite" "<SSD-Verzeichnis>/master.sqlite"
 chmod 0600 "<SSD-Verzeichnis>/master.sqlite"
 # DEPOT_DB_PATH in ~/.config/depot-backend.env auf <SSD-Verzeichnis>/master.sqlite ändern
-systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer
+systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer depot-poll.path
 ```
 
 Nach einem erfolgreichen Tageslauf auf dem neuen Pfad kann die alte Datei

@@ -162,7 +162,9 @@ def _export_core(db: sqlite3.Connection) -> tuple[bytes, str | None, datetime]:
     if max_snapshot_day is not None:
         cutoff = (date.fromisoformat(max_snapshot_day) - timedelta(days=SNAPSHOT_DAYS - 1)).isoformat()
         snapshots = db.execute(
-            "SELECT day, kind, payload, written_at FROM snapshots "
+            # Readers need only the time of a day. Its payload stays in the master database: every
+            # request, live run and export unpacks the whole core, which would grow each day.
+            "SELECT day, kind, 'null', written_at FROM snapshots "
             "WHERE day >= ? ORDER BY day, kind",
             (cutoff,),
         ).fetchall()

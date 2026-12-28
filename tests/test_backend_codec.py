@@ -91,6 +91,23 @@ def test_bad_input(hint, data, error):
         decode(hint, data)
 
 
+@pytest.mark.parametrize(("hint", "data", "message"), [
+    (list[int], [1, True], "Unsupported type or incompatible value for <class 'int'>"),
+    (tuple[int, str], [1, "a", 2], "zip() argument 2 is longer than argument 1"),
+    (tuple[int, ...], {}, "Unsupported type or incompatible value for tuple[int, ...]"),
+    (dict[str, float], {"a": float("nan")}, "Unsupported JSON value of type float"),
+    (TechnicalSignals | EconomicEvent, "x", "Expected a declared dataclass union member"),
+    (list[EconomicEvent], [{"$type": "Other"}], "Expected dataclass tag EconomicEvent"),
+    (EconomicEvent, None, f"Unsupported type or incompatible value for {EconomicEvent!r}"),
+])
+def test_error_names_the_offending_type(hint, data, message):
+    """A nested fault is reported for its own type, also when the decoder was used before."""
+    for _ in range(2):
+        with pytest.raises((TypeError, ValueError)) as error:
+            decode(hint, data)
+        assert str(error.value) == message
+
+
 def test_encoder_rejects_unsupported_values():
     """Fail before writing an unknown value or ambiguous local time."""
     with pytest.raises(TypeError):

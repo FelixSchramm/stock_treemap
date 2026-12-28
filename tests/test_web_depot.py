@@ -731,11 +731,15 @@ def test_demo_performance_shows_the_stored_figures_in_all_parts():
         ]
     assert value["series"][0]["text"][-1] == "2.000,00 EUR"
     assert gain["series"][0]["text"][-1] == "+510,00 EUR"
-    assert len(value["series"][0]["x"]) == len(figures.curve)
+    # All demo curves cover the same days, so the answer names them once.
+    assert charts["days"] == [[point.day.isoformat() for point in figures.curve]]
+    assert {s["x"] for panel in (value, gain, charts["index"]["panel"]) for s in panel["series"]} == {0}
+    assert value["series"][0]["y"] == [float(round(point.value_eur, 2)) for point in figures.curve]
+    assert value["overlays"][0]["y"] in value["series"][0]["y"]
     assert value["overlays"][0]["text"] == "Nettokauf 540,00 EUR"
     index = charts["index"]["panel"]["series"]
     assert [s["name"] for s in index] == [name for name, *_ in expected[:-1]]
-    assert index[0]["y"][-1] == float(figures.twr.index[-1].level_eur)
+    assert index[0]["y"][-1] == float(round(figures.twr.index[-1].level_eur, 2))
 
     assert [_displays(row)[:2] for row in body["variants"]["table"]["rows"]] == [
         ["Vor Steuern, ohne Dividenden", "+510,00 EUR"],
@@ -833,7 +837,7 @@ def test_euro_charts_say_that_days_without_a_price_are_bridged():
     charts = performance_view(replace(_stored_performance(), performance=performance))["charts"]
 
     for chart in charts["euro"]:
-        days = chart["panel"]["series"][0]["x"]
+        days = charts["days"][chart["panel"]["series"][0]["x"]]
         assert days[-1] == "2026-03-06"
         assert not [day for day in days if "2025-02-07" <= day < "2025-08-01"]
         assert "überbrückt" in chart["note"]
@@ -857,7 +861,8 @@ def test_faulty_journal_leaves_only_reasons():
     assert body["years"]["table"]["empty"] == f"n. v.: {reason}"
     assert body["sales"] == {"kpis": [], "tables": [], "note": f"n. v.: {reason}"}
     value = body["charts"]["euro"][0]
-    assert all(series["x"] == [] for series in value["panel"]["series"])
+    assert body["charts"]["days"] == [()]
+    assert all(series["y"] == [] for series in value["panel"]["series"])
     assert value["panel"]["overlays"] == []
     assert reason in value["note"]
     assert "Alle Verkäufe haben einen Steuereintrag." not in body["notes"]
