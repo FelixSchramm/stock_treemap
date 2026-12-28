@@ -78,6 +78,10 @@ def test_systemd_units_contain_required_keys_and_schedules():
     assert "depot-update.service" in parsed["depot-daily.service"]["Service"]["ExecStartPre"]
     assert parsed["depot-update.service"]["Service"]["ExecStart"].endswith("scripts/backend_update.sh")
 
+    # The whole test suite must not slow down the apps on the Pi.
+    assert parsed["depot-update.service"]["Service"]["Nice"] == "19"
+    assert parsed["depot-update.service"]["Service"]["IOSchedulingClass"] == "idle"
+
     daily_timer = parsed["depot-daily.timer"]
     assert _values(daily_timer, "Timer", "OnCalendar") == ["*-*-* 23:15 Europe/Berlin"]
     assert daily_timer["Timer"]["Persistent"] == "true"

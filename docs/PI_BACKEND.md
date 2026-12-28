@@ -619,7 +619,8 @@ geänderte Timer gelten sofort. Nur die laufende Web-App braucht danach
   `depot-daily.service` startet vorab `depot-update.service` per
   `ExecStartPre=-/usr/bin/systemctl --user start depot-update.service`, sodass
   ein fehlgeschlagenes Code-Update den Tageslauf auf der bisherigen Version
-  nicht blockiert.
+  nicht blockiert. Das Update läuft mit niedrigster Priorität (`Nice=19`,
+  `IOSchedulingClass=idle`), damit die Testsuite die Apps auf dem Pi nicht bremst.
 - `depot-live.timer`: montags bis freitags 08:00–22:15 Europe/Berlin alle
   15 Minuten. Asiatische Handelsplätze liegen außerhalb dieses Fensters und
   werden nicht live abgerufen.
