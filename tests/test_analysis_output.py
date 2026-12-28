@@ -172,6 +172,26 @@ def test_long_statement_of_numbers_is_validated_in_linear_time(example, bundle):
     assert best_time(64 * 1024) < 3 * best_time(32 * 1024)
 
 
+def test_repeated_citations_are_compared_once_per_value(example, bundle, monkeypatch):
+    """#407: numbers x repeated citations would take quadratic time."""
+    compared = []
+    matches = analysis_output._matches
+    monkeypatch.setattr(
+        analysis_output,
+        "_matches",
+        lambda values, facts: compared.append(len(facts)) or matches(values, facts),
+    )
+    example["summary"] = [{
+        "text": "EBIT 22,0 Mrd., Umsatz 220 Mrd. und 7 Werke.",
+        "fact_ids": ["fund.ebit.FY2026", "revenue.FY2026", "sec.unknown"] * 1000,
+    }]
+    assert validate_output(example, bundle) == (
+        *[Finding("unknown_fact_id", "summary[0]", "sec.unknown")] * 1000,
+        Finding("unverified_number", "summary[0]", "7"),
+    )
+    assert compared[:3] == [2, 2, 2]  # The summary is checked first.
+
+
 def drivers(example: dict) -> dict:
     """:return: the base driver set with a rationale that repeats no driver value."""
     base = example["scenario_drivers"]["base"]

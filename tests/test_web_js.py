@@ -504,9 +504,9 @@ const load = async (ticker) => {
   all(form, "input")[0].value = ticker;
   await form.listeners.submit({ preventDefault() {} });
 };
-const open = (ticker) => {
+const open = (ticker, options) => {
   chooseAdhoc(ticker);
-  page.replaceChildren(adhocView(ticker));
+  page.replaceChildren(adhocView(ticker, options));
 };
 """
 ADHOC_EXPORTS = "adhocChoice, adhocForm, adhocTickers, adhocView, chooseAdhoc"
@@ -634,6 +634,87 @@ def test_adhoc_shows_each_state_and_stops_asking_at_the_end(adhoc_answers, last,
     assert shown[1] in result["end"]
     # Three status questions, and only a finished request is asked for its result.
     assert result["status"] == (4 if last["state"] == "done" else 3)
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_adhoc_names_a_stopped_timer_after_five_minutes(live):
+    """#438: the hint appears at 5:00 of waiting, goes with the next state and never shows in the demo."""
+    result = _adhoc(
+        f"""
+        const drawn = {{}};
+        const route = () => {{
+          drawn[clock] = text(page);  // What the answer a second earlier has drawn.
+          if (clock <= 300_000) return reply(status("queued"));
+          return reply(clock === 301_000 ? status("running") : status("failed", {{ reason: "Aus." }}));
+        }};
+        await load("orcl");
+        open("ORCL", {{ live: {json.dumps(live)}, interval: 1000 }});
+        await settle();
+        console.log(JSON.stringify([drawn[300_000], drawn[301_000], drawn[302_000]]));
+        """
+    )
+
+    hints = [
+        ". Der Pi startet den Auftrag von selbst, meist innerhalb einer Minute.",  # 4:59
+        ". Der Lauf auf dem Pi scheint nicht aktiv zu sein. Der Auftrag bleibt gültig.",  # 5:00
+        ". Die Fakten stehen meist nach etwa einer Minute da.",
+    ]
+    states = ["wartet", "wartet", "läuft"]
+    assert result == [
+        f"ORCL · ad hocDatenabruf {state}{hint if live else ''}" for state, hint in zip(states, hints)
+    ]
+
+
+def test_adhoc_never_calls_the_timer_stopped_on_an_old_answer():
+    """#438: a "wartet" read minutes ago says nothing about now; only a new answer brings the hint."""
+    result = _adhoc(
+        """
+        const route = () => {
+          if (asked("/api/adhoc/") === 2) page.replaceChildren();  // The reader leaves the view.
+          return reply(status("queued"));
+        };
+        await load("orcl");
+        open("ORCL", { live: true });
+        await settle();
+        const left = asked("/api/adhoc/");
+        clock = 360_000;
+        open("ORCL", { live: true });
+        const back = text(page);
+        while (asked("/api/adhoc/") === left) await new Promise((resolve) => realTimeout(resolve, 1));
+        await new Promise(setImmediate);
+        console.log(JSON.stringify({ left, back, answered: text(page) }));
+        page.replaceChildren();
+        """
+    )
+
+    assert result["left"] == 2
+    assert "Der Pi startet den Auftrag von selbst" in result["back"]
+    assert "scheint nicht aktiv zu sein" in result["answered"]
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_adhoc_names_the_daily_limit_before_the_consent(adhoc_answers, live):
+    """#438: a real server names the limit above the box and explains a running assessment."""
+    result = _adhoc(
+        _server(adhoc_answers).replace("const route", "const finished") + f"""
+        const drawn = [];
+        const route = (path) => {{
+          if (!path.includes("/assessment-")) return finished(path);
+          drawn.push(text(page));
+          return reply(drawn.length === 1 ? status("running") : status("failed", {{ reason: "Aus." }}));
+        }};
+        await load("orcl");
+        open("ORCL", {{ live: {json.dumps(live)} }});
+        await settle();
+        const before = text(page);
+        await assess();
+        console.log(JSON.stringify({{ before, running: drawn[1] }}));
+        """
+    )
+
+    assert ("Höchstens fünf Einschätzungen pro Tag.Ich stimme zu" in result["before"]) is live
+    assert "Einschätzung läuft" in result["running"]
+    assert ("Einschätzung läuft. Das Sprachmodell kann einige Minuten brauchen." in result["running"]) is live
 
 
 def test_adhoc_stops_asking_when_the_selection_changes():
@@ -1097,6 +1178,49 @@ def test_adhoc_ticker_that_arrives_after_a_tab_change_never_contradicts_the_pick
     )
 
     assert result == {"chosen": ["adhoc:ORCL"], "shown": True, "hidden": True}
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_adhoc_waiting_texts_follow_the_catalogue_of_the_server(live):
+    """#438: the analysis tabs tell the view whether a timer on the Pi answers."""
+    client = TestClient(create_app(SnapshotSource.from_demo()))
+    api = {path: client.get(path).json() for path in ("/api/analysis/navigation", "/api/companies")}
+    api["/api/companies"]["adhoc"]["live"] = live
+    result = _run(
+        "shell.js",
+        "showRoute",
+        ADHOC_BROWSER
+        + f"""
+        const api = {json.dumps(api)};
+        const route = (path) => {{
+          if (api[path]) return reply(api[path]);
+          if (path.startsWith("/api/analysis-help")) return reply({{ usage: {{ title: "x", body: "y" }}, glossary: [] }});
+          if (path.startsWith("/api/analysis/")) return reply({{ available: false, message: "x" }});
+          return reply(status("failed", {{ reason: "Aus." }}));
+        }};
+        globalThis.history = {{ replaceState() {{}} }};
+        showRoute("#/technik/rendite-risiko?c=MSFT", document.createElement("nav"), page);
+        await settle();
+        const form = all(page, "form")[0];
+        all(form, "input")[0].value = "orcl";
+        const drawn = [];
+        const answer = globalThis.fetch;
+        globalThis.fetch = (path, options) => {{
+          if (path.startsWith("/api/adhoc/requests/")) drawn.push(text(page));
+          return answer(path, options);
+        }};
+        await form.listeners.submit({{ preventDefault() {{}} }});
+        await settle();
+        delete api["/api/companies"].adhoc;  // The operator withdraws the opt-in; the page stays open.
+        showRoute("#/technik/momentum?c=MSFT", document.createElement("nav"), page);
+        await settle();
+        console.log(JSON.stringify({{ waiting: drawn[0], withdrawn: text(page) }}));
+        """,
+    )
+
+    assert "Datenabruf wartet" in result["waiting"]
+    assert ("Datenabruf wartet. Der Pi startet den Auftrag von selbst" in result["waiting"]) is live
+    assert "ORCL · ad hocAus." in result["withdrawn"]
 
 
 # Draws every chart at once, as the browser does after layout, and reads the built page.

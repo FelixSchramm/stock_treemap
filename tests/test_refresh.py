@@ -390,7 +390,8 @@ def test_manual_sheet_values_without_timestamp_are_named_sheet_wert_kursstand_un
 
 
 def _course_status_bundle(
-    *, mapped, failure_code="provider_failure", sheet_price="100", history_code=None
+    *, mapped, failure_code="provider_failure", sheet_price="100", history_code=None,
+    market_provider=None,
 ):
     """Refresh a synthetic identified position without any provider network access."""
     instrument = Instrument(
@@ -445,13 +446,13 @@ def _course_status_bundle(
                 warnings=(DataWarning(history_code, "SYNTHETIC PRIVATE HISTORY"),),
             )
 
-    provider = RejectedQuoteProvider()
+    provider = market_provider or RejectedQuoteProvider()
     coordinator = PortfolioRefreshCoordinator(
         lambda _: snapshot,
         QuoteCache(provider, clock=lambda: T0),
         listings=(listing,) if mapped else (),
         # Missing calendar must not mask mapping/rejected-quote reasons.
-        calendars={"FRA": _sample_calendar()} if history_code is not None else {},
+        calendars={"FRA": _sample_calendar()} if history_code or market_provider else {},
         clock=lambda: T0,
     )
     return coordinator.load(), provider
@@ -569,13 +570,26 @@ def test_rejected_history_retains_safe_cause_in_all_status_surfaces(code, reason
 
 
 def test_the_status_term_names_what_a_sound_mapped_position_shows():
-    """#399: a refresh names the mapping of every mapped position, so its status is never "OK"."""
-    bundle, _ = _course_status_bundle(mapped=True, history_code="provider_failure")
-    (row,) = build_table_rows(bundle.valuation, (Performance(Decimal(1)),))
+    """#427: a current provider price and a complete history leave nothing to report."""
+    bars = tuple(
+        HistoryPoint(day, Decimal(90), Decimal(0))
+        for day in (date(2025, 10, 23), date(2026, 9, 23), date(2026, 10, 16), date(2026, 10, 22))
+    )
+    bundle, _ = _course_status_bundle(
+        mapped=True, market_provider=_FakeMarketProvider(history_bars=bars)
+    )
     text = {term.anchor: term.text for term in handbook.terms(handbook.load())}["begriff-status"]
 
-    assert row.status == "Kurszuordnung: App"
-    assert f"„OK“ oder nur „{row.status}“ heißt: nichts zu melden." in text
+    for period in ("Heute", "Woche", "Monat", "Jahr"):
+        (row,) = build_table_rows(
+            bundle.valuation,
+            bundle.performances_for("Kursentwicklung", period),
+            period_reasons=bundle.reasons_for("Kursentwicklung", period),
+        )
+        assert row.percent is not None
+        assert row.status == "OK"
+        assert row.quote_mapping == "yfinance · SYNTHETIC.F · FRA"
+    assert "„OK“ heißt: nichts zu melden." in text
 
 
 def test_refresh_failure_retains_previous_atomic_bundle_with_age_or_shows_unavailable():

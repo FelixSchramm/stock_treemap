@@ -1161,7 +1161,7 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             ),
             "%",
         )
-        a.note = "Ex-Tage im vorangegangenen Kalenderjahr, nicht letzte Rate × 4. Jährliche Deckung nur bei positivem Gewinn bzw. FCF."
+        a.note = "Ex-Tage in den zwölf Monaten bis zum jeweiligen Tag, nicht letzte Rate × 4. Jährliche Deckung nur bei positivem Gewinn bzw. FCF."
     elif number == 15:
         t = bundle["targets"]
         a.add(

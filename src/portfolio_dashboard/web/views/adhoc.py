@@ -69,6 +69,10 @@ ASSESSMENT_TITLE = "LLM-Einschätzung, keine geprüfte Kennzahl"
 REJECTED_TEXT = FAILURES["invalid_output"][1]
 WEB_SOURCED_NOTE = "Zahl nur durch eine Webquelle belegt."
 DRIVERS_TITLE = "Treibervorschläge des Modells"
+DRIVERS_CAPTION = (
+    "Beim Umsatzwachstum ist der erste Wert das gesamte Wachstum seit dem letzten berichteten "
+    "Geschäftsjahr, auch über ein noch nicht berichtetes Jahr hinweg."
+)
 DEMO_NOTE = (
     "Demo: Jedes Kürzel liefert erfundene Daten, nichts wird abgerufen oder gespeichert. Zum Ausprobieren: "
     "ETF (nicht unterstützt), FEHLER (Abruf scheitert), BANK (ohne Bewertung), "
@@ -76,8 +80,8 @@ DEMO_NOTE = (
 )
 DEMO_FACTS_NOTE = "Synthetische Demonstration: Alle Angaben sind erfunden."
 LIVE_NOTE = (
-    "Nur Aktien. Der Auftrag wartet, bis der Ad-hoc-Lauf auf dem Pi ihn bearbeitet; nach 24 Stunden "
-    "verfällt er. Kürzel und Angaben gelten nur für diese Sitzung."
+    "Nur Aktien. Der Pi bearbeitet den Auftrag von selbst, die Fakten stehen meist nach etwa einer Minute da. "
+    "Nach 24 Stunden verfällt er. Kürzel und Angaben gelten nur für diese Sitzung."
 )
 FACTS_NOTE = "Angaben der Anbieter, nicht vom Eigentümer geprüft. Sie gelten nur für diese Sitzung."
 SESSION_NOTICE = vd.explain_issue(SESSION_ISSUE)
@@ -546,7 +550,7 @@ def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
         "sections": sections,
         "drivers": {
             "title": DRIVERS_TITLE,
-            "caption": None,
+            "caption": DRIVERS_CAPTION,
             "header": ["Treiber", *SCENARIOS.values()],
             "rows": [[label, *map(_cell, values[name])] for name, label in DRIVER_LABELS.items()],
         },

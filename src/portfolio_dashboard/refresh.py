@@ -546,11 +546,7 @@ class PortfolioRefreshCoordinator:
                                 quote_unit=listing.instrument.quote_unit,
                                 provider_mapping=listing.instrument.provider_mapping)
                     )
-                    source_warning = DataWarning("listing_source_app", "App-Kurszuordnung")
-                    updated_pos = replace(
-                        pos, instrument=updated_inst, valuation=chosen,
-                        warnings=pos.warnings + (source_warning,),
-                    )
+                    updated_pos = replace(pos, instrument=updated_inst, valuation=chosen)
                     active_listings[(listing.instrument.instrument_id,
                                      listing.instrument.trading_venue)] = listing
                 else:

@@ -1,0 +1,15 @@
+[Unit]
+Description=Depot-Backend Ad-hoc-Analyse
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/depot-backend.env
+EnvironmentFile=-%h/.config/claude-token.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+WorkingDirectory=%h/.local/share/depot-backend/current
+# Five assessment runs of 900 s plus buffer for facts and overhead.
+TimeoutStartSec=5400
+ExecStart=/usr/bin/env uv run --frozen python -m portfolio_dashboard.backend adhoc

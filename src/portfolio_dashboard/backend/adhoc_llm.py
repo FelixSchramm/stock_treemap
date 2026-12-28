@@ -4,7 +4,7 @@
 originating request and the stock-analysis skill to one isolated ``claude`` process and
 stores the answer only if ``analysis_output.validate_output`` finds nothing blocking.
 ``run_assessments`` does so for every open job of one worker run (#342). Both need
-``ADHOC_LLM_ENABLED=1`` and the consent of each request.
+``ADHOC_LLM_ENABLED=1``, ``CLAUDE_CODE_OAUTH_TOKEN`` and the consent of each request.
 Settings, limits and failure codes: ``docs/ADHOC_ANALYSIS.md``.
 """
 
@@ -81,7 +81,13 @@ FAILURES = {
     "facts_invalid": ("rejected", "Die Fakten sind unvollständig oder passen nicht zum angefragten Kürzel."),
     "duplicate_request": ("rejected", "Zu diesen Fakten liegt bereits eine Einschätzung vor."),
     "runner_unavailable": ("rejected", "Das Modellprogramm oder der Skill fehlt auf dem Server."),
-    "daily_limit_reached": ("rejected", "Das Tageslimit für Modell-Einschätzungen ist erreicht."),
+    "login_missing": ("rejected", (
+        "Auf dem Pi fehlt die Anmeldung für das Sprachmodell. Bis sie dort eingerichtet ist, gibt es keine "
+        "Einschätzung."
+    )),
+    "daily_limit_reached": ("rejected", (
+        "Die fünf Einschätzungen für heute sind aufgebraucht. Ab morgen geht es wieder."
+    )),
     "interrupted": ("failed", "Die Modell-Einschätzung wurde unterbrochen."),
     "cli_failed": ("failed", "Das Modellprogramm ist fehlgeschlagen."),
     "cli_timeout": ("failed", "Das Modellprogramm hat das Zeitlimit überschritten."),
@@ -189,13 +195,14 @@ def _count_start(store: AdhocStore, daily_limit: int) -> None:
     _write_atomic(path, b"\n".join([*starts, today]))
 
 
-def _run_cli(executable: str, system_prompt: str, facts: str, timeout_seconds: float) -> bytes:
+def _run_cli(executable: str, system_prompt: str, facts: str, timeout_seconds: float, token: str) -> bytes:
     """Run the CLI once in an empty folder and return what it printed.
 
     :param executable: Path of the ``claude`` program.
     :param system_prompt: Skill and the notes about this run.
     :param facts: Canonical JSON of the public facts, passed on standard input.
     :param timeout_seconds: Limit after which the whole process group is killed.
+    :param token: Subscription token passed as ``CLAUDE_CODE_OAUTH_TOKEN``.
     :return: Standard output, at most one byte more than ``MAX_OUTPUT_BYTES``.
     """
     with (
@@ -215,10 +222,11 @@ def _run_cli(executable: str, system_prompt: str, facts: str, timeout_seconds: f
             ],
             executable=executable,
             cwd=folder,
-            # Nothing of our own environment: it holds credentials and private paths.
+            # Nothing else from our environment: it holds other credentials and private paths.
             env={
                 "HOME": folder, "TMPDIR": folder, "PATH": os.defpath, "LANG": "C.UTF-8",
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "CLAUDE_CODE_OAUTH_TOKEN": token,
             },
             stdin=stdin,
             stdout=stdout,
@@ -286,11 +294,14 @@ def _assess(
     executable = shutil.which("claude", path=environ.get("PATH", ""))
     if executable is None or not SKILL_PATH.is_file():
         raise _Failure("runner_unavailable")
+    token = environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
+    if not token:
+        raise _Failure("login_missing")
     skill = SKILL_PATH.read_text(encoding="utf-8")
     _count_start(store, daily_limit)
     store.report(job.id, "running")
     try:
-        raw = _run_cli(executable, skill + _RUN_NOTE + forecast_years, dumps(bundle), timeout_seconds)
+        raw = _run_cli(executable, skill + _RUN_NOTE + forecast_years, dumps(bundle), timeout_seconds, token)
     except OSError:
         raise _Failure("cli_failed") from None
     output, findings = _checked_output(raw, bundle)
@@ -315,7 +326,8 @@ def run_assessment(
 
     :param store: Files of the ad-hoc requests; its clock decides about expiry and the day.
     :param request_id: Id of a request of kind ``ASSESSMENT_KIND``.
-    :param environ: Environment with ``ADHOC_LLM_ENABLED`` and the ``PATH`` to find the CLI.
+    :param environ: Environment with ``ADHOC_LLM_ENABLED``, ``CLAUDE_CODE_OAUTH_TOKEN`` and the ``PATH``
+        to find the CLI.
     :param timeout_seconds: Time limit of the CLI process group.
     :param daily_limit: Model starts allowed per calendar day in Berlin.
     :return: ``done``, a code from ``FAILURES``, ``expired_input`` if the job is unknown or

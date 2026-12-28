@@ -530,6 +530,20 @@ def test_command_needs_the_flag_an_inbox_and_a_real_user_agent(monkeypatch, caps
     assert capsys.readouterr().err
 
 
+def test_command_without_open_requests_exits_zero_without_provider_or_cli(tmp_path, monkeypatch):
+    """AC4 (#437): an empty inbox exits 0 without touching Yahoo or starting a subprocess."""
+    import subprocess
+
+    monkeypatch.setenv("ADHOC_ENABLED", "1")
+    monkeypatch.setenv("ADHOC_LLM_ENABLED", "1")
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(tmp_path / "inputs"))
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    monkeypatch.setattr(yfinance, "Ticker", lambda *_, **__: pytest.fail("provider called"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *_, **__: pytest.fail("CLI started"))
+    monkeypatch.setattr(subprocess, "run", lambda *_, **__: pytest.fail("CLI started"))
+    assert cli.main(["adhoc"]) == 0
+
+
 def test_unwritable_inbox_is_reported_without_its_path(monkeypatch, capsys):
     """A storage error ends the command with a German message only."""
     def broken(*_, **__):

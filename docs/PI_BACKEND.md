@@ -82,9 +82,16 @@ Zwischen Unternehmen liegen mindestens zwei Sekunden. Nach Yahoo-Drosselung
 wird der einzelne Abruf nach 60 Sekunden einmal wiederholt. Fünf aufeinander-
 folgende Drosselungsfehler oder drei Stunden im Analyseschritt beenden die
 Phase. Offene Unternehmen erhalten den Abrufstatus `rate_limited`, der Lauf
-endet mit `partial`. Andere Anbieterfehler werden als `failed` mit einem
-Grundcode gespeichert. Die Protokollzeile je Unternehmen nennt geladene,
-übersprungene und fehlgeschlagene Datensätze.
+endet mit `partial`. Andere Anbieterfehler werden als `failed` mit einem Grundcode gespeichert.
+Fehlt ein optionaler Yahoo-Datensatz (`filings`, `actions`, `insiders`,
+`recommendations`, `holders`, `major`, `targets`) – leer oder als HTTP 404 mit
+„No fundamentals data found“ –, wird er als `provider_empty` gespeichert und
+in der Web-App angezeigt, macht den Lauf aber nicht zu `partial`. Ein Lauf
+endet mit `partial`, wenn ein Abruf tatsächlich scheitert (z. B. HTTP 500,
+Verbindungsfehler, Drosselung oder Budgetende) oder wenn `info`, `prices`
+oder ein Jahres- bzw. Quartalsabschluss fehlt oder leer ist. Die Protokollzeile
+je Unternehmen nennt geladene, übersprungene (einschließlich leerer optionaler
+Datensätze) und fehlgeschlagene Datensätze.
 
 `prices` hält die OHLCV-Tageswerte. `datasets` hält die Analysedatensätze,
 einschließlich der vollständigen Kursrahmen im pandas-JSON-Format `split`
@@ -221,8 +228,8 @@ Berliner Datum beim Laufbeginn.
   `null` im Ergebnis. Unbekannte Tage fehlen. Verkürzte Sitzungen tragen ihren
   früheren Schluss wie in [PRICE_PERIODS.md](PRICE_PERIODS.md#verkürzte-handelstage).
 - Der Wirtschaftskalender enthält die [Termine](ECONOMIC_CALENDAR.md) von
-  7 Tagen vor bis einschließlich 28 Tage nach dem Laufbeginn, dazu je den
-  nächsten Fed- und EZB-Entscheid, auch wenn er später liegt. Die Ansichten
+  7 Tagen vor bis einschließlich 28 Tage nach dem Laufbeginn, dazu je die
+  nächsten zwei Fed- und EZB-Entscheide, auch wenn sie später liegen. Die Ansichten
   filtern beim Aufruf nach der aktuellen Zeit. Die Verfügbarkeit der
   Yahoo-Termine steht separat im Marktstand.
 - Die [Marktstimmung](MARKET_SENTIMENT.md) enthält je Kennzahl einen Wert mit
@@ -579,7 +586,8 @@ chmod 600 ~/.config/depot-backend.env
 `scripts/install_backend.sh` prüft Existenz und Modus `0600` von
 `~/.config/depot-backend.env`, kopiert die Units aus `deploy/systemd/` nach
 `~/.config/systemd/user/`, lädt systemd neu und aktiviert die Timer. Mit `--web` kommt
-`depot-web.service` für die [Web-App](WEB_APP.md) hinzu:
+`depot-web.service` für die [Web-App](WEB_APP.md) hinzu, mit `--adhoc` die beiden Units
+für den [Ad-hoc-Lauf](ADHOC_ANALYSIS.md#betrieb-342) (beide Optionen sind kombinierbar):
 
 - `depot-daily.timer`: täglich 23:15 Europe/Berlin (`Persistent=true`).
   `depot-daily.service` startet vorab `depot-update.service` per
@@ -590,9 +598,22 @@ chmod 600 ~/.config/depot-backend.env
   15 Minuten. Asiatische Handelsplätze liegen außerhalb dieses Fensters und
   werden nicht live abgerufen.
 - `depot-poll.timer`: jede Minute.
+- `depot-adhoc.timer` (nur mit `--adhoc`): jede Minute; startet
+  `depot-adhoc.service` mit `TimeoutStartSec=5400` und eigenen Sperren unter
+  `DEPOT_INPUTS_DIR/adhoc/`, sodass `poll` nicht blockiert wird.
 
 Alle Services setzen `EnvironmentFile=%h/.config/depot-backend.env`,
 `UMask=0077` und `WorkingDirectory=%h/.local/share/depot-backend/current`.
+Allein `depot-adhoc.service` lädt zusätzlich optional
+`EnvironmentFile=-%h/.config/claude-token.env` für `CLAUDE_CODE_OAUTH_TOKEN`; die Datei
+muss Modus `0600` haben (`chmod 600 ~/.config/claude-token.env`). Prüfen und Abschalten
+des optionalen Timers:
+
+```sh
+systemctl --user list-timers 'depot-*'
+journalctl --user -u depot-adhoc.service -n 100
+systemctl --user disable --now depot-adhoc.timer
+```
 
 ### Geprüftes Code-Update
 
@@ -634,6 +655,7 @@ der Versand aus.
 journalctl --user -u 'depot-*'
 journalctl --user -u depot-daily.service -n 100
 journalctl --user -u depot-update.service -n 100
+journalctl --user -u depot-adhoc.service -n 100
 systemctl --user list-timers 'depot-*'
 ```
 

@@ -3,27 +3,27 @@
   "files": {
     "analysis/9988.HK": {
       "as_of": "2026-10-23",
-      "object": "analysis/9988.HK-4710b46fcc4f.sqlite.gz",
-      "sha256": "4710b46fcc4f76ad8c8491cd7821b6e28ceabf56aec6623798d3e25548bd9be5",
-      "size": 2741925
+      "object": "analysis/9988.HK-3fbfa2ddba84.sqlite.gz",
+      "sha256": "3fbfa2ddba841040d1ad3ddb26884bd35e1c439a8bf3f6e949821d6e32052954",
+      "size": 2741934
     },
     "analysis/MSFT": {
       "as_of": "2026-10-23",
-      "object": "analysis/MSFT-76d87570e0aa.sqlite.gz",
-      "sha256": "76d87570e0aab4be58617a8f7cb3ad851956805ed900499f8e72f09dbc8616c5",
-      "size": 2766462
+      "object": "analysis/MSFT-a857f7c51d22.sqlite.gz",
+      "sha256": "a857f7c51d22c094d95df70b74793213eb945719001993badcc734e5a622ccd4",
+      "size": 2766468
     },
     "analysis/ORCL": {
       "as_of": "2026-10-23",
-      "object": "analysis/ORCL-8d636e65ebb1.sqlite.gz",
-      "sha256": "8d636e65ebb14c5dcf233b19b65ea33495379d1f22f69e8ccf0b20b01a167f0b",
-      "size": 2766158
+      "object": "analysis/ORCL-7638f4a048c9.sqlite.gz",
+      "sha256": "7638f4a048c9f0f2d87b2d5b58155315e0d88126526b23af06247d46a3d643cb",
+      "size": 2766168
     },
     "analysis/SAP.DE": {
       "as_of": "2026-10-23",
-      "object": "analysis/SAP.DE-9a7f3ae94225.sqlite.gz",
-      "sha256": "9a7f3ae9422540d26f85d157062f8d9ff23a8003e8a87de5b3d632f5b2e797ea",
-      "size": 2755522
+      "object": "analysis/SAP.DE-7c29f981d10e.sqlite.gz",
+      "sha256": "7c29f981d10e4fcb7627037825ae4d2860889c8f9ce6a48782d5fddd84adf75d",
+      "size": 2755527
     },
     "core": {
       "as_of": "2026-10-23",

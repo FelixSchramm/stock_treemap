@@ -25,6 +25,16 @@ def test_relative_volume_uses_fifty_previous_observations_excluding_today():
     pd.testing.assert_series_equal(calc.relative_volume(volume), expected)
 
 
+def test_dividend_yield_counts_the_twelve_months_up_to_each_day():
+    """#431: on 1 June 2026 the ex-days from 2 June 2025 count, not calendar 2025."""
+    dividends = pd.Series(
+        [1.0, 2.0, 4.0, 8.0],
+        index=pd.to_datetime(["2025-06-01", "2025-06-02", "2026-06-01", "2026-06-02"]),
+    )
+    close = pd.Series([100.0], index=pd.to_datetime(["2026-06-01"]))
+    assert calc.dividend_yield(dividends, close).tolist() == [6.0]
+
+
 def _profile_history(step_volumes):
     """Build 252 sessions in four price steps with exact target volume totals."""
     close = np.repeat([1.5, 2.5, 3.5, 4.5], 63)

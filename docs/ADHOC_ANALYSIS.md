@@ -23,7 +23,8 @@ der folgende Abschnitt, den CLI-Aufruf der Abschnitt
 
 Die Web-App legt Ad-hoc-Aufträge nur lokal auf dem Pi ab und gibt Status und Ergebnis
 allein an die Browser-Sitzung heraus, die den Auftrag gestellt hat. Ein Auftrag bleibt
-„wartet“, bis der Betreiber den [Ad-hoc-Lauf](#betrieb-342) startet oder der Auftrag abläuft.
+„wartet“, bis ein [Ad-hoc-Lauf](#betrieb-342) ihn bearbeitet (auf dem Pi startet ihn der
+optionale Timer, sonst ein Aufruf von Hand) oder der Auftrag abläuft.
 
 | Teil | Datei | Aufgabe |
 | --- | --- | --- |
@@ -108,8 +109,9 @@ oder in eine Datenbank.
 ## Fakten-Worker (#340)
 
 [`backend/adhoc_facts.py`](../src/portfolio_dashboard/backend/adhoc_facts.py) verarbeitet auf
-dem Pi die offenen `facts`-Aufträge, je Lauf jeden einmal, älteste zuerst. **Kein Dienst und
-kein Timer startet ihn**, nur dieser Aufruf:
+dem Pi die offenen `facts`-Aufträge, je Lauf jeden einmal, älteste zuerst. **Standardmäßig ist
+kein Dienst und kein Timer aktiv**; optional richtet `./scripts/install_backend.sh --adhoc`
+den Minutentimer `depot-adhoc.timer` ein ([Betrieb](#betrieb-342)). Von Hand:
 
 ```sh
 ADHOC_ENABLED=1 DEPOT_INPUTS_DIR=<Eingabeverzeichnis> SEC_USER_AGENT=<Kontakt> \
@@ -202,16 +204,18 @@ run_assessment(store, request_id, environ, *, timeout_seconds=900, daily_limit=5
 ```
 
 `run_assessments(store, environ)` ruft sie für jeden offenen Auftrag einmal auf; das tut nur
-der [Ad-hoc-Lauf](#betrieb-342), kein Dienst, Timer oder Endpunkt.
+der [Ad-hoc-Lauf](#betrieb-342), standardmäßig kein aktiver Dienst, Timer oder Endpunkt
+(optional `depot-adhoc.timer` über `./scripts/install_backend.sh --adhoc`).
 
-**Die Anmeldung der CLI fehlt noch:** Der Prozess bekommt keine Zugangsdaten, ein echter
-Aufruf endet deshalb mit `cli_failed`. Wie er sich anmelden soll, entscheidet der Eigentümer.
+Der Prozess meldet sich mit dem Abo-Token des Eigentümers aus `CLAUDE_CODE_OAUTH_TOKEN` an;
+andere Zugangsdaten (etwa API-Schlüssel) erhält er nicht.
 
 ### Einstellungen
 
 | Einstellung | Vorgabe | Bedeutung |
 | --- | --- | --- |
 | `ADHOC_LLM_ENABLED` | aus | Nur der Wert `1` erlaubt Modellstarts, unabhängig von `ADHOC_ENABLED`. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | fehlt | Abo-Token für die Anmeldung der `claude`-CLI; fehlt es oder ist es leer, endet der Auftrag mit `login_missing`, ohne Prozessstart. |
 | `PATH` | – | Hier wird das Programm `claude` gesucht. Name, Argumente und Modell stehen fest im Code. |
 | `timeout_seconds` | 900 | Zeitlimit; danach endet die ganze Prozessgruppe. |
 | `daily_limit` | 5 | Modellstarts je Kalendertag in Berlin. |
@@ -239,8 +243,10 @@ Sitzung gehören und noch gültig sein.
   damit nicht belegt) und die [Prognosejahre](#prognosejahre-356).
 - Nichts weiter. Der Prozess läuft ohne Shell und ohne Werkzeuge in einem neuen, leeren
   Ordner, der zugleich sein `HOME` ist und danach gelöscht wird. Er erbt keine
-  Umgebungsvariablen, also auch keinen API-Schlüssel, und lädt weder Projektanweisungen
-  noch Einstellungen oder MCP-Server.
+  Umgebungsvariablen, sondern erhält neben den festen Minimalwerten (`HOME`, `TMPDIR`,
+  `PATH`, `LANG`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`) allein
+  `CLAUDE_CODE_OAUTH_TOKEN` – also keinen API-Schlüssel. Er lädt weder
+  Projektanweisungen noch Einstellungen oder MCP-Server.
 
 ### Prognosejahre (#356)
 
@@ -285,6 +291,7 @@ Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
 | `facts_invalid` | `rejected` | Bündel unvollständig, andere Schemaversion oder anderes Kürzel. |
 | `duplicate_request` | `rejected` | Zu diesen Fakten liegt bereits eine Einschätzung vor. |
 | `runner_unavailable` | `rejected` | `claude` steht nicht im `PATH`, oder die Skill-Datei fehlt. |
+| `login_missing` | `rejected` | `CLAUDE_CODE_OAUTH_TOKEN` fehlt oder ist leer. |
 | `daily_limit_reached` | `rejected` | Tageslimit erreicht. |
 | `interrupted` | `failed` | Ein früherer Lauf brach ab, zum Beispiel durch einen Neustart; er wird nicht wiederholt. |
 | `cli_failed` | `failed` | Die CLI ließ sich nicht ausführen oder endete mit einem Fehlercode (steht im Grund). |
@@ -301,20 +308,47 @@ Alles ist standardmäßig aus und wird einzeln eingeschaltet:
 | Schritt | Wirkung |
 | --- | --- |
 | `ADHOC_ENABLED=1` und `DEPOT_INPUTS_DIR` für die Web-App | Bedienelemente und Endpunkte |
-| `python -m portfolio_dashboard.backend adhoc` ([Aufruf](#fakten-worker-340)) von Hand | bearbeitet einmal die offenen Faktenaufträge, danach die offenen Einschätzungen |
+| `python -m portfolio_dashboard.backend adhoc` ([Aufruf](#fakten-worker-340)) von Hand oder per optionalem `depot-adhoc.timer` | bearbeitet einmal die offenen Faktenaufträge, danach die offenen Einschätzungen |
 | zusätzlich `ADHOC_LLM_ENABLED=1` für diesen Befehl | erlaubt Modellstarts; sonst endet jede Einschätzung mit `llm_disabled` |
+| `~/.config/claude-token.env` (Modus `0600`) | hält `CLAUDE_CODE_OAUTH_TOKEN`; nur `depot-adhoc.service` lädt sie als optionale `EnvironmentFile=-` |
 
 Eine Einschätzung setzt fertige Fakten voraus. Eine neue Analyse braucht deshalb **zwei
-Läufe**: einen für die Fakten und nach der Zustimmung im Browser einen für das Modell.
+Läufe**: einen für die Fakten und nach der Zustimmung im Browser einen für das Modell. Mit
+Timer startet der Pi beide von selbst.
+Der optionale Timer prüft im Minutentakt auf offene Aufträge. Ist der Dienst beim
+Timertermin noch aktiv, läuft die bestehende Instanz weiter.
+
+Für den Timer in `~/.config/depot-backend.env` den Schalter `ADHOC_ENABLED=1` und dasselbe
+`DEPOT_INPUTS_DIR` wie für die Web-App setzen. Für Modellstarts zusätzlich
+`ADHOC_LLM_ENABLED=1` setzen. Der Dienst findet `claude` beispielsweise in
+`~/.local/bin`. Die optionale Datei `~/.config/claude-token.env` mit Modus `0600` anlegen,
+bevor der Token als `CLAUDE_CODE_OAUTH_TOKEN=<Abo-Token>` eingetragen wird.
+
+**Timer einrichten und prüfen:** `scripts/install_backend.sh` installiert und aktiviert
+mit `--adhoc` den Timer und installiert den zugehörigen Dienst. Die Option ist mit
+`--web` kombinierbar.
+
+```sh
+./scripts/install_backend.sh --adhoc
+systemctl --user list-timers 'depot-*'
+journalctl --user -u depot-adhoc.service -n 100
+```
+
+Die Fakten laufen auch ohne Token-Datei. Fehlt bei ansonsten gültiger Modellkonfiguration
+der Token, endet die Einschätzung mit `login_missing`. Der Ad-hoc-Lauf und `poll`
+verwenden getrennte Sperren. `TimeoutStartSec=5400` lässt Platz für fünf Modellstarts à
+900 Sekunden plus Faktenabruf.
 
 **Grenzen:** höchstens fünf Modellstarts je Tag, 15 Minuten je Start, 24 Stunden je Auftrag,
 drei Kürzel je Browser-Seite. Die Ansicht fragt 20 Minuten nach dem Status; danach das Kürzel
 erneut wählen, solange der Auftrag gültig ist.
 
-**Abschalten:** Den laufenden Befehl mit Strg+C beenden; der unterbrochene Auftrag endet beim
-nächsten Lauf als `interrupted`. `ADHOC_LLM_ENABLED` weglassen verhindert Modellstarts.
-`ADHOC_ENABLED` entfernen und die Web-App neu starten schaltet Bedienelemente und Endpunkte
-ab. Danach darf `DEPOT_INPUTS_DIR/adhoc/` gelöscht werden.
+**Abschalten:** Den Timer mit `systemctl --user disable --now depot-adhoc.timer` deaktivieren
+und einen laufenden Dienst mit `systemctl --user stop depot-adhoc.service` (von Hand mit
+Strg+C) beenden; der unterbrochene Auftrag endet beim nächsten Lauf als `interrupted`.
+`ADHOC_LLM_ENABLED` weglassen verhindert Modellstarts. `ADHOC_ENABLED` entfernen und die
+Web-App neu starten schaltet Bedienelemente und Endpunkte ab. Danach darf
+`DEPOT_INPUTS_DIR/adhoc/` gelöscht werden.
 
 ## Bewertung einer Sitzung (#342)
 
@@ -379,6 +413,16 @@ Die Ansicht gibt es im Demo-Modus
 - Der Status wird alle zwei Sekunden abgefragt, bis der Auftrag fertig oder fehlgeschlagen
   ist, höchstens 20 Minuten lang und nur, solange die Ansicht des Kürzels angezeigt wird.
   Nach 20 Minuten steht dort „Status unbekannt – später neu laden“.
+- Auf einem echten Server (`adhoc.live` in `GET /api/companies`) erklärt die Ansicht den
+  Stand: Ein wartender Auftrag startet von selbst, meist innerhalb einer Minute; die Fakten
+  brauchen etwa eine Minute, das Modell einige Minuten. Wartet ein Auftrag fünf Minuten
+  nach dem Absenden noch, steht dort, dass der Lauf auf dem Pi nicht aktiv zu sein scheint
+  und der Auftrag gültig bleibt; der Hinweis verschwindet mit dem nächsten Zustand. Er kann
+  auch erscheinen, während der Lauf noch an einem früheren Modellstart arbeitet. Die Demo
+  zeigt diese Zusätze nicht.
+- Über der Zustimmung steht auf einem echten Server „Höchstens fünf Einschätzungen pro
+  Tag.“. Ist das Limit erreicht oder fehlt die Anmeldung auf dem Pi, nennt die Ansicht genau
+  das und zeigt keinen Inhalt des Modells.
 - Die Fakten stehen je Abschnitt in einer Tabelle mit Wert, Stand und Quelle; ein fehlender
   Wert ist „n. v.“ mit Grund.
 - Die Bewertung ist die ungespeicherte Vorschau des DCF-Editors, ohne Knopf zum Speichern;
@@ -387,7 +431,9 @@ Die Ansicht gibt es im Demo-Modus
   Antwort trägt „LLM-Einschätzung, keine geprüfte Kennzahl“, Modell, Skill-Version, Stand
   der Fakten und je Aussage ihre Quellen; eine Zahl, die nur eine Webquelle belegt, ist
   markiert. Vor der Anzeige wird die Antwort wie im Runner erneut geprüft. Eine abgelehnte
-  Antwort zeigt nur „Ergebnis verworfen: …“ und keinen Inhalt des Modells.
+  Antwort zeigt nur „Ergebnis verworfen: …“ und keinen Inhalt des Modells. Über der
+  Treibertabelle steht, dass der erste Wert beim Umsatzwachstum das gesamte Wachstum seit dem
+  letzten berichteten Geschäftsjahr ist (#409).
 
 ### Demo
 
