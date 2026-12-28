@@ -30,7 +30,9 @@ beobachteter Kurs von null bleibt gültig. Ausfälle liefern `ValueStatus.MISSIN
 keinen nutzbaren Zahlenwert bzw. keine Historienpunkte und einen stabilen
 `DataWarning.code`, etwa `unverified_mapping`, `no_provider_coverage`,
 `provider_failure`, `missing_data`, `insufficient_history`, `invalid_history`,
-`unknown_exchange_timezone` oder `unknown_or_conflicting_unit`.
+`unknown_exchange_timezone` oder `unknown_or_conflicting_unit`. Nur bei einem Index
+(`instrumentType` bzw. `quoteType` ist `INDEX`) darf die Währung fehlen, weil sein Stand
+in Punkten gilt; eine abweichende Währung bleibt ein Ausfall.
 Der Adapter übernimmt oder loggt keine Provider-Ausnahmetexte und Rohantworten.
 Mehrdeutige Registries und ungültige Aufrufparameter bleiben Programmierfehler.
 

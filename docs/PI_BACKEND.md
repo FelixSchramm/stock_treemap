@@ -84,12 +84,13 @@ folgende Drosselungsfehler oder drei Stunden im Analyseschritt beenden die
 Phase. Offene Unternehmen erhalten den Abrufstatus `rate_limited`, der Lauf
 endet mit `partial`. Andere Anbieterfehler werden als `failed` mit einem Grundcode gespeichert.
 Fehlt ein optionaler Yahoo-Datensatz (`filings`, `actions`, `insiders`,
-`recommendations`, `holders`, `major`, `targets`) – leer oder als HTTP 404 mit
-„No fundamentals data found“ –, wird er als `provider_empty` gespeichert und
+`recommendations`, `holders`, `major`, `targets`, `quarter_income`, `quarter_cash`,
+`earnings`, `estimates`, `revenue_estimates`, `eps_trend`, `eps_revisions`) – leer oder
+als HTTP 404 mit „No fundamentals data found“ –, wird er als `provider_empty` gespeichert und
 in der Web-App angezeigt, macht den Lauf aber nicht zu `partial`. Ein Lauf
 endet mit `partial`, wenn ein Abruf tatsächlich scheitert (z. B. HTTP 500,
-Verbindungsfehler, Drosselung oder Budgetende) oder wenn `info`, `prices`
-oder ein Jahres- bzw. Quartalsabschluss fehlt oder leer ist. Die Protokollzeile
+Verbindungsfehler, Drosselung oder Budgetende) oder wenn `info`, `prices`,
+ein Jahresabschluss oder `valuation` fehlt oder leer ist. Die Protokollzeile
 je Unternehmen nennt geladene, übersprungene (einschließlich leerer optionaler
 Datensätze) und fehlgeschlagene Datensätze.
 
@@ -260,7 +261,9 @@ Lauf hat ein Zeitlimit von vier Minuten.
 
 Depot, Watchlist und Marktgruppen einschließlich Indexständen teilen sich den
 Yahoo-Sammelabruf für offene Handelsplätze. Rund um die Uhr gehandelte
-Marktsymbole werden während eines aktiven Laufs mit abgerufen. Indexmitglieder
+Marktsymbole werden während eines aktiven Laufs mit abgerufen. Euro Stoxx 50 und
+STOXX Europe 600 folgen den Xetra-Zeiten, vergleichen „Heute“ aber mit dem vorigen
+Yahoo-Tagesbalken. Indexmitglieder
 und Kurshistorien kommen weiterhin aus dem Tageslauf. Der Referenzschlusskurs
 für „Heute“ stammt aus den gespeicherten Tagesdaten oder aus `prices`. Sein
 Datum steht in Depot und Watchlist als `reference_date` neben der Veränderung.

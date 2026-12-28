@@ -224,7 +224,16 @@ def _number(value: object, *, positive: bool = False) -> Decimal:
     return result
 
 
-def _check_unit(token: object, unit: QuoteUnit) -> None:
+def _check_unit(token: object, unit: QuoteUnit, *, index: bool = False) -> None:
+    """Reject a currency that differs from the verified unit.
+
+    :param token: Currency in the Yahoo answer.
+    :param unit: Verified unit of the listing.
+    :param index: Yahoo calls the symbol an index. Its level is in points, so only here may the
+        currency be missing (Yahoo dropped it for ``^STOXX50E`` in December 2026).
+    """
+    if index and token is None:
+        return
     minor_units = {
         "GBp": QuoteUnit("GBP", Decimal("0.01")),
         "ZAc": QuoteUnit("ZAR", Decimal("0.01")),
@@ -308,7 +317,7 @@ class YFinanceProvider:
             or metadata.get("exchangeName") != venue
         ):
             raise _Unavailable("instrument_metadata_mismatch")
-        _check_unit(metadata.get("currency"), unit)
+        _check_unit(metadata.get("currency"), unit, index=metadata.get("instrumentType") == "INDEX")
         try:
             timezone = ZoneInfo(metadata["exchangeTimezoneName"])
         except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError):

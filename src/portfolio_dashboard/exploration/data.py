@@ -28,9 +28,12 @@ FX = {
 
 # Resources where an empty result is a valid answer rather than a failure.
 EMPTY_IS_ANSWER = {"dividends"}
-# Optional Yahoo datasets where empty or 404 "no fundamentals" does not fail a run.
+# Yahoo datasets that some listings lack for good, for example quarterly statements of companies that
+# report every half-year: empty or 404 "no fundamentals" does not fail a run.
 OPTIONAL_DATASETS = frozenset({
     "filings", "actions", "insiders", "recommendations", "holders", "major", "targets",
+    "quarter_income", "quarter_cash", "earnings",
+    "estimates", "revenue_estimates", "eps_trend", "eps_revisions",
 })
 BENCHMARKS = {"SPY", "QQQ", "^GSPC", "^NDX"}
 

@@ -634,12 +634,14 @@ def test_optional_missing_and_empty_datasets_stay_ok(settings, caplog):
             assert name not in bundle
 
 
+@pytest.mark.parametrize("missing", [False, True])
 @pytest.mark.parametrize("name", sorted(data.OPTIONAL_DATASETS))
-def test_every_optional_dataset_accepts_provider_empty(settings, name):
-    """All seven optional datasets treat empty answers as non-fatal."""
+def test_every_optional_dataset_accepts_provider_empty(settings, name, missing):
+    """Every optional dataset treats an empty answer and the 404 "no fundamentals" as non-fatal."""
     register(settings, A)
-    clock = FakeClock(WEDNESDAY)
-    yahoo = FakeYahoo(clock, {name: lambda _: []})
+    clock = FakeClock(BERLIN_SUNDAY)  # the statements are read on Sundays only
+    answer = Mock(side_effect=_no_fundamentals_error(A)) if missing else lambda _: []
+    yahoo = FakeYahoo(clock, {name: answer})
     assert run(settings, clock, yahoo).status == "ok"
     with closing(store.open_store(settings.db_path)) as db:
         assert store.latest_fetch(db, A, name).reason == "provider_empty"
@@ -680,6 +682,8 @@ def test_optional_real_errors_make_run_partial(settings, caplog, case):
     ("prices", "empty"),
     ("income", "404"),
     ("income", "empty"),
+    ("balance", "empty"),
+    ("cash", "empty"),
 ])
 def test_required_resources_still_fail_on_404_or_empty(settings, name, kind):
     """AC4: info, prices and statements stay failures on 404 or empty answers."""
@@ -697,6 +701,13 @@ def test_required_resources_still_fail_on_404_or_empty(settings, name, kind):
     assert run(settings, clock, yahoo).status == "partial"
     with closing(store.open_store(settings.db_path)) as db:
         assert store.latest_fetch(db, A, name).status == "failed"
+
+
+def test_quarterly_statement_outage_stays_partial(settings):
+    """A quarterly statement may be missing, but a failed request for it is still a failure."""
+    register(settings, A)
+    yahoo = FakeYahoo(FakeClock(BERLIN_SUNDAY), {"quarter_cash": Mock(side_effect=_http_error(500))})
+    assert run(settings, yahoo.clock, yahoo).status == "partial"
 
 
 def test_optional_dataset_429_still_counts_as_throttle(settings):
