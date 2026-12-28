@@ -169,8 +169,10 @@ systemctl --user restart depot-web.service
 
 Nach einem erfolgreichen Code-Update startet [`backend_update.sh`](PI_BACKEND.md#geprüftes-code-update)
 den Dienst neu. Eine geöffnete App bemerkt den neuen Stand über `/api/version` und lädt sich
-innerhalb einer Minute neu. Geänderte Unit-Dateien übernimmt das Update nicht; dafür
-`install_backend.sh --web` erneut ausführen und den Dienst neu starten.
+innerhalb einer Minute neu. Skripte, Stile und Schrift behält der Browser dauerhaft, weil ihr Pfad
+eine Version aus ihrem Inhalt trägt ([ADR 0015](adr/0015-web-app.md)); nach einem Update holt er sie
+unter dem neuen Pfad, der Browser-Cache muss nie geleert werden. Geänderte Unit-Dateien übernimmt das
+Update nicht; dafür `install_backend.sh --web` erneut ausführen und den Dienst neu starten.
 
 ### Abschalten
 

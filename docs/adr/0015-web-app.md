@@ -2,7 +2,7 @@
 
 - **Datum:** 2026-12-23
 - **Status:** Angenommen; Umsetzung Epic #208 (#219–#242), Grundgerüst mit #219
-- **Geändert:** 2026-12-24, Besitzerentscheidung: Die Web-App liefert die CI-Schrift Questrial selbst aus; ursprünglich galt „ohne Webfont“.
+- **Geändert:** 2026-12-24, Besitzerentscheidung: Die Web-App liefert die CI-Schrift Questrial selbst aus; ursprünglich galt „ohne Webfont“. 2026-12-28: Der Browser behält die statischen Dateien dauerhaft, siehe Nachtrag; ursprünglich galt auch für sie `no-cache`.
 - **Herkunft:** Besitzerentscheidungen vom 18.12.2026 in Epic #208 (Datenpfad, Arbeitsteilung, Wertzellen, eigene Diagramme, kein Offline-Modus, Name, Gestaltung) und dort bestätigte Annahmen (Zugriff über das Tailnet, nur `fastapi` und `uvicorn`, Port 8505, Streamlit parallel); Endpunkte, Caching und Prüfregeln technisch.
 - **Ergänzt:** [0014](0014-pi-backend-und-r2.md) (Snapshot als Schnittstelle des Frontends), [0003](0003-login-und-zugriff.md) (die Web-App ist nur im Tailnet erreichbar und hat keinen Login)
 
@@ -41,6 +41,15 @@ Die Streamlit-App rechnet bei jedem Klick das ganze Skript neu, wirkt auf dem Ha
 ## Konsequenzen
 
 Beide Apps zeigen denselben Stand mit denselben Texten, solange sie denselben Snapshot lesen. Die Web-App ist nur erreichbar, wenn der Pi läuft, und nur so frisch wie der letzte Export; das Alter zeigt `/api/status`. Bis zur Parität (#242) laufen beide Apps nebeneinander, und jede neue Ansicht braucht ein View-Model auf dem Server und eine Zeichnung im Browser. Öffentliches Hosting, Login, spontane Ticker und LLM-Analysen sind nicht Teil dieser Entscheidung.
+
+## Nachtrag 2026-12-28: Statische Dateien unter ihrem Inhalts-Hash
+
+Ersetzt für die Dateien, die `index.html` lädt, die Regel „`no-cache`, weil die Dateinamen gleich bleiben“ aus **Auslieferung**. Anlass: Jeder Kaltstart fragte rund 40 Dateien einzeln nach; unterwegs bestimmte das den Seitenaufbau.
+
+- **Pfad.** `/` nennt die Dateien unter `/assets/<Version>/…`. Die Version ist ein Hash über Namen und Inhalt aller Dateien unter `web/static/` samt dem erzeugten `tokens.css`. Einen Build-Schritt gibt es weiterhin nicht: Der Server rechnet die Version beim ersten Aufruf und nach einer Änderung im Verzeichnis neu. Module importieren einander relativ und bleiben dadurch in derselben Version.
+- **Cache.** Diese Antworten tragen `max-age=31536000, immutable`. `/`, `/manifest.webmanifest`, `/api/…` und dieselben Dateien unter `/static/…` (Icons im Manifest, alte Lesezeichen) behalten `no-cache` mit `ETag`.
+- **Kein Gemisch.** Der Server liefert genau die Bytes, über die er den Hash gebildet hat. Eine fremde Version beantwortet er mit 404 und `no-store`, nie mit neuerem Inhalt unter altem Pfad. Fehlt einer Seite deshalb ein Skript, lädt sie sich einmal neu.
+- **Offene App.** `/api/version` nennt zusätzlich die Version (`assets`). Eine App, die der Browser oder der Startbildschirm mit alten Dateien aus dem Speicher holt, erkennt das an der ersten Antwort und lädt neu.
 
 ## Referenzen
 

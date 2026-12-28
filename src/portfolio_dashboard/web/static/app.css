@@ -6,7 +6,7 @@
    weight, so the browser draws bold itself; Δ and a few signs come from the system font. */
 @font-face {
   font-family: "Questrial"; font-weight: 400; font-display: swap;
-  src: url("/static/fonts/Questrial-Regular.woff2") format("woff2");
+  src: url("fonts/Questrial-Regular.woff2") format("woff2");
 }
 
 :root {

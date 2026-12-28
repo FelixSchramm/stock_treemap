@@ -4,6 +4,8 @@ import gzip
 import hashlib
 import json
 import os
+import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +25,7 @@ from portfolio_dashboard.snapshot_source import (
     SnapshotSource,
 )
 from portfolio_dashboard.web import __main__ as web_main
+from portfolio_dashboard.web import server as web_server
 from portfolio_dashboard.web.server import STATIC_DIR, create_app, static_modified_at
 
 DEMO_GENERATED_AT = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
@@ -210,7 +213,8 @@ def test_markets_serve_the_sentiment_of_the_snapshot_and_none_of_the_previous_sc
 def test_index_revalidates_by_etag_and_compresses():
     """AC3: ``/`` answers 304 to its ETag and sends gzip when accepted."""
     client = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT)
-    expected = (STATIC_DIR / "index.html").read_bytes()
+    expected = (STATIC_DIR / "index.html").read_bytes().replace(
+        b'"/static/', f'"/assets/{_page_version(client)}/'.encode())
 
     first = client.get("/")
     assert first.status_code == 200
@@ -289,7 +293,58 @@ def test_version_reports_code_version_and_newest_static_time():
     assert body == {
         "code_version": package_version("portfolio-dashboard"),
         "static_modified_at": static_modified_at(STATIC_DIR).isoformat(),
+        "assets": _page_version(_client(SnapshotSource.from_demo(), DEMO_GENERATED_AT)),
     }
+
+
+def _page_version(client: TestClient) -> str:
+    """Return the one version all files of the page carry."""
+    [version] = set(re.findall(r'"/assets/([^/"]+)/', client.get("/").text))
+    return version
+
+
+def test_assets_are_kept_for_good_below_the_version_of_their_content():
+    """Every static file and ``tokens.css`` is served unchanged below the version the page names."""
+    client = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT)
+    page = client.get("/").text
+    version = _page_version(client)
+    assert '"/static/' not in page
+
+    names = [path.relative_to(STATIC_DIR).as_posix() for path in STATIC_DIR.rglob("*") if path.is_file()]
+    for name in (*names, "tokens.css"):
+        asset, plain = client.get(f"/assets/{version}/{name}"), client.get(f"/static/{name}")
+        assert asset.headers["cache-control"] == "max-age=31536000, immutable"
+        assert plain.headers["cache-control"] == "no-cache"
+        assert (asset.status_code, asset.content) == (200, plain.content), name
+        assert asset.headers["content-type"] == plain.headers["content-type"], name
+    for path in (f"{version}/missing.js", f"{version}/../server.py", "0" * 16 + "/js/app.js", "js/app.js"):
+        missing = client.get(f"/assets/{path}")
+        assert (missing.status_code, missing.headers["cache-control"]) == (404, "no-store"), path
+
+
+def test_a_deploy_changes_the_version_and_never_mixes_two_states(tmp_path, monkeypatch):
+    """New content gets a new path; the old path is gone instead of answering with new content."""
+    static = tmp_path / "static"
+    shutil.copytree(STATIC_DIR, static)
+    monkeypatch.setattr(web_server, "STATIC_DIR", static)
+    client = _client(SnapshotSource.from_demo(), DEMO_GENERATED_AT)
+    first, etag = _page_version(client), client.get("/").headers["etag"]
+    module = static / "js" / "dom.js"
+    before = module.read_bytes()
+
+    module.write_bytes(before + b"// new\n")
+    # A page that is still loading gets the state it started with.
+    assert client.get(f"/assets/{first}/js/dom.js").content == before
+    page = client.get("/", headers={"If-None-Match": etag})
+    second = _page_version(client)
+    assert page.status_code == 200 and second != first
+    assert client.get(f"/assets/{second}/js/dom.js").content == before + b"// new\n"
+    assert client.get(f"/assets/{first}/js/dom.js").status_code == 404
+    assert client.get("/api/version").json()["assets"] == second
+
+    # Only the content counts: a restart, another time stamp or a rollback lead to the same version.
+    module.write_bytes(before)
+    assert _page_version(client) == _page_version(_client(SnapshotSource.from_demo(), DEMO_GENERATED_AT)) == first
 
 
 def test_static_modified_at_follows_newest_file_and_deletions(tmp_path):

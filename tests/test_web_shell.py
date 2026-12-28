@@ -5,6 +5,7 @@ import re
 import struct
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urljoin
 
 from fastapi.testclient import TestClient
 from js_runtime import run_js
@@ -202,6 +203,7 @@ def test_theme_override_beats_the_stored_choice_and_dark_is_the_default():
 
     themes = _run(
         f"""
+        globalThis.addEventListener = () => {{}};
         const themes = [];
         for (const [index, [search, stored]] of {json.dumps(cases)}.entries()) {{
           document.documentElement = {{ dataset: {{}} }};
@@ -219,6 +221,35 @@ def test_theme_override_beats_the_stored_choice_and_dark_is_the_default():
     )
 
     assert themes == ["dark", "light", "dark", "light", "light", "dark", "dark", "light"]
+
+
+def test_a_page_whose_scripts_are_gone_loads_itself_again_only_once():
+    """A deploy between page and scripts must not leave a blank page, nor reload it for ever."""
+    result = _run(
+        """
+        document.documentElement = { dataset: {} };
+        const listeners = {};
+        globalThis.addEventListener = (type, run, capture) => { listeners[type] = [run, capture]; };
+        let type, reloads = 0;
+        globalThis.location = { search: "", reload: () => { reloads += 1; } };
+        Object.defineProperty(globalThis, "performance", { value: { getEntriesByType: () => [{ type }] } });
+        await load("boot.js");
+        const [failed, capture] = listeners.error;
+        const counts = [];
+        for (const [tagName, navigation] of [["IMG", "navigate"], ["SCRIPT", "navigate"], ["SCRIPT", "reload"]]) {
+          type = navigation;
+          failed({ target: { tagName } });
+          counts.push(reloads);
+        }
+        // An uncaught exception reports the window, which has no tag name.
+        type = "navigate";
+        failed({ target: globalThis });
+        counts.push(reloads);
+        console.log(JSON.stringify([capture, counts]));
+        """
+    )
+
+    assert result == [True, [0, 1, 1, 1]]
 
 
 def test_theme_toggle_switches_and_remembers_even_with_blocked_storage():
@@ -346,6 +377,30 @@ def test_changed_version_reloads_exactly_once():
         "cleared": [7],
         "unused": ["3"],
     }
+
+
+def test_a_page_restored_with_old_files_reloads_at_its_first_answer():
+    """A page of an earlier deploy has no earlier answer to compare with, only its own files."""
+    result = _run(
+        VERSION_HARNESS
+        + """
+        const answer = (assets) => async () => (
+          { ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify({ assets }) }
+        );
+        const counts = [];
+        for (const [server, page] of [["b", "a"], ["b", "b"], ["b", undefined]]) {
+          reloads = 0;
+          globalThis.fetch = answer(server);
+          watchVersion(() => { reloads += 1; }, 1000, page);
+          await flush();
+          await tick();
+          counts.push(reloads);
+        }
+        console.log(JSON.stringify(counts));
+        """
+    )
+
+    assert result == [1, 0, 0]
 
 
 def test_two_slow_version_answers_reload_only_once():
@@ -589,7 +644,7 @@ def test_index_links_resolve_and_repeat_the_dark_page_colour():
     html = client.get("/").text
 
     links = re.findall(r'(?:href|src)="(/[^"]+)"', html)
-    assert "/static/tokens.css" in links and "/manifest.webmanifest" in links
+    assert {link.rpartition("/")[2] for link in links} >= {"tokens.css", "app.css", "app.js", "manifest.webmanifest"}
     assert {link: client.get(link).status_code for link in links} == dict.fromkeys(links, 200)
     assert f'<meta name="theme-color" content="{CI["color"]["neutral"]["dark"]["page"]}">' in html
 
@@ -597,12 +652,14 @@ def test_index_links_resolve_and_repeat_the_dark_page_colour():
 def test_ci_font_is_served_by_the_app_itself():
     """The free font of the ``ci.json`` stack is preloaded and declared from one local WOFF2 file."""
     client = _client()
-    css = client.get("/static/app.css").text
+    page = client.get("/").text
+    [stylesheet] = re.findall(r'"(/assets/[^"]+/app\.css)"', page)
+    css = client.get(stylesheet).text
     name = CI["typography"]["font_family"]["web_fallback"]
-    [source] = re.findall(r'url\("([^"]+)"\)', css)
+    [source] = (urljoin(stylesheet, url) for url in re.findall(r'url\("([^"]+)"\)', css))
 
     assert f'font-family: "{name}"' in css
-    assert f'rel="preload" href="{source}"' in client.get("/").text
+    assert f'rel="preload" href="{source}"' in page
     font = client.get(source)
     assert font.status_code == 200 and font.content[:4] == b"wOF2"
     assert client.get("/static/fonts/OFL-Questrial.txt").status_code == 200
