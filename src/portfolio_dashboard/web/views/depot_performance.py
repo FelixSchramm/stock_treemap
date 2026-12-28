@@ -207,7 +207,8 @@ def _series(
     series = {
         "name": name, "color": color, "dash": dash, "width": width,
         "x": [day.isoformat() for day, _ in points],
-        "y": [float(value) for _, value in points],
+        # Cents are finer than a pixel; the unrounded figures would triple the size of the numbers.
+        "y": [float(round(value, 2)) for _, value in points],
         "text": [format_eur(value, signed=signed) for _, value in points],
     }
     if option:
@@ -275,7 +276,7 @@ def _euro_chart(
             ],
             "overlays": [
                 {
-                    "kind": "marker", "x": trade.day.isoformat(), "y": float(shown[trade.day]),
+                    "kind": "marker", "x": trade.day.isoformat(), "y": float(round(shown[trade.day], 2)),
                     "text": _trade_text(trade),
                 }
                 for trade in performance.largest_trades if trade.day in shown
@@ -312,8 +313,24 @@ def _index_chart(result: DepotPerformance) -> dict[str, object]:
 
 
 def _charts(result: DepotPerformance) -> dict[str, object]:
-    """Build the three charts, the ETF selection and the crops of the euro charts."""
+    """Build the three charts, the ETF selection and the crops of the euro charts.
+
+    Most curves have the same days, so ``days`` lists each sequence once and the ``x`` of a
+    series is its position there.
+    """
     as_of = result.performance.as_of
+    euro = [
+        _euro_chart(result, "Wert der Anlagen in Euro", lambda point: point.value_eur),
+        _euro_chart(
+            result, "Gewinn oder Verlust nach Abzug der Nettokäufe",
+            lambda point: point.gain_eur, signed=True, term="begriff-nettokaeufe",
+        ),
+    ]
+    index = _index_chart(result)
+    days: dict[tuple[str, ...], int] = {}
+    for chart in (*euro, index):
+        for series in chart["panel"]["series"]:
+            series["x"] = days.setdefault(tuple(series["x"]), len(days))
     return {
         "etf": {"label": "Vergleichs-ETF", "options": [ETFS[s][0] for s in _SELECTABLE]},
         # The first day each choice still shows; the browser only drops earlier points.
@@ -324,14 +341,9 @@ def _charts(result: DepotPerformance) -> dict[str, object]:
                 for label, years in (("3 Jahre", 3), ("1 Jahr", 1))
             ),
         ],
-        "euro": [
-            _euro_chart(result, "Wert der Anlagen in Euro", lambda point: point.value_eur),
-            _euro_chart(
-                result, "Gewinn oder Verlust nach Abzug der Nettokäufe",
-                lambda point: point.gain_eur, signed=True, term="begriff-nettokaeufe",
-            ),
-        ],
-        "index": _index_chart(result),
+        "days": list(days),
+        "euro": euro,
+        "index": index,
     }
 
 

@@ -1341,7 +1341,7 @@ def test_rendite_choices_change_the_shown_series_and_crop_only_the_euro_charts()
           legends, strokes: strokes()[0], before: before.points, after: points(),
           pressed: tags(range, "button").map((button) => button.attributes["aria-pressed"]),
           sameTables: tables() === before.tables,
-          empty: visiblePanel(answer.charts.euro[0].panel, "DAX", "2030-01-01"),
+          empty: visiblePanel(answer.charts.euro[0].panel, answer.charts.days, "DAX", "2030-01-01"),
         }));
         """
     )
