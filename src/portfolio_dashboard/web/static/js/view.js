@@ -174,15 +174,26 @@ export function searchField(choice, placeholder, update) {
 }
 
 /**
+ * Height of a map with equal tiles, the rule of `ui.heatmap_height` in the Streamlit app.
+ *
+ * @param {number} count Number of tiles.
+ * @returns {number} 480 px up to 24 tiles, then 4 px more per tile up to 1400 px.
+ */
+export function mapHeight(count) {
+  return Math.min(1400, Math.max(480, 480 + (count - 24) * 4));
+}
+
+/**
  * Treemap with its legend and scale note, redrawn when its size changes.
  *
  * @param {string} label Accessible name of the map.
  * @param {string} area What the area of a tile stands for.
+ * @param {boolean} [grows] Make the map higher with many tiles, for tiles of equal size.
  * @returns {{show: function(object[]): Node[], draw: function(): void}} `show` takes at least one tile of
  *   `render` with the `scale` `{low, high}` it needs on its own and returns the nodes; `draw` draws the
  *   map once the nodes are on the page.
  */
-export function treemapArea(label, area) {
+export function treemapArea(label, area, grows = false) {
   const map = el("div", { class: "treemap" });
   let tiles = [];
   let scale;
@@ -196,6 +207,7 @@ export function treemapArea(label, area) {
   /** Take over the tiles; the widest own scale is the scale of all of them. */
   function show(shown) {
     tiles = shown;
+    if (grows) map.setAttribute("style", `height: ${mapHeight(tiles.length)}px`);
     scale = tiles.map((tile) => tile.scale)
       .reduce((widest, own) => (own.high.value > widest.high.value ? own : widest));
     const capped = tiles.some(({ percent }) => Math.abs(percent.value) > scale.high.value);

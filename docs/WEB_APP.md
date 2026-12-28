@@ -310,7 +310,8 @@ Einzelheiten: [Watchlist](WATCHLIST_VIEW.md#web-app).
 
 - [x] Zeitraum (vier Kurszeiträume). Abweichung: eigene Wahl nur für die Watchlist.
 - [x] Kennzahlen, Suche, Filter, Sortierung.
-- [x] Heatmap. Abweichung: immer 480 px hoch, kein Kürzel auf der Kachel.
+- [x] Heatmap, Höhe wie in Streamlit. Abweichung: kein Kürzel; eine Kachel, die zu klein für die Prozentzahl ist,
+  zeigt nur den gekürzten Namen.
 - [x] Übersichtstabelle. Abweichung: kein Sortieren am Spaltenkopf, zuerst 20 Zeilen mit „Alle anzeigen“.
 - [x] Details ohne Hover (Detail-Blatt) und Datenstatus & Hinweise.
 - [x] Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.

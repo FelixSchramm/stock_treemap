@@ -51,7 +51,7 @@ function watchlistContent(data) {
   if (data.empty_note) return [...head, note(data.empty_note), dataStatus(data.data_status)];
 
   const { instrument_type: type, category, sort } = data.filters;
-  const map = treemapArea(`Treemap ${data.title}`, "Fläche: gleich gewichtet je Watchlist-Wert");
+  const map = treemapArea(`Treemap ${data.title}`, "Fläche: gleich gewichtet je Watchlist-Wert", true);
   const mapArea = el("div", { class: "depot map-area" });
   const list = el("div", { class: "depot" });
 
