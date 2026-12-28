@@ -14,6 +14,10 @@ const EM = 0.62; // CHAR of a font size of 1 px
 const CHAR = EM * FONT;
 const LINE = 15;
 const PAD = 5;
+// A tile too small for its percentage shows its name in this size, if some letters of it fit.
+const SMALL_FONT = 10;
+const SMALL_PAD = 3;
+const MIN_LETTERS = 4;
 
 /**
  * Arrange items as a squarified treemap (Bruls, Huizing, van Wijk 2000): rows along the shorter side
@@ -95,12 +99,15 @@ export function lineFont(line, count, { width, height }) {
 }
 
 /**
- * Draw one tile; name and percentage appear only when the whole percentage fits, the tag only below them.
+ * Draw one tile: name and percentage when the whole percentage fits, the tag only below them. A smaller tile
+ * shows only its name, cut if needed, because a cut percentage would be a wrong number.
  */
 function drawTile({ name, percent, tag, tooltip, onclick, href }, box, scale) {
   const chars = Math.floor((box.width - 2 * PAD) / CHAR);
-  const fit = (line) => (line.length > chars ? `${line.slice(0, chars - 1).trimEnd()}…` : line);
+  const fit = (line, most = chars) => (line.length > most ? `${line.slice(0, most - 1).trimEnd()}…` : line);
   const labelled = percent.display.length <= chars && box.height >= 2 * (LINE + PAD);
+  const letters = Math.floor((box.width - 2 * SMALL_PAD) / (EM * SMALL_FONT));
+  const named = !labelled && letters >= MIN_LETTERS && box.height >= 2 * SMALL_FONT;
   const lines = [name, percent.display, ...(tag && box.height >= 3 * LINE + PAD ? [tag] : [])];
   const sizes = lines.map((line) => lineFont(line, lines.length, box));
   const inset = (PAD * sizes[1]) / FONT; // grows with the percentage
@@ -125,6 +132,10 @@ function drawTile({ name, percent, tag, tooltip, onclick, href }, box, scale) {
         index === 1 ? line : fit(line),
       );
     }),
+    named && svg(
+      "text",
+      { x: SMALL_PAD, y: SMALL_PAD + SMALL_FONT, "font-size": SMALL_FONT, "font-weight": 700 }, fit(name, letters),
+    ),
   );
   // A tile that leads to another view is a real link, so keyboard and router treat it as one.
   return href ? svg("a", { href }, tile) : tile;

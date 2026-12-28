@@ -37,7 +37,12 @@ from portfolio_dashboard.treemap import (
     TECH_HIGH_DISTANCE,
     format_percent,
 )
-from portfolio_dashboard.ui import AREA_RADIO_KEY, PERIOD_RADIO_KEY, WATCHLIST_AREA
+from portfolio_dashboard.ui import (
+    AREA_RADIO_KEY,
+    PERIOD_RADIO_KEY,
+    WATCHLIST_AREA,
+    heatmap_height,
+)
 from portfolio_dashboard.watchlist_quotes import PERIODS as PERIOD_LABELS
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.watchlist_sheet import SHEET_VALUE_LABEL
@@ -582,6 +587,34 @@ def test_route_opens_the_watchlist_view():
 
     assert "Watchlist wird geladen …" in result
     assert "folgt in einem späteren Schritt" not in result
+
+
+@pytest.mark.parametrize("count", [1, 24, 25, 229, 254, 400])
+def test_map_height_follows_the_streamlit_rule(count):
+    """Many tiles make the map higher, so their labels fit."""
+    height = _run(f"""
+        const {{ mapHeight }} = await load("js/view.js");
+        console.log(JSON.stringify(mapHeight({count})));
+    """)
+
+    assert height == heatmap_height(count)
+
+
+def test_watchlist_map_grows_with_its_rows_and_shrinks_with_the_search():
+    body = _body()
+    body["rows"] = [{**body["rows"][0], "id": index, "name": f"Demo {index}", "search": [f"Demo {index}"]}
+                    for index in range(100)]
+    heights = _list_view(
+        body,
+        """
+        const height = () => byClass(view, "treemap")[0].attributes.style;
+        const before = height();
+        all(view, "input")[0].listeners.input({ target: { value: "Demo 99" } });
+        console.log(JSON.stringify([before, height()]));
+        """,
+    )
+
+    assert heights == ["height: 784px", "height: 480px"]
 
 
 def test_tile_tag_is_drawn_only_where_it_fits():

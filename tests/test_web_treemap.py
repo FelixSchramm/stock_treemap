@@ -253,7 +253,7 @@ def test_value_beyond_the_scale_keeps_its_exact_label():
 
 
 def test_labels_appear_only_where_the_whole_percentage_fits():
-    """A small tile has no text but its tooltip; a long name is shortened, a number never."""
+    """A smaller tile shows only its name, a tiny one nothing but its tooltip; a number is never shortened."""
     drawn = _run(
         """
         const { render } = await load("kit/treemap.js");
@@ -268,6 +268,9 @@ def test_labels_appear_only_where_the_whole_percentage_fits():
           draw(120, 60, "Beispiel", "+1,25 %"),
           draw(60, 60, "Beispiel", "+12,34 %"),
           draw(120, 30, "Beispiel", "+1,25 %"),
+          draw(45, 45, "Beispiel", "+1,25 %"),
+          draw(30, 45, "Beispiel", "+1,25 %"),
+          draw(120, 19, "Beispiel", "+1,25 %"),
         ]));
         """
     )
@@ -276,6 +279,9 @@ def test_labels_appear_only_where_the_whole_percentage_fits():
     assert drawn == [
         ["Beispiel Technologie Holding\nTyp: Aktie", ["Beispiel Tech…", "+1,25 %"]],
         [tooltip, ["Beispiel", "+1,25 %"]],
+        [tooltip, ["Beispiel"]],
+        [tooltip, ["Beispiel"]],
+        [tooltip, ["Beisp…"]],
         [tooltip, []],
         [tooltip, []],
     ]

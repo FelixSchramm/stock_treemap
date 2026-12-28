@@ -169,10 +169,11 @@ und der Filter trifft keinen Eintrag. Berechnung:
 [PI_BACKEND.md](PI_BACKEND.md#watchlist-depotabgleich-und-korrelation).
 
 Abweichungen von Streamlit: Der Zeitraum gilt nur für die Watchlist (nicht gemeinsam mit dem
-Depot), die Heatmap ist immer 480 px hoch, und Spaltenköpfe sortieren nicht (dafür
+Depot), und Spaltenköpfe sortieren nicht (dafür
 `Sortierung` und `Reihenfolge`). Die Kachel zeigt Name und Prozentwert, darunter – soweit
 Platz ist – `Sheet-Wert` bzw. `zwischengespeichert`; der Ticker steht im Tooltip und in der
-Tabelle.
+Tabelle. Die Heatmap ist so hoch wie in Streamlit; passt der Prozentwert nicht in eine Kachel
+(200+ Einträge auf dem Handy), zeigt sie nur den gekürzten Namen.
 
 ## Prüfung
 
