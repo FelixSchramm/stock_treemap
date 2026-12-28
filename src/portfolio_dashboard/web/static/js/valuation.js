@@ -12,7 +12,9 @@ import { openDetail } from "./valuation-detail.js";
 import { dataStatus, filterSelect, kpiTile, note, searchField } from "./view.js";
 
 // Lives as long as the page, like the choices of the Watchlist.
-const choice = { scope: null, search: "", show: null, sort: null, order: null };
+const choice = { scope: null, search: "", show: null, sort: null, order: null, all: false };
+// Pause after a letter in the search before the server is asked, in milliseconds.
+const TYPING_PAUSE = 250;
 // Loads the newest list again: a save may end after the user has left the view and come back.
 let reloadList;
 
@@ -49,7 +51,7 @@ function valuationContent(data) {
     el("h2", null, data.table_title),
     note(data.table_caption),
     data.rows.length
-      ? positionTable(data.rows, (row) => openDetail(row, () => reloadList()), data.table_title)
+      ? positionTable(data.rows, (row) => openDetail(row, () => reloadList()), data.table_title, choice)
       : note(data.no_rows_note),
     dataStatus(data.excluded),
     dataStatus(data.data_status),
@@ -67,9 +69,11 @@ export function valuationView() {
   const filters = el("div", { class: "filters list-controls" });
   const content = el("div", { class: "depot" }, note("Innerer Wert wird geladen …"));
   let latest = 0;
+  let typing;
 
   /** Load the chosen rows; until then the previous ones stay visible, but dimmed. */
   async function load() {
+    clearTimeout(typing); // this request already carries the typed text
     const request = ++latest;
     content.setAttribute("aria-busy", true);
     const { scope, search, show, sort, order } = choice;
@@ -94,7 +98,10 @@ export function valuationView() {
       if (!data.empty_note && !filters.children.length) {
         const { scope: scopes, show: shows, sort: sorts, order: orders } = data.filters;
         filters.append(
-          searchField(choice, "Name, Ticker, Kategorie", load),
+          searchField(choice, "Name, Ticker, Kategorie", () => {
+            clearTimeout(typing);
+            typing = setTimeout(load, TYPING_PAUSE);
+          }),
           filterSelect(scopes, choice, "scope", load),
           filterSelect(shows, choice, "show", load),
           filterSelect(sorts, choice, "sort", load),

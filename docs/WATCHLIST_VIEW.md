@@ -141,7 +141,10 @@ Kursstand und Status. Ein anderer `period` ergibt 422, ohne nutzbaren Snapshot o
 darin antwortet der Endpunkt mit `available: false` und `message`.
 
 Der Browser (`web/static/js/watchlist.js`) filtert und sortiert wie `matches` und `sort_rows`;
-Heatmap und Tabelle zeigen immer dieselben Zeilen in derselben Reihenfolge. Ein Tipp auf Kachel
+Heatmap und Tabelle zeigen immer dieselben Zeilen in derselben Reihenfolge; die Tabelle zeichnet bei
+mehr als 20 Zeilen zuerst 20 und den Rest nach **Alle anzeigen**, das bis zum Neuladen gemerkt bleibt.
+Suche, Filter und Sortierung gelten für alle Zeilen, nur „Auf der Seite suchen“ des Browsers findet
+nicht gezeichnete Zeilen nicht. Ein Tipp auf Kachel
 oder Zeile öffnet das Detail-Sheet mit den Zeilen aus `Watchlist-Details ohne Hover`, je als
 `{label, text, term}`. Statt „Im Handbuch: …“ sind Spaltenköpfe, Zeilennamen im Sheet, die
 Kennzahl „Datenabdeckung“ und der Filtername in der Regelzeile unter dem Schalter antippbar

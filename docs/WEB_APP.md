@@ -309,7 +309,7 @@ Einzelheiten: [Watchlist](WATCHLIST_VIEW.md#web-app).
 - [x] Zeitraum (vier Kurszeiträume). Abweichung: eigene Wahl nur für die Watchlist.
 - [x] Kennzahlen, Suche, Filter, Sortierung.
 - [x] Heatmap. Abweichung: immer 480 px hoch, kein Kürzel auf der Kachel.
-- [x] Übersichtstabelle. Abweichung: kein Sortieren am Spaltenkopf.
+- [x] Übersichtstabelle. Abweichung: kein Sortieren am Spaltenkopf, zuerst 20 Zeilen mit „Alle anzeigen“.
 - [x] Details ohne Hover (Detail-Blatt) und Datenstatus & Hinweise.
 - [x] Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.
 
@@ -355,7 +355,7 @@ Die Punkte zu Auswahl, Karten und Glossar gelten ebenso für Fundamental und Sen
 - [x] Geschäft, Kapital & Bilanz, Bewertung, Meldungen (Tabelle mit „Dokument öffnen“).
 - [x] Innerer Wert, Übersicht: Kennzahlen, Filter, Matrix, Tabelle, ausgeschlossene Produktarten,
   Datenstatus. Abweichung: keine Wahl „Darstellung“ (Zeilentipp öffnet das Blatt), Matrixeinträge
-  als Textzeilen ohne Farbtöne.
+  als Textzeilen ohne Farbtöne, Tabelle zuerst mit 20 Zeilen und „Alle anzeigen“.
 - [x] Innerer Wert, Detail: Szenarien, Geschäftszahlen, Quellen, Sensitivität, Modellgrenzen
   ([Detailansicht](VALUATION_DETAIL.md#web-app-237)).
 - [x] Innerer Wert, Handbuchhinweise. Abweichung: statt ⓘ antippbare Begriffe, wie im Depot.

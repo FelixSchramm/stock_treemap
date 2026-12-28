@@ -38,6 +38,9 @@ Datenstatus. Unternehmensauswahl und Analyse-Steuerleiste gibt es hier nicht.
 Server filtert und sortiert selbst, weil Kennzahlen und Matrix der Auswahl folgen
 und der Browser nichts formatiert. Ein anderer Wert ergibt 422; ohne
 Bewertungsdaten antwortet der Endpunkt mit `available: false` und `message`.
+Die Suche fragt den Server erst 250 ms nach dem letzten Buchstaben. Die Tabelle
+zeichnet wie die [Watchlist](WATCHLIST_VIEW.md#web-app) zuerst 20 Zeilen und den
+Rest nach **Alle anzeigen**.
 
 Statt der Streamlit-Auswahl „Darstellung“ öffnet ein Tipp auf eine Tabellenzeile
 das Detail-Blatt mit der gespeicherten [Bewertung](VALUATION_DETAIL.md#web-app-237)
