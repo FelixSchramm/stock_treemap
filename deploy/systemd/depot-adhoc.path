@@ -1,0 +1,9 @@
+[Unit]
+Description=Depot-Backend Ad-hoc-Analyse bei neuem Auftrag
+
+[Path]
+# Checked at boot and after every run too, unlike PathChanged; the service deletes the file first.
+PathExists=%h/.local/share/depot-backend/wake/adhoc
+
+[Install]
+WantedBy=paths.target

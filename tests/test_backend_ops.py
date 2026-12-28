@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 UNITS_DIR = ROOT / "deploy" / "systemd"
 UPDATE_SCRIPT = ROOT / "scripts" / "backend_update.sh"
 INSTALL_SCRIPT = ROOT / "scripts" / "install_backend.sh"
+WAKE_DIR = "%h/.local/share/depot-backend/wake"
 RUNBOOK = ROOT / "docs" / "PI_BACKEND.md"
 
 
@@ -47,12 +48,14 @@ def test_systemd_units_contain_required_keys_and_schedules():
     unit_files = sorted(UNITS_DIR.iterdir())
     names = {path.name for path in unit_files}
     assert names == {
+        "depot-adhoc.path",
         "depot-adhoc.service",
         "depot-adhoc.timer",
         "depot-daily.service",
         "depot-daily.timer",
         "depot-live.service",
         "depot-live.timer",
+        "depot-poll.path",
         "depot-poll.service",
         "depot-poll.timer",
         "depot-update.service",
@@ -86,15 +89,35 @@ def test_systemd_units_contain_required_keys_and_schedules():
     ]
 
     poll_timer = parsed["depot-poll.timer"]
-    assert _values(poll_timer, "Timer", "OnCalendar") == ["*:*:00"]
+    assert _values(poll_timer, "Timer", "OnCalendar") == ["*:0/5"]
 
     adhoc_service = parsed["depot-adhoc.service"]["Service"]
     assert adhoc_service["Type"] == "oneshot"
     assert int(adhoc_service["TimeoutStartSec"]) > 5 * 900
     assert adhoc_service["ExecStart"].endswith("python -m portfolio_dashboard.backend adhoc")
     adhoc_timer = parsed["depot-adhoc.timer"]
-    assert _values(adhoc_timer, "Timer", "OnCalendar") == ["*:*:00"]
+    assert _values(adhoc_timer, "Timer", "OnCalendar") == ["*:0/5"]
     assert adhoc_timer["Install"]["WantedBy"] == "timers.target"
+
+
+@pytest.mark.parametrize("name", ["poll", "adhoc"])
+def test_path_unit_starts_its_service_while_the_marker_exists(name: str):
+    """The marker the app writes, the one systemd watches and the one the service deletes are the same."""
+    path, service = _parse_unit(UNITS_DIR / f"depot-{name}.path"), _parse_unit(UNITS_DIR / f"depot-{name}.service")
+    # PathChanged would miss a request filed during a run and one waiting at boot.
+    assert dict(path["Path"]) == {"PathExists": f"{WAKE_DIR}/{name}"}
+    assert path["Install"]["WantedBy"] == "paths.target"
+    # Before the search, also when the search fails: otherwise the unit would start again and again.
+    assert _values(service, "Service", "ExecStartPre") == [f"-/usr/bin/rm -f {WAKE_DIR}/{name}"]
+
+
+def test_units_that_leave_a_marker_know_the_directory():
+    """The web app files requests; ``poll`` asks for another run when requests of another kind wait."""
+    users = {
+        path.name for path in UNITS_DIR.glob("*.service")
+        if f"DEPOT_WAKE_DIR={WAKE_DIR}" in path.read_text(encoding="utf-8").replace("Environment=", "").splitlines()
+    }
+    assert users == {"depot-web.service", "depot-poll.service"}
 
 
 def test_only_adhoc_service_references_claude_token_env():
@@ -167,7 +190,7 @@ def _run_install(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProces
     """
     home = tmp_path / "home"
     env_file = home / ".config" / "depot-backend.env"
-    env_file.parent.mkdir(parents=True)
+    env_file.parent.mkdir(parents=True, exist_ok=True)
     env_file.write_text("", encoding="utf-8")
     env_file.chmod(0o600)
     log_file = tmp_path / "systemctl.log"
@@ -189,13 +212,13 @@ def test_install_with_web_copies_and_enables_the_web_unit(tmp_path: Path):
 
 
 def test_install_with_adhoc_copies_and_enables_the_adhoc_units(tmp_path: Path):
-    """AC2 (#437): ``--adhoc`` installs both ad-hoc units and enables only its timer."""
+    """AC2 (#437): ``--adhoc`` installs the ad-hoc units and enables its timer and path."""
     result, unit_dir, calls = _run_install(tmp_path, "--adhoc")
     assert result.returncode == 0, result.stderr
-    for name in ("depot-adhoc.service", "depot-adhoc.timer"):
+    for name in ("depot-adhoc.path", "depot-adhoc.service", "depot-adhoc.timer"):
         assert (unit_dir / name).read_bytes() == (UNITS_DIR / name).read_bytes()
     assert not (unit_dir / "depot-web.service").exists()
-    assert calls.index("--user daemon-reload") < calls.index("--user enable --now depot-adhoc.timer")
+    assert calls.index("--user daemon-reload") < calls.index("--user enable --now depot-adhoc.timer depot-adhoc.path")
     assert not any("depot-web" in call for call in calls)
 
 
@@ -206,20 +229,31 @@ def test_install_with_web_and_adhoc_installs_and_enables_both(tmp_path: Path):
     assert sorted(path.name for path in unit_dir.iterdir()) == sorted(path.name for path in UNITS_DIR.iterdir())
     reload_idx = calls.index("--user daemon-reload")
     assert reload_idx < calls.index("--user enable --now depot-web.service")
-    assert reload_idx < calls.index("--user enable --now depot-adhoc.timer")
+    assert reload_idx < calls.index("--user enable --now depot-adhoc.timer depot-adhoc.path")
 
 
 def test_install_without_web_leaves_the_web_unit_out(tmp_path: Path):
     """AC1 (#437): without options neither the web unit nor the ad-hoc units are installed or enabled."""
-    optional = {"depot-web.service", "depot-adhoc.service", "depot-adhoc.timer"}
+    optional = {"depot-web.service", "depot-adhoc.path", "depot-adhoc.service", "depot-adhoc.timer"}
     result, unit_dir, calls = _run_install(tmp_path)
     assert result.returncode == 0, result.stderr
     assert sorted(path.name for path in unit_dir.iterdir()) == sorted(
         path.name for path in UNITS_DIR.iterdir() if path.name not in optional
     )
-    assert "--user enable --now depot-daily.timer depot-live.timer depot-poll.timer" in calls
+    assert "--user enable --now depot-daily.timer depot-live.timer depot-poll.timer depot-poll.path" in calls
     assert not any("depot-web" in call for call in calls)
     assert not any("depot-adhoc" in call for call in calls)
+
+
+def test_install_again_updates_older_units(tmp_path: Path):
+    """An installation from before the path unit gets it, and its changed timer and service."""
+    old = tmp_path / "home" / ".config" / "systemd" / "user" / "depot-poll.timer"
+    old.parent.mkdir(parents=True)
+    old.write_text("[Timer]\nOnCalendar=*:*:00\n", encoding="utf-8")
+    result, unit_dir, _ = _run_install(tmp_path)
+    assert result.returncode == 0, result.stderr
+    for name in ("depot-poll.path", "depot-poll.service", "depot-poll.timer"):
+        assert (unit_dir / name).read_bytes() == (UNITS_DIR / name).read_bytes()
 
 
 def test_install_rejects_unknown_arguments(tmp_path: Path):

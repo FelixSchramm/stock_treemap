@@ -1,0 +1,9 @@
+[Unit]
+Description=Depot-Backend Auftragsprüfung bei neuem Auftrag
+
+[Path]
+# Checked at boot and after every run too, unlike PathChanged; the service deletes the file first.
+PathExists=%h/.local/share/depot-backend/wake/poll
+
+[Install]
+WantedBy=paths.target

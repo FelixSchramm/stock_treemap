@@ -31,6 +31,7 @@ from portfolio_dashboard.backend.adhoc import (
     normalize_ticker,
 )
 from portfolio_dashboard.backend.export import _write_atomic
+from portfolio_dashboard.backend.wake import wake
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.fundamentals_cache import store_key
 from portfolio_dashboard.scenario_codec import encode_document
@@ -354,6 +355,9 @@ class LocalRequestClient(RequestClient):
             _write_atomic(self._inputs / object_key.removeprefix("inputs/"), data)
         except OSError:
             raise RequestError(REQUEST_ERROR_TEXT) from None
+        # Assumptions wait for the request that follows them.
+        if object_key.startswith(REQUESTS_PREFIX):
+            wake("poll")
 
     def _get_bytes(self, object_key: str) -> bytes | None:
         """Read one file of the snapshot directory, or return ``None`` when it does not exist."""

@@ -5,6 +5,8 @@ Description=Depot-Web-App
 # Port 8505 unless the environment file overrides it; DEPOT_WEB_HOST comes from that file.
 Environment=DEPOT_WEB_PORT=8505
 EnvironmentFile=%h/.config/depot-backend.env
+# Where the app leaves the markers that start depot-poll and depot-adhoc.
+Environment=DEPOT_WAKE_DIR=%h/.local/share/depot-backend/wake
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 UMask=0077
 WorkingDirectory=%h/.local/share/depot-backend/current

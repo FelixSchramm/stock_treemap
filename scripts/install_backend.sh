@@ -35,23 +35,23 @@ if [ ! -d "$UNIT_SRC" ]; then
 fi
 
 mkdir -p "$UNIT_DST"
-for unit in "$UNIT_SRC"/*.service "$UNIT_SRC"/*.timer; do
+for unit in "$UNIT_SRC"/*.service "$UNIT_SRC"/*.timer "$UNIT_SRC"/*.path; do
     name="$(basename "$unit")"
     # backend_update.sh restarts, and thereby starts, an installed web unit: only on request.
     if [ "$name" = "depot-web.service" ] && [ "$WEB" -eq 0 ]; then
         continue
     fi
-    if { [ "$name" = "depot-adhoc.service" ] || [ "$name" = "depot-adhoc.timer" ]; } && [ "$ADHOC" -eq 0 ]; then
+    if [[ "$name" = depot-adhoc.* ]] && [ "$ADHOC" -eq 0 ]; then
         continue
     fi
     install -m 0644 "$unit" "$UNIT_DST/$name"
 done
 
 systemctl --user daemon-reload
-systemctl --user enable --now depot-daily.timer depot-live.timer depot-poll.timer
+systemctl --user enable --now depot-daily.timer depot-live.timer depot-poll.timer depot-poll.path
 if [ "$WEB" -eq 1 ]; then
     systemctl --user enable --now depot-web.service
 fi
 if [ "$ADHOC" -eq 1 ]; then
-    systemctl --user enable --now depot-adhoc.timer
+    systemctl --user enable --now depot-adhoc.timer depot-adhoc.path
 fi

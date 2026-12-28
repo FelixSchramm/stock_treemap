@@ -305,6 +305,58 @@ def test_ac6_held_lock_exits_before_loading_bucket(queue, settings):
     assert not bucket.operations
 
 
+def test_a_local_request_waits_for_the_lock(queue, settings, monkeypatch):
+    """The marker is gone once the run started, so it must not give up during a short live run."""
+    bucket, publisher, inputs = queue
+    _dispatch_mocks(monkeypatch, publisher)
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    request_id = _submit(bucket, kind="valuation", local=inputs)
+    held = backend_lock(settings.db_path)
+    held.__enter__()
+    naps = []
+
+    def release(seconds):
+        """End the other command while the poll sleeps."""
+        naps.append(seconds)
+        held.__exit__(None, None, None)
+
+    monkeypatch.setattr("portfolio_dashboard.backend.lock.sleep", release)
+    assert cli.main(["poll"]) == 0
+    assert naps == [1]
+    assert _history(bucket, request_id)[-1]["status"] == "done"
+
+
+def test_a_local_request_survives_a_lock_that_stays_busy(queue, settings, monkeypatch):
+    """After the wait the poll ends without an error and leaves the request to the timer."""
+    bucket, _, inputs = queue
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    monkeypatch.setattr(requests, "_LOCK_WAIT_SECONDS", 0.01)
+    request_id = _submit(bucket, local=inputs)
+    with backend_lock(settings.db_path):
+        assert cli.main(["poll"]) == 0
+    assert (inputs / "requests" / f"{request_id}.json").exists()
+    assert not bucket.operations
+
+
+def test_requests_of_another_kind_wake_the_next_run(queue, monkeypatch, tmp_path):
+    """One run takes one kind; the marker starts the next run until nothing is left."""
+    bucket, publisher, inputs = queue
+    _dispatch_mocks(monkeypatch, publisher)
+    marker = tmp_path / "wake" / "poll"
+    monkeypatch.setenv("DEPOT_WAKE_DIR", str(marker.parent))
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    first = _submit(bucket, kind="valuation", local=inputs)
+    second = _submit(bucket, kind="company", key="MSFT", at=NOW + timedelta(seconds=1), local=inputs)
+
+    assert cli.main(["poll"]) == 0
+    assert _history(bucket, first)[-1]["status"] == "done"
+    assert _history(bucket, second)[-1]["status"] == "queued"
+    marker.unlink()  # as the unit does
+    assert cli.main(["poll"]) == 0
+    assert _history(bucket, second)[-1]["status"] == "done"
+    assert not marker.exists()
+
+
 def test_status_retention_leaves_recent_and_unmanaged_files(queue):
     """Remove only managed status files older than seven days in each destination."""
     bucket, publisher, _ = queue

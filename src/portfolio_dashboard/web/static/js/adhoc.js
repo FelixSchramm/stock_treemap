@@ -17,7 +17,7 @@ const MAX_LISTINGS = 3;
 const POLL_INTERVAL = 2_000;
 const POLL_LIMIT = 20 * 60_000;
 const TIMEOUT_MESSAGE = "Status unbekannt – später neu laden";
-// Far longer than the minute between two runs of the timer on the Pi.
+// A new request starts its run at once; by then the reserve timer on the Pi was due as well.
 const STALL_LIMIT = 5 * 60_000;
 const QUEUED_HINT = "Der Pi startet den Auftrag von selbst, meist innerhalb einer Minute.";
 const STALLED_HINT = "Der Lauf auf dem Pi scheint nicht aktiv zu sein. Der Auftrag bleibt gültig.";

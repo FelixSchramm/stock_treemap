@@ -17,6 +17,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from portfolio_dashboard.backend.export import _write_atomic
+from portfolio_dashboard.backend.wake import wake
 from portfolio_dashboard.snapshot_source import _read_local_object
 
 ADHOC_KINDS = ("facts",)  # Needs only a ticker.
@@ -163,6 +164,7 @@ class AdhocStore:
             "requested_at": job.requested_at.isoformat(), "session": session,
             **({"facts_id": facts_id, "consent": consent} if kind == ASSESSMENT_KIND else {}),
         })
+        wake("adhoc")
         return job
 
     def jobs(self) -> list[AdhocJob]:

@@ -7,6 +7,8 @@ After=network-online.target
 Type=oneshot
 EnvironmentFile=%h/.config/depot-backend.env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=DEPOT_WAKE_DIR=%h/.local/share/depot-backend/wake
 UMask=0077
 WorkingDirectory=%h/.local/share/depot-backend/current
+ExecStartPre=-/usr/bin/rm -f %h/.local/share/depot-backend/wake/poll
 ExecStart=/usr/bin/env uv run --frozen python -m portfolio_dashboard.backend poll
