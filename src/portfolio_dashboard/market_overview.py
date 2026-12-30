@@ -8,7 +8,7 @@ Values stay in their own currency or index points: nothing is converted or added
 Sector ETFs stand in for sector indices, which Yahoo does not carry reliably.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -23,7 +23,7 @@ from portfolio_dashboard.local_source import (
     _library_sessions,
     venue_calendars,
 )
-from portfolio_dashboard.market_data import YFinanceProvider, _ticker
+from portfolio_dashboard.market_data import PriceObservation, YFinanceProvider, _ticker
 from portfolio_dashboard.models import (
     Instrument,
     InstrumentType,
@@ -35,6 +35,7 @@ from portfolio_dashboard.price_periods import (
     PricePeriod,
     SessionCalendar,
     _target,
+    price_change_percent,
     price_period_returns,
     session_calendar,
 )
@@ -216,7 +217,7 @@ def _last_year(closes, starts: dict[str, date | None]) -> tuple[tuple[date, Deci
     return tuple(point for point in closes if point[0] >= start)
 
 
-def _fetch(item, now, calendars, ticker_factory, clock) -> MarketQuote:
+def _fetch(item, now, calendars, ticker_factory, clock, asset_quotes=None) -> MarketQuote:
     empty = MarketQuote(item, dict.fromkeys(PERIODS))
     calendar = calendars.get(item.calendar)
     if item.calendar is not None and calendar is None:
@@ -232,7 +233,26 @@ def _fetch(item, now, calendars, ticker_factory, clock) -> MarketQuote:
         if history.status is not ValueStatus.AVAILABLE or history.exchange_timezone != item.timezone:
             return empty
         closes = tuple((point.session_date, point.close) for point in history.points)
-        if calendar is None or item.symbol in DAILY_BAR_INDICES:
+        if calendar is None:
+            day, last = closes[-1]
+            change, reasons = None, {"Heute": "missing_reference_close"}
+            entry = asset_quotes.get(item.symbol) if asset_quotes else None
+            if entry is not None:
+                observation, previous = entry
+                observed = observation.valuation.provenance.observed_at
+                if observed.astimezone(ZoneInfo(item.timezone)).date() == day:
+                    last = observation.valuation.price
+                    closes = (*closes[:-1], (day, last))
+                    if previous is not None and previous.is_finite() and previous > 0:
+                        change, reasons = price_change_percent(last, previous), {}
+            percents, starts = {**empty.percents, "Heute": change}, {}
+            for label in PERIODS[1:]:
+                percents[label], starts[label] = _close_period(closes, label)
+            return MarketQuote(
+                item, percents, last, day, closes=_last_year(closes, starts),
+                starts=starts, reasons=reasons,
+            )
+        if item.symbol in DAILY_BAR_INDICES:
             (_, previous), (day, last) = closes[-2:]
             change = (last - previous) / previous * 100 if previous else None
             percents, starts = {**empty.percents, "Heute": change}, {}
@@ -269,13 +289,17 @@ def load_quotes(
     ticker_factory: Callable = _ticker,
     calendars: dict[str, SessionCalendar] | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    asset_quotes: Mapping[str, tuple[PriceObservation, Decimal | None]] | None = None,
 ) -> tuple[MarketQuote, ...]:
     """One bounded request batch; a failing symbol becomes NA, never an error."""
     from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
 
     calendars = calendars if calendars is not None else market_calendars(now.date())
     with _quiet_provider_logs(), ThreadPoolExecutor(max_workers=8) as pool:
-        return tuple(pool.map(lambda item: _fetch(item, now, calendars, ticker_factory, clock), symbols))
+        return tuple(pool.map(
+            lambda item: _fetch(item, now, calendars, ticker_factory, clock, asset_quotes),
+            symbols,
+        ))
 
 
 def period_curve(quote: MarketQuote, period: str) -> tuple[tuple[date, Decimal], ...]:
