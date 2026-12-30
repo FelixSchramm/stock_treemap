@@ -1246,3 +1246,512 @@ def test_ac5_full_request_keeps_dropped_close_from_previous_evening(
     with closing(store.open_store(settings.db_path)) as db:
         closes = store.get_result(db, "live", "", "closes", DailyCloses).payload
     assert all(dropped in days for days in closes.values())
+
+
+def _assumption_candidate(owner, reports, doc, base_assumptions, at, *, version="synthetic-v4", margin="0.4"):
+    """Build a synthetic updated scenario document based on ``doc``."""
+    return save_scenario(
+        doc,
+        replace(
+            base_assumptions,
+            inputs=InputReference.from_report_set(reports[owner]),
+            version=version,
+            safety_margin=Decimal(margin),
+        ),
+        at,
+    )
+
+
+def _private_state(settings, instrument_id):
+    """Read stored revisions and request receipts directly from the private SQLite store."""
+    db_path = Path(settings.app_config.private_data_dir) / "private.sqlite3"
+    with closing(sqlite3.connect(db_path)) as db:
+        revisions = [
+            row[0] for row in db.execute(
+                "SELECT revision FROM scenario_versions WHERE instrument_id = ? ORDER BY revision",
+                (instrument_id,),
+            ).fetchall()
+        ]
+        receipts = db.execute(
+            "SELECT request_id, base_revision, revision FROM scenario_request_receipts "
+            "WHERE instrument_id = ? ORDER BY revision",
+            (instrument_id,),
+        ).fetchall()
+    return revisions, receipts
+
+
+def _queue_row(settings, request_id):
+    """Read one ``request_queue`` row from the master store as a dict or ``None``."""
+    with closing(store.open_store(settings.db_path)) as db:
+        row = db.execute("SELECT * FROM request_queue WHERE id = ?", (request_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize("paired", [True, False])
+def test_assumptions_replay_after_private_commit_before_queue_receipt(
+    assumptions_queue, tmp_path, monkeypatch, local, paired,
+):
+    """AC1: interrupting after private commit and before master enqueue replays to done with rev 4 once."""
+    from uuid import NAMESPACE_URL, uuid5
+
+    bucket, _, inputs, settings, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    if local:
+        monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    owner = owners[0]
+    instrument_id = owner.identity.listing.instrument.instrument_id
+    identity_key = store_key(owner.fetch_key)
+    candidate = _assumption_candidate(owner, reports, doc, base_assumptions, bucket.now)
+    request_id = str(uuid4()) if paired else None
+    status_id = request_id or str(
+        uuid5(NAMESPACE_URL, f"assumptions:{local}:{f'{identity_key}/{bucket.now.isoformat()}.json'!a}")
+    )
+    payload = _assumption_bytes(candidate, base_revision=3, request_id=request_id)
+    submitted = _submit_assumption(bucket, identity_key, payload, local=inputs if local else None)
+    if paired:
+        _submit(bucket, kind="valuation", at=bucket.now, request_id=request_id, local=inputs if local else None)
+
+    real_submit = ScenarioRepository.submit
+
+    def stop_after_commit(self, *args, **kwargs):
+        real_submit(self, *args, **kwargs)
+        raise KeyboardInterrupt("synthetic stop after private commit")
+
+    monkeypatch.setattr(ScenarioRepository, "submit", stop_after_commit)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["poll"])
+
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    assert _queue_row(settings, status_id) is None
+    assert "data/manifest.json" not in bucket.objects
+    assert submitted.exists() if local else submitted in bucket.objects
+    if paired:
+        assert (inputs / "requests" / f"{request_id}.json").exists() if local else (
+            f"inputs/requests/{request_id}.json" in bucket.objects
+        )
+
+    monkeypatch.setattr(ScenarioRepository, "submit", real_submit)
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    assert repository.get(owner.identity).scenarios[0].assumptions.safety_margin == Decimal("0.4")
+    queued = _queue_row(settings, status_id)
+    assert queued["kind"] == "valuation"
+    assert queued["run_id"] and queued["finished_at"]
+    published = _published_detail(bucket, tmp_path, instrument_id)
+    assert published.revision == 4
+    assert published.scenarios[0].saved.assumptions.safety_margin == Decimal("0.4")
+    assert [entry["status"] for entry in _history(bucket, status_id)] == ["queued", "running", "done"]
+    assert not submitted.exists() if local else submitted not in bucket.objects
+    if paired:
+        assert not (inputs / "requests" / f"{request_id}.json").exists() if local else (
+            f"inputs/requests/{request_id}.json" not in bucket.objects
+        )
+
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    assert [entry["status"] for entry in _history(bucket, status_id)] == ["queued", "running", "done"]
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_assumptions_only_recovers_after_enqueue_before_dispatch(
+    assumptions_queue, tmp_path, monkeypatch, local,
+):
+    """AC2: assumptions-only work interrupted after enqueue and before dispatch completes on restart."""
+    from uuid import NAMESPACE_URL, uuid5
+
+    bucket, _, inputs, settings, _, owners, reports, doc, base_assumptions = assumptions_queue
+    if local:
+        monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    owner = owners[0]
+    instrument_id = owner.identity.listing.instrument.instrument_id
+    identity_key = store_key(owner.fetch_key)
+    candidate = _assumption_candidate(owner, reports, doc, base_assumptions, bucket.now)
+    status_id = str(
+        uuid5(NAMESPACE_URL, f"assumptions:{local}:{f'{identity_key}/{bucket.now.isoformat()}.json'!a}")
+    )
+    submitted = _submit_assumption(
+        bucket, identity_key, _assumption_bytes(candidate, base_revision=3), local=inputs if local else None,
+    )
+
+    real_dispatch = requests._dispatch
+    monkeypatch.setattr(requests, "_dispatch", Mock(side_effect=KeyboardInterrupt("stop before dispatch")))
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["poll"])
+
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    queued = _queue_row(settings, status_id)
+    assert queued["kind"] == "valuation"
+    assert queued["run_id"] is None and queued["finished_at"] is None
+    assert submitted.exists() if local else submitted in bucket.objects
+
+    monkeypatch.setattr(requests, "_dispatch", real_dispatch)
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    finished = _queue_row(settings, status_id)
+    assert finished["run_id"] and finished["finished_at"]
+    assert _published_detail(bucket, tmp_path, instrument_id).revision == 4
+    assert _history(bucket, status_id)[-1]["status"] == "done"
+    assert not submitted.exists() if local else submitted not in bucket.objects
+
+
+def test_assumptions_only_recovers_when_file_removed_after_enqueue(
+    assumptions_queue, tmp_path, monkeypatch,
+):
+    """AC2: an enqueued valuation row finishes even if its assumption file vanished before restart."""
+    from uuid import NAMESPACE_URL, uuid5
+
+    bucket, _, _, settings, _, owners, reports, doc, base_assumptions = assumptions_queue
+    owner = owners[0]
+    instrument_id = owner.identity.listing.instrument.instrument_id
+    identity_key = store_key(owner.fetch_key)
+    candidate = _assumption_candidate(owner, reports, doc, base_assumptions, bucket.now)
+    status_id = str(
+        uuid5(NAMESPACE_URL, f"assumptions:{False}:{f'{identity_key}/{bucket.now.isoformat()}.json'!a}")
+    )
+    submitted = _submit_assumption(bucket, identity_key, _assumption_bytes(candidate, base_revision=3))
+
+    real_dispatch = requests._dispatch
+    monkeypatch.setattr(requests, "_dispatch", Mock(side_effect=KeyboardInterrupt("stop before dispatch")))
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["poll"])
+    bucket.objects.pop(submitted)
+
+    monkeypatch.setattr(requests, "_dispatch", real_dispatch)
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    finished = _queue_row(settings, status_id)
+    assert finished["run_id"] and finished["finished_at"]
+    assert _published_detail(bucket, tmp_path, instrument_id).revision == 4
+    assert _history(bucket, status_id)[-1]["status"] == "done"
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_assumptions_only_not_stranded_by_older_company_request(
+    assumptions_queue, tmp_path, monkeypatch, local,
+):
+    """AC2: an older company request in the first poll cannot strand an assumptions-only submission."""
+    from uuid import NAMESPACE_URL, uuid5
+
+    bucket, _, inputs, settings, _, owners, reports, doc, base_assumptions = assumptions_queue
+    marker = tmp_path / "wake" / "poll"
+    monkeypatch.setenv("DEPOT_WAKE_DIR", str(marker.parent))
+    if local:
+        monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    with closing(store.open_store(settings.db_path)) as db, db:
+        store.upsert_company(
+            db, store.Company("MSFT", "MSFT", None, "Synthetic company", "stock", "USD", "NMS", ("default",)),
+        )
+    monkeypatch.setattr(daily, "refresh_analysis_data", Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
+
+    owner = owners[0]
+    instrument_id = owner.identity.listing.instrument.instrument_id
+    identity_key = store_key(owner.fetch_key)
+    company_id = _submit(
+        bucket, kind="company", key="MSFT", at=bucket.now - timedelta(minutes=1),
+        local=inputs if local else None,
+    )
+    candidate = _assumption_candidate(owner, reports, doc, base_assumptions, bucket.now)
+    status_id = str(
+        uuid5(NAMESPACE_URL, f"assumptions:{local}:{f'{identity_key}/{bucket.now.isoformat()}.json'!a}")
+    )
+    submitted = _submit_assumption(
+        bucket, identity_key, _assumption_bytes(candidate, base_revision=3), local=inputs if local else None,
+    )
+
+    assert cli.main(["poll"]) == 0
+    assert _history(bucket, company_id)[-1]["status"] == "done"
+    assert _history(bucket, status_id)[-1]["status"] == "queued"
+    assert marker.exists()
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    queued = _queue_row(settings, status_id)
+    assert queued["run_id"] is None and queued["finished_at"] is None
+    assert submitted.exists() if local else submitted in bucket.objects
+
+    marker.unlink()
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    finished = _queue_row(settings, status_id)
+    assert finished["run_id"] and finished["finished_at"]
+    assert _published_detail(bucket, tmp_path, instrument_id).revision == 4
+    assert [entry["status"] for entry in _history(bucket, status_id)] == ["queued", "queued", "running", "done"]
+    assert not submitted.exists() if local else submitted not in bucket.objects
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(("paired", "local"), [(True, False), (False, False), (False, True)])
+def test_assumptions_retry_after_final_status_failure_without_revaluation(
+    assumptions_queue, tmp_path, monkeypatch, paired, local,
+):
+    """AC3: failed final status writes retry _finish only without extra revisions or valuations."""
+    from uuid import NAMESPACE_URL, uuid5
+
+    bucket, _, inputs, settings, _, owners, reports, doc, base_assumptions = assumptions_queue
+    if local:
+        monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    owner = owners[0]
+    instrument_id = owner.identity.listing.instrument.instrument_id
+    identity_key = store_key(owner.fetch_key)
+    candidate = _assumption_candidate(owner, reports, doc, base_assumptions, bucket.now)
+    request_id = str(uuid4()) if paired else None
+    status_id = request_id or str(
+        uuid5(NAMESPACE_URL, f"assumptions:{local}:{f'{identity_key}/{bucket.now.isoformat()}.json'!a}")
+    )
+    submitted = _submit_assumption(
+        bucket, identity_key, _assumption_bytes(candidate, base_revision=3, request_id=request_id),
+        local=inputs if local else None,
+    )
+    if paired:
+        _submit(bucket, kind="valuation", at=bucket.now, request_id=request_id, local=inputs if local else None)
+
+    valuation_spy = Mock(wraps=daily.refresh_valuation)
+    monkeypatch.setattr(daily, "refresh_valuation", valuation_spy)
+
+    bucket.fail_status = "done"
+    assert cli.main(["poll"]) == 1
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    assert _published_detail(bucket, tmp_path, instrument_id).revision == 4
+    first_queue = _queue_row(settings, status_id)
+    assert first_queue["run_id"] and first_queue["finished_at"]
+    assert _history(bucket, status_id)[-1]["status"] == "running"
+    assert valuation_spy.call_count == 1
+    assert submitted.exists() if local else submitted in bucket.objects
+
+    if not paired:
+        # A second failure must still retain the assumptions-only input for another retry.
+        assert cli.main(["poll"]) == 1
+        assert valuation_spy.call_count == 1
+        assert submitted.exists() if local else submitted in bucket.objects
+
+    bucket.fail_status = None
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    assert valuation_spy.call_count == 1
+    history = _history(bucket, status_id)
+    assert [entry["status"] for entry in history] == ["queued", "running", "done"]
+    assert history[-1]["run_id"] == first_queue["run_id"]
+    assert not submitted.exists() if local else submitted not in bucket.objects
+    if paired:
+        assert not (inputs / "requests" / f"{request_id}.json").exists() if local else (
+            f"inputs/requests/{request_id}.json" not in bucket.objects
+        )
+
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(status_id, 3, 4)])
+    assert valuation_spy.call_count == 1
+    assert [entry["status"] for entry in _history(bucket, status_id)] == ["queued", "running", "done"]
+
+
+def test_assumptions_mismatched_replay_after_private_commit_rejects_conflict(
+    assumptions_queue, monkeypatch,
+):
+    """AC4: reusing an uncommitted-to-queue request_id with a different payload rejects conflict."""
+    bucket, _, _, settings, _, owners, reports, doc, base_assumptions = assumptions_queue
+    owner = owners[0]
+    instrument_id = owner.identity.listing.instrument.instrument_id
+    identity_key = store_key(owner.fetch_key)
+    request_id = str(uuid4())
+    v4_a = _assumption_candidate(owner, reports, doc, base_assumptions, bucket.now, version="synthetic-v4a")
+    v4_b = _assumption_candidate(
+        owner, reports, doc, base_assumptions, bucket.now, version="synthetic-v4b", margin="0.45",
+    )
+    key = _submit_assumption(
+        bucket, identity_key, _assumption_bytes(v4_a, base_revision=3, request_id=request_id),
+    )
+
+    real_submit = ScenarioRepository.submit
+
+    def stop_after_commit(self, *args, **kwargs):
+        real_submit(self, *args, **kwargs)
+        raise KeyboardInterrupt("synthetic stop after private commit")
+
+    monkeypatch.setattr(ScenarioRepository, "submit", stop_after_commit)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["poll"])
+
+    monkeypatch.setattr(ScenarioRepository, "submit", real_submit)
+    bucket.objects[key] = _assumption_bytes(v4_b, base_revision=3, request_id=request_id)
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(request_id, 3, 4)])
+    assert _queue_row(settings, request_id) is None
+    assert "data/manifest.json" not in bucket.objects
+    rejected, = _history(bucket, request_id)
+    assert rejected["status"] == "rejected"
+    assert rejected["code"] == "conflict"
+    assert key not in bucket.objects
+    assert f"inputs/rejected/{request_id}.json" in bucket.objects
+
+
+def test_assumptions_queued_and_completed_requests_reject_conflicting_reuse(
+    assumptions_queue, tmp_path, monkeypatch,
+):
+    """AC4: conflicting reuse cannot replace queued, completed or same-path assumptions-only requests."""
+    from uuid import NAMESPACE_URL, uuid5
+
+    bucket, _, _, settings, repository, owners, reports, doc, base_assumptions = assumptions_queue
+    owner, other_owner = owners
+    instrument_id = owner.identity.listing.instrument.instrument_id
+    other_id = other_owner.identity.listing.instrument.instrument_id
+    identity_key = store_key(owner.fetch_key)
+    other_key = store_key(other_owner.fetch_key)
+
+    queued_id = str(uuid4())
+    v4_a = _assumption_candidate(owner, reports, doc, base_assumptions, bucket.now, version="synthetic-v4a")
+    v4_b = _assumption_candidate(
+        owner, reports, doc, base_assumptions, bucket.now, version="synthetic-v4b", margin="0.45",
+    )
+    _submit_assumption(
+        bucket, identity_key, _assumption_bytes(v4_a, base_revision=3, request_id=queued_id),
+        stamp=bucket.now,
+    )
+    real_dispatch = requests._dispatch
+    monkeypatch.setattr(requests, "_dispatch", Mock(side_effect=KeyboardInterrupt("stop before dispatch")))
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["poll"])
+
+    # Submit a conflicting payload reusing the queued request_id before the next poll runs.
+    monkeypatch.setattr(requests, "_dispatch", real_dispatch)
+    _submit_assumption(
+        bucket, identity_key, _assumption_bytes(v4_b, base_revision=3, request_id=queued_id),
+        stamp=bucket.now + timedelta(seconds=1),
+    )
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(queued_id, 3, 4)])
+    assert repository.get(owner.identity).scenarios[0].assumptions.safety_margin == Decimal("0.4")
+    assert _published_detail(bucket, tmp_path, instrument_id).revision == 4
+    assert _history(bucket, queued_id)[-1]["status"] == "done"
+    invalid_conflicts = [
+        entry for entry in bucket.statuses
+        if entry["id"] != queued_id and entry["status"] == "rejected"
+    ]
+    assert len(invalid_conflicts) == 2
+    assert all(entry["code"] == "invalid" for entry in invalid_conflicts)
+
+    # Now reuse the completed request_id with conflicting payload, newer base_revision and other identity.
+    v4_doc = repository.get(owner.identity)
+    v5 = _assumption_candidate(
+        owner, reports, v4_doc, base_assumptions, bucket.now + timedelta(minutes=1),
+        version="synthetic-v5", margin="0.5",
+    )
+    other_doc = new_document(reports[other_owner], bucket.now + timedelta(minutes=1))
+    before_statuses = len(bucket.statuses)
+    _submit_assumption(
+        bucket, identity_key, _assumption_bytes(v4_b, base_revision=3, request_id=queued_id),
+        stamp=bucket.now + timedelta(seconds=10),
+    )
+    _submit_assumption(
+        bucket, identity_key, _assumption_bytes(v5, base_revision=4, request_id=queued_id),
+        stamp=bucket.now + timedelta(seconds=11),
+    )
+    _submit_assumption(
+        bucket, other_key, _assumption_bytes(other_doc, base_revision=0, request_id=queued_id),
+        stamp=bucket.now + timedelta(seconds=12),
+    )
+    assert cli.main(["poll"]) == 0
+    assert json.loads(bucket.objects[f"data/status/{queued_id}.json"])["status"] == "done"
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(queued_id, 3, 4)])
+    assert _private_state(settings, other_id) == ([], [])
+    new_rejections = bucket.statuses[before_statuses:]
+    assert len(new_rejections) == 3
+    assert all(entry["id"] != queued_id and entry["status"] == "rejected" for entry in new_rejections)
+    assert all(entry["code"] == "invalid" for entry in new_rejections)
+
+    # Single conflicting submission against the completed request_id reports code="conflict".
+    before_single = len(bucket.statuses)
+    _submit_assumption(
+        bucket, identity_key, _assumption_bytes(v5, base_revision=4, request_id=queued_id),
+        stamp=bucket.now + timedelta(seconds=20),
+    )
+    assert cli.main(["poll"]) == 0
+    assert json.loads(bucket.objects[f"data/status/{queued_id}.json"])["status"] == "done"
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(queued_id, 3, 4)])
+    single_rejection, = bucket.statuses[before_single:]
+    assert single_rejection["id"] != queued_id
+    assert (single_rejection["status"], single_rejection["code"]) == ("rejected", "conflict")
+
+    # Same-path assumptions-only file without explicit id also preserves its completed status.
+    same_stamp = bucket.now + timedelta(minutes=2)
+    same_rel = f"{identity_key}/{same_stamp.isoformat()}.json"
+    same_id = str(uuid5(NAMESPACE_URL, f"assumptions:{False}:{same_rel!a}"))
+    v5_clean = _assumption_candidate(
+        owner, reports, v4_doc, base_assumptions, same_stamp, version="synthetic-v5-clean", margin="0.5",
+    )
+    _submit_assumption(bucket, identity_key, _assumption_bytes(v5_clean, base_revision=4), stamp=same_stamp)
+    assert cli.main(["poll"]) == 0
+    assert json.loads(bucket.objects[f"data/status/{same_id}.json"])["status"] == "done"
+    assert _private_state(settings, instrument_id)[0] == [1, 2, 3, 4, 5]
+
+    v5_conflict = _assumption_candidate(
+        owner, reports, v4_doc, base_assumptions, same_stamp, version="synthetic-v5-conflict", margin="0.55",
+    )
+    before_same = len(bucket.statuses)
+    _submit_assumption(bucket, identity_key, _assumption_bytes(v5_conflict, base_revision=4), stamp=same_stamp)
+    assert cli.main(["poll"]) == 0
+    assert json.loads(bucket.objects[f"data/status/{same_id}.json"])["status"] == "done"
+    assert _private_state(settings, instrument_id)[0] == [1, 2, 3, 4, 5]
+    same_rejection, = bucket.statuses[before_same:]
+    assert same_rejection["id"] != same_id
+    assert (same_rejection["status"], same_rejection["code"]) == ("rejected", "conflict")
+
+    # Malformed JSON at the same assumptions-only path must not overwrite the completed status.
+    before_malformed = len(bucket.statuses)
+    _submit_assumption(bucket, identity_key, b"{", stamp=same_stamp)
+    assert cli.main(["poll"]) == 0
+    assert json.loads(bucket.objects[f"data/status/{same_id}.json"])["status"] == "done"
+    malformed_rejection, = bucket.statuses[before_malformed:]
+    assert malformed_rejection["id"] != same_id
+    assert (malformed_rejection["status"], malformed_rejection["code"]) == ("rejected", "invalid")
+
+
+def test_assumptions_queued_valuation_survives_malformed_reuse(
+    assumptions_queue, tmp_path, monkeypatch,
+):
+    """AC2/AC4: malformed assumption or paired request reusing a queued valuation id cannot strand it."""
+    bucket, _, _, settings, _, owners, reports, doc, base_assumptions = assumptions_queue
+    owner = owners[0]
+    instrument_id = owner.identity.listing.instrument.instrument_id
+    identity_key = store_key(owner.fetch_key)
+    queued_id = str(uuid4())
+    candidate = _assumption_candidate(owner, reports, doc, base_assumptions, bucket.now)
+    _submit_assumption(
+        bucket, identity_key, _assumption_bytes(candidate, base_revision=3, request_id=queued_id),
+        stamp=bucket.now,
+    )
+    real_dispatch = requests._dispatch
+    monkeypatch.setattr(requests, "_dispatch", Mock(side_effect=KeyboardInterrupt("stop before dispatch")))
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["poll"])
+
+    # Drop a malformed assumption with the same explicit id and a malformed paired request file.
+    monkeypatch.setattr(requests, "_dispatch", real_dispatch)
+    _submit_assumption(
+        bucket, identity_key,
+        json.dumps({"id": queued_id, "version": 1, "document": {}, "base_revision": -1}).encode("utf-8"),
+        stamp=bucket.now + timedelta(seconds=1),
+    )
+    bad_req = f"inputs/requests/{queued_id}.json"
+    bucket.objects[bad_req] = b"{"
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(queued_id, 3, 4)])
+    assert _published_detail(bucket, tmp_path, instrument_id).revision == 4
+    history = _history(bucket, queued_id)
+    assert [entry["status"] for entry in history] == ["queued", "queued", "running", "done"]
+    assert bad_req not in bucket.objects
+    malformed_rejection, = [
+        entry for entry in bucket.statuses
+        if entry["id"] != queued_id and entry["status"] == "rejected"
+    ]
+    assert malformed_rejection["code"] == "invalid"
+
+    # Also cover a queued valuation whose assumption file is already gone when a bad request arrives.
+    orphan_id = str(uuid4())
+    with closing(store.open_store(settings.db_path)) as db, db:
+        db.execute(
+            "INSERT INTO request_queue (id, kind, queued_at) VALUES (?, 'valuation', ?)",
+            (orphan_id, bucket.now.isoformat()),
+        )
+    bad_orphan = f"inputs/requests/{orphan_id}.json"
+    bucket.objects[bad_orphan] = b"{"
+    assert cli.main(["poll"]) == 0
+    assert [entry["status"] for entry in _history(bucket, orphan_id)] == ["queued", "running", "done"]
+    assert bad_orphan not in bucket.objects

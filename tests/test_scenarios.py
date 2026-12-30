@@ -1407,3 +1407,56 @@ def test_two_connections_competing_for_same_base_commit_one_revision(tmp_path, s
         winners = [r for r in results if r is not None]
         assert len(winners) == 1 and winners[0].revision == 4
         assert receipts[0][0] in {"req-first", "req-second"}
+
+
+def test_verify_receipt_matches_absent_and_rejects_mismatch(tmp_path):
+    directory = tmp_path / "private"
+    path = directory / "private.sqlite3"
+    rev3 = _seed_revision_three(directory)
+    identity = rev3.originals.identity
+    edit_a = rev3.with_scenario(
+        plan(rev3, Scenario.BASE, version="synthetic-assumptions-v2"), changed_at=AT
+    )
+    edit_b = rev3.with_scenario(
+        plan(rev3, Scenario.OPTIMISTIC, version="synthetic-assumptions-v2"),
+        changed_at=AT,
+    )
+    repo = repository(directory)
+
+    assert repo.verify_receipt("req-missing", identity, edit_a, base_revision=3) is None
+    revisions, receipts = _revision_and_receipt_rows(path)
+    assert [row[1] for row in revisions] == [1, 2, 3]
+    assert receipts == []
+
+    committed = repo.submit("req-a", identity, edit_a, base_revision=3)
+    later = repo.save(
+        committed.with_scenario(
+            plan(committed, Scenario.CAUTIOUS, version="synthetic-assumptions-v3"),
+            changed_at=AT,
+        )
+    )
+    assert later.revision == 5
+    assert repo.verify_receipt("req-a", identity, edit_a, base_revision=3) == committed
+    with pytest.raises(ScenarioConflict):
+        repo.verify_receipt("req-a", identity, edit_b, base_revision=3)
+    with pytest.raises(ScenarioConflict):
+        repo.verify_receipt("req-a", identity, later, base_revision=5)
+    other_identity = replace(
+        identity,
+        share_class_id="synthetic-class-b",
+        listing=replace(
+            identity.listing,
+            instrument=replace(
+                identity.listing.instrument,
+                instrument_id="synthetic-share-b",
+            ),
+        ),
+    )
+    other_doc = replace(
+        document(), originals=replace(rev3.originals, identity=other_identity)
+    )
+    with pytest.raises(ScenarioConflict):
+        repo.verify_receipt("req-a", other_identity, other_doc, base_revision=0)
+    revisions, receipts = _revision_and_receipt_rows(path)
+    assert [row[1] for row in revisions] == [1, 2, 3, 4, 5]
+    assert [row[0] for row in receipts] == ["req-a"]
