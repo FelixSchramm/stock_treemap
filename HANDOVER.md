@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 463
-current_pr: 576
+next_role: WORKER
+current_issue: 464
+current_pr: null
 integration_branch: agents/fundamentals-coverage
 issues: [459, 460, 461, 462, 463, 464]
 ---
@@ -17,14 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#460** merged via PR **#573** (`98a3ca8`): `refresh_analysis_data` now orders selected companies with Depot (`depot` in `sources`) first, then never-attempted and oldest `info` attempts, then key (`--limit` still selects by key first). Issue #460 closed.
 - Issue **#461** merged via PR **#574** (`bf7f14e`): mapped shares without blocking identity issues or a `ScenarioConflict` now load on any day when neither the stored entry nor a saved scenario document supplies a report matching the current owner inputs. Issue #461 closed.
 - Issue **#462** merged via PR **#575** (`f3c4bb8`): Watchlist shares now take `equity_form` from a unique checked stock record in `Instrumente` matching Yahoo symbol, venue and currency; Depot listings keep precedence. Issue #462 closed.
+- Issue **#463** merged via PR **#576** (`bff7632`): added `fundamentals-drafts --out <path>` backend subcommand (`backend/fundamentals_drafts.py`) generating mode-`0600` non-overwriting TOML drafts for unmapped active Depot shares with `# TODO:` lines for owner-judgment and missing fields and count-only stdout. Issue #463 closed.
 
 ## In progress
 
-- Issue **#463** implemented in PR **#576** (`issue-463-fundamentals-drafts`), waiting for review.
+- None.
 
 ## Next step
 
-- Review PR **#576** for issue **#463** as `REVIEWER`.
+- Start issue **#464** as `WORKER`.
 
 ## Open questions / decisions taken
 
