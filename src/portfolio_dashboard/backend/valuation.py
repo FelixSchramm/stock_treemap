@@ -110,26 +110,28 @@ def _matches_owner(report: FundamentalReportSet, owner: FundamentalSubject) -> b
     )
 
 
+def _document_entry(document: ScenarioDocument | None, owner: FundamentalSubject) -> FundamentalsEntry | None:
+    """Build a cached entry from a saved scenario when its report matches current owner inputs."""
+    if document is None:
+        return None
+    report = document.originals
+    if not (_matches_owner(report, owner) and report.input_version.endswith(f"/{owner.owner_digest()}")):
+        return None
+    retrieved = max(
+        (o.provenance.retrieved_at for o in report.observations if o.provenance.retrieved_at),
+        default=None,
+    )
+    return FundamentalsEntry(FundamentalsStatus.CACHED, owner.identity, report_set=report,
+                             retrieved_at=retrieved, last_checked_at=retrieved)
+
+
 def _select_entry(
-    fresh: FundamentalsEntry | None, prior: FundamentalsEntry | None, document: ScenarioDocument | None,
-    owner: FundamentalSubject,
+    fresh: FundamentalsEntry | None, prior: FundamentalsEntry | None, owner: FundamentalSubject,
 ) -> FundamentalsEntry:
     """Keep the previous selected report if a scheduled refresh cannot replace it."""
     if owner.identity.issues:
         return FundamentalsEntry(FundamentalsStatus.UNSUPPORTED, owner.identity,
                                  notes=tuple(i.code for i in owner.identity.issues))
-    if (prior is None or prior.report_set is None) and document is not None:
-        report = document.originals
-        if (
-            _matches_owner(report, owner)
-            and report.input_version.endswith(f"/{owner.owner_digest()}")
-        ):
-            retrieved = max(
-                (o.provenance.retrieved_at for o in report.observations if o.provenance.retrieved_at),
-                default=None,
-            )
-            prior = FundamentalsEntry(FundamentalsStatus.CACHED, owner.identity, report_set=report,
-                                      retrieved_at=retrieved, last_checked_at=retrieved)
     if fresh is None:
         return prior or FundamentalsEntry(FundamentalsStatus.UNAVAILABLE, owner.identity)
     if prior is not None and prior.report_set is not None and (
@@ -240,18 +242,16 @@ def refresh_valuation(
     owners = load_fundamental_subjects(path) if path else FundamentalSubjects()
     entries = {}
     resolved = {}
-    due = {}
     for subject in subjects:
         for instrument in subject.listing_instruments:
             owner = owners.resolve(instrument)
             if owner is None:
                 entries[instrument] = FundamentalsEntry(FundamentalsStatus.UNMAPPED)
                 continue
-            resolved[subject.key] = (instrument, owner)
-            if not owner.identity.issues and _request_due(db, subject, day):
-                due[instrument] = None
+            resolved[subject.key] = (subject, instrument, owner)
             break
     documents = {}
+    priors = {}
     details = {}
     complete = True
     if resolved:
@@ -259,11 +259,8 @@ def refresh_valuation(
         if directory is None:
             raise PrivateStorageError("path")
         repository = ScenarioRepository(PrivateDatabase.for_backend(directory))
-        fresh = (
-            _build_loader(owners, settings, directory, clock, len(due)).load(list(due), refresh=True).entries
-            if due else {}
-        )
-        for key, (instrument, owner) in resolved.items():
+        due = {}
+        for key, (subject, instrument, owner) in resolved.items():
             try:
                 document = repository.get(owner.identity)
             except ScenarioConflict as exc:
@@ -274,7 +271,21 @@ def refresh_valuation(
                 complete = False
                 continue
             documents[key] = document
-            entry = _select_entry(fresh.get(instrument), _prior_entry(db, key, owner), document, owner)
+            prior = _prior_entry(db, key, owner)
+            if prior is None or prior.report_set is None:
+                prior = _document_entry(document, owner) or prior
+            priors[key] = prior
+            has_report = prior is not None and prior.report_set is not None
+            if not owner.identity.issues and (_request_due(db, subject, day) or not has_report):
+                due[instrument] = None
+        fresh = (
+            _build_loader(owners, settings, directory, clock, len(due)).load(list(due), refresh=True).entries
+            if due else {}
+        )
+        for key, (_, instrument, owner) in resolved.items():
+            if key not in priors:
+                continue
+            entry = _select_entry(fresh.get(instrument), priors[key], owner)
             entries[instrument] = entry
             if instrument in due:
                 complete = complete and (
@@ -298,7 +309,7 @@ def refresh_valuation(
     )
     for row in rows:
         if row.key in resolved:
-            instrument, owner = resolved[row.key]
+            _, instrument, owner = resolved[row.key]
             details[row.key] = _stock_detail(entries[instrument], owner, documents[row.key], row, as_of)
     notes = (() if path else (_MISSING_CONFIG,)) + (() if complete else (PARTIAL_MESSAGE,))
     overview = ValuationOverview(rows, coverage(rows), build_valuation_trend_matrix(rows), notes)
