@@ -235,6 +235,20 @@ Berliner Datum beim Laufbeginn.
   bilden die Jahreskurve im Indexdetail. Die separate Kachelkurve reicht vom
   Referenzschlusskurs bis zum angezeigten Stand. Ein fehlender Kurs erhält
   `NA` mit Grund. Fehlende Zeiträume tragen ebenfalls einen Grund.
+  Vor dem Abruf liest `refresh_markets` einmal die gespeicherten abgeschlossenen
+  Schlusskurse (`Result("live", "", "closes")`) und ergänzt damit in
+  `market_overview.load_quotes` und `IndexMarketData.fetch` über
+  `backend/live_data.complete_listing_history` fehlende abgeschlossene
+  Handelstage vor der Berechnung; danach speichert derselbe Schritt die
+  ergänzten Historien in derselben Transaktion wie das Marktbündel über
+  `save_listing_closes`. Lesen und Speichern laufen im Hauptthread, die
+  Worker-Threads arbeiten nur im Speicher. Ausgenommen sind die vier
+  rund um die Uhr gehandelten Märkte (`calendar is None`, `ASSETS`) und
+  `DAILY_BAR_INDICES`: Ihre Schlusskurse werden weder ergänzt noch gespeichert.
+  Bei Ergänzungen schreibt der Schritt genau eine Warnung mit Anzahlen
+  (`Gespeicherte Schlusskurse ergänzt · Titel=<n> · Tage=<m>`). Eine
+  Schemaänderung entsteht nicht; nach einer Rückkehr zum vorherigen Code
+  baut der nächste Lauf `live/closes` wieder auf.
 - Die festen Indizes enthalten jeweils bis zu 50 Mitglieder, Kennzahlen pro
   Zeitraum und Kachelgrößen. Vergleichbare Marktkapitalisierungen bestimmen
   die Fläche. Fehlt eine gemeinsame Währung, sind die Kacheln gleich groß.

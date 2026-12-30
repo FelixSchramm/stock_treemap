@@ -1,18 +1,21 @@
 """Synthetic reader and Yahoo boundaries of the index loader; all IP sockets remain blocked."""
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 from test_watchlist_refresh import CLOSED, RUNNING, FakeYahoo, close_of
 
 from portfolio_dashboard.indices import (
     Constituent,
+    IndexBundle,
     IndexMarketData,
     IndexRow,
     IndexSourceError,
     IndicesLoader,
+    index_period_kpis,
 )
 from portfolio_dashboard.local_source import venue_calendars
 
@@ -274,3 +277,56 @@ def test_missing_rows_skip_provider_and_do_not_expose_transport_errors():
     assert provider.fetch(missing, CLOSED, calendars).market_cap is None
     assert provider.fetch(duplicate, CLOSED, calendars).market_cap is None
     assert calls == [MEMBER.symbol]
+
+
+def test_history_completer_restores_index_member_close_and_counts_in_breadth():
+    """#530 AC2: index member restores Oct 27 close 102 so Heute is 2 % and counted in breadth."""
+    from portfolio_dashboard.backend.live_data import complete_listing_history
+    from portfolio_dashboard.models import QuoteUnit
+
+    berlin = ZoneInfo("Europe/Berlin")
+    now = datetime(2026, 10, 28, 9, 40, tzinfo=berlin)
+    oct_26, oct_27 = date(2026, 10, 26), date(2026, 10, 27)
+    calendars = venue_calendars(now.date())
+    yahoo = FakeYahoo(calendars, lambda: now)
+    yahoo.add("SYN.DE", "GER", "EUR", quote=104.04)
+    yahoo.empty_closes.add(oct_27)
+
+    class Ticker:
+        def __init__(self, symbol):
+            self.inner = yahoo.factory(symbol)
+
+        def get_info(self):
+            return {
+                "symbol": "SYN.DE", "exchange": "GER", "currency": "EUR",
+                "quoteType": "EQUITY", "exchangeTimezoneName": "Europe/Berlin",
+                "marketCap": 12_000_000_000,
+            }
+
+        def history(self, **kwargs):
+            frame = self.inner.history(**kwargs).copy()
+            for index in frame.index:
+                if index.date() == oct_26:
+                    frame.loc[index, "Close"] = 100.0
+            return frame
+
+        def get_history_metadata(self):
+            return self.inner.get_history_metadata()
+
+    key = ("GER", "SYN.DE", QuoteUnit("EUR", Decimal(1)))
+    stored = {key: {oct_26: Decimal("100"), oct_27: Decimal("102")}}
+
+    without_row = IndexMarketData(Ticker, clock=lambda: now).fetch(MEMBER, now, calendars)
+    assert without_row.percent("Heute") is None
+    assert without_row.quote.period("Heute").reason == "missing_reference_close"
+    assert index_period_kpis(IndexBundle("Demo", (without_row,), now), "Heute").quoted == 0
+
+    with_row = IndexMarketData(
+        Ticker,
+        clock=lambda: now,
+        history_completer=lambda k, tz, h, cal: complete_listing_history(k, tz, h, stored, cal),
+    ).fetch(MEMBER, now, calendars)
+    assert with_row.percent("Heute") == Decimal("2")
+    assert with_row.quote.period("Heute").reason is None
+    kpis = index_period_kpis(IndexBundle("Demo", (with_row,), now), "Heute")
+    assert kpis.quoted == 1 and kpis.winner.percent == Decimal("2")

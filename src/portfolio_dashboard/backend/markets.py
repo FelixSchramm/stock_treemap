@@ -1,6 +1,8 @@
 """Prepare the public market tab and its synthetic equivalent for snapshot storage."""
 
+import logging
 import sqlite3
+import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -22,6 +24,7 @@ from portfolio_dashboard.indices import (
     index_period_kpis,
     index_tiles,
 )
+from portfolio_dashboard.market_data import PriceHistory
 from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol, VenueClock
 from portfolio_dashboard.market_sentiment import RetrievalKind, SentimentReading
 from portfolio_dashboard.models import QuoteUnit
@@ -30,8 +33,18 @@ from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from . import store
-from .live_data import checked_quote, previous_close, yahoo_quotes
+from .live_data import (
+    ListingKey,
+    checked_quote,
+    complete_listing_history,
+    load_daily_closes,
+    previous_close,
+    save_listing_closes,
+    yahoo_quotes,
+)
 from .market_sentiment_fetch import refresh_sentiment
+
+_LOG = logging.getLogger(__name__)
 
 _GROUPS = {**market_overview.GROUPS, market_overview.ASSETS_GROUP: market_overview.ASSETS}
 _LIVE_VENUES = {
@@ -227,6 +240,27 @@ def refresh_markets(
     """
     day = now.astimezone(BERLIN).date()
     calendars = market_overview.market_calendars(day)
+    stored_closes = load_daily_closes(db)
+    lock = threading.Lock()
+    collected: dict[ListingKey, tuple[PriceHistory, str, SessionCalendar]] = {}
+    filled: dict[ListingKey, set[date]] = {}
+
+    def history_completer(
+        key: ListingKey, timezone: str, history: PriceHistory, calendar: SessionCalendar,
+    ) -> PriceHistory:
+        """Complete one history from in-memory closes and collect it for saving."""
+        completed = complete_listing_history(key, timezone, history, stored_closes, calendar)
+        added = (
+            {point.session_date for point in completed.points}
+            - {point.session_date for point in history.points}
+            if completed is not history else set()
+        )
+        with lock:
+            collected[key] = (completed, timezone, calendar)
+            if added:
+                filled.setdefault(key, set()).update(added)
+        return completed
+
     fetch = quote_fetch if quote_fetch is not None else yahoo_quotes
     try:
         rows = fetch(tuple(item.symbol for item in market_overview.ASSETS))
@@ -244,14 +278,15 @@ def refresh_markets(
     ticker = {"ticker_factory": ticker_factory} if ticker_factory is not None else {}
     groups = {
         group: _market_group(market_overview.load_quotes(
-            symbols, now, calendars=calendars, clock=clock,
+            symbols, now, calendars=calendars, clock=clock, history_completer=history_completer,
             **({"asset_quotes": asset_quotes} if group == market_overview.ASSETS_GROUP else {}),
             **ticker,
         ))
         for group, symbols in _GROUPS.items()
     }
     loader = IndicesLoader(
-        index_members.FixedIndexReader(), IndexMarketData(cache_info=True, clock=clock, **ticker),
+        index_members.FixedIndexReader(),
+        IndexMarketData(cache_info=True, clock=clock, history_completer=history_completer, **ticker),
         clock=lambda: now,
     )
     indices = {name: _market_index(loader.load(name)) for name in loader.list_indices()}
@@ -276,6 +311,13 @@ def refresh_markets(
         store.upsert_result(db, store.Result("markets", "", "bundle", day, bundle))
         sessions = _venue_sessions(day - timedelta(days=14), calendars, venues=_LIVE_VENUES.values(), days=21)
         store.upsert_result(db, store.Result("live", "", "sessions", day, sessions))
+        save_listing_closes(db, day, collected)
+    if filled:
+        _LOG.warning(
+            "Gespeicherte Schlusskurse ergänzt · Titel=%d · Tage=%d",
+            len(filled),
+            sum(len(days) for days in filled.values()),
+        )
     return (
         yahoo_available
         and all(entry.reason is None for group in groups.values() for entry in group.entries)

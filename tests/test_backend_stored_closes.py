@@ -387,3 +387,70 @@ def test_ac4_usable_history_replaces_listing_entry_and_drops_empty_updates(tmp_p
             )
         stored = live_data.load_daily_closes(db)
         assert stored == {_key(german): {OCT_26: Decimal("50")}}
+
+
+def test_complete_listing_history_supports_non_exchange_market_key():
+    """#530: key-based helper completes a market symbol whose exchange is not in EXCHANGES."""
+    nyq = CALENDARS["NYQ"]
+    ny_time = datetime(2026, 10, 28, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+    key = ("SNP", "^GSPC", USD)
+    stored = {key: {OCT_26: Decimal("5000"), OCT_27: Decimal("5050")}}
+    fresh = _history([(OCT_26, "5000")], retrieved_at=ny_time, timezone="America/New_York", unit=USD)
+
+    completed = live_data.complete_listing_history(key, "America/New_York", fresh, stored, nyq)
+
+    assert completed.points == (
+        HistoryPoint(OCT_26, Decimal("5000"), Decimal(0)),
+        HistoryPoint(OCT_27, Decimal("5050"), Decimal(0)),
+    )
+    assert [warning.code for warning in completed.warnings] == [live_data.STORED_CLOSE_USED]
+    assert live_data.complete_listing_history(key, "Europe/Berlin", fresh, stored, nyq) is fresh
+    assert live_data.complete_listing_history(key, None, fresh, stored, nyq) is fresh
+
+
+def test_save_listing_closes_upgrades_disposable_store_and_preserves_other_rows(tmp_path):
+    """#530: saving market listing closes preserves existing entries and wrong metadata removes only its key."""
+    db_path = tmp_path / "master.sqlite"
+    nyq = CALENDARS["NYQ"]
+    ny_time = datetime(2026, 10, 28, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+    depot_key = ("GER", "SYN.DE", EUR)
+    sp500_key = ("SNP", "^GSPC", USD)
+    wrong_key = ("FGI", "^FTSE", QuoteUnit("GBP", Decimal(1)))
+    with closing(store.open_store(db_path)) as db:
+        with db:
+            store.upsert_result(
+                db,
+                store.Result(
+                    "live", "", "closes", OCT_27,
+                    {
+                        depot_key: {OCT_27: Decimal("102")},
+                        wrong_key: {OCT_27: Decimal("8000")},
+                    },
+                ),
+            )
+            store.upsert_result(db, store.Result("markets", "", "note", OCT_27, "keep-me"))
+        with db:
+            live_data.save_listing_closes(
+                db,
+                OCT_28,
+                {
+                    sp500_key: (
+                        _history([(OCT_26, "5000"), (OCT_27, "5050")], retrieved_at=ny_time,
+                                 timezone="America/New_York", unit=USD),
+                        "America/New_York",
+                        nyq,
+                    ),
+                    wrong_key: (
+                        _history([(OCT_27, "8001")], retrieved_at=MORNING,
+                                 timezone="Europe/Berlin", unit=QuoteUnit("GBP", Decimal(1))),
+                        "Europe/London",
+                        None,
+                    ),
+                },
+            )
+        final = live_data.load_daily_closes(db)
+        assert final == {
+            depot_key: {OCT_27: Decimal("102")},
+            sp500_key: {OCT_26: Decimal("5000"), OCT_27: Decimal("5050")},
+        }
+        assert store.get_result(db, "markets", "", "note", str).payload == "keep-me"

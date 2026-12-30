@@ -23,7 +23,12 @@ from portfolio_dashboard.local_source import (
     _library_sessions,
     venue_calendars,
 )
-from portfolio_dashboard.market_data import PriceObservation, YFinanceProvider, _ticker
+from portfolio_dashboard.market_data import (
+    PriceHistory,
+    PriceObservation,
+    YFinanceProvider,
+    _ticker,
+)
 from portfolio_dashboard.models import (
     Instrument,
     InstrumentType,
@@ -217,7 +222,9 @@ def _last_year(closes, starts: dict[str, date | None]) -> tuple[tuple[date, Deci
     return tuple(point for point in closes if point[0] >= start)
 
 
-def _fetch(item, now, calendars, ticker_factory, clock, asset_quotes=None) -> MarketQuote:
+def _fetch(
+    item, now, calendars, ticker_factory, clock, asset_quotes=None, history_completer=None,
+) -> MarketQuote:
     empty = MarketQuote(item, dict.fromkeys(PERIODS))
     calendar = calendars.get(item.calendar)
     if item.calendar is not None and calendar is None:
@@ -230,6 +237,9 @@ def _fetch(item, now, calendars, ticker_factory, clock, asset_quotes=None) -> Ma
         )
         start = calendar.first_day if calendar else now.date() - timedelta(days=370)
         history = provider.history(listing.instrument, start, now.date() + timedelta(days=1))
+        if history_completer is not None and calendar is not None and item.symbol not in DAILY_BAR_INDICES:
+            key = (item.exchange, item.symbol, QuoteUnit(item.currency, Decimal(1)))
+            history = history_completer(key, item.timezone, history, calendar)
         if history.status is not ValueStatus.AVAILABLE or history.exchange_timezone != item.timezone:
             return empty
         closes = tuple((point.session_date, point.close) for point in history.points)
@@ -290,6 +300,9 @@ def load_quotes(
     calendars: dict[str, SessionCalendar] | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     asset_quotes: Mapping[str, tuple[PriceObservation, Decimal | None]] | None = None,
+    history_completer: Callable[
+        [tuple[str, str, QuoteUnit], str, PriceHistory, SessionCalendar], PriceHistory
+    ] | None = None,
 ) -> tuple[MarketQuote, ...]:
     """One bounded request batch; a failing symbol becomes NA, never an error."""
     from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
@@ -297,7 +310,9 @@ def load_quotes(
     calendars = calendars if calendars is not None else market_calendars(now.date())
     with _quiet_provider_logs(), ThreadPoolExecutor(max_workers=8) as pool:
         return tuple(pool.map(
-            lambda item: _fetch(item, now, calendars, ticker_factory, clock, asset_quotes),
+            lambda item: _fetch(
+                item, now, calendars, ticker_factory, clock, asset_quotes, history_completer
+            ),
             symbols,
         ))
 

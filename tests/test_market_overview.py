@@ -372,3 +372,51 @@ def test_breadth_counts_gainers_losers_and_ignores_na():
     assert (result.up, result.down, result.quoted, result.total) == (1, 1, 3, 4)
     assert result.best.item.symbol == "A" and result.worst.item.symbol == "B"
     assert breadth((), "Heute").best is None
+
+
+def test_history_completer_restores_dropped_ger_etf_close():
+    """#530 AC1: a GER ETF restores Oct 27 close 102 so Heute at 09:40 Berlin is 2 %."""
+    from portfolio_dashboard.backend.live_data import complete_listing_history
+
+    berlin = ZoneInfo("Europe/Berlin")
+    now = datetime(2026, 10, 28, 9, 40, tzinfo=berlin)
+    oct_26, oct_27 = date(2026, 10, 26), date(2026, 10, 27)
+    etf = EUROPE_SECTORS[0]
+    yahoo = fake(now, (etf,), **{etf.symbol: {"quote": 104.04}})
+    yahoo.empty_closes.add(oct_27)
+    def factory(symbol):
+        return FixedBarsTicker(yahoo.factory(symbol), {oct_26: 100.0})
+    key = (etf.exchange, etf.symbol, QuoteUnit(etf.currency, Decimal(1)))
+    stored = {key: {oct_26: Decimal("100"), oct_27: Decimal("102")}}
+
+    (without,) = load_quotes((etf,), now, ticker_factory=factory, calendars=CALENDARS, clock=lambda: now)
+    assert without.percent("Heute") is None
+    assert without.reasons["Heute"] == "missing_reference_close"
+
+    (completed,) = load_quotes(
+        (etf,),
+        now,
+        ticker_factory=factory,
+        calendars=CALENDARS,
+        clock=lambda: now,
+        history_completer=lambda k, tz, h, cal: complete_listing_history(k, tz, h, stored, cal),
+    )
+    assert completed.price == Decimal("104.04")
+    assert completed.percent("Heute") == Decimal("2")
+    assert completed.start("Heute") == oct_27
+    assert "Heute" not in completed.reasons
+
+
+def test_history_completer_skips_assets_and_daily_bar_indices():
+    """#530 AC4: 24-hour ASSETS and DAILY_BAR_INDICES never invoke history_completer."""
+    stoxx = tuple(item for item in WORLD_INDICES if item.symbol in DAILY_BAR_INDICES)
+    targets = (*ASSETS, *stoxx)
+    yahoo = fake(CLOSED, targets)
+    seen = []
+
+    def record(key, tz, history, calendar):
+        seen.append(key[1])
+        return history
+
+    load_quotes(targets, CLOSED, ticker_factory=yahoo.factory, calendars=CALENDARS, history_completer=record)
+    assert seen == []
