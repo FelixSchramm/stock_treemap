@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 532
-current_pr: 570
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -21,14 +21,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#529** (PR **#567**, merge `4811e95`): keep completed closes dropped from later Depot and Watchlist histories via `backend/live_data.complete_history`, per-listing merge/14-day pruning in `save_daily_closes`, optional `provider_wrapper` on local coordinators, and one count-only warning in `backend/daily.py`.
 - Issue **#530** (PR **#568**, merge `c3729f5`): use stored closes (`live/closes`) for market groups with calendars (excluding `ASSETS` and `DAILY_BAR_INDICES`) and index members via key-based `complete_listing_history` and `save_listing_closes`, plus overlapping-member guard in `backend/markets.py` (`2ce2a84`).
 - Issue **#531** (PR **#569**, merge `c79fd87`): load missing performance price series (`missing_only=True`) and run `depot-risk` after `depot-performance` in `full` requests; docs updated.
+- Issue **#532** (PR **#570**, merge `3f11017`): keep `Woche`, `Monat`, `Jahr` and reader prices/dates/technicals (`refresh._listing_technicals`, `watchlist_refresh._provider_entry`, `market_overview._fetch`) on the last completed close when only the running quote is `stale_quote`; docs updated.
 
 ## In progress
 
-- Issue **#532**, PR **#570** (`issue-532-stale-periods`, commit `ca4bc5d`): keep `Woche`, `Monat`, `Jahr` and reader prices/dates/technicals on the last completed close when only the running quote is `stale_quote`.
+- None.
 
 ## Next step
 
-- Review PR **#570** for issue **#532** as `REVIEWER`.
+- All planned issues of epic **#523** (**#524**–**#532**) are merged on `agents/data-integrity`.
 
 ## Open questions / decisions taken
 
