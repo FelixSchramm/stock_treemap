@@ -14,7 +14,7 @@ import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
@@ -32,6 +32,7 @@ from portfolio_dashboard.backend.export import (
     DEMO_SNAPSHOT_DIR,
     RUN_STATUS_FILE,
     SNAPSHOT_SCHEMA,
+    SOURCE_TIME_AREAS,
 )
 from portfolio_dashboard.backend.markets import (
     GroupBreadth,
@@ -126,6 +127,17 @@ class SnapshotSchemaError(SnapshotError):
 
 
 @dataclass(frozen=True, slots=True)
+class SourceTime:
+    """UTC source or write coverage for one data area or company analysis."""
+
+    oldest_at: datetime | None = None
+    newest_at: datetime | None = None
+    known_count: int = 0
+    total_count: int = 0
+    as_of: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SnapshotManifest:
     """Validated metadata parsed from ``manifest.json`` or ``live/manifest.json``."""
 
@@ -135,6 +147,8 @@ class SnapshotManifest:
     files: dict[str, dict[str, object]]
     digest: str
     core_sha256: str | None = None  # Live only: the daily core its rows belong to.
+    source_times: dict[str, SourceTime] = field(default_factory=dict)
+    analysis_source_times: dict[str, SourceTime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +271,52 @@ def _read_local_object(root: Path, relative_name: str) -> bytes | None:
         return None
 
 
+def _parse_iso_date(raw: object) -> date | None:
+    """Parse a strict ``YYYY-MM-DD`` date string without inventing a time of day.
+
+    :param raw: Raw JSON value for ``as_of``.
+    :return: Parsed ``date`` or ``None`` if absent or invalid.
+    """
+    if not isinstance(raw, str) or len(raw) != 10:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _parse_source_time(raw: object) -> SourceTime | None:
+    """Parse one optional ``source_time`` entry without accepting naive or inverted bounds.
+
+    :param raw: Raw JSON mapping describing area or company timestamp coverage.
+    :return: Validated ``SourceTime``, or ``None`` if ``raw`` is not a mapping.
+    """
+    if not isinstance(raw, dict):
+        return None
+    oldest_at = _parse_generated_at(raw.get("oldest_at"))
+    newest_at = _parse_generated_at(raw.get("newest_at"))
+    if (
+        (oldest_at is None) != (newest_at is None)
+        or (oldest_at is not None and newest_at is not None and oldest_at > newest_at)
+    ):
+        oldest_at = newest_at = None
+    raw_known = raw.get("known_count")
+    raw_total = raw.get("total_count")
+    known_count = raw_known if type(raw_known) is int and raw_known >= 0 else 0
+    total_count = raw_total if type(raw_total) is int and raw_total >= 0 else 0
+    if oldest_at is None:
+        known_count = 0
+    if known_count > total_count:
+        total_count = known_count
+    return SourceTime(
+        oldest_at=oldest_at,
+        newest_at=newest_at,
+        known_count=known_count,
+        total_count=total_count,
+        as_of=_parse_iso_date(raw.get("as_of")),
+    )
+
+
 def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
     """Decode and validate a daily or live manifest JSON payload.
 
@@ -288,6 +348,7 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
     pattern = _LIVE_OBJECT if live else _SNAPSHOT_OBJECT
     suffix = ".json.gz" if live else ".sqlite.gz"
     files: dict[str, dict[str, object]] = {}
+    analysis_source_times: dict[str, SourceTime] = {}
     for logical, entry in raw_files.items():
         if not isinstance(logical, str) or not isinstance(entry, dict):
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
@@ -306,6 +367,18 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
         if size is not None and (type(size) is not int or size < 1):
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
         files[logical] = dict(entry)
+        if not live and logical.startswith("analysis/"):
+            parsed_company_time = _parse_source_time(entry.get("source_time"))
+            if parsed_company_time is not None:
+                analysis_source_times[logical.removeprefix("analysis/")] = parsed_company_time
+
+    source_times: dict[str, SourceTime] = {}
+    if not live and isinstance(raw_source_times := data.get("source_times"), dict):
+        for area, raw_entry in raw_source_times.items():
+            if area in SOURCE_TIME_AREAS:
+                parsed_area_time = _parse_source_time(raw_entry)
+                if parsed_area_time is not None:
+                    source_times[area] = parsed_area_time
 
     code_version = data.get("code_version")
     core_sha256 = data.get("core_sha256")
@@ -316,6 +389,8 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
         files=files,
         digest=hashlib.sha256(raw).hexdigest(),
         core_sha256=core_sha256 if isinstance(core_sha256, str) else None,
+        source_times=source_times,
+        analysis_source_times=analysis_source_times,
     )
 
 
@@ -1382,6 +1457,19 @@ class SnapshotCoordinator:
     def valuation_at(self) -> datetime | None:
         """Return the time when the published valuation overview was calculated."""
         return self._load_state().valuation_at
+
+    @property
+    def source_times(self) -> Mapping[str, SourceTime]:
+        """Return per-area source timestamp coverage from the active daily manifest."""
+        return self._load_state().daily_manifest.source_times
+
+    def source_time(self, area: str) -> SourceTime | None:
+        """Return the source timestamp coverage for one area, or ``None`` if absent."""
+        return self._load_state().daily_manifest.source_times.get(area)
+
+    def analysis_source_time(self, key: str) -> SourceTime | None:
+        """Return one company's source timestamp coverage from the manifest without loading its object."""
+        return self._load_state().daily_manifest.analysis_source_times.get(key)
 
     def analysis_results(self, key: str) -> Mapping[str, str]:
         """Load a company's stored variants once per content-hashed object name."""

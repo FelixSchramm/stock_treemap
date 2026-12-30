@@ -51,6 +51,58 @@ Schema 4 ergänzt die Live-Dateien um das Referenzdatum der Veränderung **Heute
 Live-Manifest um die zugehörige Kerndatei. Schema 5 ergänzt die Watchlist-Einträge um die ISIN.
 Die Schemas 1 bis 3 werden nicht mehr gelesen.
 
+## Quellenzeiten je Datenbereich (#466)
+
+Um eine neu veröffentlichte Generation (`generated_at`) vom tatsächlichen Datenalter zu
+trennen, enthält das Tages-Manifest optional `source_times` je Datenbereich sowie optional
+`source_time` je Eintrag `files["analysis/<Schlüssel>"]`. Das Snapshot-Schema bleibt
+unverändert (Schema 5); ältere unterstützte Manifeste ohne diese Felder werden weiter
+geladen (`source_times == {}`, `analysis_source_times == {}`). Dateisystem- oder
+Objekt-Änderungszeiten werden nicht verwendet.
+
+Jeder Eintrag hat dasselbe Format (`SourceTime` in `snapshot_source.py`):
+
+- `oldest_at`: ältester bekannter UTC-Zeitstempel (`YYYY-MM-DDTHH:MM:SS+00:00`) oder `null`.
+- `newest_at`: jüngster bekannter UTC-Zeitstempel oder `null`.
+- `known_count`: Anzahl der Einträge mit bekanntem exakten UTC-Zeitstempel.
+- `total_count`: Gesamtanzahl der im Bereich vorhandenen Einträge.
+- `as_of`: optionales ISO-Kalenderdatum (`YYYY-MM-DD`, z. B. Berliner Laufdatum) oder `null`.
+
+Bereiche und Datenherkunft:
+
+- `depot` und `watchlist`: gespeicherter Schreibzeitpunkt aus `snapshots.written_at` zum
+  jeweiligen `results`-Tag (`scope='depot'|'watchlist', key='', name='bundle'`). Eine fehlende
+  Watchlist hat keinen Eintrag in `source_times`.
+- `markets`: `fetched_at` aus dem gespeicherten `MarketBundle`-Payload
+  (`scope='markets', key='', name='bundle'`).
+- `fundamentals`: aggregierte Zeiten aus `valuation`-Detailzeilen (`scope='valuation',
+  name='detail'`), ausschließlich aus `fundamentals.last_checked_at` (Fallback:
+  `fundamentals.retrieved_at`). `last_attempt_at` (fehlgeschlagene Versuche) und
+  `snapshots.written_at` (Rechenzeitpunkt, weiter über `SnapshotCoordinator.valuation_at`)
+  werden nicht verwendet. Es werden keine privaten Unternehmens- oder Identitäts-IDs im
+  Manifest veröffentlicht.
+- `analysis`: auf Bereichsebene über alle exportierten Yahoo-Unternehmen aggregiert
+  (`total_count` = Anzahl exportierter Unternehmen, `known_count` = Anzahl mit mindestens
+  einem gültigen `datasets.fetched_at`). Auf Unternehmensebene steht `source_time` direkt am
+  jeweiligen Manifest-Eintrag (`files["analysis/<Schlüssel>"]`), sodass der Reader keine
+  Analysedateien beim Start laden muss. `known_count` und `total_count` zählen dort die
+  gespeicherten Datensätze des Unternehmens.
+
+Regeln für fehlende, reine Datums- und gemischte Zeitstände:
+
+- Fehlende Bereiche entfallen aus `source_times`.
+- Reine Datumsquellen (nur `as_of`, kein passender zeitzonenbehafteter UTC-Zeitstempel)
+  behalten `oldest_at = null`, `newest_at = null`, `known_count = 0` und `as_of`. Es wird
+  nie eine Uhrzeit erfunden.
+- Gemischte Bereiche zeigen mit `oldest_at` und `newest_at` die gesamte Spannweite und mit
+  `known_count < total_count` fehlende Einzelzeitstempel, sodass alte Eingänge nicht frisch
+  wirken.
+- Fehlgeschlagene Abrufe lassen `datasets.fetched_at` bzw. `last_checked_at` / `retrieved_at`
+  unverändert und erneuern den Datenstand nicht.
+- Lokaler Reader (`SnapshotSource.from_dir`) und R2-Reader (`SnapshotSource.from_r2`) werten
+  dieselben Manifest-Bytes aus und liefern über `SnapshotCoordinator.source_times`,
+  `source_time(area)` und `analysis_source_time(key)` identische Metadaten.
+
 ## Aktualisieren in der Web-App (#238)
 
 Der Knopf **Aktualisieren** steht in der Statusleiste jeder Ansicht. Auf Technik, Fundamental und
