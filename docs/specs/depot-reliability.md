@@ -39,3 +39,7 @@ restore both stores in a rehearsal and identify delays in the backend.
 - **Replay** means the same request ID and identical validated intent.
 
 ## Learnings
+
+- `manifest.json` carries optional `source_times` for `depot`, `watchlist`, `markets`, `fundamentals` and `analysis` plus per-company `files["analysis/<key>"]["source_time"]` (`SourceTime` in `snapshot_source.py`), exposed via `SnapshotCoordinator.source_times`, `source_time(area)` and `analysis_source_time(key)` without fetching analysis objects or bumping `SNAPSHOT_SCHEMA`.
+- `backend/export.py` reads `depot`/`watchlist` write times from `snapshots.written_at` joined on `results.as_of` (never from leftover snapshot rows), `markets` from `MarketBundle.fetched_at`, `fundamentals` from `last_checked_at`/`retrieved_at` (never `last_attempt_at`, `snapshots.written_at`, or private valuation IDs), and `analysis` from `datasets.fetched_at`; `demo_snapshot/manifest.json` intentionally omits `source_times` to keep old-manifest compatibility tested.
+- `_parse_source_time` in `snapshot_source.py` zeroes `known_count` when `oldest_at`/`newest_at` are invalid, date-only, naive, partial, or inverted before reconciling `total_count` so bad counts cannot inflate coverage.

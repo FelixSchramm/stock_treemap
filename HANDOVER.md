@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 466
-current_pr: 579
+next_role: WORKER
+current_issue: 467
+current_pr: null
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -13,19 +13,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- Issue **#466**: PR **#579** merged into `agents/depot-reliability` (`2348382`; review fix `f2e2d53`); follow-up **#580** opened for `markets.py` fallback timestamp retention.
 
 ## In progress
 
-- Issue **#466**: PR **#579** (`issue-466-area-source-times` -> `agents/depot-reliability`) ready for review.
+- (none)
 
 ## Next step
 
-- Review PR **#579** for issue **#466** as `REVIEWER`.
+- Implement issue **#467** (`Use actual data age in snapshot verification and both dashboard status displays`) as `WORKER`.
 
 ## Open questions / decisions taken
 
-- `demo_snapshot/manifest.json` was left without `source_times` so existing demo snapshot tests also exercise the old-manifest compatibility path.
+- (none — settled decisions recorded in `docs/decisions.md`)
 
 ## Known pitfalls
 
