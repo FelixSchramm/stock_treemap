@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 530
-current_pr: null
+current_pr: 568
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -22,11 +22,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#530** (PR **#568**, branch `issue-530-stored-closes-markets`, commit `e66b7ab`): use stored closes (`live/closes`) for market groups with calendars (excluding `ASSETS` and `DAILY_BAR_INDICES`) and index members via key-based `complete_listing_history` and `save_listing_closes`.
 
 ## Next step
 
-- Start issue **#530** as `WORKER`.
+- Review and merge PR **#568** for issue **#530** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
