@@ -13,6 +13,7 @@ from pathlib import Path
 from botocore.exceptions import BotoCoreError, ClientError
 
 from portfolio_dashboard.config import ConfigurationError
+from portfolio_dashboard.fundamentals_config import FundamentalsConfigError
 
 from . import alerts, store
 from .adhoc import AdhocStore
@@ -20,6 +21,11 @@ from .adhoc_facts import run_facts
 from .adhoc_llm import run_assessments
 from .daily import run_daily
 from .export import export_demo, export_from_path
+from .fundamentals_drafts import (
+    FundamentalsDraftsError,
+    load_fundamentals_file_setting,
+    write_fundamentals_drafts,
+)
 from .live import LiveTimeout, run_live
 from .r2 import load_publisher, publish_from_path
 from .requests import run_poll
@@ -83,6 +89,27 @@ def _adhoc_command() -> int:
     return 0
 
 
+def _fundamentals_drafts_command(out_path: Path) -> int:
+    """Create owner-completable mapping drafts without printing portfolio identifiers."""
+    try:
+        count = write_fundamentals_drafts(
+            load_db_path(),
+            out_path,
+            fundamentals_file=load_fundamentals_file_setting(),
+        )
+    except FileExistsError:
+        print("Die Ausgabedatei existiert bereits und wird nicht überschrieben.", file=sys.stderr)
+        return 1
+    except (ConfigurationError, FundamentalsConfigError, FundamentalsDraftsError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except (OSError, sqlite3.Error, ValueError):
+        print("Entwürfe für die Fundamentaldaten-Zuordnung konnten nicht erstellt werden.", file=sys.stderr)
+        return 1
+    print("1 Entwurf erstellt." if count == 1 else f"{count} Entwürfe erstellt.")
+    return 0
+
+
 def _positive_limit(text: str) -> int:
     """Require a positive integer for the company limit."""
     number = int(text)
@@ -115,6 +142,10 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("live", help="Kurse während der Handelszeiten aktualisieren")
     commands.add_parser("poll", help="Aktualisierungsaufträge verarbeiten")
     commands.add_parser("adhoc", help="Offene Ad-hoc-Aufträge einmal verarbeiten")
+    drafts = commands.add_parser(
+        "fundamentals-drafts", help="Entwürfe für die Fundamentaldaten-Zuordnung erstellen",
+    )
+    drafts.add_argument("--out", required=True, type=Path, metavar="PFAD", help="Neue Zieldatei für die TOML-Entwürfe")
     alert = commands.add_parser("alert", help="Betriebswarnung über Telegram senden")
     alert.add_argument("kind", choices=("update-failed",), help="Art der Warnung")
     args = parser.parse_args(argv)
@@ -139,6 +170,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "adhoc":
         return _adhoc_command()
+
+    if args.command == "fundamentals-drafts":
+        return _fundamentals_drafts_command(args.out)
 
     if args.command == "poll":
         try:
