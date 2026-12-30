@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 473
-current_pr: 587
+next_role: WORKER
+current_issue: 474
+current_pr: null
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -20,14 +20,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#470**: PR **#584** merged into `agents/depot-reliability` (`5078ffc`, no review fixes needed); verified with `ruff check .`, targeted tests (`47 passed`), and full offline pytest (`5103 passed, 1 skipped`).
 - Issue **#471**: PR **#585** merged into `agents/depot-reliability` (`c1fac66`; review fix `7b6a71a`); verified with `ruff check .`, targeted backend tests (`105` + `93 passed`), full offline pytest (`5112 passed, 1 skipped`), and the documented `metrics` CLI smoke test.
 - Issue **#472**: PR **#586** merged into `agents/depot-reliability` (`b6e4201`, no review fixes needed); verified with `ruff check .`, targeted tests (`65` + `65 passed`), and full offline pytest (`5121 passed, 1 skipped`).
+- Issue **#473**: PR **#587** merged into `agents/depot-reliability` (`27cc9bf`, no review fixes needed); verified with `ruff check .`, targeted tests (`188 passed`), AST parity check, transitive import isolation, and full offline pytest (`5124 passed, 1 skipped`).
 
 ## In progress
 
-- Issue **#473**: PR **#587** (`issue-473-valuation-matrix`, commit `e790162`) open against `agents/depot-reliability`. Extracted `valuation_rows.py` (cycle-free shared row types) and `valuation_matrix.py` (pure 2x2 matrix + helpers), kept `valuation_overview.py` re-exports, updated 2 `handbook.md` anchors, extended `tests/test_valuation_matrix.py`. Verified with `ruff check .` (`All checks passed!`), targeted tests (`188 passed`), and full offline pytest (`5124 passed, 1 skipped`).
+- (none)
 
 ## Next step
 
-- Review and merge PR **#587** (issue **#473**) as `REVIEWER`.
+- Start issue **#474** as `WORKER`.
 
 ## Open questions / decisions taken
 
