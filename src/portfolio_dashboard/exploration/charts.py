@@ -1186,10 +1186,11 @@ def _compute(a, number, bundle, currency, total, months, money=None):
         )
         fcf, fcf_hidden = _verified_fcf(bundle)
         per_share = pd.DataFrame({"Verwässertes EPS": inc["Diluted EPS"]})
-        if fcf.notna().any():
-            per_share["FCF je Aktie"] = fcf / inc["Diluted Average Shares"].where(
-                inc["Diluted Average Shares"] > 0
-            )
+        fcf_per_share = fcf / inc["Diluted Average Shares"].where(
+            inc["Diluted Average Shares"] > 0
+        )
+        if fcf_per_share.notna().any():
+            per_share["FCF je Aktie"] = fcf_per_share
         _add_if_present(a, "Je Aktie", per_share, "USD")
         a.note = "Periodendurchschnittliche verwässerte Aktien, keine aktuelle Stichtagszahl als historischer Nenner. FCF je Aktie ist ein Proxy."
         if fcf_hidden:
@@ -1233,10 +1234,9 @@ def _compute(a, number, bundle, currency, total, months, money=None):
                 * 100,
             }
         )
-        if fcf.notna().any():
-            payout["vom FCF"] = (
-                cf["Cash Dividends Paid"].abs() / fcf.where(fcf > 0) * 100
-            )
+        fcf_payout = cf["Cash Dividends Paid"].abs() / fcf.where(fcf > 0) * 100
+        if fcf_payout.notna().any():
+            payout["vom FCF"] = fcf_payout
         _add_if_present(a, "Jährliche Ausschüttungsquote", payout, "%")
         a.note = "Ex-Tage in den zwölf Monaten bis zum jeweiligen Tag, nicht letzte Rate × 4. Jährliche Deckung nur bei positivem Gewinn bzw. FCF."
         if fcf_hidden:
@@ -1418,9 +1418,11 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             )
             / 1e9
         )
-        has_fcf = bool(fcf.notna().any())
+        fcf_valid = fcf.dropna()
+        has_fcf = not fcf_valid.empty
         if has_fcf:
-            frame["FCF nach Capex"] = fcf / 1e9
+            frame = frame.reindex(frame.index.union(fcf_valid.index)).sort_index()
+            frame["FCF nach Capex"] = fcf_valid / 1e9
         panel = _add_if_present(a, "Kapitalverwendung nach Capex", frame, "Mrd. USD", "stack")
         if panel is not None and has_fcf:
             panel.series[-1].color = "neutral"

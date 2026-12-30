@@ -2152,6 +2152,74 @@ def test_verified_fcf_does_not_add_note_when_no_fcf_was_reported(bundle):
     assert _EXPECTED_FCF_NOTE not in theme.note
 
 
+def test_topic_14_drops_empty_fcf_series_when_verified_fcf_is_non_positive(bundle):
+    """Verified negative FCF yields no 'vom FCF' series instead of an all-None line."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": -12e9,
+            "Free Cash Flow": -2e9,
+            "Cash Dividends Paid": -1e9,
+        },
+        {"Net Income": 2e9},
+    )
+    theme = compute_theme(14, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE not in theme.note
+    panel = next(p for p in theme.panels if p.title == "Jährliche Ausschüttungsquote")
+    assert [s.name for s in panel.series] == ["vom Gewinn"]
+
+
+def test_topic_24_drops_empty_fcf_per_share_series_without_positive_shares(bundle):
+    """Zero diluted shares omit 'FCF je Aktie' instead of an all-None line."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": -3e9,
+            "Free Cash Flow": 7e9,
+        },
+        {"Diluted Average Shares": 0.0, "Diluted EPS": 2.0},
+    )
+    theme = compute_theme(24, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE not in theme.note
+    panel = next(p for p in theme.panels if p.title == "Je Aktie")
+    assert [s.name for s in panel.series] == ["Verwässertes EPS"]
+
+
+def test_topic_23_keeps_verified_fcf_year_without_uses_or_funding(bundle):
+    """A year with verified FCF is kept even when capital uses and funding are missing."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": np.nan,
+            "Free Cash Flow": 10e9,
+            "Repurchase Of Capital Stock": np.nan,
+            "Cash Dividends Paid": np.nan,
+            "Purchase Of Business": np.nan,
+            "Issuance Of Debt": 1e9,
+            "Repayment Of Debt": np.nan,
+        },
+    )
+    extra_year = case["cash"].columns[-1] + pd.DateOffset(years=1)
+    case["cash"].loc["Operating Cash Flow", extra_year] = 10e9
+    case["cash"].loc["Capital Expenditure", extra_year] = -3e9
+    case["cash"].loc["Free Cash Flow", extra_year] = 7e9
+    theme = compute_theme(23, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE in theme.note
+    panel = next(p for p in theme.panels if p.title == "Kapitalverwendung nach Capex")
+    fcf_series = panel.series[-1]
+    assert fcf_series.name == "FCF nach Capex"
+    assert fcf_series.color == "neutral"
+    assert fcf_series.kind == "line"
+    assert fcf_series.y[-1] == pytest.approx(7.0)
+    assert all(v is None for v in fcf_series.y[:-1])
+
+
 @pytest.mark.parametrize(
     ("industry", "label"),
     [
