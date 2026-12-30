@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 470
-current_pr: null
+current_pr: 584
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -20,11 +20,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#470**: PR **#584** (`issue-470-restore-drill`, `3ff3cb0`) adds isolated offline restore-drill tests in `tests/test_backend_verify.py` and German recovery guides in `docs/PI_BACKEND.md` and `docs/PRIVATE_SCENARIOS.md` (Ruff clean, targeted `47 passed`, full offline suite `5103 passed, 1 skipped`).
 
 ## Next step
 
-- Pick up issue **#470** as `WORKER`.
+- Review PR **#584** for issue **#470** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
