@@ -16,6 +16,7 @@ uv run --locked python -m portfolio_dashboard.backend daily depot-risk
 uv run --locked python -m portfolio_dashboard.backend daily analysis-data
 uv run --locked python -m portfolio_dashboard.backend daily analysis-results
 uv run --locked python -m portfolio_dashboard.backend daily markets
+uv run --locked python -m portfolio_dashboard.backend fundamentals-drafts --out <Pfad>
 ```
 
 `--only <Unternehmensschlüssel>` und `--limit N` mit positivem `N` begrenzen
@@ -504,6 +505,15 @@ uv run --locked python -m portfolio_dashboard.backend verify --dir <Snapshot-Ver
 
 Der Befehl gibt eine deutsche Zusammenfassung aus und endet bei jedem Fehler
 mit Exitcode `1`.
+
+## Entwürfe für die Fundamentaldaten-Zuordnung
+
+`fundamentals-drafts --out <Pfad>` liest die Hauptdatenbank schreibgeschützt und
+erzeugt eine neue TOML-Datei (Modus `0600`) mit je einem `[[fundamental]]`-Entwurf
+für aktive Depot-Aktien mit geprüftem Listing, die in `PORTFOLIO_FUNDAMENTALS_FILE`
+noch fehlen. Bestehende Dateien werden nicht überschrieben; die Standardausgabe
+nennt nur die Anzahl der Entwürfe. Details zu Feldern und `# TODO`-Markierungen
+stehen in [FUNDAMENTALS_CACHE.md](FUNDAMENTALS_CACHE.md#entwürfe-für-die-zuordnung-erzeugen).
 
 ## Veröffentlichung und Sicherung
 
