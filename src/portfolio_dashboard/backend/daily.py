@@ -372,10 +372,10 @@ def run_steps(
                         store.prune_live_quotes(db, started)
                 case "depot-performance":
                     options = {"ticker_factory": ticker_factory, "sleep": sleep}
-                    # A request run only renews the last point from the stored series.
+                    # A request run loads only missing series and renews the last point.
                     if not refresh_depot_performance(
-                        db, journal, depot, started, day, request_prices=run.kind == "daily",
-                        clock=clock, pause=settings.fetch_pause,
+                        db, journal, depot, started, day, request_prices=True,
+                        missing_only=run.kind == "request", clock=clock, pause=settings.fetch_pause,
                         **{name: value for name, value in options.items() if value is not None},
                     ):
                         reasons.append(PERFORMANCE_PARTIAL_MESSAGE)

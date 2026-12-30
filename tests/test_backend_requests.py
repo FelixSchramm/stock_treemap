@@ -29,8 +29,21 @@ from test_dcf import AT, flat_case
 from test_fundamentals_config import entry as config_entry
 
 from portfolio_dashboard.backend import __main__ as cli
-from portfolio_dashboard.backend import daily, requests, store, valuation
+from portfolio_dashboard.backend import (
+    daily,
+    depot_performance,
+    depot_risk,
+    performance_prices,
+    requests,
+    store,
+    valuation,
+)
 from portfolio_dashboard.backend.lock import backend_lock
+from portfolio_dashboard.backend.performance_prices import (
+    COMPARISON_ETFS,
+    NOT_LOADED_REASON,
+    StoredSeries,
+)
 from portfolio_dashboard.backend.r2 import Publisher
 from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.fundamentals_cache import store_key
@@ -50,6 +63,8 @@ from portfolio_dashboard.models import (
     ValuationSource,
     ValueStatus,
 )
+from portfolio_dashboard.performance import DepotPerformance
+from portfolio_dashboard.portfolio_risk import DepotRisk
 from portfolio_dashboard.private_store import PrivateDatabase
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.returns import portfolio_returns
@@ -154,9 +169,46 @@ def _dispatch_mocks(monkeypatch, publisher):
     return phases
 
 
+def _stub_performance_yahoo(monkeypatch, *extra_symbols):
+    """Install an offline Yahoo stub for ``refresh_performance_prices``."""
+    from test_performance_prices import Yahoo
+
+    yahoo = Yahoo()
+    yahoo.now = NOW
+    for symbol in (*COMPARISON_ETFS, *DEPOT_SYMBOLS, *extra_symbols):
+        yahoo.add(symbol, {date(2025, 12, 9): 100, (NOW - timedelta(days=1)).date(): 105, NOW.date(): 110})
+    defaults = performance_prices.refresh_performance_prices.__kwdefaults__
+    monkeypatch.setitem(defaults, "ticker_factory", yahoo.ticker)
+    monkeypatch.setitem(defaults, "sleep", lambda _: None)
+    return yahoo
+
+
+def _with_third_purchase(sources, monkeypatch):
+    """Serve the two fixture positions plus a newly purchased third EUR position."""
+    from test_refresh import _sheet_payload
+    from test_watchlist_refresh import Response, Session
+
+    depot_payload = _sheet_payload([
+        [f"Synthetic stock {n}", "", "Aktie", n, "", "EUR", "", "", 10 * n, "", "", "Demo", ""]
+        for n in (1, 2, 3)
+    ])
+    for values, symbol in zip(
+        depot_payload["valueRanges"][0]["values"][1:], (*DEPOT_SYMBOLS, "SYN3.DE")
+    ):
+        values[3] = "share"
+        values[8:12] = [symbol, "GER", "EUR", 46000]
+    watch_transport = sources[0]()
+    _, watch_response, derivate_response = watch_transport.events
+    transport = Session(Response(depot_payload, 200), watch_response, derivate_response)
+    transport.close = Mock()
+    monkeypatch.setattr(daily, "build_readonly_session", Mock(return_value=transport))
+    sources[1].add("SYN3.DE", "GER", "EUR")
+
+
 def test_ac1_full_runs_selected_steps_and_publishes(queue, settings, sources, monkeypatch):
-    """Run Depot and Watchlist, markets, valuation, export and publish under one lock."""
+    """Run Depot and Watchlist, performance, risk, markets, valuation and publish under one lock."""
     bucket, publisher, _ = queue
+    yahoo = _stub_performance_yahoo(monkeypatch)
     phases = _dispatch_mocks(monkeypatch, publisher)
     phases.attach_mock(Mock(wraps=daily._load_bundles), "load")
     monkeypatch.setattr(daily, "_load_bundles", phases.load)
@@ -168,8 +220,10 @@ def test_ac1_full_runs_selected_steps_and_publishes(queue, settings, sources, mo
 
     assert cli.main(["poll"]) == 0
     assert [record[0] for record in phases.mock_calls] == [
-        "load", "performance", "markets", "valuation", "publish"]
-    assert phases.performance.call_args.kwargs["request_prices"] is False
+        "load", "performance", "risk", "markets", "valuation", "publish"]
+    assert phases.performance.call_args.kwargs["request_prices"] is True
+    assert phases.performance.call_args.kwargs["missing_only"] is True
+    assert {symbol for symbol, _, _ in yahoo.requests} == {*COMPARISON_ETFS, *DEPOT_SYMBOLS}
     assert bucket.manifest()["files"]["core"]["object"]
     queued, running, done = _history(bucket, request_id)
     assert [entry["status"] for entry in (queued, running, done)] == ["queued", "running", "done"]
@@ -179,6 +233,111 @@ def test_ac1_full_runs_selected_steps_and_publishes(queue, settings, sources, mo
     with closing(store.open_store(settings.db_path)) as db:
         assert store.get_run(db, done["run_id"]).kind == "request"
         assert {row["kind"] for row in db.execute("SELECT kind FROM snapshots")} == {"depot", "watchlist"}
+        risk = store.get_result(db, "depot", "", "risk", DepotRisk)
+        assert risk is not None and risk.as_of == NOW.date()
+        assert {row.key for row in risk.payload.risk.underlyings} == {
+            "XX0000000011", "XX0000000022"}
+
+
+def test_full_request_after_purchase_loads_missing_and_renews_risk(
+    queue, settings, sources, monkeypatch
+):
+    """#531 AC5: a full request after a purchase loads only the new series and includes it in risk."""
+    bucket, publisher, _ = queue
+    yahoo = _stub_performance_yahoo(monkeypatch, "SYN3.DE")
+    _dispatch_mocks(monkeypatch, publisher)
+    yesterday = NOW - timedelta(days=1)
+    assert daily.run_daily(
+        settings, step="depot-performance", clock=lambda: yesterday,
+        ticker_factory=yahoo.ticker, sleep=lambda _: None,
+    ).status == "ok"
+    sources[0]()
+    assert daily.run_daily(
+        settings, step="depot-risk", clock=lambda: yesterday,
+        ticker_factory=yahoo.ticker, sleep=lambda _: None,
+    ).status == "ok"
+    yahoo.requests.clear()
+
+    _with_third_purchase(sources, monkeypatch)
+    request_id = _submit(bucket)
+    assert cli.main(["poll"]) == 0
+    done = _history(bucket, request_id)[-1]
+    assert done["status"] == "done"
+    assert [symbol for symbol, _, _ in yahoo.requests] == ["SYN3.DE"]
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_run(db, done["run_id"]).status == "ok"
+        perf = store.get_result(db, "depot", "", "performance", DepotPerformance)
+        assert perf is not None and perf.payload.missing == {}
+        risk = store.get_result(db, "depot", "", "risk", DepotRisk)
+        assert risk is not None and risk.as_of == NOW.date()
+        assert {row.key for row in risk.payload.risk.underlyings} == {
+            "XX0000000011", "XX0000000022", "XX0000000033"}
+
+
+def test_full_request_failed_missing_series_is_partial_and_keeps_others(
+    queue, settings, sources, monkeypatch
+):
+    """#531 AC4: a failed missing-price request stores partial performance and keeps other series."""
+    bucket, publisher, _ = queue
+    yahoo = _stub_performance_yahoo(monkeypatch)
+    _dispatch_mocks(monkeypatch, publisher)
+    assert daily.run_daily(
+        settings, step="depot-performance", clock=lambda: NOW,
+        ticker_factory=yahoo.ticker, sleep=lambda _: None,
+    ).status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        before = {
+            key: store.get_dataset(db, key, "performance_prices", StoredSeries).payload
+            for key in ("XX0000000011", "XX0000000022", *COMPARISON_ETFS)
+        }
+
+    _with_third_purchase(sources, monkeypatch)
+    yahoo.requests.clear()
+    yahoo.failures["SYN3.DE"] = ConnectionError("synthetic")
+
+    request_id = _submit(bucket)
+    assert cli.main(["poll"]) == 0
+    done = _history(bucket, request_id)[-1]
+    assert done["status"] == "done"
+    assert depot_performance.PARTIAL_MESSAGE in done["reason"]
+    assert [symbol for symbol, _, _ in yahoo.requests] == ["SYN3.DE"]
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_run(db, done["run_id"]).status == "partial"
+        perf = store.get_result(db, "depot", "", "performance", DepotPerformance)
+        assert perf is not None and perf.payload.missing == {"XX0000000033": NOT_LOADED_REASON}
+        after = {
+            key: store.get_dataset(db, key, "performance_prices", StoredSeries).payload
+            for key in ("XX0000000011", "XX0000000022", *COMPARISON_ETFS)
+        }
+        assert after == before
+
+
+def test_full_request_failing_risk_is_partial_and_keeps_previous_risk(
+    queue, settings, sources, monkeypatch
+):
+    """#531 AC5: a failing depot-risk step marks the request partial and keeps previous risk."""
+    bucket, publisher, _ = queue
+    yahoo = _stub_performance_yahoo(monkeypatch)
+    _dispatch_mocks(monkeypatch, publisher)
+    yesterday = NOW - timedelta(days=1)
+    assert daily.run_daily(
+        settings, step="depot-risk", clock=lambda: yesterday,
+        ticker_factory=yahoo.ticker, sleep=lambda _: None,
+    ).status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        previous = store.get_result(db, "depot", "", "risk", DepotRisk)
+        assert previous is not None and previous.as_of == yesterday.date()
+
+    sources[0]()
+    monkeypatch.setattr(depot_risk, "build_risk", Mock(side_effect=RuntimeError("synthetic")))
+    request_id = _submit(bucket)
+    assert cli.main(["poll"]) == 0
+    done = _history(bucket, request_id)[-1]
+    assert done["status"] == "done"
+    assert depot_risk.PARTIAL_MESSAGE in done["reason"]
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_run(db, done["run_id"]).status == "partial"
+        assert store.get_result(db, "depot", "", "risk", DepotRisk) == previous
 
 
 @pytest.mark.parametrize("local", [False, True])

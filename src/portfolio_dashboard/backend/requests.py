@@ -47,7 +47,7 @@ _RETENTION = timedelta(days=7)
 _LOCK_WAIT_SECONDS = 120
 _BERLIN = ZoneInfo("Europe/Berlin")
 _STEPS = {
-    "full": ("depot-watchlist", "depot-performance", "markets", "valuation"),
+    "full": ("depot-watchlist", "depot-performance", "depot-risk", "markets", "valuation"),
     "company": ("analysis-data", "analysis-results"),
     "valuation": ("valuation",),
 }
