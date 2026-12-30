@@ -1,0 +1,30 @@
+# Close the gaps in stored fundamentals
+
+Epic: #458. Integration branch: `agents/fundamentals-coverage`. Baseline: `main` including epic #454.
+
+## Goal
+A coverage check on 30 December 2026 found annual income, balance and cash flow statements at the provider for 207 of 211 checked shares under their current symbol. The dashboard still shows gaps, because the nightly run fetches statements only on Sundays or after an earnings date. After this epic a new share is complete after the next nightly run and a failed dataset is retried the next day.
+
+## Success criteria
+- A share added midweek has statements after the next nightly run.
+- A throttled run no longer leaves the same shares without data every time.
+- US shares that are only on the Watchlist show SEC filings.
+- The owner can fill the private fundamentals mapping from generated drafts.
+
+## Non-goals
+- Changes to the venues the Depot accepts (done in #454) and separate analysis symbols for home exchanges outside the US.
+- Form 20-F, another data provider, parallel requests, changes to the Sheet.
+- Activation on hal, real provider calls, merge to `main`: separate steps by the owner.
+
+## Constraints
+- Keep the pauses, the single retry after a throttle, the stop after five throttles and the three-hour budget of the analysis step.
+- Tests are offline and synthetic. No real holdings, symbols of holdings or provider responses in GitHub.
+- No new dependency and no database migration.
+- German UI and docs, English code and tests.
+
+## Glossary
+- **Depot listing**: a verified German listing in EUR or, since #454, a verified US listing in USD.
+- **Weekly dataset**: a name in `_WEEKLY` of `backend/analysis_data.py`.
+- **Passing reason**: `yahoo_rate_limited`, `access_restricted`, `timeout` or `provider_error`.
+- **Catch-up**: loading a weekly dataset outside its regular day.
+- **Mapping**: the private TOML file behind `PORTFOLIO_FUNDAMENTALS_FILE`.
