@@ -96,7 +96,21 @@ Antwort `regularMarketPrice` mit einem `regularMarketTime` am selben lokalen
 Handelstag, gilt dieser Kurs als Schlusskurs. Jeder andere Tag ohne Schlusskurs
 wird ausgelassen; ob die Lücke trägt, entscheiden die Lückenregeln der
 Kursperioden (sonst **n. v.**). So behandeln Depot, Watchlist, Indizes und
-Startseite Lücken gleich, statt die ganze Historie zu verwerfen. Ungültige
+Startseite Lücken gleich, statt die ganze Historie zu verwerfen. In
+Backend-Läufen (`daily` und `full`-Aufträge) ergänzt
+`backend/live_data.complete_history` fehlende abgeschlossene Handelstage vor
+jeder Berechnung und vor dem Cache aus den gespeicherten Tagesabschlüssen
+(`Result("live", "", "closes")`, derselbe `ListingKey`), sofern die Historie
+für Handelsplatz, Zeitzone und Einheit nutzbar ist, der gespeicherte Wert
+endlich und größer als 0 ist und der jüngste frühere gemeinsame Tag innerhalb
+von 0,5 % übereinstimmt (Schutz vor Splits). Ergänzte Punkte erhalten
+`split_ratio=0` und die Historie einmal `DataWarning` mit dem Code
+`stored_close_used`; ein Lauf protokolliert höchstens eine Warnung nur mit
+Anzahlen (`Gespeicherte Schlusskurse ergänzt · Titel=<n> · Tage=<m>`), ohne
+den Laufstatus zu ändern. `save_daily_closes` führt die Tabelle je Listing
+zusammen: eine nutzbare Historie ersetzt den Eintrag ihres Listings, fehlende
+oder unbrauchbare Historien behalten ihren Eintrag, eine falsche Zeitzone oder
+Einheit entfernt ihn, und Tage älter als 14 Tage entfallen überall. Ungültige
 Preise (negativ, unendlich, Text) werden nicht übersprungen. Unsortierte, doppelte,
 zeitzonenlose oder außerhalb des Fensters liegende Tagesdaten werden verworfen.
 `minimum_points` prüft ausschließlich die Beobachtungszahl. Erwartete Handelstage,

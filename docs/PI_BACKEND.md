@@ -19,8 +19,19 @@ uv run --locked python -m portfolio_dashboard.backend daily markets
 ```
 
 `--only <Unternehmensschlüssel>` und `--limit N` mit positivem `N` begrenzen
-den Analyseabruf und die Ergebnisberechnung. Der Schritt `depot-watchlist`
-verarbeitet den gesamten Depot- und Watchlist-Stand. `depot-performance` und
+den Analyseabruf und die Ergebnisberechnung. Der Schritt `depot-watchlist` verarbeitet den gesamten Depot- und
+Watchlist-Stand. Vor dem Abruf liest er die gespeicherten abgeschlossenen
+Schlusskurse (`Result("live", "", "closes")`) und ergänzt damit in
+`backend/live_data.complete_history` fehlende abgeschlossene Handelstage der
+Depot- und Watchlist-Historien vor Berechnung, Cache und `save_daily_closes`
+(Regeln: [MARKET_DATA.md](MARKET_DATA.md#zeitpunkt-und-reguläre-sitzung)).
+`save_daily_closes` aktualisiert je Listing (beim Ausfall eines Listings bleibt
+sein Eintrag erhalten, bei falscher Zeitzone oder Einheit entfällt er, und
+Einträge älter als 14 Tage entfallen überall). Ein Lauf schreibt bei Ergänzungen
+genau eine Warnung mit Anzahlen (`Gespeicherte Schlusskurse ergänzt · Titel=<n> · Tage=<m>`),
+der Laufstatus bleibt unverändert. Es gibt keine Schemaänderung; bei einer
+Rückkehr zum vorherigen Code baut der nächste `daily depot-watchlist`-Lauf
+`live/closes` wieder auf. `depot-performance` und
 `depot-risk` führen vorher `depot-watchlist` aus, weil das Journal nicht gespeichert
 wird und ihr Depotwert zum gespeicherten Depot passen muss. `analysis-data` und
 `analysis-results` können mit der vorhandenen Firmenliste einzeln laufen.

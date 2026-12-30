@@ -547,6 +547,7 @@ class WatchlistRefreshCoordinator:
         provider_factory: Callable[
             [tuple[VerifiedListing, ...]], MarketDataProvider
         ] = YFinanceProvider,
+        provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """
@@ -554,12 +555,18 @@ class WatchlistRefreshCoordinator:
         :param calendars: Session calendar per Yahoo exchangeName (``venue_calendars``).
         :param ttls: Cache lifetimes; defaults to ``CacheTTLs()``.
         :param provider_factory: Builds the provider for a verified registry.
+        :param provider_wrapper: Optional wrapper around each built provider.
         :param clock: Injectable aware clock.
         """
         self._read = read_watchlist
         self._calendars = dict(calendars)
         self._clock = clock
-        self._provider = _SwitchableProvider(provider_factory)
+        factory = (
+            provider_factory
+            if provider_wrapper is None
+            else lambda listings: provider_wrapper(provider_factory(listings))
+        )
+        self._provider = _SwitchableProvider(factory)
         self._cache = QuoteCache(
             self._provider, ttls if ttls is not None else CacheTTLs(), clock=clock
         )
@@ -796,7 +803,12 @@ class WatchlistRefreshCoordinator:
         return tuple(entries)
 
 
-def _coordinator(config: AppConfig, session) -> WatchlistRefreshCoordinator | None:
+def _coordinator(
+    config: AppConfig,
+    session,
+    *,
+    provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+) -> WatchlistRefreshCoordinator | None:
     if config.source.watchlist_range is None:
         return None
     reader = WatchlistSheetsReader(
@@ -806,15 +818,24 @@ def _coordinator(config: AppConfig, session) -> WatchlistRefreshCoordinator | No
         reader.read,
         calendars=venue_calendars(date.today()),
         ttls=config.ttls,
+        provider_wrapper=provider_wrapper,
     )
 
 
 def build_local_watchlist_coordinator(
-    config: AppConfig, session=None
+    config: AppConfig,
+    session=None,
+    *,
+    provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
 ) -> WatchlistRefreshCoordinator | None:
     """Local mode: None without ``PORTFOLIO_WATCHLIST_RANGE``.
 
     Pass the depot's session to share one read-only service-account session.
+
+    :param config: Application runtime configuration.
+    :param session: Optional shared read-only Google Sheets session.
+    :param provider_wrapper: Optional wrapper around each built market data provider.
+    :return: Configured ``WatchlistRefreshCoordinator``, or ``None`` if unconfigured.
     """
     if config.source.watchlist_range is None:
         return None
@@ -822,7 +843,7 @@ def build_local_watchlist_coordinator(
         from portfolio_dashboard.sheets_session import build_readonly_session
 
         session = build_readonly_session(config.source.credentials_file)
-    return _coordinator(config, session)
+    return _coordinator(config, session, provider_wrapper=provider_wrapper)
 
 
 def build_production_watchlist_coordinator(

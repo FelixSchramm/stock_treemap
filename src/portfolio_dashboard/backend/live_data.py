@@ -2,12 +2,14 @@
 
 import sqlite3
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from portfolio_dashboard.local_source import venue_calendars
 from portfolio_dashboard.market_data import (
+    HistoryPoint,
     PriceHistory,
     PriceObservation,
     YFinanceProvider,
@@ -16,32 +18,154 @@ from portfolio_dashboard.market_data import (
     _Unavailable,
     drop_broken_yahoo_cookie,
 )
-from portfolio_dashboard.models import Instrument, QuoteUnit
-from portfolio_dashboard.price_periods import completed_sessions, history_problem
+from portfolio_dashboard.models import DataWarning, Instrument, QuoteUnit
+from portfolio_dashboard.price_periods import (
+    SessionCalendar,
+    completed_sessions,
+    history_problem,
+)
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from . import store
 
 ListingKey = tuple[str, str, QuoteUnit]
 DailyCloses = dict[ListingKey, dict[date, Decimal]]
+STORED_CLOSE_USED = "stored_close_used"
+_CLOSES_MAX_AGE = timedelta(days=14)
+_OVERLAP_TOLERANCE = Decimal("0.005")
+_STORED_CLOSE_WARNING = DataWarning(
+    STORED_CLOSE_USED, "Fehlender Schlusskurs aus den gespeicherten Tagesdaten ergänzt."
+)
+
+
+def _listing_key(instrument: Instrument) -> ListingKey | None:
+    """Build the stored-close key when venue, mapping and quote unit are present."""
+    venue = instrument.trading_venue
+    mapping = instrument.provider_mapping
+    unit = instrument.quote_unit
+    if venue is None or mapping is None or unit is None:
+        return None
+    return (venue, mapping.symbol, unit)
+
+
+def load_daily_closes(db: sqlite3.Connection) -> DailyCloses:
+    """Read the persisted completed closes map, or an empty dict if absent.
+
+    :param db: Open SQLite master store connection.
+    :return: Stored closes grouped by ``ListingKey`` and session date.
+    """
+    result = store.get_result(db, "live", "", "closes", DailyCloses)
+    return result.payload if result is not None else {}
+
+
+def complete_history(
+    instrument: Instrument,
+    history: PriceHistory,
+    stored_closes: DailyCloses,
+    calendar: SessionCalendar | None,
+) -> PriceHistory:
+    """Fill completed session gaps in one history from matching stored closes.
+
+    A stored close is added only when ``history`` is usable for its listing's
+    venue, time zone and unit, the day is a completed session missing from
+    ``history``, the stored close is finite and above zero, and the latest
+    earlier day present in both agrees within 0.5 % (rejecting pre-split data).
+
+    :param instrument: Instrument whose ``ListingKey`` selects stored closes.
+    :param history: Fresh provider history before caching or calculation.
+    :param stored_closes: Previously stored completed closes by ``ListingKey``.
+    :param calendar: Session calendar for ``instrument.trading_venue``.
+    :return: Completed history with one ``stored_close_used`` warning, or ``history`` unchanged.
+    """
+    key = _listing_key(instrument)
+    if key is None or calendar is None:
+        return history
+    venue = key[0]
+    stored = stored_closes.get(key)
+    if (
+        not stored
+        or venue not in EXCHANGES
+        or history_problem(history) is not None
+        or history.exchange_timezone != EXCHANGES[venue][0]
+        or history.unit != instrument.quote_unit
+    ):
+        return history
+    local = history.provenance.retrieved_at.astimezone(ZoneInfo(history.exchange_timezone))
+    sessions = set(completed_sessions(calendar, local))
+    fresh = {point.session_date: point.close for point in history.points}
+    added: list[HistoryPoint] = []
+    for session_date, close in sorted(stored.items()):
+        if (
+            session_date in fresh
+            or session_date not in sessions
+            or not close.is_finite()
+            or close <= 0
+        ):
+            continue
+        ref_day = max((d for d in stored if d < session_date and d in fresh), default=None)
+        if ref_day is None:
+            continue
+        ref_stored = stored[ref_day]
+        ref_fresh = fresh[ref_day]
+        # Multiply instead of dividing so the 0.5 % boundary has no division rounding.
+        if (
+            not ref_stored.is_finite()
+            or ref_stored <= 0
+            or not ref_fresh.is_finite()
+            or ref_fresh <= 0
+            or abs(ref_stored - ref_fresh) > _OVERLAP_TOLERANCE * ref_fresh
+        ):
+            continue
+        added.append(HistoryPoint(session_date, close, Decimal(0)))
+    if not added:
+        return history
+    points = tuple(sorted((*history.points, *added), key=lambda point: point.session_date))
+    return replace(history, points=points, warnings=(*history.warnings, _STORED_CLOSE_WARNING))
 
 
 def save_daily_closes(db: sqlite3.Connection, day: date, histories: dict[Instrument, PriceHistory]) -> None:
-    """Keep recent completed closes already fetched by the daily coordinators."""
+    """Merge recent completed closes from the daily coordinators into the store.
+
+    Closes of a usable history replace the entry of its listing; listings absent
+    from ``histories`` or with an unusable history keep their entry. A history
+    with a wrong time zone or unit removes the entry. Closes older than 14 days
+    are dropped everywhere.
+
+    :param db: Open SQLite master store connection.
+    :param day: Run date in Europe/Berlin used for calendars and retention.
+    :param histories: Histories returned by the daily coordinators.
+    """
     calendars = venue_calendars(day)
-    closes: DailyCloses = {}
+    cutoff = day - _CLOSES_MAX_AGE
+    closes: DailyCloses = {
+        key: kept
+        for key, days in load_daily_closes(db).items()
+        if (kept := {d: price for d, price in days.items() if d >= cutoff})
+    }
     for instrument, history in histories.items():
-        venue = instrument.trading_venue
-        if (history_problem(history) is not None or venue not in calendars
-                or history.exchange_timezone != EXCHANGES[venue][0]
-                or history.unit != instrument.quote_unit):
+        key = _listing_key(instrument)
+        if key is None:
+            continue
+        venue = key[0]
+        expected_tz = EXCHANGES[venue][0] if venue in EXCHANGES else None
+        if (
+            (history.exchange_timezone is not None and history.exchange_timezone != expected_tz)
+            or (history.unit is not None and history.unit != instrument.quote_unit)
+        ):
+            closes.pop(key, None)
+            continue
+        if venue not in calendars or history_problem(history) is not None:
             continue
         local = history.provenance.retrieved_at.astimezone(ZoneInfo(history.exchange_timezone))
         sessions = set(completed_sessions(calendars[venue], local))
-        closes[(venue, instrument.provider_mapping.symbol, history.unit)] = {
+        updated = {
             point.session_date: point.close for point in history.points
-            if point.session_date in sessions and point.session_date >= day - timedelta(days=14)
+            if point.session_date in sessions and point.session_date >= cutoff
         }
+        if updated:
+            closes[key] = updated
+        else:
+            closes.pop(key, None)
     store.upsert_result(db, store.Result("live", "", "closes", day, closes))
 
 

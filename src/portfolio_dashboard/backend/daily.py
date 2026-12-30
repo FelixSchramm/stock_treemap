@@ -1,9 +1,10 @@
 """Refresh and persist the daily Depot, performance, risk, Watchlist, valuation,
 analysis and market state."""
 
+import logging
 import sqlite3
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -13,17 +14,25 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from portfolio_dashboard import local_source
 from portfolio_dashboard.config import AppConfig
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
 from portfolio_dashboard.local_source import build_local_coordinator
-from portfolio_dashboard.market_data import PriceHistory
+from portfolio_dashboard.market_data import (
+    FxObservation,
+    MarketDataProvider,
+    PriceHistory,
+    PriceObservation,
+    VerifiedFxPair,
+)
 from portfolio_dashboard.models import (
     Instrument,
     InstrumentType,
     PositionActivity,
     SnapshotStatus,
 )
+from portfolio_dashboard.price_periods import SessionCalendar
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.sheets_adapter import (
     JournalReadResult,
@@ -46,7 +55,13 @@ from .depot_performance import refresh_depot_performance
 from .depot_risk import PARTIAL_MESSAGE as RISK_PARTIAL_MESSAGE
 from .depot_risk import refresh_depot_risk
 from .export import write_run_status
-from .live_data import save_daily_closes
+from .live_data import (
+    DailyCloses,
+    ListingKey,
+    complete_history,
+    load_daily_closes,
+    save_daily_closes,
+)
 from .lock import backend_lock
 from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
 from .markets import refresh_markets
@@ -56,6 +71,7 @@ from .watchlist_risk import PARTIAL_MESSAGE as CORRELATION_PARTIAL_MESSAGE
 from .watchlist_risk import held_identifiers, refresh_watchlist_correlations
 
 _BERLIN = ZoneInfo("Europe/Berlin")
+_LOG = logging.getLogger(__name__)
 _WAIT_SECONDS = 600
 _COMPANY_KEY_CONFLICT = "Mehrere Yahoo-Symbole ergeben denselben Unternehmensschlüssel."
 
@@ -64,25 +80,98 @@ class _DailyError(RuntimeError):
     """An operator-facing error containing no private data."""
 
 
+class _StoredCloseProvider:
+    """Delegate provider calls and fill completed session gaps in ``history()``."""
+
+    def __init__(
+        self,
+        provider: MarketDataProvider,
+        stored_closes: DailyCloses,
+        calendars: Mapping[str, SessionCalendar],
+        filled: dict[ListingKey, set[date]],
+    ) -> None:
+        """Initialize the wrapper around one coordinator's provider.
+
+        :param provider: Underlying market data provider.
+        :param stored_closes: Stored completed closes read before the refresh.
+        :param calendars: Exchange session calendars keyed by trading venue.
+        :param filled: Run-wide mapping collecting restored ``(listing, dates)``.
+        """
+        self._provider = provider
+        self._stored_closes = stored_closes
+        self._calendars = calendars
+        self._filled = filled
+
+    def latest_quote(self, instrument: Instrument) -> PriceObservation:
+        """Forward quote fetches unchanged."""
+        return self._provider.latest_quote(instrument)
+
+    def fx(self, pair: VerifiedFxPair) -> FxObservation:
+        """Forward FX fetches unchanged."""
+        return self._provider.fx(pair)
+
+    def history(
+        self, instrument: Instrument, start: date, end: date, *, minimum_points: int = 2
+    ) -> PriceHistory:
+        """Fetch one history and fill completed gaps before it enters the cache."""
+        raw = self._provider.history(instrument, start, end, minimum_points=minimum_points)
+        completed = complete_history(
+            instrument, raw, self._stored_closes, self._calendars.get(instrument.trading_venue)
+        )
+        if completed is not raw:
+            added = {point.session_date for point in completed.points} - {
+                point.session_date for point in raw.points
+            }
+            key = (instrument.trading_venue, instrument.provider_mapping.symbol, instrument.quote_unit)
+            self._filled.setdefault(key, set()).update(added)
+        return completed
+
+
 def _load_bundles(
     config: AppConfig,
+    stored_closes: DailyCloses | None = None,
+    *,
+    day: date | None = None,
 ) -> tuple[
     DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...],
     dict[Instrument, PriceHistory], JournalReadResult | None,
 ]:
-    """Refresh both configured sources using one authenticated read-only session."""
+    """Refresh both configured sources using one authenticated read-only session.
+
+    :param config: Application runtime configuration.
+    :param stored_closes: Stored completed closes used to fill dropped provider bars.
+    :param day: Run date in Europe/Berlin used for exchange calendars.
+    :return: Depot bundle, optional Watchlist bundle, listings, histories and journal.
+    """
+    filled: dict[ListingKey, set[date]] = {}
+    wrapper = None
+    if stored_closes:
+        calendars = local_source.venue_calendars(day or date.today())
+
+        def wrapper(provider: MarketDataProvider) -> MarketDataProvider:
+            """Wrap a coordinator provider so only ``history()`` adds stored closes."""
+            return _StoredCloseProvider(provider, stored_closes, calendars, filled)
+
     with closing(build_readonly_session(config.source.credentials_file)) as session:
-        coordinator = build_local_coordinator(config, session=session)
+        coordinator = build_local_coordinator(config, session=session, provider_wrapper=wrapper)
         depot = coordinator.load(refresh=True)
         if not depot.available or depot.using_cached_stand:
             raise _DailyError("Depot-Daten konnten nicht aktualisiert werden.")
-        watchlist_coordinator = build_local_watchlist_coordinator(config, session=session)
+        watchlist_coordinator = build_local_watchlist_coordinator(
+            config, session=session, provider_wrapper=wrapper
+        )
         watchlist = watchlist_coordinator.load(refresh=True) if watchlist_coordinator else None
         if watchlist is not None and (not watchlist.available or watchlist.using_cached_stand):
             raise _DailyError("Watchlist-Daten konnten nicht aktualisiert werden.")
     histories = coordinator.price_histories()
     if watchlist_coordinator is not None:
         histories.update(watchlist_coordinator.price_histories())
+    if filled:
+        _LOG.warning(
+            "Gespeicherte Schlusskurse ergänzt · Titel=%d · Tage=%d",
+            len(filled),
+            sum(len(days) for days in filled.values()),
+        )
     return depot, watchlist, coordinator.listings, histories, coordinator.journal
 
 
@@ -257,8 +346,10 @@ def run_steps(
             match step:
                 case "depot-watchlist":
                     failure = "Depot und Watchlist konnten nicht geladen werden."
+                    with db:
+                        stored_closes = load_daily_closes(db)
                     depot, watchlist, listings, histories, journal = _load_bundles(
-                        settings.app_config)
+                        settings.app_config, stored_closes, day=day)
                     if _partial(depot, watchlist):
                         reasons.append("Sheet- oder Kursdaten sind unvollständig.")
                     failure = "Der Tagesstand konnte nicht gespeichert werden."
