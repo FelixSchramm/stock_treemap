@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 460
-current_pr: 573
+next_role: WORKER
+current_issue: 461
+current_pr: null
 integration_branch: agents/fundamentals-coverage
 issues: [459, 460, 461, 462, 463, 464]
 ---
@@ -14,14 +14,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Done
 
 - Issue **#459** merged via PR **#572** (`e644c80`): weekly analysis datasets now catch up midweek when missing, failed with a passing reason, or at least seven Berlin calendar days old. Issue #459 closed.
+- Issue **#460** merged via PR **#573** (`98a3ca8`): `refresh_analysis_data` now orders selected companies with Depot (`depot` in `sources`) first, then never-attempted and oldest `info` attempts, then key (`--limit` still selects by key first). Issue #460 closed.
 
 ## In progress
 
-- Issue **#460** implemented on `issue-460-fetch-order` (PR **#573**, commit `23bbb71`): orders `refresh_analysis_data` by Depot first, then never-attempted and oldest `info` attempt, then key (`--limit` still selects by key first).
+- None.
 
 ## Next step
 
-- Review PR **#573** for issue **#460** as `REVIEWER`.
+- Implement issue **#461** as `WORKER`.
 
 ## Open questions / decisions taken
 
