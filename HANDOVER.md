@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 524
-current_pr: null
+current_pr: 534
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -17,15 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- Issue **#524** implemented on `issue-524-target-currency`, PR **#534** open against `agents/data-integrity`.
 
 ## Next step
 
-- Start with issue **#524** as `WORKER`.
+- Review PR **#534** (issue **#524**) as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- Updated `tests/theme_figures.json` (`SAP.DE|16|12`, `9988.HK|16|12`) and regenerated `src/portfolio_dashboard/demo_snapshot/` (`SAP.DE`, `9988.HK`, `manifest.json`) because both fixtures include non-US listings whose topic 16 output changed intentionally (`MSFT|16|12` unchanged).
 
 ## Known pitfalls
 
