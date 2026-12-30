@@ -43,12 +43,23 @@ from portfolio_dashboard.backend.performance_prices import (
 from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import ConfigurationError, Mode, parse_watchlist_range
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
+from portfolio_dashboard.instruments import EquityForm, VerifiedListing
 from portfolio_dashboard.market_data import YFinanceProvider
-from portfolio_dashboard.models import ValueStatus
+from portfolio_dashboard.models import (
+    Instrument,
+    InstrumentType,
+    ProviderMapping,
+    QuoteUnit,
+    ValueStatus,
+)
 from portfolio_dashboard.performance import DepotPerformance, Figure
 from portfolio_dashboard.portfolio_risk import DepotRisk, ReportDate
 from portfolio_dashboard.refresh import DashboardBundle, PortfolioRefreshCoordinator
-from portfolio_dashboard.sheet_tables import LEVERAGE_COLUMNS
+from portfolio_dashboard.sheet_tables import (
+    INSTRUMENT_COLUMNS,
+    LEVERAGE_COLUMNS,
+    InstrumentRecord,
+)
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.watchlist_refresh import WatchlistRefreshCoordinator
 
@@ -1118,3 +1129,121 @@ def test_ac5_dropped_previous_close_matches_complete_bars_and_logs_counts_only(
         closes = store.get_result(db, "live", "", "closes", DailyCloses).payload
     assert all(dropped in days for days in closes.values())
     assert {symbol for _, symbol, _ in closes} == set(DEPOT_SYMBOLS + WATCHLIST_SYMBOLS)
+
+
+def _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows, *, depot_rows=(), held=False):
+    """Serve synthetic Instrumente rows and US Watchlist rows to ``daily depot-watchlist``."""
+    depot_payload = _sheet_payload([])
+    depot_payload["valueRanges"][0]["values"] = [list(INSTRUMENT_COLUMNS), *instrument_rows]
+    depot_payload["valueRanges"][1]["values"].extend(depot_rows)
+    watch_payload = payload(watch_rows)
+    calendars = local_source.venue_calendars(DAY)
+    yahoo = FakeYahoo(calendars, lambda: NOW)
+    for item in watch_rows:
+        yahoo.add(item[6], item[7], item[8])
+    if held:
+        yahoo.add("USDEUR=X", "CCY", "EUR")
+    provider = partial(YFinanceProvider, ticker_factory=yahoo.factory, clock=lambda: NOW)
+    monkeypatch.setattr(local_source, "YFinanceProvider", provider)
+    monkeypatch.setattr(
+        local_source, "PortfolioRefreshCoordinator", partial(PortfolioRefreshCoordinator, clock=lambda: NOW)
+    )
+    monkeypatch.setattr(
+        watchlist_refresh, "WatchlistRefreshCoordinator",
+        partial(WatchlistRefreshCoordinator, clock=lambda: NOW, provider_factory=provider),
+    )
+    monkeypatch.setattr(local_source, "venue_calendars", lambda _: calendars)
+    monkeypatch.setattr(watchlist_refresh, "venue_calendars", lambda _: calendars)
+    monkeypatch.setattr(
+        "portfolio_dashboard.backend.__main__.run_daily",
+        partial(daily.run_daily, clock=lambda: NOW),
+    )
+    transport = Session(Response(depot_payload), Response(watch_payload), Response({}, 400))
+    transport.close = Mock()
+    monkeypatch.setattr(daily, "build_readonly_session", Mock(return_value=transport))
+
+
+@pytest.mark.parametrize("instrument_rows,expected_form", [
+    # AC1: checked matching stock record with share
+    ([["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000]], "share"),
+    # AC2: checked matching stock record with adr
+    ([["XX0000000011", "Synthetic 1", "Aktie", "adr", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000]], "adr"),
+    # AC3: unchecked record
+    ([["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", ""]], None),
+    # AC3: different venue
+    ([["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NYQ", "USD", 46000]], None),
+    # AC3: different currency
+    ([["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "EUR", 46000]], None),
+    # AC3: no record at all
+    ([], None),
+    # AC3: non-stock record with matching symbol
+    ([["XX0000000011", "Synthetic 1", "ETF", "", "acc", "", "Demo", "", "SYN1", "NMS", "USD", 46000]], None),
+    # AC4: two checked records with the same symbol (different venues/forms)
+    ([
+        ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+        ["XX0000000022", "Synthetic 2", "Aktie", "adr", "", "", "Demo", "", "SYN1", "NYQ", "USD", 46000],
+    ], None),
+    # AC4: second checked record lacks equity_form (excluded from verified_listings)
+    ([
+        ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+        ["XX0000000022", "Synthetic 2", "Aktie", "", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+    ], None),
+    # One checked and one unchecked record with the same symbol uses the checked one
+    ([
+        ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+        ["XX0000000022", "Synthetic 2", "Aktie", "adr", "", "", "Demo", "", "SYN1", "NMS", "USD", ""],
+    ], "share"),
+])
+def test_watchlist_equity_form_from_checked_instrument_record(
+    settings, monkeypatch, instrument_rows, expected_form,
+):
+    """AC1-AC4: Watchlist shares take equity_form only from a unique checked matching record."""
+    watch_rows = [row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1")]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        company = store.get_company(db, "SYN1")
+    assert company.sources == ("watchlist",)
+    assert company.equity_form == expected_form
+
+
+@pytest.mark.parametrize("depot_form", ["share", "adr"])
+def test_depot_and_watchlist_us_share_keeps_depot_equity_form(settings, monkeypatch, depot_form):
+    """AC5: a US share in both Depot and Watchlist keeps the Depot listing's equity form."""
+    instrument_rows = [
+        ["XX0000000011", "Synthetic 1", "Aktie", depot_form, "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+    ]
+    depot_rows = [["T00001", 46000, "XX0000000011", "Kauf", 1, "", "", "", 10, "", "", ""]]
+    watch_rows = [row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1")]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows, depot_rows=depot_rows, held=True)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        depot = store.get_result(db, "depot", "", "bundle", DashboardBundle).payload
+        watchlist = store.get_result(db, "watchlist", "", "bundle", WatchlistBundle).payload
+        company = store.get_company(db, "SYN1")
+    assert company.sources == ("depot", "watchlist")
+    assert company.equity_form == depot_form
+
+    # Even if an instrument record disagreed, the Depot listing's form must win.
+    conflicting = "share" if depot_form == "adr" else "adr"
+    listings = (VerifiedListing(
+        Instrument(
+            InstrumentType.STOCK,
+            instrument_id="XX0000000011",
+            trading_venue="NMS",
+            quote_unit=QuoteUnit("USD", Decimal(1)),
+            provider_mapping=ProviderMapping("yfinance", "SYN1"),
+        ),
+        equity_form=EquityForm(depot_form),
+        isin="XX0000000011",
+    ),)
+    records = (InstrumentRecord(
+        "XX0000000011", "Synthetic 1", InstrumentType.STOCK, 2,
+        equity_form=EquityForm(conflicting), yahoo_symbol="SYN1",
+        yahoo_venue="NMS", currency="USD", verified_on=DAY,
+    ),)
+    with closing(store.open_store(settings.db_path)) as db, db:
+        daily._register_companies(db, depot, watchlist, listings, records)
+        updated = store.get_company(db, "SYN1")
+    assert updated.sources == ("depot", "watchlist")
+    assert updated.equity_form == depot_form

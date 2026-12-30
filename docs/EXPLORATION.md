@@ -132,8 +132,9 @@ User-Agent und UTC-Tag in einem begrenzten Cache. Ohne US-Listing oder CIK ersch
 (`edgar_us_only` bzw. `edgar_cik_not_found`). Als ADR gekennzeichnete Listings zeigen ebenfalls
 „Noch nicht angebunden“ (`edgar_adr_unsupported`). Ist die Aktienform nicht geprüft, meldet
 die Karte „Noch nicht angebunden – Aktienform ungeprüft“ (`edgar_equity_form_unknown`).
-Das betrifft Werte, die nur aus der Watchlist stammen: Ihr Blatt führt keine Spalte für Aktie
-oder ADR, und ein ADR ohne 8-K, 10-K und 10-Q sähe sonst wie ein Unternehmen ohne
+Das betrifft Werte, die nur aus der Watchlist stammen, sofern die Tabelle `Instrumente`
+keine eindeutige geprüfte Zeile mit gleichem Yahoo-Symbol, Handelsplatz und gleicher Währung
+samt `aktienform` führt: Ein ADR ohne 8-K, 10-K und 10-Q sähe sonst wie ein Unternehmen ohne
 Meldungen aus. In diesem Fall gibt es keinen Abruf, und früher gespeicherte Einreichungen
 werden nicht angezeigt. Die SEC-Fundamentaldaten des Nachtlaufs bleiben davon unberührt.
 Ohne User-Agent meldet die Karte `edgar_user_agent_missing`. Der Demo-Modus zeigt für

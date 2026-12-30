@@ -16,6 +16,7 @@ uv run --locked python -m portfolio_dashboard.backend daily depot-risk
 uv run --locked python -m portfolio_dashboard.backend daily analysis-data
 uv run --locked python -m portfolio_dashboard.backend daily analysis-results
 uv run --locked python -m portfolio_dashboard.backend daily markets
+uv run --locked python -m portfolio_dashboard.backend fundamentals-drafts --out <Pfad>
 ```
 
 `--only <Unternehmensschlüssel>` und `--limit N` mit positivem `N` begrenzen
@@ -83,11 +84,20 @@ Daten an und berücksichtigt die Abrufpausen des Kursanbieters.
 Täglich werden die zehnjährigen Tageskurse, Stammdaten, Kursziele,
 Empfehlungen, Inhaber, Insider, Optionen und Meldungen abgerufen.
 Abschlüsse, Ergebnistermine, Schätzungen, Dividenden, historische
-Bewertungskennzahlen und EDGAR-Fundamentaldaten kommen sonntags hinzu sowie
-für die jeweilige Firma am Tag nach einem gespeicherten Ergebnistermin.
-Für den Lauf zählt der Berliner Kalendertag beim Start, für den
-Ergebnistermin das im Anbieterdatensatz angegebene lokale Datum.
+Bewertungskennzahlen und EDGAR-Fundamentaldaten kommen regulär sonntags hinzu
+sowie für die jeweilige Firma am Tag nach einem gespeicherten Ergebnistermin.
+An anderen Tagen wird ein solcher Wochendatensatz trotzdem nachgeholt, wenn
+noch kein Abrufversuch vorliegt, der letzte Versuch mit einem vorübergehenden
+Grund geendet hat (`yahoo_rate_limited`, `access_restricted`, `timeout`,
+`provider_error`) oder mindestens sieben Berliner Kalendertage zurückliegt.
+Dauerhafte Gründe wie `provider_empty` warten weiter auf den nächsten Sonntag,
+einen Ergebnistermin oder die Sieben-Tage-Grenze.
+Für den Lauf und die Sieben-Tage-Grenze zählt der Berliner Kalendertag, für
+den Ergebnistermin das im Anbieterdatensatz angegebene lokale Datum.
 Benchmarks und benötigte FX-Reihen werden einmal je Analyseschritt geladen.
+Die ausgewählten Unternehmen werden zuerst für Depotwerte (Quelle `depot`),
+dann für alle übrigen, jeweils zuerst ohne bisherigen oder mit dem ältesten
+`info`-Abrufversuch und zuletzt nach Schlüssel abgerufen.
 
 Zwischen Unternehmen liegen mindestens zwei Sekunden. Nach Yahoo-Drosselung
 wird der einzelne Abruf nach 60 Sekunden einmal wiederholt. Fünf aufeinander-
@@ -112,6 +122,39 @@ Fassung samt Abrufzeitpunkt erhalten. `bundle_from_store` liest diesen
 Stand aus SQLite für nachfolgende Berechnungen. Der Analyselauf entfernt
 Abrufversuche, die bei Laufbeginn älter als 90 Tage sind, direkt nach dem
 Analyseabruf.
+
+### Fehlende Datensätze finden
+
+Um ohne Code-Lektüre zu prüfen, welcher Aktie ein Datensatz fehlt und warum,
+die Hauptdatenbank schreibgeschützt mit `sqlite3 -readonly "$DEPOT_DB_PATH"`
+öffnen (z. B. `sqlite3 -readonly "$DEPOT_DB_PATH"` in der Shell starten und die
+Abfrage ausführen):
+
+```sql
+SELECT c.key, n.name,
+  (SELECT f.attempted_at || ' ' || COALESCE(f.reason,'ok') FROM fetches f
+   WHERE f.key=c.key AND f.name=n.name
+   ORDER BY f.attempted_at DESC LIMIT 1) AS letzter_versuch
+FROM companies c
+CROSS JOIN (SELECT 'info' AS name UNION SELECT 'income' UNION SELECT 'balance'
+  UNION SELECT 'cash' UNION SELECT 'valuation' UNION SELECT 'earnings') n
+LEFT JOIN datasets d ON d.key=c.key AND d.name=n.name
+WHERE d.key IS NULL ORDER BY c.key, n.name;
+```
+
+Die Spalte `letzter_versuch` zeigt Zeitstempel und Grund des letzten Versuchs
+(`ok`, falls der letzte Versuch erfolgreich war, oder `NULL` ohne bisherigen
+Versuch).
+
+| Grund | Bedeutung | Nächster Schritt |
+| --- | --- | --- |
+| Kein Versuch (`NULL`) | Noch kein Abrufversuch gespeichert (z. B. neue Aktie oder früherer Abbruch). | Nächsten Tageslauf abwarten; bei Bedarf `daily analysis-data --only <Schlüssel>` ausführen. |
+| `yahoo_rate_limited` | Vorübergehend: Anbieter hat den Abruf gedrosselt. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
+| `access_restricted` | Vorübergehend: Zugriff wurde eingeschränkt oder abgelehnt. | Nächsten Tageslauf abwarten; bei Dauerproblem Erreichbarkeit und Anbieterstatus prüfen. |
+| `timeout` | Vorübergehend: Zeitüberschreitung beim Abruf. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
+| `provider_error` | Vorübergehend: sonstiger Anbieter- oder Verbindungsfehler. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
+| `metadata_mismatch` | Anbieter-Metadaten (Symbol, Handelsplatz, Währung oder Wertpapierart) weichen vom geprüften Listing ab. | Listing-Eintrag im Sheet (`Instrumente`) und Yahoo-Symbol prüfen. |
+| `provider_empty` | Anbieter liefert für diesen Datensatz keine Daten. | Wochendatensätze warten bis Sonntag, einen gespeicherten Ergebnistermin oder die Sieben-Tage-Grenze; bei Pflichtdaten Yahoo-Symbol prüfen. |
 
 ## Kursreihen für die Rendite
 
@@ -495,6 +538,15 @@ uv run --locked python -m portfolio_dashboard.backend verify --dir <Snapshot-Ver
 
 Der Befehl gibt eine deutsche Zusammenfassung aus und endet bei jedem Fehler
 mit Exitcode `1`.
+
+## Entwürfe für die Fundamentaldaten-Zuordnung
+
+`fundamentals-drafts --out <Pfad>` liest die Hauptdatenbank schreibgeschützt und
+erzeugt eine neue TOML-Datei (Modus `0600`) mit je einem `[[fundamental]]`-Entwurf
+für aktive Depot-Aktien mit geprüftem Listing, die in `PORTFOLIO_FUNDAMENTALS_FILE`
+noch fehlen. Bestehende Dateien werden nicht überschrieben; die Standardausgabe
+nennt nur die Anzahl der Entwürfe. Details zu Feldern und `# TODO`-Markierungen
+stehen in [FUNDAMENTALS_CACHE.md](FUNDAMENTALS_CACHE.md#entwürfe-für-die-zuordnung-erzeugen).
 
 ## Veröffentlichung und Sicherung
 
