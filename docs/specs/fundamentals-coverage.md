@@ -28,3 +28,8 @@ A coverage check on 30 December 2026 found annual income, balance and cash flow 
 - **Passing reason**: `yahoo_rate_limited`, `access_restricted`, `timeout` or `provider_error`.
 - **Catch-up**: loading a weekly dataset outside its regular day.
 - **Mapping**: the private TOML file behind `PORTFOLIO_FUNDAMENTALS_FILE`.
+
+## Learnings
+- `backend/analysis_data.py` defines `_PASSING_REASONS` from `FAILURE_ACCESS_RESTRICTED`, `FAILURE_TIMEOUT`, and `FAILURE_PROVIDER_ERROR` in `fundamentals_normalization.py` plus `"yahoo_rate_limited"`; `_record_reason` writes dataset failures with `status="failed"`, whereas step stops use `status="rate_limited"`, so checks against `fetches` use `attempt.status != "ok"`.
+- Weekly catch-up age compares Berlin calendar dates (`day - attempt.attempted_at.astimezone(_BERLIN).date()`), and `store.latest_fetch` reads the `(key, name, attempted_at)` primary key prefix in descending order.
+- `.github/workflows/ci.yml` does not run on `agents/fundamentals-coverage`; verify `uv run --locked ruff check .` and `uv run --locked pytest -q --disable-warnings -n 3` locally before merging.

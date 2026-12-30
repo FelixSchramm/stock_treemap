@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 459
-current_pr: 572
+next_role: WORKER
+current_issue: 460
+current_pr: null
 integration_branch: agents/fundamentals-coverage
 issues: [459, 460, 461, 462, 463, 464]
 ---
@@ -13,15 +13,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- Issue **#459** merged via PR **#572** (`e644c80`): weekly analysis datasets now catch up midweek when missing, failed with a passing reason, or at least seven Berlin calendar days old. Issue #459 closed.
 
 ## In progress
 
-- Issue **#459** implemented in PR **#572** (`issue-459-catch-up-weekly-datasets` -> `agents/fundamentals-coverage`), ready for review.
+- (none)
 
 ## Next step
 
-- Review PR **#572** for issue **#459** as `REVIEWER`.
+- Implement issue **#460** as `WORKER` on a branch off `agents/fundamentals-coverage`.
 
 ## Open questions / decisions taken
 
