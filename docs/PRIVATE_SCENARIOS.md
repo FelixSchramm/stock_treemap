@@ -194,5 +194,29 @@ Die Datenbank ist nicht verschlüsselt. Die kleine Ablage liest zur
 Versionsprüfung die Revisionen einer Aktie; sie ist für einen Besitzer gedacht,
 nicht als unbegrenztes Mehrbenutzersystem.
 
+### Getrennte Sicherung und Wiederherstellungsprobe
+
+Die automatische Tagessicherung der Hauptdatenbank (`master-<YYYY-MM-DD>.sqlite.gz`,
+lokal und in R2 unter `backup/`) enthält **keine** Kopie der privaten
+`private.sqlite3`. Vollständige Checkliste, Konsistenzabgleich und
+Wiederaufbau-Verfahren stehen in
+[PI_BACKEND.md](PI_BACKEND.md#gemeinsame-wiederherstellung-von-hauptdatenbank-und-privater-dcf-historie).
+
+- **Wiederherstellungslücke:** Ohne separate, geschützte SQLite-Sicherung von
+  `private.sqlite3` gehen alle Szenario-Revisionen, manuellen Ergänzungen und
+  `scenario_request_receipts` verloren.
+- **Keine stille leere Ersatzdatenbank:** Vor dem Starten von App oder Backend
+  auf einem neuen Zielverzeichnis prüfen, dass `private.sqlite3` existiert,
+  Modus `0600` (Verzeichnis `0700`) besitzt sowie `PRAGMA integrity_check`,
+  `PRAGMA foreign_key_check`, `application_id` und `user_version` besteht.
+  `PrivateDatabase.for_backend` legt in einem leeren Verzeichnis sonst eine
+  neue leere Datei an.
+- **Grenze von `scripts/import_scenarios.py`:** Das Skript kopiert nur
+  `scenario_versions` und übernimmt keine `scenario_request_receipts`. Für eine
+  vollständige Wiederherstellung inklusive Replay-Zustand wird die gesamte
+  SQLite-sichere Sicherung von `private.sqlite3` zurückgespielt.
+- **Offline-Probe (synthetisch):**
+  `uv run --locked pytest -q tests/test_backend_r2.py tests/test_backend_verify.py`
+
 Synthetische Prüfung:
 `uv run --locked pytest tests/test_scenarios.py tests/test_private_store.py tests/test_watchlist.py tests/test_fundamentals.py tests/test_intrinsic_models.py`.
