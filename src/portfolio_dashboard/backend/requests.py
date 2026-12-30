@@ -173,6 +173,9 @@ def _parse_assumption(raw: bytes, identity_key: str, requested_at: datetime) -> 
     return _Assumption(request_id, identity_key, base_revision, document, requested_at)
 
 
+_SAME_REQUESTED_AT = object()
+
+
 @dataclass(frozen=True)
 class _Request:
     """A validated request with a normalized ordering timestamp."""
@@ -180,7 +183,7 @@ class _Request:
     kind: str
     key: str | None
     requested_at: datetime
-    submission_time_known: bool = True
+    metric_requested_at: object = _SAME_REQUESTED_AT
 
 
 def _parse(raw: bytes, request_id: str, db) -> _Request:
@@ -680,11 +683,17 @@ def _scan(
         if request_id in pending or request_id in rejected_assumption_ids:
             continue
         # Recover enqueued valuations even if their input object is already gone.
-        parsed_requested = parse_utc_timestamp(row["requested_at"])
+        raw_requested = row["requested_at"]
+        parsed_requested = parse_utc_timestamp(raw_requested)
         ordering_at = parsed_requested or datetime.fromisoformat(row["queued_at"]).astimezone(UTC)
         files.status(request_id, "queued", queued_at=row["queued_at"])
         pending[request_id] = (
-            _Request("valuation", None, ordering_at, submission_time_known=parsed_requested is not None),
+            _Request(
+                "valuation",
+                None,
+                ordering_at,
+                metric_requested_at=parsed_requested if parsed_requested is not None else raw_requested,
+            ),
             [],
             row["queued_at"],
         )
@@ -730,7 +739,11 @@ def _dispatch(db, files: _Files, pending: dict, clock: Callable[[], datetime]) -
             request = pending[request_id][0]
             record_request_started(
                 kind=request.kind,
-                requested_at=request.requested_at if request.submission_time_known else None,
+                requested_at=(
+                    request.requested_at
+                    if request.metric_requested_at is _SAME_REQUESTED_AT
+                    else request.metric_requested_at
+                ),
                 queued_at=queued_at,
                 started_at=started,
             )

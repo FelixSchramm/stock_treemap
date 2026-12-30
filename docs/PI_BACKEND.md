@@ -668,7 +668,7 @@ Strukturereignisse mit dem Präfix `backend_metric`:
   (unterscheidet einen wegen belegter Sperre ausgelassenen Live-Lauf eindeutig
   von einem fehlgeschlagenen Lauf in `runs`; die bestehende Warnmeldung von
   `backend/live.py` bleibt erhalten)
-- `event=request_started kind=full|company|valuation total_wait_s=<s>|total_wait=missing|invalid post_admission_wait_s=<s>|invalid count=1`
+- `event=request_started kind=full|company|valuation total_wait_s=<s>|total_wait=missing|invalid post_admission_wait_s=<s>|post_admission_wait=invalid count=1`
 - `event=request_rate_limited kind=full|company|valuation count=<n>`
 
 ```sh

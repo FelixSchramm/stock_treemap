@@ -450,12 +450,30 @@ def test_recovered_valuation_without_submission_time_logs_missing(tmp_path, monk
             _insert_request(db, "req-rec", "valuation", t_adm.isoformat(), requested_at=None)
         pending = requests._scan(db, _FakeFiles(path), t_adm)
         assert "req-rec" in pending
-        assert pending["req-rec"][0].submission_time_known is False
+        assert pending["req-rec"][0].metric_requested_at is None
         with caplog.at_level(logging.INFO, logger=metrics.__name__):
             assert requests._dispatch(db, _FakeFiles(path), pending, lambda: next(ticks)) is False
 
     assert [r.getMessage() for r in caplog.records] == [
         "backend_metric event=request_started kind=valuation total_wait=missing "
+        "post_admission_wait_s=10.000 count=1",
+        "backend_metric event=run_finished kind=request status=ok duration_s=4.000 count=1",
+    ]
+
+    # A recovered row with a non-empty invalid requested_at logs invalid, not missing.
+    caplog.clear()
+    ticks_invalid = iter([t_start, t_end, t_end])
+    with closing(store.open_store(path)) as db:
+        with db:
+            db.execute("UPDATE request_queue SET run_id = NULL, finished_at = NULL WHERE id = 'req-rec'")
+            db.execute("UPDATE request_queue SET requested_at = '2026-12-30T12:00:00' WHERE id = 'req-rec'")
+        pending = requests._scan(db, _FakeFiles(path), t_adm)
+        assert pending["req-rec"][0].metric_requested_at == "2026-12-30T12:00:00"
+        with caplog.at_level(logging.INFO, logger=metrics.__name__):
+            assert requests._dispatch(db, _FakeFiles(path), pending, lambda: next(ticks_invalid)) is False
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "backend_metric event=request_started kind=valuation total_wait=invalid "
         "post_admission_wait_s=10.000 count=1",
         "backend_metric event=run_finished kind=request status=ok duration_s=4.000 count=1",
     ]
