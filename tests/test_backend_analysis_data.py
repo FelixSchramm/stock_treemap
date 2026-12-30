@@ -7,6 +7,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -918,3 +919,22 @@ def test_fetch_order_applies_after_limit(settings):
     yahoo = FakeYahoo(FakeClock(WEDNESDAY))
     assert run(settings, yahoo.clock, yahoo, limit=2).status == "ok"
     assert [symbol for symbol, name, _ in yahoo.calls if name == "info"] == [B, A]
+
+
+def test_documented_missing_datasets_query(settings):
+    """AC3: run the SQL query documented in docs/PI_BACKEND.md against a synthetic store."""
+    doc_path = Path(__file__).resolve().parents[1] / "docs" / "PI_BACKEND.md"
+    section = doc_path.read_text(encoding="utf-8").split("### Fehlende Datensätze finden", 1)[1]
+    query = section.split("```sql\n", 1)[1].split("\n```", 1)[0]
+
+    _register_with_sources(settings, [("SYN", ("depot",))])
+    with closing(store.open_store(settings.db_path)) as db, db:
+        for name in ("info", "balance", "cash", "valuation", "earnings"):
+            save_dataset(db, "SYN", name, {"symbol": "SYN"}, WEDNESDAY.date(), WEDNESDAY)
+        store.record_fetch_failure(db, "SYN", "income", WEDNESDAY, "yahoo_rate_limited")
+        rows = db.execute(query).fetchall()
+
+    assert len(rows) == 1
+    key, name, last_attempt = rows[0]
+    assert (key, name) == ("SYN", "income")
+    assert last_attempt.endswith(" yahoo_rate_limited")

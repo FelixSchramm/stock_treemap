@@ -123,6 +123,39 @@ Stand aus SQLite für nachfolgende Berechnungen. Der Analyselauf entfernt
 Abrufversuche, die bei Laufbeginn älter als 90 Tage sind, direkt nach dem
 Analyseabruf.
 
+### Fehlende Datensätze finden
+
+Um ohne Code-Lektüre zu prüfen, welcher Aktie ein Datensatz fehlt und warum,
+die Hauptdatenbank schreibgeschützt mit `sqlite3 -readonly "$DEPOT_DB_PATH"`
+öffnen (z. B. `sqlite3 -readonly "$DEPOT_DB_PATH"` in der Shell starten und die
+Abfrage ausführen):
+
+```sql
+SELECT c.key, n.name,
+  (SELECT f.attempted_at || ' ' || COALESCE(f.reason,'ok') FROM fetches f
+   WHERE f.key=c.key AND f.name=n.name
+   ORDER BY f.attempted_at DESC LIMIT 1) AS letzter_versuch
+FROM companies c
+CROSS JOIN (SELECT 'info' AS name UNION SELECT 'income' UNION SELECT 'balance'
+  UNION SELECT 'cash' UNION SELECT 'valuation' UNION SELECT 'earnings') n
+LEFT JOIN datasets d ON d.key=c.key AND d.name=n.name
+WHERE d.key IS NULL ORDER BY c.key, n.name;
+```
+
+Die Spalte `letzter_versuch` zeigt Zeitstempel und Grund des letzten Versuchs
+(`ok`, falls der letzte Versuch erfolgreich war, oder `NULL` ohne bisherigen
+Versuch).
+
+| Grund | Bedeutung | Nächster Schritt |
+| --- | --- | --- |
+| Kein Versuch (`NULL`) | Noch kein Abrufversuch gespeichert (z. B. neue Aktie oder früherer Abbruch). | Nächsten Tageslauf abwarten; bei Bedarf `daily analysis-data --only <Schlüssel>` ausführen. |
+| `yahoo_rate_limited` | Vorübergehend: Anbieter hat den Abruf gedrosselt. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
+| `access_restricted` | Vorübergehend: Zugriff wurde eingeschränkt oder abgelehnt. | Nächsten Tageslauf abwarten; bei Dauerproblem Erreichbarkeit und Anbieterstatus prüfen. |
+| `timeout` | Vorübergehend: Zeitüberschreitung beim Abruf. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
+| `provider_error` | Vorübergehend: sonstiger Anbieter- oder Verbindungsfehler. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
+| `metadata_mismatch` | Anbieter-Metadaten (Symbol, Handelsplatz, Währung oder Wertpapierart) weichen vom geprüften Listing ab. | Listing-Eintrag im Sheet (`Instrumente`) und Yahoo-Symbol prüfen. |
+| `provider_empty` | Anbieter liefert für diesen Datensatz keine Daten. | Wochendatensätze warten bis Sonntag, einen gespeicherten Ergebnistermin oder die Sieben-Tage-Grenze; bei Pflichtdaten Yahoo-Symbol prüfen. |
+
 ## Kursreihen für die Rendite
 
 `backend/performance_prices.py` liefert dem Rechenkern `performance.py` tägliche
