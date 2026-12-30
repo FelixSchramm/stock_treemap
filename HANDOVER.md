@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 464
-current_pr: null
+current_pr: 577
 integration_branch: agents/fundamentals-coverage
 issues: [459, 460, 461, 462, 463, 464]
 ---
@@ -21,11 +21,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#464** implemented on `issue-464-diagnosis-docs` (`ff8f493`), PR **#577** open against `agents/fundamentals-coverage`.
 
 ## Next step
 
-- Start issue **#464** as `WORKER`.
+- Review and merge PR **#577** for issue **#464** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
