@@ -111,9 +111,9 @@ def sources(settings, monkeypatch):
     build = daily.build_local_coordinator
     coordinators = []
 
-    def build_depot(config, session):
+    def build_depot(config, session, *, provider_wrapper=None):
         """Capture the real coordinator so AC1 can compare persisted and computed bundles."""
-        coordinator = build(config, session=session)
+        coordinator = build(config, session=session, provider_wrapper=provider_wrapper)
         coordinators.append(coordinator)
         return coordinator
 
@@ -220,6 +220,7 @@ def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkey
     assert main(["daily"]) == int(publication_fails)
     performance.assert_called_once()
     assert performance.call_args.kwargs["request_prices"] is True
+    assert performance.call_args.kwargs["missing_only"] is False
     phase.assert_called_once()
     results.assert_called_once()
     market_phase.assert_called_once()
@@ -367,9 +368,12 @@ def test_a_failing_performance_step_keeps_the_old_result_and_publishes(
         monkeypatch.setattr(daily, name, Mock(return_value=True))
     monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
     publish = Mock()
+    def clock():
+        return later
+
     with caplog.at_level(logging.WARNING):
         run = daily.run_daily(
-            settings, clock=lambda: later, publish=publish,
+            settings, clock=clock, publish=publish,
             ticker_factory=series.ticker, sleep=lambda _: None,
         )
     assert (run.status, run.error) == ("partial", depot_performance.PARTIAL_MESSAGE)
@@ -379,6 +383,7 @@ def test_a_failing_performance_step_keeps_the_old_result_and_publishes(
     assert bundle.as_of == later.date()
     assert after == before and after.as_of == DAY
     daily.refresh_markets.assert_called_once()
+    assert daily.refresh_markets.call_args.kwargs["clock"] is clock
 
 
 def test_a_request_run_uses_the_stored_closes_only(settings, sources, series):
@@ -986,3 +991,130 @@ for module in ("yfinance.utils", "portfolio_dashboard.daily"):
         ("portfolio_dashboard.daily", "Pandas4Warning"),
         ("portfolio_dashboard.daily", "UserWarning"), ("portfolio_dashboard.daily", "FutureWarning"),
     ]
+
+
+def _depot_and_watchlist_metrics(db_path):
+    """Extract period returns, SMA200, 52w distance, momentum, trend and RSI for comparison."""
+    with closing(store.open_store(db_path)) as db:
+        depot = store.get_result(db, "depot", "", "bundle", DashboardBundle).payload
+        watchlist = store.get_result(db, "watchlist", "", "bundle", WatchlistBundle).payload
+    depot_tech = depot.technical_signals[0]
+    depot_metrics = (
+        {period: (values[0].percent, reasons[0]) for period, values in depot.course_performances.items()
+         for reasons in (depot.period_reasons[period],)},
+        depot_tech.daily_sma200,
+        depot_tech.high_52w,
+        depot_tech.momentum_12_1,
+        depot_tech.trend,
+        depot_tech.rsi,
+    )
+    watch_entry = watchlist.entries[0]
+    watch_metrics = (
+        {value.period: (value.percent, value.reason) for value in watch_entry.periods},
+        watch_entry.daily_sma200,
+        watch_entry.high_52w,
+        watch_entry.momentum_12_1,
+    )
+    return depot_metrics, watch_metrics
+
+
+def _run_depot_watchlist_at(settings, sources, at, *, empty_closes=()):
+    """Execute ``depot-watchlist`` at a fixed timestamp with optional empty Yahoo closes."""
+    sheet, yahoo, _ = sources
+    previous_clock = yahoo.clock
+    previous_empty = set(yahoo.empty_closes)
+    yahoo.clock = lambda: at
+    yahoo.empty_closes = set(empty_closes)
+    sheet()
+    try:
+        with closing(store.open_store(settings.db_path)) as db:
+            return daily.run_steps(
+                db, settings.db_path, daily.new_run("daily", at), ("depot-watchlist",),
+                settings_loader=lambda: settings, clock=lambda: at,
+            )
+    finally:
+        yahoo.clock = previous_clock
+        yahoo.empty_closes = previous_empty
+
+
+def test_ac5_dropped_previous_close_matches_complete_bars_and_logs_counts_only(
+    tmp_path, sources, monkeypatch, caplog
+):
+    """#529 AC5 & AC6: restore dropped Oct 27 close in Depot and Watchlist with one count-only warning."""
+    evening = datetime(2026, 10, 27, 22, 15, tzinfo=UTC)  # 23:15 CET
+    morning = datetime(2026, 10, 28, 8, 40, tzinfo=UTC)  # 09:40 CET
+    dropped = date(2026, 10, 27)
+    _, yahoo, coordinators = sources
+    # Keep YFinanceProvider and coordinators aligned with the mutable run clock.
+    current = [evening]
+    provider = partial(YFinanceProvider, ticker_factory=yahoo.factory, clock=lambda: current[0])
+    monkeypatch.setattr(local_source, "YFinanceProvider", provider)
+    monkeypatch.setattr(
+        local_source, "PortfolioRefreshCoordinator",
+        partial(PortfolioRefreshCoordinator, clock=lambda: current[0]),
+    )
+    monkeypatch.setattr(
+        watchlist_refresh, "WatchlistRefreshCoordinator",
+        partial(WatchlistRefreshCoordinator, clock=lambda: current[0], provider_factory=provider),
+    )
+
+    def make_settings(name):
+        """Create an isolated SQLite settings instance inside ``tmp_path``."""
+        variables = {
+            "DEPOT_DB_PATH": str(tmp_path / f"{name}.sqlite"),
+            "PORTFOLIO_MODE": "demo",
+            "PORTFOLIO_SHEET_ID": "synthetic-source",
+            "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/synthetic/key.json",
+            "PORTFOLIO_PRIVATE_DATA_DIR": "/synthetic/private",
+            "PORTFOLIO_FUNDAMENTALS_FILE": "/synthetic/fundamentals.toml",
+            "PORTFOLIO_WATCHLIST_RANGE": "Watchlist!A1:J4",
+        }
+        return load_settings(variables)
+
+    baseline = make_settings("baseline")
+    restored = make_settings("restored")
+
+    current[0] = evening
+    assert _run_depot_watchlist_at(baseline, sources, evening).status == "ok"
+    with caplog.at_level(logging.INFO, logger=daily.__name__):
+        assert _run_depot_watchlist_at(restored, sources, evening).status == "ok"
+    assert not caplog.records
+
+    current[0] = morning
+    assert _run_depot_watchlist_at(baseline, sources, morning).status == "ok"
+    with caplog.at_level(logging.INFO, logger=daily.__name__):
+        first = _run_depot_watchlist_at(restored, sources, morning, empty_closes={dropped})
+    assert (first.status, first.error) == ("ok", None)
+    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
+        ("WARNING", "Gespeicherte Schlusskurse ergänzt · Titel=4 · Tage=4"),
+    ]
+    logged = caplog.records[0].getMessage()
+    for forbidden in (*DEPOT_SYMBOLS, *WATCHLIST_SYMBOLS, "Synthetic", "110", "111"):
+        assert forbidden not in logged
+
+    restored_metrics = _depot_and_watchlist_metrics(restored.db_path)
+    assert restored_metrics == _depot_and_watchlist_metrics(baseline.db_path)
+    assert restored_metrics[0][0]["Heute"][0] is not None
+    assert restored_metrics[0][1].status is not None
+    assert restored_metrics[0][2].percent is not None
+    assert restored_metrics[1][0]["Heute"][0] is not None
+    # Completed history entered the cache so price_histories() exposes it too.
+    cached = next(
+        history for instrument, history in coordinators[-1].price_histories().items()
+        if instrument.provider_mapping.symbol == DEPOT_SYMBOLS[0]
+    )
+    assert dropped in {point.session_date for point in cached.points}
+    assert [warning.code for warning in cached.warnings] == ["stored_close_used"]
+
+    # A second morning refresh with the same empty bar still keeps the close in SQLite.
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=daily.__name__):
+        second = _run_depot_watchlist_at(restored, sources, morning, empty_closes={dropped})
+    assert (second.status, second.error) == ("ok", None)
+    assert [record.getMessage() for record in caplog.records] == [
+        "Gespeicherte Schlusskurse ergänzt · Titel=4 · Tage=4",
+    ]
+    with closing(store.open_store(restored.db_path)) as db:
+        closes = store.get_result(db, "live", "", "closes", DailyCloses).payload
+    assert all(dropped in days for days in closes.values())
+    assert {symbol for _, symbol, _ in closes} == set(DEPOT_SYMBOLS + WATCHLIST_SYMBOLS)

@@ -93,8 +93,8 @@ Reihenfolge:
 - Ohne gespeichertes Ergebnis steht „noch nicht berechnet, nächster Tageslauf“ da. Ohne
   Hebelprodukte sagt Teil 3 das, statt eine leere Tabelle zu zeigen. Ein Wert ohne Zahl heißt „n. v.“
   mit Grund.
-- **Aktualisieren** erneuert das Risiko nicht, erst der nächste Tageslauf; die Prozente beziehen sich
-  auf den dort genannten Depotwert, der vom Bestand abweichen kann.
+- **Aktualisieren** erneuert auch das Risiko mit den gespeicherten Kursreihen (und fehlenden für das
+  aktuelle Listing); die Prozente beziehen sich auf den dort genannten Depotwert.
 
 ## Marktstimmung
 

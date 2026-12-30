@@ -114,7 +114,7 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-endwert"></a>
-**Endwert.** Was am Ende da ist: beim Depot der Wert aller gehaltenen Stücke, bei einem ETF der Wert der Anteile, die dieselben Käufe und Verkäufe ergeben hätten. Der Stand ist der der letzten nächtlichen Berechnung, Live-Kurse ändern ihn nicht.
+**Endwert.** Was am Ende da ist: beim Depot der Wert aller gehaltenen Stücke, bei einem ETF der Wert der Anteile, die dieselben Käufe und Verkäufe ergeben hätten. Der Stand ist der der letzten Berechnung (nächtlicher Lauf oder vollständige Aktualisierung), Live-Kurse ändern ihn nicht.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-gewinn"></a>
@@ -573,7 +573,7 @@ Werte ohne Kurs zählen weder zu N₊ noch zu N₋. Daneben stehen der stärkste
 
 **Definition.** Die Übersicht verfolgt 15 Weltindizes in Europa, Amerika und Asien sowie 11 US-Sektoren über die Select-Sector-SPDR-ETFs. Hinzu kommen 19 europäische Sektoren über die iShares-STOXX-Europe-600-Sektor-ETFs und EUR/USD, Gold, Brent und Bitcoin. Die Sektor-ETFs ersetzen Sektorindizes, die Yahoo nicht verlässlich führt.
 
-**Formel.** Indizes und ETFs nutzen die Kursperioden aus [Kapitel 2.1](#kursperioden). Devisen, Rohstoffe und Krypto handeln rund um die Uhr. „Heute“ ist für sie die Veränderung zum vorherigen Tagesbalken. Das gilt auch für Euro Stoxx 50 und STOXX Europe 600, weil deren Tagesbalken bei Yahoo keinem Börsenkalender folgen. Woche, Monat und Jahr vergleichen mit dem letzten Tagesschluss am oder vor demselben Zieldatum wie in Kapitel 2.1:
+**Formel.** Indizes und ETFs nutzen die Kursperioden aus [Kapitel 2.1](#kursperioden). Devisen, Rohstoffe und Krypto handeln rund um die Uhr. „Heute“ vergleicht für sie mit dem von Yahoo in derselben Kursantwort genannten Vortagesschluss (`regularMarketPreviousClose`), ohne Referenzdatum. Im Nacht- und Volllauf ersetzt ein Kurs desselben lokalen Tags den Schlusskurs des letzten Tagesbalkens, sodass Kurs und alle vier Zeiträume denselben Stand beschreiben. Fehlt ein nutzbarer Kurs oder Vortagesschluss oder liegen Kurs und letzter Balken an verschiedenen Tagen, zeigt „Heute“ „n. v.“ (`missing_reference_close`) ohne Rückgriff auf den vorigen Tagesbalken. Euro Stoxx 50 und STOXX Europe 600 vergleichen „Heute“ weiter mit dem vorherigen Tagesbalken, weil deren Tagesbalken bei Yahoo keinem Börsenkalender folgen. Woche, Monat und Jahr vergleichen mit dem letzten Tagesschluss am oder vor demselben Zieldatum wie in Kapitel 2.1:
 
 $$
 r = 100 \cdot \left( \frac{P_{\text{letzter}}}{P_{\text{ref}}} - 1 \right), \qquad P_{\text{ref}} = \text{letzter Tagesschluss am oder vor dem Ziel}
@@ -586,7 +586,7 @@ Reichen die Tagesschlüsse nicht bis zum Ziel zurück, gibt es für den Zeitraum
 **Umsetzung.**
 
 - Geprüfte Symbole: `WORLD_INDICES` ([market_overview.py](market_overview.py#WORLD_INDICES)), `US_SECTORS` ([market_overview.py](market_overview.py#US_SECTORS)), `EUROPE_SECTORS` ([market_overview.py](market_overview.py#EUROPE_SECTORS)), `ASSETS` ([market_overview.py](market_overview.py#ASSETS)).
-- `_fetch` lädt Historie und Kurs je Symbol und verwirft Antworten mit falscher Zeitzone ([market_overview.py](market_overview.py#_fetch)). `load_quotes` ruft bis zu acht Symbole parallel ab ([market_overview.py](market_overview.py#load_quotes)).
+- `_fetch` lädt Historie und Kurs je Symbol und verwirft Antworten mit falscher Zeitzone ([market_overview.py](market_overview.py#_fetch)); `previous_close` liest den Vortagesschluss der geprüften Antwort ([backend/live_data.py](backend/live_data.py#previous_close)). `load_quotes` ruft bis zu acht Symbole parallel ab ([market_overview.py](market_overview.py#load_quotes)).
 - `_close_period` rechnet Woche, Monat und Jahr der rund um die Uhr gehandelten Märkte und der beiden STOXX-Indizes ([market_overview.py](market_overview.py#_close_period)), `_last_year` kürzt die Tagesschlüsse auf ein Jahr ab dem Jahresvergleichskurs ([market_overview.py](market_overview.py#_last_year)).
 - `build_market_figure` baut die Treemap ([start_view.py](start_view.py#build_market_figure)), `_render_trend_tile` die Kacheln ([start_view.py](start_view.py#_render_trend_tile)) und `_period_curve` deren Kurve vom Vergleichskurs bis zum aktuellen Kurs ([start_view.py](start_view.py#_period_curve)).
 
@@ -663,7 +663,7 @@ $$
 | Monat | 1 Kalendermonat zurück, Monatsende gekappt | letzter Schluss am oder vor dem Ziel |
 | Jahr | 12 Kalendermonate zurück, 29.02. wird 28.02. | letzter Schluss am oder vor dem Ziel |
 
-**Datenqualität.** P₀ ist während der Sitzung der laufende Kurs, sonst der Schluss der letzten abgeschlossenen Sitzung. Ein Kurs aus einer früheren Sitzung gilt nicht als laufend (`stale_quote`). Fehlen vor dem Ziel mehr als zwei erwartete Sitzungen in Folge, lautet das Ergebnis „n. v.“ (`unexpected_gap`).
+**Datenqualität.** P₀ ist während der Sitzung der laufende Kurs, sonst der Schluss der letzten abgeschlossenen Sitzung. Ein Kurs aus einer früheren Sitzung gilt nicht als laufend (`stale_quote`): dann ist nur „Heute“ „n. v.“, während Woche, Monat und Jahr wie vor der Eröffnung ab dem letzten abgeschlossenen Schlusskurs rechnen (fehlt dieser, `missing_current_close`). Fehlen vor dem Ziel mehr als zwei erwartete Sitzungen in Folge, lautet das Ergebnis „n. v.“ (`unexpected_gap`).
 
 **Umsetzung.**
 
@@ -831,7 +831,7 @@ Ein Tag ohne Kapital zählt als 1. Die Zahl reagiert stark auf Tage mit wenig Ka
 
 - Abgelehnte oder widersprüchliche Journalzeilen machen alle Ergebnisse „n. v.“, ebenso ein Split während der Haltedauer. Eine Teilsumme gibt es nie.
 - Kurse kommen aus dem geprüften EUR-Listing, sonst aus dem geprüften US-Listing, geteilt durch EUR/USD, sonst werden sie linear zwischen den eigenen Handelskursen geschätzt. Geschätzte Werte nennt die Seite.
-- Berechnet wird im nächtlichen Lauf. Live-Kurse ändern das Ergebnis nicht.
+- Berechnet wird im nächtlichen Lauf; eine vollständige Aktualisierung lädt nur fehlende Kursreihen nach und erneuert das Ergebnis. Live-Kurse ändern das Ergebnis nicht.
 - Ein durchgerechnetes Beispiel steht in [docs/DEPOT_PERFORMANCE.md](../../docs/DEPOT_PERFORMANCE.md).
 
 **Umsetzung.**

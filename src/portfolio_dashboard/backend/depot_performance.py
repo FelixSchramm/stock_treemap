@@ -68,7 +68,8 @@ def _combine(
 
 def refresh_depot_performance(
     db: sqlite3.Connection, journal: JournalReadResult | None, depot: DashboardBundle | None,
-    started: datetime, day: date, *, request_prices: bool, **request_options,
+    started: datetime, day: date, *, request_prices: bool, missing_only: bool = False,
+    **request_options,
 ) -> bool:
     """Store the performance of the journal with the depot values of this run.
 
@@ -79,12 +80,13 @@ def refresh_depot_performance(
     :param depot: depot bundle of this run; its values are the last point.
     :param day: valuation day.
     :param request_prices: False uses the stored price series only.
+    :param missing_only: True requests only series missing for the current listing.
     :param request_options: passed to ``refresh_performance_prices``.
     :return: False if a price request failed or nothing could be stored.
     """
     try:
         complete = not request_prices or refresh_performance_prices(
-            db, journal, started, **request_options)
+            db, journal, started, missing_only=missing_only, **request_options)
         result = _combine(
             journal.tables.transactions, load_performance_prices(db, journal, day),
             as_of=day,

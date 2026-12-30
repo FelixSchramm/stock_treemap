@@ -20,7 +20,11 @@ HTTP 400 scheitern. Jeder Fehler wird zu einer Warnung ohne Zeilennummer;
 
 Der Host übergibt `SourceConfig` mit `kind=SourceKind.GOOGLE_SHEETS` und privater
 Spreadsheet-ID sowie die unterstützten Yahoo-Handelsplätze des Depots mit ihrer
-Währung (`local_source.DEPOT_VENUES`). Die Bereiche sind fest und begrenzt
+Währung (`local_source.DEPOT_VENUES`: deutsche Plätze in EUR sowie die US-Plätze
+`NMS`, `NGM`, `NCM`, `NYQ`, `ASE`, `PCX` in USD). US-Listings werden über
+`USDEUR=X` (`CCY`, EUR je USD) in EUR bewertet; Kursperioden bleiben in der
+Handelswährung. Ohne passenden Wechselkurs bleibt der EUR-Sheet-Wert mit dem
+Hinweis „Wechselkurs fehlt“ (`missing_fx_rate`) erhalten. Die Bereiche sind fest und begrenzt
 (`'Instrumente'!A1:L2000`, `'Transaktionen'!A1:L10000`, `'Kurse_manuell'!A1:C2000`);
 mehr Zeilen oder Spalten als angefordert gelten als ungültige Antwort.
 

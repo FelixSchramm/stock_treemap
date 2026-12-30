@@ -162,9 +162,12 @@ def test_calendars_are_deterministic_and_cover_every_watchlist_exchange():
         assert first[venue].first_day < date(2025, 10, 28) < first[venue].last_day
 
 
-def test_us_venues_do_not_widen_the_depot_listing_registry():
+def test_depot_venues_accept_german_eur_and_us_usd_listings():
     assert set(US_VENUE_HOURS) == set(US_VENUES) and set(VENUE_HOURS) == set(GERMAN_VENUES)
-    assert local_source.DEPOT_VENUES == {venue: "EUR" for venue in GERMAN_VENUES}
+    assert local_source.DEPOT_VENUES == {
+        **{venue: "EUR" for venue in GERMAN_VENUES},
+        **{venue: "USD" for venue in US_VENUES},
+    }
     assert local_source.VENUE_HOURS is VENUE_HOURS
 
 
