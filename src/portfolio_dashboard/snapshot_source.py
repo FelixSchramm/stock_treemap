@@ -304,10 +304,10 @@ def _parse_source_time(raw: object) -> SourceTime | None:
     raw_total = raw.get("total_count")
     known_count = raw_known if type(raw_known) is int and raw_known >= 0 else 0
     total_count = raw_total if type(raw_total) is int and raw_total >= 0 else 0
-    if known_count > total_count:
-        total_count = known_count
     if oldest_at is None:
         known_count = 0
+    if known_count > total_count:
+        total_count = known_count
     return SourceTime(
         oldest_at=oldest_at,
         newest_at=newest_at,

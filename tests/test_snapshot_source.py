@@ -1207,7 +1207,7 @@ def test_parse_source_time_rejects_naive_inverted_partial_and_unknown_entries(tm
     snap_dir = _copy_demo_snapshot(tmp_path)
     manifest = _load_manifest(snap_dir)
     manifest["source_times"] = {
-        "depot": {"oldest_at": "2026-10-23", "newest_at": "2026-10-23", "known_count": 1, "total_count": 1, "as_of": "2026-10-23"},
+        "depot": {"oldest_at": "2026-10-23", "newest_at": "2026-10-23", "known_count": 5, "total_count": 1, "as_of": "2026-10-23"},
         "watchlist": {"oldest_at": "2026-10-28T12:00:00+00:00", "newest_at": "2026-10-23T12:00:00+00:00", "known_count": 2, "total_count": 2},
         "markets": {"oldest_at": "2026-10-23T12:00:00+00:00", "newest_at": None, "known_count": 1, "total_count": 1},
         "fundamentals": "not-a-mapping",
