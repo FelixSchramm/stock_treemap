@@ -685,3 +685,429 @@ def test_refresh_markets_failed_quote_request_still_stores_bundle(
         assert entry.status == "ok" and entry.quote.price is not None
         assert entry.quote.percent("Heute") is None
         assert entry.quote.reasons["Heute"] == "missing_reference_close"
+
+
+def _market_key(item):
+    """Build the stored-close ListingKey for one MarketSymbol."""
+    from portfolio_dashboard.models import QuoteUnit
+
+    return (item.exchange, item.symbol, QuoteUnit(item.currency, Decimal(1)))
+
+
+def _seed_closes(db, day, closes):
+    """Persist synthetic stored closes directly in ``live/closes``."""
+    with db:
+        store.upsert_result(db, store.Result("live", "", "closes", day, closes))
+
+
+def _make_member_ticker_factory(yahoo, member_symbol, info_calls, bar_overrides=None):
+    """Wrap a FakeYahoo factory so one index member also answers get_info()."""
+
+    class _Ticker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+            self.inner = yahoo.factory(symbol)
+
+        def get_info(self):
+            info_calls.append(self.symbol)
+            return {
+                "symbol": self.symbol,
+                "exchange": "GER",
+                "currency": "EUR",
+                "quoteType": "EQUITY",
+                "exchangeTimezoneName": "Europe/Berlin",
+                "marketCap": 12_000_000_000,
+            }
+
+        def history(self, **kwargs):
+            frame = self.inner.history(**kwargs).copy()
+            if bar_overrides and self.symbol in bar_overrides:
+                for index in frame.index:
+                    override = bar_overrides[self.symbol].get(index.date())
+                    if override is not None:
+                        frame.loc[index, "Close"] = override
+            return frame
+
+        def get_history_metadata(self):
+            return self.inner.get_history_metadata()
+
+    return _Ticker
+
+
+def test_refresh_markets_completes_etf_and_member_and_logs_counts(monkeypatch, tmp_path, caplog):
+    """#530 AC1, AC2, AC6: restore ETF and index member closes and log one count-only warning."""
+    from portfolio_dashboard.backend import live_data
+    from portfolio_dashboard.models import QuoteUnit
+
+    started = datetime(2026, 10, 28, 9, 40, tzinfo=BERLIN)
+    day = started.date()
+    oct_26, oct_27 = date(2026, 10, 26), date(2026, 10, 27)
+    etf = market_overview.EUROPE_SECTORS[0]
+    member = Constituent("Synthetische Index AG", "SYN.DE")
+    calendars = market_overview.market_calendars(day)
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            overrides = {"quote": 104.04} if item.symbol == etf.symbol else {}
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER", **overrides)
+    yahoo.add(member.symbol, "GER", "EUR", quote=104.04)
+    yahoo.empty_closes.add(oct_27)
+
+    etf_key = _market_key(etf)
+    member_key = ("GER", member.symbol, QuoteUnit("EUR", Decimal(1)))
+    info_calls = []
+    factory = _make_member_ticker_factory(
+        yahoo,
+        member.symbol,
+        info_calls,
+        {etf.symbol: {oct_26: 100.0}, member.symbol: {oct_26: 100.0}},
+    )
+    monkeypatch.setattr(index_members, "members", lambda: {"Demo": (member,)})
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+
+    with closing(store.open_store(tmp_path / "markets.sqlite")) as db:
+        _seed_closes(db, oct_27, {
+            etf_key: {oct_26: Decimal("100"), oct_27: Decimal("102")},
+            member_key: {oct_26: Decimal("100"), oct_27: Decimal("102")},
+        })
+        with caplog.at_level("WARNING", logger=markets.__name__):
+            markets.refresh_markets(db, started, ticker_factory=factory, clock=lambda: started)
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+        stored = live_data.load_daily_closes(db)
+
+    etf_entry = next(
+        e for e in bundle.groups["Branchen Europa"].entries if e.quote.item.symbol == etf.symbol
+    )
+    assert etf_entry.quote.percent("Heute") == Decimal("2")
+    assert etf_entry.quote.start("Heute") == oct_27
+    demo = bundle.indices["Demo"]
+    assert demo.bundle.rows[0].percent("Heute") == Decimal("2")
+    assert demo.periods["Heute"].quoted == 1
+    assert stored[etf_key][oct_27] == Decimal("102")
+    assert stored[member_key][oct_27] == Decimal("102")
+    warnings = [r.getMessage() for r in caplog.records if r.name == markets.__name__]
+    assert warnings == ["Gespeicherte Schlusskurse ergänzt · Titel=2 · Tage=2"]
+
+
+def test_refresh_markets_and_depot_watchlist_share_store(monkeypatch, tmp_path):
+    """#530 AC3: depot-watchlist listing A, markets ETF B and member C all survive both steps."""
+    from portfolio_dashboard.backend import live_data
+    from portfolio_dashboard.models import (
+        Instrument,
+        InstrumentType,
+        ProviderMapping,
+        QuoteUnit,
+    )
+
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    day = started.date()
+    oct_27 = date(2026, 10, 27)
+    eur = QuoteUnit("EUR", Decimal(1))
+    depot_a = Instrument(
+        InstrumentType.STOCK,
+        instrument_id="synthetic-a",
+        trading_venue="GER",
+        quote_unit=eur,
+        provider_mapping=ProviderMapping("yfinance", "AAA.DE"),
+    )
+    key_a = ("GER", "AAA.DE", eur)
+    etf_b = market_overview.EUROPE_SECTORS[0]
+    key_b = _market_key(etf_b)
+    member_c = Constituent("Synthetische C AG", "CCC.DE")
+    key_c = ("GER", member_c.symbol, eur)
+
+    calendars = market_overview.market_calendars(day)
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    yahoo.add(member_c.symbol, "GER", "EUR")
+    factory = _make_member_ticker_factory(yahoo, member_c.symbol, [])
+    monkeypatch.setattr(index_members, "members", lambda: {"Demo": (member_c,)})
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+
+    with closing(store.open_store(tmp_path / "shared.sqlite")) as db:
+        _seed_closes(db, oct_27, {key_a: {oct_27: Decimal("50")}})
+        markets.refresh_markets(db, started, ticker_factory=factory, clock=lambda: started)
+        after_markets = live_data.load_daily_closes(db)
+        assert {key_a, key_b, key_c} <= after_markets.keys()
+        # A subsequent depot-watchlist save for A preserves B and C.
+        with db:
+            live_data.save_daily_closes(db, day, {})
+        after_daily = live_data.load_daily_closes(db)
+        assert {key_a, key_b, key_c} <= after_daily.keys()
+        # Verify A is also kept when a fresh history for A replaces only A.
+        from portfolio_dashboard.market_data import (
+            AdjustmentBasis,
+            HistoryPoint,
+            PriceHistory,
+            Provenance,
+            ValuationSource,
+            ValueStatus,
+        )
+
+        fresh_a = PriceHistory(
+            ValueStatus.AVAILABLE,
+            Provenance(ValuationSource.PROVIDER, started, None, "yfinance"),
+            eur,
+            "Europe/Berlin",
+            AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            (HistoryPoint(oct_27, Decimal("55"), Decimal(0)),),
+        )
+        with db:
+            live_data.save_daily_closes(db, day, {depot_a: fresh_a})
+        after_replace_a = live_data.load_daily_closes(db)
+        assert after_replace_a[key_a] == {oct_27: Decimal("55")}
+        assert after_replace_a[key_b] == after_markets[key_b]
+        assert after_replace_a[key_c] == after_markets[key_c]
+
+
+def test_refresh_markets_excludes_assets_and_daily_bar_indices(monkeypatch, tmp_path):
+    """#530 AC4: ASSETS and DAILY_BAR_INDICES are neither stored nor completed from manual entries."""
+    from portfolio_dashboard.backend import live_data
+
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    day = started.date()
+    oct_26, oct_27 = date(2026, 10, 26), date(2026, 10, 27)
+    calendars = market_overview.market_calendars(day)
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    excluded_items = (
+        *market_overview.ASSETS,
+        *(i for i in market_overview.WORLD_INDICES if i.symbol in market_overview.DAILY_BAR_INDICES),
+    )
+    excluded_keys = {_market_key(item) for item in excluded_items}
+    monkeypatch.setattr(index_members, "members", lambda: {})
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+
+    # Clean run stores no excluded keys.
+    with closing(store.open_store(tmp_path / "clean.sqlite")) as db:
+        markets.refresh_markets(db, started, ticker_factory=yahoo.factory, clock=lambda: started)
+        clean_stored = live_data.load_daily_closes(db)
+        clean_bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+    assert clean_stored.keys().isdisjoint(excluded_keys)
+    # Non-EXCHANGES market symbols (e.g. ^GSPC with exchange SNP, calendar NYQ) are stored.
+    sp500 = next(item for item in market_overview.WORLD_INDICES if item.symbol == "^GSPC")
+    assert _market_key(sp500) in clean_stored
+
+    # Manual stored closes on excluded keys change no value (even with missing Oct 27 bar).
+    yahoo_gap = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo_gap.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                          frame_exchange=item.calendar or "GER")
+    yahoo_gap.empty_closes.add(oct_27)
+    with closing(store.open_store(tmp_path / "seeded.sqlite")) as db:
+        _seed_closes(db, oct_27, {
+            key: {oct_26: Decimal(str(close_of(oct_26))), oct_27: Decimal("999.99")}
+            for key in excluded_keys
+        })
+        markets.refresh_markets(db, started, ticker_factory=yahoo_gap.factory, clock=lambda: started)
+        seeded_bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+
+    with closing(store.open_store(tmp_path / "unseeded.sqlite")) as db:
+        markets.refresh_markets(db, started, ticker_factory=yahoo_gap.factory, clock=lambda: started)
+        unseeded_bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+
+    for group_name in (market_overview.ASSETS_GROUP, "Weltindizes"):
+        seeded_by_sym = {e.quote.item.symbol: e.quote for e in seeded_bundle.groups[group_name].entries}
+        unseeded_by_sym = {e.quote.item.symbol: e.quote for e in unseeded_bundle.groups[group_name].entries}
+        for item in excluded_items:
+            if item.symbol in seeded_by_sym:
+                assert seeded_by_sym[item.symbol] == unseeded_by_sym[item.symbol]
+                assert Decimal("999.99") not in dict(seeded_by_sym[item.symbol].closes).values()
+    assert clean_bundle.groups[market_overview.ASSETS_GROUP].entries
+
+
+def test_refresh_markets_does_not_add_price_requests(monkeypatch, tmp_path):
+    """#530 AC5: stored closes add zero history, quote, info, or batched quote requests."""
+    from portfolio_dashboard.models import QuoteUnit
+
+    started = datetime(2026, 10, 28, 9, 40, tzinfo=BERLIN)
+    oct_26, oct_27 = date(2026, 10, 26), date(2026, 10, 27)
+    etf = market_overview.EUROPE_SECTORS[0]
+    member = Constituent("Synthetische Index AG", "SYN.DE")
+    calendars = market_overview.market_calendars(started.date())
+    monkeypatch.setattr(index_members, "members", lambda: {"Demo": (member,)})
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+
+    def run_once(db_path, seed):
+        yahoo = FakeYahoo(calendars, lambda: started)
+        for symbols in GROUPS.values():
+            for item in symbols:
+                yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                          frame_exchange=item.calendar or "GER")
+        yahoo.add(member.symbol, "GER", "EUR")
+        yahoo.empty_closes.add(oct_27)
+        info_calls, quote_batches = [], []
+        factory = _make_member_ticker_factory(yahoo, member.symbol, info_calls)
+
+        def quote_fetch(symbols):
+            quote_batches.append(symbols)
+            return {}
+
+        with closing(store.open_store(db_path)) as db:
+            if seed:
+                _seed_closes(db, oct_27, {
+                    _market_key(etf): {oct_26: Decimal("100"), oct_27: Decimal("102")},
+                    ("GER", member.symbol, QuoteUnit("EUR", Decimal(1))): {
+                        oct_26: Decimal("100"), oct_27: Decimal("102"),
+                    },
+                })
+            markets.refresh_markets(
+                db, started, ticker_factory=factory, clock=lambda: started, quote_fetch=quote_fetch
+            )
+        return len(yahoo.history_calls_all()), len(
+            [c for c in yahoo.calls if c[1] == "quote"]
+        ), len(info_calls), len(quote_batches)
+
+    assert run_once(tmp_path / "without.sqlite", False) == run_once(tmp_path / "with.sqlite", True)
+
+
+def test_refresh_markets_rolls_back_closes_on_bundle_write_failure(monkeypatch, tmp_path):
+    """#530: closes share the bundle transaction and roll back on write failure."""
+    from portfolio_dashboard.backend import live_data
+
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    oct_27 = date(2026, 10, 27)
+    calendars = market_overview.market_calendars(started.date())
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    monkeypatch.setattr(index_members, "members", lambda: {})
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+    etf_key = _market_key(market_overview.EUROPE_SECTORS[0])
+    previous = {etf_key: {oct_27: Decimal("88")}}
+    write = store.upsert_result
+
+    def fail_on_closes(db, result):
+        write(db, result)
+        if result.name == "closes":
+            raise sqlite3.OperationalError("synthetic closes write failure")
+
+    db_path = tmp_path / "rollback.sqlite"
+    with closing(store.open_store(db_path)) as db:
+        _seed_closes(db, oct_27, previous)
+    monkeypatch.setattr(store, "upsert_result", fail_on_closes)
+    with closing(store.open_store(db_path)) as db:
+        with pytest.raises(sqlite3.OperationalError):
+            markets.refresh_markets(db, started, ticker_factory=yahoo.factory, clock=lambda: started)
+        assert store.get_result(db, "markets", "", "bundle", markets.MarketBundle) is None
+        assert live_data.load_daily_closes(db) == previous
+
+
+def test_refresh_markets_keeps_usable_history_for_overlapping_member(monkeypatch, tmp_path):
+    """#530: a transient failure for a duplicate index member keeps the usable fetch in live/closes."""
+    from portfolio_dashboard.backend import live_data
+    from portfolio_dashboard.models import QuoteUnit
+
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    oct_27 = date(2026, 10, 27)
+    member = Constituent("Synthetische Doppelt AG", "DUP.DE")
+    key = ("GER", member.symbol, QuoteUnit("EUR", Decimal(1)))
+    calendars = market_overview.market_calendars(started.date())
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    yahoo.add(member.symbol, "GER", "EUR")
+    member_history_calls = 0
+    base_factory = _make_member_ticker_factory(yahoo, member.symbol, [])
+
+    class _FlakyMemberTicker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+            self.inner = base_factory(symbol)
+
+        def get_info(self):
+            return self.inner.get_info()
+
+        def history(self, **kwargs):
+            nonlocal member_history_calls
+            if self.symbol == member.symbol:
+                member_history_calls += 1
+                if member_history_calls == 2:
+                    raise RuntimeError("transient provider failure")
+            return self.inner.history(**kwargs)
+
+        def get_history_metadata(self):
+            return self.inner.get_history_metadata()
+
+    monkeypatch.setattr(index_members, "members", lambda: {"A": (member,), "B": (member,)})
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+
+    with closing(store.open_store(tmp_path / "overlap.sqlite")) as db:
+        markets.refresh_markets(db, started, ticker_factory=_FlakyMemberTicker, clock=lambda: started)
+        stored = live_data.load_daily_closes(db)
+
+    assert member_history_calls == 2
+    assert key in stored and oct_27 in stored[key]
+
+
+def test_refresh_markets_mismatch_overrides_usable_history_for_overlapping_member(monkeypatch, tmp_path):
+    """#530: a metadata mismatch for a duplicate member still removes its stored closes."""
+    from portfolio_dashboard.backend import live_data
+    from portfolio_dashboard.models import QuoteUnit
+
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    oct_27 = date(2026, 10, 27)
+    member = Constituent("Synthetische Doppelt AG", "DUP.DE")
+    key = ("GER", member.symbol, QuoteUnit("EUR", Decimal(1)))
+    calendars = market_overview.market_calendars(started.date())
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    yahoo.add(member.symbol, "GER", "EUR")
+    member_meta_calls = 0
+    base_factory = _make_member_ticker_factory(yahoo, member.symbol, [])
+
+    class _MismatchMemberTicker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+            self.inner = base_factory(symbol)
+
+        def get_info(self):
+            return self.inner.get_info()
+
+        def history(self, **kwargs):
+            frame = self.inner.history(**kwargs).copy()
+            if self.symbol == member.symbol and member_meta_calls == 1:
+                frame.index = frame.index.tz_localize(None).tz_localize("America/New_York")
+            return frame
+
+        def get_history_metadata(self):
+            nonlocal member_meta_calls
+            meta = dict(self.inner.get_history_metadata())
+            if self.symbol == member.symbol:
+                member_meta_calls += 1
+                if member_meta_calls == 2:
+                    meta["exchangeTimezoneName"] = "America/New_York"
+            return meta
+
+    monkeypatch.setattr(index_members, "members", lambda: {"A": (member,), "B": (member,)})
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+
+    with closing(store.open_store(tmp_path / "overlap_mismatch.sqlite")) as db:
+        _seed_closes(db, oct_27, {key: {oct_27: Decimal("99")}})
+        markets.refresh_markets(db, started, ticker_factory=_MismatchMemberTicker, clock=lambda: started)
+        stored = live_data.load_daily_closes(db)
+
+    assert member_meta_calls == 2
+    assert key not in stored

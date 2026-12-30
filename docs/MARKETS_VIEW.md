@@ -26,7 +26,10 @@ Von oben nach unten (`web/static/js/markets.js`):
 - **Termine:** je eine Spalte für USA und Europa, darunter eingeklappt „Zuletzt veröffentlicht“.
 - **Ansicht** (`Weltindizes` | `Branchen USA` | `Branchen Europa`): Marktbreite („Im Plus x von
   y“, stärkster und schwächster Wert), Treemap mit gleich großen Kacheln und Tabelle mit Kurs und
-  allen vier Zeiträumen. Ein Index mit hinterlegten Mitgliedern führt per Kachel oder Name zu
+  allen vier Zeiträumen. Für Symbole mit Handelskalender außer `DAILY_BAR_INDICES` sowie für
+  Indexmitglieder ergänzt der Marktschritt fehlende abgeschlossene Handelstage aus den
+  gespeicherten Schlusskursen (`live/closes`), damit „Heute“ nach der Eröffnung nicht unnötig
+  auf „n. v.“ fällt. Ein Index mit hinterlegten Mitgliedern führt per Kachel oder Name zu
   `#/maerkte/<Index>` (Name URL-kodiert), der [Indexdetailansicht](#indexdetail).
 - **Devisen & Rohstoffe:** Tabelle mit Kurs und allen vier Zeiträumen. Für „Heute“ gilt der von
   Yahoo genannte Vortagesschluss (`regularMarketPreviousClose`) aus derselben Kursantwort; im
