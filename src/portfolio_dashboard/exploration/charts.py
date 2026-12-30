@@ -58,7 +58,7 @@ from .comparison import (
     comparison_data,
     render_comparison,
 )
-from .data import currency_code, dates, prices, statement
+from .data import US_VENUE_HOURS, currency_code, dates, prices, statement
 from .theme_data import (
     AnalysisUnavailable,
     Band,
@@ -811,6 +811,13 @@ def _compute_sec_events(analysis: ThemeData, bundle: dict) -> None:
     )
 
 
+UNCONFIRMED_TARGET_CURRENCY = "Währung unbestätigt"
+UNCONFIRMED_TARGET_NOTE = (
+    "Yahoo nennt für diese Kursziele keine Währung; "
+    "sie kann von der Handelswährung abweichen."
+)
+
+
 def _currencies(number, bundle):
     """Check the listing preconditions of a topic and return its display currencies.
 
@@ -826,6 +833,13 @@ def _currencies(number, bundle):
     money = report_currency if number in BUSINESS_TOPICS else quote_currency
     if number == 11:
         money = "USD"  # Reactions are explicitly compared in USD against SPY.
+    if number == 16:
+        # Yahoo names no currency for analyst price target changes.
+        money = (
+            "USD"
+            if quote_currency == "USD" and bundle.get("exchange") in US_VENUE_HOURS
+            else UNCONFIRMED_TARGET_CURRENCY
+        )
     if number in (30, 31, 32, 33, 34, 35, 36, 37, 38):
         money = None  # These panels already carry their final names and units.
     if number == 28:
@@ -1203,6 +1217,8 @@ def _compute(a, number, bundle, currency, total, months, money=None):
         a.note = (
             "Einzelne Analystenaktionen, kein rekonstruierter historischer Konsens."
         )
+        if money != "USD":
+            a.note += f" {UNCONFIRMED_TARGET_NOTE}"
     elif number == 17:
         data = bundle["insiders"].copy()
         data["Datum"] = (

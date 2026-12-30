@@ -294,6 +294,10 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
   Marktvergleiche mit SPY/QQQ bzw. S&P 500/Nasdaq-100 sind ausdrücklich US-Referenzen.
 - Analysten-, Eigentümer- und Optionsdaten sind Snapshots. Meldedatum und
   Abrufdatum sind unterschiedliche Größen; Optionsquotes werden auf Qualität gefiltert.
+- **Kurszieländerungen** (Thema 16) tragen nur dann die Einheit `USD`, wenn das Listing
+  an einem US-Börsenplatz (`US_VENUE_HOURS`) in `USD` notiert; sonst lautet die Einheit
+  „Währung unbestätigt“ mit dem Hinweis, dass Yahoo keine Währung für diese Kursziele
+  nennt und sie von der Handelswährung abweichen kann.
 
 ## Theme-Daten
 

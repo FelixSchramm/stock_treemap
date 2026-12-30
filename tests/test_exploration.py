@@ -1890,6 +1890,68 @@ def test_malformed_price_target_stores_unavailable_status(bundle, target):
     assert (stored.status, stored.reason, stored.panels) == ("unavailable", GENERIC_FAILURE, [])
 
 
+def _price_target_change_bundle(bundle, exchange, currency):
+    """Build a synthetic bundle with one price target change from 90 to 120."""
+    symbol = bundle["symbol"]
+    updated = dict(bundle)
+    updated["exchange"] = exchange
+    updated["currencies"] = {symbol: currency} if currency is not None else {}
+    updated["actions"] = pd.DataFrame(
+        {
+            "Firm": ["Example Research"],
+            "ToGrade": ["Buy"],
+            "FromGrade": ["Hold"],
+            "Action": ["up"],
+            "priceTargetAction": ["Raises"],
+            "currentPriceTarget": [120.0],
+            "priorPriceTarget": [90.0],
+        },
+        index=pd.DatetimeIndex([pd.Timestamp("2026-06-15")]),
+    )
+    return updated
+
+
+@pytest.mark.parametrize(
+    ("exchange", "currency"),
+    [
+        ("GER", "EUR"),
+        ("NYQ", "EUR"),
+        ("NYQ", None),
+    ],
+)
+def test_price_target_changes_hide_unconfirmed_currency(bundle, exchange, currency):
+    """Topic 16 only labels USD on confirmed US USD listings."""
+    theme = compute_theme(16, _price_target_change_bundle(bundle, exchange, currency))
+    panel = theme.panels[0]
+    assert panel.unit == "Währung unbestätigt"
+    assert [list(s.y) for s in panel.series] == [[90.0], [120.0]]
+    assert (
+        "Yahoo nennt für diese Kursziele keine Währung; "
+        "sie kann von der Handelswährung abweichen."
+    ) in theme.note
+    for forbidden in ("EUR", "USD"):
+        assert forbidden not in panel.unit
+        assert forbidden not in theme.note
+
+
+def test_price_target_changes_keep_usd_for_us_listing(bundle):
+    """Topic 16 keeps USD and its original note for a US venue quoted in USD."""
+    theme = compute_theme(16, _price_target_change_bundle(bundle, "NMS", "USD"))
+    panel = theme.panels[0]
+    assert panel.unit == "USD"
+    assert [list(s.y) for s in panel.series] == [[90.0], [120.0]]
+    assert (
+        theme.note
+        == "Einzelne Analystenaktionen, kein rekonstruierter historischer Konsens."
+    )
+
+
+def test_current_price_targets_keep_listing_currency(bundle):
+    """Topic 15 stays unchanged and keeps EUR for a German EUR listing."""
+    theme = compute_theme(15, _price_target_change_bundle(bundle, "GER", "EUR"))
+    assert theme.panels[0].unit == "EUR"
+
+
 def test_freezing_new_topics_preserves_the_preconversion_reference(tmp_path, monkeypatch):
     """Adding a topic cannot replace an existing reference with a converted figure."""
     path = tmp_path / "figures.json"
