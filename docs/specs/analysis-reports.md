@@ -1,0 +1,48 @@
+# Save AI stock reports and add assessed shares to the Sheets watchlist
+
+Epic: #536. Integration branch: `agents/analysis-reports`.
+
+## Goal
+Keep a concise, dated report for every successful AI stock assessment.
+Use the existing Sheets Watchlist as the only membership list before the migration in #477–#482.
+
+## Success criteria
+- A consented, validated web assessment saves automatically, even with the tab closed.
+- The Claude Value Analyse skill can export v1 JSON. Preview and confirmation save it once.
+- Facts alone, rejected output and cancelled imports have no durable effect.
+- Each distinct run adds history. Replaying a run cannot create a duplicate report or membership.
+- Keep the summary, cited opportunities and risks, metrics with units, sources, origin and cut-off.
+- Show three DCF results if available, otherwise a reason. Attach later confirmed calculations to the originating report.
+- Open dated history through Watchlist or Berichte and download the selected revision as a private PDF.
+- Separate save status from Sheet status. Review conflicts and recover failed writes without another AI call.
+- After a removal directly in Sheets, ask the owner on the next visit after a reliable refresh whether to delete linked reports.
+- Keep them until explicitly confirmed. Never infer removal from stale data, a failed read, an ambiguous match or a row reorder.
+- Save on hal first and mirror the complete dated history and revisions asynchronously to the app's existing private R2 bucket.
+- Show local save, R2 replication and Watchlist status independently. Confirmed deletion propagates to both stores.
+- Deleting a report leaves other reports and Sheet membership alone.
+
+## Non-goals
+- No automatic AI starts, transaction changes, scheduled reanalysis or historical scraping.
+- No second watchlist, edits to the live Claude skill, D1, MCP, public hosting or deployment.
+
+## Constraints
+- Feature off by default. All devices with existing private app access may read the archive and PDFs.
+- Only the authenticated owner may initiate writes, imports, retries, resolution, removal decisions or archival of new analyses.
+- Keep per-run consent, current limits, temporary capabilities and 24-hour raw expiry.
+- Use private SQLite on hal with transactional pending actions. Use a separate reports/v1/ prefix in the configured R2_BUCKET.
+- Keep report contents out of dashboard snapshots, logs and public URLs. Generate PDFs on demand and never sync raw jobs.
+- One writer on hal. R2 is a recoverable replica. No public links, browser credentials, live failover or second writer.
+- Store only allowlisted derived outputs. No raw filings, prompts, credentials, private DCF forms or job files.
+- Keep existing readers read-only. Separate writer with fixed workbook, tabs, headers and field allowlist.
+- Preserve formulas, registry and owner-only geprueft. Never infer an ISIN, security form or verified status.
+- An unambiguous symbol and venue with consistent currency may enter unverified without ISIN. Hold conflicts for owner review.
+- Use synthetic fixtures only. No live access, activation or credential provisioning in this run.
+- German UI and operator guides. English agent material. Keep storage and Sheet adapters replaceable.
+
+## Glossary
+- **Assessment** means a validated completed AI result, including a negative conclusion.
+- **Report** means a dated snapshot of that assessment with separately dated DCF revisions.
+- **Membership** means a row on the existing Watchlist tab. It does not certify price eligibility.
+- **Pending action** means a durable request to ensure membership, independent from report retrieval.
+
+## Learnings
