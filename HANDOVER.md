@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 471
-current_pr: 585
+next_role: WORKER
+current_issue: 472
+current_pr: null
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -18,14 +18,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#468**: PR **#582** merged into `agents/depot-reliability` (`35327c2`, no review fixes needed); verified with `ruff check .` and full offline pytest (`5084 passed, 1 skipped`).
 - Issue **#469**: PR **#583** merged into `agents/depot-reliability` (`02b00da`; review fix `bdbe2a2`); verified with `ruff check .`, targeted tests (`166 passed`), and full offline pytest (`5100 passed, 1 skipped`).
 - Issue **#470**: PR **#584** merged into `agents/depot-reliability` (`5078ffc`, no review fixes needed); verified with `ruff check .`, targeted tests (`47 passed`), and full offline pytest (`5103 passed, 1 skipped`).
+- Issue **#471**: PR **#585** merged into `agents/depot-reliability` (`c1fac66`; review fix `7b6a71a`); verified with `ruff check .`, targeted backend tests (`105` + `93 passed`), full offline pytest (`5112 passed, 1 skipped`), and the documented `metrics` CLI smoke test.
 
 ## In progress
 
-- Issue **#471** (`issue-471-backend-metrics`, PR **#585**): backend runtime, failure rate and request queue wait metrics (read-only `metrics` CLI, `backend_metric` INFO logs, master schema v6 nullable `request_queue.requested_at`, docs in `docs/PI_BACKEND.md`).
+- (none)
 
 ## Next step
 
-- Review PR **#585** for issue **#471** as `REVIEWER`.
+- Start issue **#472** (Separate live overlays from snapshot transport and caching) as `WORKER`.
 
 ## Open questions / decisions taken
 
