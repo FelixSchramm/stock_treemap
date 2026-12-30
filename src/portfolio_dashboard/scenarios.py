@@ -4,6 +4,8 @@ Original observations, manual normalizations and future plans remain separate.
 Only exact confirmed bindings participate in the effective report selection.
 """
 
+import hashlib
+import sqlite3
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
@@ -16,6 +18,7 @@ from portfolio_dashboard.fundamentals import (
     VerifiedFundamentalIdentity,
     _tuple,
 )
+from portfolio_dashboard.fundamentals_cache import store_key
 from portfolio_dashboard.intrinsic_models import (
     InputReference,
     Scenario,
@@ -307,33 +310,144 @@ class ScenarioRepository:
             return document
 
     def save(self, document: ScenarioDocument) -> ScenarioDocument:
-        from portfolio_dashboard.scenario_codec import encode_document
+        """Append a new revision directly without storing a request receipt.
 
+        :param document: Document edited on top of the current stored revision.
+        :return: The newly committed document with incremented revision.
+        """
         with self._database.transaction() as connection:
             if not isinstance(document, ScenarioDocument):
                 raise TypeError("document must be ScenarioDocument")
-            key = document.inputs.instrument_id
-            rows = connection.execute(
-                "SELECT revision, payload FROM scenario_versions WHERE instrument_id = ? ORDER BY revision",
-                (key,),
-            ).fetchall()
-            previous = tuple(self._decode(row, key) for row in rows)
-            expected = previous[-1].revision if previous else 0
-            if document.revision != expected:
-                raise ScenarioConflict(
-                    "Daten wurden geändert. Erneut laden und Änderungen prüfen."
+            return self._append_revision(connection, document)
+
+    def submit(
+        self,
+        request_id: str,
+        identity: VerifiedFundamentalIdentity,
+        document: ScenarioDocument,
+        *,
+        base_revision: int,
+    ) -> ScenarioDocument:
+        """Commit a scenario revision and its replay receipt in one transaction.
+
+        Replaying the same ``request_id`` with the same validated identity,
+        ``base_revision`` and exact encoded document intent returns the originally
+        committed revision even after later revisions advance the document.
+        Reusing ``request_id`` with any other identity, base revision or document
+        intent raises ``ScenarioConflict`` without reading or returning the saved
+        document contents.
+
+        :param request_id: Non-blank trimmed replay key for this submission.
+        :param identity: Validated security identity authorized for this edit.
+        :param document: Submitted scenario document based on ``base_revision``.
+        :param base_revision: Expected revision before this submission.
+        :return: The committed document revision bound to ``request_id``.
+        """
+        with self._database.transaction() as connection:
+            if (
+                type(request_id) is not str
+                or not request_id
+                or request_id != request_id.strip()
+            ):
+                raise ValueError(
+                    "request_id must be nonblank text without surrounding whitespace"
                 )
-            if previous:
-                self._identity(previous[-1], document.originals.identity)
-                self._versions(document, previous)
-                if document.changed_at < previous[-1].changed_at:
-                    raise ValueError("change time cannot precede saved revision")
-            saved = replace(document, revision=expected + 1)
+            if not isinstance(identity, VerifiedFundamentalIdentity):
+                raise TypeError("identity must be VerifiedFundamentalIdentity")
+            if not isinstance(document, ScenarioDocument):
+                raise TypeError("document must be ScenarioDocument")
+            if type(base_revision) is not int or base_revision < 0:
+                raise ValueError("base_revision must be a nonnegative integer")
+            if document.revision != base_revision:
+                raise ValueError("base_revision must match document revision")
+            self._identity(document, identity)
+            identity_key = store_key(identity.data_key)
+            intent_sha256 = self._intent_digest(document)
+            receipt = connection.execute(
+                "SELECT identity_key, base_revision, intent_sha256, instrument_id, revision "
+                "FROM scenario_request_receipts WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if receipt is not None:
+                if (receipt[0], receipt[1], receipt[2]) != (
+                    identity_key,
+                    base_revision,
+                    intent_sha256,
+                ):
+                    raise ScenarioConflict(
+                        "Anforderungs-ID wurde bereits mit anderem Inhalt oder anderer Identität verwendet."
+                    )
+                if (
+                    receipt[3] != document.inputs.instrument_id
+                    or receipt[4] != base_revision + 1
+                ):
+                    raise PrivateStorageError("data")
+                row = connection.execute(
+                    "SELECT revision, payload FROM scenario_versions "
+                    "WHERE instrument_id = ? AND revision = ?",
+                    (receipt[3], receipt[4]),
+                ).fetchone()
+                if row is None:
+                    raise PrivateStorageError("data")
+                committed = self._decode(row, receipt[3])
+                self._identity(committed, identity)
+                if (
+                    self._intent_digest(replace(committed, revision=base_revision))
+                    != intent_sha256
+                ):
+                    raise PrivateStorageError("data")
+                return committed
+            saved = self._append_revision(connection, document)
             connection.execute(
-                "INSERT INTO scenario_versions (instrument_id, revision, payload) VALUES (?, ?, ?)",
-                (key, saved.revision, encode_document(saved)),
+                "INSERT INTO scenario_request_receipts "
+                "(request_id, identity_key, base_revision, intent_sha256, instrument_id, revision) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    request_id,
+                    identity_key,
+                    base_revision,
+                    intent_sha256,
+                    saved.inputs.instrument_id,
+                    saved.revision,
+                ),
             )
             return saved
+
+    def _append_revision(
+        self, connection: sqlite3.Connection, document: ScenarioDocument
+    ) -> ScenarioDocument:
+        """Validate version continuity and insert the next immutable revision."""
+        from portfolio_dashboard.scenario_codec import encode_document
+
+        key = document.inputs.instrument_id
+        rows = connection.execute(
+            "SELECT revision, payload FROM scenario_versions WHERE instrument_id = ? ORDER BY revision",
+            (key,),
+        ).fetchall()
+        previous = tuple(self._decode(row, key) for row in rows)
+        expected = previous[-1].revision if previous else 0
+        if document.revision != expected:
+            raise ScenarioConflict(
+                "Daten wurden geändert. Erneut laden und Änderungen prüfen."
+            )
+        if previous:
+            self._identity(previous[-1], document.originals.identity)
+            self._versions(document, previous)
+            if document.changed_at < previous[-1].changed_at:
+                raise ValueError("change time cannot precede saved revision")
+        saved = replace(document, revision=expected + 1)
+        connection.execute(
+            "INSERT INTO scenario_versions (instrument_id, revision, payload) VALUES (?, ?, ?)",
+            (key, saved.revision, encode_document(saved)),
+        )
+        return saved
+
+    @staticmethod
+    def _intent_digest(document: ScenarioDocument) -> str:
+        """Hash the canonical serialized document payload without duplicating it."""
+        from portfolio_dashboard.scenario_codec import encode_document
+
+        return hashlib.sha256(encode_document(document).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _identity(

@@ -120,7 +120,24 @@ Fehlgeschlagene Migrationen rollen vollständig zurück. Unbekannte Fassungen un
 Schemaabweichungen werden abgelehnt. Eine ältere App mit Schema 1 kann einen
 Store mit Schema 2 nicht öffnen; kein automatischer Downgrade. Schema 3 (#74) ergänzt
 `fundamentals_cache` für rohe Providerabrufe ([FUNDAMENTALS_CACHE.md](FUNDAMENTALS_CACHE.md)),
-ohne diese Tabelle zu verändern.
+ohne diese Tabelle zu verändern. Schema 4 (#468) ergänzt
+`scenario_request_receipts`, damit `ScenarioRepository.submit(request_id, identity, document, base_revision=...)`
+den Beleg (Anforderungs-ID, opaker Identitätsschlüssel, Basisrevision,
+SHA-256-Hash des kodierten Dokumentinhalts ohne Duplikation des Payloads,
+Fremdschlüssel auf `(instrument_id, revision)`) in derselben
+`BEGIN IMMEDIATE`-Transaktion wie die neue Revision committet. Ein Replay mit
+derselben ID, Identität, Basisrevision und identischem Inhalt liefert dieselbe
+committete Revision zurück, auch wenn spätere Änderungen bereits eine höhere
+Revision erzeugt haben; eine Wiederverwendung der ID mit abweichendem Inhalt,
+anderer Basisrevision oder anderer Identität wird mit `ScenarioConflict`
+abgelehnt, ohne gespeicherte Inhalte zu lesen oder zurückzugeben. Direkte
+`save()`-Aufrufe und `scripts/import_scenarios.py` bleiben unverändert kompatibel.
+Die Migration auf Schema 4 ist rein additiv und entfernt keine Zeilen; bei einem
+Fehler wird sie vollständig zurückgerollt. Vor einem Upgrade eine geschützte
+Sicherung der `private.sqlite3` anlegen; eine ältere App mit Schema 3 kann eine
+Schema-4-Datenbank nicht öffnen. Zur Rückkehr auf Schema 3 die App stoppen und
+die Sicherung zurückspielen (kein automatischer Downgrade). `PRAGMA foreign_key_check`
+prüft beim Öffnen die Referenzintegrität der Belege.
 
 `scenario_codec.CODEC_VERSION = 1` kennzeichnet das Payloadformat. Endliche
 Decimal-Zahlen werden als Strings ohne Float-Umweg und Zeitpunkte mit Zeitzone
