@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 531
-current_pr: null
+current_pr: 569
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -23,11 +23,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#531** (PR **#569**, branch `issue-531-full-refresh-prices-risk`): load missing performance price series (`missing_only=True`) and run `depot-risk` after `depot-performance` in `full` requests.
 
 ## Next step
 
-- Start issue **#531** as `WORKER` on a new branch off `agents/data-integrity`.
+- Review PR **#569** for issue **#531** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
