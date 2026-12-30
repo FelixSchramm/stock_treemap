@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 528
-current_pr: 566
+next_role: WORKER
+current_issue: 529
+current_pr: null
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -17,14 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#525** (PR **#535**, merge `dcaf1c9`): verified annual FCF (`_verified_fcf`, `_add_if_present`) in topics 14/22/23/24, preserved topic 23 FCF-only years and omitted empty FCF series in topics 14/24, and shared `BLOCKED_INDUSTRIES` reverse DCF gate in topic 27.
 - Issue **#526** (PR **#564**, merge `ecf7a65`): `live` waits up to 120 seconds (`_LOCK_WAIT_SECONDS`) for the backend lock and logs one warning when skipping (exit code 0, no run record).
 - Issue **#527** (PR **#565**, merge `5f8f549`): `_live_quote` checks `observed > quote.valuation.provenance.retrieved_at` instead of run start; `market_overview.load_quotes`, `IndexMarketData`, and `backend/markets.refresh_markets` accept an injectable `clock` (default UTC now) forwarded from `backend/daily.run_steps`.
+- Issue **#528** (PR **#566**, merge `aab20a6`): 24-hour markets (`ASSETS`) use Yahoo's `regularMarketPreviousClose` from the checked v7 quote row in both `markets` and `live` runs without falling back to the previous daily bar; docs and tests updated.
 
 ## In progress
 
-- Issue **#528** (PR **#566**, branch `issue-528-previous-close`, commit `2e7bb30`): 24-hour markets (`ASSETS`) use Yahoo's `regularMarketPreviousClose` from the checked v7 quote row in both `markets` and `live` runs without falling back to the previous daily bar; docs and tests updated.
+- None.
 
 ## Next step
 
-- Review PR **#566** for issue **#528** as `REVIEWER`.
+- Implement issue **#529** as `WORKER`.
 
 ## Open questions / decisions taken
 
