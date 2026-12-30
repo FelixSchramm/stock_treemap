@@ -1,0 +1,43 @@
+# Correct and stable data in the Depot dashboard
+
+Epic: #523. Integration branch: `agents/data-integrity`.
+
+## Goal
+Some figures are wrong while they look right, and pressing "Aktualisieren" in the morning replaces a good
+nightly state with one that has gaps. When the epic is done, every shown figure is correct or "n. v." with a
+reason, and a refresh never shows less than the run before it without a cause in the data.
+
+## Success criteria
+- No price target carries an unconfirmed currency, and no free cash flow is shown without verified capital expenditure.
+- "Heute" of 24-hour markets refers to the previous close the provider names for the current contract.
+- A refresh at any time of day keeps the periods, SMA200 and 52-week figures that the stored closes support.
+- A live run that meets a short lock runs a little later; one that is skipped leaves a line in the journal.
+- After a purchase and a full request, Rendite and Risiko include the new position.
+
+## Non-goals
+- Filling other gaps: Start curves, empty Fundamental cards, Watchlist types, home listings, a second price source.
+- Closes the provider never delivered, and closes older than the 14 days kept in `live/closes`.
+- The start dates of Woche, Monat and Jahr during a live day (#315), and #414.
+- New columns, badges or layout changes; new schedules or timers; a snapshot schema change.
+- Loading analysis data in a full request; the nightly run and epic #458 cover that.
+
+## Constraints
+- Baseline: `main` including epic #454. No new dependencies.
+- No network access in tests. Synthetic instruments and values only: never real holdings, amounts, quantities
+  or recorded provider responses.
+- A missing or doubtful input gives "n. v." with an existing reason code, never a silent substitute.
+- The backend runs on a Raspberry Pi: no additional price request per instrument. Allowed are one batched
+  quote request in the markets step and the missing series of a new purchase.
+- SQLite is used by the main thread only; market data is fetched in worker threads.
+- User-facing texts and docs are German. A changed rule is changed in its document in the same PR, with one line
+  in `docs/decisions.md`.
+
+## Glossary
+- **Run start** (`now`, `started`): the time a step begins. It decides which sessions are complete, nothing else.
+- **Retrieval time**: `provenance.retrieved_at`, taken when the answer of one request arrived.
+- **Completed close**: the close of a regular session that had ended at the retrieval time of its history.
+- **Stored closes**: `Result("live", "", "closes")` of type `DailyCloses`, completed closes of the last 14 days per
+  `ListingKey` (venue, Yahoo symbol, quote unit).
+- **24-hour market**: a `MarketSymbol` with `calendar is None` (the four `ASSETS`).
+- **Daily-bar index**: a symbol in `DAILY_BAR_INDICES`; it has a calendar but follows the provider's own bars.
+- **Full request**: a run of kind `request` for `full`, started with "Aktualisieren".
