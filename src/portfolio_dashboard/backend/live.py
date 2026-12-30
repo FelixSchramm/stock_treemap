@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing
@@ -42,8 +43,10 @@ from .lock import backend_lock
 from .markets import GroupBreadth, MarketBundle, TradingSession, VenueSessions
 from .r2 import published_core
 
+_LOG = logging.getLogger(__name__)
 _BERLIN = ZoneInfo("Europe/Berlin")
 _US_VENUES = {"NMS", "NGM", "NCM", "ASE", "PCX"}
+_LOCK_WAIT_SECONDS = 120
 
 
 class LiveTimeout(BaseException):
@@ -472,11 +475,15 @@ def run_live(
     db_path: Path, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     fetch: Callable[[tuple[str, ...]], Mapping] = yahoo_quotes, publish: Callable,
 ) -> store.Run | None:
-    """Run one live cycle, or skip immediately when the backend lock is held."""
+    """Run one live cycle, waiting for the backend lock before skipping."""
     with ExitStack() as stack:
         try:
-            stack.enter_context(backend_lock(db_path))
+            stack.enter_context(backend_lock(db_path, wait_seconds=_LOCK_WAIT_SECONDS))
         except TimeoutError:
+            _LOG.warning(
+                "Live-Lauf ausgelassen: Backend-Sperre nach %g Sekunden noch belegt.",
+                _LOCK_WAIT_SECONDS,
+            )
             return None
         if not db_path.is_file():
             return None
