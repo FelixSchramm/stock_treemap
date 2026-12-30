@@ -8,6 +8,7 @@ from requests.exceptions import Timeout
 
 from portfolio_dashboard.config import SourceConfig, SourceKind
 from portfolio_dashboard.instruments import EquityForm, resolve_listing
+from portfolio_dashboard.local_source import DEPOT_VENUES, US_VENUE_HOURS
 from portfolio_dashboard.models import (
     CostBasisStatus,
     InstrumentType,
@@ -85,10 +86,37 @@ def test_held_stock_gets_listing_cost_basis_and_sheet_fallback():
 
 
 def test_unverified_or_unsupported_listings_give_no_registry_entry():
-    for row in (stock(verified=""), stock(venue="NMS", currency="USD", symbol="SYN")):
+    for row in (stock(verified=""), stock(venue="JPX", currency="JPY", symbol="SYN.T")):
         result = portfolio([row], [buy("T1", STOCK, 1, 10)])
         assert result.listings == ()
         assert result.snapshot.positions[0].instrument.trading_venue is None
+
+
+@pytest.mark.parametrize("venue", sorted(US_VENUE_HOURS))
+def test_us_listings_in_usd_are_accepted_for_the_depot(venue):
+    """AC1 (#456): verified US listings in USD produce one VerifiedListing."""
+    tables = parse_tables(
+        instruments(stock(symbol="SYN", venue=venue, currency="USD")),
+        journal(buy("T1", STOCK, 10, 1000)),
+        prices(),
+    )
+    result = build_portfolio(tables, imported_at=NOW, venues=DEPOT_VENUES)
+    (listing,) = result.listings
+    assert listing.instrument.trading_venue == venue
+    assert listing.instrument.quote_unit.currency == "USD"
+    assert listing.instrument.provider_mapping.symbol == "SYN"
+
+
+def test_us_listing_in_eur_is_rejected_with_incomplete_listing_warning():
+    """AC1 (#456): a US venue with currency EUR yields no listing and incomplete_listing."""
+    tables = parse_tables(
+        instruments(stock(symbol="SYN", venue="NMS", currency="EUR")),
+        journal(buy("T1", STOCK, 10, 1000)),
+        prices(),
+    )
+    result = build_portfolio(tables, imported_at=NOW, venues=DEPOT_VENUES)
+    assert result.listings == ()
+    assert [w.code for w in result.snapshot.warnings] == ["incomplete_listing"]
 
 
 def test_incomplete_or_duplicate_listings_are_dropped_with_row_warnings():

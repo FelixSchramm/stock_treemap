@@ -890,7 +890,7 @@ def test_live_usd_quote_with_reversed_daily_fx_rate_keeps_daily_value():
 
 
 def test_live_usd_quote_with_daily_fx_rate_revalues_normally():
-    """AC4 (#455): with a daily USD->EUR rate of 0.94, 500 * 7.00 * 0.94 = 3290.00 EUR."""
+    """AC4 (#455/#456): with a daily USD->EUR rate of 0.94, 500 * 7.00 * 0.94 = 3290.00 EUR."""
     fx = FxRate("USD", "EUR", Decimal("0.94"), Provenance(ValuationSource.PROVIDER, DAILY, DAILY, "yfinance"))
     bundle, verified, depot_listings, prices = _live_usd_depot(fx)
     result = live._depot_view(bundle, verified, depot_listings, prices, set())
@@ -898,4 +898,5 @@ def test_live_usd_quote_with_daily_fx_rate_revalues_normally():
     assert us["amount_eur"] == Decimal("3290.00")
     assert result["total_eur"] == Decimal("3290.00")
     assert us["price"] == Decimal("7.00")
+    assert us["today"].quantize(Decimal("0.01")) == Decimal("7.36")
     assert us["valuation_status"] == "available"
