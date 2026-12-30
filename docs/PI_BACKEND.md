@@ -258,9 +258,10 @@ Der vorgesehene Timer startet den Befehl montags bis freitags von 08:00 bis
 22:15 Uhr (Europe/Berlin) alle 15 Minuten. Der Lauf richtet sich nach den
 gespeicherten regulären Sitzungen und Mittagspausen. Asiatische Handelsplätze
 liegen ganz oder teilweise außerhalb dieses Timerfensters und werden deshalb
-nicht live aktualisiert; ihre Stände kommen aus dem Tageslauf. Bei belegter Backend-Sperre
-oder ohne offene Sitzung endet der Befehl sofort mit Status 0. Ein aktiver
-Lauf hat ein Zeitlimit von vier Minuten.
+nicht live aktualisiert; ihre Stände kommen aus dem Tageslauf. Bei belegter Backend-Sperre wartet der Befehl bis zu zwei Minuten; ist sie
+danach noch belegt, protokolliert er eine Warnung und endet mit Status 0.
+Ohne offene Sitzung endet er sofort mit Status 0. Ein aktiver Lauf hat
+einschließlich Wartezeit ein Zeitlimit von vier Minuten.
 
 Depot, Watchlist und Marktgruppen einschließlich Indexständen teilen sich den
 Yahoo-Sammelabruf für offene Handelsplätze. Rund um die Uhr gehandelte
