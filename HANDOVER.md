@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 529
-current_pr: null
+current_pr: 567
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -21,11 +21,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#529** (PR **#567**): keep completed closes dropped from later Depot and Watchlist histories via `backend/live_data.complete_history`, per-listing merge/14-day pruning in `save_daily_closes`, optional `provider_wrapper` on local coordinators, and one count-only warning in `backend/daily.py`.
 
 ## Next step
 
-- Implement issue **#529** as `WORKER`.
+- Review PR **#567** for issue **#529** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
