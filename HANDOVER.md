@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 461
-current_pr: null
+current_pr: 574
 integration_branch: agents/fundamentals-coverage
 issues: [459, 460, 461, 462, 463, 464]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#461** implemented on `issue-461-valuation-catch-up` (PR **#574**): mapped shares without blocking identity issues or a `ScenarioConflict` are now also due when neither the stored entry nor a saved scenario document supplies a report set matching the current owner inputs.
 
 ## Next step
 
-- Implement issue **#461** as `WORKER`.
+- Review and merge PR **#574** for issue **#461** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
