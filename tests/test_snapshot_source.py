@@ -1123,3 +1123,104 @@ def test_app_refreshes_watchlist_when_live_manifest_changes(tmp_path, monkeypatc
     assert not app.exception
     after = app.session_state[WATCHLIST_BUNDLE_KEY]
     assert after.entries[0].period("Heute").percent == Decimal("7.77")
+
+
+def test_source_times_match_across_dir_and_fake_r2_without_loading_analysis_objects(tmp_path):
+    """AC1/AC4 (#466): local and fake R2 readers agree, ignore mtimes and skip analysis fetches."""
+    from portfolio_dashboard.backend import export, store
+
+    db_path = tmp_path / "master.sqlite"
+    oct23 = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    oct23_day = date(2026, 10, 23)
+    oct28 = datetime(2026, 10, 28, 11, 59, tzinfo=UTC)
+    oct28_day = date(2026, 10, 28)
+
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("daily-1", "daily", oct23, oct23, "ok", "0.1.0"))
+        store.upsert_result(db, store.Result("depot", "", "bundle", oct23_day, {"cash": "10"}))
+        store.upsert_snapshot(db, store.Snapshot(oct23_day, "depot", {"cash": "10"}, oct23))
+        store.upsert_result(db, store.Result("markets", "", "bundle", oct23_day, {"fetched_at": oct23.isoformat()}))
+        store.upsert_company(db, store.Company("AAA", "AAA", None, "AAA", "stock", "USD", "NMS", ("default",)))
+        store.upsert_dataset(db, store.Dataset("AAA", "prices", oct28_day, oct28, {"rows": 2}))
+        store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", oct28_day, '{"v":2}'))
+
+    snap_dir = tmp_path / "snapshot"
+    export.export_from_path(db_path, snap_dir)
+    # Shift filesystem mtime far into the future to confirm it is never consulted.
+    future_epoch = datetime(2035, 1, 1, tzinfo=UTC).timestamp()
+    for path in snap_dir.rglob("*"):
+        if path.is_file():
+            os.utime(path, (future_epoch, future_epoch))
+
+    dir_source = SnapshotSource.from_dir(snap_dir)
+    r2_client = FakeR2Client(_r2_objects_from_dir(snap_dir))
+    r2_source = SnapshotSource.from_r2(r2_client, "synthetic-bucket")
+
+    dir_manifest = dir_source.read_manifest()
+    r2_manifest = r2_source.read_manifest()
+    assert dir_manifest.source_times == r2_manifest.source_times
+    assert dir_manifest.analysis_source_times == r2_manifest.analysis_source_times
+    assert dir_manifest.source_times["depot"].oldest_at == oct23
+    assert dir_manifest.source_times["depot"].newest_at == oct23
+    assert dir_manifest.source_times["markets"].oldest_at == oct23
+    assert "watchlist" not in dir_manifest.source_times
+    assert dir_manifest.analysis_source_times["AAA"].oldest_at == oct28
+    assert dir_manifest.analysis_source_times["AAA"].known_count == 1
+    assert dir_manifest.analysis_source_times["AAA"].total_count == 1
+    assert not any("analysis/" in key for _, key in r2_client.calls)
+
+    # Also verify coordinator helpers read from manifest metadata without loading analysis objects.
+    demo_dir = _copy_demo_snapshot(tmp_path / "demo_wrap")
+    exported_manifest = _load_manifest(snap_dir)
+    demo_manifest = _load_manifest(demo_dir)
+    demo_manifest["source_times"] = exported_manifest["source_times"]
+    demo_manifest["files"]["analysis/MSFT"]["source_time"] = exported_manifest["files"]["analysis/AAA"]["source_time"]
+    _write_manifest(demo_dir, demo_manifest)
+
+    dir_coord = SnapshotCoordinator(SnapshotSource.from_dir(demo_dir))
+    r2_coord_client = FakeR2Client(_r2_objects_from_dir(demo_dir))
+    r2_coord = SnapshotCoordinator(SnapshotSource.from_r2(r2_coord_client, "synthetic-bucket"))
+
+    assert dir_coord.source_times == r2_coord.source_times
+    assert dir_coord.source_time("depot") == r2_coord.source_time("depot")
+    assert dir_coord.source_time("watchlist") is None
+    assert dir_coord.analysis_source_time("MSFT") == r2_coord.analysis_source_time("MSFT")
+    assert dir_coord.analysis_source_time("MSFT").oldest_at == oct28
+    assert not any("analysis/" in key for _, key in r2_coord_client.calls)
+
+
+def test_old_manifest_without_source_times_still_loads(tmp_path):
+    """AC4 (#466): supported manifests lacking source_times remain readable."""
+    snap_dir = _copy_demo_snapshot(tmp_path)
+    manifest = _load_manifest(snap_dir)
+    assert "source_times" not in manifest
+
+    coord = SnapshotCoordinator(SnapshotSource.from_dir(snap_dir))
+    assert coord.status().available
+    assert coord.source_times == {}
+    assert coord.source_time("depot") is None
+    assert coord.analysis_source_time("MSFT") is None
+
+
+def test_parse_source_time_rejects_naive_inverted_partial_and_unknown_entries(tmp_path):
+    """AC3 (#466): invalid optional source_time values never invent exact timestamps."""
+    snap_dir = _copy_demo_snapshot(tmp_path)
+    manifest = _load_manifest(snap_dir)
+    manifest["source_times"] = {
+        "depot": {"oldest_at": "2026-10-23", "newest_at": "2026-10-23", "known_count": 1, "total_count": 1, "as_of": "2026-10-23"},
+        "watchlist": {"oldest_at": "2026-10-28T12:00:00+00:00", "newest_at": "2026-10-23T12:00:00+00:00", "known_count": 2, "total_count": 2},
+        "markets": {"oldest_at": "2026-10-23T12:00:00+00:00", "newest_at": None, "known_count": 1, "total_count": 1},
+        "fundamentals": "not-a-mapping",
+        "unknown_area": {"oldest_at": "2026-10-23T12:00:00+00:00", "newest_at": "2026-10-23T12:00:00+00:00", "known_count": 1, "total_count": 1},
+    }
+    _write_manifest(snap_dir, manifest)
+
+    parsed = SnapshotSource.from_dir(snap_dir).read_manifest()
+    assert set(parsed.source_times) == {"depot", "watchlist", "markets"}
+    assert parsed.source_times["depot"] == snapshot_source.SourceTime(
+        oldest_at=None, newest_at=None, known_count=0, total_count=1, as_of=date(2026, 10, 23),
+    )
+    assert parsed.source_times["watchlist"].oldest_at is None
+    assert parsed.source_times["watchlist"].known_count == 0
+    assert parsed.source_times["markets"].oldest_at is None
+    assert parsed.source_times["markets"].known_count == 0
