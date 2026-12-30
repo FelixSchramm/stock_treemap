@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 456
-current_pr: null
+current_pr: 476
 integration_branch: agents/depot-usd
 issues: [455, 456]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing in progress)
+- Issue **#456** / PR **#476** open on `issue-456-us-listings` targeting `agents/depot-usd`: accept verified US listings in USD as Depot prices, convert via `USDEUR=X` (`CCY`), drop redundant US extension in `backend/performance_prices.py`, update tests (AC1–AC4) and docs (AC5).
 
 ## Next step
 
-- Implement issue **#456** (accept verified US listings in USD as Depot prices) as `WORKER` on a new branch off `agents/depot-usd`.
+- Review PR **#476** for issue **#456** as `REVIEWER`, merge into `agents/depot-usd` if approved, and close issue **#456**.
 
 ## Open questions / decisions taken
 
