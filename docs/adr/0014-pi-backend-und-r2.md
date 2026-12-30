@@ -58,3 +58,13 @@ Abweichungen bzw. Konkretisierungen gegenüber dem ursprünglichen Entwurf:
 - Der Live-Timer (`depot-live.timer`) läuft montags bis freitags 08:00–22:15 Europe/Berlin alle 15 Minuten; asiatische Handelsplätze außerhalb dieses Fensters werden nur im Tageslauf aktualisiert.
 - `poll` prüft ab 09:00 Uhr Europe/Berlin zusätzlich auf veraltete Daten nach einem Handelstag an `GER` oder `NYQ` und sendet höchstens einmal täglich die Warnung `stale_data`.
 - `export` legt für die Demo einen eingecheckten synthetischen Snapshot unter `src/portfolio_dashboard/demo_snapshot/` ab.
+
+## Nachtrag (Nachholung wöchentlicher Analysedatensätze, #459)
+
+Abweichend vom rein sonntäglichen Rhythmus holt der Analyseabruf einen
+wöchentlichen Datensatz auch an anderen Tagen nach, wenn sein letzter
+Abrufversuch in `fetches` fehlt, mit einem vorübergehenden Grund endete
+(`yahoo_rate_limited`, `access_restricted`, `timeout`, `provider_error`) oder
+mindestens sieben Berliner Kalendertage zurückliegt. Dauerhafte Gründe wie
+`provider_empty` werden erst wieder regulär sonntags, nach einem
+Ergebnistermin oder nach sieben Tagen angefragt.
