@@ -47,6 +47,7 @@ from .live_data import (
 )
 from .lock import backend_lock
 from .markets import GroupBreadth, MarketBundle, TradingSession, VenueSessions
+from .metrics import record_live_skipped, record_run
 from .r2 import published_core
 
 _LOG = logging.getLogger(__name__)
@@ -486,6 +487,7 @@ def _run(
         store.upsert_run(db, result)
     if result.status == "failed":
         alerts.notify_run_failed(db, result.kind, result.finished_at)
+    record_run(result)
     return result
 
 
@@ -502,6 +504,7 @@ def run_live(
                 "Live-Lauf ausgelassen: Backend-Sperre nach %g Sekunden noch belegt.",
                 _LOCK_WAIT_SECONDS,
             )
+            record_live_skipped(wait_seconds=_LOCK_WAIT_SECONDS, reason="lock_busy")
             return None
         if not db_path.is_file():
             return None

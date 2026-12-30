@@ -32,6 +32,12 @@ from . import alerts, store
 from .daily import new_run, run_steps
 from .export import _write_atomic, write_run_status
 from .lock import backend_lock
+from .metrics import (
+    parse_utc_timestamp,
+    record_request_rate_limited,
+    record_request_started,
+    record_run,
+)
 from .r2 import Publisher, load_publisher
 from .settings import load_settings
 from .wake import wake
@@ -167,6 +173,9 @@ def _parse_assumption(raw: bytes, identity_key: str, requested_at: datetime) -> 
     return _Assumption(request_id, identity_key, base_revision, document, requested_at)
 
 
+_SAME_REQUESTED_AT = object()
+
+
 @dataclass(frozen=True)
 class _Request:
     """A validated request with a normalized ordering timestamp."""
@@ -174,6 +183,7 @@ class _Request:
     kind: str
     key: str | None
     requested_at: datetime
+    metric_requested_at: object = _SAME_REQUESTED_AT
 
 
 def _parse(raw: bytes, request_id: str, db) -> _Request:
@@ -568,8 +578,9 @@ def _scan_assumptions(
         queued_at = now.isoformat()
         with db:
             db.execute(
-                "INSERT OR IGNORE INTO request_queue (id, kind, queued_at) VALUES (?, 'valuation', ?)",
-                (status_id, queued_at),
+                "INSERT OR IGNORE INTO request_queue (id, kind, queued_at, requested_at) "
+                "VALUES (?, 'valuation', ?, ?)",
+                (status_id, queued_at, parsed.requested_at.astimezone(UTC).isoformat()),
             )
         accepted[status_id] = (parsed.requested_at, queued_at, entries)
     return accepted, replays, rejected_ids
@@ -608,6 +619,7 @@ def _scan(
                     store.upsert_run(db, run)
                     db.execute("UPDATE request_queue SET finished_at = ? WHERE run_id = ?", (finished, run.id))
                 write_run_status(run)
+                record_run(run)
                 receipt = dict(receipt, finished_at=finished)
             _finish(files, request_id, entries + assumption_entries, receipt, run)
             continue
@@ -649,8 +661,9 @@ def _scan(
         queued_at = receipt["queued_at"] if receipt else now.isoformat()
         with db:
             db.execute(
-                "INSERT OR IGNORE INTO request_queue (id, kind, queued_at) VALUES (?, ?, ?)",
-                (request_id, request.kind, queued_at),
+                "INSERT OR IGNORE INTO request_queue (id, kind, queued_at, requested_at) "
+                "VALUES (?, ?, ?, ?)",
+                (request_id, request.kind, queued_at, request.requested_at.astimezone(UTC).isoformat()),
             )
         files.status(request_id, "queued", queued_at=queued_at)
         pending_entries = available + (
@@ -662,7 +675,7 @@ def _scan(
             files.status(request_id, "queued", queued_at=queued_at)
             pending[request_id] = (_Request("valuation", None, requested_at), assumption_entries, queued_at)
     for row in db.execute(
-        "SELECT id, queued_at FROM request_queue "
+        "SELECT id, queued_at, requested_at FROM request_queue "
         "WHERE kind = 'valuation' AND run_id IS NULL AND finished_at IS NULL "
         "ORDER BY queued_at, id"
     ).fetchall():
@@ -670,9 +683,20 @@ def _scan(
         if request_id in pending or request_id in rejected_assumption_ids:
             continue
         # Recover enqueued valuations even if their input object is already gone.
-        requested_at = datetime.fromisoformat(row["queued_at"]).astimezone(UTC)
+        raw_requested = row["requested_at"]
+        parsed_requested = parse_utc_timestamp(raw_requested)
+        ordering_at = parsed_requested or datetime.fromisoformat(row["queued_at"]).astimezone(UTC)
         files.status(request_id, "queued", queued_at=row["queued_at"])
-        pending[request_id] = (_Request("valuation", None, requested_at), [], row["queued_at"])
+        pending[request_id] = (
+            _Request(
+                "valuation",
+                None,
+                ordering_at,
+                metric_requested_at=parsed_requested if parsed_requested is not None else raw_requested,
+            ),
+            [],
+            row["queued_at"],
+        )
     return pending
 
 
@@ -711,6 +735,18 @@ def _dispatch(db, files: _Files, pending: dict, clock: Callable[[], datetime]) -
             store.upsert_run(db, run)
             db.executemany("UPDATE request_queue SET run_id = ? WHERE id = ?",
                            ((run.id, request_id) for request_id in group))
+        for request_id, (_, queued_at) in group.items():
+            request = pending[request_id][0]
+            record_request_started(
+                kind=request.kind,
+                requested_at=(
+                    request.requested_at
+                    if request.metric_requested_at is _SAME_REQUESTED_AT
+                    else request.metric_requested_at
+                ),
+                queued_at=queued_at,
+                started_at=started,
+            )
         run = run_steps(
             db, files.db_path, run, _STEPS[oldest.kind], settings_loader=load_settings,
             clock=clock, only=oldest.key,
@@ -721,6 +757,8 @@ def _dispatch(db, files: _Files, pending: dict, clock: Callable[[], datetime]) -
     with db:
         db.executemany("UPDATE request_queue SET finished_at = ? WHERE id = ?",
                        ((finished_at, request_id) for request_id in group))
+    if run is None:
+        record_request_rate_limited(kind=oldest.kind, count=len(group))
     for request_id, (entries, queued_at) in group.items():
         _finish(files, request_id, entries, {"queued_at": queued_at, "finished_at": finished_at}, run)
     return run is not None and run.status == "failed"
