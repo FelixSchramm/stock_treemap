@@ -69,7 +69,7 @@ from portfolio_dashboard.treemap import (
     build_table_rows,
 )
 from portfolio_dashboard.ui import REFRESH_BUTTON_KEY, render_dashboard
-from portfolio_dashboard.valuations import value_portfolio
+from portfolio_dashboard.valuations import EurValuationStatus, value_portfolio
 
 EUR = QuoteUnit("EUR", Decimal("1"))
 USD = QuoteUnit("USD", Decimal("1"))
@@ -823,3 +823,149 @@ def test_the_depot_neither_requests_nor_needs_the_leverage_tab():
     bundle = coordinator.load(refresh=True)
     assert bundle.valuation.total_eur == 1000 and not bundle.using_cached_stand
     assert ["Derivate" in call["url"] for call in session.calls] == [False, True, False]
+
+
+class _ConfigurableFxProvider(_FakeMarketProvider):
+    """Market-data provider returning a configurable FX observation for refresh tests."""
+
+    def __init__(
+        self,
+        *,
+        quote_price: Decimal,
+        fx_rate: Decimal | None = None,
+        fx_status: ValueStatus = ValueStatus.AVAILABLE,
+    ) -> None:
+        super().__init__(quote_price=quote_price)
+        self.fx_rate = fx_rate
+        self.fx_status = fx_status
+
+    def fx(self, pair: VerifiedFxPair) -> FxObservation:
+        prov = Provenance(
+            ValuationSource.PROVIDER,
+            self.observed_at,
+            observed_at=self.observed_at,
+            provider="yfinance",
+        )
+        return FxObservation(pair, self.fx_rate, self.fx_status, prov)
+
+
+def _usd_refresh_bundle(
+    *,
+    sheet_price: Decimal | None,
+    fx_pairs: dict[str, VerifiedFxPair],
+    fx_rate: Decimal | None = None,
+    fx_status: ValueStatus = ValueStatus.AVAILABLE,
+    quote_price: Decimal = Decimal("6.52"),
+):
+    listing = VerifiedListing(
+        Instrument(
+            InstrumentType.STOCK,
+            instrument_id="SYN-US-001",
+            trading_venue="NMS",
+            quote_unit=USD,
+            provider_mapping=ProviderMapping("yfinance", "SYNUS"),
+        ),
+        EquityForm.SHARE,
+    )
+    sheet_val = (
+        Valuation(
+            sheet_price,
+            ValueStatus.AVAILABLE,
+            Provenance(ValuationSource.SHEET, T0),
+            EUR,
+        )
+        if sheet_price is not None
+        else None
+    )
+    snapshot = PortfolioSnapshot(
+        T0,
+        SnapshotStatus.COMPLETE,
+        (
+            Position(
+                "Synthetic US Stock",
+                Decimal("500"),
+                listing.instrument,
+                None,
+                1,
+                T0,
+                valuation=sheet_val,
+            ),
+        ),
+    )
+    provider = _ConfigurableFxProvider(
+        quote_price=quote_price, fx_rate=fx_rate, fx_status=fx_status
+    )
+    coordinator = PortfolioRefreshCoordinator(
+        lambda _at: snapshot,
+        QuoteCache(provider, clock=lambda: T0),
+        listings=(listing,),
+        fx_pairs=fx_pairs,
+        clock=lambda: T0,
+    )
+    return coordinator.load(refresh=True)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no_pair", "unavailable_fx", "reversed_pair"],
+)
+def test_usd_position_keeps_eur_sheet_value_when_fx_rate_missing(case):
+    """AC1 (#455): without a usable USD->EUR rate, keep the EUR Sheet value with warnings."""
+    usd_to_eur = VerifiedFxPair(USD, EUR, ProviderMapping("yfinance", "USDEUR=X"), "CCY")
+    eur_to_usd = VerifiedFxPair(EUR, USD, ProviderMapping("yfinance", "EURUSD=X"), "CCY")
+    if case == "no_pair":
+        fx_pairs, fx_rate, fx_status = {}, None, ValueStatus.MISSING
+    elif case == "unavailable_fx":
+        fx_pairs, fx_rate, fx_status = {"USD": usd_to_eur}, None, ValueStatus.MISSING
+    else:
+        fx_pairs, fx_rate, fx_status = {"USD": eur_to_usd}, Decimal("1.06"), ValueStatus.AVAILABLE
+
+    bundle = _usd_refresh_bundle(
+        sheet_price=Decimal("6.10"),
+        fx_pairs=fx_pairs,
+        fx_rate=fx_rate,
+        fx_status=fx_status,
+    )
+    pv = bundle.valuation.positions[0]
+    assert pv.amount_eur == Decimal("3050.00")
+    assert bundle.valuation.total_eur == Decimal("3050.00")
+    assert pv.status is EurValuationStatus.AVAILABLE
+    assert pv.position.valuation.provenance.source is ValuationSource.SHEET
+    codes = {w.code for w in pv.position.valuation.warnings}
+    assert {"price_source_fallback", "sheet_value_quote_time_unknown", "missing_fx_rate"} <= codes
+    for period in ("Heute", "Woche", "Monat", "Jahr"):
+        assert bundle.reasons_for("Kursentwicklung", period) == ("sheet_fallback",)
+
+    perfs = bundle.performances_for("Kursentwicklung", "Heute")
+    reasons = bundle.reasons_for("Kursentwicklung", "Heute")
+    rows = build_table_rows(bundle.valuation, perfs, period_reasons=reasons)
+    notes = build_status_notes(bundle.valuation, perfs, period_reasons=reasons)
+    for text in (rows[0].status, " ".join(notes)):
+        assert "Wechselkurs fehlt" in text
+        assert "Kursabruf fehlgeschlagen" not in text
+        assert "missing_fx_rate" not in text
+
+
+def test_usd_position_without_fx_rate_and_sheet_price_stays_missing_fx():
+    """AC2 (#455): without a rate or usable EUR Sheet value, amount_eur stays None."""
+    bundle = _usd_refresh_bundle(sheet_price=None, fx_pairs={})
+    pv = bundle.valuation.positions[0]
+    assert pv.amount_eur is None
+    assert pv.status is EurValuationStatus.MISSING_FX
+    assert bundle.valuation.total_eur is None
+
+
+def test_usd_position_with_valid_fx_rate_converts_normally():
+    """AC4 (#455): with an explicit USD->EUR rate of 0.94, valuation is unchanged."""
+    usd_to_eur = VerifiedFxPair(USD, EUR, ProviderMapping("yfinance", "USDEUR=X"), "CCY")
+    bundle = _usd_refresh_bundle(
+        sheet_price=Decimal("6.10"),
+        fx_pairs={"USD": usd_to_eur},
+        fx_rate=Decimal("0.94"),
+        fx_status=ValueStatus.AVAILABLE,
+    )
+    pv = bundle.valuation.positions[0]
+    assert pv.amount_eur == Decimal("3064.40")
+    assert pv.status is EurValuationStatus.AVAILABLE
+    assert pv.fx_rate is not None and pv.fx_rate.rate == Decimal("0.94")
+    assert pv.position.valuation.provenance.source is ValuationSource.PROVIDER
