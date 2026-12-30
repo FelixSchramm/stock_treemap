@@ -1692,3 +1692,66 @@ def test_assumptions_queued_and_completed_requests_reject_conflicting_reuse(
     same_rejection, = bucket.statuses[before_same:]
     assert same_rejection["id"] != same_id
     assert (same_rejection["status"], same_rejection["code"]) == ("rejected", "conflict")
+
+    # Malformed JSON at the same assumptions-only path must not overwrite the completed status.
+    before_malformed = len(bucket.statuses)
+    _submit_assumption(bucket, identity_key, b"{", stamp=same_stamp)
+    assert cli.main(["poll"]) == 0
+    assert json.loads(bucket.objects[f"data/status/{same_id}.json"])["status"] == "done"
+    malformed_rejection, = bucket.statuses[before_malformed:]
+    assert malformed_rejection["id"] != same_id
+    assert (malformed_rejection["status"], malformed_rejection["code"]) == ("rejected", "invalid")
+
+
+def test_assumptions_queued_valuation_survives_malformed_reuse(
+    assumptions_queue, tmp_path, monkeypatch,
+):
+    """AC2/AC4: malformed assumption or paired request reusing a queued valuation id cannot strand it."""
+    bucket, _, _, settings, _, owners, reports, doc, base_assumptions = assumptions_queue
+    owner = owners[0]
+    instrument_id = owner.identity.listing.instrument.instrument_id
+    identity_key = store_key(owner.fetch_key)
+    queued_id = str(uuid4())
+    candidate = _assumption_candidate(owner, reports, doc, base_assumptions, bucket.now)
+    _submit_assumption(
+        bucket, identity_key, _assumption_bytes(candidate, base_revision=3, request_id=queued_id),
+        stamp=bucket.now,
+    )
+    real_dispatch = requests._dispatch
+    monkeypatch.setattr(requests, "_dispatch", Mock(side_effect=KeyboardInterrupt("stop before dispatch")))
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["poll"])
+
+    # Drop a malformed assumption with the same explicit id and a malformed paired request file.
+    monkeypatch.setattr(requests, "_dispatch", real_dispatch)
+    _submit_assumption(
+        bucket, identity_key,
+        json.dumps({"id": queued_id, "version": 1, "document": {}, "base_revision": -1}).encode("utf-8"),
+        stamp=bucket.now + timedelta(seconds=1),
+    )
+    bad_req = f"inputs/requests/{queued_id}.json"
+    bucket.objects[bad_req] = b"{"
+    assert cli.main(["poll"]) == 0
+    assert _private_state(settings, instrument_id) == ([1, 2, 3, 4], [(queued_id, 3, 4)])
+    assert _published_detail(bucket, tmp_path, instrument_id).revision == 4
+    history = _history(bucket, queued_id)
+    assert [entry["status"] for entry in history] == ["queued", "queued", "running", "done"]
+    assert bad_req not in bucket.objects
+    malformed_rejection, = [
+        entry for entry in bucket.statuses
+        if entry["id"] != queued_id and entry["status"] == "rejected"
+    ]
+    assert malformed_rejection["code"] == "invalid"
+
+    # Also cover a queued valuation whose assumption file is already gone when a bad request arrives.
+    orphan_id = str(uuid4())
+    with closing(store.open_store(settings.db_path)) as db, db:
+        db.execute(
+            "INSERT INTO request_queue (id, kind, queued_at) VALUES (?, 'valuation', ?)",
+            (orphan_id, bucket.now.isoformat()),
+        )
+    bad_orphan = f"inputs/requests/{orphan_id}.json"
+    bucket.objects[bad_orphan] = b"{"
+    assert cli.main(["poll"]) == 0
+    assert [entry["status"] for entry in _history(bucket, orphan_id)] == ["queued", "running", "done"]
+    assert bad_orphan not in bucket.objects

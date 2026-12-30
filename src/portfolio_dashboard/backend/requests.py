@@ -415,13 +415,10 @@ def _load_subjects() -> tuple[dict[str, object], str | None]:
 
 
 def _protected_receipt(db, status_id: str) -> bool:
-    """Return whether a queue receipt already owns status_id for another or completed job."""
-    receipt = db.execute(
-        "SELECT kind, run_id, finished_at FROM request_queue WHERE id = ?", (status_id,),
-    ).fetchone()
-    return receipt is not None and (
-        receipt["kind"] != "valuation" or bool(receipt["run_id"] or receipt["finished_at"])
-    )
+    """Return whether a queue receipt already owns status_id."""
+    return db.execute(
+        "SELECT 1 FROM request_queue WHERE id = ?", (status_id,),
+    ).fetchone() is not None
 
 
 def _rejection_id(status_id: str, entry_fallback: str, parsed: _Assumption) -> str:
@@ -454,6 +451,7 @@ def _scan_assumptions(
     for entry in files.assumption_entries(stack):
         rel = entry.rel if entry.rel is not None else entry.name
         fallback_id = str(uuid5(NAMESPACE_URL, f"assumptions:{entry.local}:{rel!a}"))
+        raw: bytes | None = None
         try:
             identity_key, requested_at = _assumption_path(rel)
             try:
@@ -466,7 +464,11 @@ def _scan_assumptions(
                 _reject_entries(files, error.request_id, [entry], error, now)
                 rejected_ids.add(error.request_id)
             else:
-                _reject_entries(files, fallback_id, [entry], error, now)
+                target_id = fallback_id
+                if _protected_receipt(db, fallback_id):
+                    digest = hashlib.sha256(raw if raw is not None else str(error).encode("utf-8")).hexdigest()
+                    target_id = str(uuid5(NAMESPACE_URL, f"assumptions-rejected:{fallback_id}:{digest}"))
+                _reject_entries(files, target_id, [entry], error, now)
             continue
         status_id = parsed.request_id or fallback_id
         grouped.setdefault(status_id, []).append((entry, fallback_id, parsed))
@@ -612,6 +614,9 @@ def _scan(
         if not entries:
             continue
 
+        queued_valuation = request_id in accepted_assumptions or (
+            receipt is not None and receipt["kind"] == "valuation"
+        )
         available = []
         try:
             requests = set()
@@ -629,7 +634,7 @@ def _scan(
             if len(requests) != 1:
                 raise _Rejected("Mehrere Aufträge verwenden dieselbe ID.")
         except _Rejected as error:
-            if request_id in accepted_assumptions:
+            if queued_valuation:
                 for entry in entries:
                     files.remove(entry)
                 continue
@@ -637,7 +642,7 @@ def _scan(
             continue
 
         request, = requests
-        if request_id in accepted_assumptions and (request.kind != "valuation" or request.key is not None):
+        if queued_valuation and (request.kind != "valuation" or request.key is not None):
             for entry in entries:
                 files.remove(entry)
             continue
