@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 527
-current_pr: 565
+next_role: WORKER
+current_issue: 528
+current_pr: null
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -16,14 +16,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#524** (PR **#534**, merge `4fe53bf`): Kurszieländerungen (topic 16) label `USD` only for US venues (`US_VENUE_HOURS`) quoted in `USD`; otherwise `Währung unbestätigt` with an explicit note.
 - Issue **#525** (PR **#535**, merge `dcaf1c9`): verified annual FCF (`_verified_fcf`, `_add_if_present`) in topics 14/22/23/24, preserved topic 23 FCF-only years and omitted empty FCF series in topics 14/24, and shared `BLOCKED_INDUSTRIES` reverse DCF gate in topic 27.
 - Issue **#526** (PR **#564**, merge `ecf7a65`): `live` waits up to 120 seconds (`_LOCK_WAIT_SECONDS`) for the backend lock and logs one warning when skipping (exit code 0, no run record).
+- Issue **#527** (PR **#565**, merge `5f8f549`): `_live_quote` checks `observed > quote.valuation.provenance.retrieved_at` instead of run start; `market_overview.load_quotes`, `IndexMarketData`, and `backend/markets.refresh_markets` accept an injectable `clock` (default UTC now) forwarded from `backend/daily.run_steps`.
 
 ## In progress
 
-- Issue **#527** (PR **#565**, branch `issue-527-quote-clock`): judge live-quote age by `provenance.retrieved_at` instead of run start and inject provider clocks into `market_overview.load_quotes`, `IndexMarketData` and `backend/markets.refresh_markets`.
+- None.
 
 ## Next step
 
-- Review PR **#565** for issue **#527** as `REVIEWER`.
+- Start issue **#528** ("Compare 24-hour markets with the previous close Yahoo names") as `WORKER`.
 
 ## Open questions / decisions taken
 
