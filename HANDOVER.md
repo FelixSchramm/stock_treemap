@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 527
-current_pr: null
+current_pr: 565
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#527** (PR **#565**, branch `issue-527-quote-clock`): judge live-quote age by `provenance.retrieved_at` instead of run start and inject provider clocks into `market_overview.load_quotes`, `IndexMarketData` and `backend/markets.refresh_markets`.
 
 ## Next step
 
-- Implement issue **#527** as `WORKER`.
+- Review PR **#565** for issue **#527** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
