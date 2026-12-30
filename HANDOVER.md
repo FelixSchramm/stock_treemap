@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 532
-current_pr: null
+current_pr: 570
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -24,11 +24,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#532**, PR **#570** (`issue-532-stale-periods`, commit `ca4bc5d`): keep `Woche`, `Monat`, `Jahr` and reader prices/dates/technicals on the last completed close when only the running quote is `stale_quote`.
 
 ## Next step
 
-- Start issue **#532** as `WORKER`.
+- Review PR **#570** for issue **#532** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
