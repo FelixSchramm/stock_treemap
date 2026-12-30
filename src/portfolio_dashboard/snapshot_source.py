@@ -107,6 +107,13 @@ _RUN_LABELS = {
     "live": "Live-Lauf",
     "request": "Auftragslauf",
 }
+AREA_LABELS = {
+    "depot": "Depot",
+    "watchlist": "Watchlist",
+    "markets": "Märkte",
+    "fundamentals": "Fundamentaldaten",
+    "analysis": "Analyse",
+}
 _R2_REQUIRED_FIELDS = ("endpoint", "bucket", "access_key_id", "secret_access_key")
 
 
@@ -149,6 +156,7 @@ class SnapshotManifest:
     core_sha256: str | None = None  # Live only: the daily core its rows belong to.
     source_times: dict[str, SourceTime] = field(default_factory=dict)
     analysis_source_times: dict[str, SourceTime] = field(default_factory=dict)
+    has_source_times: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +184,10 @@ class SnapshotBanner:
     reason: str | None
     message: str
     version: tuple[str | None, ...]
+    generated_at: datetime | None = None
+    depot_age_unknown: bool = False
+    source_time_fallback: bool = False
+    area_lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,8 +384,9 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
             if parsed_company_time is not None:
                 analysis_source_times[logical.removeprefix("analysis/")] = parsed_company_time
 
+    has_source_times = not live and "source_times" in data
     source_times: dict[str, SourceTime] = {}
-    if not live and isinstance(raw_source_times := data.get("source_times"), dict):
+    if has_source_times and isinstance(raw_source_times := data.get("source_times"), dict):
         for area, raw_entry in raw_source_times.items():
             if area in SOURCE_TIME_AREAS:
                 parsed_area_time = _parse_source_time(raw_entry)
@@ -391,6 +404,7 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
         core_sha256=core_sha256 if isinstance(core_sha256, str) else None,
         source_times=source_times,
         analysis_source_times=analysis_source_times,
+        has_source_times=has_source_times,
     )
 
 
@@ -893,6 +907,64 @@ def is_snapshot_stale(daily_at: datetime, now: datetime) -> bool:
     return trading_day_elapsed(daily_at, now) > MAX_TRADING_AGE
 
 
+def format_source_time(area: str, source_time: SourceTime | None, now: datetime) -> str:
+    """Format one area's source timestamp coverage into concise German status text.
+
+    :param area: Canonical area name from ``SOURCE_TIME_AREAS``.
+    :param source_time: Parsed coverage entry, or ``None`` if absent.
+    :param now: Reference timezone-aware clock timestamp.
+    :return: German status line describing the area's data age.
+    """
+    label = AREA_LABELS.get(area, area)
+    if source_time is None:
+        return f"{label}: nicht enthalten"
+    if source_time.oldest_at is None or source_time.newest_at is None:
+        if source_time.as_of is not None:
+            return f"{label}: Datum {source_time.as_of:%d.%m.%Y}, Zeitstempel unbekannt"
+        return f"{label}: Datenalter unbekannt"
+    old_stamp = _format_timestamp(source_time.oldest_at.astimezone(UTC))
+    old_age = format_snapshot_age(source_time.oldest_at, now)
+    partial = (
+        f"{source_time.known_count}/{source_time.total_count} mit Zeitstempel"
+        if source_time.known_count < source_time.total_count
+        else None
+    )
+    if source_time.oldest_at == source_time.newest_at:
+        detail = f"{old_age}, {partial}" if partial is not None else old_age
+        return f"{label}: {old_stamp} ({detail})"
+    new_stamp = _format_timestamp(source_time.newest_at.astimezone(UTC))
+    coverage = partial or f"{source_time.known_count}/{source_time.total_count}"
+    return f"{label}: {old_stamp} – {new_stamp} ({coverage}, älteste {old_age})"
+
+
+def format_area_status_lines(
+    daily_manifest: SnapshotManifest,
+    live_manifest: SnapshotManifest | None,
+    now: datetime,
+) -> tuple[str, ...]:
+    """Build per-area German data-age lines for manifests carrying ``source_times``.
+
+    :param daily_manifest: Validated daily snapshot manifest.
+    :param live_manifest: Newer active live manifest, or ``None``.
+    :param now: Reference timezone-aware clock timestamp.
+    :return: Ordered tuple of status lines, empty for legacy manifests without ``source_times``.
+    """
+    if not daily_manifest.has_source_times:
+        return ()
+    lines: list[str] = []
+    if live_manifest is not None and live_manifest.generated_at > daily_manifest.generated_at:
+        live_stamp = _format_timestamp(live_manifest.generated_at.astimezone(UTC))
+        lines.append(f"Live-Kurse: {live_stamp} ({format_snapshot_age(live_manifest.generated_at, now)})")
+    for area in SOURCE_TIME_AREAS:
+        lines.append(format_source_time(area, daily_manifest.source_times.get(area), now))
+    depot_time = daily_manifest.source_times.get("depot")
+    depot_at = depot_time.oldest_at if depot_time is not None else None
+    if depot_at is None or daily_manifest.generated_at != depot_at:
+        gen_stamp = _format_timestamp(daily_manifest.generated_at.astimezone(UTC))
+        lines.append(f"Manifest erzeugt: {gen_stamp}")
+    return tuple(lines)
+
+
 def build_banner(
     daily_manifest: SnapshotManifest,
     live_manifest: SnapshotManifest | None,
@@ -903,6 +975,11 @@ def build_banner(
 ) -> SnapshotBanner:
     """Compose the status banner shown above the dashboard tabs.
 
+    Modern manifests carrying ``source_times`` measure staleness against the Depot's
+    actual source/write timestamp rather than ``generated_at``, so a partial company
+    refresh or live overlay cannot clear an old Depot warning. Legacy manifests
+    without ``source_times`` fall back to ``generated_at``.
+
     :param daily_manifest: Validated daily snapshot manifest.
     :param live_manifest: Newer live manifest if present, else ``None``.
     :param runs: Stored run history from the core database.
@@ -910,30 +987,51 @@ def build_banner(
     :param demo: True suppresses staleness/run-failure warnings for synthetic data.
     :return: Prepared ``SnapshotBanner`` with German text.
     """
-    daily_at = daily_manifest.generated_at
+    generated_at = daily_manifest.generated_at
     live_at = (
         live_manifest.generated_at
-        if live_manifest is not None and live_manifest.generated_at > daily_at
+        if live_manifest is not None and live_manifest.generated_at > generated_at
         else None
     )
+    has_source_times = daily_manifest.has_source_times
+    depot_time = daily_manifest.source_times.get("depot") if has_source_times else None
+    if has_source_times:
+        daily_at = depot_time.oldest_at if depot_time is not None else None
+        depot_age_unknown = daily_at is None
+        source_time_fallback = False
+    else:
+        daily_at = generated_at
+        depot_age_unknown = False
+        source_time_fallback = True
     effective_at = live_at or daily_at
-    stamp = _format_timestamp(effective_at.astimezone(UTC))
+    stamp = (
+        _format_timestamp(effective_at.astimezone(UTC))
+        if effective_at is not None
+        else "unbekannt"
+    )
     version = (daily_manifest.digest, live_manifest.digest if live_at is not None else None)
+    area_lines = format_area_status_lines(daily_manifest, live_manifest if live_at is not None else None, now)
     if demo:
+        demo_effective = live_at or generated_at
+        demo_stamp = _format_timestamp(demo_effective.astimezone(UTC))
         return SnapshotBanner(
             available=True,
             schema_mismatch=False,
-            effective_at=effective_at,
+            effective_at=demo_effective,
             daily_at=daily_at,
             live_at=live_at,
             stale=False,
             failed_run=None,
             reason=None,
-            message=f"Datenstand: {stamp} (synthetisch)",
+            message=f"Datenstand: {demo_stamp} (synthetisch)",
             version=version,
+            generated_at=generated_at,
+            depot_age_unknown=False,
+            source_time_fallback=source_time_fallback,
+            area_lines=area_lines,
         )
 
-    stale = is_snapshot_stale(daily_at, now)
+    stale = depot_age_unknown or (daily_at is not None and is_snapshot_stale(daily_at, now))
     failed_run = _select_failed_run(runs)
     reasons: list[str] = []
     if failed_run is not None:
@@ -942,18 +1040,31 @@ def build_banner(
         if failed_run.error:
             detail += f" ({failed_run.error})"
         reasons.append(detail)
-    if stale:
-        if live_at is not None:
+    if depot_age_unknown:
+        if depot_time is not None and depot_time.as_of is not None:
             reasons.append(
-                f"Tagesstand vom {_format_timestamp(daily_at.astimezone(UTC))} "
-                f"({format_snapshot_age(daily_at, now)}) ist älter als ein Handelstag"
+                f"Depot-Datenalter unbekannt (Datum {depot_time.as_of:%d.%m.%Y}, keine Uhrzeit)"
             )
+        else:
+            reasons.append("Depot-Datenalter unbekannt")
+    elif stale and daily_at is not None:
+        depot_stamp = _format_timestamp(daily_at.astimezone(UTC))
+        if live_at is not None:
+            base = "Depot-Stand" if has_source_times else "Tagesstand"
+            reasons.append(
+                f"{base} vom {depot_stamp} ({format_snapshot_age(daily_at, now)}) ist älter als ein Handelstag"
+            )
+        elif has_source_times:
+            reasons.append(f"Depot-Stand vom {depot_stamp} ist älter als ein Handelstag")
         else:
             reasons.append("Daten sind älter als ein Handelstag")
 
     reason = " · ".join(reasons) if reasons else None
     if reason is not None:
-        message = f"Datenstand: {stamp} · Alter: {format_snapshot_age(effective_at, now)} · Grund: {reason}"
+        if effective_at is not None:
+            message = f"Datenstand: {stamp} · Alter: {format_snapshot_age(effective_at, now)} · Grund: {reason}"
+        else:
+            message = f"Datenstand: {stamp} · Grund: {reason}"
     else:
         message = f"Datenstand: {stamp}"
     return SnapshotBanner(
@@ -967,6 +1078,10 @@ def build_banner(
         reason=reason,
         message=message,
         version=version,
+        generated_at=generated_at,
+        depot_age_unknown=depot_age_unknown,
+        source_time_fallback=source_time_fallback,
+        area_lines=area_lines,
     )
 
 

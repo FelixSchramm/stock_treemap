@@ -59,10 +59,12 @@ def _read_manifest(directory: Path) -> dict:
 
 
 def _seed_fresh_store(db_path: Path, now: datetime) -> None:
-    """Create a synthetic master DB stamped at ``now`` with two companies."""
+    """Create a synthetic master DB stamped at ``now`` with a Depot bundle and two companies."""
     day = now.date()
     with closing(store.open_store(db_path)) as db, db:
         store.upsert_run(db, store.Run("run-now", "daily", now, now, "ok", "0.1.0"))
+        store.upsert_result(db, store.Result("depot", "", "bundle", day, {"cash": "10"}))
+        store.upsert_snapshot(db, store.Snapshot(day, "depot", {"cash": "10"}, now))
         for symbol in ("AAA", "BBB"):
             key = company_key(symbol)
             store.upsert_company(
@@ -446,3 +448,123 @@ def test_runbook_umstellung_section_order():
     assert positions == sorted(positions)
     assert "scripts/import_scenarios.py" in section
     assert "VALUATION_DETAIL.md" in section
+
+
+def test_verify_rejects_stale_depot_despite_fresh_manifest_on_dir_and_r2(tmp_path: Path):
+    """AC2/AC3 (#467): dir and fake R2 verify reject a five-day-old Depot after a company-only run."""
+    from portfolio_dashboard.backend import store
+
+    oct23 = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    oct23_day = oct23.date()
+    oct28_1159 = datetime(2026, 10, 28, 11, 59, tzinfo=UTC)
+    oct28_1200 = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
+    oct28_day = oct28_1159.date()
+
+    db_path = tmp_path / "master.sqlite"
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("daily-1", "daily", oct23, oct23, "ok", "0.1.0"))
+        store.upsert_result(db, store.Result("depot", "", "bundle", oct23_day, {"cash": "10"}))
+        store.upsert_snapshot(db, store.Snapshot(oct23_day, "depot", {"cash": "10"}, oct23))
+        store.upsert_company(db, store.Company("AAA", "AAA", None, "AAA", "stock", "USD", "NMS", ("default",)))
+        store.upsert_dataset(db, store.Dataset("AAA", "prices", oct23_day, oct23, {"rows": 2}))
+        store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", oct23_day, '{"v":2}'))
+
+    # Request-only company refresh moves generated_at forward while Depot remains Oct 23.
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("req-1", "request", oct28_1159, oct28_1159, "ok", "0.1.0"))
+        store.upsert_dataset(db, store.Dataset("AAA", "prices", oct28_day, oct28_1159, {"rows": 3}))
+        store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", oct28_day, '{"v":2}'))
+
+    snap_dir = tmp_path / "snap"
+    manifest = export.export_from_path(db_path, snap_dir)
+    client = _Missing404S3()
+    bucket = "synthetic-bucket"
+    client.put_object(Bucket=bucket, Key="data/manifest.json", Body=(snap_dir / "manifest.json").read_bytes())
+    for entry in manifest["files"].values():
+        name = entry["object"]
+        client.put_object(Bucket=bucket, Key=f"data/{name}", Body=(snap_dir / name).read_bytes())
+
+    dir_res = verify.verify_directory(snap_dir, now=oct28_1200)
+    r2_res = verify.verify_r2(client, bucket, now=oct28_1200)
+    for res in (dir_res, r2_res):
+        assert res.ok is False
+        assert res.depot_fallback is False
+        assert res.depot_at == oct23
+        assert any("source_times.depot" in err and "2026-10-23T12:00:00+00:00" in err and "120.0 h" in err for err in res.errors)
+
+    # Actual Depot refresh clears verification even when optional areas (watchlist, markets) are absent.
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_result(db, store.Result("depot", "", "bundle", oct28_day, {"cash": "12"}))
+        store.upsert_snapshot(db, store.Snapshot(oct28_day, "depot", {"cash": "12"}, oct28_1159))
+    fresh_dir = tmp_path / "fresh"
+    fresh_manifest = export.export_from_path(db_path, fresh_dir)
+    assert "watchlist" not in fresh_manifest["source_times"]
+    assert verify.verify_directory(fresh_dir, now=oct28_1200).ok is True
+
+
+def test_verify_threshold_fallback_and_unknown_depot_age(demo_export_dir: Path, tmp_path: Path):
+    """AC2 (#467): 30h threshold stays distinct from UI calendar; legacy fallback and unknown age are clear."""
+    # Legacy manifest without source_times uses clear fallback.
+    legacy_dir = copy_snapshot(demo_export_dir, tmp_path / "legacy")
+    legacy_manifest = _read_manifest(legacy_dir)
+    legacy_manifest.pop("source_times", None)
+    _write_manifest(legacy_dir, legacy_manifest)
+    legacy = verify.verify_directory(legacy_dir, now=DEMO_TIMESTAMP + timedelta(hours=1))
+    assert legacy.ok is True
+    assert legacy.depot_fallback is True
+    assert "Rückfall auf generated_at" in legacy.format_summary()
+
+    snap_dir = copy_snapshot(demo_export_dir, tmp_path / "modern")
+    oct23 = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    oct28_1200 = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
+
+    # Weekend boundary: Friday Oct 23 12:00 UTC to Monday Oct 26 07:00 UTC is 67h >= 30h verifier limit.
+    manifest = _read_manifest(snap_dir)
+    manifest["generated_at"] = datetime(2026, 10, 26, 6, 55, tzinfo=UTC).isoformat()
+    manifest["source_times"] = {
+        "depot": {
+            "oldest_at": oct23.isoformat(),
+            "newest_at": oct23.isoformat(),
+            "known_count": 1,
+            "total_count": 1,
+            "as_of": "2026-10-23",
+        },
+    }
+    _write_manifest(snap_dir, manifest)
+    weekend = verify.verify_directory(snap_dir, now=datetime(2026, 10, 26, 7, 0, tzinfo=UTC))
+    assert weekend.ok is False
+    assert any("67.0 h" in err for err in weekend.errors)
+
+    # 25h old Depot is under the 30h verifier threshold (even though UI trading-day rule marks it stale).
+    tue_1200 = datetime(2026, 10, 27, 11, 0, tzinfo=UTC)
+    manifest["generated_at"] = oct28_1200.isoformat()
+    manifest["source_times"]["depot"] = {
+        "oldest_at": tue_1200.isoformat(),
+        "newest_at": tue_1200.isoformat(),
+        "known_count": 1,
+        "total_count": 1,
+        "as_of": "2026-10-27",
+    }
+    _write_manifest(snap_dir, manifest)
+    assert verify.verify_directory(snap_dir, now=oct28_1200).ok is True
+
+    # Invalid / missing / date-only / future depot timestamps all fail cleanly.
+    bad_cases = [
+        ({}, "source_times.depot fehlt"),
+        ({"depot": "bad"}, "kein JSON-Objekt"),
+        ({"depot": {"oldest_at": None, "newest_at": None, "as_of": "2026-10-23"}}, "2026-10-23"),
+        ({"depot": {"oldest_at": oct28_1200.isoformat(), "newest_at": oct23.isoformat()}}, "unbekannt"),
+        ({"depot": {"oldest_at": (oct28_1200 + timedelta(minutes=5)).isoformat(), "newest_at": (oct28_1200 + timedelta(minutes=5)).isoformat()}}, "Zukunft"),
+    ]
+    for source_times, expected in bad_cases:
+        manifest["source_times"] = source_times
+        _write_manifest(snap_dir, manifest)
+        res = verify.verify_directory(snap_dir, now=oct28_1200)
+        assert res.ok is False
+        assert any(expected in err for err in res.errors), (source_times, res.errors)
+
+    manifest["source_times"] = "invalid"
+    _write_manifest(snap_dir, manifest)
+    non_dict = verify.verify_directory(snap_dir, now=oct28_1200)
+    assert non_dict.ok is False
+    assert any("kein JSON-Objekt" in err for err in non_dict.errors)

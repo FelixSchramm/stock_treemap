@@ -1143,6 +1143,10 @@ def render_dashboard(
             st.warning(snapshot_banner.message)
         else:
             st.caption(snapshot_banner.message)
+        if snapshot_banner.area_lines:
+            with st.expander("Datenalter je Bereich", expanded=False):
+                for line in snapshot_banner.area_lines:
+                    st.caption(f"• {line}")
         if (
             reload_after_done
             or st.session_state.get(SNAPSHOT_VERSION_KEY) != snapshot_banner.version
