@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 471
-current_pr: null
+current_pr: 585
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -21,11 +21,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#471** (`issue-471-backend-metrics`, PR **#585**): backend runtime, failure rate and request queue wait metrics (read-only `metrics` CLI, `backend_metric` INFO logs, master schema v6 nullable `request_queue.requested_at`, docs in `docs/PI_BACKEND.md`).
 
 ## Next step
 
-- Start issue **#471** as `WORKER`.
+- Review PR **#585** for issue **#471** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
