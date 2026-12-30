@@ -1,22 +1,33 @@
 ---
-next_role: DONE
-current_issue: null
+next_role: WORKER
+current_issue: 455
 current_pr: null
-integration_branch: agents/adhoc-live
-issues: [427, 431, 409, 407, 416, 435, 436, 437, 438]
+integration_branch: agents/depot-usd
+issues: [455, 456]
 ---
 
 # HANDOVER
 
+Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
+Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
+
 ## Done
 
-- **#438** closed after PR #448 merged. All issues of epic #434 are merged into `agents/adhoc-live`.
+- (nothing yet — relay initialized)
 
 ## In progress
 
-- Nothing.
+- (nothing)
 
 ## Next step
 
-- Owner: merge `agents/adhoc-live` into `main` and activate the ad-hoc run on hal (`docs/ADHOC_ANALYSIS.md`, section "Betrieb").
-- Open follow-ups without relay labels: #447 (assessment backlog scan) and #449 (a timed-out run can be reported as `cli_failed` under load).
+- Start with issue **#455** as `WORKER`.
+
+## Open questions / decisions taken
+
+- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+
+## Known pitfalls
+
+- Never force-push `agents/depot-usd`.
+- Issue PRs target `agents/depot-usd`, not the default branch; the reviewer closes issues manually after merging.
