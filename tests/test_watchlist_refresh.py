@@ -96,6 +96,7 @@ class FakeYahoo:
         self.calls = []
         self.fail = False
         self.rejected = set()  # symbols the provider refuses (quote and history)
+        self.empty_closes = set()  # session dates whose Yahoo Close is NaN
 
     def add(self, key, exchange, ccy, /, **overrides):
         self.specs[key] = {
@@ -144,6 +145,11 @@ class _FakeTicker:
         local = now.astimezone(pd.Timestamp(0, tz=tz).tz)
         if "intraday" in spec and days and days[-1] == local.date() and local.time() < calendar.close_time:
             closes[-1] = spec["intraday"]
+        if self.yahoo.empty_closes:
+            closes = [
+                float("nan") if d in self.yahoo.empty_closes else close
+                for d, close in zip(days, closes, strict=True)
+            ]
         return pd.DataFrame(
             {"Close": closes, "Stock Splits": [0.0] * len(days)},
             index=pd.DatetimeIndex([pd.Timestamp(d) for d in days], tz=tz),

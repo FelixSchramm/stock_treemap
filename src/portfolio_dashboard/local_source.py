@@ -6,6 +6,7 @@ receive provider quotes and course periods. Local mode reads the key from a
 file, production from the server-side secrets.
 """
 
+from collections.abc import Callable
 from datetime import date, time, timedelta
 from decimal import Decimal
 from functools import lru_cache
@@ -26,7 +27,11 @@ from exchange_calendars.exchange_calendar_xtks import XTKSExchangeCalendar
 
 from portfolio_dashboard.config import AppConfig
 from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
-from portfolio_dashboard.market_data import VerifiedFxPair, YFinanceProvider
+from portfolio_dashboard.market_data import (
+    MarketDataProvider,
+    VerifiedFxPair,
+    YFinanceProvider,
+)
 from portfolio_dashboard.models import ProviderMapping, QuoteUnit, SnapshotStatus
 from portfolio_dashboard.price_periods import SessionCalendar, session_calendar
 from portfolio_dashboard.quote_cache import QuoteCache
@@ -266,13 +271,24 @@ _USD_EUR_PAIR = VerifiedFxPair(
 )
 
 
-def build_local_coordinator(config: AppConfig, session=None) -> PortfolioRefreshCoordinator:
-    """Local mode: reuse a read-only session or load the configured key file."""
+def build_local_coordinator(
+    config: AppConfig,
+    session=None,
+    *,
+    provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+) -> PortfolioRefreshCoordinator:
+    """Local mode: reuse a read-only session or load the configured key file.
+
+    :param config: Application runtime configuration.
+    :param session: Optional shared read-only Google Sheets session.
+    :param provider_wrapper: Optional wrapper around the market data provider.
+    :return: Configured ``PortfolioRefreshCoordinator``.
+    """
     if session is None:
         from portfolio_dashboard.sheets_session import build_readonly_session
 
         session = build_readonly_session(config.source.credentials_file)
-    return _coordinator(config, session)
+    return _coordinator(config, session, provider_wrapper=provider_wrapper)
 
 
 def build_production_coordinator(
@@ -288,7 +304,12 @@ def build_production_coordinator(
     return _coordinator(config, build_readonly_session_from_info(service_account))
 
 
-def _coordinator(config: AppConfig, session) -> PortfolioRefreshCoordinator:
+def _coordinator(
+    config: AppConfig,
+    session,
+    *,
+    provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+) -> PortfolioRefreshCoordinator:
     """Holdings, cost basis and verified listings from one journal read."""
     from portfolio_dashboard.sheets_adapter import (
         JournalReadResult,
@@ -325,9 +346,12 @@ def _coordinator(config: AppConfig, session) -> PortfolioRefreshCoordinator:
     def resolve_provider_listing(instrument):
         return resolve_listing(instrument, current_listings())
 
+    provider = YFinanceProvider((), listing_resolver=resolve_provider_listing)
+    if provider_wrapper is not None:
+        provider = provider_wrapper(provider)
     return PortfolioRefreshCoordinator(
         read_holdings,
-        QuoteCache(YFinanceProvider((), listing_resolver=resolve_provider_listing), config.ttls),
+        QuoteCache(provider, config.ttls),
         listings=current_listings,
         journal=lambda: journal,
         selection_reader=read_selection,

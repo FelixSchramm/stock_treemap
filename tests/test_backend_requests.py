@@ -2,11 +2,12 @@
 
 import gzip
 import json
+import logging
 import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -15,7 +16,12 @@ from uuid import uuid4
 
 import pytest
 from botocore.exceptions import ClientError
-from test_backend_daily import NOW
+from test_backend_daily import (
+    DEPOT_SYMBOLS,
+    NOW,
+    WATCHLIST_SYMBOLS,
+    _depot_and_watchlist_metrics,
+)
 from test_backend_daily import settings as settings
 from test_backend_daily import sources as sources
 from test_backend_r2 import SETTINGS, FakeS3
@@ -1013,3 +1019,71 @@ def test_assumptions_do_not_overwrite_protected_receipt_status(assumptions_queue
     ]
     assert len(fallback_statuses) == 3
     assert all(s["status"] == "rejected" and s["code"] == "invalid" for s in fallback_statuses)
+
+
+def test_ac5_full_request_keeps_dropped_close_from_previous_evening(
+    queue, settings, sources, tmp_path, monkeypatch, caplog
+):
+    """#529 AC5: evening daily followed by morning full request with empty Oct 27 matches complete bars."""
+    from datetime import UTC
+
+    from portfolio_dashboard import local_source, watchlist_refresh
+    from portfolio_dashboard.backend.live_data import DailyCloses
+    from portfolio_dashboard.market_data import YFinanceProvider
+    from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
+    from portfolio_dashboard.watchlist_refresh import WatchlistRefreshCoordinator
+
+    bucket, publisher, _ = queue
+    _dispatch_mocks(monkeypatch, publisher)
+    monkeypatch.setattr(daily, "refresh_depot_performance", Mock(return_value=True))
+    sheet, yahoo, _ = sources
+    evening = datetime(2026, 10, 27, 22, 15, tzinfo=UTC)  # 23:15 CET
+    morning = datetime(2026, 10, 28, 8, 40, tzinfo=UTC)  # 09:40 CET
+    dropped = date(2026, 10, 27)
+    current = [evening]
+    yahoo.clock = lambda: current[0]
+    provider = partial(YFinanceProvider, ticker_factory=yahoo.factory, clock=lambda: current[0])
+    monkeypatch.setattr(local_source, "YFinanceProvider", provider)
+    monkeypatch.setattr(
+        local_source, "PortfolioRefreshCoordinator",
+        partial(PortfolioRefreshCoordinator, clock=lambda: current[0]),
+    )
+    monkeypatch.setattr(
+        watchlist_refresh, "WatchlistRefreshCoordinator",
+        partial(WatchlistRefreshCoordinator, clock=lambda: current[0], provider_factory=provider),
+    )
+
+    baseline = load_settings({
+        "DEPOT_DB_PATH": str(tmp_path / "baseline.sqlite"),
+        "PORTFOLIO_MODE": "demo",
+        "PORTFOLIO_SHEET_ID": "synthetic-source",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/synthetic/key.json",
+        "PORTFOLIO_PRIVATE_DATA_DIR": "/synthetic/private",
+        "PORTFOLIO_FUNDAMENTALS_FILE": "/synthetic/fundamentals.toml",
+        "PORTFOLIO_WATCHLIST_RANGE": "Watchlist!A1:J4",
+    })
+    sheet()
+    assert daily.run_daily(baseline, step="depot-watchlist", clock=lambda: evening).status == "ok"
+    sheet()
+    assert daily.run_daily(settings, step="depot-watchlist", clock=lambda: evening).status == "ok"
+
+    current[0] = morning
+    sheet()
+    assert daily.run_daily(baseline, step="depot-watchlist", clock=lambda: morning).status == "ok"
+
+    bucket.now = morning
+    yahoo.empty_closes = {dropped}
+    sheet()
+    request_id = _submit(bucket, kind="full", at=morning)
+    with caplog.at_level(logging.INFO, logger=daily.__name__):
+        assert cli.main(["poll"]) == 0
+    assert _history(bucket, request_id)[-1]["status"] == "done"
+    assert [record.getMessage() for record in caplog.records] == [
+        "Gespeicherte Schlusskurse ergänzt · Titel=4 · Tage=4",
+    ]
+    for forbidden in (*DEPOT_SYMBOLS, *WATCHLIST_SYMBOLS, "Synthetic", "110", "111"):
+        assert forbidden not in caplog.records[0].getMessage()
+    assert _depot_and_watchlist_metrics(settings.db_path) == _depot_and_watchlist_metrics(baseline.db_path)
+    with closing(store.open_store(settings.db_path)) as db:
+        closes = store.get_result(db, "live", "", "closes", DailyCloses).payload
+    assert all(dropped in days for days in closes.values())
