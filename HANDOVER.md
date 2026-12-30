@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 528
-current_pr: null
+current_pr: 566
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -20,11 +20,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#528** (PR **#566**, branch `issue-528-previous-close`, commit `2e7bb30`): 24-hour markets (`ASSETS`) use Yahoo's `regularMarketPreviousClose` from the checked v7 quote row in both `markets` and `live` runs without falling back to the previous daily bar; docs and tests updated.
 
 ## Next step
 
-- Start issue **#528** ("Compare 24-hour markets with the previous close Yahoo names") as `WORKER`.
+- Review PR **#566** for issue **#528** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
