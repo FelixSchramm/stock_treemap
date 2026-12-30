@@ -162,7 +162,12 @@ def _schema_v5(db: sqlite3.Connection) -> None:
     )
 
 
-_MIGRATIONS = (_schema_v1, _schema_v2, _schema_v3, _schema_v4, _schema_v5)
+def _schema_v6(db: sqlite3.Connection) -> None:
+    """Keep optional request submission time for end-to-end queue wait metrics."""
+    db.execute("ALTER TABLE request_queue ADD COLUMN requested_at TEXT")
+
+
+_MIGRATIONS = (_schema_v1, _schema_v2, _schema_v3, _schema_v4, _schema_v5, _schema_v6)
 
 
 def open_store(path: str | Path) -> sqlite3.Connection:

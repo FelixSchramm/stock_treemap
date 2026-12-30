@@ -275,7 +275,7 @@ def test_v2_master_can_still_export_and_migrate(tmp_path):
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 2
     with closing(store.open_store(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
         assert store.get_company(db, "AAA") is not None
         assert db.execute("SELECT COUNT(*) FROM snapshot_publications").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM live_publications").fetchone()[0] == 0

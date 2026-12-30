@@ -66,6 +66,7 @@ from .live_data import (
 from .lock import backend_lock
 from .markets import PARTIAL_MESSAGE as MARKETS_PARTIAL_MESSAGE
 from .markets import refresh_markets
+from .metrics import record_run
 from .settings import BackendSettings
 from .valuation import PARTIAL_MESSAGE, refresh_valuation
 from .watchlist_risk import PARTIAL_MESSAGE as CORRELATION_PARTIAL_MESSAGE
@@ -452,6 +453,7 @@ def run_steps(
             publish(db, db_path, day)
             # A successful step run publishes nothing and so must not clear the notice of a failed run.
             write_run_status(result)
+        record_run(result)
         return result
     except Exception as exc:
         if isinstance(exc, (_DailyError, SheetsCredentialError)):
@@ -462,4 +464,5 @@ def run_steps(
         with db:
             store.upsert_run(db, result)
         alerts.notify_run_failed(db, result.kind, result.finished_at)
+        record_run(result)
         return result

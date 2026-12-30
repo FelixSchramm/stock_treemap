@@ -628,6 +628,65 @@ oder Schlüssel. Nach R2 gelangt sie nicht.
 
 Die [Web-App](WEB_APP.md#fehlgeschlagene-läufe) liest diese Dateien.
 
+### Kennzahlen für Laufzeit, Ausfälle und Wartezeit
+
+`metrics` liest die Hauptdatenbank schreibgeschützt (`mode=ro`) ohne Prozesssperre
+und fasst Läufe (`runs`) sowie Auftragswartezeiten (`request_queue`) für das
+halboffene UTC-Zeitfenster `[since, until)` zusammen. Beide Parameter brauchen
+einen ISO-8601-Zeitstempel mit Zeitzone (`since < until`).
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend metrics \
+  --since 2026-12-29T00:00:00+00:00 \
+  --until 2026-12-30T00:00:00+00:00
+```
+
+Mit `--json` liefert derselbe Befehl eine maschinenlesbare Zusammenfassung mit
+stabilen Feldnamen. Ein leeres Zeitfenster wird ausdrücklich gemeldet
+(`"empty": true` bzw. „Keine Läufe oder Aufträge im gewählten Zeitraum.“).
+Laufzeit- und Warteeinheiten sind Sekunden (`s`), Ausfallraten stehen sowohl
+als Anteil (`failure_rate`) als auch als Bruch (`failure_ratio`, z. B. `1/3`).
+
+| Kennzahl | Quelle / Zeitanker | Nenner und Abgrenzung |
+| --- | --- | --- |
+| `mean_runtime_s`, `max_runtime_s` | `runs` (`started_at` im Fenster) | Nur abgeschlossene Läufe (`ok`, `partial`, `failed`) mit gültigem `started_at` und `finished_at >= started_at`; `running` und ungültige Zeiten bleiben außen vor. |
+| `failure_rate`, `failure_ratio` | `runs` (`started_at` im Fenster) | `failed_count / completed_count`; `partial` und `running` zählen getrennt und nicht als Ausfall. |
+| `mean_total_wait_s`, `max_total_wait_s` | `request_queue` mit `runs.started_at` (Ersatzanker `queued_at`) | Nur gestartete Aufträge (`run_id IS NOT NULL`) mit bekannter gültiger Einreichungszeit `requested_at` und `runs.started_at >= requested_at`; fehlende oder ungültige Zeiten werden nie als `0 s` gewertet. |
+| `mean_post_admission_wait_s`, `max_post_admission_wait_s` | `request_queue` mit `runs.started_at` (Ersatzanker `queued_at`) | Gestartete Aufträge mit gültigem `queued_at` und `runs.started_at >= queued_at`. Zwei zusammengeführte Aufträge zählen als zwei Wartezeiten und ein Lauf. |
+| `rate_limited_count` | `request_queue` (`finished_at` im Fenster, Ersatzanker `queued_at`) | `run_id IS NULL AND finished_at IS NOT NULL`; nicht in `started_count` oder den Wartezeiten enthalten. |
+| `pending_count` | `request_queue` (`queued_at` im Fenster, Ersatzanker `requested_at`) | `run_id IS NULL AND finished_at IS NULL`. |
+
+Ältere Datenbanken ohne die optionale Spalte `request_queue.requested_at`
+(vor Master-Schema 6) werden weiter schreibgeschützt ausgewertet; fehlende
+Einreichungszeiten erscheinen unter `missing_submission_wait_count`.
+
+Zusätzlich schreibt der Logger `portfolio_dashboard.backend.metrics` kompakte
+Strukturereignisse mit dem Präfix `backend_metric`:
+
+- `event=run_finished kind=daily|live|request status=ok|partial|failed duration_s=<s|invalid> count=1`
+- `event=live_skipped kind=live reason=lock_busy wait_s=<s> count=1`
+  (unterscheidet einen wegen belegter Sperre ausgelassenen Live-Lauf eindeutig
+  von einem fehlgeschlagenen Lauf in `runs`; die bestehende Warnmeldung von
+  `backend/live.py` bleibt erhalten)
+- `event=request_started kind=full|company|valuation total_wait_s=<s>|total_wait=missing|invalid post_admission_wait_s=<s>|invalid count=1`
+- `event=request_rate_limited kind=full|company|valuation count=<n>`
+
+```sh
+journalctl --user -u 'depot-*' --since '2026-12-29 00:00' --until '2026-12-30 00:00' \
+  | grep 'backend_metric'
+```
+
+**Datenschutz:** Ausgaben und Ereignisse enthalten ausschließlich aggregierte
+Dauern, Zähler sowie begrenzte Arten und Zustände (`other` für unbekannte
+Werte). Lauf-IDs, Auftrags-IDs, Fehlertexte, Unternehmensschlüssel, Symbole,
+Versionen und Dateipfade werden nicht ausgegeben.
+
+**Aufbewahrung:** `runs` behält für `live` die letzten 50 Läufe
+(`LAST_RUNS_LIMIT = 50`); `daily` und `request` werden derzeit nicht automatisch
+gelöscht. `request_queue` löscht Einträge nach 7 Tagen (`poll`). Die
+Protokollaufbewahrung von `backend_metric`-Zeilen richtet sich nach der
+`journald`-Konfiguration des Hosts.
+
 ## Betrieb auf dem Raspberry Pi
 
 ### R2-Bucket und Zugangsdaten
