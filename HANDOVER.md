@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 459
-current_pr: null
+current_pr: 572
 integration_branch: agents/fundamentals-coverage
 issues: [459, 460, 461, 462, 463, 464]
 ---
@@ -17,15 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- Issue **#459** implemented in PR **#572** (`issue-459-catch-up-weekly-datasets` -> `agents/fundamentals-coverage`), ready for review.
 
 ## Next step
 
-- Start with issue **#459** as `WORKER`.
+- Review PR **#572** for issue **#459** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- No open questions.
 
 ## Known pitfalls
 
