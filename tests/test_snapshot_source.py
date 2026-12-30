@@ -1224,3 +1224,139 @@ def test_parse_source_time_rejects_naive_inverted_partial_and_unknown_entries(tm
     assert parsed.source_times["watchlist"].known_count == 0
     assert parsed.source_times["markets"].oldest_at is None
     assert parsed.source_times["markets"].known_count == 0
+
+
+def test_company_only_export_keeps_depot_stale_until_depot_refreshes(tmp_path):
+    """AC1/AC3/AC4 (#467): partial refresh and live overlay never clear a stale Depot."""
+    from portfolio_dashboard.backend import export, store
+
+    oct23 = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    oct23_day = date(2026, 10, 23)
+    oct28_1159 = datetime(2026, 10, 28, 11, 59, tzinfo=UTC)
+    oct28_1200 = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
+    oct28_day = date(2026, 10, 28)
+
+    db_path = tmp_path / "master.sqlite"
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("daily-1", "daily", oct23, oct23, "ok", "0.1.0"))
+        store.upsert_result(db, store.Result("depot", "", "bundle", oct23_day, {"cash": "10"}))
+        store.upsert_snapshot(db, store.Snapshot(oct23_day, "depot", {"cash": "10"}, oct23))
+        store.upsert_result(db, store.Result("markets", "", "bundle", oct23_day, {"fetched_at": oct23.isoformat()}))
+        store.upsert_company(db, store.Company("AAA", "AAA", None, "AAA", "stock", "USD", "NMS", ("default",)))
+        store.upsert_dataset(db, store.Dataset("AAA", "prices", oct23_day, oct23, {"rows": 2}))
+        store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", oct23_day, '{"v":2}'))
+
+    # Request-only company refresh updates analysis and manifest generated_at, not Depot.
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("req-1", "request", oct28_1159, oct28_1159, "ok", "0.1.0"))
+        store.upsert_dataset(db, store.Dataset("AAA", "prices", oct28_day, oct28_1159, {"rows": 3}))
+        store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", oct28_day, '{"v":2}'))
+
+    exported_dir = tmp_path / "exported"
+    export.export_from_path(db_path, exported_dir)
+    exported_manifest = _load_manifest(exported_dir)
+
+    snap_dir = _copy_demo_snapshot(tmp_path / "snap")
+    manifest = _load_manifest(snap_dir)
+    manifest["generated_at"] = exported_manifest["generated_at"]
+    manifest["source_times"] = exported_manifest["source_times"]
+    _write_manifest(snap_dir, manifest)
+
+    # At Wednesday 2026-10-28 12:00 UTC: Depot from Oct 23 noon is stale.
+    coord = SnapshotCoordinator(SnapshotSource.from_dir(snap_dir), clock=lambda: oct28_1200)
+    stale_banner = coord.status()
+    assert stale_banner.stale is True
+    assert stale_banner.depot_age_unknown is False
+    assert stale_banner.source_time_fallback is False
+    assert stale_banner.daily_at == oct23
+    assert stale_banner.generated_at == oct28_1159
+    assert stale_banner.effective_at == oct23
+    assert "23.10.2026, 12:00 UTC" in stale_banner.message
+    assert "23.10.2026, 12:00 UTC" in (stale_banner.reason or "")
+    joined_areas = "\n".join(stale_banner.area_lines)
+    for label in ("Depot:", "Watchlist: nicht enthalten", "Märkte:", "Fundamentaldaten:", "Analyse:", "Manifest erzeugt:"):
+        assert label in joined_areas
+
+    # Weekend boundary: Friday Oct 23 12:00 UTC checked Monday Oct 26 07:00 UTC (08:00 CET) stays fresh in UI.
+    monday_morning = datetime(2026, 10, 26, 7, 0, tzinfo=UTC)
+    monday_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap_dir), clock=lambda: monday_morning)
+    assert monday_coord.status().stale is False
+
+    # Newer live overlay keeps its own timestamp and cannot clear the stale Depot baseline.
+    live_dir = snap_dir / "live"
+    live_dir.mkdir()
+    live_bytes = gzip.compress(b'{"total_eur": null, "positions": [], "groups": []}', mtime=0)
+    live_sha = hashlib.sha256(live_bytes).hexdigest()
+    live_obj = f"depot-{live_sha[:12]}.json.gz"
+    (live_dir / live_obj).write_bytes(live_bytes)
+    live_manifest = {
+        "snapshot_schema": snapshot_source.SNAPSHOT_SCHEMA,
+        "generated_at": oct28_1200.isoformat(),
+        "core_sha256": manifest["files"]["core"]["sha256"],
+        "files": {
+            "depot": {
+                "object": live_obj,
+                "sha256": live_sha,
+                "size": len(live_bytes),
+            },
+        },
+    }
+    (live_dir / "manifest.json").write_text(json.dumps(live_manifest), encoding="utf-8")
+    live_banner = build_banner(
+        SnapshotSource.from_dir(snap_dir).read_manifest(),
+        SnapshotSource.from_dir(snap_dir).read_live_manifest(),
+        (),
+        oct28_1200,
+    )
+    assert live_banner.stale is True
+    assert live_banner.live_at == oct28_1200
+    assert live_banner.daily_at == oct23
+    assert live_banner.effective_at == oct28_1200
+    assert "28.10.2026, 12:00 UTC" in live_banner.message
+    assert "23.10.2026, 12:00 UTC" in live_banner.message
+    assert any(line.startswith("Live-Kurse: 28.10.2026, 12:00 UTC") for line in live_banner.area_lines)
+
+    # An actual fresh Depot update clears the age warning.
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_result(db, store.Result("depot", "", "bundle", oct28_day, {"cash": "12"}))
+        store.upsert_snapshot(db, store.Snapshot(oct28_day, "depot", {"cash": "12"}, oct28_1159))
+    refreshed_dir = tmp_path / "exported_fresh"
+    export.export_from_path(db_path, refreshed_dir)
+    manifest["source_times"] = _load_manifest(refreshed_dir)["source_times"]
+    _write_manifest(snap_dir, manifest)
+    fresh_banner = SnapshotCoordinator(SnapshotSource.from_dir(snap_dir), clock=lambda: oct28_1200).status()
+    assert fresh_banner.stale is False
+    assert fresh_banner.reason is None
+    assert fresh_banner.daily_at == oct28_1159
+
+
+def test_banner_identifies_unknown_depot_age_and_keeps_failed_run_notice(tmp_path):
+    """AC2/AC4 (#467): modern manifests without valid Depot UTC time warn explicitly."""
+    now = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
+    snap_dir = _copy_demo_snapshot(tmp_path)
+    manifest = _load_manifest(snap_dir)
+    manifest["generated_at"] = (now - timedelta(minutes=1)).isoformat()
+    manifest["source_times"] = {
+        "depot": {"oldest_at": None, "newest_at": None, "known_count": 0, "total_count": 1, "as_of": "2026-10-23"},
+    }
+    _write_manifest(snap_dir, manifest)
+
+    parsed = SnapshotSource.from_dir(snap_dir).read_manifest()
+    failed = RunStatus("daily", "failed", now - timedelta(hours=1), now - timedelta(minutes=30), "Netzwerkfehler")
+    banner = build_banner(parsed, None, (failed,), now)
+    assert banner.stale is True
+    assert banner.depot_age_unknown is True
+    assert banner.daily_at is None
+    assert banner.effective_at is None
+    assert "Letzter Tageslauf fehlgeschlagen (Netzwerkfehler)" in (banner.reason or "")
+    assert "Depot-Datenalter unbekannt" in (banner.reason or "")
+    assert "23.10.2026" in (banner.reason or "")
+    assert "unbekannt" in banner.message
+
+    # Missing depot entry inside source_times is also flagged as unknown age.
+    manifest["source_times"] = {}
+    _write_manifest(snap_dir, manifest)
+    missing_banner = build_banner(SnapshotSource.from_dir(snap_dir).read_manifest(), None, (), now)
+    assert missing_banner.stale is True
+    assert missing_banner.depot_age_unknown is True
+    assert missing_banner.reason == "Depot-Datenalter unbekannt"
