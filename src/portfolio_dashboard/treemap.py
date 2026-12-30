@@ -186,6 +186,7 @@ _MARKET_FAILURE_LABELS = {
     "invalid_history": "Tageskurse ungültig",
     "invalid_session_date": "Handelstag ungültig",
     "insufficient_history": "Zu wenige Tageskurse",
+    "missing_fx_rate": "Wechselkurs fehlt",
 }
 
 
@@ -942,11 +943,21 @@ def group_status_label(
     }
     if "missing_quote_mapping" in warning_codes or period_reason == "unverified_instrument":
         notes.append("Keine Kurszuordnung")
+    if "missing_fx_rate" in quote_warning_codes:
+        notes.append(_MARKET_FAILURE_LABELS["missing_fx_rate"])
     if (
-        warning_codes & {"quote_fetch_failed", "price_source_fallback"}
+        "quote_fetch_failed" in warning_codes
         or period_reason == "quote_unavailable"
+        or (
+            "price_source_fallback" in warning_codes
+            and "missing_fx_rate" not in quote_warning_codes
+        )
     ):
-        causes = [label for code, label in _MARKET_FAILURE_LABELS.items() if code in quote_warning_codes]
+        causes = [
+            label
+            for code, label in _MARKET_FAILURE_LABELS.items()
+            if code != "missing_fx_rate" and code in quote_warning_codes
+        ]
         cause = ", ".join(causes) if causes else "Kurs nicht verfügbar"
         notes.append(f"Kursabruf fehlgeschlagen ({cause})")
 

@@ -747,3 +747,156 @@ def test_missing_database_and_midday_break_skip_provider(backend):
     assert start(MORNING) == 0
     fetch.assert_not_called()
     load.assert_not_called()
+
+
+def _live_usd_depot(fx_rate: FxRate | None, *, include_eur: bool = False):
+    """Build a synthetic Depot bundle and live USD quote for AC3/AC4 tests."""
+    usd_unit = QuoteUnit("USD", Decimal(1))
+    eur_unit = QuoteUnit("EUR", Decimal(1))
+    us_inst = Instrument(
+        InstrumentType.STOCK,
+        instrument_id="synthetic-NMS",
+        trading_venue="NMS",
+        quote_unit=usd_unit,
+        provider_mapping=ProviderMapping("yfinance", NMS),
+    )
+    eur_inst = Instrument(
+        InstrumentType.STOCK,
+        instrument_id="synthetic-GER",
+        trading_venue="GER",
+        quote_unit=eur_unit,
+        provider_mapping=ProviderMapping("yfinance", GER),
+    )
+    us_val = (
+        Valuation(
+            Decimal("6.52"),
+            ValueStatus.AVAILABLE,
+            Provenance(ValuationSource.PROVIDER, DAILY, DAILY, "yfinance"),
+            usd_unit,
+        )
+        if fx_rate is not None and (fx_rate.base_currency, fx_rate.quote_currency) == ("USD", "EUR")
+        else Valuation(
+            Decimal("6.10"),
+            ValueStatus.AVAILABLE,
+            Provenance(ValuationSource.SHEET, DAILY),
+            eur_unit,
+        )
+    )
+    positions = [Position("Synthetic US", Decimal("500"), us_inst, None, 1, DAILY, valuation=us_val)]
+    verified = [VerifiedListing(us_inst, EquityForm.SHARE)]
+    depot_listings = {1: live.LiveListing(("NMS", NMS, usd_unit), ZONES["NMS"], "NMS")}
+    perfs = [Performance(None)]
+    reasons = ["sheet_fallback" if fx_rate is None else None]
+    prices = {
+        depot_listings[1]: live.LivePrice(
+            live_data.PriceObservation(
+                Valuation(
+                    Decimal("7.00"),
+                    ValueStatus.AVAILABLE,
+                    Provenance(ValuationSource.PROVIDER, AFTERNOON, AFTERNOON, "yfinance"),
+                    usd_unit,
+                ),
+                AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            ),
+            AFTERNOON.date(),
+            live.price_change_percent(Decimal("7.00"), Decimal("6.52")),
+            None,
+            PREVIOUS,
+        )
+    }
+    if include_eur:
+        eur_pos = Position(
+            "Synthetic GER",
+            Decimal("10"),
+            eur_inst,
+            None,
+            2,
+            DAILY,
+            valuation=Valuation(
+                Decimal("100"),
+                ValueStatus.AVAILABLE,
+                Provenance(ValuationSource.PROVIDER, DAILY, DAILY, "yfinance"),
+                eur_unit,
+            ),
+        )
+        positions.append(eur_pos)
+        verified.append(VerifiedListing(eur_inst, EquityForm.SHARE))
+        depot_listings[2] = live.LiveListing(("GER", GER, eur_unit), ZONES["GER"], "GER")
+        perfs.append(Performance(Decimal("0")))
+        reasons.append(None)
+        prices[depot_listings[2]] = live.LivePrice(
+            live_data.PriceObservation(
+                Valuation(
+                    Decimal("110"),
+                    ValueStatus.AVAILABLE,
+                    Provenance(ValuationSource.PROVIDER, AFTERNOON, AFTERNOON, "yfinance"),
+                    eur_unit,
+                ),
+                AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            ),
+            AFTERNOON.date(),
+            Decimal("10"),
+            None,
+            PREVIOUS,
+        )
+    snapshot = PortfolioSnapshot(DAILY, SnapshotStatus.COMPLETE, tuple(positions))
+    fx_map = {"USD": fx_rate} if fx_rate is not None else {}
+    valuation = value_portfolio(snapshot, tuple(verified), fx_map)
+    bundle = DashboardBundle(
+        True,
+        snapshot,
+        valuation,
+        portfolio_returns(valuation),
+        {"Heute": tuple(perfs)},
+        {"Heute": tuple(reasons)},
+        DAILY,
+    )
+    return bundle, tuple(verified), depot_listings, prices
+
+
+def test_live_usd_quote_without_daily_fx_rate_keeps_daily_sheet_value():
+    """AC3 (#455): without a USD rate, keep daily amount_eur/total/weights while showing live price and today."""
+    bundle, verified, depot_listings, prices = _live_usd_depot(None)
+    result = live._depot_view(bundle, verified, depot_listings, prices, set())
+    us = result["positions"][0]
+    assert us["amount_eur"] == Decimal("3050.00")
+    assert us["weight_fraction"] == Decimal("1")
+    assert result["total_eur"] == Decimal("3050.00")
+    assert us["price"] == Decimal("7.00")
+    assert us["unit"] == QuoteUnit("USD", Decimal(1))
+    assert us["today"].quantize(Decimal("0.01")) == Decimal("7.36")
+    assert us["valuation_status"] == "available"
+    assert result["groups"][0]["amount_eur"] == Decimal("3050.00")
+    assert result["groups"][0]["today"].quantize(Decimal("0.01")) == Decimal("7.36")
+
+    # Mixed depot: EUR holding revalues while USD holding keeps its daily Sheet value.
+    mixed_bundle, mixed_verified, mixed_listings, mixed_prices = _live_usd_depot(None, include_eur=True)
+    mixed = live._depot_view(mixed_bundle, mixed_verified, mixed_listings, mixed_prices, set())
+    by_row = {item["source_row"]: item for item in mixed["positions"]}
+    assert by_row[1]["amount_eur"] == Decimal("3050.00")
+    assert by_row[1]["price"] == Decimal("7.00")
+    assert by_row[2]["amount_eur"] == Decimal("1100")
+    assert mixed["total_eur"] == Decimal("4150.00")
+    assert by_row[1]["weight_fraction"] + by_row[2]["weight_fraction"] == Decimal("1")
+
+
+def test_live_usd_quote_with_reversed_daily_fx_rate_keeps_daily_value():
+    """A misdirected daily FX rate must not revalue a live USD quote."""
+    reversed_fx = FxRate("EUR", "USD", Decimal("1.06"), Provenance(ValuationSource.PROVIDER, DAILY, DAILY, "yfinance"))
+    bundle, verified, depot_listings, prices = _live_usd_depot(reversed_fx)
+    result = live._depot_view(bundle, verified, depot_listings, prices, set())
+    assert result["positions"][0]["amount_eur"] == Decimal("3050.00")
+    assert result["positions"][0]["price"] == Decimal("7.00")
+
+
+def test_live_usd_quote_with_daily_fx_rate_revalues_normally():
+    """AC4 (#455/#456): with a daily USD->EUR rate of 0.94, 500 * 7.00 * 0.94 = 3290.00 EUR."""
+    fx = FxRate("USD", "EUR", Decimal("0.94"), Provenance(ValuationSource.PROVIDER, DAILY, DAILY, "yfinance"))
+    bundle, verified, depot_listings, prices = _live_usd_depot(fx)
+    result = live._depot_view(bundle, verified, depot_listings, prices, set())
+    us = result["positions"][0]
+    assert us["amount_eur"] == Decimal("3290.00")
+    assert result["total_eur"] == Decimal("3290.00")
+    assert us["price"] == Decimal("7.00")
+    assert us["today"].quantize(Decimal("0.01")) == Decimal("7.36")
+    assert us["valuation_status"] == "available"

@@ -119,7 +119,10 @@ fünf Vergleichs-ETFs ([ADR 0017](adr/0017-rendite-und-risiko.md)).
 - `load_performance_prices` liest die Reihen ohne Abruf, schätzt Werte ohne
   Listing und nennt für jede fehlende Reihe einen Grund. Endet eine Reihe mehr als
   sieben Tage vor dem Stichtag oder dem Verkauf, fehlt sie ebenfalls.
-- US-Listings gelten nur hier; das Depot nimmt weiter nur EUR-Listings an.
+- Auch im Depot zählen geprüfte US-Listings in USD (`local_source.DEPOT_VENUES`):
+  Die Bewertung rechnet über `USDEUR=X` in EUR um, Kursperioden bleiben in der
+  Handelswährung (USD), und ohne passenden Wechselkurs bleibt der EUR-Sheet-Wert
+  („Wechselkurs fehlt“) erhalten.
 - Das Protokoll nennt nur Anzahlen.
 
 Liefert der Anbieter für ein geprüftes Listing dauerhaft nichts, etwa nach einem

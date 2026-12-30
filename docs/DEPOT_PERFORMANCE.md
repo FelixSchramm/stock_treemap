@@ -34,8 +34,11 @@ manuelle Pflege aus Journal, Sheet und gespeicherten Kursen im nächtlichen Lauf
 Je gehandeltem Instrument gilt die erste verfügbare Quelle. Kurse kommen von Yahoo über `yfinance`.
 
 1. Vom Besitzer geprüftes EUR-Listing (`geprueft` in `Instrumente`).
-2. Geprüftes US-Listing, geteilt durch den EUR/USD-Kurs des Tages. US-Listings zählen nur hier, nie als
-   Depotkurs.
+2. Geprüftes US-Listing, geteilt durch den EUR/USD-Kurs des Tages. Auch als
+   Depotkurs zählen geprüfte US-Listings in USD (`local_source.DEPOT_VENUES`):
+   Dort werden sie über `USDEUR=X` in EUR umgerechnet, Kursperioden bleiben in
+   der Handelswährung (USD), und ohne passenden Wechselkurs bleibt der
+   EUR-Sheet-Wert („Wechselkurs fehlt“) erhalten.
 3. Ohne geprüftes Listing: lineare **Schätzung** zwischen den eigenen Handelskursen und dem letzten Kurs aus
    `Kurse_manuell`. Die Seite nennt geschätzte Werte und ihren höchsten Anteil am Depotwert.
 

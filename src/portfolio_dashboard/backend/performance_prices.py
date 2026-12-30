@@ -4,8 +4,7 @@
 ``load_performance_prices`` reads them without any request. Every instrument
 ever traded gets the first available source: owner-verified EUR listing,
 owner-verified US listing converted at the EUR/USD close of the day, else an
-estimate between the owner's own prices. US listings are accepted here only,
-never as a depot quote.
+estimate between the owner's own prices.
 
 Closes and dividends of traded instruments are stored as traded on their day,
 because journal quantities are historical. The ETFs stay split-adjusted: their
@@ -27,7 +26,7 @@ import pandas as pd
 
 from portfolio_dashboard.exploration import data
 from portfolio_dashboard.ledger import INFLOWS, Transaction, TransactionKind
-from portfolio_dashboard.local_source import DEPOT_VENUES, US_VENUE_HOURS
+from portfolio_dashboard.local_source import DEPOT_VENUES
 from portfolio_dashboard.market_data import _fill_newest_close, _ticker
 from portfolio_dashboard.performance import _daily, _settled, _units
 from portfolio_dashboard.sheet_tables import (
@@ -127,8 +126,7 @@ class _Job:
 
 def _sources(tables: Tables) -> dict[str, _Source]:
     """Owner-verified EUR or US listing per ISIN."""
-    listings, _ = verified_listings(
-        tables.instruments, DEPOT_VENUES | dict.fromkeys(US_VENUE_HOURS, "USD"))
+    listings, _ = verified_listings(tables.instruments, DEPOT_VENUES)
     return {
         listing.isin: _Source(
             listing.instrument.provider_mapping.symbol,

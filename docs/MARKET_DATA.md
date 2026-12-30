@@ -54,7 +54,12 @@ Der lokale und der produktive Lader beziehen alle Listings aus dem Sheet-Tab
 `Instrumente`. Ein Listing wird zum `VerifiedListing`, wenn `yahoo_symbol`,
 `yahoo_handelsplatz` und `waehrung` vollständig sind, `geprueft` ein Datum trägt
 und der Handelsplatz für das Depot unterstützt ist (`GER`, `FRA`, `STU`, `MUN`,
-`DUS`; jeweils EUR, Faktor 1). Aktien benötigen `aktienform`, ETFs
+`DUS` in EUR sowie `NMS`, `NGM`, `NCM`, `NYQ`, `ASE`, `PCX` in USD; jeweils
+Faktor 1). US-Listings werden über das explizite Paar `USDEUR=X` (`CCY`, EUR je
+ein USD) in EUR umgerechnet; die Kursperioden bleiben in der Handelswährung
+(USD mit US-Sitzungskalender). Fehlt ein passender Wechselkurs nach EUR, bleibt
+der EUR-Sheet-Wert als Fallback erhalten (`missing_fx_rate`, Anzeige
+„Wechselkurs fehlt“). Aktien benötigen `aktienform`, ETFs
 `anteilsklasse`; Derivate erhalten keine Zuordnung. Ein Symbol für mehrere ISINs
 wird für alle verworfen. Je Instrument gibt es genau ein Listing; der frühere
 Primär-/Ersatzmechanismus (#101) und die privaten Listing-Dateien sind entfernt.
