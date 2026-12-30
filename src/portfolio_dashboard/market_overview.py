@@ -275,14 +275,18 @@ def _fetch(
         )
         results = price_period_returns(history, quote, calendar, now)
         today = results[PricePeriod.TODAY]
+        shown = next(
+            (result for result in results.values() if result.current_price is not None),
+            today,
+        )
         periods = {label: results[PERIOD_KEY_TO_ENUM[label]] for label in PERIODS}
         starts = {label: result.reference_date if result.percent is not None else None
                   for label, result in periods.items()}
         return MarketQuote(
             item,
             {label: result.percent for label, result in periods.items()},
-            today.current_price,
-            today.current_date,
+            shown.current_price,
+            shown.current_date,
             today.market_open,
             _last_year(closes, starts),
             starts,

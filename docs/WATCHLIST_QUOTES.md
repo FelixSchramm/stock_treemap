@@ -112,8 +112,11 @@ Parser-`warnings`.
   `warnings`). Pro Symbol wird nur ein Abruf ausgeführt.
 - **Anbieterausfall**: Nach einem früheren Erfolg liefert der `QuoteCache` den letzten
   gültigen Stand (`CACHED`, Altersangabe). Ein Kurs einer früheren Sitzung gilt bei
-  laufender Sitzung nicht als aktuell (`stale_quote`): dann sind alle Perioden „n. v.“.
-  Ohne früheren Stand zeigt eine Zeile mit Sheet-Wert diesen mit dem Hinweis
+  laufender Sitzung nicht als aktuell (`stale_quote`): dann ist nur „Heute“ „n. v.“
+  (bzw. Sheet-Wert, falls vorhanden); Woche, Monat, Jahr, Kurs und Kursstand nutzen
+  den letzten abgeschlossenen Schlusskurs vor der laufenden Sitzung (fehlt dieser,
+  `missing_current_close`). Alle übrigen Quote-Gründe lassen alle vier Perioden
+  „n. v.“. Ohne früheren Stand zeigt eine Zeile mit Sheet-Wert diesen mit dem Hinweis
   „Anbieterdaten nicht verfügbar (<Code>)“, sonst „Daten nicht verfügbar (<Code>)“.
   Fehlertexte, Symbole und Rohantworten gelangen in keine Meldung.
 - **Sheet-Ausfall**: Nach einem früheren Erfolg bleibt das gesamte frühere

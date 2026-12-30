@@ -420,3 +420,30 @@ def test_history_completer_skips_assets_and_daily_bar_indices():
 
     load_quotes(targets, CLOSED, ticker_factory=yahoo.factory, calendars=CALENDARS, history_completer=record)
     assert seen == []
+
+
+def test_stale_quote_uses_last_completed_close_and_date_on_market_tile():
+    """#532 AC5: market tile shows 110 with 22 Oct when only the running quote is stale."""
+    ny = ZoneInfo("America/New_York")
+    now = datetime(2026, 10, 23, 9, 40, tzinfo=ny)
+    observed = datetime(2026, 10, 22, 17, 20, tzinfo=ny)
+    oct_15, oct_22 = date(2026, 10, 15), date(2026, 10, 22)
+    symbol = WORLD_INDICES[7]  # S&P 500 (NYQ)
+    yahoo = fake(now, (symbol,))
+    bars = {day: 100.0 for day in CALENDARS[symbol.calendar].sessions if day < oct_22}
+    bars[oct_15] = 100.0
+    bars[oct_22] = 110.0
+
+    def factory(name):
+        return FixedStampTicker(FixedBarsTicker(yahoo.factory(name), bars), observed)
+
+    (quote,) = load_quotes(
+        (symbol,), now, ticker_factory=factory, calendars=CALENDARS, clock=lambda: now
+    )
+    assert quote.price == Decimal("110")
+    assert quote.current_date == oct_22
+    assert quote.market_open is True
+    assert quote.percent("Heute") is None
+    assert quote.reasons["Heute"] == "stale_quote"
+    assert quote.percent("Woche") == Decimal("10")
+    assert quote.start("Woche") == oct_15

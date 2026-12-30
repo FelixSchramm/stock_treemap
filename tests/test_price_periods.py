@@ -112,19 +112,17 @@ def test_running_market_uses_quote_against_previous_close():
     assert r.reference_date == date(2026, 10, 22)  # incomplete today bar ignored
 
 
-@pytest.mark.parametrize("kind", ["none", "old", "unit", "basis"])
+@pytest.mark.parametrize("kind", ["none", "unit", "basis"])
 def test_running_market_without_usable_quote_is_not_available(kind):
     cal = sessions()
     quotes = {
         "none": None,
-        "old": quote(100, ny(2026, 10, 22, 15)),
         "unit": quote(100, ny(2026, 10, 23, 10), unit=EUR),
         "basis": quote(100, ny(2026, 10, 23, 10), basis=None),
     }
     out = price_period_returns(history(cal), quotes[kind], cal, ny(2026, 10, 23, 11))
     reason = {
         "none": "missing_quote",
-        "old": "stale_quote",
         "unit": "unit_mismatch",
         "basis": "unknown_adjustment_basis",
     }[kind]
@@ -133,6 +131,55 @@ def test_running_market_without_usable_quote_is_not_available(kind):
         r.market_open is True and r.current_date == date(2026, 10, 23)
         for r in out.values()
     )
+
+
+def test_stale_quote_keeps_longer_periods_like_before_opening():
+    """#532 AC1–AC3: stale_quote empties only Heute; longer periods reuse the last close."""
+    cal = sessions()
+    oct_15, oct_22, oct_23 = date(2026, 10, 15), date(2026, 10, 22), date(2026, 10, 23)
+    h = history(cal, overrides={oct_15: 100, oct_22: 110})
+    stale = quote(110, ny(2026, 10, 22, 17, 20))
+    running = ny(2026, 10, 23, 9, 40)
+    before_open = ny(2026, 10, 23, 8, 0)
+
+    out = price_period_returns(h, stale, cal, running)
+    pre = price_period_returns(h, None, cal, before_open)
+
+    # AC1: only Heute is unavailable with stale_quote.
+    today = out[PricePeriod.TODAY]
+    assert today.percent is None and today.reason == "stale_quote"
+    assert today.market_open is True and today.current_date == oct_23
+    week = out[PricePeriod.WEEK]
+    assert week.percent == Decimal(10)
+    assert (week.current_date, week.reference_date) == (oct_22, oct_15)
+
+    # AC2: Woche, Monat and Jahr match the pre-opening result.
+    for period in (PricePeriod.WEEK, PricePeriod.MONTH, PricePeriod.YEAR):
+        assert out[period].percent == pre[period].percent
+        assert out[period].current_date == pre[period].current_date
+        assert out[period].reference_date == pre[period].reference_date
+        assert out[period].market_open is True
+
+    # AC3: missing last completed close empties longer periods with missing_current_close.
+    missing = price_period_returns(history(cal, skip=(oct_22,)), stale, cal, running)
+    assert missing[PricePeriod.TODAY].reason == "stale_quote"
+    for period in (PricePeriod.WEEK, PricePeriod.MONTH, PricePeriod.YEAR):
+        assert missing[period].percent is None
+        assert missing[period].reason == "missing_current_close"
+        assert missing[period].current_date == oct_22
+        assert missing[period].market_open is True
+
+    # Unexpected bar after the last completed close keeps calendar_incomplete on longer periods.
+    unexpected = history(cal, overrides={oct_22: 110})
+    unexpected = replace(
+        unexpected,
+        points=(*unexpected.points, HistoryPoint(date(2026, 10, 24), Decimal(111), Decimal(0))),
+    )
+    bad = price_period_returns(unexpected, stale, cal, running)
+    assert bad[PricePeriod.TODAY].reason == "stale_quote"
+    for period in (PricePeriod.WEEK, PricePeriod.MONTH, PricePeriod.YEAR):
+        assert bad[period].reason == "calendar_incomplete"
+        assert bad[period].current_date is None and bad[period].market_open is None
 
 
 @pytest.mark.parametrize(
@@ -429,9 +476,10 @@ def test_quote_without_time_or_from_the_future_is_rejected():
         ny(2026, 10, 23, 11, 1),
         retrieved=ny(2026, 10, 23, 11, 0, 41),
     )
-    for q, reason in [
-        (undated, "missing_quote_time"),
-        (future, "stale_quote"),
-    ]:
-        out = price_period_returns(history(cal), q, cal, now)
-        assert {r.reason for r in out.values()} == {reason}
+    out_undated = price_period_returns(history(cal), undated, cal, now)
+    assert {r.reason for r in out_undated.values()} == {"missing_quote_time"}
+    out_future = price_period_returns(history(cal), future, cal, now)
+    assert out_future[PricePeriod.TODAY].reason == "stale_quote"
+    for period in (PricePeriod.WEEK, PricePeriod.MONTH, PricePeriod.YEAR):
+        assert out_future[period].reason is None
+        assert out_future[period].current_date == date(2026, 10, 22)
