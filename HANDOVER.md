@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 525
-current_pr: 535
+next_role: WORKER
+current_issue: 526
+current_pr: null
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -14,19 +14,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Done
 
 - Issue **#524** (PR **#534**, merge `4fe53bf`): Kurszieländerungen (topic 16) label `USD` only for US venues (`US_VENUE_HOURS`) quoted in `USD`; otherwise `Währung unbestätigt` with an explicit note.
+- Issue **#525** (PR **#535**, merge `dcaf1c9`): verified annual FCF (`_verified_fcf`, `_add_if_present`) in topics 14/22/23/24, preserved topic 23 FCF-only years and omitted empty FCF series in topics 14/24, and shared `BLOCKED_INDUSTRIES` reverse DCF gate in topic 27.
 
 ## In progress
 
-- Issue **#525** (PR **#535**, branch `issue-525-fcf-reverse-dcf`): verified annual FCF in topics 14/22/23/24 and shared `BLOCKED_INDUSTRIES` reverse DCF gate in topic 27.
+- None.
 
 ## Next step
 
-- Review and merge PR **#535** for issue **#525** as `REVIEWER`.
+- Start issue **#526** as `WORKER`.
 
 ## Open questions / decisions taken
 
-- `test_dividend_yield_does_not_depend_on_payout_ratio_inputs` in `tests/test_exploration_summary.py` was updated because dropping an empty payout panel now keeps topic 14 `ok` with its two dividend panels instead of raising `AnalysisUnavailable`.
-- Full `-n 3` pytest run before that single test edit: `1 failed, 4922 passed, 1 skipped`; re-ran `ruff check .` + `tests/test_exploration_summary.py` (`23 passed`) afterwards.
+- None.
 
 ## Known pitfalls
 
