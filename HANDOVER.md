@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 472
-current_pr: 586
+next_role: WORKER
+current_issue: 473
+current_pr: null
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -19,14 +19,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#469**: PR **#583** merged into `agents/depot-reliability` (`02b00da`; review fix `bdbe2a2`); verified with `ruff check .`, targeted tests (`166 passed`), and full offline pytest (`5100 passed, 1 skipped`).
 - Issue **#470**: PR **#584** merged into `agents/depot-reliability` (`5078ffc`, no review fixes needed); verified with `ruff check .`, targeted tests (`47 passed`), and full offline pytest (`5103 passed, 1 skipped`).
 - Issue **#471**: PR **#585** merged into `agents/depot-reliability` (`c1fac66`; review fix `7b6a71a`); verified with `ruff check .`, targeted backend tests (`105` + `93 passed`), full offline pytest (`5112 passed, 1 skipped`), and the documented `metrics` CLI smoke test.
+- Issue **#472**: PR **#586** merged into `agents/depot-reliability` (`b6e4201`, no review fixes needed); verified with `ruff check .`, targeted tests (`65` + `65 passed`), and full offline pytest (`5121 passed, 1 skipped`).
 
 ## In progress
 
-- Issue **#472** (PR **#586**, branch `issue-472-snapshot-overlay`, commit `18f4b72`): extracted `_overlay_depot`, `_overlay_watchlist`, `_overlay_markets`, `is_live_overlay_active`, `LiveOverlayResult`, and `apply_live_overlays` into `src/portfolio_dashboard/snapshot_overlay.py`, keeping re-exports in `snapshot_source.py`. Verified with `ruff check .` and full offline pytest (`5121 passed, 1 skipped`).
+- (none — ready for issue **#473**)
 
 ## Next step
 
-- Review PR **#586** for issue **#472** as `REVIEWER`.
+- Implement issue **#473** as `WORKER`.
 
 ## Open questions / decisions taken
 
