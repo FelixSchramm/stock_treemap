@@ -4,7 +4,7 @@ analysis and market state."""
 import logging
 import sqlite3
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -34,6 +34,7 @@ from portfolio_dashboard.models import (
 )
 from portfolio_dashboard.price_periods import SessionCalendar
 from portfolio_dashboard.refresh import DashboardBundle
+from portfolio_dashboard.sheet_tables import InstrumentRecord
 from portfolio_dashboard.sheets_adapter import (
     JournalReadResult,
     LeverageReadResult,
@@ -208,9 +209,29 @@ def _register_companies(
     depot: DashboardBundle,
     watchlist: WatchlistBundle | None,
     listings: tuple[VerifiedListing, ...],
+    instruments: Sequence[InstrumentRecord] = (),
 ) -> None:
     """Register verified equities once per Yahoo key and keep their source labels."""
     companies: dict[str, store.Company] = {}
+    checked_by_symbol: dict[str, list[InstrumentRecord]] = {}
+    for record in instruments:
+        if record.verified_on is not None and record.yahoo_symbol:
+            checked_by_symbol.setdefault(record.yahoo_symbol, []).append(record)
+
+    def watchlist_equity_form(symbol: str, venue: str, currency: str) -> str | None:
+        """Return the equity form of a unique checked matching stock record."""
+        matches = checked_by_symbol.get(symbol, ())
+        if len(matches) != 1:
+            return None
+        record = matches[0]
+        if (
+            record.instrument_type is InstrumentType.STOCK
+            and record.yahoo_venue == venue
+            and record.currency == currency
+            and record.equity_form is not None
+        ):
+            return record.equity_form.value
+        return None
 
     def add(
         symbol: str, isin: str | None, name: str, currency: str | None,
@@ -263,6 +284,7 @@ def _register_companies(
                 add(
                     mapping.symbol, None, entry.item.name, mapping.currency, mapping.exchange,
                     "watchlist", Decimal(1),
+                    watchlist_equity_form(mapping.symbol, mapping.exchange, mapping.currency),
                 )
 
     for company in DEFAULT_COMPANIES:
@@ -366,7 +388,12 @@ def run_steps(
                         if watchlist is not None and journal is not None:
                             store.upsert_result(db, store.Result(
                                 "watchlist", "", "held", day, held_identifiers(journal)))
-                        _register_companies(db, depot, watchlist, listings)
+                        instruments = (
+                            journal.tables.instruments
+                            if journal is not None and journal.tables is not None
+                            else ()
+                        )
+                        _register_companies(db, depot, watchlist, listings, instruments)
                         store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
                         save_daily_closes(db, day, histories)
                         store.prune_live_quotes(db, started)

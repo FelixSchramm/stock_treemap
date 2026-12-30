@@ -572,6 +572,9 @@ def test_sec_loader_results_and_last_good_on_error(settings, monkeypatch):
     ("NYQ", None, edgar.STATUS_EQUITY_FORM_UNKNOWN, 0, 1),
     ("NYQ", "adr", edgar.STATUS_ADR_UNSUPPORTED, 0, 0),
     ("NYQ", "share", None, 1, 1),
+    ("NMS", None, edgar.STATUS_EQUITY_FORM_UNKNOWN, 0, 1),
+    ("NMS", "adr", edgar.STATUS_ADR_UNSUPPORTED, 0, 0),
+    ("NMS", "share", None, 1, 1),
     ("GER", None, edgar.STATUS_US_ONLY, 0, 0),
 ])
 def test_sec_requests_need_a_verified_equity_form(
