@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 469
-current_pr: null
+current_pr: 583
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#469**: PR **#583** (`issue-469-dcf-replay`, commit `a24a04a`) ready for review. Verified with `uv run --locked ruff check .` and `uv run --locked pytest -q --disable-warnings -n 3` (`5099 passed, 1 skipped`).
 
 ## Next step
 
-- Start issue **#469** as `WORKER`.
+- Review PR **#583** for issue **#469** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
