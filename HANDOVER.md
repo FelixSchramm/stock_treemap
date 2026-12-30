@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 466
-current_pr: null
+current_pr: 579
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -17,15 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- Issue **#466**: PR **#579** (`issue-466-area-source-times` -> `agents/depot-reliability`) ready for review.
 
 ## Next step
 
-- Start with issue **#466** as `WORKER`.
+- Review PR **#579** for issue **#466** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- `demo_snapshot/manifest.json` was left without `source_times` so existing demo snapshot tests also exercise the old-manifest compatibility path.
 
 ## Known pitfalls
 
