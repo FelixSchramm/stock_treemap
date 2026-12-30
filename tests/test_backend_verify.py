@@ -621,3 +621,528 @@ def test_verify_threshold_fallback_and_unknown_depot_age(demo_export_dir: Path, 
     non_dict = verify.verify_directory(snap_dir, now=oct28_1200)
     assert non_dict.ok is False
     assert any("kein JSON-Objekt" in err for err in non_dict.errors)
+
+
+def _backup_sqlite_safe(source_file: Path, target_file: Path) -> None:
+    """Create a consistent SQLite-safe copy with owner-only permissions."""
+    target_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(sqlite3.connect(f"{source_file.resolve().as_uri()}?mode=ro", uri=True)) as src, closing(
+        sqlite3.connect(target_file)
+    ) as dst:
+        src.backup(dst)
+    target_file.chmod(0o600)
+
+
+def _rehearse_restore(
+    master_backup: Path,
+    private_backup: Path | None,
+    target_root: Path,
+    *,
+    expected_receipt_ids: tuple[str, ...] = (),
+) -> tuple[bool, list[str]]:
+    """Restore both synthetic artifacts into new directories and check consistency.
+
+    Never mutates the backup files and never opens a missing private path with
+    ``PrivateDatabase.for_backend`` (which would create an empty database).
+    """
+    import gzip
+
+    errors: list[str] = []
+    target_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    restored_master = target_root / "master.sqlite"
+    private_dir = target_root / "private"
+    private_dir.mkdir(mode=0o700, exist_ok=True)
+    restored_private = private_dir / "private.sqlite3"
+
+    if not master_backup.is_file():
+        errors.append("Master-Sicherung fehlt.")
+        return False, errors
+    try:
+        raw_master = gzip.decompress(master_backup.read_bytes())
+        restored_master.write_bytes(raw_master)
+        restored_master.chmod(0o600)
+        with closing(sqlite3.connect(f"{restored_master.as_uri()}?mode=ro", uri=True)) as conn:
+            if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                errors.append("Master-Sicherung: integrity_check fehlgeschlagen.")
+            if conn.execute("PRAGMA foreign_key_check").fetchall():
+                errors.append("Master-Sicherung: foreign_key_check fehlgeschlagen.")
+    except (OSError, EOFError, sqlite3.DatabaseError):
+        errors.append("Master-Sicherung ist beschädigt oder unlesbar.")
+        return False, errors
+
+    if private_backup is None or not private_backup.is_file():
+        errors.append(
+            "Unvollständige Wiederherstellung: separate private Sicherung (private.sqlite3) fehlt."
+        )
+        return False, errors
+
+    try:
+        _backup_sqlite_safe(private_backup, restored_private)
+    except (OSError, sqlite3.DatabaseError):
+        if restored_private.exists():
+            restored_private.unlink()
+        errors.append(
+            "Unvollständige Wiederherstellung: private Sicherung ist beschädigt."
+        )
+        return False, errors
+
+    with closing(sqlite3.connect(f"{restored_private.as_uri()}?mode=ro", uri=True)) as conn:
+        if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            errors.append("Private Sicherung: integrity_check fehlgeschlagen.")
+        if conn.execute("PRAGMA foreign_key_check").fetchall():
+            errors.append("Private Sicherung: foreign_key_check fehlgeschlagen.")
+        if conn.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
+            errors.append("Private Sicherung: unbekannte application_id.")
+        if conn.execute("PRAGMA user_version").fetchone()[0] != 4:
+            errors.append("Private Sicherung: unerwartete Schemaversion.")
+        private_receipts = {
+            row[0] for row in conn.execute("SELECT request_id FROM scenario_request_receipts")
+        }
+
+    with closing(sqlite3.connect(f"{restored_master.as_uri()}?mode=ro", uri=True)) as conn:
+        queued_valuation_ids = {
+            row[0]
+            for row in conn.execute("SELECT id FROM request_queue WHERE kind = 'valuation'")
+        }
+    missing_receipts = sorted(
+        set(expected_receipt_ids) & queued_valuation_ids - private_receipts
+    )
+    if missing_receipts:
+        errors.append(
+            "Unpassender Wiederherstellungspunkt: Beleg(e) fehlen in der privaten Sicherung: "
+            + ", ".join(missing_receipts)
+        )
+    return not errors, errors
+
+
+def _seed_restore_drill_environment(tmp_path: Path, monkeypatch):
+    """Build isolated original master + private stores with 3+ revisions and a DCF receipt."""
+    from portfolio_dashboard.backend import daily, valuation
+    from portfolio_dashboard.backend.settings import load_settings
+    from portfolio_dashboard.dcf import calculate_scenario
+    from portfolio_dashboard.fundamentals_loader import (
+        FundamentalsBundle,
+        FundamentalsEntry,
+        FundamentalsStatus,
+    )
+    from portfolio_dashboard.models import (
+        PortfolioSnapshot,
+        Position,
+        Provenance,
+        SnapshotStatus,
+        Valuation,
+        ValuationSource,
+        ValueStatus,
+    )
+    from portfolio_dashboard.refresh import DashboardBundle
+    from portfolio_dashboard.returns import portfolio_returns
+    from portfolio_dashboard.scenario_codec import decode_document
+    from portfolio_dashboard.valuations import value_portfolio
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir(mode=0o700)
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    orig_root = tmp_path / "original"
+    orig_private = orig_root / "private"
+    orig_private.mkdir(mode=0o700, parents=True)
+    orig_master = orig_root / "master.sqlite"
+    orig_config = orig_root / "fundamentals.toml"
+
+    # Seed two synthetic stocks with 3 revisions each using the shared fixture helper.
+    initial_rows = _seed_two_stocks_three_revisions(orig_private)
+    assert len(initial_rows) == 6
+    first_inst_id = initial_rows[0][0]
+    rev3_payload = next(
+        payload for inst_id, rev, payload in initial_rows if inst_id == first_inst_id and rev == 3
+    )
+    rev3_doc = decode_document(rev3_payload)
+
+    # Commit a 4th revision with a DCF request receipt in the same transaction.
+    request_id = "11111111-1111-4111-8111-111111111111"
+    sunday = AT + timedelta(days=3, hours=12)
+    source, base_assumptions = flat_case()
+    updated_assumptions = replace(
+        base_assumptions,
+        inputs=rev3_doc.inputs,
+        version="synthetic-v4-receipt",
+        safety_margin=Decimal("0.2"),
+    )
+    candidate_doc = save_scenario(rev3_doc, updated_assumptions, sunday)
+    repository = ScenarioRepository(PrivateDatabase.for_backend(orig_private))
+    rev4_doc = repository.submit(
+        request_id, rev3_doc.originals.identity, candidate_doc, base_revision=3
+    )
+    assert rev4_doc.revision == 4
+
+    owners = load_fundamental_subjects(str(orig_config)).subjects
+    listings = tuple(owner.identity.listing for owner in owners)
+    entries = {}
+    for owner in owners:
+        identity = owner.identity
+        report_identity = replace(source.report, issuer_id=identity.issuer_id)
+        report = replace(
+            source,
+            identity=identity,
+            report=report_identity,
+            input_version=f"{source.input_version}/{owner.owner_digest()}",
+            capital_structure=owner.capital_structure(source.shares_period.as_of),
+            observations=tuple(
+                replace(o, report=report_identity, provenance=replace(o.provenance, source=identity.source))
+                for o in source.observations
+            ),
+        )
+        entries[identity.listing.instrument] = FundamentalsEntry(
+            FundamentalsStatus.CURRENT,
+            identity,
+            report_set=report,
+            retrieved_at=AT,
+            last_checked_at=sunday,
+        )
+
+    def fake_load_bundles(config, stored_closes, *, day):
+        snapshot = PortfolioSnapshot(
+            sunday,
+            SnapshotStatus.COMPLETE,
+            tuple(
+                Position(
+                    f"Synthetic stock {idx}",
+                    Decimal(1),
+                    listing.instrument,
+                    None,
+                    idx,
+                    sunday,
+                    valuation=Valuation(
+                        Decimal(80),
+                        ValueStatus.AVAILABLE,
+                        Provenance(ValuationSource.PROVIDER, sunday, AT, "yfinance"),
+                        listing.instrument.quote_unit,
+                    ),
+                )
+                for idx, listing in enumerate(listings, 1)
+            ),
+        )
+        portfolio = value_portfolio(snapshot, listings)
+        bundle = DashboardBundle(True, snapshot, portfolio, portfolio_returns(portfolio), {}, {}, sunday)
+        return bundle, None, listings, {}, None
+
+    class _FakeLoader:
+        def load(self, instruments, *, refresh):
+            return FundamentalsBundle({inst: entries[inst] for inst in instruments}, sunday)
+
+    env = {
+        "DEPOT_DB_PATH": str(orig_master),
+        "PORTFOLIO_SHEET_ID": "synthetic-source",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/synthetic/key.json",
+        "PORTFOLIO_PRIVATE_DATA_DIR": str(orig_private),
+        "PORTFOLIO_FUNDAMENTALS_FILE": str(orig_config),
+    }
+    monkeypatch.setattr(daily, "_load_bundles", fake_load_bundles)
+    monkeypatch.setattr(valuation, "_build_loader", lambda *args, **kwargs: _FakeLoader())
+    settings = load_settings(env)
+    assert daily.run_daily(settings, step="depot-watchlist", clock=lambda: sunday).status == "ok"
+    assert daily.run_daily(settings, step="valuation", clock=lambda: sunday).status == "ok"
+
+    # Seed historical rows that the compact backup must preserve and live_quotes it must empty.
+    first_listing = next(
+        listing for listing in listings if listing.instrument.instrument_id == first_inst_id
+    )
+    with closing(store.open_store(orig_master)) as db, db:
+        first_symbol = first_listing.instrument.provider_mapping.symbol
+        store.upsert_price(
+            db,
+            store.Price(first_symbol, sunday.date(), Decimal("79"), Decimal("81"), Decimal("78"), Decimal("80"), None, 10),
+        )
+        store.upsert_dataset(db, store.Dataset(first_symbol, "info", sunday.date(), sunday, {"synthetic": True}))
+        store.upsert_live_quote(db, store.LiveQuote(first_symbol, sunday, {"price": Decimal("80")}))
+        store.upsert_alert(db, store.Alert("daily_failed", sunday.date()))
+        val_run_id = db.execute("SELECT id FROM runs ORDER BY started_at DESC LIMIT 1").fetchone()[0]
+        db.execute(
+            "INSERT INTO request_queue (id, kind, queued_at, run_id, finished_at) VALUES (?, 'valuation', ?, ?, ?)",
+            (request_id, sunday.isoformat(), val_run_id, sunday.isoformat()),
+        )
+
+    expected_dcf = calculate_scenario(
+        rev4_doc.effective_report_set(), rev4_doc.scenarios[0].assumptions
+    ).result
+
+    return {
+        "home": fake_home,
+        "sunday": sunday,
+        "orig_master": orig_master,
+        "orig_private": orig_private,
+        "orig_config": orig_config,
+        "request_id": request_id,
+        "first_instrument": first_listing.instrument,
+        "rev3_doc": rev3_doc,
+        "candidate_doc": candidate_doc,
+        "rev4_doc": rev4_doc,
+        "expected_value_per_share": expected_dcf.value_per_share,
+    }
+
+
+def test_restore_drill_recovers_master_and_private_and_rebuilds_valuation(tmp_path: Path, monkeypatch):
+    """AC1/AC2 (#470): backup both stores, restore to empty dirs, verify history and rebuild valuation."""
+    import gzip
+
+    from portfolio_dashboard.backend import daily, valuation
+    from portfolio_dashboard.backend.settings import load_settings
+    from portfolio_dashboard.scenarios import ScenarioConflict
+
+    ctx = _seed_restore_drill_environment(tmp_path, monkeypatch)
+    day = ctx["sunday"].date()
+    orig_master_before = ctx["orig_master"].read_bytes()
+    orig_private_before = (ctx["orig_private"] / "private.sqlite3").read_bytes()
+
+    with closing(sqlite3.connect(ctx["orig_private"] / "private.sqlite3")) as conn:
+        expected_versions = conn.execute(
+            "SELECT instrument_id, revision, payload FROM scenario_versions ORDER BY instrument_id, revision"
+        ).fetchall()
+        expected_receipts = conn.execute(
+            "SELECT request_id, identity_key, base_revision, intent_sha256, instrument_id, revision "
+            "FROM scenario_request_receipts ORDER BY request_id"
+        ).fetchall()
+    assert len(expected_versions) == 7
+    assert len(expected_receipts) == 1
+
+    # Create both synthetic backup artifacts using SQLite-safe copies.
+    client = FakeS3()
+    publisher = Publisher(client, "synthetic-bucket")
+    publisher.backup(ctx["orig_master"], day)
+    master_backup = ctx["home"] / f".local/share/depot-backend/backups/master-{day}.sqlite.gz"
+    assert master_backup.is_file()
+    assert (master_backup.stat().st_mode & 0o777) == 0o600
+    assert client.objects[f"backup/{master_backup.name}"] == master_backup.read_bytes()
+
+    private_backup = tmp_path / "private_backups" / f"private-{day}.sqlite3"
+    _backup_sqlite_safe(ctx["orig_private"] / "private.sqlite3", private_backup)
+    # Private store must stay separate and never be uploaded to fake R2.
+    assert not any("private" in key for key in client.objects)
+
+    # Restore both artifacts into brand-new empty directories.
+    restore_root = tmp_path / "restored"
+    ok, errors = _rehearse_restore(
+        master_backup,
+        private_backup,
+        restore_root,
+        expected_receipt_ids=(ctx["request_id"],),
+    )
+    assert ok is True, errors
+    restored_master = restore_root / "master.sqlite"
+    restored_private = restore_root / "private"
+    restored_private_file = restored_private / "private.sqlite3"
+    assert (restored_master.stat().st_mode & 0o777) == 0o600
+    assert (restored_private.stat().st_mode & 0o777) == 0o700
+    assert (restored_private_file.stat().st_mode & 0o777) == 0o600
+
+    # AC1: integrity checks, full revision history and committed request receipt preserved.
+    with closing(sqlite3.connect(restored_private_file)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute(
+            "SELECT instrument_id, revision, payload FROM scenario_versions ORDER BY instrument_id, revision"
+        ).fetchall() == expected_versions
+        assert conn.execute(
+            "SELECT request_id, identity_key, base_revision, intent_sha256, instrument_id, revision "
+            "FROM scenario_request_receipts ORDER BY request_id"
+        ).fetchall() == expected_receipts
+
+    restored_repo = ScenarioRepository(PrivateDatabase.for_backend(restored_private))
+    verified = restored_repo.verify_receipt(
+        ctx["request_id"],
+        ctx["rev3_doc"].originals.identity,
+        ctx["candidate_doc"],
+        base_revision=3,
+    )
+    assert verified is not None and verified.revision == 4
+
+    # Duplicate replay check on restored store: exact replay returns rev 4, tampered reuse conflicts.
+    replayed = restored_repo.submit(
+        ctx["request_id"],
+        ctx["rev3_doc"].originals.identity,
+        ctx["candidate_doc"],
+        base_revision=3,
+    )
+    assert replayed.revision == 4
+    with closing(sqlite3.connect(restored_private_file)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM scenario_versions").fetchone()[0] == 7
+        assert conn.execute("SELECT COUNT(*) FROM scenario_request_receipts").fetchone()[0] == 1
+    tampered = save_scenario(
+        ctx["rev3_doc"],
+        replace(ctx["candidate_doc"].scenarios[0].assumptions, version="synthetic-v4-tampered"),
+        ctx["sunday"],
+    )
+    with pytest.raises(ScenarioConflict):
+        restored_repo.submit(
+            ctx["request_id"],
+            ctx["rev3_doc"].originals.identity,
+            tampered,
+            base_revision=3,
+        )
+
+    # AC2: compact master keeps historical rows while results and live_quotes start empty.
+    with closing(store.open_store(restored_master)) as db:
+        assert [row[0] for row in db.execute("PRAGMA integrity_check")] == ["ok"]
+        for empty_table in ("results", "live_quotes"):
+            assert db.execute(f"SELECT COUNT(*) FROM {empty_table}").fetchone()[0] == 0
+        for kept_table in ("runs", "companies", "prices", "datasets", "fetches", "snapshots", "alerts", "request_queue"):
+            assert db.execute(f"SELECT COUNT(*) FROM {kept_table}").fetchone()[0] > 0
+        assert tuple(db.execute(
+            "SELECT id, kind FROM request_queue WHERE id = ?", (ctx["request_id"],)
+        ).fetchone()) == (ctx["request_id"], "valuation")
+
+    # Rebuild with fake providers and verify the exported snapshot valuation matches rev 4.
+    rebuild_time = ctx["sunday"] + timedelta(minutes=10)
+    restored_env = {
+        "DEPOT_DB_PATH": str(restored_master),
+        "PORTFOLIO_SHEET_ID": "synthetic-source",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/synthetic/key.json",
+        "PORTFOLIO_PRIVATE_DATA_DIR": str(restored_private),
+        "PORTFOLIO_FUNDAMENTALS_FILE": str(ctx["orig_config"]),
+    }
+    restored_settings = load_settings(restored_env)
+    assert daily.run_daily(restored_settings, step="depot-watchlist", clock=lambda: rebuild_time).status == "ok"
+    assert daily.run_daily(restored_settings, step="valuation", clock=lambda: rebuild_time).status == "ok"
+
+    restored_snap = tmp_path / "restored_snapshot"
+    manifest = export.export_from_path(restored_master, restored_snap)
+    assert verify.verify_directory(restored_snap, now=rebuild_time + timedelta(minutes=1)).ok is True
+    core_bytes = gzip.decompress((restored_snap / manifest["files"]["core"]["object"]).read_bytes())
+    with closing(sqlite3.connect(":memory:")) as core_db:
+        core_db.row_factory = sqlite3.Row
+        core_db.deserialize(core_bytes)
+        overview = store.get_result(core_db, "valuation", "", "overview", valuation.ValuationOverview).payload
+        detail = store.get_result(
+            core_db, "valuation", ctx["first_instrument"].instrument_id, "detail", valuation.ValuationDetail
+        ).payload
+    assert detail.revision == 4
+    assert detail.scenarios[0].saved.assumptions == ctx["rev4_doc"].scenarios[0].assumptions
+    assert detail.scenarios[0].value_per_share == ctx["expected_value_per_share"]
+    restored_row = next(
+        row for row in overview.rows if row.key == ctx["first_instrument"].instrument_id
+    )
+    assert restored_row.base.value == ctx["expected_value_per_share"]
+
+    # Originals remain untouched throughout the rehearsal.
+    assert ctx["orig_master"].read_bytes() == orig_master_before
+    assert (ctx["orig_private"] / "private.sqlite3").read_bytes() == orig_private_before
+
+
+def test_restore_drill_reports_missing_damaged_and_mismatched_backups(tmp_path: Path, monkeypatch):
+    """AC3 (#470): report missing, corrupt, mismatched and import-only gaps without touching originals."""
+    from portfolio_dashboard.private_store import PrivateStorageError
+
+    ctx = _seed_restore_drill_environment(tmp_path, monkeypatch)
+    day = ctx["sunday"].date()
+    orig_master_before = ctx["orig_master"].read_bytes()
+    orig_private_before = (ctx["orig_private"] / "private.sqlite3").read_bytes()
+
+    client = FakeS3()
+    publisher = Publisher(client, "synthetic-bucket")
+    publisher.backup(ctx["orig_master"], day)
+    master_backup = ctx["home"] / f".local/share/depot-backend/backups/master-{day}.sqlite.gz"
+
+    # Case 1: Missing separate private backup -> incomplete, no silent empty private.sqlite3 created.
+    missing_target = tmp_path / "restore_missing"
+    ok, errors = _rehearse_restore(master_backup, None, missing_target)
+    assert ok is False
+    assert any("private Sicherung" in err and "fehlt" in err for err in errors)
+    assert not (missing_target / "private" / "private.sqlite3").exists()
+
+    # Case 2: Damaged private backup -> incomplete, PrivateDatabase refuses silent recreation.
+    damaged_backup = tmp_path / "damaged_private.sqlite3"
+    damaged_backup.write_bytes(b"not a valid sqlite database")
+    damaged_target = tmp_path / "restore_damaged"
+    ok, errors = _rehearse_restore(master_backup, damaged_backup, damaged_target)
+    assert ok is False
+    assert any("beschädigt" in err for err in errors)
+    assert not (damaged_target / "private" / "private.sqlite3").exists()
+
+    corrupt_dir = tmp_path / "corrupt_direct"
+    corrupt_dir.mkdir(mode=0o700)
+    corrupt_file = corrupt_dir / "private.sqlite3"
+    corrupt_file.write_bytes(b"not a valid sqlite database")
+    corrupt_file.chmod(0o600)
+    with pytest.raises(PrivateStorageError, match="beschädigt"):
+        with PrivateDatabase.for_backend(corrupt_dir).transaction():
+            pass
+
+    # Case 3: Broken foreign key in receipt table -> integrity/FK check rejects backup.
+    broken_fk_backup = tmp_path / "broken_fk_private.sqlite3"
+    _backup_sqlite_safe(ctx["orig_private"] / "private.sqlite3", broken_fk_backup)
+    with closing(sqlite3.connect(broken_fk_backup)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "UPDATE scenario_request_receipts SET base_revision = 98, revision = 99 WHERE request_id = ?",
+            (ctx["request_id"],),
+        )
+    fk_target = tmp_path / "restore_fk"
+    ok, errors = _rehearse_restore(master_backup, broken_fk_backup, fk_target)
+    assert ok is False
+    assert any("foreign_key_check" in err for err in errors)
+
+    # Case 4: Mismatched recovery point (master knows request_id, older private backup lacks receipt).
+    older_private_backup = tmp_path / "older_private.sqlite3"
+    _backup_sqlite_safe(ctx["orig_private"] / "private.sqlite3", older_private_backup)
+    with closing(sqlite3.connect(older_private_backup)) as conn, conn:
+        conn.execute("DELETE FROM scenario_request_receipts WHERE request_id = ?", (ctx["request_id"],))
+        conn.execute(
+            "DELETE FROM scenario_versions WHERE instrument_id = ? AND revision = 4",
+            (ctx["rev3_doc"].inputs.instrument_id,),
+        )
+    mismatch_target = tmp_path / "restore_mismatch"
+    ok, errors = _rehearse_restore(
+        master_backup,
+        older_private_backup,
+        mismatch_target,
+        expected_receipt_ids=(ctx["request_id"],),
+    )
+    assert ok is False
+    assert any("Wiederherstellungspunkt" in err and ctx["request_id"] in err for err in errors)
+
+    # Case 5: import_scenarios.py alone copies scenario_versions but omits replay receipts.
+    import_target = tmp_path / "import_only_private"
+    private_backup = tmp_path / "full_private.sqlite3"
+    _backup_sqlite_safe(ctx["orig_private"] / "private.sqlite3", private_backup)
+    env = {**os.environ, "PORTFOLIO_PRIVATE_DATA_DIR": str(import_target)}
+    res = subprocess.run(
+        [sys.executable, str(SCRIPT), str(private_backup)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    with closing(sqlite3.connect(import_target / "private.sqlite3")) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM scenario_versions").fetchone()[0] == 7
+        assert conn.execute("SELECT COUNT(*) FROM scenario_request_receipts").fetchone()[0] == 0
+
+    # Originals untouched after all failure rehearsals.
+    assert ctx["orig_master"].read_bytes() == orig_master_before
+    assert (ctx["orig_private"] / "private.sqlite3").read_bytes() == orig_private_before
+
+
+def test_runbook_restore_drill_documentation():
+    """AC4 (#470): PI_BACKEND.md and PRIVATE_SCENARIOS.md document the combined recovery drill."""
+    pi_backend = RUNBOOK.read_text(encoding="utf-8")
+    private_scenarios = (RUNBOOK.parent / "PRIVATE_SCENARIOS.md").read_text(encoding="utf-8")
+
+    section = pi_backend.split("#### Gemeinsame Wiederherstellung", 1)[1]
+    for marker in (
+        "master-<YYYY-MM-DD>.sqlite.gz",
+        "private.sqlite3",
+        "results",
+        "live_quotes",
+        "PRAGMA integrity_check",
+        "PRAGMA foreign_key_check",
+        "scenario_request_receipts",
+        "request_queue",
+        "scripts/import_scenarios.py",
+        "uv run --locked pytest -q tests/test_backend_r2.py tests/test_backend_verify.py",
+    ):
+        assert marker in section, marker
+
+    assert "PI_BACKEND.md#gemeinsame-wiederherstellung-von-hauptdatenbank-und-privater-dcf-historie" in private_scenarios
+    assert "scenario_request_receipts" in private_scenarios
+    assert "scripts/import_scenarios.py" in private_scenarios
+    assert "private.sqlite3" in private_scenarios

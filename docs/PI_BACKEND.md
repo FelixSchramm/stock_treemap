@@ -807,6 +807,85 @@ systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer depot
 Liegt die Sicherung nur noch in R2, wird sie zuvor unter
 `backup/master-<YYYY-MM-DD>.sqlite.gz` heruntergeladen.
 
+#### Gemeinsame Wiederherstellung von Hauptdatenbank und privater DCF-Historie
+
+Die automatische Tagessicherung (`master-<YYYY-MM-DD>.sqlite.gz`) umfasst
+ausschließlich die Hauptdatenbank. Sie enthält **nicht** die separate private
+SQLite-Ablage (`$PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3`) mit der
+DCF-Szenariohistorie, manuellen Ergänzungen und den Replay-Belegen
+(`scenario_request_receipts`). Ein vollständiger Wiederanlauf nach
+Speicherverlust benötigt deshalb beide Artefakte aus einem zusammenpassenden
+Stand.
+
+| Artefakt | Erzeugung und Ablage | Inhalt / bewusste Lücke |
+| --- | --- | --- |
+| Kompakte Hauptdatenbank (`master-<YYYY-MM-DD>.sqlite.gz`) | Automatisch durch `daily` und `publish` (`backend/r2.py`), SQLite-sicher über `backup()` + `VACUUM INTO`, lokal 14 Tage (`0600`) und in R2 unter `backup/`. | Enthält `runs`, `companies`, `prices`, `datasets`, `fetches`, `snapshots`, `alerts`, `request_queue` und Publikationsstände. `results` und `live_quotes` sind absichtlich leer und werden beim nächsten `daily`-Lauf neu aufgebaut. |
+| Separate private Ablage (`private.sqlite3`) | Getrennte, geschützte Sicherung durch den Besitzer (nicht automatisch in R2 `backup/`). Bei gestoppten Diensten per SQLite-Backup-API (`sqlite3 "$PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3" ".backup <ziel>"`) mit Modus `0600` anlegen. | Enthält `scenario_versions`, `scenario_request_receipts`, `fundamentals_cache` und weitere private Tabellen. **Wiederherstellungslücke:** Fehlt dieses Artefakt, sind alle DCF-Szenario-Revisionen, manuellen Ergänzungen und Replay-Belege unwiederbringlich verloren; die kompakte Hauptdatenbank ersetzt sie nicht. |
+
+**Voraussetzungen und Schutzregeln für eine Probe (Dry-Run):**
+
+- Alle Dienste bzw. Schreibzugriffe müssen vor dem Sichern und vor einem echten
+  Zurückspielen gestoppt sein (`systemctl --user stop ...`).
+- Probe immer in **leeren, neuen Verzeichnissen** (`umask 077`, Verzeichnis
+  `0700`, Dateien `0600`) durchführen, damit Originale bei Fehlern unverändert
+  bleiben. Keine echten Datenbanken oder Zugangsdaten in Tests, Repos, Issues
+  oder PRs kopieren.
+- **Nie** `PrivateDatabase.for_backend` bzw. App/Backend gegen ein leeres
+  `PORTFOLIO_PRIVATE_DATA_DIR` starten, solange `private.sqlite3` noch nicht
+  wiederhergestellt und geprüft ist: Fehlt die Datei, legt der Öffnungspfad
+  stillschweigend eine neue, leere `private.sqlite3` an.
+- `scripts/import_scenarios.py` kopiert ausschließlich Zeilen aus
+  `scenario_versions` und **lässt `scenario_request_receipts` aus**. Für eine
+  vollständige Wiederherstellung inklusive Replay-Zustand muss die gesamte
+  `private.sqlite3` über ein SQLite-sicheres Backup zurückgespielt werden.
+
+**Konsistenz zwischen beiden Sicherungen und Prüfschritte vor einer Umstellung:**
+
+1. **Beide Sicherungen zum selben Zeitpunkt erstellen** (oder beide Stände mit
+   demselben Sicherungsdatum/Wartungsfenster versehen), damit die
+   Wiederherstellungspunkte zusammenpassen.
+2. **In leere Zielverzeichnisse entpacken bzw. kopieren** (`gunzip` für die
+   Hauptdatenbank, `sqlite3 ... ".backup ..."` für `private.sqlite3`, jeweils
+   Modus `0600`, Elternverzeichnis `0700`).
+3. **Integrität und Schema beider Kopien schreibgeschützt prüfen:**
+   - Hauptdatenbank: `PRAGMA integrity_check;` liefert `ok`,
+     `PRAGMA foreign_key_check;` liefert keine Zeilen; `results` und
+     `live_quotes` sind erwartungsgemäß leer (`0` Zeilen), während `runs`,
+     `companies`, `prices`, `datasets`, `fetches`, `snapshots`, `alerts` und
+     `request_queue` befüllt sind.
+   - Private Ablage: `PRAGMA integrity_check;` liefert `ok`,
+     `PRAGMA foreign_key_check;` liefert keine Zeilen, `PRAGMA application_id;`
+     und `PRAGMA user_version;` entsprechen der laufenden App-Version (Schema
+     `4`). Fehlen oder sind Bytes beschädigt, gilt die Wiederherstellung als
+     **unvollständig** – abbrechen, Originale unangetastet lassen.
+4. **Wiederherstellungspunkt abgleichen:** Bekannte IDs früherer
+   Annahmen-Einreichungen aus `request_queue` (`kind = 'valuation'`) gegen
+   `scenario_request_receipts` in der privaten Sicherung prüfen (Hinweis: reine
+   `valuation`-Aktualisierungen ohne Annahmenänderung erzeugen keinen Beleg,
+   und `request_queue` löscht Einträge nach 7 Tagen). Fehlt ein erwarteter
+   Beleg, ist die private Sicherung älter als die Hauptdatenbank.
+5. **Wiederaufbau und Replay prüfen:** Auf den wiederhergestellten Kopien
+   `depot-watchlist` und `valuation` ausführen, den Export mit `verify` prüfen
+   und kontrollieren, dass der exportierte innere Wert zur wiederhergestellten
+   Szenario-Revision passt. Ein wiederholtes Einreichen eines bereits
+   committeten Belegs darf keine zweite Revision erzeugen (Abweichungen müssen
+   mit `ScenarioConflict` abgelehnt werden).
+
+**Reproduzierbare Offline-Probe (synthetisch, ohne Netzwerk):**
+
+```sh
+uv run --locked pytest -q tests/test_backend_r2.py tests/test_backend_verify.py
+```
+
+Die zugehörigen Tests sichern beide Datenbanken SQLite-sicher unter
+isolierten `tmp_path`-Verzeichnissen (inklusive `HOME`), prüfen leere
+`results`/`live_quotes` nach dem Entpacken, den Wiederaufbau mit Fake-Providern,
+den Exportvergleich gegen die wiederhergestellte Revision, fehlende/beschädigte
+sowie zeitlich unpassende private Sicherungen, den Replay-Schutz und die Grenze
+von `scripts/import_scenarios.py`. Auf dem Pi vor Änderungen zusätzlich
+`uv run --locked ruff check .` und `uv run --locked pytest -q --disable-warnings -n 3`
+ausführen (jeweils nur eine Suite gleichzeitig).
+
 ### Umzug von `DEPOT_DB_PATH` auf die SSD
 
 ```sh
