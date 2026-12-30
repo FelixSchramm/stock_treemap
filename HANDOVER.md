@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 529
-current_pr: 567
+next_role: WORKER
+current_issue: 530
+current_pr: null
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -18,14 +18,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#526** (PR **#564**, merge `ecf7a65`): `live` waits up to 120 seconds (`_LOCK_WAIT_SECONDS`) for the backend lock and logs one warning when skipping (exit code 0, no run record).
 - Issue **#527** (PR **#565**, merge `5f8f549`): `_live_quote` checks `observed > quote.valuation.provenance.retrieved_at` instead of run start; `market_overview.load_quotes`, `IndexMarketData`, and `backend/markets.refresh_markets` accept an injectable `clock` (default UTC now) forwarded from `backend/daily.run_steps`.
 - Issue **#528** (PR **#566**, merge `aab20a6`): 24-hour markets (`ASSETS`) use Yahoo's `regularMarketPreviousClose` from the checked v7 quote row in both `markets` and `live` runs without falling back to the previous daily bar; docs and tests updated.
+- Issue **#529** (PR **#567**, merge `4811e95`): keep completed closes dropped from later Depot and Watchlist histories via `backend/live_data.complete_history`, per-listing merge/14-day pruning in `save_daily_closes`, optional `provider_wrapper` on local coordinators, and one count-only warning in `backend/daily.py`.
 
 ## In progress
 
-- Issue **#529** (PR **#567**): keep completed closes dropped from later Depot and Watchlist histories via `backend/live_data.complete_history`, per-listing merge/14-day pruning in `save_daily_closes`, optional `provider_wrapper` on local coordinators, and one count-only warning in `backend/daily.py`.
+- None.
 
 ## Next step
 
-- Review PR **#567** for issue **#529** as `REVIEWER`.
+- Start issue **#530** as `WORKER`.
 
 ## Open questions / decisions taken
 
