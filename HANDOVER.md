@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 455
-current_pr: null
+current_pr: 457
 integration_branch: agents/depot-usd
 issues: [455, 456]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- PR **#457** for issue **#455** on branch `issue-455-missing-usd-rate` (keep EUR Sheet value when FX rate to EUR is missing).
 
 ## Next step
 
-- Start with issue **#455** as `WORKER`.
+- Review PR **#457** for issue **#455** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
