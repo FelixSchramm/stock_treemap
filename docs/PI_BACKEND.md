@@ -83,10 +83,16 @@ Daten an und berücksichtigt die Abrufpausen des Kursanbieters.
 Täglich werden die zehnjährigen Tageskurse, Stammdaten, Kursziele,
 Empfehlungen, Inhaber, Insider, Optionen und Meldungen abgerufen.
 Abschlüsse, Ergebnistermine, Schätzungen, Dividenden, historische
-Bewertungskennzahlen und EDGAR-Fundamentaldaten kommen sonntags hinzu sowie
-für die jeweilige Firma am Tag nach einem gespeicherten Ergebnistermin.
-Für den Lauf zählt der Berliner Kalendertag beim Start, für den
-Ergebnistermin das im Anbieterdatensatz angegebene lokale Datum.
+Bewertungskennzahlen und EDGAR-Fundamentaldaten kommen regulär sonntags hinzu
+sowie für die jeweilige Firma am Tag nach einem gespeicherten Ergebnistermin.
+An anderen Tagen wird ein solcher Wochendatensatz trotzdem nachgeholt, wenn
+noch kein Abrufversuch vorliegt, der letzte Versuch mit einem vorübergehenden
+Grund geendet hat (`yahoo_rate_limited`, `access_restricted`, `timeout`,
+`provider_error`) oder mindestens sieben Berliner Kalendertage zurückliegt.
+Dauerhafte Gründe wie `provider_empty` warten weiter auf den nächsten Sonntag,
+einen Ergebnistermin oder die Sieben-Tage-Grenze.
+Für den Lauf und die Sieben-Tage-Grenze zählt der Berliner Kalendertag, für
+den Ergebnistermin das im Anbieterdatensatz angegebene lokale Datum.
 Benchmarks und benötigte FX-Reihen werden einmal je Analyseschritt geladen.
 
 Zwischen Unternehmen liegen mindestens zwei Sekunden. Nach Yahoo-Drosselung
