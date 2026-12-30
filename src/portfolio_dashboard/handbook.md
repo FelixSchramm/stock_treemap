@@ -663,7 +663,7 @@ $$
 | Monat | 1 Kalendermonat zurück, Monatsende gekappt | letzter Schluss am oder vor dem Ziel |
 | Jahr | 12 Kalendermonate zurück, 29.02. wird 28.02. | letzter Schluss am oder vor dem Ziel |
 
-**Datenqualität.** P₀ ist während der Sitzung der laufende Kurs, sonst der Schluss der letzten abgeschlossenen Sitzung. Ein Kurs aus einer früheren Sitzung gilt nicht als laufend (`stale_quote`). Fehlen vor dem Ziel mehr als zwei erwartete Sitzungen in Folge, lautet das Ergebnis „n. v.“ (`unexpected_gap`).
+**Datenqualität.** P₀ ist während der Sitzung der laufende Kurs, sonst der Schluss der letzten abgeschlossenen Sitzung. Ein Kurs aus einer früheren Sitzung gilt nicht als laufend (`stale_quote`): dann ist nur „Heute“ „n. v.“, während Woche, Monat und Jahr wie vor der Eröffnung ab dem letzten abgeschlossenen Schlusskurs rechnen (fehlt dieser, `missing_current_close`). Fehlen vor dem Ziel mehr als zwei erwartete Sitzungen in Folge, lautet das Ergebnis „n. v.“ (`unexpected_gap`).
 
 **Umsetzung.**
 

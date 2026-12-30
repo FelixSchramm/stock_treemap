@@ -1118,3 +1118,62 @@ def test_running_quote_newer_than_run_start_is_accepted():
     assert today.percent == Decimal(10)
     for label in ("Heute", "Woche", "Monat", "Jahr"):
         assert bundle.reasons_for("Kursentwicklung", label) == (None,)
+
+
+def test_depot_technicals_use_last_completed_close_when_quote_is_stale():
+    """#532 AC5: Depot trend and RSI use the last completed close (110) when Heute is stale."""
+    from zoneinfo import ZoneInfo
+
+    from portfolio_dashboard.refresh import _listing_period_results
+    from portfolio_dashboard.technicals import technical_signals
+
+    ny = ZoneInfo("America/New_York")
+    run_start = datetime(2026, 10, 23, 9, 40, tzinfo=ny)
+    stale_time = datetime(2026, 10, 22, 17, 20, tzinfo=ny)
+    oct_15, oct_22 = date(2026, 10, 15), date(2026, 10, 22)
+    calendars = venue_calendars(run_start.date())
+    sessions = sorted(d for d in calendars["NMS"].sessions if date(2025, 10, 1) <= d <= oct_22)
+    prices = {day: Decimal("100") for day in sessions}
+    prices[oct_15] = Decimal("100")
+    prices[oct_22] = Decimal("110")
+    bars = tuple(HistoryPoint(day, prices[day], Decimal(0)) for day in sessions)
+
+    class _StaleProvider(_ConfigurableFxProvider):
+        def history(self, instrument, start, end, *, minimum_points=2):
+            prov = Provenance(ValuationSource.PROVIDER, run_start, observed_at=None, provider="yfinance")
+            return PriceHistory(
+                ValueStatus.AVAILABLE, prov, points=bars, unit=instrument.quote_unit,
+                exchange_timezone="America/New_York",
+                adjustment_basis=AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            )
+
+    listing = VerifiedListing(
+        Instrument(
+            InstrumentType.STOCK,
+            instrument_id="SYN-US-532",
+            trading_venue="NMS",
+            quote_unit=USD,
+            provider_mapping=ProviderMapping("yfinance", "SYN532"),
+        ),
+        EquityForm.SHARE,
+    )
+    quote_obs = PriceObservation(
+        Valuation(
+            Decimal("110"),
+            ValueStatus.AVAILABLE,
+            Provenance(ValuationSource.PROVIDER, run_start, observed_at=stale_time, provider="yfinance"),
+            USD,
+        ),
+        AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+    )
+    perfs, reasons, signals = _listing_period_results(
+        listing, quote_obs, calendars,
+        QuoteCache(_StaleProvider(quote_price=Decimal("110"), fx_rate=Decimal("0.94")), clock=lambda: run_start),
+        run_start, refresh=True,
+    )
+    expected = technical_signals(tuple(prices[day] for day in sessions), "USD")
+    assert perfs["Heute"].percent is None and reasons["Heute"] == "stale_quote"
+    assert perfs["Woche"].percent == Decimal(10) and reasons["Woche"] is None
+    assert signals.current_price == Decimal("110")
+    assert signals.trend == expected.trend
+    assert signals.rsi == expected.rsi and signals.rsi is not None

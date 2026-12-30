@@ -954,10 +954,9 @@ def test_next_day_valid_rows_with_frozen_quote_counters_are_live_within_five_min
     env = warm_env(layout, now=RUNNING)
     frozen_quote_counters_then_reject(env, flaky)
     # The rejected block shows up in the next day's running session, production TTLs.
+    # Longer periods stay available from the cached close; only Heute is stale.
     env.now = datetime(2026, 10, 29, 9, 0, tzinfo=UTC)
-    assert seconds_until_valid_rows_are_live(
-        env, limit=limit, rejected_status=WatchlistEntryStatus.SHEET_VALUE
-    ) <= limit
+    assert seconds_until_valid_rows_are_live(env, limit=limit) <= limit
 
 
 def test_quote_counters_of_the_same_session_keep_their_weight_after_a_long_pause():
@@ -1055,11 +1054,77 @@ def test_cached_quote_of_the_same_session_is_kept_but_not_across_days():
     entry = env.load().entries[0]
     assert entry.status is WatchlistEntryStatus.CACHED
     assert entry.age_text == "vor 10 Min."
-    # A new session day: the old quote is stale, so no period can be shown.
+    # A new session day: the old quote is stale (Heute falls back to Sheet),
+    # while longer periods stay available from the cached last completed close.
     env.now += timedelta(days=1)
     entry = env.load().entries[0]
-    assert entry.status is WatchlistEntryStatus.SHEET_VALUE
-    assert entry.period("Jahr").reason in {"stale_quote", "missing_quote"}
+    assert entry.status is WatchlistEntryStatus.CACHED
+    assert entry.period("Heute").reason == "stale_quote"
+    assert entry.period("Heute").origin is WatchlistOrigin.SHEET
+    assert entry.period("Jahr").percent is not None
+    assert entry.period("Jahr").origin is WatchlistOrigin.CACHED_PROVIDER
+
+
+@pytest.mark.parametrize("sheet_change", ["", "1,5"])
+def test_stale_quote_uses_last_completed_close_and_date_on_watchlist(sheet_change):
+    """#532 AC5: Watchlist shows price 110 with 22 Oct and leaves Heute empty unless Sheet has one."""
+    from zoneinfo import ZoneInfo
+
+    ny = ZoneInfo("America/New_York")
+    now = datetime(2026, 10, 23, 9, 40, tzinfo=ny)
+    observed = datetime(2026, 10, 22, 17, 20, tzinfo=ny)
+    oct_15, oct_22 = date(2026, 10, 15), date(2026, 10, 22)
+    env = Env(
+        [row("US", change=sheet_change, symbol="SYN2", exchange="NMS", currency="USD")],
+        now=now,
+        symbols=[("SYN2", "NMS", "USD")],
+        calendars=venue_calendars(now.date()),
+    )
+
+    def factory(symbol):
+        inner = env.yahoo.factory(symbol)
+
+        class _Ticker:
+            def history(self, **kwargs):
+                frame = inner.history(**kwargs)
+                if "start" in kwargs:
+                    frame["Close"] = 100.0
+                    ts_15 = pd.Timestamp(oct_15, tz=ny)
+                    ts_22 = pd.Timestamp(oct_22, tz=ny)
+                    if ts_15 in frame.index:
+                        frame.loc[ts_15, "Close"] = 100.0
+                    if ts_22 in frame.index:
+                        frame.loc[ts_22, "Close"] = 110.0
+                return frame
+
+            def get_history_metadata(self):
+                return {**inner.get_history_metadata(), "regularMarketTime": pd.Timestamp(observed)}
+
+        return _Ticker()
+
+    env.coordinator = WatchlistRefreshCoordinator(
+        env.read,
+        calendars=venue_calendars(now.date()),
+        ttls=CacheTTLs(quotes_seconds=60, holdings_seconds=300, history_seconds=3600),
+        provider_factory=lambda listings: YFinanceProvider(
+            listings, ticker_factory=factory, clock=lambda: now
+        ),
+        clock=lambda: now,
+    )
+    (entry,) = env.load().entries
+    assert entry.price == Decimal("110")
+    assert entry.current_date == oct_22
+    assert "Kursstand 22.10.2026" in entry.status_text
+    assert entry.market_open is True
+    assert entry.period("Woche").percent == Decimal(10)
+    assert entry.period("Woche").reference_date == oct_15
+    assert entry.period("Heute").reason == "stale_quote"
+    if sheet_change:
+        assert entry.period("Heute").origin is WatchlistOrigin.SHEET
+        assert entry.period("Heute").percent == Decimal("1.5")
+    else:
+        assert entry.period("Heute").percent is None
+        assert entry.period("Heute").origin is WatchlistOrigin.NONE
 
 
 @pytest.mark.parametrize(

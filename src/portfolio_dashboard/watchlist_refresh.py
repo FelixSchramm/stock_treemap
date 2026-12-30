@@ -485,6 +485,7 @@ def _provider_entry(
     shown = next(
         (r for r in results.values() if r.current_price is not None), None
     )
+    current_date = shown.current_date if shown else today.current_date
     retrieved_at = min(part.retrieved_at for part in parts)
     if cached:
         age = format_snapshot_age(retrieved_at, now)
@@ -495,8 +496,8 @@ def _provider_entry(
     else:
         age = None
         text = "Anbieterdaten"
-        if today.current_date is not None:
-            text += f", Kursstand {today.current_date:%d.%m.%Y}"
+        if current_date is not None:
+            text += f", Kursstand {current_date:%d.%m.%Y}"
         if today.market_open:
             text += " (Börse geöffnet)"
     if sheet_today:
@@ -510,7 +511,7 @@ def _provider_entry(
         shown.unit if shown else None,
         origin if shown else WatchlistOrigin.NONE,
         None,
-        today.current_date,
+        current_date,
         today.market_open,
         retrieved_at,
         age,

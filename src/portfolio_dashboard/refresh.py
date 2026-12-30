@@ -31,6 +31,7 @@ from portfolio_dashboard.models import (
     ValueStatus,
 )
 from portfolio_dashboard.price_periods import (
+    PeriodReturn,
     PricePeriod,
     SessionCalendar,
     price_period_returns,
@@ -83,22 +84,29 @@ def _missing_periods(reason: str) -> PeriodResults:
             unavailable_signals(reason))
 
 
-def _listing_technicals(history, today, calendar: SessionCalendar) -> TechnicalSignals:
+def _listing_technicals(
+    history, results: Mapping[PricePeriod, PeriodReturn], calendar: SessionCalendar
+) -> TechnicalSignals:
     """Technical signals from the already loaded history; no extra provider call.
 
-    The series ends with the price the "Heute" period uses: closes of earlier
-    calendar sessions, then the current price on its session date.
+    The series ends with the price of the first period that has one (today when
+    the quote is current, otherwise the last completed close): closes of earlier
+    calendar sessions, then that price on its session date.
     """
     currency = history.unit.currency if history.unit is not None else None
-    if today.current_price is None or today.current_date is None:
-        return unavailable_signals(today.reason or "history_unavailable", currency)
+    current = next(
+        (result for result in results.values() if result.current_price is not None),
+        results[PricePeriod.TODAY],
+    )
+    if current.current_price is None or current.current_date is None:
+        return unavailable_signals(current.reason or "history_unavailable", currency)
     closes = [
         point.close
         for point in sorted(history.points, key=lambda point: point.session_date)
-        if point.session_date < today.current_date
+        if point.session_date < current.current_date
         and point.session_date in calendar.sessions
     ]
-    return technical_signals((*closes, today.current_price), currency)
+    return technical_signals((*closes, current.current_price), currency)
 
 
 def _listing_period_results(
@@ -125,7 +133,7 @@ def _listing_period_results(
         result = results[period]
         perfs[label] = replace(performance_from_period(result), warnings=history.warnings)
         reasons[label] = result.reason
-    technicals = _listing_technicals(history, results[PricePeriod.TODAY], calendar)
+    technicals = _listing_technicals(history, results, calendar)
     high_52w = high_52w_distance(history, calendar, now)
     return perfs, reasons, replace(
         technicals,
