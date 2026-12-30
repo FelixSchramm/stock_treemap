@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 455
-current_pr: 457
+next_role: WORKER
+current_issue: 456
+current_pr: null
 integration_branch: agents/depot-usd
 issues: [455, 456]
 ---
@@ -13,19 +13,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- Issue **#455** / PR **#457** merged into `agents/depot-usd` (`148483723826c3f1b9b5136a8ac484556e462d03`, issue closed): keep EUR Sheet value when FX rate to EUR is missing in daily and live runs, with German label `"Wechselkurs fehlt"`.
 
 ## In progress
 
-- PR **#457** for issue **#455** on branch `issue-455-missing-usd-rate` (keep EUR Sheet value when FX rate to EUR is missing).
+- (nothing in progress)
 
 ## Next step
 
-- Review PR **#457** for issue **#455** as `REVIEWER`.
+- Implement issue **#456** (accept verified US listings in USD as Depot prices) as `WORKER` on a new branch off `agents/depot-usd`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- None.
 
 ## Known pitfalls
 

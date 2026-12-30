@@ -28,3 +28,8 @@ signals. When the epic is done, an owner-verified US listing in USD is a valid p
 - **US listing**: a `VerifiedListing` on `NMS`, `NGM`, `NCM`, `NYQ`, `ASE` or `PCX`, quoted in USD.
 - **Sheet value**: the EUR price from `Kurse_manuell`, the existing fallback of `choose_valuation`.
 - **Daily rate**: the USD to EUR rate stored with the daily Depot bundle (`PositionValuation.fx_rate`).
+
+## Learnings
+- `PortfolioRefreshCoordinator.load` (`src/portfolio_dashboard/refresh.py`) reuses `choose_valuation` after FX fetching to fall back to EUR Sheet values when a directed `currency -> EUR` rate is missing, attaching `missing_fx_rate` (`"Wechselkurs fehlt"`).
+- `group_status_label` (`src/portfolio_dashboard/treemap.py`) maps `missing_fx_rate` in `_MARKET_FAILURE_LABELS` to `"Wechselkurs fehlt"` and suppresses `"Kursabruf fehlgeschlagen"` for FX-only Sheet fallbacks.
+- `_depot_view` (`src/portfolio_dashboard/backend/live.py`) requires a matching daily `(currency, "EUR")` `FxRate` before replacing a position's valuation with a non-EUR live quote, while still updating display price and `today`.
