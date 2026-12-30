@@ -586,6 +586,39 @@ class PortfolioRefreshCoordinator:
                         fx_obs.warnings,
                     )
 
+            for idx, (raw_pos, updated_pos) in enumerate(
+                zip(raw_snapshot.positions, enriched_positions, strict=True)
+            ):
+                if updated_pos.activity is not PositionActivity.ACTIVE:
+                    continue
+                chosen = updated_pos.valuation
+                if (
+                    chosen is None
+                    or chosen.status is not ValueStatus.AVAILABLE
+                    or chosen.unit is None
+                    or chosen.unit.currency == "EUR"
+                ):
+                    continue
+                currency = chosen.unit.currency
+                rate = fx_rates.get(currency)
+                if (
+                    rate is not None
+                    and (rate.base_currency, rate.quote_currency) == (currency, "EUR")
+                ):
+                    continue
+                missing_chosen = replace(chosen, price=None, status=ValueStatus.MISSING)
+                fallback = choose_valuation(missing_chosen, raw_pos.valuation)
+                if fallback is not missing_chosen:
+                    enriched_positions[idx] = replace(
+                        updated_pos,
+                        valuation=replace(
+                            fallback,
+                            warnings=fallback.warnings + (
+                                DataWarning("missing_fx_rate", "Wechselkurs fehlt"),
+                            ),
+                        ),
+                    )
+
             enriched_snapshot = replace(
                 raw_snapshot, positions=tuple(enriched_positions)
             )

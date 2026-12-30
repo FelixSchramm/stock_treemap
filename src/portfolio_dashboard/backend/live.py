@@ -199,7 +199,13 @@ def _depot_view(
     ):
         for member in group.members:
             daily_groups[member.position.source_row] = performance.percent, reason
+    fx = {
+        value.fx_rate.base_currency: value.fx_rate
+        for value in depot.valuation.positions
+        if value.fx_rate is not None
+    }
     display = {}
+    revalued = False
     for position in depot.snapshot.positions:
         row = position.source_row
         listing = depot_listings.get(row)
@@ -213,12 +219,28 @@ def _depot_view(
             observed.date() if observed is not None else None, percent, reason,
         )
         display[row] = _display(listing, prices, fallback, failed)
-        positions.append(replace(position, valuation=live.observation.valuation) if live else position)
+        use_live = False
+        if live is not None:
+            unit = live.observation.valuation.unit
+            currency = unit.currency if unit is not None else None
+            rate = fx.get(currency) if currency is not None else None
+            # Without a matching daily rate to EUR, keep the daily EUR valuation.
+            use_live = (
+                currency == "EUR"
+                or (
+                    rate is not None
+                    and (rate.base_currency, rate.quote_currency) == (currency, "EUR")
+                )
+            )
+        if use_live:
+            positions.append(replace(position, valuation=live.observation.valuation))
+            revalued = True
+        else:
+            positions.append(position)
 
     valuation = depot.valuation
-    if prices.keys() & set(depot_listings.values()):
+    if revalued:
         snapshot = replace(depot.snapshot, positions=tuple(positions))
-        fx = {value.fx_rate.base_currency: value.fx_rate for value in depot.valuation.positions if value.fx_rate}
         valuation = value_portfolio(snapshot, verified, fx)
     groups = []
     for group in valuation.groups:
