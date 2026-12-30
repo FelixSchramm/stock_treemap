@@ -1006,3 +1006,108 @@ def test_refresh_markets_rolls_back_closes_on_bundle_write_failure(monkeypatch, 
             markets.refresh_markets(db, started, ticker_factory=yahoo.factory, clock=lambda: started)
         assert store.get_result(db, "markets", "", "bundle", markets.MarketBundle) is None
         assert live_data.load_daily_closes(db) == previous
+
+
+def test_refresh_markets_keeps_usable_history_for_overlapping_member(monkeypatch, tmp_path):
+    """#530: a transient failure for a duplicate index member keeps the usable fetch in live/closes."""
+    from portfolio_dashboard.backend import live_data
+    from portfolio_dashboard.models import QuoteUnit
+
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    oct_27 = date(2026, 10, 27)
+    member = Constituent("Synthetische Doppelt AG", "DUP.DE")
+    key = ("GER", member.symbol, QuoteUnit("EUR", Decimal(1)))
+    calendars = market_overview.market_calendars(started.date())
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    yahoo.add(member.symbol, "GER", "EUR")
+    member_history_calls = 0
+    base_factory = _make_member_ticker_factory(yahoo, member.symbol, [])
+
+    class _FlakyMemberTicker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+            self.inner = base_factory(symbol)
+
+        def get_info(self):
+            return self.inner.get_info()
+
+        def history(self, **kwargs):
+            nonlocal member_history_calls
+            if self.symbol == member.symbol:
+                member_history_calls += 1
+                if member_history_calls == 2:
+                    raise RuntimeError("transient provider failure")
+            return self.inner.history(**kwargs)
+
+        def get_history_metadata(self):
+            return self.inner.get_history_metadata()
+
+    monkeypatch.setattr(index_members, "members", lambda: {"A": (member,), "B": (member,)})
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+
+    with closing(store.open_store(tmp_path / "overlap.sqlite")) as db:
+        markets.refresh_markets(db, started, ticker_factory=_FlakyMemberTicker, clock=lambda: started)
+        stored = live_data.load_daily_closes(db)
+
+    assert member_history_calls == 2
+    assert key in stored and oct_27 in stored[key]
+
+
+def test_refresh_markets_mismatch_overrides_usable_history_for_overlapping_member(monkeypatch, tmp_path):
+    """#530: a metadata mismatch for a duplicate member still removes its stored closes."""
+    from portfolio_dashboard.backend import live_data
+    from portfolio_dashboard.models import QuoteUnit
+
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    oct_27 = date(2026, 10, 27)
+    member = Constituent("Synthetische Doppelt AG", "DUP.DE")
+    key = ("GER", member.symbol, QuoteUnit("EUR", Decimal(1)))
+    calendars = market_overview.market_calendars(started.date())
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    yahoo.add(member.symbol, "GER", "EUR")
+    member_meta_calls = 0
+    base_factory = _make_member_ticker_factory(yahoo, member.symbol, [])
+
+    class _MismatchMemberTicker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+            self.inner = base_factory(symbol)
+
+        def get_info(self):
+            return self.inner.get_info()
+
+        def history(self, **kwargs):
+            frame = self.inner.history(**kwargs).copy()
+            if self.symbol == member.symbol and member_meta_calls == 1:
+                frame.index = frame.index.tz_localize(None).tz_localize("America/New_York")
+            return frame
+
+        def get_history_metadata(self):
+            nonlocal member_meta_calls
+            meta = dict(self.inner.get_history_metadata())
+            if self.symbol == member.symbol:
+                member_meta_calls += 1
+                if member_meta_calls == 2:
+                    meta["exchangeTimezoneName"] = "America/New_York"
+            return meta
+
+    monkeypatch.setattr(index_members, "members", lambda: {"A": (member,), "B": (member,)})
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+
+    with closing(store.open_store(tmp_path / "overlap_mismatch.sqlite")) as db:
+        _seed_closes(db, oct_27, {key: {oct_27: Decimal("99")}})
+        markets.refresh_markets(db, started, ticker_factory=_MismatchMemberTicker, clock=lambda: started)
+        stored = live_data.load_daily_closes(db)
+
+    assert member_meta_calls == 2
+    assert key not in stored

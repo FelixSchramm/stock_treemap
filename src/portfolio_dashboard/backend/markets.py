@@ -28,7 +28,11 @@ from portfolio_dashboard.market_data import PriceHistory
 from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol, VenueClock
 from portfolio_dashboard.market_sentiment import RetrievalKind, SentimentReading
 from portfolio_dashboard.models import QuoteUnit
-from portfolio_dashboard.price_periods import SessionCalendar, shift_months
+from portfolio_dashboard.price_periods import (
+    SessionCalendar,
+    history_problem,
+    shift_months,
+)
 from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
@@ -255,8 +259,22 @@ def refresh_markets(
             - {point.session_date for point in history.points}
             if completed is not history else set()
         )
+        mismatch = (
+            (completed.exchange_timezone is not None and completed.exchange_timezone != timezone)
+            or (completed.unit is not None and completed.unit != key[2])
+        )
         with lock:
-            collected[key] = (completed, timezone, calendar)
+            previous = collected.get(key)
+            # Keep an earlier usable history for overlapping index members if a
+            # later fetch fails transiently without a metadata mismatch.
+            keep_previous = (
+                previous is not None
+                and history_problem(previous[0]) is None
+                and history_problem(completed) is not None
+                and not mismatch
+            )
+            if not keep_previous:
+                collected[key] = (completed, timezone, calendar)
             if added:
                 filled.setdefault(key, set()).update(added)
         return completed
