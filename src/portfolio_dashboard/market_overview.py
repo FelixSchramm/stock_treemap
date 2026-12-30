@@ -11,7 +11,7 @@ Sector ETFs stand in for sector indices, which Yahoo does not carry reliably.
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -216,7 +216,7 @@ def _last_year(closes, starts: dict[str, date | None]) -> tuple[tuple[date, Deci
     return tuple(point for point in closes if point[0] >= start)
 
 
-def _fetch(item, now, calendars, ticker_factory) -> MarketQuote:
+def _fetch(item, now, calendars, ticker_factory, clock) -> MarketQuote:
     empty = MarketQuote(item, dict.fromkeys(PERIODS))
     calendar = calendars.get(item.calendar)
     if item.calendar is not None and calendar is None:
@@ -225,7 +225,7 @@ def _fetch(item, now, calendars, ticker_factory) -> MarketQuote:
         listing = _listing(item)
         provider = YFinanceProvider(
             (listing,), ticker_factory=ticker_factory,
-            clock=lambda: now,
+            clock=clock,
         )
         start = calendar.first_day if calendar else now.date() - timedelta(days=370)
         history = provider.history(listing.instrument, start, now.date() + timedelta(days=1))
@@ -268,13 +268,14 @@ def load_quotes(
     *,
     ticker_factory: Callable = _ticker,
     calendars: dict[str, SessionCalendar] | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> tuple[MarketQuote, ...]:
     """One bounded request batch; a failing symbol becomes NA, never an error."""
     from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
 
     calendars = calendars if calendars is not None else market_calendars(now.date())
     with _quiet_provider_logs(), ThreadPoolExecutor(max_workers=8) as pool:
-        return tuple(pool.map(lambda item: _fetch(item, now, calendars, ticker_factory), symbols))
+        return tuple(pool.map(lambda item: _fetch(item, now, calendars, ticker_factory, clock), symbols))
 
 
 def period_curve(quote: MarketQuote, period: str) -> tuple[tuple[date, Decimal], ...]:

@@ -308,11 +308,14 @@ def _live_quote(history, quote, sessions, local):
     if observed is None:
         return None, None, "missing_quote_time"
     observed = observed.astimezone(local.tzinfo)
+    # Compare against the quote's own retrieval time, not the run start, so a
+    # fresh quote fetched later in the same run is not rejected as future data.
+    retrieved = quote.valuation.provenance.retrieved_at
     # A quote left from a previous session is not today's running price.
     if (
         observed.date() != local.date()
         or not sessions.open_time <= observed.time() < sessions.close_on(local.date())
-        or observed > local
+        or observed > retrieved
     ):
         return None, None, "stale_quote"
     return observed.date(), quote.valuation.price, None

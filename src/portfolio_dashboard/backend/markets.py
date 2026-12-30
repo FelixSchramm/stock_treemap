@@ -3,7 +3,7 @@
 import sqlite3
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -216,6 +216,7 @@ def _venue_sessions(
 def refresh_markets(
     db: sqlite3.Connection, now: datetime, *, ticker_factory=None, fred_series: Collection[str] = (),
     manual_sentiment_path: Path | None = None, http_get: Callable | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> bool:
     """Collect and atomically store the current market view. Return whether it is complete.
 
@@ -225,11 +226,14 @@ def refresh_markets(
     calendars = market_overview.market_calendars(day)
     ticker = {"ticker_factory": ticker_factory} if ticker_factory is not None else {}
     groups = {
-        group: _market_group(market_overview.load_quotes(symbols, now, calendars=calendars, **ticker))
+        group: _market_group(market_overview.load_quotes(
+            symbols, now, calendars=calendars, clock=clock, **ticker
+        ))
         for group, symbols in _GROUPS.items()
     }
     loader = IndicesLoader(
-        index_members.FixedIndexReader(), IndexMarketData(cache_info=True, **ticker), clock=lambda: now,
+        index_members.FixedIndexReader(), IndexMarketData(cache_info=True, clock=clock, **ticker),
+        clock=lambda: now,
     )
     indices = {name: _market_index(loader.load(name)) for name in loader.list_indices()}
     events, yahoo_available = economic_calendar.load_events(day)

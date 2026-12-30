@@ -161,8 +161,11 @@ def _ticker(symbol):
 class IndexMarketData:
     """Bounded per-symbol requests; no country, exchange or currency inference."""
 
-    def __init__(self, ticker_factory=_ticker, *, cache_info=False):
+    def __init__(
+        self, ticker_factory=_ticker, *, cache_info=False, clock=lambda: datetime.now(UTC),
+    ):
         self._ticker = ticker_factory
+        self._clock = clock
         # Identity and market cap change at most daily; prices are fetched on every
         # load. With ``cache_info`` the info fields are kept per UTC day, but only
         # after they passed the identity, venue and market-cap checks.
@@ -212,7 +215,7 @@ class IndexMarketData:
                 return IndexRow(constituent, note="NA · Yahoo-Zuordnung nicht bestätigt")
             listing = watchlist_listing(item)
             provider = YFinanceProvider(
-                (listing,), ticker_factory=lambda _: ticker, clock=lambda: now,
+                (listing,), ticker_factory=lambda _: ticker, clock=self._clock,
             )
             calendar = calendars[exchange]
             history = provider.history(listing.instrument, calendar.first_day, now.date() + timedelta(days=1))

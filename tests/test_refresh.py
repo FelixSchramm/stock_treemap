@@ -1058,3 +1058,63 @@ def test_usd_listing_price_periods_use_us_calendar_and_trading_currency():
     assert year_perf.percent is not None
     assert year_perf.percent.quantize(Decimal("0.01")) == Decimal("632.58")
     assert bundle.reasons_for("Kursentwicklung", "Jahr") == (None,)
+
+
+def test_running_quote_newer_than_run_start_is_accepted():
+    """AC1 (#527): Depot compares the quote with its retrieval time, not the run start."""
+    run_start = datetime(2026, 10, 28, 15, 0, tzinfo=UTC)  # 11:00:00 EDT
+    observed = run_start + timedelta(seconds=40)
+    retrieved = run_start + timedelta(seconds=41)
+    calendars = venue_calendars(run_start.date())
+    us_sessions = sorted(d for d in calendars["NMS"].sessions if date(2025, 10, 28) <= d <= date(2026, 10, 28))
+    history_bars = tuple(HistoryPoint(day, Decimal("100"), Decimal(0)) for day in us_sessions)
+
+    class _AdvancingProvider(_ConfigurableFxProvider):
+        def history(self, instrument, start, end, *, minimum_points=2):
+            prov = Provenance(ValuationSource.PROVIDER, retrieved, observed_at=None, provider="yfinance")
+            return PriceHistory(
+                ValueStatus.AVAILABLE, prov, points=history_bars, unit=instrument.quote_unit,
+                exchange_timezone="America/New_York",
+                adjustment_basis=AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            )
+
+        def latest_quote(self, instrument):
+            self.quote_calls += 1
+            prov = Provenance(ValuationSource.PROVIDER, retrieved, observed_at=observed, provider="yfinance")
+            return PriceObservation(
+                Valuation(self.quote_price, ValueStatus.AVAILABLE, prov, instrument.quote_unit),
+                AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            )
+
+    listing = VerifiedListing(
+        Instrument(
+            InstrumentType.STOCK,
+            instrument_id="SYN-US-527",
+            trading_venue="NMS",
+            quote_unit=USD,
+            provider_mapping=ProviderMapping("yfinance", "SYN527"),
+        ),
+        EquityForm.SHARE,
+    )
+    snapshot = PortfolioSnapshot(
+        run_start,
+        SnapshotStatus.COMPLETE,
+        (Position("Synthetic US Stock", Decimal("10"), listing.instrument, None, 1, run_start),),
+    )
+    usd_to_eur = VerifiedFxPair(USD, EUR, ProviderMapping("yfinance", "USDEUR=X"), "CCY")
+    provider = _AdvancingProvider(quote_price=Decimal("110"), fx_rate=Decimal("0.94"))
+    provider.observed_at = retrieved
+    ticks = iter((run_start, retrieved))
+    coordinator = PortfolioRefreshCoordinator(
+        lambda _at: snapshot,
+        QuoteCache(provider, clock=lambda: retrieved),
+        listings=(listing,),
+        fx_pairs={"USD": usd_to_eur},
+        calendars=calendars,
+        clock=lambda: next(ticks, retrieved),
+    )
+    bundle = coordinator.load(refresh=True)
+    today = bundle.performances_for("Kursentwicklung", "Heute")[0]
+    assert today.percent == Decimal(10)
+    for label in ("Heute", "Woche", "Monat", "Jahr"):
+        assert bundle.reasons_for("Kursentwicklung", label) == (None,)

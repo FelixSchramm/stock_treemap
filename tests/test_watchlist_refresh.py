@@ -271,6 +271,43 @@ def test_running_us_and_german_sessions_use_the_checked_live_quote():
     assert len(env.yahoo.quote_calls("SYN2")) == 1
 
 
+def test_running_quote_newer_than_run_start_is_accepted():
+    """AC1 (#527): Watchlist accepts a quote observed after the run start but before retrieval."""
+    run_start = RUNNING  # 11:00:00 EDT
+    observed = run_start + timedelta(seconds=40)
+    retrieved = run_start + timedelta(seconds=41)
+    env = Env(mapped_rows()[2:3], now=run_start, symbols=MAPPED_SYMBOLS[2:3])
+    env.yahoo.specs["SYN2"]["quote"] = 110.0
+    previous_close = Decimal(str(close_of(date(2026, 10, 27))))
+
+    def factory(symbol):
+        inner = env.yahoo.factory(symbol)
+
+        class _Ticker:
+            def history(self, **kwargs):
+                return inner.history(**kwargs)
+
+            def get_history_metadata(self):
+                return {**inner.get_history_metadata(), "regularMarketTime": pd.Timestamp(observed)}
+
+        return _Ticker()
+
+    ticks = iter((run_start, retrieved))
+    env.coordinator = WatchlistRefreshCoordinator(
+        env.read,
+        calendars=venue_calendars(date(2026, 10, 28)),
+        ttls=CacheTTLs(quotes_seconds=60, holdings_seconds=300, history_seconds=3600),
+        provider_factory=lambda listings: YFinanceProvider(
+            listings, ticker_factory=factory, clock=lambda: retrieved
+        ),
+        clock=lambda: next(ticks, retrieved),
+    )
+    (entry,) = env.load().entries
+    assert entry.status is WatchlistEntryStatus.LIVE
+    assert entry.period("Heute").percent == (Decimal(110) - previous_close) / previous_close * 100
+    assert all(period.reason != "stale_quote" for period in entry.periods)
+
+
 @pytest.mark.parametrize("quote", [1, -1])
 def test_sma200_reuses_watchlist_history_even_without_a_usable_live_quote(quote):
     """Neither the live quote nor the running daily bar enters the comparison."""

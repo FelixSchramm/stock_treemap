@@ -367,9 +367,12 @@ def test_a_failing_performance_step_keeps_the_old_result_and_publishes(
         monkeypatch.setattr(daily, name, Mock(return_value=True))
     monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
     publish = Mock()
+    def clock():
+        return later
+
     with caplog.at_level(logging.WARNING):
         run = daily.run_daily(
-            settings, clock=lambda: later, publish=publish,
+            settings, clock=clock, publish=publish,
             ticker_factory=series.ticker, sleep=lambda _: None,
         )
     assert (run.status, run.error) == ("partial", depot_performance.PARTIAL_MESSAGE)
@@ -379,6 +382,7 @@ def test_a_failing_performance_step_keeps_the_old_result_and_publishes(
     assert bundle.as_of == later.date()
     assert after == before and after.as_of == DAY
     daily.refresh_markets.assert_called_once()
+    assert daily.refresh_markets.call_args.kwargs["clock"] is clock
 
 
 def test_a_request_run_uses_the_stored_closes_only(settings, sources, series):

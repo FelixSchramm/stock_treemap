@@ -84,6 +84,54 @@ def test_running_session_uses_the_live_quote_only_where_trading():
     assert yahoo.quote_calls("^GSPC") and not yahoo.quote_calls("^N225")
 
 
+class FixedStampTicker:
+    """Wrap a fake ticker with an explicit quote observation timestamp."""
+
+    def __init__(self, inner, stamp):
+        self.inner, self.stamp = inner, stamp
+
+    def history(self, **kwargs):
+        return self.inner.history(**kwargs)
+
+    def get_history_metadata(self):
+        return {**self.inner.get_history_metadata(), "regularMarketTime": pd.Timestamp(self.stamp)}
+
+
+def test_quote_newer_than_run_start_uses_provider_clock():
+    now = RUNNING  # 11:00:00 EDT
+    observed = now + timedelta(seconds=40)
+    retrieved = now + timedelta(seconds=45)
+    yahoo = fake(now, WORLD_INDICES[7:8])
+    (quote,) = load_quotes(
+        WORLD_INDICES[7:8],
+        now,
+        ticker_factory=lambda symbol: FixedStampTicker(yahoo.factory(symbol), observed),
+        calendars=CALENDARS,
+        clock=lambda: retrieved,
+    )
+    assert quote.price == Decimal("111.11") and quote.market_open is True
+    assert all(quote.percent(period) is not None for period in PERIODS)
+    assert "missing_quote" not in quote.reasons.values()
+    assert "stale_quote" not in quote.reasons.values()
+
+
+def test_run_start_decides_running_session_after_clock_passes_close():
+    now = datetime(2026, 10, 28, 16, 29, 50, tzinfo=UTC)  # 17:29:50 CET, close is 17:30
+    observed = datetime(2026, 10, 28, 16, 29, 55, tzinfo=UTC)
+    retrieved = datetime(2026, 10, 28, 16, 30, 5, tzinfo=UTC)  # 17:30:05 CET
+    yahoo = fake(now, WORLD_INDICES[:1])
+    (quote,) = load_quotes(
+        WORLD_INDICES[:1],
+        now,
+        ticker_factory=lambda symbol: FixedStampTicker(yahoo.factory(symbol), observed),
+        calendars=CALENDARS,
+        clock=lambda: retrieved,
+    )
+    assert quote.market_open is True and quote.price == Decimal("111.11")
+    assert all(quote.percent(period) is not None for period in PERIODS)
+    assert yahoo.quote_calls("^GDAXI")
+
+
 def test_tokyo_midday_break_keeps_the_morning_quote():
     quote = load_quotes(WORLD_INDICES[11:12], TOKYO_BREAK, ticker_factory=fake(TOKYO_BREAK).factory,
                         calendars=CALENDARS)[0]
