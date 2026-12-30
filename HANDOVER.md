@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 463
-current_pr: null
+current_pr: 576
 integration_branch: agents/fundamentals-coverage
 issues: [459, 460, 461, 462, 463, 464]
 ---
@@ -20,11 +20,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#463** implemented in PR **#576** (`issue-463-fundamentals-drafts`), waiting for review.
 
 ## Next step
 
-- Start issue **#463** as `WORKER`.
+- Review PR **#576** for issue **#463** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
