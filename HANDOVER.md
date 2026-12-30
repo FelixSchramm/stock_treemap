@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 456
-current_pr: 476
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/depot-usd
 issues: [455, 456]
 ---
@@ -15,13 +15,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 - Issue **#455** / PR **#457** merged into `agents/depot-usd` (`148483723826c3f1b9b5136a8ac484556e462d03`, issue closed): keep EUR Sheet value when FX rate to EUR is missing in daily and live runs, with German label `"Wechselkurs fehlt"`.
 
+- Issue **#456** / PR **#476** merged into `agents/depot-usd` (`291e521fb276e55b8c885eead78d189a0ebb8891`, issue closed): accept verified US listings (`NMS`, `NGM`, `NCM`, `NYQ`, `ASE`, `PCX`) in USD as Depot prices, convert via explicit `USDEUR=X` (`CCY`), drop redundant US extension in `backend/performance_prices.py`, update tests (AC1–AC4) and living docs including `docs/DATA_SOURCE.md` (AC5).
+
 ## In progress
 
-- Issue **#456** / PR **#476** open on `issue-456-us-listings` targeting `agents/depot-usd`: accept verified US listings in USD as Depot prices, convert via `USDEUR=X` (`CCY`), drop redundant US extension in `backend/performance_prices.py`, update tests (AC1–AC4) and docs (AC5).
+- None.
 
 ## Next step
 
-- Review PR **#476** for issue **#456** as `REVIEWER`, merge into `agents/depot-usd` if approved, and close issue **#456**.
+- Epic **#454** issues `[455, 456]` are merged into `agents/depot-usd`; ready for owner review/integration.
 
 ## Open questions / decisions taken
 
