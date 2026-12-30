@@ -21,10 +21,14 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from conftest import copy_demo_snapshot
 from streamlit.testing.v1 import AppTest
 
-from portfolio_dashboard import snapshot_source, start_view
+from portfolio_dashboard import snapshot_overlay, snapshot_source, start_view
 from portfolio_dashboard.backend import codec, markets
 from portfolio_dashboard.backend.export import SNAPSHOT_SCHEMA
 from portfolio_dashboard.config import ConfigurationError, Mode, SourceKind, load_config
+from portfolio_dashboard.snapshot_overlay import (
+    apply_live_overlays,
+    is_live_overlay_active,
+)
 from portfolio_dashboard.snapshot_source import (
     SCHEMA_MISMATCH_MESSAGE,
     RunStatus,
@@ -1360,3 +1364,203 @@ def test_banner_identifies_unknown_depot_age_and_keeps_failed_run_notice(tmp_pat
     assert missing_banner.stale is True
     assert missing_banner.depot_age_unknown is True
     assert missing_banner.reason == "Depot-Datenalter unbekannt"
+
+
+# --- #472: extracted pure live overlay module ------------------------------------
+
+
+def test_import_snapshot_overlay_has_no_storage_network_provider_or_ui_access():
+    """AC3 (#472): overlay module stays pure and preserves existing re-exports."""
+    import ast
+
+    source_path = Path(snapshot_overlay.__file__)
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    forbidden_imports = {
+        "boto3", "botocore", "fastapi", "gspread", "gzip", "http", "io",
+        "json", "os", "pathlib", "requests", "socket", "sqlite3", "streamlit",
+        "threading", "urllib", "uvicorn", "yfinance", "zlib",
+    }
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            imported.add(node.module.split(".")[0])
+    assert imported.isdisjoint(forbidden_imports)
+    called_names = {
+        node.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert "open" not in called_names
+
+    code = (
+        "import sys, portfolio_dashboard.snapshot_overlay; "
+        "blocked = {'streamlit', 'yfinance', 'boto3', 'botocore', 'gspread', 'fastapi', 'uvicorn'}; "
+        "assert blocked.isdisjoint(sys.modules)"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+    assert snapshot_source._overlay_depot is snapshot_overlay._overlay_depot
+    assert snapshot_source._overlay_watchlist is snapshot_overlay._overlay_watchlist
+    assert snapshot_source._overlay_markets is snapshot_overlay._overlay_markets
+
+
+@pytest.mark.parametrize(
+    ("live_offset_minutes", "live_digest", "daily_digest", "expected"),
+    [
+        (15, "a" * 64, "a" * 64, True),
+        (0, "a" * 64, "a" * 64, False),
+        (-15, "a" * 64, "a" * 64, False),
+        (15, "b" * 64, "a" * 64, False),
+        (15, None, "a" * 64, False),
+        (15, None, None, False),
+    ],
+)
+def test_is_live_overlay_active_checks_recency_and_digest(
+    live_offset_minutes, live_digest, daily_digest, expected
+):
+    """AC1 (#472): live overlay requires strictly newer timestamp and matching core digest."""
+    daily_at = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    live_at = daily_at + timedelta(minutes=live_offset_minutes)
+    assert is_live_overlay_active(daily_at, daily_digest, live_at, live_digest) is expected
+
+
+def test_apply_live_overlays_tracks_applied_areas_and_retry_without_io(tmp_path):
+    """AC1/AC2/AC3 (#472): direct overlay helper reports applied areas and retry needs."""
+    snap = _copy_demo_snapshot(tmp_path)
+    base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    depot = base_coord.load()
+    watchlist = base_coord.watchlist_bundle()
+    markets_bundle = base_coord.markets_bundle()
+    live_at = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    payloads = {
+        area: codec.encode(payload)
+        for area, payload in _build_live_payloads(base_coord, live_at).items()
+    }
+
+    # All valid payloads apply cleanly with no retry required.
+    ok = apply_live_overlays(
+        depot,
+        watchlist,
+        markets_bundle,
+        payloads,
+        live_at,
+        expected_areas=("depot", "watchlist", "markets"),
+    )
+    assert ok.applied == ("depot", "watchlist", "markets")
+    assert ok.retry_needed is False
+    assert ok.depot.valuation.total_eur == Decimal("2100")
+
+    # A broken optional payload leaves that bundle untouched and requests retry.
+    broken = apply_live_overlays(
+        depot,
+        watchlist,
+        markets_bundle,
+        {**payloads, "watchlist": {"not": "a list"}},
+        live_at,
+        expected_areas=("depot", "watchlist", "markets"),
+    )
+    assert broken.applied == ("depot", "markets")
+    assert broken.retry_needed is True
+    assert broken.watchlist is watchlist
+    assert broken.depot.valuation.total_eur == Decimal("2100")
+
+    # No usable payloads keeps every daily bundle object unchanged.
+    empty = apply_live_overlays(
+        depot,
+        watchlist,
+        markets_bundle,
+        {"depot": None, "watchlist": None, "markets": None},
+        live_at,
+        expected_areas=("depot",),
+    )
+    assert empty.applied == ()
+    assert empty.retry_needed is True
+    assert empty.depot is depot
+    assert empty.watchlist is watchlist
+    assert empty.markets is markets_bundle
+
+
+def test_fake_r2_live_overlay_valid_stale_digest_and_damaged_optional_object(tmp_path):
+    """AC1/AC2/AC4 (#472): fake R2 exercises valid, stale, mismatched, damaged and old-baseline paths."""
+    snap = _copy_demo_snapshot(tmp_path / "r2_src")
+    daily_at = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    stale_at = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
+    older_at = daily_at - timedelta(minutes=15)
+    newer_at = daily_at + timedelta(minutes=15)
+
+    # Mark Depot source_time to Oct 23 while manifest generated_at stays Oct 23.
+    manifest = _load_manifest(snap)
+    manifest["source_times"] = {
+        "depot": {
+            "oldest_at": daily_at.isoformat(),
+            "newest_at": daily_at.isoformat(),
+            "known_count": 1,
+            "total_count": 1,
+        }
+    }
+    _write_manifest(snap, manifest)
+
+    base_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    payloads = _build_live_payloads(base_coord, newer_at)
+
+    def make_r2_coordinator(now_box: list[datetime]) -> tuple[SnapshotCoordinator, FakeR2Client]:
+        """Build a coordinator over a fresh FakeR2Client loaded from ``snap``."""
+        client = FakeR2Client(_r2_objects_from_dir(snap))
+        source = SnapshotSource.from_r2(client, "synthetic-bucket", clock=lambda: now_box[0])
+        return SnapshotCoordinator(source, clock=lambda: now_box[0]), client
+
+    # 1. Valid newer live overlay matches the directory source.
+    _write_live_snapshot(snap, newer_at, payloads)
+    dir_coord = SnapshotCoordinator(SnapshotSource.from_dir(snap), clock=lambda: newer_at)
+    r2_coord, _ = make_r2_coordinator([newer_at])
+    assert r2_coord.status().live_at == newer_at
+    assert r2_coord.load().valuation.total_eur == dir_coord.load().valuation.total_eur == Decimal("2100")
+    assert r2_coord.watchlist_bundle().entries[0].period("Heute").percent == Decimal("7.77")
+    assert r2_coord.markets_bundle().groups["Weltindizes"].entries[0].quote.percent("Heute") == Decimal("4.44")
+
+    # 2. Stale (older and equal) live manifests leave daily data untouched.
+    for ts in (older_at, daily_at):
+        _write_live_snapshot(snap, ts, payloads)
+        stale_coord, _ = make_r2_coordinator([newer_at])
+        assert stale_coord.status().live_at is None
+        assert stale_coord.load().valuation.total_eur == Decimal("2000")
+        assert stale_coord.watchlist_bundle().entries[0].period("Heute").percent != Decimal("7.77")
+        assert stale_coord.markets_bundle().groups["Weltindizes"].entries[0].quote.percent("Heute") != Decimal("4.44")
+
+    # 3. Mismatched core_sha256 leaves daily data untouched.
+    live_manifest = _write_live_snapshot(snap, newer_at, payloads)
+    live_manifest["core_sha256"] = "0" * 64
+    (snap / "live" / "manifest.json").write_text(json.dumps(live_manifest), encoding="utf-8")
+    mismatch_coord, _ = make_r2_coordinator([newer_at])
+    assert mismatch_coord.status().live_at is None
+    assert mismatch_coord.load().valuation.total_eur == Decimal("2000")
+
+    # 4. Damaged optional watchlist object keeps daily fallback and retries after TTL.
+    live_manifest = _write_live_snapshot(snap, stale_at, _build_live_payloads(base_coord, stale_at))
+    watch_key = f"data/live/{live_manifest['files']['watchlist']['object']}"
+    objects = _r2_objects_from_dir(snap)
+    intact_watch = objects[watch_key]
+    objects[watch_key] = b"corrupt-bytes"
+    clock = [stale_at]
+    client = FakeR2Client(objects)
+    retry_coord = SnapshotCoordinator(
+        SnapshotSource.from_r2(client, "synthetic-bucket", clock=lambda: clock[0]),
+        clock=lambda: clock[0],
+    )
+    before = retry_coord.status()
+    assert before.live_at == stale_at
+    # An old Depot baseline remains flagged even with a newer live overlay active.
+    assert before.stale is True
+    assert before.daily_at == daily_at
+    assert retry_coord.load().valuation.total_eur == Decimal("2100")
+    assert retry_coord.markets_bundle().groups["Weltindizes"].entries[0].quote.percent("Heute") == Decimal("4.44")
+    assert retry_coord.watchlist_bundle().entries[0].period("Heute").percent != Decimal("7.77")
+
+    client._objects[watch_key] = intact_watch
+    clock[0] += timedelta(seconds=60)
+    after = retry_coord.status()
+    assert after.stale is True
+    assert after.version != before.version
+    assert retry_coord.watchlist_bundle().entries[0].period("Heute").percent == Decimal("7.77")
