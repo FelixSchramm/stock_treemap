@@ -191,6 +191,22 @@ def _weekly_catch_up_due(db, key, name, day):
     return (day - attempt.attempted_at.astimezone(_BERLIN).date()).days >= 7
 
 
+def _fetch_order(db, company):
+    """Order Depot companies first, then never-attempted and oldest ``info`` attempts.
+
+    :param db: SQLite master store connection.
+    :param company: registered company record.
+    :return: sort key tuple placing Depot and longest-waiting shares first.
+    """
+    attempt = store.latest_fetch(db, company.key, "info")
+    return (
+        "depot" not in company.sources,
+        attempt is not None,
+        attempt.attempted_at if attempt is not None else None,
+        company.key,
+    )
+
+
 def _refresh_company(db, company, *, ticker_factory, request, day, user_agent, sec_client):
     """Refresh independent resources only after verifying the registered listing."""
     key, symbol = company.key, company.yahoo_symbol
@@ -265,6 +281,7 @@ def refresh_analysis_data(db, started, *, ticker_factory=None, sleep=time.sleep,
     companies = selected_companies(db, only, limit)
     if not companies:
         return True
+    companies = sorted(companies, key=partial(_fetch_order, db))
     day = started.astimezone(_BERLIN).date()
     request = _Requests(clock, sleep, clock() + timedelta(hours=3), pause)
     sec_client = edgar.EdgarClient(sec_user_agent, clock=clock, require_access=request.check_time)

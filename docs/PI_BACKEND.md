@@ -94,6 +94,9 @@ einen Ergebnistermin oder die Sieben-Tage-Grenze.
 Für den Lauf und die Sieben-Tage-Grenze zählt der Berliner Kalendertag, für
 den Ergebnistermin das im Anbieterdatensatz angegebene lokale Datum.
 Benchmarks und benötigte FX-Reihen werden einmal je Analyseschritt geladen.
+Die ausgewählten Unternehmen werden zuerst für Depotwerte (Quelle `depot`),
+dann für alle übrigen, jeweils zuerst ohne bisherigen oder mit dem ältesten
+`info`-Abrufversuch und zuletzt nach Schlüssel abgerufen.
 
 Zwischen Unternehmen liegen mindestens zwei Sekunden. Nach Yahoo-Drosselung
 wird der einzelne Abruf nach 60 Sekunden einmal wiederholt. Fünf aufeinander-

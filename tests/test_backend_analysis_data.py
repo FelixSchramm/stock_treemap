@@ -858,3 +858,60 @@ def test_store_migrates_existing_company_with_unknown_quote_unit(settings):
     with closing(store.open_store(settings.db_path)) as db:
         company, = store.list_companies(db)
         assert company.key == A and company.scale is None and company.equity_form is None
+
+
+def _register_with_sources(settings, entries):
+    """Write synthetic companies with explicit source tuples."""
+    with closing(store.open_store(settings.db_path)) as db, db:
+        for key, sources in entries:
+            store.upsert_company(db, store.Company(
+                key, key, None, f"Synthetic {key}", "stock", "EUR", "GER",
+                sources, Decimal(1), "share",
+            ))
+
+
+@pytest.mark.parametrize("b_sources", [("depot",), ("depot", "watchlist")])
+def test_fetch_order_puts_depot_first(settings, b_sources):
+    """AC1/AC3: Depot shares run before others, even if a depot share was fetched before."""
+    _register_with_sources(settings, [(A, ("watchlist",)), (B, b_sources)])
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, B, "info", {"symbol": B}, (WEDNESDAY - timedelta(days=1)).date(),
+                     WEDNESDAY - timedelta(days=1))
+    yahoo = FakeYahoo(FakeClock(WEDNESDAY))
+    assert run(settings, yahoo.clock, yahoo).status == "ok"
+    assert [symbol for symbol, name, _ in yahoo.calls if name == "info"] == [B, A]
+
+
+def test_fetch_order_puts_never_attempted_and_oldest_info_first(settings):
+    """AC2: within a group, never-attempted shares come first, then oldest ``info`` attempt."""
+    _register_with_sources(settings, [(A, ("watchlist",)), (B, ("watchlist",)), (C, ("watchlist",))])
+    monday = WEDNESDAY - timedelta(days=2)
+    tuesday = WEDNESDAY - timedelta(days=1)
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, A, "info", {"symbol": A}, tuesday.date(), tuesday)
+        store.record_fetch_failure(db, B, "info", monday, "provider_error")
+    yahoo = FakeYahoo(FakeClock(WEDNESDAY))
+    assert run(settings, yahoo.clock, yahoo).status == "ok"
+    assert [symbol for symbol, name, _ in yahoo.calls if name == "info"] == [C, B, A]
+
+
+def test_fetch_order_rotates_after_stop(settings):
+    """AC4: after a run stops during A's follow-up requests, the next run starts with B."""
+    _register_with_sources(settings, [(A, ("watchlist",)), (B, ("watchlist",)), (C, ("watchlist",))])
+    clock = FakeClock(WEDNESDAY)
+    throttle = YFRateLimitError()
+    first = FakeYahoo(clock, {name: Mock(side_effect=throttle) for name in ("actions", "insiders", "holders")})
+    assert run(settings, clock, first).status == "partial"
+    assert [symbol for symbol, name, _ in first.calls if name == "info"] == [A]
+    clock.now += timedelta(minutes=5)
+    second = FakeYahoo(clock)
+    assert run(settings, clock, second).status == "ok"
+    assert [symbol for symbol, name, _ in second.calls if name == "info"] == [B, C, A]
+
+
+def test_fetch_order_applies_after_limit(settings):
+    """Keep --limit selecting the first N companies by key before sorting."""
+    _register_with_sources(settings, [(A, ("watchlist",)), (B, ("depot",)), (C, ("depot",))])
+    yahoo = FakeYahoo(FakeClock(WEDNESDAY))
+    assert run(settings, yahoo.clock, yahoo, limit=2).status == "ok"
+    assert [symbol for symbol, name, _ in yahoo.calls if name == "info"] == [B, A]
