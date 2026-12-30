@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 468
-current_pr: null
+current_pr: 582
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#468**: PR **#582** (`issue-468-dcf-receipt`, commit `fd9f64b`) opened against `agents/depot-reliability` (private schema 4 `scenario_request_receipts`, `ScenarioRepository.submit()`, `PRAGMA foreign_key_check`, and regression tests; `ruff check .` passed, full offline pytest `5084 passed, 1 skipped`).
 
 ## Next step
 
-- Start issue **#468** as `WORKER`.
+- Review and merge PR **#582** for issue **#468** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
