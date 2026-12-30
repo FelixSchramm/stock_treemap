@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 530
-current_pr: 568
+next_role: WORKER
+current_issue: 531
+current_pr: null
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -19,14 +19,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#527** (PR **#565**, merge `5f8f549`): `_live_quote` checks `observed > quote.valuation.provenance.retrieved_at` instead of run start; `market_overview.load_quotes`, `IndexMarketData`, and `backend/markets.refresh_markets` accept an injectable `clock` (default UTC now) forwarded from `backend/daily.run_steps`.
 - Issue **#528** (PR **#566**, merge `aab20a6`): 24-hour markets (`ASSETS`) use Yahoo's `regularMarketPreviousClose` from the checked v7 quote row in both `markets` and `live` runs without falling back to the previous daily bar; docs and tests updated.
 - Issue **#529** (PR **#567**, merge `4811e95`): keep completed closes dropped from later Depot and Watchlist histories via `backend/live_data.complete_history`, per-listing merge/14-day pruning in `save_daily_closes`, optional `provider_wrapper` on local coordinators, and one count-only warning in `backend/daily.py`.
+- Issue **#530** (PR **#568**, merge `c3729f5`): use stored closes (`live/closes`) for market groups with calendars (excluding `ASSETS` and `DAILY_BAR_INDICES`) and index members via key-based `complete_listing_history` and `save_listing_closes`, plus overlapping-member guard in `backend/markets.py` (`2ce2a84`).
 
 ## In progress
 
-- Issue **#530** (PR **#568**, branch `issue-530-stored-closes-markets`, commit `e66b7ab`): use stored closes (`live/closes`) for market groups with calendars (excluding `ASSETS` and `DAILY_BAR_INDICES`) and index members via key-based `complete_listing_history` and `save_listing_closes`.
+- None.
 
 ## Next step
 
-- Review and merge PR **#568** for issue **#530** as `REVIEWER`.
+- Start issue **#531** as `WORKER` on a new branch off `agents/data-integrity`.
 
 ## Open questions / decisions taken
 
