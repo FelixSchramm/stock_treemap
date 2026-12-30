@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 460
-current_pr: null
+current_pr: 573
 integration_branch: agents/fundamentals-coverage
 issues: [459, 460, 461, 462, 463, 464]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#460** implemented on `issue-460-fetch-order` (PR **#573**, commit `23bbb71`): orders `refresh_analysis_data` by Depot first, then never-attempted and oldest `info` attempt, then key (`--limit` still selects by key first).
 
 ## Next step
 
-- Implement issue **#460** as `WORKER` on a branch off `agents/fundamentals-coverage`.
+- Review PR **#573** for issue **#460** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
