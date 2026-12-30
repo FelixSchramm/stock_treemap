@@ -6,13 +6,13 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
 from portfolio_dashboard.local_source import venue_calendars
 from portfolio_dashboard.market_data import (
     PriceHistory,
     PriceObservation,
     YFinanceProvider,
     _check_unit,
+    _number,
     _Unavailable,
     drop_broken_yahoo_cookie,
 )
@@ -50,6 +50,8 @@ def yahoo_quotes(symbols: tuple[str, ...]) -> dict[str, Mapping]:
     from yfinance.const import _QUERY1_URL_
     from yfinance.data import YfData
 
+    from portfolio_dashboard.fundamentals_provider import _quiet_provider_logs
+
     results = {}
     with _quiet_provider_logs():
         drop_broken_yahoo_cookie()
@@ -85,5 +87,21 @@ def checked_quote(
     try:
         _check_unit(row.get("currency"), unit, index=row.get("quoteType") == "INDEX")
         return YFinanceProvider((), clock=lambda: now)._quote_from_metadata(row, ZoneInfo(timezone), unit)
+    except _Unavailable:
+        return None
+
+
+def previous_close(quotes: Mapping[str, Mapping], symbol: str) -> Decimal | None:
+    """Read ``regularMarketPreviousClose`` from an accepted quote row.
+
+    :param quotes: Quote rows keyed by Yahoo symbol.
+    :param symbol: Exact symbol whose accepted row is inspected.
+    :return: Finite previous close above zero, or ``None`` if missing or unusable.
+    """
+    row = quotes.get(symbol)
+    if not isinstance(row, Mapping) or row.get("symbol") != symbol:
+        return None
+    try:
+        return _number(row.get("regularMarketPreviousClose"), positive=True)
     except _Unavailable:
         return None

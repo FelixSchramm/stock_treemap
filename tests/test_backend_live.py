@@ -200,7 +200,8 @@ def backend(tmp_path, monkeypatch):
         monkeypatch.setattr(cli, "run_live", partial(live.run_live, clock=lambda: at))
         payload = [
             _metadata(GER, "GER", "EUR", 110, at), _metadata(NMS, "NMS", "USD", 55, at),
-            _metadata(INDEX, "GER", "EUR", 220, at), _metadata(ASSET, "CCY", "USD", 180, at),
+            _metadata(INDEX, "GER", "EUR", 220, at),
+            {**_metadata(ASSET, "CCY", "USD", 180, at), "regularMarketPreviousClose": 200},
         ] if quotes is None else quotes
 
         def respond(url, *, params, timeout):
@@ -480,14 +481,89 @@ def test_live_quote_with_a_wrong_or_missing_currency_is_rejected(changes):
 
 
 def test_unfinished_daily_asset_bar_does_not_count_as_previous_close(backend):
-    """Keep the live market price when the preceding daily bar is still provisional."""
+    """Keep the live market price when the quote row names no previous close."""
     path, client, publisher, _, _, start = backend
     with closing(store.open_store(path)) as db, db:
         _seed_markets(db, member_quote=_seed_watchlist(db))
     _publish_daily(path, publisher)
-    assert start(AFTERNOON) == 0
+    quotes = [
+        _metadata(GER, "GER", "EUR", 110, AFTERNOON), _metadata(NMS, "NMS", "USD", 55, AFTERNOON),
+        _metadata(INDEX, "GER", "EUR", 220, AFTERNOON), _metadata(ASSET, "CCY", "USD", 180, AFTERNOON),
+    ]
+    assert start(AFTERNOON, quotes=quotes) == 0
     _, asset = _file(client, "markets")["Synthetische Märkte"]["entries"]
     assert (asset["price"], asset["today"], asset["today_reason"]) == ("180", None, "missing_reference_close")
+
+
+def test_live_24_hour_market_uses_provider_previous_close_without_reference_date(backend):
+    """#528 AC2, AC5: 24-hour market uses regularMarketPreviousClose; indices ignore it."""
+    path, client, publisher, _, _, start = backend
+    stoxx = MarketSymbol("STOXX Europe 600", "^STOXX", "Europa", "ZRH", "EUR", "Europe/Zurich", "GER")
+    with closing(store.open_store(path)) as db, db:
+        _seed_markets(db, member_quote=_seed_watchlist(db), fetched_at=DAILY + timedelta(hours=2))
+        market = store.get_result(db, "markets", "", "bundle", markets.MarketBundle)
+        group = market.payload.groups["Synthetische Märkte"]
+        idx_entry, asset_entry = group.entries
+        # Stored bar of the day before is 84 (not 82).
+        asset_entry = replace(asset_entry, quote=replace(asset_entry.quote, closes=((PREVIOUS, Decimal(84)),)))
+        stoxx_entry = markets._market_entry(
+            MarketQuote(stoxx, {"Heute": Decimal(1)}, Decimal(200), PREVIOUS, closes=((PREVIOUS, Decimal(200)),))
+        )
+        groups = {"Synthetische Märkte": replace(group, entries=(idx_entry, stoxx_entry, asset_entry))}
+        store.upsert_result(db, replace(market, payload=replace(market.payload, groups=groups)))
+    _publish_daily(path, publisher)
+    stoxx_row = {
+        **_metadata("^STOXX", "GER", "EUR", 220, AFTERNOON),
+        "exchange": "ZRH", "exchangeTimezoneName": "Europe/Zurich", "regularMarketPreviousClose": 50,
+    }
+    quotes = [
+        _metadata(GER, "GER", "EUR", 110, AFTERNOON),
+        _metadata(NMS, "NMS", "USD", 55, AFTERNOON),
+        {**_metadata(INDEX, "GER", "EUR", 220, AFTERNOON), "regularMarketPreviousClose": 50},
+        stoxx_row,
+        {**_metadata(ASSET, "CCY", "USD", 78, AFTERNOON), "regularMarketPreviousClose": 82},
+    ]
+    assert start(AFTERNOON, quotes=quotes) == 0
+    idx, stoxx_out, asset = _file(client, "markets")["Synthetische Märkte"]["entries"]
+    assert Decimal(idx["today"]) == 10
+    assert Decimal(stoxx_out["today"]) == 10
+    assert asset["price"] == "78"
+    assert round(Decimal(asset["today"]), 2) == Decimal("-4.88")
+    assert asset["today_reason"] is None
+    assert asset["reference_date"] is None
+
+
+@pytest.mark.parametrize("bad_prev", [None, 0, -1, True, float("nan"), float("inf"), "82"])
+def test_live_24_hour_market_rejects_unusable_previous_close(backend, bad_prev):
+    """#528 AC3: unusable regularMarketPreviousClose yields missing_reference_close with price kept."""
+    path, client, publisher, _, _, start = backend
+    with closing(store.open_store(path)) as db, db:
+        _seed_markets(db, member_quote=_seed_watchlist(db), fetched_at=DAILY + timedelta(hours=2))
+    _publish_daily(path, publisher)
+    asset_row = _metadata(ASSET, "CCY", "USD", 78, AFTERNOON)
+    if bad_prev is not None:
+        asset_row["regularMarketPreviousClose"] = bad_prev
+    quotes = [
+        _metadata(GER, "GER", "EUR", 110, AFTERNOON),
+        _metadata(NMS, "NMS", "USD", 55, AFTERNOON),
+        _metadata(INDEX, "GER", "EUR", 220, AFTERNOON),
+        asset_row,
+    ]
+    assert start(AFTERNOON, quotes=quotes) == 0
+    _, asset = _file(client, "markets")["Synthetische Märkte"]["entries"]
+    assert (asset["price"], asset["today"], asset["today_reason"], asset["reference_date"]) == (
+        "78", None, "missing_reference_close", None,
+    )
+
+
+@pytest.mark.parametrize("bad_prev", [None, 0, -1, True, False, float("nan"), float("inf"), "82"])
+def test_previous_close_parser_rejects_invalid_values(bad_prev):
+    """#528: previous_close accepts only finite numbers above zero on matching rows."""
+    row = {"symbol": ASSET, "regularMarketPreviousClose": bad_prev}
+    assert live_data.previous_close({ASSET: row}, ASSET) is None
+    assert live_data.previous_close({ASSET: {"symbol": "OTHER", "regularMarketPreviousClose": 82}}, ASSET) is None
+    assert live_data.previous_close({ASSET: None}, ASSET) is None
+    assert live_data.previous_close({ASSET: {"symbol": ASSET, "regularMarketPreviousClose": 82.5}}, ASSET) == Decimal("82.5")
 
 
 @pytest.mark.parametrize("invalid", [

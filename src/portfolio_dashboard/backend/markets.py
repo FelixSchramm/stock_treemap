@@ -1,7 +1,7 @@
 """Prepare the public market tab and its synthetic equivalent for snapshot storage."""
 
 import sqlite3
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -24,11 +24,13 @@ from portfolio_dashboard.indices import (
 )
 from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol, VenueClock
 from portfolio_dashboard.market_sentiment import RetrievalKind, SentimentReading
+from portfolio_dashboard.models import QuoteUnit
 from portfolio_dashboard.price_periods import SessionCalendar, shift_months
 from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from . import store
+from .live_data import checked_quote, previous_close, yahoo_quotes
 from .market_sentiment_fetch import refresh_sentiment
 
 _GROUPS = {**market_overview.GROUPS, market_overview.ASSETS_GROUP: market_overview.ASSETS}
@@ -217,6 +219,7 @@ def refresh_markets(
     db: sqlite3.Connection, now: datetime, *, ticker_factory=None, fred_series: Collection[str] = (),
     manual_sentiment_path: Path | None = None, http_get: Callable | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    quote_fetch: Callable[[tuple[str, ...]], Mapping] | None = None,
 ) -> bool:
     """Collect and atomically store the current market view. Return whether it is complete.
 
@@ -224,10 +227,26 @@ def refresh_markets(
     """
     day = now.astimezone(BERLIN).date()
     calendars = market_overview.market_calendars(day)
+    fetch = quote_fetch if quote_fetch is not None else yahoo_quotes
+    try:
+        rows = fetch(tuple(item.symbol for item in market_overview.ASSETS))
+    except Exception:
+        rows = {}
+    if not isinstance(rows, Mapping):
+        rows = {}
+    checked_at = clock()
+    asset_quotes = {}
+    for item in market_overview.ASSETS:
+        key = (item.exchange, item.symbol, QuoteUnit(item.currency, Decimal(1)))
+        observation = checked_quote(rows, key, item.timezone, checked_at)
+        if observation is not None:
+            asset_quotes[item.symbol] = (observation, previous_close(rows, item.symbol))
     ticker = {"ticker_factory": ticker_factory} if ticker_factory is not None else {}
     groups = {
         group: _market_group(market_overview.load_quotes(
-            symbols, now, calendars=calendars, clock=clock, **ticker
+            symbols, now, calendars=calendars, clock=clock,
+            **({"asset_quotes": asset_quotes} if group == market_overview.ASSETS_GROUP else {}),
+            **ticker,
         ))
         for group, symbols in _GROUPS.items()
     }

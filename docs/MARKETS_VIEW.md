@@ -28,7 +28,11 @@ Von oben nach unten (`web/static/js/markets.js`):
   y“, stärkster und schwächster Wert), Treemap mit gleich großen Kacheln und Tabelle mit Kurs und
   allen vier Zeiträumen. Ein Index mit hinterlegten Mitgliedern führt per Kachel oder Name zu
   `#/maerkte/<Index>` (Name URL-kodiert), der [Indexdetailansicht](#indexdetail).
-- **Devisen & Rohstoffe:** Tabelle mit Kurs und allen vier Zeiträumen.
+- **Devisen & Rohstoffe:** Tabelle mit Kurs und allen vier Zeiträumen. Für „Heute“ gilt der von
+  Yahoo genannte Vortagesschluss (`regularMarketPreviousClose`) aus derselben Kursantwort; im
+  Marktschritt ersetzt ein Kurs desselben lokalen Tags den Schlusskurs des letzten Tagesbalkens.
+  Fehlt ein nutzbarer Kurs oder Vortagesschluss oder weichen die Tage ab, steht „n. v.“
+  (`missing_reference_close`) ohne Rückgriff auf den vorigen Balken.
 - **Marktstimmung:** nach der Quellenzeile der Kurse sechs Karten mit eigenen Quellen und Daten,
   darunter der Stressindex der EZB für den Euroraum und die USA, siehe
   [Marktstimmung](MARKET_SENTIMENT.md#anzeige). Streamlit zeigt sie nicht.

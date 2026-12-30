@@ -64,6 +64,12 @@ def fake_feeds(monkeypatch):
     monkeypatch.setattr(requests, "get", FakeFeeds())
 
 
+@pytest.fixture(autouse=True)
+def no_live_quotes(monkeypatch):
+    """Avoid real v7 quote requests in market tests unless a test supplies rows."""
+    monkeypatch.setattr(markets, "yahoo_quotes", lambda symbols: {})
+
+
 @pytest.fixture
 def index_provider(monkeypatch):
     """Supply synthetic Watchlist data through the real constituent loader."""
@@ -498,3 +504,184 @@ def test_refresh_markets_keeps_run_start_when_clock_passes_close(settings, monke
     dax = bundle.groups["Weltindizes"].entries[0].quote
     assert dax.item.name == "DAX" and dax.market_open is True and dax.price == Decimal("111.11")
     assert all(dax.percent(period) is not None for period in PERIODS)
+
+
+class _OverrideBarsTicker:
+    """Wrap a fake ticker with explicit daily bar closes for targeted dates."""
+
+    def __init__(self, inner, overrides):
+        self.inner, self.overrides = inner, overrides
+
+    def history(self, **kwargs):
+        frame = self.inner.history(**kwargs).copy()
+        for index in frame.index:
+            override = self.overrides.get(index.date())
+            if override is not None:
+                frame.loc[index, "Close"] = override
+        return frame
+
+    def get_history_metadata(self):
+        return self.inner.get_history_metadata()
+
+
+def _asset_quote_row(item, price, observed: datetime, previous_close=...):
+    """Build a synthetic v7 quote row for a MarketSymbol."""
+    row = {
+        "symbol": item.symbol,
+        "exchange": item.exchange,
+        "currency": item.currency,
+        "exchangeTimezoneName": item.timezone,
+        "regularMarketPrice": price,
+        "regularMarketTime": int(observed.timestamp()),
+    }
+    if previous_close is not ...:
+        row["regularMarketPreviousClose"] = previous_close
+    return row
+
+
+def test_refresh_markets_uses_previous_close_for_assets_and_leaves_others_unchanged(
+    settings, index_provider, monkeypatch, tmp_path,
+):
+    """#528 AC1, AC5: one batched v7 request for the four ASSETS; calendars and STOXX stay unchanged."""
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    day = started.date()
+    observed = datetime(2026, 10, 28, 18, 0, 5, tzinfo=UTC)
+    retrieved = datetime(2026, 10, 28, 18, 0, 10, tzinfo=UTC)
+    calendars = market_overview.market_calendars(day)
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    bars = {date(2026, 10, 21): 64.0, date(2026, 10, 27): 84.0, date(2026, 10, 28): 80.5}
+    asset_symbols = tuple(item.symbol for item in market_overview.ASSETS)
+    stoxx = next(item for item in market_overview.WORLD_INDICES if item.symbol == "^STOXX")
+    dax = next(item for item in market_overview.WORLD_INDICES if item.symbol == "^GDAXI")
+    calls = []
+    clock_calls = 0
+
+    def clock():
+        nonlocal clock_calls
+        clock_calls += 1
+        return retrieved if calls else started
+
+    def quote_fetch(symbols):
+        calls.append(symbols)
+        rows = {
+            item.symbol: _asset_quote_row(item, 80, observed, 82)
+            for item in market_overview.ASSETS
+        }
+        # Other markets carry a conflicting previous close that must be ignored.
+        rows[stoxx.symbol] = _asset_quote_row(stoxx, 999, observed, 1)
+        rows[dax.symbol] = _asset_quote_row(dax, 999, observed, 1)
+        return rows
+
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+    with closing(store.open_store(tmp_path / "markets.sqlite")) as db:
+        ok = markets.refresh_markets(
+            db, started,
+            ticker_factory=lambda s: _OverrideBarsTicker(yahoo.factory(s), bars) if s in asset_symbols
+            else yahoo.factory(s),
+            clock=clock,
+            quote_fetch=quote_fetch,
+        )
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+    assert ok is True
+    assert calls == [asset_symbols]
+    assert clock_calls >= 1
+    for entry in bundle.groups[market_overview.ASSETS_GROUP].entries:
+        assert entry.status == "ok" and entry.reason is None
+        assert entry.quote.price == Decimal("80")
+        assert round(entry.quote.percent("Heute"), 2) == Decimal("-2.44")
+        assert entry.quote.percent("Woche") == Decimal("25")
+        assert "Heute" not in entry.quote.starts and not entry.quote.reasons
+    # STOXX and DAX keep their daily-bar calculation.
+    expected_today = (
+        (Decimal(str(close_of(date(2026, 10, 28)))) - Decimal(str(close_of(date(2026, 10, 27)))))
+        / Decimal(str(close_of(date(2026, 10, 27)))) * 100
+    )
+    world = {entry.quote.item.symbol: entry.quote for entry in bundle.groups["Weltindizes"].entries}
+    assert world[stoxx.symbol].percent("Heute") == expected_today
+    assert world[dax.symbol].percent("Heute") == expected_today
+
+
+@pytest.mark.parametrize(
+    ("bad_prev", "quote_day", "expected_price"),
+    [
+        (..., date(2026, 10, 28), Decimal("80")),
+        (0, date(2026, 10, 28), Decimal("80")),
+        (True, date(2026, 10, 28), Decimal("80")),
+        (float("nan"), date(2026, 10, 28), Decimal("80")),
+        ("82", date(2026, 10, 28), Decimal("80")),
+        (82, date(2026, 10, 27), Decimal("80.5")),
+    ],
+)
+def test_refresh_markets_rejects_unusable_asset_previous_close(
+    index_provider, monkeypatch, tmp_path, bad_prev, quote_day, expected_price,
+):
+    """#528 AC3: unusable previous close or mismatched quote day yields missing_reference_close."""
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    day = started.date()
+    observed = datetime.combine(quote_day, time(12, 0), UTC)
+    calendars = market_overview.market_calendars(day)
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    bars = {date(2026, 10, 21): 64.0, date(2026, 10, 27): 84.0, date(2026, 10, 28): 80.5}
+    asset_symbols = {item.symbol for item in market_overview.ASSETS}
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+    with closing(store.open_store(tmp_path / "markets.sqlite")) as db:
+        ok = markets.refresh_markets(
+            db, started,
+            ticker_factory=lambda s: _OverrideBarsTicker(yahoo.factory(s), bars) if s in asset_symbols
+            else yahoo.factory(s),
+            clock=lambda: started + timedelta(seconds=10),
+            quote_fetch=lambda symbols: {
+                item.symbol: _asset_quote_row(item, 80, observed, bad_prev)
+                for item in market_overview.ASSETS
+            },
+        )
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+    assert ok is True
+    for entry in bundle.groups[market_overview.ASSETS_GROUP].entries:
+        assert entry.status == "ok" and entry.quote.price == expected_price
+        assert entry.quote.percent("Heute") is None
+        assert entry.quote.reasons["Heute"] == "missing_reference_close"
+
+
+@pytest.mark.parametrize("mode", ["empty", "raise"])
+def test_refresh_markets_failed_quote_request_still_stores_bundle(
+    index_provider, monkeypatch, tmp_path, mode,
+):
+    """#528 AC4: an empty or failing v7 request does not fail the markets step."""
+    started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
+    calendars = market_overview.market_calendars(started.date())
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
+
+    def quote_fetch(symbols):
+        if mode == "raise":
+            raise RuntimeError("synthetic quote error")
+        return {}
+
+    with closing(store.open_store(tmp_path / "markets.sqlite")) as db:
+        ok = markets.refresh_markets(
+            db, started, ticker_factory=yahoo.factory, clock=lambda: started, quote_fetch=quote_fetch,
+        )
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+    assert ok is True
+    entries = bundle.groups[market_overview.ASSETS_GROUP].entries
+    assert len(entries) == 4
+    for entry in entries:
+        assert entry.status == "ok" and entry.quote.price is not None
+        assert entry.quote.percent("Heute") is None
+        assert entry.quote.reasons["Heute"] == "missing_reference_close"

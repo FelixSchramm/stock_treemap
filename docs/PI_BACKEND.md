@@ -265,8 +265,12 @@ einschließlich Wartezeit ein Zeitlimit von vier Minuten.
 
 Depot, Watchlist und Marktgruppen einschließlich Indexständen teilen sich den
 Yahoo-Sammelabruf für offene Handelsplätze. Rund um die Uhr gehandelte
-Marktsymbole werden während eines aktiven Laufs mit abgerufen. Euro Stoxx 50 und
-STOXX Europe 600 folgen den Xetra-Zeiten, vergleichen „Heute“ aber mit dem vorigen
+Marktsymbole werden während eines aktiven Laufs mit abgerufen und vergleichen
+„Heute“ mit dem von Yahoo genannten Vortagesschluss
+(`regularMarketPreviousClose`) derselben Antwort (ohne `reference_date`; fehlt
+er oder ist er ungültig, steht „n. v.“ mit `missing_reference_close` ohne
+Rückgriff auf den vorigen Tagesbalken). Euro Stoxx 50 und
+STOXX Europe 600 folgen den Xetra-Zeiten, vergleichen „Heute“ aber weiter mit dem vorigen
 Yahoo-Tagesbalken. Indexmitglieder
 und Kurshistorien kommen weiterhin aus dem Tageslauf. Der Referenzschlusskurs
 für „Heute“ stammt aus den gespeicherten Tagesdaten oder aus `prices`. Sein
