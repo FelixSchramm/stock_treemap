@@ -430,6 +430,59 @@ def test_import_scenarios_rejects_conflicts_and_invalid_inputs(tmp_path: Path):
     assert target_file.read_bytes() == before
 
 
+def test_import_scenarios_supports_v3_source_and_preserves_target_receipts(
+    tmp_path: Path, monkeypatch
+):
+    """Importing from schema 3 upgrades target to 4 and leaves existing receipts intact."""
+    import portfolio_dashboard.private_store as storage
+    from portfolio_dashboard.scenarios import ScenarioRepository
+
+    source_dir = tmp_path / "source_v3"
+    target_dir = tmp_path / "target_v4"
+    with monkeypatch.context() as previous_app:
+        previous_app.setattr(storage, "SCHEMA_VERSION", 3)
+        rows = _seed_two_stocks_three_revisions(source_dir)
+    source_file = source_dir / "private.sqlite3"
+    with closing(sqlite3.connect(source_file)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+
+    env = {**os.environ, "PORTFOLIO_PRIVATE_DATA_DIR": str(target_dir)}
+    first = subprocess.run(
+        [sys.executable, str(SCRIPT), str(source_file)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert first.returncode == 0, first.stderr
+
+    # Record a receipt-backed revision 4 in the target, then re-run import from v3.
+    target_repo = ScenarioRepository(PrivateDatabase.for_backend(target_dir))
+    first_inst_id = rows[0][0]
+    with closing(sqlite3.connect(target_dir / "private.sqlite3")) as conn:
+        rev3_payload = conn.execute(
+            "SELECT payload FROM scenario_versions WHERE instrument_id = ? AND revision = 3",
+            (first_inst_id,),
+        ).fetchone()[0]
+    from portfolio_dashboard.scenario_codec import decode_document
+
+    rev3 = decode_document(rev3_payload)
+    rev4 = target_repo.submit(
+        "req-import-keep", rev3.originals.identity, rev3, base_revision=3
+    )
+    assert rev4.revision == 4
+
+    rerun = subprocess.run(
+        [sys.executable, str(SCRIPT), str(source_file)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert rerun.returncode == 0, rerun.stderr
+    assert "6 unverändert übersprungen" in rerun.stdout
+    with closing(sqlite3.connect(target_dir / "private.sqlite3")) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute(
+            "SELECT request_id, revision FROM scenario_request_receipts"
+        ).fetchall() == [("req-import-keep", 4)]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_runbook_umstellung_section_order():
     """Runbook documents Umstellung in the required order plus scenario import."""
     text = RUNBOOK.read_text(encoding="utf-8")
