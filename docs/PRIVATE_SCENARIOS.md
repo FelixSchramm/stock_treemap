@@ -139,6 +139,40 @@ Schema-4-Datenbank nicht öffnen. Zur Rückkehr auf Schema 3 die App stoppen und
 die Sicherung zurückspielen (kein automatischer Downgrade). `PRAGMA foreign_key_check`
 prüft beim Öffnen die Referenzintegrität der Belege.
 
+### Wiederanlauf und Replay in `backend/requests.py` (#469)
+
+`poll` nutzt diesen privaten Beleg durchgängig für gekoppelte und reine
+Annahmen-Einreichungen (ohne eigene `requests/`-Datei wird die deterministische
+Fallback-UUID5 aus Quelle und Pfad als `request_id` verwendet):
+
+- **Unterbrechung nach privatem Commit, vor `request_queue`-Eintrag:** Der
+  nächste Lauf ruft `ScenarioRepository.submit()` erneut mit derselben
+  `request_id` auf, erhält dieselbe committete Revision ohne Konflikt und ohne
+  weitere Szenario-Revision, trägt den Auftrag in `request_queue` ein und führt
+  Bewertung und Veröffentlichung genau einmal weiter.
+- **Unterbrechung nach Einreihung, vor Ausführung (oder ältere Auftragsgruppe):**
+  Eingabedateien bleiben erhalten, bis der Endstatus erfolgreich geschrieben
+  wurde. Zusätzlich nimmt `_scan` offene `valuation`-Einträge aus
+  `request_queue` (`run_id IS NULL AND finished_at IS NULL`) wieder auf, sodass
+  reine Annahmen-Aufträge weder durch einen Neustart noch durch eine ältere
+  andere Auftragsgruppe verloren gehen.
+- **Fehlgeschlagener Endstatus:** Bei bereits eingetragenem `run_id` bzw.
+  `finished_at` prüft `_scan_assumptions` den Beleg über
+  `ScenarioRepository.verify_receipt()`, ohne eine neue Revision anzulegen.
+  Passt der Beleg zu einem Auftrag mit `run_id`, wiederholt `_scan` nur
+  `_finish` (ohne zweite Bewertung) und löscht die Eingaben erst nach
+  erfolgreicher Statusquittung. Nach erfolgter Quittung lösen wiederholte Polls
+  keine weitere Verarbeitung aus.
+- **Konflikte und bestehende Jobs:** Echte veraltete Basisrevisionen und
+  abweichende Payloads werden weiterhin mit `code="conflict"` abgelehnt. Bei
+  bereits eingereihten oder abgeschlossenen Aufträgen bleibt deren Status
+  unverändert; widersprüchliche Einreichungen (auch am selben Pfad ohne
+  explizite `id`) landen unter einer eigenen deterministischen Fallback-ID in
+  der Quarantäne. Die Behandlung unterbrochener Läufe für andere Auftragsarten
+  bleibt unverändert. #469 ändert kein Datenbankschema; bestehende
+  Master-Schema-5- und Privat-Schema-4-Ablagen bleiben ohne Migration
+  kompatibel.
+
 `scenario_codec.CODEC_VERSION = 1` kennzeichnet das Payloadformat. Endliche
 Decimal-Zahlen werden als Strings ohne Float-Umweg und Zeitpunkte mit Zeitzone
 gespeichert. Der Decoder akzeptiert nur feste Objektformen und bekannte Enums,

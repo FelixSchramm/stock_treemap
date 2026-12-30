@@ -344,58 +344,19 @@ class ScenarioRepository:
         :return: The committed document revision bound to ``request_id``.
         """
         with self._database.transaction() as connection:
-            if (
-                type(request_id) is not str
-                or not request_id
-                or request_id != request_id.strip()
-            ):
-                raise ValueError(
-                    "request_id must be nonblank text without surrounding whitespace"
-                )
-            if not isinstance(identity, VerifiedFundamentalIdentity):
-                raise TypeError("identity must be VerifiedFundamentalIdentity")
-            if not isinstance(document, ScenarioDocument):
-                raise TypeError("document must be ScenarioDocument")
-            if type(base_revision) is not int or base_revision < 0:
-                raise ValueError("base_revision must be a nonnegative integer")
-            if document.revision != base_revision:
-                raise ValueError("base_revision must match document revision")
-            self._identity(document, identity)
-            identity_key = store_key(identity.data_key)
-            intent_sha256 = self._intent_digest(document)
-            receipt = connection.execute(
-                "SELECT identity_key, base_revision, intent_sha256, instrument_id, revision "
-                "FROM scenario_request_receipts WHERE request_id = ?",
-                (request_id,),
-            ).fetchone()
-            if receipt is not None:
-                if (receipt[0], receipt[1], receipt[2]) != (
-                    identity_key,
-                    base_revision,
-                    intent_sha256,
-                ):
-                    raise ScenarioConflict(
-                        "Anforderungs-ID wurde bereits mit anderem Inhalt oder anderer Identität verwendet."
-                    )
-                if (
-                    receipt[3] != document.inputs.instrument_id
-                    or receipt[4] != base_revision + 1
-                ):
-                    raise PrivateStorageError("data")
-                row = connection.execute(
-                    "SELECT revision, payload FROM scenario_versions "
-                    "WHERE instrument_id = ? AND revision = ?",
-                    (receipt[3], receipt[4]),
-                ).fetchone()
-                if row is None:
-                    raise PrivateStorageError("data")
-                committed = self._decode(row, receipt[3])
-                self._identity(committed, identity)
-                if (
-                    self._intent_digest(replace(committed, revision=base_revision))
-                    != intent_sha256
-                ):
-                    raise PrivateStorageError("data")
+            identity_key, intent_sha256 = self._validate_submission(
+                request_id, identity, document, base_revision
+            )
+            committed = self._matching_receipt(
+                connection,
+                request_id,
+                identity,
+                document,
+                base_revision,
+                identity_key,
+                intent_sha256,
+            )
+            if committed is not None:
                 return committed
             saved = self._append_revision(connection, document)
             connection.execute(
@@ -412,6 +373,110 @@ class ScenarioRepository:
                 ),
             )
             return saved
+
+    def verify_receipt(
+        self,
+        request_id: str,
+        identity: VerifiedFundamentalIdentity,
+        document: ScenarioDocument,
+        *,
+        base_revision: int,
+    ) -> ScenarioDocument | None:
+        """Check an existing replay receipt without appending a new revision.
+
+        :param request_id: Non-blank trimmed replay key to verify.
+        :param identity: Validated security identity authorized for this edit.
+        :param document: Submitted scenario document based on ``base_revision``.
+        :param base_revision: Expected revision before this submission.
+        :return: The committed document bound to ``request_id``, or ``None`` if absent.
+        """
+        with self._database.transaction() as connection:
+            identity_key, intent_sha256 = self._validate_submission(
+                request_id, identity, document, base_revision
+            )
+            return self._matching_receipt(
+                connection,
+                request_id,
+                identity,
+                document,
+                base_revision,
+                identity_key,
+                intent_sha256,
+            )
+
+    def _validate_submission(
+        self,
+        request_id: str,
+        identity: VerifiedFundamentalIdentity,
+        document: ScenarioDocument,
+        base_revision: int,
+    ) -> tuple[str, str]:
+        """Validate receipt submission arguments and compute identity and intent keys."""
+        if (
+            type(request_id) is not str
+            or not request_id
+            or request_id != request_id.strip()
+        ):
+            raise ValueError(
+                "request_id must be nonblank text without surrounding whitespace"
+            )
+        if not isinstance(identity, VerifiedFundamentalIdentity):
+            raise TypeError("identity must be VerifiedFundamentalIdentity")
+        if not isinstance(document, ScenarioDocument):
+            raise TypeError("document must be ScenarioDocument")
+        if type(base_revision) is not int or base_revision < 0:
+            raise ValueError("base_revision must be a nonnegative integer")
+        if document.revision != base_revision:
+            raise ValueError("base_revision must match document revision")
+        self._identity(document, identity)
+        return store_key(identity.data_key), self._intent_digest(document)
+
+    def _matching_receipt(
+        self,
+        connection: sqlite3.Connection,
+        request_id: str,
+        identity: VerifiedFundamentalIdentity,
+        document: ScenarioDocument,
+        base_revision: int,
+        identity_key: str,
+        intent_sha256: str,
+    ) -> ScenarioDocument | None:
+        """Load and verify the receipt bound to ``request_id``, returning ``None`` if absent."""
+        receipt = connection.execute(
+            "SELECT identity_key, base_revision, intent_sha256, instrument_id, revision "
+            "FROM scenario_request_receipts WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        if receipt is None:
+            return None
+        if (receipt[0], receipt[1], receipt[2]) != (
+            identity_key,
+            base_revision,
+            intent_sha256,
+        ):
+            raise ScenarioConflict(
+                "Anforderungs-ID wurde bereits mit anderem Inhalt oder anderer Identität verwendet."
+            )
+        if (
+            receipt[3] != document.inputs.instrument_id
+            or receipt[4] != base_revision + 1
+        ):
+            raise PrivateStorageError("data")
+        row = connection.execute(
+            "SELECT revision, payload FROM scenario_versions "
+            "WHERE instrument_id = ? AND revision = ?",
+            (receipt[3], receipt[4]),
+        ).fetchone()
+        if row is None:
+            raise PrivateStorageError("data")
+        committed = self._decode(row, receipt[3])
+        self._identity(committed, identity)
+        if (
+            self._intent_digest(replace(committed, revision=base_revision))
+            != intent_sha256
+        ):
+            raise PrivateStorageError("data")
+        return committed
 
     def _append_revision(
         self, connection: sqlite3.Connection, document: ScenarioDocument
