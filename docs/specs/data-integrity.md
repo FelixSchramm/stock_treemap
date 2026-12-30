@@ -41,3 +41,7 @@ reason, and a refresh never shows less than the run before it without a cause in
 - **24-hour market**: a `MarketSymbol` with `calendar is None` (the four `ASSETS`).
 - **Daily-bar index**: a symbol in `DAILY_BAR_INDICES`; it has a calendar but follows the provider's own bars.
 - **Full request**: a run of kind `request` for `full`, started with "Aktualisieren".
+
+## Learnings
+- `tests/theme_figures.json` and `src/portfolio_dashboard/demo_snapshot/` cover non-US companies (`SAP.DE`, `9988.HK`) as well as `MSFT`; changes to non-US exploration output require updating both (regenerate the snapshot with `export_demo(DEMO_SNAPSHOT_DIR)`).
+- Topic 16 (`Kurszieländerungen`) currency gating lives in `src/portfolio_dashboard/exploration/charts.py` (`_currencies`, `_compute`, `_apply_currency`) and reuses `US_VENUE_HOURS` from `exploration/data.py`.

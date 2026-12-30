@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 524
-current_pr: 534
+next_role: WORKER
+current_issue: 525
+current_pr: null
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -13,19 +13,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- Issue **#524** (PR **#534**, merge `4fe53bf`): Kurszieländerungen (topic 16) label `USD` only for US venues (`US_VENUE_HOURS`) quoted in `USD`; otherwise `Währung unbestätigt` with an explicit note.
 
 ## In progress
 
-- Issue **#524** implemented on `issue-524-target-currency`, PR **#534** open against `agents/data-integrity`.
+- (none)
 
 ## Next step
 
-- Review PR **#534** (issue **#524**) as `REVIEWER`.
+- Implement issue **#525** as `WORKER` on a new branch off `agents/data-integrity`.
 
 ## Open questions / decisions taken
 
-- Updated `tests/theme_figures.json` (`SAP.DE|16|12`, `9988.HK|16|12`) and regenerated `src/portfolio_dashboard/demo_snapshot/` (`SAP.DE`, `9988.HK`, `manifest.json`) because both fixtures include non-US listings whose topic 16 output changed intentionally (`MSFT|16|12` unchanged).
+- (none)
 
 ## Known pitfalls
 
