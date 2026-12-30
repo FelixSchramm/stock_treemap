@@ -1273,7 +1273,7 @@ $$
 Z = W_{\mathrm{Basis}} \cdot (1 - s), \quad 0 \le s < 1, \qquad \text{erreicht} \iff P \le Z \iff 1 - \frac{P}{W_{\mathrm{Basis}}} \ge s
 $$
 
-**Umsetzung.** Der Zielpreis entsteht in `calculate_scenario` ([dcf.py](dcf.py#calculate_scenario)). `safety_margin_status` klassifiziert ([valuation_overview.py](valuation_overview.py#safety_margin_status)), `_compared_target_price` rechnet den Zielpreis in die Vergleichswährung ([valuation_overview.py](valuation_overview.py#_compared_target_price)).
+**Umsetzung.** Der Zielpreis entsteht in `calculate_scenario` ([dcf.py](dcf.py#calculate_scenario)). `safety_margin_status` klassifiziert ([valuation_matrix.py](valuation_matrix.py#safety_margin_status)), `_compared_target_price` rechnet den Zielpreis in die Vergleichswährung ([valuation_matrix.py](valuation_matrix.py#_compared_target_price)).
 
 <a id="matrix"></a>
 ### 5.5 Matrix aus Sicherheitsabschlag und SMA200
@@ -1287,7 +1287,7 @@ $$
 
 Jede geprüfte Aktie erscheint höchstens einmal. Fehlt eine Achse, steht sie mit allen Gründen unter „Nicht zugeordnete Titel“.
 
-**Umsetzung.** `build_valuation_trend_matrix` ([valuation_overview.py](valuation_overview.py#build_valuation_trend_matrix)) mit den Achsen `_valuation_axis_status` ([valuation_overview.py](valuation_overview.py#_valuation_axis_status)) und `trend_band_for` ([valuation_overview.py](valuation_overview.py#trend_band_for)). `render_matrix` zeigt die vier Felder ([valuation_view.py](valuation_view.py#render_matrix)).
+**Umsetzung.** `build_valuation_trend_matrix` ([valuation_matrix.py](valuation_matrix.py#build_valuation_trend_matrix)) mit den Achsen `_valuation_axis_status` ([valuation_matrix.py](valuation_matrix.py#_valuation_axis_status)) und `trend_band_for` ([valuation_matrix.py](valuation_matrix.py#trend_band_for)). `render_matrix` zeigt die vier Felder ([valuation_view.py](valuation_view.py#render_matrix)).
 
 <a id="unternehmensanalyse"></a>
 ## 6 Unternehmensanalyse
