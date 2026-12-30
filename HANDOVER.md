@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 467
-current_pr: null
+current_pr: 581
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#467**: PR **#581** (`issue-467-freshness-status` -> `agents/depot-reliability`, commit `08dd9c1`).
 
 ## Next step
 
-- Implement issue **#467** (`Use actual data age in snapshot verification and both dashboard status displays`) as `WORKER`.
+- Review PR **#581** for issue **#467** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
