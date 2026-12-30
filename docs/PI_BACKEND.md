@@ -153,7 +153,7 @@ Versuch).
 | `access_restricted` | Vorübergehend: Zugriff wurde eingeschränkt oder abgelehnt. | Nächsten Tageslauf abwarten; bei Dauerproblem Erreichbarkeit und Anbieterstatus prüfen. |
 | `timeout` | Vorübergehend: Zeitüberschreitung beim Abruf. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
 | `provider_error` | Vorübergehend: sonstiger Anbieter- oder Verbindungsfehler. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
-| `metadata_mismatch` | Anbieter-Metadaten (Symbol, Handelsplatz oder Währung) weichen vom geprüften Listing ab. | Listing-Eintrag im Sheet (`Instrumente`) und Yahoo-Symbol prüfen. |
+| `metadata_mismatch` | Anbieter-Metadaten (Symbol, Handelsplatz, Währung oder Wertpapierart) weichen vom geprüften Listing ab. | Listing-Eintrag im Sheet (`Instrumente`) und Yahoo-Symbol prüfen. |
 | `provider_empty` | Anbieter liefert für diesen Datensatz keine Daten. | Wochendatensätze warten bis Sonntag, einen gespeicherten Ergebnistermin oder die Sieben-Tage-Grenze; bei Pflichtdaten Yahoo-Symbol prüfen. |
 
 ## Kursreihen für die Rendite
