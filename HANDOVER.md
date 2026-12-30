@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 526
-current_pr: null
+current_pr: 564
 integration_branch: agents/data-integrity
 issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#526** (PR **#564**, branch `issue-526-live-lock-wait`): `live` waits up to 120 seconds (`_LOCK_WAIT_SECONDS`) for the backend lock and logs one warning when skipping; `docs/PI_BACKEND.md`, `docs/decisions.md` and `tests/test_backend_live.py` updated.
 
 ## Next step
 
-- Start issue **#526** as `WORKER`.
+- Review PR **#564** for issue **#526** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
