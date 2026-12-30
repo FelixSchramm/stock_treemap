@@ -1,9 +1,9 @@
 ---
-next_role: DONE
-current_issue: null
+next_role: WORKER
+current_issue: 524
 current_pr: null
-integration_branch: agents/depot-usd
-issues: [455, 456]
+integration_branch: agents/data-integrity
+issues: [524, 525, 526, 527, 528, 529, 530, 531, 532]
 ---
 
 # HANDOVER
@@ -13,23 +13,21 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- Issue **#455** / PR **#457** merged into `agents/depot-usd` (`148483723826c3f1b9b5136a8ac484556e462d03`, issue closed): keep EUR Sheet value when FX rate to EUR is missing in daily and live runs, with German label `"Wechselkurs fehlt"`.
-
-- Issue **#456** / PR **#476** merged into `agents/depot-usd` (`291e521fb276e55b8c885eead78d189a0ebb8891`, issue closed): accept verified US listings (`NMS`, `NGM`, `NCM`, `NYQ`, `ASE`, `PCX`) in USD as Depot prices, convert via explicit `USDEUR=X` (`CCY`), drop redundant US extension in `backend/performance_prices.py`, update tests (AC1–AC4) and living docs including `docs/DATA_SOURCE.md` (AC5).
+- (nothing yet — relay initialized)
 
 ## In progress
 
-- None.
+- (nothing)
 
 ## Next step
 
-- Epic **#454** issues `[455, 456]` are merged into `agents/depot-usd`; ready for owner review/integration.
+- Start with issue **#524** as `WORKER`.
 
 ## Open questions / decisions taken
 
-- None.
+- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
 
 ## Known pitfalls
 
-- Never force-push `agents/depot-usd`.
-- Issue PRs target `agents/depot-usd`, not the default branch; the reviewer closes issues manually after merging.
+- Never force-push `agents/data-integrity`.
+- Issue PRs target `agents/data-integrity`, not the default branch; the reviewer closes issues manually after merging.
