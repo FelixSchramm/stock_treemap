@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 462
-current_pr: null
+current_pr: 575
 integration_branch: agents/fundamentals-coverage
 issues: [459, 460, 461, 462, 463, 464]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#462** (`issue-462-watchlist-equity-form`, commit `3a440b4`) open as PR **#575**: Watchlist shares now take `equity_form` from a unique checked stock record in `Instrumente` matching Yahoo symbol, venue and currency; Depot listings keep precedence. `uv run --locked ruff check .` passed; `uv run --locked pytest -q --disable-warnings -n 3`: 5052 passed, 1 skipped.
 
 ## Next step
 
-- Start issue **#462** as `WORKER`.
+- Review PR **#575** for issue **#462** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
