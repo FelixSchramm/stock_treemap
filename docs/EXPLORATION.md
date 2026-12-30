@@ -266,7 +266,13 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
   Nicht bestätigte Untereinheiten oder fehlende FX-Reihen führen zu **n. v.**.
 - Gesamtrendite ist eine Näherung aus `Adj Close`, ohne persönliche Steuern/Gebühren.
 - TTM erfordert vier aufeinanderfolgende Quartale. FCF wird gegen CFO minus
-  absoluten Cash-Capex geprüft. Fehlende Felder werden nicht als null interpretiert.
+  absoluten Cash-Capex geprüft (Toleranz `rtol=0,002`, `atol=1 Mio.`). Fehlende
+  Felder werden nicht als null interpretiert. In den Themen 14, 22, 23 und 24
+  erscheint der jährliche FCF nur für Perioden, in denen Capex vorhanden ist und
+  zur Anbieterzeile passt; qualifiziert keine Periode, entfällt die FCF-Reihe
+  (und ein dadurch leeres Panel, nicht die ganze Karte). Wird mindestens ein
+  berichteter FCF ausgeblendet, ergänzt der Hinweis: „FCF n. v. für Perioden, in
+  denen Capex fehlt oder nicht zum operativen Cashflow passt.“
 - Drawdown-Linie nutzt die geladene Vorgeschichte, die Risikoübersicht unterscheidet
   Zeitraum-Drawdown und Abstand zum Zehnjahreshoch. Jede Zeile der Risikoübersicht
   nutzt das eigene Kursfenster bis zum letzten verfügbaren Handelstag des Unternehmens.
@@ -277,6 +283,12 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
   Earnings-Reaktionen sind nur für die geprüften US-Handelsplätze angebunden.
   KGV und Reverse DCF benötigen gleiche Kurs-/Berichtswährung und eine bestätigte
   Aktienbasis; unbestätigte Aktien-/ADR-Zuordnungen bleiben nicht verfügbar.
+  Für Banken (`banks-*`), Versicherer (`insurance-*`) und REITs (`reit-*`) ist
+  der Reverse DCF (Thema 27) über die gemeinsame Zuordnung
+  `exploration/data.py:BLOCKED_INDUSTRIES` gesperrt (`n. v. – Bei … ist
+  CFO − Capex kein freier Cashflow; der Reverse DCF ist dafür nicht geeignet.`);
+  ein fehlender `industryKey` sperrt die Karte anders als in der Ad-hoc-Analyse
+  nicht.
 - Reverse DCF bleibt ein vereinfachter Eigenkapital-Cashflow-Proxy aus V4.
   Er ersetzt **nicht** den bestehenden FCFF-Rechenkern unter **Fundamental › Innerer Wert**.
   Bei positivem FCF-Basiswert zeigt er das im Preis implizierte Wachstum
@@ -294,6 +306,10 @@ portiert `business.py` und `market.py` ohne Matplotlib-Abhängigkeit.
   Marktvergleiche mit SPY/QQQ bzw. S&P 500/Nasdaq-100 sind ausdrücklich US-Referenzen.
 - Analysten-, Eigentümer- und Optionsdaten sind Snapshots. Meldedatum und
   Abrufdatum sind unterschiedliche Größen; Optionsquotes werden auf Qualität gefiltert.
+- **Kurszieländerungen** (Thema 16) tragen nur dann die Einheit `USD`, wenn das Listing
+  an einem US-Börsenplatz (`US_VENUE_HOURS`) in `USD` notiert; sonst lautet die Einheit
+  „Währung unbestätigt“ mit dem Hinweis, dass Yahoo keine Währung für diese Kursziele
+  nennt und sie von der Handelswährung abweichen kann.
 
 ## Theme-Daten
 

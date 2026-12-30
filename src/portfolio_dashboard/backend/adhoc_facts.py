@@ -39,8 +39,6 @@ FAILURES = {
     "interrupted": ("failed", "Der Datenabruf wurde unterbrochen."),
 }
 _CURRENCIES = {"USD", *data.FX, *(currency for _, _, currency in EXCHANGES.values() if currency)}
-# Yahoo industry keys start with the kind: "banks-regional", "insurance-life", "reit-office".
-_BLOCKED_INDUSTRIES = {"banks": "issuer_bank", "insurance": "issuer_insurer", "reit": "issuer_reit"}
 _ADR_NAME = re.compile(r"\b(?:ADR|ADS|GDR)S?\b|\bDEPOSITARY\b", re.IGNORECASE)
 
 
@@ -84,7 +82,7 @@ def _dcf_block(company: Company, info: Mapping) -> str | None:
     industry, sector = info.get("industryKey"), info.get("sectorKey")
     if not industry or not sector:
         return "issuer_kind_unknown"
-    if block := _BLOCKED_INDUSTRIES.get(industry.split("-")[0]):
+    if block := data.BLOCKED_INDUSTRIES.get(industry.split("-")[0]):
         return block
     if sector == "financial-services":
         return "issuer_kind_unknown"

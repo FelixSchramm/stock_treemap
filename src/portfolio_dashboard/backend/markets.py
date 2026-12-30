@@ -1,9 +1,11 @@
 """Prepare the public market tab and its synthetic equivalent for snapshot storage."""
 
+import logging
 import sqlite3
-from collections.abc import Callable, Collection, Sequence
+import threading
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -22,14 +24,31 @@ from portfolio_dashboard.indices import (
     index_period_kpis,
     index_tiles,
 )
+from portfolio_dashboard.market_data import PriceHistory
 from portfolio_dashboard.market_overview import MarketQuote, MarketSymbol, VenueClock
 from portfolio_dashboard.market_sentiment import RetrievalKind, SentimentReading
-from portfolio_dashboard.price_periods import SessionCalendar, shift_months
+from portfolio_dashboard.models import QuoteUnit
+from portfolio_dashboard.price_periods import (
+    SessionCalendar,
+    history_problem,
+    shift_months,
+)
 from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from . import store
+from .live_data import (
+    ListingKey,
+    checked_quote,
+    complete_listing_history,
+    load_daily_closes,
+    previous_close,
+    save_listing_closes,
+    yahoo_quotes,
+)
 from .market_sentiment_fetch import refresh_sentiment
+
+_LOG = logging.getLogger(__name__)
 
 _GROUPS = {**market_overview.GROUPS, market_overview.ASSETS_GROUP: market_overview.ASSETS}
 _LIVE_VENUES = {
@@ -216,6 +235,8 @@ def _venue_sessions(
 def refresh_markets(
     db: sqlite3.Connection, now: datetime, *, ticker_factory=None, fred_series: Collection[str] = (),
     manual_sentiment_path: Path | None = None, http_get: Callable | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    quote_fetch: Callable[[tuple[str, ...]], Mapping] | None = None,
 ) -> bool:
     """Collect and atomically store the current market view. Return whether it is complete.
 
@@ -223,13 +244,68 @@ def refresh_markets(
     """
     day = now.astimezone(BERLIN).date()
     calendars = market_overview.market_calendars(day)
+    stored_closes = load_daily_closes(db)
+    lock = threading.Lock()
+    collected: dict[ListingKey, tuple[PriceHistory, str, SessionCalendar]] = {}
+    filled: dict[ListingKey, set[date]] = {}
+
+    def history_completer(
+        key: ListingKey, timezone: str, history: PriceHistory, calendar: SessionCalendar,
+    ) -> PriceHistory:
+        """Complete one history from in-memory closes and collect it for saving."""
+        completed = complete_listing_history(key, timezone, history, stored_closes, calendar)
+        added = (
+            {point.session_date for point in completed.points}
+            - {point.session_date for point in history.points}
+            if completed is not history else set()
+        )
+        mismatch = (
+            (completed.exchange_timezone is not None and completed.exchange_timezone != timezone)
+            or (completed.unit is not None and completed.unit != key[2])
+        )
+        with lock:
+            previous = collected.get(key)
+            # Keep an earlier usable history for overlapping index members if a
+            # later fetch fails transiently without a metadata mismatch.
+            keep_previous = (
+                previous is not None
+                and history_problem(previous[0]) is None
+                and history_problem(completed) is not None
+                and not mismatch
+            )
+            if not keep_previous:
+                collected[key] = (completed, timezone, calendar)
+            if added:
+                filled.setdefault(key, set()).update(added)
+        return completed
+
+    fetch = quote_fetch if quote_fetch is not None else yahoo_quotes
+    try:
+        rows = fetch(tuple(item.symbol for item in market_overview.ASSETS))
+    except Exception:
+        rows = {}
+    if not isinstance(rows, Mapping):
+        rows = {}
+    checked_at = clock()
+    asset_quotes = {}
+    for item in market_overview.ASSETS:
+        key = (item.exchange, item.symbol, QuoteUnit(item.currency, Decimal(1)))
+        observation = checked_quote(rows, key, item.timezone, checked_at)
+        if observation is not None:
+            asset_quotes[item.symbol] = (observation, previous_close(rows, item.symbol))
     ticker = {"ticker_factory": ticker_factory} if ticker_factory is not None else {}
     groups = {
-        group: _market_group(market_overview.load_quotes(symbols, now, calendars=calendars, **ticker))
+        group: _market_group(market_overview.load_quotes(
+            symbols, now, calendars=calendars, clock=clock, history_completer=history_completer,
+            **({"asset_quotes": asset_quotes} if group == market_overview.ASSETS_GROUP else {}),
+            **ticker,
+        ))
         for group, symbols in _GROUPS.items()
     }
     loader = IndicesLoader(
-        index_members.FixedIndexReader(), IndexMarketData(cache_info=True, **ticker), clock=lambda: now,
+        index_members.FixedIndexReader(),
+        IndexMarketData(cache_info=True, clock=clock, history_completer=history_completer, **ticker),
+        clock=lambda: now,
     )
     indices = {name: _market_index(loader.load(name)) for name in loader.list_indices()}
     events, yahoo_available = economic_calendar.load_events(day)
@@ -253,6 +329,13 @@ def refresh_markets(
         store.upsert_result(db, store.Result("markets", "", "bundle", day, bundle))
         sessions = _venue_sessions(day - timedelta(days=14), calendars, venues=_LIVE_VENUES.values(), days=21)
         store.upsert_result(db, store.Result("live", "", "sessions", day, sessions))
+        save_listing_closes(db, day, collected)
+    if filled:
+        _LOG.warning(
+            "Gespeicherte Schlusskurse ergänzt · Titel=%d · Tage=%d",
+            len(filled),
+            sum(len(days) for days in filled.values()),
+        )
     return (
         yahoo_available
         and all(entry.reason is None for group in groups.values() for entry in group.entries)

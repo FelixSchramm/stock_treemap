@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import logging
 import signal
 from contextlib import closing
 from dataclasses import replace
@@ -199,7 +200,8 @@ def backend(tmp_path, monkeypatch):
         monkeypatch.setattr(cli, "run_live", partial(live.run_live, clock=lambda: at))
         payload = [
             _metadata(GER, "GER", "EUR", 110, at), _metadata(NMS, "NMS", "USD", 55, at),
-            _metadata(INDEX, "GER", "EUR", 220, at), _metadata(ASSET, "CCY", "USD", 180, at),
+            _metadata(INDEX, "GER", "EUR", 220, at),
+            {**_metadata(ASSET, "CCY", "USD", 180, at), "regularMarketPreviousClose": 200},
         ] if quotes is None else quotes
 
         def respond(url, *, params, timeout):
@@ -291,13 +293,17 @@ def test_live_today_shows_the_reference_date_of_the_live_run(backend):
     assert _shown_watchlist(path, client, later)[0].reference_date == "17.12.2026"
 
 
-def test_ac1_saturday_skips_provider_and_r2(backend):
-    """A closed Saturday succeeds without network calls or live publication."""
-    _, client, _, load, fetch, start = backend
-    assert start(SATURDAY) == 0
+def test_ac1_saturday_skips_provider_and_r2(backend, caplog):
+    """A closed Saturday succeeds without network calls, live publication, log lines or run records."""
+    path, client, _, load, fetch, start = backend
+    with caplog.at_level(logging.INFO, logger=live.__name__):
+        assert start(SATURDAY) == 0
     fetch.assert_not_called()
     load.assert_not_called()
     assert not client.operations
+    assert not caplog.records
+    with closing(store.open_store(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM runs WHERE kind='live'").fetchone()[0] == 0
 
 
 def test_ac2_morning_only_fetches_ger_and_keeps_nms_close(backend):
@@ -338,13 +344,88 @@ def test_ac3_and_ac4_afternoon_batches_both_without_history(backend):
         assert db.execute("SELECT status FROM runs WHERE kind='live'").fetchone()[0] == "ok"
 
 
-def test_ac5_held_lock_skips_without_loading_publisher(backend):
+def test_ac5_held_lock_skips_without_loading_publisher(backend, monkeypatch):
     """The CLI obtains the common lock before any source or R2 access."""
     path, _, _, load, fetch, start = backend
+    monkeypatch.setattr(live, "_LOCK_WAIT_SECONDS", 0)
     with backend_lock(path):
         assert start(AFTERNOON) == 0
     fetch.assert_not_called()
     load.assert_not_called()
+
+
+def test_short_lock_delays_live_run_until_released(backend, monkeypatch):
+    """#526 AC1: a lock released during the wait delays the run and records the later start time."""
+    path, _, _, _, fetch, _ = backend
+    released_at = AFTERNOON + timedelta(seconds=2)
+    current = AFTERNOON
+    held = backend_lock(path)
+    held.__enter__()
+    naps = []
+
+    def release(seconds):
+        """Release the lock and advance the clock on the first poll of the wait."""
+        nonlocal current
+        naps.append(seconds)
+        current = released_at
+        held.__exit__(None, None, None)
+
+    def respond(url, *, params, timeout):
+        """Return synthetic quotes for the requested symbols."""
+        assert url.endswith("/v7/finance/quote")
+        rows = {
+            GER: _metadata(GER, "GER", "EUR", 110, AFTERNOON),
+            NMS: _metadata(NMS, "NMS", "USD", 55, AFTERNOON),
+        }
+        return {"quoteResponse": {"result": [rows[s] for s in params["symbols"].split(",") if s in rows]}}
+
+    fetch.side_effect = respond
+    monkeypatch.setattr(cli, "run_live", partial(live.run_live, clock=lambda: current))
+    monkeypatch.setattr("portfolio_dashboard.backend.lock.sleep", release)
+    assert cli.main(["live"]) == 0
+    assert naps == [1]
+    assert fetch.call_count == 1
+    with closing(store.open_store(path)) as db:
+        status, started_at = db.execute("SELECT status, started_at FROM runs WHERE kind='live'").fetchone()
+    assert status == "ok"
+    assert started_at == released_at.isoformat()
+
+
+def test_long_lock_skips_live_run_with_warning(backend, monkeypatch, caplog):
+    """#526 AC2: a lock held for the whole wait skips the run and logs exactly one warning."""
+    path, client, _, load, fetch, start = backend
+    now = 100.0
+    naps = []
+
+    def fake_monotonic():
+        """Return the synthetic monotonic clock without waiting."""
+        return now
+
+    def fake_sleep(seconds):
+        """Advance the synthetic clock instead of sleeping."""
+        nonlocal now
+        naps.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr("portfolio_dashboard.backend.lock.monotonic", fake_monotonic)
+    monkeypatch.setattr("portfolio_dashboard.backend.lock.sleep", fake_sleep)
+    with backend_lock(path), caplog.at_level(logging.INFO, logger=live.__name__):
+        assert start(AFTERNOON) == 0
+    assert sum(naps) == 120
+    fetch.assert_not_called()
+    load.assert_not_called()
+    assert not client.operations
+    with closing(store.open_store(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM runs WHERE kind='live'").fetchone()[0] == 0
+    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
+        ("WARNING", "Live-Lauf ausgelassen: Backend-Sperre nach 120 Sekunden noch belegt."),
+    ]
+
+
+def test_live_lock_wait_fits_within_timeout():
+    """#526 AC3: the 120s lock wait stays below the 240s wall-clock alarm covering wait and run."""
+    assert live._LOCK_WAIT_SECONDS == 120
+    assert live._LOCK_WAIT_SECONDS < cli._LIVE_TIMEOUT_SECONDS
 
 
 def test_live_selection_only_checks_one_candidate_per_holding(backend, monkeypatch):
@@ -400,14 +481,89 @@ def test_live_quote_with_a_wrong_or_missing_currency_is_rejected(changes):
 
 
 def test_unfinished_daily_asset_bar_does_not_count_as_previous_close(backend):
-    """Keep the live market price when the preceding daily bar is still provisional."""
+    """Keep the live market price when the quote row names no previous close."""
     path, client, publisher, _, _, start = backend
     with closing(store.open_store(path)) as db, db:
         _seed_markets(db, member_quote=_seed_watchlist(db))
     _publish_daily(path, publisher)
-    assert start(AFTERNOON) == 0
+    quotes = [
+        _metadata(GER, "GER", "EUR", 110, AFTERNOON), _metadata(NMS, "NMS", "USD", 55, AFTERNOON),
+        _metadata(INDEX, "GER", "EUR", 220, AFTERNOON), _metadata(ASSET, "CCY", "USD", 180, AFTERNOON),
+    ]
+    assert start(AFTERNOON, quotes=quotes) == 0
     _, asset = _file(client, "markets")["Synthetische Märkte"]["entries"]
     assert (asset["price"], asset["today"], asset["today_reason"]) == ("180", None, "missing_reference_close")
+
+
+def test_live_24_hour_market_uses_provider_previous_close_without_reference_date(backend):
+    """#528 AC2, AC5: 24-hour market uses regularMarketPreviousClose; indices ignore it."""
+    path, client, publisher, _, _, start = backend
+    stoxx = MarketSymbol("STOXX Europe 600", "^STOXX", "Europa", "ZRH", "EUR", "Europe/Zurich", "GER")
+    with closing(store.open_store(path)) as db, db:
+        _seed_markets(db, member_quote=_seed_watchlist(db), fetched_at=DAILY + timedelta(hours=2))
+        market = store.get_result(db, "markets", "", "bundle", markets.MarketBundle)
+        group = market.payload.groups["Synthetische Märkte"]
+        idx_entry, asset_entry = group.entries
+        # Stored bar of the day before is 84 (not 82).
+        asset_entry = replace(asset_entry, quote=replace(asset_entry.quote, closes=((PREVIOUS, Decimal(84)),)))
+        stoxx_entry = markets._market_entry(
+            MarketQuote(stoxx, {"Heute": Decimal(1)}, Decimal(200), PREVIOUS, closes=((PREVIOUS, Decimal(200)),))
+        )
+        groups = {"Synthetische Märkte": replace(group, entries=(idx_entry, stoxx_entry, asset_entry))}
+        store.upsert_result(db, replace(market, payload=replace(market.payload, groups=groups)))
+    _publish_daily(path, publisher)
+    stoxx_row = {
+        **_metadata("^STOXX", "GER", "EUR", 220, AFTERNOON),
+        "exchange": "ZRH", "exchangeTimezoneName": "Europe/Zurich", "regularMarketPreviousClose": 50,
+    }
+    quotes = [
+        _metadata(GER, "GER", "EUR", 110, AFTERNOON),
+        _metadata(NMS, "NMS", "USD", 55, AFTERNOON),
+        {**_metadata(INDEX, "GER", "EUR", 220, AFTERNOON), "regularMarketPreviousClose": 50},
+        stoxx_row,
+        {**_metadata(ASSET, "CCY", "USD", 78, AFTERNOON), "regularMarketPreviousClose": 82},
+    ]
+    assert start(AFTERNOON, quotes=quotes) == 0
+    idx, stoxx_out, asset = _file(client, "markets")["Synthetische Märkte"]["entries"]
+    assert Decimal(idx["today"]) == 10
+    assert Decimal(stoxx_out["today"]) == 10
+    assert asset["price"] == "78"
+    assert round(Decimal(asset["today"]), 2) == Decimal("-4.88")
+    assert asset["today_reason"] is None
+    assert asset["reference_date"] is None
+
+
+@pytest.mark.parametrize("bad_prev", [None, 0, -1, True, float("nan"), float("inf"), "82"])
+def test_live_24_hour_market_rejects_unusable_previous_close(backend, bad_prev):
+    """#528 AC3: unusable regularMarketPreviousClose yields missing_reference_close with price kept."""
+    path, client, publisher, _, _, start = backend
+    with closing(store.open_store(path)) as db, db:
+        _seed_markets(db, member_quote=_seed_watchlist(db), fetched_at=DAILY + timedelta(hours=2))
+    _publish_daily(path, publisher)
+    asset_row = _metadata(ASSET, "CCY", "USD", 78, AFTERNOON)
+    if bad_prev is not None:
+        asset_row["regularMarketPreviousClose"] = bad_prev
+    quotes = [
+        _metadata(GER, "GER", "EUR", 110, AFTERNOON),
+        _metadata(NMS, "NMS", "USD", 55, AFTERNOON),
+        _metadata(INDEX, "GER", "EUR", 220, AFTERNOON),
+        asset_row,
+    ]
+    assert start(AFTERNOON, quotes=quotes) == 0
+    _, asset = _file(client, "markets")["Synthetische Märkte"]["entries"]
+    assert (asset["price"], asset["today"], asset["today_reason"], asset["reference_date"]) == (
+        "78", None, "missing_reference_close", None,
+    )
+
+
+@pytest.mark.parametrize("bad_prev", [None, 0, -1, True, False, float("nan"), float("inf"), "82"])
+def test_previous_close_parser_rejects_invalid_values(bad_prev):
+    """#528: previous_close accepts only finite numbers above zero on matching rows."""
+    row = {"symbol": ASSET, "regularMarketPreviousClose": bad_prev}
+    assert live_data.previous_close({ASSET: row}, ASSET) is None
+    assert live_data.previous_close({ASSET: {"symbol": "OTHER", "regularMarketPreviousClose": 82}}, ASSET) is None
+    assert live_data.previous_close({ASSET: None}, ASSET) is None
+    assert live_data.previous_close({ASSET: {"symbol": ASSET, "regularMarketPreviousClose": 82.5}}, ASSET) == Decimal("82.5")
 
 
 @pytest.mark.parametrize("invalid", [

@@ -3,12 +3,22 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
 from test_watchlist_refresh import CLOSED, RUNNING, FakeYahoo, close_of
 
 from portfolio_dashboard import market_overview
+from portfolio_dashboard.market_data import (
+    AdjustmentBasis,
+    PriceObservation,
+    Provenance,
+    QuoteUnit,
+    Valuation,
+    ValuationSource,
+    ValueStatus,
+)
 from portfolio_dashboard.market_overview import (
     ASSETS,
     CLOCK,
@@ -84,6 +94,54 @@ def test_running_session_uses_the_live_quote_only_where_trading():
     assert yahoo.quote_calls("^GSPC") and not yahoo.quote_calls("^N225")
 
 
+class FixedStampTicker:
+    """Wrap a fake ticker with an explicit quote observation timestamp."""
+
+    def __init__(self, inner, stamp):
+        self.inner, self.stamp = inner, stamp
+
+    def history(self, **kwargs):
+        return self.inner.history(**kwargs)
+
+    def get_history_metadata(self):
+        return {**self.inner.get_history_metadata(), "regularMarketTime": pd.Timestamp(self.stamp)}
+
+
+def test_quote_newer_than_run_start_uses_provider_clock():
+    now = RUNNING  # 11:00:00 EDT
+    observed = now + timedelta(seconds=40)
+    retrieved = now + timedelta(seconds=45)
+    yahoo = fake(now, WORLD_INDICES[7:8])
+    (quote,) = load_quotes(
+        WORLD_INDICES[7:8],
+        now,
+        ticker_factory=lambda symbol: FixedStampTicker(yahoo.factory(symbol), observed),
+        calendars=CALENDARS,
+        clock=lambda: retrieved,
+    )
+    assert quote.price == Decimal("111.11") and quote.market_open is True
+    assert all(quote.percent(period) is not None for period in PERIODS)
+    assert "missing_quote" not in quote.reasons.values()
+    assert "stale_quote" not in quote.reasons.values()
+
+
+def test_run_start_decides_running_session_after_clock_passes_close():
+    now = datetime(2026, 10, 28, 16, 29, 50, tzinfo=UTC)  # 17:29:50 CET, close is 17:30
+    observed = datetime(2026, 10, 28, 16, 29, 55, tzinfo=UTC)
+    retrieved = datetime(2026, 10, 28, 16, 30, 5, tzinfo=UTC)  # 17:30:05 CET
+    yahoo = fake(now, WORLD_INDICES[:1])
+    (quote,) = load_quotes(
+        WORLD_INDICES[:1],
+        now,
+        ticker_factory=lambda symbol: FixedStampTicker(yahoo.factory(symbol), observed),
+        calendars=CALENDARS,
+        clock=lambda: retrieved,
+    )
+    assert quote.market_open is True and quote.price == Decimal("111.11")
+    assert all(quote.percent(period) is not None for period in PERIODS)
+    assert yahoo.quote_calls("^GDAXI")
+
+
 def test_tokyo_midday_break_keeps_the_morning_quote():
     quote = load_quotes(WORLD_INDICES[11:12], TOKYO_BREAK, ticker_factory=fake(TOKYO_BREAK).factory,
                         calendars=CALENDARS)[0]
@@ -110,14 +168,97 @@ def test_missing_calendar_never_invents_sessions():
     assert quote.item.name == "FTSE 100" and quote.price is None and not yahoo.calls
 
 
-def test_24_hour_market_compares_with_the_previous_daily_bar():
-    (quote,) = load_quotes(ASSETS[3:], CLOSED, ticker_factory=fake(CLOSED, ASSETS).factory,
-                           calendars=CALENDARS)
-    last, previous = Decimal(str(close_of(date(2026, 10, 28)))), Decimal(str(close_of(date(2026, 10, 27))))
-    assert quote.item.name == "Bitcoin" and quote.price == last
-    assert quote.percent("Heute") == (last - previous) / previous * 100
-    week = Decimal(str(close_of(date(2026, 10, 21))))
+class FixedBarsTicker:
+    """Serve synthetic daily bars with explicit closes for specific dates."""
+
+    def __init__(self, inner, overrides):
+        self.inner, self.overrides = inner, overrides
+
+    def history(self, **kwargs):
+        frame = self.inner.history(**kwargs).copy()
+        for index in frame.index:
+            override = self.overrides.get(index.date())
+            if override is not None:
+                frame.loc[index, "Close"] = override
+        return frame
+
+    def get_history_metadata(self):
+        return self.inner.get_history_metadata()
+
+
+def _asset_observation(item, price: str, observed: datetime) -> PriceObservation:
+    """Build a synthetic checked quote observation for a 24-hour market symbol."""
+    provenance = Provenance(ValuationSource.PROVIDER, CLOSED, observed.astimezone(ZoneInfo(item.timezone)), "yfinance")
+    valuation = Valuation(Decimal(price), ValueStatus.AVAILABLE, provenance, QuoteUnit(item.currency, Decimal(1)))
+    return PriceObservation(valuation, AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE)
+
+
+def test_24_hour_market_uses_provider_previous_close_and_same_day_quote():
+    """#528 AC1: same-day quote replaces the last bar and compares against Yahoo's previous close."""
+    bitcoin = ASSETS[3]
+    yahoo = fake(CLOSED, ASSETS)
+    overrides = {
+        date(2026, 10, 21): 64.0,
+        date(2026, 10, 27): 84.0,
+        date(2026, 10, 28): 80.5,
+    }
+    observed = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
+    asset_quotes = {bitcoin.symbol: (_asset_observation(bitcoin, "80", observed), Decimal("82"))}
+    (quote,) = load_quotes(
+        (bitcoin,), CLOSED,
+        ticker_factory=lambda s: FixedBarsTicker(yahoo.factory(s), overrides),
+        calendars=CALENDARS, asset_quotes=asset_quotes,
+    )
+    assert quote.item.name == "Bitcoin" and quote.price == Decimal("80")
+    assert quote.closes[-1] == (date(2026, 10, 28), Decimal("80"))
+    assert "Heute" not in quote.starts and not quote.reasons
+    assert round(quote.percent("Heute"), 2) == Decimal("-2.44")
     assert quote.start("Woche") == date(2026, 10, 21)
+    assert quote.percent("Woche") == Decimal("25")
+
+
+@pytest.mark.parametrize(
+    ("quote_day", "prev_close", "expected_price", "expected_week"),
+    [
+        (date(2026, 10, 28), None, Decimal("80"), Decimal("25")),
+        (date(2026, 10, 28), Decimal("0"), Decimal("80"), Decimal("25")),
+        (date(2026, 10, 28), Decimal("-1"), Decimal("80"), Decimal("25")),
+        (date(2026, 10, 28), Decimal("NaN"), Decimal("80"), Decimal("25")),
+        (date(2026, 10, 27), Decimal("82"), Decimal("80.5"), (Decimal("80.5") - Decimal("64")) / Decimal("64") * 100),
+    ],
+)
+def test_24_hour_market_without_usable_reference_never_falls_back_to_bar(
+    quote_day, prev_close, expected_price, expected_week,
+):
+    """#528 AC3: missing/invalid reference or another day yields missing_reference_close."""
+    bitcoin = ASSETS[3]
+    yahoo = fake(CLOSED, ASSETS)
+    overrides = {
+        date(2026, 10, 21): 64.0,
+        date(2026, 10, 27): 84.0,
+        date(2026, 10, 28): 80.5,
+    }
+    observed = datetime.combine(quote_day, time(12, 0), UTC)
+    asset_quotes = {bitcoin.symbol: (_asset_observation(bitcoin, "80", observed), prev_close)}
+    (quote,) = load_quotes(
+        (bitcoin,), CLOSED,
+        ticker_factory=lambda s: FixedBarsTicker(yahoo.factory(s), overrides),
+        calendars=CALENDARS, asset_quotes=asset_quotes,
+    )
+    assert quote.price == expected_price
+    assert quote.percent("Heute") is None
+    assert quote.reasons["Heute"] == "missing_reference_close"
+    assert quote.percent("Woche") == expected_week
+
+
+def test_24_hour_market_without_asset_quote_keeps_bar_price_and_marks_today_missing():
+    """#528 AC4: without a v7 quote row, price stays the last bar and Heute is missing."""
+    bitcoin = ASSETS[3]
+    (quote,) = load_quotes((bitcoin,), CLOSED, ticker_factory=fake(CLOSED, ASSETS).factory, calendars=CALENDARS)
+    last = Decimal(str(close_of(date(2026, 10, 28))))
+    week = Decimal(str(close_of(date(2026, 10, 21))))
+    assert quote.price == last
+    assert quote.percent("Heute") is None and quote.reasons["Heute"] == "missing_reference_close"
     assert quote.percent("Woche") == (last - week) / week * 100
 
 
@@ -231,3 +372,78 @@ def test_breadth_counts_gainers_losers_and_ignores_na():
     assert (result.up, result.down, result.quoted, result.total) == (1, 1, 3, 4)
     assert result.best.item.symbol == "A" and result.worst.item.symbol == "B"
     assert breadth((), "Heute").best is None
+
+
+def test_history_completer_restores_dropped_ger_etf_close():
+    """#530 AC1: a GER ETF restores Oct 27 close 102 so Heute at 09:40 Berlin is 2 %."""
+    from portfolio_dashboard.backend.live_data import complete_listing_history
+
+    berlin = ZoneInfo("Europe/Berlin")
+    now = datetime(2026, 10, 28, 9, 40, tzinfo=berlin)
+    oct_26, oct_27 = date(2026, 10, 26), date(2026, 10, 27)
+    etf = EUROPE_SECTORS[0]
+    yahoo = fake(now, (etf,), **{etf.symbol: {"quote": 104.04}})
+    yahoo.empty_closes.add(oct_27)
+    def factory(symbol):
+        return FixedBarsTicker(yahoo.factory(symbol), {oct_26: 100.0})
+    key = (etf.exchange, etf.symbol, QuoteUnit(etf.currency, Decimal(1)))
+    stored = {key: {oct_26: Decimal("100"), oct_27: Decimal("102")}}
+
+    (without,) = load_quotes((etf,), now, ticker_factory=factory, calendars=CALENDARS, clock=lambda: now)
+    assert without.percent("Heute") is None
+    assert without.reasons["Heute"] == "missing_reference_close"
+
+    (completed,) = load_quotes(
+        (etf,),
+        now,
+        ticker_factory=factory,
+        calendars=CALENDARS,
+        clock=lambda: now,
+        history_completer=lambda k, tz, h, cal: complete_listing_history(k, tz, h, stored, cal),
+    )
+    assert completed.price == Decimal("104.04")
+    assert completed.percent("Heute") == Decimal("2")
+    assert completed.start("Heute") == oct_27
+    assert "Heute" not in completed.reasons
+
+
+def test_history_completer_skips_assets_and_daily_bar_indices():
+    """#530 AC4: 24-hour ASSETS and DAILY_BAR_INDICES never invoke history_completer."""
+    stoxx = tuple(item for item in WORLD_INDICES if item.symbol in DAILY_BAR_INDICES)
+    targets = (*ASSETS, *stoxx)
+    yahoo = fake(CLOSED, targets)
+    seen = []
+
+    def record(key, tz, history, calendar):
+        seen.append(key[1])
+        return history
+
+    load_quotes(targets, CLOSED, ticker_factory=yahoo.factory, calendars=CALENDARS, history_completer=record)
+    assert seen == []
+
+
+def test_stale_quote_uses_last_completed_close_and_date_on_market_tile():
+    """#532 AC5: market tile shows 110 with 22 Oct when only the running quote is stale."""
+    ny = ZoneInfo("America/New_York")
+    now = datetime(2026, 10, 23, 9, 40, tzinfo=ny)
+    observed = datetime(2026, 10, 22, 17, 20, tzinfo=ny)
+    oct_15, oct_22 = date(2026, 10, 15), date(2026, 10, 22)
+    symbol = WORLD_INDICES[7]  # S&P 500 (NYQ)
+    yahoo = fake(now, (symbol,))
+    bars = {day: 100.0 for day in CALENDARS[symbol.calendar].sessions if day < oct_22}
+    bars[oct_15] = 100.0
+    bars[oct_22] = 110.0
+
+    def factory(name):
+        return FixedStampTicker(FixedBarsTicker(yahoo.factory(name), bars), observed)
+
+    (quote,) = load_quotes(
+        (symbol,), now, ticker_factory=factory, calendars=CALENDARS, clock=lambda: now
+    )
+    assert quote.price == Decimal("110")
+    assert quote.current_date == oct_22
+    assert quote.market_open is True
+    assert quote.percent("Heute") is None
+    assert quote.reasons["Heute"] == "stale_quote"
+    assert quote.percent("Woche") == Decimal("10")
+    assert quote.start("Woche") == oct_15
