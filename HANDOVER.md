@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 473
-current_pr: null
+current_pr: 587
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -23,11 +23,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none — ready for issue **#473**)
+- Issue **#473**: PR **#587** (`issue-473-valuation-matrix`, commit `e790162`) open against `agents/depot-reliability`. Extracted `valuation_rows.py` (cycle-free shared row types) and `valuation_matrix.py` (pure 2x2 matrix + helpers), kept `valuation_overview.py` re-exports, updated 2 `handbook.md` anchors, extended `tests/test_valuation_matrix.py`. Verified with `ruff check .` (`All checks passed!`), targeted tests (`188 passed`), and full offline pytest (`5124 passed, 1 skipped`).
 
 ## Next step
 
-- Implement issue **#473** as `WORKER`.
+- Review and merge PR **#587** (issue **#473**) as `REVIEWER`.
 
 ## Open questions / decisions taken
 
