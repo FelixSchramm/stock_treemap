@@ -220,6 +220,7 @@ def test_daily_runs_analysis_after_depot_and_watchlist(settings, sources, monkey
     assert main(["daily"]) == int(publication_fails)
     performance.assert_called_once()
     assert performance.call_args.kwargs["request_prices"] is True
+    assert performance.call_args.kwargs["missing_only"] is False
     phase.assert_called_once()
     results.assert_called_once()
     market_phase.assert_called_once()

@@ -29,6 +29,7 @@ from portfolio_dashboard.backend.performance_prices import (
     NOT_LOADED_REASON,
     SPLIT_REASON,
     STALE_REASON,
+    StoredSeries,
     load_performance_prices,
     refresh_performance_prices,
 )
@@ -128,11 +129,12 @@ def book(txn_id, day, kind="Kauf", qty=10, amount=1000, isin=STOCK, ref="", pric
     return row
 
 
-def refresh(db, sheet, yahoo, started=STARTED):
-    """Run the nightly load with the fake provider."""
+def refresh(db, sheet, yahoo, started=STARTED, *, missing_only=False):
+    """Run the nightly or missing-only load with the fake provider."""
     yahoo.now = started
     return refresh_performance_prices(
-        db, sheet, started, ticker_factory=yahoo.ticker, sleep=yahoo.sleep, clock=yahoo.clock)
+        db, sheet, started, ticker_factory=yahoo.ticker, sleep=yahoo.sleep, clock=yahoo.clock,
+        missing_only=missing_only)
 
 
 SOLD = [book("T1", d(2)), book("T2", d(4), "Verkauf", amount=1100)]
@@ -437,3 +439,140 @@ def test_the_series_feed_the_performance_core(db):
         (d(1), 1000), (d(2), 1040), (TODAY, 1100)]
     assert result.dividends_eur.value == 20
     assert [c.gain_eur.value for c in result.comparisons] == [200] * 5
+
+
+def test_missing_only_requests_only_the_new_eur_position_and_matches_daily(db, tmp_path):
+    """#531 AC1: two stored positions and all ETFs leave exactly one request."""
+    yahoo = (
+        Yahoo()
+        .add(SYMBOL, {d(2): 100, TODAY: 110})
+        .add("SYN2.DE", {d(2): 50, TODAY: 55})
+        .add("SYN3.DE", {d(2): 80, TODAY: 84})
+    )
+    existing = [stock(), stock(ETF, "SYN2.DE")]
+    existing_rows = [book("T1", d(2)), book("T2", d(2), isin=ETF)]
+    assert refresh(db, read(existing, existing_rows), yahoo)
+    yahoo.requests.clear()
+
+    sheet = read([*existing, stock(LOOSE, "SYN3.DE")], [*existing_rows, book("T3", d(2), isin=LOOSE)])
+    assert refresh(db, sheet, yahoo, missing_only=True)
+    assert [symbol for symbol, _, _ in yahoo.requests] == ["SYN3.DE"]
+    prices = load_performance_prices(db, sheet, TODAY)
+    assert prices.missing == {}
+
+    with closing(store.open_store(tmp_path / "daily.sqlite")) as daily_db:
+        assert refresh(daily_db, sheet, yahoo)
+        daily_prices = load_performance_prices(daily_db, sheet, TODAY)
+    values = {STOCK: Decimal(1100), ETF: Decimal(550), LOOSE: Decimal(840)}
+    perf_kwargs = lambda p: dict(  # noqa: E731
+        as_of=TODAY, values=values,
+        closes={isin: s.closes for isin, s in p.instruments.items()},
+        dividends={isin: s.dividends for isin, s in p.instruments.items()},
+        etf_closes={symbol: s.closes for symbol, s in p.etfs.items()},
+    )
+    assert prices == daily_prices
+    assert build_performance(sheet.tables.transactions, **perf_kwargs(prices)) == build_performance(
+        sheet.tables.transactions, **perf_kwargs(daily_prices)
+    )
+
+
+def test_missing_only_requests_fx_once_only_when_a_missing_position_is_us(db):
+    """#531 AC2: a missing US listing triggers EURUSD=X once; a stored US listing does not."""
+    yahoo = (
+        Yahoo()
+        .add(SYMBOL, {d(2): 100, TODAY: 110})
+        .add("SYN2.DE", {d(2): 50, TODAY: 55})
+        .add("SYN3", {d(2): 110, TODAY: 125}, venue="NMS", currency="USD")
+        .add("EURUSD=X", {d(2): "1.1", TODAY: "1.25"}, venue="CCY", currency="USD")
+    )
+    existing = [stock(), stock(ETF, "SYN2.DE")]
+    existing_rows = [book("T1", d(2)), book("T2", d(2), isin=ETF)]
+    assert refresh(db, read(existing, existing_rows), yahoo)
+    yahoo.requests.clear()
+
+    sheet_us = read(
+        [*existing, stock(LOOSE, "SYN3", "NMS", "USD")],
+        [*existing_rows, book("T3", d(2), isin=LOOSE)],
+    )
+    assert refresh(db, sheet_us, yahoo, missing_only=True)
+    assert [symbol for symbol, _, _ in yahoo.requests] == ["EURUSD=X", "SYN3"]
+    assert load_performance_prices(db, sheet_us, TODAY).missing == {}
+
+    # A stored US listing must not trigger EURUSD=X when only a new EUR position is missing.
+    yahoo.add("SYN4.DE", {d(2): 40, TODAY: 42}).requests.clear()
+    sheet_eur = read(
+        [*existing, stock(LOOSE, "SYN3", "NMS", "USD"), stock(DERIV, "SYN4.DE")],
+        [*existing_rows, book("T3", d(2), isin=LOOSE), book("T4", d(2), isin=DERIV)],
+    )
+    assert refresh(db, sheet_eur, yahoo, missing_only=True)
+    assert [symbol for symbol, _, _ in yahoo.requests] == ["SYN4.DE"]
+
+
+@pytest.mark.parametrize("relist", [
+    {"symbol": "NEW.DE"},
+    {"venue": "FRA"},
+])
+def test_missing_only_skips_stored_series_and_refetches_changed_listings(db, relist):
+    """#531 AC3: stored series cause no requests, including stale ones; changed listings refetch."""
+    yahoo = Yahoo().add(SYMBOL, {d(2): 100, TODAY: 110})
+    sheet = read([stock()], HELD)
+    assert refresh(db, sheet, yahoo)
+    yahoo.requests.clear()
+
+    assert refresh(db, sheet, yahoo, missing_only=True)
+    assert yahoo.requests == []
+    # Stale series are not renewed in missing_only mode.
+    assert refresh(db, sheet, yahoo, STARTED + timedelta(days=10), missing_only=True)
+    assert yahoo.requests == []
+
+    changed = read([stock(**relist)], HELD)
+    yahoo.add(relist.get("symbol", SYMBOL), {d(2): 100, TODAY: 110}, venue=relist.get("venue", "GER"))
+    assert refresh(db, changed, yahoo, missing_only=True)
+    assert [symbol for symbol, _, _ in yahoo.requests] == [relist.get("symbol", SYMBOL)]
+
+
+def test_missing_only_refetches_missing_or_mismatched_etf(db):
+    """#531 AC3: comparison ETFs follow the same listing check."""
+    yahoo = Yahoo().add(SYMBOL, {d(2): 100, TODAY: 110})
+    sheet = read([stock()], HELD)
+    assert refresh(db, sheet, yahoo)
+    with db:
+        db.execute("DELETE FROM datasets WHERE key = ? AND name = 'performance_prices'", ("EUNL.DE",))
+    yahoo.requests.clear()
+    assert refresh(db, sheet, yahoo, missing_only=True)
+    assert [symbol for symbol, _, _ in yahoo.requests] == ["EUNL.DE"]
+
+    # Overwrite another ETF with a different venue.
+    with db:
+        stored = store.get_dataset(db, "VWCE.DE", "performance_prices", StoredSeries).payload
+        wrong = StoredSeries(
+            "VWCE.DE", "FRA", stored.first, stored.last,
+            stored.closes, stored.dividends, stored.splits,
+        )
+        store.upsert_dataset(db, store.Dataset("VWCE.DE", "performance_prices", TODAY, STARTED, wrong))
+    yahoo.requests.clear()
+    assert refresh(db, sheet, yahoo, missing_only=True)
+    assert [symbol for symbol, _, _ in yahoo.requests] == ["VWCE.DE"]
+
+
+def test_missing_only_failed_request_marks_gap_and_preserves_other_series(db):
+    """#531 AC4: failing the missing symbol returns False and keeps stored series untouched."""
+    yahoo = (
+        Yahoo()
+        .add(SYMBOL, {d(2): 100, TODAY: 110})
+        .add("SYN2.DE", {d(2): 50, TODAY: 55})
+    )
+    yahoo.failures["SYN3.DE"] = ConnectionError("synthetic")
+    existing = [stock(), stock(ETF, "SYN2.DE")]
+    existing_rows = [book("T1", d(2)), book("T2", d(2), isin=ETF)]
+    assert refresh(db, read(existing, existing_rows), yahoo)
+    before = load_performance_prices(db, read(existing, existing_rows), TODAY)
+    yahoo.requests.clear()
+
+    sheet = read([*existing, stock(LOOSE, "SYN3.DE")], [*existing_rows, book("T3", d(2), isin=LOOSE)])
+    assert not refresh(db, sheet, yahoo, missing_only=True)
+    assert [symbol for symbol, _, _ in yahoo.requests] == ["SYN3.DE"]
+    after = load_performance_prices(db, sheet, TODAY)
+    assert after.missing == {LOOSE: NOT_LOADED_REASON}
+    assert after.instruments == before.instruments
+    assert after.etfs == before.etfs

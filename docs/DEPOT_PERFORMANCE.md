@@ -2,8 +2,9 @@
 
 Die Web-App zeigt unter **Depot** neben **Bestand** die Bereiche **Rendite** (`#/depot/rendite`) und
 **Risiko** (`#/depot/risiko`), in der Watchlist einen Filter mit Korrelationen. Alles entsteht ohne
-manuelle Pflege aus Journal, Sheet und gespeicherten Kursen im nächtlichen Lauf; die Web-App liest nur
-([Pi-Backend](PI_BACKEND.md)). Entscheidung und Feinheiten stehen in
+manuelle Pflege aus Journal, Sheet und gespeicherten Kursen im nächtlichen Lauf; ein `full`-Auftrag
+ergänzt fehlende Kursreihen und erneuert Rendite, Risiko und Watchlist-Korrelationen. Die Web-App liest
+nur ([Pi-Backend](PI_BACKEND.md)). Entscheidung und Feinheiten stehen in
 [ADR 0017](adr/0017-rendite-und-risiko.md), die Erklärung für die Oberfläche in den Abschnitten 3.3 und
 3.4 des [Handbuchs](HANDBOOK.md). Alle Zahlen in den Beispielen sind erfunden.
 

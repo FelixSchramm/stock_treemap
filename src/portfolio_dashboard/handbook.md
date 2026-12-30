@@ -114,7 +114,7 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-endwert"></a>
-**Endwert.** Was am Ende da ist: beim Depot der Wert aller gehaltenen Stücke, bei einem ETF der Wert der Anteile, die dieselben Käufe und Verkäufe ergeben hätten. Der Stand ist der der letzten nächtlichen Berechnung, Live-Kurse ändern ihn nicht.
+**Endwert.** Was am Ende da ist: beim Depot der Wert aller gehaltenen Stücke, bei einem ETF der Wert der Anteile, die dieselben Käufe und Verkäufe ergeben hätten. Der Stand ist der der letzten Berechnung (nächtlicher Lauf oder vollständige Aktualisierung), Live-Kurse ändern ihn nicht.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-gewinn"></a>
@@ -831,7 +831,7 @@ Ein Tag ohne Kapital zählt als 1. Die Zahl reagiert stark auf Tage mit wenig Ka
 
 - Abgelehnte oder widersprüchliche Journalzeilen machen alle Ergebnisse „n. v.“, ebenso ein Split während der Haltedauer. Eine Teilsumme gibt es nie.
 - Kurse kommen aus dem geprüften EUR-Listing, sonst aus dem geprüften US-Listing, geteilt durch EUR/USD, sonst werden sie linear zwischen den eigenen Handelskursen geschätzt. Geschätzte Werte nennt die Seite.
-- Berechnet wird im nächtlichen Lauf. Live-Kurse ändern das Ergebnis nicht.
+- Berechnet wird im nächtlichen Lauf; eine vollständige Aktualisierung lädt nur fehlende Kursreihen nach und erneuert das Ergebnis. Live-Kurse ändern das Ergebnis nicht.
 - Ein durchgerechnetes Beispiel steht in [docs/DEPOT_PERFORMANCE.md](../../docs/DEPOT_PERFORMANCE.md).
 
 **Umsetzung.**

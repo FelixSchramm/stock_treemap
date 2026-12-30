@@ -154,9 +154,10 @@ damit der Depotwert. Neben den Kennzahlen stehen darin die Namen aller gehandelt
 Werte, die geschätzten Werte mit ihrem höchsten Depotanteil und der Grund je
 fehlender Kursreihe. Ein Split während der Haltedauer macht alle Zahlen „n. v.“.
 
-- Der Tageslauf ruft die Kursreihen ab. Ein `full`-Auftrag nutzt nur die
-  gespeicherten Reihen und erneuert den letzten Punkt, damit Bestand und Rendite
-  nach „Aktualisieren“ denselben Wert zeigen.
+- Der Tageslauf ruft alle Kursreihen ab. Ein `full`-Auftrag lädt nur fehlende
+  Reihen für das aktuelle Listing (und bei einem fehlenden US-Listing einmal
+  `EURUSD=X`) und erneuert den letzten Punkt, damit Bestand und Rendite nach
+  „Aktualisieren“ denselben Wert zeigen.
 - Scheitert ein Kursabruf oder der Schritt selbst, ist der Lauf ein Teilergebnis.
   Depot, weitere Schritte und Veröffentlichung laufen weiter. Kann der Schritt
   nichts speichern, bleibt das vorherige Ergebnis mit seinem Stichtag stehen.
@@ -178,8 +179,8 @@ keine Kurse ab. Regeln: [ADR 0017](adr/0017-rendite-und-risiko.md).
   `earnings`-Daten des geprüften Listings, also vom Analyseabruf des Vortags; sonst
   „n. v.“ mit Grund.
 - Scheitert der Schritt, ist der Lauf ein Teilergebnis und das vorherige Ergebnis
-  bleibt mit seinem Stichtag stehen. Ein `full`-Auftrag führt den Schritt nicht aus;
-  bis zum nächsten Tageslauf kann der Depotwert im Risiko daher vom Bestand abweichen.
+  bleibt mit seinem Stichtag stehen. Auch ein `full`-Auftrag führt den Schritt nach
+  `depot-performance` aus und erneuert dabei auch die Watchlist-Korrelationen.
 
 ## Watchlist: Depotabgleich und Korrelation
 
@@ -349,7 +350,7 @@ die Dateien atomar unter dem endgültigen Namen ab.
 
 | `kind` | `key` | Ablauf |
 | --- | --- | --- |
-| `full` | `null` | Depot und Watchlist, Rendite (ohne Kursreihenabruf), Märkte, Bewertung |
+| `full` | `null` | Depot und Watchlist, Rendite (nur fehlende Kursreihen), Risiko, Märkte, Bewertung |
 | `company` | Registrierter Unternehmensschlüssel | Analysedaten und Analyseergebnisse für dieses Unternehmen |
 | `valuation` | `null` | Bewertung |
 
