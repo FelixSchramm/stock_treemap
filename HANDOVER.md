@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 467
-current_pr: 581
+next_role: WORKER
+current_issue: 468
+current_pr: null
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -14,14 +14,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Done
 
 - Issue **#466**: PR **#579** merged into `agents/depot-reliability` (`2348382`; review fix `f2e2d53`); follow-up **#580** opened for `markets.py` fallback timestamp retention.
+- Issue **#467**: PR **#581** merged into `agents/depot-reliability` (`ce5f99f`); verified with `ruff check .`, full offline pytest (`5071 passed, 1 skipped`), and 390px/1280px CDP visual inspection.
 
 ## In progress
 
-- Issue **#467**: PR **#581** (`issue-467-freshness-status` -> `agents/depot-reliability`, commit `08dd9c1`).
+- (none)
 
 ## Next step
 
-- Review PR **#581** for issue **#467** as `REVIEWER`.
+- Start issue **#468** as `WORKER`.
 
 ## Open questions / decisions taken
 
