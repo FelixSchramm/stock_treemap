@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 472
-current_pr: null
+current_pr: 586
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -22,11 +22,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#472** (PR **#586**, branch `issue-472-snapshot-overlay`, commit `18f4b72`): extracted `_overlay_depot`, `_overlay_watchlist`, `_overlay_markets`, `is_live_overlay_active`, `LiveOverlayResult`, and `apply_live_overlays` into `src/portfolio_dashboard/snapshot_overlay.py`, keeping re-exports in `snapshot_source.py`. Verified with `ruff check .` and full offline pytest (`5121 passed, 1 skipped`).
 
 ## Next step
 
-- Start issue **#472** (Separate live overlays from snapshot transport and caching) as `WORKER`.
+- Review PR **#586** for issue **#472** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
