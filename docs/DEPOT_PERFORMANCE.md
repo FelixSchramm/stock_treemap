@@ -2,8 +2,9 @@
 
 Die Web-App zeigt unter **Depot** neben **Bestand** die Bereiche **Rendite** (`#/depot/rendite`) und
 **Risiko** (`#/depot/risiko`), in der Watchlist einen Filter mit Korrelationen. Alles entsteht ohne
-manuelle Pflege aus Journal, Sheet und gespeicherten Kursen im nächtlichen Lauf; die Web-App liest nur
-([Pi-Backend](PI_BACKEND.md)). Entscheidung und Feinheiten stehen in
+manuelle Pflege aus Journal, Sheet und gespeicherten Kursen im nächtlichen Lauf; ein `full`-Auftrag
+ergänzt fehlende Kursreihen und erneuert Rendite, Risiko und Watchlist-Korrelationen. Die Web-App liest
+nur ([Pi-Backend](PI_BACKEND.md)). Entscheidung und Feinheiten stehen in
 [ADR 0017](adr/0017-rendite-und-risiko.md), die Erklärung für die Oberfläche in den Abschnitten 3.3 und
 3.4 des [Handbuchs](HANDBOOK.md). Alle Zahlen in den Beispielen sind erfunden.
 
@@ -34,8 +35,11 @@ manuelle Pflege aus Journal, Sheet und gespeicherten Kursen im nächtlichen Lauf
 Je gehandeltem Instrument gilt die erste verfügbare Quelle. Kurse kommen von Yahoo über `yfinance`.
 
 1. Vom Besitzer geprüftes EUR-Listing (`geprueft` in `Instrumente`).
-2. Geprüftes US-Listing, geteilt durch den EUR/USD-Kurs des Tages. US-Listings zählen nur hier, nie als
-   Depotkurs.
+2. Geprüftes US-Listing, geteilt durch den EUR/USD-Kurs des Tages. Auch als
+   Depotkurs zählen geprüfte US-Listings in USD (`local_source.DEPOT_VENUES`):
+   Dort werden sie über `USDEUR=X` in EUR umgerechnet, Kursperioden bleiben in
+   der Handelswährung (USD), und ohne passenden Wechselkurs bleibt der
+   EUR-Sheet-Wert („Wechselkurs fehlt“) erhalten.
 3. Ohne geprüftes Listing: lineare **Schätzung** zwischen den eigenen Handelskursen und dem letzten Kurs aus
    `Kurse_manuell`. Die Seite nennt geschätzte Werte und ihren höchsten Anteil am Depotwert.
 

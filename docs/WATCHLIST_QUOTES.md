@@ -43,8 +43,12 @@ rechnet den aware `now` in die Zeitzone des Handelsplatzes um. Dadurch stimmen d
 Phasen mit unterschiedlichen Sommerzeiten (Europa wechselt am letzten Oktobersonntag,
 die USA am ersten Novembersonntag: dazwischen liegen nur fünf statt sechs Stunden
 zwischen Berlin und New York). Die deutschen Kalender und `VENUE_HOURS` bleiben
-unverändert; US-Plätze stehen absichtlich nicht in `VENUE_HOURS`, damit
-`parse_listings` für das Depot weiterhin nur deutsche Plätze und EUR akzeptiert.
+unverändert; US-Plätze stehen wegen ihrer Handelszeiten in `America/New_York` und
+eigenen Feiertage separat in `US_VENUE_HOURS`. Im Depot akzeptiert
+`local_source.DEPOT_VENUES` neben deutschen EUR-Plätzen auch die sechs US-Plätze
+in USD; die Bewertung rechnet über `USDEUR=X` in EUR um, Kursperioden bleiben in
+der Handelswährung, und ohne passenden Wechselkurs bleibt der EUR-Sheet-Wert
+(„Wechselkurs fehlt“) erhalten.
 
 ## Ablauf eines Refresh
 
@@ -108,8 +112,11 @@ Parser-`warnings`.
   `warnings`). Pro Symbol wird nur ein Abruf ausgeführt.
 - **Anbieterausfall**: Nach einem früheren Erfolg liefert der `QuoteCache` den letzten
   gültigen Stand (`CACHED`, Altersangabe). Ein Kurs einer früheren Sitzung gilt bei
-  laufender Sitzung nicht als aktuell (`stale_quote`): dann sind alle Perioden „n. v.“.
-  Ohne früheren Stand zeigt eine Zeile mit Sheet-Wert diesen mit dem Hinweis
+  laufender Sitzung nicht als aktuell (`stale_quote`): dann ist nur „Heute“ „n. v.“
+  (bzw. Sheet-Wert, falls vorhanden); Woche, Monat, Jahr, Kurs und Kursstand nutzen
+  den letzten abgeschlossenen Schlusskurs vor der laufenden Sitzung (fehlt dieser,
+  `missing_current_close`). Alle übrigen Quote-Gründe lassen alle vier Perioden
+  „n. v.“. Ohne früheren Stand zeigt eine Zeile mit Sheet-Wert diesen mit dem Hinweis
   „Anbieterdaten nicht verfügbar (<Code>)“, sonst „Daten nicht verfügbar (<Code>)“.
   Fehlertexte, Symbole und Rohantworten gelangen in keine Meldung.
 - **Sheet-Ausfall**: Nach einem früheren Erfolg bleibt das gesamte frühere

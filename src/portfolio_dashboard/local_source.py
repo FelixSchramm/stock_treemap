@@ -1,12 +1,14 @@
 """Refresh coordinator for the owner's own data (local and production mode).
 
 Holdings and cost basis come from the Sheet journal (ADR 0012); owner-verified
-EUR listings come from the tab Instrumente. Only those positions receive
-provider quotes and course periods. Local mode reads the key from a file,
-production from the server-side secrets.
+EUR and US USD listings come from the tab Instrumente. Only those positions
+receive provider quotes and course periods. Local mode reads the key from a
+file, production from the server-side secrets.
 """
 
+from collections.abc import Callable
 from datetime import date, time, timedelta
+from decimal import Decimal
 from functools import lru_cache
 
 from dateutil.easter import easter
@@ -25,8 +27,12 @@ from exchange_calendars.exchange_calendar_xtks import XTKSExchangeCalendar
 
 from portfolio_dashboard.config import AppConfig
 from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
-from portfolio_dashboard.market_data import YFinanceProvider
-from portfolio_dashboard.models import SnapshotStatus
+from portfolio_dashboard.market_data import (
+    MarketDataProvider,
+    VerifiedFxPair,
+    YFinanceProvider,
+)
+from portfolio_dashboard.models import ProviderMapping, QuoteUnit, SnapshotStatus
 from portfolio_dashboard.price_periods import SessionCalendar, session_calendar
 from portfolio_dashboard.quote_cache import QuoteCache
 from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
@@ -42,8 +48,9 @@ VENUE_HOURS = {
     "MUN": (time(8), time(22)),
     "DUS": (time(8), time(22)),
 }
-# US equity exchanges (Yahoo exchangeName) for the Watchlist (ADR 0011). They are
-# deliberately not part of VENUE_HOURS, which also validates the depot's listings.
+# US equity exchanges (Yahoo exchangeName) for the Watchlist (ADR 0011) and
+# Depot USD listings (#456). They stay separate from VENUE_HOURS because of
+# their America/New_York hours and holiday calendar.
 US_VENUE_HOURS = {
     venue: (time(9, 30), time(16))  # America/New_York
     for venue in ("NMS", "NGM", "NCM", "NYQ", "ASE", "PCX")
@@ -251,17 +258,37 @@ def _library_sessions(
     return frozenset(day.date() for day in calendar.sessions), span_first, span_last, early
 
 
-# Supported depot venues and their required currency: German EUR listings only.
-DEPOT_VENUES = {venue: "EUR" for venue in VENUE_HOURS}
+# Supported depot venues and their required currency: German EUR and US USD listings.
+DEPOT_VENUES = {
+    **{venue: "EUR" for venue in VENUE_HOURS},
+    **dict.fromkeys(US_VENUE_HOURS, "USD"),
+}
+_USD_EUR_PAIR = VerifiedFxPair(
+    QuoteUnit("USD", Decimal(1)),
+    QuoteUnit("EUR", Decimal(1)),
+    ProviderMapping("yfinance", "USDEUR=X"),
+    "CCY",
+)
 
 
-def build_local_coordinator(config: AppConfig, session=None) -> PortfolioRefreshCoordinator:
-    """Local mode: reuse a read-only session or load the configured key file."""
+def build_local_coordinator(
+    config: AppConfig,
+    session=None,
+    *,
+    provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+) -> PortfolioRefreshCoordinator:
+    """Local mode: reuse a read-only session or load the configured key file.
+
+    :param config: Application runtime configuration.
+    :param session: Optional shared read-only Google Sheets session.
+    :param provider_wrapper: Optional wrapper around the market data provider.
+    :return: Configured ``PortfolioRefreshCoordinator``.
+    """
     if session is None:
         from portfolio_dashboard.sheets_session import build_readonly_session
 
         session = build_readonly_session(config.source.credentials_file)
-    return _coordinator(config, session)
+    return _coordinator(config, session, provider_wrapper=provider_wrapper)
 
 
 def build_production_coordinator(
@@ -277,7 +304,12 @@ def build_production_coordinator(
     return _coordinator(config, build_readonly_session_from_info(service_account))
 
 
-def _coordinator(config: AppConfig, session) -> PortfolioRefreshCoordinator:
+def _coordinator(
+    config: AppConfig,
+    session,
+    *,
+    provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+) -> PortfolioRefreshCoordinator:
     """Holdings, cost basis and verified listings from one journal read."""
     from portfolio_dashboard.sheets_adapter import (
         JournalReadResult,
@@ -314,11 +346,15 @@ def _coordinator(config: AppConfig, session) -> PortfolioRefreshCoordinator:
     def resolve_provider_listing(instrument):
         return resolve_listing(instrument, current_listings())
 
+    provider = YFinanceProvider((), listing_resolver=resolve_provider_listing)
+    if provider_wrapper is not None:
+        provider = provider_wrapper(provider)
     return PortfolioRefreshCoordinator(
         read_holdings,
-        QuoteCache(YFinanceProvider((), listing_resolver=resolve_provider_listing), config.ttls),
+        QuoteCache(provider, config.ttls),
         listings=current_listings,
         journal=lambda: journal,
         selection_reader=read_selection,
+        fx_pairs={"USD": _USD_EUR_PAIR},
         calendars=venue_calendars(date.today()),
     )

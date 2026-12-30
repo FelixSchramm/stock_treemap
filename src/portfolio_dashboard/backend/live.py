@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing
@@ -37,13 +38,21 @@ from .export import (
     _write_object,
     write_run_status,
 )
-from .live_data import DailyCloses, ListingKey, checked_quote, yahoo_quotes
+from .live_data import (
+    DailyCloses,
+    ListingKey,
+    checked_quote,
+    previous_close,
+    yahoo_quotes,
+)
 from .lock import backend_lock
 from .markets import GroupBreadth, MarketBundle, TradingSession, VenueSessions
 from .r2 import published_core
 
+_LOG = logging.getLogger(__name__)
 _BERLIN = ZoneInfo("Europe/Berlin")
 _US_VENUES = {"NMS", "NGM", "NCM", "ASE", "PCX"}
+_LOCK_WAIT_SECONDS = 120
 
 
 class LiveTimeout(BaseException):
@@ -131,13 +140,21 @@ def _close_from_prices(db: sqlite3.Connection, listing: LiveListing, day: date) 
 def _change(
     db: sqlite3.Connection, listing: LiveListing, observation: PriceObservation,
     venue: VenueSessions | None, closes: dict[date, Decimal], market_closes: dict[date, Decimal | None],
+    *, previous_close: Decimal | None = None,
 ) -> LivePrice:
     """Use the previous regular session close, never an older substitute.
 
-    24-hour markets and ``DAILY_BAR_INDICES`` have no sessions to go by and use the previous daily bar.
+    24-hour markets use the provider's ``previous_close`` without a reference date;
+    ``DAILY_BAR_INDICES`` have no sessions to go by and use the previous daily bar.
     """
     observed = observation.valuation.provenance.observed_at
     day = observed.astimezone(ZoneInfo(listing.timezone)).date()
+    if listing.calendar is None:
+        if previous_close is None or not previous_close.is_finite() or previous_close <= 0:
+            return LivePrice(observation, day, None, "missing_reference_close")
+        return LivePrice(
+            observation, day, price_change_percent(observation.valuation.price, previous_close), None,
+        )
     if venue is None or listing.symbol in market_overview.DAILY_BAR_INDICES:
         previous = max((d for d in market_closes if d < day), default=None)
     else:
@@ -199,7 +216,13 @@ def _depot_view(
     ):
         for member in group.members:
             daily_groups[member.position.source_row] = performance.percent, reason
+    fx = {
+        value.fx_rate.base_currency: value.fx_rate
+        for value in depot.valuation.positions
+        if value.fx_rate is not None
+    }
     display = {}
+    revalued = False
     for position in depot.snapshot.positions:
         row = position.source_row
         listing = depot_listings.get(row)
@@ -213,12 +236,28 @@ def _depot_view(
             observed.date() if observed is not None else None, percent, reason,
         )
         display[row] = _display(listing, prices, fallback, failed)
-        positions.append(replace(position, valuation=live.observation.valuation) if live else position)
+        use_live = False
+        if live is not None:
+            unit = live.observation.valuation.unit
+            currency = unit.currency if unit is not None else None
+            rate = fx.get(currency) if currency is not None else None
+            # Without a matching daily rate to EUR, keep the daily EUR valuation.
+            use_live = (
+                currency == "EUR"
+                or (
+                    rate is not None
+                    and (rate.base_currency, rate.quote_currency) == (currency, "EUR")
+                )
+            )
+        if use_live:
+            positions.append(replace(position, valuation=live.observation.valuation))
+            revalued = True
+        else:
+            positions.append(position)
 
     valuation = depot.valuation
-    if prices.keys() & set(depot_listings.values()):
+    if revalued:
         snapshot = replace(depot.snapshot, positions=tuple(positions))
-        fx = {value.fx_rate.base_currency: value.fx_rate for value in depot.valuation.positions if value.fx_rate}
         valuation = value_portfolio(snapshot, verified, fx)
     groups = []
     for group in valuation.groups:
@@ -413,8 +452,12 @@ def _run(
                             != started.astimezone(ZoneInfo(listing.timezone)).date())):
                     failed.add(listing)
                     continue
-                price = _change(db, listing, observation, venues[listing],
-                                closes.get(listing.key, {}), market_closes.get(listing, {}))
+                previous = previous_close(quotes, listing.symbol) if listing.calendar is None else None
+                price = _change(
+                    db, listing, observation, venues[listing],
+                    closes.get(listing.key, {}), market_closes.get(listing, {}),
+                    previous_close=previous,
+                )
                 prices[listing] = price
                 store.upsert_live_quote(db, store.LiveQuote(key, observed.astimezone(UTC), price))
 
@@ -450,11 +493,15 @@ def run_live(
     db_path: Path, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     fetch: Callable[[tuple[str, ...]], Mapping] = yahoo_quotes, publish: Callable,
 ) -> store.Run | None:
-    """Run one live cycle, or skip immediately when the backend lock is held."""
+    """Run one live cycle, waiting for the backend lock before skipping."""
     with ExitStack() as stack:
         try:
-            stack.enter_context(backend_lock(db_path))
+            stack.enter_context(backend_lock(db_path, wait_seconds=_LOCK_WAIT_SECONDS))
         except TimeoutError:
+            _LOG.warning(
+                "Live-Lauf ausgelassen: Backend-Sperre nach %g Sekunden noch belegt.",
+                _LOCK_WAIT_SECONDS,
+            )
             return None
         if not db_path.is_file():
             return None

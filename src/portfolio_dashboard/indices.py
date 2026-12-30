@@ -8,14 +8,20 @@ same unit.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from portfolio_dashboard.local_source import venue_calendars
-from portfolio_dashboard.market_data import YFinanceProvider, drop_broken_yahoo_cookie
+from portfolio_dashboard.market_data import (
+    PriceHistory,
+    YFinanceProvider,
+    drop_broken_yahoo_cookie,
+)
+from portfolio_dashboard.models import QuoteUnit
+from portfolio_dashboard.price_periods import SessionCalendar
 from portfolio_dashboard.sheet_parser import NumberLocale
 from portfolio_dashboard.watchlist_quotes import WatchlistEntry, WatchlistEntryStatus
 from portfolio_dashboard.watchlist_refresh import (
@@ -161,8 +167,19 @@ def _ticker(symbol):
 class IndexMarketData:
     """Bounded per-symbol requests; no country, exchange or currency inference."""
 
-    def __init__(self, ticker_factory=_ticker, *, cache_info=False):
+    def __init__(
+        self,
+        ticker_factory=_ticker,
+        *,
+        cache_info=False,
+        clock=lambda: datetime.now(UTC),
+        history_completer: Callable[
+            [tuple[str, str, QuoteUnit], str, PriceHistory, SessionCalendar], PriceHistory
+        ] | None = None,
+    ):
         self._ticker = ticker_factory
+        self._clock = clock
+        self._history_completer = history_completer
         # Identity and market cap change at most daily; prices are fetched on every
         # load. With ``cache_info`` the info fields are kept per UTC day, but only
         # after they passed the identity, venue and market-cap checks.
@@ -212,10 +229,13 @@ class IndexMarketData:
                 return IndexRow(constituent, note="NA · Yahoo-Zuordnung nicht bestätigt")
             listing = watchlist_listing(item)
             provider = YFinanceProvider(
-                (listing,), ticker_factory=lambda _: ticker, clock=lambda: now,
+                (listing,), ticker_factory=lambda _: ticker, clock=self._clock,
             )
             calendar = calendars[exchange]
             history = provider.history(listing.instrument, calendar.first_day, now.date() + timedelta(days=1))
+            if self._history_completer is not None:
+                key = (exchange, item.mapping.symbol, listing.instrument.quote_unit)
+                history = self._history_completer(key, item.mapping.timezone, history, calendar)
             quote_obs = (
                 provider.latest_quote(listing.instrument)
                 if session_running(calendar, item.mapping.timezone, now) else None

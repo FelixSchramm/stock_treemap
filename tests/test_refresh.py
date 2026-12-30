@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from portfolio_dashboard import handbook
+from portfolio_dashboard import handbook, local_source
 from portfolio_dashboard.config import (
     AppConfig,
     CacheTTLs,
@@ -18,7 +18,7 @@ from portfolio_dashboard.config import (
     SourceKind,
 )
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
-from portfolio_dashboard.local_source import build_local_coordinator
+from portfolio_dashboard.local_source import build_local_coordinator, venue_calendars
 from portfolio_dashboard.market_data import (
     AdjustmentBasis,
     FxObservation,
@@ -69,7 +69,7 @@ from portfolio_dashboard.treemap import (
     build_table_rows,
 )
 from portfolio_dashboard.ui import REFRESH_BUTTON_KEY, render_dashboard
-from portfolio_dashboard.valuations import value_portfolio
+from portfolio_dashboard.valuations import EurValuationStatus, value_portfolio
 
 EUR = QuoteUnit("EUR", Decimal("1"))
 USD = QuoteUnit("USD", Decimal("1"))
@@ -778,10 +778,25 @@ def test_refresh_button_in_demo_dashboard_runs_cleanly_offline():
     _ = _sample_calendar
 
 
-def test_coordinator_passes_the_journal_of_the_holdings_and_quotes_no_us_listing():
-    """The journal costs no second request; a US listing stays at its Sheet price."""
+def test_coordinator_passes_the_journal_and_converts_us_listing_with_usdeur(monkeypatch):
+    """AC2 (#456): the journal costs no second request; US listings convert via USDEUR=X."""
+    seen_pairs: list[VerifiedFxPair] = []
+
+    class _UsdProvider(_ConfigurableFxProvider):
+        def __init__(self, _listings, listing_resolver=None):
+            super().__init__(
+                quote_price=Decimal("6.52"),
+                fx_rate=Decimal("0.94"),
+                fx_status=ValueStatus.AVAILABLE,
+            )
+
+        def fx(self, pair: VerifiedFxPair) -> FxObservation:
+            seen_pairs.append(pair)
+            return super().fx(pair)
+
+    monkeypatch.setattr(local_source, "YFinanceProvider", _UsdProvider)
     payload = _sheet_payload(
-        [["Synthetik Aktie", "", "Aktie", 10, "", "", 100, 1000, 800, "", "", "Tech"]])
+        [["Synthetik Aktie", "", "Aktie", 500, "", "", 6.10, 3050, 2500, "", "", "Tech"]])
     row = payload["valueRanges"][0]["values"][1]
     row[3], row[8:] = "share", ["SYN", "NMS", "USD", 46000]
     session = _ReadOnlySheetSession(
@@ -795,11 +810,19 @@ def test_coordinator_passes_the_journal_of_the_holdings_and_quotes_no_us_listing
     bundle = coordinator.load(refresh=True)
     journal = coordinator.journal
     assert len(session.calls) == 1
-    assert [t.quantity for t in journal.tables.transactions] == [10]
-    assert [h.quantity for h in journal.ledger.holdings.values()] == [10]
+    assert [t.quantity for t in journal.tables.transactions] == [500]
+    assert [h.quantity for h in journal.ledger.holdings.values()] == [500]
     assert journal.tables.instruments[0].yahoo_venue == "NMS"
-    assert coordinator.listings == () and coordinator.price_histories() == {}
-    assert bundle.valuation.total_eur == 1000
+    assert len(coordinator.listings) == 1
+    assert coordinator.listings[0].instrument.trading_venue == "NMS"
+    assert coordinator.listings[0].instrument.quote_unit == USD
+    assert len(seen_pairs) == 1
+    pair = seen_pairs[0]
+    assert (pair.base_unit, pair.quote_unit) == (USD, EUR)
+    assert pair.mapping == ProviderMapping("yfinance", "USDEUR=X")
+    assert pair.trading_venue == "CCY"
+    assert bundle.valuation.positions[0].amount_eur == Decimal("3064.40")
+    assert bundle.valuation.total_eur == Decimal("3064.40")
 
     # A failed read keeps the journal of the holdings still shown.
     assert coordinator.load(refresh=True).using_cached_stand
@@ -823,3 +846,334 @@ def test_the_depot_neither_requests_nor_needs_the_leverage_tab():
     bundle = coordinator.load(refresh=True)
     assert bundle.valuation.total_eur == 1000 and not bundle.using_cached_stand
     assert ["Derivate" in call["url"] for call in session.calls] == [False, True, False]
+
+
+class _ConfigurableFxProvider(_FakeMarketProvider):
+    """Market-data provider returning a configurable FX observation for refresh tests."""
+
+    def __init__(
+        self,
+        *,
+        quote_price: Decimal,
+        fx_rate: Decimal | None = None,
+        fx_status: ValueStatus = ValueStatus.AVAILABLE,
+    ) -> None:
+        super().__init__(quote_price=quote_price)
+        self.fx_rate = fx_rate
+        self.fx_status = fx_status
+
+    def fx(self, pair: VerifiedFxPair) -> FxObservation:
+        prov = Provenance(
+            ValuationSource.PROVIDER,
+            self.observed_at,
+            observed_at=self.observed_at,
+            provider="yfinance",
+        )
+        return FxObservation(pair, self.fx_rate, self.fx_status, prov)
+
+
+def _usd_refresh_bundle(
+    *,
+    sheet_price: Decimal | None,
+    fx_pairs: dict[str, VerifiedFxPair],
+    fx_rate: Decimal | None = None,
+    fx_status: ValueStatus = ValueStatus.AVAILABLE,
+    quote_price: Decimal = Decimal("6.52"),
+):
+    listing = VerifiedListing(
+        Instrument(
+            InstrumentType.STOCK,
+            instrument_id="SYN-US-001",
+            trading_venue="NMS",
+            quote_unit=USD,
+            provider_mapping=ProviderMapping("yfinance", "SYNUS"),
+        ),
+        EquityForm.SHARE,
+    )
+    sheet_val = (
+        Valuation(
+            sheet_price,
+            ValueStatus.AVAILABLE,
+            Provenance(ValuationSource.SHEET, T0),
+            EUR,
+        )
+        if sheet_price is not None
+        else None
+    )
+    snapshot = PortfolioSnapshot(
+        T0,
+        SnapshotStatus.COMPLETE,
+        (
+            Position(
+                "Synthetic US Stock",
+                Decimal("500"),
+                listing.instrument,
+                None,
+                1,
+                T0,
+                valuation=sheet_val,
+            ),
+        ),
+    )
+    provider = _ConfigurableFxProvider(
+        quote_price=quote_price, fx_rate=fx_rate, fx_status=fx_status
+    )
+    coordinator = PortfolioRefreshCoordinator(
+        lambda _at: snapshot,
+        QuoteCache(provider, clock=lambda: T0),
+        listings=(listing,),
+        fx_pairs=fx_pairs,
+        clock=lambda: T0,
+    )
+    return coordinator.load(refresh=True)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no_pair", "unavailable_fx", "reversed_pair"],
+)
+def test_usd_position_keeps_eur_sheet_value_when_fx_rate_missing(case):
+    """AC1 (#455): without a usable USD->EUR rate, keep the EUR Sheet value with warnings."""
+    usd_to_eur = VerifiedFxPair(USD, EUR, ProviderMapping("yfinance", "USDEUR=X"), "CCY")
+    eur_to_usd = VerifiedFxPair(EUR, USD, ProviderMapping("yfinance", "EURUSD=X"), "CCY")
+    if case == "no_pair":
+        fx_pairs, fx_rate, fx_status = {}, None, ValueStatus.MISSING
+    elif case == "unavailable_fx":
+        fx_pairs, fx_rate, fx_status = {"USD": usd_to_eur}, None, ValueStatus.MISSING
+    else:
+        fx_pairs, fx_rate, fx_status = {"USD": eur_to_usd}, Decimal("1.06"), ValueStatus.AVAILABLE
+
+    bundle = _usd_refresh_bundle(
+        sheet_price=Decimal("6.10"),
+        fx_pairs=fx_pairs,
+        fx_rate=fx_rate,
+        fx_status=fx_status,
+    )
+    pv = bundle.valuation.positions[0]
+    assert pv.amount_eur == Decimal("3050.00")
+    assert bundle.valuation.total_eur == Decimal("3050.00")
+    assert pv.status is EurValuationStatus.AVAILABLE
+    assert pv.position.valuation.provenance.source is ValuationSource.SHEET
+    codes = {w.code for w in pv.position.valuation.warnings}
+    assert {"price_source_fallback", "sheet_value_quote_time_unknown", "missing_fx_rate"} <= codes
+    for period in ("Heute", "Woche", "Monat", "Jahr"):
+        assert bundle.reasons_for("Kursentwicklung", period) == ("sheet_fallback",)
+
+    perfs = bundle.performances_for("Kursentwicklung", "Heute")
+    reasons = bundle.reasons_for("Kursentwicklung", "Heute")
+    rows = build_table_rows(bundle.valuation, perfs, period_reasons=reasons)
+    notes = build_status_notes(bundle.valuation, perfs, period_reasons=reasons)
+    for text in (rows[0].status, " ".join(notes)):
+        assert "Wechselkurs fehlt" in text
+        assert "Kursabruf fehlgeschlagen" not in text
+        assert "missing_fx_rate" not in text
+
+
+def test_usd_position_without_fx_rate_and_sheet_price_stays_missing_fx():
+    """AC2 (#455): without a rate or usable EUR Sheet value, amount_eur stays None."""
+    bundle = _usd_refresh_bundle(sheet_price=None, fx_pairs={})
+    pv = bundle.valuation.positions[0]
+    assert pv.amount_eur is None
+    assert pv.status is EurValuationStatus.MISSING_FX
+    assert bundle.valuation.total_eur is None
+
+
+def test_usd_position_with_valid_fx_rate_converts_normally():
+    """AC4 (#455): with an explicit USD->EUR rate of 0.94, valuation is unchanged."""
+    usd_to_eur = VerifiedFxPair(USD, EUR, ProviderMapping("yfinance", "USDEUR=X"), "CCY")
+    bundle = _usd_refresh_bundle(
+        sheet_price=Decimal("6.10"),
+        fx_pairs={"USD": usd_to_eur},
+        fx_rate=Decimal("0.94"),
+        fx_status=ValueStatus.AVAILABLE,
+    )
+    pv = bundle.valuation.positions[0]
+    assert pv.amount_eur == Decimal("3064.40")
+    assert pv.status is EurValuationStatus.AVAILABLE
+    assert pv.fx_rate is not None and pv.fx_rate.rate == Decimal("0.94")
+    assert pv.position.valuation.provenance.source is ValuationSource.PROVIDER
+
+
+def test_usd_listing_price_periods_use_us_calendar_and_trading_currency():
+    """AC3 (#456): USD periods use America/New_York sessions and stay in USD."""
+    eval_at = datetime(2026, 12, 29, 22, 0, tzinfo=UTC)  # 17:00 EST after US close
+    calendars = venue_calendars(eval_at.date())
+    us_sessions = sorted(d for d in calendars["NMS"].sessions if date(2025, 12, 29) <= d <= date(2026, 12, 29))
+    history_bars = tuple(
+        HistoryPoint(
+            day,
+            Decimal("0.89") if day == date(2025, 12, 29) else Decimal("6.52"),
+            Decimal(0),
+        )
+        for day in us_sessions
+    )
+
+    class _UsHistoryProvider(_ConfigurableFxProvider):
+        def history(self, instrument, start, end, *, minimum_points=2):
+            prov = Provenance(
+                ValuationSource.PROVIDER, eval_at, observed_at=None, provider="yfinance"
+            )
+            return PriceHistory(
+                ValueStatus.AVAILABLE,
+                prov,
+                points=history_bars,
+                unit=instrument.quote_unit,
+                exchange_timezone="America/New_York",
+                adjustment_basis=AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            )
+
+    listing = VerifiedListing(
+        Instrument(
+            InstrumentType.STOCK,
+            instrument_id="SYN-US-002",
+            trading_venue="NMS",
+            quote_unit=USD,
+            provider_mapping=ProviderMapping("yfinance", "SYNUS"),
+        ),
+        EquityForm.SHARE,
+    )
+    snapshot = PortfolioSnapshot(
+        eval_at,
+        SnapshotStatus.COMPLETE,
+        (Position("Synthetic US Stock", Decimal("500"), listing.instrument, None, 1, eval_at),),
+    )
+    usd_to_eur = VerifiedFxPair(USD, EUR, ProviderMapping("yfinance", "USDEUR=X"), "CCY")
+    provider = _UsHistoryProvider(
+        quote_price=Decimal("6.52"),
+        fx_rate=Decimal("0.94"),
+        fx_status=ValueStatus.AVAILABLE,
+    )
+    provider.observed_at = eval_at
+    coordinator = PortfolioRefreshCoordinator(
+        lambda _at: snapshot,
+        QuoteCache(provider, clock=lambda: eval_at),
+        listings=(listing,),
+        fx_pairs={"USD": usd_to_eur},
+        calendars=calendars,
+        clock=lambda: eval_at,
+    )
+    bundle = coordinator.load(refresh=True)
+    assert bundle.valuation.positions[0].amount_eur == Decimal("3064.40")
+    year_perf = bundle.performances_for("Kursentwicklung", "Jahr")[0]
+    assert year_perf.percent is not None
+    assert year_perf.percent.quantize(Decimal("0.01")) == Decimal("632.58")
+    assert bundle.reasons_for("Kursentwicklung", "Jahr") == (None,)
+
+
+def test_running_quote_newer_than_run_start_is_accepted():
+    """AC1 (#527): Depot compares the quote with its retrieval time, not the run start."""
+    run_start = datetime(2026, 10, 28, 15, 0, tzinfo=UTC)  # 11:00:00 EDT
+    observed = run_start + timedelta(seconds=40)
+    retrieved = run_start + timedelta(seconds=41)
+    calendars = venue_calendars(run_start.date())
+    us_sessions = sorted(d for d in calendars["NMS"].sessions if date(2025, 10, 28) <= d <= date(2026, 10, 28))
+    history_bars = tuple(HistoryPoint(day, Decimal("100"), Decimal(0)) for day in us_sessions)
+
+    class _AdvancingProvider(_ConfigurableFxProvider):
+        def history(self, instrument, start, end, *, minimum_points=2):
+            prov = Provenance(ValuationSource.PROVIDER, retrieved, observed_at=None, provider="yfinance")
+            return PriceHistory(
+                ValueStatus.AVAILABLE, prov, points=history_bars, unit=instrument.quote_unit,
+                exchange_timezone="America/New_York",
+                adjustment_basis=AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            )
+
+        def latest_quote(self, instrument):
+            self.quote_calls += 1
+            prov = Provenance(ValuationSource.PROVIDER, retrieved, observed_at=observed, provider="yfinance")
+            return PriceObservation(
+                Valuation(self.quote_price, ValueStatus.AVAILABLE, prov, instrument.quote_unit),
+                AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            )
+
+    listing = VerifiedListing(
+        Instrument(
+            InstrumentType.STOCK,
+            instrument_id="SYN-US-527",
+            trading_venue="NMS",
+            quote_unit=USD,
+            provider_mapping=ProviderMapping("yfinance", "SYN527"),
+        ),
+        EquityForm.SHARE,
+    )
+    snapshot = PortfolioSnapshot(
+        run_start,
+        SnapshotStatus.COMPLETE,
+        (Position("Synthetic US Stock", Decimal("10"), listing.instrument, None, 1, run_start),),
+    )
+    usd_to_eur = VerifiedFxPair(USD, EUR, ProviderMapping("yfinance", "USDEUR=X"), "CCY")
+    provider = _AdvancingProvider(quote_price=Decimal("110"), fx_rate=Decimal("0.94"))
+    provider.observed_at = retrieved
+    ticks = iter((run_start, retrieved))
+    coordinator = PortfolioRefreshCoordinator(
+        lambda _at: snapshot,
+        QuoteCache(provider, clock=lambda: retrieved),
+        listings=(listing,),
+        fx_pairs={"USD": usd_to_eur},
+        calendars=calendars,
+        clock=lambda: next(ticks, retrieved),
+    )
+    bundle = coordinator.load(refresh=True)
+    today = bundle.performances_for("Kursentwicklung", "Heute")[0]
+    assert today.percent == Decimal(10)
+    for label in ("Heute", "Woche", "Monat", "Jahr"):
+        assert bundle.reasons_for("Kursentwicklung", label) == (None,)
+
+
+def test_depot_technicals_use_last_completed_close_when_quote_is_stale():
+    """#532 AC5: Depot trend and RSI use the last completed close (110) when Heute is stale."""
+    from zoneinfo import ZoneInfo
+
+    from portfolio_dashboard.refresh import _listing_period_results
+    from portfolio_dashboard.technicals import technical_signals
+
+    ny = ZoneInfo("America/New_York")
+    run_start = datetime(2026, 10, 23, 9, 40, tzinfo=ny)
+    stale_time = datetime(2026, 10, 22, 17, 20, tzinfo=ny)
+    oct_15, oct_22 = date(2026, 10, 15), date(2026, 10, 22)
+    calendars = venue_calendars(run_start.date())
+    sessions = sorted(d for d in calendars["NMS"].sessions if date(2025, 10, 1) <= d <= oct_22)
+    prices = {day: Decimal("100") for day in sessions}
+    prices[oct_15] = Decimal("100")
+    prices[oct_22] = Decimal("110")
+    bars = tuple(HistoryPoint(day, prices[day], Decimal(0)) for day in sessions)
+
+    class _StaleProvider(_ConfigurableFxProvider):
+        def history(self, instrument, start, end, *, minimum_points=2):
+            prov = Provenance(ValuationSource.PROVIDER, run_start, observed_at=None, provider="yfinance")
+            return PriceHistory(
+                ValueStatus.AVAILABLE, prov, points=bars, unit=instrument.quote_unit,
+                exchange_timezone="America/New_York",
+                adjustment_basis=AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            )
+
+    listing = VerifiedListing(
+        Instrument(
+            InstrumentType.STOCK,
+            instrument_id="SYN-US-532",
+            trading_venue="NMS",
+            quote_unit=USD,
+            provider_mapping=ProviderMapping("yfinance", "SYN532"),
+        ),
+        EquityForm.SHARE,
+    )
+    quote_obs = PriceObservation(
+        Valuation(
+            Decimal("110"),
+            ValueStatus.AVAILABLE,
+            Provenance(ValuationSource.PROVIDER, run_start, observed_at=stale_time, provider="yfinance"),
+            USD,
+        ),
+        AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+    )
+    perfs, reasons, signals = _listing_period_results(
+        listing, quote_obs, calendars,
+        QuoteCache(_StaleProvider(quote_price=Decimal("110"), fx_rate=Decimal("0.94")), clock=lambda: run_start),
+        run_start, refresh=True,
+    )
+    expected = technical_signals(tuple(prices[day] for day in sessions), "USD")
+    assert perfs["Heute"].percent is None and reasons["Heute"] == "stale_quote"
+    assert perfs["Woche"].percent == Decimal(10) and reasons["Woche"] is None
+    assert signals.current_price == Decimal("110")
+    assert signals.trend == expected.trend
+    assert signals.rsi == expected.rsi and signals.rsi is not None

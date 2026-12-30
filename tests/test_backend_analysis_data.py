@@ -7,6 +7,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -237,12 +238,15 @@ def test_daily_analysis_prunes_attempts_without_removing_last_good_data(settings
     clock = FakeClock(WEDNESDAY)
     cutoff = WEDNESDAY - timedelta(days=90)
     old = cutoff - timedelta(seconds=1)
+    recent = WEDNESDAY - timedelta(days=1)
     with closing(store.open_store(settings.db_path)) as db, db:
         save_dataset(db, A, "income", FRAME, old.date(), old)
         store.record_fetch_failure(db, A, "income", cutoff, "provider_error")
+        # A recent lasting failure prevents catch-up so the test asserts retention, not a refetch.
+        store.record_fetch_failure(db, A, "income", recent, "provider_empty")
     assert run(settings, clock, FakeYahoo(clock)).status == "ok"
     with closing(store.open_store(settings.db_path)) as db:
-        assert [f.attempted_at for f in store.get_fetches(db, A, "income")] == [cutoff]
+        assert [f.attempted_at for f in store.get_fetches(db, A, "income")] == [cutoff, recent]
         assert_frame_equal(bundle_from_store(db, A)["income"], FRAME)
         assert store.get_dataset(db, A, "income", None).fetched_at == old
 
@@ -286,22 +290,117 @@ def test_income_failure_preserves_last_good_and_daily_run_is_partial(settings, c
         assert (t2 - t1).total_seconds() >= (2 if prior == A and symbol == B else 1)
 
 
+_YAHOO_WEEKLY = analysis_data._WEEKLY - {"edgar_fundamentals"}
+
+
+def _seed_weekly(settings, key, stamp, names=_YAHOO_WEEKLY):
+    """Store recent successful weekly datasets for a synthetic company."""
+    with closing(store.open_store(settings.db_path)) as db, db:
+        for name in names:
+            value = pd.Series(dtype=float, name="Dividends") if name == "dividends" else (
+                pd.DataFrame({"Reported EPS": [1.0]},
+                             index=pd.DatetimeIndex(["2026-12-01 17:00"], tz="America/New_York"))
+                if name == "earnings" else FRAME
+            )
+            save_dataset(db, key, name, value, stamp.date(), stamp)
+
+
 @pytest.mark.parametrize("earnings", [None, "2026-12-14 17:00", "2026-12-15 23:30"])
 def test_berlin_run_calendar_and_local_earnings_date(settings, earnings):
-    """AC3: Wednesday refreshes weekly datasets only after A's prior local earnings day."""
+    """AC3: with fresh weekly attempts, Wednesday refreshes only after A's prior local earnings day."""
     register(settings, A, B)
     now = WEDNESDAY.replace(hour=0) - timedelta(minutes=30)  # Tuesday UTC, Wednesday Berlin.
     clock = FakeClock(now)
-    weekly = {"income", "quarter_income", "balance", "cash", "quarter_cash", "earnings", "dividends",
-              "estimates", "revenue_estimates", "eps_trend", "eps_revisions", "valuation"}
-    expected = {(A, name) for name in weekly} if earnings and "12-15" in earnings else set()
+    for key in (A, B):
+        _seed_weekly(settings, key, now - timedelta(days=1))
+    expected = {(A, name) for name in _YAHOO_WEEKLY} if earnings and "12-15" in earnings else set()
     if earnings is not None:
         frame = pd.DataFrame({"Reported EPS": [None]}, index=pd.DatetimeIndex([earnings], tz="America/New_York"))
         with closing(store.open_store(settings.db_path)) as db, db:
             save_dataset(db, A, "earnings", frame, BAR_DAY, now - timedelta(days=1))
     yahoo = FakeYahoo(clock)
     assert run(settings, clock, yahoo).status == "ok"
-    assert {(symbol, name) for symbol, name, _ in yahoo.calls if name in weekly} == expected
+    assert {(symbol, name) for symbol, name, _ in yahoo.calls if name in _YAHOO_WEEKLY} == expected
+
+
+def test_weekly_catch_up_fetches_missing_datasets_on_wednesday(settings):
+    """AC1: a new share fetches and stores weekly datasets on its first weekday run."""
+    register(settings, A)
+    clock = FakeClock(WEDNESDAY)
+    yahoo = FakeYahoo(clock)
+    assert run(settings, clock, yahoo).status == "ok"
+    called = {name for symbol, name, _ in yahoo.calls if symbol == A}
+    assert {"income", "balance", "cash", "valuation"} <= called
+    with closing(store.open_store(settings.db_path)) as db:
+        bundle = bundle_from_store(db, A)
+        for name in ("income", "balance", "cash", "valuation"):
+            assert_frame_equal(bundle[name], FRAME)
+
+
+def test_weekly_catch_up_skips_recent_successes_and_fetches_daily(settings):
+    """AC2: recent successful weekly datasets are skipped while daily datasets still refresh."""
+    register(settings, A)
+    _seed_weekly(settings, A, WEDNESDAY)
+    friday = WEDNESDAY + timedelta(days=2)
+    clock = FakeClock(friday)
+    yahoo = FakeYahoo(clock)
+    assert run(settings, clock, yahoo).status == "ok"
+    called = {name for symbol, name, _ in yahoo.calls if symbol == A}
+    assert not (called & _YAHOO_WEEKLY)
+    assert {"info", "prices", "targets", "options"} <= called
+
+
+@pytest.mark.parametrize("reason", [
+    "yahoo_rate_limited", "access_restricted", "timeout", "provider_error",
+])
+def test_weekly_catch_up_retries_passing_failure_only(settings, reason):
+    """AC3: a passing failure retries the affected weekly dataset on the next day."""
+    register(settings, A)
+    _seed_weekly(settings, A, WEDNESDAY)
+    with closing(store.open_store(settings.db_path)) as db, db:
+        store.record_fetch_failure(
+            db, A, "income", WEDNESDAY + timedelta(minutes=1), reason,
+            rate_limited=(reason == "yahoo_rate_limited"),
+        )
+    thursday = WEDNESDAY + timedelta(days=1)
+    clock = FakeClock(thursday)
+    yahoo = FakeYahoo(clock)
+    assert run(settings, clock, yahoo).status == "ok"
+    called = {name for symbol, name, _ in yahoo.calls if symbol == A and name in _YAHOO_WEEKLY}
+    assert called == {"income"}
+
+
+def test_weekly_catch_up_waits_for_sunday_after_lasting_failure(settings):
+    """AC4: a lasting failure such as provider_empty is skipped midweek and retried on Sunday."""
+    register(settings, A)
+    _seed_weekly(settings, A, WEDNESDAY)
+    with closing(store.open_store(settings.db_path)) as db, db:
+        store.record_fetch_failure(db, A, "estimates", WEDNESDAY + timedelta(minutes=1), "provider_empty")
+    thursday = WEDNESDAY + timedelta(days=1)
+    yahoo_thu = FakeYahoo(FakeClock(thursday))
+    assert run(settings, yahoo_thu.clock, yahoo_thu).status == "ok"
+    assert not ({n for s, n, _ in yahoo_thu.calls if s == A and n in _YAHOO_WEEKLY})
+    sunday = WEDNESDAY + timedelta(days=4)
+    yahoo_sun = FakeYahoo(FakeClock(sunday))
+    assert run(settings, yahoo_sun.clock, yahoo_sun).status == "ok"
+    assert "estimates" in {n for s, n, _ in yahoo_sun.calls if s == A}
+
+
+@pytest.mark.parametrize("attempt_at,run_at,due", [
+    (datetime(2026, 12, 7, 10, tzinfo=UTC), datetime(2026, 12, 12, 10, tzinfo=UTC), False),
+    (datetime(2026, 12, 7, 10, tzinfo=UTC), datetime(2026, 12, 14, 10, tzinfo=UTC), True),
+    # 2026-12-07 23:30 UTC is Tuesday 2026-12-08 in Berlin -> only 6 Berlin calendar days on 2026-12-14.
+    (datetime(2026, 12, 7, 23, 30, tzinfo=UTC), datetime(2026, 12, 14, 10, tzinfo=UTC), False),
+])
+def test_weekly_catch_up_respects_seven_berlin_calendar_days(settings, attempt_at, run_at, due):
+    """AC5: catch-up triggers at seven Berlin calendar days, not earlier."""
+    register(settings, A)
+    _seed_weekly(settings, A, attempt_at)
+    clock = FakeClock(run_at)
+    yahoo = FakeYahoo(clock)
+    assert run(settings, clock, yahoo).status == "ok"
+    called = {name for symbol, name, _ in yahoo.calls if symbol == A and name in _YAHOO_WEEKLY}
+    assert called == (_YAHOO_WEEKLY if due else set())
 
 
 def test_five_throttles_stop_the_phase(settings, caplog):
@@ -474,6 +573,9 @@ def test_sec_loader_results_and_last_good_on_error(settings, monkeypatch):
     ("NYQ", None, edgar.STATUS_EQUITY_FORM_UNKNOWN, 0, 1),
     ("NYQ", "adr", edgar.STATUS_ADR_UNSUPPORTED, 0, 0),
     ("NYQ", "share", None, 1, 1),
+    ("NMS", None, edgar.STATUS_EQUITY_FORM_UNKNOWN, 0, 1),
+    ("NMS", "adr", edgar.STATUS_ADR_UNSUPPORTED, 0, 0),
+    ("NMS", "share", None, 1, 1),
     ("GER", None, edgar.STATUS_US_ONLY, 0, 0),
 ])
 def test_sec_requests_need_a_verified_equity_form(
@@ -760,3 +862,79 @@ def test_store_migrates_existing_company_with_unknown_quote_unit(settings):
     with closing(store.open_store(settings.db_path)) as db:
         company, = store.list_companies(db)
         assert company.key == A and company.scale is None and company.equity_form is None
+
+
+def _register_with_sources(settings, entries):
+    """Write synthetic companies with explicit source tuples."""
+    with closing(store.open_store(settings.db_path)) as db, db:
+        for key, sources in entries:
+            store.upsert_company(db, store.Company(
+                key, key, None, f"Synthetic {key}", "stock", "EUR", "GER",
+                sources, Decimal(1), "share",
+            ))
+
+
+@pytest.mark.parametrize("b_sources", [("depot",), ("depot", "watchlist")])
+def test_fetch_order_puts_depot_first(settings, b_sources):
+    """AC1/AC3: Depot shares run before others, even if a depot share was fetched before."""
+    _register_with_sources(settings, [(A, ("watchlist",)), (B, b_sources)])
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, B, "info", {"symbol": B}, (WEDNESDAY - timedelta(days=1)).date(),
+                     WEDNESDAY - timedelta(days=1))
+    yahoo = FakeYahoo(FakeClock(WEDNESDAY))
+    assert run(settings, yahoo.clock, yahoo).status == "ok"
+    assert [symbol for symbol, name, _ in yahoo.calls if name == "info"] == [B, A]
+
+
+def test_fetch_order_puts_never_attempted_and_oldest_info_first(settings):
+    """AC2: within a group, never-attempted shares come first, then oldest ``info`` attempt."""
+    _register_with_sources(settings, [(A, ("watchlist",)), (B, ("watchlist",)), (C, ("watchlist",))])
+    monday = WEDNESDAY - timedelta(days=2)
+    tuesday = WEDNESDAY - timedelta(days=1)
+    with closing(store.open_store(settings.db_path)) as db, db:
+        save_dataset(db, A, "info", {"symbol": A}, tuesday.date(), tuesday)
+        store.record_fetch_failure(db, B, "info", monday, "provider_error")
+    yahoo = FakeYahoo(FakeClock(WEDNESDAY))
+    assert run(settings, yahoo.clock, yahoo).status == "ok"
+    assert [symbol for symbol, name, _ in yahoo.calls if name == "info"] == [C, B, A]
+
+
+def test_fetch_order_rotates_after_stop(settings):
+    """AC4: after a run stops during A's follow-up requests, the next run starts with B."""
+    _register_with_sources(settings, [(A, ("watchlist",)), (B, ("watchlist",)), (C, ("watchlist",))])
+    clock = FakeClock(WEDNESDAY)
+    throttle = YFRateLimitError()
+    first = FakeYahoo(clock, {name: Mock(side_effect=throttle) for name in ("actions", "insiders", "holders")})
+    assert run(settings, clock, first).status == "partial"
+    assert [symbol for symbol, name, _ in first.calls if name == "info"] == [A]
+    clock.now += timedelta(minutes=5)
+    second = FakeYahoo(clock)
+    assert run(settings, clock, second).status == "ok"
+    assert [symbol for symbol, name, _ in second.calls if name == "info"] == [B, C, A]
+
+
+def test_fetch_order_applies_after_limit(settings):
+    """Keep --limit selecting the first N companies by key before sorting."""
+    _register_with_sources(settings, [(A, ("watchlist",)), (B, ("depot",)), (C, ("depot",))])
+    yahoo = FakeYahoo(FakeClock(WEDNESDAY))
+    assert run(settings, yahoo.clock, yahoo, limit=2).status == "ok"
+    assert [symbol for symbol, name, _ in yahoo.calls if name == "info"] == [B, A]
+
+
+def test_documented_missing_datasets_query(settings):
+    """AC3: run the SQL query documented in docs/PI_BACKEND.md against a synthetic store."""
+    doc_path = Path(__file__).resolve().parents[1] / "docs" / "PI_BACKEND.md"
+    section = doc_path.read_text(encoding="utf-8").split("### Fehlende Datensätze finden", 1)[1]
+    query = section.split("```sql\n", 1)[1].split("\n```", 1)[0]
+
+    _register_with_sources(settings, [("SYN", ("depot",))])
+    with closing(store.open_store(settings.db_path)) as db, db:
+        for name in ("info", "balance", "cash", "valuation", "earnings"):
+            save_dataset(db, "SYN", name, {"symbol": "SYN"}, WEDNESDAY.date(), WEDNESDAY)
+        store.record_fetch_failure(db, "SYN", "income", WEDNESDAY, "yahoo_rate_limited")
+        rows = db.execute(query).fetchall()
+
+    assert len(rows) == 1
+    key, name, last_attempt = rows[0]
+    assert (key, name) == ("SYN", "income")
+    assert last_attempt.endswith(" yahoo_rate_limited")
