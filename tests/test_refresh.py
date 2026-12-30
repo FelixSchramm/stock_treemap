@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from portfolio_dashboard import handbook
+from portfolio_dashboard import handbook, local_source
 from portfolio_dashboard.config import (
     AppConfig,
     CacheTTLs,
@@ -18,7 +18,7 @@ from portfolio_dashboard.config import (
     SourceKind,
 )
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
-from portfolio_dashboard.local_source import build_local_coordinator
+from portfolio_dashboard.local_source import build_local_coordinator, venue_calendars
 from portfolio_dashboard.market_data import (
     AdjustmentBasis,
     FxObservation,
@@ -778,10 +778,25 @@ def test_refresh_button_in_demo_dashboard_runs_cleanly_offline():
     _ = _sample_calendar
 
 
-def test_coordinator_passes_the_journal_of_the_holdings_and_quotes_no_us_listing():
-    """The journal costs no second request; a US listing stays at its Sheet price."""
+def test_coordinator_passes_the_journal_and_converts_us_listing_with_usdeur(monkeypatch):
+    """AC2 (#456): the journal costs no second request; US listings convert via USDEUR=X."""
+    seen_pairs: list[VerifiedFxPair] = []
+
+    class _UsdProvider(_ConfigurableFxProvider):
+        def __init__(self, _listings, listing_resolver=None):
+            super().__init__(
+                quote_price=Decimal("6.52"),
+                fx_rate=Decimal("0.94"),
+                fx_status=ValueStatus.AVAILABLE,
+            )
+
+        def fx(self, pair: VerifiedFxPair) -> FxObservation:
+            seen_pairs.append(pair)
+            return super().fx(pair)
+
+    monkeypatch.setattr(local_source, "YFinanceProvider", _UsdProvider)
     payload = _sheet_payload(
-        [["Synthetik Aktie", "", "Aktie", 10, "", "", 100, 1000, 800, "", "", "Tech"]])
+        [["Synthetik Aktie", "", "Aktie", 500, "", "", 6.10, 3050, 2500, "", "", "Tech"]])
     row = payload["valueRanges"][0]["values"][1]
     row[3], row[8:] = "share", ["SYN", "NMS", "USD", 46000]
     session = _ReadOnlySheetSession(
@@ -795,11 +810,19 @@ def test_coordinator_passes_the_journal_of_the_holdings_and_quotes_no_us_listing
     bundle = coordinator.load(refresh=True)
     journal = coordinator.journal
     assert len(session.calls) == 1
-    assert [t.quantity for t in journal.tables.transactions] == [10]
-    assert [h.quantity for h in journal.ledger.holdings.values()] == [10]
+    assert [t.quantity for t in journal.tables.transactions] == [500]
+    assert [h.quantity for h in journal.ledger.holdings.values()] == [500]
     assert journal.tables.instruments[0].yahoo_venue == "NMS"
-    assert coordinator.listings == () and coordinator.price_histories() == {}
-    assert bundle.valuation.total_eur == 1000
+    assert len(coordinator.listings) == 1
+    assert coordinator.listings[0].instrument.trading_venue == "NMS"
+    assert coordinator.listings[0].instrument.quote_unit == USD
+    assert len(seen_pairs) == 1
+    pair = seen_pairs[0]
+    assert (pair.base_unit, pair.quote_unit) == (USD, EUR)
+    assert pair.mapping == ProviderMapping("yfinance", "USDEUR=X")
+    assert pair.trading_venue == "CCY"
+    assert bundle.valuation.positions[0].amount_eur == Decimal("3064.40")
+    assert bundle.valuation.total_eur == Decimal("3064.40")
 
     # A failed read keeps the journal of the holdings still shown.
     assert coordinator.load(refresh=True).using_cached_stand
@@ -969,3 +992,69 @@ def test_usd_position_with_valid_fx_rate_converts_normally():
     assert pv.status is EurValuationStatus.AVAILABLE
     assert pv.fx_rate is not None and pv.fx_rate.rate == Decimal("0.94")
     assert pv.position.valuation.provenance.source is ValuationSource.PROVIDER
+
+
+def test_usd_listing_price_periods_use_us_calendar_and_trading_currency():
+    """AC3 (#456): USD periods use America/New_York sessions and stay in USD."""
+    eval_at = datetime(2026, 12, 29, 22, 0, tzinfo=UTC)  # 17:00 EST after US close
+    calendars = venue_calendars(eval_at.date())
+    us_sessions = sorted(d for d in calendars["NMS"].sessions if date(2025, 12, 29) <= d <= date(2026, 12, 29))
+    history_bars = tuple(
+        HistoryPoint(
+            day,
+            Decimal("0.89") if day == date(2025, 12, 29) else Decimal("6.52"),
+            Decimal(0),
+        )
+        for day in us_sessions
+    )
+
+    class _UsHistoryProvider(_ConfigurableFxProvider):
+        def history(self, instrument, start, end, *, minimum_points=2):
+            prov = Provenance(
+                ValuationSource.PROVIDER, eval_at, observed_at=None, provider="yfinance"
+            )
+            return PriceHistory(
+                ValueStatus.AVAILABLE,
+                prov,
+                points=history_bars,
+                unit=instrument.quote_unit,
+                exchange_timezone="America/New_York",
+                adjustment_basis=AdjustmentBasis.YAHOO_SPLIT_ADJUSTED_PRICE,
+            )
+
+    listing = VerifiedListing(
+        Instrument(
+            InstrumentType.STOCK,
+            instrument_id="SYN-US-002",
+            trading_venue="NMS",
+            quote_unit=USD,
+            provider_mapping=ProviderMapping("yfinance", "SYNUS"),
+        ),
+        EquityForm.SHARE,
+    )
+    snapshot = PortfolioSnapshot(
+        eval_at,
+        SnapshotStatus.COMPLETE,
+        (Position("Synthetic US Stock", Decimal("500"), listing.instrument, None, 1, eval_at),),
+    )
+    usd_to_eur = VerifiedFxPair(USD, EUR, ProviderMapping("yfinance", "USDEUR=X"), "CCY")
+    provider = _UsHistoryProvider(
+        quote_price=Decimal("6.52"),
+        fx_rate=Decimal("0.94"),
+        fx_status=ValueStatus.AVAILABLE,
+    )
+    provider.observed_at = eval_at
+    coordinator = PortfolioRefreshCoordinator(
+        lambda _at: snapshot,
+        QuoteCache(provider, clock=lambda: eval_at),
+        listings=(listing,),
+        fx_pairs={"USD": usd_to_eur},
+        calendars=calendars,
+        clock=lambda: eval_at,
+    )
+    bundle = coordinator.load(refresh=True)
+    assert bundle.valuation.positions[0].amount_eur == Decimal("3064.40")
+    year_perf = bundle.performances_for("Kursentwicklung", "Jahr")[0]
+    assert year_perf.percent is not None
+    assert year_perf.percent.quantize(Decimal("0.01")) == Decimal("632.58")
+    assert bundle.reasons_for("Kursentwicklung", "Jahr") == (None,)

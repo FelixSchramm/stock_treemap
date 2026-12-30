@@ -43,8 +43,12 @@ rechnet den aware `now` in die Zeitzone des Handelsplatzes um. Dadurch stimmen d
 Phasen mit unterschiedlichen Sommerzeiten (Europa wechselt am letzten Oktobersonntag,
 die USA am ersten Novembersonntag: dazwischen liegen nur fünf statt sechs Stunden
 zwischen Berlin und New York). Die deutschen Kalender und `VENUE_HOURS` bleiben
-unverändert; US-Plätze stehen absichtlich nicht in `VENUE_HOURS`, damit
-`parse_listings` für das Depot weiterhin nur deutsche Plätze und EUR akzeptiert.
+unverändert; US-Plätze stehen wegen ihrer Handelszeiten in `America/New_York` und
+eigenen Feiertage separat in `US_VENUE_HOURS`. Im Depot akzeptiert
+`local_source.DEPOT_VENUES` neben deutschen EUR-Plätzen auch die sechs US-Plätze
+in USD; die Bewertung rechnet über `USDEUR=X` in EUR um, Kursperioden bleiben in
+der Handelswährung, und ohne passenden Wechselkurs bleibt der EUR-Sheet-Wert
+(„Wechselkurs fehlt“) erhalten.
 
 ## Ablauf eines Refresh
 
