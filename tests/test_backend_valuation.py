@@ -256,23 +256,106 @@ def test_saved_scenario_supplies_report_after_an_unavailable_run(backend):
     assert detail.fundamentals.report_set == report
 
 
+def test_newly_mapped_share_is_loaded_on_wednesday(backend):
+    """AC1/AC2: a share added midweek is loaded while stored shares are skipped."""
+    settings, _, _, entries, loader, _ = backend
+    first, second = entries
+    configuration = Path(settings.app_config.source.fundamentals_file)
+    full_config = configuration.read_text(encoding="utf-8")
+    first_only, _ = full_config.split("\n[[fundamental]]\n", 1)
+    configuration.write_text(first_only, encoding="utf-8")
+    assert daily.run_daily(settings, step="valuation", clock=lambda: SUNDAY).status == "ok"
+    configuration.write_text(full_config, encoding="utf-8")
+    loader.reset_mock()
+    assert daily.run_daily(settings, step="valuation", clock=lambda: WEDNESDAY).status == "ok"
+    loader.load.assert_called_once_with([second], refresh=True)
+    with closing(store.open_store(settings.db_path)) as db:
+        _, first_detail = _read(db, first)
+        overview, second_detail = _read(db, second)
+    assert first_detail.fundamentals.last_checked_at == SUNDAY
+    assert second_detail.fundamentals.report_set == entries[second].report_set
+    assert overview.rows[1].status is Status.ASSUMPTIONS_MISSING
+
+
+def test_changed_owner_inputs_reload_on_wednesday(backend):
+    """AC3: changing ordinary_share_classes invalidates stored reports and reloads."""
+    settings, _, _, entries, loader, _ = backend
+    first, second = entries
+    assert daily.run_daily(settings, step="valuation", clock=lambda: SUNDAY).status == "ok"
+    configuration = Path(settings.app_config.source.fundamentals_file)
+    original = configuration.read_text(encoding="utf-8")
+    configuration.write_text(original.replace("ordinary_share_classes = 1", "ordinary_share_classes = 2", 1),
+                             encoding="utf-8")
+    new_owner = load_fundamental_subjects(str(configuration)).resolve(first)
+    old_entry = entries[first]
+    old_report = old_entry.report_set
+    base_version = old_report.input_version.rsplit("/", 1)[0]
+    entries[first] = replace(
+        old_entry,
+        report_set=replace(
+            old_report,
+            input_version=f"{base_version}/{new_owner.owner_digest()}",
+            capital_structure=new_owner.capital_structure(old_report.shares_period.as_of),
+        ),
+        last_checked_at=WEDNESDAY,
+    )
+    loader.reset_mock()
+    assert daily.run_daily(settings, step="valuation", clock=lambda: WEDNESDAY).status == "ok"
+    loader.load.assert_called_once_with([first], refresh=True)
+    with closing(store.open_store(settings.db_path)) as db:
+        _, first_detail = _read(db, first)
+        _, second_detail = _read(db, second)
+    assert first_detail.owner_digest == new_owner.owner_digest()
+    assert first_detail.fundamentals.last_checked_at == WEDNESDAY
+    assert second_detail.fundamentals.last_checked_at == SUNDAY
+
+
+def test_blocked_identity_is_not_requested_on_wednesday(backend):
+    """AC4: a bank without a stored entry stays UNSUPPORTED without calling the loader."""
+    settings, _, _, entries, loader, factory = backend
+    first, second = entries
+    configuration = Path(settings.app_config.source.fundamentals_file)
+    full_config = configuration.read_text(encoding="utf-8")
+    first_block, second_block = full_config.split("\n[[fundamental]]\n", 1)
+    configuration.write_text(first_block, encoding="utf-8")
+    assert daily.run_daily(settings, step="valuation", clock=lambda: SUNDAY).status == "ok"
+    bank_block = (
+        second_block
+        .replace('issuer_id = "synthetic-issuer-a"', 'issuer_id = "synthetic-issuer-b"', 1)
+        .replace('issuer_kind = "nonfinancial"', 'issuer_kind = "bank"', 1)
+    )
+    configuration.write_text(f"{first_block}\n[[fundamental]]\n{bank_block}", encoding="utf-8")
+    factory.reset_mock()
+    loader.reset_mock()
+    assert daily.run_daily(settings, step="valuation", clock=lambda: WEDNESDAY).status == "ok"
+    factory.assert_not_called()
+    loader.load.assert_not_called()
+    with closing(store.open_store(settings.db_path)) as db:
+        overview, second_detail = _read(db, second)
+    assert overview.rows[1].status is Status.UNSUPPORTED
+    assert second_detail.fundamentals.report_set is None
+
+
 def test_stored_report_must_match_current_fiscal_year_end(backend):
     """Neither stored copy is eligible after the owner changes the fiscal year end."""
-    settings, _, _, entries, _, factory = backend
-    first = next(iter(entries))
+    settings, _, _, entries, loader, _ = backend
+    first, second = entries
     assert daily.run_daily(settings, step="valuation", clock=lambda: SUNDAY).status == "ok"
     configuration = Path(settings.app_config.source.fundamentals_file)
     original = configuration.read_text(encoding="utf-8")
     configuration.write_text(original.replace('fiscal_year_end = "12-31"', 'fiscal_year_end = "06-30"'),
                              encoding="utf-8")
-    factory.reset_mock()
+    for instrument in (first, second):
+        entries[instrument] = FundamentalsEntry(FundamentalsStatus.UNAVAILABLE, entries[instrument].identity)
+    loader.reset_mock()
     for now in (WEDNESDAY, WEDNESDAY + timedelta(days=1)):
-        assert daily.run_daily(settings, step="valuation", clock=lambda: now).status == "ok"
+        assert daily.run_daily(settings, step="valuation", clock=lambda: now).status == "partial"
         with closing(store.open_store(settings.db_path)) as db:
             overview, detail = _read(db, first)
         assert overview.rows[0].status is Status.NO_DATA
         assert detail.fundamentals.report_set is None
-    factory.assert_not_called()
+    assert loader.load.call_count == 2
+    loader.load.assert_called_with([first, second], refresh=True)
 
 
 def test_scenario_identity_conflict_only_blocks_the_affected_stock(backend):
