@@ -449,3 +449,52 @@ def sentiment_snapshot(plain_markets, tmp_path) -> Path:
             assert refresh(now, http_get=FakeFeeds(feeds)) is complete
     export.export_from_path(database, tmp_path / "snapshot")
     return tmp_path / "snapshot"
+
+
+def test_refresh_markets_keeps_run_start_when_clock_passes_close(settings, monkeypatch, tmp_path):
+    """AC5: the run start decides sessions and fetched_at while the clock timestamps quotes."""
+    started = datetime(2026, 12, 23, 16, 29, 50, tzinfo=UTC)  # 17:29:50 CET, Xetra closes at 17:30
+    observed = datetime(2026, 12, 23, 16, 29, 55, tzinfo=UTC)
+    retrieved = datetime(2026, 12, 23, 16, 30, 5, tzinfo=UTC)  # 17:30:05 CET
+    calendars = market_overview.market_calendars(DAY)
+    yahoo = FakeYahoo(calendars, lambda: started)
+    for symbols in GROUPS.values():
+        for item in symbols:
+            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                      frame_exchange=item.calendar or "GER")
+
+    class _Ticker:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def history(self, **kwargs):
+            return self.inner.history(**kwargs)
+
+        def get_history_metadata(self):
+            return {**self.inner.get_history_metadata(), "regularMarketTime": observed}
+
+    captured = {}
+
+    class _StubIndexMarket(IndexMarketData):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            captured["clock"] = self._clock
+
+        def fetch(self, member, now, cals):
+            captured["now"] = now
+            return IndexRow(member, None, Decimal(100), "EUR")
+
+    monkeypatch.setattr(markets, "IndexMarketData", _StubIndexMarket)
+    monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
+    def clock():
+        return retrieved
+
+    with closing(store.open_store(tmp_path / "markets.sqlite")) as db:
+        markets.refresh_markets(db, started, ticker_factory=lambda s: _Ticker(yahoo.factory(s)),
+                                clock=clock, fred_series=BOTH)
+        bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+    assert bundle.fetched_at == started
+    assert captured["clock"] is clock and captured["now"] == started
+    dax = bundle.groups["Weltindizes"].entries[0].quote
+    assert dax.item.name == "DAX" and dax.market_open is True and dax.price == Decimal("111.11")
+    assert all(dax.percent(period) is not None for period in PERIODS)

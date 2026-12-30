@@ -20,7 +20,8 @@ MEMBER = Constituent("Synthetische Beispiel AG", "SYN.DE")
 SECRET = "synthetic-private-detail"
 
 
-def market(now=CLOSED, info_overrides=None, history_overrides=None, cache_info=False):
+def market(now=CLOSED, info_overrides=None, history_overrides=None, cache_info=False, *,
+           clock=None, quote_time=None):
     calendars = venue_calendars(now.date())
     yahoo = FakeYahoo(calendars, lambda: now)
     yahoo.add("SYN.DE", "GER", "EUR", **(history_overrides or {}))
@@ -42,8 +43,13 @@ def market(now=CLOSED, info_overrides=None, history_overrides=None, cache_info=F
             return self.inner.history(**kwargs)
 
         def get_history_metadata(self):
-            return self.inner.get_history_metadata()
-    return IndexMarketData(Ticker, cache_info=cache_info), yahoo, calendars
+            meta = self.inner.get_history_metadata()
+            if quote_time is not None:
+                meta = {**meta, "regularMarketTime": quote_time}
+            return meta
+    return IndexMarketData(
+        Ticker, cache_info=cache_info, clock=clock or (lambda: now)
+    ), yahoo, calendars
 
 
 @pytest.mark.parametrize("cache_info", [False, True])
@@ -101,6 +107,17 @@ def test_real_price_engine_and_cap_with_synthetic_yahoo(now):
     assert row.percent("Heute") == (expected_price - previous) / previous * 100
     assert len(yahoo.quote_calls("SYN.DE")) == (1 if now == RUNNING else 0)
     assert len(yahoo.history_calls("SYN.DE")) == 1
+
+
+def test_index_member_accepts_quote_newer_than_run_start():
+    now = datetime(2026, 10, 28, 10, 0, tzinfo=UTC)  # 11:00:00 CET
+    observed = now + timedelta(seconds=40)
+    retrieved = now + timedelta(seconds=45)
+    provider, _, calendars = market(now, clock=lambda: retrieved, quote_time=observed)
+    row = provider.fetch(MEMBER, now, calendars)
+    assert row.quote is not None and row.quote.price == Decimal("111.11")
+    assert all(value.percent is not None for value in row.quote.periods)
+    assert all(value.reason not in {"missing_quote", "stale_quote"} for value in row.quote.periods)
 
 
 @pytest.mark.parametrize("overrides", [

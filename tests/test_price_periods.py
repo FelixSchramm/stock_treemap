@@ -75,8 +75,13 @@ def history(
     )
 
 
-def quote(price, observed, unit=USD, basis=BASIS):
-    prov = Provenance(ValuationSource.PROVIDER, observed, observed, "synthetic")
+def quote(price, observed, unit=USD, basis=BASIS, *, retrieved=None):
+    prov = Provenance(
+        ValuationSource.PROVIDER,
+        observed if retrieved is None else retrieved,
+        observed,
+        "synthetic",
+    )
     return PriceObservation(
         Valuation(Decimal(price), ValueStatus.AVAILABLE, prov, unit), basis
     )
@@ -394,6 +399,20 @@ def test_open_and_close_boundaries(now, market_open, day):
     assert r.market_open is market_open and r.current_date == day
 
 
+def test_quote_newer_than_run_start_but_not_after_retrieval_is_accepted():
+    cal = sessions()
+    now = ny(2026, 10, 23, 11)
+    h = history(cal, overrides={date(2026, 10, 22): 100})
+    q = quote(
+        110,
+        ny(2026, 10, 23, 11, 0, 40),
+        retrieved=ny(2026, 10, 23, 11, 0, 41),
+    )
+    out = price_period_returns(h, q, cal, now)
+    assert out[PricePeriod.TODAY].percent == Decimal(10)
+    assert all(r.reason != "stale_quote" for r in out.values())
+
+
 def test_quote_without_time_or_from_the_future_is_rejected():
     cal = sessions()
     now = ny(2026, 10, 23, 11)
@@ -405,9 +424,14 @@ def test_quote_without_time_or_from_the_future_is_rejected():
             provenance=replace(undated.valuation.provenance, observed_at=None),
         ),
     )
+    future = quote(
+        100,
+        ny(2026, 10, 23, 11, 1),
+        retrieved=ny(2026, 10, 23, 11, 0, 41),
+    )
     for q, reason in [
         (undated, "missing_quote_time"),
-        (quote(100, ny(2026, 10, 23, 11, 1)), "stale_quote"),
+        (future, "stale_quote"),
     ]:
         out = price_period_returns(history(cal), q, cal, now)
         assert {r.reason for r in out.values()} == {reason}
