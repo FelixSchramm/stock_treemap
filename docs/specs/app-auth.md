@@ -1,0 +1,42 @@
+# Reusable sign-in and independent accounts for the FastAPI web app
+
+Epic: #553. Integration branch: `agents/app-auth`.
+Implementation skill: `skills/implement-app-auth/SKILL.md`. Read it alongside this spec for the assigned slice.
+
+## Goal
+Give Stock Tree a branded landing page, Google and email/password sign-in, self-registration and an isolated personal area.
+Make the same approach usable for another product through configuration and adapters in the existing repository.
+
+## Success criteria
+- Anonymous visitors in the future hosted mode see a public shell and account actions. No private requests or loaders run.
+- Verify email before access. Support provider-managed verification and password reset, session expiry and logout.
+- A verified account receives a stable product-local ID. A new user sees an empty personal area.
+- Explicit owner mapping alone permits the legacy owner dataset. Registration never grants access to it.
+- A stale response, cache, job, download or deep link cannot expose another user's data.
+- Exercise two synthetic users and a second product with a separate provider project and branded configuration.
+- Keep an implementation skill, offline regression checks and a German setup and rollback guide.
+
+## Non-goals
+- No shared accounts or SSO between products, new repository, paid SMS, custom password database or automatic account linking.
+- No live signup, real credentials, DNS, publishing, billing, production configuration or changes on hal.
+- No multi-user portfolio import, D1 cutover, hosted R2 access, report implementation or public market data. See #477, #480, #536 and #115.
+
+## Constraints
+- First provider: Firebase Authentication on the basic no-cost path. Use official SDKs. No dependency on Firestore.
+- Reusable Python in src/portfolio_dashboard/identity and browser modules in web/static/js/auth. Host owns permissions and business data.
+- Preserve the existing Streamlit auth.py, demo, direct private mode, _WriteGuard and per-session ad-hoc capabilities.
+- Hosted mode is explicit and off by default. Incomplete configuration denies private access without reverting to private-network mode.
+- In private mode the owner session may be enabled for #540. Private report reads keep the existing network rule.
+- In hosted mode private-network addresses never confer identity. Keep forwarded writes blocked pending an approved hosting design.
+- Use an issuer and subject verified for one product and project, an opaque internal ID and an explicit server-side owner binding.
+- Keep mappings outside the dashboard snapshots in an isolated SQLite adapter. Preserve a replacement boundary for D1.
+- Session exchange uses recent sign-in, in-memory client auth, secure host-only cookies, same-origin and CSRF checks.
+- No passwords or tokens in app storage, logs or URLs. No real data in tests, screenshots or issues. Synthetic offline doubles only.
+- Follow AGENTS.md and CODING_RULES.md. German user-facing UI and guides. English code, issues and skill.
+
+## Glossary
+- **Product** means an independent app with its own Firebase project, allowed origins, branding, cookies and user records.
+- **Owner** means the server-configured verified principal allowed to use the original single-owner dashboard.
+- **Member** means a verified account with its own workspace and no implicit rights to owner resources.
+
+## Learnings
