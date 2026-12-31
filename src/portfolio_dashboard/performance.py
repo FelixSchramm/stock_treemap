@@ -36,6 +36,11 @@ _SHORT_HISTORY = "Weniger als ein Jahr Historie."
 _UNVALUED = "Mindestens eine offene Position hat keinen Wert."
 _GAP = "An einem Tag mit Buchung oder Dividende fehlt ein Kurs."
 _NO_ETF_CLOSE = "Kein ETF-Kurs am oder vor dem ersten Handelstag."
+_START_AFTER_AS_OF = "Der Starttag liegt nach dem Stichtag."
+_NO_OPENING_CLOSE = (
+    "Für mindestens eine Anfangsposition fehlt ein Schlusskurs vor dem Starttag."
+)
+_EMPTY_AFTER_START = "Ab dem Starttag gibt es weder Anfangsbestand noch Buchungen."
 
 
 @dataclass(frozen=True, slots=True)
@@ -615,6 +620,66 @@ def _journal_problem(
     return None
 
 
+def _cut_at_start(
+    transactions: Sequence[Transaction],
+    closes: Mapping[str, Mapping[date, Decimal]],
+    start: date,
+) -> tuple[Sequence[Transaction], str | None]:
+    """Turn a valid journal into an equivalent one starting on ``start``.
+
+    Units left from bookings before ``start`` become one unlinked transfer-in
+    per ISIN at the last non-negative EUR close before ``start``. A linked
+    transfer-out before ``start`` whose transfer-in arrives on or after
+    ``start`` is moved to ``start`` ahead of that day's bookings so its units
+    stay in transit and carry their opening value without a cash flow.
+    """
+    if not any(txn.day < start for txn in transactions):
+        return transactions, None
+    in_transit = {
+        txn.reference for txn in transactions
+        if txn.kind is TransactionKind.TRANSFER_IN
+        and txn.reference is not None
+        and txn.day >= start
+    }
+    before = [
+        txn for txn in transactions
+        if txn.day < start and txn.txn_id not in in_transit
+    ]
+    carried = [
+        txn for txn in transactions
+        if txn.day < start and txn.txn_id in in_transit
+    ]
+    after = [txn for txn in transactions if txn.day >= start]
+    opening_ledger = build_ledger(before)
+    opening = []
+    for isin, holding in opening_ledger.holdings.items():
+        if not holding.quantity:
+            continue
+        earlier = {
+            day: close for day, close in closes.get(isin, {}).items()
+            if close >= 0 and day < start
+        }
+        if not earlier:
+            return (), _NO_OPENING_CLOSE
+        # Control prefixes keep opening lots (\x00) and carried transfers-out
+        # (\x01) ahead of bookings on ``start`` in (day, txn_id) ledger order.
+        opening.append(Transaction(
+            f"\x00opening:{isin}", start, isin, TransactionKind.TRANSFER_IN,
+            holding.quantity, 0, amount_eur=holding.quantity * earlier[max(earlier)],
+        ))
+    carried_ids = {txn.txn_id for txn in carried}
+    moved = [replace(txn, txn_id=f"\x01{txn.txn_id}", day=start) for txn in carried]
+    after = [
+        replace(txn, reference=f"\x01{txn.reference}")
+        if txn.reference in carried_ids else txn
+        for txn in after
+    ]
+    cut = (*opening, *moved, *after)
+    if not cut:
+        return (), _EMPTY_AFTER_START
+    return cut, None
+
+
 def build_performance(
     transactions: Sequence[Transaction],
     *,
@@ -625,6 +690,7 @@ def build_performance(
     dividends: Mapping[str, Mapping[date, Decimal]] | None = None,
     rejected_rows: int = 0,
     problem: str | None = None,
+    start: date | None = None,
 ) -> Performance:
     """Performance of the journal up to the valuation day.
 
@@ -638,11 +704,21 @@ def build_performance(
     :param rejected_rows: journal rows the parser refused.
     :param problem: why the quantities of a sound journal cannot be trusted,
         e.g. a split while held.
+    :param start: optional first day to include; holdings from before it start
+        at their last EUR close before ``start``.
     :return: figures, curves and comparisons; all "n. v." for a faulty journal
         or a given ``problem``.
     """
     ledger = build_ledger(transactions)
     problem = _journal_problem(transactions, ledger, rejected_rows, as_of) or problem
+    if problem is None and start is not None:
+        if start > as_of:
+            problem = _START_AFTER_AS_OF
+        else:
+            cut, problem = _cut_at_start(transactions, closes, start)
+            if problem is None and cut is not transactions:
+                transactions = cut
+                ledger = build_ledger(transactions)
     if problem is not None:
         missing = Figure(None, problem)
         variant = Variant(missing, missing)
