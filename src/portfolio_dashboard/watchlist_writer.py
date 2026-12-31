@@ -81,6 +81,7 @@ from portfolio_dashboard.watchlist_refresh import MAX_WATCHLIST_ROWS
 from portfolio_dashboard.watchlist_sheet import (
     BASIC_HEADERS,
     OPTIONAL_HEADERS,
+    WatchlistRowStatus,
     parse_watchlist_rows,
 )
 
@@ -403,6 +404,20 @@ def _validated_watchlist_range(
     return parsed, title
 
 
+def _same_credentials_file(left: str, right: str) -> bool:
+    """Return True when two paths resolve to or share the same credential file."""
+    try:
+        left_path = Path(left).expanduser()
+        right_path = Path(right).expanduser()
+        if left_path.resolve(strict=False) == right_path.resolve(strict=False):
+            return True
+        if left_path.exists() and right_path.exists():
+            return os.path.samefile(left_path, right_path)
+        return False
+    except OSError:
+        return left == right
+
+
 def load_watchlist_writer_config(environ: Mapping[str, str]) -> WatchlistWriterConfig:
     """Load opt-in Watchlist writer configuration from process environment variables.
 
@@ -436,15 +451,8 @@ def load_watchlist_writer_config(environ: Mapping[str, str]) -> WatchlistWriterC
 
     writer_creds = _required(environ, "WATCHLIST_WRITER_CREDENTIALS_FILE")
     reader_creds = _text(environ, "PORTFOLIO_SHEETS_CREDENTIALS_FILE")
-    if reader_creds:
-        try:
-            same_file = Path(writer_creds).expanduser().resolve(
-                strict=False
-            ) == Path(reader_creds).expanduser().resolve(strict=False)
-        except OSError:
-            same_file = writer_creds == reader_creds
-        if same_file:
-            raise ConfigurationError("Konfiguration ungültig: WATCHLIST_WRITER_CREDENTIALS_FILE.")
+    if reader_creds and _same_credentials_file(writer_creds, reader_creds):
+        raise ConfigurationError("Konfiguration ungültig: WATCHLIST_WRITER_CREDENTIALS_FILE.")
 
     issuer = _text(environ, "REPORTS_OIDC_ISSUER")
     subject = _text(environ, "REPORTS_OIDC_OWNER_SUBJECT")
@@ -487,15 +495,9 @@ def build_writer_session(
     if enabled is not True or not isinstance(credentials_file, str) or not credentials_file.strip():
         raise _credential_error()
     if readonly_credentials_file is not None:
-        if not isinstance(readonly_credentials_file, str):
-            raise _credential_error()
-        try:
-            same_file = Path(credentials_file).expanduser().resolve(
-                strict=False
-            ) == Path(readonly_credentials_file).expanduser().resolve(strict=False)
-        except OSError:
-            same_file = credentials_file == readonly_credentials_file
-        if same_file:
+        if not isinstance(readonly_credentials_file, str) or _same_credentials_file(
+            credentials_file, readonly_credentials_file
+        ):
             raise _credential_error()
     try:
         info = json.loads(Path(credentials_file).read_text(encoding="utf-8"))
@@ -862,7 +864,9 @@ class SqliteTupleAssociationStore:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if created or (app_id == 0 and version == 0):
                 existing = connection.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type IN ('table', 'index', 'trigger', 'view') "
+                    "AND name NOT LIKE 'sqlite_%'"
                 ).fetchall()
                 if existing:
                     raise TupleAssociationError("incompatible")
@@ -1363,15 +1367,17 @@ def _has_partial_watchlist_row(
     *,
     first_row: int,
     candidate: WatchlistCandidate,
+    fallback_rows: frozenset[int] = frozenset(),
 ) -> bool:
-    """Return True if a dropped raw Watchlist row carries matching ISIN or symbol."""
+    """Return True if a dropped or fallback Watchlist row carries matching ISIN or symbol."""
     cand_isin = _isin(candidate.isin) if isinstance(candidate.isin, str) else None
     cand_symbol = _norm_raw_token(candidate.symbol)
     isin_col = wl_columns.get("isin")
     sym_col = wl_columns.get("symbol")
     for offset in range(1, len(wl_rows)):
         source_row = first_row + offset
-        if source_row in parsed_rows:
+        is_fallback = source_row in fallback_rows
+        if source_row in parsed_rows and not is_fallback:
             continue
         row_isin = (
             _norm_raw_token(_cell_at(wl_rows, offset, isin_col).effective)
@@ -1383,6 +1389,10 @@ def _has_partial_watchlist_row(
             if sym_col is not None
             else None
         )
+        if is_fallback:
+            if cand_symbol is not None and row_sym == cand_symbol:
+                return True
+            continue
         if (cand_isin is not None and row_isin == cand_isin) or (
             cand_symbol is not None and row_sym == cand_symbol
         ):
@@ -1758,12 +1768,18 @@ class SheetsWatchlistMembershipWriter:
         ):
             return None, None, None, (MembershipWriteStatus.CONFLICT, "partial_existing_instrument")
         parsed_wl_rows = frozenset(item.source_row for item in parsed_wl.items)
+        fallback_wl_rows = frozenset(
+            item.source_row
+            for item in parsed_wl.items
+            if item.status is WatchlistRowStatus.FALLBACK
+        )
         if _has_partial_watchlist_row(
             snapshot.watchlist_rows,
             wl_layout.columns,
             parsed_wl_rows,
             first_row=wl_range.first_row,
             candidate=candidate,
+            fallback_rows=fallback_wl_rows,
         ):
             return (
                 None,
@@ -1953,7 +1969,7 @@ class SheetsWatchlistMembershipWriter:
         if resolution.action is ResolutionAction.ALREADY_PRESENT:
             # Reconcile a previously prepared/unknown ISIN-less write for this exact intent.
             if (
-                request.candidate.isin is None
+                not (isinstance(request.candidate.isin, str) and request.candidate.isin.strip())
                 and resolution.provisional_match is not None
                 and self._associations is not None
             ):

@@ -985,3 +985,91 @@ def test_non_ascii_writer_sheet_id_raises_configuration_error(tmp_path):
     }
     with pytest.raises(ConfigurationError):
         load_watchlist_writer_config(env)
+
+
+def test_review_hardlink_fallback_row_whitespace_isin_and_uninit_view(tmp_path):
+    import sqlite3
+
+    # 1. Hardlinked reader/writer credential files must be refused by config and session builder.
+    reader_key = tmp_path / "reader.json"
+    writer_link = tmp_path / "writer_hardlink.json"
+    reader_key.write_text(json.dumps({"type": "service_account"}), encoding="utf-8")
+    os.link(reader_key, writer_link)
+    hardlink_env = {
+        "REPORTS_ENABLED": "1",
+        "REPORTS_WRITER_ENABLED": "1",
+        "WATCHLIST_WRITER_ENABLED": "1",
+        "PORTFOLIO_SHEET_ID": SHEET_ID,
+        "WATCHLIST_WRITER_SHEET_ID": SHEET_ID,
+        "PORTFOLIO_WATCHLIST_RANGE": WL_RANGE,
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": str(reader_key),
+        "WATCHLIST_WRITER_CREDENTIALS_FILE": str(writer_link),
+    }
+    with pytest.raises(ConfigurationError):
+        load_watchlist_writer_config(hardlink_env)
+    with pytest.raises(SheetsWriterCredentialError):
+        build_writer_session(
+            str(writer_link), enabled=True, readonly_credentials_file=str(reader_key)
+        )
+
+    # 2. FALLBACK Watchlist row carrying a matching symbol (missing venue) must CONFLICT, never duplicate.
+    fb_session = FakeSheetsSession({
+        SHEET_ID: {
+            "Watchlist": [
+                _wl_header_row(),
+                _input_wl_row(2, name="Alt Eintrag", symbol="NOI.DE", venue="", currency="EUR"),
+                _input_wl_row(3),
+            ],
+            "Instrumente": [_inst_headers()],
+        }
+    })
+    assoc = InMemoryTupleAssociationStore()
+    fb_cand = _candidate(name="Neu Ohne ISIN AG", symbol="NOI.DE", venue="GER", currency="EUR", isin=None)
+    fb_req = MembershipWriteRequest(intent_id=INTENT_1, report_id=REPORT_1, candidate=fb_cand)
+    res_fb = SheetsWatchlistMembershipWriter(_config(), fb_session, association_store=assoc).ensure_membership(
+        fb_req, grant=_grant()
+    )
+    assert res_fb.status is MembershipWriteStatus.CONFLICT
+    assert res_fb.reason == "partial_existing_watchlist_row"
+    assert all(r["method"] == "GET" for r in fb_session.requests)
+
+    # 3. Whitespace-only candidate ISIN reconciles an UNKNOWN tuple association once row appears.
+    ws_assoc = InMemoryTupleAssociationStore()
+    ws_assoc.record_prepared(
+        "WSI.DE", "GER", "EUR", intent_id=INTENT_1, report_id=REPORT_1, updated_at=NOW
+    )
+    ws_assoc.mark_unknown(INTENT_1, updated_at=NOW)
+    ws_session = FakeSheetsSession({
+        SHEET_ID: {
+            "Watchlist": [
+                _wl_header_row(),
+                _input_wl_row(2, name="Blank ISIN AG", symbol="WSI.DE", venue="GER", currency="EUR"),
+            ],
+            "Instrumente": [_inst_headers()],
+        }
+    })
+    ws_cand = _candidate(name="Blank ISIN AG", symbol="WSI.DE", venue="GER", currency="EUR", isin="   ")
+    ws_req = MembershipWriteRequest(intent_id=INTENT_1, report_id=REPORT_1, candidate=ws_cand)
+    res_ws = SheetsWatchlistMembershipWriter(_config(), ws_session, association_store=ws_assoc).ensure_membership(
+        ws_req, grant=_grant()
+    )
+    assert res_ws.status is MembershipWriteStatus.ALREADY_PRESENT
+    assert ws_assoc.get_by_tuple("WSI.DE", "GER", "EUR").state is TupleAssociationState.CONFIRMED
+
+    # 4. Uninitialized SQLite file with a foreign view (app_id=0, version=0) is rejected unchanged.
+    foreign_dir = _private_dir(tmp_path)
+    foreign_db = foreign_dir / TUPLE_ASSOC_FILENAME
+    conn = sqlite3.connect(foreign_db)
+    conn.execute("CREATE VIEW foreign_view AS SELECT 1 AS ok")
+    conn.commit()
+    conn.close()
+    os.chmod(foreign_db, 0o600)
+    with pytest.raises(TupleAssociationError) as incompat:
+        SqliteTupleAssociationStore(foreign_dir).record_prepared(
+            "SYN.DE", "GER", "EUR", intent_id=INTENT_1, report_id=REPORT_1, updated_at=NOW
+        )
+    assert incompat.value.code == "incompatible"
+    conn = sqlite3.connect(foreign_db)
+    assert conn.execute("PRAGMA application_id").fetchone()[0] == 0
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+    conn.close()
