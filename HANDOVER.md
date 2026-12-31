@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 597
-current_pr: null
+current_pr: 625
 integration_branch: agents/depot-tracking
 issues: [595, 596, 597, 598]
 ---
@@ -18,15 +18,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#597** implemented on `issue-597-performance-start-view` (`b70ff67`), PR **#625** open against `agents/depot-tracking`.
 
 ## Next step
 
-- Start issue **#597** as `WORKER` on a new branch off `agents/depot-tracking`.
+- Review PR **#625** (issue **#597**) as `REVIEWER`, wait for green GitHub CI, merge into `agents/depot-tracking`, and close **#597**.
 
 ## Open questions / decisions taken
 
 - Full test suite runs in GitHub CI only (host memory rule forbids running it locally on this machine).
+- No Chromium/Playwright on this host, so AC6 (390 px light/dark wrap) was verified via CSS layout/tokens and existing rules rather than screenshots.
 - Settled design choices for `#595` and `#596` are recorded in `docs/decisions.md` and `docs/specs/depot-tracking.md`.
 
 ## Known pitfalls
