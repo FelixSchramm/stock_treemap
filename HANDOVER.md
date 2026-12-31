@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 538
-current_pr: null
+current_pr: 592
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#538** — PR **#592** (`issue-538-cited-opportunities`) ready for review (`uv run --locked ruff check .` clean; `uv run --locked pytest -q --disable-warnings -n 3`: `5219 passed, 1 skipped`).
 
 ## Next step
 
-- Implement issue **#538** as `WORKER`.
+- Review PR **#592** for issue **#538** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
