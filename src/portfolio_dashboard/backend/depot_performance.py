@@ -13,6 +13,7 @@ from decimal import Decimal
 from itertools import pairwise
 
 from portfolio_dashboard.ledger import Transaction, TransactionKind, build_ledger
+from portfolio_dashboard.models import InstrumentType, PortfolioSnapshot, SnapshotStatus
 from portfolio_dashboard.performance import (
     DepotPerformance,
     _cut_at_start,
@@ -22,6 +23,7 @@ from portfolio_dashboard.performance import (
     build_performance,
 )
 from portfolio_dashboard.refresh import DashboardBundle
+from portfolio_dashboard.sheet_tables import InstrumentRecord, Tables
 from portfolio_dashboard.sheets_adapter import JournalReadResult
 
 from . import store
@@ -244,3 +246,32 @@ def demo_depot_performance(as_of: date, open_values: Sequence[Decimal]) -> Depot
     return _combine(
         transactions, prices, as_of=as_of, names=_DEMO_NAMES,
         values=dict(zip((_DEMO_A, _DEMO_B), open_values, strict=True)))
+
+
+def demo_journal_result(attempted_at: datetime) -> JournalReadResult:
+    """Build the synthetic journal matching ``demo_depot_performance``.
+
+    :param attempted_at: Timezone-aware synthetic read timestamp.
+    :return: Complete ``JournalReadResult`` with demo instruments, bookings and FIFO ledger.
+    """
+    types = {
+        _DEMO_A: InstrumentType.STOCK,
+        _DEMO_B: InstrumentType.ETF,
+        _DEMO_C: InstrumentType.STOCK,
+        _DEMO_D: InstrumentType.DERIVATIVE,
+    }
+    instruments = tuple(
+        InstrumentRecord(isin=isin, name=name, instrument_type=types[isin], source_row=row)
+        for row, (isin, name) in enumerate(_DEMO_NAMES.items(), start=2)
+    )
+    transactions = tuple(
+        Transaction(
+            f"D{row:02}", day, isin, kind, Decimal(units), row,
+            amount_eur=Decimal(amount),
+            tax_eur=None if tax is None else Decimal(tax),
+        )
+        for row, (day, isin, kind, units, amount, tax) in enumerate(_DEMO_BOOKINGS, start=1)
+    )
+    tables = Tables(instruments, transactions, ())
+    snapshot = PortfolioSnapshot(attempted_at=attempted_at, status=SnapshotStatus.COMPLETE)
+    return JournalReadResult(snapshot, (), tables, build_ledger(transactions))

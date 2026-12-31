@@ -472,6 +472,20 @@ def _clear_session_cookie(response: Response) -> None:
     )
 
 
+def _http_error_types() -> tuple[type[BaseException], ...]:
+    """Return installed ``httpx`` and ``httpx2`` base error classes for Authlib calls.
+
+    Authlib 1.9+ prefers ``httpx2`` over ``httpx`` when installed (for example via ``mcp``).
+    """
+    import httpx
+
+    try:
+        import httpx2
+    except ImportError:
+        return (httpx.HTTPError,)
+    return (httpx.HTTPError, httpx2.HTTPError)
+
+
 def _apply_security_headers(response: Response) -> Response:
     """Mark a report or auth response non-cacheable and referrer-safe."""
     for name, value in _SECURITY_HEADERS.items():
@@ -894,8 +908,8 @@ class ReportAccess:
             if oidc is None:
                 raise ReportAccessError(503, REPORTS_AUTH_UNCONFIGURED_MESSAGE)
             client = self._oauth_client()
+            http_errors = _http_error_types()
             try:
-                import httpx
                 from authlib.common.errors import AuthlibBaseError
 
                 metadata = await client.load_server_metadata()
@@ -907,7 +921,7 @@ class ReportAccess:
                 login_session: dict[str, object] = {}
                 auth_request = Request(dict(request.scope, session=login_session))
                 redirect = await client.authorize_redirect(auth_request, oidc.redirect_uri)
-            except (AuthlibBaseError, httpx.HTTPError, ValueError, KeyError, ConfigurationError):
+            except (AuthlibBaseError, *http_errors, ValueError, KeyError, ConfigurationError):
                 raise ReportAccessError(503, LOGIN_UNAVAILABLE_MESSAGE) from None
             if not login_session:
                 raise ReportAccessError(503, LOGIN_UNAVAILABLE_MESSAGE)
@@ -949,8 +963,8 @@ class ReportAccess:
                 raise ReportAccessError(401, CALLBACK_FAILED_MESSAGE, clear_cookie=True)
             now = self._now()
             now_ts = now.timestamp()
+            http_errors = _http_error_types()
             try:
-                import httpx
                 from authlib.common.errors import AuthlibBaseError
                 from joserfc.errors import JoseError
 
@@ -969,7 +983,7 @@ class ReportAccess:
                     claims_options={"iss": {"values": [oidc.issuer]}},
                 )
             except (
-                AuthlibBaseError, JoseError, httpx.HTTPError, ValueError, KeyError, ConfigurationError,
+                AuthlibBaseError, JoseError, *http_errors, ValueError, KeyError, ConfigurationError,
             ):
                 raise ReportAccessError(401, CALLBACK_FAILED_MESSAGE, clear_cookie=True) from None
             if (
