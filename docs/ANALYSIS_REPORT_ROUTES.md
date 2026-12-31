@@ -17,6 +17,7 @@ Endpunkte nicht installiert.
 | --- | --- | --- |
 | `GET /api/reports` | `private_reader` | Paginierte Übersicht (neueste zuerst), filterbar nach `instrument_id`, `symbol`, `venue`, `currency`, `identity_status`, `limit` (`1..200`), opakem `cursor`. Keine Schreibvorgänge, keine Entfernungsrückfragen. |
 | `GET /api/reports/{report_id}` | `private_reader` | Vollständige Details, Herkunft, Zeitstempel, Belege, DCF-Revisionen sowie getrennte Statuswerte für lokalen Speicher, R2-Abgleich und Watchlist (inkl. Konfliktgrund und validierten Lösungsoptionen). Keine Schreibvorgänge, keine Entfernungsrückfragen. |
+| `GET /api/reports/{report_id}/pdf` | `private_reader` | Erzeugt im Speicher eine A4-PDF-Kopie (`application/pdf`, sicherer Dateiname `bericht-<id>-rev<N>.pdf` bzw. `-basis.pdf`) aus derselben bereinigten Detailansicht (`src/portfolio_dashboard/report_pdf.py`, Issue #548). Optional genau ein Selektor: `?revision=<N>` (1-basiert) oder `?revision_id=<32-hex>`. |
 | `GET /api/reports/removal-decisions` | `require_owner(require_writer=False)` | Nur für den authentifizierten Besitzer: offene Entfernungsrückfragen nach bestätigter Watchlist-Entfernung (optional `?include_deferred=true`). |
 | `POST /api/reports/removal-decisions/{question_id}` | `require_owner(require_writer=True)` | Besitzerentscheidung `keep`, `dismiss` (dauerhaft zurückstellen ohne Löschen) oder `delete` (nur mit `confirmed: true`, exakter `membership_loss_key`, exakt angezeigtem `report_ids`-Set, aktuellen `versions` und zweiter Mitgliedschaftsprüfung). |
 | `POST /api/reports/{report_id}/delete` | `require_owner(require_writer=True)` | Einzellöschung mit `expected_version` und `confirmed: true`. Lässt andere Berichte und Sheet-Zeilen unberührt und merkt eine inhaltsfreie R2-Löschung (`pending`) vor. |
@@ -43,3 +44,10 @@ Endpunkte nicht installiert.
 - **Kein Snapshot-Fallback:** Die Historie funktioniert auch bei deaktivierter
   KI (`adhoc=None`) und greift niemals auf öffentliche Snapshots oder
   Browser-Caches zurück.
+- **PDF-Ausgabe (#548):** Die PDF-Erzeugung nutzt ausschließlich ReportLab-`Canvas`
+  mit explizitem Zeilenumbruch und lokal vorhandenen Schriften (bevorzugt
+  DejaVu Sans, offline-Fallback Vera) — kein HTML/XML-Parser (`Paragraph`), keine
+  entfernten Ressourcen, keine anklickbaren Links und keine temporären Dateien.
+  Unbekannte, gelöschte oder zu einem anderen Bericht gehörende Revisionen liefern
+  `404` ohne Rückfall auf die neueste Revision; Renderfehler liefern `500` ohne
+  Berichtstext in Antwort oder Log.
