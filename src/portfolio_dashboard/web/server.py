@@ -111,6 +111,7 @@ from portfolio_dashboard.web.report_access import (
     ReportBoundaryGuard,
     is_reports_path,
 )
+from portfolio_dashboard.web.report_import import install_report_import_routes
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
 from portfolio_dashboard.web.views.adhoc import (
     DEMO_NOTE,
@@ -647,6 +648,12 @@ def create_app(
             allowed_hosts=active_report_access.config.effective_allowed_hosts,
         )
         active_report_access.install(app)
+        install_report_import_routes(
+            app,
+            report_access=active_report_access,
+            report_store=report_store,
+            clock=clock,
+        )
     # Outermost, so refusals of the guards are marked as well.
     app.add_middleware(_PrivateNoStore)
 
