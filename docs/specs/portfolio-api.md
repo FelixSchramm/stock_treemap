@@ -31,3 +31,6 @@ The owner sends Claude a receipt, screenshot or CSV. Claude shows an exact previ
 - **Token**: single-use, valid ten minutes, bound to the exact plan and to the journal state it was made from.
 
 ## Learnings
+- `src/portfolio_dashboard/journal_writer.py` provides `SheetsJournalWriter` (opt-in via `JOURNAL_WRITES_ENABLED=1`, single `RAW` `values:batchUpdate`, no `values.append`) and `SqliteJournalChangeLog` (`journal_change_log.sqlite3`, mode `0600` in `0700` dir, `geplant`/`geschrieben`/`unklar`); `FakeSheetsSession` in `watchlist_writer.py` supports `apply_only_first_entries` and preserves `effectiveFormat` on POST.
+- Exact live headers for `Käufe` and `Verkäufe` are absent from the repo, so `journal_writer.py` refuses writes to them (`tab_not_configured`) until explicit `TabPolicy` objects are supplied; `Depot` defaults to `Investiert (EUR)` from `sheet_parser.SHEET_HEADERS` and permanently forbids `Anzahl` and row inserts.
+- `reconcile()` keeps `unklar` records with hint `formula_not_preserved` sticky (the original formula text is not persisted), and `apply()` retries of `geplant` records keep the existing hint when blocked by an unrelated non-empty cell.
