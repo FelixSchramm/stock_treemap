@@ -89,6 +89,19 @@ def _table(
     return table
 
 
+def _total_label(start: date | None) -> str:
+    """Title the total result, naming ``start`` when configured."""
+    return TOTAL_LABEL if start is None else f"Gesamtergebnis seit {_day(start)}"
+
+
+def _start_note(start: date) -> str:
+    """Explain how a configured start day treats earlier bookings and holdings."""
+    return (
+        f"Ab {_day(start)}: frühere Käufe und Verkäufe zählen nicht, "
+        "bereits gehaltene Stücke gehen mit ihrem Wert zu diesem Tag ein."
+    )
+
+
 def total_result(result: DepotPerformance | None) -> dict[str, object] | None:
     """Build the line below the key figures of Bestand.
 
@@ -99,7 +112,7 @@ def total_result(result: DepotPerformance | None) -> dict[str, object] | None:
         return None
     performance = result.performance
     return {
-        "label": TOTAL_LABEL,
+        "label": _total_label(result.start),
         "note": f"Stand {_day(performance.as_of)}",
         **_money(performance.gain_eur, signed=True),
     }
@@ -120,7 +133,7 @@ def _kpis(result: DepotPerformance) -> list[dict[str, object]]:
     reason = result.missing.get(_MSCI_WORLD)
     return [
         _kpi(
-            TOTAL_LABEL, _money(performance.gain_eur, signed=True),
+            _total_label(result.start), _money(performance.gain_eur, signed=True),
             "Wert minus Nettokäufe, vor Steuern, ohne Dividenden", term="begriff-gesamtergebnis",
         ),
         _kpi(
@@ -286,9 +299,12 @@ def _euro_chart(
 
 
 def _index_chart(result: DepotPerformance) -> dict[str, object]:
-    """Build "100 Euro seit dem ersten Kauf" from the time-weighted series."""
+    """Build the 100-EUR index chart from the time-weighted series."""
     performance = result.performance
-    title = "100 Euro seit dem ersten Kauf"
+    title = (
+        "100 Euro seit dem ersten Kauf" if result.start is None
+        else f"100 Euro seit {_day(result.start)}"
+    )
     reason = performance.twr.total_percent.reason
     return {
         "title": title,
@@ -423,8 +439,10 @@ def _years(result: DepotPerformance, empty: str) -> dict[str, object]:
             empty,
         ),
         "note": (
-            "Das erste Jahr zählt ab der ersten Buchung, das laufende bis zum "
-            f"{_day(performance.as_of)}. Keine Rendite ist auf ein Jahr hochgerechnet."
+            "Das erste Jahr zählt "
+            + ("ab der ersten Buchung" if result.start is None else f"ab dem {_day(result.start)}")
+            + f", das laufende bis zum {_day(performance.as_of)}. "
+            "Keine Rendite ist auf ein Jahr hochgerechnet."
         ),
     }
 
@@ -514,7 +532,7 @@ def performance_view(result: DepotPerformance) -> dict[str, object]:
     performance = result.performance
     # Net purchases are only missing for a faulty journal, which also empties years and sales.
     empty = f"{NOT_AVAILABLE}: {performance.net_purchases_eur.reason or 'Grund nicht verfügbar'}"
-    return {
+    view = {
         "available": True,
         "data_date": _day(performance.as_of),
         "kpis": _kpis(result),
@@ -525,3 +543,6 @@ def performance_view(result: DepotPerformance) -> dict[str, object]:
         "sales": _sales(result, empty),
         "notes": _notes(result),
     }
+    if result.start is not None:
+        view["start_note"] = _start_note(result.start)
+    return view

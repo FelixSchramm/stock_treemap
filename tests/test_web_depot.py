@@ -70,6 +70,7 @@ from portfolio_dashboard.web.views.depot_performance import (
     ETFS,
     NOT_CALCULATED_MESSAGE,
     performance_view,
+    total_result,
 )
 from portfolio_dashboard.web.views.depot_risk import (
     NO_LEVERAGE_MESSAGE,
@@ -652,6 +653,12 @@ def test_demo_performance_shows_the_stored_figures_in_all_parts():
 
     assert response.status_code == 200
     assert (body["available"], body["data_date"]) == (True, "23.10.2026")
+    assert "start_note" not in body
+    assert body["charts"]["index"]["title"] == "100 Euro seit dem ersten Kauf"
+    assert body["years"]["note"] == (
+        "Das erste Jahr zählt ab der ersten Buchung, das laufende bis zum 23.10.2026. "
+        "Keine Rendite ist auf ein Jahr hochgerechnet."
+    )
     msci, *_ = figures.comparisons
     assert [(kpi["label"], kpi["display"]) for kpi in body["kpis"]] == [
         ("Gesamtergebnis seit dem ersten Kauf", "+510,00 EUR"),
@@ -866,6 +873,28 @@ def test_faulty_journal_leaves_only_reasons():
     assert value["panel"]["overlays"] == []
     assert reason in value["note"]
     assert "Alle Verkäufe haben einen Steuereintrag." not in body["notes"]
+
+
+def test_performance_view_names_the_start_day_and_explains_the_opening_holding():
+    """#597 AC1-AC3, AC5: with start set, headings, notes and Bestand line name it."""
+    stored = replace(_stored_performance(), start=date(2024, 6, 3))
+    body = performance_view(stored)
+
+    assert body["kpis"][0]["label"] == "Gesamtergebnis seit 03.06.2024"
+    assert total_result(stored)["label"] == "Gesamtergebnis seit 03.06.2024"
+    assert body["charts"]["index"]["title"] == "100 Euro seit 03.06.2024"
+    assert body["charts"]["index"]["panel"]["label"] == "100 Euro seit 03.06.2024"
+    assert body["start_note"] == (
+        "Ab 03.06.2024: frühere Käufe und Verkäufe zählen nicht, "
+        "bereits gehaltene Stücke gehen mit ihrem Wert zu diesem Tag ein."
+    )
+    assert body["years"]["note"] == (
+        "Das erste Jahr zählt ab dem 03.06.2024, das laufende bis zum 23.10.2026. "
+        "Keine Rendite ist auf ein Jahr hochgerechnet."
+    )
+    serialized = json.dumps(body, ensure_ascii=False)
+    assert "ersten Kauf" not in serialized
+    assert "ersten Buchung" not in serialized
 
 
 def test_bestand_names_the_total_result_of_the_stored_run():
