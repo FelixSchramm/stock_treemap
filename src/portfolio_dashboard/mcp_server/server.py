@@ -37,6 +37,12 @@ from portfolio_dashboard.mcp_server.analysis_tools import (
     read_share_analysis,
     read_watchlist,
 )
+from portfolio_dashboard.mcp_server.booking_tools import (
+    BOOKING_DISABLED_MESSAGE,
+    BookingService,
+    _disabled_commit_payload,
+    _disabled_preview_payload,
+)
 from portfolio_dashboard.mcp_server.dcf_tools import (
     calculate_dcf_cases_tool,
     read_portfolio_fit,
@@ -177,6 +183,28 @@ SAVE_REPORT_DESCRIPTION = (
     "einem ausdrücklichen Ja des Besitzers auf die gezeigte Vorschau auf. Wiederholte "
     "Aufrufe mit demselben Token liefern denselben Bericht."
 )
+PREVIEW_BOOKING_DESCRIPTION = (
+    "Prüft eine abgeschlossene Buchung (Kauf, Sparplan oder Verkauf; Knock-out als Verkauf "
+    "zum Restwert) ohne Schreibzugriff und ohne Protokolleintrag. Liefert die neue Journalzeile, "
+    "Stückzahl und Kosten vor und nach der Buchung, das realisierte Ergebnis bei Verkäufen, "
+    "Warnungen/Fehler sowie bei fehlerfreier Prüfung (und bestätigten Warnungen über "
+    "accept_warnings=true in einer neuen Vorschau) ein 10 Minuten gültiges Vorschau-Token. "
+    "Zeige die Vorschau vollständig an, frage ausdrücklich nach und rufe commit_booking erst "
+    "nach einem ausdrücklichen Ja des Besitzers zu genau dieser Vorschau auf. "
+    "Ist JOURNAL_WRITES_ENABLED nicht 1, meldet das Tool, dass Buchungen deaktiviert sind."
+)
+COMMIT_BOOKING_DESCRIPTION = (
+    "Schreibt eine zuvor geprüfte Buchung ausschließlich anhand des Vorschau-Tokens in das "
+    "Sheet-Journal und liest txn_id sowie Stückzahl vor und nach der Buchung zurück. Prüft "
+    "vorher erneut den Journalstand; bei jeder Änderung wird mit „Bitte neue Vorschau“ "
+    "abgelehnt und nichts geschrieben. Zeige die Vorschau vorher vollständig an, frage "
+    "ausdrücklich nach und rufe dieses Tool ausschließlich nach einem ausdrücklichen Ja des "
+    "Besitzers zu genau dieser Vorschau auf. Ein zweiter Aufruf mit demselben Token liefert "
+    "das erste Ergebnis ohne erneutes Schreiben. Ist JOURNAL_WRITES_ENABLED nicht 1, meldet "
+    "das Tool, dass Buchungen deaktiviert sind."
+)
+INTERNAL_PREVIEW_BOOKING_ERROR_MESSAGE = "Interner Fehler bei der Buchungsvorschau."
+INTERNAL_COMMIT_BOOKING_ERROR_MESSAGE = "Interner Fehler beim Buchen der Transaktion."
 INTERNAL_DCF_ERROR_MESSAGE = "Interner Fehler bei der DCF-Berechnung."
 INTERNAL_PORTFOLIO_FIT_ERROR_MESSAGE = "Interner Fehler beim Prüfen des Depot-Fits."
 INTERNAL_PREVIEW_REPORT_ERROR_MESSAGE = "Interner Fehler bei der Berichtsvorschau."
@@ -570,6 +598,8 @@ def create_mcp_server(
     portfolio_fit_provider: Callable[[str, str | float | int | None], dict[str, object]] | None = None,
     preview_report_provider: Callable[[object], dict[str, object]] | None = None,
     save_report_provider: Callable[[str], dict[str, object]] | None = None,
+    preview_booking_provider: Callable[..., dict[str, object]] | None = None,
+    commit_booking_provider: Callable[[str], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -1068,6 +1098,95 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=save_report type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_SAVE_REPORT_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="preview_booking",
+        title="Buchungsvorschau",
+        description=PREVIEW_BOOKING_DESCRIPTION,
+        annotations=_readonly_annotations("Buchungsvorschau"),
+    )
+    def preview_booking(
+        isin: str,
+        date: str,
+        kind: str,
+        units: str | float | int,
+        price_eur: str | float | int | None = None,
+        amount_eur: str | float | int | None = None,
+        fee_eur: str | float | int | None = None,
+        tax_eur: str | float | int | None = None,
+        broker_ref: str | None = None,
+        note: str | None = None,
+        fifo_cost_eur: str | float | int | None = None,
+        accept_warnings: bool = False,
+    ) -> dict[str, object]:
+        """Validate one completed trade without writing and issue a preview token when allowed.
+
+        :param isin: Target instrument ISIN (must exist in ``Instrumente``).
+        :param date: Booking date as ``YYYY-MM-DD``.
+        :param kind: Trade kind (``Kauf``, ``Sparplan`` or ``Verkauf``).
+        :param units: Positive unit count as plain decimal text or number.
+        :param price_eur: Optional unit price in EUR.
+        :param amount_eur: Optional gross/net total amount in EUR per booking rule.
+        :param fee_eur: Optional fee in EUR.
+        :param tax_eur: Optional tax in EUR (sales only).
+        :param broker_ref: Optional broker reference (duplicates refused).
+        :param note: Optional literal note text.
+        :param fifo_cost_eur: Optional statement FIFO cost in EUR (sales only).
+        :param accept_warnings: Acknowledge warnings in a new preview to receive a token.
+        :return: Preview payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid arguments or read errors.
+        """
+        if preview_booking_provider is None:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return preview_booking_provider(
+                isin=isin,
+                booking_date=date,
+                kind=kind,
+                units=units,
+                price_eur=price_eur,
+                amount_eur=amount_eur,
+                fee_eur=fee_eur,
+                tax_eur=tax_eur,
+                broker_ref=broker_ref,
+                note=note,
+                fifo_cost_eur=fifo_cost_eur,
+                accept_warnings=accept_warnings,
+            )
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=preview_booking type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PREVIEW_BOOKING_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="commit_booking",
+        title="Buchung ausführen",
+        description=COMMIT_BOOKING_DESCRIPTION,
+        annotations=ToolAnnotations(
+            title="Buchung ausführen",
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        ),
+    )
+    def commit_booking(token: str) -> dict[str, object]:
+        """Commit a previously previewed booking strictly from its opaque ``token``.
+
+        :param token: Opaque preview token returned by ``preview_booking``.
+        :return: Commit outcome with ``txn_id`` and read-back units, or disabled hint.
+        :raises ToolError: On invalid/expired/unknown tokens, changed journal or write refusal.
+        """
+        if commit_booking_provider is None:
+            return _disabled_commit_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return commit_booking_provider(token)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=commit_booking type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_COMMIT_BOOKING_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -1081,6 +1200,7 @@ def create_mcp_app(
     report_store: AnalysisReportRepository | None = None,
     master_db_path: Path | None = None,
     fresh_load_service: FreshLoadService | None = None,
+    booking_service: BookingService | None = None,
 ) -> ASGIApp:
     """Build the authenticated, stateless JSON Streamable HTTP ASGI app for ``/mcp``.
 
@@ -1178,6 +1298,12 @@ def create_mcp_app(
             preview_store,
             token,
             clock=clock,
+        ),
+        preview_booking_provider=(
+            booking_service.preview_booking if booking_service is not None else None
+        ),
+        commit_booking_provider=(
+            booking_service.commit_booking if booking_service is not None else None
         ),
     )
     http_app = mcp_server.streamable_http_app(

@@ -1,0 +1,58 @@
+# Buchungsvorschau und Bestätigung über MCP (#512)
+
+`src/portfolio_dashboard/mcp_server/booking_tools.py` verbindet den reinen
+Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
+(`journal_writer.py`) über zwei MCP-Tools:
+
+- **`preview_booking`** (nur lesend, `readOnlyHint: true`): prüft eine
+  abgeschlossene Buchung (`Kauf`, `Sparplan` oder `Verkauf`; Knock-out als
+  `Verkauf` zum Restwert), schreibt nichts ins Sheet und legt keine
+  `journal_change_log.sqlite3`-Datei an. Liefert die neue Journalzeile,
+  Stückzahl und Kosten vor/nach, das realisierte Ergebnis bei Verkäufen,
+  Fehler/Warnungen sowie bei fehlerfreier Prüfung ein 10 Minuten gültiges
+  Vorschau-Token.
+- **`commit_booking(token)`** (schreibend, idempotent): akzeptiert
+  ausschließlich das opake Vorschau-Token. Vor dem Schreiben liest es das
+  Journal erneut ein und vergleicht einen SHA-256-Fingerabdruck über alle
+  nicht-leeren Zellen (Werte und Formeln). Bei jeder Abweichung lehnt es mit
+  „Bitte neue Vorschau“ ab und schreibt nichts.
+
+## Regeln und Schutzgrenzen
+
+- **Eigener Schalter (Standard: aus):** Erst mit `JOURNAL_WRITES_ENABLED=1`,
+  getrenntem Schreibschlüssel (`JOURNAL_WRITER_CREDENTIALS_FILE` bzw.
+  `WATCHLIST_WRITER_CREDENTIALS_FILE`), passender `JOURNAL_WRITER_SHEET_ID`,
+  absolutem privatem `JOURNAL_CHANGE_LOG_DIR` und Besitzerbindung
+  (`REPORTS_OIDC_ISSUER` / `REPORTS_OIDC_OWNER_SUBJECT`) sind Buchungen aktiv.
+  Im Demo-Modus oder bei ausgeschaltetem Schalter melden beide Tools, dass
+  Buchungen deaktiviert sind. Fehlt bei `JOURNAL_WRITES_ENABLED=1` eine
+  Pflichtangabe, bleiben nur die Buchungstools gesperrt; der lesende MCP-Dienst
+  läuft weiter.
+- **Warnungen und Fehler:** Fehler erhalten nie ein Token. Warnungen erhalten
+  erst in einer neuen Vorschau mit `accept_warnings=true` ein Token.
+- **Wiederholung und Parallelität:** Tokens werden nur als SHA-256-Hash im
+  Speicher gehalten (begrenzt auf `MAX_PREVIEWS`, 10 Minuten gültig). Eine
+  einzelne Sperre serialisiert `commit_booking`; parallele oder wiederholte
+  Aufrufe mit demselben Token liefern das erste Ergebnis ohne erneutes
+  Schreiben. Abgelaufene und unbekannte Tokens werden abgelehnt.
+- **Rücklesung:** Nach erfolgreichem Schreiben liest `commit_booking`
+  `Transaktionen` erneut ein und prüft alle 12 Spalten der Zielzeile, die
+  `txn_id` sowie Stückzahl vor und nach der Buchung.
+- **Leere Zellen bei `APPEND_EMPTY`:** `booking_plan.py` erzeugt alle 12
+  Journalspalten inklusive leerer Zellen; vor der Übergabe an
+  `SheetsJournalWriter` entfernt `commit_booking` nur `EMPTY`-Einträge aus
+  `APPEND_EMPTY`-Zeilen, damit der Schreiber seine strenge Prüfung behält.
+
+## Offene Punkte vor Live-Aktivierung
+
+- Die Spaltenköpfe von `Käufe` und `Verkäufe` sowie die genaue Bezeichnung von
+  `Investiert` vs. `Investiert (EUR)` (und die eindeutige Zuordnung der
+  `Depot`-Zeile ohne ISIN-Spalte in `A:M`) müssen vom Besitzer bestätigt
+  werden; bis dahin schreibt der MCP-Buchungspfad ausschließlich geprüfte neue
+  Zeilen in `Transaktionen`.
+- `REPORTS_OIDC_ISSUER` und `REPORTS_OIDC_OWNER_SUBJECT` müssen für die
+  serverseitige Besitzerbindung der Schreibfreigabe gesetzt sein; es wird
+  keine Identität erraten.
+
+Prüfung (offline, synthetisch):
+`uv run --locked pytest -q --disable-warnings tests/test_mcp_booking_tools.py`.
