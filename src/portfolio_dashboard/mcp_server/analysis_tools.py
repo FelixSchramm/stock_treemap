@@ -212,7 +212,9 @@ def _search_universe(coordinator: SnapshotCoordinator) -> list[dict[str, object]
                 mapping = inst.provider_mapping
                 symbol = _norm_upper(mapping.symbol) if mapping is not None else None
                 if isin is not None:
-                    verified = listings.get((isin, venue)) or listings.get((isin, None))
+                    verified = listings.get((isin, venue)) or (
+                        listings.get((isin, None)) if venue is None else None
+                    )
                     if verified is not None:
                         v_inst = verified.instrument
                         if symbol is None and v_inst.provider_mapping is not None:
@@ -349,10 +351,24 @@ def _entry_in_depot(entry: WatchlistEntry, held_upper: set[str] | None) -> bool 
     return bool((isin and isin in held_upper) or (symbol and symbol in held_upper))
 
 
+def _bottom_candidate(
+    entry: WatchlistEntry,
+    in_depot: bool | None,
+    held_upper: set[str] | None,
+) -> tuple[bool | None, str | None]:
+    """Evaluate bottom-candidate status consistently with case-insensitive ``in_depot``."""
+    if held_upper is None:
+        return None, HELD_NOT_CALCULATED_REASON
+    if lacks_candidate_data(entry):
+        return None, CANDIDATE_DATA_MISSING_REASON
+    if in_depot:
+        return False, None
+    return is_candidate(entry, held_upper), None
+
+
 def _watchlist_entry_payload(
     entry: WatchlistEntry,
     *,
-    held: Sequence[str] | None,
     held_upper: set[str] | None,
     correlations: Mapping[str, tuple[Figure, ...]] | None,
     as_of: str,
@@ -434,15 +450,7 @@ def _watchlist_entry_payload(
     }
 
     in_depot = _entry_in_depot(entry, held_upper)
-    if held is None:
-        bottom: bool | None = None
-        bottom_reason: str | None = HELD_NOT_CALCULATED_REASON
-    elif lacks_candidate_data(entry):
-        bottom = None
-        bottom_reason = CANDIDATE_DATA_MISSING_REASON
-    else:
-        bottom = is_candidate(entry, held)
-        bottom_reason = None
+    bottom, bottom_reason = _bottom_candidate(entry, in_depot, held_upper)
 
     return {
         "name": entry.item.name,
@@ -508,9 +516,8 @@ def _watchlist_payload(
             if in_depot is not None and entry_held is not in_depot:
                 continue
             if bottom_candidate is not None:
-                if lacks_candidate_data(entry):
-                    continue
-                if is_candidate(entry, held) is not bottom_candidate:
+                entry_bottom, _ = _bottom_candidate(entry, entry_held, held_upper)
+                if entry_bottom is not bottom_candidate:
                     continue
             selected.append(entry)
 
@@ -530,7 +537,6 @@ def _watchlist_payload(
         "entries": [
             _watchlist_entry_payload(
                 entry,
-                held=held,
                 held_upper=held_upper,
                 correlations=correlations,
                 as_of=as_of,
@@ -986,14 +992,17 @@ def read_share_analysis(
         if clean_key is not None:
             target_key = clean_key.upper()
             target = next(
-                (
-                    item
-                    for item in universe
-                    if _norm_upper(item["company_key"]) == target_key
-                    or _norm_upper(item["symbol"]) == target_key
-                ),
+                (item for item in universe if _norm_upper(item["company_key"]) == target_key),
                 None,
             )
+            if target is None:
+                symbol_matches = [
+                    item for item in universe if _norm_upper(item["symbol"]) == target_key
+                ]
+                target = next(
+                    (item for item in symbol_matches if item["company_key"] is not None),
+                    symbol_matches[0] if symbol_matches else None,
+                )
             if target is None and target_key in companies_by_key:
                 comp = companies_by_key[target_key]
                 target = {
@@ -1007,9 +1016,10 @@ def read_share_analysis(
                     "listed_in": ["companies"],
                 }
         elif clean_isin is not None:
+            isin_matches = [item for item in universe if _norm_upper(item["isin"]) == clean_isin]
             target = next(
-                (item for item in universe if _norm_upper(item["isin"]) == clean_isin),
-                None,
+                (item for item in isin_matches if item["company_key"] is not None),
+                isin_matches[0] if isin_matches else None,
             )
         else:
             assert clean_name is not None
@@ -1032,15 +1042,16 @@ def read_share_analysis(
                 }
             if len(matches) == 1:
                 match = matches[0]
+                name_matches = [
+                    item
+                    for item in universe
+                    if item["isin"] == match["isin"]
+                    and item["name"] == match["name"]
+                    and (item["symbol"] or item["ticker"]) == match["ticker"]
+                ]
                 target = next(
-                    (
-                        item
-                        for item in universe
-                        if item["isin"] == match["isin"]
-                        and item["name"] == match["name"]
-                        and (item["symbol"] or item["ticker"]) == match["ticker"]
-                    ),
-                    None,
+                    (item for item in name_matches if item["company_key"] is not None),
+                    name_matches[0] if name_matches else None,
                 )
 
         if target is None:

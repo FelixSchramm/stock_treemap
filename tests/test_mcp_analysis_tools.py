@@ -30,7 +30,7 @@ from portfolio_dashboard.exploration.key_figures_data import (
     KeyFiguresData,
 )
 from portfolio_dashboard.exploration.signal_card_data import CardField, SignalCardData
-from portfolio_dashboard.instruments import VerifiedListing
+from portfolio_dashboard.instruments import EquityForm, VerifiedListing
 from portfolio_dashboard.mcp_server import __main__ as mcp_main
 from portfolio_dashboard.mcp_server.analysis_tools import (
     NO_STORED_ANALYSIS_MESSAGE,
@@ -752,3 +752,157 @@ def test_get_report_rejects_invalid_id():
     assert is_error is True
     assert "Berichts-ID" in message
     assert "secret" not in message
+
+
+def test_watchlist_in_depot_and_bottom_candidate_match_case_insensitively():
+    """Lowercase held IDs still mark the Watchlist entry as held and not a bottom candidate."""
+    entry = _watchlist_entry(
+        row=2,
+        name="Held Dip AG",
+        isin="DE000SYN0099",
+        ticker="HD",
+        symbol="HD.DE",
+        price=Decimal("40.00"),
+        today_pct=Decimal("-1.00"),
+        momentum=MomentumResult(percent=Decimal("-15.00"), as_of_date=date(2026, 10, 22)),
+        high52=High52wResult(percent=Decimal("-30.00"), as_of_date=date(2026, 10, 22)),
+    )
+    wl = WatchlistBundle(
+        available=True,
+        snapshot=WatchlistSnapshot(DEMO_NOW, SnapshotStatus.COMPLETE, (entry.item,)),
+        entries=(entry,),
+        last_attempt_at=DEMO_NOW,
+        status_message="ok",
+    )
+    coord = _StubCoordinator(watchlist=wl, held=("de000syn0099",))
+
+    all_rows = read_watchlist(coord, threading.Lock())
+    assert all_rows["entries"][0]["in_depot"] is True
+    assert all_rows["entries"][0]["bottom_candidate"] is False
+
+    candidates = read_watchlist(coord, threading.Lock(), bottom_candidate=True)
+    assert candidates["entries"] == []
+
+    non_candidates = read_watchlist(coord, threading.Lock(), bottom_candidate=False)
+    assert [row["name"] for row in non_candidates["entries"]] == ["Held Dip AG"]
+
+
+def test_share_analysis_prefers_company_entry_across_venue_codes():
+    """Querying by ISIN or symbol finds stored analysis even if Depot uses a different venue."""
+    pos = Position(
+        name="Dual Venue AG",
+        quantity=Decimal("1"),
+        instrument=Instrument(
+            InstrumentType.STOCK,
+            instrument_id="DE000SYN0088",
+            trading_venue="GER",
+            display_ticker="DV",
+            provider_mapping=ProviderMapping(provider="yfinance", symbol="DV.DE"),
+        ),
+        category="Core",
+        valuation=Valuation(
+            Decimal("100"),
+            ValueStatus.AVAILABLE,
+            Provenance(ValuationSource.SHEET, DEMO_NOW, observed_at=DEMO_NOW),
+            QuoteUnit("EUR", Decimal("1")),
+        ),
+        cost_basis=CostBasis(),
+        source_row=1,
+        imported_at=DEMO_NOW,
+    )
+    snap = PortfolioSnapshot(DEMO_NOW, SnapshotStatus.COMPLETE, (pos,))
+    val = value_portfolio(snap, ())
+    depot = DashboardBundle(
+        available=True,
+        snapshot=snap,
+        valuation=val,
+        returns=portfolio_returns(val),
+        course_performances={p: (Performance(None),) for p in ("Heute", "Woche", "Monat", "Jahr")},
+        period_reasons={p: ("sheet_fallback",) for p in ("Heute", "Woche", "Monat", "Jahr")},
+        last_attempt_at=DEMO_NOW,
+        status_message="ok",
+    )
+    coord = _StubCoordinator(
+        depot=depot,
+        companies=(
+            store.Company(
+                key="DV.DE",
+                yahoo_symbol="DV.DE",
+                isin="DE000SYN0088",
+                name="Dual Venue AG",
+                kind="stock",
+                currency="EUR",
+                exchange="XETR",
+                sources=("default",),
+            ),
+        ),
+        headers={
+            "DV.DE": (
+                KeyFiguresData((KeyFigure("KGV", "12,5"),)),
+                SignalCardData((CardField("Trend", "Aufwärts", "begriff-trend"),)),
+            )
+        },
+    )
+
+    by_isin = read_share_analysis(coord, threading.Lock(), isin="DE000SYN0088")
+    assert by_isin["available"] is True
+    assert by_isin["has_stored_analysis"] is True
+    assert by_isin["key_figures"]["figures"][0]["value"] == "12,5"
+
+    by_symbol = read_share_analysis(coord, threading.Lock(), key="DV.DE")
+    assert by_symbol["available"] is True
+    assert by_symbol["has_stored_analysis"] is True
+
+
+def test_search_shares_does_not_copy_verified_symbol_from_other_venue():
+    """A Depot listing on NYQ must not inherit the symbol of a GER listing with the same ISIN."""
+    pos = Position(
+        name="Multi Venue AG",
+        quantity=Decimal("1"),
+        instrument=Instrument(
+            InstrumentType.STOCK,
+            instrument_id="DE000SYN0077",
+            trading_venue="NYQ",
+            display_ticker="MVN",
+        ),
+        category="Core",
+        valuation=Valuation(
+            Decimal("100"),
+            ValueStatus.AVAILABLE,
+            Provenance(ValuationSource.SHEET, DEMO_NOW, observed_at=DEMO_NOW),
+            QuoteUnit("USD", Decimal("1")),
+        ),
+        cost_basis=CostBasis(),
+        source_row=1,
+        imported_at=DEMO_NOW,
+    )
+    snap = PortfolioSnapshot(DEMO_NOW, SnapshotStatus.COMPLETE, (pos,))
+    val = value_portfolio(snap, ())
+    depot = DashboardBundle(
+        available=True,
+        snapshot=snap,
+        valuation=val,
+        returns=portfolio_returns(val),
+        course_performances={p: (Performance(None),) for p in ("Heute", "Woche", "Monat", "Jahr")},
+        period_reasons={p: ("sheet_fallback",) for p in ("Heute", "Woche", "Monat", "Jahr")},
+        last_attempt_at=DEMO_NOW,
+        status_message="ok",
+    )
+    ger_listing = VerifiedListing(
+        instrument=Instrument(
+            InstrumentType.STOCK,
+            instrument_id="DE000SYN0077",
+            trading_venue="GER",
+            display_ticker="MVG",
+            provider_mapping=ProviderMapping(provider="yfinance", symbol="MVG.DE"),
+            quote_unit=QuoteUnit("EUR", Decimal("1")),
+        ),
+        equity_form=EquityForm.SHARE,
+        isin="DE000SYN0077",
+    )
+    coord = _StubCoordinator(depot=depot, listings=(ger_listing,))
+
+    res = read_search_shares(coord, threading.Lock(), "Multi Venue")
+    assert res["total_count"] == 1
+    assert res["matches"][0]["venue"] == "NYQ"
+    assert res["matches"][0]["symbol"] is None
