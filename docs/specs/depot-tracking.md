@@ -1,0 +1,32 @@
+# Return tracking from a start day and Watchlist shares in the analysis
+
+Epic: #594. Integration branch: `agents/depot-tracking`.
+
+## Goal
+The owner wants the return view of the Depot to start on a chosen day instead of on the first booking ever, including every comparison. Shares that are only on the Watchlist should reach the nightly analysis, which skips all of them today.
+
+## Success criteria
+- With a start day set, every figure, curve, calendar year, ETF comparison and sales statistic under Depot > Rendite covers only the time from that day on, and the view names the day.
+- Without a start day all results stay exactly as they are.
+- A Watchlist share whose listing is checked in `Instrumente` is registered for the nightly analysis even if the Watchlist has no type.
+
+## Non-goals
+- Deleting, changing or adding Sheet rows. The journal stays complete.
+- Changes to Depot > Bestand ("seit Kauf"), Risiko (holding periods) or the FIFO ledger behind them.
+- A date picker in the app, several start days, new comparison ETFs.
+- Activation on hal, real provider calls, merge to `main`: separate steps by the owner.
+
+## Constraints
+- The start day is private configuration. No real booking dates, holdings or amounts in GitHub; tests use synthetic journals.
+- Money stays exact `Decimal`. Realised plus open result equals the total gain.
+- Keep the pauses, the single retry, the stop after five throttles and the three-hour budget of the analysis step.
+- No new dependency and no database migration. Results stored before this epic still load.
+- German UI and docs, English code and tests.
+
+## Glossary
+- **Start day**: the first day that counts, from `PORTFOLIO_PERFORMANCE_START`.
+- **Opening holding**: units held from bookings before the start day.
+- **Opening value**: opening units times the last EUR close before the start day.
+- **Checked record**: a row of `Instrumente` with a date in `geprueft`.
+
+## Learnings
