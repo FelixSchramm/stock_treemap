@@ -1177,16 +1177,28 @@ def plan_correction(
                         )
                     )
             fee_for_resolve = new_fee
-            if (
-                fee_for_resolve is None
-                and new_kind in INFLOWS
-                and target_txn.kind not in INFLOWS
-            ):
-                fee_for_resolve = (
-                    DEFAULT_BUY_FEE_EUR
-                    if new_kind is TransactionKind.BUY
-                    else DEFAULT_SAVINGS_PLAN_FEE_EUR
-                )
+            keep_blank_fee = False
+            if fee_for_resolve is None and new_kind in INFLOWS and "fee_eur" not in changes:
+                if target_txn.kind not in INFLOWS:
+                    fee_for_resolve = (
+                        DEFAULT_BUY_FEE_EUR
+                        if new_kind is TransactionKind.BUY
+                        else DEFAULT_SAVINGS_PLAN_FEE_EUR
+                    )
+                elif (
+                    new_kind is target_txn.kind
+                    and target_txn.price_eur is not None
+                    and target_txn.amount_eur is not None
+                ):
+                    # Preserve the existing row's implicit fee (e.g. 0 EUR) when gebuehr_eur is blank.
+                    implied_fee = (
+                        target_txn.amount_eur - target_txn.quantity * target_txn.price_eur
+                    )
+                    if implied_fee >= _ZERO:
+                        fee_for_resolve = implied_fee
+                        keep_blank_fee = True
+                elif new_kind is target_txn.kind and new_price is None:
+                    keep_blank_fee = True
             resolved_amount, resolved_tx_fee = _resolve_amount(
                 kind=new_kind,
                 units=new_units,
@@ -1195,12 +1207,8 @@ def plan_correction(
                 fee_eur=fee_for_resolve,
                 issues=issues,
             )
-            if new_kind in INFLOWS and "fee_eur" not in changes and existing_fee_dec is None:
-                # Keep an empty fee cell empty unless fee_eur was supplied or switched from a sale.
-                if target_txn.kind in INFLOWS and "amount_eur" not in changes and new_price is not None:
-                    resolved_tx_fee = fee_for_resolve
-                elif target_txn.kind in INFLOWS:
-                    resolved_tx_fee = None
+            if keep_blank_fee:
+                resolved_tx_fee = None
         else:
             resolved_amount = target_txn.amount_eur
             resolved_tx_fee = existing_fee_dec if new_kind in INFLOWS else None
@@ -1522,6 +1530,18 @@ def plan_correction(
                 before_sale_tx = before_tx_by_id.get(sale.txn_id)
                 after_sale_tx = after_tx_by_id.get(sale.txn_id)
                 if before_sale_tx is None or after_sale_tx is None:
+                    continue
+                if before_sale_tx.kind is not TransactionKind.SALE:
+                    notes.append(
+                        SideTabNote(
+                            tab=side_role.value,
+                            status="skipped_non_sale",
+                            message=(
+                                f"Abgang {sale.txn_id} ({before_sale_tx.kind.value}) ist kein "
+                                f"Verkauf und wird in '{side_role.value}' nicht automatisch geändert."
+                            ),
+                        )
+                    )
                     continue
                 inst = instruments_by_isin.get(before_sale_tx.isin)
                 matches, match_err = _match_side_tab_rows(

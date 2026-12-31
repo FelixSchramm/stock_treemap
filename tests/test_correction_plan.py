@@ -507,3 +507,122 @@ def test_validation_edges_and_sale_note_edit() -> None:
     ])
     assert ledger.sales[0].txn_id == "T2"
     assert ledger.sales == (Sale(date(2026, 6, 2), ISIN_A, Decimal(80), Decimal(50), Decimal(30)),)
+
+
+def test_blank_fee_buy_preserves_implicit_fee_and_consistency() -> None:
+    """Editing a buy with blank gebuehr_eur must not invent a phantom 1 EUR fee."""
+    zero_fee_grid = [
+        [cell_value(col) for col in TRANSACTION_COLUMNS],
+        _tx_row("T00001", date(2026, 6, 1), ISIN_A, "Kauf", 100, 10, None, None, 1000),
+        _tx_row("T00002", date(2026, 6, 2), ISIN_A, "Kauf", 10, None, None, None, 100),
+        _tx_row("T00003", date(2026, 6, 3), ISIN_A, "Kauf", 100, 10, None, None, 1001),
+    ]
+    policies = {JournalTabRole.TRANSACTIONS: TRANSACTIONS_TAB_POLICY}
+
+    # Zero implicit fee stays 0 EUR (no phantom 1 EUR fee) and gebuehr_eur stays blank.
+    plan_zero = plan_correction(
+        txn_id="T00001",
+        changes={"units": Decimal("10")},
+        remove=False,
+        grids={JournalTabRole.TRANSACTIONS: _to_grid(zero_fee_grid)},
+        tab_policies=policies,
+        instruments_by_isin=INSTRUMENTS,
+        known_isins=frozenset(INSTRUMENTS),
+        today=TODAY,
+    )
+    assert plan_zero.ok, plan_zero.errors
+    assert plan_zero.after_row["betrag_eur"].number == Decimal("100")
+    assert plan_zero.after_row["gebuehr_eur"].kind.value == "empty"
+
+    # Explicit matching zero-fee amount is also accepted without amount_mismatch.
+    plan_zero_explicit = plan_correction(
+        txn_id="T00001",
+        changes={"units": Decimal("10"), "amount_eur": Decimal("100")},
+        remove=False,
+        grids={JournalTabRole.TRANSACTIONS: _to_grid(zero_fee_grid)},
+        tab_policies=policies,
+        instruments_by_isin=INSTRUMENTS,
+        known_isins=frozenset(INSTRUMENTS),
+        today=TODAY,
+    )
+    assert plan_zero_explicit.ok, plan_zero_explicit.errors
+    assert plan_zero_explicit.after_row["betrag_eur"].number == Decimal("100")
+
+    # Implicit 1 EUR fee is preserved and gebuehr_eur stays blank.
+    plan_one = plan_correction(
+        txn_id="T00003",
+        changes={"units": Decimal("10")},
+        remove=False,
+        grids={JournalTabRole.TRANSACTIONS: _to_grid(zero_fee_grid)},
+        tab_policies=policies,
+        instruments_by_isin=INSTRUMENTS,
+        known_isins=frozenset(INSTRUMENTS),
+        today=TODAY,
+    )
+    assert plan_one.ok, plan_one.errors
+    assert plan_one.after_row["betrag_eur"].number == Decimal("101")
+    assert plan_one.after_row["gebuehr_eur"].kind.value == "empty"
+
+    # When price_eur was absent and is added without fee_eur, default fee is recorded consistently.
+    plan_default_fee = plan_correction(
+        txn_id="T00002",
+        changes={"price_eur": Decimal("10")},
+        remove=False,
+        grids={JournalTabRole.TRANSACTIONS: _to_grid(zero_fee_grid)},
+        tab_policies=policies,
+        instruments_by_isin=INSTRUMENTS,
+        known_isins=frozenset(INSTRUMENTS),
+        today=TODAY,
+    )
+    assert plan_default_fee.ok, plan_default_fee.errors
+    assert plan_default_fee.after_row["betrag_eur"].number == Decimal("101")
+    assert plan_default_fee.after_row["gebuehr_eur"].number == Decimal("1")
+
+    # Changing units without price_eur keeps gebuehr_eur blank and warns amount_kept.
+    plan_kept = plan_correction(
+        txn_id="T00002",
+        changes={"units": Decimal("8")},
+        remove=False,
+        grids={JournalTabRole.TRANSACTIONS: _to_grid(zero_fee_grid)},
+        tab_policies=policies,
+        instruments_by_isin=INSTRUMENTS,
+        known_isins=frozenset(INSTRUMENTS),
+        today=TODAY,
+    )
+    assert plan_kept.ok, plan_kept.errors
+    assert plan_kept.after_row["gebuehr_eur"].kind.value == "empty"
+    assert any(w.code == "amount_kept" for w in plan_kept.warnings)
+
+
+def test_unlinked_transfer_out_skipped_in_sales_side_tab() -> None:
+    """An unlinked Ausbuchung still appears in affected_sales without failing Verkäufe lookup."""
+    tx_grid = [
+        [cell_value(col) for col in TRANSACTION_COLUMNS],
+        _tx_row("T00001", date(2026, 6, 1), ISIN_A, "Kauf", 10, 10, 0, None, 100),
+        _tx_row("T00002", date(2026, 6, 5), ISIN_A, "Ausbuchung", 10),
+    ]
+    sales_grid = [[cell_value(col) for col in SALES_HEADERS]]
+    plan = plan_correction(
+        txn_id="T00001",
+        changes={"price_eur": Decimal("12")},
+        remove=False,
+        grids={
+            JournalTabRole.TRANSACTIONS: _to_grid(tx_grid),
+            JournalTabRole.SALES: _to_grid(sales_grid),
+        },
+        tab_policies={
+            JournalTabRole.TRANSACTIONS: TRANSACTIONS_TAB_POLICY,
+            JournalTabRole.SALES: SALES_POLICY,
+        },
+        instruments_by_isin=INSTRUMENTS,
+        known_isins=frozenset(INSTRUMENTS),
+        today=TODAY,
+    )
+    assert plan.ok, plan.errors
+    assert [s.txn_id for s in plan.affected_sales] == ["T00002"]
+    assert plan.affected_sales[0].fifo_cost_before_eur == Decimal("100.00")
+    assert plan.affected_sales[0].fifo_cost_after_eur == Decimal("120.00")
+    assert any(
+        note.tab == "Verkäufe" and note.status == "skipped_non_sale"
+        for note in plan.side_tab_notes
+    )

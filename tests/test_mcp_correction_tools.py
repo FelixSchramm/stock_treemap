@@ -602,3 +602,53 @@ def test_stale_correction_commit_unknown_cache_and_input_validation(tmp_path: Pa
     assert first["written"] is False
     assert second == first
     assert sum(1 for req in session.requests if req["method"] == "POST") == 1
+
+
+def test_commit_matches_preview_fingerprint_when_side_tabs_are_unchanged(tmp_path: Path) -> None:
+    """Commit succeeds when configured side tabs were inspected but had no cell changes."""
+    wb = _full_workbook()
+    wb["Depot"][1][8] = cell_formula("=SUMIF(A:A,A2,I:I)", Decimal("1051.85"))
+    service, session, change_log, _ = _make_full_service(tmp_path, workbook=wb, with_side_tabs=True)
+
+    # Note-only edit touches Transaktionen + Käufe; Verkäufe and Depot have no RowChange.
+    preview = service.preview_correction(txn_id="T00001", changes={"note": "Only note"})
+    assert preview["can_commit"] is True
+    assert {item["tab"] for item in preview["row_changes"]} == {"Transaktionen", "Käufe"}
+    committed = service.commit_booking(preview["token"])
+    assert committed["written"] is True
+    assert committed["readback_verified"] is True
+
+    # Also cover preview_undo when a log record contains an unchanged cell on another tab.
+    corr_rec = change_log.get(committed["change_id"])
+    assert corr_rec is not None
+    unchanged_depot_cell = corr_rec.cells_before[0].__class__(
+        tab=JournalTabRole.DEPOT,
+        row=2,
+        column="Investiert (EUR)",
+        col_index=8,
+        range_a1="Depot!I2",
+        value=corr_rec.cells_before[0].value,
+    )
+    mixed_id = "d" * 32
+    change_log.record_planned(
+        change_id=mixed_id,
+        tool=COMMIT_CORRECTION_TOOL_NAME,
+        spreadsheet_id_hash=corr_rec.spreadsheet_id_hash,
+        cells_before=(*corr_rec.cells_before, unchanged_depot_cell),
+        cells_after=(*corr_rec.cells_after, unchanged_depot_cell),
+        recorded_at=FIXED_NOW,
+    )
+    change_log.set_state(mixed_id, JournalChangeState.WRITTEN, updated_at=FIXED_NOW)
+    undo_preview = service.preview_undo(mixed_id)
+    assert undo_preview["can_commit"] is True
+    undone = service.commit_booking(undo_preview["token"])
+    assert undone["written"] is True
+    assert undone["readback_verified"] is True
+
+    # Editing a column header order after logging must refuse preview_undo instead of mis-indexing.
+    tx_rows = session.workbooks[SHEET_ID]["Transaktionen"]
+    for row in tx_rows:
+        row[10], row[11] = row[11], row[10]
+    reordered = service.preview_undo(undone["change_id"])
+    assert reordered["can_commit"] is False
+    assert reordered["errors"][0]["code"] == "changed_headers"

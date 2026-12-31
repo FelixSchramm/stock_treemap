@@ -341,6 +341,7 @@ class _BookingPreviewRecord:
     remove: bool = False
     skipped: tuple[dict[str, object], ...] = ()
     affected_sales: tuple[dict[str, object], ...] = ()
+    fingerprint_tabs: tuple[JournalTabRole, ...] = ()
     depot_insert: DepotRowInsert | None = None
     first_result: dict[str, object] | None = None
 
@@ -1217,6 +1218,7 @@ class BookingService:
         remove: bool = False,
         skipped: Sequence[dict[str, object]] = (),
         affected_sales: Sequence[dict[str, object]] = (),
+        fingerprint_tabs: Sequence[JournalTabRole] = (),
         depot_insert: DepotRowInsert | None = None,
     ) -> tuple[str, datetime]:
         """Bind a new opaque preview token to ``entries`` and ``journal_fingerprint``."""
@@ -1238,6 +1240,7 @@ class BookingService:
             remove=remove,
             skipped=tuple(copy.deepcopy(dict(item)) for item in skipped),
             affected_sales=tuple(copy.deepcopy(dict(item)) for item in affected_sales),
+            fingerprint_tabs=tuple(fingerprint_tabs),
             depot_insert=depot_insert,
         )
         with self._lock:
@@ -2196,6 +2199,7 @@ class BookingService:
                 is_correction=True,
                 remove=remove,
                 affected_sales=affected_sales,
+                fingerprint_tabs=tuple(roles),
             )
             token = issued_token
             expires_at = issued_expiry.isoformat()
@@ -2358,15 +2362,22 @@ class BookingService:
             return _error_payload("no_undo_changes", UNDO_NO_CHANGES_MESSAGE)
 
         live_grids = self._read_plan_grids(tuple(roles_ordered))
+        col_maps: dict[JournalTabRole, dict[str, int]] = {}
         for role in roles_ordered:
-            _, hdr_err = _validate_tab_headers(live_grids[role], tab_policies[role])
-            if hdr_err is not None:
-                return _error_payload(hdr_err, _WRITER_MESSAGES[hdr_err])
+            col_map, hdr_err = _validate_tab_headers(live_grids[role], tab_policies[role])
+            if hdr_err is not None or col_map is None:
+                return _error_payload(
+                    hdr_err or "changed_headers",
+                    _WRITER_MESSAGES[hdr_err or "changed_headers"],
+                )
+            col_maps[role] = col_map
 
         grouped_before: dict[tuple[JournalTabRole, int], dict[str, JournalCellValue]] = {}
         grouped_after: dict[tuple[JournalTabRole, int], dict[str, JournalCellValue]] = {}
         cells_to_restore: list[dict[str, object]] = []
         for before_cell, after_cell in pairs:
+            if col_maps[after_cell.tab].get(_normal_header(after_cell.column)) != after_cell.col_index:
+                return _error_payload("changed_headers", _WRITER_MESSAGES["changed_headers"])
             live = _cell_at(live_grids[after_cell.tab], after_cell.row - 1, after_cell.col_index)
             if live.formula is not None:
                 return _error_payload(
@@ -2475,6 +2486,7 @@ class BookingService:
             is_undo=True,
             undo_of=change_id,
             affected_sales=affected_sales,
+            fingerprint_tabs=tuple(roles_ordered),
         )
         return {
             "available": True,
@@ -2686,9 +2698,11 @@ class BookingService:
             if record.first_result is not None:
                 return _copy_result(record.first_result)
 
-            if record.depot_insert is not None:
+            if record.fingerprint_tabs:
+                roles: tuple[JournalTabRole, ...] = record.fingerprint_tabs
+            elif record.depot_insert is not None:
                 # Match preview's 4-tab fingerprint even when Kurse_manuell was skipped.
-                roles: tuple[JournalTabRole, ...] = _NEW_POSITION_TABS
+                roles = _NEW_POSITION_TABS
             else:
                 roles = tuple(dict.fromkeys(change.tab for change in record.row_changes))
             live_grids = self._read_plan_grids(roles)
