@@ -48,6 +48,7 @@ from portfolio_dashboard.mcp_server.watchlist_tools import (
     WATCHLIST_MISCONFIGURED_MESSAGE,
     WatchlistChangeService,
 )
+from portfolio_dashboard.request_client import LocalRequestClient
 from portfolio_dashboard.sheets_adapter import JournalReadResult, JournalSheetsReader
 from portfolio_dashboard.sheets_session import build_readonly_session
 from portfolio_dashboard.snapshot_source import SnapshotSource
@@ -175,9 +176,27 @@ def _build_fresh_load_service(environ: Mapping[str, str]) -> FreshLoadService | 
     return FreshLoadService(AdhocStore(Path(raw_inputs)), sec_user_agent=sec_user_agent)
 
 
+def _build_refresh_client(environ: Mapping[str, str]) -> LocalRequestClient | None:
+    """Configure the local refresh request queue when inputs and snapshot dirs are set."""
+    raw_inputs = environ.get("DEPOT_INPUTS_DIR", "").strip()
+    raw_snapshot = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
+    if (
+        not raw_inputs
+        or raw_inputs.startswith("<")
+        or raw_inputs == "CHANGE_ME"
+        or not raw_snapshot
+        or raw_snapshot.startswith("<")
+        or raw_snapshot == "CHANGE_ME"
+    ):
+        return None
+    return LocalRequestClient(Path(raw_inputs), Path(raw_snapshot))
+
+
 def _build_booking_service(
     environ: Mapping[str, str],
     journal_reader: Callable[[datetime], JournalReadResult] | None,
+    *,
+    refresh_client: LocalRequestClient | None = None,
 ) -> BookingService | None:
     """Configure the opt-in booking service when ``JOURNAL_WRITES_ENABLED=1``.
 
@@ -258,6 +277,7 @@ def _build_booking_service(
         journal_reader=journal_reader,
         grant_factory=grant_factory,
         change_log=change_log,
+        refresh_client=refresh_client,
     )
 
 
@@ -390,7 +410,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     report_store = None if is_demo else _build_report_store(os.environ)
     master_db_path = None if is_demo else _build_master_db_path(os.environ)
     fresh_load_service = None if is_demo else _build_fresh_load_service(os.environ)
-    booking_service = None if is_demo else _build_booking_service(os.environ, journal_reader)
+    refresh_client = None if is_demo else _build_refresh_client(os.environ)
+    booking_service = (
+        None
+        if is_demo
+        else _build_booking_service(os.environ, journal_reader, refresh_client=refresh_client)
+    )
     watchlist_change_service = None if is_demo else _build_watchlist_change_service(os.environ)
     app = create_mcp_app(
         source,
@@ -401,6 +426,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         fresh_load_service=fresh_load_service,
         booking_service=booking_service,
         watchlist_change_service=watchlist_change_service,
+        refresh_client=refresh_client,
     )
     # Keep proxy headers off and omit access logs so headers, paths and client IPs stay out of logs.
     uvicorn.run(app, host=LISTEN_HOST, port=settings.port, proxy_headers=False, access_log=False)

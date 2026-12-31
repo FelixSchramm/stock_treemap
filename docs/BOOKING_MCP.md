@@ -62,6 +62,19 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
   zuerst, ohne die Protokolldatei anzulegen. `preview_undo` stellt exakt die
   protokollierten Vorher-Zellen wieder her und lehnt ab, sobald eine dieser
   Zellen inzwischen verändert wurde.
+- **`get_refresh_status` und `refresh` in `commit_booking` (#516):** Nach
+  jedem erfolgreich geschriebenen Commit (`WRITTEN`) reiht `BookingService`
+  genau einmal den vorhandenen `full`-Aktualisierungsauftrag über
+  `LocalRequestClient` ein (mehrere Commits innerhalb von 60 Sekunden teilen
+  sich denselben Auftrag) und liefert `refresh` mit Status `wartet` sofort in
+  der Buchungsantwort zurück. Wiederholte Commits und `ALREADY_WRITTEN` reihen
+  keinen zweiten Auftrag ein; `UNKNOWN` reiht keinen Auftrag ein. Schlägt das
+  Einreihen fehl oder fehlt `DEPOT_INPUTS_DIR`, bleibt die Buchung gespeichert
+  und die Antwort verweist auf den nächsten nächtlichen Lauf.
+  `get_refresh_status(request_id?)` liest den Auftragsstatus (`wartet`,
+  `läuft`, `fertig`, `fehlgeschlagen`); bei `fertig` wird der 60-s-Manifest-Cache
+  sofort neu geladen, damit `get_depot` die neuen Stückzahlen liefert. Ein
+  fehlgeschlagener Lauf wird niemals als fehlgeschlagene Buchung gemeldet.
 
 ## Regeln und Schutzgrenzen
 

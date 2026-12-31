@@ -472,6 +472,7 @@ def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
             "preview_correction",
             "list_changes",
             "preview_undo",
+            "get_refresh_status",
         ]
         assert all(
             tool["annotations"]["readOnlyHint"]
