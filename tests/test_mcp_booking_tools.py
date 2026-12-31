@@ -1402,29 +1402,16 @@ def test_batch_commit_parallel_replay_and_deepcopy(tmp_path: Path) -> None:
     assert replay["bookings"][0]["units_after"] == "2"
 
 
-def _make_new_position_service(
-    tmp_path: Path,
+def _new_position_workbook(
     *,
-    isins: tuple[str, ...] = (ISIN_A,),
     depot_positions: list[tuple[str, str, int, int]] | None = None,
-):
-    """Create a ``BookingService`` wired for all four tabs with a formula ``Depot`` grid.
+) -> dict[str, list[list[dict[str, object]]]]:
+    """Build the four synthetic tabs with a formula-based Depot position block.
 
-    ``depot_positions`` items are ``(name, google_symbol, qty_eval, invested_eur)``.
-    Rows 2..9 contain synthetic summary metadata; positions start at row 10,
-    followed by one empty row and one ``Summe`` row.
+    :param depot_positions: Optional (name, Google symbol, quantity, invested EUR) rows.
+    :return: Workbook tabs with positions starting at row 10.
     """
-    from portfolio_dashboard.journal_writer import (
-        DEPOT_TAB_POLICY,
-        INSTRUMENTS_TAB_POLICY,
-        MANUAL_PRICES_TAB_POLICY,
-    )
     from portfolio_dashboard.sheet_parser import SHEET_HEADERS
-
-    now_holder = [FIXED_NOW]
-    log_dir = tmp_path / "new_pos_log"
-    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    change_log = SqliteJournalChangeLog(log_dir)
 
     inst_grid: list[list[dict[str, object]]] = [
         [cell_value(col) for col in INSTRUMENT_COLUMNS],
@@ -1497,14 +1484,32 @@ def _make_new_position_service(
         cell_formula(f"=SUM(M{first_pos}:M{last_pos})", 0),
     ])
 
-    session = FakeSheetsSession({
-        SHEET_ID: {
-            "Transaktionen": _default_tx_grid(),
-            "Instrumente": inst_grid,
-            "Kurse_manuell": price_grid,
-            "Depot": depot_grid,
-        }
-    })
+    return {
+        "Transaktionen": _default_tx_grid(),
+        "Instrumente": inst_grid,
+        "Kurse_manuell": price_grid,
+        "Depot": depot_grid,
+    }
+
+
+def _make_new_position_service(
+    tmp_path: Path,
+    *,
+    isins: tuple[str, ...] = (ISIN_A,),
+    depot_positions: list[tuple[str, str, int, int]] | None = None,
+):
+    """Create a ``BookingService`` wired for all four synthetic tabs."""
+    from portfolio_dashboard.journal_writer import (
+        DEPOT_TAB_POLICY,
+        INSTRUMENTS_TAB_POLICY,
+        MANUAL_PRICES_TAB_POLICY,
+    )
+
+    now_holder = [FIXED_NOW]
+    log_dir = tmp_path / "new_pos_log"
+    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    change_log = SqliteJournalChangeLog(log_dir)
+    session = FakeSheetsSession({SHEET_ID: _new_position_workbook(depot_positions=depot_positions)})
     config = JournalWriterConfig(
         enabled=True,
         spreadsheet_id=SHEET_ID,
