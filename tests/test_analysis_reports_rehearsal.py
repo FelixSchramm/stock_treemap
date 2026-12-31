@@ -775,6 +775,12 @@ def test_ac2_cleanup_restart_access_control_pdf_and_no_leaks(
         harness.drain_r2()
 
         # Advance 25 hours, clean up raw ad-hoc jobs and restart the whole stack.
+        adhoc_folders = ("requests", "status", "results", "archival", "archive_status")
+        for folder in adhoc_folders:
+            directory = harness.adhoc_store.root / folder
+            assert directory.is_dir(), f"expected ad-hoc folder {directory}"
+            assert list(directory.iterdir()), f"expected files in {directory} before cleanup"
+
         harness.clock.advance(ADHOC_LIFETIME + timedelta(hours=1))
         harness.adhoc_store.cleanup()
         harness.restart()
@@ -785,10 +791,10 @@ def test_ac2_cleanup_restart_access_control_pdf_and_no_leaks(
             assert harness.adhoc_store.status(jid) is None
             assert harness.adhoc_store.archival_grant(jid) is None
             assert harness.adhoc_store.archive_status(jid) is None
-        for folder in ("requests", "results", "archival", "archive_status"):
-            directory = harness.adhoc_dir / folder
-            if directory.exists():
-                assert list(directory.iterdir()) == []
+        for folder in adhoc_folders:
+            directory = harness.adhoc_store.root / folder
+            assert directory.is_dir(), f"expected ad-hoc folder {directory}"
+            assert list(directory.iterdir()) == []
 
         # Every R2 object stays strictly inside reports/v1/<32-hex>.json (no raw jobs).
         assert all(REPORT_KEY_RE.fullmatch(key) for key in harness.s3.objects)
@@ -815,7 +821,7 @@ def test_ac2_cleanup_restart_access_control_pdf_and_no_leaks(
         assert "attachment;" in pdf_resp.headers["content-disposition"]
         _, pdf_text = _extract_pdf_text(pdf_resp.content)
         assert CLAUDE_SENTINEL in pdf_text
-        assert "äöü" in pdf_text and "€" in pdf_text
+        assert "äöü" in pdf_text and "ß" in pdf_text and "€" in pdf_text
 
         # Non-owner reader cannot initiate any write or owner-only read.
         assert reader.post(
@@ -895,7 +901,11 @@ def test_ac2_cleanup_restart_access_control_pdf_and_no_leaks(
         assert owner.get(REPORTS_REMOVAL_DECISIONS_PATH).status_code == 200
 
         # No report history leaks into snapshots, API summaries, static files or logs.
-        all_sentinels = [WEB_SENTINEL, CLAUDE_SENTINEL, claude_id]
+        all_sentinels = [
+            WEB_SENTINEL,
+            CLAUDE_SENTINEL,
+            *(item["report_id"] for item in items),
+        ]
         for snap_file in harness.snap_dir.rglob("*"):
             if snap_file.is_file():
                 body = snap_file.read_text(encoding="utf-8", errors="ignore")
@@ -903,9 +913,9 @@ def test_ac2_cleanup_restart_access_control_pdf_and_no_leaks(
                     assert marker not in body
         for endpoint in ("/api/status", "/api/depot", "/api/watchlist"):
             resp = owner.get(endpoint)
-            if resp.status_code == 200:
-                for marker in all_sentinels:
-                    assert marker not in resp.text
+            assert resp.status_code == 200, f"{endpoint} returned {resp.status_code}"
+            for marker in all_sentinels:
+                assert marker not in resp.text
         for static_file in STATIC_DIR.rglob("*"):
             if static_file.is_file():
                 body = static_file.read_text(encoding="utf-8", errors="ignore")
@@ -1160,12 +1170,21 @@ def test_ac4_direct_sheet_removal_decisions_reappearance_failed_refresh_and_read
     )
     assert del_resp.status_code == 200, del_resp.text
     assert owner.get(f"/api/reports/{del_id}").status_code == 404
+    assert owner.get(f"/api/reports/{del_id}/pdf").status_code == 404
 
     # Restart confirms keep/defer/reappear/delete state survives disk reload.
     harness.restart()
     owner, headers = harness.login_owner()
     decisions_resp = owner.get(REPORTS_REMOVAL_DECISIONS_PATH)
     assert decisions_resp.status_code == 200
+    assert decisions_resp.json()["items"] == []
+    deferred_resp = owner.get(
+        REPORTS_REMOVAL_DECISIONS_PATH, params={"include_deferred": "true"}
+    )
+    assert deferred_resp.status_code == 200
+    assert [item["question_id"] for item in deferred_resp.json()["items"]] == [
+        q_defer.question_id
+    ]
     # Deferred question stays pending with dismissed_at across restart.
     deferred_after = next(
         q for q in harness.store.list_removal_questions() if q.question_id == q_defer.question_id
