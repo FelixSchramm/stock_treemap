@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 547
-current_pr: null
+current_pr: 615
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -26,11 +26,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#547** — PR **#615** open against `agents/analysis-reports` (`issue-547-report-history-api`, commit `0be7f76`).
 
 ## Next step
 
-- Implement issue **#547** as `WORKER` on a branch off `agents/analysis-reports`.
+- Review PR **#615** (issue **#547**) as `REVIEWER`; check full GitHub CI results and merge when green.
 
 ## Open questions / decisions taken
 
