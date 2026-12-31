@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 552
-current_pr: null
+current_pr: 620
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -31,11 +31,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#552** — PR **#620** (`issue-552-docs-guide` -> `agents/analysis-reports`): German walkthrough, Claude v1 export prompt, private setup, ADR 0012/0014 addenda, fault rehearsal, backup/restore and offline doc checks.
 
 ## Next step
 
-- Implement issue **#552** as `WORKER` on a new branch off `agents/analysis-reports` and open a PR targeting `agents/analysis-reports`.
+- Review PR **#620** for issue **#552** as `REVIEWER`, verify CI checks are green, merge into `agents/analysis-reports` and close issue **#552**.
 
 ## Open questions / decisions taken
 
