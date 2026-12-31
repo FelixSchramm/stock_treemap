@@ -31,6 +31,11 @@ from portfolio_dashboard.analysis_output import (
     Finding,
     validate_output,
 )
+from portfolio_dashboard.analysis_report_capture import (
+    archive_assessment,
+    recover_unarchived_assessments,
+)
+from portfolio_dashboard.analysis_report_store import AnalysisReportRepository
 from portfolio_dashboard.backend.adhoc import (
     ASSESSMENT_KIND,
     CONSENT_MISSING_TEXT,
@@ -340,6 +345,7 @@ def run_assessment(
     *,
     timeout_seconds: float = TIMEOUT_SECONDS,
     daily_limit: int = DAILY_LIMIT,
+    report_store: AnalysisReportRepository | None = None,
 ) -> str:
     """Process one assessment job; each job starts the model at most once.
 
@@ -349,6 +355,7 @@ def run_assessment(
         to find the CLI.
     :param timeout_seconds: Time limit of the CLI process group.
     :param daily_limit: Model starts allowed per calendar day in Berlin.
+    :param report_store: Optional report repository for post-completion archival outside ``llm.lock``.
     :return: ``done``, a code from ``FAILURES``, ``expired_input`` if the job is unknown or
         expired, or ``busy`` if another job runs; then this one stays pending.
     """
@@ -357,36 +364,63 @@ def run_assessment(
         return "expired_input"
     if job.kind != ASSESSMENT_KIND:
         raise ValueError("Kein Auftrag für eine Modell-Einschätzung.")
+    should_archive = False
+    outcome = "expired_input"
     try:
         # A lock of its own (``adhoc/llm.lock``), so the backend poller never waits for the CLI.
         with backend_lock(store.root / "llm"):
             state = store.status(job.id) or {}
             if state.get("status") in ("done", "failed", "rejected"):
-                return state.get("code") or state["status"]
-            try:
-                if state:
-                    # We hold the lock, so the process that reported this is gone.
-                    raise _Failure("interrupted")
-                result = _assess(store, job, environ, timeout_seconds, daily_limit)
-            except _Failure as failure:
-                status, reason = FAILURES[failure.code]
-                if failure.detail:
-                    reason = f"{reason} ({failure.detail})"
-                store.report(job.id, status, reason=reason, code=failure.code)
-                return failure.code
-            return "done" if store.finish(job.id, result) else "expired_input"
+                outcome = state.get("code") or state["status"]
+                should_archive = state.get("status") == "done"
+            else:
+                try:
+                    if state:
+                        # We hold the lock, so the process that reported this is gone.
+                        raise _Failure("interrupted")
+                    result = _assess(store, job, environ, timeout_seconds, daily_limit)
+                except _Failure as failure:
+                    status, reason = FAILURES[failure.code]
+                    if failure.detail:
+                        reason = f"{reason} ({failure.detail})"
+                    store.report(job.id, status, reason=reason, code=failure.code)
+                    return failure.code
+                if store.finish(job.id, result):
+                    outcome = "done"
+                    should_archive = True
+                else:
+                    outcome = "expired_input"
     except TimeoutError:
         return "busy"
+    if should_archive and report_store is not None:
+        # Run outside ``llm.lock`` so archival never blocks the model runner.
+        archive_assessment(store, job.id, report_store)
+    return outcome
 
 
-def run_assessments(store: AdhocStore, environ: Mapping[str, str]) -> int:
+def run_assessments(
+    store: AdhocStore,
+    environ: Mapping[str, str],
+    *,
+    report_store: AnalysisReportRepository | None = None,
+    recover: bool = True,
+) -> int:
     """Process every open assessment job once, oldest first.
+
+    When ``report_store`` is supplied and ``recover`` is true, also runs a
+    bounded recovery pass over unarchived authorized ``done`` jobs without
+    re-running the model.
 
     :param store: Files of the ad-hoc requests.
     :param environ: Environment as for ``run_assessment``.
+    :param report_store: Optional report repository for archival and recovery.
+    :param recover: Run ``recover_unarchived_assessments`` before pending jobs;
+        set ``False`` when the caller already ran recovery in the same pass.
     :return: Number of jobs taken; a job another runner holds stays open.
     """
+    if report_store is not None and recover:
+        recover_unarchived_assessments(store, report_store)
     jobs = [job for job in store.pending() if job.kind == ASSESSMENT_KIND]
     for job in jobs:
-        run_assessment(store, job.id, environ)
+        run_assessment(store, job.id, environ, report_store=report_store)
     return len(jobs)

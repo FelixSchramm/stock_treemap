@@ -28,6 +28,8 @@ from portfolio_dashboard.backend.adhoc import (
     FACTS_UNAVAILABLE_TEXT,
     AdhocJob,
     AdhocStore,
+    ArchivalGrant,
+    ArchiveStatus,
     normalize_ticker,
     validate_archival_binding,
 )
@@ -519,6 +521,22 @@ class AdhocRequestClient:
         """
         job = self.owned(request_id, capability)
         return None if job is None else self._store.result(job.id)
+
+    def archival_grant(
+        self, request_id: str, capability: str | None, *, expected_owner_ref: str | None = None,
+    ) -> ArchivalGrant | None:
+        """Return the server-side archival grant for an owned unexpired assessment job."""
+        job = self.owned(request_id, capability)
+        if job is None:
+            return None
+        return self._store.archival_grant(job.id, expected_owner_ref=expected_owner_ref)
+
+    def archive_status(self, request_id: str, capability: str | None) -> ArchiveStatus | None:
+        """Return the content-free archival status for an owned unexpired assessment job."""
+        job = self.owned(request_id, capability)
+        if job is None:
+            return None
+        return self._store.archive_status(job.id)
 
     def cleanup(self) -> None:
         """Delete expired ad-hoc files."""

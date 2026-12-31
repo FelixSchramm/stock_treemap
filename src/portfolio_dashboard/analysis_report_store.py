@@ -602,6 +602,10 @@ class AnalysisReportRepository(Protocol):
         """Return an active report by opaque ID, or ``None`` if absent or deleted."""
         ...
 
+    def get_report_by_key(self, origin: ReportOrigin, run_id: str) -> StoredReport | None:
+        """Return an active report by ``(origin, run_id)``, or ``None`` if absent or deleted."""
+        ...
+
     def list_history(
         self,
         *,
@@ -1491,6 +1495,32 @@ class SqliteAnalysisReportStore:
         _require_opaque_id(report_id)
         with self._transaction(write=False) as connection:
             return self._fetch_active_report(connection, report_id)
+
+    def get_report_by_key(self, origin: ReportOrigin, run_id: str) -> StoredReport | None:
+        """Return an active report by ``(origin, run_id)``, or ``None`` if absent or deleted.
+
+        :param origin: Server-assigned report origin.
+        :param run_id: Run identifier bound to that origin.
+        :return: :class:`StoredReport` or ``None``.
+        """
+        if not isinstance(origin, ReportOrigin):
+            raise ReportStoreError("invalid_input")
+        normalized_run_id = _require_clean_text(run_id, MAX_KEY_LENGTH)
+        with self._transaction(write=False) as connection:
+            row = connection.execute(
+                "SELECT k.report_id, k.origin, k.generation, "
+                "r.archived_at, p.payload_json, p.payload_sha256, "
+                "i.symbol, i.venue, i.currency, i.isin, i.share_form, "
+                "i.identity_status, i.original_source, "
+                "i.verified_instrument_id, i.verified_source, i.verified_at "
+                "FROM report_keys k "
+                "JOIN report_records r ON r.report_id = k.report_id "
+                "JOIN report_payloads p ON p.report_id = k.report_id "
+                "JOIN report_identities i ON i.report_id = k.report_id "
+                "WHERE k.origin = ? AND k.run_id = ? AND k.state = 'active'",
+                (origin.value, normalized_run_id),
+            ).fetchone()
+            return None if row is None else _row_to_stored_report(row)
 
     def list_history(
         self,

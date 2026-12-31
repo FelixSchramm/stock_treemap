@@ -17,6 +17,7 @@ See ADR 0015.
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -40,6 +41,13 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from portfolio_dashboard import handbook, index_members
+from portfolio_dashboard.analysis_report import ReportOrigin
+from portfolio_dashboard.analysis_report_capture import (
+    attach_web_scenarios,
+    format_archive_status,
+    pick_scenario_source_ids,
+)
+from portfolio_dashboard.analysis_report_store import AnalysisReportRepository
 from portfolio_dashboard.analysis_session import (
     SessionInputError,
     SessionInputs,
@@ -94,10 +102,12 @@ from portfolio_dashboard.valuation_overview import (
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
 from portfolio_dashboard.web.report_access import (
     INTERNAL_ERROR_MESSAGE,
+    OWNER_FORBIDDEN_MESSAGE,
     PRIVATE_NO_STORE,
     REPORTS_DISABLED_MESSAGE,
     ReportAccess,
     ReportAccessConfig,
+    ReportAccessError,
     ReportBoundaryGuard,
     is_reports_path,
 )
@@ -107,6 +117,8 @@ from portfolio_dashboard.web.views.adhoc import (
     LIVE_NOTE,
     DemoAdhocClient,
     assessment_view,
+    build_available_scenarios,
+    compute_proposal,
     listing_view,
     proposal_view,
     session_preview,
@@ -559,6 +571,7 @@ def create_app(
     requests: LocalRequestClient | None = None,
     adhoc: AdhocRequestClient | None = None,
     report_access: ReportAccessConfig | None = None,
+    report_store: AnalysisReportRepository | None = None,
     clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:
     """Build the web app serving status, view models, design tokens and static files.
@@ -572,6 +585,8 @@ def create_app(
         ignores it and uses ``DemoAdhocClient``, which invents its answers.
     :param report_access: Optional opt-in report access settings (#540); ``None`` (default) and
         the demo source keep the feature off and ignore operator OIDC settings.
+    :param report_store: Optional report repository (#541) for attaching confirmed DCF revisions
+        to authorized web assessments; ignored in demo mode.
     :param clock: Reference clock for data age and staleness.
     :return: Configured FastAPI application.
     """
@@ -586,9 +601,10 @@ def create_app(
     manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
 
     if source.name == "demo":
-        # Never the operator's inbox or OIDC settings: the demo stays isolated in memory.
+        # Never the operator's inbox, OIDC settings or report store: the demo stays isolated in memory.
         adhoc = DemoAdhocClient(clock)
         report_access = None
+        report_store = None
 
     active_report_access = (
         ReportAccess(report_access, clock=clock)
@@ -1108,10 +1124,11 @@ def create_app(
         request_id: str, capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
     ) -> dict[str, object]:
         """Return the state of one ad-hoc request of this session."""
-        view = enabled_adhoc().status(request_id, capability)
+        client = enabled_adhoc()
+        view = client.status(request_id, capability)
         if view is None:
             raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
-        return {
+        answer: dict[str, object] = {
             "id": request_id,
             "status": view.state,
             "label": view.label,
@@ -1119,6 +1136,13 @@ def create_app(
             "code": view.code,
             "final": view.is_final,
         }
+        archive = format_archive_status(
+            grant_present=client.archival_grant(request_id, capability) is not None,
+            archive_status=client.archive_status(request_id, capability),
+        )
+        if archive is not None:
+            answer["archive"] = archive
+        return answer
 
     @app.get(ADHOC_PATH + "requests/{request_id}/result")
     def adhoc_result(
@@ -1155,19 +1179,47 @@ def create_app(
 
     @app.post(ADHOC_PATH + "requests/{request_id}/scenarios")
     def adhoc_scenarios(
+        request: Request,
         request_id: str, inputs: Annotated[SessionInputs, Body()],
         capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
     ) -> dict[str, object]:
-        """Value the drivers of a finished assessment on the temporary report; nothing is written."""
+        """Value the drivers of a finished assessment on the temporary report.
+
+        When the job has a server-side archival grant and report access is enabled,
+        requires both owner authorization (matching ``owner_ref``) and the original
+        capability before attaching derived DCF results to that exact report.
+        """
         client = enabled_adhoc()
         job, stored = client.owned(request_id, capability), client.result(request_id, capability)
         if job is None or stored is None or job.kind != ASSESSMENT_KIND:
             raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
         # Only the facts the model read: a later request for the same ticker has other ones.
         facts = adhoc_facts(job.facts_id, capability)
+        grant = client.archival_grant(request_id, capability)
+        if grant is not None and active_report_access is not None:
+            owner = active_report_access.require_owner(request, require_writer=True)
+            if not hmac.compare_digest(owner.owner_ref, grant.owner_ref):
+                raise ReportAccessError(403, OWNER_FORBIDDEN_MESSAGE)
         now = valuation_time(facts)
         try:
-            return proposal_view(session_report(facts, inputs, now), stored, facts["bundle"], now)
+            detail = session_report(facts, inputs, now)
+            if grant is not None and active_report_access is not None and report_store is not None:
+                view, proposed = compute_proposal(detail, stored, facts["bundle"], now)
+                view["report_scenarios"] = attach_web_scenarios(
+                    report_store,
+                    run_id=job.id,
+                    ticker=job.ticker,
+                    bundle_as_of=datetime.fromisoformat(facts["bundle"]["as_of"]).astimezone(UTC),
+                    build_scenarios=lambda report: build_available_scenarios(
+                        proposed,
+                        facts["bundle"],
+                        origin=ReportOrigin.WEB_ASSESSMENT.value,
+                        source_ids=pick_scenario_source_ids(report),
+                    ),
+                    calculated_at=now.astimezone(UTC),
+                )
+                return view
+            return proposal_view(detail, stored, facts["bundle"], now)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
 

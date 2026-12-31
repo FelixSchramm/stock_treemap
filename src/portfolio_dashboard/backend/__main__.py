@@ -13,6 +13,11 @@ from pathlib import Path
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from portfolio_dashboard.analysis_report_capture import (
+    load_report_store,
+    recover_unarchived_assessments,
+)
+from portfolio_dashboard.analysis_report_store import ReportStoreError
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.fundamentals_config import FundamentalsConfigError
 
@@ -82,9 +87,18 @@ def _adhoc_command() -> int:
         return 1
     adhoc_store = AdhocStore(Path(inputs))
     try:
+        inputs_root = Path(inputs).expanduser().resolve()
+        report_store = load_report_store(os.environ, forbidden_roots=(inputs_root,))
+        if report_store is not None:
+            # Recover unexpired unarchived completions before ``run_facts`` calls ``cleanup()``.
+            recover_unarchived_assessments(adhoc_store, report_store)
         run_facts(adhoc_store, sec_user_agent=user_agent or None)
         # Without ADHOC_LLM_ENABLED=1 this only reports that the model is off.
-        run_assessments(adhoc_store, os.environ)
+        # Recovery already ran above in this pass, so do not burn a second retry attempt.
+        run_assessments(adhoc_store, os.environ, report_store=report_store, recover=False)
+    except ReportStoreError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except (OSError, RuntimeError, ValueError):
         print("Ad-hoc-Aufträge konnten nicht verarbeitet werden.", file=sys.stderr)
         return 1

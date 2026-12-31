@@ -25,6 +25,8 @@ ADHOC_KINDS = ("facts",)  # Needs only a ticker.
 ASSESSMENT_KIND = "assessment"  # Model assessment of finished facts (#155); needs their id and consent.
 ADHOC_LIFETIME = timedelta(hours=24)
 REPORT_STATES = ("running", "done", "failed", "rejected")
+ARCHIVE_STATES = ("saved", "unsaved", "deleted")
+_HEX32 = re.compile(r"[0-9a-f]{32}")
 # Why the facts worker (#340) blocks a DCF: code in the facts -> German reason.
 DCF_BLOCKS = {
     "issuer_bank": "Für Banken ist der DCF-Rechner nicht geeignet.",
@@ -93,6 +95,24 @@ class ArchivalGrant:
     archival_notice: bool
     notice_version: int
     granted_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveStatus:
+    """Content-free archival state recorded beside an unexpired assessment job.
+
+    Lives under ``archive_status/<job.id>.json`` and expires together with the job;
+    never stores report payloads, prompts, tokens or raw statements.
+    """
+
+    id: str
+    state: str
+    report_id: str | None
+    code: str | None
+    reason: str | None
+    attempts: int
+    retryable: bool
+    updated_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,6 +366,87 @@ class AdhocStore:
         self._write("results", request_id, {"id": request_id, "result": dict(result)})
         return self.report(request_id, "done")
 
+    def record_archive_status(
+        self,
+        request_id: str,
+        state: str,
+        *,
+        report_id: str | None = None,
+        code: str | None = None,
+        reason: str | None = None,
+        attempts: int = 1,
+        retryable: bool = False,
+    ) -> bool:
+        """Record the content-free archival outcome for an unexpired assessment job.
+
+        :param request_id: Canonical UUID4 of the assessment request.
+        :param state: One of ``ARCHIVE_STATES``.
+        :param report_id: Opaque 32-char hex report ID when known (required for ``saved``).
+        :param code: Stable short error code when ``unsaved``.
+        :param reason: Safe German status message when ``unsaved``.
+        :param attempts: Positive archival attempt counter.
+        :param retryable: Whether a later bounded recovery pass may retry.
+        :return: ``False`` if the job is unknown or expired; then nothing is written.
+        """
+        if state not in ARCHIVE_STATES:
+            raise ValueError("Unbekannter Archivierungsstatus.")
+        if type(attempts) is not int or attempts < 1:
+            raise ValueError("Ungültige Anzahl von Archivierungsversuchen.")
+        if not isinstance(retryable, bool):
+            raise ValueError("retryable muss ein Wahrheitswert sein.")
+        if state == "saved" and (not isinstance(report_id, str) or not _HEX32.fullmatch(report_id)):
+            raise ValueError("Ungültige Berichts-ID.")
+        if report_id is not None and (not isinstance(report_id, str) or not _HEX32.fullmatch(report_id)):
+            raise ValueError("Ungültige Berichts-ID.")
+        job = self.job(request_id)
+        if job is None or job.kind != ASSESSMENT_KIND:
+            return False
+        self._write("archive_status", request_id, {
+            "id": request_id,
+            "state": state,
+            "report_id": report_id,
+            "code": code if isinstance(code, str) and code else None,
+            "reason": reason if isinstance(reason, str) and reason else None,
+            "attempts": attempts,
+            "retryable": retryable,
+            "updated_at": self.now().isoformat(),
+        })
+        return True
+
+    def archive_status(self, request_id: str) -> ArchiveStatus | None:
+        """Return the recorded archival state for an unexpired job, or ``None``."""
+        job = self.job(request_id)
+        if job is None or job.kind != ASSESSMENT_KIND:
+            return None
+        body = self._read("archive_status", request_id)
+        if body is None or body.keys() != {
+            "id", "state", "report_id", "code", "reason", "attempts", "retryable", "updated_at",
+        }:
+            return None
+        state, report_id = body["state"], body["report_id"]
+        code, reason = body["code"], body["reason"]
+        attempts, retryable = body["attempts"], body["retryable"]
+        if (
+            state not in ARCHIVE_STATES
+            or type(attempts) is not int or attempts < 1
+            or not isinstance(retryable, bool)
+            or (state == "saved" and (not isinstance(report_id, str) or not _HEX32.fullmatch(report_id)))
+            or (report_id is not None and (not isinstance(report_id, str) or not _HEX32.fullmatch(report_id)))
+            or (code is not None and not isinstance(code, str))
+            or (reason is not None and not isinstance(reason, str))
+            or not isinstance(body["updated_at"], str)
+        ):
+            return None
+        try:
+            updated_at = datetime.fromisoformat(body["updated_at"])
+        except ValueError:
+            return None
+        if updated_at.tzinfo is None:
+            return None
+        return ArchiveStatus(
+            job.id, state, report_id, code, reason, attempts, retryable, updated_at.astimezone(UTC),
+        )
+
     def cleanup(self) -> None:
         """Delete expired files of this store; other files and links stay.
 
@@ -354,7 +455,7 @@ class AdhocStore:
         """
         cutoff = self.now() - ADHOC_LIFETIME
         # Requests last: their age decides about the other folders.
-        for folder in ("status", "results", "archival", "requests"):
+        for folder in ("status", "results", "archive_status", "archival", "requests"):
             for path in (self._root / folder).glob("*"):
                 match = _OWN_FILE.fullmatch(path.name)
                 if match is None:

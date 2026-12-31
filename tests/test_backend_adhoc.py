@@ -448,6 +448,39 @@ def test_second_worker_and_assessments_are_left_alone(harness):
     assert harness.store.status(assessment.id) is None
 
 
+def test_archive_status_validates_and_expires_with_request(harness):
+    """AC3/AC4 (#541): archive status records are content-free, validated and cleaned at 24h."""
+    facts = harness.store.add("facts", TICKER, MINE)
+    assessment = harness.store.add(ASSESSMENT_KIND, TICKER, MINE, facts_id=facts.id, consent=True)
+    report_id = "0123456789abcdef" * 2
+
+    with pytest.raises(ValueError):
+        harness.store.record_archive_status(assessment.id, "bogus")
+    with pytest.raises(ValueError):
+        harness.store.record_archive_status(assessment.id, "saved", report_id="short")
+    with pytest.raises(ValueError):
+        harness.store.record_archive_status(assessment.id, "unsaved", attempts=0)
+    assert harness.store.record_archive_status(facts.id, "saved", report_id=report_id) is False
+
+    assert harness.store.record_archive_status(
+        assessment.id, "unsaved", code="storage_busy", reason="Speicher belegt.", attempts=1, retryable=True,
+    )
+    unsaved = harness.store.archive_status(assessment.id)
+    assert (unsaved.state, unsaved.code, unsaved.attempts, unsaved.retryable) == (
+        "unsaved", "storage_busy", 1, True,
+    )
+
+    assert harness.store.record_archive_status(assessment.id, "saved", report_id=report_id, attempts=2)
+    saved = harness.store.archive_status(assessment.id)
+    assert (saved.state, saved.report_id, saved.attempts, saved.retryable) == ("saved", report_id, 2, False)
+
+    harness.now += ADHOC_LIFETIME
+    assert harness.store.archive_status(assessment.id) is None
+    harness.store.cleanup()
+    assert not (harness.store.root / "archive_status" / f"{assessment.id}.json").exists()
+
+
+
 @pytest.fixture
 def real_sleeps():
     """Record calls of the real ``time.sleep``, also through a reference bound at import.
