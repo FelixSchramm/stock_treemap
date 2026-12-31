@@ -37,6 +37,17 @@ from portfolio_dashboard.mcp_server.analysis_tools import (
     read_share_analysis,
     read_watchlist,
 )
+from portfolio_dashboard.mcp_server.booking_tools import (
+    BOOKING_DISABLED_MESSAGE,
+    DEFAULT_LIST_CHANGES_LIMIT,
+    INTERNAL_REFRESH_STATUS_ERROR_MESSAGE,
+    REFRESH_DISABLED_MESSAGE,
+    BookingService,
+    _disabled_commit_payload,
+    _disabled_preview_payload,
+    _unavailable_refresh_status,
+    read_refresh_status,
+)
 from portfolio_dashboard.mcp_server.dcf_tools import (
     calculate_dcf_cases_tool,
     read_portfolio_fit,
@@ -63,6 +74,11 @@ from portfolio_dashboard.mcp_server.value_facts import (
     read_value_facts,
     start_fresh_load_tool,
 )
+from portfolio_dashboard.mcp_server.watchlist_tools import (
+    WATCHLIST_DISABLED_MESSAGE,
+    WatchlistChangeService,
+)
+from portfolio_dashboard.request_client import RequestClient
 from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
 from portfolio_dashboard.web.server import snapshot_status
@@ -177,6 +193,93 @@ SAVE_REPORT_DESCRIPTION = (
     "einem ausdrücklichen Ja des Besitzers auf die gezeigte Vorschau auf. Wiederholte "
     "Aufrufe mit demselben Token liefern denselben Bericht."
 )
+PREVIEW_BOOKING_DESCRIPTION = (
+    "Prüft eine abgeschlossene Buchung (Kauf, Sparplan oder Verkauf; Knock-out als Verkauf "
+    "zum Restwert) ohne Schreibzugriff und ohne Protokolleintrag. Liefert die neue Journalzeile, "
+    "Stückzahl und Kosten vor und nach der Buchung, das realisierte Ergebnis bei Verkäufen, "
+    "Warnungen/Fehler sowie bei fehlerfreier Prüfung (und bestätigten Warnungen über "
+    "accept_warnings=true in einer neuen Vorschau) ein 10 Minuten gültiges Vorschau-Token. "
+    "Zeige die Vorschau vollständig an, frage ausdrücklich nach und rufe commit_booking erst "
+    "nach einem ausdrücklichen Ja des Besitzers zu genau dieser Vorschau auf. "
+    "Ist JOURNAL_WRITES_ENABLED nicht 1, meldet das Tool, dass Buchungen deaktiviert sind."
+)
+PREVIEW_BOOKINGS_DESCRIPTION = (
+    "Prüft bis zu 50 abgeschlossene Buchungen (Kauf, Sparplan oder Verkauf; Knock-out als "
+    "Verkauf zum Restwert) in Reihenfolge von Datum und Eingabe, ohne Schreibzugriff und ohne "
+    "Protokolleintrag. Zeilen bauen aufeinander auf; Zeilen mit bereits bekannter broker_ref "
+    "werden als übersprungen gelistet, gleiche Zeilen ohne broker_ref als Warnung. "
+    "Ein Fehler verhindert jedes Token und nennt jede fehlerhafte Zeile mit Grund. "
+    "Zeige alle Zeilen, übersprungenen Einträge und Warnungen vollständig an, frage "
+    "ausdrücklich nach und rufe commit_booking erst nach einem ausdrücklichen Ja des "
+    "Besitzers auf. Ist JOURNAL_WRITES_ENABLED nicht 1, meldet das Tool, dass Buchungen "
+    "deaktiviert sind."
+)
+COMMIT_BOOKING_DESCRIPTION = (
+    "Schreibt eine zuvor geprüfte Einzel- oder Sammelvorschau ausschließlich anhand des "
+    "Vorschau-Tokens in einer Anfrage in das Sheet-Journal und liest txn_id sowie Stückzahl "
+    "vor und nach jeder Buchung zurück. Prüft vorher erneut den Journalstand; bei jeder "
+    "Änderung wird mit „Bitte neue Vorschau“ abgelehnt und nichts geschrieben. Zeige die "
+    "Vorschau vorher vollständig an, frage ausdrücklich nach und rufe dieses Tool "
+    "ausschließlich nach einem ausdrücklichen Ja des Besitzers zu genau dieser Vorschau auf. "
+    "Ein zweiter Aufruf mit demselben Token liefert das erste Ergebnis ohne erneutes Schreiben. "
+    "Ist JOURNAL_WRITES_ENABLED nicht 1, meldet das Tool, dass Buchungen deaktiviert sind."
+)
+INTERNAL_PREVIEW_BOOKING_ERROR_MESSAGE = "Interner Fehler bei der Buchungsvorschau."
+INTERNAL_PREVIEW_BOOKINGS_ERROR_MESSAGE = "Interner Fehler bei der Sammel-Buchungsvorschau."
+INTERNAL_COMMIT_BOOKING_ERROR_MESSAGE = "Interner Fehler beim Buchen der Transaktion."
+PREVIEW_CORRECTION_DESCRIPTION = (
+    "Prüft die Korrektur oder Entfernung einer vorhandenen Buchung anhand ihrer txn_id ohne "
+    "Schreibzugriff und ohne Protokolleintrag. Die txn_id bleibt erhalten; beim Entfernen "
+    "bleibt eine leere Zeile und die ID wird nicht wiederverwendet. Zeigt beide Zeilen "
+    "(vorher/nachher), Stückzahl, Kosten, konfigurierte Nebenblätter und jeden späteren "
+    "Verkauf mit geändertem FIFO-Ergebnis. Verknüpfte Umbuchungen, fehlende oder mehrdeutige "
+    "Nebenblattzeilen sowie spätere Fehlbestände werden abgelehnt. Zeige die Vorschau "
+    "vollständig an, frage ausdrücklich nach und rufe commit_booking erst nach einem "
+    "ausdrücklichen Ja des Besitzers auf."
+)
+LIST_CHANGES_DESCRIPTION = (
+    "Listet die Einträge des privaten Änderungsprotokolls (neueste zuerst) mit Status, "
+    "Werkzeug, protokollierten txn_ids, Vorher- und Nachher-Werten sowie can_undo. Legt keine "
+    "Protokolldatei an, solange noch nichts geschrieben wurde."
+)
+PREVIEW_UNDO_DESCRIPTION = (
+    "Prüft das Zurücksetzen einer geschriebenen Änderung anhand ihrer change_id aus "
+    "list_changes ohne Schreibzugriff. Stellt genau die protokollierten Vorher-Zellen wieder "
+    "her; wurde eine davon inzwischen verändert, wird die Rücknahme abgelehnt. Zeige die "
+    "Vorschau vollständig an, frage ausdrücklich nach und rufe commit_booking erst nach "
+    "einem ausdrücklichen Ja des Besitzers auf."
+)
+INTERNAL_PREVIEW_CORRECTION_ERROR_MESSAGE = "Interner Fehler bei der Korrekturvorschau."
+INTERNAL_LIST_CHANGES_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Änderungsprotokolls."
+INTERNAL_PREVIEW_UNDO_ERROR_MESSAGE = "Interner Fehler bei der Rücknahmevorschau."
+GET_REFRESH_STATUS_DESCRIPTION = (
+    "Liest den Status einer Dashboard-Aktualisierung nach einer Buchung (wartet, läuft, fertig "
+    "oder fehlgeschlagen). Ohne request_id wird der jüngste Buchungs-Aktualisierungsauftrag "
+    "geprüft. Bei „fertig“ wird der zwischengespeicherte Snapshot-Stand sofort neu geladen, damit "
+    "get_depot die neuen Stückzahlen zeigt. Ein fehlgeschlagener Lauf bedeutet niemals, dass die "
+    "Buchung fehlgeschlagen ist."
+)
+PREVIEW_WATCHLIST_DESCRIPTION = (
+    "Prüft das Hinzufügen oder Entfernen einer einzelnen Aktie auf der Watchlist ohne "
+    "Schreibzugriff und ohne Protokolleintrag. Beim Hinzufügen gelten die Identitätsregeln "
+    "und Schutzgrenzen aus #536 (bereits vorhanden -> nichts zu tun; unklare Aktienform, "
+    "ADR oder Anteilsklasse -> Rückfrage ohne Token; geprueft bleibt immer leer). Beim "
+    "Entfernen werden nur die Eingabezellen genau dieser Zeile geleert, Formeln bleiben "
+    "erhalten. Zeige die Vorschau vollständig an, frage ausdrücklich nach und rufe "
+    "commit_watchlist_change erst nach einem ausdrücklichen Ja des Besitzers auf. "
+    "Ist JOURNAL_WRITES_ENABLED nicht 1 (oder PORTFOLIO_WATCHLIST_RANGE nicht gesetzt), "
+    "meldet das Tool, dass Watchlist-Änderungen deaktiviert sind."
+)
+COMMIT_WATCHLIST_DESCRIPTION = (
+    "Führt eine zuvor geprüfte Watchlist-Änderung ausschließlich anhand des Vorschau-Tokens "
+    "aus. Prüft vor dem Schreiben erneut Watchlist und Instrumente (beim Entfernen zudem "
+    "exakte Übereinstimmung von ISIN und Symbol); bei jeder Abweichung wird mit "
+    "„Bitte neue Vorschau“ abgelehnt und nichts geändert. Formeln bleiben unverändert. "
+    "Jede Änderung steht im Änderungsprotokoll. Zeige die Vorschau vorher vollständig an "
+    "und rufe dieses Tool ausschließlich nach einem ausdrücklichen Ja des Besitzers auf."
+)
+INTERNAL_PREVIEW_WATCHLIST_ERROR_MESSAGE = "Interner Fehler bei der Watchlist-Vorschau."
+INTERNAL_COMMIT_WATCHLIST_ERROR_MESSAGE = "Interner Fehler bei der Watchlist-Änderung."
 INTERNAL_DCF_ERROR_MESSAGE = "Interner Fehler bei der DCF-Berechnung."
 INTERNAL_PORTFOLIO_FIT_ERROR_MESSAGE = "Interner Fehler beim Prüfen des Depot-Fits."
 INTERNAL_PREVIEW_REPORT_ERROR_MESSAGE = "Interner Fehler bei der Berichtsvorschau."
@@ -570,6 +673,15 @@ def create_mcp_server(
     portfolio_fit_provider: Callable[[str, str | float | int | None], dict[str, object]] | None = None,
     preview_report_provider: Callable[[object], dict[str, object]] | None = None,
     save_report_provider: Callable[[str], dict[str, object]] | None = None,
+    preview_booking_provider: Callable[..., dict[str, object]] | None = None,
+    preview_bookings_provider: Callable[..., dict[str, object]] | None = None,
+    commit_booking_provider: Callable[[str], dict[str, object]] | None = None,
+    preview_watchlist_change_provider: Callable[..., dict[str, object]] | None = None,
+    commit_watchlist_change_provider: Callable[[str], dict[str, object]] | None = None,
+    preview_correction_provider: Callable[..., dict[str, object]] | None = None,
+    list_changes_provider: Callable[[int], dict[str, object]] | None = None,
+    preview_undo_provider: Callable[[str], dict[str, object]] | None = None,
+    refresh_status_provider: Callable[[str | None], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -584,6 +696,7 @@ def create_mcp_server(
     :param analysis_provider: Optional callable returning stored share analysis data.
     :param reports_list_provider: Optional callable listing archived analysis reports.
     :param report_detail_provider: Optional callable returning one archived analysis report.
+    :param refresh_status_provider: Optional callable reading a booking refresh by request ID.
     :return: Configured ``MCPServer`` instance.
     """
     server = MCPServer(
@@ -1068,6 +1181,350 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=save_report type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_SAVE_REPORT_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="preview_booking",
+        title="Buchungsvorschau",
+        description=PREVIEW_BOOKING_DESCRIPTION,
+        annotations=_readonly_annotations("Buchungsvorschau"),
+    )
+    def preview_booking(
+        isin: str,
+        date: str,
+        kind: str,
+        units: str | float | int,
+        price_eur: str | float | int | None = None,
+        amount_eur: str | float | int | None = None,
+        fee_eur: str | float | int | None = None,
+        tax_eur: str | float | int | None = None,
+        broker_ref: str | None = None,
+        note: str | None = None,
+        fifo_cost_eur: str | float | int | None = None,
+        name: str | None = None,
+        instrument_type: str | None = None,
+        category: str | None = None,
+        equity_form: str | None = None,
+        share_class: str | None = None,
+        google_symbol: str | None = None,
+        yahoo_symbol: str | None = None,
+        yahoo_venue: str | None = None,
+        currency: str | None = None,
+        accept_warnings: bool = False,
+    ) -> dict[str, object]:
+        """Validate one completed trade without writing and issue a preview token when allowed.
+
+        :param isin: Target instrument ISIN (new purchases require name, type and category).
+        :param date: Booking date as ``YYYY-MM-DD``.
+        :param kind: Trade kind (``Kauf``, ``Sparplan`` or ``Verkauf``).
+        :param units: Positive unit count as plain decimal text or number.
+        :param price_eur: Optional unit price in EUR.
+        :param amount_eur: Optional gross/net total amount in EUR per booking rule.
+        :param fee_eur: Optional fee in EUR.
+        :param tax_eur: Optional tax in EUR (sales only).
+        :param broker_ref: Optional broker reference (duplicates refused).
+        :param note: Optional literal note text.
+        :param fifo_cost_eur: Optional statement FIFO cost in EUR (sales only).
+        :param name: Required for a first purchase of an unknown ISIN.
+        :param instrument_type: Required for a new position (``Aktie`` or ``ETF``).
+        :param category: Required category for a new position.
+        :param equity_form: Optional ``share`` or ``adr`` for new stocks.
+        :param share_class: Optional share class for new ETFs.
+        :param google_symbol: Optional Google Finance symbol for Sheet display formulas.
+        :param yahoo_symbol: Optional unverified Yahoo symbol suggestion.
+        :param yahoo_venue: Optional unverified Yahoo venue suggestion.
+        :param currency: Optional ISO-4217 currency code.
+        :param accept_warnings: Acknowledge warnings in a new preview to receive a token.
+        :return: Preview payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid arguments or read errors.
+        """
+        if preview_booking_provider is None:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return preview_booking_provider(
+                isin=isin,
+                booking_date=date,
+                kind=kind,
+                units=units,
+                price_eur=price_eur,
+                amount_eur=amount_eur,
+                fee_eur=fee_eur,
+                tax_eur=tax_eur,
+                broker_ref=broker_ref,
+                note=note,
+                fifo_cost_eur=fifo_cost_eur,
+                name=name,
+                instrument_type=instrument_type,
+                category=category,
+                equity_form=equity_form,
+                share_class=share_class,
+                google_symbol=google_symbol,
+                yahoo_symbol=yahoo_symbol,
+                yahoo_venue=yahoo_venue,
+                currency=currency,
+                accept_warnings=accept_warnings,
+            )
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=preview_booking type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PREVIEW_BOOKING_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="preview_bookings",
+        title="Sammel-Buchungsvorschau",
+        description=PREVIEW_BOOKINGS_DESCRIPTION,
+        annotations=_readonly_annotations("Sammel-Buchungsvorschau"),
+    )
+    def preview_bookings(
+        rows: list[dict[str, object]],
+        accept_warnings: bool = False,
+    ) -> dict[str, object]:
+        """Validate up to 50 completed trades in one preview without writing.
+
+        :param rows: List of booking objects (same fields as ``preview_booking``).
+        :param accept_warnings: Acknowledge warnings in a new preview to receive a token.
+        :return: Batch preview payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid container arguments or read errors.
+        """
+        if preview_bookings_provider is None:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return preview_bookings_provider(rows, accept_warnings=accept_warnings)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=preview_bookings type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PREVIEW_BOOKINGS_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="commit_booking",
+        title="Buchung ausführen",
+        description=COMMIT_BOOKING_DESCRIPTION,
+        annotations=ToolAnnotations(
+            title="Buchung ausführen",
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        ),
+    )
+    def commit_booking(token: str) -> dict[str, object]:
+        """Commit a previously previewed booking strictly from its opaque ``token``.
+
+        :param token: Opaque preview token returned by ``preview_booking``.
+        :return: Commit outcome with ``txn_id`` and read-back units, or disabled hint.
+        :raises ToolError: On invalid/expired/unknown tokens, changed journal or write refusal.
+        """
+        if commit_booking_provider is None:
+            return _disabled_commit_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return commit_booking_provider(token)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=commit_booking type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_COMMIT_BOOKING_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="preview_watchlist_change",
+        title="Watchlist-Vorschau",
+        description=PREVIEW_WATCHLIST_DESCRIPTION,
+        annotations=_readonly_annotations("Watchlist-Vorschau"),
+    )
+    def preview_watchlist_change(
+        action: str,
+        isin: str | None = None,
+        symbol: str | None = None,
+        venue: str | None = None,
+        currency: str | None = None,
+        name: str | None = None,
+        instrument_type: str | None = None,
+        equity_form: str | None = None,
+        share_class: str | None = None,
+        category: str | None = None,
+        ticker: str | None = None,
+    ) -> dict[str, object]:
+        """Preview adding or removing one share on the Watchlist without writing.
+
+        :param action: ``add`` or ``remove``.
+        :param isin: Optional ISIN for ``add``; required for ``remove``.
+        :param symbol: Optional Yahoo symbol (checked on ``remove`` when supplied).
+        :param venue: Optional Yahoo exchange code for ``add``.
+        :param currency: Optional ISO-4217 currency code for ``add``.
+        :param name: Optional display name for ``add``.
+        :param instrument_type: Optional ``Aktie`` or ``ETF`` (derivatives refused).
+        :param equity_form: Optional ``share`` or ``adr`` for stocks.
+        :param share_class: Optional share class for ETFs.
+        :param category: Optional display category.
+        :param ticker: Optional display ticker.
+        :return: Preview payload, clarification question or disabled hint.
+        :raises ToolError: On invalid arguments.
+        """
+        if preview_watchlist_change_provider is None:
+            return _disabled_preview_payload(WATCHLIST_DISABLED_MESSAGE)
+        try:
+            return preview_watchlist_change_provider(
+                action=action,
+                isin=isin,
+                symbol=symbol,
+                venue=venue,
+                currency=currency,
+                name=name,
+                instrument_type=instrument_type,
+                equity_form=equity_form,
+                share_class=share_class,
+                category=category,
+                ticker=ticker,
+            )
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "mcp_tool_error tool=preview_watchlist_change type=%s", type(exc).__name__
+            )
+            raise ToolError(INTERNAL_PREVIEW_WATCHLIST_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="commit_watchlist_change",
+        title="Watchlist-Änderung ausführen",
+        description=COMMIT_WATCHLIST_DESCRIPTION,
+        annotations=ToolAnnotations(
+            title="Watchlist-Änderung ausführen",
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        ),
+    )
+    def commit_watchlist_change(token: str) -> dict[str, object]:
+        """Commit one previewed Watchlist change strictly from its opaque ``token``.
+
+        :param token: Opaque preview token returned by ``preview_watchlist_change``.
+        :return: Commit outcome or disabled hint.
+        :raises ToolError: On invalid/expired/unknown tokens, changed Sheet or write refusal.
+        """
+        if commit_watchlist_change_provider is None:
+            return _disabled_commit_payload(WATCHLIST_DISABLED_MESSAGE)
+        try:
+            return commit_watchlist_change_provider(token)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "mcp_tool_error tool=commit_watchlist_change type=%s", type(exc).__name__
+            )
+            raise ToolError(INTERNAL_COMMIT_WATCHLIST_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="preview_correction",
+        title="Korrekturvorschau",
+        description=PREVIEW_CORRECTION_DESCRIPTION,
+        annotations=_readonly_annotations("Korrekturvorschau"),
+    )
+    def preview_correction(
+        txn_id: str,
+        changes: dict[str, object] | None = None,
+        remove: bool = False,
+        accept_warnings: bool = False,
+    ) -> dict[str, object]:
+        """Preview correcting or removing one existing booking without writing.
+
+        :param txn_id: Existing ``txn_id`` in ``Transaktionen`` (stays unchanged).
+        :param changes: Mapping of changed fields (or ``None`` when ``remove=True``).
+        :param remove: Leave the row empty and keep ``txn_id`` retired.
+        :param accept_warnings: Acknowledge warnings in a new preview to receive a token.
+        :return: Correction preview payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid arguments or read errors.
+        """
+        if preview_correction_provider is None:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return preview_correction_provider(
+                txn_id=txn_id,
+                changes=changes,
+                remove=remove,
+                accept_warnings=accept_warnings,
+            )
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=preview_correction type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PREVIEW_CORRECTION_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="list_changes",
+        title="Änderungsprotokoll",
+        description=LIST_CHANGES_DESCRIPTION,
+        annotations=_readonly_annotations("Änderungsprotokoll"),
+    )
+    def list_changes(limit: int = DEFAULT_LIST_CHANGES_LIMIT) -> dict[str, object]:
+        """List recent journal change-log entries newest first without creating the DB.
+
+        :param limit: Maximum number of records to return (1 to 1000, default 50).
+        :return: Change-log payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid limit or log read errors.
+        """
+        if list_changes_provider is None:
+            return {
+                "available": False,
+                "enabled": False,
+                "total_returned": 0,
+                "changes": [],
+                "reason": BOOKING_DISABLED_MESSAGE,
+            }
+        try:
+            return list_changes_provider(limit)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=list_changes type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_LIST_CHANGES_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="preview_undo",
+        title="Rücknahmevorschau",
+        description=PREVIEW_UNDO_DESCRIPTION,
+        annotations=_readonly_annotations("Rücknahmevorschau"),
+    )
+    def preview_undo(change_id: str) -> dict[str, object]:
+        """Preview restoring the exact logged cells of one written change without writing.
+
+        :param change_id: 32-character lowercase hex change ID from ``list_changes``.
+        :return: Undo preview payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid change ID or read errors.
+        """
+        if preview_undo_provider is None:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return preview_undo_provider(change_id)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=preview_undo type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PREVIEW_UNDO_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="get_refresh_status",
+        title="Aktualisierungsstatus",
+        description=GET_REFRESH_STATUS_DESCRIPTION,
+        annotations=_readonly_annotations("Aktualisierungsstatus"),
+    )
+    def get_refresh_status(request_id: str | None = None) -> dict[str, object]:
+        """Return the status of a post-booking Depot refresh request.
+
+        :param request_id: Optional canonical UUID4 from ``commit_booking``'s ``refresh.id``.
+        :return: Status payload with German ``label`` and ``booking_written`` flag.
+        :raises ToolError: On invalid UUID4 or unexpected read errors.
+        """
+        if refresh_status_provider is None:
+            return _unavailable_refresh_status(REFRESH_DISABLED_MESSAGE)
+        try:
+            return refresh_status_provider(request_id)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_refresh_status type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_REFRESH_STATUS_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -1081,6 +1538,9 @@ def create_mcp_app(
     report_store: AnalysisReportRepository | None = None,
     master_db_path: Path | None = None,
     fresh_load_service: FreshLoadService | None = None,
+    booking_service: BookingService | None = None,
+    watchlist_change_service: WatchlistChangeService | None = None,
+    refresh_client: RequestClient | None = None,
 ) -> ASGIApp:
     """Build the authenticated, stateless JSON Streamable HTTP ASGI app for ``/mcp``.
 
@@ -1090,6 +1550,7 @@ def create_mcp_app(
     :param status_provider: Optional override for tests (defaults to ``snapshot_status``).
     :param journal_reader: Optional callable returning a ``JournalReadResult`` for ``attempted_at``.
     :param report_store: Optional read-only report archive repository (never from the snapshot).
+    :param refresh_client: Optional request client for reading status without a booking service.
     :return: Wrapped ASGI application ready for uvicorn or an in-memory test client.
     """
     coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
@@ -1105,6 +1566,21 @@ def create_mcp_app(
         CachedJournalReader(journal_reader, clock=clock) if journal_reader is not None else None
     )
     preview_store = McpReportPreviewStore(clock=clock)
+
+    def _refresh_status_provider(request_id: str | None) -> dict[str, object]:
+        """Read refresh status and immediately reload the snapshot cache once done."""
+        if booking_service is not None and booking_service.has_refresh_client:
+            result = booking_service.get_refresh_status(request_id)
+        elif refresh_client is not None:
+            result = read_refresh_status(refresh_client, request_id, clock=clock)
+        else:
+            result = _unavailable_refresh_status(REFRESH_DISABLED_MESSAGE)
+        if result.get("reload") is True:
+            # Drop the 60s manifest cache so the next get_depot sees the new units right away.
+            with lock:
+                coordinator.status(refresh=True, pin=True)
+        return result
+
     mcp_server = create_mcp_server(
         status_provider,
         depot_provider=lambda isin, name: read_depot(coordinator, lock, isin=isin, name=name),
@@ -1179,6 +1655,37 @@ def create_mcp_app(
             token,
             clock=clock,
         ),
+        preview_booking_provider=(
+            booking_service.preview_booking if booking_service is not None else None
+        ),
+        preview_bookings_provider=(
+            booking_service.preview_bookings if booking_service is not None else None
+        ),
+        commit_booking_provider=(
+            booking_service.commit_booking if booking_service is not None else None
+        ),
+        preview_watchlist_change_provider=(
+            watchlist_change_service.preview_watchlist_change
+            if watchlist_change_service is not None
+            else None
+        ),
+        commit_watchlist_change_provider=(
+            watchlist_change_service.commit_watchlist_change
+            if watchlist_change_service is not None
+            else None
+        ),
+        preview_correction_provider=(
+            booking_service.preview_correction if booking_service is not None else None
+        ),
+        list_changes_provider=(
+            (lambda limit: booking_service.list_changes(limit=limit))
+            if booking_service is not None
+            else None
+        ),
+        preview_undo_provider=(
+            booking_service.preview_undo if booking_service is not None else None
+        ),
+        refresh_status_provider=_refresh_status_provider,
     )
     http_app = mcp_server.streamable_http_app(
         streamable_http_path=MCP_PATH,

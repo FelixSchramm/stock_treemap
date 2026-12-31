@@ -36,6 +36,7 @@ from portfolio_dashboard.snapshot_source import SnapshotSource
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_PATH = REPO_ROOT / "skills" / "value-analysis" / "SKILL.md"
+BOOKING_SKILL_PATH = REPO_ROOT / "skills" / "portfolio-booking" / "SKILL.md"
 GUIDE_PATH = REPO_ROOT / "docs" / "MCP_SERVER.md"
 PI_BACKEND_PATH = REPO_ROOT / "docs" / "PI_BACKEND.md"
 EXAMPLE_REPORT_PATH = REPO_ROOT / "docs" / "schemas" / "analysis_report_v1.example.json"
@@ -178,6 +179,61 @@ def test_ac2_skill_contains_synthetic_example_deviation_and_supplement() -> None
     assert "preview_report" in text
     assert "save_report" in text
     assert "Sicherheitsmarge" in text
+
+
+def test_booking_skill_matches_mcp_tools_list() -> None:
+    """Check all booking skill tool references and input fields against live ASGI schemas."""
+    app = create_mcp_app(
+        SnapshotSource.from_demo(),
+        McpSettings(token=TEST_TOKEN, public_host=PUBLIC_HOST),
+        clock=lambda: NOW,
+    )
+    with TestClient(app, base_url=BASE_URL) as client:
+        tools = _list_tools(client)
+
+    text = BOOKING_SKILL_PATH.read_text(encoding="utf-8")
+    table = _parse_skill_tool_table(text)
+    references = set(re.findall(r"`([a-z][a-z0-9_]*)`", text))
+    tool_names = {
+        name for name in references if re.match(r"(?:preview|commit|list|get)_", name)
+    }
+    assert tool_names == set(table)
+    assert {"preview_booking", "preview_bookings", "commit_booking"} <= tool_names
+    fields = set()
+    for name in tool_names:
+        documented = set(table[name])
+        assert name in tools, f"Unknown tool: {name}"
+        properties = tools[name]["inputSchema"]["properties"]
+        assert documented == set(properties), name
+        fields.update(documented)
+    assert references == tool_names | fields
+
+
+def test_booking_skill_exclusions_and_operating_guide() -> None:
+    """Guard the corporate-action exclusions and the documented write configuration."""
+    skill = " ".join(BOOKING_SKILL_PATH.read_text(encoding="utf-8").split())
+    assert "**Einlieferung ohne Zahlung**" in skill
+    assert "**Tausch von ISINs**" in skill
+    assert "**anderen Kapitalmaßnahmen**" in skill
+    assert "frage nach der gewünschten Behandlung" in skill
+    assert "beim Verkauf den Erlös nach Gebühren und vor Steuern" in skill
+
+    guide = GUIDE_PATH.read_text(encoding="utf-8")
+    assert "../skills/portfolio-booking/SKILL.md" in guide
+    assert "### Änderungsprotokoll und Status „unklar“" in guide
+    assert "SheetsJournalWriter.reconcile" in guide
+    assert "JOURNAL_WRITES_ENABLED=0" in guide
+    for name in (
+        "PORTFOLIO_SHEET_ID",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE",
+        "JOURNAL_WRITER_SHEET_ID",
+        "JOURNAL_WRITER_CREDENTIALS_FILE",
+        "JOURNAL_CHANGE_LOG_DIR",
+        "REPORTS_OIDC_ISSUER",
+        "REPORTS_OIDC_OWNER_SUBJECT",
+    ):
+        values = re.findall(rf"^#?\s*{name}=([^\n]+)$", guide, re.MULTILINE)
+        assert values and all(re.fullmatch(r"(?:https://)?<[^>\n]+>", value) for value in values), name
 
 
 def test_ac3_mcp_server_guide_linked_and_placeholders_only() -> None:

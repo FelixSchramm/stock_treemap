@@ -1599,6 +1599,28 @@ class _SheetSnapshot:
     instrument_rows: list[list[_GridCell]]
 
 
+@dataclass(frozen=True, slots=True)
+class WatchlistPlanSnapshot:
+    """Read-only snapshot and resolution produced for preview/commit coordination."""
+
+    watchlist_title: str
+    first_row: int
+    last_row: int
+    column_count: int
+    watchlist_rows: tuple[tuple[_GridCell, ...], ...]
+    instrument_rows: tuple[tuple[_GridCell, ...], ...]
+    watchlist_columns: Mapping[str, int]
+    instrument_columns: Mapping[str, int]
+    formula_backed_mapping: bool
+    resolution: Any
+    target_watchlist_row: int | None = None
+    watchlist_targets: Mapping[int, str] | None = None
+    target_instrument_row: int | None = None
+    instrument_targets: Mapping[int, str] | None = None
+    written_ranges: tuple[str, ...] = ()
+    allow_new_instruments: bool = False
+
+
 class SheetsWatchlistMembershipWriter:
     """Bounded, opt-in Sheets writer enforcing identity, formulas and read-back."""
 
@@ -2296,6 +2318,133 @@ class SheetsWatchlistMembershipWriter:
             written_ranges=written_ranges,
         )
 
+    def read_watchlist_snapshot(
+        self,
+    ) -> tuple[
+        tuple[str, int, int, int, list[list[_GridCell]], list[list[_GridCell]], _ValidatedWatchlistLayout, dict[str, int]]
+        | None,
+        tuple[MembershipWriteStatus, str] | None,
+    ]:
+        """Read and header-validate live Watchlist and ``Instrumente`` grids read-only."""
+        if not self._config.enabled or self._parsed_range is None or self._session is None:
+            return None, (MembershipWriteStatus.REFUSED, "writer_disabled")
+        wl_range, wl_title = self._parsed_range
+        snapshot, read_err = self._read_snapshot()
+        if read_err is not None or snapshot is None:
+            return None, (MembershipWriteStatus.REFUSED, read_err or "sheet_invalid_response")
+        wl_layout, err = _validate_watchlist_headers_and_layout(
+            snapshot.watchlist_rows,
+            first_row=wl_range.first_row,
+            last_row=wl_range.last_row,
+            column_count=wl_range.column_count,
+        )
+        if err is not None or wl_layout is None:
+            return None, (MembershipWriteStatus.REFUSED, err or "changed_headers")
+        inst_columns, inst_err = _validate_instrument_headers(snapshot.instrument_rows)
+        if inst_err is not None or inst_columns is None:
+            return None, (MembershipWriteStatus.REFUSED, inst_err or "changed_headers")
+        return (
+            (
+                wl_title,
+                wl_range.first_row,
+                wl_range.last_row,
+                wl_range.column_count,
+                snapshot.watchlist_rows,
+                snapshot.instrument_rows,
+                wl_layout,
+                inst_columns,
+            ),
+            None,
+        )
+
+    def inspect_plan(
+        self,
+        candidate: WatchlistCandidate,
+    ) -> tuple[WatchlistPlanSnapshot | None, tuple[MembershipWriteStatus, str] | None]:
+        """Read, resolve and plan an add mutation without issuing any POST or DB write.
+
+        :param candidate: Candidate metadata evaluated with #536 identity rules.
+        :return: ``(plan_snapshot, error_tuple)``.
+        """
+        if not self._config.enabled or self._parsed_range is None or self._session is None:
+            return None, (MembershipWriteStatus.REFUSED, "writer_disabled")
+        if not isinstance(candidate, WatchlistCandidate):
+            return None, (MembershipWriteStatus.REFUSED, "invalid_request")
+        text_err = _validate_candidate_texts(candidate)
+        if text_err is not None:
+            return None, (MembershipWriteStatus.REFUSED, text_err)
+        now = self._clock().astimezone(UTC)
+        snapshot, read_err = self._read_snapshot()
+        if read_err is not None or snapshot is None:
+            return None, (MembershipWriteStatus.REFUSED, read_err or "sheet_invalid_response")
+        resolution, wl_layout, inst_columns, parse_err = self._parse_and_resolve(
+            snapshot, candidate, now
+        )
+        if parse_err is not None or resolution is None or wl_layout is None or inst_columns is None:
+            return None, parse_err or (MembershipWriteStatus.REFUSED, "changed_headers")
+
+        wl_range, wl_title = self._parsed_range
+        wl_row: int | None = None
+        wl_targets: dict[int, str] | None = None
+        inst_row: int | None = None
+        inst_targets: dict[int, str] | None = None
+        written_ranges: tuple[str, ...] = ()
+
+        if resolution.watchlist_proposal is not None:
+            wl_targets = _watchlist_target_values(resolution.watchlist_proposal, wl_layout)
+            wl_row = _find_unused_watchlist_row(
+                snapshot.watchlist_rows,
+                wl_layout,
+                first_row=wl_range.first_row,
+                last_row=wl_range.last_row,
+                column_count=wl_range.column_count,
+                target_cols=frozenset(wl_targets),
+            )
+            if wl_row is None:
+                return None, (MembershipWriteStatus.REFUSED, "watchlist_range_full")
+            entries: list[dict[str, object]] = []
+            if resolution.instrument_proposal is not None and self._config.allow_new_instruments:
+                inst_row = _find_empty_instrument_row(snapshot.instrument_rows)
+                if inst_row is None:
+                    return None, (MembershipWriteStatus.REFUSED, "instrument_range_full")
+                inst_targets = _instrument_target_values(
+                    resolution.instrument_proposal, inst_columns
+                )
+                entries.extend(_group_row_targets("Instrumente", inst_row, inst_targets))
+            entries.extend(_group_row_targets(wl_title, wl_row, wl_targets))
+            written_ranges = tuple(str(entry["range"]) for entry in entries)
+
+        return (
+            WatchlistPlanSnapshot(
+                watchlist_title=wl_title,
+                first_row=wl_range.first_row,
+                last_row=wl_range.last_row,
+                column_count=wl_range.column_count,
+                watchlist_rows=tuple(tuple(row) for row in snapshot.watchlist_rows),
+                instrument_rows=tuple(tuple(row) for row in snapshot.instrument_rows),
+                watchlist_columns=dict(wl_layout.columns),
+                instrument_columns=dict(inst_columns),
+                formula_backed_mapping=wl_layout.layout.formula_backed_mapping,
+                resolution=resolution,
+                target_watchlist_row=wl_row,
+                watchlist_targets=wl_targets,
+                target_instrument_row=inst_row,
+                instrument_targets=inst_targets,
+                written_ranges=written_ranges,
+                allow_new_instruments=self._config.allow_new_instruments,
+            ),
+            None,
+        )
+
+    def post_values_batch_update(
+        self,
+        entries: list[dict[str, object]],
+    ) -> tuple[bool, MembershipWriteStatus | None, str | None]:
+        """Send one bounded ``RAW`` ``values:batchUpdate`` through the writer session."""
+        if not self._config.enabled or self._session is None:
+            return False, MembershipWriteStatus.REFUSED, "writer_disabled"
+        return self._post_batch_update(entries)
+
 
 def cell_empty() -> dict[str, object]:
     """Return an empty Google Sheets ``CellData`` dictionary for offline fakes."""
@@ -2378,6 +2527,15 @@ class FakeSheetsSession:
         self.corrupt_updated_range: str | None = None
         self.unexpected_tab_title: str | None = None
         self.drop_post_response = False
+        self.apply_only_first_entries: int | None = None
+        self.sheet_ids: dict[str, dict[str, int]] = {}
+
+    def _sheet_id_map(self, workbook_id: str, workbook: Mapping[str, object]) -> dict[str, int]:
+        """Return deterministic numeric ``sheetId``s for tabs in ``workbook``."""
+        custom = self.sheet_ids.get(workbook_id)
+        if custom is not None:
+            return dict(custom)
+        return {title: idx for idx, title in enumerate(workbook)}
 
     def _parse_workbook_id(self, url: str) -> str | None:
         """Extract the workbook ID from a Sheets REST URL."""
@@ -2425,6 +2583,8 @@ class FakeSheetsSession:
             return _FakeHttpResponse(404, {})
         query = parse_qs(urlsplit(url).query)
         ranges = query.get("ranges", [])
+        include_sheet_id = "sheetId" in params.get("fields", "")
+        id_map = self._sheet_id_map(workbook_id or "", workbook)
         sheets_payload: list[dict[str, object]] = []
         for idx, raw_range in enumerate(ranges):
             parsed = _parse_a1_range(raw_range)
@@ -2448,8 +2608,11 @@ class FakeSheetsSession:
                 if idx == 0 and self.unexpected_tab_title is not None
                 else title
             )
+            props: dict[str, object] = {"title": reported_title}
+            if include_sheet_id:
+                props["sheetId"] = id_map[title]
             sheets_payload.append({
-                "properties": {"title": reported_title},
+                "properties": props,
                 "data": [{
                     "startRow": r1 - 1,
                     "startColumn": c1,
@@ -2457,6 +2620,124 @@ class FakeSheetsSession:
                 }],
             })
         return _FakeHttpResponse(200, {"sheets": sheets_payload})
+
+    def _apply_spreadsheet_batch_update(
+        self,
+        workbook_id: str,
+        workbook: dict[str, list[list[dict[str, object]]]],
+        body: Mapping[str, object],
+    ) -> WriterResponse:
+        """Apply atomic ``insertDimension`` and ``updateCells`` requests in memory."""
+        requests = body.get("requests")
+        if not isinstance(requests, list):
+            return _FakeHttpResponse(400, {})
+        id_to_title = {
+            sid: title for title, sid in self._sheet_id_map(workbook_id, workbook).items()
+        }
+        replies: list[dict[str, object]] = []
+        for req in requests:
+            if not isinstance(req, dict):
+                return _FakeHttpResponse(400, {})
+            if "insertDimension" in req:
+                payload = req["insertDimension"]
+                if not isinstance(payload, dict):
+                    return _FakeHttpResponse(400, {})
+                rng = payload.get("range")
+                if not isinstance(rng, dict) or rng.get("dimension") != "ROWS":
+                    return _FakeHttpResponse(400, {})
+                title = id_to_title.get(rng.get("sheetId"))  # type: ignore[arg-type]
+                start_idx = rng.get("startIndex")
+                end_idx = rng.get("endIndex")
+                if (
+                    title is None
+                    or type(start_idx) is not int
+                    or type(end_idx) is not int
+                    or start_idx < 0
+                    or end_idx <= start_idx
+                ):
+                    return _FakeHttpResponse(400, {})
+                tab = workbook[title]
+                count = end_idx - start_idx
+                from portfolio_dashboard.depot_row_plan import (
+                    shift_formula_for_row_insert,
+                )
+
+                for row_cells in tab:
+                    for cell in row_cells:
+                        entered = cell.get("userEnteredValue")
+                        if isinstance(entered, dict) and "formulaValue" in entered:
+                            formula = entered["formulaValue"]
+                            for _ in range(count):
+                                formula = shift_formula_for_row_insert(
+                                    formula,
+                                    insert_row=start_idx + 1,
+                                    target_sheet=title,
+                                )
+                            entered["formulaValue"] = formula
+                for _ in range(count):
+                    tab.insert(start_idx, [])
+                replies.append({})
+            elif "updateCells" in req:
+                payload = req["updateCells"]
+                if not isinstance(payload, dict) or payload.get("fields") != "userEnteredValue":
+                    return _FakeHttpResponse(400, {})
+                start = payload.get("start")
+                rows_payload = payload.get("rows")
+                if not isinstance(start, dict) or not isinstance(rows_payload, list):
+                    return _FakeHttpResponse(400, {})
+                title = id_to_title.get(start.get("sheetId"))  # type: ignore[arg-type]
+                row_idx = start.get("rowIndex")
+                col_idx = start.get("columnIndex")
+                if (
+                    title is None
+                    or type(row_idx) is not int
+                    or type(col_idx) is not int
+                    or row_idx < 0
+                    or col_idx < 0
+                ):
+                    return _FakeHttpResponse(400, {})
+                tab = workbook[title]
+                for r_off, row_obj in enumerate(rows_payload):
+                    if not isinstance(row_obj, dict):
+                        return _FakeHttpResponse(400, {})
+                    values = row_obj.get("values", [])
+                    if not isinstance(values, list):
+                        return _FakeHttpResponse(400, {})
+                    for c_off, cell_obj in enumerate(values):
+                        if not isinstance(cell_obj, dict):
+                            return _FakeHttpResponse(400, {})
+                        self._ensure_cell(tab, row_idx + r_off, col_idx + c_off)
+                        existing_format = tab[row_idx + r_off][col_idx + c_off].get(
+                            "effectiveFormat"
+                        )
+                        entered = cell_obj.get("userEnteredValue", {})
+                        if not isinstance(entered, dict):
+                            return _FakeHttpResponse(400, {})
+                        if not entered:
+                            written: dict[str, object] = {}
+                        elif "formulaValue" in entered:
+                            written = {
+                                "userEnteredValue": copy.deepcopy(entered),
+                                "effectiveValue": {},
+                            }
+                        else:
+                            written = {
+                                "userEnteredValue": copy.deepcopy(entered),
+                                "effectiveValue": copy.deepcopy(entered),
+                            }
+                        if existing_format is not None:
+                            written["effectiveFormat"] = copy.deepcopy(existing_format)
+                        tab[row_idx + r_off][col_idx + c_off] = written
+                replies.append({})
+            else:
+                return _FakeHttpResponse(400, {})
+        if self.tamper_formula_on_post is not None:
+            t_tab, t_row, t_col, t_formula = self.tamper_formula_on_post
+            self._ensure_cell(workbook[t_tab], t_row - 1, t_col)
+            workbook[t_tab][t_row - 1][t_col] = cell_formula(t_formula, "")
+        if self.drop_post_response:
+            raise Timeout("synthetic response loss after commit")
+        return _FakeHttpResponse(200, {"replies": replies})
 
     def post(
         self,
@@ -2486,12 +2767,21 @@ class FakeSheetsSession:
         workbook = self.workbooks.get(workbook_id or "")
         if workbook is None:
             return _FakeHttpResponse(404, {})
+        if urlsplit(url).path.endswith(":batchUpdate") and not urlsplit(url).path.endswith(
+            "/values:batchUpdate"
+        ):
+            return self._apply_spreadsheet_batch_update(workbook_id or "", workbook, json)
         value_mode = json.get("valueInputOption")
         data = json.get("data")
         if value_mode != "RAW" or not isinstance(data, list):
             return _FakeHttpResponse(400, {})
         responses: list[dict[str, object]] = []
-        for entry in data:
+        for idx, entry in enumerate(data):
+            if (
+                self.apply_only_first_entries is not None
+                and idx >= self.apply_only_first_entries
+            ):
+                break
             parsed = _parse_a1_range(entry.get("range"))
             if parsed is None:
                 return _FakeHttpResponse(400, {})
@@ -2506,10 +2796,14 @@ class FakeSheetsSession:
             for offset, val in enumerate(row_values):
                 col = c1 + offset
                 self._ensure_cell(tab, r1 - 1, col)
+                existing_format = tab[r1 - 1][col].get("effectiveFormat")
                 if self.evaluate_formula_bug and isinstance(val, str) and val.startswith("="):
-                    tab[r1 - 1][col] = cell_formula(val, 2)
+                    written = cell_formula(val, 2)
                 else:
-                    tab[r1 - 1][col] = cell_value(val)
+                    written = cell_value(val)
+                if existing_format is not None:
+                    written["effectiveFormat"] = copy.deepcopy(existing_format)
+                tab[r1 - 1][col] = written
             reported_range = (
                 self.corrupt_updated_range
                 if self.corrupt_updated_range is not None

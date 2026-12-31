@@ -129,6 +129,15 @@ Jeder Werkzeugname und jedes Feld entspricht exakt `tools/list` des MCP-Dienstes
 | `get_portfolio_fit` | `share`, `amount_eur` | Gewicht vor/nach Anlagebetrag, Klumpenkennzahlen und 49-Wochen-Korrelation prüfen |
 | `preview_report` | `report` | Bericht im Schema v1 prüfen und Vorschau-Token erzeugen (speichert nichts) |
 | `save_report` | `token` | Geprüften Bericht erst nach ausdrücklichem Ja speichern |
+| `preview_booking` | `isin`, `date`, `kind`, `units`, `price_eur`, `amount_eur`, `fee_eur`, `tax_eur`, `broker_ref`, `note`, `fifo_cost_eur`, `name`, `instrument_type`, `category`, `equity_form`, `share_class`, `google_symbol`, `yahoo_symbol`, `yahoo_venue`, `currency`, `accept_warnings` | Außerhalb der Wertanalyse: Buchung (inkl. Erstkauf neuer Positionen mit `geprueft` leer) prüfen und Vorschau-Token erzeugen (nur bei `JOURNAL_WRITES_ENABLED=1`, schreibt nichts) |
+| `preview_bookings` | `rows`, `accept_warnings` | Außerhalb der Wertanalyse: bis zu 50 Buchungen gemeinsam prüfen und ein Vorschau-Token erzeugen (nur bei `JOURNAL_WRITES_ENABLED=1`, schreibt nichts) |
+| `commit_booking` | `token` | Außerhalb der Wertanalyse: geprüfte Einzel- oder Sammelvorschau erst nach vollständiger Vorschau und ausdrücklichem Ja buchen (nur bei `JOURNAL_WRITES_ENABLED=1`) |
+| `preview_watchlist_change` | `action`, `isin`, `symbol`, `venue`, `currency`, `name`, `instrument_type`, `equity_form`, `share_class`, `category`, `ticker` | Außerhalb der Wertanalyse: Hinzufügen oder Entfernen einer einzelnen Aktie auf der Watchlist prüfen und Vorschau-Token oder Rückfrage erzeugen (nur bei `JOURNAL_WRITES_ENABLED=1`, schreibt nichts) |
+| `commit_watchlist_change` | `token` | Außerhalb der Wertanalyse: geprüfte Watchlist-Änderung erst nach vollständiger Vorschau und ausdrücklichem Ja ausführen (nur bei `JOURNAL_WRITES_ENABLED=1`) |
+| `preview_correction` | `txn_id`, `changes`, `remove`, `accept_warnings` | Außerhalb der Wertanalyse: Korrektur oder Entfernung einer Buchung inkl. Nebenblätter und geänderter FIFO-Verkäufe prüfen und Vorschau-Token erzeugen (nur bei `JOURNAL_WRITES_ENABLED=1`, schreibt nichts) |
+| `list_changes` | `limit` | Außerhalb der Wertanalyse: Einträge des privaten Änderungsprotokolls neueste zuerst anzeigen (nur bei `JOURNAL_WRITES_ENABLED=1`, legt keine Datei an) |
+| `preview_undo` | `change_id` | Außerhalb der Wertanalyse: Rücknahme einer geschriebenen Änderung über die exakt protokollierten Vorher-Zellen prüfen und Vorschau-Token erzeugen (nur bei `JOURNAL_WRITES_ENABLED=1`, schreibt nichts) |
+| `get_refresh_status` | `request_id` | Außerhalb der Wertanalyse: Status der Dashboard-Aktualisierung nach einer Buchung prüfen (`wartet`, `läuft`, `fertig`, `fehlgeschlagen`); lädt den Snapshot bei `fertig` sofort neu |
 
 Unterfelder in `supplements` bei `calculate_dcf_cases`:
 `field`, `period`, `value`, `unit`, `currency`, `source_title`, `source_link`,

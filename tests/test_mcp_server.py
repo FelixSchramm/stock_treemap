@@ -464,9 +464,27 @@ def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
             "get_portfolio_fit",
             "preview_report",
             "save_report",
+            "preview_booking",
+            "preview_bookings",
+            "commit_booking",
+            "preview_watchlist_change",
+            "commit_watchlist_change",
+            "preview_correction",
+            "list_changes",
+            "preview_undo",
+            "get_refresh_status",
         ]
         assert all(
-            tool["annotations"]["readOnlyHint"] is (tool["name"] not in {"start_fresh_load", "save_report"})
+            tool["annotations"]["readOnlyHint"]
+            is (
+                tool["name"]
+                not in {
+                    "start_fresh_load",
+                    "save_report",
+                    "commit_booking",
+                    "commit_watchlist_change",
+                }
+            )
             for tool in tools
         )
 
