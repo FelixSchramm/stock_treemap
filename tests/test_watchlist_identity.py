@@ -792,3 +792,146 @@ def test_invariants_prevent_verified_on_or_provisional_verified_id() -> None:
             identity_status=IdentityStatus.PROVISIONAL,
             verified_instrument_id="DE0000000091",
         )
+
+
+def test_verified_date_with_missing_form_or_blank_share_class_requires_review() -> None:
+    """Incomplete geprueft rows dropped by verified_listings still hold for review."""
+    bad_stock = _instrument(
+        "DE0000000010",
+        "Orion Tech AG",
+        equity_form=None,
+        symbol="ORI.DE",
+        venue="GER",
+        currency="EUR",
+        verified_on=_VERIFIED_DAY,
+    )
+    stock_with_isin = resolve_watchlist_candidate(
+        WatchlistCandidate(
+            name="Orion Tech AG",
+            symbol="ORI.DE",
+            venue="GER",
+            currency="EUR",
+            isin="DE0000000010",
+        ),
+        instruments=(bad_stock,),
+        watchlist_items=(),
+    )
+    assert stock_with_isin.action is ResolutionAction.NEEDS_REVIEW
+    assert stock_with_isin.reason == "missing_instrument_equity_form"
+
+    stock_without_isin = resolve_watchlist_candidate(
+        WatchlistCandidate(
+            name="Orion Tech AG",
+            symbol="ORI.DE",
+            venue="GER",
+            currency="EUR",
+            isin=None,
+        ),
+        instruments=(bad_stock,),
+        watchlist_items=(),
+    )
+    assert stock_without_isin.action is ResolutionAction.NEEDS_REVIEW
+    assert stock_without_isin.reason == "missing_instrument_equity_form"
+
+    blank_class_etf = _instrument(
+        "IE0000000010",
+        "Global Equity ETF",
+        instrument_type=InstrumentType.ETF,
+        equity_form=None,
+        share_class="   ",
+        symbol="GLEA.DE",
+        venue="GER",
+        currency="EUR",
+        verified_on=_VERIFIED_DAY,
+    )
+    etf_blank_result = resolve_watchlist_candidate(
+        WatchlistCandidate(
+            name="Global Equity ETF",
+            symbol="GLEA.DE",
+            venue="GER",
+            currency="EUR",
+            isin="IE0000000010",
+        ),
+        instruments=(blank_class_etf,),
+        watchlist_items=(),
+    )
+    assert etf_blank_result.action is ResolutionAction.NEEDS_REVIEW
+    assert etf_blank_result.reason == "missing_instrument_share_class"
+
+    padded_class_etf = _instrument(
+        "IE0000000011",
+        "Global Equity ETF Acc",
+        instrument_type=InstrumentType.ETF,
+        equity_form=None,
+        share_class=" Acc ",
+        symbol="GLED.DE",
+        venue="GER",
+        currency="EUR",
+        verified_on=_VERIFIED_DAY,
+    )
+    etf_padded_result = resolve_watchlist_candidate(
+        WatchlistCandidate(
+            name="Global Equity ETF Acc",
+            symbol="GLED.DE",
+            venue="GER",
+            currency="EUR",
+            isin="IE0000000011",
+            instrument_type=InstrumentType.ETF,
+            share_class="Acc",
+        ),
+        instruments=(padded_class_etf,),
+        watchlist_items=(
+            _watch_item(
+                "Global Equity ETF Acc",
+                symbol="GLED.DE",
+                venue="GER",
+                currency="EUR",
+                isin="IE0000000011",
+                instrument_type=InstrumentType.ETF,
+            ),
+        ),
+    )
+    assert etf_padded_result.action is ResolutionAction.ALREADY_PRESENT
+    assert etf_padded_result.reason == "already_present_verified"
+
+
+def test_similar_name_detection_preserves_unicode_umlauts() -> None:
+    """Unicode letters stay intact so distinct umlaut names do not collide."""
+    existing = _watch_item(
+        "Öko Energy AG",
+        symbol=None,
+        venue=None,
+        currency=None,
+        isin=None,
+        status=WatchlistRowStatus.SHEET_ONLY,
+    )
+    distinct = resolve_watchlist_candidate(
+        WatchlistCandidate(
+            name="Äko Energy AG",
+            symbol="AEKO.DE",
+            venue="GER",
+            currency="EUR",
+            isin=None,
+            instrument_type=InstrumentType.STOCK,
+        ),
+        instruments=(),
+        watchlist_items=(existing,),
+    )
+    assert distinct.action is ResolutionAction.ADD_WATCHLIST_CANDIDATE
+    assert distinct.reason == "new_unverified_candidate"
+
+    same_umlaut_adr = resolve_watchlist_candidate(
+        WatchlistCandidate(
+            name="Öko Energy ADR",
+            symbol="OEKO",
+            venue="NYQ",
+            currency="USD",
+            isin=None,
+            instrument_type=InstrumentType.STOCK,
+            equity_form=EquityForm.ADR,
+        ),
+        instruments=(),
+        watchlist_items=(existing,),
+    )
+    assert same_umlaut_adr.action is ResolutionAction.NEEDS_REVIEW
+    assert same_umlaut_adr.reason == "similar_name_requires_review"

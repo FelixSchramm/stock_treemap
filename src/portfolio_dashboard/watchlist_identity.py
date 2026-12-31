@@ -451,7 +451,7 @@ def _is_nonblank_input(value: object) -> bool:
 
 def _core_name_tokens(name: str) -> tuple[str, ...]:
     """Extract normalized core tokens for conservative similar-name detection."""
-    tokens = re.findall(r"[a-z0-9]+", name.casefold())
+    tokens = re.findall(r"[^\W_]+", name.casefold())
     if not tokens:
         return ()
     core = tuple(token for token in tokens if token not in _LEGAL_AND_FORM_NOISE)
@@ -577,8 +577,6 @@ def _normalize_candidate(
 def _check_instrument_compatibility(
     candidate: _NormalizedCandidate,
     existing: InstrumentRecord,
-    *,
-    is_verified: bool,
 ) -> str | None:
     """Return a review reason code when ``candidate`` conflicts with ``existing``."""
     if existing.instrument_type is InstrumentType.DERIVATIVE:
@@ -588,6 +586,7 @@ def _check_instrument_compatibility(
         and candidate.instrument_type is not existing.instrument_type
     ):
         return "instrument_type_conflict"
+    has_verified_date = existing.verified_on is not None
     if existing.instrument_type is InstrumentType.STOCK:
         if (
             candidate.equity_form is not None
@@ -595,18 +594,19 @@ def _check_instrument_compatibility(
             and candidate.equity_form is not existing.equity_form
         ):
             return "equity_form_conflict"
-        if existing.equity_form is None and (candidate.equity_form is not None or is_verified):
+        if existing.equity_form is None and (candidate.equity_form is not None or has_verified_date):
             return "missing_instrument_equity_form"
         if candidate.share_class is not None:
             return "incompatible_share_metadata"
     elif existing.instrument_type is InstrumentType.ETF:
+        existing_share_class = _clean_text(existing.share_class)
         if (
             candidate.share_class is not None
-            and existing.share_class is not None
-            and candidate.share_class.casefold() != existing.share_class.casefold()
+            and existing_share_class is not None
+            and candidate.share_class.casefold() != existing_share_class.casefold()
         ):
             return "share_class_conflict"
-        if existing.share_class is None and (candidate.share_class is not None or is_verified):
+        if existing_share_class is None and (candidate.share_class is not None or has_verified_date):
             return "missing_instrument_share_class"
         if candidate.equity_form is not None:
             return "incompatible_share_metadata"
@@ -763,7 +763,16 @@ def resolve_watchlist_candidate(
             if item_symbol is not None:
                 watchlist_by_symbol.setdefault(item_symbol, []).append(item)
 
-    verified_records, _ = verified_listings(instrument_tuple, _WATCHLIST_VENUE_CURRENCIES)
+    # Skip blank share_class rows here so verified_listings cannot raise ValueError;
+    # they stay in instruments_by_isin and resolve to needs_review.
+    verified_records, _ = verified_listings(
+        tuple(
+            record
+            for record in instrument_tuple
+            if record.share_class is None or _clean_text(record.share_class) is not None
+        ),
+        _WATCHLIST_VENUE_CURRENCIES,
+    )
     verified_by_isin = {listing.isin: listing for listing in verified_records if listing.isin}
 
     if norm.isin is not None:
@@ -880,7 +889,7 @@ def _resolve_with_isin(
     if matching_instruments:
         existing = matching_instruments[0]
         is_verified = isin in verified_by_isin
-        issue = _check_instrument_compatibility(norm, existing, is_verified=is_verified)
+        issue = _check_instrument_compatibility(norm, existing)
         if issue is not None:
             return _review(
                 issue,
@@ -1055,7 +1064,7 @@ def _resolve_without_isin(
                 matched_watchlist_row=item.source_row,
             )
         if linked_record is not None:
-            issue = _check_instrument_compatibility(norm, linked_record, is_verified=False)
+            issue = _check_instrument_compatibility(norm, linked_record)
             if issue is not None:
                 return _review(
                     issue,
@@ -1098,7 +1107,7 @@ def _resolve_without_isin(
                 matched_instrument_isin=existing_isin,
                 in_portfolio=bool(existing_isin and existing_isin in held_isins),
             )
-        issue = _check_instrument_compatibility(norm, existing, is_verified=False)
+        issue = _check_instrument_compatibility(norm, existing)
         if issue is not None:
             return _review(
                 issue,
