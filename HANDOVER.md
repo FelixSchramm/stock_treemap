@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 546
-current_pr: null
+current_pr: 614
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -25,11 +25,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#546** — PR **#614** (`issue-546-report-r2`) open for review (private R2 `reports/v1/` replica adapter, schema v3 `replica_tombstones`, offline restore rehearsal).
 
 ## Next step
 
-- Implement issue **#546** as `WORKER`.
+- Review PR **#614** for issue **#546** as `REVIEWER`, wait for green GitHub CI, merge into `agents/analysis-reports` and close **#546**.
 
 ## Open questions / decisions taken
 
