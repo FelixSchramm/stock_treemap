@@ -750,7 +750,49 @@ def test_malformed_existing_row_blocks_booking_for_affected_isin(tmp_path: Path)
     )
     assert preview["can_commit"] is False
     assert preview["token"] is None
+    assert preview["txn_id"] is None
+    assert preview["target_row"] is None
+    assert preview["new_row"] is None
+    assert preview["row_changes"] == []
+    assert preview["units_before"] is None
+    assert preview["units_after"] is None
+    assert preview["cost_before_eur"] is None
+    assert preview["cost_after_eur"] is None
     assert any(err["code"] == "existing_journal_invalid" for err in preview["errors"])
+
+
+def test_readback_marks_unverified_when_same_isin_has_malformed_row(
+    tmp_path: Path,
+) -> None:
+    """A malformed row for the same ISIN appearing before read-back clears verification."""
+    service, session, _, _ = _make_service(tmp_path)
+    preview = service.preview_booking(
+        isin=ISIN_A,
+        booking_date="2026-06-10",
+        kind="Kauf",
+        units="2",
+        price_eur="20",
+        fee_eur="1",
+    )
+    get_calls = 0
+
+    def inject_malformed_row(count: int):
+        nonlocal get_calls
+        get_calls += 1
+        # Commit pre-check (1), writer pre-read (2), writer readback (3),
+        # BookingService post-write readback (4).
+        if get_calls == 4:
+            session.workbooks[SHEET_ID]["Transaktionen"].append(
+                [cell_value("T00099"), cell_value("kaputt"), cell_value(ISIN_A), cell_value("Kauf")]
+            )
+        return None
+
+    session.get_hook = inject_malformed_row
+    committed = service.commit_booking(preview["token"])
+
+    assert committed["written"] is True
+    assert committed["readback_verified"] is False
+    assert _post_count(session) == 1
 
 
 def test_readback_failure_after_write_marks_unverified_and_prevents_repost(

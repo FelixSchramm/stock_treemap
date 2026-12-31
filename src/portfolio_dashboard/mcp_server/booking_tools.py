@@ -681,9 +681,10 @@ class BookingService:
         )
 
         errors = [_serialize_issue(issue) for issue in plan.errors]
-        if normalized_isin in raw_tables.incomplete and not any(
+        journal_incomplete_error = normalized_isin in raw_tables.incomplete and not any(
             item["code"] == "existing_journal_invalid" for item in errors
-        ):
+        )
+        if journal_incomplete_error:
             errors.append(
                 {
                     "code": "existing_journal_invalid",
@@ -725,15 +726,19 @@ class BookingService:
             "warnings_accepted": bool(not errors and warnings and accept_warnings),
             "txn_id": plan.txn_id if not errors else None,
             "target_row": next_row if not errors else None,
-            "new_row": _serialize_new_row(plan),
-            "row_changes": [_serialize_row_change(change) for change in plan.row_changes],
+            "new_row": None if journal_incomplete_error else _serialize_new_row(plan),
+            "row_changes": (
+                []
+                if journal_incomplete_error
+                else [_serialize_row_change(change) for change in plan.row_changes]
+            ),
             "warnings": warnings,
             "errors": errors,
             "token": token,
             "expires_at": expires_at,
             "note": note_text,
         }
-        payload.update(_serialize_effect(plan.effect))
+        payload.update(_serialize_effect(None if journal_incomplete_error else plan.effect))
         return payload
 
     def _build_readback_result(
@@ -807,6 +812,7 @@ class BookingService:
         verified = (
             cells_ok
             and found_row
+            and record.isin not in readback_tables.incomplete
             and units_before_readback == record.units_before
             and units_after_readback is not None
         )
