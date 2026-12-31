@@ -1,0 +1,33 @@
+# Ask Claude about the Depot and run a value analysis over a private MCP service
+
+Epic: #482. Integration branch: `agents/portfolio-mcp`.
+
+## Goal
+The owner asks Claude, in the app or on claude.ai, about the Depot, returns, risk, Watchlist and stored analyses, and gets a value analysis built on the dashboard's own data. A small private MCP service on hal answers. The web provides cross-checks and fills gaps only.
+
+## Success criteria
+- Claude answers questions about holdings, weights, returns, bookings, signals and reports with the numbers of the dashboard, including their date and the reason for a missing value.
+- A value analysis works for stored shares at once and for any other supported share after a fresh load.
+- Three DCF cases are calculated by the existing Python core, never by the model.
+- A finished analysis enters the report archive of #536 only after the owner agrees.
+
+## Non-goals
+- Bookings, corrections and Watchlist changes (epic #481, next run).
+- D1, hosting outside hal, other users, OAuth, a second calculation of any figure.
+- Installing or starting the service, opening Tailscale Funnel, real credentials, merge to `main`: separate steps by the owner.
+
+## Constraints
+- Off by default. Own process on `127.0.0.1` with one path. The web app itself is never exposed.
+- Every request needs the header `X-API-Key`; only the configured public host and localhost are accepted.
+- Tools of this epic are read-only except the confirmed report import. Results are bounded. No tool takes SQL, file paths, URLs or Sheet ranges.
+- EUR amounts may be returned to the authenticated owner. Logs, errors and GitHub never contain amounts, holdings, keys or payloads.
+- The only new dependency is `mcp`, pinned to 2.3.0. No database migration.
+- Tests are offline with synthetic data. German user-facing texts and docs, English code and tests.
+
+## Glossary
+- **Tool**: a function offered to Claude over MCP.
+- **Own data**: the published local snapshot, the master database on hal (read-only) and the journal read from the Sheet.
+- **Fresh load**: the existing ad-hoc facts run for one share, without a model call.
+- **Case**: cautious, base or optimistic DCF assumptions.
+
+## Learnings
