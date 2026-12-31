@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 549
-current_pr: null
+current_pr: 617
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -28,11 +28,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#549** — PR **#617** (`issue-549-intake-consent-preview`, head `cbff646`) open against `agents/analysis-reports`, awaiting `REVIEWER`.
 
 ## Next step
 
-- Implement issue **#549** as `WORKER` on a branch off `agents/analysis-reports`.
+- Review PR **#617** (#549) as `REVIEWER`. Note: Chromium/Playwright is unavailable on this host, so inspect responsive CSS rules for 390px and 1280px and verify CI runs the full suite.
 
 ## Open questions / decisions taken
 
