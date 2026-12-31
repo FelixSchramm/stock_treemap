@@ -9,6 +9,7 @@ import { depotNav, depotView } from "./depot.js";
 import { el } from "./dom.js";
 import { handbookView } from "./handbook.js";
 import { indexView, marketsView } from "./markets.js";
+import { reportsArchiveView } from "./report-archive.js";
 import { reportDetailView } from "./report-detail.js";
 import { importView } from "./report-import.js";
 import { parseRoute, TABS } from "./router.js";
@@ -69,7 +70,7 @@ export function showRoute(hash, tabbar, view) {
   if (tab.id === "import") {
     content = importView(origin);
   } else if (tab.id === "berichte") {
-    content = reportDetailView(sub, origin);
+    content = sub === null ? reportsArchiveView(query, origin) : reportDetailView(sub, origin, query);
   } else if (tab.subs) {
     analysisAreas.set(tab.id, sub);
     const choice = readAnalysisChoice(query);

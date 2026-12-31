@@ -228,6 +228,7 @@ export function mountReportBar(container) {
     }
 
     const actions = [
+      el("a", { class: "report-bar-link", href: "#/berichte" }, "Berichte"),
       el("a", { class: "report-bar-link", href: "#/import" }, "Claude-Import"),
     ];
     if (session.error) {

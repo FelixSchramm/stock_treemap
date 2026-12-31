@@ -374,7 +374,108 @@ math { font-family: math; font-size: 1.1em; }
 .badge[data-state="pending"] { border-color: var(--status-warning); }
 .badge[data-state="review"] { border: 2px solid var(--down); font-weight: 700; }
 .report-statements li, .report-sources li { margin-bottom: var(--space-xs); overflow-wrap: anywhere; }
+.report-source-link { overflow-wrap: anywhere; word-break: break-word; }
 .report-import .field input[type="file"] { max-width: 100%; min-height: 44px; }
+
+/* Report archive, Watchlist links, revision picker, owner controls and removal prompts (#550). */
+.report-removal-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-s);
+  padding: var(--space-s) var(--space-m);
+  border-bottom: 2px solid var(--status-warning);
+  background: var(--neutral-surface);
+  font-size: 13px;
+}
+.report-removal-banner[hidden] { display: none; }
+.report-removal-banner-text { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.report-archive, .report-archive-list, .report-removal-section { display: grid; gap: var(--space-m); min-width: 0; overflow-wrap: anywhere; }
+.report-removal-section[hidden], .report-watchlist-bar[hidden] { display: none; }
+.report-archive-controls { grid-template-columns: minmax(0, 1fr); align-items: end; }
+.report-archive-controls .search { grid-column: auto; }
+.report-scope-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s);
+  padding: var(--space-s) var(--space-m);
+  border: 1px solid var(--neutral-border); border-radius: var(--radius-m);
+  background: var(--neutral-surface);
+}
+.report-archive-item, .report-removal-card, .report-owner-panel, .report-confirm-box {
+  display: grid; gap: var(--space-s); min-width: 0;
+  padding: var(--space-m);
+  border: 1px solid var(--neutral-border); border-radius: var(--radius-m);
+  background: var(--neutral-surface);
+  overflow-wrap: anywhere;
+}
+.report-archive-item h3, .report-removal-card h3, .report-owner-panel h3, .report-owner-panel h4 { margin: 0; }
+.report-archive-item p, .report-removal-card p, .report-owner-panel p, .report-confirm-box p { margin: 0; max-width: 72ch; }
+.report-archive-head, .report-section-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-xs) var(--space-s);
+}
+.report-archive-head h3 a { display: inline-flex; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
+.report-archive-meta, .report-archive-dates { overflow-wrap: anywhere; }
+.report-archive-badges { margin: 0; }
+.report-removal-card { border-color: var(--status-warning); }
+.report-confirm-box { background: var(--neutral-page); border-color: var(--neutral-axis); }
+.report-owner-panel { margin-top: var(--space-m); }
+.report-resolve-box, .report-delete-zone {
+  display: grid; gap: var(--space-s);
+  padding-top: var(--space-m);
+  border-top: 1px solid var(--neutral-border);
+}
+.report-resolve-box label, .report-revision-picker label { display: grid; gap: var(--space-xs); font-size: 14px; }
+.report-resolve-box select, .report-revision-picker select {
+  width: 100%; max-width: 480px; min-height: 44px; padding: var(--space-xs) var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m);
+  background: var(--neutral-page); color: var(--neutral-ink); font: inherit;
+}
+.report-revision-picker { display: grid; gap: var(--space-xs); max-width: 520px; }
+.report-feedback { display: grid; gap: var(--space-xs); overflow-wrap: anywhere; }
+.report-deferred-toggle { justify-self: start; }
+.report-owner-panel .switch, .report-removal-section .switch {
+  display: flex; align-items: flex-start; gap: var(--space-s); min-height: 44px; padding: var(--space-xs) 0;
+  overflow-wrap: anywhere;
+}
+.report-owner-panel .switch input, .report-removal-section .switch input { flex-shrink: 0; margin-top: 2px; }
+.report-danger { border-color: var(--down); background: var(--down); color: var(--neutral-page); font-weight: 700; }
+.report-danger-outline { border-color: var(--down); color: var(--down); }
+.report-watchlist-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-s);
+  padding: var(--space-s) var(--space-m);
+  border: 1px solid var(--neutral-border); border-radius: var(--radius-m);
+  background: var(--neutral-surface);
+}
+.report-watchlist-sheet { display: grid; gap: var(--space-s); margin-top: var(--space-m); padding-top: var(--space-m); border-top: 1px solid var(--neutral-border); }
+.report-watchlist-history li { margin-bottom: var(--space-xs); overflow-wrap: anywhere; }
+.report-archive button, .report-archive .action, .report-detail button, .report-detail .action,
+.report-removal-banner button, .report-removal-banner a, .report-bar button, .report-bar a {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), background-color 140ms ease;
+}
+.report-archive button:active:not(:disabled), .report-archive .action:active,
+.report-detail button:active:not(:disabled), .report-detail .action:active,
+.report-removal-banner button:active:not(:disabled), .report-bar button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+@media (hover: hover) and (pointer: fine) {
+  .report-archive .action:hover:not(:disabled), .report-detail .action:hover:not(:disabled),
+  .report-bar-link:hover, .report-bar-action:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+}
+@media (pointer: coarse) {
+  .report-archive input, .report-archive select, .report-detail select, .report-detail input { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .report-archive button, .report-archive .action, .report-detail button, .report-detail .action,
+  .report-removal-banner button, .report-removal-banner a, .report-bar button, .report-bar a {
+    transition: background-color 140ms ease;
+  }
+  .report-archive button:active:not(:disabled), .report-archive .action:active,
+  .report-detail button:active:not(:disabled), .report-detail .action:active,
+  .report-removal-banner button:active:not(:disabled), .report-bar button:active:not(:disabled) {
+    transform: none;
+  }
+}
 
 /* Märkte: clock, calendar and symbol tables. */
 .clock, .events { margin: 0; padding: 0; list-style: none; }
@@ -488,10 +589,11 @@ body:has(#sheet[open]) { overflow: hidden; }
 @keyframes sheet-in { from { transform: translateX(100%); } }
 
 @media (min-width: 1024px) {
-  .statusbar, .report-bar, #refresh-note, #view { margin-left: var(--side); }
+  .statusbar, .report-bar, .report-removal-banner, #refresh-note, #view { margin-left: var(--side); }
   #refresh-note { padding-left: var(--space-xl); padding-right: var(--space-xl); }
-  .statusbar, .report-bar { padding-left: var(--space-xl); padding-right: var(--space-xl); }
+  .statusbar, .report-bar, .report-removal-banner { padding-left: var(--space-xl); padding-right: var(--space-xl); }
   .report-bar-link, .report-bar-action { min-height: 36px; }
+  .report-archive-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 240px) auto; }
   .report-meta, .position .report-meta { grid-template-columns: minmax(140px, 190px) minmax(0, 1fr); }
   .report-meta dd { margin-bottom: 0; }
   #view { max-width: 1320px; margin-right: 0; padding: var(--space-xl); }

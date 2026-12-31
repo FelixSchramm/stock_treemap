@@ -829,3 +829,133 @@ def test_headings_and_sheet_lines_carry_their_marks():
         "SMA200", "Kursmomentum 12–1 (%)", "Abstand 52W-Hoch", "Kursentwicklung Heute", "Quelle",
         "Kursstand", *PERIOD_LABELS,
     ]
+
+
+def test_watchlist_listing_metadata_never_leaks_isin():
+    """#550 AC1: mapped rows carry non-ISIN listing metadata; unmapped rows carry None."""
+    body = _body()
+    mapped = [row for row in body["rows"] if row["listing"] is not None]
+    unmapped = [row for row in body["rows"] if row["listing"] is None]
+    assert mapped and unmapped
+    assert all(set(row["listing"]) == {"symbol", "venue", "currency"} for row in mapped)
+    assert "XXDEMO" not in _answer()
+
+
+def test_watchlist_links_unique_report_and_refuses_ambiguous_or_duplicate_symbol():
+    """#550 AC1: unique rows open dated history; duplicate symbols or conflicting ISINs never guess."""
+    result = _run(
+        """
+        const { matchWatchlistRowToReports } = await load("js/report-status.js");
+        const rowA = { name: "Alpha", listing: { symbol: "ALPH.DE", venue: "GER", currency: "EUR" } };
+        const rowDup1 = { name: "Dup 1", listing: { symbol: "DUPL", venue: "NMS", currency: "USD" } };
+        const rowDup2 = { name: "Dup 2", listing: { symbol: "DUPL", venue: "NYQ", currency: "USD" } };
+        const rowConflict = { name: "Conf", listing: { symbol: "CONF", venue: "NMS", currency: "USD" } };
+        const rowNone = { name: "None", listing: { symbol: "NONE.DE", venue: "GER", currency: "EUR" } };
+        const rowUnmapped = { name: "Raw", listing: null };
+        const allRows = [rowA, rowDup1, rowDup2, rowConflict, rowNone, rowUnmapped];
+
+        const reports = [
+          {
+            report_id: "1".repeat(32),
+            completed_at: "2026-12-20T10:00:00+00:00",
+            identity: { symbol: "ALPH.DE", venue: "GER", currency: "EUR", isin: "XX1" },
+          },
+          {
+            report_id: "2".repeat(32),
+            completed_at: "2026-12-30T10:00:00+00:00",
+            identity: { symbol: "ALPH.DE", venue: "GER", currency: "EUR", isin: "XX1" },
+          },
+          {
+            report_id: "3".repeat(32),
+            completed_at: "2026-12-28T10:00:00+00:00",
+            identity: { symbol: "DUPL", venue: "NMS", currency: "USD", isin: "XX2" },
+          },
+          {
+            report_id: "4".repeat(32),
+            completed_at: "2026-12-28T10:00:00+00:00",
+            identity: { symbol: "CONF", venue: "NMS", currency: "USD", isin: "XX3" },
+          },
+          {
+            report_id: "5".repeat(32),
+            completed_at: "2026-12-29T10:00:00+00:00",
+            identity: { symbol: "CONF", venue: "NMS", currency: "USD", isin: "XX4" },
+          },
+        ];
+
+        console.log(JSON.stringify({
+          linked: matchWatchlistRowToReports(rowA, allRows, reports),
+          duplicate: matchWatchlistRowToReports(rowDup1, allRows, reports),
+          conflict: matchWatchlistRowToReports(rowConflict, allRows, reports),
+          none: matchWatchlistRowToReports(rowNone, allRows, reports),
+          unmapped: matchWatchlistRowToReports(rowUnmapped, allRows, reports),
+        }));
+        """,
+    )
+
+    assert result["linked"]["state"] == "linked"
+    assert result["linked"]["latest"]["report_id"] == "2" * 32
+    assert result["linked"]["count"] == 2
+    assert result["duplicate"]["state"] == "ambiguous"
+    assert result["duplicate"]["latest"] is None
+    assert result["conflict"]["state"] == "ambiguous"
+    assert result["conflict"]["latest"] is None
+    assert result["none"]["state"] == "none"
+    assert result["unmapped"]["state"] == "unlinked"
+
+
+def test_watchlist_sheet_shows_report_history_empty_and_unavailable_states():
+    """#550 AC1: open sheet shows linked report links, explicit empty and unavailable states."""
+    body = _body()
+    row = next(item for item in body["rows"] if item["listing"] is not None)
+    listing = row["listing"]
+    report_id = "a" * 32
+
+    result = _view(
+        {"/api/watchlist?period=heute": body},
+        f"""{SHEET}
+        const {{ loadReportSession, resetReportSessionForTest }} = await load("js/report-session.js");
+        const {{ watchlistView }} = await load("js/watchlist.js");
+        const realFetch = globalThis.fetch;
+        let mode = "linked";
+        globalThis.fetch = async (path) => {{
+          if (path === "/api/reports/auth/session") {{
+            return new Response(JSON.stringify({{
+              enabled: true, authenticated: false, owner: false, auth_configured: true, writer_enabled: false,
+            }}));
+          }}
+          if (path.startsWith("/api/reports")) {{
+            if (mode === "error") {{
+              return new Response(JSON.stringify({{ detail: "Speicher vorübergehend nicht erreichbar." }}), {{ status: 503 }});
+            }}
+            return new Response(JSON.stringify({{
+              items: mode === "empty" ? [] : [{{
+                report_id: {json.dumps(report_id)},
+                origin: "web_assessment",
+                origin_label: "Web-Einschätzung",
+                completed_at: "2026-12-30T10:00:00+00:00",
+                identity: {json.dumps(listing)},
+                latest_dcf_revision: 1,
+                statuses: {{ replica: {{ status: "acked" }}, watchlist: {{ status: "done" }} }},
+              }}],
+              next_cursor: null,
+            }}));
+          }}
+          return realFetch(path);
+        }};
+        await loadReportSession({{ force: true }});
+        const view = watchlistView();
+        await flush();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const target = rows(view).find((tr) => text(tr).includes({json.dumps(row["name"])}));
+        tap(target);
+        const linkedText = text(sheetBody);
+        const linkedHrefs = all(sheetBody, "a").map((a) => a.attributes.href);
+        resetReportSessionForTest();
+        console.log(JSON.stringify({{ barText: text(view), linkedText, linkedHrefs }}));
+        """,
+    )
+
+    assert "1 Bericht im Archiv" in result["barText"]
+    assert "Neuesten Bericht öffnen" in result["linkedText"]
+    assert f"#/berichte/{report_id}" in result["linkedHrefs"]
+    assert "#/berichte?symbol=" in " ".join(result["linkedHrefs"])

@@ -1762,6 +1762,7 @@ def test_report_session_controls_and_signout_clear_private_state():
     assert result["demoHidden"] is True
     assert "Nur Lesezugriff" in result["reader"]["text"]
     assert result["reader"]["links"] == [
+        ["Berichte", "#/berichte"],
         ["Claude-Import", "#/import"],
         ["Anmelden", "/api/reports/auth/login"],
     ]
@@ -2203,7 +2204,7 @@ def test_router_and_report_detail_keep_history_and_pdf_read_only():
     assert "Hinzugefügt" in result["detailText"]
     assert "Ungültige Berichtskennung." in result["badIdText"]
     assert "Nur Lesezugriff" in result["importText"]
-    assert result["badRouteFallsBack"] == "start"
+    assert result["badRouteFallsBack"] == "berichte"
 
 
 def test_watchlist_status_prioritizes_active_and_compact_done_states():
@@ -2322,4 +2323,549 @@ def test_adhoc_session_error_and_import_signout_race_and_verified_preview(adhoc_
     assert result["leakedPreview"] is False
     assert result["verifiedShown"] is True
     assert result["provisionalShown"] is False
+
+
+def test_api_build_query_and_fetch_report_history_no_store():
+    """#550: buildQuery encodes parameters and fetchReportHistory bypasses the ETag cache."""
+    result = _run(
+        "api.js",
+        "buildQuery, fetchReportHistory",
+        """
+        const calls = [];
+        globalThis.fetch = async (path, options = {}) => {
+          calls.push({ path, cache: options.cache ?? null, headers: options.headers ?? {} });
+          if (path.includes("fail=1")) {
+            return new Response(JSON.stringify({ detail: "Nicht verfügbar", code: "store_down" }), { status: 503 });
+          }
+          return new Response(JSON.stringify({ items: [], next_cursor: null }), {
+            headers: { ETag: '"private-etag"' },
+          });
+        };
+        const url = buildQuery("/api/reports", { symbol: "DEMOC", venue: "NMS", empty: "", missing: null });
+        await fetchReportHistory({ symbol: "DEMOC", limit: 20 });
+        let err = null;
+        try {
+          await fetchReportHistory({ fail: 1 });
+        } catch (error) {
+          err = { message: error.message, status: error.status, code: error.body?.code ?? null };
+        }
+        console.log(JSON.stringify({ url, calls, err }));
+        """,
+    )
+
+    assert result["url"] == "/api/reports?symbol=DEMOC&venue=NMS"
+    assert all(call["cache"] == "no-store" for call in result["calls"])
+    assert all("If-None-Match" not in call["headers"] for call in result["calls"])
+    assert result["err"] == {"message": "Nicht verfügbar", "status": 503, "code": "store_down"}
+
+
+def test_report_archive_filters_pagination_and_reader_isolation():
+    """#550 AC2/AC5: Berichte lists imports, removed and unresolved reports; readers see no write actions."""
+    r_import = {
+        "report_id": "1" * 32,
+        "version": 1,
+        "origin": "claude_import",
+        "origin_label": "Claude-Import",
+        "completed_at": "2026-12-30T10:00:00+00:00",
+        "as_of": "2026-12-30",
+        "archived_at": "2026-12-30T10:01:00+00:00",
+        "identity": {"symbol": "OLDIMP", "venue": "GER", "currency": "EUR", "status": "provisional"},
+        "latest_dcf_revision": 2,
+        "watchlist_linked": False,
+        "statuses": {
+            "local": {"status": "saved", "label": "Lokal gespeichert"},
+            "replica": {"status": "acked", "label": "Gespiegelt"},
+            "watchlist": {"status": "failed", "label": "Watchlist-Übertragung pausiert"},
+        },
+    }
+    r_linked = {
+        "report_id": "2" * 32,
+        "version": 1,
+        "origin": "web_assessment",
+        "origin_label": "Web-Einschätzung",
+        "completed_at": "2026-12-31T10:00:00+00:00",
+        "as_of": "2026-12-31",
+        "archived_at": "2026-12-31T10:01:00+00:00",
+        "identity": {"symbol": "ACTV", "venue": "NMS", "currency": "USD", "status": "verified"},
+        "latest_dcf_revision": None,
+        "watchlist_linked": True,
+        "statuses": {
+            "local": {"status": "saved", "label": "Lokal gespeichert"},
+            "replica": {"status": "pending", "label": "R2-Abgleich ausstehend"},
+            "watchlist": {"status": "done", "label": "Abgeschlossen"},
+        },
+    }
+    r_page2 = {**r_linked, "report_id": "3" * 32, "identity": {"symbol": "PAGE2", "venue": "NYQ", "currency": "USD", "status": "verified"}}
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {"report-archive.js": "reportsArchiveView", "report-session.js": "loadReportSession"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const calls = [];
+        globalThis.fetch = async (path) => {{
+          calls.push(path);
+          if (path === "/api/reports/auth/session") return new Response(JSON.stringify({json.dumps(reader_session)}));
+          if (path.includes("cursor=page2")) {{
+            return new Response(JSON.stringify({{ items: [{json.dumps(r_page2)}], next_cursor: null }}));
+          }}
+          if (path.startsWith("/api/reports?")) {{
+            return new Response(JSON.stringify({{ items: [{json.dumps(r_import)}, {json.dumps(r_linked)}], next_cursor: "page2" }}));
+          }}
+          return new Response(JSON.stringify({{ detail: "unexpected" }}), {{ status: 500 }});
+        }};
+        await loadReportSession({{ force: true }});
+        const view = reportsArchiveView("");
+        view.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const initialText = text(view);
+        const buttons = all(view, "button").map(text);
+        const removalAsked = initialText.includes("Auch die Berichte löschen?");
+
+        const select = all(view, "select")[0];
+        select.value = "removed";
+        select.listeners.change({{ target: select }});
+        const removedOnlyText = text(view);
+
+        select.value = "unresolved";
+        select.listeners.change({{ target: select }});
+        const unresolvedText = text(view);
+
+        select.value = "all";
+        select.listeners.change({{ target: select }});
+        const more = all(view, "button").find((b) => text(b) === "Weitere Berichte laden");
+        more.listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const afterMoreText = text(view);
+
+        console.log(JSON.stringify({{
+          calls, buttons, removalAsked,
+          hasOldImport: initialText.includes("OLDIMP") && initialText.includes("Claude-Import"),
+          removedOnlyHasOld: removedOnlyText.includes("OLDIMP"),
+          removedOnlyHasActive: removedOnlyText.includes("ACTV"),
+          unresolvedHasOld: unresolvedText.includes("OLDIMP"),
+          afterMoreHasPage2: afterMoreText.includes("PAGE2"),
+        }}));
+        """,
+    )
+
+    assert all("/removal-decisions" not in call for call in result["calls"])
+    assert result["removalAsked"] is False
+    assert result["hasOldImport"] is True
+    assert result["removedOnlyHasOld"] is True and result["removedOnlyHasActive"] is False
+    assert result["unresolvedHasOld"] is True
+    assert result["afterMoreHasPage2"] is True
+    assert "Bericht löschen" not in result["buttons"]
+
+
+def test_report_detail_revision_picker_safe_sources_and_stale_param():
+    """#550 AC3: revision picker synchronizes date, scenario values and PDF href; sources stay safe."""
+    base = _synthetic_detail_payload({"status": "done", "last_outcome": "written", "membership_state": "present"})
+    long_url = "https://example.invalid/" + "very-long-segment-" * 6
+    base["sources"] = [
+        {"id": "S1", "kind": "filing", "label": "Sicherer Bericht", "url": long_url, "published_at": "2026-12-01"},
+        {"id": "S2", "kind": "web", "label": "<script>alert(1)</script>", "url": "javascript:alert(1)"},
+        {"id": "S3", "kind": "web", "label": "Creds", "url": "https://user:pass@example.invalid/x"},
+    ]
+    base["dcf_revisions"] = [
+        {
+            "revision_number": 1,
+            "revision_id": "a" * 32,
+            "calculated_at": "2026-12-15T09:30:00+00:00",
+            "scenarios": {
+                "status": "available",
+                "origin": "session_confirmed_inputs",
+                "as_of": "2026-12-15",
+                "results": {
+                    "bear": {"value_per_share": "80.00", "unit": "EUR/share", "source_ids": ["S1"]},
+                    "base": {"value_per_share": "100.00", "unit": "EUR/share", "source_ids": ["S1"]},
+                    "bull": {"value_per_share": "120.00", "unit": "EUR/share", "source_ids": ["S1"]},
+                },
+                "note": "Revisionsstand 1",
+            },
+        },
+        {
+            "revision_number": 2,
+            "revision_id": "b" * 32,
+            "calculated_at": "2026-12-20T14:00:00+00:00",
+            "scenarios": {
+                "status": "unavailable",
+                "origin": "session_confirmed_inputs",
+                "reason": "Daten für Revision 2 unvollständig.",
+            },
+        },
+    ]
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {"report-detail.js": "reportDetailView", "report-session.js": "loadReportSession"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        globalThis.history = {{ replaceState: () => {{}} }};
+        globalThis.fetch = async (path) => {{
+          if (path === "/api/reports/auth/session") return new Response(JSON.stringify({json.dumps(reader_session)}));
+          if (path === `/api/reports/${{reportId}}`) return new Response(JSON.stringify({json.dumps(base)}));
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+        await loadReportSession({{ force: true }});
+        const view = reportDetailView(reportId, null, "");
+        view.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        const select = all(view, "select")[0];
+        select.value = "1";
+        select.listeners.change({{ target: select }});
+        const rev1Links = all(view, "a").map((a) => [text(a), a.attributes.href ?? null]);
+        const rev1Text = text(view);
+
+        select.value = "2";
+        select.listeners.change({{ target: select }});
+        const rev2Text = text(view);
+
+        const staleView = reportDetailView(reportId, null, "revision=99");
+        staleView.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const staleText = text(staleView);
+
+        console.log(JSON.stringify({{
+          buttons: all(view, "button").length,
+          rev1Links,
+          rev1HasValue: rev1Text.includes("100.00 EUR/share"),
+          rev1HasDate: rev1Text.includes("15.12.2026, 09:30 UTC"),
+          rev2HasReason: rev2Text.includes("Daten für Revision 2 unvollständig."),
+          staleWarns: staleText.includes("nicht verfügbar"),
+          safeScriptText: rev1Text.includes("<script>alert(1)</script>"),
+        }}));
+        """,
+    )
+
+    assert result["buttons"] == 0
+    assert result["rev1HasValue"] is True
+    assert result["rev1HasDate"] is True
+    assert ["PDF für Revision 1 herunterladen", f"/api/reports/{REPORT_ID_SAMPLE}/pdf?revision=1"] in result["rev1Links"]
+    assert ["Sicherer Bericht", long_url] in result["rev1Links"]
+    assert all("javascript:" not in (href or "") for _, href in result["rev1Links"])
+    assert all("user:pass" not in (href or "") for _, href in result["rev1Links"])
+    assert result["rev2HasReason"] is True
+    assert result["staleWarns"] is True
+    assert result["safeScriptText"] is True
+
+
+def test_report_detail_owner_retry_resolve_cancel_and_delete():
+    """#550 AC4: owner retry without AI, resolve, cancel delete, confirm delete clears stale state."""
+    detail = _synthetic_detail_payload({
+        "intent_id": "d" * 32,
+        "status": "failed",
+        "label": "Watchlist-Übertragung pausiert",
+        "reason": "Mehrdeutiges Symbol",
+        "can_retry": True,
+        "can_dismiss": True,
+        "can_resolve": True,
+        "membership_state": "absent",
+        "resolution_options": [
+            {"action": "retry", "label": "Retry"},
+            {"action": "dismiss", "label": "Dismiss"},
+            {
+                "action": "associate_instrument",
+                "label": "Zuordnen",
+                "candidates": [{
+                    "instrument_id": "XXDEMO000001",
+                    "name": "Synthetik AG",
+                    "symbol": "SYNT.DE",
+                    "venue": "GER",
+                    "currency": "EUR",
+                    "isin": "XXDEMO000001",
+                }],
+            },
+        ],
+    })
+    owner_session = _synthetic_session_payload()
+
+    result = _js_modules(
+        {"report-detail.js": "reportDetailView", "report-session.js": "loadReportSession"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        const replaced = [];
+        globalThis.history = {{ replaceState: (_, __, url) => replaced.push(url) }};
+        const sent = [];
+        globalThis.fetch = async (path, options = {{}}) => {{
+          const method = options.method ?? "GET";
+          const body = options.body ? JSON.parse(options.body) : null;
+          sent.push({{ method, path, body, csrf: options.headers?.["X-Report-CSRF"] ?? null }});
+          if (path === "/api/reports/auth/session") return new Response(JSON.stringify({json.dumps(owner_session)}));
+          if (method === "GET" && path === `/api/reports/${{reportId}}`) {{
+            return new Response(JSON.stringify({json.dumps(detail)}));
+          }}
+          if (method === "POST" && path.endsWith("/retry")) {{
+            return new Response(JSON.stringify({{
+              watchlist: {{ status: "pending", label: "Ausstehend", can_retry: false, can_dismiss: true, resolution_options: [] }},
+              note: "Neuversuch ohne KI-Aufruf vorgemerkt.",
+            }}));
+          }}
+          if (method === "POST" && path.endsWith("/resolve")) {{
+            return new Response(JSON.stringify({{
+              version: 2,
+              identity: {{ status: "verified", verified_instrument_id: "XXDEMO000001" }},
+              replica_op: {{ status: "pending", label: "R2-Abgleich ausstehend" }},
+              watchlist: {{ status: "pending", label: "Ausstehend", can_retry: false, can_dismiss: true, resolution_options: [] }},
+              note: "Instrument zugeordnet.",
+            }}));
+          }}
+          if (method === "POST" && path.endsWith("/delete")) {{
+            return new Response(JSON.stringify({{
+              report_id: reportId,
+              deleted: true,
+              replica_op: {{ status: "pending", op_type: "delete", label: "R2-Löschung ausstehend" }},
+              note: "Nur dieser Bericht wurde gelöscht; Sheet unverändert.",
+            }}));
+          }}
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+        await loadReportSession({{ force: true }});
+        const view = reportDetailView(reportId, null, "");
+        view.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        // Cancel delete leaves detail unchanged.
+        all(view, "button").find((b) => text(b) === "Bericht löschen").listeners.click();
+        const confirmBtnBeforeCheck = all(view, "button").find((b) => text(b) === "Löschen bestätigen");
+        const disabledBeforeCheck = Boolean(confirmBtnBeforeCheck.attributes.disabled === "" || confirmBtnBeforeCheck.attributes.disabled === true);
+        all(view, "button").find((b) => text(b) === "Abbrechen").listeners.click();
+        const stillShowingDetail = text(view).includes("Synthetik AG");
+
+        // Retry without AI.
+        all(view, "button").find((b) => text(b) === "Watchlist erneut versuchen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        // Confirm delete.
+        all(view, "button").find((b) => text(b) === "Bericht löschen").listeners.click();
+        const delCheck = all(view, "input").find((i) => i.attributes.type === "checkbox");
+        delCheck.checked = true;
+        delCheck.listeners.change({{ target: delCheck }});
+        all(view, "button").find((b) => text(b) === "Löschen bestätigen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        console.log(JSON.stringify({{
+          disabledBeforeCheck,
+          stillShowingDetail,
+          replaced,
+          finalText: text(view),
+          posts: sent.filter((s) => s.method === "POST"),
+        }}));
+        """,
+    )
+
+    assert result["disabledBeforeCheck"] is True
+    assert result["stillShowingDetail"] is True
+    assert result["replaced"] == ["#/berichte"]
+    assert "Bericht gelöscht" in result["finalText"]
+    assert "R2-Löschung ausstehend" in result["finalText"]
+    assert [p["path"] for p in result["posts"]] == [
+        f"/api/reports/{REPORT_ID_SAMPLE}/retry",
+        f"/api/reports/{REPORT_ID_SAMPLE}/delete",
+    ]
+    assert result["posts"][1]["body"] == {"expected_version": 1, "confirmed": True}
+    assert all(p["csrf"] == "synthetic-csrf-token-value" for p in result["posts"])
+
+
+def test_report_detail_handles_stale_409_and_expired_401_without_faking_success():
+    """#550 AC4: 409 shows conflict without clearing detail; 401 drops owner controls and prompts login."""
+    detail = _synthetic_detail_payload({
+        "intent_id": "d" * 32,
+        "status": "failed",
+        "label": "Pausiert",
+        "can_retry": True,
+        "can_dismiss": False,
+        "resolution_options": [],
+    })
+    owner_session = _synthetic_session_payload()
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {"report-detail.js": "reportDetailView", "report-session.js": "loadReportSession"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        let step = 0;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") {{
+            return new Response(JSON.stringify(step < 2 ? {json.dumps(owner_session)} : {json.dumps(reader_session)}));
+          }}
+          if (options.method !== "POST" && path === `/api/reports/${{reportId}}`) {{
+            return new Response(JSON.stringify({json.dumps(detail)}));
+          }}
+          if (path.endsWith("/retry")) {{
+            step += 1;
+            if (step === 1) {{
+              return new Response(JSON.stringify({{ detail: "Veraltete Berichtsversion." }}), {{ status: 409 }});
+            }}
+            return new Response(JSON.stringify({{ detail: "Sitzung abgelaufen." }}), {{ status: 401 }});
+          }}
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+        await loadReportSession({{ force: true }});
+        const view = reportDetailView(reportId, null, "");
+        view.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        all(view, "button").find((b) => text(b) === "Watchlist erneut versuchen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const after409 = text(view);
+
+        all(view, "button").find((b) => text(b) === "Watchlist erneut versuchen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const after401Text = text(view);
+        const after401Buttons = all(view, "button").length;
+
+        console.log(JSON.stringify({{ after409, after401Text, after401Buttons }}));
+        """,
+    )
+
+    assert "Veraltete Berichtsversion." in result["after409"]
+    assert "Synthetik AG" in result["after409"]
+    assert "Besitzer-Sitzung ist abgelaufen" in result["after401Text"]
+    assert result["after401Buttons"] == 0
+
+
+def test_removal_decisions_banner_and_card_actions():
+    """#550 AC5: owner removal prompt shows name, count, hal/R2 scope, safe defaults and reader isolation."""
+    q_id = "e" * 32
+    question = {
+        "question_id": q_id,
+        "membership_loss_key": "loss-1",
+        "identity_key": "isin:XXDEMO000001",
+        "symbol": "SYNT.DE",
+        "venue": "GER",
+        "currency": "EUR",
+        "status": "pending",
+        "deferred": False,
+        "membership_state": "absent",
+        "membership_ambiguous": False,
+        "can_delete": True,
+        "blocked_reason": None,
+        "affected_report_ids": ["1" * 32, "2" * 32],
+        "affected_reports": [
+            {"report_id": "1" * 32, "version": 1, "name": "Synthetik AG", "completed_at": "2026-12-20T10:00:00+00:00"},
+            {"report_id": "2" * 32, "version": 2, "name": "Synthetik AG", "completed_at": "2026-12-21T10:00:00+00:00"},
+        ],
+    }
+    blocked_question = {
+        **question,
+        "question_id": "f" * 32,
+        "can_delete": False,
+        "membership_ambiguous": True,
+        "blocked_reason": "Wieder in der Watchlist oder mehrdeutig.",
+    }
+    owner_session = _synthetic_session_payload()
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {
+            "report-removal.js": "createRemovalDecisionsSection, mountRemovalBanner",
+            "report-session.js": "loadReportSession",
+        },
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        let phase = "reader";
+        const calls = [];
+        globalThis.fetch = async (path, options = {{}}) => {{
+          calls.push({{ path, method: options.method ?? "GET", body: options.body ? JSON.parse(options.body) : null }});
+          if (path === "/api/reports/auth/session") {{
+            return new Response(JSON.stringify(phase === "reader" ? {json.dumps(reader_session)} : {json.dumps(owner_session)}));
+          }}
+          if (path === "/api/reports/removal-decisions") {{
+            return new Response(JSON.stringify({{ items: [{json.dumps(question)}] }}));
+          }}
+          if (path === "/api/reports/removal-decisions?include_deferred=true") {{
+            return new Response(JSON.stringify({{ items: [{json.dumps(blocked_question)}] }}));
+          }}
+          if (options.method === "POST" && path.endsWith("/{q_id}")) {{
+            return new Response(JSON.stringify({{
+              action: "delete",
+              deleted_report_ids: ["1".repeat(32), "2".repeat(32)],
+              replica_ops: [{{ op_type: "delete", status: "pending", label: "R2-Löschung ausstehend" }}],
+              note: "2 Berichte gelöscht.",
+            }}));
+          }}
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+
+        const banner = document.createElement("div");
+        mountRemovalBanner(banner);
+        await loadReportSession({{ force: true }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const readerHidden = Boolean(banner.hidden);
+        const readerCalls = calls.filter((c) => c.path.includes("removal-decisions")).length;
+
+        phase = "owner";
+        await loadReportSession({{ force: true }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const bannerText = text(banner);
+
+        const sec = createRemovalDecisionsSection();
+        await sec.refresh();
+        const sectionText = text(sec.element);
+        const buttons = all(sec.element, "button").map(text);
+
+        // Open delete confirmation: must start unchecked and disabled.
+        all(sec.element, "button").find((b) => text(b) === "Berichte löschen").listeners.click();
+        const confirmBtn = all(sec.element, "button").find((b) => text(b) === "Löschen bestätigen");
+        const startDisabled = Boolean(confirmBtn.attributes.disabled === "" || confirmBtn.attributes.disabled === true);
+        // Find the confirmation checkbox specifically inside report-confirm-box:
+        const box = all(sec.element, "div").find((d) => d.attributes.class === "report-confirm-box");
+        const confirmCheck = all(box, "input")[0];
+        confirmCheck.checked = true;
+        confirmCheck.listeners.change({{ target: confirmCheck }});
+        all(sec.element, "button").find((b) => text(b) === "Löschen bestätigen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const afterDeleteText = text(sec.element);
+
+        // Deferred + blocked question disables deletion.
+        const deferredToggle = all(sec.element, "input").find((i) => i.attributes.type === "checkbox");
+        deferredToggle.checked = true;
+        deferredToggle.listeners.change({{ target: deferredToggle }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const blockedBtn = all(sec.element, "button").find((b) => text(b) === "Berichte löschen");
+        const blockedDisabled = Boolean(blockedBtn.attributes.disabled === "" || blockedBtn.attributes.disabled === true);
+        const blockedText = text(sec.element);
+
+        console.log(JSON.stringify({{
+          readerHidden, readerCalls, bannerText, sectionText, buttons,
+          startDisabled, afterDeleteText, blockedDisabled, blockedText,
+          deletePost: calls.find((c) => c.method === "POST"),
+        }}));
+        """,
+    )
+
+    assert result["readerHidden"] is True
+    assert result["readerCalls"] == 0
+    assert "Auch die Berichte löschen?" in result["bannerText"]
+    assert "Synthetik AG" in result["bannerText"]
+    assert "2 Berichte" in result["bannerText"]
+    assert "hal und R2" in result["bannerText"]
+    assert "Behalten" in result["buttons"]
+    assert "Später" in result["buttons"]
+    assert "Berichte löschen" in result["buttons"]
+    assert result["startDisabled"] is True
+    assert result["deletePost"]["body"]["versions"] == {"1" * 32: 1, "2" * 32: 2}
+    assert "R2-Löschung ausstehend" in result["afterDeleteText"]
+    assert result["blockedDisabled"] is True
+    assert "Wieder in der Watchlist oder mehrdeutig." in result["blockedText"]
 
