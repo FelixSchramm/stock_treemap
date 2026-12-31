@@ -36,6 +36,7 @@ from fastapi.responses import Response
 
 from portfolio_dashboard.analysis_report import (
     ReportOrigin,
+    _format_decimal,
     _format_temporal,
     _reject_constant,
     _unique_object_pairs,
@@ -139,6 +140,9 @@ _INSTRUMENT_AMBIGUOUS_MESSAGE = (
 )
 _INSTRUMENT_ISIN_CONFLICT_MESSAGE = (
     "Die ISIN des gewählten Instruments weicht vom Bericht ab."
+)
+_INSTRUMENT_ALREADY_VERIFIED_MESSAGE = (
+    "Der Bericht ist bereits mit einem anderen geprüften Instrument verknüpft."
 )
 _RETRY_NOTE = "Watchlist-Übertragung wurde ohne erneute KI-Einschätzung erneut vorgemerkt."
 _DISMISS_INTENT_NOTE = "Offene Watchlist-Aktion verworfen; der Bericht bleibt erhalten."
@@ -513,7 +517,10 @@ def _compatible_instruments_for(
     """Return validated, already-verified compatible instruments for explicit owner review."""
     if instrument_provider is None:
         return [], []
-    records = tuple(instrument_provider())
+    try:
+        records = tuple(instrument_provider())
+    except OSError:
+        return [], []
     listing = stored.ingested.report.listing
     candidate = WatchlistCandidate.from_report_listing(listing)
     normalized, error = _normalize_candidate(candidate)
@@ -585,6 +592,12 @@ def _validate_selected_instrument(
         raise _ImportHttpError(409, {"detail": _INSTRUMENT_NOT_VERIFIED_MESSAGE})
     if stored.identity.isin is not None and _norm_upper(stored.identity.isin) != norm_id:
         raise _ImportHttpError(409, {"detail": _INSTRUMENT_ISIN_CONFLICT_MESSAGE})
+    if (
+        stored.identity.status is IdentityStatus.VERIFIED
+        and stored.identity.verified_instrument_id is not None
+        and _norm_upper(stored.identity.verified_instrument_id) != norm_id
+    ):
+        raise _ImportHttpError(409, {"detail": _INSTRUMENT_ALREADY_VERIFIED_MESSAGE})
 
     listing = stored.ingested.report.listing
     candidate = WatchlistCandidate.from_report_listing(listing)
@@ -777,7 +790,7 @@ def _dcf_revision_view(revision: DcfRevision) -> dict[str, object]:
             "as_of": _format_temporal(scenarios.as_of),
             "results": {
                 case.value: {
-                    "value_per_share": str(result.value_per_share),
+                    "value_per_share": _format_decimal(result.value_per_share),
                     "unit": result.unit,
                     "source_ids": list(result.source_ids),
                 }
@@ -822,7 +835,10 @@ def _check_membership_for_delete(
     if ambiguous:
         return False, _MEMBERSHIP_BLOCK_MESSAGES["ambiguous"], member.state.value, True
     if membership_checker is not None:
-        recheck = membership_checker(question.identity_key)
+        try:
+            recheck = membership_checker(question.identity_key)
+        except OSError:
+            return False, _MEMBERSHIP_BLOCK_MESSAGES["unavailable"], "unavailable", False
         if recheck.state != "absent":
             default_msg = _MEMBERSHIP_BLOCK_MESSAGES.get(
                 recheck.state, _MEMBERSHIP_BLOCK_MESSAGES["unavailable"],
@@ -1114,8 +1130,14 @@ def install_report_routes(
                     "note": _KEEP_QUESTION_NOTE,
                 })
 
-            # Explicit deletion: perform authoritative second membership check first,
-            # then re-verify question, versions and local membership inside one DB write txn.
+            # Explicit deletion: confirm question is still pending before invoking
+            # the authoritative second membership check, then re-verify everything
+            # inside one DB write transaction.
+            if question.status is not RemovalQuestionStatus.PENDING:
+                return _safe_json_response(
+                    {"detail": "Diese Entfernungsrückfrage ist nicht mehr offen."},
+                    status_code=409,
+                )
             memberships = report_store.list_confirmed_memberships()
             can_delete, blocked_reason, _, _ = _check_membership_for_delete(
                 question, memberships, membership_checker,
@@ -1318,12 +1340,22 @@ def install_report_routes(
             if not intents:
                 return _safe_json_response({"detail": _INTENT_NOT_FOUND_MESSAGE}, status_code=404)
             intent = intents[0]
+            expected_status: WatchlistIntentStatus | None = None
+            if expected_intent_status is not None:
+                try:
+                    expected_status = WatchlistIntentStatus(expected_intent_status)
+                except ValueError:
+                    return _safe_json_response({"detail": _STALE_INTENT_MESSAGE}, status_code=409)
             if (
-                expected_intent_status is not None
-                and intent.status.value != expected_intent_status
+                expected_status is not None
+                and intent.status is not expected_status
             ):
                 return _safe_json_response({"detail": _STALE_INTENT_MESSAGE}, status_code=409)
-            updated = report_store.request_intent_retry(intent.intent_id)
+            updated = report_store.request_intent_retry(
+                intent.intent_id,
+                expected_generation=expected_version,
+                expected_status=expected_status,
+            )
             sync_state = report_store.get_watchlist_sync_state(updated.intent_id)
             members_by_key, _, _ = _membership_index(report_store.list_confirmed_memberships())
             membership_state = _identity_membership_state(stored.identity, members_by_key)
@@ -1379,7 +1411,10 @@ def install_report_routes(
             intent = intents[0]
 
             if action == "dismiss":
-                updated_intent = report_store.cancel_intent(intent.intent_id)
+                updated_intent = report_store.cancel_intent(
+                    intent.intent_id,
+                    expected_generation=expected_version,
+                )
                 sync_state = report_store.get_watchlist_sync_state(updated_intent.intent_id)
                 members_by_key, _, _ = _membership_index(report_store.list_confirmed_memberships())
                 membership_state = _identity_membership_state(stored.identity, members_by_key)
@@ -1402,9 +1437,21 @@ def install_report_routes(
             )
             if instrument_id is None:
                 raise _ImportHttpError(422, {"detail": "Ungültige Instrumenten-ID."})
+            if intent.status not in (
+                WatchlistIntentStatus.PENDING,
+                WatchlistIntentStatus.RETRYABLE,
+                WatchlistIntentStatus.FAILED,
+            ):
+                raise ReportStoreError("transition")
+            existing_sync_state = report_store.get_watchlist_sync_state(intent.intent_id)
+            if existing_sync_state is not None and existing_sync_state.dispatched_at is not None:
+                raise ReportStoreError("dispatched")
             if instrument_provider is None:
                 return _safe_json_response({"detail": _CATALOG_UNAVAILABLE_MESSAGE}, status_code=503)
-            records = tuple(instrument_provider())
+            try:
+                records = tuple(instrument_provider())
+            except OSError:
+                return _safe_json_response({"detail": _CATALOG_UNAVAILABLE_MESSAGE}, status_code=503)
             _, verified_id = _validate_selected_instrument(stored, instrument_id, records)
             verified_identity = VerifiedIdentity(
                 instrument_id=verified_id,

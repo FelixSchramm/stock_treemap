@@ -1177,12 +1177,50 @@ def test_v4_deferrals_retryable_and_checked_mutations(tmp_path: Path) -> None:
     )
     assert reopened.list_removal_questions()[0].dismissed_at is None
     with pytest.raises(ReportStoreError) as exc:
+        reopened.request_intent_retry(intent_id, expected_generation=99)
+    assert exc.value.code == "stale_version"
+    with pytest.raises(ReportStoreError) as exc:
+        reopened.request_intent_retry(
+            intent_id,
+            expected_generation=1,
+            expected_status=WatchlistIntentStatus.FAILED,
+        )
+    assert exc.value.code == "conflict"
+    with pytest.raises(ReportStoreError) as exc:
+        reopened.cancel_intent(intent_id, expected_generation=99)
+    assert exc.value.code == "stale_version"
+
+    verified = VerifiedIdentity(
+        instrument_id="DE0000000017",
+        source="instrumente",
+        verified_at=BASE_TIME + timedelta(hours=3),
+    )
+    updated_report, _, _ = reopened.associate_verified_instrument(
+        rid,
+        expected_generation=1,
+        verified_identity=verified,
+    )
+    assert updated_report.generation == 2
+    other_verified = VerifiedIdentity(
+        instrument_id="DE0000000099",
+        source="instrumente",
+        verified_at=BASE_TIME + timedelta(hours=4),
+    )
+    with pytest.raises(ReportStoreError) as exc:
+        reopened.associate_verified_instrument(
+            rid,
+            expected_generation=2,
+            verified_identity=other_verified,
+        )
+    assert exc.value.code == "conflict"
+
+    with pytest.raises(ReportStoreError) as exc:
         reopened.delete_report_if_version(rid, 99)
     assert exc.value.code == "stale_version"
-    deleted = reopened.delete_report_if_version(rid, 1)
+    deleted = reopened.delete_report_if_version(rid, 2)
     assert deleted.deleted is True
     with pytest.raises(ReportStoreError) as exc:
-        reopened.delete_report_if_version(rid, 2)
+        reopened.delete_report_if_version(rid, 3)
     assert exc.value.code == "not_found"
 
 

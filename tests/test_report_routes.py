@@ -966,3 +966,169 @@ def test_local_ambiguity_blocks_removal_delete_and_gets_do_not_write(tmp_path: P
     )
     assert blocked.status_code == 409
     assert harness.store.get_report(saved.report.report_id) is not None
+
+
+def test_provider_failures_resolved_question_and_verified_overwrite_guard(tmp_path: Path) -> None:
+    """Checker/catalog OSError fail closed safely; non-pending delete and verified overwrite conflict."""
+    checker_calls = 0
+
+    def failing_checker(_identity_key: str) -> MembershipRecheckResult:
+        nonlocal checker_calls
+        checker_calls += 1
+        raise OSError("sheet timeout")
+
+    def failing_catalog() -> list[InstrumentRecord]:
+        raise OSError("catalog timeout")
+
+    harness = RoutesHarness(
+        tmp_path,
+        membership_checker=failing_checker,
+        instrument_provider=failing_catalog,
+    )
+    assert harness.store is not None
+    saved = _save_report(
+        harness.store,
+        origin=ReportOrigin.CLAUDE_IMPORT,
+        archived_at=FIXED_NOW - timedelta(hours=1),
+        run_id="err-guard-run",
+        symbol="ERRG.DE",
+        venue="GER",
+        currency="EUR",
+    )
+    rid = saved.report.report_id
+    owner, headers = harness.owner_client()
+
+    # Catalog OSError must not hide report detail; associate_instrument returns 503 catalog error.
+    detail = owner.get(f"/api/reports/{rid}")
+    assert detail.status_code == 200
+    assert detail.json()["statuses"]["local"]["status"] == "saved"
+    resolve_err = owner.post(
+        f"/api/reports/{rid}/resolve",
+        headers=headers,
+        json={
+            "action": "associate_instrument",
+            "expected_version": 1,
+            "instrument_id": "DE0000000017",
+            "confirmed": True,
+        },
+    )
+    assert resolve_err.status_code == 503
+    assert "Instrumentenkatalog" in resolve_err.json()["detail"]
+
+    # Membership checker OSError keeps GET readable (can_delete=False) and blocks POST delete with 409.
+    harness.store.apply_membership_observation(
+        present=(("tuple:ERRG.DE:GER:EUR", "tuple", None, "ERRG.DE", "GER", "EUR"),),
+        absent_keys=(),
+        observed_at=FIXED_NOW - timedelta(minutes=30),
+    )
+    harness.store.apply_membership_observation(
+        present=(),
+        absent_keys=("tuple:ERRG.DE:GER:EUR",),
+        observed_at=FIXED_NOW - timedelta(minutes=10),
+    )
+    q = harness.store.list_removal_questions(status=RemovalQuestionStatus.PENDING)[0]
+    decisions = owner.get("/api/reports/removal-decisions")
+    assert decisions.status_code == 200
+    item = decisions.json()["items"][0]
+    assert item["can_delete"] is False
+    assert item["membership_state"] == "unavailable"
+    blocked = owner.post(
+        f"/api/reports/removal-decisions/{q.question_id}",
+        headers=headers,
+        json={
+            "action": "delete",
+            "membership_loss_key": q.membership_loss_key,
+            "report_ids": [rid],
+            "versions": {rid: 1},
+            "confirmed": True,
+        },
+    )
+    assert blocked.status_code == 409
+    assert "Watchlist-Zugehörigkeit" in blocked.json()["detail"]
+
+    # After resolving with keep, DELETE returns 409 "nicht mehr offen" without invoking checker.
+    assert owner.post(
+        f"/api/reports/removal-decisions/{q.question_id}",
+        headers=headers,
+        json={
+            "action": "keep",
+            "membership_loss_key": q.membership_loss_key,
+            "report_ids": [rid],
+            "confirmed": True,
+        },
+    ).status_code == 200
+    calls_before = checker_calls
+    resolved_delete = owner.post(
+        f"/api/reports/removal-decisions/{q.question_id}",
+        headers=headers,
+        json={
+            "action": "delete",
+            "membership_loss_key": q.membership_loss_key,
+            "report_ids": [rid],
+            "versions": {rid: 1},
+            "confirmed": True,
+        },
+    )
+    assert resolved_delete.status_code == 409
+    assert "nicht mehr offen" in resolved_delete.json()["detail"]
+    assert checker_calls == calls_before
+
+    # Dispatched/cancelled intent refuses associate_instrument with 409 even when catalog is unavailable.
+    assert owner.post(
+        f"/api/reports/{rid}/resolve",
+        headers=headers,
+        json={"action": "dismiss", "expected_version": 1, "confirmed": True},
+    ).status_code == 200
+    assert owner.post(
+        f"/api/reports/{rid}/resolve",
+        headers=headers,
+        json={
+            "action": "associate_instrument",
+            "expected_version": 1,
+            "instrument_id": "DE0000000017",
+            "confirmed": True,
+        },
+    ).status_code == 409
+
+    # Overwriting an already-verified report with a different instrument is rejected (409).
+    catalog = [
+        _verified_instrument(isin="DE0000000017", symbol="OVWR.DE", venue="GER", currency="EUR", row=2),
+        _verified_instrument(isin="DE0000000099", symbol="OVWR.DE", venue="GER", currency="EUR", row=3),
+    ]
+    h2 = RoutesHarness(tmp_path / "ovwr", instrument_provider=lambda: catalog[:1])
+    assert h2.store is not None
+    ov = _save_report(
+        h2.store,
+        origin=ReportOrigin.CLAUDE_IMPORT,
+        archived_at=FIXED_NOW - timedelta(minutes=5),
+        run_id="ovwr-run",
+        symbol="OVWR.DE",
+        venue="GER",
+        currency="EUR",
+    )
+    owner2, headers2 = h2.owner_client()
+    assert owner2.post(
+        f"/api/reports/{ov.report.report_id}/resolve",
+        headers=headers2,
+        json={
+            "action": "associate_instrument",
+            "expected_version": 1,
+            "instrument_id": "DE0000000017",
+            "confirmed": True,
+        },
+    ).status_code == 200
+    h2.instrument_provider = lambda: catalog[1:]
+    h2.build_app()
+    owner2, headers2 = h2.owner_client()
+    overwrite = owner2.post(
+        f"/api/reports/{ov.report.report_id}/resolve",
+        headers=headers2,
+        json={
+            "action": "associate_instrument",
+            "expected_version": 2,
+            "instrument_id": "DE0000000099",
+            "confirmed": True,
+        },
+    )
+    assert overwrite.status_code == 409
+    assert "bereits mit einem anderen geprüften Instrument" in overwrite.json()["detail"]

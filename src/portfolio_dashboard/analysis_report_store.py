@@ -2643,6 +2643,17 @@ class SqliteAnalysisReportStore:
             ).fetchone()
             if state_row is not None and state_row["dispatched_at"] is not None:
                 raise ReportStoreError("dispatched")
+            identity_row = connection.execute(
+                "SELECT identity_status, verified_instrument_id FROM report_identities "
+                "WHERE report_id = ?",
+                (report_id,),
+            ).fetchone()
+            if (
+                identity_row is not None
+                and identity_row["identity_status"] == IdentityStatus.VERIFIED.value
+                and identity_row["verified_instrument_id"] != verified_identity.instrument_id
+            ):
+                raise ReportStoreError("conflict")
 
             _, now_iso, now_epoch_us = self._now()
             new_generation = expected_generation + 1
@@ -3742,15 +3753,39 @@ class SqliteAnalysisReportStore:
                 )
         return _row_to_intent(intent_row)
 
-    def cancel_intent(self, intent_id: str) -> WatchlistIntent:
-        """Cancel an undispatched watchlist intent; refuse already dispatched work."""
+    def cancel_intent(
+        self,
+        intent_id: str,
+        *,
+        expected_generation: int | None = None,
+    ) -> WatchlistIntent:
+        """Cancel an undispatched watchlist intent; refuse already dispatched work.
+
+        :param intent_id: Opaque 32-char lowercase hex intent ID.
+        :param expected_generation: Optional report generation checked atomically inside
+            the write transaction (raises ``stale_version`` on mismatch).
+        :return: Updated cancelled :class:`WatchlistIntent`.
+        """
         _require_opaque_id(intent_id)
+        if expected_generation is not None and (
+            type(expected_generation) is not int or expected_generation < 1
+        ):
+            raise ReportStoreError("invalid_input")
         with self._transaction(write=True) as connection:
             intent_row = connection.execute(
-                "SELECT * FROM watchlist_intents WHERE intent_id = ?", (intent_id,)
+                "SELECT w.*, k.state AS report_state, k.generation AS report_generation "
+                "FROM watchlist_intents w "
+                "JOIN report_keys k ON k.report_id = w.report_id "
+                "WHERE w.intent_id = ?",
+                (intent_id,),
             ).fetchone()
             if intent_row is None:
                 raise ReportStoreError("not_found")
+            if expected_generation is not None:
+                if intent_row["report_state"] != "active":
+                    raise ReportStoreError("not_found")
+                if int(intent_row["report_generation"]) != expected_generation:
+                    raise ReportStoreError("stale_version")
             if intent_row["status"] in (
                 WatchlistIntentStatus.DONE.value,
                 WatchlistIntentStatus.CANCELLED.value,
@@ -3792,12 +3827,33 @@ class SqliteAnalysisReportStore:
             ).fetchone()
         return _row_to_intent(updated)
 
-    def request_intent_retry(self, intent_id: str) -> WatchlistIntent:
-        """Re-queue a paused or backoff-waiting intent without restarting AI."""
+    def request_intent_retry(
+        self,
+        intent_id: str,
+        *,
+        expected_generation: int | None = None,
+        expected_status: WatchlistIntentStatus | None = None,
+    ) -> WatchlistIntent:
+        """Re-queue a paused or backoff-waiting intent without restarting AI.
+
+        :param intent_id: Opaque 32-char lowercase hex intent ID.
+        :param expected_generation: Optional report generation checked atomically inside
+            the write transaction (raises ``stale_version`` on mismatch).
+        :param expected_status: Optional intent status checked atomically inside the
+            write transaction (raises ``conflict`` on mismatch).
+        :return: Updated queued :class:`WatchlistIntent`.
+        """
         _require_opaque_id(intent_id)
+        if expected_generation is not None and (
+            type(expected_generation) is not int or expected_generation < 1
+        ):
+            raise ReportStoreError("invalid_input")
+        if expected_status is not None and not isinstance(expected_status, WatchlistIntentStatus):
+            raise ReportStoreError("invalid_input")
         with self._transaction(write=True) as connection:
             intent_row = connection.execute(
-                "SELECT w.*, k.state AS report_state FROM watchlist_intents w "
+                "SELECT w.*, k.state AS report_state, k.generation AS report_generation "
+                "FROM watchlist_intents w "
                 "JOIN report_keys k ON k.report_id = w.report_id "
                 "WHERE w.intent_id = ?",
                 (intent_id,),
@@ -3806,6 +3862,13 @@ class SqliteAnalysisReportStore:
                 raise ReportStoreError("not_found")
             if intent_row["report_state"] != "active":
                 raise ReportStoreError("transition")
+            if (
+                expected_generation is not None
+                and int(intent_row["report_generation"]) != expected_generation
+            ):
+                raise ReportStoreError("stale_version")
+            if expected_status is not None and intent_row["status"] != expected_status.value:
+                raise ReportStoreError("conflict")
             if intent_row["status"] not in (
                 WatchlistIntentStatus.FAILED.value,
                 WatchlistIntentStatus.RETRYABLE.value,
