@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 538
-current_pr: 592
+next_role: WORKER
+current_issue: 539
+current_pr: null
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -14,14 +14,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Done
 
 - Issue **#537** — PR **#591** merged into `agents/analysis-reports` (`dc93295`; review fixes at `cb169e6`). Closed.
+- Issue **#538** — PR **#592** merged into `agents/analysis-reports` (`9354b65`; review fix at `9b8c883`). Closed.
 
 ## In progress
 
-- Issue **#538** — PR **#592** (`issue-538-cited-opportunities`) ready for review (`uv run --locked ruff check .` clean; `uv run --locked pytest -q --disable-warnings -n 3`: `5219 passed, 1 skipped`).
+- None.
 
 ## Next step
 
-- Review PR **#592** for issue **#538** as `REVIEWER`.
+- Start issue **#539** as `WORKER` on a branch off `agents/analysis-reports`.
 
 ## Open questions / decisions taken
 
