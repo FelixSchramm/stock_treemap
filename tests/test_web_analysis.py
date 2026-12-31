@@ -1054,3 +1054,46 @@ def test_assessment_report_keeps_summary_for_unsupported_security_with_blocked_f
         as_of=datetime.fromisoformat(bundle["as_of"]),
     )
     assert decode_report(encode_report(mapped.report)) == mapped.report
+
+
+def test_assessment_report_degrades_out_of_domain_metrics_without_orphan_sources():
+    """Invalid provider metric values or units become unavailable with a reason instead of crashing."""
+    result, bundle = _stored_demo_answer()
+    # Keep only revenue.FY2026 cited so market_cap and revenue.growth sources would be orphans if added.
+    result["output"]["summary"] = [
+        {"text": "Der Umsatz lag bei 220 Mrd. USD.", "fact_ids": ["revenue.FY2026"], "urls": []}
+    ]
+    result["output"]["opportunities"] = []
+    for scenario in result["output"]["scenario_drivers"].values():
+        scenario["rationale"] = {
+            "text": "Umsatzbasis bekannt.", "fact_ids": ["revenue.FY2026"], "urls": []
+        }
+    for fact in bundle["sections"]["price"]:
+        if fact["id"] == "price.market_cap":
+            fact["value"] = 0
+    for fact in bundle["sections"]["revenue"]:
+        if fact["id"] == "revenue.growth.FY2026":
+            fact["value"] = -1.0
+    for fact in bundle["sections"]["reverse_dcf"]:
+        if fact["id"] == "rdcf.base_fcf":
+            fact["unit"] = "GBp"
+
+    mapped = assessment_report(
+        result,
+        bundle,
+        run_id="run-538-domain",
+        facts_id=result["facts_id"],
+        bundle_facts_id=result["facts_id"],
+    )
+    metrics = mapped.report.metrics
+    assert metrics.market_cap.value is None
+    assert metrics.market_cap.reason == "Wert außerhalb des zulässigen Bereichs."
+    assert metrics.revenue_yoy_growth.value is None
+    assert metrics.revenue_yoy_growth.reason == "Wert außerhalb des zulässigen Bereichs."
+    assert metrics.eligible_fcf.value is None
+    assert metrics.eligible_fcf.reason == "Währung oder Einheit ungültig."
+    source_ids = {source.id for source in mapped.report.sources}
+    assert "price.market_cap" not in source_ids
+    assert "revenue.growth.FY2026" not in source_ids
+    assert "rdcf.base_fcf" not in source_ids
+    assert decode_report(encode_report(mapped.report)) == mapped.report

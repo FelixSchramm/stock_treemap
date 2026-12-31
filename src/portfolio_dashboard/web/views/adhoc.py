@@ -35,6 +35,7 @@ from portfolio_dashboard.analysis_report import (
     _parse_date,
     _parse_utc_datetime,
     _validate_https_url,
+    _validate_metric_contract,
 )
 from portfolio_dashboard.analysis_scenarios import (
     INPUT_MISMATCH,
@@ -693,17 +694,27 @@ def _metric_from_fact(
             value=None, unit=None, period=None, provenance=provenance, as_of=fact_as_of,
             reason="Zeitraum oder Einheit fehlt.",
         )
-    sid = _report_source_for_fact(section, fact, registry)
     try:
-        return ReportMetric(
+        candidate = ReportMetric(
             value=value, unit=unit, period=period, provenance=provenance, as_of=fact_as_of,
-            source_ids=(sid,),
+            source_ids=("placeholder",),
         )
-    except ReportValidationError:
+        _validate_metric_contract(name, candidate, listing_currency)
+    except ReportValidationError as exc:
+        reason = (
+            "Währung oder Einheit ungültig."
+            if exc.code in ("invalid_currency", "invalid_unit")
+            else "Wert außerhalb des zulässigen Bereichs."
+        )
         return ReportMetric(
             value=None, unit=None, period=None, provenance=provenance, as_of=fact_as_of,
-            reason="Wert außerhalb des zulässigen Bereichs.",
+            reason=reason,
         )
+    sid = _report_source_for_fact(section, fact, registry)
+    return ReportMetric(
+        value=value, unit=unit, period=period, provenance=provenance, as_of=fact_as_of,
+        source_ids=(sid,),
+    )
 
 
 def _latest_revenue_facts(
