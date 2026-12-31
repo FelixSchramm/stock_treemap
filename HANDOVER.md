@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 519
-current_pr: null
+current_pr: 630
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#519** – PR **#630** (`issue-519-analysis-tools` -> `agents/portfolio-mcp`, commit `cd0121a`). Adds `search_shares`, `list_watchlist`, `get_markets`, `get_share_analysis`, `list_reports` and `get_report` (`analysis_tools.py`, `REPORTS_DIR` read-only loader in `__main__.py`, external content markers, `docs/PORTFOLIO_MCP.md`).
 
 ## Next step
 
-- Implement issue **#519** (*Read Watchlist, markets, analyses and reports over MCP*) as `WORKER` on a new branch off `agents/portfolio-mcp`.
+- Review PR **#630** for issue **#519** as `REVIEWER`, confirm full GitHub CI is green on `cd0121a`, merge into `agents/portfolio-mcp`, and close issue #519.
 
 ## Open questions / decisions taken
 
