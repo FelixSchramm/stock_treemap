@@ -2,6 +2,7 @@
  * Entry point of the web app: wires the shell to the page.
  */
 import { showRefreshNote, watchRefresh } from "./refresh.js";
+import { mountReportBar } from "./report-session.js";
 import { parseRoute } from "./router.js";
 import { closeSheet } from "./sheet.js";
 import { showRoute, toggleTheme } from "./shell.js";
@@ -15,6 +16,7 @@ const sheet = document.getElementById("sheet");
 const refreshNote = document.getElementById("refresh-note");
 const status = document.getElementById("status");
 const statusAreas = document.getElementById("status-areas");
+const reportBar = document.getElementById("report-bar");
 
 /** Let the browser's own bars follow the chosen theme. */
 function syncThemeColor() {
@@ -53,6 +55,7 @@ render();
 // Ahead of the first tap on a label; a failure is shown by that tap, which tries again.
 loadTerms().catch(() => {});
 syncThemeColor();
+if (reportBar) mountReportBar(reportBar);
 watchStatus(status, 60_000, statusAreas);
 // Unlike render(), this keeps an open sheet: the user may be reading it when the run ends.
 watchRefresh(document.getElementById("refresh"), document.getElementById("refresh-status"), refreshNote, () => {

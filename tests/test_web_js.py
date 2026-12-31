@@ -1486,3 +1486,722 @@ def test_risiko_marks_negative_bars_and_replaces_empty_parts_with_their_sentence
         "sentence": True,
         "missing": ["Noch nicht berechnet", 0],
     }
+
+
+# ---------------------------------------------------------------------------
+# Issue #549: report session, archival consent, Claude import and detail view
+# ---------------------------------------------------------------------------
+
+REPORT_ID_SAMPLE = "a" * 32
+
+
+def _synthetic_session_payload(**overrides: object) -> dict:
+    """Return a synthetic ``GET /api/reports/auth/session`` response."""
+    base: dict[str, object] = {
+        "authenticated": True,
+        "owner": True,
+        "auth_configured": True,
+        "writer_enabled": True,
+        "expires_at": "2026-12-31T18:00:00+00:00",
+        "csrf_token": "synthetic-csrf-token-value",
+        "archival_notice": {
+            "version": 1,
+            "text": (
+                "Diese Einschätzung wird dauerhaft im privaten Berichtsarchiv gespeichert "
+                "(abrufbar für Geräte im privaten Netz; Löschen nur nach ausdrücklicher Bestätigung)."
+            ),
+        },
+    }
+    base.update(overrides)
+    return base
+
+
+def _synthetic_preview_payload(**overrides: object) -> dict:
+    """Return a synthetic ``POST /api/reports/import/preview`` response."""
+    base: dict[str, object] = {
+        "preview_token": "t" * 43,
+        "expires_at": "2026-12-31T12:10:00+00:00",
+        "payload_sha256": "b" * 64,
+        "origin": "claude_import",
+        "origin_label": "Claude-Import (extern)",
+        "run_id": "run-synth-1",
+        "completed_at": "2026-12-31T11:55:00+00:00",
+        "as_of": "2026-12-31",
+        "name": "Synthetik AG",
+        "listing": {
+            "name": "Synthetik AG",
+            "symbol": "SYN.DE",
+            "venue": "XETRA",
+            "currency": "EUR",
+            "isin": None,
+            "share_form": "ordinary",
+            "identity_status": "provisional",
+        },
+        "summary": [{"text": "Solide Bilanz <script>alert(1)</script>.", "source_ids": ["s1"]}],
+        "opportunities": [{"text": "Wachsender Cashflow.", "source_ids": ["s1"]}],
+        "risks": [{"text": "Kundendichte.", "source_ids": ["s2"]}],
+        "metrics": {
+            "revenue": {
+                "value": "1200.5",
+                "unit": "EUR",
+                "period": {"label": "GJ 2026", "start": "2026-01-01", "end": "2026-12-31"},
+                "provenance": "Geschäftsbericht",
+                "as_of": "2026-12-31",
+                "source_ids": ["s1"],
+                "reason": None,
+            },
+            "margin": {
+                "value": None,
+                "unit": None,
+                "period": None,
+                "provenance": "n. v.",
+                "as_of": "2026-12-31",
+                "source_ids": [],
+                "reason": "Nicht ausgewiesen",
+            },
+        },
+        "sources": [
+            {
+                "id": "s1",
+                "kind": "filing",
+                "label": "Jahresbericht 2026",
+                "url": "https://example.invalid/bericht",
+                "published_at": "2026-12-30",
+                "reference": "S. 12",
+            },
+            {
+                "id": "s2",
+                "kind": "web",
+                "label": "Unsicherer Link",
+                "url": "javascript:alert(1)",
+                "published_at": None,
+                "reference": None,
+            },
+        ],
+        "scenarios": {
+            "status": "available",
+            "origin": "claude_import",
+            "as_of": "2026-12-31",
+            "results": {
+                "bear": {"value_per_share": "80", "unit": "EUR/share", "source_ids": ["s1"]},
+                "base": {"value_per_share": "100", "unit": "EUR/share", "source_ids": ["s1"]},
+                "bull": {"value_per_share": "125", "unit": "EUR/share", "source_ids": ["s1"]},
+            },
+            "note": "Synthetisches Beispiel.",
+        },
+        "dcf_origin": "claude_import",
+        "watchlist_effect": {
+            "action": "enqueue_membership_intent",
+            "creates_report": True,
+            "creates_intent": True,
+            "creates_replica_op": True,
+            "identity_status": "provisional",
+            "existing_report_id": None,
+            "note": (
+                "Ein Bericht und ein unverifizierter Watchlist-Eintrag (ausstehend) sowie ein "
+                "unabhängiger R2-Abgleich werden vorgemerkt."
+            ),
+        },
+        "note": "Vorschau erstellt keinen Bericht und keine Watchlist-Aktion.",
+    }
+    base.update(overrides)
+    return base
+
+
+def _synthetic_detail_payload(watchlist: dict, replica: dict | None = None) -> dict:
+    """Return a synthetic ``GET /api/reports/<id>`` detail payload."""
+    preview = _synthetic_preview_payload()
+    return {
+        "report_id": REPORT_ID_SAMPLE,
+        "version": 1,
+        "origin": "web_assessment",
+        "origin_label": "Web-Einschätzung",
+        "run_id": "assessment-ORCL-1",
+        "payload_sha256": "c" * 64,
+        "timestamps": {
+            "completed_at": "2026-12-31T12:00:00+00:00",
+            "as_of": "2026-12-31",
+            "archived_at": "2026-12-31T12:01:00+00:00",
+        },
+        "listing": preview["listing"],
+        "identity": {"status": "provisional"},
+        "summary": preview["summary"],
+        "opportunities": preview["opportunities"],
+        "risks": preview["risks"],
+        "metrics": preview["metrics"],
+        "sources": preview["sources"],
+        "scenarios": preview["scenarios"],
+        "dcf_origin": "web_assessment",
+        "latest_dcf_revision": 1,
+        "dcf_revisions": [
+            {
+                "revision_number": 1,
+                "calculated_at": "2026-12-31T12:05:00+00:00",
+            },
+        ],
+        "watchlist_linked": watchlist.get("membership_state") == "present",
+        "statuses": {
+            "local": {
+                "status": "saved",
+                "label": "Lokal gespeichert",
+                "version": 1,
+                "archived_at": "2026-12-31T12:01:00+00:00",
+            },
+            "replica": replica or {
+                "status": "pending",
+                "label": "R2-Abgleich ausstehend",
+                "reason": None,
+            },
+            "watchlist": watchlist,
+        },
+    }
+
+
+def _js_modules(names: dict[str, str], body: str) -> object:
+    """Import multiple modules from ``static/js/`` with the fake DOM and run ``body``."""
+    imports = "\n".join(
+        f"const {{ {exports} }} = await import({json.dumps((STATIC_DIR / 'js' / file).as_uri())});"
+        for file, exports in names.items()
+    )
+    return run_js(f"await import({json.dumps(FAKE_DOM.as_uri())});\n{imports}\n{body}")
+
+
+def test_api_never_caches_private_paths_and_posts_raw_verbatim():
+    """#549 AC4: private report/ad-hoc calls bypass the ETag cache and send raw JSON unchanged."""
+    result = _run(
+        "api.js",
+        "api, post, postRaw, clearPrivateCache",
+        """
+        const calls = [];
+        globalThis.fetch = async (path, options = {}) => {
+          calls.push({ path, method: options.method ?? "GET", cache: options.cache ?? null,
+            headers: options.headers ?? {}, body: options.body ?? null });
+          return new Response('{"ok": true}', { headers: { ETag: '"private-v1"' } });
+        };
+        const raw = '{"a":1,"a":2}';
+        await api("/api/reports");
+        await api("/api/reports");
+        await api("/api/reports/auth/session");
+        await api("/api/adhoc/requests/abc");
+        await postRaw("/api/reports/import/preview", raw, "application/json", { "X-Report-CSRF": "tok" });
+        await post("/api/reports/auth/logout", {}, { "X-Report-CSRF": "tok" });
+        clearPrivateCache();
+        console.log(JSON.stringify(calls));
+        """,
+    )
+
+    assert all(call["cache"] == "no-store" for call in result)
+    assert all("If-None-Match" not in call["headers"] for call in result)
+    assert result[4]["body"] == '{"a":1,"a":2}'
+    assert result[4]["headers"]["X-Report-CSRF"] == "tok"
+    assert result[5]["method"] == "POST"
+
+
+def test_report_session_controls_and_signout_clear_private_state():
+    """#549 AC3/AC4: auth bar hides in demo, omits CSRF from snapshot and clears private state on sign-out."""
+    owner_session = _synthetic_session_payload()
+    result = _js_modules(
+        {
+            "report-session.js": (
+                "getReportSession, loadReportSession, mountReportBar, onPrivateClear, "
+                "reportWriteHeaders, signOutReportSession"
+            ),
+        },
+        f"""
+        const stored = [];
+        const storage = new Proxy({{}}, {{ get: (_, name) => (...args) => stored.push([name, args]) }});
+        Object.defineProperty(globalThis, "localStorage", {{ value: storage, configurable: true }});
+        Object.defineProperty(globalThis, "sessionStorage", {{ value: storage, configurable: true }});
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+
+        const answers = [
+          () => new Response(JSON.stringify({{ detail: "Not Found" }}), {{ status: 404 }}),
+          () => new Response(JSON.stringify({json.dumps(_synthetic_session_payload(authenticated=False, owner=False, csrf_token=None))})),
+          () => new Response(JSON.stringify({json.dumps(owner_session)})),
+          () => new Response(JSON.stringify({{ authenticated: false }})),
+        ];
+        const sent = [];
+        globalThis.fetch = async (path, options = {{}}) => {{
+          sent.push({{ path, method: options.method ?? "GET", csrf: options.headers?.["X-Report-CSRF"] ?? null }});
+          return answers.shift()();
+        }};
+
+        let cleared = 0;
+        onPrivateClear(() => {{ cleared += 1; }});
+        const bar = document.createElement("div");
+        mountReportBar(bar);
+        await new Promise(setImmediate);
+        const demoHidden = Boolean(bar.hidden);
+
+        await loadReportSession({{ force: true }});
+        const reader = {{
+          text: text(bar),
+          links: all(bar, "a").map((a) => [text(a), a.attributes.href]),
+        }};
+
+        await loadReportSession({{ force: true }});
+        const snap = getReportSession();
+        const ownerHasCsrfHeader = reportWriteHeaders()["X-Report-CSRF"] === "synthetic-csrf-token-value";
+        const ownerBar = text(bar);
+
+        const out = await signOutReportSession();
+        const afterSnap = getReportSession();
+        const afterHeaders = reportWriteHeaders();
+        console.log(JSON.stringify({{
+          demoHidden, reader, ownerBar, ownerHasCsrfHeader,
+          snapHasCsrf: "csrf_token" in snap || "csrfToken" in snap,
+          out, afterOwner: afterSnap.owner, afterCanWrite: afterSnap.canWrite,
+          afterHeaders, cleared, stored, sent,
+        }}));
+        """,
+    )
+
+    assert result["demoHidden"] is True
+    assert "Nur Lesezugriff" in result["reader"]["text"]
+    assert result["reader"]["links"] == [
+        ["Claude-Import", "#/import"],
+        ["Anmelden", "/api/reports/auth/login"],
+    ]
+    assert "Besitzer angemeldet" in result["ownerBar"]
+    assert result["ownerHasCsrfHeader"] is True
+    assert result["snapHasCsrf"] is False
+    assert result["out"]["ok"] is True
+    assert (result["afterOwner"], result["afterCanWrite"], result["afterHeaders"]) == (False, False, {})
+    assert result["cleared"] == 1
+    assert result["stored"] == []
+    assert result["sent"][-1] == {
+        "path": "/api/reports/auth/logout",
+        "method": "POST",
+        "csrf": "synthetic-csrf-token-value",
+    }
+
+
+@pytest.mark.parametrize(
+    ("watchlist", "expected_badge", "expected_state"),
+    [
+        ({"status": "pending", "label": "Watchlist-Übertragung ausstehend", "membership_state": "absent"},
+         "Ausstehend", "pending"),
+        ({"status": "done", "last_outcome": "already_present", "label": "Watchlist-Übertragung abgeschlossen",
+          "membership_state": "present"}, "Vorhanden", "present"),
+        ({"status": "done", "last_outcome": "written", "label": "Watchlist-Übertragung abgeschlossen",
+          "membership_state": "present"}, "Hinzugefügt", "added"),
+        ({"status": "failed", "last_outcome": "conflict", "label": "Watchlist-Übertragung pausiert",
+          "reason": "Mehrdeutiges Symbol", "membership_state": "ambiguous"}, "Prüfung nötig", "review"),
+    ],
+)
+def test_adhoc_archival_consent_consequence_and_distinct_statuses(
+    adhoc_answers, watchlist, expected_badge, expected_state,
+):
+    """#549 AC1: owner sees consequence before consent, sends archival_notice + CSRF, sees separate statuses."""
+    owner_session = _synthetic_session_payload()
+    detail = _synthetic_detail_payload(watchlist)
+    result = _js_modules(
+        {
+            "report-session.js": "loadReportSession, signOutReportSession",
+            "adhoc.js": ADHOC_EXPORTS,
+        },
+        ADHOC_BROWSER
+        + ADHOC_PARTS
+        + f"""
+        const answers = {json.dumps(adhoc_answers)};
+        const ownerSession = {json.dumps(owner_session)};
+        const detail = {json.dumps(detail)};
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        const extraHeaders = [];
+        const baseFetch = globalThis.fetch;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          extraHeaders.push({{ path, method: options.method ?? "GET", csrf: options.headers?.["X-Report-CSRF"] ?? null }});
+          if (path === "/api/reports/auth/session") return reply(ownerSession);
+          if (path === "/api/reports/auth/logout") return reply({{ authenticated: false }});
+          if (path === `/api/reports/${{reportId}}`) return reply(detail);
+          return baseFetch(path, options);
+        }};
+        const route = (path) => {{
+          if (path.endsWith("/valuation")) return reply(answers.report);
+          if (path.endsWith("/scenarios")) return reply(answers.proposal);
+          if (path.endsWith("/result")) return reply({{ result: path.includes("/assessment-")
+            ? answers.assessment : answers.facts }});
+          if (path.includes("/assessment-")) return reply(status("done", {{
+            archive: {{ state: "saved", report_id: reportId, code: null, reason: null }},
+          }}));
+          return reply(status("done"));
+        }};
+        await loadReportSession({{ force: true }});
+        await load("orcl");
+        open("ORCL", {{ live: true }});
+        await settle();
+        const beforeConsent = text(page);
+        const named = (label) => all(page, "button").find((node) => text(node) === label);
+        const button = named("Analyse anfordern");
+        const modelBox = all(all(page, "label").find((l) => text(l).startsWith("Ich stimme zu")), "input")[0];
+        const archiveBox = all(all(page, "label").find((l) => text(l).startsWith("Ich habe den Hinweis")), "input")[0];
+        const initiallyDisabled = button.disabled;
+        modelBox.checked = true;
+        modelBox.listeners.change({{ target: modelBox }});
+        const onlyModelDisabled = button.disabled;
+        archiveBox.checked = true;
+        archiveBox.listeners.change({{ target: archiveBox }});
+        const bothEnabled = !button.disabled;
+        await button.listeners.click();
+        await settle();
+        const afterSaved = text(page);
+        const badges = all(page, "span")
+          .filter((node) => node.attributes.class === "badge")
+          .map((node) => [node.attributes["data-state"], text(node)]);
+        const detailLinks = all(page, "a")
+          .map((a) => a.attributes.href)
+          .filter((href) => href?.startsWith("#/berichte/"));
+        const sentAssessment = requests.find((r) => r.method === "POST" && r.sent?.kind === "assessment");
+        const assessmentHeader = extraHeaders.find(
+          (r) => r.method === "POST" && r.path === "/api/adhoc/requests" && r.csrf,
+        );
+        await signOutReportSession();
+        const afterSignOut = text(page);
+        console.log(JSON.stringify({{
+          beforeConsent, initiallyDisabled, onlyModelDisabled, bothEnabled,
+          sentAssessment: sentAssessment?.sent, hasCsrf: Boolean(assessmentHeader?.csrf),
+          afterSaved, badges, detailLinks, afterSignOut,
+          tickersAfterSignOut: adhocTickers(),
+        }}));
+        """,
+    )
+
+    assert "dauerhaft im privaten Berichtsarchiv gespeichert" in result["beforeConsent"]
+    assert "Nur Fakten laden legt keinen Bericht und keinen Watchlist-Auftrag an." in result["beforeConsent"]
+    assert (result["initiallyDisabled"], result["onlyModelDisabled"], result["bothEnabled"]) == (True, True, True)
+    assert result["sentAssessment"] == {
+        "kind": "assessment", "ticker": "ORCL", "facts_id": "facts-ORCL-1",
+        "consent": True, "archival_notice": True,
+    }
+    assert result["hasCsrf"] is True
+    assert "Bericht gespeichert" in result["afterSaved"]
+    assert "Lokaler Speicher" in result["afterSaved"]
+    assert "R2-Abgleich" in result["afterSaved"]
+    assert "Watchlist" in result["afterSaved"]
+    assert [expected_state, expected_badge] in result["badges"]
+    assert result["detailLinks"] == [f"#/berichte/{REPORT_ID_SAMPLE}"]
+    assert "Sitzung beendet" in result["afterSignOut"]
+    assert result["tickersAfterSignOut"] == []
+
+
+@pytest.mark.parametrize(
+    ("session_overrides", "expected_fragment"),
+    [
+        ({"authenticated": False, "owner": False, "csrf_token": None}, "Nur Lesezugriff"),
+        ({"writer_enabled": False}, "Schreibzugriffe auf Berichte sind derzeit deaktiviert"),
+        ({"auth_configured": False, "authenticated": False, "owner": False, "csrf_token": None},
+         "Besitzeranmeldung ist nicht eingerichtet"),
+    ],
+)
+def test_adhoc_blocks_assessment_writes_for_non_owner_or_disabled_writer(
+    adhoc_answers, session_overrides, expected_fragment,
+):
+    """#549 AC3: private readers and disabled writers see clear notices without an assessment button."""
+    session = _synthetic_session_payload(**session_overrides)
+    result = _js_modules(
+        {"report-session.js": "loadReportSession", "adhoc.js": ADHOC_EXPORTS},
+        ADHOC_BROWSER
+        + ADHOC_PARTS
+        + f"""
+        const answers = {json.dumps(adhoc_answers)};
+        const baseFetch = globalThis.fetch;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") return reply({json.dumps(session)});
+          return baseFetch(path, options);
+        }};
+        const route = (path) => path.endsWith("/result")
+          ? reply({{ result: answers.facts }}) : reply(status("done"));
+        const named = (label) => all(page, "button").find((node) => text(node) === label);
+        await loadReportSession({{ force: true }});
+        await load("orcl");
+        open("ORCL", {{ live: true }});
+        await settle();
+        console.log(JSON.stringify({{
+          shown: text(page),
+          hasButton: Boolean(named("Analyse anfordern")),
+          loginLinks: all(page, "a").map((a) => a.attributes.href).filter((h) => h?.includes("/auth/login")),
+        }}));
+        """,
+    )
+
+    assert expected_fragment in result["shown"]
+    assert result["hasButton"] is False
+    if expected_fragment == "Nur Lesezugriff":
+        assert result["loginLinks"] == ["/api/reports/auth/login"]
+
+
+def test_adhoc_shows_pending_and_unsaved_without_claiming_saved(adhoc_answers):
+    """#549 AC3: pending and unsaved archive states never display 'Bericht gespeichert'."""
+    owner_session = _synthetic_session_payload()
+    result = _js_modules(
+        {"report-session.js": "loadReportSession", "adhoc.js": ADHOC_EXPORTS},
+        ADHOC_BROWSER
+        + ADHOC_PARTS
+        + f"""
+        const answers = {json.dumps(adhoc_answers)};
+        const states = [
+          {{ state: "pending", report_id: null, code: null, reason: null }},
+          {{ state: "unsaved", report_id: null, code: "storage_busy", reason: "Speicher ist belegt." }},
+        ];
+        const baseFetch = globalThis.fetch;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") return reply({json.dumps(owner_session)});
+          return baseFetch(path, options);
+        }};
+        let current = states[0];
+        const route = (path) => {{
+          if (path.endsWith("/result")) return reply({{ result: path.includes("/assessment-")
+            ? answers.assessment : answers.facts }});
+          if (path.includes("/assessment-")) return reply(status("done", {{ archive: current }}));
+          return reply(status("done"));
+        }};
+        const named = (label) => all(page, "button").find((node) => text(node) === label);
+        await loadReportSession({{ force: true }});
+        await load("orcl");
+        open("ORCL", {{ live: true }});
+        await settle();
+        const modelBox = all(all(page, "label").find((l) => text(l).startsWith("Ich stimme zu")), "input")[0];
+        const archiveBox = all(all(page, "label").find((l) => text(l).startsWith("Ich habe den Hinweis")), "input")[0];
+        modelBox.checked = true;
+        archiveBox.checked = true;
+        modelBox.listeners.change({{ target: modelBox }});
+        await named("Analyse anfordern").listeners.click();
+        await settle();
+        const pendingText = text(page);
+
+        current = states[1];
+        await named("Status erneut prüfen").listeners.click();
+        await settle();
+        const unsavedText = text(page);
+        console.log(JSON.stringify({{ pendingText, unsavedText }}));
+        """,
+    )
+
+    assert "Archivierung ausstehend" in result["pendingText"]
+    assert "Bericht gespeichert" not in result["pendingText"]
+    assert "Archivierung fehlgeschlagen" in result["unsavedText"]
+    assert "Speicher ist belegt." in result["unsavedText"]
+    assert "ohne das Modell neu zu starten" in result["unsavedText"]
+    assert "Bericht gespeichert" not in result["unsavedText"]
+
+
+def test_import_preview_confirm_cancel_double_submit_and_safe_errors():
+    """#549 AC2/AC3/AC4: preview shows all required fields, cancel discards, double submit runs once, bad file stays safe."""
+    owner_session = _synthetic_session_payload()
+    preview = _synthetic_preview_payload()
+    confirm_answer = {
+        "report_id": REPORT_ID_SAMPLE,
+        "origin": "claude_import",
+        "run_id": "run-synth-1",
+        "created": True,
+        "archived_at": "2026-12-31T12:02:00+00:00",
+        "identity_status": "provisional",
+        "watchlist_intent": {"intent_id": "i" * 32, "status": "pending"},
+        "replica_op": {"op_id": "r" * 32, "generation": 1, "op_type": "upsert", "status": "pending"},
+        "payload_sha256": "b" * 64,
+    }
+    result = _js_modules(
+        {
+            "report-session.js": "loadReportSession, signOutReportSession",
+            "report-import.js": "importView, clearImportState",
+        },
+        f"""
+        const ownerSession = {json.dumps(owner_session)};
+        const preview = {json.dumps(preview)};
+        const confirmAnswer = {json.dumps(confirm_answer)};
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const named = (label) => all(page, "button").find((n) => text(n) === label);
+        const reply = (body, status = 200) => new Response(JSON.stringify(body), {{ status }});
+        const realTimeout = setTimeout;
+        const settle = () => new Promise((resolve) => realTimeout(resolve, 40));
+
+        const sent = [];
+        let previewMode = "valid";
+        let releaseConfirm;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          sent.push({{ path, method: options.method ?? "GET", csrf: options.headers?.["X-Report-CSRF"] ?? null,
+            body: options.body ?? null }});
+          if (path === "/api/reports/auth/session") return reply(ownerSession);
+          if (path === "/api/reports/auth/logout") return reply({{ authenticated: false }});
+          if (path === "/api/reports/import/preview") {{
+            if (previewMode === "bad") {{
+              return reply({{
+                detail: "Ungültiges Berichtsformat.",
+                errors: [{{ code: "missing_field", field: "summary", message: "Pflichtfeld fehlt." }}],
+              }}, 422);
+            }}
+            return reply(preview);
+          }}
+          if (path === "/api/reports/import/confirm") {{
+            await new Promise((resolve) => {{ releaseConfirm = resolve; }});
+            return reply(confirmAnswer);
+          }}
+          return reply({{}}, 404);
+        }};
+
+        await loadReportSession({{ force: true }});
+        const page = document.createElement("main");
+        page.page = true;
+        page.replaceChildren(importView({{ href: "#/start", name: "Start" }}));
+        await settle();
+
+        const fileInput = all(page, "input").find((i) => i.attributes.type === "file");
+        const submitPreview = () => all(page, "form")[0].listeners.submit({{ preventDefault() {{}} }});
+
+        // 1. Bad file returns safe field error without echoing private text.
+        previewMode = "bad";
+        fileInput.files = [{{ name: "bad.json", size: 42, text: async () => '{{"secret":"PRIVATE_MARKER"}}' }}];
+        await submitPreview();
+        const badText = text(page);
+
+        // 2. Oversized file rejected before upload.
+        const beforeOversize = sent.length;
+        fileInput.files = [{{ name: "big.json", size: 256 * 1024 + 1, text: async () => "PRIVATE_BIG" }}];
+        await submitPreview();
+        const oversizeSent = sent.length - beforeOversize;
+        const oversizeText = text(page);
+
+        // 3. Valid file -> preview -> cancel discards cleanly without calling confirm.
+        previewMode = "valid";
+        fileInput.files = [{{ name: "good.json", size: 120, text: async () => '{{"run_id":"run-synth-1"}}' }}];
+        await submitPreview();
+        const previewText = text(page);
+        const sourceLinks = all(page, "a")
+          .filter((a) => a.attributes.target === "_blank")
+          .map((a) => [text(a), a.attributes.href ?? null]);
+        await named("Abbrechen").listeners.click();
+        const afterCancel = text(page);
+        const confirmsAfterCancel = sent.filter((r) => r.path.endsWith("/confirm")).length;
+
+        // 4. Valid file -> preview -> confirm -> rapid double click only submits once.
+        fileInput.files = [{{ name: "good.json", size: 120, text: async () => '{{"run_id":"run-synth-1"}}' }}];
+        await submitPreview();
+        const confirmBox = all(page, "input").find((i) => i.attributes.id === "import-confirm-check");
+        confirmBox.checked = true;
+        confirmBox.listeners.change({{ target: confirmBox }});
+        const confirmButton = named("Import bestätigen und speichern");
+        const firstClick = confirmButton.listeners.click();
+        const secondClick = confirmButton.listeners.click();
+        await settle();
+        releaseConfirm();
+        await Promise.all([firstClick, secondClick]);
+        await settle();
+        const confirmCalls = sent.filter((r) => r.path.endsWith("/confirm"));
+        const resultText = text(page);
+        const detailLinks = all(page, "a")
+          .map((a) => a.attributes.href)
+          .filter((h) => h?.startsWith("#/berichte/"));
+
+        console.log(JSON.stringify({{
+          badText, oversizeSent, oversizeText, previewText, sourceLinks,
+          afterCancel, confirmsAfterCancel,
+          confirmCount: confirmCalls.length,
+          confirmHasCsrf: Boolean(confirmCalls[0]?.csrf),
+          resultText, detailLinks,
+        }}));
+        """,
+    )
+
+    assert "Ungültiges Berichtsformat." in result["badText"]
+    assert "summary: Pflichtfeld fehlt." in result["badText"]
+    assert "PRIVATE_MARKER" not in result["badText"]
+    assert result["oversizeSent"] == 0
+    assert "256 KiB" in result["oversizeText"]
+    assert "PRIVATE_BIG" not in result["oversizeText"]
+    for part in (
+        "Externe Analyse (von Ihnen bereitgestellt)",
+        "für vorhandene Geräte im privaten Netz lesbar",
+        "Synthetik AG",
+        "SYN.DE · XETRA · EUR",
+        "31.12.2026",
+        "Solide Bilanz <script>alert(1)</script>.",
+        "Claude-Import (extern)",
+        "Neuer Bericht + Watchlist-Auftrag",
+        "100 EUR/share",
+    ):
+        assert part in result["previewText"]
+    assert result["sourceLinks"] == [["Jahresbericht 2026", "https://example.invalid/bericht"]]
+    assert "Vorschau verworfen" in result["afterCancel"]
+    assert result["confirmsAfterCancel"] == 0
+    assert result["confirmCount"] == 1
+    assert result["confirmHasCsrf"] is True
+    assert "Bericht gespeichert" in result["resultText"]
+    assert "Lokaler Speicher" in result["resultText"]
+    assert "R2-Abgleich" in result["resultText"]
+    assert "Watchlist" in result["resultText"]
+    assert result["detailLinks"] == [f"#/berichte/{REPORT_ID_SAMPLE}"]
+
+
+def test_router_and_report_detail_keep_history_and_pdf_read_only():
+    """#549 AC1/AC3: #/import and #/berichte/<id> work without changing the 8 main tabs or offering writes."""
+    detail = _synthetic_detail_payload({
+        "status": "done",
+        "last_outcome": "written",
+        "label": "Watchlist-Übertragung abgeschlossen",
+        "membership_state": "present",
+    })
+    result = _js_modules(
+        {"router.js": "TABS, parseRoute", "shell.js": "showRoute"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        globalThis.fetch = async (path) => {{
+          if (path === `/api/reports/${{reportId}}`) return new Response(JSON.stringify({json.dumps(detail)}));
+          if (path === "/api/reports/auth/session") return new Response(JSON.stringify({json.dumps(
+            _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None),
+          )}));
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+        const tabbar = document.createElement("nav");
+        const view = document.createElement("main");
+        view.page = true;
+
+        showRoute(`#/berichte/${{reportId}}`, tabbar, view);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const activeTabs = tabbar.children.filter((a) => a.attributes["aria-current"]).length;
+        const detailLinks = all(view, "a").map((a) => [text(a), a.attributes.href ?? null]);
+        const detailButtons = all(view, "button").map(text);
+        const detailText = text(view);
+
+        showRoute("#/berichte/not-hex", tabbar, view);
+        const badIdText = text(view);
+
+        showRoute("#/import", tabbar, view);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const importText = text(view);
+
+        console.log(JSON.stringify({{
+          tabCount: TABS.length,
+          activeTabs,
+          detailLinks,
+          detailButtons,
+          detailText,
+          badIdText,
+          importText,
+          badRouteFallsBack: parseRoute("#/berichte").tab.id,
+        }}));
+        """,
+    )
+
+    assert result["tabCount"] == 8
+    assert result["activeTabs"] == 0
+    assert result["detailButtons"] == []
+    assert ["Als PDF herunterladen", f"/api/reports/{REPORT_ID_SAMPLE}/pdf"] in result["detailLinks"]
+    assert ["PDF laden", f"/api/reports/{REPORT_ID_SAMPLE}/pdf?revision=1"] in result["detailLinks"]
+    assert ["Jahresbericht 2026", "https://example.invalid/bericht"] in result["detailLinks"]
+    assert all("javascript:" not in (href or "") for _, href in result["detailLinks"])
+    assert "Synthetik AG" in result["detailText"]
+    assert "Hinzugefügt" in result["detailText"]
+    assert "Ungültige Berichtskennung." in result["badIdText"]
+    assert "Nur Lesezugriff" in result["importText"]
+    assert result["badRouteFallsBack"] == "start"
+

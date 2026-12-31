@@ -9,6 +9,23 @@
 import { api, post } from "./api.js";
 import { el } from "./dom.js";
 import { followRequest } from "./refresh.js";
+import {
+  DEFAULT_ARCHIVAL_NOTICE,
+  LOGIN_PATH,
+  getReportSession,
+  loadReportSession,
+  onPrivateClear,
+  onReportSessionChange,
+  reportWriteHeaders,
+} from "./report-session.js";
+import {
+  isReportId,
+  localStatusView,
+  replicaStatusView,
+  reportDetailHref,
+  statusList,
+  watchlistStatusView,
+} from "./report-status.js";
 import { detailTable, historySection, scenarioArea } from "./valuation-detail.js";
 import { applyDrafts, draftEditor, forgetDraft, helpName } from "./valuation-editor.js";
 import { dataStatus, note } from "./view.js";
@@ -24,6 +41,15 @@ const STALLED_HINT = "Der Lauf auf dem Pi scheint nicht aktiv zu sein. Der Auftr
 const FACTS_RUNNING_HINT = "Die Fakten stehen meist nach etwa einer Minute da.";
 const ASSESSMENT_RUNNING_HINT = "Das Sprachmodell kann einige Minuten brauchen.";
 const LIMIT_NOTE = "Höchstens fünf Einschätzungen pro Tag.";
+const FACTS_NO_WRITE_NOTE = "Nur Fakten laden legt keinen Bericht und keinen Watchlist-Auftrag an.";
+const ARCHIVAL_CONSEQUENCE_NOTE = (
+  "Folge bei Erfolg: Bericht wird dauerhaft gespeichert (sichtbar für vorhandene Geräte im privaten Netz), "
+  + "für den R2-Abgleich vorgemerkt und als Watchlist-Auftrag angelegt. "
+  + FACTS_NO_WRITE_NOTE
+);
+const ARCHIVAL_CONFIRM_LABEL = (
+  "Ich habe den Hinweis zur dauerhaften Speicherung, Sichtbarkeit für private Geräte und zum Watchlist-Auftrag gelesen."
+);
 const SESSION_INTRO = "Die Annahmen gelten nur für diese Sitzung und werden nicht gespeichert.";
 const SESSION_CONFIRM = "Ich habe diese Annahmen für diese Sitzung geprüft.";
 
@@ -37,6 +63,16 @@ let chosen = null;
 const draftKey = (ticker) => `adhoc:${ticker}`;
 const headers = () => (capability ? { "X-Adhoc-Capability": capability } : {});
 
+/** Discard all in-memory ad-hoc tickers, capabilities and temporary drafts (called on sign-out). */
+export function clearAdhocState() {
+  for (const ticker of listings.keys()) forgetDraft(draftKey(ticker));
+  listings.clear();
+  capability = null;
+  chosen = null;
+}
+
+onPrivateClear(clearAdhocState);
+
 /** @returns {string[]} Tickers of this page, the oldest first. */
 export const adhocTickers = () => [...listings.keys()];
 
@@ -49,8 +85,8 @@ export function chooseAdhoc(ticker) {
 }
 
 /** File one request and keep the capability that alone can read it. */
-async function submit(body) {
-  const answer = await post("/api/adhoc/requests", body, headers());
+async function submit(body, extraHeaders = {}) {
+  const answer = await post("/api/adhoc/requests", body, { ...headers(), ...extraHeaders });
   capability = answer.capability;
   return answer;
 }
@@ -239,7 +275,11 @@ export function adhocView(ticker, { live = false, interval = POLL_INTERVAL } = {
 
   const valuationTitle = () => el("h3", null, "Bewertung (Vorschau)");
   /** Send the confirmed inputs to a calculation of the server, which keeps none of them. */
-  const calculate = (id, what) => post(`/api/adhoc/requests/${id}/${what}`, listing.inputs, headers());
+  const calculate = (id, what) => post(
+    `/api/adhoc/requests/${id}/${what}`,
+    listing.inputs,
+    what === "scenarios" ? { ...headers(), ...reportWriteHeaders() } : headers(),
+  );
 
   /**
    * Build the confirmations of this session. Nothing is preselected; a changed answer withdraws the
@@ -422,41 +462,249 @@ export function adhocView(ticker, { live = false, interval = POLL_INTERVAL } = {
 
   /** Build the consent, unchecked every time, and the button that needs it. */
   function consentForm() {
+    const session = getReportSession();
+    const needsArchiveAuth = session.enabled;
+    if (needsArchiveAuth) {
+      if (!session.authConfigured) {
+        return el(
+          "div",
+          { class: "position" },
+          live && note(LIMIT_NOTE),
+          el(
+            "p",
+            { class: "notice" },
+            "Einschätzungen mit Archivierung sind gesperrt: Die Besitzeranmeldung ist nicht eingerichtet. "
+            + "Faktenabruf, vorhandene Berichte und PDFs bleiben nutzbar.",
+          ),
+        );
+      }
+      if (!session.owner) {
+        return el(
+          "div",
+          { class: "position" },
+          live && note(LIMIT_NOTE),
+          el(
+            "p",
+            { class: "notice" },
+            "Nur Lesezugriff: Für eine Einschätzung mit dauerhafter Speicherung bitte als Besitzer anmelden. "
+            + "Faktenabruf, vorhandene Berichte und PDFs bleiben nutzbar.",
+          ),
+          el("div", { class: "report-actions" }, el("a", { class: "action", href: LOGIN_PATH }, "Anmelden")),
+        );
+      }
+      if (!session.writerEnabled) {
+        return el(
+          "div",
+          { class: "position" },
+          live && note(LIMIT_NOTE),
+          el(
+            "p",
+            { class: "notice" },
+            "Schreibzugriffe auf Berichte sind derzeit deaktiviert. "
+            + "Faktenabruf, vorhandene Berichte und PDFs bleiben nutzbar.",
+          ),
+        );
+      }
+    }
     const error = el("p", { class: "field-error", role: "alert" });
     const button = el("button", { type: "button", class: "action" }, "Analyse anfordern");
-    const box = el("input", {
-      type: "checkbox",
-      onchange: (event) => {
-        button.disabled = !event.target.checked;
-      },
-    });
-    button.disabled = true;
+    const box = el("input", { type: "checkbox" });
+    const archiveBox = needsArchiveAuth ? el("input", { type: "checkbox" }) : null;
+    let submitting = false;
+    const syncButton = () => {
+      button.disabled = submitting || !box.checked || Boolean(archiveBox && !archiveBox.checked);
+    };
+    box.addEventListener("change", syncButton);
+    archiveBox?.addEventListener("change", syncButton);
+    syncButton();
     button.addEventListener("click", async () => {
-      if (!box.checked) return;
-      button.disabled = true;
+      if (submitting || !box.checked || (archiveBox && !archiveBox.checked)) return;
+      submitting = true;
+      error.replaceChildren();
+      syncButton();
       try {
-        const { id } = await submit({ kind: "assessment", ticker, facts_id: listing.facts.id, consent: true });
+        const body = { kind: "assessment", ticker, facts_id: listing.facts.id, consent: true };
+        if (needsArchiveAuth) body.archival_notice = true;
+        const { id } = await submit(body, needsArchiveAuth ? reportWriteHeaders() : {});
         listing.assessment = { id, started: Date.now() };
         drawAssessment();
         follow(listing.assessment, node, drawAssessment, interval);
       } catch (cause) {
         error.replaceChildren(cause.message);
-        button.disabled = false;
+        if (needsArchiveAuth && (cause.status === 401 || cause.status === 403)) loadReportSession({ force: true });
+        submitting = false;
+        syncButton();
       }
     });
     const consent = `Ich stimme zu, dass ein Sprachmodell die öffentlichen Fakten zu ${ticker} auswertet.`;
+    const noticeText = session.archivalNotice?.text || DEFAULT_ARCHIVAL_NOTICE;
     return el(
-      "div", { class: "position" }, live && note(LIMIT_NOTE),
-      el("label", { class: "switch" }, box, consent), button, error,
+      "div",
+      { class: "position" },
+      live && note(LIMIT_NOTE),
+      needsArchiveAuth && [
+        el("p", { class: "notice" }, noticeText),
+        note(ARCHIVAL_CONSEQUENCE_NOTE),
+      ],
+      el("label", { class: "switch" }, box, consent),
+      archiveBox && el("label", { class: "switch" }, archiveBox, ARCHIVAL_CONFIRM_LABEL),
+      button,
+      error,
     );
+  }
+
+  /** Fetch the independent local, R2 and Watchlist statuses for a confirmed saved report. */
+  async function loadArchiveDetail(job, force = false) {
+    const reportId = job.state?.archive?.report_id;
+    if (!isReportId(reportId)) return;
+    if (job.archiveLoading || (!force && job.archiveDetail && job.archiveDetailId === reportId)) return;
+    job.archiveLoading = true;
+    job.archiveDetailError = null;
+    try {
+      const detail = await api(`/api/reports/${reportId}`);
+      if (job.state?.archive?.report_id === reportId) {
+        job.archiveDetail = detail;
+        job.archiveDetailId = reportId;
+      }
+    } catch (error) {
+      job.archiveDetailError = error.message || "Detailstatus konnte nicht abgerufen werden.";
+    } finally {
+      job.archiveLoading = false;
+    }
+    if (node.isConnected) drawAssessment();
+  }
+
+  /** Refresh the server-side archival status of a finished job without restarting the model. */
+  async function refreshArchiveStatus(job) {
+    if (job.archiveStatusLoading) return;
+    job.archiveStatusLoading = true;
+    drawAssessment();
+    try {
+      const state = await api(`/api/adhoc/requests/${job.id}`, headers());
+      job.state = state;
+      job.message = null;
+      job.answered = Date.now();
+    } catch (error) {
+      job.message = error.message;
+    } finally {
+      job.archiveStatusLoading = false;
+    }
+    if (node.isConnected) drawAssessment();
+  }
+
+  /** Render the server-confirmed archival outcome separately from the model result. */
+  function archiveStatusBox(job) {
+    const archive = job?.state?.archive;
+    if (!archive) return null;
+    if (archive.state === "pending") {
+      return el(
+        "div",
+        { class: "position archive-status", role: "status" },
+        el("h4", null, "Archivierung"),
+        el("p", { class: "notice" }, "Archivierung ausstehend – Bericht wird nach Abschluss gespeichert."),
+        el(
+          "div",
+          { class: "report-actions" },
+          el(
+            "button",
+            {
+              type: "button",
+              class: "action",
+              disabled: Boolean(job.archiveStatusLoading),
+              onclick: () => refreshArchiveStatus(job),
+            },
+            job.archiveStatusLoading ? "Wird geprüft …" : "Status erneut prüfen",
+          ),
+        ),
+      );
+    }
+    if (archive.state === "unsaved") {
+      return el(
+        "div",
+        { class: "position archive-status", role: "alert" },
+        el("h4", null, "Archivierung fehlgeschlagen"),
+        el("p", { class: "notice" }, archive.reason || "Der Bericht konnte derzeit nicht gespeichert werden."),
+        note(
+          "Das vorläufige Ergebnis bleibt bis zum regulären Ablauf sichtbar. Es wurde kein Watchlist-Auftrag angelegt. "
+          + "Der nächste Lauf versucht die Speicherung automatisch erneut, ohne das Modell neu zu starten.",
+        ),
+        el(
+          "div",
+          { class: "report-actions" },
+          el(
+            "button",
+            {
+              type: "button",
+              class: "action",
+              disabled: Boolean(job.archiveStatusLoading),
+              onclick: () => refreshArchiveStatus(job),
+            },
+            job.archiveStatusLoading ? "Wird geprüft …" : "Status erneut prüfen",
+          ),
+        ),
+      );
+    }
+    if (archive.state === "deleted") {
+      return el(
+        "div",
+        { class: "position archive-status", role: "status" },
+        el("h4", null, "Archivierung"),
+        el("p", { class: "notice" }, "Dieser Bericht wurde bereits gelöscht und wird nicht erneut angelegt."),
+      );
+    }
+    if (archive.state === "saved" && isReportId(archive.report_id)) {
+      if (!job.archiveDetail && !job.archiveLoading && !job.archiveDetailError) {
+        loadArchiveDetail(job);
+      }
+      const detailHref = reportDetailHref(archive.report_id);
+      const statuses = job.archiveDetail?.statuses ?? null;
+      return el(
+        "div",
+        { class: "position archive-status", role: "status" },
+        el("h4", null, "Bericht gespeichert"),
+        statuses
+          ? statusList([
+            localStatusView(statuses.local),
+            replicaStatusView(statuses.replica),
+            watchlistStatusView(statuses.watchlist),
+          ])
+          : note(
+            job.archiveDetailError
+              ? `Detailstatus derzeit nicht verfügbar: ${job.archiveDetailError}`
+              : "R2- und Watchlist-Status werden geladen …",
+          ),
+        el(
+          "div",
+          { class: "report-actions" },
+          detailHref && el("a", { class: "action", href: detailHref }, "Bericht öffnen"),
+          el(
+            "button",
+            {
+              type: "button",
+              class: "action",
+              disabled: Boolean(job.archiveLoading),
+              onclick: () => loadArchiveDetail(job, true),
+            },
+            job.archiveLoading ? "Wird geprüft …" : "Status erneut prüfen",
+          ),
+        ),
+      );
+    }
+    return null;
   }
 
   /** Show the request for an assessment, its state or its answer. */
   function drawAssessment() {
+    if (!listings.has(ticker)) {
+      assessment.replaceChildren();
+      return;
+    }
     const job = listing.assessment;
     const over = job && (job.state?.status === "failed"
       || (!job.state?.final && Date.now() - job.started >= POLL_LIMIT));
     assessment.replaceChildren(el("h3", null, "Einschätzung durch ein Sprachmodell"));
+    const archiveBox = archiveStatusBox(job);
+    if (archiveBox) assessment.append(archiveBox);
     if (job?.view) {
       assessment.append(assessmentContent(job.view));
       if (!job.view.rejected) {
@@ -474,6 +722,12 @@ export function adhocView(ticker, { live = false, interval = POLL_INTERVAL } = {
 
   /** Show the state of the facts request; once it has a result, the facts and what builds on them. */
   function drawFacts() {
+    if (!listings.has(ticker)) {
+      facts.replaceChildren(el("p", { class: "notice", role: "status" }, "Sitzung beendet. Ad-hoc-Daten wurden gelöscht."));
+      valuation.replaceChildren();
+      assessment.replaceChildren();
+      return;
+    }
     const { view } = listing.facts;
     if (!view) {
       const text = statusText("Datenabruf", listing.facts, live, FACTS_RUNNING_HINT);
@@ -489,6 +743,18 @@ export function adhocView(ticker, { live = false, interval = POLL_INTERVAL } = {
     drawAssessment();
     if (listing.assessment) follow(listing.assessment, node, drawAssessment, interval);
   }
+
+  const unsubscribeSession = onReportSessionChange(() => {
+    if (!node.isConnected) {
+      unsubscribeSession();
+      return;
+    }
+    if (!listings.has(ticker)) {
+      drawFacts();
+      return;
+    }
+    if (listing.facts?.view) drawAssessment();
+  });
 
   drawFacts();
   follow(listing.facts, node, drawFacts, interval);

@@ -9,6 +9,8 @@ import { depotNav, depotView } from "./depot.js";
 import { el } from "./dom.js";
 import { handbookView } from "./handbook.js";
 import { indexView, marketsView } from "./markets.js";
+import { reportDetailView } from "./report-detail.js";
+import { importView } from "./report-import.js";
 import { parseRoute, TABS } from "./router.js";
 import { startView } from "./start.js";
 import { closeTerm } from "./term.js";
@@ -32,7 +34,11 @@ let origin = null;
 /** Keep the tab links shareable, including the last sub-area of each analysis tab. */
 function updateAnalysisLinks(tabbar) {
   TABS.forEach((tab, index) => {
-    if (tab.subs) {
+    if (tab.id === "import") {
+    content = importView(origin);
+  } else if (tab.id === "berichte") {
+    content = reportDetailView(sub, origin);
+  } else if (tab.subs) {
       tabbar.children[index].setAttribute("href", analysisHash(tab.id, analysisAreas.get(tab.id), analysisChoice));
     }
   });
@@ -49,9 +55,12 @@ export function showRoute(hash, tabbar, view) {
   const { tab, sub, query } = parseRoute(hash);
   // The new page has other labels, after a change of the route as after a refresh of the data.
   closeTerm();
-  if (tab.id !== "handbuch") origin = { href: hash.startsWith("#/") ? hash : `#/${tab.id}`, name: tab.name };
-  // Without a section it was opened by the tab bar, not by a hint: there is nothing to go back to.
-  else if (sub === null) origin = null;
+  if (tab.id !== "handbuch" && tab.id !== "import" && tab.id !== "berichte") {
+    origin = { href: hash.startsWith("#/") ? hash : `#/${tab.id}`, name: tab.name };
+  } else if (tab.id === "handbuch" && sub === null) {
+    // Without a section it was opened by the tab bar, not by a hint: there is nothing to go back to.
+    origin = null;
+  }
   // Built once and only re-marked afterwards, so a keyboard user keeps the focus on the tab.
   if (!tabbar.children.length) {
     tabbar.replaceChildren(...TABS.map((entry) => el("a", { href: `#/${entry.id}` }, entry.name)));
@@ -61,7 +70,11 @@ export function showRoute(hash, tabbar, view) {
     else tabbar.children[index].removeAttribute("aria-current");
   });
   let content;
-  if (tab.subs) {
+  if (tab.id === "import") {
+    content = importView(origin);
+  } else if (tab.id === "berichte") {
+    content = reportDetailView(sub, origin);
+  } else if (tab.subs) {
     analysisAreas.set(tab.id, sub);
     const choice = readAnalysisChoice(query);
     analysisChoice = choice;
