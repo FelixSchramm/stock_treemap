@@ -302,7 +302,7 @@ def _register_companies(
                 listing.equity_form.value,
             )
 
-    previous = dict(db.execute("SELECT key, yahoo_symbol FROM companies"))
+    previous = {company.key: company for company in store.list_companies(db)}
     if watchlist is not None:
         for entry in watchlist.entries:
             mapping = entry.item.mapping
@@ -326,9 +326,12 @@ def _register_companies(
             price_loaded = entry.price_origin in {
                 WatchlistOrigin.PROVIDER, WatchlistOrigin.CACHED_PROVIDER
             }
+            prior = previous.get(company_key(mapping.symbol))
             keep_existing = (
                 entry.status is not WatchlistEntryStatus.METADATA_MISMATCH
-                and previous.get(company_key(mapping.symbol)) == mapping.symbol
+                and prior is not None
+                and prior.yahoo_symbol == mapping.symbol
+                and "watchlist" in prior.sources
             )
             if price_loaded or keep_existing:
                 add(
@@ -343,7 +346,7 @@ def _register_companies(
         add(company.symbol, None, company.name, company.currency, company.exchange,
             "default", company.scale, company.equity_form.value)
     for company in companies.values():
-        if company.key in previous and previous[company.key] != company.yahoo_symbol:
+        if company.key in previous and previous[company.key].yahoo_symbol != company.yahoo_symbol:
             raise _DailyError(_COMPANY_KEY_CONFLICT)
         store.upsert_company(db, company)
     removed = [(key,) for key in previous.keys() - companies.keys()]

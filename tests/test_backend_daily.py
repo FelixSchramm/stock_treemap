@@ -1380,6 +1380,7 @@ def test_watchlist_price_failure_keeps_registered_company_and_analysis(settings,
     instrument_rows = [
         ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
         ["XX0000000022", "Synthetic 2", "Aktie", "share", "", "", "Demo", "", "SYN2", "NMS", "USD", 46000],
+        ["XX0000000033", "Microsoft", "Aktie", "share", "", "", "Demo", "", "MSFT", "NMS", "USD", 46000],
     ]
     watch_rows = [
         row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
@@ -1388,21 +1389,26 @@ def test_watchlist_price_failure_keeps_registered_company_and_analysis(settings,
     _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
     assert main(["daily", "depot-watchlist"]) == 0
     with closing(store.open_store(settings.db_path)) as db, db:
+        first_run_ids = {run.id for run in _runs(db)}
         assert store.get_company(db, "SYN1") is not None
+        assert store.get_company(db, "MSFT").sources == ("default",)
         store.upsert_result(db, store.Result("analysis", "SYN1", "summary", DAY, {"ok": True}))
 
-    # Run 2: SYN1 fails to load price and brand-new SYN2 also fails to load price.
+    # Run 2: SYN1 fails to load price; brand-new SYN2 and default-only MSFT also fail to load price.
     two_rows = watch_rows + [
         row(name="Synthetic 2", symbol="SYN2", exchange="NMS", currency="USD", ticker="SYN2", kind=""),
+        row(name="Microsoft", symbol="MSFT", exchange="NMS", currency="USD", ticker="MSFT", kind=""),
     ]
     yahoo = _us_watchlist_sources(monkeypatch, instrument_rows, two_rows)
-    yahoo.rejected.update({"SYN1", "SYN2"})
+    yahoo.rejected.update({"SYN1", "SYN2", "MSFT"})
     assert main(["daily", "depot-watchlist"]) == 0
     with closing(store.open_store(settings.db_path)) as db:
-        assert _runs(db)[-1].status == "partial"
+        second_run = next(run for run in _runs(db) if run.id not in first_run_ids)
+        assert second_run.status == "partial"
         assert store.get_company(db, "SYN1") is not None
         assert store.get_result(db, "analysis", "SYN1", "summary", None) is not None
         assert store.get_company(db, "SYN2") is None
+        assert store.get_company(db, "MSFT").sources == ("default",)
 
     # Run 3: metadata mismatch still excludes the Watchlist company.
     yahoo = _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
