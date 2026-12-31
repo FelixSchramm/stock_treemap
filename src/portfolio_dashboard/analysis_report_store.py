@@ -1771,35 +1771,38 @@ class SqliteAnalysisReportStore:
         params: list[object] = [now_epoch_us, lease_cutoff]
         if target_id is not None:
             params.append(_require_opaque_id(target_id))
-        row = connection.execute(
-            f"SELECT q.* FROM {table} q {active_join} "
-            f"WHERE ((q.status IN ('pending', 'retryable') AND q.next_attempt_epoch_us <= ?) "
-            f"OR (q.status = 'claimed' AND q.claimed_epoch_us <= ?)) "
-            f"{active_clause} {where_target} "
-            f"ORDER BY q.next_attempt_epoch_us ASC, q.created_at ASC, q.{id_column} ASC LIMIT 1",
-            params,
-        ).fetchone()
-        if row is None:
-            return None
-        row_id = row[id_column]
-        if row["attempts"] >= row["max_attempts"]:
+        while True:
+            row = connection.execute(
+                f"SELECT q.* FROM {table} q {active_join} "
+                f"WHERE ((q.status IN ('pending', 'retryable') AND q.next_attempt_epoch_us <= ?) "
+                f"OR (q.status = 'claimed' AND q.claimed_epoch_us <= ?)) "
+                f"{active_clause} {where_target} "
+                f"ORDER BY q.next_attempt_epoch_us ASC, q.created_at ASC, q.{id_column} ASC LIMIT 1",
+                params,
+            ).fetchone()
+            if row is None:
+                return None
+            row_id = row[id_column]
+            if row["attempts"] >= row["max_attempts"]:
+                connection.execute(
+                    f"UPDATE {table} SET status = 'failed', claim_token = NULL, "
+                    "claimed_at = NULL, claimed_epoch_us = NULL, last_error_code = 'lease_exhausted', "
+                    f"updated_at = ? WHERE {id_column} = ?",
+                    (now_iso, row_id),
+                )
+                if target_id is not None:
+                    return None
+                continue
+            token = self._new_id()
             connection.execute(
-                f"UPDATE {table} SET status = 'failed', claim_token = NULL, "
-                "claimed_at = NULL, claimed_epoch_us = NULL, last_error_code = 'lease_exhausted', "
-                f"updated_at = ? WHERE {id_column} = ?",
-                (now_iso, row_id),
+                f"UPDATE {table} SET status = 'claimed', attempts = attempts + 1, "
+                "claim_token = ?, claimed_at = ?, claimed_epoch_us = ?, updated_at = ? "
+                f"WHERE {id_column} = ?",
+                (token, now_iso, now_epoch_us, now_iso, row_id),
             )
-            return None
-        token = self._new_id()
-        connection.execute(
-            f"UPDATE {table} SET status = 'claimed', attempts = attempts + 1, "
-            "claim_token = ?, claimed_at = ?, claimed_epoch_us = ?, updated_at = ? "
-            f"WHERE {id_column} = ?",
-            (token, now_iso, now_epoch_us, now_iso, row_id),
-        )
-        return connection.execute(
-            f"SELECT * FROM {table} WHERE {id_column} = ?", (row_id,)
-        ).fetchone()
+            return connection.execute(
+                f"SELECT * FROM {table} WHERE {id_column} = ?", (row_id,)
+            ).fetchone()
 
     def _retry_queue_row(
         self,

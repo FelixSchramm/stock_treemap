@@ -853,6 +853,35 @@ def test_ac5_forbidden_and_inaccessible_paths_fail_closed(tmp_path: Path) -> Non
             locked_dir.chmod(0o700)
 
 
+def test_claim_skips_lease_exhausted_row_and_claims_next_due(tmp_path: Path) -> None:
+    """An expired exhausted queue item is marked failed without starving later due items."""
+    db_dir = tmp_path / "reports"
+    clock = _FakeClock()
+    store = _make_store(db_dir, clock=clock, max_attempts=1)
+    first = store.save_report(_ingested(_sample_payload(run_id="exhaust-1")))
+    clock.advance(timedelta(seconds=1))
+    second = store.save_report(_ingested(_sample_payload(run_id="exhaust-2")))
+
+    # Claim only the first intent/op and let its lease expire at max_attempts=1.
+    claimed_intent = store.claim_intent(first.intent.intent_id, lease_seconds=60)
+    claimed_op = store.claim_replica_op(first.replica_op.op_id, lease_seconds=60)
+    assert claimed_intent is not None and claimed_op is not None
+    clock.advance(timedelta(seconds=61))
+
+    # A single unscoped claim must mark the first failed and immediately return the second.
+    next_intent = store.claim_intent(lease_seconds=60)
+    next_op = store.claim_replica_op(lease_seconds=60)
+    assert next_intent is not None and next_intent.intent_id == second.intent.intent_id
+    assert next_op is not None and next_op.op_id == second.replica_op.op_id
+
+    first_intent = store.list_intents(first.report.report_id)[0]
+    first_op = store.list_replica_ops(first.report.report_id)[0]
+    assert first_intent.status is WatchlistIntentStatus.FAILED
+    assert first_intent.last_error_code == "lease_exhausted"
+    assert first_op.status is ReplicaOpStatus.FAILED
+    assert first_op.last_error_code == "lease_exhausted"
+
+
 def test_store_imports_without_ui_cloud_or_network() -> None:
     """Repository module stays isolated from UI, provider, Google, boto3 and sockets."""
     code = """
