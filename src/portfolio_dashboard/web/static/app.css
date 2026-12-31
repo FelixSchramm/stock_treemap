@@ -325,14 +325,56 @@ math { font-family: math; font-size: 1.1em; }
 .adhoc-form > div { display: flex; gap: var(--space-s); margin-top: var(--space-xs); }
 .adhoc-form input { flex: 1; min-width: 0; margin-top: 0; text-transform: uppercase; }
 .action {
+  display: inline-flex; align-items: center; justify-content: center;
   min-height: 44px; padding: 0 var(--space-m);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: var(--neutral-surface);
+  color: var(--neutral-ink); text-decoration: none;
 }
 .action:disabled { opacity: .5; cursor: default; }
 .adhoc h3 { margin: 0; font-size: 15px; }
 .adhoc h4 { margin: 0; font-size: 13px; }
 .adhoc .action { justify-self: start; }
-.adhoc .switch { display: flex; align-items: center; gap: var(--space-s); min-height: 44px; }
+.adhoc .switch, .report-import .switch { display: flex; align-items: flex-start; gap: var(--space-s); min-height: 44px; padding: var(--space-xs) 0; overflow-wrap: anywhere; }
+.adhoc .switch input, .report-import .switch input { flex-shrink: 0; margin-top: 2px; }
+
+/* Report auth bar, archival status, Claude import and read-only detail (#549). */
+.report-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-s);
+  padding: var(--space-s) var(--space-m);
+  border-bottom: 1px solid var(--neutral-border);
+  background: var(--neutral-surface);
+  font-size: 13px;
+}
+.report-bar[hidden] { display: none; }
+.report-bar-status { flex: 1 1 200px; min-width: 0; color: var(--neutral-ink-secondary); overflow-wrap: anywhere; }
+.report-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-s); }
+.report-bar-link, .report-bar-action {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--space-s);
+  border: 1px solid var(--neutral-axis); border-radius: var(--radius-m);
+  background: var(--neutral-page); color: var(--neutral-ink); text-decoration: none; font: inherit;
+}
+.report-bar-action:disabled { opacity: .5; cursor: default; }
+.report-bar-message { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
+.report-import, .report-detail, .archive-status { min-width: 0; overflow-wrap: anywhere; }
+.report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s); }
+.report-meta, .position .report-meta { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs) var(--space-m); margin: 0; overflow-wrap: anywhere; }
+.report-meta dt { color: var(--neutral-ink-secondary); font-size: 13px; }
+.report-meta dd { margin: 0 0 var(--space-xs); }
+.report-statuses { display: grid; gap: var(--space-xs); list-style: none; margin: 0; padding: 0; }
+.report-status-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--space-s); align-items: baseline;
+  padding: var(--space-s) 0; border-bottom: 1px solid var(--neutral-border); overflow-wrap: anywhere;
+}
+.report-status-row .badge { white-space: nowrap; }
+.report-status-name { font-weight: 700; }
+.report-status-label, .report-status-reason { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.badge[data-state="saved"], .badge[data-state="added"], .badge[data-state="present"] {
+  border-color: var(--accent); font-weight: 700;
+}
+.badge[data-state="pending"] { border-color: var(--status-warning); }
+.badge[data-state="review"] { border: 2px solid var(--down); font-weight: 700; }
+.report-statements li, .report-sources li { margin-bottom: var(--space-xs); overflow-wrap: anywhere; }
+.report-import .field input[type="file"] { max-width: 100%; min-height: 44px; }
 
 /* Märkte: clock, calendar and symbol tables. */
 .clock, .events { margin: 0; padding: 0; list-style: none; }
@@ -446,9 +488,12 @@ body:has(#sheet[open]) { overflow: hidden; }
 @keyframes sheet-in { from { transform: translateX(100%); } }
 
 @media (min-width: 1024px) {
-  .statusbar, #refresh-note, #view { margin-left: var(--side); }
+  .statusbar, .report-bar, #refresh-note, #view { margin-left: var(--side); }
   #refresh-note { padding-left: var(--space-xl); padding-right: var(--space-xl); }
-  .statusbar { padding-left: var(--space-xl); padding-right: var(--space-xl); }
+  .statusbar, .report-bar { padding-left: var(--space-xl); padding-right: var(--space-xl); }
+  .report-bar-link, .report-bar-action { min-height: 36px; }
+  .report-meta, .position .report-meta { grid-template-columns: minmax(140px, 190px) minmax(0, 1fr); }
+  .report-meta dd { margin-bottom: 0; }
   #view { max-width: 1320px; margin-right: 0; padding: var(--space-xl); }
 
   .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-l); }
