@@ -65,6 +65,7 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
 | `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:K300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
+| `PORTFOLIO_PERFORMANCE_START` | Nein | Privates Startdatum der Renditeberechnung im Format `JJJJ-MM-TT`. Standardmäßig leer (gesamte Historie). Nach einer Änderung den Schritt `depot-performance` ausführen. |
 | `PORTFOLIO_PRIVATE_DATA_DIR` | Nein | Pfad zur privaten Ablage, etwa `<privates Verzeichnis>`. Für spätere Schritte vorgesehen. |
 | `PORTFOLIO_FUNDAMENTALS_FILE` | Nein | Pfad zur privaten Identitätskonfiguration, etwa `<Pfad zur TOML-Datei>`. Für spätere Schritte vorgesehen. |
 | `PORTFOLIO_QUOTES_TTL_SECONDS` | Nein | Abruffrist für Kurse, standardmäßig 60 Sekunden. |
@@ -201,6 +202,11 @@ fehlender Kursreihe. Ein Split während der Haltedauer macht alle Zahlen „n. v
   Reihen für das aktuelle Listing (und bei einem fehlenden US-Listing einmal
   `EURUSD=X`) und erneuert den letzten Punkt, damit Bestand und Rendite nach
   „Aktualisieren“ denselben Wert zeigen.
+- Ist `PORTFOLIO_PERFORMANCE_START` (`JJJJ-MM-TT`) gesetzt, beginnen Kennzahlen,
+  Kurven, Vergleiche, `names`, `estimated`, `largest_estimated_share_percent`
+  und `missing` (außer Vergleichs-ETFs) an diesem Tag; das angewendete Datum
+  steht in `DepotPerformance.start`. Nach einer Änderung den Schritt
+  `depot-performance` ausführen.
 - Scheitert ein Kursabruf oder der Schritt selbst, ist der Lauf ein Teilergebnis.
   Depot, weitere Schritte und Veröffentlichung laufen weiter. Kann der Schritt
   nichts speichern, bleibt das vorherige Ergebnis mit seinem Stichtag stehen.
@@ -730,6 +736,7 @@ DEPOT_WEB_HOST=<Web-App:-Tailnet-Adresse-des-Pi>
 PORTFOLIO_SHEET_ID=<Google-Sheet-ID>
 PORTFOLIO_SHEETS_CREDENTIALS_FILE=<Pfad-zur-Servicekonto-JSON>
 PORTFOLIO_WATCHLIST_RANGE=<Optionaler-Watchlist-A1-Bereich>
+PORTFOLIO_PERFORMANCE_START=<Optionales-Startdatum-JJJJ-MM-TT>
 PORTFOLIO_PRIVATE_DATA_DIR=<Optionales-privates-Datenverzeichnis>
 PORTFOLIO_FUNDAMENTALS_FILE=<Pfad-zur-Identitaets-TOML>
 # Mit Leerzeichen in doppelten Anführungszeichen, etwa:

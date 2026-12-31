@@ -433,6 +433,7 @@ def run_steps(
                     if not refresh_depot_performance(
                         db, journal, depot, started, day, request_prices=True,
                         missing_only=run.kind == "request", clock=clock, pause=settings.fetch_pause,
+                        start=settings.performance_start,
                         **{name: value for name, value in options.items() if value is not None},
                     ):
                         reasons.append(PERFORMANCE_PARTIAL_MESSAGE)
