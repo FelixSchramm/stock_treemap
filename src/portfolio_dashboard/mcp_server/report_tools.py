@@ -10,7 +10,6 @@ report contents or tokens.
 from __future__ import annotations
 
 import hashlib
-import math
 import secrets
 import threading
 from collections.abc import Callable
@@ -133,11 +132,11 @@ class McpReportPreviewStore:
         :param payload_sha256: Canonical SHA-256 hex digest of ``report``.
         :return: Tuple ``(token, expires_at)``.
         """
-        now = self._now()
-        expires_at = now + self._ttl
         token = secrets.token_urlsafe(32)
         key = _hash_token(token)
         with self._lock:
+            now = self._now()
+            expires_at = now + self._ttl
             self._evict_if_full(now)
             self._records[key] = _McpPreviewRecord(
                 report=report,
@@ -156,9 +155,9 @@ class McpReportPreviewStore:
         """
         if type(token) is not str or not _TOKEN_RE.fullmatch(token):
             raise ToolError(_PREVIEW_TOKEN_INVALID_MESSAGE)
-        now = self._now()
         key = _hash_token(token)
         with self._lock:
+            now = self._now()
             record = self._records.get(key)
             if record is None:
                 raise ToolError(_PREVIEW_NOT_FOUND_MESSAGE)
@@ -170,43 +169,38 @@ class McpReportPreviewStore:
 
 def _convert_json_numbers(
     value: object,
-    path: str = "",
     *,
     depth: int = 0,
     budget: list[int] | None = None,
 ) -> object:
-    """Convert JSON ``float`` values from MCP arguments to exact ``Decimal`` objects.
+    """Convert JSON ``float`` values from MCP arguments to ``Decimal`` objects.
 
-    Rejects non-finite floats, unsupported Python types, deep nesting and
-    excessive node counts before schema validation.
+    Non-finite floats become non-finite ``Decimal`` values so
+    :func:`decode_report_object` rejects unexpected keys before reporting
+    ``non_finite_value`` with a validated schema path. Structural errors omit
+    field paths so untrusted key names are never echoed.
     """
     if budget is None:
         budget = [_MAX_INPUT_NODES]
     budget[0] -= 1
     if budget[0] < 0 or depth > _MAX_INPUT_DEPTH:
-        raise ReportValidationError("invalid_value", path, "structure limit exceeded")
+        raise ReportValidationError("invalid_value", "", "structure limit exceeded")
     if value is None or type(value) is bool or type(value) is int or type(value) is str:
         return value
     if isinstance(value, Decimal):
         return value
     if type(value) is float:
-        if not math.isfinite(value):
-            raise ReportValidationError("non_finite_value", path, "non-finite float")
         return Decimal(str(value))
     if isinstance(value, list):
-        return [
-            _convert_json_numbers(item, f"{path}[{index}]", depth=depth + 1, budget=budget)
-            for index, item in enumerate(value)
-        ]
+        return [_convert_json_numbers(item, depth=depth + 1, budget=budget) for item in value]
     if isinstance(value, dict):
         result: dict[str, object] = {}
         for key, item in value.items():
             if type(key) is not str:
-                raise ReportValidationError("invalid_type", path, "string key required")
-            child_path = f"{path}.{key}" if path else key
-            result[key] = _convert_json_numbers(item, child_path, depth=depth + 1, budget=budget)
+                raise ReportValidationError("invalid_type", "", "string key required")
+            result[key] = _convert_json_numbers(item, depth=depth + 1, budget=budget)
         return result
-    raise ReportValidationError("invalid_type", path, "unsupported value type")
+    raise ReportValidationError("invalid_type", "", "unsupported value type")
 
 
 def _format_validation_error(exc: ReportValidationError) -> str:

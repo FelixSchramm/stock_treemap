@@ -334,9 +334,26 @@ def test_ac4_invalid_report_names_fields_and_archive_off_returns_german_hint(tmp
         err, msg = _call_tool(client, "preview_report", {"report": missing_multiple}, req_id=4)
         assert err is True and "summary" in msg and "sources" in msg
 
-        # Untrusted extra key names are never echoed back.
+        # Untrusted extra key names are never echoed back (including with NaN values).
         err, msg = _call_tool(client, "preview_report", {"report": unexpected}, req_id=5)
         assert err is True and "poisoned_extra_key_do_not_echo" not in msg
+
+        unexpected_nan = _example_report()
+        unexpected_nan["poisoned_nan_key_do_not_echo"] = float("nan")
+        nan_body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {"name": "preview_report", "arguments": {"report": unexpected_nan}},
+            },
+            allow_nan=True,
+        )
+        nan_res = client.post("/mcp", headers=MCP_HEADERS, content=nan_body.encode("utf-8"))
+        assert nan_res.status_code == 200
+        nan_result = nan_res.json()["result"]
+        assert nan_result["isError"] is True
+        assert "poisoned_nan_key_do_not_echo" not in nan_result["content"][0]["text"]
 
         # Malformed JSON string input is rejected cleanly.
         err, msg = _call_tool(client, "preview_report", {"report": "{not-json"}, req_id=6)
@@ -358,6 +375,13 @@ def test_ac4_invalid_report_names_fields_and_archive_off_returns_german_hint(tmp
     bad_nan["metrics"]["last_close"]["value"] = float("nan")
     with pytest.raises(ToolError, match="metrics.last_close.value"):
         preview_report_tool(store, preview_store, bad_nan)
+
+    # Unsupported value type under an untrusted nested key must not echo the key name.
+    nested_obj = _example_report()
+    nested_obj["listing"]["poisoned_nested_key"] = object()
+    with pytest.raises(ToolError) as nested_exc:
+        preview_report_tool(store, preview_store, nested_obj)
+    assert "poisoned_nested_key" not in str(nested_exc.value)
 
     # Raw JSON string input accepts valid report as well.
     raw_ok = json.dumps(_example_report())
