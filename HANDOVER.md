@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 537
-current_pr: null
+current_pr: 591
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -13,19 +13,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- (nothing merged yet)
 
 ## In progress
 
-- (nothing)
+- Issue **#537** — PR **#591** (`issue-537-report-contract`, ready for review).
 
 ## Next step
 
-- Start with issue **#537** as `WORKER`.
+- Review PR **#591** for issue **#537** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- Note: `gh issue view 537` failed due to deprecated `projectCards`; use `gh issue view 537 --json number,title,state,labels,body,url`.
 
 ## Known pitfalls
 
