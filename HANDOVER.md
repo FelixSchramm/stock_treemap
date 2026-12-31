@@ -1,25 +1,33 @@
 ---
-next_role: DONE
-current_issue: null
+next_role: WORKER
+current_issue: 414
 current_pr: null
-integration_branch: agents/portfolio-api
-issues: [510, 511, 512, 513, 514, 515, 516, 600]
+integration_branch: agents/follow-ups
+issues: [414, 447, 449, 580, 606, 608, 622]
 ---
 
 # HANDOVER
 
+Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
+Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
+
 ## Done
 
-- PR #647 merged into `agents/portfolio-api` as `bc21432`, and #600 is closed.
+- (nothing yet — relay initialized)
 
 ## In progress
 
-- None.
+- (nothing)
 
 ## Next step
 
-- None for Relay.
+- Start with issue **#414** as `WORKER`.
 
-## Open questions
+## Open questions / decisions taken
 
-- Before live writes, confirm the exact `Käufe` and `Verkäufe` headers, the `Depot` invested column and row matching without an `ISIN` column in `A:M`, and the owner binding (`REPORTS_OIDC_ISSUER` and `REPORTS_OIDC_OWNER_SUBJECT`).
+- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+
+## Known pitfalls
+
+- Never force-push `agents/follow-ups`.
+- Issue PRs target `agents/follow-ups`, not the default branch; the reviewer closes issues manually after merging.
