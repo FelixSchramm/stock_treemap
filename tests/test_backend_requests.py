@@ -67,6 +67,7 @@ from portfolio_dashboard.performance import DepotPerformance
 from portfolio_dashboard.portfolio_risk import DepotRisk
 from portfolio_dashboard.private_store import PrivateDatabase
 from portfolio_dashboard.refresh import DashboardBundle
+from portfolio_dashboard.request_client import LocalRequestClient
 from portfolio_dashboard.returns import portfolio_returns
 from portfolio_dashboard.scenario_codec import encode_document
 from portfolio_dashboard.scenarios import ScenarioRepository
@@ -274,6 +275,38 @@ def test_full_request_after_purchase_loads_missing_and_renews_risk(
             "XX0000000011", "XX0000000022", "XX0000000033"}
 
 
+def test_booking_refresh_waits_through_coalescing_window(queue, monkeypatch):
+    """Keep the request queued until all bookings in its minute can reach the journal."""
+    bucket, publisher, inputs = queue
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(inputs))
+    run = Mock(side_effect=lambda db, path, run, *args, **kwargs: replace(run, status="ok"))
+    monkeypatch.setattr(requests, "run_steps", run)
+    client = LocalRequestClient(inputs, publisher.mirror, clock=lambda: bucket.now)
+    manual = client.submit_refresh("full")
+    booking, reused = client.submit_booking_refresh()
+    assert not reused
+    assert booking.id != manual.id
+    remote = _submit(bucket, payload={"after_booking": True})
+
+    assert cli.main(["poll"]) == 0
+    assert _history(bucket, booking.id)[-1]["status"] == "queued"
+    assert _history(bucket, manual.id)[-1]["status"] == "done"
+    assert _history(bucket, remote)[-1]["status"] == "rejected"
+    assert run.call_count == 1
+    bucket.now += timedelta(seconds=59)
+    assert client.submit_booking_refresh() == (booking, True)
+    assert cli.main(["poll"]) == 0
+    assert _history(bucket, booking.id)[-1]["status"] == "queued"
+    assert (inputs / "requests" / f"{booking.id}.json").exists()
+    assert run.call_count == 1
+
+    bucket.now += timedelta(seconds=1)
+    assert cli.main(["poll"]) == 0
+    assert _history(bucket, booking.id)[-1]["status"] == "done"
+    assert run.call_count == 2
+    assert not (inputs / "requests" / f"{booking.id}.json").exists()
+
+
 def test_full_request_failed_missing_series_is_partial_and_keeps_others(
     queue, settings, sources, monkeypatch
 ):
@@ -347,6 +380,8 @@ def test_full_request_failing_risk_is_partial_and_keeps_previous_risk(
     {"requested_at": 1}, {"requested_at": "0001-01-01T00:00:00+01:00"},
     {"kind": "company", "key": "UNKNOWN"}, {"kind": "company", "key": None},
     {"kind": "company", "key": "\ud800"}, {"key": "MSFT"}, {"extra": True},
+    {"after_booking": False}, {"after_booking": 1},
+    {"kind": "valuation", "after_booking": True},
 ])
 def test_ac2_rejects_bad_requests(queue, monkeypatch, local, payload):
     """Quarantine each invalid request with a sanitized status and no backend work."""

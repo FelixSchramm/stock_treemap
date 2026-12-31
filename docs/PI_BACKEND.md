@@ -405,8 +405,12 @@ die Dateien atomar unter dem endgültigen Namen ab.
 
 Der älteste gültige Auftrag bestimmt den Lauf. Alle ausstehenden Aufträge
 derselben Art mit demselben Schlüssel teilen sich einen Lauf. Danach folgt
-der Snapshot-Export mit Veröffentlichung. Warten noch Aufträge anderer Art,
-startet gleich der nächste Lauf; dazwischen ist die Sperre frei. Pro Berliner Kalendertag starten
+der Snapshot-Export mit Veröffentlichung. Lokale `full`-Aufträge aus
+MCP-Buchungen tragen zusätzlich `after_booking: true`. Der Poller
+berücksichtigt sie erst nach einer Minute, damit der Lauf alle Buchungen
+aus diesem Zeitfenster lesen kann. Der vorhandene Poll-Timer findet fällige
+Aufträge. Warten noch fällige Aufträge anderer Art, startet gleich der nächste
+Lauf. Dazwischen ist die Sperre frei. Pro Berliner Kalendertag starten
 höchstens sechs `full`-Läufe, einschließlich fehlgeschlagener Läufe. Darüber
 hinaus erhalten Aufträge `rate_limited`.
 

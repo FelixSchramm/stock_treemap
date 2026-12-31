@@ -18,6 +18,7 @@ import copy
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import threading
@@ -87,6 +88,16 @@ from portfolio_dashboard.mcp_server.dcf_tools import _parse_decimal
 from portfolio_dashboard.mcp_server.depot_tools import _format_decimal
 from portfolio_dashboard.mcp_server.report_tools import _hash_token
 from portfolio_dashboard.models import SnapshotStatus
+from portfolio_dashboard.request_client import (
+    STATUS_ERROR_TEXT,
+    TIMEOUT_TEXT,
+    LocalRequestClient,
+    PendingRequest,
+    RequestClient,
+    RequestError,
+    _normalize_request_id,
+    interpret_status,
+)
 from portfolio_dashboard.sheet_parser import _normal_header
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
@@ -100,6 +111,36 @@ from portfolio_dashboard.sheet_tables import (
 from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.watchlist_writer import _cell_at, _GridCell
 from portfolio_dashboard.web.report_import import _TOKEN_RE, MAX_PREVIEWS, PREVIEW_TTL
+
+logger = logging.getLogger(__name__)
+
+REFRESH_KIND = "full"
+REFRESH_DISABLED_MESSAGE = "Für den MCP-Dienst ist keine Dashboard-Aktualisierung konfiguriert."
+REFRESH_NONE_MESSAGE = "Es liegt noch kein Aktualisierungsauftrag nach einer Buchung vor."
+REFRESH_UNKNOWN_MESSAGE = "Für diese Auftrags-ID liegt kein Aktualisierungsstatus vor."
+REFRESH_QUEUED_MESSAGE = (
+    "Dashboard-Aktualisierung wurde eingereiht (Status: wartet). "
+    "Kurse und Analysen folgen im normalen nächtlichen Lauf."
+)
+REFRESH_REUSED_MESSAGE = (
+    "Vorhandener Aktualisierungsauftrag wird mitbenutzt (Status: wartet). "
+    "Kurse und Analysen folgen im normalen nächtlichen Lauf."
+)
+REFRESH_ALREADY_WRITTEN_MESSAGE = (
+    "Die Buchung war bereits gespeichert; es wurde kein weiterer "
+    "Aktualisierungsauftrag eingereiht. Kurse und Analysen folgen im normalen "
+    "nächtlichen Lauf."
+)
+REFRESH_QUEUE_FAILED_MESSAGE = (
+    "Die Buchung ist gespeichert; die Dashboard-Aktualisierung konnte nicht "
+    "eingereiht werden und läuft spätestens mit dem nächsten nächtlichen Lauf."
+)
+REFRESH_NOT_CONFIGURED_MESSAGE = (
+    "Die Buchung ist gespeichert; es ist keine Aktualisierungs-Warteschlange "
+    "konfiguriert, daher übernimmt der nächste nächtliche Lauf."
+)
+INVALID_REFRESH_REQUEST_ID_MESSAGE = "Auftrags-ID ist keine gültige UUID4."
+INTERNAL_REFRESH_STATUS_ERROR_MESSAGE = "Aktualisierungsstatus konnte nicht gelesen werden."
 
 COMMIT_TOOL_NAME = "commit_booking"
 COMMIT_CORRECTION_TOOL_NAME = "commit_correction"
@@ -1099,6 +1140,160 @@ def _planned_transaction(
     )
 
 
+def _unavailable_refresh_status(reason: str) -> dict[str, object]:
+    """Build the neutral disabled response for ``get_refresh_status``."""
+    return {
+        "available": False,
+        "id": None,
+        "kind": REFRESH_KIND,
+        "status": "unavailable",
+        "label": "nicht verfügbar",
+        "reason": reason,
+        "code": None,
+        "final": True,
+        "reload": False,
+        "booking_written": None,
+        "message": reason,
+    }
+
+
+def _refresh_message(state: str, label: str, *, booking_written: bool | None) -> str:
+    """Format a German status sentence without ever marking a booking as failed."""
+    if booking_written is True:
+        if state == "done":
+            return (
+                "Die Buchung ist gespeichert; die Dashboard-Aktualisierung ist fertig. "
+                "Kurse und Analysen folgen im normalen nächtlichen Lauf."
+            )
+        if state == "failed":
+            return (
+                "Die Buchung bleibt gespeichert; die Dashboard-Aktualisierung ist "
+                f"fehlgeschlagen ({label})."
+            )
+        if state == "running":
+            return "Die Buchung ist gespeichert; die Dashboard-Aktualisierung läuft."
+        if state == "queued":
+            return REFRESH_QUEUED_MESSAGE
+        if state == "timeout":
+            return f"Die Buchung bleibt gespeichert; {label}."
+        return f"Die Buchung bleibt gespeichert; Aktualisierungsstatus: {label}."
+    if state == "done":
+        return (
+            "Die Dashboard-Aktualisierung ist fertig. "
+            "Kurse und Analysen folgen im normalen nächtlichen Lauf."
+        )
+    if state == "failed":
+        return f"Die Dashboard-Aktualisierung ist fehlgeschlagen ({label})."
+    if state == "running":
+        return "Die Dashboard-Aktualisierung läuft."
+    if state == "queued":
+        return "Die Dashboard-Aktualisierung wartet auf Ausführung."
+    return label
+
+
+def read_refresh_status(
+    client: RequestClient | None,
+    request_id: str | None = None,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    pending: PendingRequest | None = None,
+    booking_written: bool | None = None,
+) -> dict[str, object]:
+    """Read and interpret the status of one Depot refresh request.
+
+    :param client: Configured :class:`RequestClient`, or ``None`` when unavailable.
+    :param request_id: Canonical UUID4 request ID, or ``None`` when none was queued.
+    :param clock: Reference UTC clock for timeout interpretation.
+    :param pending: Optional tracked request carrying the original ``submitted_at``.
+    :param booking_written: ``True`` only for requests known to follow a written booking.
+    :return: JSON-ready status mapping with German ``label`` and ``message``.
+    :raises ToolError: When ``request_id`` is not a canonical UUID4 string.
+    """
+    if client is None:
+        return _unavailable_refresh_status(REFRESH_DISABLED_MESSAGE)
+    if request_id is None:
+        return {
+            "available": True,
+            "id": None,
+            "kind": REFRESH_KIND,
+            "status": "none",
+            "label": "kein Auftrag",
+            "reason": None,
+            "code": None,
+            "final": True,
+            "reload": False,
+            "booking_written": None,
+            "message": REFRESH_NONE_MESSAGE,
+        }
+    try:
+        normalized_id = _normalize_request_id(request_id)
+    except ValueError:
+        raise ToolError(INVALID_REFRESH_REQUEST_ID_MESSAGE) from None
+    now = clock().astimezone(UTC)
+    reason = None
+    try:
+        payload = client.read_status(normalized_id)
+    except RequestError:
+        payload = None
+        reason = STATUS_ERROR_TEXT
+    if reason is not None or (payload is None and pending is None):
+        reason = reason or REFRESH_UNKNOWN_MESSAGE
+        return {
+            "available": True,
+            "id": normalized_id,
+            "kind": REFRESH_KIND,
+            "status": "unknown",
+            "label": TIMEOUT_TEXT,
+            "reason": reason,
+            "code": None,
+            "final": False,
+            "reload": False,
+            "booking_written": booking_written,
+            "message": _refresh_message("unknown", reason, booking_written=booking_written),
+        }
+    tracked = (
+        pending
+        if pending is not None and pending.id == normalized_id
+        else PendingRequest(normalized_id, REFRESH_KIND, None, now)
+    )
+    view = interpret_status(tracked, payload, now)
+    return {
+        "available": True,
+        "id": normalized_id,
+        "kind": REFRESH_KIND,
+        "status": view.state,
+        "label": view.label,
+        "reason": view.reason,
+        "code": view.code,
+        "final": view.is_final,
+        "reload": view.should_reload,
+        "booking_written": booking_written,
+        "message": _refresh_message(view.state, view.label, booking_written=booking_written),
+    }
+
+
+def _not_queued_refresh_payload(
+    *,
+    reason: str | None,
+    message: str,
+    label: str = "nicht eingereiht",
+) -> dict[str, object]:
+    """Build the commit ``refresh`` payload when no new request was queued."""
+    return {
+        "id": None,
+        "kind": REFRESH_KIND,
+        "status": "not_queued",
+        "label": label,
+        "final": True,
+        "reload": False,
+        "queued": False,
+        "reused": False,
+        "booking_written": True,
+        "reason": reason,
+        "message": message,
+    }
+
+
 class BookingService:
     """Stateful preview/confirm coordinator for guarded Sheet bookings.
 
@@ -1113,6 +1308,7 @@ class BookingService:
         journal_reader: Callable[[datetime], JournalReadResult] | None,
         grant_factory: Callable[[str, str, datetime], JournalWriteGrant] | None = None,
         change_log: SqliteJournalChangeLog | None = None,
+        refresh_client: LocalRequestClient | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         ttl: timedelta = PREVIEW_TTL,
         max_previews: int = MAX_PREVIEWS,
@@ -1124,6 +1320,7 @@ class BookingService:
         :param journal_reader: Uncached callable returning ``JournalReadResult`` for ``Instrumente``.
         :param grant_factory: Server-side callable creating a ``JournalWriteGrant``.
         :param change_log: Optional private change log inspected read-only during preview.
+        :param refresh_client: Optional local client queueing Depot refreshes after commits.
         :param clock: Reference UTC clock for ``today`` and token expiry checks.
         :param ttl: Token validity duration (defaults to 10 minutes).
         :param max_previews: Maximum retained preview records in memory.
@@ -1133,12 +1330,14 @@ class BookingService:
         self._journal_reader = journal_reader
         self._grant_factory = grant_factory
         self._change_log = change_log
+        self._refresh_client = refresh_client
         self._clock = clock
         self._ttl = ttl
         self._max_previews = max_previews
         self._disabled_reason = disabled_reason
         self._lock = threading.Lock()
         self._records: dict[str, _BookingPreviewRecord] = {}
+        self._booking_refreshes: dict[str, PendingRequest] = {}
 
     def __repr__(self) -> str:
         return f"BookingService(enabled={self.enabled!r})"
@@ -1151,6 +1350,70 @@ class BookingService:
             and self._writer.enabled
             and self._journal_reader is not None
             and self._grant_factory is not None
+        )
+
+    @property
+    def has_refresh_client(self) -> bool:
+        """Return True when a refresh request client is wired into this service."""
+        return self._refresh_client is not None
+
+    def _queue_depot_refresh(self) -> dict[str, object]:
+        """Queue or coalesce one ``full`` refresh request without failing the booking.
+
+        Must be called while ``self._lock`` is held.
+        """
+        if self._refresh_client is None:
+            return _not_queued_refresh_payload(
+                reason=REFRESH_DISABLED_MESSAGE,
+                message=REFRESH_NOT_CONFIGURED_MESSAGE,
+            )
+        try:
+            pending, reused = self._refresh_client.submit_booking_refresh()
+        except (RequestError, OSError, ValueError) as exc:
+            logger.warning("booking_refresh_queue_failed type=%s", type(exc).__name__)
+            reason = str(exc) if isinstance(exc, RequestError) else REFRESH_QUEUE_FAILED_MESSAGE
+            return _not_queued_refresh_payload(
+                reason=reason,
+                message=REFRESH_QUEUE_FAILED_MESSAGE,
+            )
+        self._booking_refreshes.pop(pending.id, None)
+        self._booking_refreshes[pending.id] = pending
+        if len(self._booking_refreshes) > self._max_previews:
+            del self._booking_refreshes[next(iter(self._booking_refreshes))]
+        return {
+            "id": pending.id,
+            "kind": REFRESH_KIND,
+            "status": "queued",
+            "label": "wartet",
+            "final": False,
+            "reload": False,
+            "queued": True,
+            "reused": reused,
+            "booking_written": True,
+            "reason": None,
+            "message": REFRESH_REUSED_MESSAGE if reused else REFRESH_QUEUED_MESSAGE,
+        }
+
+    def get_refresh_status(self, request_id: str | None = None) -> dict[str, object]:
+        """Return the status of one refresh request, or the latest booking refresh.
+
+        :param request_id: Optional canonical UUID4 from ``commit_booking``'s ``refresh.id``.
+        :return: Status payload with German ``label`` and ``booking_written`` flag.
+        :raises ToolError: When ``request_id`` is not a canonical UUID4 string.
+        """
+        with self._lock:
+            client = self._refresh_client
+            if client is None:
+                return _unavailable_refresh_status(REFRESH_DISABLED_MESSAGE)
+            if request_id is None:
+                request_id = next(reversed(self._booking_refreshes), None)
+            pending = self._booking_refreshes.get(request_id) if request_id is not None else None
+        return read_refresh_status(
+            client,
+            request_id,
+            clock=self._clock,
+            pending=pending,
+            booking_written=True if pending is not None else None,
         )
 
     def _now(self) -> datetime:
@@ -2734,6 +2997,14 @@ class BookingService:
                 )
                 if record.depot_insert is not None:
                     payload["depot_insert_row"] = record.depot_insert.insert_row
+                if result.status is JournalWriteStatus.WRITTEN:
+                    payload["refresh"] = self._queue_depot_refresh()
+                else:
+                    payload["refresh"] = _not_queued_refresh_payload(
+                        reason=None,
+                        message=REFRESH_ALREADY_WRITTEN_MESSAGE,
+                        label="nicht erneut eingereiht",
+                    )
                 record.first_result = payload
                 return _copy_result(payload)
 
@@ -2816,7 +3087,11 @@ __all__: list[str] = [
     "COMMIT_CORRECTION_TOOL_NAME",
     "COMMIT_TOOL_NAME",
     "COMMIT_UNDO_TOOL_NAME",
+    "INTERNAL_REFRESH_STATUS_ERROR_MESSAGE",
     "JOURNAL_CHANGED_MESSAGE",
     "MAX_BATCH_ROWS",
+    "REFRESH_DISABLED_MESSAGE",
+    "REFRESH_KIND",
     "BookingService",
+    "read_refresh_status",
 ]

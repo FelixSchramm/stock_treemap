@@ -137,6 +137,7 @@ Jeder Werkzeugname und jedes Feld entspricht exakt `tools/list` des MCP-Dienstes
 | `preview_correction` | `txn_id`, `changes`, `remove`, `accept_warnings` | Außerhalb der Wertanalyse: Korrektur oder Entfernung einer Buchung inkl. Nebenblätter und geänderter FIFO-Verkäufe prüfen und Vorschau-Token erzeugen (nur bei `JOURNAL_WRITES_ENABLED=1`, schreibt nichts) |
 | `list_changes` | `limit` | Außerhalb der Wertanalyse: Einträge des privaten Änderungsprotokolls neueste zuerst anzeigen (nur bei `JOURNAL_WRITES_ENABLED=1`, legt keine Datei an) |
 | `preview_undo` | `change_id` | Außerhalb der Wertanalyse: Rücknahme einer geschriebenen Änderung über die exakt protokollierten Vorher-Zellen prüfen und Vorschau-Token erzeugen (nur bei `JOURNAL_WRITES_ENABLED=1`, schreibt nichts) |
+| `get_refresh_status` | `request_id` | Außerhalb der Wertanalyse: Status der Dashboard-Aktualisierung nach einer Buchung prüfen (`wartet`, `läuft`, `fertig`, `fehlgeschlagen`); lädt den Snapshot bei `fertig` sofort neu |
 
 Unterfelder in `supplements` bei `calculate_dcf_cases`:
 `field`, `period`, `value`, `unit`, `currency`, `source_title`, `source_link`,

@@ -52,6 +52,7 @@ STATUS_PREFIX = "data/status/"
 ASSUMPTION_MAX_BYTES = 64 * 1024
 POLL_INTERVAL_SECONDS = 10
 POLL_TIMEOUT = timedelta(minutes=30)
+BOOKING_REFRESH_WINDOW = timedelta(minutes=1)
 
 VALID_KINDS = ("full", "company", "valuation")
 _KEY_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
@@ -267,19 +268,21 @@ class RequestClient:
         else:
             validated_key = None
 
-        normalized_id = _normalize_request_id(request_id)
+        return self._submit_request(kind, validated_key, _normalize_request_id(request_id))
+
+    def _submit_request(
+        self, kind: str, key: str | None, request_id: str, *, after_booking: bool = False,
+    ) -> PendingRequest:
+        """File a validated request, optionally holding a local booking refresh for grouping."""
         submitted_at = self.now()
-        payload = json.dumps(
-            {
-                "id": normalized_id,
-                "kind": kind,
-                "key": validated_key,
-                "requested_at": submitted_at.isoformat(),
-            },
-            allow_nan=False,
-        ).encode("utf-8")
-        self._put_json(f"{REQUESTS_PREFIX}{normalized_id}.json", payload)
-        return PendingRequest(normalized_id, kind, validated_key, submitted_at)
+        body: dict[str, object] = {
+            "id": request_id, "kind": kind, "key": key, "requested_at": submitted_at.isoformat(),
+        }
+        if after_booking:
+            body["after_booking"] = True
+        payload = json.dumps(body, allow_nan=False).encode("utf-8")
+        self._put_json(f"{REQUESTS_PREFIX}{request_id}.json", payload)
+        return PendingRequest(request_id, kind, key, submitted_at)
 
     def submit_assumptions(
         self,
@@ -366,16 +369,24 @@ class LocalRequestClient(RequestClient):
         """Read one file of the snapshot directory, or return ``None`` when it does not exist."""
         return _read_local_object(self._snapshot, object_key.removeprefix("data/"))
 
-    def _pending(self, kind: str, key: str | None) -> PendingRequest | None:
-        """Return a filed request of this kind and key; ``poll`` removes its file once it is finished."""
+    def _pending(
+        self, kind: str, key: str | None, *, booking_at: datetime | None = None,
+    ) -> PendingRequest | None:
+        """Find a filed request, checking its collection window when sharing a booking refresh."""
         directory = self._inputs / "requests"
         for path in directory.glob("*.json"):
             try:
                 body = json.loads(_read_local_object(directory, path.name))
                 if (body["kind"], body["key"]) == (kind, key):
                     submitted_at = datetime.fromisoformat(body["requested_at"])
+                    if booking_at is not None and (
+                        body.get("after_booking") is not True
+                        or submitted_at.tzinfo is None
+                        or not timedelta(0) <= booking_at - submitted_at < BOOKING_REFRESH_WINDOW
+                    ):
+                        continue
                     return PendingRequest(_normalize_request_id(path.stem), kind, key, submitted_at)
-            except (KeyError, TypeError, ValueError, RecursionError):
+            except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
                 continue  # Just finished, or a foreign file that ``poll`` rejects.
         return None
 
@@ -397,6 +408,17 @@ class LocalRequestClient(RequestClient):
         with self._lock:
             pending = self._pending(kind, key) if request_id is None else None
             return pending or super().submit_refresh(kind, key, request_id=request_id)
+
+    def submit_booking_refresh(self) -> tuple[PendingRequest, bool]:
+        """File a full refresh or join a booking request whose collection window is open.
+
+        :return: The pending request and whether it was already in the inbox.
+        """
+        with self._lock:
+            pending = self._pending("full", None, booking_at=self.now())
+            if pending is not None:
+                return pending, True
+            return self._submit_request("full", None, str(uuid4()), after_booking=True), False
 
 
 def _session_hash(capability: str) -> str:

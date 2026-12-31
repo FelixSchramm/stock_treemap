@@ -62,6 +62,21 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
   zuerst, ohne die Protokolldatei anzulegen. `preview_undo` stellt exakt die
   protokollierten Vorher-Zellen wieder her und lehnt ab, sobald eine dieser
   Zellen inzwischen verändert wurde.
+- **`get_refresh_status` und `refresh` in `commit_booking` (#516).** Nach
+  einem erfolgreich geschriebenen Commit (`WRITTEN`) reiht der MCP-Dienst
+  einen lokalen `full`-Auftrag ein und gibt `refresh` mit Status `wartet` in
+  der Buchungsantwort zurück. Weitere Commits teilen sich diesen Auftrag
+  während seiner ersten 60 Sekunden. Der Poller kann ihn anschließend
+  starten und alle Buchungen dieser Minute aus dem Journal lesen.
+  Wiederholte Commits rufen das gespeicherte Ergebnis ab. Nur neue,
+  erfolgreich geschriebene Commits lösen eine Aktualisierung aus.
+  Schlägt das Einreihen fehl oder fehlen `DEPOT_INPUTS_DIR` und/oder
+  `PORTFOLIO_SNAPSHOT_DIR`, bleibt die Buchung gespeichert und die Antwort
+  verweist auf den nächsten nächtlichen Lauf.
+  `get_refresh_status(request_id?)` liest den Auftragsstatus (`wartet`,
+  `läuft`, `fertig`, `fehlgeschlagen`). Bei `fertig` wird der
+  Manifest-Cache sofort neu geladen, damit `get_depot` die neuen Stückzahlen
+  liefert. Bei einem fehlgeschlagenen Lauf bleibt die Buchung gespeichert.
 
 ## Regeln und Schutzgrenzen
 

@@ -40,9 +40,13 @@ from portfolio_dashboard.mcp_server.analysis_tools import (
 from portfolio_dashboard.mcp_server.booking_tools import (
     BOOKING_DISABLED_MESSAGE,
     DEFAULT_LIST_CHANGES_LIMIT,
+    INTERNAL_REFRESH_STATUS_ERROR_MESSAGE,
+    REFRESH_DISABLED_MESSAGE,
     BookingService,
     _disabled_commit_payload,
     _disabled_preview_payload,
+    _unavailable_refresh_status,
+    read_refresh_status,
 )
 from portfolio_dashboard.mcp_server.dcf_tools import (
     calculate_dcf_cases_tool,
@@ -74,6 +78,7 @@ from portfolio_dashboard.mcp_server.watchlist_tools import (
     WATCHLIST_DISABLED_MESSAGE,
     WatchlistChangeService,
 )
+from portfolio_dashboard.request_client import RequestClient
 from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
 from portfolio_dashboard.web.server import snapshot_status
@@ -247,6 +252,13 @@ PREVIEW_UNDO_DESCRIPTION = (
 INTERNAL_PREVIEW_CORRECTION_ERROR_MESSAGE = "Interner Fehler bei der Korrekturvorschau."
 INTERNAL_LIST_CHANGES_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Änderungsprotokolls."
 INTERNAL_PREVIEW_UNDO_ERROR_MESSAGE = "Interner Fehler bei der Rücknahmevorschau."
+GET_REFRESH_STATUS_DESCRIPTION = (
+    "Liest den Status einer Dashboard-Aktualisierung nach einer Buchung (wartet, läuft, fertig "
+    "oder fehlgeschlagen). Ohne request_id wird der jüngste Buchungs-Aktualisierungsauftrag "
+    "geprüft. Bei „fertig“ wird der zwischengespeicherte Snapshot-Stand sofort neu geladen, damit "
+    "get_depot die neuen Stückzahlen zeigt. Ein fehlgeschlagener Lauf bedeutet niemals, dass die "
+    "Buchung fehlgeschlagen ist."
+)
 PREVIEW_WATCHLIST_DESCRIPTION = (
     "Prüft das Hinzufügen oder Entfernen einer einzelnen Aktie auf der Watchlist ohne "
     "Schreibzugriff und ohne Protokolleintrag. Beim Hinzufügen gelten die Identitätsregeln "
@@ -669,6 +681,7 @@ def create_mcp_server(
     preview_correction_provider: Callable[..., dict[str, object]] | None = None,
     list_changes_provider: Callable[[int], dict[str, object]] | None = None,
     preview_undo_provider: Callable[[str], dict[str, object]] | None = None,
+    refresh_status_provider: Callable[[str | None], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -683,6 +696,7 @@ def create_mcp_server(
     :param analysis_provider: Optional callable returning stored share analysis data.
     :param reports_list_provider: Optional callable listing archived analysis reports.
     :param report_detail_provider: Optional callable returning one archived analysis report.
+    :param refresh_status_provider: Optional callable reading a booking refresh by request ID.
     :return: Configured ``MCPServer`` instance.
     """
     server = MCPServer(
@@ -1488,6 +1502,29 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=preview_undo type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_PREVIEW_UNDO_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="get_refresh_status",
+        title="Aktualisierungsstatus",
+        description=GET_REFRESH_STATUS_DESCRIPTION,
+        annotations=_readonly_annotations("Aktualisierungsstatus"),
+    )
+    def get_refresh_status(request_id: str | None = None) -> dict[str, object]:
+        """Return the status of a post-booking Depot refresh request.
+
+        :param request_id: Optional canonical UUID4 from ``commit_booking``'s ``refresh.id``.
+        :return: Status payload with German ``label`` and ``booking_written`` flag.
+        :raises ToolError: On invalid UUID4 or unexpected read errors.
+        """
+        if refresh_status_provider is None:
+            return _unavailable_refresh_status(REFRESH_DISABLED_MESSAGE)
+        try:
+            return refresh_status_provider(request_id)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_refresh_status type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_REFRESH_STATUS_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -1503,6 +1540,7 @@ def create_mcp_app(
     fresh_load_service: FreshLoadService | None = None,
     booking_service: BookingService | None = None,
     watchlist_change_service: WatchlistChangeService | None = None,
+    refresh_client: RequestClient | None = None,
 ) -> ASGIApp:
     """Build the authenticated, stateless JSON Streamable HTTP ASGI app for ``/mcp``.
 
@@ -1512,6 +1550,7 @@ def create_mcp_app(
     :param status_provider: Optional override for tests (defaults to ``snapshot_status``).
     :param journal_reader: Optional callable returning a ``JournalReadResult`` for ``attempted_at``.
     :param report_store: Optional read-only report archive repository (never from the snapshot).
+    :param refresh_client: Optional request client for reading status without a booking service.
     :return: Wrapped ASGI application ready for uvicorn or an in-memory test client.
     """
     coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
@@ -1527,6 +1566,21 @@ def create_mcp_app(
         CachedJournalReader(journal_reader, clock=clock) if journal_reader is not None else None
     )
     preview_store = McpReportPreviewStore(clock=clock)
+
+    def _refresh_status_provider(request_id: str | None) -> dict[str, object]:
+        """Read refresh status and immediately reload the snapshot cache once done."""
+        if booking_service is not None and booking_service.has_refresh_client:
+            result = booking_service.get_refresh_status(request_id)
+        elif refresh_client is not None:
+            result = read_refresh_status(refresh_client, request_id, clock=clock)
+        else:
+            result = _unavailable_refresh_status(REFRESH_DISABLED_MESSAGE)
+        if result.get("reload") is True:
+            # Drop the 60s manifest cache so the next get_depot sees the new units right away.
+            with lock:
+                coordinator.status(refresh=True, pin=True)
+        return result
+
     mcp_server = create_mcp_server(
         status_provider,
         depot_provider=lambda isin, name: read_depot(coordinator, lock, isin=isin, name=name),
@@ -1631,6 +1685,7 @@ def create_mcp_app(
         preview_undo_provider=(
             booking_service.preview_undo if booking_service is not None else None
         ),
+        refresh_status_provider=_refresh_status_provider,
     )
     http_app = mcp_server.streamable_http_app(
         streamable_http_path=MCP_PATH,
