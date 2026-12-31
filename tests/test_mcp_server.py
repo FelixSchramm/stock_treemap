@@ -446,8 +446,14 @@ def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
         list_res = client.post("/mcp", headers=MCP_HEADERS, json=_rpc("tools/list", req_id=2))
         assert list_res.status_code == 200
         tools = list_res.json()["result"]["tools"]
-        assert [tool["name"] for tool in tools] == ["get_status"]
-        assert tools[0]["annotations"]["readOnlyHint"] is True
+        assert [tool["name"] for tool in tools] == [
+            "get_status",
+            "get_depot",
+            "get_performance",
+            "get_risk",
+            "list_transactions",
+        ]
+        assert all(tool["annotations"]["readOnlyHint"] is True for tool in tools)
 
         call_res = client.post(
             "/mcp",
