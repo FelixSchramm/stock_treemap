@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 519
-current_pr: 630
+next_role: WORKER
+current_issue: 520
+current_pr: null
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -15,14 +15,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 - Issue **#517** – PR **#628** merged into `agents/portfolio-mcp` (`7c0b4c9`); issue closed. Private loopback-only MCP endpoint (`mcp==2.3.0`, API key guard, strict Host/Origin/1 MiB checks, German instructions, `get_status`, `deploy/depot-mcp.service.template`, `httpx2` compatibility in `report_access`). Full CI run `52978146729` green on `db63463`.
 - Issue **#518** – PR **#629** merged into `agents/portfolio-mcp` (`198caf6`); issue closed. Adds `get_depot`, `get_performance`, `get_risk` and `list_transactions` (`depot_tools.py`, shared `{value, unit, as_of, reason}` shape, 60s cached Sheet journal reader, isolated Sheet failure handling, candidate lists for ambiguous names, `demo_journal_result`). Reviewer fixes in `41791f6`; full CI run `52982497443` green on `41791f6`.
+- Issue **#519** – PR **#630** merged into `agents/portfolio-mcp` (`ab00639`); issue closed. Adds `search_shares`, `list_watchlist`, `get_markets`, `get_share_analysis`, `list_reports` and `get_report` (`analysis_tools.py`, `REPORTS_DIR` read-only loader in `__main__.py`, external content markers, `docs/PORTFOLIO_MCP.md`). Reviewer fixes in `983b635`; full CI run `52986546339` green on `983b635`.
 
 ## In progress
 
-- Issue **#519** – PR **#630** (`issue-519-analysis-tools` -> `agents/portfolio-mcp`, commit `cd0121a`). Adds `search_shares`, `list_watchlist`, `get_markets`, `get_share_analysis`, `list_reports` and `get_report` (`analysis_tools.py`, `REPORTS_DIR` read-only loader in `__main__.py`, external content markers, `docs/PORTFOLIO_MCP.md`).
+- None.
 
 ## Next step
 
-- Review PR **#630** for issue **#519** as `REVIEWER`, confirm full GitHub CI is green on `cd0121a`, merge into `agents/portfolio-mcp`, and close issue #519.
+- Start issue **#520** (Deliver value analysis facts for stored and new shares) as `WORKER` on a new branch off `agents/portfolio-mcp`.
 
 ## Open questions / decisions taken
 
