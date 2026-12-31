@@ -460,6 +460,8 @@ def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
             "get_report",
             "get_value_facts",
             "start_fresh_load",
+            "calculate_dcf_cases",
+            "get_portfolio_fit",
         ]
         assert all(
             tool["annotations"]["readOnlyHint"] is (tool["name"] != "start_fresh_load")

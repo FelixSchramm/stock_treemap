@@ -88,6 +88,19 @@ Alle Fehler beim Start sind deutsch und enthalten keine Konfigurationswerte:
   in genau einem Hintergrund-Worker ein (höchstens 20 pro Berliner Tag; wiederholte Anfragen
   für offene Läufe liefern dieselbe ID). ETFs, Derivate und unbekannte Kürzel werden mit
   deutschem Grund abgewiesen; Drosselung (HTTP 429) beendet den Lauf mit deutschem Grund.
+- `calculate_dcf_cases` (`readOnlyHint: true`): berechnet genau drei FCFF-DCF-Fälle
+  (`cautious`, `base`, `optimistic`) über den bestehenden Python-Kern (`dcf.py`,
+  `analysis_session.py`, `analysis_scenarios.py`), ohne etwas zu speichern. Liefert Wert je
+  Aktie, Sicherheitsmarge `(Wert - Kurs) / Wert`, Endwertanteil und alle genutzten Eingaben.
+  Fehlende Werte aus `gaps` dürfen über `supplements` (Feld, Zeitraum, Wert, Einheit/Währung,
+  Quellentitel, Quellenlink, Quellendatum und `confirmed_by_owner: true`) ergänzt werden und
+  erscheinen als „von Hand ergänzt“ mit Status `manually_supplemented`. Vorhandene eigene
+  Werte werden niemals ersetzt, Quellenlinks werden nur als Text gespeichert und niemals
+  abgerufen, und harte Sperren (Bank, Versicherer, REIT, ADR) bleiben bestehen.
+- `get_portfolio_fit` (`readOnlyHint: true`): zeigt gehaltene Stückzahl und Gewicht, Gewicht
+  von Kategorie und Basiswert vor und nach einem optionalen Anlagebetrag (`amount_eur`),
+  bestehende Klumpenkennzahlen sowie die gespeicherte 49-Wochen-Korrelation oder deren Grund.
+  Keine Kauf- oder Verkaufsempfehlung.
 
 ## Systemd-Vorlage
 

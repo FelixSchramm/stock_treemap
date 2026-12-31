@@ -37,6 +37,10 @@ from portfolio_dashboard.mcp_server.analysis_tools import (
     read_share_analysis,
     read_watchlist,
 )
+from portfolio_dashboard.mcp_server.dcf_tools import (
+    calculate_dcf_cases_tool,
+    read_portfolio_fit,
+)
 from portfolio_dashboard.mcp_server.depot_tools import (
     DEFAULT_PAGE_SIZE,
     JOURNAL_NOT_CONFIGURED_MESSAGE,
@@ -136,6 +140,24 @@ START_FRESH_LOAD_DESCRIPTION = (
     "(ohne Modellaufruf, höchstens 20 pro Tag, ein Abruf gleichzeitig) und gibt sofort "
     "eine ID zurück. Wiederholte Anfragen für einen offenen Lauf liefern dieselbe ID."
 )
+CALCULATE_DCF_CASES_DESCRIPTION = (
+    "Berechnet genau drei FCFF-DCF-Fälle (cautious, base, optimistic) mit dem bestehenden "
+    "Python-Kern, ohne etwas zu speichern. Liefert Wert je Aktie, Sicherheitsmarge zum aktuellen "
+    "Kurs, Endwertanteil und alle genutzten Eingaben. Fehlende Werte aus gaps können optional "
+    "über supplements (field, period, value, unit/currency, source_title, source_link, "
+    "source_date, confirmed_by_owner) ergänzt werden; eigene vorhandene Werte werden niemals "
+    "ersetzt und harte Sperren (Bank, Versicherer, REIT, ADR) bleiben bestehen. Jeder "
+    "Quellenlink wird nur als Text gespeichert und niemals abgerufen. Zeige Wert und Quelle "
+    "vorab im Chat und setze confirmed_by_owner nur nach ausdrücklichem Ja des Besitzers."
+)
+GET_PORTFOLIO_FIT_DESCRIPTION = (
+    "Zeigt, wie eine Aktie ins Depot passt: gehaltene Stückzahl und Gewicht, Gewicht von "
+    "Kategorie und Basiswert vor und nach einem optionalen Anlagebetrag in EUR (amount_eur), "
+    "bestehende Klumpenkennzahlen sowie die gespeicherte 49-Wochen-Korrelation oder deren Grund. "
+    "Keine Kauf- oder Verkaufsempfehlung."
+)
+INTERNAL_DCF_ERROR_MESSAGE = "Interner Fehler bei der DCF-Berechnung."
+INTERNAL_PORTFOLIO_FIT_ERROR_MESSAGE = "Interner Fehler beim Prüfen des Depot-Fits."
 INTERNAL_SERVER_ERROR_MESSAGE = "Interner Fehler bei der Anfrage."
 INTERNAL_TOOL_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Status."
 INTERNAL_DEPOT_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Depots."
@@ -519,6 +541,10 @@ def create_mcp_server(
     report_detail_provider: Callable[[str], dict[str, object]] | None = None,
     value_facts_provider: Callable[[str], dict[str, object]] | None = None,
     fresh_load_provider: Callable[[str], dict[str, object]] | None = None,
+    dcf_provider: (
+        Callable[[str, dict[str, object], list[dict[str, object]] | None], dict[str, object]] | None
+    ) = None,
+    portfolio_fit_provider: Callable[[str, str | float | int | None], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -902,6 +928,69 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=start_fresh_load type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_FRESH_LOAD_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="calculate_dcf_cases",
+        title="DCF-Szenarien berechnen",
+        description=CALCULATE_DCF_CASES_DESCRIPTION,
+        annotations=_readonly_annotations("DCF-Szenarien berechnen"),
+    )
+    def calculate_dcf_cases(
+        share: str,
+        cases: dict[str, object],
+        supplements: list[dict[str, object]] | None = None,
+    ) -> dict[str, object]:
+        """Calculate three DCF cases (cautious, base, optimistic) with optional supplements.
+
+        :param share: Stored share selector (key, ISIN, symbol or name) or fresh-load UUID4.
+        :param cases: Mapping with exactly ``cautious``, ``base`` and ``optimistic`` inputs.
+        :param supplements: Optional owner-confirmed supplements for missing fields in ``gaps``.
+        :return: JSON-ready DCF result with values, safety margins, terminal shares and sources.
+        :raises ToolError: On invalid inputs, missing fields without supplement, or bad supplements.
+        """
+        if dcf_provider is None:
+            return {
+                "available": False,
+                "blocked": False,
+                "reason": "DCF-Berechnung ist nicht verfügbar.",
+                "cases": None,
+                "supplements": [],
+                "stored": False,
+            }
+        try:
+            return dcf_provider(share, cases, supplements)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=calculate_dcf_cases type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_DCF_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="get_portfolio_fit",
+        title="Depot-Fit",
+        description=GET_PORTFOLIO_FIT_DESCRIPTION,
+        annotations=_readonly_annotations("Depot-Fit"),
+    )
+    def get_portfolio_fit(
+        share: str,
+        amount_eur: str | float | int | None = None,
+    ) -> dict[str, object]:
+        """Show holdings, before/after weights, cluster figures and 49-week correlation.
+
+        :param share: Share selector (key, ISIN, symbol or name).
+        :param amount_eur: Optional additional investment amount in EUR.
+        :return: JSON-ready portfolio fit mapping without investment advice.
+        :raises ToolError: On blank ``share``, invalid ``amount_eur`` or unexpected errors.
+        """
+        if portfolio_fit_provider is None:
+            return {"available": False, "as_of": None, "reason": "Depot-Fit ist nicht verfügbar."}
+        try:
+            return portfolio_fit_provider(share, amount_eur)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_portfolio_fit type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PORTFOLIO_FIT_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -983,6 +1072,23 @@ def create_mcp_app(
             lock,
             fresh_load_service,
             symbol,
+        ),
+        dcf_provider=lambda share, cases, supplements: calculate_dcf_cases_tool(
+            coordinator,
+            lock,
+            share,
+            cases,
+            supplements,
+            db_path=master_db_path,
+            fresh_loads=fresh_load_service,
+            demo=source.name == "demo",
+            clock=clock,
+        ),
+        portfolio_fit_provider=lambda share, amount_eur: read_portfolio_fit(
+            coordinator,
+            lock,
+            share,
+            amount_eur=amount_eur,
         ),
     )
     http_app = mcp_server.streamable_http_app(
