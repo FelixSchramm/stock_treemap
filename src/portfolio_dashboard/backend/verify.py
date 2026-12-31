@@ -35,6 +35,9 @@ class VerifyResult:
     objects_checked: int
     companies_checked: int
     errors: tuple[str, ...]
+    depot_at: datetime | None = None
+    depot_age_hours: float | None = None
+    depot_fallback: bool = False
 
     def format_summary(self) -> str:
         """Format a concise German verification summary including every failure reason.
@@ -47,10 +50,17 @@ class VerifyResult:
             stamp_text = f"{self.generated_at.isoformat()} (Alter: {self.age_hours:.1f} h)"
         else:
             stamp_text = "n. v."
+        if self.depot_fallback:
+            depot_text = "Rückfall auf generated_at (Alt-Manifest ohne source_times)"
+        elif self.depot_at is not None and self.depot_age_hours is not None:
+            depot_text = f"{self.depot_at.isoformat()} (Alter: {self.depot_age_hours:.1f} h)"
+        else:
+            depot_text = "unbekannt"
         lines = [
             f"Snapshot-Prüfung {status} ({self.source}).",
             f"Schema: {schema_text}",
             f"Stand: {stamp_text}",
+            f"Depot-Stand: {depot_text}",
             f"Objekte geprüft: {self.objects_checked}",
             f"Unternehmen geprüft: {self.companies_checked}",
         ]
@@ -126,6 +136,69 @@ def _read_company_keys(core_bytes: bytes) -> list[str]:
     return [row[0] for row in rows]
 
 
+def _check_depot_source_time(
+    manifest: dict[str, Any],
+    checked_at: datetime,
+    generated_at: datetime | None,
+    age_hours: float | None,
+    errors: list[str],
+) -> tuple[datetime | None, float | None, bool]:
+    """Validate actual Depot data age from ``source_times.depot`` or fall back for legacy manifests.
+
+    Missing optional areas (``watchlist``, ``markets``, ``fundamentals``, ``analysis``)
+    do not fail verification. Modern manifests that include ``source_times`` must name a
+    valid UTC timestamp for ``depot`` within ``MAX_AGE``.
+
+    :param manifest: Decoded manifest mapping.
+    :param checked_at: Aware UTC reference timestamp.
+    :param generated_at: Parsed manifest generation timestamp, if valid.
+    :param age_hours: Age of ``generated_at`` in hours, if valid.
+    :param errors: Mutable error list receiving German failure messages.
+    :return: ``(depot_at, depot_age_hours, depot_fallback)``.
+    """
+    if "source_times" not in manifest:
+        return generated_at, age_hours, True
+
+    raw_source_times = manifest.get("source_times")
+    if not isinstance(raw_source_times, dict):
+        errors.append("Ungültige Quellenzeiten (source_times ist kein JSON-Objekt).")
+        return None, None, False
+
+    raw_depot = raw_source_times.get("depot")
+    if raw_depot is None:
+        errors.append("Depot-Datenalter unbekannt: source_times.depot fehlt.")
+        return None, None, False
+    if not isinstance(raw_depot, dict):
+        errors.append("Depot-Datenalter unbekannt: source_times.depot ist kein JSON-Objekt.")
+        return None, None, False
+
+    oldest_at = _parse_generated_at(raw_depot.get("oldest_at"))
+    newest_at = _parse_generated_at(raw_depot.get("newest_at"))
+    raw_as_of = raw_depot.get("as_of")
+    as_of_note = (
+        f" (Datum {raw_as_of}, keine gültige UTC-Uhrzeit)"
+        if isinstance(raw_as_of, str) and raw_as_of.strip()
+        else ""
+    )
+    if oldest_at is None or newest_at is None or oldest_at > newest_at:
+        errors.append(
+            f"Depot-Datenalter unbekannt: kein gültiger UTC-Zeitstempel in source_times.depot{as_of_note}."
+        )
+        return None, None, False
+
+    depot_age = checked_at - oldest_at
+    depot_age_hours = depot_age.total_seconds() / 3600
+    if newest_at > checked_at or depot_age < timedelta(0):
+        future_stamp = newest_at.isoformat() if newest_at > checked_at else oldest_at.isoformat()
+        errors.append(f"Depot-Datenzeitpunkt liegt in der Zukunft: source_times.depot={future_stamp}.")
+    elif depot_age >= MAX_AGE:
+        errors.append(
+            f"Depot-Daten sind zu alt: source_times.depot={oldest_at.isoformat()} "
+            f"(Alter: {depot_age_hours:.1f} h, maximal 30 h)."
+        )
+    return oldest_at, depot_age_hours, False
+
+
 def _verify_snapshot(
     source: str,
     manifest_label: str,
@@ -192,10 +265,17 @@ def _verify_snapshot(
                 f"Snapshot ist zu alt: generated_at={raw_generated} (Alter: {age_hours:.1f} h, maximal 30 h)."
             )
 
+    depot_at, depot_age_hours, depot_fallback = _check_depot_source_time(
+        manifest, checked_at, generated_at, age_hours, errors,
+    )
+
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
         errors.append("Manifest enthält keine gültige Dateiliste (files).")
-        return VerifyResult(False, source, schema_value, generated_at, age_hours, 0, 0, tuple(errors))
+        return VerifyResult(
+            False, source, schema_value, generated_at, age_hours, 0, 0, tuple(errors),
+            depot_at=depot_at, depot_age_hours=depot_age_hours, depot_fallback=depot_fallback,
+        )
 
     if "core" not in files:
         errors.append("Kerndatei fehlt im Manifest (core).")
@@ -276,6 +356,9 @@ def _verify_snapshot(
         objects_checked,
         companies_checked,
         tuple(errors),
+        depot_at=depot_at,
+        depot_age_hours=depot_age_hours,
+        depot_fallback=depot_fallback,
     )
 
 

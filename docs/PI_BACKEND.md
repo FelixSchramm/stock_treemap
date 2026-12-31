@@ -16,11 +16,23 @@ uv run --locked python -m portfolio_dashboard.backend daily depot-risk
 uv run --locked python -m portfolio_dashboard.backend daily analysis-data
 uv run --locked python -m portfolio_dashboard.backend daily analysis-results
 uv run --locked python -m portfolio_dashboard.backend daily markets
+uv run --locked python -m portfolio_dashboard.backend fundamentals-drafts --out <Pfad>
 ```
 
 `--only <Unternehmensschlüssel>` und `--limit N` mit positivem `N` begrenzen
-den Analyseabruf und die Ergebnisberechnung. Der Schritt `depot-watchlist`
-verarbeitet den gesamten Depot- und Watchlist-Stand. `depot-performance` und
+den Analyseabruf und die Ergebnisberechnung. Der Schritt `depot-watchlist` verarbeitet den gesamten Depot- und
+Watchlist-Stand. Vor dem Abruf liest er die gespeicherten abgeschlossenen
+Schlusskurse (`Result("live", "", "closes")`) und ergänzt damit in
+`backend/live_data.complete_history` fehlende abgeschlossene Handelstage der
+Depot- und Watchlist-Historien vor Berechnung, Cache und `save_daily_closes`
+(Regeln: [MARKET_DATA.md](MARKET_DATA.md#zeitpunkt-und-reguläre-sitzung)).
+`save_daily_closes` aktualisiert je Listing (beim Ausfall eines Listings bleibt
+sein Eintrag erhalten, bei falscher Zeitzone oder Einheit entfällt er, und
+Einträge älter als 14 Tage entfallen überall). Ein Lauf schreibt bei Ergänzungen
+genau eine Warnung mit Anzahlen (`Gespeicherte Schlusskurse ergänzt · Titel=<n> · Tage=<m>`),
+der Laufstatus bleibt unverändert. Es gibt keine Schemaänderung; bei einer
+Rückkehr zum vorherigen Code baut der nächste `daily depot-watchlist`-Lauf
+`live/closes` wieder auf. `depot-performance` und
 `depot-risk` führen vorher `depot-watchlist` aus, weil das Journal nicht gespeichert
 wird und ihr Depotwert zum gespeicherten Depot passen muss. `analysis-data` und
 `analysis-results` können mit der vorhandenen Firmenliste einzeln laufen.
@@ -72,11 +84,20 @@ Daten an und berücksichtigt die Abrufpausen des Kursanbieters.
 Täglich werden die zehnjährigen Tageskurse, Stammdaten, Kursziele,
 Empfehlungen, Inhaber, Insider, Optionen und Meldungen abgerufen.
 Abschlüsse, Ergebnistermine, Schätzungen, Dividenden, historische
-Bewertungskennzahlen und EDGAR-Fundamentaldaten kommen sonntags hinzu sowie
-für die jeweilige Firma am Tag nach einem gespeicherten Ergebnistermin.
-Für den Lauf zählt der Berliner Kalendertag beim Start, für den
-Ergebnistermin das im Anbieterdatensatz angegebene lokale Datum.
+Bewertungskennzahlen und EDGAR-Fundamentaldaten kommen regulär sonntags hinzu
+sowie für die jeweilige Firma am Tag nach einem gespeicherten Ergebnistermin.
+An anderen Tagen wird ein solcher Wochendatensatz trotzdem nachgeholt, wenn
+noch kein Abrufversuch vorliegt, der letzte Versuch mit einem vorübergehenden
+Grund geendet hat (`yahoo_rate_limited`, `access_restricted`, `timeout`,
+`provider_error`) oder mindestens sieben Berliner Kalendertage zurückliegt.
+Dauerhafte Gründe wie `provider_empty` warten weiter auf den nächsten Sonntag,
+einen Ergebnistermin oder die Sieben-Tage-Grenze.
+Für den Lauf und die Sieben-Tage-Grenze zählt der Berliner Kalendertag, für
+den Ergebnistermin das im Anbieterdatensatz angegebene lokale Datum.
 Benchmarks und benötigte FX-Reihen werden einmal je Analyseschritt geladen.
+Die ausgewählten Unternehmen werden zuerst für Depotwerte (Quelle `depot`),
+dann für alle übrigen, jeweils zuerst ohne bisherigen oder mit dem ältesten
+`info`-Abrufversuch und zuletzt nach Schlüssel abgerufen.
 
 Zwischen Unternehmen liegen mindestens zwei Sekunden. Nach Yahoo-Drosselung
 wird der einzelne Abruf nach 60 Sekunden einmal wiederholt. Fünf aufeinander-
@@ -101,6 +122,39 @@ Fassung samt Abrufzeitpunkt erhalten. `bundle_from_store` liest diesen
 Stand aus SQLite für nachfolgende Berechnungen. Der Analyselauf entfernt
 Abrufversuche, die bei Laufbeginn älter als 90 Tage sind, direkt nach dem
 Analyseabruf.
+
+### Fehlende Datensätze finden
+
+Um ohne Code-Lektüre zu prüfen, welcher Aktie ein Datensatz fehlt und warum,
+die Hauptdatenbank schreibgeschützt mit `sqlite3 -readonly "$DEPOT_DB_PATH"`
+öffnen (z. B. `sqlite3 -readonly "$DEPOT_DB_PATH"` in der Shell starten und die
+Abfrage ausführen):
+
+```sql
+SELECT c.key, n.name,
+  (SELECT f.attempted_at || ' ' || COALESCE(f.reason,'ok') FROM fetches f
+   WHERE f.key=c.key AND f.name=n.name
+   ORDER BY f.attempted_at DESC LIMIT 1) AS letzter_versuch
+FROM companies c
+CROSS JOIN (SELECT 'info' AS name UNION SELECT 'income' UNION SELECT 'balance'
+  UNION SELECT 'cash' UNION SELECT 'valuation' UNION SELECT 'earnings') n
+LEFT JOIN datasets d ON d.key=c.key AND d.name=n.name
+WHERE d.key IS NULL ORDER BY c.key, n.name;
+```
+
+Die Spalte `letzter_versuch` zeigt Zeitstempel und Grund des letzten Versuchs
+(`ok`, falls der letzte Versuch erfolgreich war, oder `NULL` ohne bisherigen
+Versuch).
+
+| Grund | Bedeutung | Nächster Schritt |
+| --- | --- | --- |
+| Kein Versuch (`NULL`) | Noch kein Abrufversuch gespeichert (z. B. neue Aktie oder früherer Abbruch). | Nächsten Tageslauf abwarten; bei Bedarf `daily analysis-data --only <Schlüssel>` ausführen. |
+| `yahoo_rate_limited` | Vorübergehend: Anbieter hat den Abruf gedrosselt. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
+| `access_restricted` | Vorübergehend: Zugriff wurde eingeschränkt oder abgelehnt. | Nächsten Tageslauf abwarten; bei Dauerproblem Erreichbarkeit und Anbieterstatus prüfen. |
+| `timeout` | Vorübergehend: Zeitüberschreitung beim Abruf. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
+| `provider_error` | Vorübergehend: sonstiger Anbieter- oder Verbindungsfehler. | Nächsten Tageslauf abwarten; Wochendatensätze werden ebenfalls nachgeholt. |
+| `metadata_mismatch` | Anbieter-Metadaten (Symbol, Handelsplatz, Währung oder Wertpapierart) weichen vom geprüften Listing ab. | Listing-Eintrag im Sheet (`Instrumente`) und Yahoo-Symbol prüfen. |
+| `provider_empty` | Anbieter liefert für diesen Datensatz keine Daten. | Wochendatensätze warten bis Sonntag, einen gespeicherten Ergebnistermin oder die Sieben-Tage-Grenze; bei Pflichtdaten Yahoo-Symbol prüfen. |
 
 ## Kursreihen für die Rendite
 
@@ -143,9 +197,10 @@ damit der Depotwert. Neben den Kennzahlen stehen darin die Namen aller gehandelt
 Werte, die geschätzten Werte mit ihrem höchsten Depotanteil und der Grund je
 fehlender Kursreihe. Ein Split während der Haltedauer macht alle Zahlen „n. v.“.
 
-- Der Tageslauf ruft die Kursreihen ab. Ein `full`-Auftrag nutzt nur die
-  gespeicherten Reihen und erneuert den letzten Punkt, damit Bestand und Rendite
-  nach „Aktualisieren“ denselben Wert zeigen.
+- Der Tageslauf ruft alle Kursreihen ab. Ein `full`-Auftrag lädt nur fehlende
+  Reihen für das aktuelle Listing (und bei einem fehlenden US-Listing einmal
+  `EURUSD=X`) und erneuert den letzten Punkt, damit Bestand und Rendite nach
+  „Aktualisieren“ denselben Wert zeigen.
 - Scheitert ein Kursabruf oder der Schritt selbst, ist der Lauf ein Teilergebnis.
   Depot, weitere Schritte und Veröffentlichung laufen weiter. Kann der Schritt
   nichts speichern, bleibt das vorherige Ergebnis mit seinem Stichtag stehen.
@@ -167,8 +222,8 @@ keine Kurse ab. Regeln: [ADR 0017](adr/0017-rendite-und-risiko.md).
   `earnings`-Daten des geprüften Listings, also vom Analyseabruf des Vortags; sonst
   „n. v.“ mit Grund.
 - Scheitert der Schritt, ist der Lauf ein Teilergebnis und das vorherige Ergebnis
-  bleibt mit seinem Stichtag stehen. Ein `full`-Auftrag führt den Schritt nicht aus;
-  bis zum nächsten Tageslauf kann der Depotwert im Risiko daher vom Bestand abweichen.
+  bleibt mit seinem Stichtag stehen. Auch ein `full`-Auftrag führt den Schritt nach
+  `depot-performance` aus und erneuert dabei auch die Watchlist-Korrelationen.
 
 ## Watchlist: Depotabgleich und Korrelation
 
@@ -224,6 +279,20 @@ Berliner Datum beim Laufbeginn.
   bilden die Jahreskurve im Indexdetail. Die separate Kachelkurve reicht vom
   Referenzschlusskurs bis zum angezeigten Stand. Ein fehlender Kurs erhält
   `NA` mit Grund. Fehlende Zeiträume tragen ebenfalls einen Grund.
+  Vor dem Abruf liest `refresh_markets` einmal die gespeicherten abgeschlossenen
+  Schlusskurse (`Result("live", "", "closes")`) und ergänzt damit in
+  `market_overview.load_quotes` und `IndexMarketData.fetch` über
+  `backend/live_data.complete_listing_history` fehlende abgeschlossene
+  Handelstage vor der Berechnung; danach speichert derselbe Schritt die
+  ergänzten Historien in derselben Transaktion wie das Marktbündel über
+  `save_listing_closes`. Lesen und Speichern laufen im Hauptthread, die
+  Worker-Threads arbeiten nur im Speicher. Ausgenommen sind die vier
+  rund um die Uhr gehandelten Märkte (`calendar is None`, `ASSETS`) und
+  `DAILY_BAR_INDICES`: Ihre Schlusskurse werden weder ergänzt noch gespeichert.
+  Bei Ergänzungen schreibt der Schritt genau eine Warnung mit Anzahlen
+  (`Gespeicherte Schlusskurse ergänzt · Titel=<n> · Tage=<m>`). Eine
+  Schemaänderung entsteht nicht; nach einer Rückkehr zum vorherigen Code
+  baut der nächste Lauf `live/closes` wieder auf.
 - Die festen Indizes enthalten jeweils bis zu 50 Mitglieder, Kennzahlen pro
   Zeitraum und Kachelgrößen. Vergleichbare Marktkapitalisierungen bestimmen
   die Fläche. Fehlt eine gemeinsame Währung, sind die Kacheln gleich groß.
@@ -258,14 +327,19 @@ Der vorgesehene Timer startet den Befehl montags bis freitags von 08:00 bis
 22:15 Uhr (Europe/Berlin) alle 15 Minuten. Der Lauf richtet sich nach den
 gespeicherten regulären Sitzungen und Mittagspausen. Asiatische Handelsplätze
 liegen ganz oder teilweise außerhalb dieses Timerfensters und werden deshalb
-nicht live aktualisiert; ihre Stände kommen aus dem Tageslauf. Bei belegter Backend-Sperre
-oder ohne offene Sitzung endet der Befehl sofort mit Status 0. Ein aktiver
-Lauf hat ein Zeitlimit von vier Minuten.
+nicht live aktualisiert; ihre Stände kommen aus dem Tageslauf. Bei belegter Backend-Sperre wartet der Befehl bis zu zwei Minuten; ist sie
+danach noch belegt, protokolliert er eine Warnung und endet mit Status 0.
+Ohne offene Sitzung endet er sofort mit Status 0. Ein aktiver Lauf hat
+einschließlich Wartezeit ein Zeitlimit von vier Minuten.
 
 Depot, Watchlist und Marktgruppen einschließlich Indexständen teilen sich den
 Yahoo-Sammelabruf für offene Handelsplätze. Rund um die Uhr gehandelte
-Marktsymbole werden während eines aktiven Laufs mit abgerufen. Euro Stoxx 50 und
-STOXX Europe 600 folgen den Xetra-Zeiten, vergleichen „Heute“ aber mit dem vorigen
+Marktsymbole werden während eines aktiven Laufs mit abgerufen und vergleichen
+„Heute“ mit dem von Yahoo genannten Vortagesschluss
+(`regularMarketPreviousClose`) derselben Antwort (ohne `reference_date`; fehlt
+er oder ist er ungültig, steht „n. v.“ mit `missing_reference_close` ohne
+Rückgriff auf den vorigen Tagesbalken). Euro Stoxx 50 und
+STOXX Europe 600 folgen den Xetra-Zeiten, vergleichen „Heute“ aber weiter mit dem vorigen
 Yahoo-Tagesbalken. Indexmitglieder
 und Kurshistorien kommen weiterhin aus dem Tageslauf. Der Referenzschlusskurs
 für „Heute“ stammt aus den gespeicherten Tagesdaten oder aus `prices`. Sein
@@ -319,7 +393,7 @@ die Dateien atomar unter dem endgültigen Namen ab.
 
 | `kind` | `key` | Ablauf |
 | --- | --- | --- |
-| `full` | `null` | Depot und Watchlist, Rendite (ohne Kursreihenabruf), Märkte, Bewertung |
+| `full` | `null` | Depot und Watchlist, Rendite (nur fehlende Kursreihen), Risiko, Märkte, Bewertung |
 | `company` | Registrierter Unternehmensschlüssel | Analysedaten und Analyseergebnisse für dieses Unternehmen |
 | `valuation` | `null` | Bewertung |
 
@@ -465,6 +539,15 @@ uv run --locked python -m portfolio_dashboard.backend verify --dir <Snapshot-Ver
 Der Befehl gibt eine deutsche Zusammenfassung aus und endet bei jedem Fehler
 mit Exitcode `1`.
 
+## Entwürfe für die Fundamentaldaten-Zuordnung
+
+`fundamentals-drafts --out <Pfad>` liest die Hauptdatenbank schreibgeschützt und
+erzeugt eine neue TOML-Datei (Modus `0600`) mit je einem `[[fundamental]]`-Entwurf
+für aktive Depot-Aktien mit geprüftem Listing, die in `PORTFOLIO_FUNDAMENTALS_FILE`
+noch fehlen. Bestehende Dateien werden nicht überschrieben; die Standardausgabe
+nennt nur die Anzahl der Entwürfe. Details zu Feldern und `# TODO`-Markierungen
+stehen in [FUNDAMENTALS_CACHE.md](FUNDAMENTALS_CACHE.md#entwürfe-für-die-zuordnung-erzeugen).
+
 ## Veröffentlichung und Sicherung
 
 `uv run --locked python -m portfolio_dashboard.backend publish` wiederholt Export,
@@ -544,6 +627,65 @@ oder Schlüssel. Nach R2 gelangt sie nicht.
   Protokoll steht „Laufstatus konnte nicht geschrieben werden.“
 
 Die [Web-App](WEB_APP.md#fehlgeschlagene-läufe) liest diese Dateien.
+
+### Kennzahlen für Laufzeit, Ausfälle und Wartezeit
+
+`metrics` liest die Hauptdatenbank schreibgeschützt (`mode=ro`) ohne Prozesssperre
+und fasst Läufe (`runs`) sowie Auftragswartezeiten (`request_queue`) für das
+halboffene UTC-Zeitfenster `[since, until)` zusammen. Beide Parameter brauchen
+einen ISO-8601-Zeitstempel mit Zeitzone (`since < until`).
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend metrics \
+  --since 2026-12-29T00:00:00+00:00 \
+  --until 2026-12-30T00:00:00+00:00
+```
+
+Mit `--json` liefert derselbe Befehl eine maschinenlesbare Zusammenfassung mit
+stabilen Feldnamen. Ein leeres Zeitfenster wird ausdrücklich gemeldet
+(`"empty": true` bzw. „Keine Läufe oder Aufträge im gewählten Zeitraum.“).
+Laufzeit- und Warteeinheiten sind Sekunden (`s`), Ausfallraten stehen sowohl
+als Anteil (`failure_rate`) als auch als Bruch (`failure_ratio`, z. B. `1/3`).
+
+| Kennzahl | Quelle / Zeitanker | Nenner und Abgrenzung |
+| --- | --- | --- |
+| `mean_runtime_s`, `max_runtime_s` | `runs` (`started_at` im Fenster) | Nur abgeschlossene Läufe (`ok`, `partial`, `failed`) mit gültigem `started_at` und `finished_at >= started_at`; `running` und ungültige Zeiten bleiben außen vor. |
+| `failure_rate`, `failure_ratio` | `runs` (`started_at` im Fenster) | `failed_count / completed_count`; `partial` und `running` zählen getrennt und nicht als Ausfall. |
+| `mean_total_wait_s`, `max_total_wait_s` | `request_queue` mit `runs.started_at` (Ersatzanker `queued_at`) | Nur gestartete Aufträge (`run_id IS NOT NULL`) mit bekannter gültiger Einreichungszeit `requested_at` und `runs.started_at >= requested_at`; fehlende oder ungültige Zeiten werden nie als `0 s` gewertet. |
+| `mean_post_admission_wait_s`, `max_post_admission_wait_s` | `request_queue` mit `runs.started_at` (Ersatzanker `queued_at`) | Gestartete Aufträge mit gültigem `queued_at` und `runs.started_at >= queued_at`. Zwei zusammengeführte Aufträge zählen als zwei Wartezeiten und ein Lauf. |
+| `rate_limited_count` | `request_queue` (`finished_at` im Fenster, Ersatzanker `queued_at`) | `run_id IS NULL AND finished_at IS NOT NULL`; nicht in `started_count` oder den Wartezeiten enthalten. |
+| `pending_count` | `request_queue` (`queued_at` im Fenster, Ersatzanker `requested_at`) | `run_id IS NULL AND finished_at IS NULL`. |
+
+Ältere Datenbanken ohne die optionale Spalte `request_queue.requested_at`
+(vor Master-Schema 6) werden weiter schreibgeschützt ausgewertet; fehlende
+Einreichungszeiten erscheinen unter `missing_submission_wait_count`.
+
+Zusätzlich schreibt der Logger `portfolio_dashboard.backend.metrics` kompakte
+Strukturereignisse mit dem Präfix `backend_metric`:
+
+- `event=run_finished kind=daily|live|request status=ok|partial|failed duration_s=<s|invalid> count=1`
+- `event=live_skipped kind=live reason=lock_busy wait_s=<s> count=1`
+  (unterscheidet einen wegen belegter Sperre ausgelassenen Live-Lauf eindeutig
+  von einem fehlgeschlagenen Lauf in `runs`; die bestehende Warnmeldung von
+  `backend/live.py` bleibt erhalten)
+- `event=request_started kind=full|company|valuation total_wait_s=<s>|total_wait=missing|invalid post_admission_wait_s=<s>|post_admission_wait=invalid count=1`
+- `event=request_rate_limited kind=full|company|valuation count=<n>`
+
+```sh
+journalctl --user -u 'depot-*' --since '2026-12-29 00:00' --until '2026-12-30 00:00' \
+  | grep 'backend_metric'
+```
+
+**Datenschutz:** Ausgaben und Ereignisse enthalten ausschließlich aggregierte
+Dauern, Zähler sowie begrenzte Arten und Zustände (`other` für unbekannte
+Werte). Lauf-IDs, Auftrags-IDs, Fehlertexte, Unternehmensschlüssel, Symbole,
+Versionen und Dateipfade werden nicht ausgegeben.
+
+**Aufbewahrung:** `runs` behält für `live` die letzten 50 Läufe
+(`LAST_RUNS_LIMIT = 50`); `daily` und `request` werden derzeit nicht automatisch
+gelöscht. `request_queue` löscht Einträge nach 7 Tagen (`poll`). Die
+Protokollaufbewahrung von `backend_metric`-Zeilen richtet sich nach der
+`journald`-Konfiguration des Hosts.
 
 ## Betrieb auf dem Raspberry Pi
 
@@ -723,6 +865,85 @@ systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer depot
 
 Liegt die Sicherung nur noch in R2, wird sie zuvor unter
 `backup/master-<YYYY-MM-DD>.sqlite.gz` heruntergeladen.
+
+#### Gemeinsame Wiederherstellung von Hauptdatenbank und privater DCF-Historie
+
+Die automatische Tagessicherung (`master-<YYYY-MM-DD>.sqlite.gz`) umfasst
+ausschließlich die Hauptdatenbank. Sie enthält **nicht** die separate private
+SQLite-Ablage (`$PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3`) mit der
+DCF-Szenariohistorie, manuellen Ergänzungen und den Replay-Belegen
+(`scenario_request_receipts`). Ein vollständiger Wiederanlauf nach
+Speicherverlust benötigt deshalb beide Artefakte aus einem zusammenpassenden
+Stand.
+
+| Artefakt | Erzeugung und Ablage | Inhalt / bewusste Lücke |
+| --- | --- | --- |
+| Kompakte Hauptdatenbank (`master-<YYYY-MM-DD>.sqlite.gz`) | Automatisch durch `daily` und `publish` (`backend/r2.py`), SQLite-sicher über `backup()` + `VACUUM INTO`, lokal 14 Tage (`0600`) und in R2 unter `backup/`. | Enthält `runs`, `companies`, `prices`, `datasets`, `fetches`, `snapshots`, `alerts`, `request_queue` und Publikationsstände. `results` und `live_quotes` sind absichtlich leer und werden beim nächsten `daily`-Lauf neu aufgebaut. |
+| Separate private Ablage (`private.sqlite3`) | Getrennte, geschützte Sicherung durch den Besitzer (nicht automatisch in R2 `backup/`). Bei gestoppten Diensten per SQLite-Backup-API (`sqlite3 "$PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3" ".backup <ziel>"`) mit Modus `0600` anlegen. | Enthält `scenario_versions`, `scenario_request_receipts`, `fundamentals_cache` und weitere private Tabellen. **Wiederherstellungslücke:** Fehlt dieses Artefakt, sind alle DCF-Szenario-Revisionen, manuellen Ergänzungen und Replay-Belege unwiederbringlich verloren; die kompakte Hauptdatenbank ersetzt sie nicht. |
+
+**Voraussetzungen und Schutzregeln für eine Probe (Dry-Run):**
+
+- Alle Dienste bzw. Schreibzugriffe müssen vor dem Sichern und vor einem echten
+  Zurückspielen gestoppt sein (`systemctl --user stop ...`).
+- Probe immer in **leeren, neuen Verzeichnissen** (`umask 077`, Verzeichnis
+  `0700`, Dateien `0600`) durchführen, damit Originale bei Fehlern unverändert
+  bleiben. Keine echten Datenbanken oder Zugangsdaten in Tests, Repos, Issues
+  oder PRs kopieren.
+- **Nie** `PrivateDatabase.for_backend` bzw. App/Backend gegen ein leeres
+  `PORTFOLIO_PRIVATE_DATA_DIR` starten, solange `private.sqlite3` noch nicht
+  wiederhergestellt und geprüft ist: Fehlt die Datei, legt der Öffnungspfad
+  stillschweigend eine neue, leere `private.sqlite3` an.
+- `scripts/import_scenarios.py` kopiert ausschließlich Zeilen aus
+  `scenario_versions` und **lässt `scenario_request_receipts` aus**. Für eine
+  vollständige Wiederherstellung inklusive Replay-Zustand muss die gesamte
+  `private.sqlite3` über ein SQLite-sicheres Backup zurückgespielt werden.
+
+**Konsistenz zwischen beiden Sicherungen und Prüfschritte vor einer Umstellung:**
+
+1. **Beide Sicherungen zum selben Zeitpunkt erstellen** (oder beide Stände mit
+   demselben Sicherungsdatum/Wartungsfenster versehen), damit die
+   Wiederherstellungspunkte zusammenpassen.
+2. **In leere Zielverzeichnisse entpacken bzw. kopieren** (`gunzip` für die
+   Hauptdatenbank, `sqlite3 ... ".backup ..."` für `private.sqlite3`, jeweils
+   Modus `0600`, Elternverzeichnis `0700`).
+3. **Integrität und Schema beider Kopien schreibgeschützt prüfen:**
+   - Hauptdatenbank: `PRAGMA integrity_check;` liefert `ok`,
+     `PRAGMA foreign_key_check;` liefert keine Zeilen; `results` und
+     `live_quotes` sind erwartungsgemäß leer (`0` Zeilen), während `runs`,
+     `companies`, `prices`, `datasets`, `fetches`, `snapshots`, `alerts` und
+     `request_queue` befüllt sind.
+   - Private Ablage: `PRAGMA integrity_check;` liefert `ok`,
+     `PRAGMA foreign_key_check;` liefert keine Zeilen, `PRAGMA application_id;`
+     und `PRAGMA user_version;` entsprechen der laufenden App-Version (Schema
+     `4`). Fehlen oder sind Bytes beschädigt, gilt die Wiederherstellung als
+     **unvollständig** – abbrechen, Originale unangetastet lassen.
+4. **Wiederherstellungspunkt abgleichen:** Bekannte IDs früherer
+   Annahmen-Einreichungen aus `request_queue` (`kind = 'valuation'`) gegen
+   `scenario_request_receipts` in der privaten Sicherung prüfen (Hinweis: reine
+   `valuation`-Aktualisierungen ohne Annahmenänderung erzeugen keinen Beleg,
+   und `request_queue` löscht Einträge nach 7 Tagen). Fehlt ein erwarteter
+   Beleg, ist die private Sicherung älter als die Hauptdatenbank.
+5. **Wiederaufbau und Replay prüfen:** Auf den wiederhergestellten Kopien
+   `depot-watchlist` und `valuation` ausführen, den Export mit `verify` prüfen
+   und kontrollieren, dass der exportierte innere Wert zur wiederhergestellten
+   Szenario-Revision passt. Ein wiederholtes Einreichen eines bereits
+   committeten Belegs darf keine zweite Revision erzeugen (Abweichungen müssen
+   mit `ScenarioConflict` abgelehnt werden).
+
+**Reproduzierbare Offline-Probe (synthetisch, ohne Netzwerk):**
+
+```sh
+uv run --locked pytest -q tests/test_backend_r2.py tests/test_backend_verify.py
+```
+
+Die zugehörigen Tests sichern beide Datenbanken SQLite-sicher unter
+isolierten `tmp_path`-Verzeichnissen (inklusive `HOME`), prüfen leere
+`results`/`live_quotes` nach dem Entpacken, den Wiederaufbau mit Fake-Providern,
+den Exportvergleich gegen die wiederhergestellte Revision, fehlende/beschädigte
+sowie zeitlich unpassende private Sicherungen, den Replay-Schutz und die Grenze
+von `scripts/import_scenarios.py`. Auf dem Pi vor Änderungen zusätzlich
+`uv run --locked ruff check .` und `uv run --locked pytest -q --disable-warnings -n 3`
+ausführen (jeweils nur eine Suite gleichzeitig).
 
 ### Umzug von `DEPOT_DB_PATH` auf die SSD
 

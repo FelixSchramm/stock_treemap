@@ -577,3 +577,39 @@ def test_available_categories_includes_uncategorized_option_when_mixed():
     assert format_eur(None) == "n. v."
     assert format_eur(Decimal("12.5"), signed=True) == "+12,50 EUR"
 
+
+def test_treemap_colors_missing_values_and_zero():
+    from portfolio_dashboard import treemap, treemap_colors
+
+    assert treemap_colors.color_scale([]) == (treemap_colors.MIN_SCALE_PERCENT, False)
+    scale, capped = treemap_colors.color_scale([None, None])
+    assert (scale, capped) == (treemap_colors.MIN_SCALE_PERCENT, False)
+    assert treemap_colors.color_for(None, scale) == MISSING_COLOR
+    assert treemap_colors.color_for(Decimal("0"), scale) == hexcolor(NEUTRAL_COLOR)
+
+    assert treemap.color_scale is treemap_colors.color_scale
+    assert treemap.color_for is treemap_colors.color_for
+    assert treemap.contrast_ratio is treemap_colors.contrast_ratio
+    assert treemap._relative_luminance is treemap_colors._relative_luminance
+    assert treemap.COLOR_CAP_PERCENT is treemap_colors.COLOR_CAP_PERCENT
+    assert treemap.MIN_SCALE_PERCENT is treemap_colors.MIN_SCALE_PERCENT
+    assert treemap.MISSING_COLOR == treemap_colors.MISSING_COLOR
+
+
+def test_treemap_colors_cap_symmetry_and_contrast():
+    from portfolio_dashboard import treemap_colors
+
+    scale, capped = treemap_colors.color_scale([Decimal("-12"), Decimal("75")])
+    assert (scale, capped) == (COLOR_CAP_PERCENT, True)
+    assert treemap_colors.color_for(Decimal("75"), scale) == hexcolor(POSITIVE_COLOR)
+    assert treemap_colors.color_for(Decimal("-75"), scale) == hexcolor(NEGATIVE_COLOR)
+
+    sym_scale, sym_capped = treemap_colors.color_scale([Decimal("-6"), Decimal("2")])
+    assert (sym_scale, sym_capped) == (Decimal("6"), False)
+
+    assert treemap_colors.contrast_ratio("#000000", "#ffffff") == pytest.approx(21.0)
+    assert treemap_colors.contrast_ratio("#ffffff", "#000000") == pytest.approx(21.0)
+    with pytest.raises(ValueError, match="expected 6-digit hex color"):
+        treemap_colors._relative_luminance("#fff")
+
+

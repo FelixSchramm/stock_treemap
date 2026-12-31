@@ -30,6 +30,7 @@ DEMO_SNAPSHOT_DIR = Path(__file__).resolve().parent.parent / "demo_snapshot"
 
 _CORE_SCOPES = ("depot", "watchlist", "valuation", "markets")
 _CORE_ANALYSIS_NAMES = ("signal_card", "key_figures")
+SOURCE_TIME_AREAS = ("depot", "watchlist", "markets", "fundamentals", "analysis")
 
 _COMPANIES_DDL = """CREATE TABLE companies (
     key TEXT NOT NULL PRIMARY KEY, yahoo_symbol TEXT, isin TEXT, name TEXT NOT NULL,
@@ -227,6 +228,167 @@ def _export_analysis(
         yield key, _compress_db(build), as_of
 
 
+def _parse_utc_timestamp(raw: object) -> datetime | None:
+    """Parse a timezone-aware ISO-8601 timestamp into UTC without inventing missing zones.
+
+    :param raw: Raw JSON or SQLite timestamp value.
+    :return: Aware UTC datetime, or ``None`` if absent, date-only, naive or invalid.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _parse_iso_date(raw: object) -> str | None:
+    """Validate a strict ``YYYY-MM-DD`` calendar date string.
+
+    :param raw: Raw SQLite ``as_of`` date value.
+    :return: Normalized ISO date string, or ``None`` if invalid.
+    """
+    if not isinstance(raw, str) or len(raw) != 10:
+        return None
+    try:
+        return date.fromisoformat(raw).isoformat()
+    except ValueError:
+        return None
+
+
+def _source_time_entry(
+    stamps: list[datetime], total_count: int, as_of: str | None,
+) -> dict[str, object]:
+    """Summarize exact UTC timestamps alongside item coverage and an optional date.
+
+    :param stamps: Valid aware UTC source timestamps observed in this scope.
+    :param total_count: Total number of items belonging to this scope.
+    :param as_of: Latest ISO date recorded for the scope, or ``None``.
+    :return: JSON-serializable source-time coverage entry.
+    """
+    return {
+        "oldest_at": min(stamps).isoformat() if stamps else None,
+        "newest_at": max(stamps).isoformat() if stamps else None,
+        "known_count": len(stamps),
+        "total_count": total_count,
+        "as_of": as_of,
+    }
+
+
+def _export_source_times(
+    db: sqlite3.Connection, keys: list[str],
+) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]]:
+    """Collect per-area and per-company source timestamps from recorded writes and inputs.
+
+    :param db: Open master SQLite connection (read only).
+    :param keys: Validated Yahoo-backed company keys exported as analysis files.
+    :return: ``(area_times, analysis_times)`` mappings for the snapshot manifest.
+    """
+    area_times: dict[str, dict[str, object]] = {}
+
+    for scope in ("depot", "watchlist"):
+        row = db.execute(
+            "SELECT results.as_of, snapshots.written_at "
+            "FROM results LEFT JOIN snapshots "
+            "ON snapshots.kind = results.scope AND snapshots.day = results.as_of "
+            "WHERE results.scope = ? AND results.key = '' AND results.name = 'bundle'",
+            (scope,),
+        ).fetchone()
+        if row is None:
+            continue
+        stamp = _parse_utc_timestamp(row[1])
+        area_times[scope] = _source_time_entry(
+            [stamp] if stamp is not None else [], 1, _parse_iso_date(row[0]),
+        )
+
+    market_row = db.execute(
+        "SELECT as_of, payload FROM results WHERE scope = 'markets' AND key = '' AND name = 'bundle'"
+    ).fetchone()
+    if market_row is not None:
+        market_stamp: datetime | None = None
+        try:
+            market_payload = json.loads(market_row[1])
+        except (ValueError, TypeError):
+            market_payload = None
+        if isinstance(market_payload, dict):
+            market_stamp = _parse_utc_timestamp(market_payload.get("fetched_at"))
+        area_times["markets"] = _source_time_entry(
+            [market_stamp] if market_stamp is not None else [], 1, _parse_iso_date(market_row[0]),
+        )
+
+    detail_rows = db.execute(
+        "SELECT as_of, payload FROM results WHERE scope = 'valuation' AND name = 'detail'"
+    ).fetchall()
+    if detail_rows:
+        fund_stamps: list[datetime] = []
+        fund_dates: list[str] = []
+        for raw_as_of, raw_payload in detail_rows:
+            if (parsed_day := _parse_iso_date(raw_as_of)) is not None:
+                fund_dates.append(parsed_day)
+            try:
+                payload = json.loads(raw_payload)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(payload, dict) and isinstance(fund := payload.get("fundamentals"), dict):
+                # Never use last_attempt_at (failed attempts) or valuation snapshots.written_at.
+                stamp = (
+                    _parse_utc_timestamp(fund.get("last_checked_at"))
+                    or _parse_utc_timestamp(fund.get("retrieved_at"))
+                )
+                if stamp is not None:
+                    fund_stamps.append(stamp)
+        area_times["fundamentals"] = _source_time_entry(
+            fund_stamps, len(detail_rows), max(fund_dates, default=None),
+        )
+
+    analysis_times: dict[str, dict[str, object]] = {}
+    if keys:
+        key_set = set(keys)
+        datasets_by_key: dict[str, list[datetime]] = {}
+        dataset_counts: dict[str, int] = {}
+        for row_key, fetched_at in db.execute("SELECT key, fetched_at FROM datasets"):
+            if row_key not in key_set:
+                continue
+            dataset_counts[row_key] = dataset_counts.get(row_key, 0) + 1
+            stamp = _parse_utc_timestamp(fetched_at)
+            if stamp is not None:
+                datasets_by_key.setdefault(row_key, []).append(stamp)
+        result_dates = {
+            row_key: parsed_day
+            for row_key, raw_as_of in db.execute(
+                "SELECT key, MAX(as_of) FROM results WHERE scope = 'analysis' GROUP BY key"
+            )
+            if row_key in key_set and (parsed_day := _parse_iso_date(raw_as_of)) is not None
+        }
+        all_oldest: list[datetime] = []
+        all_newest: list[datetime] = []
+        all_dates: list[str] = []
+        for key in keys:
+            stamps = datasets_by_key.get(key, [])
+            ds_total = dataset_counts.get(key, 0)
+            company_as_of = result_dates.get(key)
+            if company_as_of is not None:
+                all_dates.append(company_as_of)
+            if stamps:
+                all_oldest.append(min(stamps))
+                all_newest.append(max(stamps))
+                analysis_times[key] = _source_time_entry(stamps, ds_total, company_as_of)
+            elif ds_total > 0 or company_as_of is not None:
+                analysis_times[key] = _source_time_entry([], ds_total or 1, company_as_of)
+        area_times["analysis"] = {
+            "oldest_at": min(all_oldest).isoformat() if all_oldest else None,
+            "newest_at": max(all_newest).isoformat() if all_newest else None,
+            "known_count": len(all_oldest),
+            "total_count": len(keys),
+            "as_of": max(all_dates, default=None),
+        }
+
+    return area_times, analysis_times
+
+
 def export_snapshot(
     db: sqlite3.Connection,
     target_dir: str | Path,
@@ -255,18 +417,23 @@ def export_snapshot(
         )
     ]
     core_data, core_as_of, generated_at = _export_core(db)
+    area_times, analysis_times = _export_source_times(db, keys)
 
     # Write data objects first so readers never observe a manifest referencing missing files.
     files = {"core": _write_object(out_dir, "core", core_data, core_as_of, source_path)}
     for key, data, as_of in _export_analysis(db, keys):
         prefix = f"analysis/{key}"
-        files[prefix] = _write_object(out_dir, prefix, data, as_of, source_path)
+        entry = _write_object(out_dir, prefix, data, as_of, source_path)
+        if key in analysis_times:
+            entry["source_time"] = analysis_times[key]
+        files[prefix] = entry
 
     manifest: dict[str, object] = {
         "snapshot_schema": SNAPSHOT_SCHEMA,
         "generated_at": generated_at.isoformat(),
         "code_version": version("portfolio-dashboard"),
         "files": files,
+        "source_times": area_times,
     }
     manifest_bytes = (json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     _write_atomic(manifest_path, manifest_bytes)

@@ -435,3 +435,109 @@ def test_stored_depot_routes_revalidate_and_need_a_snapshot(tmp_path, path):
     assert first.headers["cache-control"] == client.get("/api/depot").headers["cache-control"]
     assert empty.status_code == 200
     assert empty.json()["available"] is False
+
+
+def test_status_uses_depot_source_time_across_company_refresh_live_and_recovery(tmp_path):
+    """AC1/AC3/AC4 (#467): /api/status separates generated_at, daily_at, live_at and area ages."""
+    oct23 = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    oct28_1159 = datetime(2026, 10, 28, 11, 59, tzinfo=UTC)
+    oct28_1200 = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
+
+    directory = _copy_demo_snapshot(tmp_path)
+    _update_manifest(
+        directory,
+        generated_at=oct28_1159.isoformat(),
+        source_times={
+            "depot": {
+                "oldest_at": oct23.isoformat(),
+                "newest_at": oct23.isoformat(),
+                "known_count": 1,
+                "total_count": 1,
+                "as_of": "2026-10-23",
+            },
+            "markets": {
+                "oldest_at": oct23.isoformat(),
+                "newest_at": oct23.isoformat(),
+                "known_count": 1,
+                "total_count": 1,
+                "as_of": "2026-10-23",
+            },
+            "fundamentals": {
+                "oldest_at": oct23.isoformat(),
+                "newest_at": oct28_1159.isoformat(),
+                "known_count": 1,
+                "total_count": 2,
+                "as_of": "2026-10-28",
+            },
+            "analysis": {
+                "oldest_at": oct23.isoformat(),
+                "newest_at": oct28_1159.isoformat(),
+                "known_count": 2,
+                "total_count": 2,
+                "as_of": "2026-10-28",
+            },
+        },
+    )
+
+    body = _client(SnapshotSource.from_dir(directory), oct28_1200).get("/api/status").json()
+    assert body["stale"] is True
+    assert body["generated_at"] == oct28_1159.isoformat()
+    assert body["daily_at"] == oct23.isoformat()
+    assert body["live_at"] is None
+    assert body["age_minutes"] == 5 * 24 * 60
+    assert body["depot_age_unknown"] is False
+    assert body["source_time_fallback"] is False
+    assert "23.10.2026, 12:00 UTC" in body["message"]
+    assert "23.10.2026, 12:00 UTC" in body["reason"]
+    assert set(body["areas"]) == {"depot", "watchlist", "markets", "fundamentals", "analysis"}
+    assert body["areas"]["watchlist"]["oldest_at"] is None
+    assert "nicht enthalten" in body["areas"]["watchlist"]["text"]
+    assert body["areas"]["analysis"]["newest_at"] == oct28_1159.isoformat()
+    assert any(line.startswith("Manifest erzeugt:") for line in body["area_lines"])
+
+    # Weekend boundary: Friday Oct 23 12:00 UTC checked Monday Oct 26 07:00 UTC stays fresh in UI.
+    monday = datetime(2026, 10, 26, 7, 0, tzinfo=UTC)
+    assert _client(SnapshotSource.from_dir(directory), monday).get("/api/status").json()["stale"] is False
+
+    # Newer live overlay keeps its own timestamp and cannot clear the stale Depot baseline.
+    _write_live(directory, oct28_1200)
+    with_live = _client(SnapshotSource.from_dir(directory), oct28_1200).get("/api/status").json()
+    assert with_live["stale"] is True
+    assert with_live["live_at"] == oct28_1200.isoformat()
+    assert with_live["daily_at"] == oct23.isoformat()
+    assert with_live["age_minutes"] == 0
+    assert "23.10.2026, 12:00 UTC" in with_live["reason"]
+    assert any(line.startswith("Live-Kurse:") for line in with_live["area_lines"])
+
+    # Actual Depot update clears the age warning.
+    _update_manifest(
+        directory,
+        source_times={
+            "depot": {
+                "oldest_at": oct28_1159.isoformat(),
+                "newest_at": oct28_1159.isoformat(),
+                "known_count": 1,
+                "total_count": 1,
+                "as_of": "2026-10-28",
+            },
+        },
+    )
+    recovered = _client(SnapshotSource.from_dir(directory), oct28_1200).get("/api/status").json()
+    assert recovered["stale"] is False
+    assert recovered["reason"] is None
+    assert recovered["daily_at"] == oct28_1159.isoformat()
+
+    # Unknown Depot age in a modern manifest is flagged stale with null age_minutes.
+    (directory / "live" / "manifest.json").unlink()
+    _update_manifest(
+        directory,
+        source_times={
+            "depot": {"oldest_at": None, "newest_at": None, "known_count": 0, "total_count": 1, "as_of": "2026-10-23"},
+        },
+    )
+    unknown = _client(SnapshotSource.from_dir(directory), oct28_1200).get("/api/status").json()
+    assert unknown["stale"] is True
+    assert unknown["depot_age_unknown"] is True
+    assert unknown["daily_at"] is None
+    assert unknown["age_minutes"] is None
+    assert "unbekannt" in unknown["reason"]

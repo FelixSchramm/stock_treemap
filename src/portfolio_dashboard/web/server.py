@@ -47,6 +47,7 @@ from portfolio_dashboard.analysis_session import (
     session_detail,
 )
 from portfolio_dashboard.backend.adhoc import ASSESSMENT_KIND
+from portfolio_dashboard.backend.export import SOURCE_TIME_AREAS
 from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
 from portfolio_dashboard.exploration.selection import stored_companies
 from portfolio_dashboard.refresh import _format_timestamp
@@ -65,9 +66,11 @@ from portfolio_dashboard.request_client import (
     interpret_status,
 )
 from portfolio_dashboard.snapshot_source import (
+    AREA_LABELS,
     SnapshotCoordinator,
     SnapshotError,
     SnapshotSource,
+    format_source_time,
 )
 from portfolio_dashboard.valuation_detail import NOT_SAVED_TEXT
 from portfolio_dashboard.valuation_overview import (
@@ -405,11 +408,14 @@ def _iso(moment: datetime | None) -> str | None:
 def snapshot_status(coordinator: SnapshotCoordinator, now: datetime) -> dict[str, object]:
     """Describe data age and quality of the served snapshot for ``/api/status``.
 
-    ``stale`` follows the Streamlit banner (#203): it is true whenever the app must
-    not show the data without a warning (older than one trading day, last run
-    failed, unsupported ``snapshot_schema`` or no usable snapshot), and ``reason``
-    then names the cause in German. ``age_minutes`` refers to the newest data
-    stand, i.e. the live file when it is newer than the daily manifest.
+    ``stale`` follows the Streamlit banner (#203, #467): it is true whenever the app must
+    not show the data without a warning (Depot data older than one trading day or of
+    unknown age in a manifest with ``source_times``, last run failed, unsupported
+    ``snapshot_schema`` or no usable snapshot), and ``reason`` then names the cause in
+    German. ``generated_at`` keeps the manifest generation timestamp separately from
+    ``daily_at`` (the actual Depot data timestamp) and ``live_at`` (the active live
+    overlay). ``age_minutes`` refers to the newest usable Depot/live stand, or ``None``
+    when the Depot age is unknown and no live overlay is active.
 
     :param coordinator: Coordinator of the served snapshot; this call pins the
         version it reports until the next ``status`` call.
@@ -421,20 +427,50 @@ def snapshot_status(coordinator: SnapshotCoordinator, now: datetime) -> dict[str
     if not banner.available:
         return {
             "generated_at": None,
+            "daily_at": None,
             "live_at": None,
             "age_minutes": None,
             "snapshot_schema": None,
             "last_run": None,
             "stale": True,
+            "depot_age_unknown": False,
+            "source_time_fallback": False,
+            "areas": {},
+            "area_lines": [],
             "reason": banner.reason,
             "message": banner.message,
         }
     last_run = coordinator.last_run
-    age_seconds = (now - banner.effective_at).total_seconds()
+    age_minutes = (
+        None
+        if banner.effective_at is None
+        else max(0, int((now - banner.effective_at).total_seconds() // 60))
+    )
+    areas: dict[str, dict[str, object]] = {}
+    if not banner.source_time_fallback:
+        source_times = coordinator.source_times
+        for area in SOURCE_TIME_AREAS:
+            entry = source_times.get(area)
+            area_age = (
+                None
+                if entry is None or entry.oldest_at is None
+                else max(0, int((now - entry.oldest_at).total_seconds() // 60))
+            )
+            areas[area] = {
+                "label": AREA_LABELS[area],
+                "oldest_at": _iso(entry.oldest_at) if entry is not None else None,
+                "newest_at": _iso(entry.newest_at) if entry is not None else None,
+                "age_minutes": area_age,
+                "known_count": entry.known_count if entry is not None else 0,
+                "total_count": entry.total_count if entry is not None else 0,
+                "as_of": entry.as_of.isoformat() if entry is not None and entry.as_of is not None else None,
+                "text": format_source_time(area, entry, now),
+            }
     return {
-        "generated_at": _iso(banner.daily_at),
+        "generated_at": _iso(banner.generated_at),
+        "daily_at": _iso(banner.daily_at),
         "live_at": _iso(banner.live_at),
-        "age_minutes": max(0, int(age_seconds // 60)),
+        "age_minutes": age_minutes,
         "snapshot_schema": coordinator.snapshot_schema,
         "last_run": None if last_run is None else {
             "kind": last_run.kind,
@@ -443,6 +479,10 @@ def snapshot_status(coordinator: SnapshotCoordinator, now: datetime) -> dict[str
             "finished_at": _iso(last_run.finished_at),
         },
         "stale": banner.stale or banner.failed_run is not None,
+        "depot_age_unknown": banner.depot_age_unknown,
+        "source_time_fallback": banner.source_time_fallback,
+        "areas": areas,
+        "area_lines": list(banner.area_lines),
         "reason": banner.reason,
         "message": banner.message,
     }

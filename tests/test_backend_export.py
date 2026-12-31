@@ -275,7 +275,7 @@ def test_v2_master_can_still_export_and_migrate(tmp_path):
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 2
     with closing(store.open_store(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
         assert store.get_company(db, "AAA") is not None
         assert db.execute("SELECT COUNT(*) FROM snapshot_publications").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM live_publications").fetchone()[0] == 0
@@ -589,3 +589,199 @@ def test_demo_snapshot_contains_only_synthetic_fixtures():
             }
         difference = _first_difference(expected_rows, actual_rows, key)
         assert difference is None, difference
+
+
+def test_company_only_run_advances_generation_without_advancing_depot_source_time(tmp_path):
+    """AC1 (#466): a newer company-only run advances generated_at while Depot stays on Oct 23."""
+    db_path = tmp_path / "master.sqlite"
+    oct23 = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    oct23_day = date(2026, 10, 23)
+    oct28 = datetime(2026, 10, 28, 11, 59, tzinfo=UTC)
+    oct28_day = date(2026, 10, 28)
+
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("daily-1", "daily", oct23, oct23, "ok", "0.1.0"))
+        store.upsert_result(db, store.Result("depot", "", "bundle", oct23_day, {"cash": "10"}))
+        store.upsert_snapshot(db, store.Snapshot(oct23_day, "depot", {"cash": "10"}, oct23))
+        store.upsert_result(db, store.Result("watchlist", "", "bundle", oct23_day, {"items": []}))
+        store.upsert_snapshot(db, store.Snapshot(oct23_day, "watchlist", {"items": []}, oct23))
+        store.upsert_result(db, store.Result("markets", "", "bundle", oct23_day, {"fetched_at": oct23.isoformat()}))
+        store.upsert_result(
+            db,
+            store.Result(
+                "valuation", "PRIVATE-ID-1", "detail", oct23_day,
+                {"fundamentals": {"last_checked_at": oct23.isoformat(), "retrieved_at": oct23.isoformat()}},
+            ),
+        )
+        for symbol in ("AAA", "BRK/B"):
+            key = company_key(symbol)
+            store.upsert_company(db, store.Company(key, symbol, None, symbol, "stock", "USD", "NMS", ("default",)))
+            store.upsert_dataset(db, store.Dataset(key, "prices", oct23_day, oct23, {"rows": 1}))
+            store.upsert_result(db, store.Result("analysis", key, "theme:1:default", oct23_day, '{"v":1}'))
+
+    first = export.export_from_path(db_path, tmp_path / "first")
+    assert first["generated_at"] == oct23.isoformat()
+    for area in ("depot", "watchlist", "markets", "fundamentals", "analysis"):
+        assert first["source_times"][area] == {
+            "oldest_at": oct23.isoformat(),
+            "newest_at": oct23.isoformat(),
+            "known_count": 1 if area != "analysis" else 2,
+            "total_count": 1 if area != "analysis" else 2,
+            "as_of": oct23_day.isoformat(),
+        }
+
+    # Add a successful company-only run for AAA at 2026-10-28 11:59 UTC.
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("req-1", "request", oct28, oct28, "ok", "0.1.0"))
+        store.upsert_dataset(db, store.Dataset("AAA", "prices", oct28_day, oct28, {"rows": 2}))
+        store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", oct28_day, '{"v":2}'))
+
+    second = export.export_from_path(db_path, tmp_path / "second")
+    assert second["generated_at"] == oct28.isoformat()
+    for area in ("depot", "watchlist", "markets", "fundamentals"):
+        assert second["source_times"][area]["oldest_at"] == oct23.isoformat()
+        assert second["source_times"][area]["newest_at"] == oct23.isoformat()
+    assert second["source_times"]["analysis"] == {
+        "oldest_at": oct23.isoformat(),
+        "newest_at": oct28.isoformat(),
+        "known_count": 2,
+        "total_count": 2,
+        "as_of": oct28_day.isoformat(),
+    }
+    assert second["files"]["analysis/AAA"]["source_time"]["oldest_at"] == oct28.isoformat()
+    assert second["files"]["analysis/BRK_B"]["source_time"]["oldest_at"] == oct23.isoformat()
+
+
+def test_valuation_refresh_and_failed_fetches_preserve_source_times(tmp_path):
+    """AC2/AC3/AC4 (#466): recalculation and failed fetches cannot advance data timestamps."""
+    db_path = tmp_path / "master.sqlite"
+    oct23 = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
+    oct23_day = date(2026, 10, 23)
+    oct28_recalc = datetime(2026, 10, 28, 14, 0, tzinfo=UTC)
+    oct28_day = date(2026, 10, 28)
+
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("daily-1", "daily", oct23, oct23, "ok", "0.1.0"))
+        store.upsert_result(db, store.Result("watchlist", "", "bundle", oct23_day, {"items": []}))
+        store.upsert_snapshot(db, store.Snapshot(oct23_day, "watchlist", {"items": []}, oct23))
+        store.upsert_result(db, store.Result("markets", "", "bundle", oct23_day, {"fetched_at": oct23.isoformat()}))
+        store.upsert_company(db, store.Company("AAA", "AAA", None, "AAA", "stock", "USD", "NMS", ("default",)))
+        store.upsert_dataset(db, store.Dataset("AAA", "prices", oct23_day, oct23, {"rows": 1}))
+        store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", oct23_day, '{"v":1}'))
+        store.upsert_result(
+            db,
+            store.Result(
+                "valuation", "PRIVATE-ISIN-001", "detail", oct23_day,
+                {"fundamentals": {"last_checked_at": oct23.isoformat(), "retrieved_at": oct23.isoformat()}},
+            ),
+        )
+        store.upsert_snapshot(db, store.Snapshot(oct23_day, "valuation", {"rows": []}, oct23))
+
+    # Recalculate valuation after failed attempts without changing fundamental inputs or analysis dataset.
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("val-1", "request", oct28_recalc, oct28_recalc, "partial", "0.1.0"))
+        store.upsert_snapshot(db, store.Snapshot(oct28_day, "valuation", {"rows": []}, oct28_recalc))
+        store.upsert_result(
+            db,
+            store.Result(
+                "valuation", "PRIVATE-ISIN-001", "detail", oct28_day,
+                {
+                    "fundamentals": {
+                        "last_checked_at": oct23.isoformat(),
+                        "retrieved_at": oct23.isoformat(),
+                        "last_attempt_at": oct28_recalc.isoformat(),
+                    }
+                },
+            ),
+        )
+        store.record_fetch_failure(db, "AAA", "prices", oct28_recalc, "timeout")
+
+    recalculated = export.export_from_path(db_path, tmp_path / "recalc")
+    assert recalculated["generated_at"] == oct28_recalc.isoformat()
+    assert recalculated["source_times"]["fundamentals"] == {
+        "oldest_at": oct23.isoformat(),
+        "newest_at": oct23.isoformat(),
+        "known_count": 1,
+        "total_count": 1,
+        "as_of": oct28_day.isoformat(),
+    }
+    for unchanged in ("watchlist", "markets", "analysis"):
+        assert recalculated["source_times"][unchanged]["oldest_at"] == oct23.isoformat()
+        assert recalculated["source_times"][unchanged]["newest_at"] == oct23.isoformat()
+
+    # Add a newer input and an entry without timestamp to verify mixed-age coverage and privacy.
+    oct28_fresh = datetime(2026, 10, 28, 10, 0, tzinfo=UTC)
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_result(
+            db,
+            store.Result(
+                "valuation", "PRIVATE-ISIN-002", "detail", oct28_day,
+                {"fundamentals": {"last_checked_at": None, "retrieved_at": oct28_fresh.isoformat()}},
+            ),
+        )
+        store.upsert_result(
+            db,
+            store.Result(
+                "valuation", "PRIVATE-ISIN-003", "detail", oct28_day,
+                {"fundamentals": {"last_checked_at": None, "retrieved_at": None}},
+            ),
+        )
+
+    mixed = export.export_from_path(db_path, tmp_path / "mixed")
+    assert mixed["source_times"]["fundamentals"] == {
+        "oldest_at": oct23.isoformat(),
+        "newest_at": oct28_fresh.isoformat(),
+        "known_count": 2,
+        "total_count": 3,
+        "as_of": oct28_day.isoformat(),
+    }
+    manifest_text = json.dumps(mixed)
+    assert "PRIVATE-ISIN-001" not in manifest_text
+    assert "PRIVATE-ISIN-002" not in manifest_text
+    assert "PRIVATE-ISIN-003" not in manifest_text
+
+
+def test_absent_watchlist_and_date_only_sources_never_invent_exact_times(tmp_path):
+    """AC3 (#466): absent areas have no entry and date-only or malformed inputs keep null times."""
+    db_path = tmp_path / "master.sqlite"
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_run(db, store.Run("daily-1", "daily", NOW, NOW, "ok", "0.1.0"))
+        # Leftover snapshot row must not create a Watchlist timestamp when results are absent.
+        store.upsert_snapshot(db, store.Snapshot(DAY, "watchlist", {"items": []}, NOW))
+        # Date-only depot (no matching snapshot row) and markets (no fetched_at).
+        store.upsert_result(db, store.Result("depot", "", "bundle", DAY, {"cash": "10"}))
+        store.upsert_result(db, store.Result("markets", "", "bundle", DAY, {"groups": {}}))
+        # Naive timestamp must not be accepted as exact UTC.
+        store.upsert_result(db, store.Result("valuation", "X", "detail", DAY, {
+            "fundamentals": {"last_checked_at": "2026-10-23T12:00:00"},
+        }))
+        store.upsert_company(db, store.Company("AAA", "AAA", None, "AAA", "stock", "USD", "NMS", ("default",)))
+        store.upsert_company(db, store.Company("BBB", "BBB", None, "BBB", "stock", "USD", "NMS", ("default",)))
+        store.upsert_result(db, store.Result("analysis", "AAA", "theme:1:default", DAY, '{"v":1}'))
+
+    manifest = export.export_from_path(db_path, tmp_path / "out")
+    source_times = manifest["source_times"]
+    assert "watchlist" not in source_times
+    for area in ("depot", "markets", "fundamentals"):
+        assert source_times[area] == {
+            "oldest_at": None,
+            "newest_at": None,
+            "known_count": 0,
+            "total_count": 1,
+            "as_of": DAY.isoformat(),
+        }
+    assert source_times["analysis"] == {
+        "oldest_at": None,
+        "newest_at": None,
+        "known_count": 0,
+        "total_count": 2,
+        "as_of": DAY.isoformat(),
+    }
+    assert manifest["files"]["analysis/AAA"]["source_time"] == {
+        "oldest_at": None,
+        "newest_at": None,
+        "known_count": 0,
+        "total_count": 1,
+        "as_of": DAY.isoformat(),
+    }
+    assert "source_time" not in manifest["files"]["analysis/BBB"]

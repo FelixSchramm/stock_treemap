@@ -15,6 +15,11 @@ import pandas as pd
 from portfolio_dashboard import edgar
 from portfolio_dashboard.exploration import data
 from portfolio_dashboard.exploration.selection import Company
+from portfolio_dashboard.fundamentals_normalization import (
+    FAILURE_ACCESS_RESTRICTED,
+    FAILURE_PROVIDER_ERROR,
+    FAILURE_TIMEOUT,
+)
 from portfolio_dashboard.fundamentals_provider import (
     _quiet_provider_logs,
     classify_error,
@@ -36,6 +41,12 @@ _WEEKLY = {
     "income", "quarter_income", "balance", "cash", "quarter_cash", "earnings", "dividends",
     "estimates", "revenue_estimates", "eps_trend", "eps_revisions", "valuation", "edgar_fundamentals",
 }
+_PASSING_REASONS = frozenset({
+    "yahoo_rate_limited",
+    FAILURE_ACCESS_RESTRICTED,
+    FAILURE_TIMEOUT,
+    FAILURE_PROVIDER_ERROR,
+})
 _STEP = "analysis-data"
 
 
@@ -162,6 +173,40 @@ def _log_company(fetched, skipped, failed):
               ",".join(fetched), ",".join(skipped), ",".join(failed))
 
 
+def _weekly_catch_up_due(db, key, name, day):
+    """Return True when a weekly dataset should be retried or filled outside its regular day.
+
+    :param db: SQLite master store connection.
+    :param key: company key.
+    :param name: dataset name in ``_WEEKLY``.
+    :param day: Berlin calendar date of the run.
+    :return: whether to fetch the dataset now.
+    """
+    attempt = store.latest_fetch(db, key, name)
+    if attempt is None:
+        return True
+    if attempt.status != "ok" and attempt.reason in _PASSING_REASONS:
+        return True
+    # Use the Berlin calendar day so late-UTC attempts do not age a day early.
+    return (day - attempt.attempted_at.astimezone(_BERLIN).date()).days >= 7
+
+
+def _fetch_order(db, company):
+    """Order Depot companies first, then never-attempted and oldest ``info`` attempts.
+
+    :param db: SQLite master store connection.
+    :param company: registered company record.
+    :return: sort key tuple placing Depot and longest-waiting shares first.
+    """
+    attempt = store.latest_fetch(db, company.key, "info")
+    return (
+        "depot" not in company.sources,
+        attempt is not None,
+        attempt.attempted_at if attempt is not None else None,
+        company.key,
+    )
+
+
 def _refresh_company(db, company, *, ticker_factory, request, day, user_agent, sec_client):
     """Refresh independent resources only after verifying the registered listing."""
     key, symbol = company.key, company.yahoo_symbol
@@ -207,7 +252,7 @@ def _refresh_company(db, company, *, ticker_factory, request, day, user_agent, s
         if user_agent and coverage in (None, edgar.STATUS_EQUITY_FORM_UNKNOWN):
             calls["edgar_fundamentals"] = lambda: request(lambda: _sec_fundamentals(sec_client, symbol))
         for name, read in calls.items():
-            if name in _WEEKLY and not weekly:
+            if name in _WEEKLY and not weekly and not _weekly_catch_up_due(db, key, name, day):
                 continue
             fetch(name, read)
         return not failed
@@ -236,6 +281,7 @@ def refresh_analysis_data(db, started, *, ticker_factory=None, sleep=time.sleep,
     companies = selected_companies(db, only, limit)
     if not companies:
         return True
+    companies = sorted(companies, key=partial(_fetch_order, db))
     day = started.astimezone(_BERLIN).date()
     request = _Requests(clock, sleep, clock() + timedelta(hours=3), pause)
     sec_client = edgar.EdgarClient(sec_user_agent, clock=clock, require_access=request.check_time)

@@ -1,5 +1,6 @@
 """Validate and process refresh requests from R2 and the optional local inbox."""
 
+import hashlib
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from portfolio_dashboard.fundamentals_config import (
     load_fundamental_subjects,
 )
 from portfolio_dashboard.private_store import PrivateDatabase, PrivateStorageError
-from portfolio_dashboard.scenario_codec import decode_document
+from portfolio_dashboard.scenario_codec import decode_document, encode_document
 from portfolio_dashboard.scenarios import (
     ScenarioConflict,
     ScenarioDocument,
@@ -31,6 +32,12 @@ from . import alerts, store
 from .daily import new_run, run_steps
 from .export import _write_atomic, write_run_status
 from .lock import backend_lock
+from .metrics import (
+    parse_utc_timestamp,
+    record_request_rate_limited,
+    record_request_started,
+    record_run,
+)
 from .r2 import Publisher, load_publisher
 from .settings import load_settings
 from .wake import wake
@@ -47,7 +54,7 @@ _RETENTION = timedelta(days=7)
 _LOCK_WAIT_SECONDS = 120
 _BERLIN = ZoneInfo("Europe/Berlin")
 _STEPS = {
-    "full": ("depot-watchlist", "depot-performance", "markets", "valuation"),
+    "full": ("depot-watchlist", "depot-performance", "depot-risk", "markets", "valuation"),
     "company": ("analysis-data", "analysis-results"),
     "valuation": ("valuation",),
 }
@@ -166,6 +173,9 @@ def _parse_assumption(raw: bytes, identity_key: str, requested_at: datetime) -> 
     return _Assumption(request_id, identity_key, base_revision, document, requested_at)
 
 
+_SAME_REQUESTED_AT = object()
+
+
 @dataclass(frozen=True)
 class _Request:
     """A validated request with a normalized ordering timestamp."""
@@ -173,6 +183,7 @@ class _Request:
     kind: str
     key: str | None
     requested_at: datetime
+    metric_requested_at: object = _SAME_REQUESTED_AT
 
 
 def _parse(raw: bytes, request_id: str, db) -> _Request:
@@ -414,144 +425,176 @@ def _load_subjects() -> tuple[dict[str, object], str | None]:
 
 
 def _protected_receipt(db, status_id: str) -> bool:
-    """Return whether a queue receipt already owns status_id for another or completed job."""
-    receipt = db.execute(
-        "SELECT kind, run_id, finished_at FROM request_queue WHERE id = ?", (status_id,),
-    ).fetchone()
-    return receipt is not None and (
-        receipt["kind"] != "valuation" or bool(receipt["run_id"] or receipt["finished_at"])
-    )
+    """Return whether a queue receipt already owns status_id."""
+    return db.execute(
+        "SELECT 1 FROM request_queue WHERE id = ?", (status_id,),
+    ).fetchone() is not None
+
+
+def _rejection_id(status_id: str, entry_fallback: str, parsed: _Assumption) -> str:
+    """Return a deterministic rejection status ID that cannot overwrite status_id."""
+    if entry_fallback != status_id:
+        return entry_fallback
+    digest = hashlib.sha256(encode_document(parsed.document).encode("utf-8")).hexdigest()
+    return str(uuid5(NAMESPACE_URL, f"assumptions-rejected:{entry_fallback}:{parsed.base_revision}:{digest}"))
+
+
+def _reject_items(
+    files: _Files,
+    status_id: str,
+    items: list[tuple[_Entry, str, _Assumption]],
+    error: _Rejected,
+    now: datetime,
+) -> None:
+    """Reject assumption items under non-colliding IDs so status_id stays intact."""
+    for entry, entry_fallback, parsed in items:
+        _reject_entries(files, _rejection_id(status_id, entry_fallback, parsed), [entry], error, now)
 
 
 def _scan_assumptions(
-    db, files: _Files, now: datetime,
-) -> tuple[dict[str, tuple[datetime, str]], set[str]]:
-    """Validate and apply assumption submissions before dispatching valuation requests."""
+    db, files: _Files, now: datetime, stack: ExitStack,
+) -> tuple[dict[str, tuple[datetime, str, list[_Entry]]], dict[str, list[_Entry]], set[str]]:
+    """Validate and apply assumption submissions, keeping entries until final status delivery."""
     grouped: dict[str, list[tuple[_Entry, str, _Assumption]]] = {}
     rejected_ids: set[str] = set()
-    with ExitStack() as stack:
-        for entry in files.assumption_entries(stack):
-            rel = entry.rel if entry.rel is not None else entry.name
-            fallback_id = str(uuid5(NAMESPACE_URL, f"assumptions:{entry.local}:{rel!a}"))
+    # Caller's ExitStack keeps local dir_fds alive until _finish removes completed entries.
+    for entry in files.assumption_entries(stack):
+        rel = entry.rel if entry.rel is not None else entry.name
+        fallback_id = str(uuid5(NAMESPACE_URL, f"assumptions:{entry.local}:{rel!a}"))
+        raw: bytes | None = None
+        try:
+            identity_key, requested_at = _assumption_path(rel)
             try:
-                identity_key, requested_at = _assumption_path(rel)
-                try:
-                    raw = files.read(entry, max_bytes=_ASSUMPTION_MAX_BYTES, oversized=_ASSUMPTION_OVERSIZED)
-                except FileNotFoundError:
-                    continue
-                parsed = _parse_assumption(raw, identity_key, requested_at)
-            except _Rejected as error:
-                if error.request_id is not None and not _protected_receipt(db, error.request_id):
-                    _reject_entries(files, error.request_id, [entry], error, now)
-                    rejected_ids.add(error.request_id)
-                else:
-                    _reject_entries(files, fallback_id, [entry], error, now)
+                raw = files.read(entry, max_bytes=_ASSUMPTION_MAX_BYTES, oversized=_ASSUMPTION_OVERSIZED)
+            except FileNotFoundError:
                 continue
-            status_id = parsed.request_id or fallback_id
-            grouped.setdefault(status_id, []).append((entry, fallback_id, parsed))
+            parsed = _parse_assumption(raw, identity_key, requested_at)
+        except _Rejected as error:
+            if error.request_id is not None and not _protected_receipt(db, error.request_id):
+                _reject_entries(files, error.request_id, [entry], error, now)
+                rejected_ids.add(error.request_id)
+            else:
+                target_id = fallback_id
+                if _protected_receipt(db, fallback_id):
+                    digest = hashlib.sha256(raw if raw is not None else str(error).encode("utf-8")).hexdigest()
+                    target_id = str(uuid5(NAMESPACE_URL, f"assumptions-rejected:{fallback_id}:{digest}"))
+                _reject_entries(files, target_id, [entry], error, now)
+            continue
+        status_id = parsed.request_id or fallback_id
+        grouped.setdefault(status_id, []).append((entry, fallback_id, parsed))
 
-        accepted: dict[str, tuple[datetime, str]] = {}
-        if not grouped:
-            return accepted, rejected_ids
+    accepted: dict[str, tuple[datetime, str, list[_Entry]]] = {}
+    replays: dict[str, list[_Entry]] = {}
+    if not grouped:
+        return accepted, replays, rejected_ids
 
-        subjects_cache: tuple[dict[str, object], str | None] | None = None
-        repository: ScenarioRepository | None = None
-        ordered = sorted(
-            grouped.items(),
-            key=lambda item: (min(p.requested_at for _, _, p in item[1]), item[0]),
-        )
-        for status_id, items in ordered:
-            entries = [entry for entry, _, _ in items]
-            if status_id in rejected_ids:
-                for entry, entry_fallback, _ in items:
-                    files.remove(entry, f"{entry_fallback}.json")
-                continue
-            receipt = db.execute("SELECT * FROM request_queue WHERE id = ?", (status_id,)).fetchone()
-            if receipt is not None and receipt["kind"] != "valuation":
-                error = _Rejected("Annahmen-ID gehört bereits zu einer anderen Auftragsart.", code="invalid")
-                for entry, entry_fallback, _ in items:
-                    _reject_entries(files, entry_fallback, [entry], error, now)
-                continue
-            unique = {(p.identity_key, p.base_revision, p.document) for _, _, p in items}
-            if len(unique) != 1:
-                _reject_entries(
-                    files, status_id, entries,
-                    _Rejected("Mehrere Annahmen-Dateien verwenden dieselbe ID.", code="invalid"), now,
-                )
-                rejected_ids.add(status_id)
-                continue
-            parsed = items[0][2]
+    subjects_cache: tuple[dict[str, object], str | None] | None = None
+    repository: ScenarioRepository | None = None
+    ordered = sorted(
+        grouped.items(),
+        key=lambda item: (min(p.requested_at for _, _, p in item[1]), item[0]),
+    )
+    for status_id, items in ordered:
+        entries = [entry for entry, _, _ in items]
+        if status_id in rejected_ids:
+            for entry, entry_fallback, _ in items:
+                files.remove(entry, f"{entry_fallback}.json")
+            continue
+        receipt = db.execute("SELECT * FROM request_queue WHERE id = ?", (status_id,)).fetchone()
+        if receipt is not None and receipt["kind"] != "valuation":
+            error = _Rejected("Annahmen-ID gehört bereits zu einer anderen Auftragsart.", code="invalid")
+            _reject_items(files, status_id, items, error, now)
+            continue
+        unique = {(p.identity_key, p.base_revision, p.document) for _, _, p in items}
+        if len(unique) != 1:
+            error = _Rejected("Mehrere Annahmen-Dateien verwenden dieselbe ID.", code="invalid")
             if receipt is not None:
-                if receipt["run_id"] or receipt["finished_at"]:
-                    for entry in entries:
-                        files.remove(entry)
-                    continue
-                accepted[status_id] = (parsed.requested_at, receipt["queued_at"])
-                for entry in entries:
-                    files.remove(entry)
-                continue
-
-            if subjects_cache is None:
-                subjects_cache = _load_subjects()
-            subjects, directory = subjects_cache
-            subject = subjects.get(parsed.identity_key)
-            try:
-                if subject is None:
-                    raise _Rejected("Unbekannte Wertpapier-Identität.", code="unknown_identity")
-                if store_key(parsed.document.originals.identity.data_key) != parsed.identity_key:
-                    raise _Rejected("Annahmen-Identität stimmt nicht mit dem Pfad überein.", code="invalid")
-                if directory is None:
-                    raise PrivateStorageError("path")
-                if repository is None:
-                    repository = ScenarioRepository(PrivateDatabase.for_backend(directory))
-                try:
-                    current = repository.get(subject.identity)
-                except ScenarioConflict:
-                    raise _Rejected(
-                        "Konflikt: Gespeicherte Revision stimmt nicht mit base_revision überein.",
-                        code="conflict",
-                    ) from None
-                expected = 0 if current is None else current.revision
-                if parsed.base_revision != expected:
-                    raise _Rejected(
-                        "Konflikt: Gespeicherte Revision stimmt nicht mit base_revision überein.",
-                        code="conflict",
-                    )
-                try:
-                    repository.save(parsed.document)
-                except ScenarioConflict:
-                    raise _Rejected(
-                        "Konflikt: Gespeicherte Revision stimmt nicht mit base_revision überein.",
-                        code="conflict",
-                    ) from None
-                except PrivateStorageError:
-                    raise
-                except ValueError:
-                    raise _Rejected("Annahmen-Version oder Änderungszeitpunkt ist ungültig.", code="invalid") from None
-            except _Rejected as error:
+                _reject_items(files, status_id, items, error, now)
+            else:
                 _reject_entries(files, status_id, entries, error, now)
                 rejected_ids.add(status_id)
-                continue
+            continue
+        parsed = items[0][2]
+        settled = receipt is not None and bool(receipt["run_id"] or receipt["finished_at"])
 
-            queued_at = now.isoformat()
-            with db:
-                db.execute(
-                    "INSERT OR IGNORE INTO request_queue (id, kind, queued_at) VALUES (?, 'valuation', ?)",
-                    (status_id, queued_at),
-                )
-            for entry in entries:
-                files.remove(entry)
-            accepted[status_id] = (parsed.requested_at, queued_at)
-        return accepted, rejected_ids
+        if subjects_cache is None:
+            subjects_cache = _load_subjects()
+        subjects, directory = subjects_cache
+        subject = subjects.get(parsed.identity_key)
+        try:
+            if subject is None:
+                raise _Rejected("Unbekannte Wertpapier-Identität.", code="unknown_identity")
+            if store_key(parsed.document.originals.identity.data_key) != parsed.identity_key:
+                raise _Rejected("Annahmen-Identität stimmt nicht mit dem Pfad überein.", code="invalid")
+            if directory is None:
+                raise PrivateStorageError("path")
+            if repository is None:
+                repository = ScenarioRepository(PrivateDatabase.for_backend(directory))
+            try:
+                if settled:
+                    matched = repository.verify_receipt(
+                        status_id,
+                        subject.identity,
+                        parsed.document,
+                        base_revision=parsed.base_revision,
+                    )
+                else:
+                    matched = repository.submit(
+                        status_id,
+                        subject.identity,
+                        parsed.document,
+                        base_revision=parsed.base_revision,
+                    )
+            except ScenarioConflict:
+                raise _Rejected(
+                    "Konflikt: Gespeicherte Revision stimmt nicht mit base_revision überein.",
+                    code="conflict",
+                ) from None
+            except PrivateStorageError:
+                raise
+            except ValueError:
+                raise _Rejected("Annahmen-Version oder Änderungszeitpunkt ist ungültig.", code="invalid") from None
+        except _Rejected as error:
+            if receipt is not None:
+                _reject_items(files, status_id, items, error, now)
+            else:
+                _reject_entries(files, status_id, entries, error, now)
+                rejected_ids.add(status_id)
+            continue
+
+        if settled:
+            # Retry final status delivery only when a matching private receipt owns this run.
+            if matched is not None and receipt["run_id"]:
+                replays[status_id] = entries
+            else:
+                for entry in entries:
+                    files.remove(entry)
+            continue
+
+        if receipt is not None:
+            accepted[status_id] = (parsed.requested_at, receipt["queued_at"], entries)
+            continue
+
+        queued_at = now.isoformat()
+        with db:
+            db.execute(
+                "INSERT OR IGNORE INTO request_queue (id, kind, queued_at, requested_at) "
+                "VALUES (?, 'valuation', ?, ?)",
+                (status_id, queued_at, parsed.requested_at.astimezone(UTC).isoformat()),
+            )
+        accepted[status_id] = (parsed.requested_at, queued_at, entries)
+    return accepted, replays, rejected_ids
 
 
 def _scan(
     db, files: _Files, now: datetime,
-    accepted_assumptions: dict[str, tuple[datetime, str]] | None = None,
+    accepted_assumptions: dict[str, tuple[datetime, str, list[_Entry]]] | None = None,
+    replay_assumptions: dict[str, list[_Entry]] | None = None,
     rejected_assumption_ids: set[str] | None = None,
 ):
     """Collect valid pending requests and finish any interrupted queue cleanup."""
     accepted_assumptions = accepted_assumptions or {}
+    replay_assumptions = replay_assumptions or {}
     rejected_assumption_ids = rejected_assumption_ids or set()
     by_id: dict[str, list[_Entry]] = {}
     for entry in files.entries():
@@ -559,7 +602,9 @@ def _scan(
         by_id.setdefault(request_id, []).append(entry)
 
     pending = {}
-    for request_id, entries in by_id.items():
+    for request_id in dict.fromkeys((*by_id, *replay_assumptions)):
+        entries = by_id.get(request_id, [])
+        assumption_entries = replay_assumptions.get(request_id, [])
         if request_id in rejected_assumption_ids:
             for entry in entries:
                 files.remove(entry)
@@ -574,10 +619,16 @@ def _scan(
                     store.upsert_run(db, run)
                     db.execute("UPDATE request_queue SET finished_at = ? WHERE run_id = ?", (finished, run.id))
                 write_run_status(run)
+                record_run(run)
                 receipt = dict(receipt, finished_at=finished)
-            _finish(files, request_id, entries, receipt, run)
+            _finish(files, request_id, entries + assumption_entries, receipt, run)
+            continue
+        if not entries:
             continue
 
+        queued_valuation = request_id in accepted_assumptions or (
+            receipt is not None and receipt["kind"] == "valuation"
+        )
         available = []
         try:
             requests = set()
@@ -595,7 +646,7 @@ def _scan(
             if len(requests) != 1:
                 raise _Rejected("Mehrere Aufträge verwenden dieselbe ID.")
         except _Rejected as error:
-            if request_id in accepted_assumptions:
+            if queued_valuation:
                 for entry in entries:
                     files.remove(entry)
                 continue
@@ -603,22 +654,49 @@ def _scan(
             continue
 
         request, = requests
-        if request_id in accepted_assumptions and (request.kind != "valuation" or request.key is not None):
+        if queued_valuation and (request.kind != "valuation" or request.key is not None):
             for entry in entries:
                 files.remove(entry)
             continue
         queued_at = receipt["queued_at"] if receipt else now.isoformat()
         with db:
             db.execute(
-                "INSERT OR IGNORE INTO request_queue (id, kind, queued_at) VALUES (?, ?, ?)",
-                (request_id, request.kind, queued_at),
+                "INSERT OR IGNORE INTO request_queue (id, kind, queued_at, requested_at) "
+                "VALUES (?, ?, ?, ?)",
+                (request_id, request.kind, queued_at, request.requested_at.astimezone(UTC).isoformat()),
             )
         files.status(request_id, "queued", queued_at=queued_at)
-        pending[request_id] = (request, available, queued_at)
-    for request_id, (requested_at, queued_at) in accepted_assumptions.items():
+        pending_entries = available + (
+            accepted_assumptions[request_id][2] if request_id in accepted_assumptions else []
+        )
+        pending[request_id] = (request, pending_entries, queued_at)
+    for request_id, (requested_at, queued_at, assumption_entries) in accepted_assumptions.items():
         if request_id not in pending:
             files.status(request_id, "queued", queued_at=queued_at)
-            pending[request_id] = (_Request("valuation", None, requested_at), [], queued_at)
+            pending[request_id] = (_Request("valuation", None, requested_at), assumption_entries, queued_at)
+    for row in db.execute(
+        "SELECT id, queued_at, requested_at FROM request_queue "
+        "WHERE kind = 'valuation' AND run_id IS NULL AND finished_at IS NULL "
+        "ORDER BY queued_at, id"
+    ).fetchall():
+        request_id = row["id"]
+        if request_id in pending or request_id in rejected_assumption_ids:
+            continue
+        # Recover enqueued valuations even if their input object is already gone.
+        raw_requested = row["requested_at"]
+        parsed_requested = parse_utc_timestamp(raw_requested)
+        ordering_at = parsed_requested or datetime.fromisoformat(row["queued_at"]).astimezone(UTC)
+        files.status(request_id, "queued", queued_at=row["queued_at"])
+        pending[request_id] = (
+            _Request(
+                "valuation",
+                None,
+                ordering_at,
+                metric_requested_at=parsed_requested if parsed_requested is not None else raw_requested,
+            ),
+            [],
+            row["queued_at"],
+        )
     return pending
 
 
@@ -657,6 +735,18 @@ def _dispatch(db, files: _Files, pending: dict, clock: Callable[[], datetime]) -
             store.upsert_run(db, run)
             db.executemany("UPDATE request_queue SET run_id = ? WHERE id = ?",
                            ((run.id, request_id) for request_id in group))
+        for request_id, (_, queued_at) in group.items():
+            request = pending[request_id][0]
+            record_request_started(
+                kind=request.kind,
+                requested_at=(
+                    request.requested_at
+                    if request.metric_requested_at is _SAME_REQUESTED_AT
+                    else request.metric_requested_at
+                ),
+                queued_at=queued_at,
+                started_at=started,
+            )
         run = run_steps(
             db, files.db_path, run, _STEPS[oldest.kind], settings_loader=load_settings,
             clock=clock, only=oldest.key,
@@ -667,6 +757,8 @@ def _dispatch(db, files: _Files, pending: dict, clock: Callable[[], datetime]) -
     with db:
         db.executemany("UPDATE request_queue SET finished_at = ? WHERE id = ?",
                        ((finished_at, request_id) for request_id in group))
+    if run is None:
+        record_request_rate_limited(kind=oldest.kind, count=len(group))
     for request_id, (entries, queued_at) in group.items():
         _finish(files, request_id, entries, {"queued_at": queued_at, "finished_at": finished_at}, run)
     return run is not None and run.status == "failed"
@@ -722,8 +814,10 @@ def run_poll(
         files = _Files(publisher, db_path, root, requests, assumptions)
         now = clock().astimezone(UTC)
         _check_once(db, now)
-        accepted_assumptions, rejected_assumption_ids = _scan_assumptions(db, files, now)
-        pending = _scan(db, files, now, accepted_assumptions, rejected_assumption_ids)
+        accepted_assumptions, replay_assumptions, rejected_assumption_ids = _scan_assumptions(
+            db, files, now, stack,
+        )
+        pending = _scan(db, files, now, accepted_assumptions, replay_assumptions, rejected_assumption_ids)
         failed = _dispatch(db, files, pending, clock)
         if len({(request.kind, request.key) for request, _, _ in pending.values()}) > 1:
             # Only the oldest kind ran. The next run takes the next one, and the lock is free in between.

@@ -123,7 +123,7 @@ einem `title`-Attribut, das ein Handy nicht zeigt (Ausnahme: der Schalter Hell o
 | „Bedienung und Einordnung“, „Glossar – Diagramme“, „Glossar – Datenquellen“ (Analyse) | Hinweise, Tabellen, Link |
 | „Details“ (Diagramm einer Themenkarte) | Tabelle und CSV-Download |
 | „Alle Werte“ (Position), „Alle Werte der Übersicht“ (Innerer Wert) | Wertelisten |
-| „Datenstatus“ und verwandte Listen | Meldungen zum Datenstand |
+| „Datenstatus“ und verwandte Listen, „Datenalter je Bereich“ (Statusleiste) | Meldungen zum Datenstand |
 | „Zuletzt veröffentlicht“ (Märkte) | Terminliste |
 | „Annahmen bearbeiten“ (Innerer Wert) | Formular |
 | „Inhalt“ (Handbuch) | Inhaltsverzeichnis |

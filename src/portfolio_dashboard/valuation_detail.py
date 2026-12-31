@@ -63,11 +63,23 @@ from portfolio_dashboard.scenarios import (
     ScenarioDocument,
 )
 from portfolio_dashboard.treemap import NOT_AVAILABLE, _german
+from portfolio_dashboard.valuation_inputs import (
+    _NUMBER,  # noqa: F401
+    MAX_FRACTION_DIGITS,  # noqa: F401
+    MAX_INPUT,  # noqa: F401
+    NUMBER_HELP,  # noqa: F401
+    UNIT,
+    InputError,
+    money_input,
+    money_input_rounded,  # noqa: F401
+    parse_money,
+    parse_number,  # noqa: F401
+    parse_percent,
+    percent_input,
+    to_input,  # noqa: F401
+)
 
-UNIT = Decimal(1_000_000)
 UNIT_NAME = "Mio."
-MAX_INPUT = Decimal(10) ** 12
-MAX_FRACTION_DIGITS = 12
 MAX_TEXT = 500
 YEARS = 5
 APP_CONFIRMATION = "In der App bestätigt"
@@ -79,12 +91,6 @@ SCENARIO_LABELS = {
 }
 SCENARIO_ORDER = (Scenario.CAUTIOUS, Scenario.BASE, Scenario.OPTIMISTIC)
 
-NUMBER_HELP = (
-    "Keine gültige Zahl. Erlaubt sind Ziffern mit Dezimalkomma oder -punkt, ohne "
-    "Tausendertrennzeichen und ohne Einheit, z. B. 12,5."
-)
-_NUMBER = re.compile(r"[+-]?[0-9]+(?:[.,][0-9]+)?")
-
 
 def markdown_text(text: str) -> str:
     """Escape owner or sheet text for ``st.markdown`` (HTML and markdown syntax)."""
@@ -94,57 +100,7 @@ def markdown_text(text: str) -> str:
     return escaped
 
 
-class InputError(ValueError):
-    """German explanation for one field; it never contains the entered text."""
-
-
-# --- parsing and formatting --------------------------------------------------------
-
-
-def parse_number(text: str | None) -> Decimal:
-    """Finite decimal from German or English notation; exponents and units are errors."""
-    raw = (text or "").strip()
-    if not raw:
-        raise InputError("Bitte einen Wert eingeben.")
-    if not _NUMBER.fullmatch(raw):
-        raise InputError(NUMBER_HELP)
-    value = Decimal(raw.replace(",", "."))
-    if abs(value) > MAX_INPUT:
-        raise InputError("Der Wert ist zu groß.")
-    if -value.as_tuple().exponent > MAX_FRACTION_DIGITS:
-        raise InputError(f"Höchstens {MAX_FRACTION_DIGITS} Nachkommastellen.")
-    return value
-
-
-def parse_percent(text: str | None) -> Decimal:
-    """Percent input (``12,5`` or ``12,5 %``) as a fraction (0.125)."""
-    raw = (text or "").strip()
-    if raw.endswith("%"):
-        raw = raw[:-1].strip()
-    return parse_number(raw) / 100
-
-
-def parse_money(text: str | None) -> Decimal:
-    """Amount in millions as major units of the reporting currency."""
-    return parse_number(text) * UNIT
-
-
-def to_input(value: Decimal) -> str:
-    """Plain German input text of a number (no exponent, no trailing zeros)."""
-    return format(value.normalize(), "f").replace(".", ",")
-
-
-def money_input(value: Decimal | None) -> str:
-    return "" if value is None else to_input(value / UNIT)
-
-
-def money_input_rounded(value: Decimal) -> str:
-    """Generated amount as input text that ``parse_number`` accepts (recurring decimals)."""
-    return to_input((value / UNIT).quantize(Decimal(1).scaleb(-MAX_FRACTION_DIGITS)))
-
-
-def percent_input(value: Decimal | None) -> str:
-    return "" if value is None else to_input(value * 100)
+# --- formatting --------------------------------------------------------------------
 
 
 def format_money(value: Decimal | None, places: int = 2) -> str:
