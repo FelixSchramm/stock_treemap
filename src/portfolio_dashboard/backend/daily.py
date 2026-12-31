@@ -47,7 +47,11 @@ from portfolio_dashboard.sheets_session import (
     SheetsCredentialError,
     build_readonly_session,
 )
-from portfolio_dashboard.watchlist_quotes import WatchlistBundle, WatchlistOrigin
+from portfolio_dashboard.watchlist_quotes import (
+    WatchlistBundle,
+    WatchlistEntryStatus,
+    WatchlistOrigin,
+)
 from portfolio_dashboard.watchlist_refresh import build_local_watchlist_coordinator
 from portfolio_dashboard.watchlist_sync import (
     default_forbidden_roots,
@@ -246,19 +250,16 @@ def _register_companies(
         if record.verified_on is not None and record.yahoo_symbol:
             checked_by_symbol.setdefault(record.yahoo_symbol, []).append(record)
 
-    def watchlist_equity_form(symbol: str, venue: str, currency: str) -> str | None:
-        """Return the equity form of a unique checked matching stock record."""
+    def checked_watchlist_record(
+        symbol: str, venue: str, currency: str
+    ) -> InstrumentRecord | None:
+        """Return the unique checked matching record for a Watchlist listing."""
         matches = checked_by_symbol.get(symbol, ())
         if len(matches) != 1:
             return None
         record = matches[0]
-        if (
-            record.instrument_type is InstrumentType.STOCK
-            and record.yahoo_venue == venue
-            and record.currency == currency
-            and record.equity_form is not None
-        ):
-            return record.equity_form.value
+        if record.yahoo_venue == venue and record.currency == currency:
+            return record
         return None
 
     def add(
@@ -301,24 +302,46 @@ def _register_companies(
                 listing.equity_form.value,
             )
 
+    previous = dict(db.execute("SELECT key, yahoo_symbol FROM companies"))
     if watchlist is not None:
         for entry in watchlist.entries:
             mapping = entry.item.mapping
+            if mapping is None:
+                continue
+            record = checked_watchlist_record(mapping.symbol, mapping.exchange, mapping.currency)
+            watchlist_type = mapping.instrument_type
+            resolved_type = (
+                record.instrument_type
+                if watchlist_type is None and record is not None
+                else watchlist_type
+            )
+            if resolved_type is not InstrumentType.STOCK:
+                continue
             if (
-                mapping is not None
-                and mapping.instrument_type is InstrumentType.STOCK
-                and entry.price_origin in {WatchlistOrigin.PROVIDER, WatchlistOrigin.CACHED_PROVIDER}
+                watchlist_type is not None
+                and record is not None
+                and watchlist_type is not record.instrument_type
             ):
+                continue
+            price_loaded = entry.price_origin in {
+                WatchlistOrigin.PROVIDER, WatchlistOrigin.CACHED_PROVIDER
+            }
+            keep_existing = (
+                entry.status is not WatchlistEntryStatus.METADATA_MISMATCH
+                and previous.get(company_key(mapping.symbol)) == mapping.symbol
+            )
+            if price_loaded or keep_existing:
                 add(
                     mapping.symbol, None, entry.item.name, mapping.currency, mapping.exchange,
                     "watchlist", Decimal(1),
-                    watchlist_equity_form(mapping.symbol, mapping.exchange, mapping.currency),
+                    record.equity_form.value
+                    if record is not None and record.equity_form is not None
+                    else None,
                 )
 
     for company in DEFAULT_COMPANIES:
         add(company.symbol, None, company.name, company.currency, company.exchange,
             "default", company.scale, company.equity_form.value)
-    previous = dict(db.execute("SELECT key, yahoo_symbol FROM companies"))
     for company in companies.values():
         if company.key in previous and previous[company.key] != company.yahoo_symbol:
             raise _DailyError(_COMPANY_KEY_CONFLICT)

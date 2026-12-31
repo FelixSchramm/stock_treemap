@@ -597,6 +597,16 @@ Snapshot-Bereinigung unter `data/` möglich bleiben.
   Tageslauf das aktuelle Watchlist-Ergebnis. Gespeicherte Tagesstände bleiben erhalten.
 - `companies` enthält aktive Depot-Aktien mit geprüfter Yahoo-Zuordnung,
   Watchlist-Aktien mit bestätigtem Anbieterkurs und die Standardauswahl.
+  Fehlt in der Watchlist-Zeile der Typ, übernimmt die Registrierung Typ und
+  Aktienform vom eindeutigen geprüften Eintrag in `Instrumente` mit demselben
+  Yahoo-Symbol, Handelsplatz und derselben Währung. ETFs, Derivate, fehlende,
+  ungeprüfte oder mehrdeutige Einträge sowie abweichende Handelsplätze oder
+  Währungen werden nicht registriert. Ein gesetzter Watchlist-Typ gilt weiter,
+  wird aber nicht registriert, wenn er dem geprüften Eintrag widerspricht.
+  Scheitert nur der Kursabruf einer bereits registrierten Watchlist-Aktie
+  (ohne `metadata_mismatch`), bleiben Eintrag und gespeicherte Analyseergebnisse
+  erhalten, solange Watchlist-Zeile und geprüfte Aktiengrundlage bestehen;
+  entfernte Zeilen entfallen weiterhin.
   Gemeinsame Symbole haben einen Eintrag mit den beteiligten Quellen. Bei
   gemeinsamen Symbolen hat die Depot-Zuordnung Vorrang, gefolgt von Watchlist
   und Standardauswahl. Einträge ohne aktuelle Quelle entfallen.
