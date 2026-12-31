@@ -19,7 +19,8 @@ The owner asks Claude, in the app or on claude.ai, about the Depot, returns, ris
 ## Constraints
 - Off by default. Own process on `127.0.0.1` with one path. The web app itself is never exposed.
 - Every request needs the header `X-API-Key`; only the configured public host and localhost are accepted.
-- Tools of this epic are read-only except the confirmed report import. Results are bounded. No tool takes SQL, file paths, URLs or Sheet ranges.
+- Tools of this epic are read-only except the confirmed report import. Results are bounded. No tool takes SQL, file paths, URLs to open or Sheet ranges. A source link is stored as text only.
+- A figure missing in own data may be researched on the web and used in the DCF after the owner confirmed value and source. It is marked as supplemented and never replaces an own value.
 - EUR amounts may be returned to the authenticated owner. Logs, errors and GitHub never contain amounts, holdings, keys or payloads.
 - The only new dependency is `mcp`, pinned to 2.3.0. No database migration.
 - Tests are offline with synthetic data. German user-facing texts and docs, English code and tests.
