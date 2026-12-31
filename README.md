@@ -282,7 +282,7 @@ Voraussetzungen: [uv](https://docs.astral.sh/uv/) und Python 3.12.
 uv sync --locked
 uv run --locked streamlit run app.py      # Demo, ohne Netzwerk, Secrets oder Login
 uv run --locked ruff check .
-uv run --locked pytest                    # alle Tests, auf dem Pi mit -n 3 (drei Prozesse)
+uv run --locked pytest                    # alle Tests, nicht auf dem Pi (Speicher reicht nicht)
 ```
 
 ## Weiterführende Dokumentation
