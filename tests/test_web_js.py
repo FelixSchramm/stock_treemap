@@ -1376,6 +1376,23 @@ def test_rendite_without_a_result_shows_only_the_message():
     assert result[2] and "wird geladen" not in result[2]
 
 
+def test_rendite_shows_start_note_right_after_data_date_when_present():
+    """#597 AC2, AC4: start_note renders once below the data date, and never without it."""
+    note_text = "Ab 03.06.2024: frühere Käufe und Verkäufe zählen nicht."
+    result = _rendite(
+        f"""
+        const without = await show(answer);
+        const withStart = await show({{ ...answer, start_note: {json.dumps(note_text)} }});
+        const notes = (view) => classed(view, "note").map(text);
+        console.log(JSON.stringify({{ without: notes(without), withStart: notes(withStart) }}));
+        """
+    )
+
+    assert note_text not in result["without"]
+    assert result["withStart"][:2] == ["Stand 23.10.2026", note_text]
+    assert result["withStart"].count(note_text) == 1
+
+
 @pytest.mark.parametrize("stored", [True, False])
 def test_bestand_links_to_rendite_only_with_a_stored_result(stored):
     """#362 AC4: the line below the key figures is left out without a result."""

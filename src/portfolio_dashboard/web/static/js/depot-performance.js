@@ -112,6 +112,7 @@ function performanceContent(data) {
   return [
     el("div", { class: "kpis performance" }, data.kpis.map(kpiTile)),
     note(`Stand ${data.data_date}`),
+    ...(data.start_note ? [note(data.start_note)] : []),
     ...(hint ? [hint] : []),
     termHeading("h2", "Vergleich mit fünf ETFs", "begriff-etf-vergleich"),
     figureTable(comparison),

@@ -921,6 +921,42 @@ def test_fetch_order_applies_after_limit(settings):
     assert [symbol for symbol, name, _ in yahoo.calls if name == "info"] == [B, A]
 
 
+def test_fetch_order_200_watchlist_and_20_depot_resumes_longest_waiting(settings):
+    """AC6: 20 Depot shares run before 200 Watchlist shares; next run resumes longest-waiting."""
+    depot_keys = [f"D{i:02d}" for i in range(20)]
+    watchlist_keys = [f"W{i:03d}" for i in range(200)]
+    _register_with_sources(
+        settings,
+        [(key, ("depot",)) for key in depot_keys] + [(key, ("watchlist",)) for key in watchlist_keys],
+    )
+    clock = FakeClock(WEDNESDAY)
+
+    def advance_six_minutes(value):
+        """Advance the fake clock so the 3-hour budget stops after 30 companies."""
+        clock.now += timedelta(minutes=6)
+        return value
+
+    first = FakeYahoo(clock, {"prices": advance_six_minutes})
+    assert run(settings, clock, first).status == "partial"
+    first_info = [symbol for symbol, name, _ in first.calls if name == "info"]
+    first_watch = first_info[20:]
+    assert first_info[:20] == depot_keys
+    assert 0 < len(first_watch) < len(watchlist_keys)
+    assert first_watch == watchlist_keys[:len(first_watch)]
+    with closing(store.open_store(settings.db_path)) as db:
+        pending = store.latest_fetch(db, watchlist_keys[len(first_watch)], "analysis-data")
+    assert pending is not None and pending.reason == "analysis_time_budget"
+
+    clock.now += timedelta(minutes=5)
+    second = FakeYahoo(clock, {"prices": advance_six_minutes})
+    assert run(settings, clock, second).status == "partial"
+    second_info = [symbol for symbol, name, _ in second.calls if name == "info"]
+    second_watch = second_info[20:]
+    assert second_info[:20] == depot_keys
+    assert len(second_watch) > 0
+    assert second_watch == watchlist_keys[len(first_watch):len(first_watch) + len(second_watch)]
+
+
 def test_documented_missing_datasets_query(settings):
     """AC3: run the SQL query documented in docs/PI_BACKEND.md against a synthetic store."""
     doc_path = Path(__file__).resolve().parents[1] / "docs" / "PI_BACKEND.md"
