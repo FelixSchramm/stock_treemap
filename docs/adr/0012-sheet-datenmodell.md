@@ -135,6 +135,29 @@ Weiter offen:
 - Der frühere A–M-Parser (`sheet_parser.parse_sheet_rows`) ist nicht mehr im Ladepfad und wird nur noch von Regressionstests genutzt; seine Entfernung ist offen.
 - Die Unternehmensauswahl verknüpft Depotpositionen noch über die Zeilennummer in `Instrumente` statt über die ISIN.
 
+## Nachtrag: Opt-in-Schreibadapter für die Watchlist (#544, #552)
+
+Für die Übernahme angenommener KI-Aktienberichte in die bestehende Watchlist
+wurde ein streng getrennter, standardmäßig deaktivierter Schreibadapter
+eingeführt (`src/portfolio_dashboard/watchlist_writer.py`,
+[WATCHLIST_WRITER.md](../WATCHLIST_WRITER.md)):
+
+- **Bestehende Leser bleiben schreibgeschützt:** `sheets_session.py` und
+  `sheets_adapter.py` behalten unverändert den Scope `spreadsheets.readonly`.
+- **Getrennte Autorisierung:** Schreibzugriffe erfordern
+  `REPORTS_ENABLED=1`, `REPORTS_WRITER_ENABLED=1`,
+  `WATCHLIST_WRITER_ENABLED=1`, eine mit `PORTFOLIO_SHEET_ID` identische
+  `WATCHLIST_WRITER_SHEET_ID`, einen eigenen Schlüssel in
+  `WATCHLIST_WRITER_CREDENTIALS_FILE` sowie ein serverseitiges
+  `WatchlistWriteGrant` mit `owner_ref`.
+- **Feste Grenzen und Restrisiko:** Weil der Google-Sheets-Schreib-Scope
+  tabellenweit gilt, erzwingt der Adapter selbst Arbeitsmappe, erlaubte
+  Tab-Namen, Überschriftenprüfung, eine feste Feld-Allowlist und
+  `valueInputOption="RAW"`. Formeln bleiben unangetastet.
+- **Keine automatische Freigabe:** Neue Watchlist-Kandidaten bleiben
+  ungeprüft (`provisional`); `geprueft` wird niemals geschrieben und bleibt
+  eine reine Besitzerentscheidung direkt im Sheet.
+
 ## Referenzen
 
 - [0004](0004-google-sheets.md), [0005](0005-instrumente-und-kursdaten.md), [0007](0007-bewertung-und-einstand.md), [0010](0010-innerer-wert-fcff.md), [0011](0011-watchlist.md)
