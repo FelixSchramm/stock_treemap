@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 541
-current_pr: null
+current_pr: 603
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -20,11 +20,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None. Ready for issue **#541**.
+- Issue **#541** — PR **#603** open against `agents/analysis-reports` (`issue-541-archive-web-assessments`, commit `6c490bb`).
 
 ## Next step
 
-- Start issue **#541** as `WORKER` on a fresh branch off `agents/analysis-reports`.
+- Review PR **#603** for issue **#541** as `REVIEWER`, merge into `agents/analysis-reports`, and close issue **#541**.
 
 ## Open questions / decisions taken
 
