@@ -1171,7 +1171,7 @@ class SqliteJournalChangeLog:
             if empty:
                 return ()
             rows = conn.execute(
-                "SELECT * FROM journal_changes ORDER BY created_at DESC, change_id DESC LIMIT ?",
+                "SELECT * FROM journal_changes ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (limit,),
             ).fetchall()
             return tuple(self._row_to_record(row) for row in rows)
@@ -1378,6 +1378,11 @@ class SheetsJournalWriter:
     def enabled(self) -> bool:
         """Return True when the opt-in writer switch is on and a session is attached."""
         return self._config.enabled and self._session is not None
+
+    @property
+    def tab_policies(self) -> Mapping[JournalTabRole, TabPolicy]:
+        """Return the immutable tab-policy mapping configured on this writer."""
+        return self._config.tab_policies
 
     def read_tabs(
         self,
