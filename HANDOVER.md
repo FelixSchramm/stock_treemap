@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 518
-current_pr: 629
+next_role: WORKER
+current_issue: 519
+current_pr: null
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -14,14 +14,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Done
 
 - Issue **#517** – PR **#628** merged into `agents/portfolio-mcp` (`7c0b4c9`); issue closed. Private loopback-only MCP endpoint (`mcp==2.3.0`, API key guard, strict Host/Origin/1 MiB checks, German instructions, `get_status`, `deploy/depot-mcp.service.template`, `httpx2` compatibility in `report_access`). Full CI run `52978146729` green on `db63463`.
+- Issue **#518** – PR **#629** merged into `agents/portfolio-mcp` (`198caf6`); issue closed. Adds `get_depot`, `get_performance`, `get_risk` and `list_transactions` (`depot_tools.py`, shared `{value, unit, as_of, reason}` shape, 60s cached Sheet journal reader, isolated Sheet failure handling, candidate lists for ambiguous names, `demo_journal_result`). Reviewer fixes in `41791f6`; full CI run `52982497443` green on `41791f6`.
 
 ## In progress
 
-- Issue **#518** – PR **#629** (`issue-518-depot-tools`, head `0d1a678`) open against `agents/portfolio-mcp`: adds `get_depot`, `get_performance`, `get_risk` and `list_transactions` with shared `{value, unit, as_of, reason}` shape, 60s cached Sheet journal reader, isolated Sheet failure handling and candidate lists for ambiguous names.
+- None.
 
 ## Next step
 
-- Review PR **#629** for issue **#518** as `REVIEWER`, verify GitHub CI is green on `0d1a678`, merge into `agents/portfolio-mcp` and close #518.
+- Implement issue **#519** (*Read Watchlist, markets, analyses and reports over MCP*) as `WORKER` on a new branch off `agents/portfolio-mcp`.
 
 ## Open questions / decisions taken
 
