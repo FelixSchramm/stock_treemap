@@ -35,14 +35,19 @@ let archiveEpoch = 0;
 let activeSessionListener = null;
 
 onPrivateClear(() => {
-  archiveEpoch += 1;
-  archiveState = { status: "idle", reports: [], error: null };
-  archiveLoadPromise = null;
+  invalidateWatchlistReports();
 });
 
 onReportSessionChange(() => {
   if (activeSessionListener) activeSessionListener();
 });
+
+/** Drop the cached Watchlist report index so deleted reports disappear on the next visit. */
+export function invalidateWatchlistReports() {
+  archiveEpoch += 1;
+  archiveState = { status: "idle", reports: [], error: null };
+  archiveLoadPromise = null;
+}
 
 /** Load bounded report summaries when the protected archive is enabled. */
 async function ensureReportsLoaded(force = false) {
@@ -225,10 +230,14 @@ function watchlistContent(data) {
             {
               type: "button",
               class: "action",
-              onclick: () => ensureReportsLoaded(true).then(() => {
+              onclick: () => {
+                const pending = ensureReportsLoaded(true);
                 drawArchiveBar();
-                if (activeRow && document.getElementById("sheet")?.open) openRow(activeRow, data);
-              }),
+                pending.then(() => {
+                  drawArchiveBar();
+                  if (activeRow && document.getElementById("sheet")?.open) openRow(activeRow, data);
+                });
+              },
             },
             "Erneut laden",
           ),
@@ -259,7 +268,13 @@ function watchlistContent(data) {
     });
   }
 
-  activeSessionListener = () => syncReports(false);
+  activeSessionListener = () => {
+    if (!archiveBar.isConnected) {
+      activeSessionListener = null;
+      return;
+    }
+    syncReports(false);
+  };
 
   if (data.empty_note) {
     syncReports(false);

@@ -2869,3 +2869,129 @@ def test_removal_decisions_banner_and_card_actions():
     assert result["blockedDisabled"] is True
     assert "Wieder in der Watchlist oder mehrdeutig." in result["blockedText"]
 
+
+def test_removal_decisions_banner_sync_409_reload_401_notice_and_cleanup():
+    """#550 review fixes: banner refreshes after decision, 409 reloads, 401 stays visible, detached stops."""
+    q_id = "e" * 32
+    question = {
+        "question_id": q_id,
+        "membership_loss_key": "loss-1",
+        "identity_key": "isin:XXDEMO000001",
+        "symbol": "SYNT.DE",
+        "venue": "GER",
+        "currency": "EUR",
+        "status": "pending",
+        "deferred": False,
+        "membership_state": "absent",
+        "membership_ambiguous": False,
+        "can_delete": True,
+        "blocked_reason": None,
+        "affected_report_ids": ["1" * 32],
+        "affected_reports": [
+            {"report_id": "1" * 32, "version": 1, "name": "Synthetik AG", "completed_at": "2026-12-20T10:00:00+00:00"},
+        ],
+    }
+    owner_session = _synthetic_session_payload()
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {
+            "report-removal.js": "createRemovalDecisionsSection, mountRemovalBanner",
+            "report-session.js": "loadReportSession",
+        },
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        let phase = "open";
+        let getCalls = 0;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") {{
+            return new Response(JSON.stringify(phase === "expired" ? {json.dumps(reader_session)} : {json.dumps(owner_session)}));
+          }}
+          if (path === "/api/reports/removal-decisions" && options.method !== "POST") {{
+            getCalls += 1;
+            const list = phase === "resolved" ? [] : [{json.dumps(question)}];
+            return new Response(JSON.stringify({{ items: list }}));
+          }}
+          if (options.method === "POST" && path.endsWith("/{q_id}")) {{
+            if (phase === "conflict") {{
+              phase = "resolved";
+              return new Response(JSON.stringify({{ detail: "Rückfrage ist nicht mehr offen." }}), {{ status: 409 }});
+            }}
+            if (phase === "expire-post") {{
+              phase = "expired";
+              return new Response(JSON.stringify({{ detail: "Sitzung abgelaufen." }}), {{ status: 401 }});
+            }}
+            phase = "resolved";
+            return new Response(JSON.stringify({{
+              action: "keep",
+              deleted_report_ids: [],
+              note: "Bericht bleibt erhalten.",
+            }}));
+          }}
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+
+        const banner = document.createElement("div");
+        const unmountBanner = mountRemovalBanner(banner);
+        await loadReportSession({{ force: true }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const bannerBefore = Boolean(banner.hidden);
+
+        const sec = createRemovalDecisionsSection();
+        sec.element.page = true;
+        await sec.refresh();
+        all(sec.element, "button").find((b) => text(b) === "Behalten").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const bannerAfterKeep = Boolean(banner.hidden);
+
+        // Detach section: subsequent session change must not call GET for it again.
+        sec.element.page = false;
+        const callsBeforeDetachNotify = getCalls;
+        await loadReportSession({{ force: true }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const extraCallsAfterDetach = getCalls - callsBeforeDetachNotify;
+
+        // 409 conflict reloads stale card and keeps conflict message visible.
+        phase = "conflict";
+        const sec409 = createRemovalDecisionsSection();
+        sec409.element.page = true;
+        await sec409.refresh();
+        all(sec409.element, "button").find((b) => text(b) === "Behalten").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const text409 = text(sec409.element);
+        const keepButtons409 = all(sec409.element, "button").filter((b) => text(b) === "Behalten").length;
+
+        // 401 on POST keeps expired-session alert + login link visible while removing owner buttons.
+        phase = "expire-post";
+        const sec401 = createRemovalDecisionsSection();
+        sec401.element.page = true;
+        await sec401.refresh();
+        all(sec401.element, "button").find((b) => text(b) === "Behalten").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const hidden401 = Boolean(sec401.element.hidden);
+        const text401 = text(sec401.element);
+        const buttons401 = all(sec401.element, "button").length;
+        const links401 = all(sec401.element, "a").map((a) => a.attributes.href);
+
+        unmountBanner();
+        console.log(JSON.stringify({{
+          bannerBefore, bannerAfterKeep, extraCallsAfterDetach,
+          text409, keepButtons409, hidden401, text401, buttons401, links401,
+        }}));
+        """,
+    )
+
+    assert result["bannerBefore"] is False
+    assert result["bannerAfterKeep"] is True
+    assert result["extraCallsAfterDetach"] == 0
+    assert "Rückfrage ist nicht mehr offen." in result["text409"]
+    assert result["keepButtons409"] == 0
+    assert result["hidden401"] is False
+    assert "Besitzer-Sitzung ist abgelaufen" in result["text401"]
+    assert result["buttons401"] == 0
+    assert "/api/reports/auth/login" in result["links401"]
+
+

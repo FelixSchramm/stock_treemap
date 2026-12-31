@@ -950,8 +950,34 @@ def test_watchlist_sheet_shows_report_history_empty_and_unavailable_states():
         tap(target);
         const linkedText = text(sheetBody);
         const linkedHrefs = all(sheetBody, "a").map((a) => a.attributes.href);
+
+        mode = "empty";
+        const {{ invalidateWatchlistReports }} = await load("js/watchlist.js");
+        invalidateWatchlistReports();
+        const emptyView = watchlistView();
+        await flush();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const emptyTarget = rows(emptyView).find((tr) => text(tr).includes({json.dumps(row["name"])}));
+        tap(emptyTarget);
+        const emptyBarText = text(emptyView);
+        const emptySheetText = text(sheetBody);
+
+        mode = "error";
+        invalidateWatchlistReports();
+        const errorView = watchlistView();
+        await flush();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const errorTarget = rows(errorView).find((tr) => text(tr).includes({json.dumps(row["name"])}));
+        tap(errorTarget);
+        const errorBarText = text(errorView);
+        const errorSheetText = text(sheetBody);
+
         resetReportSessionForTest();
-        console.log(JSON.stringify({{ barText: text(view), linkedText, linkedHrefs }}));
+        console.log(JSON.stringify({{
+          barText: text(view), linkedText, linkedHrefs,
+          emptyBarText, emptySheetText,
+          errorBarText, errorSheetText,
+        }}));
         """,
     )
 
@@ -959,3 +985,8 @@ def test_watchlist_sheet_shows_report_history_empty_and_unavailable_states():
     assert "Neuesten Bericht öffnen" in result["linkedText"]
     assert f"#/berichte/{report_id}" in result["linkedHrefs"]
     assert "#/berichte?symbol=" in " ".join(result["linkedHrefs"])
+    assert "Noch keine gespeicherten Berichte im Archiv." in result["emptyBarText"]
+    assert "Noch keine gespeicherten Berichte im Archiv." in result["emptySheetText"]
+    assert "Speicher vorübergehend nicht erreichbar." in result["errorBarText"]
+    assert "Erneut laden" in result["errorBarText"]
+    assert "Speicher vorübergehend nicht erreichbar." in result["errorSheetText"]

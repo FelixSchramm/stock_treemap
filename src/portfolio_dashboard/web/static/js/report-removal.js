@@ -4,7 +4,7 @@
  * Never shown to private readers or in demo mode. Never defaults to deletion, keeps Google Sheets
  * untouched, shows pending R2 cleanup and stale/blocked conflict states, and clears all state on sign-out.
  */
-import { api, buildQuery, post } from "./api.js";
+import { api, buildQuery, clearPrivateCache, post } from "./api.js";
 import { el } from "./dom.js";
 import {
   LOGIN_PATH,
@@ -16,15 +16,22 @@ import {
 } from "./report-session.js";
 import { formatIsoDe, reportDetailHref } from "./report-status.js";
 import { note } from "./view.js";
+import { invalidateWatchlistReports } from "./watchlist.js";
 
 const DECISIONS_PATH = "/api/reports/removal-decisions";
 const SCOPE_TEXT = "hal und R2";
 
 let clearEpoch = 0;
+const decisionListeners = new Set();
 
 onPrivateClear(() => {
   clearEpoch += 1;
 });
+
+/** Notify mounted removal-decision banners/views after a decision changes pending items. */
+function notifyDecisionsChanged() {
+  for (const listener of [...decisionListeners]) listener();
+}
 
 /** Derive a concise human-readable name for one removal question. */
 export function questionDisplayName(question) {
@@ -86,10 +93,35 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
   let busyId = null;
   let confirmingDeleteId = null;
   let confirmDeleteChecked = false;
+  let sessionExpired = false;
   let requestSeq = 0;
+  let seenConnected = false;
+  let unsubClear = null;
+  let unsubSession = null;
+
+  /** Restore focus to the active control after replacing section contents. */
+  function restoreFocus(focusKey) {
+    if (!focusKey || typeof section.querySelector !== "function") return;
+    const match = section.querySelector(`[data-focus-key="${focusKey}"]`);
+    if (match && !match.disabled && typeof match.focus === "function") match.focus();
+  }
+
+  /** Stop listening to session and sign-out events once the mounted section leaves the page. */
+  function maybeCleanup() {
+    if (section.isConnected) {
+      seenConnected = true;
+      return false;
+    }
+    if (seenConnected) {
+      unsubClear?.();
+      unsubSession?.();
+      return true;
+    }
+    return false;
+  }
 
   /** Drop any private in-memory state when the owner signs out. */
-  function clearLocal() {
+  function clearLocal({ keepExpired = false } = {}) {
     items = [];
     loadError = null;
     feedback = null;
@@ -97,10 +129,14 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
     confirmingDeleteId = null;
     confirmDeleteChecked = false;
     loading = false;
+    if (!keepExpired) sessionExpired = false;
     draw();
   }
 
-  onPrivateClear(clearLocal);
+  unsubClear = onPrivateClear(() => {
+    if (maybeCleanup()) return;
+    clearLocal();
+  });
 
   /** Submit keep, dismiss (defer) or explicitly confirmed delete to the backend. */
   async function submitDecision(question, action) {
@@ -133,21 +169,22 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
       confirmingDeleteId = null;
       confirmDeleteChecked = false;
       const replicaOps = Array.isArray(answer.replica_ops) ? answer.replica_ops : [];
+      if (action === "delete") {
+        clearPrivateCache();
+        invalidateWatchlistReports();
+      }
       feedback = {
         isError: false,
         text: answer.note || "Entscheidung wurde gespeichert.",
         replicaOps,
       };
+      notifyDecisionsChanged();
       onChanged();
       await load();
     } catch (error) {
       if (myEpoch !== clearEpoch) return;
       if (error.status === 401) {
-        feedback = {
-          isError: true,
-          text: "Die Besitzer-Sitzung ist abgelaufen. Bitte erneut anmelden.",
-          replicaOps: [],
-        };
+        sessionExpired = true;
         await handleExpiredSession();
         return;
       }
@@ -156,6 +193,10 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
         text: error.message || "Entscheidung konnte nicht gespeichert werden.",
         replicaOps: [],
       };
+      if (error.status === 409) {
+        await load();
+        notifyDecisionsChanged();
+      }
     } finally {
       if (myEpoch === clearEpoch) {
         busyId = null;
@@ -188,6 +229,7 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
 
     const confirmBox = el("input", {
       type: "checkbox",
+      "data-focus-key": `confirm-${question.question_id}`,
       checked: confirmDeleteChecked,
       disabled: deleteBlocked,
       onchange: (event) => {
@@ -313,10 +355,30 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
 
   /** Render the current removal-decisions state inside `section`. */
   function draw() {
+    if (section.isConnected) seenConnected = true;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const focusKey = active && section.contains?.(active) ? active.getAttribute?.("data-focus-key") : null;
     const session = getReportSession();
-    if (!session.enabled || !session.owner) {
+    if (!session.enabled) {
       section.hidden = true;
       section.replaceChildren();
+      return;
+    }
+    if (!session.owner) {
+      if (!sessionExpired) {
+        section.hidden = true;
+        section.replaceChildren();
+        return;
+      }
+      section.hidden = false;
+      section.replaceChildren(
+        el(
+          "div",
+          { class: "notice report-feedback", role: "alert" },
+          el("p", null, "Die Besitzer-Sitzung ist abgelaufen. Bitte erneut anmelden, um Entfernungsrückfragen zu bearbeiten."),
+          el("a", { class: "action", href: LOGIN_PATH }, "Erneut anmelden"),
+        ),
+      );
       return;
     }
     const shouldShow = Boolean(loading || loadError || feedback || items.length || includeDeferred);
@@ -331,6 +393,7 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
       { class: "switch report-deferred-toggle" },
       el("input", {
         type: "checkbox",
+        "data-focus-key": "include-deferred",
         checked: includeDeferred,
         disabled: loading,
         onchange: (event) => {
@@ -386,6 +449,7 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
       !loading && !loadError && !items.length && includeDeferred && note("Keine offenen oder zurückgestellten Rückfragen."),
       ...items.map(renderCard),
     ].filter(Boolean));
+    restoreFocus(focusKey);
   }
 
   /** Load pending (and optionally deferred) removal decisions for the authenticated owner. */
@@ -414,7 +478,7 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
       if (myEpoch !== clearEpoch || seq !== requestSeq) return;
       if (error.status === 401) {
         items = [];
-        loadError = "Sitzung abgelaufen. Bitte erneut anmelden.";
+        sessionExpired = true;
         await handleExpiredSession();
         return;
       }
@@ -432,11 +496,13 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
     }
   }
 
-  onReportSessionChange((session) => {
+  unsubSession = onReportSessionChange((session) => {
+    if (maybeCleanup()) return;
     if (session.enabled && session.owner) {
+      sessionExpired = false;
       load();
     } else {
-      clearLocal();
+      clearLocal({ keepExpired: sessionExpired });
     }
   });
   draw();
@@ -546,6 +612,11 @@ export function mountRemovalBanner(container) {
     hide();
   });
 
+  const unsubDecisions = () => {
+    load();
+  };
+  decisionListeners.add(unsubDecisions);
+
   draw();
   if (getReportSession().enabled && getReportSession().owner) {
     lastOwnerKey = "owner";
@@ -554,5 +625,6 @@ export function mountRemovalBanner(container) {
   return () => {
     unsubSession();
     unsubClear();
+    decisionListeners.delete(unsubDecisions);
   };
 }

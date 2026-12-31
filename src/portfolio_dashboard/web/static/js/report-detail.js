@@ -31,6 +31,7 @@ import {
   watchlistStatusView,
 } from "./report-status.js";
 import { note } from "./view.js";
+import { invalidateWatchlistReports } from "./watchlist.js";
 
 const BASE_OPTION = "base";
 
@@ -134,6 +135,13 @@ export function reportDetailView(reportId, origin = null, query = "") {
     busy = false;
   }
 
+  /** Restore keyboard focus to the active control after redrawing `body`. */
+  function restoreFocus(focusKey) {
+    if (!focusKey || typeof body.querySelector !== "function") return;
+    const target = body.querySelector(`[data-focus-key="${focusKey}"]`);
+    if (target && !target.disabled && typeof target.focus === "function") target.focus();
+  }
+
   /** Replace the displayed hash without leaving stale report IDs or broken revision params. */
   function replaceHash(nextHash) {
     if (typeof history?.replaceState === "function") {
@@ -229,6 +237,7 @@ export function reportDetailView(reportId, origin = null, query = "") {
         detail = null;
         clearOwnerDrafts();
         clearPrivateCache();
+        invalidateWatchlistReports();
         replaceHash(reportArchiveHref());
         body.replaceChildren(
           el("p", { class: "notice" }, "Dieser Bericht ist nicht mehr vorhanden."),
@@ -330,6 +339,7 @@ export function reportDetailView(reportId, origin = null, query = "") {
           { class: "switch" },
           el("input", {
             type: "checkbox",
+            "data-focus-key": "dismiss-confirm",
             checked: dismissChecked,
             disabled: !canWrite,
             onchange: (event) => {
@@ -396,6 +406,7 @@ export function reportDetailView(reportId, origin = null, query = "") {
           el(
             "select",
             {
+              "data-focus-key": "associate-select",
               disabled: !canWrite,
               onchange: (event) => {
                 selectedInstrumentId = event.target.value;
@@ -416,6 +427,7 @@ export function reportDetailView(reportId, origin = null, query = "") {
           { class: "switch" },
           el("input", {
             type: "checkbox",
+            "data-focus-key": "associate-confirm",
             checked: associateChecked,
             disabled: !canWrite,
             onchange: (event) => {
@@ -499,6 +511,7 @@ export function reportDetailView(reportId, origin = null, query = "") {
           { class: "switch" },
           el("input", {
             type: "checkbox",
+            "data-focus-key": "delete-confirm",
             checked: deleteChecked,
             disabled: !canWrite,
             onchange: (event) => {
@@ -525,6 +538,7 @@ export function reportDetailView(reportId, origin = null, query = "") {
                   detail = null;
                   clearOwnerDrafts();
                   clearPrivateCache();
+                  invalidateWatchlistReports();
                   replaceHash(reportArchiveHref());
                   back.replaceChildren(el("a", { href: reportArchiveHref() }, "Zurück zu Berichte"));
                 },
@@ -569,6 +583,8 @@ export function reportDetailView(reportId, origin = null, query = "") {
 
   /** Render the current report detail (or post-deletion confirmation). */
   function draw() {
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    const focusKey = activeEl && body.contains?.(activeEl) ? activeEl.getAttribute?.("data-focus-key") : null;
     if (deletedResult) {
       const replica = deletedResult.replica_op ?? {};
       body.replaceChildren(
@@ -617,6 +633,7 @@ export function reportDetailView(reportId, origin = null, query = "") {
           el(
             "select",
             {
+              "data-focus-key": "revision-picker",
               onchange: (event) => {
                 selectedKey = event.target.value;
                 revisionWarning = null;
@@ -697,6 +714,7 @@ export function reportDetailView(reportId, origin = null, query = "") {
       sourcesList(detail.sources),
       ownerPanel,
     ].filter(Boolean));
+    restoreFocus(focusKey);
   }
 
   unsubSession = onReportSessionChange(() => {
@@ -710,8 +728,13 @@ export function reportDetailView(reportId, origin = null, query = "") {
     draw();
   });
   unsubClear = onPrivateClear(() => {
+    if (!container.isConnected) {
+      unsubSession?.();
+      unsubClear?.();
+      return;
+    }
     clearOwnerDrafts();
-    if (container.isConnected) draw();
+    draw();
   });
 
   const requested = parseRequestedRevision(query);
