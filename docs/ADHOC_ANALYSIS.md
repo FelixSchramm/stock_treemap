@@ -275,9 +275,12 @@ Geschäftsjahrs dazwischen, ist Jahr 1 dort schon das folgende Jahr.
 
 ### Ergebnis
 
-`{"output", "model", "skill_version", "as_of", "warnings"}`: die geprüfte Antwort mit
-ihren Zitaten, Modell, Skill-Version, Zeitpunkt des Bündels und die nicht blockierenden
-Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
+`{"output", "facts_id", "model", "skill_version", "as_of", "completed_at", "warnings"}`:
+die geprüfte Antwort mit ihren Zitaten, die ID des zugehörigen Faktenauftrags,
+Modell, Skill-Version, Zeitpunkt des Bündels, Abschlusszeitpunkt in UTC und die
+nicht blockierenden Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
+Neue Einschätzungen des Runners verlangen `schema_version` 2 mit dem Abschnitt
+`opportunities`.
 
 ### Fehlercodes
 
@@ -552,7 +555,7 @@ durchsucht das JSON.
 
 ## Skill
 
-`skills/stock-analysis/SKILL.md` (Englisch, Skill-Version 2) beschreibt das Bündel,
+`skills/stock-analysis/SKILL.md` (Englisch, Skill-Version 3) beschreibt das Bündel,
 das Vorgehen nach Value-Investing (Geschäftsmodell, Burggraben, Fundamentaldaten,
 Multiples, Lesen des DCF, Sicherheitsmarge), die Plausibilitätsprüfungen
 (Einmaleffekte, Quellenabweichungen, Restatements, unplausible Annahmen), die
@@ -565,8 +568,10 @@ synthetische Demo-Bündel abgestimmt; ein Test liest es aus der Datei und prüft
 
 ## Ausgabevertrag und Prüfung
 
-Die Antwort ist ein JSON-Objekt mit `schema_version` 1, den Abschnitten `summary`,
-`business_model`, `risks`, `plausibility`, `events` (Listen von Aussagen) und
+Die Antwort ist ein JSON-Objekt mit `schema_version` 2 (Legacy-Version 1 bleibt
+lesbar, fehlendes `opportunities` wird dann ausdrücklich begründet und nie aus
+einem positiven Szenario abgeleitet), den Abschnitten `summary`, `business_model`,
+`opportunities`, `risks`, `plausibility`, `events` (Listen von Aussagen) und
 `scenario_drivers` (je ein Treibersatz für `cautious`, `base`, `optimistic`). Eine
 Aussage ist `{"text", "fact_ids", "urls"}`.
 
@@ -711,3 +716,163 @@ einzigem Programm im `PATH`; die echte CLI wird nie gestartet.
 Reverse DCF in beiden Modi, Abgleich, Datenschutz-Marker) und
 `tests/test_analysis_output.py` (Skill-Beispiel, Zitate, Zahlenformate, Treiber,
 nur Standardbibliothek), beide offline und synthetisch.
+
+## Analyseberichte und Claude-Export (#552)
+
+Dieser Abschnitt führt einen Web-Lauf und einen Export der externen
+Claude-Value-Analyse in dasselbe datierte Berichtsarchiv zusammen. Details zu
+den einzelnen Bausteinen stehen in [ANALYSIS_REPORT.md](ANALYSIS_REPORT.md),
+[ANALYSIS_REPORT_ACCESS.md](ANALYSIS_REPORT_ACCESS.md),
+[ANALYSIS_REPORT_IMPORT.md](ANALYSIS_REPORT_IMPORT.md),
+[ANALYSIS_REPORT_ROUTES.md](ANALYSIS_REPORT_ROUTES.md),
+[ANALYSIS_REPORT_STORE.md](ANALYSIS_REPORT_STORE.md) und
+[REPORT_R2_REPLICA.md](REPORT_R2_REPLICA.md).
+
+### Durchlauf: Web-Lauf und Claude-Export im selben Archiv
+
+1. **Web-Einschätzung (automatisch gespeichert):**
+   - Der angemeldete Besitzer sendet `POST /api/adhoc/requests` mit
+     `kind="assessment"`, Einzel-Zustimmung (`consent=true`) und bestätigtem
+     Archivierungshinweis (`archival_notice=true`, sofern `archive` nicht
+     ausdrücklich `false` ist).
+   - Der Server speichert die Freigabe unter `archival/<job-id>.json` in
+     `<DEPOT_INPUTS_DIR>/adhoc/`. Diese Rohdaten verfallen nach 24 Stunden.
+   - `python -m portfolio_dashboard.backend adhoc` validiert das Ergebnis und
+     überführt es über `analysis_report_capture.py` (außerhalb von `llm.lock`)
+     in das Berichtsschema v1 (`origin="web_assessment"`). Das klappt auch,
+     wenn der Browser-Tab längst geschlossen ist.
+   - Spätere bestätigte DCF-Berechnungen über
+     `POST /api/adhoc/requests/{id}/scenarios` erfordern Besitzer-Sitzung und
+     `X-Adhoc-Capability` und werden als datierte DCF-Revision an denselben
+     Bericht angehängt (ohne Watchlist-Änderung und ohne zweites Modell-Run).
+   - Schlägt das Speichern vorübergehend fehl, meldet `archive_status/<job-id>.json`
+     den getrennten Zustand `unsaved`; `recover_unarchived_assessments` wiederholt
+     begrenzt vor dem 24-Stunden-Ablauf, ohne die KI erneut zu starten.
+
+2. **Claude-Value-Analyse-Export (Vorschau und Bestätigung):**
+   - Die externe Claude-Value-Analyse gibt ein abgeschlossenes JSON-Dokument
+     nach Schema v1 (`docs/schemas/analysis_report_v1.schema.json`) aus. Das
+     geprüfte synthetische Referenzbeispiel liegt in
+     [`docs/schemas/analysis_report_v1.example.json`](schemas/analysis_report_v1.example.json)
+     und lässt sich direkt mit `decode_report` parsen.
+   - Unter `#/import` schickt der Besitzer das JSON zuerst an
+     `POST /api/reports/import/preview` (Streaming-Limit `256 KiB`). Die Vorschau
+     hat keine dauerhafte Wirkung: Abbrechen legt weder Bericht noch
+     Watchlist-Auftrag noch R2-Auftrag an.
+   - Die Bestätigung sendet `{"preview_token": "...", "confirmed": true, "report": { ... }}`
+     an `POST /api/reports/import/confirm`. Erst hier bindet der Server
+     `origin="claude_import"`, den UTC-Archivierungszeitpunkt und den Status
+     `provisional` (selbst wenn eine ISIN enthalten ist) und speichert Bericht,
+     Watchlist-Auftrag und R2-Auftrag atomar.
+   - Ein identischer Wiederholungslauf mit derselben `(origin, run_id)` legt
+     keine Dublette an (`created: false`); veränderter Inhalt oder ein bereits
+     gelöschter Schlüssel liefert `409`.
+
+3. **Gemeinsames Archiv, DCF-Zuordnung und PDF-Kopien:**
+   - Beide Herkünfte erscheinen sortiert nach `completed_at` (mit stabilen
+     Tie-Breakern `archived_at` und `report_id`) unter `#/berichte`
+     (`GET /api/reports`) und `#/berichte/<id>` (`GET /api/reports/{report_id}`).
+   - `scenarios` weist für jede Berechnung `origin`, `as_of` und entweder alle
+     drei Fälle (`cautious`, `base`, `optimistic`) mit gemeinsamer Einheit
+     (`<CUR>/share`) oder `status: "unavailable"` mit Begründung aus. Spätere
+     Web-DCF-Läufe hängen sich als nummerierte Revisionen an den Ursprungsbericht.
+   - Jeder private Leser (`private_reader`: direktes privates Netz ohne
+     Weiterleitungs-Header, erlaubter `Host`) kann Historie, Details und PDFs
+     über `GET /api/reports/{report_id}/pdf` (optional `?revision=<N>` oder
+     `?revision_id=<32-hex>`, kein Rückfall auf die neueste Revision) ohne neuen
+     Login öffnen. Schreibvorgänge, Importe, Wiederholungen, Konfliktlösungen
+     und Entfernungsentscheidungen sind ausschließlich dem angemeldeten Besitzer
+     (`require_owner` mit `Origin` und `X-Report-CSRF`) vorbehalten.
+   - **Grenze heruntergeladener PDFs:** PDFs werden erst beim Abruf im Speicher
+     erzeugt (kein Persistieren, keine externen Links, kein Berichtstext in
+     Metadaten). Bereits auf einem Endgerät gespeicherte PDF-Kopien liegen
+     außerhalb der App und werden bei einer späteren Berichtslöschung **nicht**
+     nachträglich entfernt oder gesperrt.
+
+4. **Verzögerte Besitzerfrage nach Entfernung im Sheet:**
+   - Entfernt der Besitzer einen Titel direkt im Google Sheet, fragt die App
+     erst nach einem zuverlässigen, vollständigen Refresh (`SnapshotStatus.COMPLETE`,
+     nicht aus dem Cache, ohne Limit-, Fallback- oder ISIN-Warnungen) beim
+     nächsten Besuch über `GET /api/reports/removal-decisions`.
+   - Bis zur ausdrücklichen Antwort bleiben alle verknüpften Berichte erhalten.
+   - `POST /api/reports/removal-decisions/{question_id}` erlaubt:
+     - `keep`: Berichte dauerhaft behalten, Frage schließen.
+     - `dismiss`: Frage zurückstellen ohne Löschen (`watchlist_removal_deferrals`).
+     - `delete`: nur mit `confirmed: true`, exaktem `membership_loss_key`,
+       exakter `report_ids`-Liste, aktuellen `versions` und zweiter
+       Nur-Lese-Prüfung gegen das Sheet.
+   - **Ausstehende Löschungen und fremde Sicherungen:** Eine bestätigte Löschung
+     entfernt den Bericht sofort lokal (SQLite mit `secure_delete = ON`) und
+     reiht eine inhaltsfreie Löschmarkierung (`replica_ops` `delete`,
+     `kind: "deleted"` unter `reports/v1/<report_id>.json`) für R2 ein. Solange
+     der R2-Abgleich noch nicht gelaufen ist, gilt die Löschung als ausstehend
+     (`pending`), und die alte R2-Kopie existiert bis zur Übertragung weiter.
+     Frühere Offline-Sicherungen (z. B. lokale `sqlite3 .backup`-Dateien oder
+     fremde Backups außerhalb der App) werden nicht umgeschrieben; beim
+     späteren Zurückspielen schützt `replica_tombstones` gegen das stille
+     Wiederbeleben gelöschter Berichte.
+
+### Kopierbare Export-Anweisung für die Claude Value Analyse
+
+Die externe Drive-Skill-Datei wird hier nicht geändert. Der folgende Block kann
+direkt in eine laufende oder künftige Claude-Value-Analyse-Sitzung kopiert
+werden, um ein kompatibles Schema-v1-JSON zu erzeugen:
+
+```text
+Gib am Ende deiner abgeschlossenen Aktienanalyse zusätzlich genau ein JSON-Objekt
+gemäß schema_version 1 aus (keine zusätzlichen Kommentare im JSON-Block, keine
+Markdown-Formatierung innerhalb von Textwerten).
+
+Halte dich strikt an dieses geschlossene Format mit genau elf Schlüsseln auf
+oberster Ebene (keine Zusatzfelder wie origin, report_id, archived_at oder Status):
+1. schema_version: Ganzzahl 1
+2. run_id: stabile Lauf-ID matching [A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+3. completed_at: UTC-Zeitstempel ISO-8601 (Z oder +00:00)
+4. as_of: Datenstand (YYYY-MM-DD oder ISO-8601 UTC)
+5. listing: {name, symbol, venue, currency, optional isin, optional share_form: "share"|"adr"}
+6. summary: nicht-leere Liste von {text, source_ids}
+7. opportunities: Liste von {text, source_ids} (darf leer sein)
+8. risks: Liste von {text, source_ids} (darf leer sein)
+9. metrics: genau die fünf Schlüssel last_close, market_cap, latest_annual_revenue,
+   revenue_yoy_growth, eligible_fcf. Jede Kennzahl enthält value, unit, period
+   ({label, start, end}), provenance, as_of, source_ids, reason.
+   Fehlt ein Wert, setze value auf null und nenne einen nicht-leeren reason
+   (niemals still 0 eintragen); ist ein Wert vorhanden, setze reason auf null.
+   - last_close: > 0, unit "<listing.currency>/share"
+   - market_cap: > 0, unit ISO-4217
+   - latest_annual_revenue: >= 0, unit ISO-4217 (Berichtswährung getrennt)
+   - revenue_yoy_growth: > -1, unit "fraction" (z. B. 0.084 für 8,4 %)
+   - eligible_fcf: endliche Zahl (auch negativ), unit ISO-4217
+10. sources: nicht-leere Liste eindeutiger Quellen
+    {id, kind: "filing"|"market_data"|"fundamentals"|"model"|"web", label, url, published_at, reference}.
+    Nur absolute https://-URLs ohne Zugangsdaten; Typ "web" erfordert eine URL.
+11. scenarios:
+    - Wenn drei Szenarien berechnet wurden: status "available", origin, as_of,
+      results mit genau den drei Schlüsseln cautious, base, optimistic
+      (je {value_per_share >= 0, unit "<CUR>/share" identisch, source_ids}).
+    - Sonst: status "unavailable", origin, reason (ohne Feld results).
+
+Verwende keine NaN/Infinity-Werte, keine doppelten Schlüssel und keine
+Steuerzeichen. Orientiere dich an docs/schemas/analysis_report_v1.example.json
+(vollständig synthetisches Beispiel).
+```
+
+### Aktivierung und Abschaltung (reversibel)
+
+- **Vorgabe (aus):** Ohne `REPORTS_ENABLED=1` bleiben Archiv-Routen,
+  Besitzer-Login, R2-Replikation und Watchlist-Schreiber vollständig inaktiv.
+- **Lesezugriff aktivieren:** `REPORTS_ENABLED=1`, `REPORTS_ALLOWED_HOSTS` und
+  `REPORTS_DIR` setzen (ohne `REPORTS_WRITER_ENABLED=1` bleiben alle
+  Schreibvorgänge gesperrt).
+- **Schreibzugriff aktivieren:** Zusätzlich `REPORTS_WRITER_ENABLED=1` sowie
+  die vollständigen `REPORTS_OIDC_*`-Variablen setzen.
+- **Watchlist-Schreiber getrennt aktivieren:** Erst nach erfolgreicher
+  Trockenprobe `WATCHLIST_WRITER_ENABLED=1`, `WATCHLIST_WRITER_SHEET_ID` und
+  den separaten Schlüssel `WATCHLIST_WRITER_CREDENTIALS_FILE` setzen (optional
+  `WATCHLIST_WRITER_ALLOW_NEW_INSTRUMENTS=1`).
+- **Sofort abschalten (ohne Datenverlust):** Zuerst
+  `WATCHLIST_WRITER_ENABLED=0` und `REPORTS_WRITER_ENABLED=0` setzen und
+  Dienste neu laden; damit bleiben `GET /api/reports`, Details und PDFs weiter
+  lesbar. Für vollständige Abschaltung zusätzlich `REPORTS_ENABLED=0`.
+  Gespeicherte Berichte in `analysis_reports.sqlite3` und `reports/v1/` bleiben
+  dabei unverändert erhalten.

@@ -71,9 +71,10 @@ def _drivers(growth: float, margin: float, wacc: float, terminal: float, roic: f
 def _output() -> dict:
     """Invented model answer that ``validate_output`` accepts for the demo bundle."""
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": [_statement("Erfundenes Beispiel: Der Umsatz ist zuletzt gewachsen.", "revenue.growth.FY2025")],
         "business_model": [_statement("Erfundenes Beispiel: ein Hersteller ohne Finanzgeschäft.", "identity.name")],
+        "opportunities": [],
         "risks": [],
         "plausibility": [],
         "events": [],

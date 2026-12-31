@@ -13,8 +13,22 @@ from pathlib import Path
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from portfolio_dashboard.analysis_report_capture import (
+    load_report_store,
+    recover_unarchived_assessments,
+)
+from portfolio_dashboard.analysis_report_store import ReportStoreError
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.fundamentals_config import FundamentalsConfigError
+from portfolio_dashboard.watchlist_sync import (
+    DEFAULT_DRAIN_LIMIT,
+    cancel_watchlist_intent,
+    default_forbidden_roots,
+    drain_from_environ,
+    get_watchlist_sync_status,
+    retry_watchlist_intent,
+)
+from portfolio_dashboard.watchlist_writer import SheetsWriterCredentialError
 
 from . import alerts, store
 from .adhoc import AdhocStore
@@ -82,9 +96,25 @@ def _adhoc_command() -> int:
         return 1
     adhoc_store = AdhocStore(Path(inputs))
     try:
+        inputs_root = Path(inputs).expanduser().resolve()
+        report_store = load_report_store(os.environ, forbidden_roots=(inputs_root,))
+        if report_store is not None:
+            # Recover unexpired unarchived completions before ``run_facts`` calls ``cleanup()``.
+            recover_unarchived_assessments(adhoc_store, report_store)
         run_facts(adhoc_store, sec_user_agent=user_agent or None)
         # Without ADHOC_LLM_ENABLED=1 this only reports that the model is off.
-        run_assessments(adhoc_store, os.environ)
+        # Recovery already ran above in this pass, so do not burn a second retry attempt.
+        run_assessments(adhoc_store, os.environ, report_store=report_store, recover=False)
+        if report_store is not None:
+            # One bounded drain outside ``llm.lock`` and ``archive.lock``;
+            # failures pause durably without failing completed assessments.
+            try:
+                drain_from_environ(os.environ, forbidden_roots=(inputs_root,))
+            except (ConfigurationError, ReportStoreError, SheetsWriterCredentialError):
+                pass
+    except ReportStoreError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except (OSError, RuntimeError, ValueError):
         print("Ad-hoc-Aufträge konnten nicht verarbeitet werden.", file=sys.stderr)
         return 1
@@ -110,6 +140,43 @@ def _fundamentals_drafts_command(out_path: Path) -> int:
         return 1
     print("1 Entwurf erstellt." if count == 1 else f"{count} Entwürfe erstellt.")
     return 0
+
+
+def _watchlist_sync_command(
+    *,
+    status_only: bool = False,
+    retry_id: str | None = None,
+    cancel_id: str | None = None,
+    limit: int = DEFAULT_DRAIN_LIMIT,
+) -> int:
+    """Service the watchlist outbox independently of model, depot and R2 settings."""
+    try:
+        roots = default_forbidden_roots(os.environ)
+        if status_only or retry_id is not None or cancel_id is not None:
+            report_store = load_report_store(os.environ, forbidden_roots=roots)
+            if report_store is None:
+                print("Watchlist-Synchronisation ist nicht aktiviert.", file=sys.stderr)
+                return 1
+            if retry_id is not None:
+                intent = retry_watchlist_intent(report_store, retry_id)
+                print(json.dumps({"intent_id": intent.intent_id, "status": intent.status.value}, sort_keys=True))
+                return 0
+            if cancel_id is not None:
+                intent = cancel_watchlist_intent(report_store, cancel_id)
+                print(json.dumps({"intent_id": intent.intent_id, "status": intent.status.value}, sort_keys=True))
+                return 0
+            summary = get_watchlist_sync_status(report_store, limit=limit)
+            print(json.dumps(summary.to_dict(), sort_keys=True))
+            return 0
+        result = drain_from_environ(os.environ, forbidden_roots=roots, limit=limit)
+        print(json.dumps(result.to_dict(), sort_keys=True))
+        return 0 if result.status in ("ok", "busy") else 1
+    except (ConfigurationError, ReportStoreError, SheetsWriterCredentialError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError, ValueError):
+        print("Watchlist-Synchronisation konnte nicht ausgeführt werden.", file=sys.stderr)
+        return 1
 
 
 def _positive_limit(text: str) -> int:
@@ -144,6 +211,27 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("live", help="Kurse während der Handelszeiten aktualisieren")
     commands.add_parser("poll", help="Aktualisierungsaufträge verarbeiten")
     commands.add_parser("adhoc", help="Offene Ad-hoc-Aufträge einmal verarbeiten")
+    wsync = commands.add_parser(
+        "watchlist-sync",
+        help="Watchlist-Ausgangswarteschlange unabhängig vom Modell abarbeiten",
+    )
+    wsync_action = wsync.add_mutually_exclusive_group()
+    wsync_action.add_argument(
+        "--status", action="store_true", help="Kompakten Status ohne Schreibversuch anzeigen"
+    )
+    wsync_action.add_argument(
+        "--retry", metavar="INTENT_ID", help="Pausierten Auftrag erneut zur Live-Prüfung einreihen"
+    )
+    wsync_action.add_argument(
+        "--cancel", metavar="INTENT_ID", help="Noch nicht abgesendeten Auftrag abbrechen"
+    )
+    wsync.add_argument(
+        "--limit",
+        type=_positive_limit,
+        default=DEFAULT_DRAIN_LIMIT,
+        metavar="N",
+        help="Maximale Anzahl Aufträge in diesem Lauf",
+    )
     drafts = commands.add_parser(
         "fundamentals-drafts", help="Entwürfe für die Fundamentaldaten-Zuordnung erstellen",
     )
@@ -176,6 +264,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "adhoc":
         return _adhoc_command()
+
+    if args.command == "watchlist-sync":
+        return _watchlist_sync_command(
+            status_only=args.status,
+            retry_id=args.retry,
+            cancel_id=args.cancel,
+            limit=args.limit,
+        )
 
     if args.command == "fundamentals-drafts":
         return _fundamentals_drafts_command(args.out)
