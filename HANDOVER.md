@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 599
-current_pr: 636
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -19,14 +19,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#520** – PR **#631** merged into `agents/portfolio-mcp` (`02775c3`); issue closed. Adds `get_value_facts` and `start_fresh_load` (`value_facts.py`, `mcp_server/value_facts.py`, `yahoo_rate_limited` + `_RateLimitProxy` and optional `include_value_facts` hook in `backend/adhoc_facts.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_value_facts.py`). Reviewer fixes in `3a2f4a7`; full CI run `52991725370` green on `3a2f4a7`.
 - Issue **#521** – PR **#632** merged into `agents/portfolio-mcp` (`e93d0f4`); issue closed. Adds `calculate_dcf_cases` and `get_portfolio_fit` (`dcf_tools.py`, `_resolve_stored_share` / `FreshLoadService.raw_result` in `mcp_server/value_facts.py`, tool wiring in `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_dcf_tools.py`). Reviewer fixes in `e9b299f`; full CI run `53001053077` green on `e9b299f`.
 - Issue **#522** – PR **#633** merged into `agents/portfolio-mcp` (`0359295`); issue closed. Adds `preview_report` and `save_report` (`mcp_server/report_tools.py`, `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_report_tools.py`, `tests/test_mcp_server.py`). Reviewer fixes in `bf7ec34`; full CI run `53004807069` green on `bf7ec34`. Follow-ups: `#634` (strict JSON parsing over HTTP/SDK `pre_parse_json`) and `#635` (`deleted_replay` preview effect).
+- Issue **#599** – PR **#636** merged into `agents/portfolio-mcp` (`ae271c1`); issue closed. Adds `skills/value-analysis/SKILL.md`, `docs/MCP_SERVER.md` (linked from `docs/PI_BACKEND.md`) and `tests/test_mcp_skill_e2e.py`. Reviewer doc fix in `de1fad9`; full CI run `53009566485` green on `de1fad9`.
 
 ## In progress
 
-- Issue **#599** – PR **#636** (`issue-599-skill-and-guide`, head `97cac6c`) open against `agents/portfolio-mcp`. Adds `skills/value-analysis/SKILL.md` (German value-analysis skill, rules, tool/field table and synthetic example with `+7,00 %` web deviation and confirmed `capex` gap), `docs/MCP_SERVER.md` (self-contained German setup/Funnel/Claude/rollback guide with placeholders only, linked from `docs/PI_BACKEND.md`) and `tests/test_mcp_skill_e2e.py` (offline AC1–AC4 checks including full ASGI end-to-end flow). Targeted tests (`4 passed`) and `ruff check .` passed; full suite runs in GitHub CI.
+- None.
 
 ## Next step
 
-- Review PR **#636** for issue **#599** as `REVIEWER`, wait for green full CI on `97cac6c`, merge into `agents/portfolio-mcp` and close `#599`.
+- All planned issues in epic `#482` (`#517`–`#522`, `#599`) are merged into `agents/portfolio-mcp`. Separate owner steps remain: installing/starting the MCP service on `hal`, opening Tailscale Funnel for `/mcp`, configuring credentials/connector/skill, and merging to `main`.
 
 ## Open questions / decisions taken
 
