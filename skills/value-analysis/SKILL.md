@@ -76,6 +76,11 @@ einen DCF-Wert selbst aus und gibt **keine Kauf- oder Verkaufsempfehlungen**.
    `ebit_margin` sowie Skalare `tax_rate`, `da_pct_revenue`, `capex_pct_revenue`,
    `nwc_pct_revenue_change`, `wacc`, `terminal_growth`, `sustainable_roic`,
    Begründung `rationale`, optional `investment_phase_reason`).
+   Prognosejahr 1 ist das erste volle Geschäftsjahr, das nach dem heutigen Tag beginnt.
+   `revenue_growth[0]` ist deshalb das **gesamte** Wachstum vom letzten berichteten
+   Geschäftsjahr bis Jahr 1. Liegt dazwischen ein noch nicht berichtetes Jahr, umfasst
+   der Wert zwei Jahre (Beispiel: zweimal 6 % ergeben `0.1236`). Nenne dem Besitzer die
+   Geschäftsjahre; die Antwort zeigt sie unter `inputs_used.forecast_years`.
 8. **Besitzer prüfen lassen (Pflichtstopp):** Zeige dem Besitzer alle drei Fälle mit
    Begründung sowie gegebenenfalls jeden recherchierten `supplements`-Eintrag (Wert,
    Zeitraum, Quelle) und warte auf sein ausdrückliches Ja.
@@ -83,6 +88,8 @@ einen DCF-Wert selbst aus und gibt **keine Kauf- oder Verkaufsempfehlungen**.
    gegebenenfalls bestätigten `supplements` (`confirmed_by_owner: true`) auf.
    Übernehme Wert je Aktie, Sicherheitsmarge und Endwertanteil exakt aus der Antwort.
    Kein Nachrechnen im Modell.
+   Meldet die Antwort „Aktienzahl älter als 120 Tage“, starte `start_fresh_load` und
+   rechne mit der erhaltenen ID erneut; die eigene Aktienzahl lässt sich nicht ergänzen.
 10. **Depot-Fit prüfen:** Rufe `get_portfolio_fit` mit `share` (und optional
     `amount_eur`) auf. Nutze bei Bedarf `get_depot`, `get_performance`, `get_risk`,
     `list_transactions` oder `list_watchlist`, um Kontext zu Gewicht, Klumpenrisiko

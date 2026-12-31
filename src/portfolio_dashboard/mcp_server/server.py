@@ -148,7 +148,10 @@ START_FRESH_LOAD_DESCRIPTION = (
 CALCULATE_DCF_CASES_DESCRIPTION = (
     "Berechnet genau drei FCFF-DCF-Fälle (cautious, base, optimistic) mit dem bestehenden "
     "Python-Kern, ohne etwas zu speichern. Liefert Wert je Aktie, Sicherheitsmarge zum aktuellen "
-    "Kurs, Endwertanteil und alle genutzten Eingaben. Fehlende Werte aus gaps können optional "
+    "Kurs, Endwertanteil und alle genutzten Eingaben. Prognosejahr 1 ist das erste volle "
+    "Geschäftsjahr nach dem heutigen Tag; revenue_growth[0] ist das gesamte Wachstum vom letzten "
+    "berichteten Geschäftsjahr bis dahin, auch über ein noch nicht berichtetes Jahr hinweg. "
+    "Fehlende Werte aus gaps können optional "
     "über supplements (field, period, value, unit/currency, source_title, source_link, "
     "source_date, confirmed_by_owner) ergänzt werden; eigene vorhandene Werte werden niemals "
     "ersetzt und harte Sperren (Bank, Versicherer, REIT, ADR) bleiben bestehen. Jeder "
