@@ -17,10 +17,10 @@ Alle Fehler beim Start sind deutsch und enthalten keine Konfigurationswerte:
 - `PORTFOLIO_SHEET_ID` und `PORTFOLIO_SHEETS_CREDENTIALS_FILE`: optional für `list_transactions`
   (lesender Sheet-Zugriff). Fehlt oder scheitert der Zugriff, meldet dies nur `list_transactions`.
 - `REPORTS_DIR`: optionales absolutes Verzeichnis des bestehenden Berichtsarchivs
-  (`analysis_reports.sqlite3`) für `list_reports` und `get_report`. Mit `REPORTS_ENABLED=0`
-  bleiben die Berichtstools deaktiviert. Fehlt das Archiv, melden dies nur die beiden
-  Berichtstools; alle anderen Tools funktionieren weiter. Im Demo-Modus (`--demo`) wird das
-  Archiv nicht geöffnet.
+  (`analysis_reports.sqlite3`) für `list_reports`, `get_report`, `preview_report` und
+  `save_report`. Mit `REPORTS_ENABLED=0` bleiben die Berichtstools deaktiviert. Fehlt das
+  Archiv, melden dies nur die Berichtstools; alle anderen Tools funktionieren weiter. Im
+  Demo-Modus (`--demo`) wird das Archiv nicht geöffnet.
 - `DEPOT_DB_PATH`: optionaler Pfad zur Hauptdatenbank (`master.sqlite`, streng lesend mit
   `mode=ro`) für `get_value_facts` gespeicherter Aktien. Im Demo-Modus werden synthetische
   Demo-Daten genutzt.
@@ -101,6 +101,18 @@ Alle Fehler beim Start sind deutsch und enthalten keine Konfigurationswerte:
   von Kategorie und Basiswert vor und nach einem optionalen Anlagebetrag (`amount_eur`),
   bestehende Klumpenkennzahlen sowie die gespeicherte 49-Wochen-Korrelation oder deren Grund.
   Keine Kauf- oder Verkaufsempfehlung.
+- `preview_report` (`readOnlyHint: true`) und `save_report` (`readOnlyHint: false`,
+  `destructiveHint: false`, `idempotentHint: true`): prüfen und speichern einen
+  Analysebericht im bestehenden Schema v1 mit dem bestehenden Import-Vorschau-Vertrag und
+  Repository. `preview_report` speichert nichts (auch bei noch nicht angelegtem Archiv
+  werden keine Dateien erstellt) und liefert Zusammenfassung, Listing, DCF-Fälle, Quellen,
+  Watchlist-Wirkung und ein 10 Minuten gültiges Vorschau-Token. `save_report(token)` darf
+  laut Tool-Text erst nach ausdrücklichem Ja des Besitzers aufgerufen werden, speichert unter
+  `origin: "claude_import"` mit `original_source: "Claude (MCP)"` (ohne Format- oder
+  Schemaänderung) und liefert bei wiederholtem Aufruf denselben Bericht. Abgelaufene,
+  unbekannte oder veränderte Tokens speichern nichts; ist das Archiv deaktiviert, geben beide
+  Tools einen deutschen Hinweis zurück. Eigene Kennzahlen und abweichende Web-Werte können
+  jeweils mit ihren Quellen im Bericht erhalten bleiben.
 
 ## Systemd-Vorlage
 

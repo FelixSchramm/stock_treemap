@@ -52,6 +52,11 @@ from portfolio_dashboard.mcp_server.depot_tools import (
     read_risk,
     transactions_payload,
 )
+from portfolio_dashboard.mcp_server.report_tools import (
+    McpReportPreviewStore,
+    preview_report_tool,
+    save_report_tool,
+)
 from portfolio_dashboard.mcp_server.value_facts import (
     FRESH_LOAD_NOT_CONFIGURED_MESSAGE,
     FreshLoadService,
@@ -156,8 +161,23 @@ GET_PORTFOLIO_FIT_DESCRIPTION = (
     "bestehende Klumpenkennzahlen sowie die gespeicherte 49-Wochen-Korrelation oder deren Grund. "
     "Keine Kauf- oder Verkaufsempfehlung."
 )
+PREVIEW_REPORT_DESCRIPTION = (
+    "Prüft einen Analysebericht im Schema v1, ohne etwas zu speichern, und liefert "
+    "Zusammenfassung, Listing, DCF-Fälle, Quellen, Watchlist-Wirkung und ein 10 Minuten "
+    "gültiges Vorschau-Token. Eigene Kennzahlen und abweichende Web-Werte können jeweils "
+    "mit ihren Quellen erhalten bleiben. Zeige die Vorschau dem Besitzer, frage zuerst um "
+    "Erlaubnis und rufe save_report erst nach einem ausdrücklichen Ja auf."
+)
+SAVE_REPORT_DESCRIPTION = (
+    "Speichert einen zuvor geprüften Analysebericht anhand des Vorschau-Tokens mit Herkunft "
+    "\"Claude (MCP)\" dauerhaft im Berichtsarchiv. Rufe dieses Tool ausschließlich nach "
+    "einem ausdrücklichen Ja des Besitzers auf die gezeigte Vorschau auf. Wiederholte "
+    "Aufrufe mit demselben Token liefern denselben Bericht."
+)
 INTERNAL_DCF_ERROR_MESSAGE = "Interner Fehler bei der DCF-Berechnung."
 INTERNAL_PORTFOLIO_FIT_ERROR_MESSAGE = "Interner Fehler beim Prüfen des Depot-Fits."
+INTERNAL_PREVIEW_REPORT_ERROR_MESSAGE = "Interner Fehler bei der Berichtsvorschau."
+INTERNAL_SAVE_REPORT_ERROR_MESSAGE = "Interner Fehler beim Speichern des Berichts."
 INTERNAL_SERVER_ERROR_MESSAGE = "Interner Fehler bei der Anfrage."
 INTERNAL_TOOL_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Status."
 INTERNAL_DEPOT_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Depots."
@@ -545,6 +565,8 @@ def create_mcp_server(
         Callable[[str, dict[str, object], list[dict[str, object]] | None], dict[str, object]] | None
     ) = None,
     portfolio_fit_provider: Callable[[str, str | float | int | None], dict[str, object]] | None = None,
+    preview_report_provider: Callable[[object], dict[str, object]] | None = None,
+    save_report_provider: Callable[[str], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -991,6 +1013,58 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=get_portfolio_fit type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_PORTFOLIO_FIT_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="preview_report",
+        title="Berichtsvorschau",
+        description=PREVIEW_REPORT_DESCRIPTION,
+        annotations=_readonly_annotations("Berichtsvorschau"),
+    )
+    def preview_report(report: dict[str, object] | str) -> dict[str, object]:
+        """Validate a v1 report without storing and return preview details plus a token.
+
+        :param report: Analysis report matching schema v1 (JSON object or JSON text).
+        :return: Preview payload or a German hint when the archive is disabled.
+        :raises ToolError: On invalid report fields or unexpected errors.
+        """
+        if preview_report_provider is None:
+            return {"available": False, "stored": False, "reason": REPORTS_NOT_CONFIGURED_MESSAGE}
+        try:
+            return preview_report_provider(report)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=preview_report type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PREVIEW_REPORT_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="save_report",
+        title="Bericht speichern",
+        description=SAVE_REPORT_DESCRIPTION,
+        annotations=ToolAnnotations(
+            title="Bericht speichern",
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        ),
+    )
+    def save_report(token: str) -> dict[str, object]:
+        """Save a previously previewed report after explicit owner confirmation.
+
+        :param token: Opaque preview token returned by ``preview_report``.
+        :return: Saved report summary or a German hint when the archive is disabled.
+        :raises ToolError: On expired, unknown or altered tokens or unexpected errors.
+        """
+        if save_report_provider is None:
+            return {"available": False, "saved": False, "reason": REPORTS_NOT_CONFIGURED_MESSAGE}
+        try:
+            return save_report_provider(token)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=save_report type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_SAVE_REPORT_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -1027,6 +1101,7 @@ def create_mcp_app(
     cached_journal = (
         CachedJournalReader(journal_reader, clock=clock) if journal_reader is not None else None
     )
+    preview_store = McpReportPreviewStore(clock=clock)
     mcp_server = create_mcp_server(
         status_provider,
         depot_provider=lambda isin, name: read_depot(coordinator, lock, isin=isin, name=name),
@@ -1089,6 +1164,17 @@ def create_mcp_app(
             lock,
             share,
             amount_eur=amount_eur,
+        ),
+        preview_report_provider=lambda report: preview_report_tool(
+            report_store,
+            preview_store,
+            report,
+        ),
+        save_report_provider=lambda token: save_report_tool(
+            report_store,
+            preview_store,
+            token,
+            clock=clock,
         ),
     )
     http_app = mcp_server.streamable_http_app(
