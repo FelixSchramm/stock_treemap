@@ -39,6 +39,7 @@ from portfolio_dashboard.mcp_server.analysis_tools import (
 )
 from portfolio_dashboard.mcp_server.booking_tools import (
     BOOKING_DISABLED_MESSAGE,
+    DEFAULT_LIST_CHANGES_LIMIT,
     BookingService,
     _disabled_commit_payload,
     _disabled_preview_payload,
@@ -221,6 +222,31 @@ COMMIT_BOOKING_DESCRIPTION = (
 INTERNAL_PREVIEW_BOOKING_ERROR_MESSAGE = "Interner Fehler bei der Buchungsvorschau."
 INTERNAL_PREVIEW_BOOKINGS_ERROR_MESSAGE = "Interner Fehler bei der Sammel-Buchungsvorschau."
 INTERNAL_COMMIT_BOOKING_ERROR_MESSAGE = "Interner Fehler beim Buchen der Transaktion."
+PREVIEW_CORRECTION_DESCRIPTION = (
+    "Prüft die Korrektur oder Entfernung einer vorhandenen Buchung anhand ihrer txn_id ohne "
+    "Schreibzugriff und ohne Protokolleintrag. Die txn_id bleibt erhalten; beim Entfernen "
+    "bleibt eine leere Zeile und die ID wird nicht wiederverwendet. Zeigt beide Zeilen "
+    "(vorher/nachher), Stückzahl, Kosten, konfigurierte Nebenblätter und jeden späteren "
+    "Verkauf mit geändertem FIFO-Ergebnis. Verknüpfte Umbuchungen, fehlende oder mehrdeutige "
+    "Nebenblattzeilen sowie spätere Fehlbestände werden abgelehnt. Zeige die Vorschau "
+    "vollständig an, frage ausdrücklich nach und rufe commit_booking erst nach einem "
+    "ausdrücklichen Ja des Besitzers auf."
+)
+LIST_CHANGES_DESCRIPTION = (
+    "Listet die Einträge des privaten Änderungsprotokolls (neueste zuerst) mit Status, "
+    "Werkzeug, protokollierten txn_ids, Vorher- und Nachher-Werten sowie can_undo. Legt keine "
+    "Protokolldatei an, solange noch nichts geschrieben wurde."
+)
+PREVIEW_UNDO_DESCRIPTION = (
+    "Prüft das Zurücksetzen einer geschriebenen Änderung anhand ihrer change_id aus "
+    "list_changes ohne Schreibzugriff. Stellt genau die protokollierten Vorher-Zellen wieder "
+    "her; wurde eine davon inzwischen verändert, wird die Rücknahme abgelehnt. Zeige die "
+    "Vorschau vollständig an, frage ausdrücklich nach und rufe commit_booking erst nach "
+    "einem ausdrücklichen Ja des Besitzers auf."
+)
+INTERNAL_PREVIEW_CORRECTION_ERROR_MESSAGE = "Interner Fehler bei der Korrekturvorschau."
+INTERNAL_LIST_CHANGES_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Änderungsprotokolls."
+INTERNAL_PREVIEW_UNDO_ERROR_MESSAGE = "Interner Fehler bei der Rücknahmevorschau."
 PREVIEW_WATCHLIST_DESCRIPTION = (
     "Prüft das Hinzufügen oder Entfernen einer einzelnen Aktie auf der Watchlist ohne "
     "Schreibzugriff und ohne Protokolleintrag. Beim Hinzufügen gelten die Identitätsregeln "
@@ -640,6 +666,9 @@ def create_mcp_server(
     commit_booking_provider: Callable[[str], dict[str, object]] | None = None,
     preview_watchlist_change_provider: Callable[..., dict[str, object]] | None = None,
     commit_watchlist_change_provider: Callable[[str], dict[str, object]] | None = None,
+    preview_correction_provider: Callable[..., dict[str, object]] | None = None,
+    list_changes_provider: Callable[[int], dict[str, object]] | None = None,
+    preview_undo_provider: Callable[[str], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -1371,6 +1400,94 @@ def create_mcp_server(
             )
             raise ToolError(INTERNAL_COMMIT_WATCHLIST_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="preview_correction",
+        title="Korrekturvorschau",
+        description=PREVIEW_CORRECTION_DESCRIPTION,
+        annotations=_readonly_annotations("Korrekturvorschau"),
+    )
+    def preview_correction(
+        txn_id: str,
+        changes: dict[str, object] | None = None,
+        remove: bool = False,
+        accept_warnings: bool = False,
+    ) -> dict[str, object]:
+        """Preview correcting or removing one existing booking without writing.
+
+        :param txn_id: Existing ``txn_id`` in ``Transaktionen`` (stays unchanged).
+        :param changes: Mapping of changed fields (or ``None`` when ``remove=True``).
+        :param remove: Leave the row empty and keep ``txn_id`` retired.
+        :param accept_warnings: Acknowledge warnings in a new preview to receive a token.
+        :return: Correction preview payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid arguments or read errors.
+        """
+        if preview_correction_provider is None:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return preview_correction_provider(
+                txn_id=txn_id,
+                changes=changes,
+                remove=remove,
+                accept_warnings=accept_warnings,
+            )
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=preview_correction type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PREVIEW_CORRECTION_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="list_changes",
+        title="Änderungsprotokoll",
+        description=LIST_CHANGES_DESCRIPTION,
+        annotations=_readonly_annotations("Änderungsprotokoll"),
+    )
+    def list_changes(limit: int = DEFAULT_LIST_CHANGES_LIMIT) -> dict[str, object]:
+        """List recent journal change-log entries newest first without creating the DB.
+
+        :param limit: Maximum number of records to return (1 to 1000, default 50).
+        :return: Change-log payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid limit or log read errors.
+        """
+        if list_changes_provider is None:
+            return {
+                "available": False,
+                "enabled": False,
+                "total_returned": 0,
+                "changes": [],
+                "reason": BOOKING_DISABLED_MESSAGE,
+            }
+        try:
+            return list_changes_provider(limit)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=list_changes type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_LIST_CHANGES_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="preview_undo",
+        title="Rücknahmevorschau",
+        description=PREVIEW_UNDO_DESCRIPTION,
+        annotations=_readonly_annotations("Rücknahmevorschau"),
+    )
+    def preview_undo(change_id: str) -> dict[str, object]:
+        """Preview restoring the exact logged cells of one written change without writing.
+
+        :param change_id: 32-character lowercase hex change ID from ``list_changes``.
+        :return: Undo preview payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid change ID or read errors.
+        """
+        if preview_undo_provider is None:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return preview_undo_provider(change_id)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=preview_undo type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PREVIEW_UNDO_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -1502,6 +1619,17 @@ def create_mcp_app(
             watchlist_change_service.commit_watchlist_change
             if watchlist_change_service is not None
             else None
+        ),
+        preview_correction_provider=(
+            booking_service.preview_correction if booking_service is not None else None
+        ),
+        list_changes_provider=(
+            (lambda limit: booking_service.list_changes(limit=limit))
+            if booking_service is not None
+            else None
+        ),
+        preview_undo_provider=(
+            booking_service.preview_undo if booking_service is not None else None
         ),
     )
     http_app = mcp_server.streamable_http_app(
