@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 551
-current_pr: null
+current_pr: 619
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -30,11 +30,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#551** — PR **#619** (`issue-551-rehearsal`, `02b1778`) open against `agents/analysis-reports`; awaiting review and CI.
 
 ## Next step
 
-- Implement issue **#551** as `WORKER`.
+- Review PR **#619** for issue **#551** as `REVIEWER` (wait for full suite CI on GitHub before merging).
 
 ## Open questions / decisions taken
 
