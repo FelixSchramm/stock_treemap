@@ -335,7 +335,7 @@ math { font-family: math; font-size: 1.1em; }
 .adhoc h4 { margin: 0; font-size: 13px; }
 .adhoc .action { justify-self: start; }
 .adhoc .switch, .report-import .switch { display: flex; align-items: flex-start; gap: var(--space-s); min-height: 44px; padding: var(--space-xs) 0; overflow-wrap: anywhere; }
-.adhoc .switch input, .report-import .switch input { margin-top: 2px; }
+.adhoc .switch input, .report-import .switch input { flex-shrink: 0; margin-top: 2px; }
 
 /* Report auth bar, archival status, Claude import and read-only detail (#549). */
 .report-bar {
@@ -357,7 +357,7 @@ math { font-family: math; font-size: 1.1em; }
 .report-bar-message { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
 .report-import, .report-detail, .archive-status { min-width: 0; overflow-wrap: anywhere; }
 .report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s); }
-.report-meta { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs) var(--space-m); margin: 0; overflow-wrap: anywhere; }
+.report-meta, .position .report-meta { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs) var(--space-m); margin: 0; overflow-wrap: anywhere; }
 .report-meta dt { color: var(--neutral-ink-secondary); font-size: 13px; }
 .report-meta dd { margin: 0 0 var(--space-xs); }
 .report-statuses { display: grid; gap: var(--space-xs); list-style: none; margin: 0; padding: 0; }
@@ -365,6 +365,7 @@ math { font-family: math; font-size: 1.1em; }
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--space-s); align-items: baseline;
   padding: var(--space-s) 0; border-bottom: 1px solid var(--neutral-border); overflow-wrap: anywhere;
 }
+.report-status-row .badge { white-space: nowrap; }
 .report-status-name { font-weight: 700; }
 .report-status-label, .report-status-reason { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
 .badge[data-state="saved"], .badge[data-state="added"], .badge[data-state="present"] {
@@ -491,7 +492,7 @@ body:has(#sheet[open]) { overflow: hidden; }
   #refresh-note { padding-left: var(--space-xl); padding-right: var(--space-xl); }
   .statusbar, .report-bar { padding-left: var(--space-xl); padding-right: var(--space-xl); }
   .report-bar-link, .report-bar-action { min-height: 36px; }
-  .report-meta { grid-template-columns: minmax(140px, 190px) minmax(0, 1fr); }
+  .report-meta, .position .report-meta { grid-template-columns: minmax(140px, 190px) minmax(0, 1fr); }
   .report-meta dd { margin-bottom: 0; }
   #view { max-width: 1320px; margin-right: 0; padding: var(--space-xl); }
 

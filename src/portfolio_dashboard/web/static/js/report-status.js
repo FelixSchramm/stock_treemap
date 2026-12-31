@@ -120,33 +120,13 @@ export function watchlistStatusView(watchlist) {
   if (!watchlist) {
     return { title: "Watchlist", key: "none", badge: "Unbekannt", label: "Kein Status verfügbar", reason: null };
   }
-  const outcome = watchlist.last_outcome;
-  if (outcome && Object.hasOwn(WATCHLIST_OUTCOME_MAP, outcome)) {
-    const mapped = WATCHLIST_OUTCOME_MAP[outcome];
+  // Check active/cancelled statuses before last_outcome because a retry leaves the prior outcome stored.
+  if (watchlist.status === "pending" || watchlist.status === "claimed" || watchlist.status === "retryable") {
     return {
       title: "Watchlist",
-      key: mapped.key,
-      badge: mapped.badge,
-      label: watchlist.label || mapped.label,
-      reason: watchlist.reason || null,
-    };
-  }
-  if (watchlist.status === "done") {
-    const present = watchlist.membership_state === "present";
-    return {
-      title: "Watchlist",
-      key: present ? "present" : "review",
-      badge: present ? "Vorhanden" : "Prüfung nötig",
-      label: watchlist.label || (present ? "In der Watchlist vorhanden." : "Bitte Watchlist-Status prüfen."),
-      reason: watchlist.reason || null,
-    };
-  }
-  if (watchlist.status === "failed") {
-    return {
-      title: "Watchlist",
-      key: "review",
-      badge: "Prüfung nötig",
-      label: watchlist.label || "Watchlist-Übertragung pausiert",
+      key: "pending",
+      badge: "Ausstehend",
+      label: watchlist.label || "Watchlist-Übertragung ausstehend",
       reason: watchlist.reason || null,
     };
   }
@@ -159,12 +139,50 @@ export function watchlistStatusView(watchlist) {
       reason: watchlist.reason || null,
     };
   }
-  if (watchlist.status === "pending" || watchlist.status === "claimed" || watchlist.status === "retryable") {
+  const outcome = watchlist.last_outcome;
+  if (outcome && Object.hasOwn(WATCHLIST_OUTCOME_MAP, outcome)) {
+    const mapped = WATCHLIST_OUTCOME_MAP[outcome];
     return {
       title: "Watchlist",
-      key: "pending",
-      badge: "Ausstehend",
-      label: watchlist.label || "Watchlist-Übertragung ausstehend",
+      key: mapped.key,
+      badge: mapped.badge,
+      label: watchlist.label || mapped.label,
+      reason: watchlist.reason || null,
+    };
+  }
+  if (watchlist.status === "done") {
+    if (watchlist.membership_state === "present") {
+      return {
+        title: "Watchlist",
+        key: "present",
+        badge: "Vorhanden",
+        label: watchlist.label || "In der Watchlist vorhanden.",
+        reason: watchlist.reason || null,
+      };
+    }
+    if (watchlist.membership_state === "absent") {
+      return {
+        title: "Watchlist",
+        key: "review",
+        badge: "Prüfung nötig",
+        label: watchlist.label || "Bitte Watchlist-Status prüfen.",
+        reason: watchlist.reason || null,
+      };
+    }
+    return {
+      title: "Watchlist",
+      key: "none",
+      badge: "Abgeschlossen",
+      label: watchlist.label || "Watchlist-Übertragung abgeschlossen (Details im Bericht).",
+      reason: watchlist.reason || null,
+    };
+  }
+  if (watchlist.status === "failed") {
+    return {
+      title: "Watchlist",
+      key: "review",
+      badge: "Prüfung nötig",
+      label: watchlist.label || "Watchlist-Übertragung pausiert",
       reason: watchlist.reason || null,
     };
   }

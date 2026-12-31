@@ -34,11 +34,7 @@ let origin = null;
 /** Keep the tab links shareable, including the last sub-area of each analysis tab. */
 function updateAnalysisLinks(tabbar) {
   TABS.forEach((tab, index) => {
-    if (tab.id === "import") {
-    content = importView(origin);
-  } else if (tab.id === "berichte") {
-    content = reportDetailView(sub, origin);
-  } else if (tab.subs) {
+    if (tab.subs) {
       tabbar.children[index].setAttribute("href", analysisHash(tab.id, analysisAreas.get(tab.id), analysisChoice));
     }
   });

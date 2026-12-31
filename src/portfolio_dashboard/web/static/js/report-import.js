@@ -57,9 +57,11 @@ let feedback = null;
 let fieldErrors = [];
 let busyMode = null; // null | "preview" | "confirm"
 let confirmChecked = false;
+let clearEpoch = 0;
 
 /** Discard every piece of ephemeral import state from memory. */
 export function clearImportState() {
+  clearEpoch += 1;
   rawText = null;
   selectedFileName = null;
   preview = null;
@@ -159,7 +161,7 @@ function previewSection(data, handlers) {
       el("dt", null, "Listing"),
       el("dd", null, listingLine(data.listing ?? {}) || "n. v."),
       el("dt", null, "Identitätsstatus"),
-      el("dd", null, "Vorläufig (ungeprüft)"),
+      el("dd", null, effect.identity_status === "verified" ? "Geprüft" : "Vorläufig (ungeprüft)"),
       el("dt", null, "Abgeschlossen am"),
       el("dd", null, formatIsoDe(data.completed_at)),
       el("dt", null, "Datenstand"),
@@ -248,7 +250,7 @@ export function importView(origin = null) {
     type: "file",
     accept: ".json,application/json",
     onchange: () => {
-      if (preview || confirmedResult || fieldErrors.length) {
+      if (preview || confirmedResult || fieldErrors.length || feedback?.isError) {
         rawText = null;
         selectedFileName = null;
         preview = null;
@@ -336,13 +338,16 @@ export function importView(origin = null) {
       draw();
       return;
     }
+    const epoch = clearEpoch;
     try {
       const answer = await postRaw(PREVIEW_PATH, text, "application/json", reportWriteHeaders());
+      if (epoch !== clearEpoch) return;
       rawText = text;
       selectedFileName = file.name || "export.json";
       preview = answer;
       feedback = null;
     } catch (error) {
+      if (epoch !== clearEpoch) return;
       rawText = null;
       selectedFileName = null;
       preview = null;
@@ -350,9 +355,9 @@ export function importView(origin = null) {
       feedback = { text: error.message || "Ungültiges Berichtsformat.", isError: true };
       if (error.status === 401 || error.status === 403) loadReportSession({ force: true });
     } finally {
-      busyMode = null;
+      if (epoch === clearEpoch) busyMode = null;
     }
-    if (active()) draw();
+    if (epoch === clearEpoch && active()) draw();
   }
 
   /** Submit the exact previewed report after explicit owner confirmation. */
@@ -371,8 +376,10 @@ export function importView(origin = null) {
     fieldErrors = [];
     feedback = { text: "Bericht wird gespeichert …", isError: false };
     draw();
+    const epoch = clearEpoch;
     try {
       const answer = await postRaw(CONFIRM_PATH, envelope, "application/json", reportWriteHeaders());
+      if (epoch !== clearEpoch) return;
       // Discard raw file content and preview token immediately after server confirmation.
       rawText = null;
       selectedFileName = null;
@@ -382,13 +389,14 @@ export function importView(origin = null) {
       feedback = null;
       if (fileInputNode) fileInputNode.value = "";
     } catch (error) {
+      if (epoch !== clearEpoch) return;
       fieldErrors = extractFieldErrors(error);
       feedback = { text: error.message || "Import konnte nicht gespeichert werden.", isError: true };
       if (error.status === 401 || error.status === 403) loadReportSession({ force: true });
     } finally {
-      busyMode = null;
+      if (epoch === clearEpoch) busyMode = null;
     }
-    if (active()) draw();
+    if (epoch === clearEpoch && active()) draw();
   }
 
   /** Build the access gate message or the interactive file-selection form. */

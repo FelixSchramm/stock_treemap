@@ -2205,3 +2205,121 @@ def test_router_and_report_detail_keep_history_and_pdf_read_only():
     assert "Nur Lesezugriff" in result["importText"]
     assert result["badRouteFallsBack"] == "start"
 
+
+def test_watchlist_status_prioritizes_active_and_compact_done_states():
+    """#549: retried intents stay pending over stale last_outcome; replay done omits false review badge."""
+    result = _js_modules(
+        {"report-status.js": "watchlistStatusView"},
+        """
+        const retried = watchlistStatusView({ status: "pending", last_outcome: "refused" });
+        const replayDone = watchlistStatusView({ intent_id: "a".repeat(32), status: "done" });
+        const absentDone = watchlistStatusView({ status: "done", membership_state: "absent" });
+        const presentDone = watchlistStatusView({ status: "done", membership_state: "present" });
+        console.log(JSON.stringify({ retried, replayDone, absentDone, presentDone }));
+        """,
+    )
+    assert (result["retried"]["key"], result["retried"]["badge"]) == ("pending", "Ausstehend")
+    assert (result["replayDone"]["key"], result["replayDone"]["badge"]) == ("none", "Abgeschlossen")
+    assert (result["absentDone"]["key"], result["absentDone"]["badge"]) == ("review", "Prüfung nötig")
+    assert (result["presentDone"]["key"], result["presentDone"]["badge"]) == ("present", "Vorhanden")
+
+
+def test_adhoc_session_error_and_import_signout_race_and_verified_preview(adhoc_answers):
+    """#549: session error shows retry; sign-out drops in-flight preview; verified replay shows Geprüft."""
+    owner_session = _synthetic_session_payload()
+    preview_payload = {
+        "preview_token": "tok_race_test",
+        "expires_at": "2026-12-20T12:10:00+00:00",
+        "origin": "claude_import",
+        "origin_label": "Claude-Import (extern)",
+        "completed_at": "2026-12-20T11:30:00Z",
+        "as_of": "2026-12-19",
+        "name": "Synthetik AG",
+        "listing": {"name": "Synthetik AG", "symbol": "SYN", "venue": "XETRA", "currency": "EUR"},
+        "summary": [], "opportunities": [], "risks": [], "metrics": {}, "sources": [],
+        "scenarios": {"status": "unavailable", "origin": "unavailable", "reason": "n. v."},
+        "dcf_origin": "unavailable",
+        "watchlist_effect": {"action": "unchanged_replay", "identity_status": "verified"},
+    }
+    result = _js_modules(
+        {
+            "report-session.js": "loadReportSession, signOutReportSession",
+            "report-import.js": "importView",
+            "adhoc.js": ADHOC_EXPORTS,
+        },
+        ADHOC_BROWSER
+        + ADHOC_PARTS
+        + f"""
+        const answers = {json.dumps(adhoc_answers)};
+        const ownerSession = {json.dumps(owner_session)};
+        const previewPayload = {json.dumps(preview_payload)};
+        let releasePreview = null;
+        let holdPreview = true;
+        let sessionMode = "error";
+        const baseFetch = globalThis.fetch;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") {{
+            if (sessionMode === "error") {{
+              return new Response(JSON.stringify({{ detail: "Sitzungsdienst ausgefallen." }}), {{ status: 500 }});
+            }}
+            return reply(ownerSession);
+          }}
+          if (path === "/api/reports/auth/logout") return reply({{ authenticated: false }});
+          if (path === "/api/reports/import/preview") {{
+            if (holdPreview) await new Promise((resolve) => {{ releasePreview = resolve; }});
+            return reply(previewPayload);
+          }}
+          return baseFetch(path, options);
+        }};
+        const route = (path) => path.endsWith("/result")
+          ? reply({{ result: answers.facts }}) : reply(status("done"));
+
+        await loadReportSession({{ force: true }});
+        await load("orcl");
+        open("ORCL", {{ live: true }});
+        await settle();
+        const errorText = text(page);
+        const hasRetry = all(page, "button").some((b) => text(b) === "Status erneut prüfen");
+        const claimsUnconfigured = errorText.includes("Besitzeranmeldung ist nicht eingerichtet");
+
+        sessionMode = "owner";
+        await loadReportSession({{ force: true }});
+        const view = importView();
+        view.page = true;
+        const previewInput = all(view, "input").find((i) => i.attributes.type === "file");
+        const previewForm = all(view, "form")[0];
+        previewInput.files = [{{ name: "export.json", size: 2, text: async () => "{{}}" }}];
+        const previewRun = previewForm.listeners.submit({{ preventDefault() {{}} }});
+        await settle();
+        await signOutReportSession();
+        releasePreview();
+        await previewRun;
+        await settle();
+        const afterSignOutText = text(view);
+
+        holdPreview = false;
+        await loadReportSession({{ force: true }});
+        const verifiedView = importView();
+        verifiedView.page = true;
+        const vInput = all(verifiedView, "input").find((i) => i.attributes.type === "file");
+        const vForm = all(verifiedView, "form")[0];
+        vInput.files = [{{ name: "export.json", size: 2, text: async () => "{{}}" }}];
+        await vForm.listeners.submit({{ preventDefault() {{}} }});
+        await settle();
+        const verifiedText = text(verifiedView);
+
+        console.log(JSON.stringify({{
+          errorText, hasRetry, claimsUnconfigured,
+          leakedPreview: afterSignOutText.includes("Vorschau der externen Analyse"),
+          verifiedShown: verifiedText.includes("Geprüft"),
+          provisionalShown: verifiedText.includes("Vorläufig (ungeprüft)"),
+        }}));
+        """,
+    )
+    assert result["hasRetry"] is True
+    assert result["claimsUnconfigured"] is False
+    assert "Anmeldestatus derzeit nicht verfügbar" in result["errorText"]
+    assert result["leakedPreview"] is False
+    assert result["verifiedShown"] is True
+    assert result["provisionalShown"] is False
+

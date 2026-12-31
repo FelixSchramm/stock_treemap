@@ -59,12 +59,14 @@ const SESSION_CONFIRM = "Ich habe diese Annahmen für diese Sitzung geprüft.";
 const listings = new Map();
 let capability = null;
 let chosen = null;
+let clearEpoch = 0;
 
 const draftKey = (ticker) => `adhoc:${ticker}`;
 const headers = () => (capability ? { "X-Adhoc-Capability": capability } : {});
 
 /** Discard all in-memory ad-hoc tickers, capabilities and temporary drafts (called on sign-out). */
 export function clearAdhocState() {
+  clearEpoch += 1;
   for (const ticker of listings.keys()) forgetDraft(draftKey(ticker));
   listings.clear();
   capability = null;
@@ -86,8 +88,9 @@ export function chooseAdhoc(ticker) {
 
 /** File one request and keep the capability that alone can read it. */
 async function submit(body, extraHeaders = {}) {
+  const epoch = clearEpoch;
   const answer = await post("/api/adhoc/requests", body, { ...headers(), ...extraHeaders });
-  capability = answer.capability;
+  if (epoch === clearEpoch) capability = answer.capability;
   return answer;
 }
 
@@ -465,6 +468,19 @@ export function adhocView(ticker, { live = false, interval = POLL_INTERVAL } = {
     const session = getReportSession();
     const needsArchiveAuth = session.enabled;
     if (needsArchiveAuth) {
+      if (session.error) {
+        return el(
+          "div",
+          { class: "position" },
+          live && note(LIMIT_NOTE),
+          el("p", { class: "notice" }, `Anmeldestatus derzeit nicht verfügbar: ${session.error}`),
+          el("div", { class: "report-actions" }, el(
+            "button",
+            { type: "button", class: "action", onclick: () => loadReportSession({ force: true }) },
+            "Status erneut prüfen",
+          )),
+        );
+      }
       if (!session.authConfigured) {
         return el(
           "div",
