@@ -38,6 +38,7 @@ from portfolio_dashboard.booking_plan import (
     PlanIssue,
     _clean_optional_text,
     _parse_kind,
+    _resolve_amount,
     plan_booking,
 )
 from portfolio_dashboard.journal_writer import (
@@ -57,7 +58,12 @@ from portfolio_dashboard.journal_writer import (
     SheetsJournalWriter,
     SqliteJournalChangeLog,
 )
-from portfolio_dashboard.ledger import Transaction, TransactionKind, build_ledger
+from portfolio_dashboard.ledger import (
+    INFLOWS,
+    Transaction,
+    TransactionKind,
+    build_ledger,
+)
 from portfolio_dashboard.mcp_server.dcf_tools import _parse_decimal
 from portfolio_dashboard.mcp_server.depot_tools import _format_decimal
 from portfolio_dashboard.mcp_server.report_tools import _hash_token
@@ -674,12 +680,24 @@ def _parse_batch_row(
 
 
 def _matches_existing_transaction(row: _ParsedBatchRow, existing: Transaction) -> bool:
-    """Return True when ``row`` matches ``existing`` across key booking fields."""
+    """Return True when ``row`` is valid and matches ``existing`` across key booking fields."""
     if (existing.day, existing.isin, existing.kind, existing.quantity) != (
         row.day,
         row.isin,
         row.parsed_kind,
         row.units,
+    ):
+        return False
+    if row.units <= _ZERO:
+        return False
+    if row.parsed_kind in INFLOWS and (
+        (row.tax_eur is not None and row.tax_eur != _ZERO)
+        or row.fifo_cost_eur is not None
+    ):
+        return False
+    if any(
+        value is not None and value < _ZERO
+        for value in (row.price_eur, row.amount_eur, row.fee_eur, row.fifo_cost_eur)
     ):
         return False
     if (
@@ -688,18 +706,27 @@ def _matches_existing_transaction(row: _ParsedBatchRow, existing: Transaction) -
         and row.price_eur != existing.price_eur
     ):
         return False
-    if (
-        row.amount_eur is not None
-        and existing.amount_eur is not None
-        and abs(row.amount_eur - existing.amount_eur) > TOLERANCE_EUR
-    ):
+    resolve_issues: list[PlanIssue] = []
+    resolved_amount, _ = _resolve_amount(
+        kind=row.parsed_kind,
+        units=row.units,
+        price_eur=row.price_eur,
+        amount_eur=row.amount_eur,
+        fee_eur=row.fee_eur,
+        issues=resolve_issues,
+    )
+    if resolve_issues or resolved_amount is None:
         return False
     if (
-        row.tax_eur is not None
-        and existing.tax_eur is not None
-        and abs(row.tax_eur - existing.tax_eur) > TOLERANCE_EUR
+        existing.amount_eur is not None
+        and abs(resolved_amount - existing.amount_eur) > TOLERANCE_EUR
     ):
         return False
+    if row.parsed_kind is TransactionKind.SALE:
+        expected_tax = row.tax_eur if row.tax_eur is not None else _ZERO
+        existing_tax = existing.tax_eur if existing.tax_eur is not None else _ZERO
+        if abs(expected_tax - existing_tax) > TOLERANCE_EUR:
+            return False
     return True
 
 
@@ -1115,17 +1142,7 @@ class BookingService:
                             ),
                         }
                     )
-                else:
-                    first_existing = existing_matches[0]
-                    errors.append(
-                        _serialize_batch_issue(
-                            row.input_index,
-                            "duplicate_broker_ref",
-                            f"Doppelte broker_ref '{row.broker_ref}': bereits in "
-                            f"Transaktion {first_existing.txn_id} mit anderen Daten vergeben.",
-                        )
-                    )
-                continue
+                    continue
 
             trade = BookingInput(
                 isin=row.isin,

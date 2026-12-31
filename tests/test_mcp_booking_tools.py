@@ -1166,6 +1166,20 @@ def test_batch_ac3_repeat_skips_known_ref_and_warns_without_ref(tmp_path: Path) 
     assert conflict["skipped_count"] == 0
     assert conflict["errors"][0]["code"] == "duplicate_broker_ref"
 
+    # Reusing a known broker_ref with a different derived amount (fee change) or invalid field
+    # must report an error instead of silently skipping.
+    fee_conflict = service.preview_bookings([dict(batch[0], fee_eur="5")])
+    assert fee_conflict["can_commit"] is False
+    assert fee_conflict["token"] is None
+    assert fee_conflict["skipped_count"] == 0
+    assert any(err["code"] == "duplicate_broker_ref" for err in fee_conflict["errors"])
+
+    tax_invalid = service.preview_bookings([dict(batch[0], tax_eur="3")])
+    assert tax_invalid["can_commit"] is False
+    assert tax_invalid["token"] is None
+    assert tax_invalid["skipped_count"] == 0
+    assert any(err["code"] == "unexpected_tax" for err in tax_invalid["errors"])
+
     # With explicit accept_warnings=True, only the ref-less row is planned and tokenized.
     accepted = service.preview_bookings(batch, accept_warnings=True)
     assert accepted["can_commit"] is True
@@ -1174,6 +1188,28 @@ def test_batch_ac3_repeat_skips_known_ref_and_warns_without_ref(tmp_path: Path) 
     assert accepted["skipped_count"] == 1
     assert accepted["planned_count"] == 1
     assert accepted["txn_ids"] == ["T00003"]
+
+    # A known sale broker_ref whose existing row carries tax must not skip when tax is omitted.
+    sale_row = {
+        "isin": ISIN_A,
+        "date": "2026-06-12",
+        "kind": "Verkauf",
+        "units": "1",
+        "price_eur": "30",
+        "tax_eur": "2",
+        "broker_ref": "KNOWN-SALE-1",
+    }
+    sale_preview = service.preview_bookings([sale_row])
+    assert sale_preview["can_commit"] is True
+    assert service.commit_booking(sale_preview["token"])["readback_verified"] is True
+
+    sale_tax_conflict = service.preview_bookings(
+        [{k: v for k, v in sale_row.items() if k != "tax_eur"}]
+    )
+    assert sale_tax_conflict["can_commit"] is False
+    assert sale_tax_conflict["token"] is None
+    assert sale_tax_conflict["skipped_count"] == 0
+    assert any(err["code"] == "duplicate_broker_ref" for err in sale_tax_conflict["errors"])
 
 
 def test_batch_ac4_two_partial_fills_different_refs_kept(tmp_path: Path) -> None:
