@@ -17,12 +17,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
 import pytest
 from conftest import copy_demo_snapshot
 from fastapi import Depends
 from fastapi.testclient import TestClient
 from joserfc import jwk, jwt
+
+# Authlib 1.9+ prefers httpx2 over httpx when installed (pulled in by mcp==2.3.0).
+try:
+    import httpx2 as _oidc_httpx
+except ImportError:
+    import httpx as _oidc_httpx
 
 from portfolio_dashboard.backend.adhoc import (
     ADHOC_LIFETIME,
@@ -68,7 +73,7 @@ _ATTACKER_KEY = jwk.RSAKey.generate_key(
 
 
 class FakeOidcProvider:
-    """In-memory OIDC IdP backed by ``httpx.MockTransport`` and ephemeral RSA keys."""
+    """In-memory OIDC IdP backed by ``MockTransport`` and ephemeral RSA keys."""
 
     def __init__(self, clock_fn) -> None:
         """Keep mutable knobs for negative callback and metadata tests."""
@@ -82,7 +87,7 @@ class FakeOidcProvider:
         self.last_auth_params: dict[str, str] = {}
         self.last_token_form: dict[str, str] = {}
         self.codes: dict[str, dict[str, str]] = {}
-        self.transport = httpx.MockTransport(self._handle)
+        self.transport = _oidc_httpx.MockTransport(self._handle)
 
     def metadata(self) -> dict[str, object]:
         """Return standard discovery metadata with optional test overrides."""
@@ -111,12 +116,12 @@ class FakeOidcProvider:
         computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
         return computed == challenge
 
-    def _handle(self, request: httpx.Request) -> httpx.Response:
+    def _handle(self, request: _oidc_httpx.Request) -> _oidc_httpx.Response:
         """Serve discovery, JWKS and token endpoints offline."""
         if request.url.path == "/.well-known/openid-configuration":
-            return httpx.Response(200, json=self.metadata())
+            return _oidc_httpx.Response(200, json=self.metadata())
         if request.url.path == "/jwks":
-            return httpx.Response(200, json={"keys": [_IDP_KEY.as_dict(private=False)]})
+            return _oidc_httpx.Response(200, json={"keys": [_IDP_KEY.as_dict(private=False)]})
         if request.url.path == "/token":
             form = {k: v[0] for k, v in parse_qs(request.content.decode("utf-8")).items()}
             self.last_token_form = form
@@ -124,9 +129,9 @@ class FakeOidcProvider:
             if params is None or not self._pkce_ok(
                 params.get("code_challenge"), form.get("code_verifier"),
             ):
-                return httpx.Response(400, json={"error": "invalid_grant"})
+                return _oidc_httpx.Response(400, json={"error": "invalid_grant"})
             if self.token_overrides is not None:
-                return httpx.Response(200, json=self.token_overrides)
+                return _oidc_httpx.Response(200, json=self.token_overrides)
             now_ts = int(self._clock_fn().timestamp())
             claims: dict[str, object] = {
                 "iss": ISSUER,
@@ -150,8 +155,8 @@ class FakeOidcProvider:
                     claims,
                     self.signing_key,
                 )
-            return httpx.Response(200, json=body)
-        return httpx.Response(404, json={"error": "not_found"})
+            return _oidc_httpx.Response(200, json=body)
+        return _oidc_httpx.Response(404, json={"error": "not_found"})
 
 
 class Harness:
