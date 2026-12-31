@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 596
-current_pr: null
+current_pr: 624
 integration_branch: agents/depot-tracking
 issues: [595, 596, 597, 598]
 ---
@@ -17,16 +17,17 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#596**: PR **#624** (`issue-596-performance-start-setting`, head `589ef39`) opened against `agents/depot-tracking` and ready for review.
 
 ## Next step
 
-- Implement issue **#596** as `WORKER` on a new branch off `agents/depot-tracking`.
+- Review PR **#624** for issue **#596** as `REVIEWER`, wait for green GitHub CI on `589ef39`, merge into `agents/depot-tracking`, and close **#596**.
 
 ## Open questions / decisions taken
 
 - Full test suite runs in GitHub CI only (host memory rule forbids running it locally on this machine).
 - Settled design choice for `#595` recorded in `docs/decisions.md` and `docs/adr/0017-rendite-und-risiko.md`.
+- Settled design choice for `#596` recorded in `docs/decisions.md` (`demo_snapshot/manifest.json` stays without `source_times` per `#466`).
 
 ## Known pitfalls
 
