@@ -996,7 +996,7 @@ def test_capture_module_stays_free_of_web_stack():
 
 
 def test_cli_recovers_before_cleanup_without_rerunning_model(harness, tmp_path, monkeypatch):
-    """AC3 (#541): ``backend adhoc`` runs bounded recovery before ``run_facts`` calls ``cleanup()``."""
+    """AC3 (#541): ``backend adhoc`` runs bounded recovery once before ``run_facts`` calls ``cleanup()``."""
     from portfolio_dashboard.backend import __main__ as cli
 
     facts_id = harness.facts()
@@ -1005,16 +1005,57 @@ def test_cli_recovers_before_cleanup_without_rerunning_model(harness, tmp_path, 
     assert harness.run(request_id, report_store=None) == "done"
 
     events: list[str] = []
+    recover_flags: list[bool] = []
     monkeypatch.setenv("ADHOC_ENABLED", "1")
     monkeypatch.setenv("ADHOC_LLM_ENABLED", "0")
-    monkeypatch.setenv("DEPOT_INPUTS_DIR", str(tmp_path / "PRIVATE-PATH"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", "PRIVATE-PATH")
     monkeypatch.setenv("REPORTS_ENABLED", "1")
     monkeypatch.setenv("REPORTS_WRITER_ENABLED", "1")
     monkeypatch.setenv("REPORTS_DIR", str(tmp_path / "reports"))
     monkeypatch.setattr(cli, "recover_unarchived_assessments", lambda *_a, **_k: events.append("recover"))
     monkeypatch.setattr(cli, "run_facts", lambda *_a, **_k: events.append("facts"))
-    monkeypatch.setattr(cli, "run_assessments", lambda *_a, **_k: events.append("assessments"))
+
+    def fake_run_assessments(*_a, **kwargs):
+        events.append("assessments")
+        recover_flags.append(kwargs.get("recover", True))
+
+    monkeypatch.setattr(cli, "run_assessments", fake_run_assessments)
 
     assert cli._adhoc_command() == 0
     assert events == ["recover", "facts", "assessments"]
+    assert recover_flags == [False]
+
+
+def test_archive_assessment_skips_when_archive_lock_busy_and_run_assessments_respects_recover_flag(
+    harness, tmp_path,
+):
+    """AC3 (#541): concurrent archive lock contention skips cleanly; ``recover=False`` avoids double retries."""
+    from portfolio_dashboard.analysis_report_capture import archive_assessment
+    from portfolio_dashboard.analysis_report_store import ReportStoreError
+    from portfolio_dashboard.backend.lock import backend_lock
+
+    facts_id = harness.facts()
+    request_id = harness.request(facts_id)
+    _grant_archival(harness, request_id)
+    assert harness.run(request_id, report_store=None) == "done"
+
+    class BusyRepo:
+        def save_report(self, *_args, **_kwargs):
+            raise ReportStoreError("busy")
+
+    # Seed an unsaved status with 1 attempt, then hold archive.lock to simulate another worker.
+    assert archive_assessment(harness.store, request_id, BusyRepo()).attempts == 1
+    with backend_lock(harness.store.root / "archive"):
+        skipped = archive_assessment(harness.store, request_id, BusyRepo())
+    assert skipped.state == "skipped"
+    status = harness.store.archive_status(request_id)
+    assert status is not None and (status.state, status.attempts) == ("unsaved", 1)
+
+    # Calling run_assessments with recover=False must not burn another attempt.
+    assert adhoc_llm.run_assessments(
+        harness.store, harness.environ | {"ADHOC_LLM_ENABLED": "0"}, report_store=BusyRepo(), recover=False,
+    ) == 0
+    assert harness.store.archive_status(request_id).attempts == 1
+
 

@@ -97,7 +97,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         report_access = None if source.name == "demo" else report_access_config(os.environ)
         inputs_dir = os.environ.get("DEPOT_INPUTS_DIR", "").strip()
-        forbidden = (Path(inputs_dir),) if inputs_dir else ()
+        forbidden = (Path(inputs_dir).expanduser().resolve(),) if inputs_dir else ()
         report_store = None if source.name == "demo" else load_report_store(os.environ, forbidden_roots=forbidden)
     except (ConfigurationError, ReportStoreError) as exc:
         raise SystemExit(str(exc)) from None

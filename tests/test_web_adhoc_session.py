@@ -489,7 +489,7 @@ def test_model_timeout_is_reported_and_may_be_asked_again(session, tmp_path):
     assert session.file(**wanted) != request_id
 
 
-def test_authorized_scenarios_bind_to_exact_report_and_enforce_owner_and_capability(tmp_path):
+def test_authorized_scenarios_bind_to_exact_report_and_enforce_owner_and_capability(tmp_path, monkeypatch):
     """AC1/AC4/AC5 (#541): owner+capability required; revisions enqueue R2 only; replay/delete/block add nothing."""
     from portfolio_dashboard.analysis_report import ReportOrigin, UnavailableScenarios
     from portfolio_dashboard.analysis_report_capture import archive_assessment
@@ -617,6 +617,32 @@ def test_authorized_scenarios_bind_to_exact_report_and_enforce_owner_and_capabil
     assert repo.claim_replica_op().op_type is ReplicaOpType.UPSERT
     first_entry = next(item for item in repo.list_history().items if item.report_id == first_report.report_id)
     assert first_entry.watchlist_status is WatchlistIntentStatus.PENDING
+
+    # Blocked valuation adds nothing.
+    monkeypatch.setattr(
+        "portfolio_dashboard.web.server.build_available_scenarios",
+        lambda *_a, **_k: (None, "Bewertung blockiert."),
+    )
+    blocked = client.post(
+        f"{ADHOC}/{first_id}/scenarios", json=changed, headers={**owner_headers, ADHOC_HEADER: first_cap},
+    )
+    assert blocked.status_code == 200
+    assert (blocked.json()["report_scenarios"]["state"], blocked.json()["report_scenarios"]["created"]) == (
+        "blocked", False,
+    )
+    assert len(repo.list_dcf_revisions(first_report.report_id)) == 2
+    monkeypatch.undo()
+
+    # Mismatched owner_ref with valid owner session + valid capability -> 403 and no revision.
+    second_grant = store._read("archival", second_id)
+    assert second_grant is not None
+    second_grant["owner_ref"] = "e" * 64
+    store._write("archival", second_id, second_grant)
+    assert client.post(
+        f"{ADHOC}/{second_id}/scenarios", json=first_inputs,
+        headers={**owner_headers, ADHOC_HEADER: second_cap},
+    ).status_code == 403
+    assert repo.list_dcf_revisions(repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, second_id).report_id) == ()
 
     # Deleted report adds nothing.
     repo.delete_report(first_report.report_id)

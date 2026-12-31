@@ -403,18 +403,22 @@ def run_assessments(
     environ: Mapping[str, str],
     *,
     report_store: AnalysisReportRepository | None = None,
+    recover: bool = True,
 ) -> int:
     """Process every open assessment job once, oldest first.
 
-    When ``report_store`` is supplied, also runs a bounded recovery pass over
-    unarchived authorized ``done`` jobs without re-running the model.
+    When ``report_store`` is supplied and ``recover`` is true, also runs a
+    bounded recovery pass over unarchived authorized ``done`` jobs without
+    re-running the model.
 
     :param store: Files of the ad-hoc requests.
     :param environ: Environment as for ``run_assessment``.
     :param report_store: Optional report repository for archival and recovery.
+    :param recover: Run ``recover_unarchived_assessments`` before pending jobs;
+        set ``False`` when the caller already ran recovery in the same pass.
     :return: Number of jobs taken; a job another runner holds stays open.
     """
-    if report_store is not None:
+    if report_store is not None and recover:
         recover_unarchived_assessments(store, report_store)
     jobs = [job for job in store.pending() if job.kind == ASSESSMENT_KIND]
     for job in jobs:

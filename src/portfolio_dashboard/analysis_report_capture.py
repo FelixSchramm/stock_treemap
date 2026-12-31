@@ -55,6 +55,7 @@ from portfolio_dashboard.backend.adhoc import (
     AdhocStore,
     ArchiveStatus,
 )
+from portfolio_dashboard.backend.lock import backend_lock
 
 MAX_ARCHIVE_ATTEMPTS = 5
 _RETRYABLE_STORE_CODES = frozenset({"busy", "path", "permissions"})
@@ -763,7 +764,26 @@ def archive_assessment(
     if (store.status(job.id) or {}).get("status") != "done":
         return ArchiveOutcome("skipped", None, False, None, None, 0, False)
 
-    previous = store.archive_status(job.id)
+    try:
+        # Serialize archival separately from ``llm.lock`` so concurrent passes
+        # cannot clobber a terminal ``saved``/``deleted`` status or double-count attempts.
+        with backend_lock(store.root / "archive"):
+            return _archive_assessment_locked(store, job.id, report_store, max_attempts=max_attempts)
+    except TimeoutError:
+        return ArchiveOutcome("skipped", None, False, None, None, 0, False)
+    except OSError:
+        return ArchiveOutcome("unsaved", None, False, "storage_error", UNSAVED_STORAGE_TEXT, 1, True)
+
+
+def _archive_assessment_locked(
+    store: AdhocStore,
+    request_id: str,
+    report_store: AnalysisReportRepository,
+    *,
+    max_attempts: int,
+) -> ArchiveOutcome:
+    """Persist one authorized assessment while holding ``adhoc/archive.lock``."""
+    previous = store.archive_status(request_id)
     if previous is not None and previous.state in ("saved", "deleted"):
         return ArchiveOutcome(
             previous.state, previous.report_id, False, previous.code, previous.reason,
@@ -778,7 +798,7 @@ def archive_assessment(
     attempts = 1 if previous is None else previous.attempts + 1
 
     try:
-        report = _build_ingested_report(store, job.id)
+        report = _build_ingested_report(store, request_id)
         ingested = bind_report(
             report,
             origin=ReportOrigin.WEB_ASSESSMENT,
@@ -790,37 +810,37 @@ def archive_assessment(
         )
     except _ArchiveInputError as exc:
         outcome = ArchiveOutcome("unsaved", None, False, exc.code, exc.reason, attempts, False)
-        _record_status(store, job.id, outcome)
+        _record_status(store, request_id, outcome)
         return outcome
     except ReportStoreError as exc:
         if exc.code == "deleted_replay":
             outcome = ArchiveOutcome("deleted", None, False, None, None, attempts, False)
-            _record_status(store, job.id, outcome)
+            _record_status(store, request_id, outcome)
             return outcome
         if exc.code == "conflict":
             outcome = ArchiveOutcome(
                 "unsaved", None, False, "archive_conflict", ARCHIVE_CONFLICT_TEXT, attempts, False,
             )
-            _record_status(store, job.id, outcome)
+            _record_status(store, request_id, outcome)
             return outcome
         retryable = exc.code in _RETRYABLE_STORE_CODES and attempts < max_attempts
         outcome = ArchiveOutcome(
             "unsaved", None, False, f"storage_{exc.code}", UNSAVED_STORAGE_TEXT, attempts, retryable,
         )
-        _record_status(store, job.id, outcome)
+        _record_status(store, request_id, outcome)
         return outcome
     except OSError:
         retryable = attempts < max_attempts
         outcome = ArchiveOutcome(
             "unsaved", None, False, "storage_error", UNSAVED_STORAGE_TEXT, attempts, retryable,
         )
-        _record_status(store, job.id, outcome)
+        _record_status(store, request_id, outcome)
         return outcome
 
     outcome = ArchiveOutcome(
         "saved", saved.report.report_id, saved.created, None, None, attempts, False,
     )
-    _record_status(store, job.id, outcome)
+    _record_status(store, request_id, outcome)
     return outcome
 
 
