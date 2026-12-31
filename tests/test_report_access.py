@@ -492,9 +492,15 @@ def test_login_refuses_unsafe_metadata_and_replaces_existing_session(tmp_path):
 
     bad = Harness(tmp_path / "bad")
     bad.idp.metadata_overrides = {"issuer": "https://evil.example.invalid"}
-    resp = bad.client().get("/api/reports/auth/login", follow_redirects=False)
+    bad_client = bad.client()
+    resp = bad_client.get("/api/reports/auth/login", follow_redirects=False)
     assert resp.status_code == 503
     _assert_private_headers(resp)
+    # A transient bad discovery payload must not poison the cached metadata until restart.
+    bad.idp.metadata_overrides = {}
+    recovered = bad_client.get("/api/reports/auth/login", follow_redirects=False)
+    assert recovered.status_code == 302
+    _assert_private_headers(recovered)
 
 
 @pytest.mark.parametrize("address", [TAILNET, "100.64.0.0", "100.127.255.255", "127.0.0.1"])
@@ -956,6 +962,14 @@ def test_config_loading_and_bounded_session_store():
     for idx in range(6):
         store.create_pending({"idx": idx})
     assert len(store._records) == 3
+
+    # Far-future finite exp clamps to SESSION_MAX_AGE; non-finite or non-positive exp fails closed.
+    base_claims = {"iss": ISSUER, "sub": OWNER_SUB, "aud": CLIENT_ID, "iat": int(now.timestamp()) - 1}
+    _sid, capped = store.create_session({**base_claims, "exp": 1e20})
+    assert capped.expires_at == now + ra.SESSION_MAX_AGE
+    for bad_exp in (float("nan"), float("inf"), float("-inf"), 0, -100, True):
+        with pytest.raises(ValueError):
+            store.create_session({**base_claims, "exp": bad_exp})
 
 
 def test_server_import_leaves_oidc_libraries_out():

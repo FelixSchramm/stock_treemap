@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import hmac
+import math
 import re
 import secrets
 import threading
@@ -586,10 +587,19 @@ class ReportSessionStore:
         now = self._now()
         minimal = _minimal_claims(claims)
         exp = minimal.get("exp")
-        if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        if (
+            not isinstance(exp, (int, float))
+            or isinstance(exp, bool)
+            or not math.isfinite(exp)
+            or exp <= 0
+        ):
             raise ValueError("Missing numeric token expiry.")
-        token_expiry = datetime.fromtimestamp(exp, UTC)
-        expires_at = min(token_expiry, now + SESSION_MAX_AGE)
+        max_expiry = now + SESSION_MAX_AGE
+        expires_at = (
+            max_expiry
+            if exp >= max_expiry.timestamp()
+            else datetime.fromtimestamp(exp, UTC)
+        )
         session_id = secrets.token_urlsafe(32)
         record = _AuthSession(
             claims=minimal,
@@ -889,7 +899,11 @@ class ReportAccess:
                 from authlib.common.errors import AuthlibBaseError
 
                 metadata = await client.load_server_metadata()
-                _validate_metadata(metadata, oidc.issuer)
+                try:
+                    _validate_metadata(metadata, oidc.issuer)
+                except (ValueError, ConfigurationError):
+                    client.server_metadata.clear()
+                    raise
                 login_session: dict[str, object] = {}
                 auth_request = Request(dict(request.scope, session=login_session))
                 redirect = await client.authorize_redirect(auth_request, oidc.redirect_uri)
@@ -942,7 +956,11 @@ class ReportAccess:
 
                 client = self._oauth_client()
                 metadata = await client.load_server_metadata()
-                _validate_metadata(metadata, oidc.issuer)
+                try:
+                    _validate_metadata(metadata, oidc.issuer)
+                except (ValueError, ConfigurationError):
+                    client.server_metadata.clear()
+                    raise
                 auth_request = Request(dict(request.scope, session=pending_data))
                 token_info = await client.authorize_access_token(
                     auth_request,
