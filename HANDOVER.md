@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 545
-current_pr: null
+current_pr: 611
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -24,11 +24,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#545** — PR **#611** (`issue-545-watchlist-sync`, commit `5720701`) open against `agents/analysis-reports`.
 
 ## Next step
 
-- Implement issue **#545** as `WORKER`.
+- Review PR **#611** for issue **#545** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
