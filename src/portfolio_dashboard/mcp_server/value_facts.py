@@ -363,66 +363,112 @@ class FreshLoadService:
                 "daily_limit": self._max_daily,
             }
 
+    def raw_result(self, load_id: str) -> tuple[dict[str, object] | None, dict[str, object] | None]:
+        """Return ``(error_or_status_payload, raw_result_dict)`` for a fresh-load UUID4.
+
+        :param load_id: Canonical UUID4 returned by :meth:`start`.
+        :return: ``(None, result_dict)`` when finished, otherwise ``(status_payload, None)``.
+        """
+        if self._store is None:
+            return (
+                {
+                    "available": False,
+                    "load_id": load_id,
+                    "symbol": None,
+                    "status": "fehlgeschlagen",
+                    "code": "fresh_load_not_configured",
+                    "reason": FRESH_LOAD_NOT_CONFIGURED_MESSAGE,
+                },
+                None,
+            )
+        job = self._store.job(load_id)
+        if job is None or job.kind != "facts":
+            return (
+                {
+                    "available": False,
+                    "load_id": load_id,
+                    "symbol": None,
+                    "status": "fehlgeschlagen",
+                    "code": "load_not_found",
+                    "reason": FRESH_LOAD_NOT_FOUND_MESSAGE,
+                },
+                None,
+            )
+        raw_status = self._store.status(load_id)
+        status = _german_status(raw_status)
+        if status == "wartet":
+            return (
+                {
+                    "available": False,
+                    "load_id": load_id,
+                    "symbol": job.ticker,
+                    "status": status,
+                    "reason": FRESH_LOAD_PENDING_MESSAGE,
+                },
+                None,
+            )
+        if status == "läuft":
+            return (
+                {
+                    "available": False,
+                    "load_id": load_id,
+                    "symbol": job.ticker,
+                    "status": status,
+                    "reason": FRESH_LOAD_RUNNING_MESSAGE,
+                },
+                None,
+            )
+        if status == "fehlgeschlagen":
+            return (
+                {
+                    "available": False,
+                    "load_id": load_id,
+                    "symbol": job.ticker,
+                    "status": status,
+                    "code": raw_status.get("code") if raw_status else None,
+                    "reason": (raw_status.get("reason") if raw_status else None)
+                    or "Die Frischladung ist fehlgeschlagen.",
+                },
+                None,
+            )
+        result = self._store.result(load_id)
+        if not isinstance(result, dict):
+            return (
+                {
+                    "available": False,
+                    "load_id": load_id,
+                    "symbol": job.ticker,
+                    "status": "fehlgeschlagen",
+                    "code": "result_incomplete",
+                    "reason": FRESH_LOAD_MISSING_RESULT_MESSAGE,
+                },
+                None,
+            )
+        return None, result
+
     def status_and_facts(self, load_id: str) -> dict[str, object]:
         """Return the German status and, once done, the unified value-analysis facts.
 
         :param load_id: Canonical UUID4 returned by :meth:`start`.
         :return: JSON-ready status dict or full value-facts payload when ``fertig``.
         """
-        if self._store is None:
-            return {
+        error, result = self.raw_result(load_id)
+        if error is not None or result is None:
+            return error or {
                 "available": False,
                 "load_id": load_id,
                 "symbol": None,
                 "status": "fehlgeschlagen",
-                "code": "fresh_load_not_configured",
-                "reason": FRESH_LOAD_NOT_CONFIGURED_MESSAGE,
+                "code": "result_incomplete",
+                "reason": FRESH_LOAD_MISSING_RESULT_MESSAGE,
             }
-        job = self._store.job(load_id)
-        if job is None or job.kind != "facts":
-            return {
-                "available": False,
-                "load_id": load_id,
-                "symbol": None,
-                "status": "fehlgeschlagen",
-                "code": "load_not_found",
-                "reason": FRESH_LOAD_NOT_FOUND_MESSAGE,
-            }
-        raw_status = self._store.status(load_id)
-        status = _german_status(raw_status)
-        if status == "wartet":
-            return {
-                "available": False,
-                "load_id": load_id,
-                "symbol": job.ticker,
-                "status": status,
-                "reason": FRESH_LOAD_PENDING_MESSAGE,
-            }
-        if status == "läuft":
-            return {
-                "available": False,
-                "load_id": load_id,
-                "symbol": job.ticker,
-                "status": status,
-                "reason": FRESH_LOAD_RUNNING_MESSAGE,
-            }
-        if status == "fehlgeschlagen":
-            return {
-                "available": False,
-                "load_id": load_id,
-                "symbol": job.ticker,
-                "status": status,
-                "code": raw_status.get("code") if raw_status else None,
-                "reason": (raw_status.get("reason") if raw_status else None)
-                or "Die Frischladung ist fehlgeschlagen.",
-            }
-        result = self._store.result(load_id)
-        facts = result.get("value_facts") if isinstance(result, dict) else None
+        facts = result.get("value_facts")
         if not isinstance(facts, dict):
+            job = self._store.job(load_id) if self._store is not None else None
             return {
                 "available": False,
                 "load_id": load_id,
-                "symbol": job.ticker,
+                "symbol": job.ticker if job is not None else None,
                 "status": "fehlgeschlagen",
                 "code": "result_incomplete",
                 "reason": FRESH_LOAD_MISSING_RESULT_MESSAGE,
@@ -516,6 +562,100 @@ def _demo_analysis_for_company(
     )
 
 
+def _resolve_stored_share(
+    coordinator: SnapshotCoordinator,
+    lock: threading.Lock,
+    cleaned: str,
+) -> tuple[dict[str, object] | None, object | None, dict[str, object] | None]:
+    """Resolve ``cleaned`` against Depot, Watchlist and registered companies.
+
+    :param coordinator: Active snapshot coordinator.
+    :param lock: Lock protecting coordinator state.
+    :param cleaned: Non-empty stripped share selector.
+    :return: ``(target_dict, company_or_none, error_payload_or_none)``.
+    """
+    with lock:
+        banner = coordinator.status(pin=True)
+        if not banner.available:
+            return None, None, {"available": False, "status": None, "reason": banner.message}
+        universe = _search_universe(coordinator)
+        companies_by_key = {company.key.upper(): company for company in coordinator.companies}
+        target_upper = cleaned.upper()
+
+        target = next(
+            (item for item in universe if _norm_upper(item["company_key"]) == target_upper),
+            None,
+        )
+        if target is None:
+            isin_matches = [item for item in universe if _norm_upper(item["isin"]) == target_upper]
+            target = next(
+                (item for item in isin_matches if item["company_key"] is not None),
+                isin_matches[0] if isin_matches else None,
+            )
+        if target is None:
+            sym_matches = [
+                item
+                for item in universe
+                if _norm_upper(item["symbol"]) == target_upper
+                or _norm_upper(item["ticker"]) == target_upper
+            ]
+            target = next(
+                (item for item in sym_matches if item["company_key"] is not None),
+                sym_matches[0] if sym_matches else None,
+            )
+        if target is None:
+            catalog = [
+                {
+                    "isin": item["isin"],
+                    "name": item["name"],
+                    "ticker": item["symbol"] or item["ticker"],
+                }
+                for item in universe
+            ]
+            matches = _resolve_candidates(cleaned, catalog)
+            if len(matches) > 1:
+                return (
+                    None,
+                    None,
+                    {
+                        "available": False,
+                        "status": None,
+                        "ambiguous": True,
+                        "candidates": matches,
+                        "reason": AMBIGUOUS_NAME_REASON,
+                    },
+                )
+            if len(matches) == 1:
+                match = matches[0]
+                name_matches = [
+                    item
+                    for item in universe
+                    if item["isin"] == match["isin"]
+                    and item["name"] == match["name"]
+                    and (item["symbol"] or item["ticker"]) == match["ticker"]
+                ]
+                target = next(
+                    (item for item in name_matches if item["company_key"] is not None),
+                    name_matches[0] if name_matches else None,
+                )
+
+        if target is None:
+            return (
+                None,
+                None,
+                {
+                    "available": False,
+                    "status": None,
+                    "next_step": "fresh_load",
+                    "reason": NO_STORED_ANALYSIS_MESSAGE,
+                },
+            )
+
+        company_key = target["company_key"]
+        company = companies_by_key.get(company_key.upper()) if isinstance(company_key, str) else None
+    return target, company, None
+
+
 def read_value_facts(
     coordinator: SnapshotCoordinator,
     lock: threading.Lock,
@@ -553,92 +693,31 @@ def read_value_facts(
             }
         return fresh_loads.status_and_facts(cleaned.lower())
 
+    target, company, error = _resolve_stored_share(coordinator, lock, cleaned)
+    if error is not None or target is None:
+        return error or {
+            "available": False,
+            "status": None,
+            "next_step": "fresh_load",
+            "reason": NO_STORED_ANALYSIS_MESSAGE,
+        }
+
     with lock:
-        banner = coordinator.status(pin=True)
-        if not banner.available:
-            return {"available": False, "status": None, "reason": banner.message}
-        universe = _search_universe(coordinator)
-        companies_by_key = {company.key.upper(): company for company in coordinator.companies}
-        target_upper = cleaned.upper()
-
-        target = next(
-            (item for item in universe if _norm_upper(item["company_key"]) == target_upper),
-            None,
-        )
-        if target is None:
-            isin_matches = [item for item in universe if _norm_upper(item["isin"]) == target_upper]
-            target = next(
-                (item for item in isin_matches if item["company_key"] is not None),
-                isin_matches[0] if isin_matches else None,
-            )
-        if target is None:
-            sym_matches = [
-                item
-                for item in universe
-                if _norm_upper(item["symbol"]) == target_upper
-                or _norm_upper(item["ticker"]) == target_upper
-            ]
-            target = next(
-                (item for item in sym_matches if item["company_key"] is not None),
-                sym_matches[0] if sym_matches else None,
-            )
-        if target is None:
-            catalog = [
-                {
-                    "isin": item["isin"],
-                    "name": item["name"],
-                    "ticker": item["symbol"] or item["ticker"],
-                }
-                for item in universe
-            ]
-            matches = _resolve_candidates(cleaned, catalog)
-            if len(matches) > 1:
-                return {
-                    "available": False,
-                    "status": None,
-                    "ambiguous": True,
-                    "candidates": matches,
-                    "reason": AMBIGUOUS_NAME_REASON,
-                }
-            if len(matches) == 1:
-                match = matches[0]
-                name_matches = [
-                    item
-                    for item in universe
-                    if item["isin"] == match["isin"]
-                    and item["name"] == match["name"]
-                    and (item["symbol"] or item["ticker"]) == match["ticker"]
-                ]
-                target = next(
-                    (item for item in name_matches if item["company_key"] is not None),
-                    name_matches[0] if name_matches else None,
-                )
-
-        if target is None:
-            return {
-                "available": False,
-                "status": None,
-                "next_step": "fresh_load",
-                "reason": NO_STORED_ANALYSIS_MESSAGE,
-            }
-
         refused = _non_equity_reason_for_symbol(
             coordinator,
             symbol=target["symbol"] or target["ticker"],
             isin=target["isin"],
             company_key=target["company_key"],
         )
-        if refused is not None:
-            return {
-                "available": False,
-                "status": "fehlgeschlagen",
-                "code": "adhoc_not_equity",
-                "reason": refused,
-            }
+    if refused is not None:
+        return {
+            "available": False,
+            "status": "fehlgeschlagen",
+            "code": "adhoc_not_equity",
+            "reason": refused,
+        }
 
-        company_key = target["company_key"]
-        company = companies_by_key.get(company_key.upper()) if isinstance(company_key, str) else None
-
+    company_key = target["company_key"]
     if not isinstance(company_key, str):
         return {
             "available": False,
