@@ -248,7 +248,7 @@ mit synthetischen Eingaben, `FakeSheetsSession` und temporären Ordnern
   privaten `R2_BUCKET`.
 - **Lokale Offline-Sicherung:** Schreiber stoppen und eine konsistente Kopie
   mit `0600` anlegen:
-  `sqlite3 "$REPORTS_DIR/analysis_reports.sqlite3" ".backup /pfad/zur/sicherung.sqlite3"`
+  `(umask 077 && sqlite3 "$REPORTS_DIR/analysis_reports.sqlite3" ".backup /pfad/zur/sicherung.sqlite3")`
   (Sidecars nie einzeln während eines Schreibvorgangs kopieren oder löschen).
 - **Isolierte R2-Wiederherstellungsprobe (`reports/v1/`):**
   `ReportR2Adapter.rehearse_restore(target_store)` prüft sämtliche Objekte

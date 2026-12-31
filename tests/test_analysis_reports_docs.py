@@ -17,6 +17,7 @@ UPDATED_DOCS = (
     ROOT / "docs" / "adr" / "0014-pi-backend-und-r2.md",
 )
 EXAMPLE_PATH = ROOT / "docs" / "schemas" / "analysis_report_v1.example.json"
+SCHEMA_PATH = ROOT / "docs" / "schemas" / "analysis_report_v1.schema.json"
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)\s]*)?\)")
 ENV_NAME_RE = re.compile(r"\b(?:REPORTS|WATCHLIST_WRITER|R2)_[A-Z0-9_]+\b")
 
@@ -64,3 +65,7 @@ def test_claude_export_instruction_matches_decoder_and_example():
     assert "docs/schemas/analysis_report_v1.example.json" in adhoc_doc
     for key in payload:
         assert key in adhoc_doc
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for kind in schema["$defs"]["source"]["properties"]["kind"]["enum"]:
+        assert f'"{kind}"' in adhoc_doc

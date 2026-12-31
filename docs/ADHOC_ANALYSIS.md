@@ -837,14 +837,14 @@ oberster Ebene (keine Zusatzfelder wie origin, report_id, archived_at oder Statu
    revenue_yoy_growth, eligible_fcf. Jede Kennzahl enthält value, unit, period
    ({label, start, end}), provenance, as_of, source_ids, reason.
    Fehlt ein Wert, setze value auf null und nenne einen nicht-leeren reason
-   (niemals still 0 eintragen).
+   (niemals still 0 eintragen); ist ein Wert vorhanden, setze reason auf null.
    - last_close: > 0, unit "<listing.currency>/share"
    - market_cap: > 0, unit ISO-4217
    - latest_annual_revenue: >= 0, unit ISO-4217 (Berichtswährung getrennt)
    - revenue_yoy_growth: > -1, unit "fraction" (z. B. 0.084 für 8,4 %)
    - eligible_fcf: endliche Zahl (auch negativ), unit ISO-4217
 10. sources: nicht-leere Liste eindeutiger Quellen
-    {id, kind: "filing"|"market_data"|"web"|"model", label, url, published_at, reference}.
+    {id, kind: "filing"|"market_data"|"fundamentals"|"model"|"web", label, url, published_at, reference}.
     Nur absolute https://-URLs ohne Zugangsdaten; Typ "web" erfordert eine URL.
 11. scenarios:
     - Wenn drei Szenarien berechnet wurden: status "available", origin, as_of,
