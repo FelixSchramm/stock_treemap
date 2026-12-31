@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 598
-current_pr: null
+current_pr: 626
 integration_branch: agents/depot-tracking
 issues: [595, 596, 597, 598]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#598** implemented on `issue-598-watchlist-checked-type` (`6befdbd`); PR **#626** opened against `agents/depot-tracking`.
 
 ## Next step
 
-- Implement issue **#598** as `WORKER` on a new feature branch off `agents/depot-tracking`.
+- Review PR **#626** for issue **#598** as `REVIEWER`, wait for green GitHub CI (full suite runs there per host memory rule), merge into `agents/depot-tracking`, and close **#598**.
 
 ## Open questions / decisions taken
 
