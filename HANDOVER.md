@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 541
-current_pr: 603
+next_role: WORKER
+current_issue: 542
+current_pr: null
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -17,14 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#538** — PR **#592** merged into `agents/analysis-reports` (`9354b65`; review fix at `9b8c883`). Closed.
 - Issue **#539** — PR **#593** merged into `agents/analysis-reports` (`5e1111b`; review fix at `8011d5a`). Closed.
 - Issue **#540** — PR **#602** merged into `agents/analysis-reports` (`f1dafa2`; review fixes at `00b8a6b`). Closed.
+- Issue **#541** — PR **#603** merged into `agents/analysis-reports` (`225f6df`; review fixes at `bc4e211`). Closed.
 
 ## In progress
 
-- Issue **#541** — PR **#603** open against `agents/analysis-reports` (`issue-541-archive-web-assessments`, commit `6c490bb`).
+- None.
 
 ## Next step
 
-- Review PR **#603** for issue **#541** as `REVIEWER`, merge into `agents/analysis-reports`, and close issue **#541**.
+- Start issue **#542** as `WORKER`.
 
 ## Open questions / decisions taken
 
