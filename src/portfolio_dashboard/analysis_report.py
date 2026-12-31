@@ -883,6 +883,46 @@ def _parse_scenarios(raw: object, known_sources: frozenset[str]) -> ReportScenar
     _fail("invalid_scenarios", "scenarios.status", "expected available or unavailable")
 
 
+def decode_report_object(raw: object) -> AnalysisReport:
+    """Validate an already-parsed JSON object against schema v1.
+
+    Callers parsing untrusted JSON must use :func:`_unique_object_pairs`,
+    :func:`_reject_constant` and :func:`_parse_decimal` so duplicate keys,
+    non-finite constants and floating-point rounding are rejected before
+    validation.
+
+    :param raw: Parsed JSON value from an untrusted producer.
+    :return: Validated immutable :class:`AnalysisReport`.
+    :raises ReportValidationError: If any schema, type, reference or safety rule fails.
+    """
+    envelope = _require_object(raw, "", _ENVELOPE_KEYS)
+    version = envelope["schema_version"]
+    if type(version) is not int or version != SCHEMA_VERSION:
+        _fail("unsupported_schema_version", "schema_version", "only version 1 is supported")
+
+    sources = _parse_sources(envelope["sources"])
+    known_sources = frozenset(source.id for source in sources)
+    return AnalysisReport(
+        schema_version=version,
+        run_id=_require_text(envelope["run_id"], "run_id", max_length=128),
+        completed_at=_parse_utc_datetime(envelope["completed_at"], "completed_at"),
+        as_of=_parse_date_or_utc(envelope["as_of"], "as_of"),
+        listing=_parse_listing(envelope["listing"]),
+        summary=_parse_statements(
+            envelope["summary"], "summary", known_sources, allow_empty=False
+        ),
+        opportunities=_parse_statements(
+            envelope["opportunities"], "opportunities", known_sources, allow_empty=True
+        ),
+        risks=_parse_statements(
+            envelope["risks"], "risks", known_sources, allow_empty=True
+        ),
+        metrics=_parse_metrics(envelope["metrics"], known_sources),
+        sources=sources,
+        scenarios=_parse_scenarios(envelope["scenarios"], known_sources),
+    )
+
+
 def decode_report(payload: str | bytes) -> AnalysisReport:
     """Strictly decode a version 1 analysis report JSON document.
 
@@ -918,32 +958,7 @@ def decode_report(payload: str | bytes) -> AnalysisReport:
     except (ValueError, RecursionError):
         _fail("invalid_json", "", "malformed JSON")
 
-    envelope = _require_object(raw, "", _ENVELOPE_KEYS)
-    version = envelope["schema_version"]
-    if type(version) is not int or version != SCHEMA_VERSION:
-        _fail("unsupported_schema_version", "schema_version", "only version 1 is supported")
-
-    sources = _parse_sources(envelope["sources"])
-    known_sources = frozenset(source.id for source in sources)
-    return AnalysisReport(
-        schema_version=version,
-        run_id=_require_text(envelope["run_id"], "run_id", max_length=128),
-        completed_at=_parse_utc_datetime(envelope["completed_at"], "completed_at"),
-        as_of=_parse_date_or_utc(envelope["as_of"], "as_of"),
-        listing=_parse_listing(envelope["listing"]),
-        summary=_parse_statements(
-            envelope["summary"], "summary", known_sources, allow_empty=False
-        ),
-        opportunities=_parse_statements(
-            envelope["opportunities"], "opportunities", known_sources, allow_empty=True
-        ),
-        risks=_parse_statements(
-            envelope["risks"], "risks", known_sources, allow_empty=True
-        ),
-        metrics=_parse_metrics(envelope["metrics"], known_sources),
-        sources=sources,
-        scenarios=_parse_scenarios(envelope["scenarios"], known_sources),
-    )
+    return decode_report_object(raw)
 
 
 def _format_temporal(value: date | datetime) -> str:
@@ -1103,5 +1118,6 @@ __all__ = [
     "UnavailableScenarios",
     "bind_report",
     "decode_report",
+    "decode_report_object",
     "encode_report",
 ]
