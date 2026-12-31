@@ -177,6 +177,24 @@ def _sanitize_method(scope: Scope) -> str:
     return "INVALID"
 
 
+def _lowercase_host_and_origin(scope: Scope) -> Scope:
+    """Return a scope copy with ``Host`` and ``Origin`` values lowercased for SDK checks."""
+    headers = scope.get("headers", ())
+    updated = False
+    normalized: list[tuple[bytes, bytes]] = []
+    for key, value in headers:
+        if key.lower() in (b"host", b"origin"):
+            lower = value.lower()
+            if lower != value:
+                updated = True
+            normalized.append((key, lower))
+        else:
+            normalized.append((key, value))
+    if not updated:
+        return scope
+    return {**scope, "headers": normalized}
+
+
 async def _send_json(send: Send, status: int, payload: Mapping[str, str]) -> None:
     """Write a complete JSON response with defensive cache and content headers."""
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -361,8 +379,9 @@ class McpSecurityMiddleware:
                 response_started = True
             await send(message)
 
+        forwarded_scope = _lowercase_host_and_origin(scope)
         try:
-            await self._app(scope, replay, send_wrapper)
+            await self._app(forwarded_scope, replay, send_wrapper)
         except Exception as exc:
             # Never emit the exception message or traceback, as it may carry private payloads.
             logger.error("mcp_internal_error type=%s", type(exc).__name__)

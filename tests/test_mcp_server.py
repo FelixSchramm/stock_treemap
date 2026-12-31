@@ -369,10 +369,12 @@ def test_foreign_or_invalid_origin_refused_even_with_valid_key(origin_headers: l
         (PUBLIC_HOST, "https://claude.ai"),
         (PUBLIC_HOST, "https://claude.com"),
         (f"{PUBLIC_HOST}:443", f"https://{PUBLIC_HOST}"),
+        (PUBLIC_HOST.upper(), "https://CLAUDE.AI"),
+        ("LOCALHOST:8012", "http://LOCALHOST:8012"),
     ],
 )
-def test_allowed_hosts_and_origins_succeed(host: str, origin: str | None):
-    """AC3/AC4: localhost, public host, claude.ai and claude.com are accepted."""
+def test_allowed_hosts_and_origins_succeed(host: str, origin: str | None, caplog):
+    """AC3/AC4: localhost, public host, claude.ai and claude.com are accepted, case-insensitively."""
     settings = load_settings(_env())
     app = create_mcp_app(SnapshotSource.from_demo(), settings, clock=lambda: DEMO_NOW)
     headers = dict(MCP_HEADERS)
@@ -380,12 +382,14 @@ def test_allowed_hosts_and_origins_succeed(host: str, origin: str | None):
     if origin is not None:
         headers["Origin"] = origin
 
-    with TestClient(app, base_url=BASE_URL) as client:
+    with caplog.at_level(logging.WARNING), TestClient(app, base_url=BASE_URL) as client:
         response = client.post("/mcp", headers=headers, json=_rpc("tools/list"))
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/json")
     assert "mcp-session-id" not in {key.lower() for key in response.headers}
+    assert all("Invalid Host" not in record.getMessage() for record in caplog.records)
+    assert all("Invalid Origin" not in record.getMessage() for record in caplog.records)
 
 
 def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
