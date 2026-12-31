@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 475
-current_pr: null
+current_pr: 589
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -25,11 +25,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#475**: PR **#589** (`issue-475-treemap-colors`) opened against `agents/depot-reliability` — extracted `color_scale`, `color_for`, `_relative_luminance`, `contrast_ratio` and shared constants into stdlib-only `src/portfolio_dashboard/treemap_colors.py` with compatibility re-exports in `treemap.py`.
 
 ## Next step
 
-- Start issue **#475** (`Separate treemap color scales and contrast calculations from tile construction`) as `WORKER`.
+- Review PR **#589** for issue **#475** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
