@@ -5,22 +5,13 @@ Streamlit/Authlib handle signatures, issuer/audience validation, nonce and state
 The app rechecks the allowlist and token lifetime before any protected work.
 """
 
-import math
 import time
 from collections.abc import Callable, Mapping
 
 import streamlit as st
 
 from portfolio_dashboard.config import LoginConfig
-
-
-def _numeric_date(value: object) -> bool:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
+from portfolio_dashboard.owner_claims import owner_is_authorized as _owner_is_authorized
 
 
 def owner_is_authorized(
@@ -32,32 +23,7 @@ def owner_is_authorized(
     passes only st.user, whose claims come from Streamlit's signed identity
     cookie after Authlib's OIDC callback validation. No email-based fallback.
     """
-    now = time.time() if now is None else now
-    if (
-        not login.enabled or not login.owner_issuer or not login.owner_subject
-        or not login.client_id or not _numeric_date(now)
-        or user.get("is_logged_in") is not True
-        or user.get("iss") != login.owner_issuer
-        or user.get("sub") != login.owner_subject
-    ):
-        return False
-    issued, expires = user.get("iat"), user.get("exp")
-    if (
-        not _numeric_date(issued) or not _numeric_date(expires)
-        or not 0 <= issued <= now < expires
-    ):
-        return False
-    audience = user.get("aud")
-    if "azp" in user and user["azp"] != login.client_id:
-        return False
-    if isinstance(audience, str):
-        return audience == login.client_id
-    return (
-        isinstance(audience, list) and bool(audience)
-        and all(isinstance(item, str) for item in audience)
-        and login.client_id in audience
-        and (len(audience) == 1 or user.get("azp") == login.client_id)
-    )
+    return _owner_is_authorized(user, login, now=time.time() if now is None else now)
 
 
 def login_button() -> None:
