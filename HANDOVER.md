@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 517
-current_pr: 628
+next_role: WORKER
+current_issue: 518
+current_pr: null
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -13,20 +13,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- Issue **#517** – PR **#628** merged into `agents/portfolio-mcp` (`7c0b4c9`); issue closed. Private loopback-only MCP endpoint (`mcp==2.3.0`, API key guard, strict Host/Origin/1 MiB checks, German instructions, `get_status`, `deploy/depot-mcp.service.template`, `httpx2` compatibility in `report_access`). Full CI run `52978146729` green on `db63463`.
 
 ## In progress
 
-- Issue **#517** – PR **#628** (`issue-517-mcp-endpoint`): private loopback-only MCP endpoint with `mcp==2.3.0`, API key guard, strict Host/Origin/1 MiB checks, German instructions, `get_status`, uninstalled unit template and offline tests.
+- (none — ready for next issue)
 
 ## Next step
 
-- Review PR **#628** for issue **#517** as `REVIEWER`; confirm GitHub CI (full test suite) is green before merging into `agents/portfolio-mcp`.
+- Pick up issue **#518** as `WORKER` on a new branch from `agents/portfolio-mcp`.
 
 ## Open questions / decisions taken
 
-- Full pytest suite was not run locally due to the host memory limit; targeted tests (`tests/test_mcp_server.py`: 48 passed) and `ruff check .` passed.
-- Unit template is stored as `deploy/systemd/depot-mcp.service.template` so `scripts/install_backend.sh` ignores it.
+- Full pytest suite must never run locally on host `hal` (memory limit); run only affected test files sequentially without `-n` and rely on GitHub CI for the full suite.
 
 ## Known pitfalls
 

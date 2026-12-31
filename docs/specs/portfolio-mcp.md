@@ -32,3 +32,6 @@ The owner asks Claude, in the app or on claude.ai, about the Depot, returns, ris
 - **Case**: cautious, base or optimistic DCF assumptions.
 
 ## Learnings
+- `mcp==2.3.0` pulls in `httpx2`, which `authlib==1.9.1` prefers over `httpx`; OIDC code catching `HTTPError` must handle both (`_http_error_types()` in `src/portfolio_dashboard/web/report_access.py`), and offline IdP mocks (`FakeOidcProvider` in `tests/test_report_access.py`) must use `httpx2` when installed.
+- `mcp==2.3.0`'s `TransportSecurityMiddleware` uses case-sensitive matching and `startswith` for wildcard ports while logging raw invalid headers; `McpSecurityMiddleware` (`src/portfolio_dashboard/mcp_server/server.py`) validates strictly first and lowercases `Host`/`Origin` before forwarding.
+- Keep uninstalled systemd unit templates outside `deploy/systemd/` (e.g. `deploy/depot-mcp.service.template`), because `tests/test_backend_ops.py` treats every file inside `deploy/systemd/` as an active unit and runs `systemd-analyze --user verify` on it.
