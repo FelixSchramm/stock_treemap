@@ -5,7 +5,7 @@ description: Value-investing assessment of one listed company from a verified fa
 
 # Stock analysis from a fact bundle
 
-Skill version: 2. Output schema version: 1.
+Skill version: 3. Output schema version: 2.
 
 You receive a **fact bundle**: JSON that Python built from verified sources (Yahoo,
 SEC EDGAR, the app's DCF). You assess, cite and propose. You never compute new
@@ -119,9 +119,11 @@ describe them in words, because writing them as numbers invalidates the whole an
 
 Return exactly one JSON object, nothing else:
 
-- `schema_version`: `1`.
-- `summary`, `business_model`, `risks`, `plausibility`, `events`: lists of
-  statements.
+- `schema_version`: `2`.
+- `summary`, `business_model`, `opportunities`, `risks`, `plausibility`, `events`:
+  lists of statements.
+- `opportunities` uses the same citation rules as `risks`. Never turn a positive
+  scenario (`optimistic`) into a factual opportunity claim.
 - `scenario_drivers`: object with `cautious`, `base` and `optimistic` driver sets.
 
 A **statement** is `{"text": "...", "fact_ids": [...], "urls": [...]}`:
@@ -145,7 +147,7 @@ Example (built for the app's synthetic demo bundle; its numbers are invented):
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "summary": [
     {
       "text": "Der Umsatz stieg im GJ 2026 um 8,64 % auf 220 Mrd. USD. Bei 10 % geforderter Rendite preist der Kurs ein FCF-Wachstum von 7,2 % p. a. ein.",
@@ -158,6 +160,13 @@ Example (built for the app's synthetic demo bundle; its numbers are invented):
       "text": "Das Unternehmen verkauft Software-Abonnements und Cloud-Dienste überwiegend an Geschäftskunden; wiederkehrende Erlöse tragen den Großteil des Umsatzes.",
       "fact_ids": [],
       "urls": ["https://example.com/investor-relations/annual-report"]
+    }
+  ],
+  "opportunities": [
+    {
+      "text": "Das Umsatzwachstum lag im GJ 2026 bei 8,64 %; Analysten erwarten für das laufende Jahr im Mittel 12 USD Gewinn je Aktie.",
+      "fact_ids": ["revenue.growth.FY2026", "estimate.eps.current_year.avg"],
+      "urls": []
     }
   ],
   "risks": [

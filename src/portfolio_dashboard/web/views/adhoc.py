@@ -9,7 +9,7 @@ keeps everything in memory, invents every number and calls nothing.
 
 import json
 from collections.abc import Callable, Mapping
-from datetime import date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,11 +17,35 @@ import pandas as pd
 
 from portfolio_dashboard import valuation_detail as vd
 from portfolio_dashboard.analysis_bundle import build_bundle
+from portfolio_dashboard.analysis_report import (
+    AvailableScenarios,
+    ReportValidationError,
+    ScenarioResult,
+)
+from portfolio_dashboard.analysis_report_capture import (
+    LEGACY_OPPORTUNITIES_MISSING_TEXT,
+    _day,
+    _label,
+    _parse_temporal_utc,
+    _reason,
+    _resolve_facts_id,
+    _source,
+)
+from portfolio_dashboard.analysis_report_capture import (
+    SCENARIOS_UNAVAILABLE_TEXT as SCENARIOS_UNAVAILABLE_TEXT,
+)
+from portfolio_dashboard.analysis_report_capture import (
+    AssessmentReport as AssessmentReport,
+)
+from portfolio_dashboard.analysis_report_capture import (
+    assessment_report as assessment_report,
+)
 from portfolio_dashboard.analysis_scenarios import (
     INPUT_MISMATCH,
     INVALID_OUTPUT,
     REVENUE_BASE_UNAVAILABLE,
     AnalysisScenarioError,
+    AnalysisScenarios,
 )
 from portfolio_dashboard.analysis_session import (
     SESSION_ISSUE,
@@ -123,6 +147,7 @@ TABLE_HEADER = ("Angabe", "Wert", "Stand", "Quelle")
 STATEMENT_SECTIONS = {
     "summary": "Zusammenfassung",
     "business_model": "Geschäftsmodell",
+    "opportunities": "Chancen",
     "risks": "Risiken",
     "plausibility": "Plausibilität",
     "events": "Ereignisse",
@@ -140,124 +165,7 @@ DRIVER_LABELS = {
     "sustainable_roic": "Nachhaltige Kapitalrendite (ROIC)",
     "investment_phase_reason": "Grund der Investitionsphase",
 }
-_LABELS = {
-    "identity.ticker": "Kürzel",
-    "identity.name": "Name",
-    "identity.exchange": "Börsenplatz",
-    "identity.trading_currency": "Handelswährung",
-    "identity.reporting_currency": "Berichtswährung",
-    "price.market_cap": "Börsenwert",
-    "price.last_close": "Letzter Schlusskurs",
-    "price.high_52w": "52-Wochen-Hoch",
-    "price.low_52w": "52-Wochen-Tief",
-    "revenue": "Umsatz",
-    "multiple.trailing_pe": "KGV (letzte zwölf Monate)",
-    "multiple.forward_pe": "KGV (erwartet)",
-    "multiple.price_to_book": "Kurs-Buchwert-Verhältnis",
-    "multiple.price_to_sales": "Kurs-Umsatz-Verhältnis",
-    "multiple.ev_to_ebitda": "EV zu EBITDA",
-    "multiple.ev_to_revenue": "EV zu Umsatz",
-    "pe_history": "Historisches KGV",
-    "estimate.eps": "Schätzung: Gewinn je Aktie",
-    "estimate.revenue": "Schätzung: Umsatz",
-    "rdcf.base_fcf": "Freier Cashflow (Ausgangswert)",
-    "rdcf.market_cap": "Börsenwert",
-    "rdcf.terminal_growth": "Ewiges Wachstum",
-    "rdcf.years": "Prognosezeitraum",
-    "rdcf.ramp_years": "Jahre bis zum positiven Cashflow",
-    "rdcf.growth_after_ramp": "Wachstum danach",
-    "sec.window_days": "Betrachteter Zeitraum",
-    "sec.event_count": "Anzahl Meldungen",
-}
-_RATE_LABELS = {
-    "rdcf.discount_rate": "Geforderte Rendite, Variante {} %",
-    "rdcf.implied_growth": "Eingepreistes FCF-Wachstum bei {} % Rendite",
-    "rdcf.implied_fcf_year3": "Nötiger FCF in Jahr 3 bei {} % Rendite",
-}
-_ESTIMATE_PARTS = {
-    "eps": "Gewinn je Aktie", "revenue": "Umsatz", "price_target": "Kursziel",
-    "current_year": "laufendes Jahr", "next_year": "nächstes Jahr",
-    "avg": "Mittel", "mean": "Mittel", "median": "Median", "low": "Tief", "high": "Hoch",
-    "numberOfAnalysts": "Anzahl Analysten",
-}
 _COUNT_UNITS = {"years": " Jahre", "days": " Tage", "count": "", "shares": " Stück"}
-_SOURCES = {
-    "synthetic": "Synthetisch",
-    "app": "Berechnung der App",
-    "yahoo": "Yahoo Finance",
-    "yfinance": "Yahoo Finance",
-    "sec-edgar": "SEC EDGAR",
-}
-_REASONS = {
-    "not_available": "Nicht verfügbar.",
-    "not_in_provider_metadata": "Nicht in den Angaben des Anbieters enthalten.",
-    "not_reported": "Nicht gemeldet.",
-    "not_loaded": "Nicht geladen.",
-    "currency_unknown": "Die Währung ist unbekannt.",
-    "reporting_currency_unknown": "Die Berichtswährung ist unbekannt.",
-    "currency_mismatch": "Handels- und Berichtswährung unterscheiden sich.",
-    "unknown_unit": "Die Einheit ist unbekannt.",
-    "prices_unavailable": "Keine Kurse verfügbar.",
-    "history_shorter_than_52_weeks": "Die Kurshistorie ist kürzer als 52 Wochen.",
-    "history_unavailable": "Die Kurshistorie ist nicht verfügbar.",
-    "calendar_incomplete": "Der Börsenkalender deckt die Kurse nicht ab.",
-    "exchange_timezone_mismatch": "Die Börsenzeitzone passt nicht zum Handelsplatz.",
-    "missing_current_close": "Der Schlusskurs der letzten abgeschlossenen Sitzung fehlt.",
-    "unexpected_gap": "In der Kurshistorie fehlen Handelstage.",
-    "invalid_history": "Die Tageskurse sind ungültig.",
-    "report_set_unavailable": "Keine Fundamentaldaten verfügbar.",
-    "resource_unavailable": "Beim Anbieter nicht verfügbar.",
-    "revenue_unavailable": "Kein Umsatz verfügbar.",
-    "periods_not_consecutive": "Die Geschäftsjahre folgen nicht aufeinander.",
-    "revenue_missing_or_base_not_positive": "Der Umsatz fehlt oder der Vorjahreswert ist nicht positiv.",
-    "cash_flow_unavailable": "Keine Cashflow-Daten verfügbar.",
-    "cash_flow_rows_missing": "Cashflow-Zeilen fehlen.",
-    "provider_fcf_inconsistent": "Die Cashflow-Angaben des Anbieters widersprechen sich.",
-    "market_values_unavailable": "Börsenwert, Aktienzahl oder Kurs fehlt.",
-    "market_cap_inconsistent": "Der Börsenwert passt nicht zu Aktienzahl und Kurs.",
-    "no_solution_in_search_range": "Im Suchbereich gibt es keine Lösung.",
-    "reconciliation_unavailable": "Kein Quellenabgleich möglich.",
-    "edgar_equity_form_unknown": "Aktienform ungeprüft (edgar_equity_form_unknown).",
-    "edgar_adr_unsupported": "SEC-Daten werden für ADRs nicht abgerufen.",
-    "edgar_us_only": "SEC-Daten gibt es nur für US-Börsenplätze.",
-    "edgar_user_agent_missing": "Auf dem Server fehlt die Kennung für SEC-Abrufe.",
-    **DCF_BLOCKS,
-}
-
-
-def _day(iso: str) -> str:
-    """Write an ISO date in German."""
-    return vd.format_date(date.fromisoformat(iso))
-
-
-def _label(fact_id: str) -> str:
-    """Name one fact id of ``analysis_bundle``; an id without a name stays itself."""
-    if label := _LABELS.get(fact_id):
-        return label
-    head, _, tail = fact_id.rpartition(".")
-    if head == "revenue":
-        return f"Umsatz GJ {tail.removeprefix('FY')}"
-    if head == "revenue.growth":
-        return f"Umsatzwachstum GJ {tail.removeprefix('FY')}"
-    if head == "pe_history":
-        return f"KGV zum {_day(tail)}"
-    if head == "sec.event":
-        return f"Meldung {tail}"
-    if head in _RATE_LABELS:
-        return _RATE_LABELS[head].format(int(tail[1:]))
-    if fact_id.startswith("estimate."):
-        return "Schätzung: " + ", ".join(_ESTIMATE_PARTS.get(part, part) for part in fact_id.split(".")[1:])
-    return fact_id
-
-
-def _reason(code: str | None) -> str:
-    """Say in German why a fact has no value."""
-    code = code or ""
-    if text := _REASONS.get(code):
-        return text
-    if code.startswith(("missing:", "invalid:")):
-        return "Fehlt beim Anbieter oder ist dort unbrauchbar."
-    return f"Nicht verfügbar ({code or 'ohne Angabe'})."
 
 
 def _amount(number: Decimal, unit: str | None) -> str:
@@ -296,11 +204,6 @@ def _dated(fact: Mapping) -> str:
     if day := period.get("date") or period.get("end"):
         return _day(day)
     return f"Abruf {_day(fact['as_of'][:10])}"
-
-
-def _source(fact: Mapping) -> str:
-    """Name the source of a fact."""
-    return _SOURCES.get(fact["source"], fact["source"])
 
 
 def facts_view(result: Mapping) -> dict[str, object]:
@@ -394,16 +297,16 @@ def session_preview(detail: ValuationDetail, draft: Draft, now: datetime) -> dic
     return state
 
 
-def proposal_view(
+def compute_proposal(
     detail: ValuationDetail, result: Mapping, bundle: Mapping, now: datetime,
-) -> dict[str, object]:
-    """Value the three driver sets of a model answer on the temporary report.
+) -> tuple[dict[str, object], AnalysisScenarios]:
+    """Compute the three scenario view models together with their structured DCF results.
 
     :param detail: Report of ``analysis_session.session_detail``.
     :param result: Stored result of the ``assessment`` request.
     :param bundle: Fact bundle of the originating ``facts`` result.
     :param now: Valuation time.
-    :return: Values with their margins, and one form per scenario for the preview editor.
+    :return: ``(view_dict, proposed_scenarios)`` pair.
     :raises ValueError: With a German reason if the answer gives no scenarios.
     """
     document = detail.document
@@ -450,7 +353,7 @@ def proposal_view(
         )
         for row, cell in zip(rows, cells, strict=True):
             row.append(cell)
-    return {
+    view: dict[str, object] = {
         "title": PROPOSAL_TITLE,
         "notes": [SESSION_NOTICE, PROPOSAL_NOTE],
         "table": _table(
@@ -461,6 +364,94 @@ def proposal_view(
         "scenarios": forms,
         "apply_label": "Für diese Sitzung übernehmen",
     }
+    return view, proposed
+
+
+def build_available_scenarios(
+    proposed: AnalysisScenarios,
+    bundle: Mapping,
+    *,
+    origin: str,
+    source_ids: tuple[str, ...],
+) -> tuple[AvailableScenarios | None, str | None]:
+    """Extract only derived values, margins, units, origin and cut-off date for storage.
+
+    Refuses blocked, incomplete, negative or multi-currency valuations so no partial
+    or invalid scenario revision is ever attached.
+
+    :param proposed: Computed :class:`AnalysisScenarios` from ``compute_proposal``.
+    :param bundle: Originating allowlisted fact bundle.
+    :param origin: Trusted origin label (e.g. ``"web_assessment"``).
+    :param source_ids: Known source IDs from the exact stored report.
+    :return: ``(AvailableScenarios, None)`` when complete, or ``(None, reason)``.
+    """
+    if not source_ids:
+        return None, "Keine Quellenbindung für DCF-Szenarien vorhanden."
+    comparisons = [proposed.comparisons.get(scenario) for scenario in vd.SCENARIO_ORDER]
+    if any(comparison is None for comparison in comparisons):
+        return None, "Unvollständige Szenario-Bewertung."
+    results: dict[Scenario, ScenarioResult] = {}
+    units: set[str] = set()
+    margin_parts: list[str] = []
+    for scenario, comparison in zip(vd.SCENARIO_ORDER, comparisons, strict=True):
+        assert comparison is not None
+        blocked = vd.blocking_texts(comparison.calculation.result.issues)
+        if blocked:
+            return None, " · ".join(blocked)
+        if comparison.model_value is None:
+            return None, "Bewertung liefert keinen Wert je Aktie."
+        if comparison.model_value < 0:
+            return None, "Negativer Modellwert kann nicht als Szenario-Ergebnis gespeichert werden."
+        unit = f"{comparison.reporting_currency}/share"
+        units.add(unit)
+        try:
+            results[scenario] = ScenarioResult(
+                value_per_share=comparison.model_value,
+                unit=unit,
+                source_ids=source_ids,
+            )
+        except (ReportValidationError, ValueError, ArithmeticError):
+            return None, "Szenario-Werte liegen außerhalb des zulässigen Bereichs."
+        label = vd.SCENARIO_LABELS[scenario]
+        margin = comparison.discount_to_model_percent
+        if margin is None:
+            margin_parts.append(f"{label} n. v. ({comparison_reason_text(comparison)})")
+        else:
+            margin_parts.append(f"{label} {_german(margin, 2)} %")
+    if len(units) != 1:
+        return None, "Szenarien haben unterschiedliche Währungen."
+    try:
+        as_of = _parse_temporal_utc(bundle["as_of"], "scenarios.as_of")
+        note = f"Sicherheitsmarge: {', '.join(margin_parts)}."[:2000]
+        return (
+            AvailableScenarios(
+                origin=origin,
+                as_of=as_of,
+                cautious=results[Scenario.CAUTIOUS],
+                base=results[Scenario.BASE],
+                optimistic=results[Scenario.OPTIMISTIC],
+                note=note,
+            ),
+            None,
+        )
+    except (KeyError, ReportValidationError, ValueError, ArithmeticError):
+        return None, "Szenario-Ergebnisse konnten nicht validiert werden."
+
+
+def proposal_view(
+    detail: ValuationDetail, result: Mapping, bundle: Mapping, now: datetime,
+) -> dict[str, object]:
+    """Value the three driver sets of a model answer on the temporary report.
+
+    :param detail: Report of ``analysis_session.session_detail``.
+    :param result: Stored result of the ``assessment`` request.
+    :param bundle: Fact bundle of the originating ``facts`` result.
+    :param now: Valuation time.
+    :return: Values with their margins, and one form per scenario for the preview editor.
+    :raises ValueError: With a German reason if the answer gives no scenarios.
+    """
+    view, _ = compute_proposal(detail, result, bundle, now)
+    return view
 
 
 def _driver(value: object) -> str:
@@ -473,7 +464,13 @@ def _driver(value: object) -> str:
     return " · ".join(_amount(Decimal(str(item)), "fraction") for item in values)
 
 
-def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
+def assessment_view(
+    result: Mapping,
+    bundle: Mapping,
+    *,
+    facts_id: str | None = None,
+    bundle_facts_id: str | None = None,
+) -> dict[str, object]:
     """Describe the model answer of an ``assessment`` result with its sources.
 
     The answer is checked again as the runner checks it, so nothing the validator rejects
@@ -482,11 +479,16 @@ def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
     :param result: Stored result of ``backend.adhoc_llm``: ``output``, ``model``,
         ``skill_version`` and ``as_of``.
     :param bundle: Fact bundle of the originating ``facts`` result.
+    :param facts_id: Expected originating facts request id.
+    :param bundle_facts_id: Facts request id that produced ``bundle``.
     :return: JSON-ready view model; a rejected answer has ``rejected`` and no model content.
     """
     rejected = {"title": ASSESSMENT_TITLE, "rejected": REJECTED_TEXT}
     try:
+        _resolve_facts_id(result, facts_id, bundle_facts_id)
         public = public_bundle(bundle)
+        if _parse_temporal_utc(result["as_of"], "as_of") != _parse_temporal_utc(public["as_of"], "as_of"):
+            return rejected
         # Surrogates pass into the bytes, so the validator sees and refuses them.
         raw = json.dumps(result["output"], ensure_ascii=False).encode("utf-8", "surrogatepass")
         output, findings = _checked_output(raw, public)
@@ -528,14 +530,20 @@ def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
             ],
         }
 
-    sections = [
-        {
-            "title": title,
-            "statements": [statement(f"{key}[{index}]", entry) for index, entry in enumerate(output[key])],
-        }
-        for key, title in STATEMENT_SECTIONS.items()
-        if output[key]
-    ]
+    sections = []
+    for key, title in STATEMENT_SECTIONS.items():
+        if key not in output:
+            if key == "opportunities":
+                sections.append({
+                    "title": title,
+                    "statements": [{"text": LEGACY_OPPORTUNITIES_MISSING_TEXT, "flag": None, "sources": []}],
+                })
+            continue
+        if output[key]:
+            sections.append({
+                "title": title,
+                "statements": [statement(f"{key}[{index}]", entry) for index, entry in enumerate(output[key])],
+            })
     sections += [
         {
             "title": f"Begründung Szenario „{title}“",
@@ -583,7 +591,7 @@ def _demo_drivers(
 
 # Invented answer about the invented facts of ``demo_bundle``; it passes the same validator.
 _DEMO_OUTPUT = {
-    "schema_version": 1,
+    "schema_version": 2,
     "summary": [_demo_statement(
         "Der Umsatz stieg zuletzt um 8,64 % auf 220 Mrd. USD. Bei 10 % geforderter Rendite preist der Kurs "
         "ein FCF-Wachstum von 7,2 % ein.",
@@ -592,6 +600,11 @@ _DEMO_OUTPUT = {
     "business_model": [_demo_statement(
         "Erfundenes Beispiel: Wiederkehrende Software-Erlöse tragen den Großteil des Geschäfts.",
         urls=("https://example.com/demo/geschaeftsmodell",),
+    )],
+    "opportunities": [_demo_statement(
+        "Das Umsatzwachstum lag zuletzt bei 8,64 %; Analysten erwarten für das laufende Jahr im Mittel 12 USD "
+        "Gewinn je Aktie.",
+        "revenue.growth.FY2026", "estimate.eps.current_year.avg",
     )],
     "risks": [
         _demo_statement(
@@ -665,6 +678,10 @@ class _MemoryStore(AdhocStore):
         """Keep one record as the text a file would hold."""
         self._records[folder, request_id] = json.dumps(body, allow_nan=False)
 
+    def _delete(self, folder: str, request_id: str) -> None:
+        """Drop one in-memory record if present."""
+        self._records.pop((folder, request_id), None)
+
     def _read(self, folder: str, request_id: str) -> dict[str, object] | None:
         """Return a copy of one record, or ``None``."""
         text = self._records.get((folder, request_id))
@@ -717,8 +734,10 @@ class DemoAdhocClient(AdhocRequestClient):
                 self._store.report(job.id, status, reason=reason, code="invalid_output")
             else:
                 self._store.finish(job.id, {
-                    "output": _DEMO_OUTPUT, "model": DEMO_MODEL, "skill_version": 2,
-                    "as_of": facts["bundle"]["as_of"], "warnings": [],
+                    "output": _DEMO_OUTPUT, "facts_id": job.facts_id, "model": DEMO_MODEL, "skill_version": 3,
+                    "as_of": facts["bundle"]["as_of"],
+                    "completed_at": self._store.now().astimezone(UTC).isoformat(),
+                    "warnings": [],
                 })
         elif failure := DEMO_FAILURES.get(job.ticker):
             code, reason = failure

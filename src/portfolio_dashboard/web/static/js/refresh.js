@@ -31,7 +31,10 @@ let notes = null;
  */
 export function showRefreshNote(node) {
   const { hash } = location;
-  node.textContent = parseRoute(hash).tab.id === "handbuch" ? "" : notes?.[refreshRequest(hash).kind] ?? "";
+  const tabId = parseRoute(hash).tab.id;
+  node.textContent = (tabId === "handbuch" || tabId === "import" || tabId === "berichte")
+    ? ""
+    : notes?.[refreshRequest(hash).kind] ?? "";
 }
 
 /**

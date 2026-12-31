@@ -2,6 +2,8 @@
  * Entry point of the web app: wires the shell to the page.
  */
 import { showRefreshNote, watchRefresh } from "./refresh.js";
+import { mountRemovalBanner } from "./report-removal.js";
+import { mountReportBar } from "./report-session.js";
 import { parseRoute } from "./router.js";
 import { closeSheet } from "./sheet.js";
 import { showRoute, toggleTheme } from "./shell.js";
@@ -15,6 +17,8 @@ const sheet = document.getElementById("sheet");
 const refreshNote = document.getElementById("refresh-note");
 const status = document.getElementById("status");
 const statusAreas = document.getElementById("status-areas");
+const reportBar = document.getElementById("report-bar");
+const removalBanner = document.getElementById("report-removal-banner");
 
 /** Let the browser's own bars follow the chosen theme. */
 function syncThemeColor() {
@@ -53,11 +57,14 @@ render();
 // Ahead of the first tap on a label; a failure is shown by that tap, which tries again.
 loadTerms().catch(() => {});
 syncThemeColor();
+if (reportBar) mountReportBar(reportBar);
+if (removalBanner) mountRemovalBanner(removalBanner);
 watchStatus(status, 60_000, statusAreas);
 // Unlike render(), this keeps an open sheet: the user may be reading it when the run ends.
 watchRefresh(document.getElementById("refresh"), document.getElementById("refresh-status"), refreshNote, () => {
   showStatus(status, statusAreas);
-  // The handbook shows no snapshot data; a redraw would only take the reader back to the linked section.
-  if (parseRoute(location.hash).tab.id !== "handbuch") showRoute(location.hash, tabbar, view);
+  // Handbook, import and report detail show no snapshot data; redrawing would discard form state or scroll.
+  const tabId = parseRoute(location.hash).tab.id;
+  if (tabId !== "handbuch" && tabId !== "import" && tabId !== "berichte") showRoute(location.hash, tabbar, view);
 });
 watchVersion(() => location.reload());
