@@ -16,6 +16,11 @@ Alle Fehler beim Start sind deutsch und enthalten keine Konfigurationswerte:
 - `PORTFOLIO_SNAPSHOT_DIR`: Verzeichnis des veröffentlichten Snapshots (entfällt mit `--demo`).
 - `PORTFOLIO_SHEET_ID` und `PORTFOLIO_SHEETS_CREDENTIALS_FILE`: optional für `list_transactions`
   (lesender Sheet-Zugriff). Fehlt oder scheitert der Zugriff, meldet dies nur `list_transactions`.
+- `REPORTS_DIR`: optionales absolutes Verzeichnis des bestehenden Berichtsarchivs
+  (`analysis_reports.sqlite3`) für `list_reports` und `get_report`. Mit `REPORTS_ENABLED=0`
+  bleiben die Berichtstools deaktiviert. Fehlt das Archiv, melden dies nur die beiden
+  Berichtstools; alle anderen Tools funktionieren weiter. Im Demo-Modus (`--demo`) wird das
+  Archiv nicht geöffnet.
 
 ## Schutzgrenzen
 
@@ -50,6 +55,21 @@ Alle Fehler beim Start sind deutsch und enthalten keine Konfigurationswerte:
 - `list_transactions` (`readOnlyHint: true`): liest Buchungen über den bestehenden Sheet-Reader
   (Cache maximal 60 Sekunden), filtert nach `isin`, `name`, `kind`, `from_date`, `to_date` und
   liefert neueste Einträge zuerst in Seiten (Standard 50, Maximum 100).
+- `search_shares` (`readOnlyHint: true`): sucht nach Name, Symbol oder ISIN über Depot,
+  Watchlist und registrierte Unternehmen und gibt alle Treffer mit Symbol, Handelsplatz,
+  ISIN (falls bekannt) und Fundstellen (`listed_in`) zurück; ohne Treffer eine leere Liste.
+- `list_watchlist` (`readOnlyHint: true`): liefert Watchlist-Einträge mit Kurs,
+  Zeitraumänderungen, technischen Signalen und Korrelationen (filterbar nach `in_depot` und
+  `bottom_candidate`, seitengebunden). Fehlende Werte bleiben `null` mit deutschem Grund.
+- `get_markets` (`readOnlyHint: true`): liefert Marktüberblick (Börsenuhr, Gruppen,
+  Marktbreite, Indizes ohne Mitgliederlisten, Termine und Marktstimmung) ohne Kursreihen.
+- `get_share_analysis` (`readOnlyHint: true`): liefert gespeicherte Kennzahlen, Signalkarte,
+  Bewertung und nächsten Quartalstermin einer Aktie. Ohne gespeicherte Analyse nennt die
+  Antwort die Frischladung als nächsten Schritt.
+- `list_reports` und `get_report` (`readOnlyHint: true`): lesen gespeicherte Berichte
+  ausschließlich über das Berichtsarchiv (neueste zuerst, seitengebunden); `get_report`
+  liefert Texte, Quellen, Kennzahlen und die neueste DCF-Revision. Texte aus Anbietern und
+  Berichten sind mit `external_content: true` markiert.
 
 ## Systemd-Vorlage
 

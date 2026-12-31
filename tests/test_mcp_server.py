@@ -452,6 +452,12 @@ def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
             "get_performance",
             "get_risk",
             "list_transactions",
+            "search_shares",
+            "list_watchlist",
+            "get_markets",
+            "get_share_analysis",
+            "list_reports",
+            "get_report",
         ]
         assert all(tool["annotations"]["readOnlyHint"] is True for tool in tools)
 
