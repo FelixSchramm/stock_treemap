@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 539
-current_pr: 593
+next_role: WORKER
+current_issue: 540
+current_pr: null
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -15,14 +15,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 - Issue **#537** — PR **#591** merged into `agents/analysis-reports` (`dc93295`; review fixes at `cb169e6`). Closed.
 - Issue **#538** — PR **#592** merged into `agents/analysis-reports` (`9354b65`; review fix at `9b8c883`). Closed.
+- Issue **#539** — PR **#593** merged into `agents/analysis-reports` (`5e1111b`; review fix at `8011d5a`). Closed.
 
 ## In progress
 
-- Issue **#539** — PR **#593** (`issue-539-report-store`, `f422c49`) ready for review (`5238 passed, 1 skipped`; ruff clean).
+- None.
 
 ## Next step
 
-- Review PR **#593** for issue **#539** as `REVIEWER`, merge into `agents/analysis-reports`, and close **#539**.
+- Implement issue **#540** ("Allow private app devices to read reports and reserve writes for the owner") as `WORKER` on a branch off `agents/analysis-reports`.
 
 ## Open questions / decisions taken
 
