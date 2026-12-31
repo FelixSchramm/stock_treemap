@@ -53,7 +53,7 @@ from portfolio_dashboard.intrinsic_models import Scenario
 
 DATABASE_FILENAME = "analysis_reports.sqlite3"
 APPLICATION_ID = 0x41525054  # "ARPT" — distinct from legacy private_store.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
 MAX_KEY_LENGTH = 128
@@ -65,6 +65,7 @@ DEFAULT_RETRY_AFTER_SECONDS = 60
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _HEX32_RE = re.compile(r"[0-9a-f]{32}")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _ERROR_CODE_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 _FORBIDDEN_CONTROL_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
@@ -332,11 +333,123 @@ _V1_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ("trigger", "trg_removal_decision_reports_immutable", _DDL_TRG_REMOVAL_REPORTS_IMMUTABLE),
 )
 
+_DDL_TRG_INTENT_TRANSITION_V2 = (
+    "CREATE TRIGGER trg_watchlist_intents_transition "
+    "BEFORE UPDATE OF status ON watchlist_intents "
+    "WHEN OLD.status != NEW.status AND NOT ("
+    "(OLD.status = 'pending' AND NEW.status IN ('claimed', 'cancelled')) "
+    "OR (OLD.status = 'retryable' AND NEW.status IN ('claimed', 'cancelled')) "
+    "OR (OLD.status = 'claimed' AND NEW.status IN ('done', 'retryable', 'failed', 'cancelled')) "
+    "OR (OLD.status = 'failed' AND NEW.status IN ('pending', 'cancelled'))) "
+    "BEGIN SELECT RAISE(ABORT, 'invalid watchlist intent transition'); END"
+)
+# Schema v2 adds content-free sync state (SHA-256 identity digest only), confirmed
+# membership tracking and durable pending removal questions.
+_DDL_WATCHLIST_SYNC_STATES = (
+    "CREATE TABLE watchlist_sync_states ("
+    "intent_id TEXT PRIMARY KEY NOT NULL "
+    "REFERENCES watchlist_intents(intent_id) ON DELETE RESTRICT, "
+    "phase TEXT NOT NULL "
+    "CHECK (phase IN ('queued', 'dispatched', 'paused', 'done', 'cancelled')), "
+    "identity_digest TEXT "
+    "CHECK (identity_digest IS NULL OR (length(identity_digest) = 64 "
+    "AND identity_digest NOT GLOB '*[^0-9a-f]*')), "
+    "retry_step INTEGER NOT NULL DEFAULT 0 CHECK (retry_step >= 0 AND retry_step <= 3), "
+    "total_attempts INTEGER NOT NULL DEFAULT 0 CHECK (total_attempts >= 0), "
+    "dispatched_at TEXT, "
+    "last_attempt_at TEXT, "
+    "last_outcome TEXT CHECK (last_outcome IS NULL OR last_outcome IN "
+    "('written', 'already_present', 'conflict', 'refused', 'unknown', "
+    "'transient_retry', 'cancelled')), "
+    "last_error_code TEXT, "
+    "recovery_action TEXT NOT NULL DEFAULT 'none' CHECK (recovery_action IN "
+    "('none', 'wait_retry', 'explicit_retry', 'reconcile', 'manual_review', "
+    "'fix_credentials', 'fix_layout')), "
+    "updated_at TEXT NOT NULL CHECK (length(updated_at) > 0), "
+    "CHECK ((phase = 'dispatched' AND dispatched_at IS NOT NULL) OR phase != 'dispatched'))"
+)
+_DDL_IDX_WATCHLIST_SYNC_IDENTITY = (
+    "CREATE INDEX idx_watchlist_sync_identity "
+    "ON watchlist_sync_states (identity_digest, phase)"
+)
+_DDL_WATCHLIST_CONFIRMED_MEMBERSHIPS = (
+    "CREATE TABLE watchlist_confirmed_memberships ("
+    "identity_key TEXT PRIMARY KEY NOT NULL "
+    "CHECK (length(identity_key) > 0 AND length(identity_key) <= 128 "
+    "AND identity_key = trim(identity_key)), "
+    "identity_kind TEXT NOT NULL CHECK (identity_kind IN ('isin', 'tuple')), "
+    "isin TEXT CHECK (isin IS NULL OR length(isin) = 12), "
+    "symbol TEXT CHECK (symbol IS NULL OR length(symbol) > 0), "
+    "venue TEXT CHECK (venue IS NULL OR length(venue) > 0), "
+    "currency TEXT CHECK (currency IS NULL OR length(currency) = 3), "
+    "origin TEXT NOT NULL CHECK (origin IN ('app_created', 'observed')), "
+    "state TEXT NOT NULL CHECK (state IN ('present', 'absent')), "
+    "confirmed_at TEXT NOT NULL CHECK (length(confirmed_at) > 0), "
+    "last_seen_at TEXT NOT NULL CHECK (length(last_seen_at) > 0), "
+    "absent_since TEXT, "
+    "CHECK ((identity_kind = 'isin' AND isin IS NOT NULL) "
+    "OR (identity_kind = 'tuple' AND isin IS NULL AND symbol IS NOT NULL "
+    "AND venue IS NOT NULL AND currency IS NOT NULL)), "
+    "CHECK ((state = 'present' AND absent_since IS NULL) "
+    "OR (state = 'absent' AND absent_since IS NOT NULL)))"
+)
+_DDL_WATCHLIST_REMOVAL_QUESTIONS = (
+    "CREATE TABLE watchlist_removal_questions ("
+    "question_id TEXT PRIMARY KEY NOT NULL "
+    "CHECK (length(question_id) = 32 AND question_id NOT GLOB '*[^0-9a-f]*'), "
+    "membership_loss_key TEXT NOT NULL UNIQUE "
+    "CHECK (length(membership_loss_key) > 0 AND length(membership_loss_key) <= 256 "
+    "AND membership_loss_key = trim(membership_loss_key)), "
+    "identity_key TEXT NOT NULL "
+    "REFERENCES watchlist_confirmed_memberships(identity_key) ON DELETE RESTRICT, "
+    "status TEXT NOT NULL CHECK (status IN ('pending', 'invalidated', 'resolved')), "
+    "detected_at TEXT NOT NULL CHECK (length(detected_at) > 0), "
+    "updated_at TEXT NOT NULL CHECK (length(updated_at) > 0), "
+    "invalidated_at TEXT, "
+    "resolved_at TEXT, "
+    "CHECK ((status = 'pending' AND invalidated_at IS NULL AND resolved_at IS NULL) "
+    "OR (status = 'invalidated' AND invalidated_at IS NOT NULL AND resolved_at IS NULL) "
+    "OR (status = 'resolved' AND resolved_at IS NOT NULL AND invalidated_at IS NULL)))"
+)
+_DDL_WATCHLIST_REMOVAL_QUESTION_REPORTS = (
+    "CREATE TABLE watchlist_removal_question_reports ("
+    "question_id TEXT NOT NULL "
+    "REFERENCES watchlist_removal_questions(question_id) ON DELETE RESTRICT, "
+    "report_id TEXT NOT NULL "
+    "REFERENCES report_keys(report_id) ON DELETE RESTRICT, "
+    "PRIMARY KEY (question_id, report_id))"
+)
+_DDL_IDX_WATCHLIST_REMOVAL_ONE_PENDING = (
+    "CREATE UNIQUE INDEX idx_watchlist_removal_one_pending "
+    "ON watchlist_removal_questions (identity_key) WHERE status = 'pending'"
+)
+
+_V2_ADDED_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    ("table", "watchlist_sync_states", _DDL_WATCHLIST_SYNC_STATES),
+    ("index", "idx_watchlist_sync_identity", _DDL_IDX_WATCHLIST_SYNC_IDENTITY),
+    ("table", "watchlist_confirmed_memberships", _DDL_WATCHLIST_CONFIRMED_MEMBERSHIPS),
+    ("table", "watchlist_removal_questions", _DDL_WATCHLIST_REMOVAL_QUESTIONS),
+    ("table", "watchlist_removal_question_reports", _DDL_WATCHLIST_REMOVAL_QUESTION_REPORTS),
+    ("index", "idx_watchlist_removal_one_pending", _DDL_IDX_WATCHLIST_REMOVAL_ONE_PENDING),
+)
+_V2_OBJECTS: tuple[tuple[str, str, str], ...] = tuple(
+    ("trigger", "trg_watchlist_intents_transition", _DDL_TRG_INTENT_TRANSITION_V2)
+    if name == "trg_watchlist_intents_transition"
+    else (kind, name, sql)
+    for kind, name, sql in _V1_OBJECTS
+) + _V2_ADDED_OBJECTS
+
 MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: tuple(sql for _, _, sql in _V1_OBJECTS),
+    2: (
+        "DROP TRIGGER trg_watchlist_intents_transition",
+        _DDL_TRG_INTENT_TRANSITION_V2,
+        *(sql for _, _, sql in _V2_ADDED_OBJECTS),
+    ),
 }
 SCHEMAS: dict[int, list[tuple[str, str, str]]] = {
     1: sorted(_V1_OBJECTS, key=lambda item: item[1]),
+    2: sorted(_V2_OBJECTS, key=lambda item: item[1]),
 }
 
 _ERRORS = {
@@ -361,6 +474,10 @@ _ERRORS = {
     "deleted_replay": "Der Bericht zu diesem Lauf wurde bereits gelöscht und wird nicht erneut angelegt.",
     "not_found": "Der angeforderte Bericht oder Eintrag wurde nicht gefunden.",
     "transition": "Ungültiger Statusübergang für diesen Synchronisationsauftrag.",
+    "dispatched": (
+        "Bereits abgesendeter Auftrag muss zuerst abgeglichen werden und "
+        "kann nicht blind abgebrochen werden."
+    ),
     "invalid_input": "Ungültige Eingabe für den Berichtsspeicher.",
     "data": "Berichtsdatenbank enthält ungültige Daten.",
 }
@@ -416,6 +533,99 @@ class RemovalDecisionKind(StrEnum):
 
     KEEP = "keep"
     DELETE = "delete"
+
+
+class WatchlistSyncPhase(StrEnum):
+    """Durable operational phase of a watchlist membership delivery."""
+
+    QUEUED = "queued"
+    DISPATCHED = "dispatched"
+    PAUSED = "paused"
+    DONE = "done"
+    CANCELLED = "cancelled"
+
+
+class WatchlistRecoveryAction(StrEnum):
+    """Suggested owner or scheduler recovery action without private payloads."""
+
+    NONE = "none"
+    WAIT_RETRY = "wait_retry"
+    EXPLICIT_RETRY = "explicit_retry"
+    RECONCILE = "reconcile"
+    MANUAL_REVIEW = "manual_review"
+    FIX_CREDENTIALS = "fix_credentials"
+    FIX_LAYOUT = "fix_layout"
+
+
+class MembershipOrigin(StrEnum):
+    """How a confirmed Watchlist membership was first recorded."""
+
+    APP_CREATED = "app_created"
+    OBSERVED = "observed"
+
+
+class MembershipState(StrEnum):
+    """Latest verified presence state for a confirmed Watchlist membership."""
+
+    PRESENT = "present"
+    ABSENT = "absent"
+
+
+class RemovalQuestionStatus(StrEnum):
+    """Lifecycle states of a pending owner question after confirmed removal."""
+
+    PENDING = "pending"
+    INVALIDATED = "invalidated"
+    RESOLVED = "resolved"
+
+
+@dataclass(frozen=True, slots=True)
+class WatchlistSyncState:
+    """Content-free delivery state for one watchlist intent."""
+
+    intent_id: str
+    phase: WatchlistSyncPhase
+    identity_digest: str | None
+    retry_step: int
+    total_attempts: int
+    dispatched_at: datetime | None
+    last_attempt_at: datetime | None
+    last_outcome: str | None
+    last_error_code: str | None
+    recovery_action: WatchlistRecoveryAction
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmedMembership:
+    """Confirmed Watchlist membership keyed by stable ISIN or exact listing tuple."""
+
+    identity_key: str
+    identity_kind: str
+    isin: str | None
+    symbol: str | None
+    venue: str | None
+    currency: str | None
+    origin: MembershipOrigin
+    state: MembershipState
+    confirmed_at: datetime
+    last_seen_at: datetime
+    absent_since: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RemovalQuestion:
+    """Pending, invalidated or resolved owner question after verified removal."""
+
+    question_id: str
+    membership_loss_key: str
+    identity_key: str
+    status: RemovalQuestionStatus
+    affected_report_ids: tuple[str, ...]
+    detected_at: datetime
+    updated_at: datetime
+    invalidated_at: datetime | None = None
+    resolved_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -750,6 +960,13 @@ def _require_clean_text(value: object, max_length: int) -> str:
     if type(value) is not str or not value or len(value) > max_length:
         raise ReportStoreError("invalid_input")
     if value != value.strip() or _FORBIDDEN_CONTROL_RE.search(value):
+        raise ReportStoreError("invalid_input")
+    return value
+
+
+def _require_sha256_digest(value: object) -> str:
+    """Validate a 64-char lowercase hex SHA-256 digest."""
+    if type(value) is not str or not _SHA256_RE.fullmatch(value):
         raise ReportStoreError("invalid_input")
     return value
 
@@ -1110,6 +1327,50 @@ def _row_to_intent(row: sqlite3.Row) -> WatchlistIntent:
         claimed_at=None if row["claimed_at"] is None else _parse_utc(row["claimed_at"]),
         last_error_code=row["last_error_code"],
         finished_at=None if row["finished_at"] is None else _parse_utc(row["finished_at"]),
+    )
+
+
+def _row_to_sync_state(row: sqlite3.Row) -> WatchlistSyncState:
+    """Decode a ``watchlist_sync_states`` row into :class:`WatchlistSyncState`."""
+    try:
+        phase = WatchlistSyncPhase(row["phase"])
+        recovery = WatchlistRecoveryAction(row["recovery_action"])
+    except ValueError:
+        raise ReportStoreError("data") from None
+    return WatchlistSyncState(
+        intent_id=row["intent_id"],
+        phase=phase,
+        identity_digest=row["identity_digest"],
+        retry_step=row["retry_step"],
+        total_attempts=row["total_attempts"],
+        dispatched_at=None if row["dispatched_at"] is None else _parse_utc(row["dispatched_at"]),
+        last_attempt_at=None if row["last_attempt_at"] is None else _parse_utc(row["last_attempt_at"]),
+        last_outcome=row["last_outcome"],
+        last_error_code=row["last_error_code"],
+        recovery_action=recovery,
+        updated_at=_parse_utc(row["updated_at"]),
+    )
+
+
+def _row_to_confirmed_membership(row: sqlite3.Row) -> ConfirmedMembership:
+    """Decode a ``watchlist_confirmed_memberships`` row."""
+    try:
+        origin = MembershipOrigin(row["origin"])
+        state = MembershipState(row["state"])
+    except ValueError:
+        raise ReportStoreError("data") from None
+    return ConfirmedMembership(
+        identity_key=row["identity_key"],
+        identity_kind=row["identity_kind"],
+        isin=row["isin"],
+        symbol=row["symbol"],
+        venue=row["venue"],
+        currency=row["currency"],
+        origin=origin,
+        state=state,
+        confirmed_at=_parse_utc(row["confirmed_at"]),
+        last_seen_at=_parse_utc(row["last_seen_at"]),
+        absent_since=None if row["absent_since"] is None else _parse_utc(row["absent_since"]),
     )
 
 
@@ -1820,6 +2081,15 @@ class SqliteAnalysisReportStore:
                     f"updated_at = ? WHERE {id_column} = ?",
                     (now_iso, row_id),
                 )
+                if table == "watchlist_intents":
+                    connection.execute(
+                        "UPDATE watchlist_sync_states SET phase = 'paused', "
+                        "last_error_code = 'lease_exhausted', "
+                        "recovery_action = CASE WHEN dispatched_at IS NOT NULL "
+                        "THEN 'reconcile' ELSE 'manual_review' END, "
+                        "updated_at = ? WHERE intent_id = ?",
+                        (now_iso, row_id),
+                    )
                 if target_id is not None:
                     return None
                 continue
@@ -2117,6 +2387,13 @@ class SqliteAnalysisReportStore:
         intent_row = connection.execute(
             "SELECT * FROM watchlist_intents WHERE report_id = ?", (report_id,)
         ).fetchone()
+        if intent_row is not None and intent_row["status"] == WatchlistIntentStatus.CANCELLED.value:
+            connection.execute(
+                "UPDATE watchlist_sync_states SET phase = 'cancelled', "
+                "last_outcome = 'cancelled', last_error_code = 'report_deleted', "
+                "recovery_action = 'none', updated_at = ? WHERE intent_id = ?",
+                (now_iso, intent_row["intent_id"]),
+            )
         self._hit("after_intent_cancel")
 
         # Supersede stale uploads and enqueue one content-free durable R2 deletion.
@@ -2249,6 +2526,12 @@ class SqliteAnalysisReportStore:
                 "INSERT INTO removal_decision_reports (decision_id, report_id) VALUES (?, ?)",
                 [(decision_id, report_id) for report_id in normalized_ids],
             )
+            connection.execute(
+                "UPDATE watchlist_removal_questions "
+                "SET status = 'resolved', resolved_at = ?, updated_at = ? "
+                "WHERE membership_loss_key = ? AND status = 'pending'",
+                (now_iso, now_iso, loss_key),
+            )
             self._hit("after_removal_decision")
 
             if decision is RemovalDecisionKind.DELETE:
@@ -2327,6 +2610,557 @@ class SqliteAnalysisReportStore:
             ).fetchall()
         return tuple(_row_to_replica_op(row) for row in rows)
 
+    def _upsert_confirmed_membership_in_tx(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        identity_key: str,
+        identity_kind: str,
+        isin: str | None,
+        symbol: str | None,
+        venue: str | None,
+        currency: str | None,
+        origin: MembershipOrigin,
+        now_iso: str,
+    ) -> None:
+        """Record or refresh a confirmed present membership without losing ``app_created``."""
+        _require_clean_text(identity_key, MAX_KEY_LENGTH)
+        if identity_kind not in ("isin", "tuple") or not isinstance(origin, MembershipOrigin):
+            raise ReportStoreError("invalid_input")
+        existing = connection.execute(
+            "SELECT origin FROM watchlist_confirmed_memberships WHERE identity_key = ?",
+            (identity_key,),
+        ).fetchone()
+        if existing is None:
+            connection.execute(
+                "INSERT INTO watchlist_confirmed_memberships "
+                "(identity_key, identity_kind, isin, symbol, venue, currency, origin, "
+                "state, confirmed_at, last_seen_at, absent_since) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'present', ?, ?, NULL)",
+                (identity_key, identity_kind, isin, symbol, venue, currency, origin.value, now_iso, now_iso),
+            )
+            return
+        # Never downgrade an app-created origin to observed.
+        effective_origin = (
+            MembershipOrigin.APP_CREATED.value
+            if existing["origin"] == MembershipOrigin.APP_CREATED.value
+            or origin is MembershipOrigin.APP_CREATED
+            else MembershipOrigin.OBSERVED.value
+        )
+        connection.execute(
+            "UPDATE watchlist_confirmed_memberships "
+            "SET isin = ?, symbol = ?, venue = ?, currency = ?, origin = ?, "
+            "state = 'present', last_seen_at = ?, absent_since = NULL "
+            "WHERE identity_key = ?",
+            (isin, symbol, venue, currency, effective_origin, now_iso, identity_key),
+        )
+
+    def get_watchlist_sync_state(self, intent_id: str) -> WatchlistSyncState | None:
+        """Return content-free delivery state for one watchlist intent, or ``None``."""
+        _require_opaque_id(intent_id)
+        with self._transaction(write=False) as connection:
+            row = connection.execute(
+                "SELECT * FROM watchlist_sync_states WHERE intent_id = ?", (intent_id,)
+            ).fetchone()
+        return None if row is None else _row_to_sync_state(row)
+
+    def list_watchlist_sync_states(self) -> tuple[WatchlistSyncState, ...]:
+        """Return all stored content-free watchlist sync state rows."""
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                "SELECT * FROM watchlist_sync_states ORDER BY updated_at DESC, intent_id ASC"
+            ).fetchall()
+        return tuple(_row_to_sync_state(row) for row in rows)
+
+    def has_unresolved_dispatched_sibling(self, intent_id: str, identity_digest: str) -> bool:
+        """Return True if another non-terminal intent for the same identity was dispatched."""
+        _require_opaque_id(intent_id)
+        _require_sha256_digest(identity_digest)
+        with self._transaction(write=False) as connection:
+            row = connection.execute(
+                "SELECT 1 FROM watchlist_sync_states s "
+                "JOIN watchlist_intents w ON w.intent_id = s.intent_id "
+                "WHERE s.intent_id != ? AND s.identity_digest = ? "
+                "AND s.dispatched_at IS NOT NULL AND w.status NOT IN ('done', 'cancelled') "
+                "LIMIT 1",
+                (intent_id, identity_digest),
+            ).fetchone()
+        return row is not None
+
+    def mark_intent_dispatched(
+        self,
+        intent_id: str,
+        *,
+        claim_token: str,
+        identity_digest: str,
+    ) -> WatchlistSyncState:
+        """Commit a durable ``dispatched`` marker before invoking the Sheet writer."""
+        _require_opaque_id(intent_id)
+        _require_opaque_id(claim_token)
+        _require_sha256_digest(identity_digest)
+        with self._transaction(write=True) as connection:
+            row = connection.execute(
+                "SELECT w.status, w.claim_token, k.state FROM watchlist_intents w "
+                "JOIN report_keys k ON k.report_id = w.report_id "
+                "WHERE w.intent_id = ?",
+                (intent_id,),
+            ).fetchone()
+            if row is None:
+                raise ReportStoreError("not_found")
+            if (
+                row["status"] != WatchlistIntentStatus.CLAIMED.value
+                or row["claim_token"] != claim_token
+                or row["state"] != "active"
+            ):
+                raise ReportStoreError("transition")
+            _, now_iso, _ = self._now()
+            existing = connection.execute(
+                "SELECT dispatched_at, retry_step, total_attempts FROM watchlist_sync_states "
+                "WHERE intent_id = ?",
+                (intent_id,),
+            ).fetchone()
+            if existing is None:
+                connection.execute(
+                    "INSERT INTO watchlist_sync_states "
+                    "(intent_id, phase, identity_digest, retry_step, total_attempts, "
+                    "dispatched_at, last_attempt_at, last_outcome, last_error_code, "
+                    "recovery_action, updated_at) "
+                    "VALUES (?, 'dispatched', ?, 0, 1, ?, ?, NULL, NULL, 'reconcile', ?)",
+                    (intent_id, identity_digest, now_iso, now_iso, now_iso),
+                )
+            else:
+                dispatched_at = existing["dispatched_at"] or now_iso
+                connection.execute(
+                    "UPDATE watchlist_sync_states SET phase = 'dispatched', "
+                    "identity_digest = ?, total_attempts = total_attempts + 1, "
+                    "dispatched_at = ?, last_attempt_at = ?, recovery_action = 'reconcile', "
+                    "updated_at = ? WHERE intent_id = ?",
+                    (identity_digest, dispatched_at, now_iso, now_iso, intent_id),
+                )
+            updated = connection.execute(
+                "SELECT * FROM watchlist_sync_states WHERE intent_id = ?", (intent_id,)
+            ).fetchone()
+        return _row_to_sync_state(updated)
+
+    def record_intent_sync_outcome(
+        self,
+        intent_id: str,
+        *,
+        claim_token: str,
+        phase: WatchlistSyncPhase,
+        retry_step: int,
+        outcome: str,
+        error_code: str | None,
+        recovery_action: WatchlistRecoveryAction,
+        identity_digest: str | None = None,
+        retry_after_seconds: int | None = None,
+        permanent: bool = False,
+        increment_attempt: bool = True,
+        clear_dispatched: bool = False,
+        confirmed_membership: tuple[str, str, str | None, str | None, str | None, str | None, MembershipOrigin] | None = None,
+    ) -> WatchlistIntent:
+        """Atomically update ``watchlist_intents``, ``watchlist_sync_states`` and confirmed membership."""
+        _require_opaque_id(intent_id)
+        _require_opaque_id(claim_token)
+        if (
+            not isinstance(phase, WatchlistSyncPhase)
+            or not isinstance(recovery_action, WatchlistRecoveryAction)
+            or type(retry_step) is not int
+            or not 0 <= retry_step <= 3
+            or outcome not in (
+                "written", "already_present", "conflict", "refused", "unknown", "transient_retry", "cancelled"
+            )
+            or type(permanent) is not bool
+            or type(increment_attempt) is not bool
+            or type(clear_dispatched) is not bool
+        ):
+            raise ReportStoreError("invalid_input")
+        if identity_digest is not None:
+            _require_sha256_digest(identity_digest)
+        if error_code is not None:
+            _require_error_code(error_code)
+
+        with self._transaction(write=True) as connection:
+            if phase is WatchlistSyncPhase.DONE:
+                intent_row = self._finish_queue_row(
+                    connection,
+                    table="watchlist_intents",
+                    id_column="intent_id",
+                    item_id=intent_id,
+                    claim_token=claim_token,
+                    done_status=WatchlistIntentStatus.DONE.value,
+                    require_active=True,
+                )
+            elif phase in (WatchlistSyncPhase.QUEUED, WatchlistSyncPhase.PAUSED, WatchlistSyncPhase.DISPATCHED):
+                delay = 0 if retry_after_seconds is None else retry_after_seconds
+                intent_row = self._retry_queue_row(
+                    connection,
+                    table="watchlist_intents",
+                    id_column="intent_id",
+                    item_id=intent_id,
+                    claim_token=claim_token,
+                    retry_after_seconds=delay,
+                    error_code=error_code or "transient_error",
+                    permanent=permanent or phase is WatchlistSyncPhase.PAUSED,
+                )
+            else:
+                raise ReportStoreError("invalid_input")
+
+            _, now_iso, _ = self._now()
+            existing = connection.execute(
+                "SELECT identity_digest, total_attempts, dispatched_at "
+                "FROM watchlist_sync_states WHERE intent_id = ?",
+                (intent_id,),
+            ).fetchone()
+            effective_phase = phase
+            if intent_row["status"] == WatchlistIntentStatus.FAILED.value:
+                effective_phase = WatchlistSyncPhase.PAUSED
+            if existing is None:
+                dispatched_at = None
+                if effective_phase is WatchlistSyncPhase.DISPATCHED:
+                    effective_phase = WatchlistSyncPhase.PAUSED
+                connection.execute(
+                    "INSERT INTO watchlist_sync_states "
+                    "(intent_id, phase, identity_digest, retry_step, total_attempts, "
+                    "dispatched_at, last_attempt_at, last_outcome, last_error_code, "
+                    "recovery_action, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        intent_id,
+                        effective_phase.value,
+                        identity_digest,
+                        retry_step,
+                        1 if increment_attempt else 0,
+                        dispatched_at,
+                        now_iso,
+                        outcome,
+                        error_code,
+                        recovery_action.value,
+                        now_iso,
+                    ),
+                )
+            else:
+                dispatched_at = None if clear_dispatched else existing["dispatched_at"]
+                if effective_phase is WatchlistSyncPhase.DISPATCHED and dispatched_at is None:
+                    effective_phase = WatchlistSyncPhase.QUEUED
+                total = existing["total_attempts"] + (1 if increment_attempt else 0)
+                digest = identity_digest if identity_digest is not None else existing["identity_digest"]
+                connection.execute(
+                    "UPDATE watchlist_sync_states SET phase = ?, identity_digest = ?, "
+                    "retry_step = ?, total_attempts = ?, dispatched_at = ?, last_attempt_at = ?, "
+                    "last_outcome = ?, last_error_code = ?, recovery_action = ?, updated_at = ? "
+                    "WHERE intent_id = ?",
+                    (
+                        effective_phase.value,
+                        digest,
+                        retry_step,
+                        total,
+                        dispatched_at,
+                        now_iso,
+                        outcome,
+                        error_code,
+                        recovery_action.value,
+                        now_iso,
+                        intent_id,
+                    ),
+                )
+            if phase is WatchlistSyncPhase.DONE and confirmed_membership is not None:
+                kind, key, isin, symbol, venue, currency, origin = confirmed_membership
+                self._upsert_confirmed_membership_in_tx(
+                    connection,
+                    identity_key=key,
+                    identity_kind=kind,
+                    isin=isin,
+                    symbol=symbol,
+                    venue=venue,
+                    currency=currency,
+                    origin=origin,
+                    now_iso=now_iso,
+                )
+        return _row_to_intent(intent_row)
+
+    def cancel_intent(self, intent_id: str) -> WatchlistIntent:
+        """Cancel an undispatched watchlist intent; refuse already dispatched work."""
+        _require_opaque_id(intent_id)
+        with self._transaction(write=True) as connection:
+            intent_row = connection.execute(
+                "SELECT * FROM watchlist_intents WHERE intent_id = ?", (intent_id,)
+            ).fetchone()
+            if intent_row is None:
+                raise ReportStoreError("not_found")
+            if intent_row["status"] in (
+                WatchlistIntentStatus.DONE.value,
+                WatchlistIntentStatus.CANCELLED.value,
+            ):
+                raise ReportStoreError("transition")
+            state_row = connection.execute(
+                "SELECT dispatched_at, total_attempts, identity_digest "
+                "FROM watchlist_sync_states WHERE intent_id = ?",
+                (intent_id,),
+            ).fetchone()
+            if state_row is not None and state_row["dispatched_at"] is not None:
+                raise ReportStoreError("dispatched")
+            _, now_iso, _ = self._now()
+            connection.execute(
+                "UPDATE watchlist_intents SET status = 'cancelled', claim_token = NULL, "
+                "claimed_at = NULL, claimed_epoch_us = NULL, last_error_code = 'cancelled_by_owner', "
+                "finished_at = ?, updated_at = ? WHERE intent_id = ?",
+                (now_iso, now_iso, intent_id),
+            )
+            if state_row is None:
+                connection.execute(
+                    "INSERT INTO watchlist_sync_states "
+                    "(intent_id, phase, identity_digest, retry_step, total_attempts, "
+                    "dispatched_at, last_attempt_at, last_outcome, last_error_code, "
+                    "recovery_action, updated_at) "
+                    "VALUES (?, 'cancelled', NULL, 0, 0, NULL, NULL, 'cancelled', "
+                    "'cancelled_by_owner', 'none', ?)",
+                    (intent_id, now_iso),
+                )
+            else:
+                connection.execute(
+                    "UPDATE watchlist_sync_states SET phase = 'cancelled', "
+                    "last_outcome = 'cancelled', last_error_code = 'cancelled_by_owner', "
+                    "recovery_action = 'none', updated_at = ? WHERE intent_id = ?",
+                    (now_iso, intent_id),
+                )
+            updated = connection.execute(
+                "SELECT * FROM watchlist_intents WHERE intent_id = ?", (intent_id,)
+            ).fetchone()
+        return _row_to_intent(updated)
+
+    def request_intent_retry(self, intent_id: str) -> WatchlistIntent:
+        """Re-queue a paused or backoff-waiting intent without restarting AI."""
+        _require_opaque_id(intent_id)
+        with self._transaction(write=True) as connection:
+            intent_row = connection.execute(
+                "SELECT w.*, k.state AS report_state FROM watchlist_intents w "
+                "JOIN report_keys k ON k.report_id = w.report_id "
+                "WHERE w.intent_id = ?",
+                (intent_id,),
+            ).fetchone()
+            if intent_row is None:
+                raise ReportStoreError("not_found")
+            if intent_row["report_state"] != "active":
+                raise ReportStoreError("transition")
+            if intent_row["status"] not in (
+                WatchlistIntentStatus.FAILED.value,
+                WatchlistIntentStatus.RETRYABLE.value,
+            ):
+                raise ReportStoreError("transition")
+            _, now_iso, now_epoch_us = self._now()
+            connection.execute(
+                "UPDATE watchlist_intents SET status = 'pending', attempts = 0, "
+                "claim_token = NULL, claimed_at = NULL, claimed_epoch_us = NULL, "
+                "next_attempt_at = ?, next_attempt_epoch_us = ?, "
+                "last_error_code = 'manual_retry', updated_at = ? WHERE intent_id = ?",
+                (now_iso, now_epoch_us, now_iso, intent_id),
+            )
+            state_row = connection.execute(
+                "SELECT dispatched_at FROM watchlist_sync_states WHERE intent_id = ?",
+                (intent_id,),
+            ).fetchone()
+            if state_row is None:
+                connection.execute(
+                    "INSERT INTO watchlist_sync_states "
+                    "(intent_id, phase, identity_digest, retry_step, total_attempts, "
+                    "dispatched_at, last_attempt_at, last_outcome, last_error_code, "
+                    "recovery_action, updated_at) "
+                    "VALUES (?, 'queued', NULL, 0, 0, NULL, NULL, NULL, 'manual_retry', 'none', ?)",
+                    (intent_id, now_iso),
+                )
+            else:
+                dispatched = state_row["dispatched_at"] is not None
+                next_phase = WatchlistSyncPhase.DISPATCHED.value if dispatched else WatchlistSyncPhase.QUEUED.value
+                next_recovery = (
+                    WatchlistRecoveryAction.RECONCILE.value
+                    if dispatched
+                    else WatchlistRecoveryAction.NONE.value
+                )
+                connection.execute(
+                    "UPDATE watchlist_sync_states SET phase = ?, retry_step = 0, "
+                    "last_error_code = 'manual_retry', recovery_action = ?, updated_at = ? "
+                    "WHERE intent_id = ?",
+                    (next_phase, next_recovery, now_iso, intent_id),
+                )
+            updated = connection.execute(
+                "SELECT * FROM watchlist_intents WHERE intent_id = ?", (intent_id,)
+            ).fetchone()
+        return _row_to_intent(updated)
+
+    def list_confirmed_memberships(self) -> tuple[ConfirmedMembership, ...]:
+        """Return all confirmed Watchlist memberships ordered by identity key."""
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                "SELECT * FROM watchlist_confirmed_memberships ORDER BY identity_key ASC"
+            ).fetchall()
+        return tuple(_row_to_confirmed_membership(row) for row in rows)
+
+    def list_removal_questions(
+        self, *, status: RemovalQuestionStatus | None = None
+    ) -> tuple[RemovalQuestion, ...]:
+        """Return stored removal questions with their linked opaque report IDs."""
+        if status is not None and not isinstance(status, RemovalQuestionStatus):
+            raise ReportStoreError("invalid_input")
+        where = "" if status is None else "WHERE status = ?"
+        params: tuple[object, ...] = () if status is None else (status.value,)
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                f"SELECT * FROM watchlist_removal_questions {where} "
+                "ORDER BY detected_at ASC, question_id ASC",
+                params,
+            ).fetchall()
+            questions: list[RemovalQuestion] = []
+            for row in rows:
+                linked = tuple(
+                    item["report_id"]
+                    for item in connection.execute(
+                        "SELECT report_id FROM watchlist_removal_question_reports "
+                        "WHERE question_id = ? ORDER BY report_id ASC",
+                        (row["question_id"],),
+                    ).fetchall()
+                )
+                questions.append(
+                    RemovalQuestion(
+                        question_id=row["question_id"],
+                        membership_loss_key=row["membership_loss_key"],
+                        identity_key=row["identity_key"],
+                        status=RemovalQuestionStatus(row["status"]),
+                        affected_report_ids=linked,
+                        detected_at=_parse_utc(row["detected_at"]),
+                        updated_at=_parse_utc(row["updated_at"]),
+                        invalidated_at=None if row["invalidated_at"] is None else _parse_utc(row["invalidated_at"]),
+                        resolved_at=None if row["resolved_at"] is None else _parse_utc(row["resolved_at"]),
+                    )
+                )
+        return tuple(questions)
+
+    def apply_membership_observation(
+        self,
+        *,
+        present: Sequence[tuple[str, str, str | None, str | None, str | None, str | None]],
+        absent_keys: Sequence[str],
+        observed_at: datetime,
+    ) -> tuple[int, int, int]:
+        """Commit one complete authoritative Watchlist membership observation atomically.
+
+        Reappearing identities invalidate stale ``pending`` questions. Verified
+        removals mark the membership ``absent`` and create at most one ``pending``
+        owner question when linked active reports exist — never deleting reports
+        and never modifying completed ``watchlist_intents``.
+
+        :param present: Tuples ``(identity_key, identity_kind, isin, symbol, venue, currency)``.
+        :param absent_keys: Confirmed prior ``identity_key`` values proven absent.
+        :param observed_at: UTC timestamp of the authoritative complete refresh.
+        :return: ``(confirmed_removed_count, questions_created, questions_invalidated)``.
+        """
+        obs_dt = _require_utc(observed_at)
+        obs_iso = obs_dt.isoformat()
+        questions_created = 0
+        questions_invalidated = 0
+        confirmed_removed = 0
+        with self._transaction(write=True) as connection:
+            for key, kind, isin, symbol, venue, currency in present:
+                self._upsert_confirmed_membership_in_tx(
+                    connection,
+                    identity_key=key,
+                    identity_kind=kind,
+                    isin=isin,
+                    symbol=symbol,
+                    venue=venue,
+                    currency=currency,
+                    origin=MembershipOrigin.OBSERVED,
+                    now_iso=obs_iso,
+                )
+                cursor = connection.execute(
+                    "UPDATE watchlist_removal_questions "
+                    "SET status = 'invalidated', invalidated_at = ?, updated_at = ? "
+                    "WHERE identity_key = ? AND status = 'pending'",
+                    (obs_iso, obs_iso, key),
+                )
+                questions_invalidated += cursor.rowcount
+
+            for identity_key in sorted(set(absent_keys)):
+                _require_clean_text(identity_key, MAX_KEY_LENGTH)
+                member = connection.execute(
+                    "SELECT * FROM watchlist_confirmed_memberships WHERE identity_key = ?",
+                    (identity_key,),
+                ).fetchone()
+                if member is None:
+                    continue
+                absent_since = member["absent_since"] or obs_iso
+                if member["state"] != MembershipState.ABSENT.value:
+                    connection.execute(
+                        "UPDATE watchlist_confirmed_memberships "
+                        "SET state = 'absent', absent_since = ? WHERE identity_key = ?",
+                        (absent_since, identity_key),
+                    )
+                    confirmed_removed += 1
+                if member["identity_kind"] == "isin":
+                    if (
+                        member["symbol"] is not None
+                        and member["venue"] is not None
+                        and member["currency"] is not None
+                    ):
+                        report_rows = connection.execute(
+                            "SELECT k.report_id FROM report_keys k "
+                            "JOIN report_identities i ON i.report_id = k.report_id "
+                            "WHERE k.state = 'active' AND ("
+                            "i.isin = ? OR (i.isin IS NULL AND i.symbol = ? "
+                            "AND i.venue = ? AND i.currency = ?)) "
+                            "ORDER BY k.report_id ASC",
+                            (member["isin"], member["symbol"], member["venue"], member["currency"]),
+                        ).fetchall()
+                    else:
+                        report_rows = connection.execute(
+                            "SELECT k.report_id FROM report_keys k "
+                            "JOIN report_identities i ON i.report_id = k.report_id "
+                            "WHERE k.state = 'active' AND i.isin = ? "
+                            "ORDER BY k.report_id ASC",
+                            (member["isin"],),
+                        ).fetchall()
+                else:
+                    report_rows = connection.execute(
+                        "SELECT k.report_id FROM report_keys k "
+                        "JOIN report_identities i ON i.report_id = k.report_id "
+                        "WHERE k.state = 'active' AND i.isin IS NULL "
+                        "AND i.symbol = ? AND i.venue = ? AND i.currency = ? "
+                        "ORDER BY k.report_id ASC",
+                        (member["symbol"], member["venue"], member["currency"]),
+                    ).fetchall()
+                report_ids = tuple(row["report_id"] for row in report_rows)
+                if not report_ids:
+                    continue
+                pending = connection.execute(
+                    "SELECT 1 FROM watchlist_removal_questions "
+                    "WHERE identity_key = ? AND status = 'pending' LIMIT 1",
+                    (identity_key,),
+                ).fetchone()
+                if pending is not None:
+                    continue
+                loss_key = f"wl-loss:{_sha256_hex(f'{identity_key}|{absent_since}')}"
+                decided = connection.execute(
+                    "SELECT 1 FROM removal_decisions WHERE membership_loss_key = ? LIMIT 1",
+                    (loss_key,),
+                ).fetchone()
+                if decided is not None:
+                    continue
+                question_id = self._new_id()
+                connection.execute(
+                    "INSERT INTO watchlist_removal_questions "
+                    "(question_id, membership_loss_key, identity_key, status, "
+                    "detected_at, updated_at, invalidated_at, resolved_at) "
+                    "VALUES (?, ?, ?, 'pending', ?, ?, NULL, NULL)",
+                    (question_id, loss_key, identity_key, obs_iso, obs_iso),
+                )
+                connection.executemany(
+                    "INSERT INTO watchlist_removal_question_reports (question_id, report_id) "
+                    "VALUES (?, ?)",
+                    [(question_id, report_id) for report_id in report_ids],
+                )
+                questions_created += 1
+        return confirmed_removed, questions_created, questions_invalidated
+
 
 __all__ = [
     "APPLICATION_ID",
@@ -2340,14 +3174,19 @@ __all__ = [
     "SCHEMA_VERSION",
     "SCHEMAS",
     "AnalysisReportRepository",
+    "ConfirmedMembership",
     "DeleteReportResult",
     "DcfRevision",
     "HistoryCursor",
     "HistoryEntry",
     "HistoryPage",
     "IdentityStatus",
+    "MembershipOrigin",
+    "MembershipState",
     "RemovalDecision",
     "RemovalDecisionKind",
+    "RemovalQuestion",
+    "RemovalQuestionStatus",
     "ReplicaOp",
     "ReplicaOpStatus",
     "ReplicaOpType",
@@ -2359,4 +3198,7 @@ __all__ = [
     "VerifiedIdentity",
     "WatchlistIntent",
     "WatchlistIntentStatus",
+    "WatchlistRecoveryAction",
+    "WatchlistSyncPhase",
+    "WatchlistSyncState",
 ]

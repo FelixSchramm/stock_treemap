@@ -729,50 +729,143 @@ def test_ac5_unsupported_or_corrupt_schema_fails_without_truncation(tmp_path: Pa
 
 
 def test_disposable_migration_upgrade_preserves_rows_and_rolls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Upgrade a populated v1 disposable DB via a synthetic v2 migration, and verify atomic rollback on error."""
+    """Upgrade a populated v1 disposable DB to v2, verify rollback, row preservation and constraints."""
     db_dir = tmp_path / "reports"
+    db_dir.mkdir(mode=0o700)
+    db_path = db_dir / DATABASE_FILENAME
     ids = _SeqIds()
-    store = _make_store(db_dir, ids=ids)
-    saved = store.save_report(_ingested(_sample_payload(run_id="mig-row")))
-    v2_ddl = "CREATE TABLE report_notes (report_id TEXT PRIMARY KEY NOT NULL REFERENCES report_keys(report_id) ON DELETE RESTRICT, note TEXT NOT NULL CHECK (length(note) > 0))"
 
-    # Failed v2 migration must roll back atomically leaving v1 schema and rows intact.
-    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", 2)
+    # Build a genuine populated schema v1 disposable database directly from SCHEMAS[1].
+    v1_conn = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        v1_conn.execute("PRAGMA foreign_keys = ON")
+        v1_conn.execute("BEGIN IMMEDIATE")
+        for statement in store_mod.MIGRATIONS[1]:
+            v1_conn.execute(statement)
+        v1_conn.execute("PRAGMA user_version = 1")
+        v1_conn.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+        report_id = "1" * 32
+        intent_id = "2" * 32
+        op_id = "3" * 32
+        decision_id = "4" * 32
+        payload_json = encode_report(decode_report(json.dumps(_sample_payload(run_id="mig-v1"))))
+        payload_sha = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        stamp = "2026-10-31T15:00:00+00:00"
+        epoch_us = 1_793_458_800_000_000
+        v1_conn.execute(
+            "INSERT INTO report_keys VALUES (?, 'web_assessment', 'mig-v1', ?, 'active', 1, ?, NULL)",
+            (report_id, payload_sha, stamp),
+        )
+        v1_conn.execute(
+            "INSERT INTO report_records VALUES (?, 1, ?, ?, '2026-10-31', ?, ?)",
+            (report_id, stamp, epoch_us, stamp, epoch_us),
+        )
+        v1_conn.execute(
+            "INSERT INTO report_payloads VALUES (?, ?, ?)",
+            (report_id, payload_json, payload_sha),
+        )
+        v1_conn.execute(
+            "INSERT INTO report_identities VALUES (?, 'BSAG.DE', 'GER', 'EUR', 'DE0000000017', 'share', 'provisional', 'web_assessment', NULL, NULL, NULL)",
+            (report_id,),
+        )
+        v1_conn.execute(
+            "INSERT INTO watchlist_intents VALUES (?, ?, 'failed', 4, 5, NULL, NULL, NULL, ?, ?, 'sheet_unavailable', NULL, ?, ?)",
+            (intent_id, report_id, stamp, epoch_us, stamp, stamp),
+        )
+        v1_conn.execute(
+            "INSERT INTO replica_ops VALUES (?, ?, 1, 'upsert', 'pending', 0, 5, NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?)",
+            (op_id, report_id, stamp, epoch_us, stamp, stamp),
+        )
+        ids_sha = hashlib.sha256(json.dumps([report_id], separators=(",", ":")).encode("utf-8")).hexdigest()
+        v1_conn.execute(
+            "INSERT INTO removal_decisions VALUES (?, 'v1-loss-1', 'keep', ?, ?)",
+            (decision_id, ids_sha, stamp),
+        )
+        v1_conn.execute(
+            "INSERT INTO removal_decision_reports VALUES (?, ?)",
+            (decision_id, report_id),
+        )
+        v1_conn.execute("COMMIT")
+    finally:
+        v1_conn.close()
+    db_path.chmod(0o600)
+
+    # Read-only access to an unmigrated v1 DB must fail closed without mutating it.
+    reader = _make_store(db_dir, ids=ids)
+    with pytest.raises(ReportStoreError) as ro_err:
+        reader.get_report(report_id)
+    assert ro_err.value.code == "incompatible"
+
+    # Failed v2 migration must roll back atomically (including DROP/CREATE TRIGGER) leaving v1 intact.
+    original_v2 = store_mod.MIGRATIONS[2]
     monkeypatch.setattr(
         store_mod,
         "MIGRATIONS",
-        {**store_mod.MIGRATIONS, 2: (v2_ddl, "INVALID SQL TO FORCE ROLLBACK")},
-    )
-    monkeypatch.setattr(
-        store_mod,
-        "SCHEMAS",
-        {**store_mod.SCHEMAS, 2: sorted([*store_mod.SCHEMAS[1], ("table", "report_notes", v2_ddl)], key=lambda item: item[1])},
+        {**store_mod.MIGRATIONS, 2: (*original_v2, "INVALID SQL TO FORCE ROLLBACK")},
     )
     with pytest.raises(ReportStoreError):
-        store.save_report(_ingested(_sample_payload(run_id="mig-fail")))
-
+        reader.save_report(_ingested(_sample_payload(run_id="mig-fail")))
     conn = _raw_db(db_dir)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM report_records").fetchone()[0] == 1
+        # Original v1 trigger must still reject failed -> pending.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE watchlist_intents SET status = 'pending' WHERE intent_id = ?",
+                (intent_id,),
+            )
     finally:
         conn.close()
 
-    # Valid v2 migration upgrades cleanly and preserves existing v1 rows and FK/CHECK constraints.
-    monkeypatch.setattr(store_mod, "MIGRATIONS", {**store_mod.MIGRATIONS, 2: (v2_ddl,)})
+    # Valid v2 migration upgrades cleanly, preserves all v1 rows and enforces new constraints.
+    monkeypatch.setattr(store_mod, "MIGRATIONS", {**store_mod.MIGRATIONS, 2: original_v2})
     reopened = _make_store(db_dir, ids=ids)
     second = reopened.save_report(_ingested(_sample_payload(run_id="mig-after-v2")))
     assert second.created is True
-    assert reopened.get_report(saved.report.report_id) is not None
+    assert reopened.get_report(report_id) is not None
+    assert reopened.get_removal_decision("v1-loss-1") is not None
     assert len(reopened.list_history().items) == 2
+    assert len(reopened.list_replica_ops(report_id)) == 1
+
+    # v2 trigger permits explicit retry (failed -> pending) on preserved v1 intent.
+    retried = reopened.request_intent_retry(intent_id)
+    assert retried.status is WatchlistIntentStatus.PENDING
 
     conn = _raw_db(db_dir)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        # FK + CHECK constraints on v2 tables.
         with pytest.raises(sqlite3.IntegrityError):
-            conn.execute("INSERT INTO report_notes (report_id, note) VALUES (?, 'bad')", ("f" * 32,))
+            conn.execute(
+                "INSERT INTO watchlist_sync_states VALUES (?, 'dispatched', NULL, 0, 1, NULL, NULL, NULL, NULL, 'reconcile', ?)",
+                (intent_id, stamp),
+            )
         with pytest.raises(sqlite3.IntegrityError):
-            conn.execute("INSERT INTO report_notes (report_id, note) VALUES (?, '')", (saved.report.report_id,))
+            conn.execute(
+                "INSERT INTO watchlist_sync_states VALUES (?, 'queued', 'not-sha256', 0, 0, NULL, NULL, NULL, NULL, 'none', ?)",
+                (intent_id, stamp),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO watchlist_confirmed_memberships VALUES ('tuple:BAD', 'tuple', NULL, 'SYN.DE', 'GER', 'EUR', 'observed', 'present', ?, ?, '2026-10-31T15:01:00+00:00')",
+                (stamp, stamp),
+            )
+        conn.execute(
+            "INSERT INTO watchlist_confirmed_memberships VALUES ('isin:DE0000000017', 'isin', 'DE0000000017', 'BSAG.DE', 'GER', 'EUR', 'observed', 'absent', ?, ?, ?)",
+            (stamp, stamp, stamp),
+        )
+        conn.execute(
+            "INSERT INTO watchlist_removal_questions VALUES (?, 'loss-a', 'isin:DE0000000017', 'pending', ?, ?, NULL, NULL)",
+            ("a" * 32, stamp, stamp),
+        )
+        # Partial unique index allows at most one pending question per identity_key.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO watchlist_removal_questions VALUES (?, 'loss-b', 'isin:DE0000000017', 'pending', ?, ?, NULL, NULL)",
+                ("b" * 32, stamp, stamp),
+            )
     finally:
         conn.close()
 
@@ -897,6 +990,6 @@ class Blocker(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, Blocker())
 socket.socket = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('No network allowed'))
 import portfolio_dashboard.analysis_report_store as mod
-assert mod.SCHEMA_VERSION == 1
+assert mod.SCHEMA_VERSION == 2
 """
     subprocess.run([sys.executable, "-c", code], check=True)
