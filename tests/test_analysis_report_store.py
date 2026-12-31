@@ -914,7 +914,8 @@ def test_ac5_forbidden_and_inaccessible_paths_fail_closed(tmp_path: Path) -> Non
     assert sym_err.value.code == "permissions"
 
     loose_dir = tmp_path / "loose_dir"
-    loose_dir.mkdir(mode=0o755)
+    loose_dir.mkdir()
+    loose_dir.chmod(0o755)  # The umask (0077 in the nightly update) would narrow a mkdir mode.
     with pytest.raises(ReportStoreError) as dir_err:
         _make_store(loose_dir).list_history()
     assert dir_err.value.code == "permissions"
