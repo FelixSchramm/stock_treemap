@@ -2,6 +2,7 @@
 analysis and market state."""
 
 import logging
+import os
 import sqlite3
 import warnings
 from collections.abc import Callable, Mapping, Sequence
@@ -15,6 +16,8 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from portfolio_dashboard import local_source
+from portfolio_dashboard.analysis_report_capture import load_report_store
+from portfolio_dashboard.analysis_report_store import ReportStoreError
 from portfolio_dashboard.config import AppConfig
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
@@ -46,6 +49,10 @@ from portfolio_dashboard.sheets_session import (
 )
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle, WatchlistOrigin
 from portfolio_dashboard.watchlist_refresh import build_local_watchlist_coordinator
+from portfolio_dashboard.watchlist_sync import (
+    default_forbidden_roots,
+    observe_watchlist_membership,
+)
 
 from . import alerts, store
 from .analysis_data import refresh_analysis_data
@@ -80,6 +87,26 @@ _COMPANY_KEY_CONFLICT = "Mehrere Yahoo-Symbole ergeben denselben Unternehmenssch
 
 class _DailyError(RuntimeError):
     """An operator-facing error containing no private data."""
+
+
+def _observe_watchlist_safely(
+    db_path: Path, watchlist: WatchlistBundle, now: datetime
+) -> None:
+    """Observe confirmed Watchlist memberships without blocking ordinary refreshes."""
+    try:
+        roots = (db_path.resolve().parent, *default_forbidden_roots(os.environ))
+        report_store = load_report_store(os.environ, forbidden_roots=roots)
+        if report_store is None:
+            return
+        observe_watchlist_membership(
+            report_store,
+            watchlist,
+            authoritative=True,
+            using_cached_stand=watchlist.using_cached_stand,
+            now=now,
+        )
+    except (ReportStoreError, OSError, ValueError):
+        _LOG.warning("Watchlist-Mitgliedschaft konnte nicht abgeglichen werden.")
 
 
 class _StoredCloseProvider:
@@ -398,6 +425,8 @@ def run_steps(
                         store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
                         save_daily_closes(db, day, histories)
                         store.prune_live_quotes(db, started)
+                    if watchlist is not None:
+                        _observe_watchlist_safely(db_path, watchlist, clock())
                 case "depot-performance":
                     options = {"ticker_factory": ticker_factory, "sleep": sleep}
                     # A request run loads only missing series and renews the last point.

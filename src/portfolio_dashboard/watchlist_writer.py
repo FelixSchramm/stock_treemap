@@ -1915,6 +1915,119 @@ class SheetsWatchlistMembershipWriter:
             return MembershipWriteStatus.CONFLICT, "concurrent_divergence"
         return None
 
+    def _reconcile_present_association(
+        self,
+        request: MembershipWriteRequest,
+        resolution,
+        now: datetime,
+    ) -> MembershipWriteResult:
+        """Confirm an existing ISIN-less tuple link when reconciliation proves presence."""
+        if (
+            not (isinstance(request.candidate.isin, str) and request.candidate.isin.strip())
+            and resolution.provisional_match is not None
+            and self._associations is not None
+        ):
+            pm = resolution.provisional_match
+            try:
+                existing = self._associations.get_by_tuple(pm.symbol, pm.venue, pm.currency)
+                if (
+                    existing is not None
+                    and existing.intent_id == request.intent_id
+                    and existing.state is not TupleAssociationState.CONFIRMED
+                ):
+                    self._associations.mark_confirmed(request.intent_id, updated_at=now)
+            except TupleAssociationError:
+                return _result(
+                    MembershipWriteStatus.UNKNOWN,
+                    "association_store_error",
+                    resolution_action=resolution.action,
+                    identity_status=resolution.identity_status,
+                    provisional_match=resolution.provisional_match,
+                )
+        return _result(
+            MembershipWriteStatus.ALREADY_PRESENT,
+            resolution.reason,
+            message=resolution.explanation,
+            resolution_action=resolution.action,
+            identity_status=resolution.identity_status,
+            verified_instrument_id=resolution.verified_instrument_id,
+            provisional_match=resolution.provisional_match,
+        )
+
+    def _preflight_request(
+        self,
+        request: MembershipWriteRequest,
+        grant: WatchlistWriteGrant | None,
+    ) -> str | None:
+        """Run non-network guards before any Sheet read or write."""
+        if not self._config.enabled or self._parsed_range is None or self._session is None:
+            return "writer_disabled"
+        if (
+            not isinstance(request, MembershipWriteRequest)
+            or type(request.intent_id) is not str
+            or not _HEX32_RE.fullmatch(request.intent_id)
+            or type(request.report_id) is not str
+            or not _HEX32_RE.fullmatch(request.report_id)
+            or not isinstance(request.candidate, WatchlistCandidate)
+        ):
+            return "invalid_request"
+        grant_err = _validate_grant(grant, request, self._config)
+        if grant_err is not None:
+            return grant_err
+        return _validate_candidate_texts(request.candidate)
+
+    def inspect_membership(
+        self,
+        request: MembershipWriteRequest,
+        *,
+        grant: WatchlistWriteGrant | None = None,
+    ) -> MembershipWriteResult:
+        """Read and resolve live Sheet membership without ever issuing a write.
+
+        Confirms a matching ISIN-less tuple association when the fresh Sheet
+        already holds the row so lost acknowledgements converge read-only.
+
+        :param request: Client-safe membership request.
+        :param grant: Server-side write authorization grant.
+        :return: Resolution outcome with zero POST requests performed.
+        """
+        err = self._preflight_request(request, grant)
+        if err is not None:
+            return _result(MembershipWriteStatus.REFUSED, err)
+        now = self._clock().astimezone(UTC)
+        snapshot, read_err = self._read_snapshot()
+        if read_err is not None or snapshot is None:
+            return _result(MembershipWriteStatus.REFUSED, read_err or "sheet_invalid_response")
+        resolution, _, _, parse_err = self._parse_and_resolve(snapshot, request.candidate, now)
+        if parse_err is not None or resolution is None:
+            status, reason = parse_err or (MembershipWriteStatus.REFUSED, "changed_headers")
+            return _result(status, reason)
+        if resolution.action is ResolutionAction.ALREADY_PRESENT:
+            return self._reconcile_present_association(request, resolution, now)
+        if resolution.action is ResolutionAction.NEEDS_REVIEW:
+            outcome = (
+                MembershipWriteStatus.REFUSED
+                if resolution.reason in _REFUSAL_REVIEW_REASONS
+                else MembershipWriteStatus.CONFLICT
+            )
+            return _result(
+                outcome,
+                resolution.reason,
+                message=resolution.explanation,
+                resolution_action=resolution.action,
+                identity_status=resolution.identity_status,
+                provisional_match=resolution.provisional_match,
+            )
+        return _result(
+            MembershipWriteStatus.REFUSED,
+            resolution.reason,
+            message=resolution.explanation,
+            resolution_action=resolution.action,
+            identity_status=resolution.identity_status,
+            verified_instrument_id=resolution.verified_instrument_id,
+            provisional_match=resolution.provisional_match,
+        )
+
     def ensure_membership(
         self,
         request: MembershipWriteRequest,
@@ -1935,24 +2048,10 @@ class SheetsWatchlistMembershipWriter:
         :param grant: Server-side write authorization grant.
         :return: Distinct :class:`MembershipWriteResult` without automatic retries.
         """
-        if not self._config.enabled or self._parsed_range is None or self._session is None:
-            return _result(MembershipWriteStatus.REFUSED, "writer_disabled")
-        if (
-            not isinstance(request, MembershipWriteRequest)
-            or type(request.intent_id) is not str
-            or not _HEX32_RE.fullmatch(request.intent_id)
-            or type(request.report_id) is not str
-            or not _HEX32_RE.fullmatch(request.report_id)
-            or not isinstance(request.candidate, WatchlistCandidate)
-        ):
-            return _result(MembershipWriteStatus.REFUSED, "invalid_request")
-        grant_err = _validate_grant(grant, request, self._config)
-        if grant_err is not None:
-            return _result(MembershipWriteStatus.REFUSED, grant_err)
+        preflight_err = self._preflight_request(request, grant)
+        if preflight_err is not None:
+            return _result(MembershipWriteStatus.REFUSED, preflight_err)
         assert grant is not None
-        text_err = _validate_candidate_texts(request.candidate)
-        if text_err is not None:
-            return _result(MembershipWriteStatus.REFUSED, text_err)
 
         now = self._clock().astimezone(UTC)
         before, read_err = self._read_snapshot()
@@ -1967,38 +2066,7 @@ class SheetsWatchlistMembershipWriter:
             return _result(status, reason)
 
         if resolution.action is ResolutionAction.ALREADY_PRESENT:
-            # Reconcile a previously prepared/unknown ISIN-less write for this exact intent.
-            if (
-                not (isinstance(request.candidate.isin, str) and request.candidate.isin.strip())
-                and resolution.provisional_match is not None
-                and self._associations is not None
-            ):
-                pm = resolution.provisional_match
-                try:
-                    existing = self._associations.get_by_tuple(pm.symbol, pm.venue, pm.currency)
-                    if (
-                        existing is not None
-                        and existing.intent_id == request.intent_id
-                        and existing.state is not TupleAssociationState.CONFIRMED
-                    ):
-                        self._associations.mark_confirmed(request.intent_id, updated_at=now)
-                except TupleAssociationError:
-                    return _result(
-                        MembershipWriteStatus.UNKNOWN,
-                        "association_store_error",
-                        resolution_action=resolution.action,
-                        identity_status=resolution.identity_status,
-                        provisional_match=resolution.provisional_match,
-                    )
-            return _result(
-                MembershipWriteStatus.ALREADY_PRESENT,
-                resolution.reason,
-                message=resolution.explanation,
-                resolution_action=resolution.action,
-                identity_status=resolution.identity_status,
-                verified_instrument_id=resolution.verified_instrument_id,
-                provisional_match=resolution.provisional_match,
-            )
+            return self._reconcile_present_association(request, resolution, now)
 
         if resolution.action is ResolutionAction.NEEDS_REVIEW:
             outcome = (
@@ -2482,6 +2550,55 @@ class FakeWatchlistMembershipWriter:
         self._by_isin: dict[str, str] = {}
         self._by_tuple: dict[tuple[str, str, str], str] = {}
         self.recorded: list[tuple[str, WatchlistCandidate]] = []
+
+    def inspect_membership(
+        self,
+        request: MembershipWriteRequest,
+        *,
+        grant: WatchlistWriteGrant | None = None,
+    ) -> MembershipWriteResult:
+        """Read in-memory membership state without recording a new entry."""
+        if not self._config.enabled:
+            return _result(MembershipWriteStatus.REFUSED, "writer_disabled")
+        if (
+            not isinstance(request, MembershipWriteRequest)
+            or type(request.intent_id) is not str
+            or not _HEX32_RE.fullmatch(request.intent_id)
+            or type(request.report_id) is not str
+            or not _HEX32_RE.fullmatch(request.report_id)
+            or not isinstance(request.candidate, WatchlistCandidate)
+        ):
+            return _result(MembershipWriteStatus.REFUSED, "invalid_request")
+        grant_err = _validate_grant(grant, request, self._config)
+        if grant_err is not None:
+            return _result(MembershipWriteStatus.REFUSED, grant_err)
+        text_err = _validate_candidate_texts(request.candidate)
+        if text_err is not None:
+            return _result(MembershipWriteStatus.REFUSED, text_err)
+        cand = request.candidate
+        isin = _isin(cand.isin) if isinstance(cand.isin, str) else None
+        key = (
+            _norm_raw_token(cand.symbol),
+            _norm_raw_token(cand.venue),
+            _norm_raw_token(cand.currency),
+        )
+        if (isin is not None and isin in self._by_isin) or (
+            all(part is not None for part in key) and key in self._by_tuple
+        ):
+            return _result(
+                MembershipWriteStatus.ALREADY_PRESENT,
+                "already_present_provisional",
+                resolution_action=ResolutionAction.ALREADY_PRESENT,
+                identity_status=IdentityStatus.PROVISIONAL,
+            )
+        return _result(
+            MembershipWriteStatus.REFUSED,
+            "new_unverified_candidate" if isin is None else "reuse_existing_unverified_instrument",
+            resolution_action=ResolutionAction.ADD_WATCHLIST_CANDIDATE
+            if isin is None
+            else ResolutionAction.ADD_WATCHLIST_EXISTING_INSTRUMENT,
+            identity_status=IdentityStatus.PROVISIONAL,
+        )
 
     def ensure_membership(
         self,
