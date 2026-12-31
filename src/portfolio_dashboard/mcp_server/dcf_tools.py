@@ -545,6 +545,42 @@ def _parse_supplement_value_and_unit(
     return value, "shares", None
 
 
+def _latest_annual_end(observations: Sequence[FundamentalObservation]) -> date | None:
+    """Return the newest complete fiscal-year EBIT end date in ``observations``."""
+    annual_ends = [
+        obs.period.end
+        for obs in observations
+        if obs.field is FundamentalField.EBIT
+        and isinstance(obs.period, FlowPeriod)
+        and obs.period.kind is PeriodKind.FISCAL_YEAR
+        and obs.period.complete
+    ]
+    return max(annual_ends) if annual_ends else None
+
+
+def _revenue_gap_if_missing(
+    report_set: FundamentalReportSet,
+    base_rev: Decimal | None,
+) -> list[dict[str, object]]:
+    """Return a single ``revenue`` gap for the latest fiscal year when ``base_rev`` is missing."""
+    if base_rev is not None:
+        return []
+    latest_end = _latest_annual_end(report_set.effective_observations)
+    if latest_end is None:
+        return []
+    return [
+        {
+            "field": "revenue",
+            "period": f"FY{latest_end.year}",
+            "unit": report_set.currency,
+            "currency": report_set.currency,
+            "reason": NO_BASE_REVENUE_REASON,
+            "can_supplement": True,
+            "code": "missing",
+        }
+    ]
+
+
 def _apply_supplements(
     document: ScenarioDocument,
     gaps: Sequence[dict[str, object]],
@@ -617,20 +653,33 @@ def _apply_supplements(
         in_gaps = any(_gap_matches(gap, field_name, period_text) for gap in gaps)
 
         if field_name == "revenue":
-            if resolved_revenue is not None and not in_gaps:
+            if resolved_revenue is not None:
                 raise ToolError(
                     f"{label}: Eigener Wert ist bereits vorhanden und darf nicht ersetzt werden."
                 )
-            if not in_gaps:
+            latest_end = _latest_annual_end(effective_obs)
+            if latest_end is None or period_text.upper() not in {
+                f"FY{latest_end.year}",
+                latest_end.isoformat(),
+            }:
+                raise ToolError(
+                    f"{label}: Ergänzung muss sich auf das letzte Geschäftsjahr "
+                    f"('{f'FY{latest_end.year}' if latest_end is not None else ''}') beziehen."
+                )
+            latest_label = f"FY{latest_end.year}"
+            if not (
+                in_gaps
+                or any(_gap_matches(gap, field_name, latest_label) for gap in gaps)
+            ):
                 raise ToolError(
                     f"{label}: Zeitraum '{period_text}' steht nicht in der Lückenliste (gaps)."
                 )
             resolved_revenue = value
-            resolved_revenue_as_of = period_text
+            resolved_revenue_as_of = latest_end.isoformat()
             applied.append(
                 _ValidatedSupplement(
                     field_name,
-                    period_text,
+                    latest_label,
                     value,
                     unit,
                     currency,
@@ -656,7 +705,11 @@ def _apply_supplements(
             raise ToolError(
                 f"{label}: Eigener Wert für '{period_text}' ist bereits vorhanden und darf nicht ersetzt werden."
             )
-        if not in_gaps and obs.status is ValueStatus.AVAILABLE:
+        short_period = _period_label_short(obs.period)
+        if not (
+            in_gaps
+            or any(_gap_matches(gap, field_name, short_period) for gap in gaps)
+        ):
             raise ToolError(
                 f"{label}: Feld steht nicht in der Lückenliste (gaps) und darf nicht ersetzt werden."
             )
@@ -1045,7 +1098,7 @@ def _load_fresh_dcf_context(
     )
     base_rev, rev_as_of = _extract_fresh_revenue_base(bundle, report)
     vf_gaps = value_facts.get("gaps") if isinstance(value_facts.get("gaps"), list) else []
-    gaps = _merge_gaps(vf_gaps, _report_set_gaps(report))
+    gaps = _merge_gaps(vf_gaps, _report_set_gaps(report), _revenue_gap_if_missing(report, base_rev))
 
     exchange = next(
         (
@@ -1227,7 +1280,7 @@ def _load_stored_dcf_context(
     )
     base_rev, rev_as_of = _extract_bundle_revenue_base(facts, report) if facts else (None, None)
     vf_gaps = facts.get("gaps") if isinstance(facts.get("gaps"), list) else []
-    gaps = _merge_gaps(vf_gaps, _report_set_gaps(report))
+    gaps = _merge_gaps(vf_gaps, _report_set_gaps(report), _revenue_gap_if_missing(report, base_rev))
 
     return (
         _LoadedDcfContext(
@@ -1850,9 +1903,14 @@ def read_portfolio_fit(
         }
 
     # Stored 49-week correlation (index 0 of CORRELATION_WEEKS = (49, 25)).
-    corr_figures = (
-        None if correlations is None or target_symbol is None else correlations.get(target_symbol)
-    )
+    corr_figures = None
+    if correlations is not None and target_symbol is not None:
+        corr_figures = correlations.get(target_symbol)
+        if corr_figures is None:
+            corr_figures = next(
+                (val for key, val in correlations.items() if key.upper() == target_symbol),
+                None,
+            )
     if corr_figures is None:
         if correlations is None:
             corr_reason = NOT_CALCULATED_REASON

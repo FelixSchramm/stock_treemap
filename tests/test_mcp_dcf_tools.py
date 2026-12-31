@@ -944,6 +944,134 @@ def test_ac7_rejects_invalid_supplements_and_own_value_override(tmp_path: Path) 
             assert expected_token in msg
 
 
+    # Non-latest revenue gap must never overwrite existing latest-year base revenue.
+    bundle_missing_2022 = _synthetic_bundle(
+        symbol="DEMO-A.SYN",
+        name="Demo Alpha",
+        exchange="FRA",
+        missing_capex_fy2025=True,
+    )
+    bundle_missing_2022["income"].loc["Total Revenue", pd.Timestamp("2022-12-31")] = np.nan
+    rev2022_dir = tmp_path / "rev2022"
+    rev2022_dir.mkdir()
+    db2, snap2 = _write_dcf_snapshot(
+        rev2022_dir, document=patched_doc, entry=entry, bundle=bundle_missing_2022
+    )
+    with _make_client(snap2, db2) as client2:
+        is_err, msg = _call_tool(
+            client2,
+            "calculate_dcf_cases",
+            {
+                "share": "DEMO-A.SYN",
+                "cases": _three_cases(),
+                "supplements": [
+                    base_sup,
+                    {
+                        **base_sup,
+                        "field": "revenue",
+                        "period": "FY2022",
+                        "value": 500_000_000,
+                    },
+                ],
+            },
+            req_id=99,
+        )
+        assert is_err
+        assert "revenue" in msg
+
+
+def test_revenue_supplement_requires_latest_year_and_works_without_bundle(tmp_path: Path) -> None:
+    """Missing base revenue (detail without master bundle) accepts only latest-year supplement."""
+    _, entry, document = _build_demo_report_set()
+    bundle = _synthetic_bundle(symbol="DEMO-A.SYN", name="Demo Alpha", exchange="FRA")
+    _, snap_dir = _write_dcf_snapshot(tmp_path, document=document, entry=entry, bundle=bundle)
+    with _make_client(snap_dir, db_path=None) as client:
+        # Older year revenue is refused.
+        is_err, msg = _call_tool(
+            client,
+            "calculate_dcf_cases",
+            {
+                "share": "DEMO-A.SYN",
+                "cases": _three_cases(),
+                "supplements": [
+                    {
+                        "field": "revenue",
+                        "period": "FY2022",
+                        "value": 500_000_000,
+                        "currency": "EUR",
+                        "source_title": "Annual Report",
+                        "source_link": "https://example.test/report",
+                        "source_date": "2026-03-01",
+                        "confirmed_by_owner": True,
+                    }
+                ],
+            },
+            req_id=1,
+        )
+        assert is_err
+        assert "revenue" in msg
+
+        # Latest fiscal year (FY2025) revenue succeeds and is marked as supplemented.
+        is_err, data = _call_tool(
+            client,
+            "calculate_dcf_cases",
+            {
+                "share": "DEMO-A.SYN",
+                "cases": _three_cases(),
+                "supplements": [
+                    {
+                        "field": "revenue",
+                        "period": "FY2025",
+                        "value": 1_000_000_000,
+                        "currency": "EUR",
+                        "source_title": "Annual Report 2025",
+                        "source_link": "https://example.test/report-2025",
+                        "source_date": "2026-03-01",
+                        "confirmed_by_owner": True,
+                    }
+                ],
+            },
+            req_id=2,
+        )
+        assert not is_err, data
+        assert data["available"] is True
+        assert data["base_revenue"]["value"] == "1000000000.00"
+        assert data["base_revenue"]["as_of"] == "2025-12-31"
+        assert data["supplements"][0]["field"] == "revenue"
+        assert data["supplements"][0]["period"] == "FY2025"
+        assert data["supplements"][0]["quality_status"] == QualityStatus.MANUALLY_SUPPLEMENTED.value
+
+
+def test_portfolio_fit_correlation_lookup_is_case_insensitive(tmp_path: Path) -> None:
+    """Mixed-case correlation keys still match uppercased resolved symbols."""
+    prov = Provenance(ValuationSource.PROVIDER, NOW, provider="yfinance")
+    pos = Position(
+        name="Mixed One",
+        quantity=Decimal("10"),
+        instrument=Instrument(
+            InstrumentType.STOCK,
+            instrument_id="US4444444444",
+            trading_venue="NMS",
+            quote_unit=QuoteUnit("EUR", Decimal(1)),
+            provider_mapping=ProviderMapping("yfinance", "Mix1.DE"),
+        ),
+        category="Tech",
+        source_row=2,
+        imported_at=NOW,
+        valuation=Valuation(Decimal("100"), ValueStatus.AVAILABLE, prov, QuoteUnit("EUR", Decimal(1))),
+    )
+    _, snap_dir = _write_dcf_snapshot(
+        tmp_path,
+        depot_positions=(pos,),
+        correlations={"Mix1.DE": (Figure(Decimal("0.42")), Figure(Decimal("0.31")))},
+        with_detail=False,
+    )
+    with _make_client(snap_dir) as client:
+        is_error, data = _call_tool(client, "get_portfolio_fit", {"share": "Mix1.DE"})
+        assert not is_error
+        assert data["correlation_49w"]["value"] == "0.42"
+
+
 def test_fresh_load_uuid_supported(tmp_path: Path) -> None:
     """calculate_dcf_cases works with a finished fresh-load UUID4 and its statements blob."""
     bundle = _synthetic_bundle(
