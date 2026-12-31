@@ -990,3 +990,46 @@ def test_watchlist_sheet_shows_report_history_empty_and_unavailable_states():
     assert "Speicher vorübergehend nicht erreichbar." in result["errorBarText"]
     assert "Erneut laden" in result["errorBarText"]
     assert "Speicher vorübergehend nicht erreichbar." in result["errorSheetText"]
+
+
+def test_watchlist_delayed_reports_do_not_overwrite_sheet_after_detach():
+    """#550 review fix: resolving /api/reports after leaving Watchlist keeps another view's sheet intact."""
+    body = _body()
+    row = next(item for item in body["rows"] if item["listing"] is not None)
+    result = _view(
+        {"/api/watchlist?period=heute": body},
+        f"""{SHEET}
+        const {{ loadReportSession, resetReportSessionForTest }} = await load("js/report-session.js");
+        const {{ invalidateWatchlistReports, watchlistView }} = await load("js/watchlist.js");
+        const realFetch = globalThis.fetch;
+        let resolveReports;
+        globalThis.fetch = async (path) => {{
+          if (path === "/api/reports/auth/session") {{
+            return new Response(JSON.stringify({{
+              enabled: true, authenticated: false, owner: false, auth_configured: true, writer_enabled: false,
+            }}));
+          }}
+          if (path.startsWith("/api/reports")) {{
+            return new Promise((resolve) => {{
+              resolveReports = () => resolve(new Response(JSON.stringify({{ items: [], next_cursor: null }})));
+            }});
+          }}
+          return realFetch(path);
+        }};
+        await loadReportSession({{ force: true }});
+        invalidateWatchlistReports();
+        const view = watchlistView();
+        await flush();
+        const target = rows(view).find((tr) => text(tr).includes({json.dumps(row["name"])}));
+        tap(target);
+        // Simulate navigating away and opening another view's sheet before /api/reports finishes.
+        sheetBody.replaceChildren("Anderes Sheet");
+        resolveReports();
+        await flush();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const kept = text(sheetBody);
+        resetReportSessionForTest();
+        console.log(JSON.stringify({{ kept }}));
+        """,
+    )
+    assert result["kept"] == "Anderes Sheet"

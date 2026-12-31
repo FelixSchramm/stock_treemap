@@ -245,8 +245,11 @@ export function createRemovalDecisionsSection({ onChanged = () => {} } = {}) {
         el(
           "p",
           null,
-          `Es werden ausschließlich diese ${reportCountLabel(count)} auf ${SCOPE_TEXT} gelöscht. `
-          + "Die Google-Sheets-Watchlist bleibt unverändert. Der R2-Abgleich wird als ausstehende Löschung vorgemerkt.",
+          count === 1
+            ? `Es wird ausschließlich dieser 1 Bericht auf ${SCOPE_TEXT} gelöscht. `
+            + "Die Google-Sheets-Watchlist bleibt unverändert. Der R2-Abgleich wird als ausstehende Löschung vorgemerkt."
+            : `Es werden ausschließlich diese ${reportCountLabel(count)} auf ${SCOPE_TEXT} gelöscht. `
+            + "Die Google-Sheets-Watchlist bleibt unverändert. Der R2-Abgleich wird als ausstehende Löschung vorgemerkt.",
         ),
         el(
           "label",

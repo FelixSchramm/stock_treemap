@@ -235,7 +235,7 @@ function watchlistContent(data) {
                 drawArchiveBar();
                 pending.then(() => {
                   drawArchiveBar();
-                  if (activeRow && document.getElementById("sheet")?.open) openRow(activeRow, data);
+                  if (archiveBar.isConnected && activeRow && document.getElementById("sheet")?.open) openRow(activeRow, data);
                 });
               },
             },
@@ -264,7 +264,7 @@ function watchlistContent(data) {
     }
     ensureReportsLoaded(force).then(() => {
       drawArchiveBar();
-      if (activeRow && document.getElementById("sheet")?.open) openRow(activeRow, data);
+      if (archiveBar.isConnected && activeRow && document.getElementById("sheet")?.open) openRow(activeRow, data);
     });
   }
 
@@ -292,7 +292,7 @@ function watchlistContent(data) {
     if (getReportSession().enabled && archiveState.status === "idle") {
       ensureReportsLoaded(false).then(() => {
         drawArchiveBar();
-        if (activeRow === row && document.getElementById("sheet")?.open) openRow(row, data);
+        if (archiveBar.isConnected && activeRow === row && document.getElementById("sheet")?.open) openRow(row, data);
       });
     }
   }

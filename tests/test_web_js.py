@@ -2943,6 +2943,9 @@ def test_removal_decisions_banner_sync_409_reload_401_notice_and_cleanup():
         const sec = createRemovalDecisionsSection();
         sec.element.page = true;
         await sec.refresh();
+        all(sec.element, "button").find((b) => text(b) === "Berichte löschen").listeners.click();
+        const singleDeleteText = text(sec.element);
+        all(sec.element, "button").find((b) => text(b) === "Abbrechen").listeners.click();
         all(sec.element, "button").find((b) => text(b) === "Behalten").listeners.click();
         await new Promise((resolve) => setTimeout(resolve, 40));
         const bannerAfterKeep = Boolean(banner.hidden);
@@ -2978,13 +2981,14 @@ def test_removal_decisions_banner_sync_409_reload_401_notice_and_cleanup():
 
         unmountBanner();
         console.log(JSON.stringify({{
-          bannerBefore, bannerAfterKeep, extraCallsAfterDetach,
+          bannerBefore, bannerAfterKeep, singleDeleteText, extraCallsAfterDetach,
           text409, keepButtons409, hidden401, text401, buttons401, links401,
         }}));
         """,
     )
 
     assert result["bannerBefore"] is False
+    assert "Es wird ausschließlich dieser 1 Bericht auf hal und R2 gelöscht." in result["singleDeleteText"]
     assert result["bannerAfterKeep"] is True
     assert result["extraCallsAfterDetach"] == 0
     assert "Rückfrage ist nicht mehr offen." in result["text409"]

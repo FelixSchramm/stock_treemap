@@ -391,6 +391,8 @@ math { font-family: math; font-size: 1.1em; }
 .report-removal-section[hidden], .report-watchlist-bar[hidden] { display: none; }
 .report-archive-controls { grid-template-columns: minmax(0, 1fr); align-items: end; }
 .report-archive-controls .search { grid-column: auto; }
+.report-detail .table-scroll { overflow-wrap: normal; }
+.report-detail .table-scroll tr > :first-child { min-width: 9em; }
 .report-scope-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s);
   padding: var(--space-s) var(--space-m);
@@ -593,7 +595,7 @@ body:has(#sheet[open]) { overflow: hidden; }
   #refresh-note { padding-left: var(--space-xl); padding-right: var(--space-xl); }
   .statusbar, .report-bar, .report-removal-banner { padding-left: var(--space-xl); padding-right: var(--space-xl); }
   .report-bar-link, .report-bar-action { min-height: 36px; }
-  .report-archive-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 240px) auto; }
+  .report-archive-controls.filters { grid-template-columns: minmax(0, 1fr) minmax(0, 240px) auto; }
   .report-meta, .position .report-meta { grid-template-columns: minmax(140px, 190px) minmax(0, 1fr); }
   .report-meta dd { margin-bottom: 0; }
   #view { max-width: 1320px; margin-right: 0; padding: var(--space-xl); }
