@@ -808,6 +808,10 @@ journalctl --user -u depot-adhoc.service -n 100
 systemctl --user disable --now depot-adhoc.timer depot-adhoc.path
 ```
 
+Der optionale private [MCP-Dienst](MCP_SERVER.md) (nur lokal auf `127.0.0.1`,
+Pfad `/mcp`) für Claude-Abfragen und Wertanalysen ist separat eingerichtet und
+wird von `scripts/install_backend.sh` nicht automatisch installiert.
+
 ### Geprüftes Code-Update
 
 ```sh
