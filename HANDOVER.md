@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 521
-current_pr: null
+current_pr: 632
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -20,11 +20,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#521** – PR **#632** (`issue-521-dcf-and-fit`, head `796a21b`) open against `agents/portfolio-mcp`. Adds `calculate_dcf_cases` and `get_portfolio_fit` (`dcf_tools.py`, `_resolve_stored_share` / `FreshLoadService.raw_result` in `mcp_server/value_facts.py`, tool wiring in `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_dcf_tools.py`).
 
 ## Next step
 
-- Start issue **#521** as `WORKER` on a new feature branch off `agents/portfolio-mcp` (read `gh issue view 521` and `docs/specs/portfolio-mcp.md` first).
+- Review PR **#632** for issue **#521** as `REVIEWER`, wait for full GitHub CI to turn green, merge into `agents/portfolio-mcp`, and close issue **#521**.
 
 ## Open questions / decisions taken
 
