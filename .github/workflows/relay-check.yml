@@ -1,0 +1,50 @@
+# Full test suite of an integration branch on request: the relay reads the artifact instead of testing on the Pi.
+name: Relay check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# No concurrency group: every merge needs its own result, so no run may cancel another one.
+jobs:
+  tests:
+    name: Full test suite (Python 3.12)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PORTFOLIO_MODE: demo
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: "0.12.23"
+          enable-cache: false
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Test and keep output and exit code
+        run: |
+          mkdir "$RUNNER_TEMP/relay-check"
+          set +e
+          uv run --frozen pytest -p no:cacheprovider -rs -n 4 2>&1 | tee "$RUNNER_TEMP/relay-check/output.txt"
+          code=${PIPESTATUS[0]}
+          echo "$code" > "$RUNNER_TEMP/relay-check/exit_code.txt"
+          exit "$code"
+      - name: Upload output and exit code
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relay-check
+          path: ${{ runner.temp }}/relay-check/
+          if-no-files-found: error
+          retention-days: 3

@@ -847,7 +847,7 @@ def test_adhoc_assessment_needs_the_ticked_consent(adhoc_answers):
     for part in (
         "LLM-Einschätzung, keine geprüfte Kennzahl",
         "Modell: Demo (kein Modellaufruf)",
-        "Skill-Version: 2",
+        "Skill-Version: 3",
         "Stand der Fakten: 31.10.2026, 12:00 UTC",
         "Umsatz GJ 2026: 220,00 Mrd. USD · 30.06.2026 · Synthetisch",
         "Zahl nur durch eine Webquelle belegt.",
@@ -1376,6 +1376,23 @@ def test_rendite_without_a_result_shows_only_the_message():
     assert result[2] and "wird geladen" not in result[2]
 
 
+def test_rendite_shows_start_note_right_after_data_date_when_present():
+    """#597 AC2, AC4: start_note renders once below the data date, and never without it."""
+    note_text = "Ab 03.06.2024: frühere Käufe und Verkäufe zählen nicht."
+    result = _rendite(
+        f"""
+        const without = await show(answer);
+        const withStart = await show({{ ...answer, start_note: {json.dumps(note_text)} }});
+        const notes = (view) => classed(view, "note").map(text);
+        console.log(JSON.stringify({{ without: notes(without), withStart: notes(withStart) }}));
+        """
+    )
+
+    assert note_text not in result["without"]
+    assert result["withStart"][:2] == ["Stand 23.10.2026", note_text]
+    assert result["withStart"].count(note_text) == 1
+
+
 @pytest.mark.parametrize("stored", [True, False])
 def test_bestand_links_to_rendite_only_with_a_stored_result(stored):
     """#362 AC4: the line below the key figures is left out without a result."""
@@ -1486,3 +1503,1516 @@ def test_risiko_marks_negative_bars_and_replaces_empty_parts_with_their_sentence
         "sentence": True,
         "missing": ["Noch nicht berechnet", 0],
     }
+
+
+# ---------------------------------------------------------------------------
+# Issue #549: report session, archival consent, Claude import and detail view
+# ---------------------------------------------------------------------------
+
+REPORT_ID_SAMPLE = "a" * 32
+
+
+def _synthetic_session_payload(**overrides: object) -> dict:
+    """Return a synthetic ``GET /api/reports/auth/session`` response."""
+    base: dict[str, object] = {
+        "authenticated": True,
+        "owner": True,
+        "auth_configured": True,
+        "writer_enabled": True,
+        "expires_at": "2026-12-31T18:00:00+00:00",
+        "csrf_token": "synthetic-csrf-token-value",
+        "archival_notice": {
+            "version": 1,
+            "text": (
+                "Diese Einschätzung wird dauerhaft im privaten Berichtsarchiv gespeichert "
+                "(abrufbar für Geräte im privaten Netz; Löschen nur nach ausdrücklicher Bestätigung)."
+            ),
+        },
+    }
+    base.update(overrides)
+    return base
+
+
+def _synthetic_preview_payload(**overrides: object) -> dict:
+    """Return a synthetic ``POST /api/reports/import/preview`` response."""
+    base: dict[str, object] = {
+        "preview_token": "t" * 43,
+        "expires_at": "2026-12-31T12:10:00+00:00",
+        "payload_sha256": "b" * 64,
+        "origin": "claude_import",
+        "origin_label": "Claude-Import (extern)",
+        "run_id": "run-synth-1",
+        "completed_at": "2026-12-31T11:55:00+00:00",
+        "as_of": "2026-12-31",
+        "name": "Synthetik AG",
+        "listing": {
+            "name": "Synthetik AG",
+            "symbol": "SYN.DE",
+            "venue": "XETRA",
+            "currency": "EUR",
+            "isin": None,
+            "share_form": "ordinary",
+            "identity_status": "provisional",
+        },
+        "summary": [{"text": "Solide Bilanz <script>alert(1)</script>.", "source_ids": ["s1"]}],
+        "opportunities": [{"text": "Wachsender Cashflow.", "source_ids": ["s1"]}],
+        "risks": [{"text": "Kundendichte.", "source_ids": ["s2"]}],
+        "metrics": {
+            "revenue": {
+                "value": "1200.5",
+                "unit": "EUR",
+                "period": {"label": "GJ 2026", "start": "2026-01-01", "end": "2026-12-31"},
+                "provenance": "Geschäftsbericht",
+                "as_of": "2026-12-31",
+                "source_ids": ["s1"],
+                "reason": None,
+            },
+            "margin": {
+                "value": None,
+                "unit": None,
+                "period": None,
+                "provenance": "n. v.",
+                "as_of": "2026-12-31",
+                "source_ids": [],
+                "reason": "Nicht ausgewiesen",
+            },
+        },
+        "sources": [
+            {
+                "id": "s1",
+                "kind": "filing",
+                "label": "Jahresbericht 2026",
+                "url": "https://example.invalid/bericht",
+                "published_at": "2026-12-30",
+                "reference": "S. 12",
+            },
+            {
+                "id": "s2",
+                "kind": "web",
+                "label": "Unsicherer Link",
+                "url": "javascript:alert(1)",
+                "published_at": None,
+                "reference": None,
+            },
+        ],
+        "scenarios": {
+            "status": "available",
+            "origin": "claude_import",
+            "as_of": "2026-12-31",
+            "results": {
+                "bear": {"value_per_share": "80", "unit": "EUR/share", "source_ids": ["s1"]},
+                "base": {"value_per_share": "100", "unit": "EUR/share", "source_ids": ["s1"]},
+                "bull": {"value_per_share": "125", "unit": "EUR/share", "source_ids": ["s1"]},
+            },
+            "note": "Synthetisches Beispiel.",
+        },
+        "dcf_origin": "claude_import",
+        "watchlist_effect": {
+            "action": "enqueue_membership_intent",
+            "creates_report": True,
+            "creates_intent": True,
+            "creates_replica_op": True,
+            "identity_status": "provisional",
+            "existing_report_id": None,
+            "note": (
+                "Ein Bericht und ein unverifizierter Watchlist-Eintrag (ausstehend) sowie ein "
+                "unabhängiger R2-Abgleich werden vorgemerkt."
+            ),
+        },
+        "note": "Vorschau erstellt keinen Bericht und keine Watchlist-Aktion.",
+    }
+    base.update(overrides)
+    return base
+
+
+def _synthetic_detail_payload(watchlist: dict, replica: dict | None = None) -> dict:
+    """Return a synthetic ``GET /api/reports/<id>`` detail payload."""
+    preview = _synthetic_preview_payload()
+    return {
+        "report_id": REPORT_ID_SAMPLE,
+        "version": 1,
+        "origin": "web_assessment",
+        "origin_label": "Web-Einschätzung",
+        "run_id": "assessment-ORCL-1",
+        "payload_sha256": "c" * 64,
+        "timestamps": {
+            "completed_at": "2026-12-31T12:00:00+00:00",
+            "as_of": "2026-12-31",
+            "archived_at": "2026-12-31T12:01:00+00:00",
+        },
+        "listing": preview["listing"],
+        "identity": {"status": "provisional"},
+        "summary": preview["summary"],
+        "opportunities": preview["opportunities"],
+        "risks": preview["risks"],
+        "metrics": preview["metrics"],
+        "sources": preview["sources"],
+        "scenarios": preview["scenarios"],
+        "dcf_origin": "web_assessment",
+        "latest_dcf_revision": 1,
+        "dcf_revisions": [
+            {
+                "revision_number": 1,
+                "calculated_at": "2026-12-31T12:05:00+00:00",
+            },
+        ],
+        "watchlist_linked": watchlist.get("membership_state") == "present",
+        "statuses": {
+            "local": {
+                "status": "saved",
+                "label": "Lokal gespeichert",
+                "version": 1,
+                "archived_at": "2026-12-31T12:01:00+00:00",
+            },
+            "replica": replica or {
+                "status": "pending",
+                "label": "R2-Abgleich ausstehend",
+                "reason": None,
+            },
+            "watchlist": watchlist,
+        },
+    }
+
+
+def _js_modules(names: dict[str, str], body: str) -> object:
+    """Import multiple modules from ``static/js/`` with the fake DOM and run ``body``."""
+    imports = "\n".join(
+        f"const {{ {exports} }} = await import({json.dumps((STATIC_DIR / 'js' / file).as_uri())});"
+        for file, exports in names.items()
+    )
+    return run_js(f"await import({json.dumps(FAKE_DOM.as_uri())});\n{imports}\n{body}")
+
+
+def test_api_never_caches_private_paths_and_posts_raw_verbatim():
+    """#549 AC4: private report/ad-hoc calls bypass the ETag cache and send raw JSON unchanged."""
+    result = _run(
+        "api.js",
+        "api, post, postRaw, clearPrivateCache",
+        """
+        const calls = [];
+        globalThis.fetch = async (path, options = {}) => {
+          calls.push({ path, method: options.method ?? "GET", cache: options.cache ?? null,
+            headers: options.headers ?? {}, body: options.body ?? null });
+          return new Response('{"ok": true}', { headers: { ETag: '"private-v1"' } });
+        };
+        const raw = '{"a":1,"a":2}';
+        await api("/api/reports");
+        await api("/api/reports");
+        await api("/api/reports/auth/session");
+        await api("/api/adhoc/requests/abc");
+        await postRaw("/api/reports/import/preview", raw, "application/json", { "X-Report-CSRF": "tok" });
+        await post("/api/reports/auth/logout", {}, { "X-Report-CSRF": "tok" });
+        clearPrivateCache();
+        console.log(JSON.stringify(calls));
+        """,
+    )
+
+    assert all(call["cache"] == "no-store" for call in result)
+    assert all("If-None-Match" not in call["headers"] for call in result)
+    assert result[4]["body"] == '{"a":1,"a":2}'
+    assert result[4]["headers"]["X-Report-CSRF"] == "tok"
+    assert result[5]["method"] == "POST"
+
+
+def test_report_session_controls_and_signout_clear_private_state():
+    """#549 AC3/AC4: auth bar hides in demo, omits CSRF from snapshot and clears private state on sign-out."""
+    owner_session = _synthetic_session_payload()
+    result = _js_modules(
+        {
+            "report-session.js": (
+                "getReportSession, loadReportSession, mountReportBar, onPrivateClear, "
+                "reportWriteHeaders, signOutReportSession"
+            ),
+        },
+        f"""
+        const stored = [];
+        const storage = new Proxy({{}}, {{ get: (_, name) => (...args) => stored.push([name, args]) }});
+        Object.defineProperty(globalThis, "localStorage", {{ value: storage, configurable: true }});
+        Object.defineProperty(globalThis, "sessionStorage", {{ value: storage, configurable: true }});
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+
+        const answers = [
+          () => new Response(JSON.stringify({{ detail: "Not Found" }}), {{ status: 404 }}),
+          () => new Response(JSON.stringify({json.dumps(_synthetic_session_payload(authenticated=False, owner=False, csrf_token=None))})),
+          () => new Response(JSON.stringify({json.dumps(owner_session)})),
+          () => new Response(JSON.stringify({{ authenticated: false }})),
+        ];
+        const sent = [];
+        globalThis.fetch = async (path, options = {{}}) => {{
+          sent.push({{ path, method: options.method ?? "GET", csrf: options.headers?.["X-Report-CSRF"] ?? null }});
+          return answers.shift()();
+        }};
+
+        let cleared = 0;
+        onPrivateClear(() => {{ cleared += 1; }});
+        const bar = document.createElement("div");
+        mountReportBar(bar);
+        await new Promise(setImmediate);
+        const demoHidden = Boolean(bar.hidden);
+
+        await loadReportSession({{ force: true }});
+        const reader = {{
+          text: text(bar),
+          links: all(bar, "a").map((a) => [text(a), a.attributes.href]),
+        }};
+
+        await loadReportSession({{ force: true }});
+        const snap = getReportSession();
+        const ownerHasCsrfHeader = reportWriteHeaders()["X-Report-CSRF"] === "synthetic-csrf-token-value";
+        const ownerBar = text(bar);
+
+        const out = await signOutReportSession();
+        const afterSnap = getReportSession();
+        const afterHeaders = reportWriteHeaders();
+        console.log(JSON.stringify({{
+          demoHidden, reader, ownerBar, ownerHasCsrfHeader,
+          snapHasCsrf: "csrf_token" in snap || "csrfToken" in snap,
+          out, afterOwner: afterSnap.owner, afterCanWrite: afterSnap.canWrite,
+          afterHeaders, cleared, stored, sent,
+        }}));
+        """,
+    )
+
+    assert result["demoHidden"] is True
+    assert "Nur Lesezugriff" in result["reader"]["text"]
+    assert result["reader"]["links"] == [
+        ["Berichte", "#/berichte"],
+        ["Claude-Import", "#/import"],
+        ["Anmelden", "/api/reports/auth/login"],
+    ]
+    assert "Besitzer angemeldet" in result["ownerBar"]
+    assert result["ownerHasCsrfHeader"] is True
+    assert result["snapHasCsrf"] is False
+    assert result["out"]["ok"] is True
+    assert (result["afterOwner"], result["afterCanWrite"], result["afterHeaders"]) == (False, False, {})
+    assert result["cleared"] == 1
+    assert result["stored"] == []
+    assert result["sent"][-1] == {
+        "path": "/api/reports/auth/logout",
+        "method": "POST",
+        "csrf": "synthetic-csrf-token-value",
+    }
+
+
+@pytest.mark.parametrize(
+    ("watchlist", "expected_badge", "expected_state"),
+    [
+        ({"status": "pending", "label": "Watchlist-Übertragung ausstehend", "membership_state": "absent"},
+         "Ausstehend", "pending"),
+        ({"status": "done", "last_outcome": "already_present", "label": "Watchlist-Übertragung abgeschlossen",
+          "membership_state": "present"}, "Vorhanden", "present"),
+        ({"status": "done", "last_outcome": "written", "label": "Watchlist-Übertragung abgeschlossen",
+          "membership_state": "present"}, "Hinzugefügt", "added"),
+        ({"status": "failed", "last_outcome": "conflict", "label": "Watchlist-Übertragung pausiert",
+          "reason": "Mehrdeutiges Symbol", "membership_state": "ambiguous"}, "Prüfung nötig", "review"),
+    ],
+)
+def test_adhoc_archival_consent_consequence_and_distinct_statuses(
+    adhoc_answers, watchlist, expected_badge, expected_state,
+):
+    """#549 AC1: owner sees consequence before consent, sends archival_notice + CSRF, sees separate statuses."""
+    owner_session = _synthetic_session_payload()
+    detail = _synthetic_detail_payload(watchlist)
+    result = _js_modules(
+        {
+            "report-session.js": "loadReportSession, signOutReportSession",
+            "adhoc.js": ADHOC_EXPORTS,
+        },
+        ADHOC_BROWSER
+        + ADHOC_PARTS
+        + f"""
+        const answers = {json.dumps(adhoc_answers)};
+        const ownerSession = {json.dumps(owner_session)};
+        const detail = {json.dumps(detail)};
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        const extraHeaders = [];
+        const baseFetch = globalThis.fetch;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          extraHeaders.push({{ path, method: options.method ?? "GET", csrf: options.headers?.["X-Report-CSRF"] ?? null }});
+          if (path === "/api/reports/auth/session") return reply(ownerSession);
+          if (path === "/api/reports/auth/logout") return reply({{ authenticated: false }});
+          if (path === `/api/reports/${{reportId}}`) return reply(detail);
+          return baseFetch(path, options);
+        }};
+        const route = (path) => {{
+          if (path.endsWith("/valuation")) return reply(answers.report);
+          if (path.endsWith("/scenarios")) return reply(answers.proposal);
+          if (path.endsWith("/result")) return reply({{ result: path.includes("/assessment-")
+            ? answers.assessment : answers.facts }});
+          if (path.includes("/assessment-")) return reply(status("done", {{
+            archive: {{ state: "saved", report_id: reportId, code: null, reason: null }},
+          }}));
+          return reply(status("done"));
+        }};
+        await loadReportSession({{ force: true }});
+        await load("orcl");
+        open("ORCL", {{ live: true }});
+        await settle();
+        const beforeConsent = text(page);
+        const named = (label) => all(page, "button").find((node) => text(node) === label);
+        const button = named("Analyse anfordern");
+        const modelBox = all(all(page, "label").find((l) => text(l).startsWith("Ich stimme zu")), "input")[0];
+        const archiveBox = all(all(page, "label").find((l) => text(l).startsWith("Ich habe den Hinweis")), "input")[0];
+        const initiallyDisabled = button.disabled;
+        modelBox.checked = true;
+        modelBox.listeners.change({{ target: modelBox }});
+        const onlyModelDisabled = button.disabled;
+        archiveBox.checked = true;
+        archiveBox.listeners.change({{ target: archiveBox }});
+        const bothEnabled = !button.disabled;
+        await button.listeners.click();
+        await settle();
+        const afterSaved = text(page);
+        const badges = all(page, "span")
+          .filter((node) => node.attributes.class === "badge")
+          .map((node) => [node.attributes["data-state"], text(node)]);
+        const detailLinks = all(page, "a")
+          .map((a) => a.attributes.href)
+          .filter((href) => href?.startsWith("#/berichte/"));
+        const sentAssessment = requests.find((r) => r.method === "POST" && r.sent?.kind === "assessment");
+        const assessmentHeader = extraHeaders.find(
+          (r) => r.method === "POST" && r.path === "/api/adhoc/requests" && r.csrf,
+        );
+        await signOutReportSession();
+        const afterSignOut = text(page);
+        console.log(JSON.stringify({{
+          beforeConsent, initiallyDisabled, onlyModelDisabled, bothEnabled,
+          sentAssessment: sentAssessment?.sent, hasCsrf: Boolean(assessmentHeader?.csrf),
+          afterSaved, badges, detailLinks, afterSignOut,
+          tickersAfterSignOut: adhocTickers(),
+        }}));
+        """,
+    )
+
+    assert "dauerhaft im privaten Berichtsarchiv gespeichert" in result["beforeConsent"]
+    assert "Nur Fakten laden legt keinen Bericht und keinen Watchlist-Auftrag an." in result["beforeConsent"]
+    assert (result["initiallyDisabled"], result["onlyModelDisabled"], result["bothEnabled"]) == (True, True, True)
+    assert result["sentAssessment"] == {
+        "kind": "assessment", "ticker": "ORCL", "facts_id": "facts-ORCL-1",
+        "consent": True, "archival_notice": True,
+    }
+    assert result["hasCsrf"] is True
+    assert "Bericht gespeichert" in result["afterSaved"]
+    assert "Lokaler Speicher" in result["afterSaved"]
+    assert "R2-Abgleich" in result["afterSaved"]
+    assert "Watchlist" in result["afterSaved"]
+    assert [expected_state, expected_badge] in result["badges"]
+    assert result["detailLinks"] == [f"#/berichte/{REPORT_ID_SAMPLE}"]
+    assert "Sitzung beendet" in result["afterSignOut"]
+    assert result["tickersAfterSignOut"] == []
+
+
+@pytest.mark.parametrize(
+    ("session_overrides", "expected_fragment"),
+    [
+        ({"authenticated": False, "owner": False, "csrf_token": None}, "Nur Lesezugriff"),
+        ({"writer_enabled": False}, "Schreibzugriffe auf Berichte sind derzeit deaktiviert"),
+        ({"auth_configured": False, "authenticated": False, "owner": False, "csrf_token": None},
+         "Besitzeranmeldung ist nicht eingerichtet"),
+    ],
+)
+def test_adhoc_blocks_assessment_writes_for_non_owner_or_disabled_writer(
+    adhoc_answers, session_overrides, expected_fragment,
+):
+    """#549 AC3: private readers and disabled writers see clear notices without an assessment button."""
+    session = _synthetic_session_payload(**session_overrides)
+    result = _js_modules(
+        {"report-session.js": "loadReportSession", "adhoc.js": ADHOC_EXPORTS},
+        ADHOC_BROWSER
+        + ADHOC_PARTS
+        + f"""
+        const answers = {json.dumps(adhoc_answers)};
+        const baseFetch = globalThis.fetch;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") return reply({json.dumps(session)});
+          return baseFetch(path, options);
+        }};
+        const route = (path) => path.endsWith("/result")
+          ? reply({{ result: answers.facts }}) : reply(status("done"));
+        const named = (label) => all(page, "button").find((node) => text(node) === label);
+        await loadReportSession({{ force: true }});
+        await load("orcl");
+        open("ORCL", {{ live: true }});
+        await settle();
+        console.log(JSON.stringify({{
+          shown: text(page),
+          hasButton: Boolean(named("Analyse anfordern")),
+          loginLinks: all(page, "a").map((a) => a.attributes.href).filter((h) => h?.includes("/auth/login")),
+        }}));
+        """,
+    )
+
+    assert expected_fragment in result["shown"]
+    assert result["hasButton"] is False
+    if expected_fragment == "Nur Lesezugriff":
+        assert result["loginLinks"] == ["/api/reports/auth/login"]
+
+
+def test_adhoc_shows_pending_and_unsaved_without_claiming_saved(adhoc_answers):
+    """#549 AC3: pending and unsaved archive states never display 'Bericht gespeichert'."""
+    owner_session = _synthetic_session_payload()
+    result = _js_modules(
+        {"report-session.js": "loadReportSession", "adhoc.js": ADHOC_EXPORTS},
+        ADHOC_BROWSER
+        + ADHOC_PARTS
+        + f"""
+        const answers = {json.dumps(adhoc_answers)};
+        const states = [
+          {{ state: "pending", report_id: null, code: null, reason: null }},
+          {{ state: "unsaved", report_id: null, code: "storage_busy", reason: "Speicher ist belegt." }},
+        ];
+        const baseFetch = globalThis.fetch;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") return reply({json.dumps(owner_session)});
+          return baseFetch(path, options);
+        }};
+        let current = states[0];
+        const route = (path) => {{
+          if (path.endsWith("/result")) return reply({{ result: path.includes("/assessment-")
+            ? answers.assessment : answers.facts }});
+          if (path.includes("/assessment-")) return reply(status("done", {{ archive: current }}));
+          return reply(status("done"));
+        }};
+        const named = (label) => all(page, "button").find((node) => text(node) === label);
+        await loadReportSession({{ force: true }});
+        await load("orcl");
+        open("ORCL", {{ live: true }});
+        await settle();
+        const modelBox = all(all(page, "label").find((l) => text(l).startsWith("Ich stimme zu")), "input")[0];
+        const archiveBox = all(all(page, "label").find((l) => text(l).startsWith("Ich habe den Hinweis")), "input")[0];
+        modelBox.checked = true;
+        archiveBox.checked = true;
+        modelBox.listeners.change({{ target: modelBox }});
+        await named("Analyse anfordern").listeners.click();
+        await settle();
+        const pendingText = text(page);
+
+        current = states[1];
+        await named("Status erneut prüfen").listeners.click();
+        await settle();
+        const unsavedText = text(page);
+        console.log(JSON.stringify({{ pendingText, unsavedText }}));
+        """,
+    )
+
+    assert "Archivierung ausstehend" in result["pendingText"]
+    assert "Bericht gespeichert" not in result["pendingText"]
+    assert "Archivierung fehlgeschlagen" in result["unsavedText"]
+    assert "Speicher ist belegt." in result["unsavedText"]
+    assert "ohne das Modell neu zu starten" in result["unsavedText"]
+    assert "Bericht gespeichert" not in result["unsavedText"]
+
+
+def test_import_preview_confirm_cancel_double_submit_and_safe_errors():
+    """#549 AC2/AC3/AC4: preview shows all required fields, cancel discards, double submit runs once, bad file stays safe."""
+    owner_session = _synthetic_session_payload()
+    preview = _synthetic_preview_payload()
+    confirm_answer = {
+        "report_id": REPORT_ID_SAMPLE,
+        "origin": "claude_import",
+        "run_id": "run-synth-1",
+        "created": True,
+        "archived_at": "2026-12-31T12:02:00+00:00",
+        "identity_status": "provisional",
+        "watchlist_intent": {"intent_id": "i" * 32, "status": "pending"},
+        "replica_op": {"op_id": "r" * 32, "generation": 1, "op_type": "upsert", "status": "pending"},
+        "payload_sha256": "b" * 64,
+    }
+    result = _js_modules(
+        {
+            "report-session.js": "loadReportSession, signOutReportSession",
+            "report-import.js": "importView, clearImportState",
+        },
+        f"""
+        const ownerSession = {json.dumps(owner_session)};
+        const preview = {json.dumps(preview)};
+        const confirmAnswer = {json.dumps(confirm_answer)};
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const named = (label) => all(page, "button").find((n) => text(n) === label);
+        const reply = (body, status = 200) => new Response(JSON.stringify(body), {{ status }});
+        const realTimeout = setTimeout;
+        const settle = () => new Promise((resolve) => realTimeout(resolve, 40));
+
+        const sent = [];
+        let previewMode = "valid";
+        let releaseConfirm;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          sent.push({{ path, method: options.method ?? "GET", csrf: options.headers?.["X-Report-CSRF"] ?? null,
+            body: options.body ?? null }});
+          if (path === "/api/reports/auth/session") return reply(ownerSession);
+          if (path === "/api/reports/auth/logout") return reply({{ authenticated: false }});
+          if (path === "/api/reports/import/preview") {{
+            if (previewMode === "bad") {{
+              return reply({{
+                detail: "Ungültiges Berichtsformat.",
+                errors: [{{ code: "missing_field", field: "summary", message: "Pflichtfeld fehlt." }}],
+              }}, 422);
+            }}
+            return reply(preview);
+          }}
+          if (path === "/api/reports/import/confirm") {{
+            await new Promise((resolve) => {{ releaseConfirm = resolve; }});
+            return reply(confirmAnswer);
+          }}
+          return reply({{}}, 404);
+        }};
+
+        await loadReportSession({{ force: true }});
+        const page = document.createElement("main");
+        page.page = true;
+        page.replaceChildren(importView({{ href: "#/start", name: "Start" }}));
+        await settle();
+
+        const fileInput = all(page, "input").find((i) => i.attributes.type === "file");
+        const submitPreview = () => all(page, "form")[0].listeners.submit({{ preventDefault() {{}} }});
+
+        // 1. Bad file returns safe field error without echoing private text.
+        previewMode = "bad";
+        fileInput.files = [{{ name: "bad.json", size: 42, text: async () => '{{"secret":"PRIVATE_MARKER"}}' }}];
+        await submitPreview();
+        const badText = text(page);
+
+        // 2. Oversized file rejected before upload.
+        const beforeOversize = sent.length;
+        fileInput.files = [{{ name: "big.json", size: 256 * 1024 + 1, text: async () => "PRIVATE_BIG" }}];
+        await submitPreview();
+        const oversizeSent = sent.length - beforeOversize;
+        const oversizeText = text(page);
+
+        // 3. Valid file -> preview -> cancel discards cleanly without calling confirm.
+        previewMode = "valid";
+        fileInput.files = [{{ name: "good.json", size: 120, text: async () => '{{"run_id":"run-synth-1"}}' }}];
+        await submitPreview();
+        const previewText = text(page);
+        const sourceLinks = all(page, "a")
+          .filter((a) => a.attributes.target === "_blank")
+          .map((a) => [text(a), a.attributes.href ?? null]);
+        await named("Abbrechen").listeners.click();
+        const afterCancel = text(page);
+        const confirmsAfterCancel = sent.filter((r) => r.path.endsWith("/confirm")).length;
+
+        // 4. Valid file -> preview -> confirm -> rapid double click only submits once.
+        fileInput.files = [{{ name: "good.json", size: 120, text: async () => '{{"run_id":"run-synth-1"}}' }}];
+        await submitPreview();
+        const confirmBox = all(page, "input").find((i) => i.attributes.id === "import-confirm-check");
+        confirmBox.checked = true;
+        confirmBox.listeners.change({{ target: confirmBox }});
+        const confirmButton = named("Import bestätigen und speichern");
+        const firstClick = confirmButton.listeners.click();
+        const secondClick = confirmButton.listeners.click();
+        await settle();
+        releaseConfirm();
+        await Promise.all([firstClick, secondClick]);
+        await settle();
+        const confirmCalls = sent.filter((r) => r.path.endsWith("/confirm"));
+        const resultText = text(page);
+        const detailLinks = all(page, "a")
+          .map((a) => a.attributes.href)
+          .filter((h) => h?.startsWith("#/berichte/"));
+
+        console.log(JSON.stringify({{
+          badText, oversizeSent, oversizeText, previewText, sourceLinks,
+          afterCancel, confirmsAfterCancel,
+          confirmCount: confirmCalls.length,
+          confirmHasCsrf: Boolean(confirmCalls[0]?.csrf),
+          resultText, detailLinks,
+        }}));
+        """,
+    )
+
+    assert "Ungültiges Berichtsformat." in result["badText"]
+    assert "summary: Pflichtfeld fehlt." in result["badText"]
+    assert "PRIVATE_MARKER" not in result["badText"]
+    assert result["oversizeSent"] == 0
+    assert "256 KiB" in result["oversizeText"]
+    assert "PRIVATE_BIG" not in result["oversizeText"]
+    for part in (
+        "Externe Analyse (von Ihnen bereitgestellt)",
+        "für vorhandene Geräte im privaten Netz lesbar",
+        "Synthetik AG",
+        "SYN.DE · XETRA · EUR",
+        "31.12.2026",
+        "Solide Bilanz <script>alert(1)</script>.",
+        "Claude-Import (extern)",
+        "Neuer Bericht + Watchlist-Auftrag",
+        "100 EUR/share",
+    ):
+        assert part in result["previewText"]
+    assert result["sourceLinks"] == [["Jahresbericht 2026", "https://example.invalid/bericht"]]
+    assert "Vorschau verworfen" in result["afterCancel"]
+    assert result["confirmsAfterCancel"] == 0
+    assert result["confirmCount"] == 1
+    assert result["confirmHasCsrf"] is True
+    assert "Bericht gespeichert" in result["resultText"]
+    assert "Lokaler Speicher" in result["resultText"]
+    assert "R2-Abgleich" in result["resultText"]
+    assert "Watchlist" in result["resultText"]
+    assert result["detailLinks"] == [f"#/berichte/{REPORT_ID_SAMPLE}"]
+
+
+def test_router_and_report_detail_keep_history_and_pdf_read_only():
+    """#549 AC1/AC3: #/import and #/berichte/<id> work without changing the 8 main tabs or offering writes."""
+    detail = _synthetic_detail_payload({
+        "status": "done",
+        "last_outcome": "written",
+        "label": "Watchlist-Übertragung abgeschlossen",
+        "membership_state": "present",
+    })
+    result = _js_modules(
+        {"router.js": "TABS, parseRoute", "shell.js": "showRoute"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        globalThis.fetch = async (path) => {{
+          if (path === `/api/reports/${{reportId}}`) return new Response(JSON.stringify({json.dumps(detail)}));
+          if (path === "/api/reports/auth/session") return new Response(JSON.stringify({json.dumps(
+            _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None),
+          )}));
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+        const tabbar = document.createElement("nav");
+        const view = document.createElement("main");
+        view.page = true;
+
+        showRoute(`#/berichte/${{reportId}}`, tabbar, view);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const activeTabs = tabbar.children.filter((a) => a.attributes["aria-current"]).length;
+        const detailLinks = all(view, "a").map((a) => [text(a), a.attributes.href ?? null]);
+        const detailButtons = all(view, "button").map(text);
+        const detailText = text(view);
+
+        showRoute("#/berichte/not-hex", tabbar, view);
+        const badIdText = text(view);
+
+        showRoute("#/import", tabbar, view);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const importText = text(view);
+
+        console.log(JSON.stringify({{
+          tabCount: TABS.length,
+          activeTabs,
+          detailLinks,
+          detailButtons,
+          detailText,
+          badIdText,
+          importText,
+          badRouteFallsBack: parseRoute("#/berichte").tab.id,
+        }}));
+        """,
+    )
+
+    assert result["tabCount"] == 8
+    assert result["activeTabs"] == 0
+    assert result["detailButtons"] == []
+    assert ["Als PDF herunterladen", f"/api/reports/{REPORT_ID_SAMPLE}/pdf"] in result["detailLinks"]
+    assert ["PDF laden", f"/api/reports/{REPORT_ID_SAMPLE}/pdf?revision=1"] in result["detailLinks"]
+    assert ["Jahresbericht 2026", "https://example.invalid/bericht"] in result["detailLinks"]
+    assert all("javascript:" not in (href or "") for _, href in result["detailLinks"])
+    assert "Synthetik AG" in result["detailText"]
+    assert "Hinzugefügt" in result["detailText"]
+    assert "Ungültige Berichtskennung." in result["badIdText"]
+    assert "Nur Lesezugriff" in result["importText"]
+    assert result["badRouteFallsBack"] == "berichte"
+
+
+def test_watchlist_status_prioritizes_active_and_compact_done_states():
+    """#549: retried intents stay pending over stale last_outcome; replay done omits false review badge."""
+    result = _js_modules(
+        {"report-status.js": "watchlistStatusView"},
+        """
+        const retried = watchlistStatusView({ status: "pending", last_outcome: "refused" });
+        const replayDone = watchlistStatusView({ intent_id: "a".repeat(32), status: "done" });
+        const absentDone = watchlistStatusView({ status: "done", membership_state: "absent" });
+        const presentDone = watchlistStatusView({ status: "done", membership_state: "present" });
+        console.log(JSON.stringify({ retried, replayDone, absentDone, presentDone }));
+        """,
+    )
+    assert (result["retried"]["key"], result["retried"]["badge"]) == ("pending", "Ausstehend")
+    assert (result["replayDone"]["key"], result["replayDone"]["badge"]) == ("none", "Abgeschlossen")
+    assert (result["absentDone"]["key"], result["absentDone"]["badge"]) == ("review", "Prüfung nötig")
+    assert (result["presentDone"]["key"], result["presentDone"]["badge"]) == ("present", "Vorhanden")
+
+
+def test_adhoc_session_error_and_import_signout_race_and_verified_preview(adhoc_answers):
+    """#549: session error shows retry; sign-out drops in-flight preview; verified replay shows Geprüft."""
+    owner_session = _synthetic_session_payload()
+    preview_payload = {
+        "preview_token": "tok_race_test",
+        "expires_at": "2026-12-20T12:10:00+00:00",
+        "origin": "claude_import",
+        "origin_label": "Claude-Import (extern)",
+        "completed_at": "2026-12-20T11:30:00Z",
+        "as_of": "2026-12-19",
+        "name": "Synthetik AG",
+        "listing": {"name": "Synthetik AG", "symbol": "SYN", "venue": "XETRA", "currency": "EUR"},
+        "summary": [], "opportunities": [], "risks": [], "metrics": {}, "sources": [],
+        "scenarios": {"status": "unavailable", "origin": "unavailable", "reason": "n. v."},
+        "dcf_origin": "unavailable",
+        "watchlist_effect": {"action": "unchanged_replay", "identity_status": "verified"},
+    }
+    result = _js_modules(
+        {
+            "report-session.js": "loadReportSession, signOutReportSession",
+            "report-import.js": "importView",
+            "adhoc.js": ADHOC_EXPORTS,
+        },
+        ADHOC_BROWSER
+        + ADHOC_PARTS
+        + f"""
+        const answers = {json.dumps(adhoc_answers)};
+        const ownerSession = {json.dumps(owner_session)};
+        const previewPayload = {json.dumps(preview_payload)};
+        let releasePreview = null;
+        let holdPreview = true;
+        let sessionMode = "error";
+        const baseFetch = globalThis.fetch;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") {{
+            if (sessionMode === "error") {{
+              return new Response(JSON.stringify({{ detail: "Sitzungsdienst ausgefallen." }}), {{ status: 500 }});
+            }}
+            return reply(ownerSession);
+          }}
+          if (path === "/api/reports/auth/logout") return reply({{ authenticated: false }});
+          if (path === "/api/reports/import/preview") {{
+            if (holdPreview) await new Promise((resolve) => {{ releasePreview = resolve; }});
+            return reply(previewPayload);
+          }}
+          return baseFetch(path, options);
+        }};
+        const route = (path) => path.endsWith("/result")
+          ? reply({{ result: answers.facts }}) : reply(status("done"));
+
+        await loadReportSession({{ force: true }});
+        await load("orcl");
+        open("ORCL", {{ live: true }});
+        await settle();
+        const errorText = text(page);
+        const hasRetry = all(page, "button").some((b) => text(b) === "Status erneut prüfen");
+        const claimsUnconfigured = errorText.includes("Besitzeranmeldung ist nicht eingerichtet");
+
+        sessionMode = "owner";
+        await loadReportSession({{ force: true }});
+        const view = importView();
+        view.page = true;
+        const previewInput = all(view, "input").find((i) => i.attributes.type === "file");
+        const previewForm = all(view, "form")[0];
+        previewInput.files = [{{ name: "export.json", size: 2, text: async () => "{{}}" }}];
+        const previewRun = previewForm.listeners.submit({{ preventDefault() {{}} }});
+        await settle();
+        await signOutReportSession();
+        releasePreview();
+        await previewRun;
+        await settle();
+        const afterSignOutText = text(view);
+
+        holdPreview = false;
+        await loadReportSession({{ force: true }});
+        const verifiedView = importView();
+        verifiedView.page = true;
+        const vInput = all(verifiedView, "input").find((i) => i.attributes.type === "file");
+        const vForm = all(verifiedView, "form")[0];
+        vInput.files = [{{ name: "export.json", size: 2, text: async () => "{{}}" }}];
+        await vForm.listeners.submit({{ preventDefault() {{}} }});
+        await settle();
+        const verifiedText = text(verifiedView);
+
+        console.log(JSON.stringify({{
+          errorText, hasRetry, claimsUnconfigured,
+          leakedPreview: afterSignOutText.includes("Vorschau der externen Analyse"),
+          verifiedShown: verifiedText.includes("Geprüft"),
+          provisionalShown: verifiedText.includes("Vorläufig (ungeprüft)"),
+        }}));
+        """,
+    )
+    assert result["hasRetry"] is True
+    assert result["claimsUnconfigured"] is False
+    assert "Anmeldestatus derzeit nicht verfügbar" in result["errorText"]
+    assert result["leakedPreview"] is False
+    assert result["verifiedShown"] is True
+    assert result["provisionalShown"] is False
+
+
+def test_api_build_query_and_fetch_report_history_no_store():
+    """#550: buildQuery encodes parameters and fetchReportHistory bypasses the ETag cache."""
+    result = _run(
+        "api.js",
+        "buildQuery, fetchReportHistory",
+        """
+        const calls = [];
+        globalThis.fetch = async (path, options = {}) => {
+          calls.push({ path, cache: options.cache ?? null, headers: options.headers ?? {} });
+          if (path.includes("fail=1")) {
+            return new Response(JSON.stringify({ detail: "Nicht verfügbar", code: "store_down" }), { status: 503 });
+          }
+          return new Response(JSON.stringify({ items: [], next_cursor: null }), {
+            headers: { ETag: '"private-etag"' },
+          });
+        };
+        const url = buildQuery("/api/reports", { symbol: "DEMOC", venue: "NMS", empty: "", missing: null });
+        await fetchReportHistory({ symbol: "DEMOC", limit: 20 });
+        let err = null;
+        try {
+          await fetchReportHistory({ fail: 1 });
+        } catch (error) {
+          err = { message: error.message, status: error.status, code: error.body?.code ?? null };
+        }
+        console.log(JSON.stringify({ url, calls, err }));
+        """,
+    )
+
+    assert result["url"] == "/api/reports?symbol=DEMOC&venue=NMS"
+    assert all(call["cache"] == "no-store" for call in result["calls"])
+    assert all("If-None-Match" not in call["headers"] for call in result["calls"])
+    assert result["err"] == {"message": "Nicht verfügbar", "status": 503, "code": "store_down"}
+
+
+def test_report_archive_filters_pagination_and_reader_isolation():
+    """#550 AC2/AC5: Berichte lists imports, removed and unresolved reports; readers see no write actions."""
+    r_import = {
+        "report_id": "1" * 32,
+        "version": 1,
+        "origin": "claude_import",
+        "origin_label": "Claude-Import",
+        "completed_at": "2026-12-30T10:00:00+00:00",
+        "as_of": "2026-12-30",
+        "archived_at": "2026-12-30T10:01:00+00:00",
+        "identity": {"symbol": "OLDIMP", "venue": "GER", "currency": "EUR", "status": "provisional"},
+        "latest_dcf_revision": 2,
+        "watchlist_linked": False,
+        "statuses": {
+            "local": {"status": "saved", "label": "Lokal gespeichert"},
+            "replica": {"status": "acked", "label": "Gespiegelt"},
+            "watchlist": {"status": "failed", "label": "Watchlist-Übertragung pausiert"},
+        },
+    }
+    r_linked = {
+        "report_id": "2" * 32,
+        "version": 1,
+        "origin": "web_assessment",
+        "origin_label": "Web-Einschätzung",
+        "completed_at": "2026-12-31T10:00:00+00:00",
+        "as_of": "2026-12-31",
+        "archived_at": "2026-12-31T10:01:00+00:00",
+        "identity": {"symbol": "ACTV", "venue": "NMS", "currency": "USD", "status": "verified"},
+        "latest_dcf_revision": None,
+        "watchlist_linked": True,
+        "statuses": {
+            "local": {"status": "saved", "label": "Lokal gespeichert"},
+            "replica": {"status": "pending", "label": "R2-Abgleich ausstehend"},
+            "watchlist": {"status": "done", "label": "Abgeschlossen"},
+        },
+    }
+    r_page2 = {**r_linked, "report_id": "3" * 32, "identity": {"symbol": "PAGE2", "venue": "NYQ", "currency": "USD", "status": "verified"}}
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {"report-archive.js": "reportsArchiveView", "report-session.js": "loadReportSession"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const calls = [];
+        globalThis.fetch = async (path) => {{
+          calls.push(path);
+          if (path === "/api/reports/auth/session") return new Response(JSON.stringify({json.dumps(reader_session)}));
+          if (path.includes("cursor=page2")) {{
+            return new Response(JSON.stringify({{ items: [{json.dumps(r_page2)}], next_cursor: null }}));
+          }}
+          if (path.startsWith("/api/reports?")) {{
+            return new Response(JSON.stringify({{ items: [{json.dumps(r_import)}, {json.dumps(r_linked)}], next_cursor: "page2" }}));
+          }}
+          return new Response(JSON.stringify({{ detail: "unexpected" }}), {{ status: 500 }});
+        }};
+        await loadReportSession({{ force: true }});
+        const view = reportsArchiveView("");
+        view.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const initialText = text(view);
+        const buttons = all(view, "button").map(text);
+        const removalAsked = initialText.includes("Auch die Berichte löschen?");
+
+        const select = all(view, "select")[0];
+        select.value = "removed";
+        select.listeners.change({{ target: select }});
+        const removedOnlyText = text(view);
+
+        select.value = "unresolved";
+        select.listeners.change({{ target: select }});
+        const unresolvedText = text(view);
+
+        select.value = "all";
+        select.listeners.change({{ target: select }});
+        const more = all(view, "button").find((b) => text(b) === "Weitere Berichte laden");
+        more.listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const afterMoreText = text(view);
+
+        console.log(JSON.stringify({{
+          calls, buttons, removalAsked,
+          hasOldImport: initialText.includes("OLDIMP") && initialText.includes("Claude-Import"),
+          removedOnlyHasOld: removedOnlyText.includes("OLDIMP"),
+          removedOnlyHasActive: removedOnlyText.includes("ACTV"),
+          unresolvedHasOld: unresolvedText.includes("OLDIMP"),
+          afterMoreHasPage2: afterMoreText.includes("PAGE2"),
+        }}));
+        """,
+    )
+
+    assert all("/removal-decisions" not in call for call in result["calls"])
+    assert result["removalAsked"] is False
+    assert result["hasOldImport"] is True
+    assert result["removedOnlyHasOld"] is True and result["removedOnlyHasActive"] is False
+    assert result["unresolvedHasOld"] is True
+    assert result["afterMoreHasPage2"] is True
+    assert "Bericht löschen" not in result["buttons"]
+
+
+def test_report_detail_revision_picker_safe_sources_and_stale_param():
+    """#550 AC3: revision picker synchronizes date, scenario values and PDF href; sources stay safe."""
+    base = _synthetic_detail_payload({"status": "done", "last_outcome": "written", "membership_state": "present"})
+    long_url = "https://example.invalid/" + "very-long-segment-" * 6
+    base["sources"] = [
+        {"id": "S1", "kind": "filing", "label": "Sicherer Bericht", "url": long_url, "published_at": "2026-12-01"},
+        {"id": "S2", "kind": "web", "label": "<script>alert(1)</script>", "url": "javascript:alert(1)"},
+        {"id": "S3", "kind": "web", "label": "Creds", "url": "https://user:pass@example.invalid/x"},
+    ]
+    base["dcf_revisions"] = [
+        {
+            "revision_number": 1,
+            "revision_id": "a" * 32,
+            "calculated_at": "2026-12-15T09:30:00+00:00",
+            "scenarios": {
+                "status": "available",
+                "origin": "session_confirmed_inputs",
+                "as_of": "2026-12-15",
+                "results": {
+                    "bear": {"value_per_share": "80.00", "unit": "EUR/share", "source_ids": ["S1"]},
+                    "base": {"value_per_share": "100.00", "unit": "EUR/share", "source_ids": ["S1"]},
+                    "bull": {"value_per_share": "120.00", "unit": "EUR/share", "source_ids": ["S1"]},
+                },
+                "note": "Revisionsstand 1",
+            },
+        },
+        {
+            "revision_number": 2,
+            "revision_id": "b" * 32,
+            "calculated_at": "2026-12-20T14:00:00+00:00",
+            "scenarios": {
+                "status": "unavailable",
+                "origin": "session_confirmed_inputs",
+                "reason": "Daten für Revision 2 unvollständig.",
+            },
+        },
+    ]
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {"report-detail.js": "reportDetailView", "report-session.js": "loadReportSession"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        globalThis.history = {{ replaceState: () => {{}} }};
+        globalThis.fetch = async (path) => {{
+          if (path === "/api/reports/auth/session") return new Response(JSON.stringify({json.dumps(reader_session)}));
+          if (path === `/api/reports/${{reportId}}`) return new Response(JSON.stringify({json.dumps(base)}));
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+        await loadReportSession({{ force: true }});
+        const view = reportDetailView(reportId, null, "");
+        view.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        const select = all(view, "select")[0];
+        select.value = "1";
+        select.listeners.change({{ target: select }});
+        const rev1Links = all(view, "a").map((a) => [text(a), a.attributes.href ?? null]);
+        const rev1Text = text(view);
+
+        select.value = "2";
+        select.listeners.change({{ target: select }});
+        const rev2Text = text(view);
+
+        const staleView = reportDetailView(reportId, null, "revision=99");
+        staleView.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const staleText = text(staleView);
+
+        console.log(JSON.stringify({{
+          buttons: all(view, "button").length,
+          rev1Links,
+          rev1HasValue: rev1Text.includes("100.00 EUR/share"),
+          rev1HasDate: rev1Text.includes("15.12.2026, 09:30 UTC"),
+          rev2HasReason: rev2Text.includes("Daten für Revision 2 unvollständig."),
+          staleWarns: staleText.includes("nicht verfügbar"),
+          safeScriptText: rev1Text.includes("<script>alert(1)</script>"),
+        }}));
+        """,
+    )
+
+    assert result["buttons"] == 0
+    assert result["rev1HasValue"] is True
+    assert result["rev1HasDate"] is True
+    assert ["PDF für Revision 1 herunterladen", f"/api/reports/{REPORT_ID_SAMPLE}/pdf?revision=1"] in result["rev1Links"]
+    assert ["Sicherer Bericht", long_url] in result["rev1Links"]
+    assert all("javascript:" not in (href or "") for _, href in result["rev1Links"])
+    assert all("user:pass" not in (href or "") for _, href in result["rev1Links"])
+    assert result["rev2HasReason"] is True
+    assert result["staleWarns"] is True
+    assert result["safeScriptText"] is True
+
+
+def test_report_detail_owner_retry_resolve_cancel_and_delete():
+    """#550 AC4: owner retry without AI, resolve, cancel delete, confirm delete clears stale state."""
+    detail = _synthetic_detail_payload({
+        "intent_id": "d" * 32,
+        "status": "failed",
+        "label": "Watchlist-Übertragung pausiert",
+        "reason": "Mehrdeutiges Symbol",
+        "can_retry": True,
+        "can_dismiss": True,
+        "can_resolve": True,
+        "membership_state": "absent",
+        "resolution_options": [
+            {"action": "retry", "label": "Retry"},
+            {"action": "dismiss", "label": "Dismiss"},
+            {
+                "action": "associate_instrument",
+                "label": "Zuordnen",
+                "candidates": [{
+                    "instrument_id": "XXDEMO000001",
+                    "name": "Synthetik AG",
+                    "symbol": "SYNT.DE",
+                    "venue": "GER",
+                    "currency": "EUR",
+                    "isin": "XXDEMO000001",
+                }],
+            },
+        ],
+    })
+    owner_session = _synthetic_session_payload()
+
+    result = _js_modules(
+        {"report-detail.js": "reportDetailView", "report-session.js": "loadReportSession"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        const replaced = [];
+        globalThis.history = {{ replaceState: (_, __, url) => replaced.push(url) }};
+        const sent = [];
+        globalThis.fetch = async (path, options = {{}}) => {{
+          const method = options.method ?? "GET";
+          const body = options.body ? JSON.parse(options.body) : null;
+          sent.push({{ method, path, body, csrf: options.headers?.["X-Report-CSRF"] ?? null }});
+          if (path === "/api/reports/auth/session") return new Response(JSON.stringify({json.dumps(owner_session)}));
+          if (method === "GET" && path === `/api/reports/${{reportId}}`) {{
+            return new Response(JSON.stringify({json.dumps(detail)}));
+          }}
+          if (method === "POST" && path.endsWith("/retry")) {{
+            return new Response(JSON.stringify({{
+              watchlist: {{ status: "pending", label: "Ausstehend", can_retry: false, can_dismiss: true, resolution_options: [] }},
+              note: "Neuversuch ohne KI-Aufruf vorgemerkt.",
+            }}));
+          }}
+          if (method === "POST" && path.endsWith("/resolve")) {{
+            return new Response(JSON.stringify({{
+              version: 2,
+              identity: {{ status: "verified", verified_instrument_id: "XXDEMO000001" }},
+              replica_op: {{ status: "pending", label: "R2-Abgleich ausstehend" }},
+              watchlist: {{ status: "pending", label: "Ausstehend", can_retry: false, can_dismiss: true, resolution_options: [] }},
+              note: "Instrument zugeordnet.",
+            }}));
+          }}
+          if (method === "POST" && path.endsWith("/delete")) {{
+            return new Response(JSON.stringify({{
+              report_id: reportId,
+              deleted: true,
+              replica_op: {{ status: "pending", op_type: "delete", label: "R2-Löschung ausstehend" }},
+              note: "Nur dieser Bericht wurde gelöscht; Sheet unverändert.",
+            }}));
+          }}
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+        await loadReportSession({{ force: true }});
+        const view = reportDetailView(reportId, null, "");
+        view.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        // Cancel delete leaves detail unchanged.
+        all(view, "button").find((b) => text(b) === "Bericht löschen").listeners.click();
+        const confirmBtnBeforeCheck = all(view, "button").find((b) => text(b) === "Löschen bestätigen");
+        const disabledBeforeCheck = Boolean(confirmBtnBeforeCheck.attributes.disabled === "" || confirmBtnBeforeCheck.attributes.disabled === true);
+        all(view, "button").find((b) => text(b) === "Abbrechen").listeners.click();
+        const stillShowingDetail = text(view).includes("Synthetik AG");
+
+        // Retry without AI.
+        all(view, "button").find((b) => text(b) === "Watchlist erneut versuchen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        // Confirm delete.
+        all(view, "button").find((b) => text(b) === "Bericht löschen").listeners.click();
+        const delCheck = all(view, "input").find((i) => i.attributes.type === "checkbox");
+        delCheck.checked = true;
+        delCheck.listeners.change({{ target: delCheck }});
+        all(view, "button").find((b) => text(b) === "Löschen bestätigen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        console.log(JSON.stringify({{
+          disabledBeforeCheck,
+          stillShowingDetail,
+          replaced,
+          finalText: text(view),
+          posts: sent.filter((s) => s.method === "POST"),
+        }}));
+        """,
+    )
+
+    assert result["disabledBeforeCheck"] is True
+    assert result["stillShowingDetail"] is True
+    assert result["replaced"] == ["#/berichte"]
+    assert "Bericht gelöscht" in result["finalText"]
+    assert "R2-Löschung ausstehend" in result["finalText"]
+    assert [p["path"] for p in result["posts"]] == [
+        f"/api/reports/{REPORT_ID_SAMPLE}/retry",
+        f"/api/reports/{REPORT_ID_SAMPLE}/delete",
+    ]
+    assert result["posts"][1]["body"] == {"expected_version": 1, "confirmed": True}
+    assert all(p["csrf"] == "synthetic-csrf-token-value" for p in result["posts"])
+
+
+def test_report_detail_handles_stale_409_and_expired_401_without_faking_success():
+    """#550 AC4: 409 shows conflict without clearing detail; 401 drops owner controls and prompts login."""
+    detail = _synthetic_detail_payload({
+        "intent_id": "d" * 32,
+        "status": "failed",
+        "label": "Pausiert",
+        "can_retry": True,
+        "can_dismiss": False,
+        "resolution_options": [],
+    })
+    owner_session = _synthetic_session_payload()
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {"report-detail.js": "reportDetailView", "report-session.js": "loadReportSession"},
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        const reportId = {json.dumps(REPORT_ID_SAMPLE)};
+        let step = 0;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") {{
+            return new Response(JSON.stringify(step < 2 ? {json.dumps(owner_session)} : {json.dumps(reader_session)}));
+          }}
+          if (options.method !== "POST" && path === `/api/reports/${{reportId}}`) {{
+            return new Response(JSON.stringify({json.dumps(detail)}));
+          }}
+          if (path.endsWith("/retry")) {{
+            step += 1;
+            if (step === 1) {{
+              return new Response(JSON.stringify({{ detail: "Veraltete Berichtsversion." }}), {{ status: 409 }});
+            }}
+            return new Response(JSON.stringify({{ detail: "Sitzung abgelaufen." }}), {{ status: 401 }});
+          }}
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+        await loadReportSession({{ force: true }});
+        const view = reportDetailView(reportId, null, "");
+        view.page = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        all(view, "button").find((b) => text(b) === "Watchlist erneut versuchen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const after409 = text(view);
+
+        all(view, "button").find((b) => text(b) === "Watchlist erneut versuchen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const after401Text = text(view);
+        const after401Buttons = all(view, "button").length;
+
+        console.log(JSON.stringify({{ after409, after401Text, after401Buttons }}));
+        """,
+    )
+
+    assert "Veraltete Berichtsversion." in result["after409"]
+    assert "Synthetik AG" in result["after409"]
+    assert "Besitzer-Sitzung ist abgelaufen" in result["after401Text"]
+    assert result["after401Buttons"] == 0
+
+
+def test_removal_decisions_banner_and_card_actions():
+    """#550 AC5: owner removal prompt shows name, count, hal/R2 scope, safe defaults and reader isolation."""
+    q_id = "e" * 32
+    question = {
+        "question_id": q_id,
+        "membership_loss_key": "loss-1",
+        "identity_key": "isin:XXDEMO000001",
+        "symbol": "SYNT.DE",
+        "venue": "GER",
+        "currency": "EUR",
+        "status": "pending",
+        "deferred": False,
+        "membership_state": "absent",
+        "membership_ambiguous": False,
+        "can_delete": True,
+        "blocked_reason": None,
+        "affected_report_ids": ["1" * 32, "2" * 32],
+        "affected_reports": [
+            {"report_id": "1" * 32, "version": 1, "name": "Synthetik AG", "completed_at": "2026-12-20T10:00:00+00:00"},
+            {"report_id": "2" * 32, "version": 2, "name": "Synthetik AG", "completed_at": "2026-12-21T10:00:00+00:00"},
+        ],
+    }
+    blocked_question = {
+        **question,
+        "question_id": "f" * 32,
+        "can_delete": False,
+        "membership_ambiguous": True,
+        "blocked_reason": "Wieder in der Watchlist oder mehrdeutig.",
+    }
+    owner_session = _synthetic_session_payload()
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {
+            "report-removal.js": "createRemovalDecisionsSection, mountRemovalBanner",
+            "report-session.js": "loadReportSession",
+        },
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        let phase = "reader";
+        const calls = [];
+        globalThis.fetch = async (path, options = {{}}) => {{
+          calls.push({{ path, method: options.method ?? "GET", body: options.body ? JSON.parse(options.body) : null }});
+          if (path === "/api/reports/auth/session") {{
+            return new Response(JSON.stringify(phase === "reader" ? {json.dumps(reader_session)} : {json.dumps(owner_session)}));
+          }}
+          if (path === "/api/reports/removal-decisions") {{
+            return new Response(JSON.stringify({{ items: [{json.dumps(question)}] }}));
+          }}
+          if (path === "/api/reports/removal-decisions?include_deferred=true") {{
+            return new Response(JSON.stringify({{ items: [{json.dumps(blocked_question)}] }}));
+          }}
+          if (options.method === "POST" && path.endsWith("/{q_id}")) {{
+            return new Response(JSON.stringify({{
+              action: "delete",
+              deleted_report_ids: ["1".repeat(32), "2".repeat(32)],
+              replica_ops: [{{ op_type: "delete", status: "pending", label: "R2-Löschung ausstehend" }}],
+              note: "2 Berichte gelöscht.",
+            }}));
+          }}
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+
+        const banner = document.createElement("div");
+        mountRemovalBanner(banner);
+        await loadReportSession({{ force: true }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const readerHidden = Boolean(banner.hidden);
+        const readerCalls = calls.filter((c) => c.path.includes("removal-decisions")).length;
+
+        phase = "owner";
+        await loadReportSession({{ force: true }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const bannerText = text(banner);
+
+        const sec = createRemovalDecisionsSection();
+        await sec.refresh();
+        const sectionText = text(sec.element);
+        const buttons = all(sec.element, "button").map(text);
+
+        // Open delete confirmation: must start unchecked and disabled.
+        all(sec.element, "button").find((b) => text(b) === "Berichte löschen").listeners.click();
+        const confirmBtn = all(sec.element, "button").find((b) => text(b) === "Löschen bestätigen");
+        const startDisabled = Boolean(confirmBtn.attributes.disabled === "" || confirmBtn.attributes.disabled === true);
+        // Find the confirmation checkbox specifically inside report-confirm-box:
+        const box = all(sec.element, "div").find((d) => d.attributes.class === "report-confirm-box");
+        const confirmCheck = all(box, "input")[0];
+        confirmCheck.checked = true;
+        confirmCheck.listeners.change({{ target: confirmCheck }});
+        all(sec.element, "button").find((b) => text(b) === "Löschen bestätigen").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const afterDeleteText = text(sec.element);
+
+        // Deferred + blocked question disables deletion.
+        const deferredToggle = all(sec.element, "input").find((i) => i.attributes.type === "checkbox");
+        deferredToggle.checked = true;
+        deferredToggle.listeners.change({{ target: deferredToggle }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const blockedBtn = all(sec.element, "button").find((b) => text(b) === "Berichte löschen");
+        const blockedDisabled = Boolean(blockedBtn.attributes.disabled === "" || blockedBtn.attributes.disabled === true);
+        const blockedText = text(sec.element);
+
+        console.log(JSON.stringify({{
+          readerHidden, readerCalls, bannerText, sectionText, buttons,
+          startDisabled, afterDeleteText, blockedDisabled, blockedText,
+          deletePost: calls.find((c) => c.method === "POST"),
+        }}));
+        """,
+    )
+
+    assert result["readerHidden"] is True
+    assert result["readerCalls"] == 0
+    assert "Auch die Berichte löschen?" in result["bannerText"]
+    assert "Synthetik AG" in result["bannerText"]
+    assert "2 Berichte" in result["bannerText"]
+    assert "hal und R2" in result["bannerText"]
+    assert "Behalten" in result["buttons"]
+    assert "Später" in result["buttons"]
+    assert "Berichte löschen" in result["buttons"]
+    assert result["startDisabled"] is True
+    assert result["deletePost"]["body"]["versions"] == {"1" * 32: 1, "2" * 32: 2}
+    assert "R2-Löschung ausstehend" in result["afterDeleteText"]
+    assert result["blockedDisabled"] is True
+    assert "Wieder in der Watchlist oder mehrdeutig." in result["blockedText"]
+
+
+def test_removal_decisions_banner_sync_409_reload_401_notice_and_cleanup():
+    """#550 review fixes: banner refreshes after decision, 409 reloads, 401 stays visible, detached stops."""
+    q_id = "e" * 32
+    question = {
+        "question_id": q_id,
+        "membership_loss_key": "loss-1",
+        "identity_key": "isin:XXDEMO000001",
+        "symbol": "SYNT.DE",
+        "venue": "GER",
+        "currency": "EUR",
+        "status": "pending",
+        "deferred": False,
+        "membership_state": "absent",
+        "membership_ambiguous": False,
+        "can_delete": True,
+        "blocked_reason": None,
+        "affected_report_ids": ["1" * 32],
+        "affected_reports": [
+            {"report_id": "1" * 32, "version": 1, "name": "Synthetik AG", "completed_at": "2026-12-20T10:00:00+00:00"},
+        ],
+    }
+    owner_session = _synthetic_session_payload()
+    reader_session = _synthetic_session_payload(authenticated=False, owner=False, csrf_token=None)
+
+    result = _js_modules(
+        {
+            "report-removal.js": "createRemovalDecisionsSection, mountRemovalBanner",
+            "report-session.js": "loadReportSession",
+        },
+        f"""
+        const all = (node, tag) => node.tag ? [
+          ...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag)),
+        ] : [];
+        const text = (node) => node.tag ? node.children.map(text).join("") : node.data;
+        let phase = "open";
+        let getCalls = 0;
+        globalThis.fetch = async (path, options = {{}}) => {{
+          if (path === "/api/reports/auth/session") {{
+            return new Response(JSON.stringify(phase === "expired" ? {json.dumps(reader_session)} : {json.dumps(owner_session)}));
+          }}
+          if (path === "/api/reports/removal-decisions" && options.method !== "POST") {{
+            getCalls += 1;
+            const list = phase === "resolved" ? [] : [{json.dumps(question)}];
+            return new Response(JSON.stringify({{ items: list }}));
+          }}
+          if (options.method === "POST" && path.endsWith("/{q_id}")) {{
+            if (phase === "conflict") {{
+              phase = "resolved";
+              return new Response(JSON.stringify({{ detail: "Rückfrage ist nicht mehr offen." }}), {{ status: 409 }});
+            }}
+            if (phase === "expire-post") {{
+              phase = "expired";
+              return new Response(JSON.stringify({{ detail: "Sitzung abgelaufen." }}), {{ status: 401 }});
+            }}
+            phase = "resolved";
+            return new Response(JSON.stringify({{
+              action: "keep",
+              deleted_report_ids: [],
+              note: "Bericht bleibt erhalten.",
+            }}));
+          }}
+          return new Response(JSON.stringify({{}}), {{ status: 404 }});
+        }};
+
+        const banner = document.createElement("div");
+        const unmountBanner = mountRemovalBanner(banner);
+        await loadReportSession({{ force: true }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const bannerBefore = Boolean(banner.hidden);
+
+        const sec = createRemovalDecisionsSection();
+        sec.element.page = true;
+        await sec.refresh();
+        all(sec.element, "button").find((b) => text(b) === "Berichte löschen").listeners.click();
+        const singleDeleteText = text(sec.element);
+        all(sec.element, "button").find((b) => text(b) === "Abbrechen").listeners.click();
+        all(sec.element, "button").find((b) => text(b) === "Behalten").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const bannerAfterKeep = Boolean(banner.hidden);
+
+        // Detach section: subsequent session change must not call GET for it again.
+        sec.element.page = false;
+        const callsBeforeDetachNotify = getCalls;
+        await loadReportSession({{ force: true }});
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const extraCallsAfterDetach = getCalls - callsBeforeDetachNotify;
+
+        // 409 conflict reloads stale card and keeps conflict message visible.
+        phase = "conflict";
+        const sec409 = createRemovalDecisionsSection();
+        sec409.element.page = true;
+        await sec409.refresh();
+        all(sec409.element, "button").find((b) => text(b) === "Behalten").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const text409 = text(sec409.element);
+        const keepButtons409 = all(sec409.element, "button").filter((b) => text(b) === "Behalten").length;
+
+        // 401 on POST keeps expired-session alert + login link visible while removing owner buttons.
+        phase = "expire-post";
+        const sec401 = createRemovalDecisionsSection();
+        sec401.element.page = true;
+        await sec401.refresh();
+        all(sec401.element, "button").find((b) => text(b) === "Behalten").listeners.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const hidden401 = Boolean(sec401.element.hidden);
+        const text401 = text(sec401.element);
+        const buttons401 = all(sec401.element, "button").length;
+        const links401 = all(sec401.element, "a").map((a) => a.attributes.href);
+
+        unmountBanner();
+        console.log(JSON.stringify({{
+          bannerBefore, bannerAfterKeep, singleDeleteText, extraCallsAfterDetach,
+          text409, keepButtons409, hidden401, text401, buttons401, links401,
+        }}));
+        """,
+    )
+
+    assert result["bannerBefore"] is False
+    assert "Es wird ausschließlich dieser 1 Bericht auf hal und R2 gelöscht." in result["singleDeleteText"]
+    assert result["bannerAfterKeep"] is True
+    assert result["extraCallsAfterDetach"] == 0
+    assert "Rückfrage ist nicht mehr offen." in result["text409"]
+    assert result["keepButtons409"] == 0
+    assert result["hidden401"] is False
+    assert "Besitzer-Sitzung ist abgelaufen" in result["text401"]
+    assert result["buttons401"] == 0
+    assert "/api/reports/auth/login" in result["links401"]
+
+

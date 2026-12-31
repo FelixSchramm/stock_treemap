@@ -6,11 +6,43 @@
 const CACHE_LIMIT = 40;
 const cache = new Map();
 
+/** Tell whether a path carries private report or ad-hoc data that must never enter the shared cache. */
+function isPrivatePath(path) {
+  return path === "/api/reports"
+    || path.startsWith("/api/reports/")
+    || path.startsWith("/api/reports?")
+    || path.startsWith("/api/adhoc/");
+}
+
+/** Drop any private entries from the in-memory response cache (called on sign-out). */
+export function clearPrivateCache() {
+  for (const key of [...cache.keys()]) {
+    if (isPrivatePath(key)) cache.delete(key);
+  }
+}
+
 /** Name the reason the server gives for an error, else its HTTP status. */
 function errorMessage(status, answer) {
   // FastAPI's own validation errors are lists, not a text for the user.
   const detail = answer?.detail;
   return typeof detail === "string" && detail.trim() ? detail : `Der Server meldet einen Fehler (HTTP ${status}).`;
+}
+
+/**
+ * Build a URL path with encoded non-empty query parameters.
+ *
+ * @param {string} path Same-origin path such as `/api/reports`.
+ * @param {object} [params] Key-value map; null, undefined and empty strings are omitted.
+ * @returns {string} Path with optional `?query` suffix.
+ */
+export function buildQuery(path, params = {}) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value === null || value === undefined || value === "") continue;
+    search.set(key, String(value));
+  }
+  const query = search.toString();
+  return query ? `${path}?${query}` : path;
 }
 
 /**
@@ -23,18 +55,24 @@ function errorMessage(status, answer) {
  *   it gives one, and its `status`) or sends an unreadable body.
  */
 export async function api(path, headers = {}) {
-  const cached = cache.get(path);
+  const noCache = isPrivatePath(path);
+  const cached = noCache ? null : cache.get(path);
   let response;
   try {
-    response = await fetch(path, { headers: cached ? { ...headers, "If-None-Match": cached.etag } : headers });
+    const options = { headers: cached ? { ...headers, "If-None-Match": cached.etag } : headers };
+    if (noCache) options.cache = "no-store";
+    response = await fetch(path, options);
   } catch (cause) {
     throw new Error("Der Server ist nicht erreichbar.", { cause });
   }
   // Parsed anew for every call, so a caller changing its copy cannot alter the cache.
   if (response.status === 304 && cached) return JSON.parse(cached.text);
   if (!response.ok) {
-    const message = errorMessage(response.status, await response.json().catch(() => null));
-    throw Object.assign(new Error(message), { status: response.status });
+    const answer = await response.json().catch(() => null);
+    throw Object.assign(new Error(errorMessage(response.status, answer)), {
+      status: response.status,
+      body: answer,
+    });
   }
   let text;
   let body;
@@ -44,11 +82,35 @@ export async function api(path, headers = {}) {
   } catch (cause) {
     throw new Error("Die Antwort des Servers ist nicht lesbar.", { cause });
   }
-  const etag = response.headers.get("ETag");
-  cache.delete(path);
-  if (etag) cache.set(path, { etag, text });
-  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  if (!noCache) {
+    const etag = response.headers.get("ETag");
+    cache.delete(path);
+    if (etag) cache.set(path, { etag, text });
+    if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  }
   return body;
+}
+
+/** Send one POST request body and parse its JSON answer. */
+async function sendPost(path, body, contentType, headers) {
+  let response;
+  try {
+    const options = {
+      method: "POST",
+      headers: { "Content-Type": contentType, ...headers },
+      body,
+    };
+    if (isPrivatePath(path)) options.cache = "no-store";
+    response = await fetch(path, options);
+  } catch (cause) {
+    throw new Error("Der Server ist nicht erreichbar.", { cause });
+  }
+  const answer = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw Object.assign(new Error(errorMessage(response.status, answer)), { status: response.status, body: answer });
+  }
+  if (!answer) throw new Error("Die Antwort des Servers ist nicht lesbar.");
+  return answer;
 }
 
 /**
@@ -62,18 +124,28 @@ export async function api(path, headers = {}) {
  *   `status` and `body`, which may name more than its text.
  */
 export async function post(path, body, headers = {}) {
-  let response;
-  try {
-    response = await fetch(path, {
-      method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
-    });
-  } catch (cause) {
-    throw new Error("Der Server ist nicht erreichbar.", { cause });
-  }
-  const answer = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw Object.assign(new Error(errorMessage(response.status, answer)), { status: response.status, body: answer });
-  }
-  if (!answer) throw new Error("Die Antwort des Servers ist nicht lesbar.");
-  return answer;
+  return sendPost(path, JSON.stringify(body), "application/json", headers);
+}
+
+/**
+ * Send a raw text body (for example an uploaded JSON export) without re-serializing it.
+ *
+ * @param {string} path Same-origin path such as `/api/reports/import/preview`.
+ * @param {string} rawBody Exact payload text to submit.
+ * @param {string} [contentType] MIME type header value.
+ * @param {object} [headers] Further request headers, such as `X-Report-CSRF`.
+ * @returns {Promise<*>} Parsed JSON answer.
+ */
+export async function postRaw(path, rawBody, contentType = "application/json", headers = {}) {
+  return sendPost(path, rawBody, contentType, headers);
+}
+
+/**
+ * Fetch one page of the protected report archive without touching the shared cache.
+ *
+ * @param {object} [params] Optional filters (`limit`, `cursor`, `symbol`, `venue`, `currency`, `identity_status`).
+ * @returns {Promise<{items: object[], next_cursor: ?string}>} Paged history answer.
+ */
+export async function fetchReportHistory(params = {}) {
+  return api(buildQuery("/api/reports", params));
 }

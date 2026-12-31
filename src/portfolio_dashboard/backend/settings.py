@@ -1,9 +1,11 @@
 """Environment settings for the owner-operated backend process."""
 
 import os
+import re
 from collections import ChainMap
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from datetime import date
 from math import isfinite
 from pathlib import Path
 
@@ -29,6 +31,7 @@ class BackendSettings:
     fetch_pause: float = 1
     fred_series: frozenset[str] = frozenset()
     manual_sentiment_path: Path | None = field(default=None, repr=False)
+    performance_start: date | None = field(default=None, repr=False)
 
 
 def load_sheet_source(values: Mapping[str, str]) -> SourceConfig:
@@ -83,6 +86,19 @@ def load_settings(values: Mapping[str, str] | None = None) -> BackendSettings:
     if not fred_series <= set(FRED_SERIES.values()):
         raise ConfigurationError(f"DEPOT_FRED_SERIES erlaubt nur: {', '.join(FRED_SERIES.values())}.")
     manual_path = values.get("DEPOT_MANUAL_SENTIMENT_PATH", "").strip()
+    raw_start = values.get("PORTFOLIO_PERFORMANCE_START", "").strip()
+    performance_start: date | None = None
+    if raw_start:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_start):
+            raise ConfigurationError(
+                "PORTFOLIO_PERFORMANCE_START muss ein gültiges Datum im Format JJJJ-MM-TT sein."
+            )
+        try:
+            performance_start = date.fromisoformat(raw_start)
+        except ValueError:
+            raise ConfigurationError(
+                "PORTFOLIO_PERFORMANCE_START muss ein gültiges Datum im Format JJJJ-MM-TT sein."
+            ) from None
     base_config = load_config(ChainMap({"PORTFOLIO_MODE": Mode.LOCAL}, values))
     source = replace(
         load_sheet_source(values),
@@ -90,5 +106,7 @@ def load_settings(values: Mapping[str, str] | None = None) -> BackendSettings:
     )
     app_config = replace(base_config, source=source)
     return BackendSettings(
-        db_path, app_config, pause, fred_series, Path(manual_path).expanduser() if manual_path else None,
+        db_path, app_config, pause, fred_series,
+        Path(manual_path).expanduser() if manual_path else None,
+        performance_start,
     )

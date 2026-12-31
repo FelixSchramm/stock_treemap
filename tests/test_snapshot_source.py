@@ -564,6 +564,22 @@ def test_the_performance_is_optional_and_decoded_only_on_request(tmp_path):
     stored = SnapshotCoordinator(SnapshotSource.from_dir(snap))
     total = stored.load().valuation.total_eur
     assert stored.depot_performance().performance.value_eur.value == total
+    assert stored.depot_performance().start is None
+
+    def drop_start(conn):
+        raw = conn.execute(
+            "SELECT payload FROM results WHERE scope = 'depot' AND name = 'performance'"
+        ).fetchone()[0]
+        payload = json.loads(raw)
+        payload.pop("start", None)
+        conn.execute(
+            "UPDATE results SET payload = ? WHERE scope = 'depot' AND name = 'performance'",
+            (json.dumps(payload),),
+        )
+
+    _rewrite_core(snap, drop_start)
+    without_start = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    assert without_start.depot_performance().start is None
 
     row = "results WHERE scope = 'depot' AND name = 'performance'"
     _rewrite_core(snap, lambda conn: conn.execute(f"DELETE FROM {row}"))

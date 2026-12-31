@@ -2,6 +2,7 @@
 analysis and market state."""
 
 import logging
+import os
 import sqlite3
 import warnings
 from collections.abc import Callable, Mapping, Sequence
@@ -15,6 +16,8 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from portfolio_dashboard import local_source
+from portfolio_dashboard.analysis_report_capture import load_report_store
+from portfolio_dashboard.analysis_report_store import ReportStoreError
 from portfolio_dashboard.config import AppConfig
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
@@ -44,8 +47,16 @@ from portfolio_dashboard.sheets_session import (
     SheetsCredentialError,
     build_readonly_session,
 )
-from portfolio_dashboard.watchlist_quotes import WatchlistBundle, WatchlistOrigin
+from portfolio_dashboard.watchlist_quotes import (
+    WatchlistBundle,
+    WatchlistEntryStatus,
+    WatchlistOrigin,
+)
 from portfolio_dashboard.watchlist_refresh import build_local_watchlist_coordinator
+from portfolio_dashboard.watchlist_sync import (
+    default_forbidden_roots,
+    observe_watchlist_membership,
+)
 
 from . import alerts, store
 from .analysis_data import refresh_analysis_data
@@ -80,6 +91,26 @@ _COMPANY_KEY_CONFLICT = "Mehrere Yahoo-Symbole ergeben denselben Unternehmenssch
 
 class _DailyError(RuntimeError):
     """An operator-facing error containing no private data."""
+
+
+def _observe_watchlist_safely(
+    db_path: Path, watchlist: WatchlistBundle, now: datetime
+) -> None:
+    """Observe confirmed Watchlist memberships without blocking ordinary refreshes."""
+    try:
+        roots = (db_path.resolve().parent, *default_forbidden_roots(os.environ))
+        report_store = load_report_store(os.environ, forbidden_roots=roots)
+        if report_store is None:
+            return
+        observe_watchlist_membership(
+            report_store,
+            watchlist,
+            authoritative=True,
+            using_cached_stand=watchlist.using_cached_stand,
+            now=now,
+        )
+    except (ReportStoreError, OSError, ValueError):
+        _LOG.warning("Watchlist-Mitgliedschaft konnte nicht abgeglichen werden.")
 
 
 class _StoredCloseProvider:
@@ -219,19 +250,16 @@ def _register_companies(
         if record.verified_on is not None and record.yahoo_symbol:
             checked_by_symbol.setdefault(record.yahoo_symbol, []).append(record)
 
-    def watchlist_equity_form(symbol: str, venue: str, currency: str) -> str | None:
-        """Return the equity form of a unique checked matching stock record."""
+    def checked_watchlist_record(
+        symbol: str, venue: str, currency: str
+    ) -> InstrumentRecord | None:
+        """Return the unique checked matching record for a Watchlist listing."""
         matches = checked_by_symbol.get(symbol, ())
         if len(matches) != 1:
             return None
         record = matches[0]
-        if (
-            record.instrument_type is InstrumentType.STOCK
-            and record.yahoo_venue == venue
-            and record.currency == currency
-            and record.equity_form is not None
-        ):
-            return record.equity_form.value
+        if record.yahoo_venue == venue and record.currency == currency:
+            return record
         return None
 
     def add(
@@ -274,26 +302,51 @@ def _register_companies(
                 listing.equity_form.value,
             )
 
+    previous = {company.key: company for company in store.list_companies(db)}
     if watchlist is not None:
         for entry in watchlist.entries:
             mapping = entry.item.mapping
+            if mapping is None:
+                continue
+            record = checked_watchlist_record(mapping.symbol, mapping.exchange, mapping.currency)
+            watchlist_type = mapping.instrument_type
+            resolved_type = (
+                record.instrument_type
+                if watchlist_type is None and record is not None
+                else watchlist_type
+            )
+            if resolved_type is not InstrumentType.STOCK:
+                continue
             if (
-                mapping is not None
-                and mapping.instrument_type is InstrumentType.STOCK
-                and entry.price_origin in {WatchlistOrigin.PROVIDER, WatchlistOrigin.CACHED_PROVIDER}
+                watchlist_type is not None
+                and record is not None
+                and watchlist_type is not record.instrument_type
             ):
+                continue
+            price_loaded = entry.price_origin in {
+                WatchlistOrigin.PROVIDER, WatchlistOrigin.CACHED_PROVIDER
+            }
+            prior = previous.get(company_key(mapping.symbol))
+            keep_existing = (
+                entry.status is not WatchlistEntryStatus.METADATA_MISMATCH
+                and prior is not None
+                and prior.yahoo_symbol == mapping.symbol
+                and "watchlist" in prior.sources
+            )
+            if price_loaded or keep_existing:
                 add(
                     mapping.symbol, None, entry.item.name, mapping.currency, mapping.exchange,
                     "watchlist", Decimal(1),
-                    watchlist_equity_form(mapping.symbol, mapping.exchange, mapping.currency),
+                    record.equity_form.value
+                    if record is not None and record.equity_form is not None
+                    else None,
                 )
 
     for company in DEFAULT_COMPANIES:
         add(company.symbol, None, company.name, company.currency, company.exchange,
             "default", company.scale, company.equity_form.value)
-    previous = dict(db.execute("SELECT key, yahoo_symbol FROM companies"))
     for company in companies.values():
-        if company.key in previous and previous[company.key] != company.yahoo_symbol:
+        if company.key in previous and previous[company.key].yahoo_symbol != company.yahoo_symbol:
             raise _DailyError(_COMPANY_KEY_CONFLICT)
         store.upsert_company(db, company)
     removed = [(key,) for key in previous.keys() - companies.keys()]
@@ -398,12 +451,15 @@ def run_steps(
                         store.upsert_result(db, store.Result("depot", "", "listings", day, listings))
                         save_daily_closes(db, day, histories)
                         store.prune_live_quotes(db, started)
+                    if watchlist is not None:
+                        _observe_watchlist_safely(db_path, watchlist, clock())
                 case "depot-performance":
                     options = {"ticker_factory": ticker_factory, "sleep": sleep}
                     # A request run loads only missing series and renews the last point.
                     if not refresh_depot_performance(
                         db, journal, depot, started, day, request_prices=True,
                         missing_only=run.kind == "request", clock=clock, pause=settings.fetch_pause,
+                        start=settings.performance_start,
                         **{name: value for name, value in options.items() if value is not None},
                     ):
                         reasons.append(PERFORMANCE_PARTIAL_MESSAGE)

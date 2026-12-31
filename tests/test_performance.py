@@ -556,3 +556,170 @@ def test_a_given_problem_makes_everything_unavailable_but_a_faulty_journal_names
     assert split.curve == () and split.sales is None
     faulty = run(problem="Synthetischer Grund.", rejected_rows=1)
     assert faulty.value_eur.reason != "Synthetischer Grund."
+
+
+PRIOR_BUY = date(2024, 2, 1)
+PRIOR_SALE = date(2024, 6, 1)
+PRIOR_CLOSE = date(2024, 12, 30)
+
+
+def test_start_drops_positions_sold_before_it():
+    trades = (
+        txn("P1", PRIOR_BUY, A, K.BUY, 10, 100),
+        txn("P2", PRIOR_SALE, A, K.SALE, 10, 80),
+        txn("T1", BUY_DAY, A, K.BUY, 5, 500),
+    )
+    result = run(trades, start=BUY_DAY, values={A: d(600)}, closes={A: prices((BUY_DAY, 100))})
+    assert result.net_purchases_eur.value == 500
+    assert result.gain_eur.value == 100
+    assert result.realized_eur.value == 0
+    assert result.open_eur.value == 100
+    assert (result.sales.gains, result.sales.losses, result.sales.zero) == (0, 0, 0)
+    assert result.sales.best == result.sales.weakest == ()
+    assert result.missing_tax_entries == ()
+    assert result.curve[0].day == BUY_DAY
+    assert result.years[0].year == BUY_DAY.year
+
+
+@pytest.mark.parametrize(("after_trades", "values", "net", "realized", "open_gain"), [
+    ((), {A: d(20)}, 12, 0, 8),
+    ((txn("S1", SALE_DAY, A, K.SALE, 4, 20),), {}, -8, 8, 0),
+])
+def test_start_values_opening_holding_at_last_close_before_start(
+    after_trades, values, net, realized, open_gain
+):
+    trades = (txn("P1", PRIOR_BUY, A, K.BUY, 4, 72), *after_trades)
+    closes = {A: prices((PRIOR_CLOSE, 3), (date(2024, 12, 31), -1))}
+    result = run(trades, start=BUY_DAY, values=values, closes=closes)
+    assert result.net_purchases_eur.value == net
+    assert result.gain_eur.value == 8
+    assert result.realized_eur.value == realized
+    assert result.open_eur.value == open_gain
+    assert result.realized_eur.value + result.open_eur.value == result.gain_eur.value
+
+
+def test_start_allows_zero_opening_close():
+    trades = (txn("P1", PRIOR_BUY, A, K.BUY, 4, 72),)
+    result = run(trades, start=BUY_DAY, values={A: d(5)}, closes={A: prices((PRIOR_CLOSE, 0))},
+                 etfs={})
+    assert result.net_purchases_eur.value == 0
+    assert result.gain_eur.value == 5
+
+
+def test_start_etf_comparisons_invest_opening_value_and_hide_earlier_days():
+    trades = (txn("P1", PRIOR_BUY, A, K.BUY, 4, 72),)
+    closes = {A: prices((PRIOR_BUY, 18), (PRIOR_CLOSE, 3))}
+    etf_a = prices((PRIOR_BUY, 4), (PRIOR_CLOSE, 6), (BUY_DAY, 6), (END, 9))
+    etf_b = prices((PRIOR_CLOSE, 3), (END, 4))
+    result = run(
+        trades,
+        start=BUY_DAY,
+        values={A: d(20)},
+        closes=closes,
+        etfs={"ETF1": etf_a, "ETF2": etf_b},
+        dividends={A: prices((PRIOR_SALE, 1))},
+    )
+    assert result.dividends_eur.value == 0
+    assert all(p.day >= BUY_DAY for p in result.curve)
+    assert all(p.day >= BUY_DAY for p in result.twr.index)
+    assert result.years[0].year == BUY_DAY.year
+    e1, e2 = result.comparisons
+    assert (e1.units.value, e1.value_eur.value, e1.gain_eur.value) == (2, 18, 6)
+    assert (e2.units.value, e2.value_eur.value, e2.gain_eur.value) == (4, 16, 4)
+    for etf in (e1, e2):
+        assert all(p.day >= BUY_DAY for p in etf.curve)
+        assert all(p.day >= BUY_DAY for p in etf.twr.index)
+
+
+def test_start_opening_lot_is_sold_first_by_fifo():
+    trades = (
+        txn("P1", PRIOR_BUY, A, K.BUY, 4, 72),
+        # Small txn_id verifies the opening lot still sorts ahead on start.
+        txn("0", BUY_DAY, A, K.BUY, 2, 10),
+        txn("S1", SALE_DAY, A, K.SALE, 5, 30),
+    )
+    closes = {A: prices((PRIOR_CLOSE, 3), (BUY_DAY, 5), (SALE_DAY, 6))}
+    result = run(trades, start=BUY_DAY, values={A: d(8)}, closes=closes, etfs={})
+    assert result.net_purchases_eur.value == -8
+    assert result.realized_eur.value == 13  # 30 - (4 * 3 + 1 * 5)
+    assert result.open_eur.value == 3  # 8 - 5
+    assert result.gain_eur.value == 16
+
+    sold_on_start = (
+        txn("P1", PRIOR_BUY, A, K.BUY, 4, 72),
+        txn("0", BUY_DAY, A, K.SALE, 4, 20),
+    )
+    same_day = run(sold_on_start, start=BUY_DAY, values={}, closes={A: prices((PRIOR_CLOSE, 3))},
+                   etfs={})
+    assert same_day.realized_eur.value == 8 and same_day.open_eur.value == 0
+
+
+@pytest.mark.parametrize("arrival", [BUY_DAY, date(2025, 1, 10)])
+def test_start_carries_linked_transfer_across_start_without_cash_flow(arrival):
+    trades = (
+        txn("P1", PRIOR_BUY, A, K.BUY, 4, 72),
+        txn("Z_OUT", date(2024, 12, 20), A, K.TRANSFER_OUT, 4),
+        txn("A_IN", arrival, B, K.TRANSFER_IN, 2, reference="Z_OUT"),
+    )
+    closes = {A: prices((PRIOR_CLOSE, 3)), B: prices((arrival, 8))}
+    result = run(
+        trades, start=BUY_DAY, values={B: d(20)}, closes=closes,
+        etfs={"ETF": prices((PRIOR_CLOSE, 6), (END, 9))},
+    )
+    assert result.net_purchases_eur.value == 12
+    assert result.value_eur.value == 20
+    assert result.gain_eur.value == 8
+    assert result.realized_eur.value == 0
+    assert result.open_eur.value == 8
+    assert (result.sales.gains, result.sales.losses, result.sales.zero) == (0, 0, 0)
+    assert all(p.value_eur > 0 for p in result.curve)
+    assert result.comparisons[0].units.value == 2
+
+
+def test_start_partial_transfer_in_transit_keeps_fifo_order():
+    trades = (
+        txn("P1", PRIOR_BUY, A, K.BUY, 10, 100),
+        txn("Z_OUT", date(2024, 12, 20), A, K.TRANSFER_OUT, 4),
+        txn("B1", BUY_DAY, A, K.BUY, 3, 60),
+        txn("S1", date(2025, 1, 5), A, K.SALE, 7, 140),
+        txn("A_IN", date(2025, 1, 10), B, K.TRANSFER_IN, 4, reference="Z_OUT"),
+    )
+    closes = {A: prices((PRIOR_CLOSE, 15)), B: prices((date(2025, 1, 10), 15))}
+    result = run(trades, start=BUY_DAY, values={A: d(50), B: d(80)}, closes=closes, etfs={})
+    # Opening A is 10 * 15 = 150; 4 units (60) go to B before S1 sells 6 opening + 1 from B1.
+    assert result.net_purchases_eur.value == 70
+    assert result.realized_eur.value == 30  # 140 - (6 * 15 + 1 * 20)
+    assert result.open_eur.value == 30  # (50 - 40) + (80 - 60)
+    assert result.gain_eur.value == 60
+
+
+@pytest.mark.parametrize(("extra", "kwargs", "expected"), [
+    ((txn("BAD", PRIOR_SALE, B, K.SALE, 1, 5),), {"start": BUY_DAY}, "widersprüchlich"),
+    ((txn("BAD", PRIOR_SALE, B, K.SALE, 1, 5),), {"start": END + timedelta(1)}, "widersprüchlich"),
+    ((), {"start": BUY_DAY, "rejected_rows": 1}, "abgelehnte Zeilen"),
+])
+def test_start_checks_full_journal_before_cutting(extra, kwargs, expected):
+    result = run((*extra, *TRADES), **kwargs)
+    assert result.value_eur.value is None and expected in result.value_eur.reason
+    assert result.gain_eur.value is None and expected in result.gain_eur.reason
+    assert result.curve == () and result.sales is None
+
+
+@pytest.mark.parametrize(("trades", "closes", "start"), [
+    ((txn("P1", PRIOR_BUY, A, K.BUY, 4, 72),), {A: prices((BUY_DAY, 3))}, BUY_DAY),
+    ((txn("P1", PRIOR_BUY, A, K.BUY, 4, 72),), {A: prices((PRIOR_CLOSE, -1))}, BUY_DAY),
+    (TRADES, CLOSES, END + timedelta(1)),
+    ((txn("P1", PRIOR_BUY, A, K.BUY, 4, 72), txn("P2", PRIOR_SALE, A, K.SALE, 4, 80)), {}, BUY_DAY),
+])
+def test_start_unavailable_cases_name_no_instrument(trades, closes, start):
+    result = run(trades, closes=closes, start=start)
+    for figure in (result.net_purchases_eur, result.value_eur, result.gain_eur,
+                   result.twr.total_percent, result.comparisons[0].units):
+        assert figure.value is None and figure.reason
+        assert A not in figure.reason and B not in figure.reason and "ETF" not in figure.reason
+    assert result.curve == () and result.years == () and result.sales is None
+
+
+@pytest.mark.parametrize("start", [None, BUY_DAY - timedelta(days=30), BUY_DAY])
+def test_start_before_or_on_first_booking_changes_nothing(start):
+    assert run(start=start) == run()
