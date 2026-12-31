@@ -222,6 +222,7 @@ def _validate_https_url(value: object, path: str) -> str:
         parts.scheme != "https"
         or not hostname
         or "@" in parts.netloc
+        or parts.netloc.endswith(":")
         or parts.username is not None
         or parts.password is not None
     ):
@@ -258,7 +259,7 @@ def _parse_decimal_number(value: object, path: str) -> Decimal:
         _fail("non_finite_value", path, "unparseable number")
     if not number.is_finite():
         _fail("non_finite_value", path, "non-finite number")
-    if abs(number) > MAX_ABS_NUMBER:
+    if number.copy_abs() > MAX_ABS_NUMBER:
         _fail("invalid_value", path, "number magnitude out of bounds")
     if number != 0 and number.adjusted() < -30:
         _fail("invalid_value", path, "number exponent out of bounds")
@@ -897,7 +898,10 @@ def decode_report(payload: str | bytes) -> AnalysisReport:
         except UnicodeDecodeError:
             _fail("invalid_json", "", "invalid UTF-8")
     elif type(payload) is str:
-        if len(payload.encode("utf-8", "surrogatepass")) > MAX_REPORT_BYTES:
+        if (
+            len(payload) > MAX_REPORT_BYTES
+            or len(payload.encode("utf-8", "surrogatepass")) > MAX_REPORT_BYTES
+        ):
             _fail("payload_too_large", "", f"exceeds {MAX_REPORT_BYTES} bytes")
         text = payload
     else:
@@ -951,7 +955,7 @@ def _format_temporal(value: date | datetime) -> str:
 
 def _format_decimal(value: Decimal) -> str:
     """Serialize a finite bounded ``Decimal`` as an exact JSON number token."""
-    if not value.is_finite() or abs(value) > MAX_ABS_NUMBER:
+    if not value.is_finite() or value.copy_abs() > MAX_ABS_NUMBER:
         _fail("non_finite_value", "", "non-finite or out-of-bounds decimal")
     if value == 0:
         return "0"

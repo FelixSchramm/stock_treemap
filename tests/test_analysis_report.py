@@ -4,7 +4,7 @@ import copy
 import json
 import re
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import pytest
@@ -176,6 +176,7 @@ def test_schema_document_is_valid_json_and_aligned_with_contract():
         "sources",
         "scenarios",
     }
+    assert schema["properties"]["schema_version"] == {"type": "integer", "const": 1}
     assert set(schema["properties"]["metrics"]["required"]) == {
         "last_close",
         "market_cap",
@@ -183,6 +184,11 @@ def test_schema_document_is_valid_json_and_aligned_with_contract():
         "revenue_yoy_growth",
         "eligible_fcf",
     }
+    metric_props = schema["properties"]["metrics"]["properties"]
+    assert metric_props["last_close"]["allOf"][1]["properties"]["value"] == {"exclusiveMinimum": 0}
+    assert metric_props["market_cap"]["allOf"][1]["properties"]["value"] == {"exclusiveMinimum": 0}
+    assert metric_props["latest_annual_revenue"]["allOf"][1]["properties"]["value"] == {"minimum": 0}
+    assert metric_props["revenue_yoy_growth"]["allOf"][1]["properties"]["value"] == {"exclusiveMinimum": -1}
     assert set(
         schema["$defs"]["availableScenarios"]["properties"]["results"]["required"]
     ) == {"cautious", "base", "optimistic"}
@@ -302,11 +308,25 @@ def test_rejects_non_finite_json_constants(token):
 
 
 def test_rejects_extreme_exponent_numbers():
-    """AC4: absurdly large or tiny exponents are rejected."""
-    raw_large = EXAMPLE_PATH.read_text(encoding="utf-8").replace("124.5", "1e500", 1)
-    _expect_error(raw_large, "invalid_value")
-    raw_tiny = EXAMPLE_PATH.read_text(encoding="utf-8").replace("124.5", "1e-500", 1)
-    _expect_error(raw_tiny, "invalid_value")
+    """AC4: absurdly large or tiny exponents and context-rounded overflows are rejected."""
+    base = EXAMPLE_PATH.read_text(encoding="utf-8")
+    _expect_error(base.replace("124.5", "1e500", 1), "invalid_value")
+    _expect_error(base.replace("124.5", "1e-500", 1), "invalid_value")
+    # Values slightly above 1e100 would round to 1e100 under abs() at default prec=28.
+    _expect_error(
+        base.replace("124.5", "1.000000000000000000000000000000001e100", 1),
+        "invalid_value",
+    )
+    _expect_error(
+        base.replace("710000000", "-1.000000000000000000000000000000001e100", 1),
+        "invalid_value",
+    )
+    with localcontext() as ctx:
+        ctx.prec = 3
+        _expect_error(base.replace("124.5", "1.0001e100", 1), "invalid_value")
+    at_bound = decode_report(base.replace("710000000", "-1e100", 1))
+    assert at_bound.metrics.eligible_fcf.value == Decimal("-1e100")
+    assert decode_report(encode_report(at_bound)) == at_bound
 
 
 @pytest.mark.parametrize(
@@ -383,6 +403,7 @@ def test_rejects_empty_summary_and_dangling_or_duplicate_sources():
         "https://example.com/\nline",
         "https://[unclosed",
         "https://example.com:99999/filing",
+        "https://example.com:/filing",
         "HTTPS://example.com/upper",
         "https://",
         "",
