@@ -50,6 +50,8 @@ from portfolio_dashboard.owner_claims import compute_owner_ref
 from portfolio_dashboard.sheet_parser import SHEET_HEADERS, _normal_header
 from portfolio_dashboard.sheet_tables import (
     _SERIAL_EPOCH,
+    INSTRUMENT_COLUMNS,
+    PRICE_COLUMNS,
     TRANSACTION_COLUMNS,
 )
 from portfolio_dashboard.sheets_adapter import (
@@ -82,9 +84,16 @@ _MAX_SERIAL_DAY = 99_999
 _MAX_EXACT_JSON_INT = 2**53
 _MAX_TOOL_LEN = 120
 _MAX_TEXT_LEN = 500
+_MAX_FORMULA_LEN = 2_000
 _MAX_ROWS_PER_CHANGE_SET = 500
+DEPOT_MIN_INSERT_ROW = 10
 DEPOT_FORBIDDEN_COLUMNS = frozenset({"anzahl"})
 DEPOT_ALLOWED_INVESTED_COLUMNS = frozenset({"investiert", "investiert (eur)"})
+_READ_FIELDS_WITH_SHEET_ID = (
+    "sheets(properties(sheetId,title),"
+    "data(startRow,startColumn,rowData(values("
+    "userEnteredValue,effectiveValue,effectiveFormat/numberFormat/type))))"
+)
 
 _DDL_JOURNAL_CHANGES = (
     "CREATE TABLE journal_changes ("
@@ -210,6 +219,9 @@ class JournalTabRole(StrEnum):
     PURCHASES = "Käufe"
     SALES = "Verkäufe"
     DEPOT = "Depot"
+    INSTRUMENTS = "Instrumente"
+    MANUAL_PRICES = "Kurse_manuell"
+    WATCHLIST = "Watchlist"
 
 
 class JournalChangeState(StrEnum):
@@ -232,12 +244,13 @@ class JournalWriteStatus(StrEnum):
 
 
 class CellKind(StrEnum):
-    """Explicit cell type tags preserving numbers, dates and literal text."""
+    """Explicit cell type tags preserving numbers, dates, literal text and copied formulas."""
 
     EMPTY = "empty"
     TEXT = "text"
     NUMBER = "number"
     DATE = "date"
+    FORMULA = "formula"
 
 
 class RowWriteMode(StrEnum):
@@ -312,18 +325,24 @@ def _decimal_to_json_number(value: Decimal) -> int | float:
 
 @dataclass(frozen=True, slots=True)
 class JournalCellValue:
-    """Typed literal cell value preventing coercion between text, numbers and dates."""
+    """Typed cell value preventing coercion between text, numbers, dates and formulas."""
 
     kind: CellKind
     text: str | None = None
     number: Decimal | None = None
     day: date | None = None
+    formula: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, CellKind):
             raise ValueError("invalid cell kind")
         if self.kind is CellKind.EMPTY:
-            if self.text is not None or self.number is not None or self.day is not None:
+            if (
+                self.text is not None
+                or self.number is not None
+                or self.day is not None
+                or self.formula is not None
+            ):
                 raise ValueError("empty cell must not carry a value")
         elif self.kind is CellKind.TEXT:
             if (
@@ -334,16 +353,29 @@ class JournalCellValue:
                 or _FORBIDDEN_CONTROL_RE.search(self.text)
                 or self.number is not None
                 or self.day is not None
+                or self.formula is not None
             ):
                 raise ValueError("invalid text cell value")
         elif self.kind is CellKind.NUMBER:
-            if self.text is not None or self.day is not None:
-                raise ValueError("number cell must not carry text or date")
+            if self.text is not None or self.day is not None or self.formula is not None:
+                raise ValueError("number cell must not carry text, date or formula")
             _decimal_to_json_number(self.number)  # type: ignore[arg-type]
         elif self.kind is CellKind.DATE:
-            if self.text is not None or self.number is not None:
-                raise ValueError("date cell must not carry text or number")
+            if self.text is not None or self.number is not None or self.formula is not None:
+                raise ValueError("date cell must not carry text, number or formula")
             date_to_serial(self.day)  # type: ignore[arg-type]
+        elif self.kind is CellKind.FORMULA:
+            if (
+                type(self.formula) is not str
+                or not self.formula.startswith("=")
+                or len(self.formula) < 2
+                or len(self.formula) > _MAX_FORMULA_LEN
+                or _FORBIDDEN_CONTROL_RE.search(self.formula)
+                or self.text is not None
+                or self.number is not None
+                or self.day is not None
+            ):
+                raise ValueError("invalid formula cell value")
 
     @classmethod
     def empty(cls) -> JournalCellValue:
@@ -369,8 +401,13 @@ class JournalCellValue:
         """Return a Sheet date cell value stored as its serial day number."""
         return cls(CellKind.DATE, day=value)
 
+    @classmethod
+    def from_formula(cls, formula: str) -> JournalCellValue:
+        """Return an adapted formula cell value for ``updateCells`` only."""
+        return cls(CellKind.FORMULA, formula=formula)
+
     def to_sheets_value(self) -> str | int | float:
-        """Encode this value for a ``RAW`` ``values:batchUpdate`` request."""
+        """Encode this literal value for a ``RAW`` ``values:batchUpdate`` request."""
         if self.kind is CellKind.EMPTY:
             return ""
         if self.kind is CellKind.TEXT:
@@ -379,8 +416,26 @@ class JournalCellValue:
         if self.kind is CellKind.NUMBER:
             assert self.number is not None
             return _decimal_to_json_number(self.number)
+        if self.kind is CellKind.FORMULA:
+            raise ValueError("formula cell cannot be encoded as a RAW value")
         assert self.day is not None
         return date_to_serial(self.day)
+
+    def to_user_entered_value(self) -> dict[str, object]:
+        """Encode this typed cell for ``spreadsheets:batchUpdate`` ``updateCells``."""
+        if self.kind is CellKind.EMPTY:
+            return {}
+        if self.kind is CellKind.TEXT:
+            assert self.text is not None
+            return {"stringValue": self.text}
+        if self.kind is CellKind.NUMBER:
+            assert self.number is not None
+            return {"numberValue": _decimal_to_json_number(self.number)}
+        if self.kind is CellKind.DATE:
+            assert self.day is not None
+            return {"numberValue": date_to_serial(self.day)}
+        assert self.formula is not None
+        return {"formulaValue": self.formula}
 
     def to_log_dict(self) -> dict[str, object]:
         """Serialize this typed value losslessly for the SQLite change log."""
@@ -392,6 +447,9 @@ class JournalCellValue:
         if self.kind is CellKind.NUMBER:
             assert self.number is not None
             return {"type": CellKind.NUMBER.value, "value": str(self.number)}
+        if self.kind is CellKind.FORMULA:
+            assert self.formula is not None
+            return {"type": CellKind.FORMULA.value, "value": self.formula}
         assert self.day is not None
         return {
             "type": CellKind.DATE.value,
@@ -434,6 +492,14 @@ class JournalCellValue:
                 return cls.from_date(parsed)
             except ValueError:
                 raise JournalChangeLogError("corrupt") from None
+        if kind == CellKind.FORMULA.value and set(raw) == {"type", "value"}:
+            val = raw["value"]
+            if type(val) is not str:
+                raise JournalChangeLogError("corrupt")
+            try:
+                return cls.from_formula(val)
+            except ValueError:
+                raise JournalChangeLogError("corrupt") from None
         raise JournalChangeLogError("corrupt")
 
     def same_value(self, other: JournalCellValue) -> bool:
@@ -447,10 +513,14 @@ class JournalCellValue:
         if self.kind is CellKind.NUMBER:
             assert self.number is not None and other.number is not None
             return self.number == other.number
+        if self.kind is CellKind.FORMULA:
+            return self.formula == other.formula
         return self.day == other.day
 
     def matches_cell(self, cell: _GridCell) -> bool:
-        """Return True when a live ``CellData`` cell strictly matches this literal value."""
+        """Return True when a live ``CellData`` cell strictly matches this value."""
+        if self.kind is CellKind.FORMULA:
+            return cell.formula == self.formula
         if cell.formula is not None or cell.is_error:
             return False
         if self.kind is CellKind.EMPTY:
@@ -570,11 +640,35 @@ DEPOT_TAB_POLICY = TabPolicy(
 )
 
 
+INSTRUMENTS_TAB_POLICY = TabPolicy(
+    role=JournalTabRole.INSTRUMENTS,
+    expected_headers=INSTRUMENT_COLUMNS,
+    writable_columns=frozenset(
+        col for col in INSTRUMENT_COLUMNS if col not in {"geprueft", "basiswert_isin"}
+    ),
+    max_rows=2_000,
+    column_count=len(INSTRUMENT_COLUMNS),
+    allow_row_append=True,
+    allow_row_update=False,
+)
+MANUAL_PRICES_TAB_POLICY = TabPolicy(
+    role=JournalTabRole.MANUAL_PRICES,
+    expected_headers=PRICE_COLUMNS,
+    writable_columns=frozenset(PRICE_COLUMNS),
+    max_rows=2_000,
+    column_count=len(PRICE_COLUMNS),
+    allow_row_append=True,
+    allow_row_update=False,
+)
+
+
 def _default_tab_policies() -> Mapping[JournalTabRole, TabPolicy]:
     """Return built-in policies for tabs whose schemas are defined in this repository."""
     return MappingProxyType({
         JournalTabRole.TRANSACTIONS: TRANSACTIONS_TAB_POLICY,
         JournalTabRole.DEPOT: DEPOT_TAB_POLICY,
+        JournalTabRole.INSTRUMENTS: INSTRUMENTS_TAB_POLICY,
+        JournalTabRole.MANUAL_PRICES: MANUAL_PRICES_TAB_POLICY,
     })
 
 
@@ -699,6 +793,25 @@ class RowChange:
         return (
             f"RowChange(tab={self.tab!r}, row={self.row!r}, "
             f"mode={self.mode!r}, columns={len(self.after)})"
+        )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DepotRowInsert:
+    """Guarded row insertion inside the ``Depot`` position block (never rows 2..9)."""
+
+    insert_row: int
+    neighbour_row: int
+    block_first_row: int
+    block_last_row: int
+    after: Mapping[str, JournalCellValue]
+    expected_neighbour_formulas: Mapping[str, str] = field(default_factory=dict)
+    expected_sum_rows: tuple[tuple[int, Mapping[str, str]], ...] = ()
+
+    def __repr__(self) -> str:
+        return (
+            f"DepotRowInsert(insert_row={self.insert_row!r}, "
+            f"neighbour_row={self.neighbour_row!r}, columns={len(self.after)})"
         )
 
 
@@ -1279,7 +1392,27 @@ class SheetsJournalWriter:
             return None, "writer_disabled"
         if not roles or any(role not in self._config.tab_policies for role in roles):
             return None, "tab_not_configured"
-        return self._read_tabs(roles)
+        grids, _, err = self._read_tabs_full(roles, include_sheet_ids=False)
+        return grids, err
+
+    def read_tabs_with_sheet_ids(
+        self,
+        roles: Sequence[JournalTabRole],
+    ) -> tuple[
+        dict[JournalTabRole, list[list[_GridCell]]] | None,
+        dict[JournalTabRole, int] | None,
+        str | None,
+    ]:
+        """Read bounded value+formula grids and numeric ``sheetId``s for configured tabs.
+
+        :param roles: Allowed tab roles configured in ``self._config.tab_policies``.
+        :return: ``(grids, sheet_ids, error_code)``.
+        """
+        if not self.enabled:
+            return None, None, "writer_disabled"
+        if not roles or any(role not in self._config.tab_policies for role in roles):
+            return None, None, "tab_not_configured"
+        return self._read_tabs_full(roles, include_sheet_ids=True)
 
     def _preflight_common(
         self,
@@ -1338,6 +1471,8 @@ class SheetsJournalWriter:
             for col_name, val in row_change.after.items():
                 if type(col_name) is not str or not isinstance(val, JournalCellValue):
                     return "invalid_cell_value"
+                if val.kind is CellKind.FORMULA:
+                    return "invalid_cell_value"
                 norm = _normal_header(col_name)
                 if row_change.tab is JournalTabRole.DEPOT and norm in DEPOT_FORBIDDEN_COLUMNS:
                     return "forbidden_column"
@@ -1358,6 +1493,8 @@ class SheetsJournalWriter:
                 for col_name, val in row_change.before.items():
                     if type(col_name) is not str or not isinstance(val, JournalCellValue):
                         return "invalid_cell_value"
+                    if val.kind is CellKind.FORMULA:
+                        return "invalid_cell_value"
                     norm = _normal_header(col_name)
                     if norm in before_norm:
                         return "invalid_request"
@@ -1372,6 +1509,20 @@ class SheetsJournalWriter:
         self, roles: Sequence[JournalTabRole]
     ) -> tuple[dict[JournalTabRole, list[list[_GridCell]]] | None, str | None]:
         """Fetch value+formula grids for the requested tabs in one bounded GET."""
+        grids, _, err = self._read_tabs_full(roles, include_sheet_ids=False)
+        return grids, err
+
+    def _read_tabs_full(
+        self,
+        roles: Sequence[JournalTabRole],
+        *,
+        include_sheet_ids: bool,
+    ) -> tuple[
+        dict[JournalTabRole, list[list[_GridCell]]] | None,
+        dict[JournalTabRole, int] | None,
+        str | None,
+    ]:
+        """Fetch value+formula grids (and optionally ``sheetId``s) in one bounded GET."""
         assert self._config.spreadsheet_id is not None
         assert self._session is not None
         policies = [self._config.tab_policies[role] for role in roles]
@@ -1380,11 +1531,12 @@ class SheetsJournalWriter:
             "https://sheets.googleapis.com/v4/spreadsheets/"
             f"{quote(self._config.spreadsheet_id, safe='')}?{query}"
         )
+        fields = _READ_FIELDS_WITH_SHEET_ID if include_sheet_ids else _READ_FIELDS
         try:
             with _private_transport_diagnostics():
                 response = self._session.get(
                     url,
-                    params={"fields": _READ_FIELDS},
+                    params={"fields": fields},
                     timeout=self._config.timeout_seconds,
                     allow_redirects=False,
                     verify=True,
@@ -1392,50 +1544,58 @@ class SheetsJournalWriter:
                 try:
                     status = response.status_code
                     if type(status) is not int:
-                        return None, "sheet_invalid_response"
+                        return None, None, "sheet_invalid_response"
                     if status != 200:
-                        return None, _http_error_code(status)
+                        return None, None, _http_error_code(status)
                     payload = response.json(
                         parse_float=Decimal, parse_constant=_reject_constant
                     )
                 finally:
                     response.close()
         except (Timeout, TimeoutError):
-            return None, "sheet_timeout"
+            return None, None, "sheet_timeout"
         except ValueError:
-            return None, "sheet_invalid_response"
+            return None, None, "sheet_invalid_response"
         except Exception:
-            return None, "sheet_transport_error"
+            return None, None, "sheet_transport_error"
 
         if not isinstance(payload, dict):
-            return None, "sheet_invalid_response"
+            return None, None, "sheet_invalid_response"
         sheets = payload.get("sheets")
         if not isinstance(sheets, list) or len(sheets) != len(policies):
-            return None, "unexpected_tab"
-        by_title: dict[str, object] = {}
+            return None, None, "unexpected_tab"
+        by_title: dict[str, dict[str, object]] = {}
         for sheet in sheets:
             if not isinstance(sheet, dict):
-                return None, "sheet_invalid_response"
+                return None, None, "sheet_invalid_response"
             props = sheet.get("properties")
             title = props.get("title") if isinstance(props, dict) else None
             if not isinstance(title, str) or title in by_title:
-                return None, "unexpected_tab"
+                return None, None, "unexpected_tab"
             by_title[title] = sheet
         expected_titles = {policy.role.value for policy in policies}
         if set(by_title) != expected_titles:
-            return None, "unexpected_tab"
+            return None, None, "unexpected_tab"
         grids: dict[JournalTabRole, list[list[_GridCell]]] = {}
+        sheet_ids: dict[JournalTabRole, int] = {}
         try:
             for policy in policies:
+                sheet_obj = by_title[policy.role.value]
                 grids[policy.role] = _decode_tab_grid(
-                    by_title[policy.role.value],
+                    sheet_obj,
                     expected_start_row=0,
                     expected_rows=policy.max_rows,
                     expected_cols=policy.column_count,
                 )
+                if include_sheet_ids:
+                    props = sheet_obj.get("properties")
+                    sid = props.get("sheetId") if isinstance(props, dict) else None
+                    if type(sid) is not int or sid < 0:
+                        return None, None, "sheet_invalid_response"
+                    sheet_ids[policy.role] = sid
         except ValueError:
-            return None, "sheet_invalid_response"
-        return grids, None
+            return None, None, "sheet_invalid_response"
+        return grids, (sheet_ids if include_sheet_ids else None), None
 
     def _plan_from_snapshot(
         self,
@@ -2080,6 +2240,560 @@ class SheetsJournalWriter:
                 written_ranges=written_ranges,
                 safe_to_repeat=True,
                 retryable=True,
+            )
+        return _result(
+            JournalWriteStatus.UNKNOWN,
+            reason,
+            change_id=request.change_id,
+            state=JournalChangeState.UNKNOWN,
+            written_ranges=written_ranges,
+        )
+
+    def _preflight_depot_insert(
+        self,
+        request: JournalWriteRequest,
+        depot_insert: DepotRowInsert,
+    ) -> str | None:
+        """Validate a composite new-position write before any network call."""
+        if not isinstance(depot_insert, DepotRowInsert):
+            return "invalid_request"
+        if JournalTabRole.DEPOT not in self._config.tab_policies:
+            return "tab_not_configured"
+        depot_policy = self._config.tab_policies[JournalTabRole.DEPOT]
+        if (
+            type(depot_insert.insert_row) is not int
+            or type(depot_insert.neighbour_row) is not int
+            or type(depot_insert.block_first_row) is not int
+            or type(depot_insert.block_last_row) is not int
+        ):
+            return "invalid_request"
+        if (
+            depot_insert.block_first_row < DEPOT_MIN_INSERT_ROW
+            or depot_insert.insert_row < DEPOT_MIN_INSERT_ROW
+            or depot_insert.neighbour_row < DEPOT_MIN_INSERT_ROW
+            or depot_insert.insert_row > depot_insert.block_last_row
+            or depot_insert.neighbour_row != depot_insert.insert_row - 1
+            or depot_insert.neighbour_row < depot_insert.block_first_row
+            or depot_insert.block_last_row + 1 > depot_policy.max_rows
+        ):
+            return "row_out_of_bounds"
+        if not depot_insert.after or not isinstance(depot_insert.after, Mapping):
+            return "invalid_request"
+        allowed_headers = {_normal_header(h) for h in depot_policy.expected_headers}
+        seen_norm: set[str] = set()
+        for col_name, val in depot_insert.after.items():
+            if type(col_name) is not str or not isinstance(val, JournalCellValue):
+                return "invalid_cell_value"
+            norm = _normal_header(col_name)
+            if norm not in allowed_headers or norm in seen_norm:
+                return "forbidden_column"
+            if val.kind is CellKind.EMPTY:
+                return "invalid_request"
+            if norm in DEPOT_FORBIDDEN_COLUMNS and val.kind is not CellKind.FORMULA:
+                return "forbidden_column"
+            seen_norm.add(norm)
+        for row_change in request.rows:
+            if row_change.tab is JournalTabRole.DEPOT:
+                return "depot_insert_forbidden"
+            if row_change.mode is not RowWriteMode.APPEND_EMPTY:
+                return "invalid_request"
+        return self._preflight_rows(request)
+
+    def _group_update_cells_requests(
+        self,
+        *,
+        sheet_id: int,
+        row_number: int,
+        col_values: Mapping[int, JournalCellValue],
+    ) -> list[dict[str, object]]:
+        """Build minimal contiguous ``updateCells`` requests preserving untouched cells."""
+        sorted_cols = sorted(col_values)
+        requests: list[dict[str, object]] = []
+        start = end = sorted_cols[0]
+        for col in sorted_cols[1:]:
+            if col == end + 1:
+                end = col
+            else:
+                requests.append({
+                    "updateCells": {
+                        "start": {
+                            "sheetId": sheet_id,
+                            "rowIndex": row_number - 1,
+                            "columnIndex": start,
+                        },
+                        "rows": [
+                            {
+                                "values": [
+                                    {"userEnteredValue": col_values[c].to_user_entered_value()}
+                                    for c in range(start, end + 1)
+                                ]
+                            }
+                        ],
+                        "fields": "userEnteredValue",
+                    }
+                })
+                start = end = col
+        requests.append({
+            "updateCells": {
+                "start": {
+                    "sheetId": sheet_id,
+                    "rowIndex": row_number - 1,
+                    "columnIndex": start,
+                },
+                "rows": [
+                    {
+                        "values": [
+                            {"userEnteredValue": col_values[c].to_user_entered_value()}
+                            for c in range(start, end + 1)
+                        ]
+                    }
+                ],
+                "fields": "userEnteredValue",
+            }
+        })
+        return requests
+
+    def _post_spreadsheet_batch_update(
+        self,
+        requests: list[dict[str, object]],
+    ) -> tuple[bool, JournalWriteStatus | None, str | None]:
+        """Execute one atomic ``spreadsheets:batchUpdate`` request."""
+        assert self._config.spreadsheet_id is not None
+        assert self._session is not None
+        url = (
+            "https://sheets.googleapis.com/v4/spreadsheets/"
+            f"{quote(self._config.spreadsheet_id, safe='')}:batchUpdate"
+        )
+        try:
+            with _private_transport_diagnostics():
+                response = self._session.post(
+                    url,
+                    json={"requests": requests},
+                    timeout=self._config.timeout_seconds,
+                    allow_redirects=False,
+                    verify=True,
+                )
+                try:
+                    status = response.status_code
+                    if type(status) is not int:
+                        return False, JournalWriteStatus.UNKNOWN, "write_outcome_unknown"
+                    if status in (400, 401, 403, 404):
+                        return False, JournalWriteStatus.REFUSED, _http_error_code(status)
+                    if status != 200:
+                        return False, JournalWriteStatus.UNKNOWN, "write_outcome_unknown"
+                    payload = response.json(
+                        parse_float=Decimal, parse_constant=_reject_constant
+                    )
+                finally:
+                    response.close()
+        except Exception:
+            return False, JournalWriteStatus.UNKNOWN, "write_outcome_unknown"
+
+        if not isinstance(payload, dict):
+            return False, JournalWriteStatus.UNKNOWN, "write_response_mismatch"
+        replies = payload.get("replies")
+        if not isinstance(replies, list) or len(replies) != len(requests):
+            return False, JournalWriteStatus.UNKNOWN, "write_response_mismatch"
+        return True, None, None
+
+    def _request_matches_depot_insert_record(
+        self,
+        request: JournalWriteRequest,
+        depot_insert: DepotRowInsert,
+        record: JournalChangeRecord,
+    ) -> bool:
+        """Return True when ``request`` + ``depot_insert`` exactly match ``record``."""
+        req_pairs: dict[tuple[JournalTabRole, int, str], JournalCellValue] = {}
+        for row_change in request.rows:
+            for col_name, new_val in row_change.after.items():
+                req_pairs[(row_change.tab, row_change.row, _normal_header(col_name))] = new_val
+        for col_name, new_val in depot_insert.after.items():
+            req_pairs[(JournalTabRole.DEPOT, depot_insert.insert_row, _normal_header(col_name))] = (
+                new_val
+            )
+        rec_pairs = {
+            (cell.tab, cell.row, _normal_header(cell.column)): cell.value
+            for cell in record.cells_after
+        }
+        if set(req_pairs) != set(rec_pairs):
+            return False
+        return all(req_pairs[key].same_value(rec_pairs[key]) for key in req_pairs)
+
+    def apply_with_depot_insert(
+        self,
+        request: JournalWriteRequest,
+        *,
+        depot_insert: DepotRowInsert,
+        grant: JournalWriteGrant | None = None,
+    ) -> JournalWriteResult:
+        """Apply append rows plus one guarded ``Depot`` row insert in one HTTP request.
+
+        Uses ``spreadsheets:batchUpdate`` (``insertDimension`` + typed
+        ``updateCells``) so user-supplied strings starting with ``=`` remain
+        literal ``stringValue`` entries and only adapted neighbour formulas use
+        ``formulaValue``. Logs every cell in the SQLite change log and verifies
+        all written cells, blank ``geprueft``, copied formulas and shifted sum
+        formulas on read-back.
+        """
+        if not isinstance(request, JournalWriteRequest):
+            return _result(JournalWriteStatus.REFUSED, "invalid_request")
+        preflight_err = self._preflight_common(
+            change_id=request.change_id, tool=request.tool, grant=grant
+        )
+        if preflight_err is not None:
+            return _result(JournalWriteStatus.REFUSED, preflight_err)
+        row_err = self._preflight_depot_insert(request, depot_insert)
+        if row_err is not None:
+            return _result(JournalWriteStatus.REFUSED, row_err, change_id=request.change_id)
+
+        assert self._change_log is not None and self._config.spreadsheet_id is not None
+        workbook_hash = _compute_workbook_hash(self._config.spreadsheet_id)
+        try:
+            existing = self._change_log.get(request.change_id)
+        except JournalChangeLogError:
+            return _result(
+                JournalWriteStatus.REFUSED, "change_log_error", change_id=request.change_id
+            )
+        now = self._clock().astimezone(UTC)
+        if existing is not None:
+            if not hmac.compare_digest(existing.spreadsheet_id_hash, workbook_hash):
+                return _result(
+                    JournalWriteStatus.REFUSED,
+                    "wrong_workbook",
+                    change_id=request.change_id,
+                )
+            if existing.tool != request.tool or not self._request_matches_depot_insert_record(
+                request, depot_insert, existing
+            ):
+                return _result(
+                    JournalWriteStatus.REFUSED,
+                    "change_id_conflict",
+                    change_id=request.change_id,
+                )
+            if existing.state is JournalChangeState.WRITTEN:
+                return _result(
+                    JournalWriteStatus.ALREADY_WRITTEN,
+                    "already_written",
+                    change_id=request.change_id,
+                    state=JournalChangeState.WRITTEN,
+                )
+            if existing.state is JournalChangeState.UNKNOWN:
+                return self._reconcile_record(existing, now)
+
+        roles = tuple(dict.fromkeys([*(row.tab for row in request.rows), JournalTabRole.DEPOT]))
+        before_grids, sheet_ids, read_err = self._read_tabs_full(roles, include_sheet_ids=True)
+        if read_err is not None or before_grids is None or sheet_ids is None:
+            return _result(
+                JournalWriteStatus.REFUSED,
+                read_err or "sheet_invalid_response",
+                change_id=request.change_id,
+            )
+
+        append_before, append_after, _, plan_err = self._plan_from_snapshot(request, before_grids)
+        if plan_err is not None or append_before is None or append_after is None:
+            status, reason = plan_err or (JournalWriteStatus.REFUSED, "changed_headers")
+            return _result(status, reason, change_id=request.change_id)
+
+        depot_policy = self._config.tab_policies[JournalTabRole.DEPOT]
+        depot_rows = before_grids[JournalTabRole.DEPOT]
+        depot_map, depot_hdr_err = _validate_tab_headers(depot_rows, depot_policy)
+        if depot_hdr_err is not None or depot_map is None:
+            return _result(
+                JournalWriteStatus.REFUSED,
+                depot_hdr_err or "changed_headers",
+                change_id=request.change_id,
+            )
+
+        # Verify neighbour formulas and sum rows match the preview snapshot exactly.
+        for col_name, expected_formula in depot_insert.expected_neighbour_formulas.items():
+            col_idx = depot_map.get(_normal_header(col_name))
+            if col_idx is None:
+                return _result(
+                    JournalWriteStatus.REFUSED, "changed_headers", change_id=request.change_id
+                )
+            live = _cell_at(depot_rows, depot_insert.neighbour_row - 1, col_idx)
+            if live.formula != expected_formula:
+                return _result(
+                    JournalWriteStatus.CONFLICT, "before_mismatch", change_id=request.change_id
+                )
+        for sum_row, sum_formulas in depot_insert.expected_sum_rows:
+            for col_name, expected_formula in sum_formulas.items():
+                col_idx = depot_map.get(_normal_header(col_name))
+                if col_idx is None:
+                    return _result(
+                        JournalWriteStatus.REFUSED, "changed_headers", change_id=request.change_id
+                    )
+                live = _cell_at(depot_rows, sum_row - 1, col_idx)
+                if live.formula != expected_formula:
+                    return _result(
+                        JournalWriteStatus.CONFLICT, "before_mismatch", change_id=request.change_id
+                    )
+
+        cells_before = list(append_before)
+        cells_after = list(append_after)
+        depot_col_values: dict[int, JournalCellValue] = {}
+        written_range_list: list[str] = []
+        for col_name, new_val in depot_insert.after.items():
+            norm = _normal_header(col_name)
+            col_idx = depot_map[norm]
+            range_a1 = (
+                f"{_quote_sheet_title(JournalTabRole.DEPOT.value)}!"
+                f"{_col_letter(col_idx)}{depot_insert.insert_row}"
+            )
+            cells_before.append(
+                LoggedCell(
+                    tab=JournalTabRole.DEPOT,
+                    row=depot_insert.insert_row,
+                    column=col_name,
+                    col_index=col_idx,
+                    range_a1=range_a1,
+                    value=JournalCellValue.empty(),
+                )
+            )
+            cells_after.append(
+                LoggedCell(
+                    tab=JournalTabRole.DEPOT,
+                    row=depot_insert.insert_row,
+                    column=col_name,
+                    col_index=col_idx,
+                    range_a1=range_a1,
+                    value=new_val,
+                )
+            )
+            depot_col_values[col_idx] = new_val
+        cells_before.sort(key=lambda c: (c.tab.value, c.row, c.col_index))
+        cells_after.sort(key=lambda c: (c.tab.value, c.row, c.col_index))
+
+        # Build the single atomic spreadsheets:batchUpdate request.
+        depot_sheet_id = sheet_ids[JournalTabRole.DEPOT]
+        batch_requests: list[dict[str, object]] = [
+            {
+                "insertDimension": {
+                    "range": {
+                        "sheetId": depot_sheet_id,
+                        "dimension": "ROWS",
+                        "startIndex": depot_insert.insert_row - 1,
+                        "endIndex": depot_insert.insert_row,
+                    },
+                    "inheritFromBefore": True,
+                }
+            }
+        ]
+        batch_requests.extend(
+            self._group_update_cells_requests(
+                sheet_id=depot_sheet_id,
+                row_number=depot_insert.insert_row,
+                col_values=depot_col_values,
+            )
+        )
+        written_range_list.extend(
+            str(entry["range"])
+            for entry in _group_row_targets(
+                JournalTabRole.DEPOT.value,
+                depot_insert.insert_row,
+                {idx: idx for idx in depot_col_values},
+            )
+        )
+        for row_change in request.rows:
+            policy = self._config.tab_policies[row_change.tab]
+            col_map, _ = _validate_tab_headers(before_grids[row_change.tab], policy)
+            assert col_map is not None
+            row_col_values = {
+                col_map[_normal_header(col_name)]: new_val
+                for col_name, new_val in row_change.after.items()
+            }
+            batch_requests.extend(
+                self._group_update_cells_requests(
+                    sheet_id=sheet_ids[row_change.tab],
+                    row_number=row_change.row,
+                    col_values=row_col_values,
+                )
+            )
+            written_range_list.extend(
+                str(entry["range"])
+                for entry in _group_row_targets(
+                    row_change.tab.value,
+                    row_change.row,
+                    {idx: idx for idx in row_col_values},
+                )
+            )
+        written_ranges = tuple(written_range_list)
+
+        if existing is not None:
+            if not _same_plan(
+                existing.cells_before, existing.cells_after, cells_before, cells_after
+            ):
+                return _result(
+                    JournalWriteStatus.REFUSED,
+                    "change_id_conflict",
+                    change_id=request.change_id,
+                )
+        else:
+            try:
+                self._change_log.record_planned(
+                    change_id=request.change_id,
+                    tool=request.tool,
+                    spreadsheet_id_hash=workbook_hash,
+                    cells_before=cells_before,
+                    cells_after=cells_after,
+                    recorded_at=now,
+                )
+            except JournalChangeLogError as exc:
+                reason = (
+                    "change_id_conflict" if exc.code == "conflict" else "change_log_error"
+                )
+                return _result(
+                    JournalWriteStatus.REFUSED, reason, change_id=request.change_id
+                )
+
+        ok, err_status, err_reason = self._post_spreadsheet_batch_update(batch_requests)
+        if not ok:
+            assert err_status is not None and err_reason is not None
+            if err_status is JournalWriteStatus.REFUSED:
+                try:
+                    self._change_log.set_state(
+                        request.change_id,
+                        JournalChangeState.PLANNED,
+                        updated_at=now,
+                        hint=_MESSAGES["rejected_before_write"],
+                    )
+                except JournalChangeLogError:
+                    return _result(
+                        JournalWriteStatus.UNKNOWN,
+                        "change_log_error",
+                        change_id=request.change_id,
+                        written_ranges=written_ranges,
+                    )
+                return _result(
+                    JournalWriteStatus.REFUSED,
+                    err_reason,
+                    change_id=request.change_id,
+                    state=JournalChangeState.PLANNED,
+                    written_ranges=written_ranges,
+                    safe_to_repeat=True,
+                )
+            try:
+                self._change_log.set_state(
+                    request.change_id,
+                    JournalChangeState.UNKNOWN,
+                    updated_at=now,
+                    hint=_MESSAGES[err_reason],
+                )
+            except JournalChangeLogError:
+                pass
+            return _result(
+                JournalWriteStatus.UNKNOWN,
+                err_reason,
+                change_id=request.change_id,
+                state=JournalChangeState.UNKNOWN,
+                written_ranges=written_ranges,
+            )
+
+        after_grids, readback_err = self._read_tabs(roles)
+        if readback_err is not None or after_grids is None:
+            try:
+                self._change_log.set_state(
+                    request.change_id,
+                    JournalChangeState.UNKNOWN,
+                    updated_at=now,
+                    hint=_MESSAGES["readback_failed"],
+                )
+            except JournalChangeLogError:
+                pass
+            return _result(
+                JournalWriteStatus.UNKNOWN,
+                "readback_failed",
+                change_id=request.change_id,
+                state=JournalChangeState.UNKNOWN,
+                written_ranges=written_ranges,
+            )
+
+        # Verify every written cell, blank geprueft and preserved/shifted Depot formulas.
+        from portfolio_dashboard.depot_row_plan import shift_formula_for_row_insert
+
+        new_state = JournalChangeState.WRITTEN
+        reason = "written"
+        for role, rows in after_grids.items():
+            _, hdr_err = _validate_tab_headers(rows, self._config.tab_policies[role])
+            if hdr_err is not None:
+                new_state, reason = JournalChangeState.UNKNOWN, "diverged_unknown"
+                break
+        if new_state is JournalChangeState.WRITTEN:
+            after_depot = after_grids[JournalTabRole.DEPOT]
+            for sum_row, sum_formulas in depot_insert.expected_sum_rows:
+                for col_name, old_formula in sum_formulas.items():
+                    col_idx = depot_map[_normal_header(col_name)]
+                    expected_shifted = shift_formula_for_row_insert(
+                        old_formula,
+                        insert_row=depot_insert.insert_row,
+                        target_sheet=JournalTabRole.DEPOT.value,
+                    )
+                    if _cell_at(after_depot, sum_row, col_idx).formula != expected_shifted:
+                        new_state, reason = JournalChangeState.UNKNOWN, "formula_not_preserved"
+                        break
+                if new_state is not JournalChangeState.WRITTEN:
+                    break
+        if new_state is JournalChangeState.WRITTEN:
+            after_depot = after_grids[JournalTabRole.DEPOT]
+            for col_name, old_formula in depot_insert.expected_neighbour_formulas.items():
+                col_idx = depot_map[_normal_header(col_name)]
+                expected_neighbour = shift_formula_for_row_insert(
+                    old_formula,
+                    insert_row=depot_insert.insert_row,
+                    target_sheet=JournalTabRole.DEPOT.value,
+                )
+                if (
+                    _cell_at(after_depot, depot_insert.neighbour_row - 1, col_idx).formula
+                    != expected_neighbour
+                ):
+                    new_state, reason = JournalChangeState.UNKNOWN, "formula_not_preserved"
+                    break
+        if new_state is JournalChangeState.WRITTEN and JournalTabRole.INSTRUMENTS in after_grids:
+            inst_map, _ = _validate_tab_headers(
+                after_grids[JournalTabRole.INSTRUMENTS],
+                self._config.tab_policies[JournalTabRole.INSTRUMENTS],
+            )
+            assert inst_map is not None
+            geprueft_idx = inst_map["geprueft"]
+            for row_change in request.rows:
+                if row_change.tab is JournalTabRole.INSTRUMENTS:
+                    g_cell = _cell_at(
+                        after_grids[JournalTabRole.INSTRUMENTS],
+                        row_change.row - 1,
+                        geprueft_idx,
+                    )
+                    if not g_cell.is_completely_empty:
+                        new_state, reason = JournalChangeState.UNKNOWN, "diverged_unknown"
+                        break
+        if new_state is JournalChangeState.WRITTEN:
+            matched_after = sum(
+                1
+                for new_cell in cells_after
+                if new_cell.value.matches_cell(
+                    _cell_at(after_grids[new_cell.tab], new_cell.row - 1, new_cell.col_index)
+                )
+            )
+            if matched_after != len(cells_after):
+                new_state = JournalChangeState.UNKNOWN
+                reason = "partial_write_unknown" if matched_after > 0 else "diverged_unknown"
+
+        hint = "" if new_state is JournalChangeState.WRITTEN else _MESSAGES[reason]
+        try:
+            self._change_log.set_state(request.change_id, new_state, updated_at=now, hint=hint)
+        except JournalChangeLogError:
+            return _result(
+                JournalWriteStatus.UNKNOWN,
+                "change_log_error",
+                change_id=request.change_id,
+                written_ranges=written_ranges,
+            )
+        if new_state is JournalChangeState.WRITTEN:
+            return _result(
+                JournalWriteStatus.WRITTEN,
+                "written",
+                change_id=request.change_id,
+                state=JournalChangeState.WRITTEN,
+                written_ranges=written_ranges,
             )
         return _result(
             JournalWriteStatus.UNKNOWN,
