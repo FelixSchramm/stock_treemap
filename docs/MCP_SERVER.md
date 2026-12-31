@@ -24,7 +24,8 @@ Der MCP-Dienst startet als eigener Prozess (`python -m portfolio_dashboard.mcp_s
   oder `MCP_PUBLIC_HOST` (ohne Port auch `:443`) sein; sonst antwortet der Dienst
   mit `421` (`{"error": "invalid_host"}`).
 - `Origin` darf fehlen oder muss `https://claude.ai`, `https://claude.com`,
-  `https://<MCP_PUBLIC_HOST>` oder Localhost sein; sonst folgt `403`
+  `https://<MCP_PUBLIC_HOST>` oder `http://127.0.0.1`, `http://localhost` bzw.
+  `http://[::1]` (optional mit Port) sein; sonst folgt `403`
   (`{"error": "invalid_origin"}`).
 - Anfragen über 1 MiB werden mit `413` abgelehnt; fehlerhafte `Content-Length`
   liefert `400`.
@@ -310,10 +311,10 @@ Abschalten unverändert erhalten.
 
 | Anzeichen | Ursache und Abhilfe |
 | --- | --- |
-| Start bricht mit `MCP-Konfiguration` ab | `MCP_ENABLED=1`, `MCP_TOKEN` (>= 32 druckbare ASCII-Zeichen), `MCP_PUBLIC_HOST` oder `PORTFOLIO_SNAPSHOT_DIR` prüfen. |
+| Start bricht mit `MCP-Dienst ist deaktiviert` oder `MCP-Konfiguration` ab | `MCP_ENABLED=1`, `MCP_TOKEN` (>= 32 druckbare ASCII-Zeichen), `MCP_PUBLIC_HOST`, `MCP_PORT` oder `PORTFOLIO_SNAPSHOT_DIR` prüfen. |
 | `401 unauthorized` | `X-API-Key` fehlt, ist doppelt vorhanden oder weicht von `MCP_TOKEN` ab. |
 | `421 invalid_host` | `MCP_PUBLIC_HOST` stimmt nicht mit dem aufgerufenen Hostnamen überein. |
-| `403 invalid_origin` | Anfrage stammt von einer nicht erlaubten `Origin` (erlaubt: fehlend, `claude.ai`, `claude.com`, `https://<MCP_PUBLIC_HOST>`, Localhost). |
+| `403 invalid_origin` | Anfrage stammt von einer nicht erlaubten `Origin` (erlaubt: fehlend, `https://claude.ai`, `https://claude.com`, `https://<MCP_PUBLIC_HOST>`, `http://127.0.0.1` / `http://localhost` / `http://[::1]`). |
 | `list_transactions` meldet Zugriffsfehler | `PORTFOLIO_SHEET_ID` und `PORTFOLIO_SHEETS_CREDENTIALS_FILE` prüfen; alle übrigen Tools laufen weiter. |
 | Berichtstools melden „nicht eingerichtet“ | `REPORTS_DIR` (absolut) und `REPORTS_ENABLED` prüfen; im Demo-Modus ist das Archiv bewusst aus. |
 | `get_value_facts` findet keine gespeicherte Aktie | `DEPOT_DB_PATH` prüfen oder für unbekannte Aktien `start_fresh_load` (benötigt `DEPOT_INPUTS_DIR`) nutzen. |
