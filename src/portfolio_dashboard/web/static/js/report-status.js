@@ -90,11 +90,11 @@ export function formatDcfOrigin(origin) {
 /** Describe the local SQLite save status independently from R2 and Watchlist. */
 export function localStatusView(local) {
   if (!local || local.status !== "saved") {
-    return { title: "Lokaler Speicher", key: "pending", badge: "Ausstehend", label: "Noch nicht bestätigt", reason: null };
+    return { name: "Lokaler Speicher", key: "pending", badge: "Ausstehend", label: "Noch nicht bestätigt", reason: null };
   }
   const when = local.archived_at ? ` (${formatIsoDe(local.archived_at)})` : "";
   return {
-    title: "Lokaler Speicher",
+    name: "Lokaler Speicher",
     key: "saved",
     badge: "Gespeichert",
     label: `${local.label || "Lokal gespeichert"}${when}`,
@@ -107,7 +107,7 @@ export function replicaStatusView(replica) {
   const status = replica?.status ?? "none";
   const mapped = Object.hasOwn(REPLICA_STATUS_MAP, status) ? REPLICA_STATUS_MAP[status] : REPLICA_STATUS_MAP.none;
   return {
-    title: "R2-Abgleich",
+    name: "R2-Abgleich",
     key: mapped.key,
     badge: mapped.badge,
     label: replica?.label || mapped.label,
@@ -118,12 +118,12 @@ export function replicaStatusView(replica) {
 /** Describe the Watchlist membership/intent status with distinct pending, present, added and review labels. */
 export function watchlistStatusView(watchlist) {
   if (!watchlist) {
-    return { title: "Watchlist", key: "none", badge: "Unbekannt", label: "Kein Status verfügbar", reason: null };
+    return { name: "Watchlist", key: "none", badge: "Unbekannt", label: "Kein Status verfügbar", reason: null };
   }
   // Check active/cancelled statuses before last_outcome because a retry leaves the prior outcome stored.
   if (watchlist.status === "pending" || watchlist.status === "claimed" || watchlist.status === "retryable") {
     return {
-      title: "Watchlist",
+      name: "Watchlist",
       key: "pending",
       badge: "Ausstehend",
       label: watchlist.label || "Watchlist-Übertragung ausstehend",
@@ -132,7 +132,7 @@ export function watchlistStatusView(watchlist) {
   }
   if (watchlist.status === "cancelled") {
     return {
-      title: "Watchlist",
+      name: "Watchlist",
       key: "cancelled",
       badge: "Verworfen",
       label: watchlist.label || "Watchlist-Aktion verworfen",
@@ -143,7 +143,7 @@ export function watchlistStatusView(watchlist) {
   if (outcome && Object.hasOwn(WATCHLIST_OUTCOME_MAP, outcome)) {
     const mapped = WATCHLIST_OUTCOME_MAP[outcome];
     return {
-      title: "Watchlist",
+      name: "Watchlist",
       key: mapped.key,
       badge: mapped.badge,
       label: watchlist.label || mapped.label,
@@ -153,7 +153,7 @@ export function watchlistStatusView(watchlist) {
   if (watchlist.status === "done") {
     if (watchlist.membership_state === "present") {
       return {
-        title: "Watchlist",
+        name: "Watchlist",
         key: "present",
         badge: "Vorhanden",
         label: watchlist.label || "In der Watchlist vorhanden.",
@@ -162,7 +162,7 @@ export function watchlistStatusView(watchlist) {
     }
     if (watchlist.membership_state === "absent") {
       return {
-        title: "Watchlist",
+        name: "Watchlist",
         key: "review",
         badge: "Prüfung nötig",
         label: watchlist.label || "Bitte Watchlist-Status prüfen.",
@@ -170,7 +170,7 @@ export function watchlistStatusView(watchlist) {
       };
     }
     return {
-      title: "Watchlist",
+      name: "Watchlist",
       key: "none",
       badge: "Abgeschlossen",
       label: watchlist.label || "Watchlist-Übertragung abgeschlossen (Details im Bericht).",
@@ -179,7 +179,7 @@ export function watchlistStatusView(watchlist) {
   }
   if (watchlist.status === "failed") {
     return {
-      title: "Watchlist",
+      name: "Watchlist",
       key: "review",
       badge: "Prüfung nötig",
       label: watchlist.label || "Watchlist-Übertragung pausiert",
@@ -188,7 +188,7 @@ export function watchlistStatusView(watchlist) {
   }
   if (watchlist.membership_state === "present") {
     return {
-      title: "Watchlist",
+      name: "Watchlist",
       key: "present",
       badge: "Vorhanden",
       label: "Bereits in der Watchlist vorhanden",
@@ -196,7 +196,7 @@ export function watchlistStatusView(watchlist) {
     };
   }
   return {
-    title: "Watchlist",
+    name: "Watchlist",
     key: "none",
     badge: "Kein Auftrag",
     label: watchlist.label || "Kein Watchlist-Auftrag",
@@ -212,7 +212,7 @@ export function statusList(entries) {
     entries.map((entry) => el(
       "li",
       { class: "report-status-row" },
-      el("span", { class: "report-status-name" }, entry.title),
+      el("span", { class: "report-status-name" }, entry.name),
       el("span", { class: "badge", "data-state": entry.key }, entry.badge),
       el("span", { class: "report-status-label" }, entry.label),
       entry.reason && el("span", { class: "note report-status-reason" }, entry.reason),
