@@ -1,0 +1,2329 @@
+"""Private SQLite repository for versioned AI analysis reports (#539).
+
+This module stores accepted v1 analysis reports (:mod:`portfolio_dashboard.analysis_report`)
+outside snapshots, legacy ``private_store`` tables, the ad-hoc cleanup root and
+public/static directories. It separates content-free deduplication markers,
+immutable report payloads, identity links (provisional vs. verified with their
+original source), append-only DCF revisions, watchlist membership intents,
+independent R2 replication operations and durable removal decisions.
+
+Standard library plus :mod:`portfolio_dashboard.analysis_report` only: no UI,
+Google Sheets, R2 network calls or automatic investment judgments. The schema,
+migration checks and recovery guidance are documented in
+``docs/ANALYSIS_REPORT_STORE.md``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+import sys
+import time
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from enum import StrEnum
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+from uuid import uuid4
+
+from portfolio_dashboard.analysis_report import (
+    SCHEMA_VERSION as REPORT_SCHEMA_VERSION,
+)
+from portfolio_dashboard.analysis_report import (
+    AnalysisReport,
+    AvailableScenarios,
+    IngestedReport,
+    ReportOrigin,
+    ReportScenarios,
+    ReportValidationError,
+    ScenarioResult,
+    UnavailableScenarios,
+    bind_report,
+    decode_report,
+    encode_report,
+)
+from portfolio_dashboard.intrinsic_models import Scenario
+
+DATABASE_FILENAME = "analysis_reports.sqlite3"
+APPLICATION_ID = 0x41525054  # "ARPT" — distinct from legacy private_store.
+SCHEMA_VERSION = 1
+DEFAULT_PAGE_SIZE = 50
+MAX_PAGE_SIZE = 200
+MAX_KEY_LENGTH = 128
+MAX_LOSS_KEY_LENGTH = 256
+MAX_SOURCE_LENGTH = 128
+DEFAULT_MAX_ATTEMPTS = 5
+DEFAULT_LEASE_SECONDS = 300
+DEFAULT_RETRY_AFTER_SECONDS = 60
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_HEX32_RE = re.compile(r"[0-9a-f]{32}")
+_ERROR_CODE_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
+_FORBIDDEN_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
+)
+_SCENARIO_KEYS = tuple(item.value for item in Scenario)
+_AVAILABLE_SCENARIO_KEYS = frozenset({"status", "origin", "as_of", "results", "note"})
+_UNAVAILABLE_SCENARIO_KEYS = frozenset({"status", "origin", "reason", "source_ids", "as_of"})
+_SCENARIO_RESULT_KEYS = frozenset({"value_per_share", "unit", "source_ids"})
+
+# Schema v1 DDL. Content-free tables (report_keys, watchlist_intents,
+# replica_ops, removal_decisions) never store report payloads or listings.
+_DDL_REPORT_KEYS = (
+    "CREATE TABLE report_keys ("
+    "report_id TEXT PRIMARY KEY NOT NULL "
+    "CHECK (length(report_id) = 32 AND report_id NOT GLOB '*[^0-9a-f]*'), "
+    "origin TEXT NOT NULL CHECK (origin IN ('web_assessment', 'claude_import')), "
+    "run_id TEXT NOT NULL "
+    "CHECK (length(run_id) > 0 AND length(run_id) <= 128 AND run_id = trim(run_id)), "
+    "payload_sha256 TEXT NOT NULL "
+    "CHECK (length(payload_sha256) = 64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'), "
+    "state TEXT NOT NULL CHECK (state IN ('active', 'deleted')), "
+    "generation INTEGER NOT NULL CHECK (generation >= 1), "
+    "created_at TEXT NOT NULL CHECK (length(created_at) > 0), "
+    "deleted_at TEXT, "
+    "UNIQUE (origin, run_id), "
+    "CHECK ((state = 'active' AND deleted_at IS NULL) "
+    "OR (state = 'deleted' AND deleted_at IS NOT NULL)))"
+)
+_DDL_TRG_REPORT_KEYS_GUARD = (
+    "CREATE TRIGGER trg_report_keys_monotone "
+    "BEFORE UPDATE OF generation, state ON report_keys "
+    "WHEN NEW.generation < OLD.generation "
+    "OR (OLD.state = 'deleted' AND NEW.state != 'deleted') "
+    "OR (OLD.state = 'active' AND NEW.generation = OLD.generation AND NEW.state = 'active') "
+    "BEGIN SELECT RAISE(ABORT, 'report key state or generation regression'); END"
+)
+_DDL_REPORT_RECORDS = (
+    "CREATE TABLE report_records ("
+    "report_id TEXT PRIMARY KEY NOT NULL "
+    "REFERENCES report_keys(report_id) ON DELETE RESTRICT, "
+    "schema_version INTEGER NOT NULL CHECK (schema_version = 1), "
+    "completed_at TEXT NOT NULL CHECK (length(completed_at) > 0), "
+    "completed_epoch_us INTEGER NOT NULL, "
+    "as_of TEXT NOT NULL CHECK (length(as_of) > 0), "
+    "archived_at TEXT NOT NULL CHECK (length(archived_at) > 0), "
+    "archived_epoch_us INTEGER NOT NULL)"
+)
+_DDL_IDX_REPORT_HISTORY = (
+    "CREATE INDEX idx_report_records_history "
+    "ON report_records (completed_epoch_us DESC, archived_epoch_us DESC, report_id ASC)"
+)
+_DDL_REPORT_PAYLOADS = (
+    "CREATE TABLE report_payloads ("
+    "report_id TEXT PRIMARY KEY NOT NULL "
+    "REFERENCES report_records(report_id) ON DELETE CASCADE, "
+    "payload_json TEXT NOT NULL CHECK (length(payload_json) > 0), "
+    "payload_sha256 TEXT NOT NULL "
+    "CHECK (length(payload_sha256) = 64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'))"
+)
+_DDL_TRG_PAYLOAD_IMMUTABLE = (
+    "CREATE TRIGGER trg_report_payloads_immutable "
+    "BEFORE UPDATE ON report_payloads "
+    "BEGIN SELECT RAISE(ABORT, 'report payload is immutable'); END"
+)
+_DDL_REPORT_IDENTITIES = (
+    "CREATE TABLE report_identities ("
+    "report_id TEXT PRIMARY KEY NOT NULL "
+    "REFERENCES report_records(report_id) ON DELETE CASCADE, "
+    "symbol TEXT NOT NULL CHECK (length(symbol) > 0), "
+    "venue TEXT NOT NULL CHECK (length(venue) > 0), "
+    "currency TEXT NOT NULL CHECK (length(currency) = 3), "
+    "isin TEXT CHECK (isin IS NULL OR length(isin) = 12), "
+    "share_form TEXT CHECK (share_form IS NULL OR share_form IN ('share', 'adr')), "
+    "identity_status TEXT NOT NULL CHECK (identity_status IN ('provisional', 'verified')), "
+    "original_source TEXT NOT NULL "
+    "CHECK (length(original_source) > 0 AND original_source = trim(original_source)), "
+    "verified_instrument_id TEXT, "
+    "verified_source TEXT, "
+    "verified_at TEXT, "
+    "CHECK ("
+    "(identity_status = 'provisional' AND verified_instrument_id IS NULL "
+    "AND verified_source IS NULL AND verified_at IS NULL) "
+    "OR (identity_status = 'verified' "
+    "AND verified_instrument_id IS NOT NULL AND length(verified_instrument_id) > 0 "
+    "AND verified_instrument_id = trim(verified_instrument_id) "
+    "AND verified_source IS NOT NULL AND length(verified_source) > 0 "
+    "AND verified_source = trim(verified_source) "
+    "AND verified_at IS NOT NULL)))"
+)
+_DDL_IDX_IDENTITY_LISTING = (
+    "CREATE INDEX idx_report_identities_listing "
+    "ON report_identities (symbol, venue, currency)"
+)
+_DDL_REPORT_DCF_REVISIONS = (
+    "CREATE TABLE report_dcf_revisions ("
+    "report_id TEXT NOT NULL REFERENCES report_records(report_id) ON DELETE CASCADE, "
+    "revision_number INTEGER NOT NULL CHECK (revision_number >= 1), "
+    "revision_id TEXT NOT NULL UNIQUE "
+    "CHECK (length(revision_id) = 32 AND revision_id NOT GLOB '*[^0-9a-f]*'), "
+    "generation INTEGER NOT NULL CHECK (generation >= 2), "
+    "idempotency_key TEXT NOT NULL "
+    "CHECK (length(idempotency_key) > 0 AND length(idempotency_key) <= 128 "
+    "AND idempotency_key = trim(idempotency_key)), "
+    "calculated_at TEXT NOT NULL CHECK (length(calculated_at) > 0), "
+    "calculated_epoch_us INTEGER NOT NULL, "
+    "recorded_at TEXT NOT NULL CHECK (length(recorded_at) > 0), "
+    "payload_json TEXT NOT NULL CHECK (length(payload_json) > 0), "
+    "payload_sha256 TEXT NOT NULL "
+    "CHECK (length(payload_sha256) = 64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'), "
+    "PRIMARY KEY (report_id, revision_number), "
+    "UNIQUE (report_id, idempotency_key))"
+)
+_DDL_TRG_DCF_IMMUTABLE = (
+    "CREATE TRIGGER trg_report_dcf_revisions_immutable "
+    "BEFORE UPDATE ON report_dcf_revisions "
+    "BEGIN SELECT RAISE(ABORT, 'dcf revision is immutable'); END"
+)
+_DDL_WATCHLIST_INTENTS = (
+    "CREATE TABLE watchlist_intents ("
+    "intent_id TEXT PRIMARY KEY NOT NULL "
+    "CHECK (length(intent_id) = 32 AND intent_id NOT GLOB '*[^0-9a-f]*'), "
+    "report_id TEXT NOT NULL UNIQUE "
+    "REFERENCES report_keys(report_id) ON DELETE RESTRICT, "
+    "status TEXT NOT NULL "
+    "CHECK (status IN ('pending', 'claimed', 'retryable', 'done', 'failed', 'cancelled')), "
+    "attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0), "
+    "max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts >= 1), "
+    "claim_token TEXT, "
+    "claimed_at TEXT, "
+    "claimed_epoch_us INTEGER, "
+    "next_attempt_at TEXT NOT NULL CHECK (length(next_attempt_at) > 0), "
+    "next_attempt_epoch_us INTEGER NOT NULL, "
+    "last_error_code TEXT, "
+    "finished_at TEXT, "
+    "created_at TEXT NOT NULL CHECK (length(created_at) > 0), "
+    "updated_at TEXT NOT NULL CHECK (length(updated_at) > 0), "
+    "CHECK ("
+    "(status = 'claimed' AND claim_token IS NOT NULL AND length(claim_token) = 32 "
+    "AND claimed_at IS NOT NULL AND claimed_epoch_us IS NOT NULL AND finished_at IS NULL) "
+    "OR (status IN ('pending', 'retryable', 'failed') AND claim_token IS NULL "
+    "AND claimed_at IS NULL AND claimed_epoch_us IS NULL AND finished_at IS NULL) "
+    "OR (status IN ('done', 'cancelled') AND claim_token IS NULL "
+    "AND claimed_at IS NULL AND claimed_epoch_us IS NULL AND finished_at IS NOT NULL)), "
+    "CHECK (attempts <= max_attempts))"
+)
+_DDL_TRG_INTENT_TRANSITION = (
+    "CREATE TRIGGER trg_watchlist_intents_transition "
+    "BEFORE UPDATE OF status ON watchlist_intents "
+    "WHEN OLD.status != NEW.status AND NOT ("
+    "(OLD.status = 'pending' AND NEW.status IN ('claimed', 'cancelled')) "
+    "OR (OLD.status = 'retryable' AND NEW.status IN ('claimed', 'cancelled')) "
+    "OR (OLD.status = 'claimed' AND NEW.status IN ('done', 'retryable', 'failed', 'cancelled')) "
+    "OR (OLD.status = 'failed' AND NEW.status = 'cancelled')) "
+    "BEGIN SELECT RAISE(ABORT, 'invalid watchlist intent transition'); END"
+)
+_DDL_IDX_INTENT_DUE = (
+    "CREATE INDEX idx_watchlist_intents_due "
+    "ON watchlist_intents (status, next_attempt_epoch_us, created_at, intent_id)"
+)
+_DDL_REPLICA_OPS = (
+    "CREATE TABLE replica_ops ("
+    "op_id TEXT PRIMARY KEY NOT NULL "
+    "CHECK (length(op_id) = 32 AND op_id NOT GLOB '*[^0-9a-f]*'), "
+    "report_id TEXT NOT NULL REFERENCES report_keys(report_id) ON DELETE RESTRICT, "
+    "generation INTEGER NOT NULL CHECK (generation >= 1), "
+    "op_type TEXT NOT NULL CHECK (op_type IN ('upsert', 'delete')), "
+    "status TEXT NOT NULL "
+    "CHECK (status IN ('pending', 'claimed', 'retryable', 'acked', 'failed', 'superseded')), "
+    "attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0), "
+    "max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts >= 1), "
+    "claim_token TEXT, "
+    "claimed_at TEXT, "
+    "claimed_epoch_us INTEGER, "
+    "next_attempt_at TEXT NOT NULL CHECK (length(next_attempt_at) > 0), "
+    "next_attempt_epoch_us INTEGER NOT NULL, "
+    "last_error_code TEXT, "
+    "finished_at TEXT, "
+    "superseded_by_generation INTEGER, "
+    "created_at TEXT NOT NULL CHECK (length(created_at) > 0), "
+    "updated_at TEXT NOT NULL CHECK (length(updated_at) > 0), "
+    "UNIQUE (report_id, generation), "
+    "CHECK ("
+    "(status = 'claimed' AND claim_token IS NOT NULL AND length(claim_token) = 32 "
+    "AND claimed_at IS NOT NULL AND claimed_epoch_us IS NOT NULL "
+    "AND finished_at IS NULL AND superseded_by_generation IS NULL) "
+    "OR (status IN ('pending', 'retryable', 'failed') AND claim_token IS NULL "
+    "AND claimed_at IS NULL AND claimed_epoch_us IS NULL "
+    "AND finished_at IS NULL AND superseded_by_generation IS NULL) "
+    "OR (status = 'acked' AND claim_token IS NULL AND claimed_at IS NULL "
+    "AND claimed_epoch_us IS NULL AND finished_at IS NOT NULL "
+    "AND superseded_by_generation IS NULL) "
+    "OR (status = 'superseded' AND claim_token IS NULL AND claimed_at IS NULL "
+    "AND claimed_epoch_us IS NULL AND finished_at IS NOT NULL "
+    "AND superseded_by_generation IS NOT NULL AND superseded_by_generation > generation)), "
+    "CHECK (attempts <= max_attempts))"
+)
+_DDL_TRG_REPLICA_TRANSITION = (
+    "CREATE TRIGGER trg_replica_ops_transition "
+    "BEFORE UPDATE OF status ON replica_ops "
+    "WHEN OLD.status != NEW.status AND NOT ("
+    "(OLD.status = 'pending' AND NEW.status = 'claimed') "
+    "OR (OLD.status = 'retryable' AND NEW.status = 'claimed') "
+    "OR (OLD.status = 'claimed' AND NEW.status IN ('acked', 'retryable', 'failed')) "
+    "OR (OLD.op_type = 'upsert' AND NEW.status = 'superseded' "
+    "AND OLD.status IN ('pending', 'retryable', 'claimed', 'failed') "
+    "AND NEW.superseded_by_generation > OLD.generation)) "
+    "BEGIN SELECT RAISE(ABORT, 'invalid replica op transition'); END"
+)
+_DDL_IDX_REPLICA_DUE = (
+    "CREATE INDEX idx_replica_ops_due "
+    "ON replica_ops (status, next_attempt_epoch_us, created_at, op_id)"
+)
+_DDL_REMOVAL_DECISIONS = (
+    "CREATE TABLE removal_decisions ("
+    "decision_id TEXT PRIMARY KEY NOT NULL "
+    "CHECK (length(decision_id) = 32 AND decision_id NOT GLOB '*[^0-9a-f]*'), "
+    "membership_loss_key TEXT NOT NULL UNIQUE "
+    "CHECK (length(membership_loss_key) > 0 AND length(membership_loss_key) <= 256 "
+    "AND membership_loss_key = trim(membership_loss_key)), "
+    "decision TEXT NOT NULL CHECK (decision IN ('keep', 'delete')), "
+    "affected_report_ids_sha256 TEXT NOT NULL "
+    "CHECK (length(affected_report_ids_sha256) = 64 "
+    "AND affected_report_ids_sha256 NOT GLOB '*[^0-9a-f]*'), "
+    "decided_at TEXT NOT NULL CHECK (length(decided_at) > 0))"
+)
+_DDL_REMOVAL_DECISION_REPORTS = (
+    "CREATE TABLE removal_decision_reports ("
+    "decision_id TEXT NOT NULL "
+    "REFERENCES removal_decisions(decision_id) ON DELETE RESTRICT, "
+    "report_id TEXT NOT NULL "
+    "REFERENCES report_keys(report_id) ON DELETE RESTRICT, "
+    "PRIMARY KEY (decision_id, report_id))"
+)
+_DDL_TRG_REMOVAL_IMMUTABLE = (
+    "CREATE TRIGGER trg_removal_decisions_immutable "
+    "BEFORE UPDATE ON removal_decisions "
+    "BEGIN SELECT RAISE(ABORT, 'removal decision is immutable'); END"
+)
+_DDL_TRG_REMOVAL_REPORTS_IMMUTABLE = (
+    "CREATE TRIGGER trg_removal_decision_reports_immutable "
+    "BEFORE UPDATE ON removal_decision_reports "
+    "BEGIN SELECT RAISE(ABORT, 'removal decision link is immutable'); END"
+)
+
+_V1_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    ("table", "report_keys", _DDL_REPORT_KEYS),
+    ("trigger", "trg_report_keys_monotone", _DDL_TRG_REPORT_KEYS_GUARD),
+    ("table", "report_records", _DDL_REPORT_RECORDS),
+    ("index", "idx_report_records_history", _DDL_IDX_REPORT_HISTORY),
+    ("table", "report_payloads", _DDL_REPORT_PAYLOADS),
+    ("trigger", "trg_report_payloads_immutable", _DDL_TRG_PAYLOAD_IMMUTABLE),
+    ("table", "report_identities", _DDL_REPORT_IDENTITIES),
+    ("index", "idx_report_identities_listing", _DDL_IDX_IDENTITY_LISTING),
+    ("table", "report_dcf_revisions", _DDL_REPORT_DCF_REVISIONS),
+    ("trigger", "trg_report_dcf_revisions_immutable", _DDL_TRG_DCF_IMMUTABLE),
+    ("table", "watchlist_intents", _DDL_WATCHLIST_INTENTS),
+    ("trigger", "trg_watchlist_intents_transition", _DDL_TRG_INTENT_TRANSITION),
+    ("index", "idx_watchlist_intents_due", _DDL_IDX_INTENT_DUE),
+    ("table", "replica_ops", _DDL_REPLICA_OPS),
+    ("trigger", "trg_replica_ops_transition", _DDL_TRG_REPLICA_TRANSITION),
+    ("index", "idx_replica_ops_due", _DDL_IDX_REPLICA_DUE),
+    ("table", "removal_decisions", _DDL_REMOVAL_DECISIONS),
+    ("table", "removal_decision_reports", _DDL_REMOVAL_DECISION_REPORTS),
+    ("trigger", "trg_removal_decisions_immutable", _DDL_TRG_REMOVAL_IMMUTABLE),
+    ("trigger", "trg_removal_decision_reports_immutable", _DDL_TRG_REMOVAL_REPORTS_IMMUTABLE),
+)
+
+MIGRATIONS: dict[int, tuple[str, ...]] = {
+    1: tuple(sql for _, _, sql in _V1_OBJECTS),
+}
+SCHEMAS: dict[int, list[tuple[str, str, str]]] = {
+    1: sorted(_V1_OBJECTS, key=lambda item: item[1]),
+}
+
+_ERRORS = {
+    "path": (
+        "Privater Berichtsspeicher nicht verfügbar: absolutes, eigenes Verzeichnis "
+        "außerhalb von Snapshot, Legacy-Ablage, Ad-hoc-Ordner und statischen Dateien erforderlich."
+    ),
+    "permissions": (
+        "Privater Berichtsspeicher verweigert: eigenes Verzeichnis (0700) und reguläre "
+        "Dateien (0600) ohne Symlinks erforderlich."
+    ),
+    "incompatible": (
+        "Berichtsdatenbank hat ein unbekanntes oder inkompatibles Schema; "
+        "keine automatische Neuerstellung oder Kürzung."
+    ),
+    "corrupt": (
+        "Berichtsdatenbank ist beschädigt; geschützte Sicherung prüfen. "
+        "Keine automatische Neuerstellung."
+    ),
+    "busy": "Berichtsdatenbank ist gerade gesperrt; Änderung nicht gespeichert.",
+    "conflict": "Widersprüchliche Daten für denselben Berichtsschlüssel oder Vorgang.",
+    "deleted_replay": "Der Bericht zu diesem Lauf wurde bereits gelöscht und wird nicht erneut angelegt.",
+    "not_found": "Der angeforderte Bericht oder Eintrag wurde nicht gefunden.",
+    "transition": "Ungültiger Statusübergang für diesen Synchronisationsauftrag.",
+    "invalid_input": "Ungültige Eingabe für den Berichtsspeicher.",
+    "data": "Berichtsdatenbank enthält ungültige Daten.",
+}
+
+
+class ReportStoreError(ValueError):
+    """Fixed error codes and German messages; never leaks paths, SQL errors or payloads."""
+
+    def __init__(self, code: str) -> None:
+        """:param code: Stable error code from ``_ERRORS``."""
+        self.code = code
+        super().__init__(_ERRORS[code])
+
+
+class IdentityStatus(StrEnum):
+    """Verification state of a stored listing identity link."""
+
+    PROVISIONAL = "provisional"
+    VERIFIED = "verified"
+
+
+class WatchlistIntentStatus(StrEnum):
+    """Lifecycle states of a durable watchlist membership intent."""
+
+    PENDING = "pending"
+    CLAIMED = "claimed"
+    RETRYABLE = "retryable"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class ReplicaOpType(StrEnum):
+    """Replication operation queued for the independent private R2 store."""
+
+    UPSERT = "upsert"
+    DELETE = "delete"
+
+
+class ReplicaOpStatus(StrEnum):
+    """Lifecycle states of a durable R2 replication operation."""
+
+    PENDING = "pending"
+    CLAIMED = "claimed"
+    RETRYABLE = "retryable"
+    ACKED = "acked"
+    FAILED = "failed"
+    SUPERSEDED = "superseded"
+
+
+class RemovalDecisionKind(StrEnum):
+    """Explicit owner choice after a confirmed watchlist membership loss."""
+
+    KEEP = "keep"
+    DELETE = "delete"
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedIdentity:
+    """Explicitly verified identity metadata supplied outside the untrusted report."""
+
+    instrument_id: str
+    source: str
+    verified_at: datetime
+
+    def __post_init__(self) -> None:
+        _require_clean_text(self.instrument_id, MAX_KEY_LENGTH)
+        _require_clean_text(self.source, MAX_SOURCE_LENGTH)
+        _require_utc(self.verified_at)
+
+
+@dataclass(frozen=True, slots=True)
+class ReportIdentity:
+    """Separated identity link retaining the listing's original source."""
+
+    symbol: str
+    venue: str
+    currency: str
+    isin: str | None
+    share_form: str | None
+    status: IdentityStatus
+    original_source: str
+    verified_instrument_id: str | None = None
+    verified_source: str | None = None
+    verified_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredReport:
+    """Immutable stored report with its server metadata, identity link and generation."""
+
+    report_id: str
+    generation: int
+    ingested: IngestedReport
+    identity: ReportIdentity
+    payload_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class DcfRevision:
+    """One append-only DCF scenario revision attached to a stored report."""
+
+    report_id: str
+    revision_number: int
+    revision_id: str
+    generation: int
+    idempotency_key: str
+    calculated_at: datetime
+    recorded_at: datetime
+    scenarios: ReportScenarios
+    payload_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class WatchlistIntent:
+    """Content-free pending action to ensure watchlist membership."""
+
+    intent_id: str
+    report_id: str
+    status: WatchlistIntentStatus
+    attempts: int
+    max_attempts: int
+    next_attempt_at: datetime
+    created_at: datetime
+    updated_at: datetime
+    claim_token: str | None = None
+    claimed_at: datetime | None = None
+    last_error_code: str | None = None
+    finished_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReplicaOp:
+    """Content-free R2 replication operation keyed by opaque report ID and generation."""
+
+    op_id: str
+    report_id: str
+    generation: int
+    op_type: ReplicaOpType
+    status: ReplicaOpStatus
+    attempts: int
+    max_attempts: int
+    next_attempt_at: datetime
+    created_at: datetime
+    updated_at: datetime
+    claim_token: str | None = None
+    claimed_at: datetime | None = None
+    last_error_code: str | None = None
+    finished_at: datetime | None = None
+    superseded_by_generation: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SaveReportResult:
+    """Result of committing a report together with its intent and replica operation."""
+
+    report: StoredReport
+    created: bool
+    intent: WatchlistIntent
+    replica_op: ReplicaOp
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteReportResult:
+    """Summary of a confirmed deletion and its durable follow-up records."""
+
+    report_id: str
+    deleted: bool
+    generation: int
+    cancelled_intent: WatchlistIntent | None
+    delete_op: ReplicaOp
+
+
+@dataclass(frozen=True, slots=True)
+class RemovalDecision:
+    """Durable owner decision keyed to an exact membership loss and affected report IDs."""
+
+    decision_id: str
+    membership_loss_key: str
+    decision: RemovalDecisionKind
+    affected_report_ids: tuple[str, ...]
+    decided_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryCursor:
+    """Stable keyset cursor matching ``(completed_at DESC, archived_at DESC, report_id ASC)``."""
+
+    completed_epoch_us: int
+    archived_epoch_us: int
+    report_id: str
+
+    def __post_init__(self) -> None:
+        if type(self.completed_epoch_us) is not int or type(self.archived_epoch_us) is not int:
+            raise ReportStoreError("invalid_input")
+        _require_opaque_id(self.report_id)
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryEntry:
+    """Compact summary row returned by bounded history pagination."""
+
+    report_id: str
+    origin: ReportOrigin
+    run_id: str
+    generation: int
+    completed_at: datetime
+    as_of: date | datetime
+    archived_at: datetime
+    identity: ReportIdentity
+    latest_dcf_revision: int | None
+    watchlist_status: WatchlistIntentStatus
+    replica_status: ReplicaOpStatus
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryPage:
+    """One bounded page of report history and its optional continuation cursor."""
+
+    items: tuple[HistoryEntry, ...]
+    next_cursor: HistoryCursor | None
+
+
+@runtime_checkable
+class AnalysisReportRepository(Protocol):
+    """Repository boundary allowing later hosted storage without changing callers."""
+
+    def save_report(
+        self,
+        ingested: IngestedReport,
+        *,
+        original_source: str | None = None,
+        verified_identity: VerifiedIdentity | None = None,
+    ) -> SaveReportResult:
+        """Store an accepted report atomically with its intent and R2 replica op."""
+        ...
+
+    def get_report(self, report_id: str) -> StoredReport | None:
+        """Return an active report by opaque ID, or ``None`` if absent or deleted."""
+        ...
+
+    def list_history(
+        self,
+        *,
+        limit: int = DEFAULT_PAGE_SIZE,
+        cursor: HistoryCursor | None = None,
+        symbol: str | None = None,
+        venue: str | None = None,
+        currency: str | None = None,
+        identity_status: IdentityStatus | None = None,
+    ) -> HistoryPage:
+        """Return one bounded page ordered by analysis time descending."""
+        ...
+
+    def attach_dcf_revision(
+        self,
+        report_id: str,
+        scenarios: ReportScenarios,
+        *,
+        calculated_at: datetime,
+        idempotency_key: str,
+    ) -> tuple[DcfRevision, bool]:
+        """Attach an immutable DCF revision and enqueue a higher-generation R2 upsert."""
+        ...
+
+    def list_dcf_revisions(self, report_id: str) -> tuple[DcfRevision, ...]:
+        """Return all DCF revisions of an active report in revision order."""
+        ...
+
+    def get_dcf_revision(self, report_id: str, revision_number: int) -> DcfRevision | None:
+        """Return one DCF revision of an active report, or ``None``."""
+        ...
+
+    def claim_intent(
+        self, intent_id: str | None = None, *, lease_seconds: int = DEFAULT_LEASE_SECONDS
+    ) -> WatchlistIntent | None:
+        """Claim a due watchlist intent for an active report."""
+        ...
+
+    def retry_intent(
+        self,
+        intent_id: str,
+        *,
+        claim_token: str,
+        retry_after_seconds: int = DEFAULT_RETRY_AFTER_SECONDS,
+        error_code: str = "transient_error",
+        permanent: bool = False,
+    ) -> WatchlistIntent:
+        """Return a claimed intent to ``retryable`` or mark it ``failed``."""
+        ...
+
+    def finish_intent(self, intent_id: str, *, claim_token: str) -> WatchlistIntent:
+        """Mark a claimed intent as ``done`` for an active report."""
+        ...
+
+    def claim_replica_op(
+        self, op_id: str | None = None, *, lease_seconds: int = DEFAULT_LEASE_SECONDS
+    ) -> ReplicaOp | None:
+        """Claim a due R2 replication operation."""
+        ...
+
+    def retry_replica_op(
+        self,
+        op_id: str,
+        *,
+        claim_token: str,
+        retry_after_seconds: int = DEFAULT_RETRY_AFTER_SECONDS,
+        error_code: str = "transient_error",
+        permanent: bool = False,
+    ) -> ReplicaOp:
+        """Return a claimed replica op to ``retryable`` or mark it ``failed``."""
+        ...
+
+    def finish_replica_op(self, op_id: str, *, claim_token: str) -> ReplicaOp:
+        """Mark a claimed replica op as ``acked``."""
+        ...
+
+    def delete_report(self, report_id: str) -> DeleteReportResult:
+        """Permanently delete a report, its revisions and unsent membership work."""
+        ...
+
+    def record_removal_decision(
+        self,
+        membership_loss_key: str,
+        report_ids: Sequence[str],
+        decision: RemovalDecisionKind,
+    ) -> tuple[RemovalDecision, bool]:
+        """Record an explicit owner decision for an exact membership loss."""
+        ...
+
+    def get_removal_decision(self, membership_loss_key: str) -> RemovalDecision | None:
+        """Return the recorded decision for ``membership_loss_key``, or ``None``."""
+        ...
+
+
+def _require_utc(value: object) -> datetime:
+    """Validate an aware UTC datetime object."""
+    if not isinstance(value, datetime) or value.utcoffset() != timedelta(0):
+        raise ReportStoreError("invalid_input")
+    return value.astimezone(UTC)
+
+
+def _to_epoch_us(value: datetime) -> int:
+    """Convert an aware UTC datetime to exact microseconds since Unix epoch."""
+    delta = _require_utc(value) - _EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def _parse_utc(value: object) -> datetime:
+    """Parse a stored UTC ISO-8601 timestamp."""
+    if type(value) is not str:
+        raise ReportStoreError("data")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise ReportStoreError("data") from None
+    if parsed.utcoffset() != timedelta(0):
+        raise ReportStoreError("data")
+    return parsed.astimezone(UTC)
+
+
+def _parse_as_of(value: object) -> date | datetime:
+    """Parse a stored ISO date or UTC timestamp."""
+    if type(value) is not str:
+        raise ReportStoreError("data")
+    if len(value) == 10:
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            raise ReportStoreError("data") from None
+    return _parse_utc(value)
+
+
+def _require_opaque_id(value: object) -> str:
+    """Validate a 32-char lowercase hex opaque identifier."""
+    if type(value) is not str or not _HEX32_RE.fullmatch(value):
+        raise ReportStoreError("invalid_input")
+    return value
+
+
+def _require_clean_text(value: object, max_length: int) -> str:
+    """Validate a trimmed, non-blank single-line string without control chars."""
+    if type(value) is not str or not value or len(value) > max_length:
+        raise ReportStoreError("invalid_input")
+    if value != value.strip() or _FORBIDDEN_CONTROL_RE.search(value):
+        raise ReportStoreError("invalid_input")
+    return value
+
+
+def _require_error_code(value: object) -> str:
+    """Validate a short fixed error code so free-form text never enters sync queues."""
+    if type(value) is not str or not _ERROR_CODE_RE.fullmatch(value):
+        raise ReportStoreError("invalid_input")
+    return value
+
+
+def _sha256_hex(text: str) -> str:
+    """Return the lowercase SHA-256 hex digest of UTF-8 text."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _encode_scenarios(scenarios: ReportScenarios) -> str:
+    """Serialize validated DCF scenarios deterministically with exact decimals."""
+    if isinstance(scenarios, AvailableScenarios):
+        body: dict[str, object] = {
+            "status": "available",
+            "origin": scenarios.origin,
+            "as_of": _format_temporal(scenarios.as_of),
+            "results": {
+                scenario.value: {
+                    "value_per_share": format(result.value_per_share, "f")
+                    if result.value_per_share != 0
+                    else "0",
+                    "unit": result.unit,
+                    "source_ids": list(result.source_ids),
+                }
+                for scenario, result in scenarios.by_scenario().items()
+            },
+            "note": scenarios.note,
+        }
+    elif isinstance(scenarios, UnavailableScenarios):
+        body = {
+            "status": "unavailable",
+            "origin": scenarios.origin,
+            "reason": scenarios.reason,
+            "source_ids": list(scenarios.source_ids),
+            "as_of": None if scenarios.as_of is None else _format_temporal(scenarios.as_of),
+        }
+    else:
+        raise ReportStoreError("invalid_input")
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _format_temporal(value: date | datetime) -> str:
+    """Format a date or UTC datetime canonically."""
+    if isinstance(value, datetime):
+        return _require_utc(value).isoformat()
+    return value.isoformat()
+
+
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject duplicate JSON object keys when loading stored DCF scenarios."""
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ReportStoreError("data")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_: str) -> None:
+    """Reject NaN/Infinity tokens when loading stored DCF scenarios."""
+    raise ReportStoreError("data")
+
+
+def _decode_scenarios(payload_json: str) -> ReportScenarios:
+    """Reconstruct validated :data:`ReportScenarios` from canonical stored JSON."""
+    try:
+        raw = json.loads(
+            payload_json,
+            object_pairs_hook=_unique_pairs,
+            parse_constant=_reject_constant,
+        )
+    except ReportStoreError:
+        raise
+    except (ValueError, RecursionError):
+        raise ReportStoreError("data") from None
+    if not isinstance(raw, dict):
+        raise ReportStoreError("data")
+    status = raw.get("status")
+    try:
+        if status == "available" and set(raw) == _AVAILABLE_SCENARIO_KEYS:
+            results_raw = raw["results"]
+            if not isinstance(results_raw, dict) or set(results_raw) != set(_SCENARIO_KEYS):
+                raise ReportStoreError("data")
+            parsed: dict[str, ScenarioResult] = {}
+            for name in _SCENARIO_KEYS:
+                item = results_raw[name]
+                if not isinstance(item, dict) or set(item) != _SCENARIO_RESULT_KEYS:
+                    raise ReportStoreError("data")
+                raw_value = item["value_per_share"]
+                raw_sources = item["source_ids"]
+                if type(raw_value) is not str or not isinstance(raw_sources, list):
+                    raise ReportStoreError("data")
+                parsed[name] = ScenarioResult(
+                    value_per_share=Decimal(raw_value),
+                    unit=item["unit"],
+                    source_ids=tuple(raw_sources),
+                )
+            return AvailableScenarios(
+                origin=raw["origin"],
+                as_of=_parse_as_of(raw["as_of"]),
+                cautious=parsed["cautious"],
+                base=parsed["base"],
+                optimistic=parsed["optimistic"],
+                note=raw["note"],
+            )
+        if status == "unavailable" and set(raw) == _UNAVAILABLE_SCENARIO_KEYS:
+            raw_sources = raw["source_ids"]
+            if not isinstance(raw_sources, list):
+                raise ReportStoreError("data")
+            return UnavailableScenarios(
+                origin=raw["origin"],
+                reason=raw["reason"],
+                source_ids=tuple(raw_sources),
+                as_of=None if raw["as_of"] is None else _parse_as_of(raw["as_of"]),
+            )
+    except (ArithmeticError, ReportValidationError, TypeError, ValueError):
+        raise ReportStoreError("data") from None
+    raise ReportStoreError("data")
+
+
+def _check_private_regular(path: Path) -> None:
+    """Reject symlinks, hardlinks, wrong owners or group/world permissions."""
+    info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or (hasattr(os, "getuid") and info.st_uid != os.getuid())
+        or (os.name == "posix" and info.st_mode & 0o177)
+    ):
+        raise ReportStoreError("permissions")
+
+
+def _check_forbidden_location(resolved: Path, forbidden_roots: tuple[Path, ...]) -> None:
+    """Refuse checkouts, runtime trees, snapshots, legacy stores, ad-hoc and public dirs."""
+    module_root = Path(__file__).resolve()
+    builtin_roots = (
+        module_root.parents[2],
+        module_root.parent / "web" / "static",
+        Path(sys.prefix).resolve(),
+        Path("/app"),
+        Path("/tmp"),
+        Path("/"),
+    )
+    for base in builtin_roots:
+        if resolved == base or (
+            base not in {Path("/"), Path("/tmp")} and resolved.is_relative_to(base)
+        ):
+            raise ReportStoreError("path")
+    for root in forbidden_roots:
+        if resolved == root or resolved.is_relative_to(root) or root.is_relative_to(resolved):
+            raise ReportStoreError("path")
+    for part in (resolved, *resolved.parents):
+        if part.name in {"adhoc", "public", "static"} or part.name.endswith(".snapshot"):
+            raise ReportStoreError("path")
+        git = part / ".git"
+        if (
+            git.is_file()
+            or (git / "HEAD").is_file()
+            or ((part / "app.py").is_file() and (part / "pyproject.toml").is_file())
+            or (part / "private.sqlite3").exists()
+            or (part / "manifest.json").exists()
+        ):
+            raise ReportStoreError("path")
+
+
+def _normalize_forbidden_roots(roots: Iterable[str | Path]) -> tuple[Path, ...]:
+    """Validate and resolve caller-supplied forbidden directories."""
+    resolved_roots: list[Path] = []
+    for raw in roots:
+        if not raw:
+            raise ReportStoreError("path")
+        try:
+            root = Path(raw)
+        except (TypeError, ValueError):
+            raise ReportStoreError("path") from None
+        if not root.is_absolute():
+            raise ReportStoreError("path")
+        resolved_roots.append(root.resolve(strict=False))
+    return tuple(resolved_roots)
+
+
+def _prepare_database_path(
+    directory: str | Path, forbidden_roots: tuple[Path, ...]
+) -> tuple[Path, bool]:
+    """Validate private directory rules and exclusively create the DB file on first use."""
+    if not directory:
+        raise ReportStoreError("path")
+    try:
+        path = Path(directory)
+    except (TypeError, ValueError):
+        raise ReportStoreError("path") from None
+    # Never accept relative paths, home expansion or implicit fallback locations.
+    if not path.is_absolute():
+        raise ReportStoreError("path")
+    for part in (*reversed(path.parents), path):
+        if part.is_symlink():
+            raise ReportStoreError("permissions")
+    resolved = path.resolve(strict=False)
+    _check_forbidden_location(resolved, forbidden_roots)
+    try:
+        path.mkdir(mode=0o700, exist_ok=True)
+        info = path.lstat()
+    except PermissionError:
+        raise ReportStoreError("permissions") from None
+    except FileExistsError:
+        raise ReportStoreError("path") from None
+    except OSError:
+        raise ReportStoreError("path") from None
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or (hasattr(os, "getuid") and info.st_uid != os.getuid())
+        or (os.name == "posix" and info.st_mode & 0o077)
+    ):
+        raise ReportStoreError("permissions")
+    database = path / DATABASE_FILENAME
+    created = False
+    try:
+        fd = os.open(
+            database,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+    except FileExistsError:
+        pass
+    except PermissionError:
+        raise ReportStoreError("permissions") from None
+    except OSError:
+        raise ReportStoreError("path") from None
+    else:
+        os.close(fd)
+        created = True
+    try:
+        _check_private_regular(database)
+        if not created:
+            # Wait briefly if another process just created the file before its
+            # initial schema commit; a permanently empty file still fails closed.
+            deadline = time.monotonic() + 2.0
+            while database.stat().st_size == 0:
+                if time.monotonic() >= deadline:
+                    raise ReportStoreError("incompatible")
+                time.sleep(0.01)
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = Path(str(database) + suffix)
+            try:
+                _check_private_regular(sidecar)
+            except FileNotFoundError:
+                pass
+    except PermissionError:
+        raise ReportStoreError("permissions") from None
+    except ReportStoreError:
+        raise
+    except OSError:
+        raise ReportStoreError("path") from None
+    return database, created
+
+
+def _validate_existing_schema(connection: sqlite3.Connection) -> int:
+    """Verify integrity, application ID, version and exact DDL without writing."""
+    if [row[0] for row in connection.execute("PRAGMA quick_check").fetchall()] != ["ok"]:
+        raise ReportStoreError("corrupt")
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    application = connection.execute("PRAGMA application_id").fetchone()[0]
+    if application != APPLICATION_ID or not 1 <= version <= SCHEMA_VERSION:
+        raise ReportStoreError("incompatible")
+    actual = [
+        tuple(row)
+        for row in connection.execute(
+            "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+    ]
+    if actual != SCHEMAS[version]:
+        raise ReportStoreError("incompatible")
+    if connection.execute("PRAGMA foreign_key_check").fetchall():
+        raise ReportStoreError("corrupt")
+    return version
+
+
+def _migrate_schema(connection: sqlite3.Connection, *, created: bool) -> None:
+    """Initialize a new DB or upgrade an older validated schema atomically."""
+    if [row[0] for row in connection.execute("PRAGMA quick_check").fetchall()] != ["ok"]:
+        raise ReportStoreError("corrupt")
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    application = connection.execute("PRAGMA application_id").fetchone()[0]
+    actual = [
+        tuple(row)
+        for row in connection.execute(
+            "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+    ]
+    if version == 0:
+        if not created or application not in (0, APPLICATION_ID) or actual:
+            raise ReportStoreError("incompatible")
+    elif application != APPLICATION_ID or not 1 <= version <= SCHEMA_VERSION:
+        raise ReportStoreError("incompatible")
+    elif actual != SCHEMAS[version]:
+        raise ReportStoreError("incompatible")
+    for target in range(version + 1, SCHEMA_VERSION + 1):
+        for statement in MIGRATIONS[target]:
+            connection.execute(statement)
+        connection.execute(f"PRAGMA user_version = {target}")
+    if version == 0:
+        connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+    upgraded = [
+        tuple(row)
+        for row in connection.execute(
+            "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+    ]
+    if upgraded != SCHEMAS[SCHEMA_VERSION]:
+        raise ReportStoreError("incompatible")
+    if connection.execute("PRAGMA foreign_key_check").fetchall():
+        raise ReportStoreError("corrupt")
+
+
+def _row_to_identity(row: sqlite3.Row) -> ReportIdentity:
+    """Decode a ``report_identities`` row into :class:`ReportIdentity`."""
+    try:
+        status = IdentityStatus(row["identity_status"])
+    except ValueError:
+        raise ReportStoreError("data") from None
+    return ReportIdentity(
+        symbol=row["symbol"],
+        venue=row["venue"],
+        currency=row["currency"],
+        isin=row["isin"],
+        share_form=row["share_form"],
+        status=status,
+        original_source=row["original_source"],
+        verified_instrument_id=row["verified_instrument_id"],
+        verified_source=row["verified_source"],
+        verified_at=None if row["verified_at"] is None else _parse_utc(row["verified_at"]),
+    )
+
+
+def _row_to_intent(row: sqlite3.Row) -> WatchlistIntent:
+    """Decode a ``watchlist_intents`` row into :class:`WatchlistIntent`."""
+    try:
+        status = WatchlistIntentStatus(row["status"])
+    except ValueError:
+        raise ReportStoreError("data") from None
+    return WatchlistIntent(
+        intent_id=row["intent_id"],
+        report_id=row["report_id"],
+        status=status,
+        attempts=row["attempts"],
+        max_attempts=row["max_attempts"],
+        next_attempt_at=_parse_utc(row["next_attempt_at"]),
+        created_at=_parse_utc(row["created_at"]),
+        updated_at=_parse_utc(row["updated_at"]),
+        claim_token=row["claim_token"],
+        claimed_at=None if row["claimed_at"] is None else _parse_utc(row["claimed_at"]),
+        last_error_code=row["last_error_code"],
+        finished_at=None if row["finished_at"] is None else _parse_utc(row["finished_at"]),
+    )
+
+
+def _row_to_replica_op(row: sqlite3.Row) -> ReplicaOp:
+    """Decode a ``replica_ops`` row into :class:`ReplicaOp`."""
+    try:
+        op_type = ReplicaOpType(row["op_type"])
+        status = ReplicaOpStatus(row["status"])
+    except ValueError:
+        raise ReportStoreError("data") from None
+    return ReplicaOp(
+        op_id=row["op_id"],
+        report_id=row["report_id"],
+        generation=row["generation"],
+        op_type=op_type,
+        status=status,
+        attempts=row["attempts"],
+        max_attempts=row["max_attempts"],
+        next_attempt_at=_parse_utc(row["next_attempt_at"]),
+        created_at=_parse_utc(row["created_at"]),
+        updated_at=_parse_utc(row["updated_at"]),
+        claim_token=row["claim_token"],
+        claimed_at=None if row["claimed_at"] is None else _parse_utc(row["claimed_at"]),
+        last_error_code=row["last_error_code"],
+        finished_at=None if row["finished_at"] is None else _parse_utc(row["finished_at"]),
+        superseded_by_generation=row["superseded_by_generation"],
+    )
+
+
+def _row_to_dcf_revision(row: sqlite3.Row) -> DcfRevision:
+    """Decode a ``report_dcf_revisions`` row into :class:`DcfRevision`."""
+    payload_json = row["payload_json"]
+    if _sha256_hex(payload_json) != row["payload_sha256"]:
+        raise ReportStoreError("corrupt")
+    return DcfRevision(
+        report_id=row["report_id"],
+        revision_number=row["revision_number"],
+        revision_id=row["revision_id"],
+        generation=row["generation"],
+        idempotency_key=row["idempotency_key"],
+        calculated_at=_parse_utc(row["calculated_at"]),
+        recorded_at=_parse_utc(row["recorded_at"]),
+        scenarios=_decode_scenarios(payload_json),
+        payload_sha256=row["payload_sha256"],
+    )
+
+
+def _row_to_stored_report(row: sqlite3.Row) -> StoredReport:
+    """Decode a joined active report row into :class:`StoredReport`."""
+    payload_json = row["payload_json"]
+    if _sha256_hex(payload_json) != row["payload_sha256"]:
+        raise ReportStoreError("corrupt")
+    try:
+        origin = ReportOrigin(row["origin"])
+        report = decode_report(payload_json)
+        ingested = bind_report(
+            report,
+            origin=origin,
+            archived_at=_parse_utc(row["archived_at"]),
+        )
+    except (ReportValidationError, ValueError):
+        raise ReportStoreError("data") from None
+    return StoredReport(
+        report_id=row["report_id"],
+        generation=row["generation"],
+        ingested=ingested,
+        identity=_row_to_identity(row),
+        payload_sha256=row["payload_sha256"],
+    )
+
+
+def _sqlite_error(error: sqlite3.Error) -> ReportStoreError:
+    """Map raw SQLite failures to fixed safe error codes."""
+    code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return ReportStoreError("busy")
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return ReportStoreError("corrupt")
+    if code in (sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN):
+        return ReportStoreError("permissions")
+    if code == sqlite3.SQLITE_CONSTRAINT:
+        return ReportStoreError("conflict")
+    return ReportStoreError("path")
+
+
+class SqliteAnalysisReportStore:
+    """Single-writer private SQLite implementation of :class:`AnalysisReportRepository`."""
+
+    def __init__(
+        self,
+        directory: str | Path,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        id_factory: Callable[[], str] = lambda: uuid4().hex,
+        forbidden_roots: Iterable[str | Path] = (),
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        failpoint: Callable[[str], None] | None = None,
+    ) -> None:
+        """Configure the private store without opening or touching the filesystem.
+
+        :param directory: Absolute private directory outside snapshots, legacy stores,
+            the ad-hoc cleanup root and static/public trees.
+        :param clock: UTC clock callback used for operational timestamps.
+        :param id_factory: Generator returning 32-char lowercase hex opaque IDs.
+        :param forbidden_roots: Additional absolute roots the store must stay outside of.
+        :param max_attempts: Maximum delivery attempts for intents and replica ops.
+        :param failpoint: Optional stage callback for deterministic rollback tests.
+        """
+        if type(max_attempts) is not int or max_attempts < 1:
+            raise ReportStoreError("invalid_input")
+        self._directory = directory
+        self._clock = clock
+        self._id_factory = id_factory
+        self._forbidden_roots = _normalize_forbidden_roots(forbidden_roots)
+        self._max_attempts = max_attempts
+        self._failpoint = failpoint
+
+    def _now(self) -> tuple[datetime, str, int]:
+        """Return the current clock timestamp as ``(datetime, iso_str, epoch_us)``."""
+        now = _require_utc(self._clock())
+        return now, now.isoformat(), _to_epoch_us(now)
+
+    def _new_id(self) -> str:
+        """Generate and validate a new opaque 32-char lowercase hex ID."""
+        return _require_opaque_id(self._id_factory())
+
+    def _hit(self, stage: str) -> None:
+        """Invoke the optional failpoint hook at a transactional boundary."""
+        if self._failpoint is not None:
+            self._failpoint(stage)
+
+    @contextmanager
+    def _transaction(self, *, write: bool) -> Iterator[sqlite3.Connection]:
+        """Open, validate/migrate and commit or roll back one isolated SQLite operation."""
+        connection: sqlite3.Connection | None = None
+        try:
+            database, created = _prepare_database_path(self._directory, self._forbidden_roots)
+            connection = sqlite3.connect(database, timeout=5.0, isolation_level=None)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA trusted_schema = OFF")
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA temp_store = MEMORY")
+            if not created:
+                # Inspect schema read-only first so incompatible or corrupt files
+                # are never modified, truncated or migrated implicitly.
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                if version == SCHEMA_VERSION:
+                    _validate_existing_schema(connection)
+                elif not write:
+                    raise ReportStoreError("incompatible")
+                else:
+                    connection.execute("PRAGMA secure_delete = ON")
+                    connection.execute("PRAGMA synchronous = FULL")
+                    connection.execute("BEGIN IMMEDIATE")
+                    _migrate_schema(connection, created=False)
+                    connection.commit()
+            else:
+                connection.execute("PRAGMA secure_delete = ON")
+                connection.execute("PRAGMA synchronous = FULL")
+                connection.execute("BEGIN IMMEDIATE")
+                _migrate_schema(connection, created=True)
+                connection.commit()
+            if write:
+                connection.execute("PRAGMA secure_delete = ON")
+                connection.execute("PRAGMA synchronous = FULL")
+                connection.execute("BEGIN IMMEDIATE")
+            else:
+                connection.execute("BEGIN")
+        except ReportStoreError:
+            if connection is not None:
+                connection.close()
+            raise
+        except sqlite3.Error as error:
+            if connection is not None:
+                connection.close()
+            raise _sqlite_error(error) from None
+        except PermissionError:
+            if connection is not None:
+                connection.close()
+            raise ReportStoreError("permissions") from None
+        except (OSError, RuntimeError):
+            if connection is not None:
+                connection.close()
+            raise ReportStoreError("path") from None
+
+        try:
+            yield connection
+            if write:
+                connection.commit()
+            else:
+                connection.rollback()
+        except ReportStoreError:
+            raise
+        except sqlite3.Error as error:
+            raise _sqlite_error(error) from None
+        finally:
+            connection.close()
+
+    def _fetch_active_report(
+        self, connection: sqlite3.Connection, report_id: str
+    ) -> StoredReport | None:
+        """Load one active report joined with metadata, payload and identity."""
+        row = connection.execute(
+            "SELECT k.report_id, k.origin, k.generation, "
+            "r.archived_at, p.payload_json, p.payload_sha256, "
+            "i.symbol, i.venue, i.currency, i.isin, i.share_form, "
+            "i.identity_status, i.original_source, "
+            "i.verified_instrument_id, i.verified_source, i.verified_at "
+            "FROM report_keys k "
+            "JOIN report_records r ON r.report_id = k.report_id "
+            "JOIN report_payloads p ON p.report_id = k.report_id "
+            "JOIN report_identities i ON i.report_id = k.report_id "
+            "WHERE k.report_id = ? AND k.state = 'active'",
+            (report_id,),
+        ).fetchone()
+        return None if row is None else _row_to_stored_report(row)
+
+    def save_report(
+        self,
+        ingested: IngestedReport,
+        *,
+        original_source: str | None = None,
+        verified_identity: VerifiedIdentity | None = None,
+    ) -> SaveReportResult:
+        """Store an accepted report atomically with its intent and R2 replica op.
+
+        Re-delivering the same ``(origin, run_id)`` with an identical normalized
+        payload returns the existing record without creating duplicates. A changed
+        payload raises ``ReportStoreError("conflict")``; replaying a deleted key
+        raises ``ReportStoreError("deleted_replay")``.
+
+        :param ingested: Validated :class:`IngestedReport` bound to server metadata.
+        :param original_source: Listing provenance label; defaults to ``ingested.origin.value``.
+        :param verified_identity: Explicit verification metadata; when omitted, the
+            listing stays ``provisional`` even if it carries an ISIN.
+        :return: :class:`SaveReportResult` with ``created=True`` only for new inserts.
+        """
+        if not isinstance(ingested, IngestedReport):
+            raise ReportStoreError("invalid_input")
+        if verified_identity is not None and not isinstance(verified_identity, VerifiedIdentity):
+            raise ReportStoreError("invalid_input")
+        report: AnalysisReport = ingested.report
+        if report.schema_version != REPORT_SCHEMA_VERSION:
+            raise ReportStoreError("invalid_input")
+        source_label = (
+            ingested.origin.value
+            if original_source is None
+            else _require_clean_text(original_source, MAX_SOURCE_LENGTH)
+        )
+        payload_json = encode_report(report)
+        payload_sha256 = _sha256_hex(payload_json)
+        archived_utc = _require_utc(ingested.archived_at)
+        archived_at = archived_utc.isoformat()
+        archived_epoch_us = _to_epoch_us(archived_utc)
+        completed_utc = _require_utc(report.completed_at)
+        completed_at = completed_utc.isoformat()
+        completed_epoch_us = _to_epoch_us(completed_utc)
+        as_of = _format_temporal(report.as_of)
+
+        with self._transaction(write=True) as connection:
+            existing = connection.execute(
+                "SELECT report_id, payload_sha256, state FROM report_keys "
+                "WHERE origin = ? AND run_id = ?",
+                (ingested.origin.value, report.run_id),
+            ).fetchone()
+            if existing is not None:
+                if existing["state"] == "deleted":
+                    raise ReportStoreError("deleted_replay")
+                if existing["payload_sha256"] != payload_sha256:
+                    raise ReportStoreError("conflict")
+                report_id = existing["report_id"]
+                stored = self._fetch_active_report(connection, report_id)
+                intent_row = connection.execute(
+                    "SELECT * FROM watchlist_intents WHERE report_id = ?", (report_id,)
+                ).fetchone()
+                op_row = connection.execute(
+                    "SELECT * FROM replica_ops WHERE report_id = ? "
+                    "ORDER BY generation DESC LIMIT 1",
+                    (report_id,),
+                ).fetchone()
+                if stored is None or intent_row is None or op_row is None:
+                    raise ReportStoreError("corrupt")
+                return SaveReportResult(
+                    report=stored,
+                    created=False,
+                    intent=_row_to_intent(intent_row),
+                    replica_op=_row_to_replica_op(op_row),
+                )
+
+            _, now_iso, now_epoch_us = self._now()
+            report_id = self._new_id()
+            intent_id = self._new_id()
+            op_id = self._new_id()
+
+            connection.execute(
+                "INSERT INTO report_keys "
+                "(report_id, origin, run_id, payload_sha256, state, generation, created_at, deleted_at) "
+                "VALUES (?, ?, ?, ?, 'active', 1, ?, NULL)",
+                (report_id, ingested.origin.value, report.run_id, payload_sha256, now_iso),
+            )
+            connection.execute(
+                "INSERT INTO report_records "
+                "(report_id, schema_version, completed_at, completed_epoch_us, "
+                "as_of, archived_at, archived_epoch_us) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    report_id,
+                    report.schema_version,
+                    completed_at,
+                    completed_epoch_us,
+                    as_of,
+                    archived_at,
+                    archived_epoch_us,
+                ),
+            )
+            connection.execute(
+                "INSERT INTO report_payloads (report_id, payload_json, payload_sha256) "
+                "VALUES (?, ?, ?)",
+                (report_id, payload_json, payload_sha256),
+            )
+            status = IdentityStatus.VERIFIED if verified_identity is not None else IdentityStatus.PROVISIONAL
+            connection.execute(
+                "INSERT INTO report_identities "
+                "(report_id, symbol, venue, currency, isin, share_form, identity_status, "
+                "original_source, verified_instrument_id, verified_source, verified_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    report_id,
+                    report.listing.symbol,
+                    report.listing.venue,
+                    report.listing.currency,
+                    report.listing.isin,
+                    None if report.listing.share_form is None else report.listing.share_form.value,
+                    status.value,
+                    source_label,
+                    None if verified_identity is None else verified_identity.instrument_id,
+                    None if verified_identity is None else verified_identity.source,
+                    None if verified_identity is None else verified_identity.verified_at.isoformat(),
+                ),
+            )
+            self._hit("after_report_record")
+
+            connection.execute(
+                "INSERT INTO watchlist_intents "
+                "(intent_id, report_id, status, attempts, max_attempts, "
+                "next_attempt_at, next_attempt_epoch_us, created_at, updated_at) "
+                "VALUES (?, ?, 'pending', 0, ?, ?, ?, ?, ?)",
+                (intent_id, report_id, self._max_attempts, now_iso, now_epoch_us, now_iso, now_iso),
+            )
+            self._hit("after_watchlist_intent")
+
+            connection.execute(
+                "INSERT INTO replica_ops "
+                "(op_id, report_id, generation, op_type, status, attempts, max_attempts, "
+                "next_attempt_at, next_attempt_epoch_us, created_at, updated_at) "
+                "VALUES (?, ?, 1, 'upsert', 'pending', 0, ?, ?, ?, ?, ?)",
+                (op_id, report_id, self._max_attempts, now_iso, now_epoch_us, now_iso, now_iso),
+            )
+            self._hit("after_replica_op")
+
+            stored = self._fetch_active_report(connection, report_id)
+            intent_row = connection.execute(
+                "SELECT * FROM watchlist_intents WHERE intent_id = ?", (intent_id,)
+            ).fetchone()
+            op_row = connection.execute(
+                "SELECT * FROM replica_ops WHERE op_id = ?", (op_id,)
+            ).fetchone()
+            if stored is None or intent_row is None or op_row is None:
+                raise ReportStoreError("corrupt")
+            return SaveReportResult(
+                report=stored,
+                created=True,
+                intent=_row_to_intent(intent_row),
+                replica_op=_row_to_replica_op(op_row),
+            )
+
+    def get_report(self, report_id: str) -> StoredReport | None:
+        """Return an active report by opaque ID, or ``None`` if absent or deleted.
+
+        :param report_id: Opaque 32-char lowercase hex report ID.
+        :return: :class:`StoredReport` or ``None``.
+        """
+        _require_opaque_id(report_id)
+        with self._transaction(write=False) as connection:
+            return self._fetch_active_report(connection, report_id)
+
+    def list_history(
+        self,
+        *,
+        limit: int = DEFAULT_PAGE_SIZE,
+        cursor: HistoryCursor | None = None,
+        symbol: str | None = None,
+        venue: str | None = None,
+        currency: str | None = None,
+        identity_status: IdentityStatus | None = None,
+    ) -> HistoryPage:
+        """Return bounded history sorted by analysis time descending with stable tie-breakers.
+
+        :param limit: Maximum entries to return (``1..200``).
+        :param cursor: Optional continuation cursor from the previous page.
+        :param symbol: Optional exact listing symbol filter.
+        :param venue: Optional exact listing venue filter.
+        :param currency: Optional exact listing currency filter.
+        :param identity_status: Optional filter for ``provisional`` or ``verified`` links.
+        :return: :class:`HistoryPage` with entries and optional next cursor.
+        """
+        if type(limit) is not int or not 1 <= limit <= MAX_PAGE_SIZE:
+            raise ReportStoreError("invalid_input")
+        if cursor is not None and not isinstance(cursor, HistoryCursor):
+            raise ReportStoreError("invalid_input")
+        if identity_status is not None and not isinstance(identity_status, IdentityStatus):
+            raise ReportStoreError("invalid_input")
+
+        clauses = ["k.state = 'active'"]
+        params: list[object] = []
+        if symbol is not None:
+            clauses.append("i.symbol = ?")
+            params.append(_require_clean_text(symbol, 32))
+        if venue is not None:
+            clauses.append("i.venue = ?")
+            params.append(_require_clean_text(venue, 64))
+        if currency is not None:
+            clauses.append("i.currency = ?")
+            params.append(_require_clean_text(currency, 8))
+        if identity_status is not None:
+            clauses.append("i.identity_status = ?")
+            params.append(identity_status.value)
+        if cursor is not None:
+            clauses.append(
+                "(r.completed_epoch_us < ? "
+                "OR (r.completed_epoch_us = ? AND r.archived_epoch_us < ?) "
+                "OR (r.completed_epoch_us = ? AND r.archived_epoch_us = ? AND r.report_id > ?))"
+            )
+            params.extend((
+                cursor.completed_epoch_us,
+                cursor.completed_epoch_us,
+                cursor.archived_epoch_us,
+                cursor.completed_epoch_us,
+                cursor.archived_epoch_us,
+                cursor.report_id,
+            ))
+        params.append(limit + 1)
+        sql = (
+            "SELECT k.report_id, k.origin, k.run_id, k.generation, "
+            "r.completed_at, r.completed_epoch_us, r.as_of, r.archived_at, r.archived_epoch_us, "
+            "i.symbol, i.venue, i.currency, i.isin, i.share_form, "
+            "i.identity_status, i.original_source, "
+            "i.verified_instrument_id, i.verified_source, i.verified_at, "
+            "(SELECT MAX(d.revision_number) FROM report_dcf_revisions d "
+            " WHERE d.report_id = k.report_id) AS latest_dcf_revision, "
+            "w.status AS watchlist_status, "
+            "(SELECT o.status FROM replica_ops o "
+            " WHERE o.report_id = k.report_id ORDER BY o.generation DESC LIMIT 1) AS replica_status "
+            "FROM report_keys k "
+            "JOIN report_records r ON r.report_id = k.report_id "
+            "JOIN report_identities i ON i.report_id = k.report_id "
+            "JOIN watchlist_intents w ON w.report_id = k.report_id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY r.completed_epoch_us DESC, r.archived_epoch_us DESC, r.report_id ASC "
+            "LIMIT ?"
+        )
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(sql, params).fetchall()
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        items: list[HistoryEntry] = []
+        for row in page_rows:
+            if row["replica_status"] is None:
+                raise ReportStoreError("corrupt")
+            try:
+                origin = ReportOrigin(row["origin"])
+                watchlist_status = WatchlistIntentStatus(row["watchlist_status"])
+                replica_status = ReplicaOpStatus(row["replica_status"])
+            except ValueError:
+                raise ReportStoreError("data") from None
+            items.append(
+                HistoryEntry(
+                    report_id=row["report_id"],
+                    origin=origin,
+                    run_id=row["run_id"],
+                    generation=row["generation"],
+                    completed_at=_parse_utc(row["completed_at"]),
+                    as_of=_parse_as_of(row["as_of"]),
+                    archived_at=_parse_utc(row["archived_at"]),
+                    identity=_row_to_identity(row),
+                    latest_dcf_revision=row["latest_dcf_revision"],
+                    watchlist_status=watchlist_status,
+                    replica_status=replica_status,
+                )
+            )
+        next_cursor = None
+        if has_more and page_rows:
+            last = page_rows[-1]
+            next_cursor = HistoryCursor(
+                completed_epoch_us=last["completed_epoch_us"],
+                archived_epoch_us=last["archived_epoch_us"],
+                report_id=last["report_id"],
+            )
+        return HistoryPage(items=tuple(items), next_cursor=next_cursor)
+
+    def attach_dcf_revision(
+        self,
+        report_id: str,
+        scenarios: ReportScenarios,
+        *,
+        calculated_at: datetime,
+        idempotency_key: str,
+    ) -> tuple[DcfRevision, bool]:
+        """Attach an immutable DCF revision and queue a higher-generation R2 upsert.
+
+        :param report_id: Opaque ID of an active report.
+        :param scenarios: Validated :class:`AvailableScenarios` or :class:`UnavailableScenarios`.
+        :param calculated_at: UTC timestamp of the confirmed DCF calculation.
+        :param idempotency_key: Unique key per report preventing duplicate revisions on retry.
+        :return: ``(revision, created)`` where ``created`` is False on idempotent replay.
+        """
+        _require_opaque_id(report_id)
+        calc_utc = _require_utc(calculated_at)
+        key = _require_clean_text(idempotency_key, MAX_KEY_LENGTH)
+        payload_json = _encode_scenarios(scenarios)
+        payload_sha256 = _sha256_hex(payload_json)
+
+        with self._transaction(write=True) as connection:
+            report_key = connection.execute(
+                "SELECT state, generation FROM report_keys WHERE report_id = ?", (report_id,)
+            ).fetchone()
+            if report_key is None:
+                raise ReportStoreError("not_found")
+            if report_key["state"] == "deleted":
+                raise ReportStoreError("deleted_replay")
+            existing = connection.execute(
+                "SELECT * FROM report_dcf_revisions "
+                "WHERE report_id = ? AND idempotency_key = ?",
+                (report_id, key),
+            ).fetchone()
+            if existing is not None:
+                if existing["payload_sha256"] != payload_sha256:
+                    raise ReportStoreError("conflict")
+                return _row_to_dcf_revision(existing), False
+
+            _, now_iso, now_epoch_us = self._now()
+            new_generation = report_key["generation"] + 1
+            revision_number = connection.execute(
+                "SELECT COALESCE(MAX(revision_number), 0) + 1 FROM report_dcf_revisions "
+                "WHERE report_id = ?",
+                (report_id,),
+            ).fetchone()[0]
+            revision_id = self._new_id()
+            op_id = self._new_id()
+
+            connection.execute(
+                "UPDATE report_keys SET generation = ? WHERE report_id = ?",
+                (new_generation, report_id),
+            )
+            connection.execute(
+                "INSERT INTO report_dcf_revisions "
+                "(report_id, revision_number, revision_id, generation, idempotency_key, "
+                "calculated_at, calculated_epoch_us, recorded_at, payload_json, payload_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    report_id,
+                    revision_number,
+                    revision_id,
+                    new_generation,
+                    key,
+                    calc_utc.isoformat(),
+                    _to_epoch_us(calc_utc),
+                    now_iso,
+                    payload_json,
+                    payload_sha256,
+                ),
+            )
+            self._hit("after_dcf_revision")
+
+            # Supersede stale unacknowledged upserts so replication uploads the latest state.
+            connection.execute(
+                "UPDATE replica_ops SET status = 'superseded', claim_token = NULL, "
+                "claimed_at = NULL, claimed_epoch_us = NULL, finished_at = ?, "
+                "superseded_by_generation = ?, updated_at = ? "
+                "WHERE report_id = ? AND op_type = 'upsert' "
+                "AND status IN ('pending', 'retryable', 'claimed', 'failed')",
+                (now_iso, new_generation, now_iso, report_id),
+            )
+            connection.execute(
+                "INSERT INTO replica_ops "
+                "(op_id, report_id, generation, op_type, status, attempts, max_attempts, "
+                "next_attempt_at, next_attempt_epoch_us, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'upsert', 'pending', 0, ?, ?, ?, ?, ?)",
+                (
+                    op_id,
+                    report_id,
+                    new_generation,
+                    self._max_attempts,
+                    now_iso,
+                    now_epoch_us,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            self._hit("after_replica_op")
+            row = connection.execute(
+                "SELECT * FROM report_dcf_revisions WHERE report_id = ? AND revision_number = ?",
+                (report_id, revision_number),
+            ).fetchone()
+            return _row_to_dcf_revision(row), True
+
+    def list_dcf_revisions(self, report_id: str) -> tuple[DcfRevision, ...]:
+        """Return all DCF revisions of an active report ordered by revision number ascending.
+
+        :param report_id: Opaque ID of the report.
+        :return: Tuple of :class:`DcfRevision` (empty if absent, deleted or no revisions).
+        """
+        _require_opaque_id(report_id)
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                "SELECT d.* FROM report_dcf_revisions d "
+                "JOIN report_keys k ON k.report_id = d.report_id "
+                "WHERE d.report_id = ? AND k.state = 'active' "
+                "ORDER BY d.revision_number ASC",
+                (report_id,),
+            ).fetchall()
+        return tuple(_row_to_dcf_revision(row) for row in rows)
+
+    def get_dcf_revision(self, report_id: str, revision_number: int) -> DcfRevision | None:
+        """Return one DCF revision of an active report, or ``None`` if absent or deleted.
+
+        :param report_id: Opaque ID of the report.
+        :param revision_number: Positive 1-based revision number.
+        :return: :class:`DcfRevision` or ``None``.
+        """
+        _require_opaque_id(report_id)
+        if type(revision_number) is not int or revision_number < 1:
+            raise ReportStoreError("invalid_input")
+        with self._transaction(write=False) as connection:
+            row = connection.execute(
+                "SELECT d.* FROM report_dcf_revisions d "
+                "JOIN report_keys k ON k.report_id = d.report_id "
+                "WHERE d.report_id = ? AND d.revision_number = ? AND k.state = 'active'",
+                (report_id, revision_number),
+            ).fetchone()
+        return None if row is None else _row_to_dcf_revision(row)
+
+    def _claim_queue_row(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        table: str,
+        id_column: str,
+        target_id: str | None,
+        require_active: bool,
+        lease_seconds: int,
+    ) -> sqlite3.Row | None:
+        """Claim one due item or reclaim an expired lease with a fresh claim token."""
+        if type(lease_seconds) is not int or lease_seconds < 1:
+            raise ReportStoreError("invalid_input")
+        _, now_iso, now_epoch_us = self._now()
+        lease_cutoff = now_epoch_us - lease_seconds * 1_000_000
+        active_join = (
+            "JOIN report_keys k ON k.report_id = q.report_id" if require_active else ""
+        )
+        active_clause = "AND k.state = 'active'" if require_active else ""
+        where_target = f"AND q.{id_column} = ?" if target_id is not None else ""
+        params: list[object] = [now_epoch_us, lease_cutoff]
+        if target_id is not None:
+            params.append(_require_opaque_id(target_id))
+        row = connection.execute(
+            f"SELECT q.* FROM {table} q {active_join} "
+            f"WHERE ((q.status IN ('pending', 'retryable') AND q.next_attempt_epoch_us <= ?) "
+            f"OR (q.status = 'claimed' AND q.claimed_epoch_us <= ?)) "
+            f"{active_clause} {where_target} "
+            f"ORDER BY q.next_attempt_epoch_us ASC, q.created_at ASC, q.{id_column} ASC LIMIT 1",
+            params,
+        ).fetchone()
+        if row is None:
+            return None
+        row_id = row[id_column]
+        if row["attempts"] >= row["max_attempts"]:
+            connection.execute(
+                f"UPDATE {table} SET status = 'failed', claim_token = NULL, "
+                "claimed_at = NULL, claimed_epoch_us = NULL, last_error_code = 'lease_exhausted', "
+                f"updated_at = ? WHERE {id_column} = ?",
+                (now_iso, row_id),
+            )
+            return None
+        token = self._new_id()
+        connection.execute(
+            f"UPDATE {table} SET status = 'claimed', attempts = attempts + 1, "
+            "claim_token = ?, claimed_at = ?, claimed_epoch_us = ?, updated_at = ? "
+            f"WHERE {id_column} = ?",
+            (token, now_iso, now_epoch_us, now_iso, row_id),
+        )
+        return connection.execute(
+            f"SELECT * FROM {table} WHERE {id_column} = ?", (row_id,)
+        ).fetchone()
+
+    def _retry_queue_row(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        table: str,
+        id_column: str,
+        item_id: str,
+        claim_token: str,
+        retry_after_seconds: int,
+        error_code: str,
+        permanent: bool,
+    ) -> sqlite3.Row:
+        """Return a claimed queue row to ``retryable`` or mark it permanently ``failed``."""
+        _require_opaque_id(item_id)
+        _require_opaque_id(claim_token)
+        _require_error_code(error_code)
+        if type(retry_after_seconds) is not int or retry_after_seconds < 0:
+            raise ReportStoreError("invalid_input")
+        if type(permanent) is not bool:
+            raise ReportStoreError("invalid_input")
+        row = connection.execute(
+            f"SELECT * FROM {table} WHERE {id_column} = ?", (item_id,)
+        ).fetchone()
+        if row is None:
+            raise ReportStoreError("not_found")
+        if row["status"] != "claimed" or row["claim_token"] != claim_token:
+            raise ReportStoreError("transition")
+        now_dt, now_iso, _ = self._now()
+        if permanent or row["attempts"] >= row["max_attempts"]:
+            connection.execute(
+                f"UPDATE {table} SET status = 'failed', claim_token = NULL, "
+                "claimed_at = NULL, claimed_epoch_us = NULL, last_error_code = ?, updated_at = ? "
+                f"WHERE {id_column} = ?",
+                (error_code, now_iso, item_id),
+            )
+        else:
+            next_dt = now_dt + timedelta(seconds=retry_after_seconds)
+            connection.execute(
+                f"UPDATE {table} SET status = 'retryable', claim_token = NULL, "
+                "claimed_at = NULL, claimed_epoch_us = NULL, next_attempt_at = ?, "
+                f"next_attempt_epoch_us = ?, last_error_code = ?, updated_at = ? "
+                f"WHERE {id_column} = ?",
+                (next_dt.isoformat(), _to_epoch_us(next_dt), error_code, now_iso, item_id),
+            )
+        return connection.execute(
+            f"SELECT * FROM {table} WHERE {id_column} = ?", (item_id,)
+        ).fetchone()
+
+    def _finish_queue_row(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        table: str,
+        id_column: str,
+        item_id: str,
+        claim_token: str,
+        done_status: str,
+        require_active: bool,
+    ) -> sqlite3.Row:
+        """Complete a claimed queue row while preventing stale or replayed acknowledgements."""
+        _require_opaque_id(item_id)
+        _require_opaque_id(claim_token)
+        row = connection.execute(
+            f"SELECT * FROM {table} WHERE {id_column} = ?", (item_id,)
+        ).fetchone()
+        if row is None:
+            raise ReportStoreError("not_found")
+        if row["status"] != "claimed" or row["claim_token"] != claim_token:
+            raise ReportStoreError("transition")
+        if require_active:
+            state = connection.execute(
+                "SELECT state FROM report_keys WHERE report_id = ?", (row["report_id"],)
+            ).fetchone()
+            if state is None or state["state"] != "active":
+                raise ReportStoreError("transition")
+        _, now_iso, _ = self._now()
+        connection.execute(
+            f"UPDATE {table} SET status = ?, claim_token = NULL, claimed_at = NULL, "
+            "claimed_epoch_us = NULL, last_error_code = NULL, finished_at = ?, updated_at = ? "
+            f"WHERE {id_column} = ?",
+            (done_status, now_iso, now_iso, item_id),
+        )
+        return connection.execute(
+            f"SELECT * FROM {table} WHERE {id_column} = ?", (item_id,)
+        ).fetchone()
+
+    def claim_intent(
+        self, intent_id: str | None = None, *, lease_seconds: int = DEFAULT_LEASE_SECONDS
+    ) -> WatchlistIntent | None:
+        """Claim a due watchlist intent belonging to an active report.
+
+        :param intent_id: Optional specific intent ID to claim.
+        :param lease_seconds: Seconds before an unfinished claim may be reclaimed.
+        :return: Claimed :class:`WatchlistIntent`, or ``None`` if none is due.
+        """
+        with self._transaction(write=True) as connection:
+            row = self._claim_queue_row(
+                connection,
+                table="watchlist_intents",
+                id_column="intent_id",
+                target_id=intent_id,
+                require_active=True,
+                lease_seconds=lease_seconds,
+            )
+        return None if row is None else _row_to_intent(row)
+
+    def retry_intent(
+        self,
+        intent_id: str,
+        *,
+        claim_token: str,
+        retry_after_seconds: int = DEFAULT_RETRY_AFTER_SECONDS,
+        error_code: str = "transient_error",
+        permanent: bool = False,
+    ) -> WatchlistIntent:
+        """Schedule a retry or fail a claimed watchlist intent.
+
+        :param intent_id: Opaque intent ID.
+        :param claim_token: Active claim token returned by :meth:`claim_intent`.
+        :param retry_after_seconds: Backoff delay before the next claim attempt.
+        :param error_code: Short fixed ASCII error code (no raw payloads).
+        :param permanent: If True, mark ``failed`` instead of ``retryable``.
+        :return: Updated :class:`WatchlistIntent`.
+        """
+        with self._transaction(write=True) as connection:
+            row = self._retry_queue_row(
+                connection,
+                table="watchlist_intents",
+                id_column="intent_id",
+                item_id=intent_id,
+                claim_token=claim_token,
+                retry_after_seconds=retry_after_seconds,
+                error_code=error_code,
+                permanent=permanent,
+            )
+        return _row_to_intent(row)
+
+    def finish_intent(self, intent_id: str, *, claim_token: str) -> WatchlistIntent:
+        """Mark a claimed watchlist intent as ``done``.
+
+        :param intent_id: Opaque intent ID.
+        :param claim_token: Active claim token returned by :meth:`claim_intent`.
+        :return: Updated :class:`WatchlistIntent`.
+        """
+        with self._transaction(write=True) as connection:
+            row = self._finish_queue_row(
+                connection,
+                table="watchlist_intents",
+                id_column="intent_id",
+                item_id=intent_id,
+                claim_token=claim_token,
+                done_status=WatchlistIntentStatus.DONE.value,
+                require_active=True,
+            )
+        return _row_to_intent(row)
+
+    def claim_replica_op(
+        self, op_id: str | None = None, *, lease_seconds: int = DEFAULT_LEASE_SECONDS
+    ) -> ReplicaOp | None:
+        """Claim a due R2 replication operation (upsert or durable delete).
+
+        :param op_id: Optional specific operation ID to claim.
+        :param lease_seconds: Seconds before an unfinished claim may be reclaimed.
+        :return: Claimed :class:`ReplicaOp`, or ``None`` if none is due.
+        """
+        with self._transaction(write=True) as connection:
+            row = self._claim_queue_row(
+                connection,
+                table="replica_ops",
+                id_column="op_id",
+                target_id=op_id,
+                require_active=False,
+                lease_seconds=lease_seconds,
+            )
+        return None if row is None else _row_to_replica_op(row)
+
+    def retry_replica_op(
+        self,
+        op_id: str,
+        *,
+        claim_token: str,
+        retry_after_seconds: int = DEFAULT_RETRY_AFTER_SECONDS,
+        error_code: str = "transient_error",
+        permanent: bool = False,
+    ) -> ReplicaOp:
+        """Schedule a retry or fail a claimed R2 replication operation.
+
+        :param op_id: Opaque operation ID.
+        :param claim_token: Active claim token returned by :meth:`claim_replica_op`.
+        :param retry_after_seconds: Backoff delay before the next claim attempt.
+        :param error_code: Short fixed ASCII error code (no raw payloads).
+        :param permanent: If True, mark ``failed`` instead of ``retryable``.
+        :return: Updated :class:`ReplicaOp`.
+        """
+        with self._transaction(write=True) as connection:
+            row = self._retry_queue_row(
+                connection,
+                table="replica_ops",
+                id_column="op_id",
+                item_id=op_id,
+                claim_token=claim_token,
+                retry_after_seconds=retry_after_seconds,
+                error_code=error_code,
+                permanent=permanent,
+            )
+        return _row_to_replica_op(row)
+
+    def finish_replica_op(self, op_id: str, *, claim_token: str) -> ReplicaOp:
+        """Mark a claimed R2 replication operation as ``acked``.
+
+        :param op_id: Opaque operation ID.
+        :param claim_token: Active claim token returned by :meth:`claim_replica_op`.
+        :return: Updated :class:`ReplicaOp`.
+        """
+        with self._transaction(write=True) as connection:
+            row = self._finish_queue_row(
+                connection,
+                table="replica_ops",
+                id_column="op_id",
+                item_id=op_id,
+                claim_token=claim_token,
+                done_status=ReplicaOpStatus.ACKED.value,
+                require_active=False,
+            )
+        return _row_to_replica_op(row)
+
+    def _delete_report_in_tx(
+        self, connection: sqlite3.Connection, report_id: str
+    ) -> DeleteReportResult:
+        """Execute a confirmed deletion inside the caller's writer transaction."""
+        key_row = connection.execute(
+            "SELECT state, generation FROM report_keys WHERE report_id = ?", (report_id,)
+        ).fetchone()
+        if key_row is None:
+            raise ReportStoreError("not_found")
+        if key_row["state"] == "deleted":
+            intent_row = connection.execute(
+                "SELECT * FROM watchlist_intents WHERE report_id = ?", (report_id,)
+            ).fetchone()
+            delete_row = connection.execute(
+                "SELECT * FROM replica_ops WHERE report_id = ? AND op_type = 'delete' "
+                "ORDER BY generation DESC LIMIT 1",
+                (report_id,),
+            ).fetchone()
+            if delete_row is None:
+                raise ReportStoreError("corrupt")
+            return DeleteReportResult(
+                report_id=report_id,
+                deleted=False,
+                generation=key_row["generation"],
+                cancelled_intent=(
+                    None
+                    if intent_row is None or intent_row["status"] != WatchlistIntentStatus.CANCELLED.value
+                    else _row_to_intent(intent_row)
+                ),
+                delete_op=_row_to_replica_op(delete_row),
+            )
+
+        _, now_iso, now_epoch_us = self._now()
+        new_generation = key_row["generation"] + 1
+        op_id = self._new_id()
+
+        # Deleting report_records cascades to immutable payload, identity link
+        # and all DCF revisions; secure_delete zeroes freed pages in SQLite.
+        connection.execute("DELETE FROM report_records WHERE report_id = ?", (report_id,))
+        connection.execute(
+            "UPDATE report_keys SET state = 'deleted', generation = ?, deleted_at = ? "
+            "WHERE report_id = ?",
+            (new_generation, now_iso, report_id),
+        )
+        self._hit("after_report_delete")
+
+        # Cancel any unsent or in-flight membership work without touching done rows.
+        connection.execute(
+            "UPDATE watchlist_intents SET status = 'cancelled', claim_token = NULL, "
+            "claimed_at = NULL, claimed_epoch_us = NULL, last_error_code = 'report_deleted', "
+            "finished_at = ?, updated_at = ? "
+            "WHERE report_id = ? AND status IN ('pending', 'retryable', 'claimed', 'failed')",
+            (now_iso, now_iso, report_id),
+        )
+        intent_row = connection.execute(
+            "SELECT * FROM watchlist_intents WHERE report_id = ?", (report_id,)
+        ).fetchone()
+        self._hit("after_intent_cancel")
+
+        # Supersede stale uploads and enqueue one content-free durable R2 deletion.
+        connection.execute(
+            "UPDATE replica_ops SET status = 'superseded', claim_token = NULL, "
+            "claimed_at = NULL, claimed_epoch_us = NULL, finished_at = ?, "
+            "superseded_by_generation = ?, updated_at = ? "
+            "WHERE report_id = ? AND op_type = 'upsert' "
+            "AND status IN ('pending', 'retryable', 'claimed', 'failed')",
+            (now_iso, new_generation, now_iso, report_id),
+        )
+        connection.execute(
+            "INSERT INTO replica_ops "
+            "(op_id, report_id, generation, op_type, status, attempts, max_attempts, "
+            "next_attempt_at, next_attempt_epoch_us, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'delete', 'pending', 0, ?, ?, ?, ?, ?)",
+            (
+                op_id,
+                report_id,
+                new_generation,
+                self._max_attempts,
+                now_iso,
+                now_epoch_us,
+                now_iso,
+                now_iso,
+            ),
+        )
+        self._hit("after_replica_op")
+
+        delete_row = connection.execute(
+            "SELECT * FROM replica_ops WHERE op_id = ?", (op_id,)
+        ).fetchone()
+        return DeleteReportResult(
+            report_id=report_id,
+            deleted=True,
+            generation=new_generation,
+            cancelled_intent=(
+                None
+                if intent_row is None or intent_row["status"] != WatchlistIntentStatus.CANCELLED.value
+                else _row_to_intent(intent_row)
+            ),
+            delete_op=_row_to_replica_op(delete_row),
+        )
+
+    def delete_report(self, report_id: str) -> DeleteReportResult:
+        """Delete one report and its revisions while keeping other reports and done membership.
+
+        Leaves only a content-free deduplication marker in ``report_keys``, cancels
+        unsent watchlist work, supersedes stale uploads and queues a durable content-free
+        R2 deletion operation at the next monotone generation.
+
+        :param report_id: Opaque ID of the report to delete.
+        :return: :class:`DeleteReportResult` (``deleted=False`` on idempotent repeat).
+        """
+        _require_opaque_id(report_id)
+        with self._transaction(write=True) as connection:
+            return self._delete_report_in_tx(connection, report_id)
+
+    def record_removal_decision(
+        self,
+        membership_loss_key: str,
+        report_ids: Sequence[str],
+        decision: RemovalDecisionKind,
+    ) -> tuple[RemovalDecision, bool]:
+        """Record an explicit owner decision keyed to an exact membership loss.
+
+        When ``decision`` is ``DELETE``, affected active reports are deleted in the
+        same transaction. Replaying the same decision is idempotent; conflicting
+        choices or report sets for the same loss key raise ``ReportStoreError("conflict")``.
+
+        :param membership_loss_key: Stable identifier for the exact membership loss event.
+        :param report_ids: Non-empty sequence of affected opaque report IDs.
+        :param decision: Explicit owner choice (``KEEP`` or ``DELETE``).
+        :return: ``(record, created)`` where ``created`` is False on idempotent replay.
+        """
+        loss_key = _require_clean_text(membership_loss_key, MAX_LOSS_KEY_LENGTH)
+        if not isinstance(decision, RemovalDecisionKind):
+            raise ReportStoreError("invalid_input")
+        if isinstance(report_ids, (str, bytes)) or not report_ids:
+            raise ReportStoreError("invalid_input")
+        normalized_ids = tuple(sorted(_require_opaque_id(item) for item in report_ids))
+        if len(set(normalized_ids)) != len(normalized_ids):
+            raise ReportStoreError("invalid_input")
+        ids_sha256 = _sha256_hex(json.dumps(list(normalized_ids), separators=(",", ":")))
+
+        with self._transaction(write=True) as connection:
+            existing = connection.execute(
+                "SELECT * FROM removal_decisions WHERE membership_loss_key = ?", (loss_key,)
+            ).fetchone()
+            if existing is not None:
+                if (
+                    existing["decision"] != decision.value
+                    or existing["affected_report_ids_sha256"] != ids_sha256
+                ):
+                    raise ReportStoreError("conflict")
+                linked = tuple(
+                    row["report_id"]
+                    for row in connection.execute(
+                        "SELECT report_id FROM removal_decision_reports "
+                        "WHERE decision_id = ? ORDER BY report_id ASC",
+                        (existing["decision_id"],),
+                    ).fetchall()
+                )
+                return (
+                    RemovalDecision(
+                        decision_id=existing["decision_id"],
+                        membership_loss_key=existing["membership_loss_key"],
+                        decision=RemovalDecisionKind(existing["decision"]),
+                        affected_report_ids=linked,
+                        decided_at=_parse_utc(existing["decided_at"]),
+                    ),
+                    False,
+                )
+
+            for report_id in normalized_ids:
+                if connection.execute(
+                    "SELECT 1 FROM report_keys WHERE report_id = ?", (report_id,)
+                ).fetchone() is None:
+                    raise ReportStoreError("not_found")
+
+            now_dt, now_iso, _ = self._now()
+            decision_id = self._new_id()
+            connection.execute(
+                "INSERT INTO removal_decisions "
+                "(decision_id, membership_loss_key, decision, affected_report_ids_sha256, decided_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (decision_id, loss_key, decision.value, ids_sha256, now_iso),
+            )
+            connection.executemany(
+                "INSERT INTO removal_decision_reports (decision_id, report_id) VALUES (?, ?)",
+                [(decision_id, report_id) for report_id in normalized_ids],
+            )
+            self._hit("after_removal_decision")
+
+            if decision is RemovalDecisionKind.DELETE:
+                for report_id in normalized_ids:
+                    self._delete_report_in_tx(connection, report_id)
+                self._hit("after_removal_deletes")
+
+            return (
+                RemovalDecision(
+                    decision_id=decision_id,
+                    membership_loss_key=loss_key,
+                    decision=decision,
+                    affected_report_ids=normalized_ids,
+                    decided_at=now_dt,
+                ),
+                True,
+            )
+
+    def get_removal_decision(self, membership_loss_key: str) -> RemovalDecision | None:
+        """Return a durable removal decision by its exact membership loss key.
+
+        :param membership_loss_key: Stable identifier for the exact membership loss event.
+        :return: :class:`RemovalDecision` or ``None`` if no decision was recorded.
+        """
+        loss_key = _require_clean_text(membership_loss_key, MAX_LOSS_KEY_LENGTH)
+        with self._transaction(write=False) as connection:
+            row = connection.execute(
+                "SELECT * FROM removal_decisions WHERE membership_loss_key = ?", (loss_key,)
+            ).fetchone()
+            if row is None:
+                return None
+            linked = tuple(
+                item["report_id"]
+                for item in connection.execute(
+                    "SELECT report_id FROM removal_decision_reports "
+                    "WHERE decision_id = ? ORDER BY report_id ASC",
+                    (row["decision_id"],),
+                ).fetchall()
+            )
+        return RemovalDecision(
+            decision_id=row["decision_id"],
+            membership_loss_key=row["membership_loss_key"],
+            decision=RemovalDecisionKind(row["decision"]),
+            affected_report_ids=linked,
+            decided_at=_parse_utc(row["decided_at"]),
+        )
+
+    def list_intents(self, report_id: str | None = None) -> tuple[WatchlistIntent, ...]:
+        """Return stored watchlist intents, optionally filtered to one opaque report ID."""
+        params: tuple[object, ...] = ()
+        where = ""
+        if report_id is not None:
+            _require_opaque_id(report_id)
+            where = "WHERE report_id = ?"
+            params = (report_id,)
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                f"SELECT * FROM watchlist_intents {where} ORDER BY created_at ASC, intent_id ASC",
+                params,
+            ).fetchall()
+        return tuple(_row_to_intent(row) for row in rows)
+
+    def list_replica_ops(self, report_id: str | None = None) -> tuple[ReplicaOp, ...]:
+        """Return stored R2 replication operations ordered by report and generation."""
+        params: tuple[object, ...] = ()
+        where = ""
+        if report_id is not None:
+            _require_opaque_id(report_id)
+            where = "WHERE report_id = ?"
+            params = (report_id,)
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                f"SELECT * FROM replica_ops {where} "
+                "ORDER BY report_id ASC, generation ASC, op_id ASC",
+                params,
+            ).fetchall()
+        return tuple(_row_to_replica_op(row) for row in rows)
+
+
+__all__ = [
+    "APPLICATION_ID",
+    "DATABASE_FILENAME",
+    "DEFAULT_LEASE_SECONDS",
+    "DEFAULT_MAX_ATTEMPTS",
+    "DEFAULT_PAGE_SIZE",
+    "DEFAULT_RETRY_AFTER_SECONDS",
+    "MAX_PAGE_SIZE",
+    "MIGRATIONS",
+    "SCHEMA_VERSION",
+    "SCHEMAS",
+    "AnalysisReportRepository",
+    "DeleteReportResult",
+    "DcfRevision",
+    "HistoryCursor",
+    "HistoryEntry",
+    "HistoryPage",
+    "IdentityStatus",
+    "RemovalDecision",
+    "RemovalDecisionKind",
+    "ReplicaOp",
+    "ReplicaOpStatus",
+    "ReplicaOpType",
+    "ReportIdentity",
+    "ReportStoreError",
+    "SaveReportResult",
+    "SqliteAnalysisReportStore",
+    "StoredReport",
+    "VerifiedIdentity",
+    "WatchlistIntent",
+    "WatchlistIntentStatus",
+]
