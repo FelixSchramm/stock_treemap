@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 540
-current_pr: null
+current_pr: 602
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#540** — PR **#602** (`issue-540-report-access`, commit `0b7b6a4`) open against `agents/analysis-reports`; awaiting review.
 
 ## Next step
 
-- Implement issue **#540** ("Allow private app devices to read reports and reserve writes for the owner") as `WORKER` on a branch off `agents/analysis-reports`.
+- Review PR **#602** for issue **#540** as `REVIEWER`. Checks run: `uv run --locked ruff check .` (`All checks passed!`), `uv run --locked pytest -q --disable-warnings -n 3` (`5296 passed, 1 skipped, 2906 warnings`).
 
 ## Open questions / decisions taken
 
