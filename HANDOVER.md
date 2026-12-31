@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 595
-current_pr: 623
+next_role: WORKER
+current_issue: 596
+current_pr: null
 integration_branch: agents/depot-tracking
 issues: [595, 596, 597, 598]
 ---
@@ -13,20 +13,20 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- Implemented issue **#595** on branch `issue-595-performance-start`, opened PR **#623** targeting `agents/depot-tracking`.
+- Issue **#595**: reviewed and merged PR **#623** (`8dbc5c5`) into `agents/depot-tracking` after green GitHub CI (`52961669464` on `0396d31`); closed **#595**.
 
 ## In progress
 
-- PR **#623** (issue **#595**): awaiting review and GitHub CI.
+- None.
 
 ## Next step
 
-- Review and merge PR **#623** (issue **#595**) as `REVIEWER`, wait for green GitHub CI, and close **#595** manually.
+- Implement issue **#596** as `WORKER` on a new branch off `agents/depot-tracking`.
 
 ## Open questions / decisions taken
 
-- Local host memory rule forbids running the full test suite locally; only `tests/test_performance.py` (`73 passed in 0.94s`) and `uv run --locked ruff check .` (`All checks passed!`) ran locally. Verify full suite in GitHub CI on PR #623.
-- No special case was added in `_dividends`, so an opening `TRANSFER_IN` dated `start` earns dividends only for `ex_day > start` (not `ex_day == start`).
+- Full test suite runs in GitHub CI only (host memory rule forbids running it locally on this machine).
+- Settled design choice for `#595` recorded in `docs/decisions.md` and `docs/adr/0017-rendite-und-risiko.md`.
 
 ## Known pitfalls
 

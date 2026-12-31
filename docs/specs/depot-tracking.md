@@ -30,3 +30,6 @@ The owner wants the return view of the Depot to start on a chosen day instead of
 - **Checked record**: a row of `Instrumente` with a date in `geprueft`.
 
 ## Learnings
+- `performance._cut_at_start` reduces pre-`start` holdings via `build_ledger` without touching `ledger.py`: opening `TRANSFER_IN` rows use `\x00opening:<isin>` and carried in-transit `TRANSFER_OUT` rows use `\x01<txn_id>` so `(day, txn_id)` sorting places them ahead of normal bookings on `start`.
+- `_journal_problem` runs on the full journal before any `start` check or cut, so invalid journals and `rejected_rows` keep their existing reasons even when `start > as_of`.
+- `_dividends` has no special case for the start day: an opening `TRANSFER_IN` dated `start` earns dividends only for `ex_day > start`.
