@@ -46,3 +46,7 @@ Use the existing Sheets Watchlist as the only membership list before the migrati
 - **Pending action** means a durable request to ensure membership, independent from report retrieval.
 
 ## Learnings
+
+- `src/portfolio_dashboard/analysis_report.py` holds the pure v1 report contract (`decode_report`, `encode_report`, `bind_report`) with server metadata (`ReportOrigin`, UTC `archived_at`) outside the untrusted envelope; schema and synthetic example live at `docs/schemas/analysis_report_v1.{schema,example}.json` and German contract docs in `docs/ANALYSIS_REPORT.md`.
+- `Decimal` magnitude checks in untrusted JSON decoders must use `copy_abs()` rather than `abs()`, because `abs()` rounds to the active `Decimal` context precision.
+- `listing.currency` binds only `last_close` (`<CUR>/share`); reporting metrics carry their own ISO 4217 unit, and `scenarios.results` requires all three cases sharing one `<CUR>/share` unit (`value_per_share >= 0`) or an explicit `unavailable` reason.

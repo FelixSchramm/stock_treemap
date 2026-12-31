@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 537
-current_pr: 591
+next_role: WORKER
+current_issue: 538
+current_pr: null
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -13,19 +13,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing merged yet)
+- Issue **#537** — PR **#591** merged into `agents/analysis-reports` (`dc93295`; review fixes at `cb169e6`). Closed.
 
 ## In progress
 
-- Issue **#537** — PR **#591** (`issue-537-report-contract`, ready for review).
+- (none)
 
 ## Next step
 
-- Review PR **#591** for issue **#537** as `REVIEWER`.
+- Implement issue **#538** as `WORKER`.
 
 ## Open questions / decisions taken
 
-- Note: `gh issue view 537` failed due to deprecated `projectCards`; use `gh issue view 537 --json number,title,state,labels,body,url`.
+- Note: `gh issue view <n>` failed due to deprecated `projectCards`; use `gh issue view <n> --json number,title,state,labels,body,url`.
 
 ## Known pitfalls
 
