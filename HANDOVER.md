@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 514
-current_pr: 643
+next_role: WORKER
+current_issue: 515
+current_pr: null
 integration_branch: agents/portfolio-api
 issues: [510, 511, 512, 513, 514, 515, 516, 600]
 ---
@@ -17,14 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#511** merged via PR **#639** (`362ef0e`) into `agents/portfolio-api` and closed (review fixes in `c9496d4`; CI run `53020968242` green for `c9496d4`).
 - Issue **#512** merged via PR **#640** (`2b9b09e`) into `agents/portfolio-api` and closed (review fixes in `84683b3`; CI run `53027417833` green for `84683b3`; follow-up #641 opened for scanning beyond 1000 change-log rows).
 - Issue **#513** merged via PR **#642** (`e90a203`) into `agents/portfolio-api` and closed (review fix in `52c7d4a`; CI run `53031360323` green for `52c7d4a`).
+- Issue **#514** merged via PR **#643** (`d3314ad`) into `agents/portfolio-api` and closed (review fixes in `79d5d13`; CI run `53036109153` green for `79d5d13`).
 
 ## In progress
 
-- Issue **#514** implemented on `issue-514-instruments-watchlist` (`d393dcd`) with PR **#643** targeting `agents/portfolio-api`.
+- None.
 
 ## Next step
 
-- Review PR **#643** for issue **#514** as `REVIEWER`, wait for green CI on GitHub (full test suite runs in CI; targeted tests and ruff passed locally), merge into `agents/portfolio-api`, and close #514.
+- Start issue **#515** (correct, remove and restore bookings with a change log) as `WORKER` on a new branch off `agents/portfolio-api`.
 
 ## Open questions / decisions taken
 
