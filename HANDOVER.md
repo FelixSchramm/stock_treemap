@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 514
-current_pr: null
+current_pr: 643
 integration_branch: agents/portfolio-api
 issues: [510, 511, 512, 513, 514, 515, 516, 600]
 ---
@@ -20,11 +20,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#514** implemented on `issue-514-instruments-watchlist` (`d393dcd`) with PR **#643** targeting `agents/portfolio-api`.
 
 ## Next step
 
-- Implement issue **#514** as `WORKER` on a new branch off `agents/portfolio-api`.
+- Review PR **#643** for issue **#514** as `REVIEWER`, wait for green CI on GitHub (full test suite runs in CI; targeted tests and ruff passed locally), merge into `agents/portfolio-api`, and close #514.
 
 ## Open questions / decisions taken
 
