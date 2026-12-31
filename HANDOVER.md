@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 515
-current_pr: null
+current_pr: 644
 integration_branch: agents/portfolio-api
 issues: [510, 511, 512, 513, 514, 515, 516, 600]
 ---
@@ -21,11 +21,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#515** implemented on `issue-515-booking-corrections` (`91234a1`) with PR **#644** targeting `agents/portfolio-api` (`preview_correction`, `list_changes`, `preview_undo` committed via `commit_booking`; targeted offline tests and `ruff check .` passed; full suite runs on GitHub CI per host rule).
 
 ## Next step
 
-- Start issue **#515** (correct, remove and restore bookings with a change log) as `WORKER` on a new branch off `agents/portfolio-api`.
+- Review PR **#644** for issue **#515** as `REVIEWER`, wait for green GitHub CI on head `91234a1`, merge into `agents/portfolio-api`, and close **#515**.
 
 ## Open questions / decisions taken
 
