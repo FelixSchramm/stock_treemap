@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 550
-current_pr: null
+current_pr: 618
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -29,11 +29,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#550** — PR **#618** (`issue-550-report-archive`) open for review against `agents/analysis-reports`.
 
 ## Next step
 
-- Implement issue **#550** as `WORKER` on a new branch off `agents/analysis-reports`.
+- Review PR **#618** for issue **#550** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
