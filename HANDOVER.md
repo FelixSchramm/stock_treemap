@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 475
-current_pr: 589
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -22,14 +22,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#472**: PR **#586** merged into `agents/depot-reliability` (`b6e4201`, no review fixes needed); verified with `ruff check .`, targeted tests (`65` + `65 passed`), and full offline pytest (`5121 passed, 1 skipped`).
 - Issue **#473**: PR **#587** merged into `agents/depot-reliability` (`27cc9bf`, no review fixes needed); verified with `ruff check .`, targeted tests (`188 passed`), AST parity check, transitive import isolation, and full offline pytest (`5124 passed, 1 skipped`).
 - Issue **#474**: PR **#588** merged into `agents/depot-reliability` (`ffee8e7`, no review fixes needed); verified with `ruff check .`, targeted tests (`152 passed`), isolated imports, AST parity check, and full offline pytest (`5132 passed, 1 skipped`).
+- Issue **#475**: PR **#589** merged into `agents/depot-reliability` (`346a339`, no review fixes needed); verified with `ruff check .`, targeted tests (`148 passed`), AST parity check, fresh stdlib-only import isolation, cycle-free caller imports, and full offline pytest (`5134 passed, 1 skipped`).
 
 ## In progress
 
-- Issue **#475**: PR **#589** (`issue-475-treemap-colors`) opened against `agents/depot-reliability` — extracted `color_scale`, `color_for`, `_relative_luminance`, `contrast_ratio` and shared constants into stdlib-only `src/portfolio_dashboard/treemap_colors.py` with compatibility re-exports in `treemap.py`.
+- (none)
 
 ## Next step
 
-- Review PR **#589** for issue **#475** as `REVIEWER`.
+- All listed epic issues (#466–#475) are merged into `agents/depot-reliability`.
 
 ## Open questions / decisions taken
 
