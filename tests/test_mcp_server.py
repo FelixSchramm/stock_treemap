@@ -462,9 +462,11 @@ def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
             "start_fresh_load",
             "calculate_dcf_cases",
             "get_portfolio_fit",
+            "preview_report",
+            "save_report",
         ]
         assert all(
-            tool["annotations"]["readOnlyHint"] is (tool["name"] != "start_fresh_load")
+            tool["annotations"]["readOnlyHint"] is (tool["name"] not in {"start_fresh_load", "save_report"})
             for tool in tools
         )
 
