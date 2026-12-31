@@ -22,7 +22,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -47,7 +47,7 @@ from portfolio_dashboard.analysis_report_capture import (
     format_archive_status,
     pick_scenario_source_ids,
 )
-from portfolio_dashboard.analysis_report_store import AnalysisReportRepository
+from portfolio_dashboard.analysis_report_store import SqliteAnalysisReportStore
 from portfolio_dashboard.analysis_session import (
     SessionInputError,
     SessionInputs,
@@ -77,6 +77,7 @@ from portfolio_dashboard.request_client import (
     RequestError,
     interpret_status,
 )
+from portfolio_dashboard.sheet_tables import InstrumentRecord
 from portfolio_dashboard.snapshot_source import (
     AREA_LABELS,
     SnapshotCoordinator,
@@ -112,6 +113,10 @@ from portfolio_dashboard.web.report_access import (
     is_reports_path,
 )
 from portfolio_dashboard.web.report_import import install_report_import_routes
+from portfolio_dashboard.web.report_routes import (
+    MembershipRecheckResult,
+    install_report_routes,
+)
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
 from portfolio_dashboard.web.views.adhoc import (
     DEMO_NOTE,
@@ -572,7 +577,9 @@ def create_app(
     requests: LocalRequestClient | None = None,
     adhoc: AdhocRequestClient | None = None,
     report_access: ReportAccessConfig | None = None,
-    report_store: AnalysisReportRepository | None = None,
+    report_store: SqliteAnalysisReportStore | None = None,
+    report_membership_checker: Callable[[str], MembershipRecheckResult] | None = None,
+    report_instrument_provider: Callable[[], Sequence[InstrumentRecord]] | None = None,
     clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:
     """Build the web app serving status, view models, design tokens and static files.
@@ -586,8 +593,12 @@ def create_app(
         ignores it and uses ``DemoAdhocClient``, which invents its answers.
     :param report_access: Optional opt-in report access settings (#540); ``None`` (default) and
         the demo source keep the feature off and ignore operator OIDC settings.
-    :param report_store: Optional report repository (#541) for attaching confirmed DCF revisions
-        to authorized web assessments; ignored in demo mode.
+    :param report_store: Optional report repository (#541, #547) for report history, detail,
+        deletion, recovery and attaching confirmed DCF revisions; ignored in demo mode.
+    :param report_membership_checker: Optional read-only second membership check before
+        destructive removal-decision deletion (#547); ignored in demo mode.
+    :param report_instrument_provider: Optional read-only provider of current
+        ``InstrumentRecord`` entries for owner conflict resolution (#547); ignored in demo mode.
     :param clock: Reference clock for data age and staleness.
     :return: Configured FastAPI application.
     """
@@ -606,6 +617,8 @@ def create_app(
         adhoc = DemoAdhocClient(clock)
         report_access = None
         report_store = None
+        report_membership_checker = None
+        report_instrument_provider = None
 
     active_report_access = (
         ReportAccess(report_access, clock=clock)
@@ -653,6 +666,14 @@ def create_app(
             report_access=active_report_access,
             report_store=report_store,
             clock=clock,
+        )
+        install_report_routes(
+            app,
+            report_access=active_report_access,
+            report_store=report_store,
+            clock=clock,
+            membership_checker=report_membership_checker,
+            instrument_provider=report_instrument_provider,
         )
     # Outermost, so refusals of the guards are marked as well.
     app.add_middleware(_PrivateNoStore)

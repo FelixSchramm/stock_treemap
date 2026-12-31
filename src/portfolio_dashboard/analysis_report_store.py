@@ -23,7 +23,7 @@ import sqlite3
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -53,7 +53,7 @@ from portfolio_dashboard.intrinsic_models import Scenario
 
 DATABASE_FILENAME = "analysis_reports.sqlite3"
 APPLICATION_ID = 0x41525054  # "ARPT" — distinct from legacy private_store.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
 MAX_KEY_LENGTH = 128
@@ -461,6 +461,36 @@ _V3_ADDED_OBJECTS: tuple[tuple[str, str, str], ...] = (
 )
 _V3_OBJECTS: tuple[tuple[str, str, str], ...] = _V2_OBJECTS + _V3_ADDED_OBJECTS
 
+# Schema v4 persists deferred (dismissed) removal questions without clearing them
+# permanently, and fixes trg_watchlist_intents_transition to permit retryable -> pending
+# on explicit owner retry or validated instrument resolution.
+_DDL_TRG_INTENT_TRANSITION_V4 = (
+    "CREATE TRIGGER trg_watchlist_intents_transition "
+    "BEFORE UPDATE OF status ON watchlist_intents "
+    "WHEN OLD.status != NEW.status AND NOT ("
+    "(OLD.status = 'pending' AND NEW.status IN ('claimed', 'cancelled')) "
+    "OR (OLD.status = 'retryable' AND NEW.status IN ('pending', 'claimed', 'cancelled')) "
+    "OR (OLD.status = 'claimed' AND NEW.status IN ('done', 'retryable', 'failed', 'cancelled')) "
+    "OR (OLD.status = 'failed' AND NEW.status IN ('pending', 'cancelled'))) "
+    "BEGIN SELECT RAISE(ABORT, 'invalid watchlist intent transition'); END"
+)
+_DDL_WATCHLIST_REMOVAL_DEFERRALS = (
+    "CREATE TABLE watchlist_removal_deferrals ("
+    "question_id TEXT PRIMARY KEY NOT NULL "
+    "REFERENCES watchlist_removal_questions(question_id) ON DELETE RESTRICT, "
+    "dismissed_at TEXT NOT NULL CHECK (length(dismissed_at) > 0), "
+    "updated_at TEXT NOT NULL CHECK (length(updated_at) > 0))"
+)
+_V4_ADDED_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    ("table", "watchlist_removal_deferrals", _DDL_WATCHLIST_REMOVAL_DEFERRALS),
+)
+_V4_OBJECTS: tuple[tuple[str, str, str], ...] = tuple(
+    ("trigger", "trg_watchlist_intents_transition", _DDL_TRG_INTENT_TRANSITION_V4)
+    if name == "trg_watchlist_intents_transition"
+    else (kind, name, sql)
+    for kind, name, sql in _V3_OBJECTS
+) + _V4_ADDED_OBJECTS
+
 MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: tuple(sql for _, _, sql in _V1_OBJECTS),
     2: (
@@ -469,11 +499,17 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         *(sql for _, _, sql in _V2_ADDED_OBJECTS),
     ),
     3: tuple(sql for _, _, sql in _V3_ADDED_OBJECTS),
+    4: (
+        "DROP TRIGGER trg_watchlist_intents_transition",
+        _DDL_TRG_INTENT_TRANSITION_V4,
+        *(sql for _, _, sql in _V4_ADDED_OBJECTS),
+    ),
 }
 SCHEMAS: dict[int, list[tuple[str, str, str]]] = {
     1: sorted(_V1_OBJECTS, key=lambda item: item[1]),
     2: sorted(_V2_OBJECTS, key=lambda item: item[1]),
     3: sorted(_V3_OBJECTS, key=lambda item: item[1]),
+    4: sorted(_V4_OBJECTS, key=lambda item: item[1]),
 }
 
 _ERRORS = {
@@ -504,6 +540,15 @@ _ERRORS = {
     ),
     "invalid_input": "Ungültige Eingabe für den Berichtsspeicher.",
     "data": "Berichtsdatenbank enthält ungültige Daten.",
+    "stale_version": "Der Bericht wurde zwischenzeitlich geändert. Bitte neu laden.",
+    "question_not_pending": "Diese Entfernungsrückfrage ist nicht mehr offen.",
+    "question_mismatch": "Die übermittelten Berichte oder Schlüssel passen nicht zur Rückfrage.",
+    "membership_not_absent": (
+        "Löschen blockiert: Die Watchlist-Zugehörigkeit ist nicht mehr als entfernt bestätigt."
+    ),
+    "membership_ambiguous": (
+        "Löschen blockiert: Die Watchlist-Zugehörigkeit ist mehrdeutig."
+    ),
 }
 
 
@@ -650,6 +695,7 @@ class RemovalQuestion:
     updated_at: datetime
     invalidated_at: datetime | None = None
     resolved_at: datetime | None = None
+    dismissed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1853,6 +1899,7 @@ class SqliteAnalysisReportStore:
         venue: str | None = None,
         currency: str | None = None,
         identity_status: IdentityStatus | None = None,
+        instrument_id: str | None = None,
     ) -> HistoryPage:
         """Return bounded history sorted by analysis time descending with stable tie-breakers.
 
@@ -1862,6 +1909,7 @@ class SqliteAnalysisReportStore:
         :param venue: Optional exact listing venue filter.
         :param currency: Optional exact listing currency filter.
         :param identity_status: Optional filter for ``provisional`` or ``verified`` links.
+        :param instrument_id: Optional exact verified instrument ID filter.
         :return: :class:`HistoryPage` with entries and optional next cursor.
         """
         if type(limit) is not int or not 1 <= limit <= MAX_PAGE_SIZE:
@@ -1885,6 +1933,9 @@ class SqliteAnalysisReportStore:
         if identity_status is not None:
             clauses.append("i.identity_status = ?")
             params.append(identity_status.value)
+        if instrument_id is not None:
+            clauses.append("i.verified_instrument_id = ?")
+            params.append(_require_clean_text(instrument_id, MAX_KEY_LENGTH))
         if cursor is not None:
             clauses.append(
                 "(r.completed_epoch_us < ? "
@@ -2519,6 +2570,158 @@ class SqliteAnalysisReportStore:
         with self._transaction(write=True) as connection:
             return self._delete_report_in_tx(connection, report_id)
 
+    def delete_report_if_version(self, report_id: str, expected_generation: int) -> DeleteReportResult:
+        """Atomically delete an active report only when its current generation matches.
+
+        Raises ``ReportStoreError("not_found")`` when absent or already deleted, and
+        ``ReportStoreError("stale_version")`` when active at another generation.
+
+        :param report_id: Opaque 32-char lowercase hex report ID.
+        :param expected_generation: Expected current positive integer generation.
+        :return: :class:`DeleteReportResult` with ``deleted=True`` and queued R2 delete op.
+        """
+        _require_opaque_id(report_id)
+        if type(expected_generation) is not int or expected_generation < 1:
+            raise ReportStoreError("invalid_input")
+        with self._transaction(write=True) as connection:
+            key_row = connection.execute(
+                "SELECT state, generation FROM report_keys WHERE report_id = ?",
+                (report_id,),
+            ).fetchone()
+            if key_row is None or key_row["state"] != "active":
+                raise ReportStoreError("not_found")
+            if int(key_row["generation"]) != expected_generation:
+                raise ReportStoreError("stale_version")
+            return self._delete_report_in_tx(connection, report_id)
+
+    def associate_verified_instrument(
+        self,
+        report_id: str,
+        *,
+        expected_generation: int,
+        verified_identity: VerifiedIdentity,
+    ) -> tuple[StoredReport, WatchlistIntent, ReplicaOp]:
+        """Atomically link a validated verified instrument and re-queue undispatched sync work.
+
+        Preserves ``original_source``, original listing fields and immutable report
+        payload; bumps ``report_keys.generation``, supersedes stale lower-generation
+        R2 upserts and queues a fresh R2 upsert for the new generation.
+
+        :param report_id: Opaque ID of the active report.
+        :param expected_generation: Expected current report generation.
+        :param verified_identity: Server-validated verified instrument metadata.
+        :return: ``(updated_report, requeued_intent, replica_upsert_op)``.
+        """
+        _require_opaque_id(report_id)
+        if type(expected_generation) is not int or expected_generation < 1:
+            raise ReportStoreError("invalid_input")
+        if not isinstance(verified_identity, VerifiedIdentity):
+            raise ReportStoreError("invalid_input")
+        with self._transaction(write=True) as connection:
+            key_row = connection.execute(
+                "SELECT state, generation FROM report_keys WHERE report_id = ?",
+                (report_id,),
+            ).fetchone()
+            if key_row is None or key_row["state"] != "active":
+                raise ReportStoreError("not_found")
+            if int(key_row["generation"]) != expected_generation:
+                raise ReportStoreError("stale_version")
+            intent_row = connection.execute(
+                "SELECT * FROM watchlist_intents WHERE report_id = ?", (report_id,)
+            ).fetchone()
+            if intent_row is None:
+                raise ReportStoreError("transition")
+            if intent_row["status"] not in (
+                WatchlistIntentStatus.PENDING.value,
+                WatchlistIntentStatus.RETRYABLE.value,
+                WatchlistIntentStatus.FAILED.value,
+            ):
+                raise ReportStoreError("transition")
+            state_row = connection.execute(
+                "SELECT dispatched_at FROM watchlist_sync_states WHERE intent_id = ?",
+                (intent_row["intent_id"],),
+            ).fetchone()
+            if state_row is not None and state_row["dispatched_at"] is not None:
+                raise ReportStoreError("dispatched")
+
+            _, now_iso, now_epoch_us = self._now()
+            new_generation = expected_generation + 1
+            connection.execute(
+                "UPDATE report_identities SET identity_status = 'verified', "
+                "verified_instrument_id = ?, verified_source = ?, verified_at = ? "
+                "WHERE report_id = ?",
+                (
+                    verified_identity.instrument_id,
+                    verified_identity.source,
+                    verified_identity.verified_at.astimezone(UTC).isoformat(),
+                    report_id,
+                ),
+            )
+            connection.execute(
+                "UPDATE report_keys SET generation = ? WHERE report_id = ?",
+                (new_generation, report_id),
+            )
+            connection.execute(
+                "UPDATE watchlist_intents SET status = 'pending', attempts = 0, "
+                "claim_token = NULL, claimed_at = NULL, claimed_epoch_us = NULL, "
+                "next_attempt_at = ?, next_attempt_epoch_us = ?, "
+                "last_error_code = 'owner_resolved', updated_at = ? "
+                "WHERE intent_id = ?",
+                (now_iso, now_epoch_us, now_iso, intent_row["intent_id"]),
+            )
+            if state_row is None:
+                connection.execute(
+                    "INSERT INTO watchlist_sync_states "
+                    "(intent_id, phase, identity_digest, retry_step, total_attempts, "
+                    "dispatched_at, last_attempt_at, last_outcome, last_error_code, "
+                    "recovery_action, updated_at) "
+                    "VALUES (?, 'queued', NULL, 0, 0, NULL, NULL, NULL, 'owner_resolved', 'none', ?)",
+                    (intent_row["intent_id"], now_iso),
+                )
+            else:
+                connection.execute(
+                    "UPDATE watchlist_sync_states SET phase = 'queued', retry_step = 0, "
+                    "last_error_code = 'owner_resolved', recovery_action = 'none', updated_at = ? "
+                    "WHERE intent_id = ?",
+                    (now_iso, intent_row["intent_id"]),
+                )
+
+            connection.execute(
+                "UPDATE replica_ops SET status = 'superseded', claim_token = NULL, "
+                "claimed_at = NULL, claimed_epoch_us = NULL, finished_at = ?, "
+                "superseded_by_generation = ?, updated_at = ? "
+                "WHERE report_id = ? AND op_type = 'upsert' "
+                "AND status IN ('pending', 'retryable', 'claimed', 'failed')",
+                (now_iso, new_generation, now_iso, report_id),
+            )
+            op_id = self._new_id()
+            connection.execute(
+                "INSERT INTO replica_ops "
+                "(op_id, report_id, generation, op_type, status, attempts, max_attempts, "
+                "next_attempt_at, next_attempt_epoch_us, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'upsert', 'pending', 0, ?, ?, ?, ?, ?)",
+                (
+                    op_id,
+                    report_id,
+                    new_generation,
+                    self._max_attempts,
+                    now_iso,
+                    now_epoch_us,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            stored = self._fetch_active_report(connection, report_id)
+            updated_intent = connection.execute(
+                "SELECT * FROM watchlist_intents WHERE intent_id = ?",
+                (intent_row["intent_id"],),
+            ).fetchone()
+            op_row = connection.execute(
+                "SELECT * FROM replica_ops WHERE op_id = ?", (op_id,)
+            ).fetchone()
+            assert stored is not None
+            return stored, _row_to_intent(updated_intent), _row_to_replica_op(op_row)
+
     def record_removal_decision(
         self,
         membership_loss_key: str,
@@ -2592,6 +2795,12 @@ class SqliteAnalysisReportStore:
             connection.executemany(
                 "INSERT INTO removal_decision_reports (decision_id, report_id) VALUES (?, ?)",
                 [(decision_id, report_id) for report_id in normalized_ids],
+            )
+            connection.execute(
+                "DELETE FROM watchlist_removal_deferrals WHERE question_id IN ("
+                "SELECT question_id FROM watchlist_removal_questions "
+                "WHERE membership_loss_key = ? AND status = 'pending')",
+                (loss_key,),
             )
             connection.execute(
                 "UPDATE watchlist_removal_questions "
@@ -2799,6 +3008,7 @@ class SqliteAnalysisReportStore:
             "watchlist_confirmed_memberships",
             "watchlist_removal_questions",
             "watchlist_removal_question_reports",
+            "watchlist_removal_deferrals",
             "replica_ops",
             "replica_tombstones",
             "removal_decisions",
@@ -3655,12 +3865,15 @@ class SqliteAnalysisReportStore:
         """Return stored removal questions with their linked opaque report IDs."""
         if status is not None and not isinstance(status, RemovalQuestionStatus):
             raise ReportStoreError("invalid_input")
-        where = "" if status is None else "WHERE status = ?"
+        where = "" if status is None else "WHERE q.status = ?"
         params: tuple[object, ...] = () if status is None else (status.value,)
         with self._transaction(write=False) as connection:
             rows = connection.execute(
-                f"SELECT * FROM watchlist_removal_questions {where} "
-                "ORDER BY detected_at ASC, question_id ASC",
+                "SELECT q.*, d.dismissed_at AS deferred_at "
+                "FROM watchlist_removal_questions q "
+                "LEFT JOIN watchlist_removal_deferrals d ON d.question_id = q.question_id "
+                f"{where} "
+                "ORDER BY q.detected_at ASC, q.question_id ASC",
                 params,
             ).fetchall()
             questions: list[RemovalQuestion] = []
@@ -3684,9 +3897,224 @@ class SqliteAnalysisReportStore:
                         updated_at=_parse_utc(row["updated_at"]),
                         invalidated_at=None if row["invalidated_at"] is None else _parse_utc(row["invalidated_at"]),
                         resolved_at=None if row["resolved_at"] is None else _parse_utc(row["resolved_at"]),
+                        dismissed_at=None if row["deferred_at"] is None else _parse_utc(row["deferred_at"]),
                     )
                 )
         return tuple(questions)
+
+    def defer_removal_question(self, question_id: str) -> RemovalQuestion:
+        """Persist deferral (dismissal) of a pending removal question without deleting reports."""
+        _require_opaque_id(question_id)
+        with self._transaction(write=True) as connection:
+            row = connection.execute(
+                "SELECT * FROM watchlist_removal_questions WHERE question_id = ?",
+                (question_id,),
+            ).fetchone()
+            if row is None:
+                raise ReportStoreError("not_found")
+            if row["status"] != RemovalQuestionStatus.PENDING.value:
+                raise ReportStoreError("question_not_pending")
+            now_dt, now_iso, _ = self._now()
+            existing = connection.execute(
+                "SELECT dismissed_at FROM watchlist_removal_deferrals WHERE question_id = ?",
+                (question_id,),
+            ).fetchone()
+            if existing is None:
+                connection.execute(
+                    "INSERT INTO watchlist_removal_deferrals (question_id, dismissed_at, updated_at) "
+                    "VALUES (?, ?, ?)",
+                    (question_id, now_iso, now_iso),
+                )
+                dismissed_at = now_dt
+            else:
+                connection.execute(
+                    "UPDATE watchlist_removal_deferrals SET updated_at = ? WHERE question_id = ?",
+                    (now_iso, question_id),
+                )
+                dismissed_at = _parse_utc(existing["dismissed_at"])
+            linked = tuple(
+                item["report_id"]
+                for item in connection.execute(
+                    "SELECT report_id FROM watchlist_removal_question_reports "
+                    "WHERE question_id = ? ORDER BY report_id ASC",
+                    (question_id,),
+                ).fetchall()
+            )
+            return RemovalQuestion(
+                question_id=row["question_id"],
+                membership_loss_key=row["membership_loss_key"],
+                identity_key=row["identity_key"],
+                status=RemovalQuestionStatus(row["status"]),
+                affected_report_ids=linked,
+                detected_at=_parse_utc(row["detected_at"]),
+                updated_at=_parse_utc(row["updated_at"]),
+                invalidated_at=None if row["invalidated_at"] is None else _parse_utc(row["invalidated_at"]),
+                resolved_at=None if row["resolved_at"] is None else _parse_utc(row["resolved_at"]),
+                dismissed_at=dismissed_at,
+            )
+
+    def record_removal_decision_checked(
+        self,
+        question_id: str,
+        membership_loss_key: str,
+        report_ids: Sequence[str],
+        decision: RemovalDecisionKind,
+        *,
+        expected_versions: Mapping[str, int] | None = None,
+        require_absent_unambiguous: bool = False,
+    ) -> tuple[RemovalDecision, bool, tuple[DeleteReportResult, ...]]:
+        """Atomically verify question binding, report versions and membership before deciding.
+
+        Prevents check-then-write races on destructive deletion: re-verifies inside
+        one write transaction that ``question_id`` is ``pending``, bound to the exact
+        ``membership_loss_key`` and ``report_ids``, every expected report version
+        matches an active report, and (for ``DELETE``) the membership is still
+        confirmed ``absent`` without an ambiguous ``present`` sibling.
+
+        :param question_id: Opaque ID of the removal question.
+        :param membership_loss_key: Bound membership loss key displayed to the owner.
+        :param report_ids: Exact displayed set of affected opaque report IDs.
+        :param decision: Explicit owner decision (``KEEP`` or ``DELETE``).
+        :param expected_versions: Mapping ``report_id -> generation``; required for ``DELETE``.
+        :param require_absent_unambiguous: Enforce confirmed absent, non-ambiguous membership.
+        :return: ``(record, created, delete_results)``.
+        """
+        _require_opaque_id(question_id)
+        loss_key = _require_clean_text(membership_loss_key, MAX_LOSS_KEY_LENGTH)
+        if not isinstance(decision, RemovalDecisionKind):
+            raise ReportStoreError("invalid_input")
+        if isinstance(report_ids, (str, bytes)) or not report_ids:
+            raise ReportStoreError("invalid_input")
+        normalized_ids = tuple(sorted(_require_opaque_id(item) for item in report_ids))
+        if len(set(normalized_ids)) != len(normalized_ids):
+            raise ReportStoreError("invalid_input")
+        if decision is RemovalDecisionKind.DELETE and expected_versions is None:
+            raise ReportStoreError("invalid_input")
+        if expected_versions is not None:
+            if set(expected_versions.keys()) != set(normalized_ids):
+                raise ReportStoreError("question_mismatch")
+            for ver in expected_versions.values():
+                if type(ver) is not int or ver < 1:
+                    raise ReportStoreError("invalid_input")
+
+        ids_sha256 = _sha256_hex(json.dumps(list(normalized_ids), separators=(",", ":")))
+        with self._transaction(write=True) as connection:
+            question = connection.execute(
+                "SELECT * FROM watchlist_removal_questions WHERE question_id = ?",
+                (question_id,),
+            ).fetchone()
+            if question is None:
+                raise ReportStoreError("not_found")
+            if question["membership_loss_key"] != loss_key:
+                raise ReportStoreError("question_mismatch")
+            linked = tuple(
+                row["report_id"]
+                for row in connection.execute(
+                    "SELECT report_id FROM watchlist_removal_question_reports "
+                    "WHERE question_id = ? ORDER BY report_id ASC",
+                    (question_id,),
+                ).fetchall()
+            )
+            if linked != normalized_ids:
+                raise ReportStoreError("question_mismatch")
+
+            existing = connection.execute(
+                "SELECT * FROM removal_decisions WHERE membership_loss_key = ?", (loss_key,)
+            ).fetchone()
+            if existing is not None:
+                if (
+                    decision is RemovalDecisionKind.KEEP
+                    and existing["decision"] == decision.value
+                    and existing["affected_report_ids_sha256"] == ids_sha256
+                ):
+                    return (
+                        RemovalDecision(
+                            decision_id=existing["decision_id"],
+                            membership_loss_key=existing["membership_loss_key"],
+                            decision=RemovalDecisionKind(existing["decision"]),
+                            affected_report_ids=linked,
+                            decided_at=_parse_utc(existing["decided_at"]),
+                        ),
+                        False,
+                        (),
+                    )
+                raise ReportStoreError("conflict")
+
+            if question["status"] != RemovalQuestionStatus.PENDING.value:
+                raise ReportStoreError("question_not_pending")
+
+            if expected_versions is not None:
+                for report_id in normalized_ids:
+                    key_row = connection.execute(
+                        "SELECT state, generation FROM report_keys WHERE report_id = ?",
+                        (report_id,),
+                    ).fetchone()
+                    if key_row is None or key_row["state"] != "active":
+                        raise ReportStoreError("stale_version")
+                    if int(key_row["generation"]) != expected_versions[report_id]:
+                        raise ReportStoreError("stale_version")
+
+            if decision is RemovalDecisionKind.DELETE and require_absent_unambiguous:
+                member = connection.execute(
+                    "SELECT * FROM watchlist_confirmed_memberships WHERE identity_key = ?",
+                    (question["identity_key"],),
+                ).fetchone()
+                if member is None or member["state"] != MembershipState.ABSENT.value:
+                    raise ReportStoreError("membership_not_absent")
+                if member["isin"] is not None:
+                    sibling = connection.execute(
+                        "SELECT 1 FROM watchlist_confirmed_memberships "
+                        "WHERE identity_key != ? AND state = 'present' AND isin = ? LIMIT 1",
+                        (question["identity_key"], member["isin"]),
+                    ).fetchone()
+                    if sibling is not None:
+                        raise ReportStoreError("membership_ambiguous")
+                if member["symbol"] is not None:
+                    sibling = connection.execute(
+                        "SELECT 1 FROM watchlist_confirmed_memberships "
+                        "WHERE identity_key != ? AND state = 'present' AND symbol = ? LIMIT 1",
+                        (question["identity_key"], member["symbol"]),
+                    ).fetchone()
+                    if sibling is not None:
+                        raise ReportStoreError("membership_ambiguous")
+
+            now_dt, now_iso, _ = self._now()
+            decision_id = self._new_id()
+            connection.execute(
+                "INSERT INTO removal_decisions "
+                "(decision_id, membership_loss_key, decision, affected_report_ids_sha256, decided_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (decision_id, loss_key, decision.value, ids_sha256, now_iso),
+            )
+            connection.executemany(
+                "INSERT INTO removal_decision_reports (decision_id, report_id) VALUES (?, ?)",
+                [(decision_id, report_id) for report_id in normalized_ids],
+            )
+            connection.execute(
+                "DELETE FROM watchlist_removal_deferrals WHERE question_id = ?",
+                (question_id,),
+            )
+            connection.execute(
+                "UPDATE watchlist_removal_questions "
+                "SET status = 'resolved', resolved_at = ?, updated_at = ? "
+                "WHERE question_id = ? AND status = 'pending'",
+                (now_iso, now_iso, question_id),
+            )
+            delete_results: list[DeleteReportResult] = []
+            if decision is RemovalDecisionKind.DELETE:
+                for report_id in normalized_ids:
+                    delete_results.append(self._delete_report_in_tx(connection, report_id))
+            return (
+                RemovalDecision(
+                    decision_id=decision_id,
+                    membership_loss_key=loss_key,
+                    decision=decision,
+                    affected_report_ids=normalized_ids,
+                    decided_at=now_dt,
+                ),
+                True,
+                tuple(delete_results),
+            )
 
     def apply_membership_observation(
         self,
@@ -3724,6 +4152,12 @@ class SqliteAnalysisReportStore:
                     currency=currency,
                     origin=MembershipOrigin.OBSERVED,
                     now_iso=obs_iso,
+                )
+                connection.execute(
+                    "DELETE FROM watchlist_removal_deferrals WHERE question_id IN ("
+                    "SELECT question_id FROM watchlist_removal_questions "
+                    "WHERE identity_key = ? AND status = 'pending')",
+                    (key,),
                 )
                 cursor = connection.execute(
                     "UPDATE watchlist_removal_questions "
