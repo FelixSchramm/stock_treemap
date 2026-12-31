@@ -25,6 +25,17 @@ from mcp_types import ToolAnnotations
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from portfolio_dashboard.config import ConfigurationError
+from portfolio_dashboard.mcp_server.depot_tools import (
+    DEFAULT_PAGE_SIZE,
+    JOURNAL_NOT_CONFIGURED_MESSAGE,
+    CachedJournalReader,
+    _journal_unavailable,
+    read_depot,
+    read_performance,
+    read_risk,
+    transactions_payload,
+)
+from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
 from portfolio_dashboard.web.server import snapshot_status
 
@@ -46,8 +57,32 @@ SERVER_INSTRUCTIONS = (
 GET_STATUS_DESCRIPTION = (
     "Liefert Datenalter je Bereich, den letzten Lauf, Schema und Aktualitätsstatus des Snapshots."
 )
+GET_DEPOT_DESCRIPTION = (
+    "Liefert Depotpositionen (Stückzahl, Wert, Gewicht, Kategorie, Gewinn und Zeitraumänderungen) "
+    "sowie Gesamtsummen aus dem Snapshot. Zahlen sind exakte Dezimaltexte mit Einheit, Datenstand "
+    "und deutschem Grund bei fehlenden Werten. Optional nach isin oder name filterbar; bei "
+    "mehrdeutigem Namen werden die Kandidaten zurückgegeben."
+)
+GET_PERFORMANCE_DESCRIPTION = (
+    "Liefert Gesamtergebnis, geldgewichtete (XIRR) und zeitgewichtete Rendite (TWR), Steuern, "
+    "Dividenden, Jahreswerte, ETF-Vergleiche mit Vorsprung in EUR und den konfigurierten Starttag."
+)
+GET_RISK_DESCRIPTION = (
+    "Liefert Konzentration nach Basiswert und Kategorie, Hebelrisiko, Stresstests, Volatilität, "
+    "Risikobeiträge, Haltedauer offener Käufe und nächste Quartalszahlen."
+)
+LIST_TRANSACTIONS_DESCRIPTION = (
+    "Listet Buchungen aus dem Sheet-Journal (neueste zuerst, seitengebunden: Standard 50, "
+    "maximal 100 Zeilen). Optional filterbar nach isin, name (liefert Kandidaten bei "
+    "Mehrdeutigkeit), kind (Kauf, Sparplan, Einbuchung, Verkauf, Ausbuchung), from_date und "
+    "to_date (JJJJ-MM-TT)."
+)
 INTERNAL_SERVER_ERROR_MESSAGE = "Interner Fehler bei der Anfrage."
 INTERNAL_TOOL_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Status."
+INTERNAL_DEPOT_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Depots."
+INTERNAL_PERFORMANCE_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Rendite."
+INTERNAL_RISK_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Risikos."
+INTERNAL_TRANSACTIONS_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Buchungen."
 PAYLOAD_TOO_LARGE_MESSAGE = "Anfrage ist zu groß (maximal 1 MiB)."
 INVALID_CONTENT_LENGTH_MESSAGE = "Ungültige Content-Length-Angabe."
 
@@ -389,12 +424,32 @@ class McpSecurityMiddleware:
                 await _send_json(send, 500, {"error": INTERNAL_SERVER_ERROR_MESSAGE})
 
 
+def _readonly_annotations(title: str) -> ToolAnnotations:
+    """Build standard read-only MCP tool annotations for ``title``."""
+    return ToolAnnotations(
+        title=title,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+
+
 def create_mcp_server(
     status_provider: Callable[[], dict[str, object]],
+    *,
+    depot_provider: Callable[[str | None, str | None], dict[str, object]] | None = None,
+    performance_provider: Callable[[], dict[str, object]] | None = None,
+    risk_provider: Callable[[], dict[str, object]] | None = None,
+    journal_provider: Callable[[], JournalReadResult] | None = None,
 ) -> MCPServer:
-    """Create the ``MCPServer`` instance with German instructions and ``get_status``.
+    """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
     :param status_provider: Zero-argument callable returning the ``/api/status`` mapping.
+    :param depot_provider: Optional callable returning Depot holdings for ``(isin, name)``.
+    :param performance_provider: Optional callable returning stored performance figures.
+    :param risk_provider: Optional callable returning stored risk figures.
+    :param journal_provider: Optional callable returning a cached ``JournalReadResult``.
     :return: Configured ``MCPServer`` instance.
     """
     server = MCPServer(
@@ -407,13 +462,7 @@ def create_mcp_server(
         name="get_status",
         title="Datenstatus",
         description=GET_STATUS_DESCRIPTION,
-        annotations=ToolAnnotations(
-            title="Datenstatus",
-            read_only_hint=True,
-            destructive_hint=False,
-            idempotent_hint=True,
-            open_world_hint=False,
-        ),
+        annotations=_readonly_annotations("Datenstatus"),
     )
     def get_status() -> dict[str, object]:
         """Return data age per area and last run from the shared snapshot status source.
@@ -427,6 +476,120 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=get_status type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_TOOL_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="get_depot",
+        title="Depotbestand",
+        description=GET_DEPOT_DESCRIPTION,
+        annotations=_readonly_annotations("Depotbestand"),
+    )
+    def get_depot(isin: str | None = None, name: str | None = None) -> dict[str, object]:
+        """Return holdings, values, weights, gains, period changes and totals.
+
+        :param isin: Optional exact ISIN filter.
+        :param name: Optional name, ticker or ISIN filter; ambiguous queries return candidates.
+        :return: JSON-ready Depot answer using the shared value shape.
+        :raises ToolError: With a short German message when reading fails unexpectedly.
+        """
+        if depot_provider is None:
+            return {"available": False, "as_of": None, "reason": "Depotdaten nicht verfügbar."}
+        try:
+            return depot_provider(isin, name)
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_depot type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_DEPOT_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="get_performance",
+        title="Depotrendite",
+        description=GET_PERFORMANCE_DESCRIPTION,
+        annotations=_readonly_annotations("Depotrendite"),
+    )
+    def get_performance() -> dict[str, object]:
+        """Return stored performance, returns, taxes, dividends, years and ETF comparisons.
+
+        :return: JSON-ready performance answer using the shared value shape.
+        :raises ToolError: With a short German message when reading fails unexpectedly.
+        """
+        if performance_provider is None:
+            return {"available": False, "as_of": None, "reason": "Renditedaten nicht verfügbar."}
+        try:
+            return performance_provider()
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_performance type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PERFORMANCE_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="get_risk",
+        title="Depotrisiko",
+        description=GET_RISK_DESCRIPTION,
+        annotations=_readonly_annotations("Depotrisiko"),
+    )
+    def get_risk() -> dict[str, object]:
+        """Return stored concentration, leverage, stress, volatility, lots and report dates.
+
+        :return: JSON-ready risk answer using the shared value shape.
+        :raises ToolError: With a short German message when reading fails unexpectedly.
+        """
+        if risk_provider is None:
+            return {"available": False, "as_of": None, "reason": "Risikodaten nicht verfügbar."}
+        try:
+            return risk_provider()
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_risk type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_RISK_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="list_transactions",
+        title="Buchungen",
+        description=LIST_TRANSACTIONS_DESCRIPTION,
+        annotations=_readonly_annotations("Buchungen"),
+    )
+    def list_transactions(
+        isin: str | None = None,
+        name: str | None = None,
+        kind: str | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        page: int = 1,
+        page_size: int = DEFAULT_PAGE_SIZE,
+    ) -> dict[str, object]:
+        """Return filtered, newest-first, paginated bookings from the cached Sheet journal.
+
+        :param isin: Optional exact ISIN filter.
+        :param name: Optional name/ticker/ISIN filter; returns candidates when ambiguous.
+        :param kind: Optional German booking kind (Kauf, Sparplan, Einbuchung, Verkauf, Ausbuchung).
+        :param from_date: Optional inclusive ISO date ``YYYY-MM-DD``.
+        :param to_date: Optional inclusive ISO date ``YYYY-MM-DD``.
+        :param page: 1-based page number.
+        :param page_size: Rows per page (default 50, maximum 100).
+        :return: JSON-ready paginated booking list.
+        :raises ToolError: With a German message on invalid filters or unexpected errors.
+        """
+        if journal_provider is None:
+            return _journal_unavailable(JOURNAL_NOT_CONFIGURED_MESSAGE)
+        try:
+            result = journal_provider()
+        except Exception as exc:
+            # Never expose Sheet credentials, URLs or exception details.
+            logger.error("mcp_tool_error tool=list_transactions type=%s", type(exc).__name__)
+            return _journal_unavailable("Buchungsjournal (Sheet) konnte nicht gelesen werden.")
+        try:
+            return transactions_payload(
+                result,
+                isin=isin,
+                name=name,
+                kind=kind,
+                from_date=from_date,
+                to_date=to_date,
+                page=page,
+                page_size=page_size,
+            )
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=list_transactions type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_TRANSACTIONS_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -436,25 +599,36 @@ def create_mcp_app(
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     status_provider: Callable[[], dict[str, object]] | None = None,
+    journal_reader: Callable[[datetime], JournalReadResult] | None = None,
 ) -> ASGIApp:
     """Build the authenticated, stateless JSON Streamable HTTP ASGI app for ``/mcp``.
 
     :param source: Snapshot source (synthetic demo or published snapshot directory).
     :param settings: Validated MCP runtime settings.
-    :param clock: Reference clock for data age calculations.
+    :param clock: Reference clock for data age and journal cache calculations.
     :param status_provider: Optional override for tests (defaults to ``snapshot_status``).
+    :param journal_reader: Optional callable returning a ``JournalReadResult`` for ``attempted_at``.
     :return: Wrapped ASGI application ready for uvicorn or an in-memory test client.
     """
+    coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
+    lock = threading.Lock()
     if status_provider is None:
-        coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
-        lock = threading.Lock()
 
         def status_provider() -> dict[str, object]:
             """Read snapshot status under lock to protect pinned coordinator state."""
             with lock:
                 return snapshot_status(coordinator, clock())
 
-    mcp_server = create_mcp_server(status_provider)
+    cached_journal = (
+        CachedJournalReader(journal_reader, clock=clock) if journal_reader is not None else None
+    )
+    mcp_server = create_mcp_server(
+        status_provider,
+        depot_provider=lambda isin, name: read_depot(coordinator, lock, isin=isin, name=name),
+        performance_provider=lambda: read_performance(coordinator, lock),
+        risk_provider=lambda: read_risk(coordinator, lock),
+        journal_provider=cached_journal.read if cached_journal is not None else None,
+    )
     http_app = mcp_server.streamable_http_app(
         streamable_http_path=MCP_PATH,
         json_response=True,
