@@ -70,4 +70,12 @@ Eine Zeile mit nur A–D ist gültig: `Heute` zeigt den Sheet-Wert als Ersatzwer
 
 Im Besitzer-Sheet sind `Yahoo-Symbol`, `Handelsplatz` und `Währung` Formeln, die aus `Instrumente` lesen, und nur bei gesetztem `geprueft` gefüllt ([ADR 0012](adr/0012-sheet-datenmodell.md)).
 
+### Optionaler Watchlist-Schreibadapter (Opt-in, #544, #552)
+
+Neben den unveränderten schreibgeschützten Lesern (`spreadsheets.readonly`) gibt es einen getrennt schaltbaren Schreibadapter (`src/portfolio_dashboard/watchlist_writer.py`, Details: [WATCHLIST_WRITER.md](WATCHLIST_WRITER.md)). Er ist standardmäßig ausgeschaltet und wird nur bei `REPORTS_ENABLED=1`, `REPORTS_WRITER_ENABLED=1` und `WATCHLIST_WRITER_ENABLED=1` mit einem separaten Service-Account-Schlüssel (`WATCHLIST_WRITER_CREDENTIALS_FILE`) und passender `WATCHLIST_WRITER_SHEET_ID` aktiv.
+
+- **Unterstützte Spalten:** Im formelgebundenen Layout schreibt der Adapter ausschließlich `Position` und `ISIN` in freie Eingabezellen; Formelspalten (`Yahoo-Symbol`, `Handelsplatz`, `Währung` sowie Preis- und Änderungsformeln) bleiben unangetastet und werden beim Rücklesen verglichen. In nicht formelgebundenen Layouts sind zusätzlich die unterstützten Watchlist-Eingabespalten erlaubt.
+- **Neue Instrumente (optional, `WATCHLIST_WRITER_ALLOW_NEW_INSTRUMENTS=1`):** Nur vollständige Zeilen mit gültiger ISIN in einem einzelnen `values:batchUpdate` (`valueInputOption="RAW"`). Die Spalten `geprueft`, `basiswert_isin` und `google_symbol` liegen niemals in der Schreibmaske; `geprueft` bleibt ausschließlich dem Besitzer vorbehalten.
+- **Restzugriff:** Der API-Scope `https://www.googleapis.com/auth/spreadsheets` wirkt tabellenweit. Arbeitsmappe, erlaubte Tab-Titel, Überschriften und Feld-Allowlist werden daher strikt vom Adapter durchgesetzt. Betrieb, Einstellungen und Störungsprobe: [PRIVATE_WATCHLIST.md](PRIVATE_WATCHLIST.md#opt-in-schreibpfad-betrieb-und-störungsprobe-552).
+
 Referenzen: [ADR 0004](adr/0004-google-sheets.md), [ADR 0005](adr/0005-instrumente-und-kursdaten.md), [ADR 0007](adr/0007-bewertung-und-einstand.md), [ADR 0011](adr/0011-watchlist.md), [ADR 0012](adr/0012-sheet-datenmodell.md).
