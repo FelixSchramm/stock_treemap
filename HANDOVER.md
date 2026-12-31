@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 522
-current_pr: 633
+next_role: WORKER
+current_issue: 599
+current_pr: null
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -18,14 +18,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#519** – PR **#630** merged into `agents/portfolio-mcp` (`ab00639`); issue closed. Adds `search_shares`, `list_watchlist`, `get_markets`, `get_share_analysis`, `list_reports` and `get_report` (`analysis_tools.py`, `REPORTS_DIR` read-only loader in `__main__.py`, external content markers, `docs/PORTFOLIO_MCP.md`). Reviewer fixes in `983b635`; full CI run `52986546339` green on `983b635`.
 - Issue **#520** – PR **#631** merged into `agents/portfolio-mcp` (`02775c3`); issue closed. Adds `get_value_facts` and `start_fresh_load` (`value_facts.py`, `mcp_server/value_facts.py`, `yahoo_rate_limited` + `_RateLimitProxy` and optional `include_value_facts` hook in `backend/adhoc_facts.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_value_facts.py`). Reviewer fixes in `3a2f4a7`; full CI run `52991725370` green on `3a2f4a7`.
 - Issue **#521** – PR **#632** merged into `agents/portfolio-mcp` (`e93d0f4`); issue closed. Adds `calculate_dcf_cases` and `get_portfolio_fit` (`dcf_tools.py`, `_resolve_stored_share` / `FreshLoadService.raw_result` in `mcp_server/value_facts.py`, tool wiring in `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_dcf_tools.py`). Reviewer fixes in `e9b299f`; full CI run `53001053077` green on `e9b299f`.
+- Issue **#522** – PR **#633** merged into `agents/portfolio-mcp` (`0359295`); issue closed. Adds `preview_report` and `save_report` (`mcp_server/report_tools.py`, `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_report_tools.py`, `tests/test_mcp_server.py`). Reviewer fixes in `bf7ec34`; full CI run `53004807069` green on `bf7ec34`. Follow-ups: `#634` (strict JSON parsing over HTTP/SDK `pre_parse_json`) and `#635` (`deleted_replay` preview effect).
 
 ## In progress
 
-- Issue **#522** – PR **#633** open against `agents/portfolio-mcp` (`74d19f5`). Adds `preview_report` and `save_report` (`mcp_server/report_tools.py`, `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_report_tools.py`, `tests/test_mcp_server.py`).
+- None.
 
 ## Next step
 
-- Review PR **#633** for issue **#522** as `REVIEWER`, wait for green full CI on the PR head commit, merge into `agents/portfolio-mcp`, and close issue **#522**.
+- Start issue **#599** (Guide the value analysis with a skill and document the MCP service) as `WORKER` on a branch off `agents/portfolio-mcp`.
 
 ## Open questions / decisions taken
 
