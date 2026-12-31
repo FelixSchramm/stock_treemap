@@ -327,14 +327,39 @@ def _fundamentals(
     return facts
 
 
+def annual_revenue(income: object) -> pd.Series | None:
+    """Return revenue per period, deriving values Yahoo no longer reports.
+
+    Uses ``Total Revenue`` where present, otherwise ``Gross Profit + Cost Of Revenue``.
+    ``Operating Revenue`` is never a substitute: it differs from revenue for some issuers.
+
+    :param income: Provider income statement with line items as index and period ends as columns.
+    :return: Numeric series by period end, or ``None`` when neither source has a value.
+    """
+    if not isinstance(income, pd.DataFrame) or income.empty:
+        return None
+
+    def row(name: str) -> pd.Series:
+        """Read one line item as numbers, all missing when the provider omits it."""
+        if name not in income.index:
+            return pd.Series(float("nan"), index=income.columns)
+        values = income.loc[name]
+        if isinstance(values, pd.DataFrame):
+            values = values.iloc[0]
+        return pd.to_numeric(values, errors="coerce")
+
+    revenue = row("Total Revenue").fillna(row("Gross Profit") + row("Cost Of Revenue"))
+    return None if revenue.isna().all() else revenue
+
+
 def _revenue(analysis: Mapping, source: str, as_of: str) -> list[dict]:
     """Annual Yahoo revenue in the reporting currency and its year-over-year change."""
-    income = analysis.get("income")
+    series = annual_revenue(analysis.get("income"))
     currency = (analysis.get("info") or {}).get("financialCurrency")
-    if income is None or "Total Revenue" not in income.index or not currency:
+    if series is None or not currency:
         reason = "revenue_unavailable" if currency else "reporting_currency_unknown"
         return [_fact("revenue", None, currency, None, source, as_of, reason)]
-    series = income.loc["Total Revenue"].copy()
+    series = series.copy()
     series.index = pd.to_datetime(series.index)
     series = series.sort_index()
     ends = [timestamp.date() for timestamp in series.index]

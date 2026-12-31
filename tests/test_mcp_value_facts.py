@@ -722,3 +722,24 @@ def test_daily_limit_holds_across_berlin_dst_fallback_day(tmp_path: Path):
     allowed = service.start("DST20")
     assert allowed["accepted"] is True
     assert service.wait_for_idle(timeout=5)
+
+
+def test_revenue_is_derived_when_provider_omits_total_revenue():
+    """Without ``Total Revenue`` the facts use gross profit plus cost, never operating revenue."""
+    bundle = _complete_synthetic_bundle("SYN1")
+    income = bundle["income"]
+    expected = income.loc["Total Revenue"].astype(float)
+    income.loc["Cost Of Revenue"] = expected - income.loc["Gross Profit"].astype(float)
+    income.loc["Operating Revenue"] = expected * 2
+    bundle["income"] = income.drop(index="Total Revenue")
+
+    facts = build_value_facts(bundle, as_of=NOW, source_kind="stored")
+
+    values = {item["period"]["end"]: float(item["value"]) for item in facts["financials"]["revenue"] if item["value"]}
+    assert values
+    for end, value in values.items():
+        assert value == pytest.approx(expected[pd.Timestamp(end)])
+
+    bundle["income"] = bundle["income"].drop(index="Cost Of Revenue")
+    facts = build_value_facts(bundle, as_of=NOW, source_kind="stored")
+    assert all(item["value"] is None for item in facts["financials"]["revenue"])

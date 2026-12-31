@@ -32,6 +32,7 @@ from portfolio_dashboard.analysis_bundle import (
     _iso,
     _number,
     _year_tokens,
+    annual_revenue,
 )
 from portfolio_dashboard.analysis_session import HARD_BLOCKS
 from portfolio_dashboard.backend.adhoc import DCF_BLOCKS
@@ -51,7 +52,6 @@ _MAX_FX_AGE_DAYS = 7
 
 _ADR_NAME_RE = re.compile(r"\b(?:ADR|ADS|GDR)S?\b|\bDEPOSITARY\b", re.IGNORECASE)
 
-_INCOME_REVENUE_ROWS = ("Total Revenue",)
 _INCOME_NET_INCOME_ROWS = ("Net Income", "Net Income Common Stockholders")
 _INCOME_OPERATING_ROWS = ("Operating Income", "EBIT")
 _INCOME_GROSS_ROWS = ("Gross Profit",)
@@ -853,6 +853,9 @@ def build_value_facts(
     fcf_list: list[dict[str, object]] = []
     shares_list: list[dict[str, object]] = []
 
+    revenue_series = annual_revenue(income)
+    revenue_frame = None if revenue_series is None else revenue_series.to_frame("Total Revenue").T
+
     gross_margin_list: list[dict[str, object]] = []
     op_margin_list: list[dict[str, object]] = []
     net_margin_list: list[dict[str, object]] = []
@@ -867,7 +870,7 @@ def build_value_facts(
     for end in selected_dates:
         label = tokens[end]
         period = {"label": label, "end": end.isoformat()}
-        rev, _ = _value_at(income, _INCOME_REVENUE_ROWS, end)
+        rev, _ = _value_at(revenue_frame, ("Total Revenue",), end)
         ni, _ = _value_at(income, _INCOME_NET_INCOME_ROWS, end)
         oi, _ = _value_at(income, _INCOME_OPERATING_ROWS, end)
         gp, _ = _value_at(income, _INCOME_GROSS_ROWS, end)
