@@ -275,9 +275,12 @@ Geschäftsjahrs dazwischen, ist Jahr 1 dort schon das folgende Jahr.
 
 ### Ergebnis
 
-`{"output", "model", "skill_version", "as_of", "warnings"}`: die geprüfte Antwort mit
-ihren Zitaten, Modell, Skill-Version, Zeitpunkt des Bündels und die nicht blockierenden
-Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
+`{"output", "facts_id", "model", "skill_version", "as_of", "completed_at", "warnings"}`:
+die geprüfte Antwort mit ihren Zitaten, die ID des zugehörigen Faktenauftrags,
+Modell, Skill-Version, Zeitpunkt des Bündels, Abschlusszeitpunkt in UTC und die
+nicht blockierenden Befunde (`web_sourced_number`) als `{"code", "path", "detail"}`.
+Neue Einschätzungen des Runners verlangen `schema_version` 2 mit dem Abschnitt
+`opportunities`.
 
 ### Fehlercodes
 
@@ -552,7 +555,7 @@ durchsucht das JSON.
 
 ## Skill
 
-`skills/stock-analysis/SKILL.md` (Englisch, Skill-Version 2) beschreibt das Bündel,
+`skills/stock-analysis/SKILL.md` (Englisch, Skill-Version 3) beschreibt das Bündel,
 das Vorgehen nach Value-Investing (Geschäftsmodell, Burggraben, Fundamentaldaten,
 Multiples, Lesen des DCF, Sicherheitsmarge), die Plausibilitätsprüfungen
 (Einmaleffekte, Quellenabweichungen, Restatements, unplausible Annahmen), die
@@ -565,8 +568,10 @@ synthetische Demo-Bündel abgestimmt; ein Test liest es aus der Datei und prüft
 
 ## Ausgabevertrag und Prüfung
 
-Die Antwort ist ein JSON-Objekt mit `schema_version` 1, den Abschnitten `summary`,
-`business_model`, `risks`, `plausibility`, `events` (Listen von Aussagen) und
+Die Antwort ist ein JSON-Objekt mit `schema_version` 2 (Legacy-Version 1 bleibt
+lesbar, fehlendes `opportunities` wird dann ausdrücklich begründet und nie aus
+einem positiven Szenario abgeleitet), den Abschnitten `summary`, `business_model`,
+`opportunities`, `risks`, `plausibility`, `events` (Listen von Aussagen) und
 `scenario_drivers` (je ein Treibersatz für `cautious`, `base`, `optimistic`). Eine
 Aussage ist `{"text", "fact_ids", "urls"}`.
 

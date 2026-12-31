@@ -1045,7 +1045,12 @@ def create_app(
         if job is None or stored is None:
             raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
         if job.kind == ASSESSMENT_KIND:
-            view = assessment_view(stored, adhoc_facts(job.facts_id, capability)["bundle"])
+            view = assessment_view(
+                stored,
+                adhoc_facts(job.facts_id, capability)["bundle"],
+                facts_id=job.facts_id,
+                bundle_facts_id=job.facts_id,
+            )
         else:
             view = listing_view(stored, valuation_time(stored))
         return {"id": request_id, "result": view}

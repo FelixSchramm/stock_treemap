@@ -7,16 +7,35 @@ the model. In the demo ``DemoAdhocClient`` stands in for the inbox and the Pi wo
 keeps everything in memory, invents every number and calls nothing.
 """
 
+import hashlib
 import json
 from collections.abc import Callable, Mapping
-from datetime import date, datetime
-from decimal import Decimal
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import pandas as pd
 
 from portfolio_dashboard import valuation_detail as vd
 from portfolio_dashboard.analysis_bundle import build_bundle
+from portfolio_dashboard.analysis_output import Finding
+from portfolio_dashboard.analysis_report import (
+    _SOURCE_ID_RE,
+    AnalysisReport,
+    ReportListing,
+    ReportMetric,
+    ReportMetrics,
+    ReportPeriod,
+    ReportSource,
+    ReportStatement,
+    ReportValidationError,
+    SourceKind,
+    UnavailableScenarios,
+    _parse_date,
+    _parse_utc_datetime,
+    _validate_https_url,
+)
 from portfolio_dashboard.analysis_scenarios import (
     INPUT_MISMATCH,
     INVALID_OUTPUT,
@@ -68,6 +87,10 @@ from portfolio_dashboard.web.views.valuation_editor import (
 ASSESSMENT_TITLE = "LLM-Einschätzung, keine geprüfte Kennzahl"
 REJECTED_TEXT = FAILURES["invalid_output"][1]
 WEB_SOURCED_NOTE = "Zahl nur durch eine Webquelle belegt."
+LEGACY_OPPORTUNITIES_MISSING_TEXT = (
+    "Chancen fehlen: Legacy-Einschätzung (Schema v1) enthält keinen eigenen Chancen-Abschnitt."
+)
+SCENARIOS_UNAVAILABLE_TEXT = "Öffentliche Web-Einschätzung enthält keine bestätigten DCF-Szenarien."
 DRIVERS_TITLE = "Treibervorschläge des Modells"
 DRIVERS_CAPTION = (
     "Beim Umsatzwachstum ist der erste Wert das gesamte Wachstum seit dem letzten berichteten "
@@ -123,6 +146,7 @@ TABLE_HEADER = ("Angabe", "Wert", "Stand", "Quelle")
 STATEMENT_SECTIONS = {
     "summary": "Zusammenfassung",
     "business_model": "Geschäftsmodell",
+    "opportunities": "Chancen",
     "risks": "Risiken",
     "plausibility": "Plausibilität",
     "events": "Ereignisse",
@@ -473,7 +497,404 @@ def _driver(value: object) -> str:
     return " · ".join(_amount(Decimal(str(item)), "fraction") for item in values)
 
 
-def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
+@dataclass(frozen=True, slots=True)
+class AssessmentReport:
+    """Validated v1 report plus assessment metadata kept outside the closed envelope."""
+
+    report: AnalysisReport
+    facts_id: str | None
+    model: str
+    skill_version: int
+    output_schema_version: int
+    warnings: tuple[Finding, ...]
+    opportunities_reason: str | None = None
+
+
+def _resolve_facts_id(
+    result: Mapping,
+    facts_id: str | None,
+    bundle_facts_id: str | None,
+) -> str | None:
+    """Verify that result, expected id and bundle id refer to the same facts job."""
+    stored = result.get("facts_id")
+    if stored is not None and (type(stored) is not str or not stored.strip()):
+        raise ValueError("facts_id_invalid")
+    if facts_id is not None and (type(facts_id) is not str or not facts_id.strip()):
+        raise ValueError("facts_id_invalid")
+    if bundle_facts_id is not None and (type(bundle_facts_id) is not str or not bundle_facts_id.strip()):
+        raise ValueError("facts_id_invalid")
+    if stored is not None and facts_id is not None and stored != facts_id:
+        raise ValueError("facts_id_mismatch")
+    origin = facts_id if facts_id is not None else stored
+    if bundle_facts_id is not None and (origin is None or bundle_facts_id != origin):
+        raise ValueError("facts_id_mismatch")
+    return origin
+
+
+def _parse_temporal_utc(value: object, path: str) -> datetime:
+    """Parse an ISO 8601 timestamp into UTC, rejecting naive or malformed values."""
+    if type(value) is not str or not value.strip():
+        raise ReportValidationError("invalid_date", path, "ISO 8601 timestamp required")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ReportValidationError("invalid_date", path, "invalid timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ReportValidationError("invalid_date", path, "timezone offset required")
+    return parsed.astimezone(UTC)
+
+
+def _source_id(prefix: str, raw: str) -> str:
+    """Return a deterministic source id compatible with ``analysis_report``."""
+    if prefix == "fact" and _SOURCE_ID_RE.fullmatch(raw):
+        return raw
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return f"{prefix}-{digest}"
+
+
+def _source_kind(section: str, fact: Mapping) -> SourceKind:
+    """Map a bundle section and source name onto a ``SourceKind``."""
+    source = fact["source"]
+    if source == "app":
+        return SourceKind.MODEL
+    if source == "sec-edgar":
+        return SourceKind.FILING if section == "sec_events" else SourceKind.FUNDAMENTALS
+    if section == "sec_events":
+        return SourceKind.FILING
+    if section in ("revenue", "fundamentals", "reconciliation"):
+        return SourceKind.FUNDAMENTALS
+    return SourceKind.MARKET_DATA
+
+
+def _report_source_for_fact(
+    section: str, fact: Mapping, registry: dict[str, ReportSource]
+) -> str:
+    """Register a sanitized ``ReportSource`` for a bundle fact and return its id."""
+    sid = _source_id("fact", fact["id"])
+    if sid in registry:
+        return sid
+    url_raw = fact.get("url")
+    url: str | None = None
+    if url_raw is not None:
+        url = _validate_https_url(url_raw, f"sources.{sid}.url")
+    published_raw = fact.get("published_at")
+    published_at: date | datetime | None = None
+    if isinstance(published_raw, str) and published_raw.strip():
+        if len(published_raw) == 10 and published_raw[4] == "-":
+            published_at = _parse_date(published_raw, f"sources.{sid}.published_at")
+        else:
+            published_at = _parse_temporal_utc(published_raw, f"sources.{sid}.published_at")
+    reference_raw = fact.get("reference")
+    reference = (
+        reference_raw[:256]
+        if isinstance(reference_raw, str) and reference_raw.strip()
+        else None
+    )
+    label = f"{_label(fact['id'])} ({_source(fact)})"[:256]
+    registry[sid] = ReportSource(
+        id=sid,
+        kind=_source_kind(section, fact),
+        label=label,
+        url=url,
+        published_at=published_at,
+        reference=reference,
+    )
+    return sid
+
+
+def _report_source_for_url(url: str, registry: dict[str, ReportSource]) -> str:
+    """Register a sanitized web ``ReportSource`` for a cited https URL and return its id."""
+    checked = _validate_https_url(url, "sources.url")
+    sid = _source_id("web", checked)
+    if sid not in registry:
+        registry[sid] = ReportSource(id=sid, kind=SourceKind.WEB, label=checked[:256], url=checked)
+    return sid
+
+
+def _decimal_value(raw: object) -> Decimal | None:
+    """Convert a JSON number (never bool) into an exact finite ``Decimal``."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal)):
+        return None
+    try:
+        value = raw if isinstance(raw, Decimal) else Decimal(str(raw))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def _metric_from_fact(
+    name: str,
+    fact: Mapping | None,
+    section: str | None,
+    *,
+    bundle_as_of: datetime,
+    listing_currency: str,
+    registry: dict[str, ReportSource],
+    fallback_reason: str,
+    period_label: str | None = None,
+) -> ReportMetric:
+    """Map one allowlisted bundle fact onto a ``ReportMetric`` without hiding gaps."""
+    if fact is None or section is None:
+        return ReportMetric(
+            value=None, unit=None, period=None, provenance="app", as_of=bundle_as_of,
+            reason=fallback_reason,
+        )
+    provenance = fact["source"][:64] if isinstance(fact.get("source"), str) and fact["source"].strip() else "app"
+    try:
+        fact_as_of = _parse_temporal_utc(fact.get("as_of"), f"metrics.{name}.as_of")
+    except ReportValidationError:
+        fact_as_of = bundle_as_of
+    raw_value = fact.get("value")
+    if raw_value is None:
+        return ReportMetric(
+            value=None, unit=None, period=None, provenance=provenance, as_of=fact_as_of,
+            reason=_reason(fact.get("reason"))[:256],
+        )
+    value = _decimal_value(raw_value)
+    if value is None:
+        return ReportMetric(
+            value=None, unit=None, period=None, provenance=provenance, as_of=fact_as_of,
+            reason=_reason(fact.get("reason"))[:256],
+        )
+    unit_raw = fact.get("unit")
+    if name == "last_close":
+        unit = f"{unit_raw}/share" if isinstance(unit_raw, str) and unit_raw else None
+        if unit != f"{listing_currency}/share":
+            return ReportMetric(
+                value=None, unit=None, period=None, provenance=provenance, as_of=fact_as_of,
+                reason=_reason("currency_mismatch"),
+            )
+    elif name == "revenue_yoy_growth":
+        unit = "fraction" if unit_raw == "fraction" else None
+    else:
+        unit = unit_raw if isinstance(unit_raw, str) and unit_raw else None
+    period_raw = fact.get("period") or {}
+    period: ReportPeriod | None = None
+    try:
+        if "end" in period_raw and isinstance(period_raw["end"], str):
+            end = _parse_date(period_raw["end"], f"metrics.{name}.period.end")
+            start = (
+                _parse_date(period_raw["start"], f"metrics.{name}.period.start")
+                if isinstance(period_raw.get("start"), str)
+                else None
+            )
+            label = period_label or period_raw.get("label") or f"FY{end.year}"
+            period = ReportPeriod(label=str(label)[:64], end=end, start=start)
+        elif "date" in period_raw and isinstance(period_raw["date"], str):
+            day = _parse_date(period_raw["date"], f"metrics.{name}.period.end")
+            period = ReportPeriod(label=(period_label or day.isoformat())[:64], end=day)
+        elif name == "market_cap":
+            day = fact_as_of.date()
+            period = ReportPeriod(label=f"Stand {day.isoformat()}", end=day)
+    except ReportValidationError:
+        period = None
+    if unit is None or period is None:
+        return ReportMetric(
+            value=None, unit=None, period=None, provenance=provenance, as_of=fact_as_of,
+            reason="Zeitraum oder Einheit fehlt.",
+        )
+    sid = _report_source_for_fact(section, fact, registry)
+    try:
+        return ReportMetric(
+            value=value, unit=unit, period=period, provenance=provenance, as_of=fact_as_of,
+            source_ids=(sid,),
+        )
+    except ReportValidationError:
+        return ReportMetric(
+            value=None, unit=None, period=None, provenance=provenance, as_of=fact_as_of,
+            reason="Wert außerhalb des zulässigen Bereichs.",
+        )
+
+
+def _latest_revenue_facts(
+    public: Mapping,
+) -> tuple[Mapping | None, Mapping | None, str | None]:
+    """Select the newest ``revenue.FY*`` fact and its matching ``revenue.growth.FY*`` fact."""
+    annual = [
+        fact for fact in public["sections"]["revenue"]
+        if fact["id"].startswith("revenue.FY") and isinstance((fact.get("period") or {}).get("end"), str)
+    ]
+    if not annual:
+        fallback = next(iter(public["sections"]["revenue"]), None)
+        return fallback, None, None
+    latest = max(annual, key=lambda fact: fact["period"]["end"])
+    token = latest["id"].removeprefix("revenue.")
+    latest_end = latest["period"]["end"]
+    growth = next(
+        (
+            fact for fact in public["sections"]["revenue"]
+            if fact["id"].startswith("revenue.growth.")
+            and (fact.get("period") or {}).get("end") == latest_end
+        ),
+        None,
+    )
+    return latest, growth, token
+
+
+def assessment_report(
+    result: Mapping,
+    bundle: Mapping,
+    *,
+    run_id: str,
+    completed_at: datetime | None = None,
+    facts_id: str | None = None,
+    bundle_facts_id: str | None = None,
+    valuation_code: str | None = None,
+) -> AssessmentReport:
+    """Map a validated assessment and its originating public facts into ``AnalysisReport``.
+
+    Only allowlisted public facts (``public_bundle``) enter the validator and the report
+    model; private overrides, owner assumptions, prompts, secrets and raw statements are
+    excluded. Legacy schema v1 outputs without ``opportunities`` stay readable with an
+    explicit reason and never convert a positive scenario into a factual claim.
+
+    :param result: Stored result of ``backend.adhoc_llm``: ``output``, ``model``,
+        ``skill_version``, ``as_of`` (and optionally ``facts_id``, ``completed_at``).
+    :param bundle: Originating fact bundle of the ``facts`` request.
+    :param run_id: Stable identifier for the assessment run.
+    :param completed_at: UTC completion timestamp; falls back to ``result["completed_at"]``.
+    :param facts_id: Expected originating facts request id.
+    :param bundle_facts_id: Facts request id that produced ``bundle``.
+    :param valuation_code: Optional block code from ``DCF_BLOCKS``; unknown codes are ignored.
+    :return: ``AssessmentReport`` containing the validated v1 ``AnalysisReport`` and metadata.
+    :raises ValueError: If validation, origin binding or timestamp checks fail.
+    """
+    origin_facts_id = _resolve_facts_id(result, facts_id, bundle_facts_id)
+    public = public_bundle(bundle)
+    bundle_as_of = _parse_temporal_utc(public["as_of"], "as_of")
+    result_as_of = _parse_temporal_utc(result["as_of"], "as_of")
+    if result_as_of != bundle_as_of:
+        raise ValueError("as_of_mismatch")
+    if completed_at is None:
+        completed = _parse_utc_datetime(result.get("completed_at"), "completed_at")
+    else:
+        completed = completed_at
+    model = result.get("model")
+    if type(model) is not str or not model.strip():
+        raise ValueError("invalid_model")
+    skill_version = result.get("skill_version")
+    if type(skill_version) is not int or skill_version < 1:
+        raise ValueError("invalid_skill_version")
+
+    raw = json.dumps(result["output"], ensure_ascii=False).encode("utf-8", "surrogatepass")
+    try:
+        output, findings = _checked_output(raw, public)
+    except _Failure as exc:
+        raise ValueError(exc.detail or exc.code) from None
+
+    fact_locations = {
+        fact["id"]: (section, fact)
+        for section, items in public["sections"].items()
+        for fact in items
+    }
+    identity = {fact["id"]: fact for fact in public["sections"]["identity"]}
+    symbol = identity["identity.ticker"]["value"]
+    name = identity.get("identity.name", {}).get("value") or symbol
+    venue = identity["identity.exchange"]["value"]
+    currency = identity["identity.trading_currency"]["value"]
+    listing = ReportListing(name=name, symbol=symbol, venue=venue, currency=currency)
+
+    registry: dict[str, ReportSource] = {}
+
+    def map_statements(entries: list[Mapping]) -> tuple[ReportStatement, ...]:
+        mapped: list[ReportStatement] = []
+        for entry in entries:
+            source_ids: list[str] = []
+            seen: set[str] = set()
+            for fact_id in entry.get("fact_ids", []):
+                section, fact = fact_locations[fact_id]
+                sid = _report_source_for_fact(section, fact, registry)
+                if sid not in seen:
+                    seen.add(sid)
+                    source_ids.append(sid)
+            for url in entry.get("urls", []):
+                sid = _report_source_for_url(url, registry)
+                if sid not in seen:
+                    seen.add(sid)
+                    source_ids.append(sid)
+            mapped.append(ReportStatement(text=entry["text"], source_ids=tuple(source_ids)))
+        return tuple(mapped)
+
+    summary = map_statements(output["summary"])
+    if "opportunities" in output:
+        opportunities = map_statements(output["opportunities"])
+        opportunities_reason = None
+    else:
+        opportunities = ()
+        opportunities_reason = LEGACY_OPPORTUNITIES_MISSING_TEXT
+    risks = map_statements(output["risks"])
+
+    rev_fact, growth_fact, rev_token = _latest_revenue_facts(public)
+    fcf_loc = fact_locations.get("rdcf.base_fcf")
+    close_loc = fact_locations.get("price.last_close")
+    cap_loc = fact_locations.get("price.market_cap")
+    metrics = ReportMetrics(
+        last_close=_metric_from_fact(
+            "last_close", close_loc[1] if close_loc else None, close_loc[0] if close_loc else None,
+            bundle_as_of=bundle_as_of, listing_currency=currency, registry=registry,
+            fallback_reason=_reason("prices_unavailable"),
+        ),
+        market_cap=_metric_from_fact(
+            "market_cap", cap_loc[1] if cap_loc else None, cap_loc[0] if cap_loc else None,
+            bundle_as_of=bundle_as_of, listing_currency=currency, registry=registry,
+            fallback_reason=_reason("market_values_unavailable"),
+        ),
+        latest_annual_revenue=_metric_from_fact(
+            "latest_annual_revenue", rev_fact, "revenue" if rev_fact else None,
+            bundle_as_of=bundle_as_of, listing_currency=currency, registry=registry,
+            fallback_reason=_reason("revenue_unavailable"),
+            period_label=rev_token,
+        ),
+        revenue_yoy_growth=_metric_from_fact(
+            "revenue_yoy_growth", growth_fact, "revenue" if growth_fact else None,
+            bundle_as_of=bundle_as_of, listing_currency=currency, registry=registry,
+            fallback_reason=_reason("revenue_missing_or_base_not_positive"),
+            period_label=rev_token,
+        ),
+        eligible_fcf=_metric_from_fact(
+            "eligible_fcf", fcf_loc[1] if fcf_loc else None, fcf_loc[0] if fcf_loc else None,
+            bundle_as_of=bundle_as_of, listing_currency=currency, registry=registry,
+            fallback_reason=_reason("cash_flow_unavailable"),
+        ),
+    )
+
+    scenario_reason = DCF_BLOCKS.get(valuation_code, SCENARIOS_UNAVAILABLE_TEXT)
+    report = AnalysisReport(
+        schema_version=1,
+        run_id=run_id,
+        completed_at=completed,
+        as_of=bundle_as_of,
+        listing=listing,
+        summary=summary,
+        opportunities=opportunities,
+        risks=risks,
+        metrics=metrics,
+        sources=tuple(registry.values()),
+        scenarios=UnavailableScenarios(
+            origin="web_assessment",
+            reason=scenario_reason,
+            as_of=bundle_as_of,
+        ),
+    )
+    warnings = tuple(finding for finding in findings if not finding.blocking)
+    return AssessmentReport(
+        report=report,
+        facts_id=origin_facts_id,
+        model=model,
+        skill_version=skill_version,
+        output_schema_version=output["schema_version"],
+        warnings=warnings,
+        opportunities_reason=opportunities_reason,
+    )
+
+
+def assessment_view(
+    result: Mapping,
+    bundle: Mapping,
+    *,
+    facts_id: str | None = None,
+    bundle_facts_id: str | None = None,
+) -> dict[str, object]:
     """Describe the model answer of an ``assessment`` result with its sources.
 
     The answer is checked again as the runner checks it, so nothing the validator rejects
@@ -482,11 +903,16 @@ def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
     :param result: Stored result of ``backend.adhoc_llm``: ``output``, ``model``,
         ``skill_version`` and ``as_of``.
     :param bundle: Fact bundle of the originating ``facts`` result.
+    :param facts_id: Expected originating facts request id.
+    :param bundle_facts_id: Facts request id that produced ``bundle``.
     :return: JSON-ready view model; a rejected answer has ``rejected`` and no model content.
     """
     rejected = {"title": ASSESSMENT_TITLE, "rejected": REJECTED_TEXT}
     try:
+        _resolve_facts_id(result, facts_id, bundle_facts_id)
         public = public_bundle(bundle)
+        if _parse_temporal_utc(result["as_of"], "as_of") != _parse_temporal_utc(public["as_of"], "as_of"):
+            return rejected
         # Surrogates pass into the bytes, so the validator sees and refuses them.
         raw = json.dumps(result["output"], ensure_ascii=False).encode("utf-8", "surrogatepass")
         output, findings = _checked_output(raw, public)
@@ -528,14 +954,20 @@ def assessment_view(result: Mapping, bundle: Mapping) -> dict[str, object]:
             ],
         }
 
-    sections = [
-        {
-            "title": title,
-            "statements": [statement(f"{key}[{index}]", entry) for index, entry in enumerate(output[key])],
-        }
-        for key, title in STATEMENT_SECTIONS.items()
-        if output[key]
-    ]
+    sections = []
+    for key, title in STATEMENT_SECTIONS.items():
+        if key not in output:
+            if key == "opportunities":
+                sections.append({
+                    "title": title,
+                    "statements": [{"text": LEGACY_OPPORTUNITIES_MISSING_TEXT, "flag": None, "sources": []}],
+                })
+            continue
+        if output[key]:
+            sections.append({
+                "title": title,
+                "statements": [statement(f"{key}[{index}]", entry) for index, entry in enumerate(output[key])],
+            })
     sections += [
         {
             "title": f"Begründung Szenario „{title}“",
@@ -583,7 +1015,7 @@ def _demo_drivers(
 
 # Invented answer about the invented facts of ``demo_bundle``; it passes the same validator.
 _DEMO_OUTPUT = {
-    "schema_version": 1,
+    "schema_version": 2,
     "summary": [_demo_statement(
         "Der Umsatz stieg zuletzt um 8,64 % auf 220 Mrd. USD. Bei 10 % geforderter Rendite preist der Kurs "
         "ein FCF-Wachstum von 7,2 % ein.",
@@ -592,6 +1024,11 @@ _DEMO_OUTPUT = {
     "business_model": [_demo_statement(
         "Erfundenes Beispiel: Wiederkehrende Software-Erlöse tragen den Großteil des Geschäfts.",
         urls=("https://example.com/demo/geschaeftsmodell",),
+    )],
+    "opportunities": [_demo_statement(
+        "Das Umsatzwachstum lag zuletzt bei 8,64 %; Analysten erwarten für das laufende Jahr im Mittel 12 USD "
+        "Gewinn je Aktie.",
+        "revenue.growth.FY2026", "estimate.eps.current_year.avg",
     )],
     "risks": [
         _demo_statement(
@@ -717,8 +1154,10 @@ class DemoAdhocClient(AdhocRequestClient):
                 self._store.report(job.id, status, reason=reason, code="invalid_output")
             else:
                 self._store.finish(job.id, {
-                    "output": _DEMO_OUTPUT, "model": DEMO_MODEL, "skill_version": 2,
-                    "as_of": facts["bundle"]["as_of"], "warnings": [],
+                    "output": _DEMO_OUTPUT, "facts_id": job.facts_id, "model": DEMO_MODEL, "skill_version": 3,
+                    "as_of": facts["bundle"]["as_of"],
+                    "completed_at": self._store.now().astimezone(UTC).isoformat(),
+                    "warnings": [],
                 })
         elif failure := DEMO_FAILURES.get(job.ticker):
             code, reason = failure

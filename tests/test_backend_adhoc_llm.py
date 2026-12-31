@@ -654,26 +654,51 @@ def test_a_citation_of_withheld_facts_is_refused(harness, answer):
 
 
 def test_a_valid_result_keeps_citations_origin_and_warnings(harness, answer, bundle):
-    """AC5: the stored result names its sources, model, skill version, time of the facts and warnings."""
+    """AC5: the stored result names its sources, facts id, model, skill version, timestamps and warnings."""
     answer = copy.deepcopy(answer)
     answer["events"].append(
         {"text": "Der Auftrag umfasst 4,2 Mrd. USD.", "fact_ids": [], "urls": ["https://example.com/order"]}
     )
     harness.answer(answer)
-    request_id = harness.request()
+    facts_id = harness.facts()
+    request_id = harness.request(facts_id)
 
     assert harness.run(request_id) == "done"
 
     assert harness.store.status(request_id) == {"id": request_id, "status": "done"}
     assert harness.store.result(request_id) == {
         "output": answer,
+        "facts_id": facts_id,
         "model": "claude-opus-5-6",
-        "skill_version": 2,
+        "skill_version": 3,
         "as_of": bundle["as_of"],
+        "completed_at": harness.now.isoformat(),
         "warnings": [
             {"code": "web_sourced_number", "path": f"events[{len(answer['events']) - 1}]", "detail": "4,2"},
         ],
     }
+
+
+def test_runner_rejects_legacy_v1_and_bad_opportunities_before_storage(harness, answer):
+    """AC1 (#538): new runner assessments require schema v2 and valid opportunities citations."""
+    legacy = copy.deepcopy(answer)
+    legacy["schema_version"] = 1
+    del legacy["opportunities"]
+    harness.answer(legacy)
+    legacy_id = harness.request()
+    assert harness.run(legacy_id) == "invalid_output"
+    assert "unsupported_schema_version" in harness.store.status(legacy_id)["reason"]
+    assert harness.store.result(legacy_id) is None
+
+    bad_opp = copy.deepcopy(answer)
+    bad_opp["opportunities"] = [
+        {"text": "Unbelegte Chance.", "fact_ids": ["nonexistent.fact"], "urls": []}
+    ]
+    harness.answer(bad_opp)
+    bad_id = harness.request()
+    assert harness.run(bad_id) == "invalid_output"
+    assert "unknown_fact_id" in harness.store.status(bad_id)["reason"]
+    assert harness.store.result(bad_id) is None
 
 
 def revenue_facts(*ends: str) -> dict:

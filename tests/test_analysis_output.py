@@ -256,7 +256,7 @@ def test_output_structure(example, bundle):
     broken = copy.deepcopy(example)
     del broken["risks"]
     broken["events"] = {"text": "x"}
-    broken["schema_version"] = 2
+    broken["schema_version"] = 3
     assert codes(validate_output(broken, bundle)) == [
         "unsupported_schema_version", "missing_section", "invalid_section",
     ]
@@ -264,6 +264,56 @@ def test_output_structure(example, bundle):
     assert codes(validate_output(example, bundle)) == ["missing_section"]
     example["scenario_drivers"] = []
     assert codes(validate_output(example, bundle)) == ["invalid_section"]
+
+
+def test_v2_requires_opportunities_and_applies_risk_citation_rules(example, bundle):
+    """AC1 (#538): schema v2 requires opportunities with the same citation rules as risks."""
+    assert example["schema_version"] == 2
+    assert validate_output(example, bundle) == ()
+
+    missing = copy.deepcopy(example)
+    del missing["opportunities"]
+    assert validate_output(missing, bundle) == (Finding("missing_section", "opportunities"),)
+
+    unknown = copy.deepcopy(example)
+    unknown["opportunities"] = [
+        {"text": "Wachstumschance ohne Beleg.", "fact_ids": ["fund.ebit.FY1999"], "urls": []}
+    ]
+    assert validate_output(unknown, bundle) == (
+        Finding("unknown_fact_id", "opportunities[0]", "fund.ebit.FY1999"),
+    )
+
+    web_only = copy.deepcopy(example)
+    web_only["opportunities"] = [
+        {"text": "Neuer Markt bringt 3,5 Mrd. USD.", "fact_ids": [], "urls": ["https://example.com/opp"]}
+    ]
+    findings = validate_output(web_only, bundle)
+    assert findings == (Finding("web_sourced_number", "opportunities[0]", "3,5"),)
+    assert not findings[0].blocking
+
+
+def test_legacy_v1_remains_valid_without_opportunities_and_validates_if_present(example, bundle):
+    """AC2 (#538): legacy v1 without opportunities is accepted; invalid opportunities or bool version fail."""
+    legacy = copy.deepcopy(example)
+    legacy["schema_version"] = 1
+    del legacy["opportunities"]
+    assert validate_output(legacy, bundle) == ()
+
+    legacy_bad = copy.deepcopy(legacy)
+    legacy_bad["opportunities"] = [
+        {"text": "Falsche Chance.", "fact_ids": ["does.not.exist"], "urls": []}
+    ]
+    assert validate_output(legacy_bad, bundle) == (
+        Finding("unknown_fact_id", "opportunities[0]", "does.not.exist"),
+    )
+
+    bool_version = copy.deepcopy(example)
+    bool_version["schema_version"] = True
+    assert codes(validate_output(bool_version, bundle)) == ["unsupported_schema_version"]
+
+    bool_v1 = copy.deepcopy(legacy)
+    bool_v1["schema_version"] = True
+    assert codes(validate_output(bool_v1, bundle)) == ["unsupported_schema_version", "missing_section"]
 
 
 def test_validator_uses_only_the_standard_library():
