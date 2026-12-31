@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 551
-current_pr: 619
+next_role: WORKER
+current_issue: 552
+current_pr: null
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -27,14 +27,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#548** — PR **#616** merged into `agents/analysis-reports` (`ae94cb7`; no review changes needed). Closed.
 - Issue **#549** — PR **#617** merged into `agents/analysis-reports` (`80b025e`; review fixes at `bc243bf`, `03d82a8`). Closed.
 - Issue **#550** — PR **#618** merged into `agents/analysis-reports` (`e222629`; review fixes at `8768c29`, `4d3c48f`). Closed.
+- Issue **#551** — PR **#619** merged into `agents/analysis-reports` (`5cf5021`; review fixes at `cc3f109`). Closed.
 
 ## In progress
 
-- Issue **#551** — PR **#619** (`issue-551-rehearsal`, `02b1778`) open against `agents/analysis-reports`; awaiting review and CI.
+- None.
 
 ## Next step
 
-- Review PR **#619** for issue **#551** as `REVIEWER` (wait for full suite CI on GitHub before merging).
+- Implement issue **#552** as `WORKER` on a new branch off `agents/analysis-reports` and open a PR targeting `agents/analysis-reports`.
 
 ## Open questions / decisions taken
 
