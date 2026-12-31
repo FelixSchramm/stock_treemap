@@ -1162,6 +1162,7 @@ def _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows, *, depot_row
     transport = Session(Response(depot_payload), Response(watch_payload), Response({}, 400))
     transport.close = Mock()
     monkeypatch.setattr(daily, "build_readonly_session", Mock(return_value=transport))
+    return yahoo
 
 
 @pytest.mark.parametrize("instrument_rows,expected_form", [
@@ -1177,8 +1178,6 @@ def _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows, *, depot_row
     ([["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "EUR", 46000]], None),
     # AC3: no record at all
     ([], None),
-    # AC3: non-stock record with matching symbol
-    ([["XX0000000011", "Synthetic 1", "ETF", "", "acc", "", "Demo", "", "SYN1", "NMS", "USD", 46000]], None),
     # AC4: two checked records with the same symbol (different venues/forms)
     ([
         ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
@@ -1248,6 +1247,199 @@ def test_depot_and_watchlist_us_share_keeps_depot_equity_form(settings, monkeypa
         updated = store.get_company(db, "SYN1")
     assert updated.sources == ("depot", "watchlist")
     assert updated.equity_form == depot_form
+
+
+def test_watchlist_without_type_registers_from_checked_stock_record(settings, monkeypatch):
+    """AC1: an untyped Watchlist share uses the unique checked matching stock record."""
+    instrument_rows = [
+        ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+    ]
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        company = store.get_company(db, "SYN1")
+    assert company is not None
+    assert company.sources == ("watchlist",)
+    assert company.equity_form == "share"
+
+
+@pytest.mark.parametrize("kind,form,dist", [
+    ("ETF", "", "acc"),
+    ("Derivat", "", ""),
+])
+def test_watchlist_without_type_skips_checked_non_stock(settings, monkeypatch, kind, form, dist):
+    """AC2: an untyped Watchlist row matching a checked ETF or derivative is not registered."""
+    instrument_rows = [
+        ["XX0000000011", "Synthetic 1", kind, form, dist, "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+    ]
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+
+
+@pytest.mark.parametrize("instrument_rows", [
+    # No record at all
+    [],
+    # Record without check date
+    [["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", ""]],
+    # Different venue
+    [["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NYQ", "USD", 46000]],
+    # Different currency
+    [["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "EUR", 46000]],
+    # Two checked records with the same symbol
+    [
+        ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+        ["XX0000000022", "Synthetic 2", "Aktie", "adr", "", "", "Demo", "", "SYN1", "NYQ", "USD", 46000],
+    ],
+])
+def test_watchlist_without_type_skips_unmatched_or_ambiguous_records(
+    settings, monkeypatch, instrument_rows,
+):
+    """AC3: an untyped Watchlist row is not registered without a unique checked match."""
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+
+
+@pytest.mark.parametrize("watch_kind,instrument_rows,registered", [
+    # Contradicting checked ETF record -> excluded
+    (
+        "Aktie",
+        [["XX0000000011", "Synthetic 1", "ETF", "", "acc", "", "Demo", "", "SYN1", "NMS", "USD", 46000]],
+        False,
+    ),
+    # Contradicting checked derivative record -> excluded
+    (
+        "Aktie",
+        [["XX0000000011", "Synthetic 1", "Derivat", "", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000]],
+        False,
+    ),
+    # Explicit Watchlist ETF contradicts checked stock record -> excluded
+    (
+        "ETF",
+        [["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000]],
+        False,
+    ),
+    # Explicit Watchlist stock without checked record still counts
+    ("Aktie", [], True),
+])
+def test_watchlist_explicit_type_respects_checked_record(
+    settings, monkeypatch, watch_kind, instrument_rows, registered,
+):
+    """AC4: an explicit Watchlist type counts unless it contradicts the checked record."""
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=watch_kind),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        company = store.get_company(db, "SYN1")
+    if registered:
+        assert company is not None
+        assert company.sources == ("watchlist",)
+        assert company.equity_form is None
+    else:
+        assert company is None
+
+
+def test_depot_and_watchlist_without_type_stays_one_company(settings, monkeypatch):
+    """AC5: an untyped Watchlist row merges with the active Depot listing without overriding it."""
+    instrument_rows = [
+        ["XX0000000011", "Synthetic 1", "Aktie", "adr", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+    ]
+    depot_rows = [["T00001", 46000, "XX0000000011", "Kauf", 1, "", "", "", 10, "", "", ""]]
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows, depot_rows=depot_rows, held=True)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        company = store.get_company(db, "SYN1")
+    assert company is not None
+    assert company.sources == ("depot", "watchlist")
+    assert company.isin == "XX0000000011"
+    assert company.equity_form == "adr"
+    assert company.exchange == "NMS"
+    assert company.currency == "USD"
+    assert company.scale == Decimal(1)
+
+
+def test_watchlist_price_failure_keeps_registered_company_and_analysis(settings, monkeypatch):
+    """AC7: a failing Watchlist price keeps an existing company and analysis until row or record disappears."""
+    instrument_rows = [
+        ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+        ["XX0000000022", "Synthetic 2", "Aktie", "share", "", "", "Demo", "", "SYN2", "NMS", "USD", 46000],
+        ["XX0000000033", "Microsoft", "Aktie", "share", "", "", "Demo", "", "MSFT", "NMS", "USD", 46000],
+    ]
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    # Run 1: SYN1 loads price and is registered; store a synthetic analysis result.
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db, db:
+        first_run_ids = {run.id for run in _runs(db)}
+        assert store.get_company(db, "SYN1") is not None
+        assert store.get_company(db, "MSFT").sources == ("default",)
+        store.upsert_result(db, store.Result("analysis", "SYN1", "summary", DAY, {"ok": True}))
+
+    # Run 2: SYN1 fails to load price; brand-new SYN2 and default-only MSFT also fail to load price.
+    two_rows = watch_rows + [
+        row(name="Synthetic 2", symbol="SYN2", exchange="NMS", currency="USD", ticker="SYN2", kind=""),
+        row(name="Microsoft", symbol="MSFT", exchange="NMS", currency="USD", ticker="MSFT", kind=""),
+    ]
+    yahoo = _us_watchlist_sources(monkeypatch, instrument_rows, two_rows)
+    yahoo.rejected.update({"SYN1", "SYN2", "MSFT"})
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        second_run = next(run for run in _runs(db) if run.id not in first_run_ids)
+        assert second_run.status == "partial"
+        assert store.get_company(db, "SYN1") is not None
+        assert store.get_result(db, "analysis", "SYN1", "summary", None) is not None
+        assert store.get_company(db, "SYN2") is None
+        assert store.get_company(db, "MSFT").sources == ("default",)
+
+    # Run 3: metadata mismatch still excludes the Watchlist company.
+    yahoo = _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    yahoo.specs["SYN1"]["symbol"] = "SYN-OTHER"
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+        assert store.get_result(db, "analysis", "SYN1", "summary", None) is None
+
+    # Re-register SYN1, then verify removing its checked record removes company and analysis.
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db, db:
+        store.upsert_result(db, store.Result("analysis", "SYN1", "summary", DAY, {"ok": True}))
+    yahoo = _us_watchlist_sources(monkeypatch, [], watch_rows)
+    yahoo.rejected.add("SYN1")
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+        assert store.get_result(db, "analysis", "SYN1", "summary", None) is None
+
+    # Re-register SYN1, then verify removing the Watchlist row removes company and analysis.
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db, db:
+        store.upsert_result(db, store.Result("analysis", "SYN1", "summary", DAY, {"ok": True}))
+    _us_watchlist_sources(monkeypatch, instrument_rows, [])
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+        assert store.get_result(db, "analysis", "SYN1", "summary", None) is None
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
