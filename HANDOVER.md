@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 521
-current_pr: 632
+next_role: WORKER
+current_issue: 522
+current_pr: null
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -17,14 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#518** – PR **#629** merged into `agents/portfolio-mcp` (`198caf6`); issue closed. Adds `get_depot`, `get_performance`, `get_risk` and `list_transactions` (`depot_tools.py`, shared `{value, unit, as_of, reason}` shape, 60s cached Sheet journal reader, isolated Sheet failure handling, candidate lists for ambiguous names, `demo_journal_result`). Reviewer fixes in `41791f6`; full CI run `52982497443` green on `41791f6`.
 - Issue **#519** – PR **#630** merged into `agents/portfolio-mcp` (`ab00639`); issue closed. Adds `search_shares`, `list_watchlist`, `get_markets`, `get_share_analysis`, `list_reports` and `get_report` (`analysis_tools.py`, `REPORTS_DIR` read-only loader in `__main__.py`, external content markers, `docs/PORTFOLIO_MCP.md`). Reviewer fixes in `983b635`; full CI run `52986546339` green on `983b635`.
 - Issue **#520** – PR **#631** merged into `agents/portfolio-mcp` (`02775c3`); issue closed. Adds `get_value_facts` and `start_fresh_load` (`value_facts.py`, `mcp_server/value_facts.py`, `yahoo_rate_limited` + `_RateLimitProxy` and optional `include_value_facts` hook in `backend/adhoc_facts.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_value_facts.py`). Reviewer fixes in `3a2f4a7`; full CI run `52991725370` green on `3a2f4a7`.
+- Issue **#521** – PR **#632** merged into `agents/portfolio-mcp` (`e93d0f4`); issue closed. Adds `calculate_dcf_cases` and `get_portfolio_fit` (`dcf_tools.py`, `_resolve_stored_share` / `FreshLoadService.raw_result` in `mcp_server/value_facts.py`, tool wiring in `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_dcf_tools.py`). Reviewer fixes in `e9b299f`; full CI run `53001053077` green on `e9b299f`.
 
 ## In progress
 
-- Issue **#521** – PR **#632** (`issue-521-dcf-and-fit`, head `796a21b`) open against `agents/portfolio-mcp`. Adds `calculate_dcf_cases` and `get_portfolio_fit` (`dcf_tools.py`, `_resolve_stored_share` / `FreshLoadService.raw_result` in `mcp_server/value_facts.py`, tool wiring in `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_dcf_tools.py`).
+- None.
 
 ## Next step
 
-- Review PR **#632** for issue **#521** as `REVIEWER`, wait for full GitHub CI to turn green, merge into `agents/portfolio-mcp`, and close issue **#521**.
+- Start issue **#522** as `WORKER` on a new branch off `agents/portfolio-mcp`.
 
 ## Open questions / decisions taken
 
