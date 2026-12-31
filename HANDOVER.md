@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 549
-current_pr: 617
+next_role: WORKER
+current_issue: 550
+current_pr: null
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -25,14 +25,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#546** — PR **#614** merged into `agents/analysis-reports` (`9522606`; review fixes at `7c5d695`). Closed.
 - Issue **#547** — PR **#615** merged into `agents/analysis-reports` (`2299e2f`; review fixes at `c125994`). Closed.
 - Issue **#548** — PR **#616** merged into `agents/analysis-reports` (`ae94cb7`; no review changes needed). Closed.
+- Issue **#549** — PR **#617** merged into `agents/analysis-reports` (`80b025e`; review fixes at `bc243bf`, `03d82a8`). Closed.
 
 ## In progress
 
-- Issue **#549** — PR **#617** (`issue-549-intake-consent-preview`, head `cbff646`) open against `agents/analysis-reports`, awaiting `REVIEWER`.
+- None.
 
 ## Next step
 
-- Review PR **#617** (#549) as `REVIEWER`. Note: Chromium/Playwright is unavailable on this host, so inspect responsive CSS rules for 390px and 1280px and verify CI runs the full suite.
+- Implement issue **#550** as `WORKER` on a new branch off `agents/analysis-reports`.
 
 ## Open questions / decisions taken
 
