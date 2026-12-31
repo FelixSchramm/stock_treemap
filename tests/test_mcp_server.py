@@ -465,6 +465,7 @@ def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
             "preview_report",
             "save_report",
             "preview_booking",
+            "preview_bookings",
             "commit_booking",
         ]
         assert all(

@@ -193,17 +193,29 @@ PREVIEW_BOOKING_DESCRIPTION = (
     "nach einem ausdrücklichen Ja des Besitzers zu genau dieser Vorschau auf. "
     "Ist JOURNAL_WRITES_ENABLED nicht 1, meldet das Tool, dass Buchungen deaktiviert sind."
 )
+PREVIEW_BOOKINGS_DESCRIPTION = (
+    "Prüft bis zu 50 abgeschlossene Buchungen (Kauf, Sparplan oder Verkauf; Knock-out als "
+    "Verkauf zum Restwert) in Reihenfolge von Datum und Eingabe, ohne Schreibzugriff und ohne "
+    "Protokolleintrag. Zeilen bauen aufeinander auf; Zeilen mit bereits bekannter broker_ref "
+    "werden als übersprungen gelistet, gleiche Zeilen ohne broker_ref als Warnung. "
+    "Ein Fehler verhindert jedes Token und nennt jede fehlerhafte Zeile mit Grund. "
+    "Zeige alle Zeilen, übersprungenen Einträge und Warnungen vollständig an, frage "
+    "ausdrücklich nach und rufe commit_booking erst nach einem ausdrücklichen Ja des "
+    "Besitzers auf. Ist JOURNAL_WRITES_ENABLED nicht 1, meldet das Tool, dass Buchungen "
+    "deaktiviert sind."
+)
 COMMIT_BOOKING_DESCRIPTION = (
-    "Schreibt eine zuvor geprüfte Buchung ausschließlich anhand des Vorschau-Tokens in das "
-    "Sheet-Journal und liest txn_id sowie Stückzahl vor und nach der Buchung zurück. Prüft "
-    "vorher erneut den Journalstand; bei jeder Änderung wird mit „Bitte neue Vorschau“ "
-    "abgelehnt und nichts geschrieben. Zeige die Vorschau vorher vollständig an, frage "
-    "ausdrücklich nach und rufe dieses Tool ausschließlich nach einem ausdrücklichen Ja des "
-    "Besitzers zu genau dieser Vorschau auf. Ein zweiter Aufruf mit demselben Token liefert "
-    "das erste Ergebnis ohne erneutes Schreiben. Ist JOURNAL_WRITES_ENABLED nicht 1, meldet "
-    "das Tool, dass Buchungen deaktiviert sind."
+    "Schreibt eine zuvor geprüfte Einzel- oder Sammelvorschau ausschließlich anhand des "
+    "Vorschau-Tokens in einer Anfrage in das Sheet-Journal und liest txn_id sowie Stückzahl "
+    "vor und nach jeder Buchung zurück. Prüft vorher erneut den Journalstand; bei jeder "
+    "Änderung wird mit „Bitte neue Vorschau“ abgelehnt und nichts geschrieben. Zeige die "
+    "Vorschau vorher vollständig an, frage ausdrücklich nach und rufe dieses Tool "
+    "ausschließlich nach einem ausdrücklichen Ja des Besitzers zu genau dieser Vorschau auf. "
+    "Ein zweiter Aufruf mit demselben Token liefert das erste Ergebnis ohne erneutes Schreiben. "
+    "Ist JOURNAL_WRITES_ENABLED nicht 1, meldet das Tool, dass Buchungen deaktiviert sind."
 )
 INTERNAL_PREVIEW_BOOKING_ERROR_MESSAGE = "Interner Fehler bei der Buchungsvorschau."
+INTERNAL_PREVIEW_BOOKINGS_ERROR_MESSAGE = "Interner Fehler bei der Sammel-Buchungsvorschau."
 INTERNAL_COMMIT_BOOKING_ERROR_MESSAGE = "Interner Fehler beim Buchen der Transaktion."
 INTERNAL_DCF_ERROR_MESSAGE = "Interner Fehler bei der DCF-Berechnung."
 INTERNAL_PORTFOLIO_FIT_ERROR_MESSAGE = "Interner Fehler beim Prüfen des Depot-Fits."
@@ -599,6 +611,7 @@ def create_mcp_server(
     preview_report_provider: Callable[[object], dict[str, object]] | None = None,
     save_report_provider: Callable[[str], dict[str, object]] | None = None,
     preview_booking_provider: Callable[..., dict[str, object]] | None = None,
+    preview_bookings_provider: Callable[..., dict[str, object]] | None = None,
     commit_booking_provider: Callable[[str], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
@@ -1159,6 +1172,33 @@ def create_mcp_server(
             raise ToolError(INTERNAL_PREVIEW_BOOKING_ERROR_MESSAGE) from None
 
     @server.tool(
+        name="preview_bookings",
+        title="Sammel-Buchungsvorschau",
+        description=PREVIEW_BOOKINGS_DESCRIPTION,
+        annotations=_readonly_annotations("Sammel-Buchungsvorschau"),
+    )
+    def preview_bookings(
+        rows: list[dict[str, object]],
+        accept_warnings: bool = False,
+    ) -> dict[str, object]:
+        """Validate up to 50 completed trades in one preview without writing.
+
+        :param rows: List of booking objects (same fields as ``preview_booking``).
+        :param accept_warnings: Acknowledge warnings in a new preview to receive a token.
+        :return: Batch preview payload or a German disabled hint when writes are off.
+        :raises ToolError: On invalid container arguments or read errors.
+        """
+        if preview_bookings_provider is None:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        try:
+            return preview_bookings_provider(rows, accept_warnings=accept_warnings)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=preview_bookings type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_PREVIEW_BOOKINGS_ERROR_MESSAGE) from None
+
+    @server.tool(
         name="commit_booking",
         title="Buchung ausführen",
         description=COMMIT_BOOKING_DESCRIPTION,
@@ -1301,6 +1341,9 @@ def create_mcp_app(
         ),
         preview_booking_provider=(
             booking_service.preview_booking if booking_service is not None else None
+        ),
+        preview_bookings_provider=(
+            booking_service.preview_bookings if booking_service is not None else None
         ),
         commit_booking_provider=(
             booking_service.commit_booking if booking_service is not None else None

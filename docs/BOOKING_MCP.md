@@ -11,11 +11,23 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
   Stückzahl und Kosten vor/nach, das realisierte Ergebnis bei Verkäufen,
   Fehler/Warnungen sowie bei fehlerfreier Prüfung ein 10 Minuten gültiges
   Vorschau-Token.
+- **`preview_bookings(rows)`** (nur lesend, `readOnlyHint: true`, #513): prüft
+  bis zu 50 abgeschlossene Buchungen in Reihenfolge von Datum und Eingabe,
+  jeweils aufbauend auf den vorherigen Zeilen (z. B. Kauf und späterer Verkauf
+  derselben Aktie in einem Lauf). Zeilen mit bekannter `broker_ref` und
+  übereinstimmenden Eckdaten werden als `skipped` ausgewiesen; gleiche Zeilen
+  ohne `broker_ref` bleiben Warnungen. Unterschiedliche, nicht-leere
+  `broker_ref`-Werte (echte Teilausführungen) werden beide ohne
+  Dublettenwarnung übernommen. Ein einziger Fehler verhindert jedes Token und
+  nennt Zeile und Grund jeder fehlerhaften Zeile.
 - **`commit_booking(token)`** (schreibend, idempotent): akzeptiert
-  ausschließlich das opake Vorschau-Token. Vor dem Schreiben liest es das
-  Journal erneut ein und vergleicht einen SHA-256-Fingerabdruck über alle
-  nicht-leeren Zellen (Werte und Formeln). Bei jeder Abweichung lehnt es mit
-  „Bitte neue Vorschau“ ab und schreibt nichts.
+  ausschließlich das opake Vorschau-Token (aus `preview_booking` oder
+  `preview_bookings`). Vor dem Schreiben liest es das Journal erneut ein und
+  vergleicht einen SHA-256-Fingerabdruck über alle nicht-leeren Zellen (Werte
+  und Formeln). Bei jeder Abweichung lehnt es mit „Bitte neue Vorschau“ ab und
+  schreibt nichts. Sammelvorschauen gehen in einem einzelnen
+  `values:batchUpdate`-Aufruf raus; eine verlorene Antwort wird wie in #510
+  über das Änderungsprotokoll (`unklar` / `reconcile`) aufgelöst.
 
 ## Regeln und Schutzgrenzen
 
