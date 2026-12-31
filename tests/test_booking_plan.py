@@ -699,3 +699,58 @@ def test_existing_invalid_journal_for_isin_blocks_sale():
     )
     assert not plan.ok
     assert any(err.code == "existing_journal_invalid" for err in plan.errors)
+
+
+def test_day_outside_sheets_serial_range_returns_error():
+    plan = plan_booking(
+        BookingInput(
+            isin=ISIN_A,
+            day=date(1899, 12, 30),
+            kind="Kauf",
+            units=Decimal("1"),
+            amount_eur=Decimal("10"),
+        ),
+        existing_transactions=(),
+        known_isins=(ISIN_A,),
+        today=TODAY,
+    )
+    assert not plan.ok
+    assert not plan.row_changes
+    assert any(err.code == "invalid_day" for err in plan.errors)
+
+
+def test_backdated_trade_on_later_invalid_journal_reports_existing_invalid():
+    existing = [
+        _txn("T00001", date(2026, 5, 1), TransactionKind.BUY, "2", "20", row=2),
+        _txn("T00002", date(2026, 6, 1), TransactionKind.SALE, "5", "50", row=3),
+    ]
+    sale_plan = plan_booking(
+        BookingInput(
+            isin=ISIN_A,
+            day=date(2026, 5, 15),
+            kind="Verkauf",
+            units=Decimal("1"),
+            amount_eur=Decimal("10"),
+        ),
+        existing_transactions=existing,
+        known_isins=(ISIN_A,),
+        today=TODAY,
+    )
+    assert not sale_plan.ok
+    assert any(err.code == "existing_journal_invalid" for err in sale_plan.errors)
+    assert not any(err.code == "later_oversell" for err in sale_plan.errors)
+
+    buy_plan = plan_booking(
+        BookingInput(
+            isin=ISIN_A,
+            day=date(2026, 5, 15),
+            kind="Kauf",
+            units=Decimal("1"),
+            amount_eur=Decimal("10"),
+        ),
+        existing_transactions=existing,
+        known_isins=(ISIN_A,),
+        today=TODAY,
+    )
+    assert not buy_plan.ok
+    assert any(err.code == "existing_journal_invalid" for err in buy_plan.errors)

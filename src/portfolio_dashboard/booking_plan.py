@@ -570,6 +570,17 @@ def plan_booking(
                 f"(heute: {today.isoformat()}).",
             )
         )
+    else:
+        try:
+            date_to_serial(trade.day)
+        except ValueError:
+            issues.append(
+                _error(
+                    "invalid_day",
+                    f"Buchungsdatum {trade.day.isoformat()} liegt außerhalb des "
+                    "unterstützten Sheet-Datumsbereichs.",
+                )
+            )
 
     kind = _parse_kind(trade.kind)
     if kind is None:
@@ -809,7 +820,16 @@ def plan_booking(
     )
     issues.extend(parser_issues)
     if full_ledger is not None and isin in full_ledger.invalid:
-        if kind is TransactionKind.SALE:
+        existing_ledger = build_ledger(existing_transactions)
+        if isin in existing_ledger.invalid:
+            issues.append(
+                _error(
+                    "existing_journal_invalid",
+                    f"Bestehendes Journal für ISIN '{isin}' ist fehlerhaft; "
+                    "Buchung kann nicht geprüft werden.",
+                )
+            )
+        elif kind is TransactionKind.SALE:
             issues.append(
                 _error(
                     "later_oversell",
