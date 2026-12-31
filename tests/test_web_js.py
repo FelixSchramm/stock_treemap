@@ -847,7 +847,7 @@ def test_adhoc_assessment_needs_the_ticked_consent(adhoc_answers):
     for part in (
         "LLM-Einschätzung, keine geprüfte Kennzahl",
         "Modell: Demo (kein Modellaufruf)",
-        "Skill-Version: 2",
+        "Skill-Version: 3",
         "Stand der Fakten: 31.10.2026, 12:00 UTC",
         "Umsatz GJ 2026: 220,00 Mrd. USD · 30.06.2026 · Synthetisch",
         "Zahl nur durch eine Webquelle belegt.",

@@ -13,8 +13,11 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-SCHEMA_VERSION = 1
-TEXT_SECTIONS = ("summary", "business_model", "risks", "plausibility", "events")
+LEGACY_SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS = (LEGACY_SCHEMA_VERSION, SCHEMA_VERSION)
+LEGACY_TEXT_SECTIONS = ("summary", "business_model", "risks", "plausibility", "events")
+TEXT_SECTIONS = ("summary", "business_model", "opportunities", "risks", "plausibility", "events")
 DRIVER_SECTION = "scenario_drivers"
 SCENARIOS = ("cautious", "base", "optimistic")
 FORECAST_YEARS = 5
@@ -349,10 +352,20 @@ def validate_output(output: object, bundle: Mapping) -> tuple[Finding, ...]:
     if not isinstance(output, dict):
         return (Finding("invalid_output", "", "JSON object required"),)
     findings: list[Finding] = []
-    if output.get("schema_version") != SCHEMA_VERSION:
+    version = output.get("schema_version")
+    supported = type(version) is int and version in SUPPORTED_SCHEMA_VERSIONS
+    if not supported:
         findings.append(Finding("unsupported_schema_version", "schema_version"))
     facts = fact_index(bundle)
-    for section in TEXT_SECTIONS:
+    required_sections = (
+        LEGACY_TEXT_SECTIONS if type(version) is int and version == LEGACY_SCHEMA_VERSION else TEXT_SECTIONS
+    )
+    sections_to_check = (
+        TEXT_SECTIONS
+        if required_sections is LEGACY_TEXT_SECTIONS and "opportunities" in output
+        else required_sections
+    )
+    for section in sections_to_check:
         if section not in output:
             findings.append(Finding("missing_section", section))
         elif not isinstance(output[section], list):
@@ -372,7 +385,9 @@ def validate_output(output: object, bundle: Mapping) -> tuple[Finding, ...]:
 
 
 __all__ = [
+    "LEGACY_SCHEMA_VERSION",
     "SCHEMA_VERSION",
+    "TEXT_SECTIONS",
     "Finding",
     "extract_numbers",
     "fact_index",

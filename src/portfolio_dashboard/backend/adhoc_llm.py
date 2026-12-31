@@ -24,7 +24,13 @@ from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
 from portfolio_dashboard.analysis_bundle import SCHEMA_VERSION, dumps
-from portfolio_dashboard.analysis_output import Finding, validate_output
+from portfolio_dashboard.analysis_output import (
+    SCHEMA_VERSION as OUTPUT_SCHEMA_VERSION,
+)
+from portfolio_dashboard.analysis_output import (
+    Finding,
+    validate_output,
+)
 from portfolio_dashboard.backend.adhoc import (
     ASSESSMENT_KIND,
     CONSENT_MISSING_TEXT,
@@ -254,11 +260,17 @@ def _run_cli(executable: str, system_prompt: str, facts: str, timeout_seconds: f
         return stdout.read(MAX_OUTPUT_BYTES + 1)
 
 
-def _checked_output(raw: bytes, bundle: Mapping) -> tuple[dict[str, object], tuple[Finding, ...]]:
+def _checked_output(
+    raw: bytes,
+    bundle: Mapping,
+    *,
+    expected_schema_version: int | None = None,
+) -> tuple[dict[str, object], tuple[Finding, ...]]:
     """Parse and validate the answer.
 
     :param raw: What the CLI printed.
     :param bundle: Facts the model received.
+    :param expected_schema_version: When set, reject answers with another schema version.
     :return: The valid answer and its nonblocking findings.
     """
     try:
@@ -272,9 +284,14 @@ def _checked_output(raw: bytes, bundle: Mapping) -> tuple[dict[str, object], tup
     # as findings, this is a second line of defence.
     except (ValueError, OverflowError, RecursionError):
         raise _Failure("invalid_output") from None
-    blocking = sorted({finding.code for finding in findings if finding.blocking})
+    blocking = {finding.code for finding in findings if finding.blocking}
+    if expected_schema_version is not None and isinstance(output, dict) and (
+        type(output.get("schema_version")) is not int
+        or output.get("schema_version") != expected_schema_version
+    ):
+        blocking.add("unsupported_schema_version")
     if blocking:
-        raise _Failure("invalid_output", ", ".join(blocking))
+        raise _Failure("invalid_output", ", ".join(sorted(blocking)))
     return output, findings
 
 
@@ -304,12 +321,14 @@ def _assess(
         raw = _run_cli(executable, skill + _RUN_NOTE + forecast_years, dumps(bundle), timeout_seconds, token)
     except OSError:
         raise _Failure("cli_failed") from None
-    output, findings = _checked_output(raw, bundle)
+    output, findings = _checked_output(raw, bundle, expected_schema_version=OUTPUT_SCHEMA_VERSION)
     return {
         "output": output,
+        "facts_id": job.facts_id,
         "model": MODEL,
         "skill_version": int(re.search(r"Skill version: (\d+)", skill)[1]),
         "as_of": bundle["as_of"],
+        "completed_at": store.now().astimezone(timezone.utc).isoformat(),
         "warnings": [asdict(finding) for finding in findings],
     }
 
