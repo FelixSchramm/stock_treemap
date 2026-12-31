@@ -24,7 +24,18 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from portfolio_dashboard.analysis_report_store import AnalysisReportRepository
 from portfolio_dashboard.config import ConfigurationError
+from portfolio_dashboard.mcp_server.analysis_tools import (
+    REPORTS_NOT_CONFIGURED_MESSAGE,
+    _reports_unavailable,
+    read_markets,
+    read_report_detail,
+    read_reports_list,
+    read_search_shares,
+    read_share_analysis,
+    read_watchlist,
+)
 from portfolio_dashboard.mcp_server.depot_tools import (
     DEFAULT_PAGE_SIZE,
     JOURNAL_NOT_CONFIGURED_MESSAGE,
@@ -78,12 +89,46 @@ LIST_TRANSACTIONS_DESCRIPTION = (
     "Mehrdeutigkeit), kind (Kauf, Sparplan, Einbuchung, Verkauf, Ausbuchung), from_date und "
     "to_date (JJJJ-MM-TT)."
 )
+SEARCH_SHARES_DESCRIPTION = (
+    "Sucht Aktien und Wertpapiere nach Name, Symbol oder ISIN über Depot, Watchlist und "
+    "registrierte Unternehmen. Gibt alle Treffer mit Symbol, Handelsplatz, ISIN (falls bekannt) "
+    "und Fundstellen zurück; ohne Treffer eine leere Liste."
+)
+LIST_WATCHLIST_DESCRIPTION = (
+    "Listet Watchlist-Einträge mit Kurs, Zeitraumänderungen, technischen Signalen und "
+    "Depot-Korrelationen (seitengebunden: Standard 50, maximal 100 Zeilen). Optional filterbar "
+    "nach in_depot und bottom_candidate; fehlende Werte bleiben null mit deutschem Grund."
+)
+GET_MARKETS_DESCRIPTION = (
+    "Liefert Marktüberblick (Börsenuhr, Indizes, Sektoren, Devisen/Rohstoffe, Marktbreite, "
+    "Wirtschaftstermine und Marktstimmung) ohne Kursreihen. Anbietertexte sind als externe "
+    "Inhalte markiert."
+)
+GET_SHARE_ANALYSIS_DESCRIPTION = (
+    "Liefert gespeicherte Kennzahlen, Signalkarte, Bewertung und nächsten Quartalstermin "
+    "für eine Aktie (Auswahl über key, isin oder name). Ohne gespeicherte Analyse wird eine "
+    "Frischladung als nächster Schritt genannt."
+)
+LIST_REPORTS_DESCRIPTION = (
+    "Listet gespeicherte Analyseberichte aus dem Berichtsarchiv (neueste zuerst, seitengebunden: "
+    "Standard 50, maximal 100 Zeilen). Optional filterbar nach symbol, venue, currency oder isin."
+)
+GET_REPORT_DESCRIPTION = (
+    "Liefert einen gespeicherten Analysebericht mit Texten, Quellen, Kennzahlen und der "
+    "neuesten DCF-Revision. Berichtstexte sind als externe Inhalte markiert."
+)
 INTERNAL_SERVER_ERROR_MESSAGE = "Interner Fehler bei der Anfrage."
 INTERNAL_TOOL_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Status."
 INTERNAL_DEPOT_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Depots."
 INTERNAL_PERFORMANCE_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Rendite."
 INTERNAL_RISK_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Risikos."
 INTERNAL_TRANSACTIONS_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Buchungen."
+INTERNAL_SEARCH_ERROR_MESSAGE = "Interner Fehler bei der Wertpapiersuche."
+INTERNAL_WATCHLIST_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Watchlist."
+INTERNAL_MARKETS_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Marktdaten."
+INTERNAL_ANALYSIS_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Aktienanalyse."
+INTERNAL_REPORTS_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Berichtsliste."
+INTERNAL_REPORT_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Berichts."
 PAYLOAD_TOO_LARGE_MESSAGE = "Anfrage ist zu groß (maximal 1 MiB)."
 INVALID_CONTENT_LENGTH_MESSAGE = "Ungültige Content-Length-Angabe."
 
@@ -443,6 +488,14 @@ def create_mcp_server(
     performance_provider: Callable[[], dict[str, object]] | None = None,
     risk_provider: Callable[[], dict[str, object]] | None = None,
     journal_provider: Callable[[], JournalReadResult] | None = None,
+    search_provider: Callable[[str], dict[str, object]] | None = None,
+    watchlist_provider: Callable[[bool | None, bool | None, int, int], dict[str, object]] | None = None,
+    markets_provider: Callable[[], dict[str, object]] | None = None,
+    analysis_provider: Callable[[str | None, str | None, str | None], dict[str, object]] | None = None,
+    reports_list_provider: (
+        Callable[[str | None, str | None, str | None, str | None, int, int], dict[str, object]] | None
+    ) = None,
+    report_detail_provider: Callable[[str], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -451,6 +504,12 @@ def create_mcp_server(
     :param performance_provider: Optional callable returning stored performance figures.
     :param risk_provider: Optional callable returning stored risk figures.
     :param journal_provider: Optional callable returning a cached ``JournalReadResult``.
+    :param search_provider: Optional callable searching Depot, Watchlist and companies.
+    :param watchlist_provider: Optional callable returning filtered, paginated Watchlist rows.
+    :param markets_provider: Optional callable returning stored market overview and sentiment.
+    :param analysis_provider: Optional callable returning stored share analysis data.
+    :param reports_list_provider: Optional callable listing archived analysis reports.
+    :param report_detail_provider: Optional callable returning one archived analysis report.
     :return: Configured ``MCPServer`` instance.
     """
     server = MCPServer(
@@ -591,6 +650,177 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=list_transactions type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_TRANSACTIONS_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="search_shares",
+        title="Wertpapiersuche",
+        description=SEARCH_SHARES_DESCRIPTION,
+        annotations=_readonly_annotations("Wertpapiersuche"),
+    )
+    def search_shares(query: str) -> dict[str, object]:
+        """Search Depot, Watchlist and registered companies by name, symbol or ISIN.
+
+        :param query: Search substring (case-insensitive).
+        :return: JSON-ready list of matching securities (empty list when unmatched).
+        :raises ToolError: With a short German message when reading fails unexpectedly.
+        """
+        if search_provider is None:
+            return {"available": False, "as_of": None, "reason": "Suche nicht verfügbar.", "matches": []}
+        try:
+            return search_provider(query)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=search_shares type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_SEARCH_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="list_watchlist",
+        title="Watchlist",
+        description=LIST_WATCHLIST_DESCRIPTION,
+        annotations=_readonly_annotations("Watchlist"),
+    )
+    def list_watchlist(
+        in_depot: bool | None = None,
+        bottom_candidate: bool | None = None,
+        page: int = 1,
+        page_size: int = DEFAULT_PAGE_SIZE,
+    ) -> dict[str, object]:
+        """Return filtered, paginated Watchlist rows preserving missing-value reasons.
+
+        :param in_depot: Optional filter for entries held (``True``) or not held (``False``).
+        :param bottom_candidate: Optional filter for bottom-candidate rule matches.
+        :param page: 1-based page number.
+        :param page_size: Rows per page (default 50, maximum 100).
+        :return: JSON-ready paginated Watchlist payload.
+        :raises ToolError: With a German message on invalid paging or unexpected errors.
+        """
+        if watchlist_provider is None:
+            return {
+                "available": False,
+                "as_of": None,
+                "reason": "Watchlist nicht verfügbar.",
+                "page": 1,
+                "page_size": DEFAULT_PAGE_SIZE,
+                "total_count": 0,
+                "has_more": False,
+                "next_page": None,
+                "entries": [],
+            }
+        try:
+            return watchlist_provider(in_depot, bottom_candidate, page, page_size)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=list_watchlist type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_WATCHLIST_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="get_markets",
+        title="Märkte",
+        description=GET_MARKETS_DESCRIPTION,
+        annotations=_readonly_annotations("Märkte"),
+    )
+    def get_markets() -> dict[str, object]:
+        """Return stored market overview, calendar and sentiment without chart series.
+
+        :return: JSON-ready market payload with external texts marked.
+        :raises ToolError: With a short German message when reading fails unexpectedly.
+        """
+        if markets_provider is None:
+            return {"available": False, "as_of": None, "reason": "Marktdaten nicht verfügbar."}
+        try:
+            return markets_provider()
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_markets type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_MARKETS_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="get_share_analysis",
+        title="Aktienanalyse",
+        description=GET_SHARE_ANALYSIS_DESCRIPTION,
+        annotations=_readonly_annotations("Aktienanalyse"),
+    )
+    def get_share_analysis(
+        key: str | None = None,
+        name: str | None = None,
+        isin: str | None = None,
+    ) -> dict[str, object]:
+        """Return stored key figures, signal card, valuation and next earnings date.
+
+        :param key: Optional exact company key or valuation key.
+        :param name: Optional name, ticker or ISIN filter; returns candidates when ambiguous.
+        :param isin: Optional exact ISIN filter.
+        :return: JSON-ready analysis payload or a German hint naming the fresh load.
+        :raises ToolError: With a German message when no selector is given or reading fails.
+        """
+        if analysis_provider is None:
+            return {"available": False, "as_of": None, "reason": "Analysedaten nicht verfügbar."}
+        try:
+            return analysis_provider(key, name, isin)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_share_analysis type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_ANALYSIS_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="list_reports",
+        title="Berichtsliste",
+        description=LIST_REPORTS_DESCRIPTION,
+        annotations=_readonly_annotations("Berichtsliste"),
+    )
+    def list_reports(
+        symbol: str | None = None,
+        venue: str | None = None,
+        currency: str | None = None,
+        isin: str | None = None,
+        page: int = 1,
+        page_size: int = DEFAULT_PAGE_SIZE,
+    ) -> dict[str, object]:
+        """List saved analysis reports newest first from the configured archive.
+
+        :param symbol: Optional exact listing symbol filter.
+        :param venue: Optional exact listing venue filter.
+        :param currency: Optional exact ISO 4217 currency filter.
+        :param isin: Optional exact ISIN filter.
+        :param page: 1-based page number.
+        :param page_size: Rows per page (default 50, maximum 100).
+        :return: JSON-ready paginated report summary list.
+        :raises ToolError: With a German message on invalid paging or unexpected errors.
+        """
+        if reports_list_provider is None:
+            return _reports_unavailable(REPORTS_NOT_CONFIGURED_MESSAGE)
+        try:
+            return reports_list_provider(symbol, venue, currency, isin, page, page_size)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=list_reports type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_REPORTS_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="get_report",
+        title="Analysebericht",
+        description=GET_REPORT_DESCRIPTION,
+        annotations=_readonly_annotations("Analysebericht"),
+    )
+    def get_report(report_id: str) -> dict[str, object]:
+        """Return one saved analysis report with sources, metrics and latest DCF revision.
+
+        :param report_id: Opaque 32-char lowercase hex report ID.
+        :return: JSON-ready report detail payload with external content marked.
+        :raises ToolError: With a German message on invalid ID or unexpected errors.
+        """
+        if report_detail_provider is None:
+            return {"available": False, "reason": REPORTS_NOT_CONFIGURED_MESSAGE, "report": None}
+        try:
+            return report_detail_provider(report_id)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_report type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_REPORT_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -601,6 +831,7 @@ def create_mcp_app(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     status_provider: Callable[[], dict[str, object]] | None = None,
     journal_reader: Callable[[datetime], JournalReadResult] | None = None,
+    report_store: AnalysisReportRepository | None = None,
 ) -> ASGIApp:
     """Build the authenticated, stateless JSON Streamable HTTP ASGI app for ``/mcp``.
 
@@ -609,6 +840,7 @@ def create_mcp_app(
     :param clock: Reference clock for data age and journal cache calculations.
     :param status_provider: Optional override for tests (defaults to ``snapshot_status``).
     :param journal_reader: Optional callable returning a ``JournalReadResult`` for ``attempted_at``.
+    :param report_store: Optional read-only report archive repository (never from the snapshot).
     :return: Wrapped ASGI application ready for uvicorn or an in-memory test client.
     """
     coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
@@ -629,6 +861,31 @@ def create_mcp_app(
         performance_provider=lambda: read_performance(coordinator, lock),
         risk_provider=lambda: read_risk(coordinator, lock),
         journal_provider=cached_journal.read if cached_journal is not None else None,
+        search_provider=lambda query: read_search_shares(coordinator, lock, query),
+        watchlist_provider=lambda in_depot, bottom_candidate, page, page_size: read_watchlist(
+            coordinator,
+            lock,
+            in_depot=in_depot,
+            bottom_candidate=bottom_candidate,
+            page=page,
+            page_size=page_size,
+        ),
+        markets_provider=lambda: read_markets(coordinator, lock, now=clock()),
+        analysis_provider=lambda key, name, isin: read_share_analysis(
+            coordinator, lock, key=key, name=name, isin=isin
+        ),
+        reports_list_provider=lambda symbol, venue, currency, isin, page, page_size: (
+            read_reports_list(
+                report_store,
+                symbol=symbol,
+                venue=venue,
+                currency=currency,
+                isin=isin,
+                page=page,
+                page_size=page_size,
+            )
+        ),
+        report_detail_provider=lambda report_id: read_report_detail(report_store, report_id),
     )
     http_app = mcp_server.streamable_http_app(
         streamable_http_path=MCP_PATH,

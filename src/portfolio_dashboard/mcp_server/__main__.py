@@ -12,9 +12,14 @@ import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from pathlib import Path
 
 import uvicorn
 
+from portfolio_dashboard.analysis_report_store import (
+    AnalysisReportRepository,
+    SqliteAnalysisReportStore,
+)
 from portfolio_dashboard.backend.depot_performance import demo_journal_result
 from portfolio_dashboard.backend.settings import load_sheet_source
 from portfolio_dashboard.config import ConfigurationError
@@ -101,6 +106,29 @@ def _build_sheet_journal_reader(
     return read
 
 
+def _build_report_store(environ: Mapping[str, str]) -> AnalysisReportRepository | None:
+    """Configure a read-only report archive handle, returning ``None`` when unconfigured.
+
+    Never creates directories or database files; missing archives return a German
+    hint from the report tools while all other tools keep working.
+    """
+    if environ.get("REPORTS_ENABLED", "").strip() == "0":
+        return None
+    raw_dir = environ.get("REPORTS_DIR", "").strip()
+    if not raw_dir:
+        return None
+    path = Path(raw_dir)
+    if not path.is_absolute():
+        return None
+    forbidden_roots: list[Path] = []
+    snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
+    if snapshot_dir:
+        snapshot_path = Path(snapshot_dir)
+        if snapshot_path.is_absolute():
+            forbidden_roots.append(snapshot_path)
+    return SqliteAnalysisReportStore(path, forbidden_roots=tuple(forbidden_roots))
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Start uvicorn on ``127.0.0.1`` until the process stops.
 
@@ -113,7 +141,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     journal_reader = (
         demo_journal_result if source.name == "demo" else _build_sheet_journal_reader(os.environ)
     )
-    app = create_mcp_app(source, settings, journal_reader=journal_reader)
+    report_store = None if source.name == "demo" else _build_report_store(os.environ)
+    app = create_mcp_app(
+        source,
+        settings,
+        journal_reader=journal_reader,
+        report_store=report_store,
+    )
     # Keep proxy headers off and omit access logs so headers, paths and client IPs stay out of logs.
     uvicorn.run(app, host=LISTEN_HOST, port=settings.port, proxy_headers=False, access_log=False)
 
