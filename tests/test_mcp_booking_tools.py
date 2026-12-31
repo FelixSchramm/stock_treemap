@@ -1400,3 +1400,398 @@ def test_batch_commit_parallel_replay_and_deepcopy(tmp_path: Path) -> None:
     results[0]["bookings"][0]["units_after"] = "tampered"
     replay = service.commit_booking(token)
     assert replay["bookings"][0]["units_after"] == "2"
+
+
+def _make_new_position_service(
+    tmp_path: Path,
+    *,
+    isins: tuple[str, ...] = (ISIN_A,),
+    depot_positions: list[tuple[str, str, int, int]] | None = None,
+):
+    """Create a ``BookingService`` wired for all four tabs with a formula ``Depot`` grid.
+
+    ``depot_positions`` items are ``(name, google_symbol, qty_eval, invested_eur)``.
+    Rows 2..9 contain synthetic summary metadata; positions start at row 10,
+    followed by one empty row and one ``Summe`` row.
+    """
+    from portfolio_dashboard.journal_writer import (
+        DEPOT_TAB_POLICY,
+        INSTRUMENTS_TAB_POLICY,
+        MANUAL_PRICES_TAB_POLICY,
+    )
+    from portfolio_dashboard.sheet_parser import SHEET_HEADERS
+
+    now_holder = [FIXED_NOW]
+    log_dir = tmp_path / "new_pos_log"
+    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    change_log = SqliteJournalChangeLog(log_dir)
+
+    inst_grid: list[list[dict[str, object]]] = [
+        [cell_value(col) for col in INSTRUMENT_COLUMNS],
+        [
+            cell_value(ISIN_A),
+            cell_value("Alpha AG"),
+            cell_value("Aktie"),
+            cell_value("share"),
+            {},
+            {},
+            cell_value("Tech"),
+            cell_value("ETR:ALP"),
+            cell_value("ALP.DE"),
+            cell_value("GER"),
+            cell_value("EUR"),
+            cell_value("2026-05-01"),
+        ],
+    ]
+    price_grid: list[list[dict[str, object]]] = [
+        [cell_value(col) for col in PRICE_COLUMNS],
+        [cell_value(ISIN_A), cell_value(date_to_serial(date(2026, 6, 1))), cell_value(20)],
+    ]
+    positions = (
+        [
+            ("Alpha AG", "ETR:ALP", 10, 201),
+            ("Beta AG", "ETR:BET", 5, 101),
+            ("Gamma AG", "ETR:GAM", 2, 51),
+        ]
+        if depot_positions is None
+        else depot_positions
+    )
+    first_pos = 10
+    last_pos = first_pos + len(positions) - 1
+    sum_row = last_pos + 2
+    depot_grid: list[list[dict[str, object]]] = [[cell_value(h) for h in SHEET_HEADERS]]
+    for idx in range(2, 10):
+        depot_grid.append([cell_value(f"Übersicht {idx}")])
+    for offset, (p_name, g_sym, qty, inv) in enumerate(positions):
+        r = first_pos + offset
+        depot_grid.append([
+            cell_value(p_name),
+            cell_value(g_sym.split(":", 1)[-1]),
+            cell_value("Aktie"),
+            cell_formula(
+                f"=SUMIF(Transaktionen!$C$2:$C$10000, A{r}, Transaktionen!$E$2:$E$10000)",
+                qty,
+            ),
+            cell_value(g_sym),
+            cell_value("EUR"),
+            cell_formula(
+                f"=INDEX(Kurse_manuell!$C$2:$C$2000, MATCH(A{r}, Kurse_manuell!$A$2:$A$2000, 0))",
+                25,
+            ),
+            cell_formula(f"=D{r}*G{r}", qty * 25),
+            cell_value(inv),
+            cell_formula(f"=IF(I{r}>0, K{r}/I{r}, 0)", 0),
+            cell_formula(f"=H{r}-I{r}", qty * 25 - inv),
+            cell_value("Tech"),
+            cell_formula(f"=H{r}/$H${sum_row}", 0),
+        ])
+    depot_grid.append([{} for _ in SHEET_HEADERS])  # empty row between block and sum row
+    depot_grid.append([
+        cell_value("Summe"),
+        {}, {}, {}, {}, {}, {},
+        cell_formula(f"=SUM(H{first_pos}:H{last_pos})", 0),
+        cell_formula(f"=SUM(I{first_pos}:I{last_pos})", 0),
+        {},
+        cell_formula(f"=SUM(K{first_pos}:K{last_pos})", 0),
+        {},
+        cell_formula(f"=SUM(M{first_pos}:M{last_pos})", 0),
+    ])
+
+    session = FakeSheetsSession({
+        SHEET_ID: {
+            "Transaktionen": _default_tx_grid(),
+            "Instrumente": inst_grid,
+            "Kurse_manuell": price_grid,
+            "Depot": depot_grid,
+        }
+    })
+    config = JournalWriterConfig(
+        enabled=True,
+        spreadsheet_id=SHEET_ID,
+        expected_owner_ref=OWNER_REF,
+        tab_policies={
+            JournalTabRole.TRANSACTIONS: TRANSACTIONS_TAB_POLICY,
+            JournalTabRole.INSTRUMENTS: INSTRUMENTS_TAB_POLICY,
+            JournalTabRole.MANUAL_PRICES: MANUAL_PRICES_TAB_POLICY,
+            JournalTabRole.DEPOT: DEPOT_TAB_POLICY,
+        },
+    )
+    writer = SheetsJournalWriter(
+        config, session, change_log=change_log, clock=lambda: now_holder[0]
+    )
+
+    def grant_factory(change_id: str, tool: str, granted_at: datetime) -> JournalWriteGrant:
+        return JournalWriteGrant(
+            owner_ref=OWNER_REF,
+            spreadsheet_id=SHEET_ID,
+            change_id=change_id,
+            tool=tool,
+            granted_at=granted_at,
+        )
+
+    service = BookingService(
+        writer=writer,
+        journal_reader=_fake_journal_reader(isins),
+        grant_factory=grant_factory,
+        change_log=change_log,
+        clock=lambda: now_holder[0],
+    )
+    return service, session, change_log
+
+
+def _eval_simple_sum(formula: str, values_by_row: dict[int, float]) -> float:
+    """Evaluate ``=SUM(COLr1:COLr2)`` against synthetic row values for test checks."""
+    import re
+
+    match = re.fullmatch(r"=SUM\(([A-Z]+)(\d+):\1(\d+)\)", formula)
+    assert match, f"Unexpected SUM formula: {formula}"
+    col, r1, r2 = match.group(1), int(match.group(2)), int(match.group(3))
+    assert col in {"H", "I", "K", "M"}
+    return sum(values_by_row.get(r, 0.0) for r in range(r1, r2 + 1))
+
+
+def test_new_position_ac1_unknown_isin_missing_fields_no_token(tmp_path: Path) -> None:
+    """AC1: buying an unknown ISIN without name, type or category issues no token."""
+    service, session, log = _make_new_position_service(tmp_path)
+    preview = service.preview_booking(
+        isin=ISIN_B,
+        booking_date="2026-06-10",
+        kind="Kauf",
+        units="4",
+        price_eur="50",
+    )
+    assert preview["can_commit"] is False
+    assert preview["token"] is None
+    assert preview["missing_fields"] == ["name", "instrument_type", "category"]
+    err_text = " ".join(item["message"] for item in preview["errors"])
+    for expected in ("name", "instrument_type", "category"):
+        assert expected in err_text
+    assert not [r for r in session.requests if r["method"] == "POST"]
+    assert not log.db_path.exists()
+
+    # Sale of an unknown ISIN is also refused without creating an instrument.
+    sale = service.preview_booking(
+        isin=ISIN_B,
+        booking_date="2026-06-10",
+        kind="Verkauf",
+        units="1",
+        price_eur="50",
+    )
+    assert sale["can_commit"] is False and sale["token"] is None
+
+
+def test_new_position_ac2_ac6_atomic_insert_formulas_and_sums(tmp_path: Path) -> None:
+    """AC2/AC6: new position inserts inside block, adapts formulas, updates sums and logs."""
+    service, session, log = _make_new_position_service(tmp_path)
+    preview = service.preview_booking(
+        isin=ISIN_B,
+        booking_date="2026-06-10",
+        kind="Kauf",
+        units="4",
+        price_eur="50",
+        fee_eur="1",
+        name="Neue Beispiel AG",
+        instrument_type="Aktie",
+        category="Industrie",
+        equity_form="share",
+        google_symbol="ETR:NBA",
+        currency="EUR",
+        note="=literal note",
+    )
+    assert preview["can_commit"] is True
+    assert preview["new_position"] is True
+    assert preview["geprueft_remains_empty"] is True
+    assert preview["depot_insert_row"] == 12
+    assert preview["depot_neighbour_row"] == 11
+    assert preview["new_instrument_row"] == 3
+    assert preview["new_price_row"] == 3
+    assert {item["tab"] for item in preview["row_changes"]} == {
+        "Transaktionen",
+        "Instrumente",
+        "Kurse_manuell",
+        "Depot",
+    }
+    assert not [r for r in session.requests if r["method"] == "POST"]
+    assert not log.db_path.exists()
+
+    committed = service.commit_booking(str(preview["token"]))
+    assert committed["written"] is True and committed["readback_verified"] is True
+    assert committed["depot_insert_row"] == 12
+    post_reqs = [r for r in session.requests if r["method"] == "POST"]
+    assert len(post_reqs) == 1
+    assert post_reqs[0]["url"].endswith(":batchUpdate")
+    assert not post_reqs[0]["url"].endswith("/values:batchUpdate")
+
+    wb = session.workbooks[SHEET_ID]
+    # Instrumente row 3 has geprueft completely empty.
+    inst_row = wb["Instrumente"][2]
+    assert inst_row[0]["effectiveValue"]["stringValue"] == ISIN_B
+    assert inst_row[1]["effectiveValue"]["stringValue"] == "Neue Beispiel AG"
+    assert len(inst_row) <= 11 or inst_row[11] == {}
+
+    # Kurse_manuell row 3 holds ISIN, booking date serial and price.
+    price_row = wb["Kurse_manuell"][2]
+    assert price_row[0]["effectiveValue"]["stringValue"] == ISIN_B
+    assert price_row[1]["effectiveValue"]["numberValue"] == date_to_serial(date(2026, 6, 10))
+    assert price_row[2]["effectiveValue"]["numberValue"] == 50
+
+    # Transaktionen row 3 keeps leading '=' note as literal stringValue.
+    tx_row = wb["Transaktionen"][2]
+    assert tx_row[11]["userEnteredValue"] == {"stringValue": "=literal note"}
+
+    # Depot: rows 2..9 untouched; new row at 12; old row 12 shifted to 13; empty at 14; sum at 15.
+    depot = wb["Depot"]
+    assert depot[8][0]["effectiveValue"]["stringValue"] == "Übersicht 9"
+    new_row = depot[11]
+    assert new_row[0]["effectiveValue"]["stringValue"] == "Neue Beispiel AG"
+    assert new_row[1]["effectiveValue"]["stringValue"] == "NBA"
+    assert new_row[8]["effectiveValue"]["numberValue"] == 201
+    assert "A12" in new_row[3]["userEnteredValue"]["formulaValue"]
+    assert "A12" in new_row[6]["userEnteredValue"]["formulaValue"]
+    assert new_row[7]["userEnteredValue"]["formulaValue"] == "=D12*G12"
+    assert new_row[9]["userEnteredValue"]["formulaValue"] == "=IF(I12>0, K12/I12, 0)"
+    assert new_row[10]["userEnteredValue"]["formulaValue"] == "=H12-I12"
+    assert new_row[12]["userEnteredValue"]["formulaValue"] == "=H12/$H$15"
+
+    # Old last position shifted to row 13; empty row at 14; sum row shifted to 15 and expanded.
+    assert depot[12][0]["effectiveValue"]["stringValue"] == "Gamma AG"
+    assert depot[12][7]["userEnteredValue"]["formulaValue"] == "=D13*G13"
+    assert depot[12][12]["userEnteredValue"]["formulaValue"] == "=H13/$H$15"
+    assert all(cell == {} for cell in depot[13])
+    sum_row = depot[14]
+    assert sum_row[0]["effectiveValue"]["stringValue"] == "Summe"
+    assert sum_row[7]["userEnteredValue"]["formulaValue"] == "=SUM(H10:H13)"
+    assert sum_row[8]["userEnteredValue"]["formulaValue"] == "=SUM(I10:I13)"
+    assert sum_row[10]["userEnteredValue"]["formulaValue"] == "=SUM(K10:K13)"
+    assert sum_row[12]["userEnteredValue"]["formulaValue"] == "=SUM(M10:M13)"
+
+    # Evaluate synthetic Depot totals and verify they include the new position (200 EUR / 201 EUR).
+    qty_by_row = {10: 10, 11: 5, 12: 4, 13: 2}
+    price_by_row = {10: 25, 11: 25, 12: 50, 13: 25}
+    val_by_row = {r: qty_by_row[r] * price_by_row[r] for r in qty_by_row}
+    inv_by_row = {r: float(depot[r - 1][8]["effectiveValue"]["numberValue"]) for r in qty_by_row}
+    total_val = _eval_simple_sum(sum_row[7]["userEnteredValue"]["formulaValue"], val_by_row)
+    total_inv = _eval_simple_sum(sum_row[8]["userEnteredValue"]["formulaValue"], inv_by_row)
+    assert total_val == 250 + 125 + 200 + 50
+    assert total_inv == 201 + 101 + 201 + 51
+    weight_by_row = {r: val_by_row[r] / total_val for r in qty_by_row}
+    assert _eval_simple_sum(
+        sum_row[12]["userEnteredValue"]["formulaValue"], weight_by_row
+    ) == pytest.approx(1.0)
+
+    # AC6: every written tab & cell is logged as written in SQLite change log.
+    rec = log.get(str(committed["change_id"]))
+    assert rec is not None and rec.state is JournalChangeState.WRITTEN
+    assert {c.tab for c in rec.cells_after} == {
+        JournalTabRole.TRANSACTIONS,
+        JournalTabRole.INSTRUMENTS,
+        JournalTabRole.MANUAL_PRICES,
+        JournalTabRole.DEPOT,
+    }
+
+
+def test_new_position_ac3_existing_instrument_reused_unchanged(tmp_path: Path) -> None:
+    """AC3: existing ISIN reuses Instrumente unchanged even if caller passes new metadata."""
+    service, session, log = _make_new_position_service(tmp_path, isins=(ISIN_A,))
+    preview = service.preview_booking(
+        isin=ISIN_A,
+        booking_date="2026-06-10",
+        kind="Kauf",
+        units="3",
+        price_eur="25",
+        name="Changed Name",
+        instrument_type="ETF",
+        category="Other",
+    )
+    assert preview["can_commit"] is True
+    assert preview["new_position"] is False
+    assert preview["instrument_reused"] is True
+    assert {item["tab"] for item in preview["row_changes"]} == {"Transaktionen"}
+
+    committed = service.commit_booking(str(preview["token"]))
+    assert committed["written"] is True
+    assert len(session.workbooks[SHEET_ID]["Instrumente"]) == 2
+    assert (
+        session.workbooks[SHEET_ID]["Instrumente"][1][1]["effectiveValue"]["stringValue"]
+        == "Alpha AG"
+    )
+    rec = log.get(str(committed["change_id"]))
+    assert rec is not None and {c.tab for c in rec.cells_after} == {JournalTabRole.TRANSACTIONS}
+
+
+def test_new_position_refuses_on_depot_change_and_batch_reuses_new_isin(tmp_path: Path) -> None:
+    """Depot mutation after preview refuses commit; batch buys of one new ISIN create once."""
+    service, session, _ = _make_new_position_service(tmp_path)
+    p = service.preview_booking(
+        isin=ISIN_B,
+        booking_date="2026-06-10",
+        kind="Kauf",
+        units="2",
+        price_eur="50",
+        name="Neue AG",
+        instrument_type="Aktie",
+        category="Industrie",
+    )
+    assert p["can_commit"] is True
+    session.workbooks[SHEET_ID]["Depot"][10][8] = cell_value(999)
+    with pytest.raises(ToolError, match="Bitte neue Vorschau"):
+        service.commit_booking(str(p["token"]))
+    assert not [r for r in session.requests if r["method"] == "POST"]
+
+    # Fresh batch with two buys of the same new ISIN -> only 1 new position created.
+    service2, session2, _ = _make_new_position_service(tmp_path / "b")
+    batch = service2.preview_bookings([
+        {
+            "isin": ISIN_B,
+            "date": "2026-06-10",
+            "kind": "Kauf",
+            "units": "2",
+            "price_eur": "50",
+            "broker_ref": "NEW-1",
+            "name": "Neue AG",
+            "instrument_type": "Aktie",
+            "category": "Industrie",
+        },
+        {
+            "isin": ISIN_B,
+            "date": "2026-06-12",
+            "kind": "Kauf",
+            "units": "1",
+            "price_eur": "55",
+            "broker_ref": "NEW-2",
+        },
+    ])
+    assert batch["can_commit"] is True
+    assert batch["planned_count"] == 2
+    assert [r["new_position"] for r in batch["planned_rows"]] == [True, False]
+    c = service2.commit_booking(str(batch["token"]))
+    assert c["written"] is True and c["readback_verified"] is True
+    assert len(session2.workbooks[SHEET_ID]["Instrumente"]) == 3
+    assert len(session2.workbooks[SHEET_ID]["Kurse_manuell"]) == 3
+    assert len(session2.workbooks[SHEET_ID]["Transaktionen"]) == 4
+
+    # Two distinct new ISINs in one batch are refused cleanly without a token.
+    bad_batch = service2.preview_bookings([
+        {
+            "isin": "XX0000000003",
+            "date": "2026-06-10",
+            "kind": "Kauf",
+            "units": "1",
+            "price_eur": "10",
+            "name": "Drei AG",
+            "instrument_type": "Aktie",
+            "category": "Test",
+        },
+        {
+            "isin": "XX0000000004",
+            "date": "2026-06-11",
+            "kind": "Kauf",
+            "units": "1",
+            "price_eur": "10",
+            "name": "Vier AG",
+            "instrument_type": "Aktie",
+            "category": "Test",
+        },
+    ])
+    assert bad_batch["can_commit"] is False and bad_batch["token"] is None
+    assert any(err["code"] == "multiple_new_positions" for err in bad_batch["errors"])

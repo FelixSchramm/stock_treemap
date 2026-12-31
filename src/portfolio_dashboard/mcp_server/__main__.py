@@ -44,11 +44,20 @@ from portfolio_dashboard.mcp_server.server import (
     load_settings,
 )
 from portfolio_dashboard.mcp_server.value_facts import FreshLoadService
+from portfolio_dashboard.mcp_server.watchlist_tools import (
+    WATCHLIST_MISCONFIGURED_MESSAGE,
+    WatchlistChangeService,
+)
 from portfolio_dashboard.sheets_adapter import JournalReadResult, JournalSheetsReader
 from portfolio_dashboard.sheets_session import build_readonly_session
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.watchlist_writer import (
+    SheetsWatchlistMembershipWriter,
     SheetsWriterCredentialError,
+    SqliteTupleAssociationStore,
+    TupleAssociationError,
+    WatchlistWriteGrant,
+    WatchlistWriterConfig,
     build_writer_session,
 )
 
@@ -252,6 +261,121 @@ def _build_booking_service(
     )
 
 
+def _build_watchlist_change_service(
+    environ: Mapping[str, str],
+) -> WatchlistChangeService | None:
+    """Configure opt-in Watchlist change tools when ``JOURNAL_WRITES_ENABLED=1``.
+
+    Returns ``None`` when the switch is off. Fails closed without crashing the
+    read-only MCP service when the Watchlist range, writer credentials,
+    owner binding or change-log directory are missing or invalid.
+    """
+    if environ.get("JOURNAL_WRITES_ENABLED", "").strip() != "1":
+        return None
+    raw_range = environ.get("PORTFOLIO_WATCHLIST_RANGE", "").strip()
+    if not raw_range or raw_range.startswith("<") or raw_range == "CHANGE_ME":
+        return WatchlistChangeService(
+            writer=None,
+            change_log=None,
+            enabled=False,
+            disabled_reason=WATCHLIST_MISCONFIGURED_MESSAGE,
+        )
+    try:
+        jconfig = load_journal_writer_config(environ)
+        if not jconfig.enabled or jconfig.expected_owner_ref is None or jconfig.spreadsheet_id is None:
+            return WatchlistChangeService(
+                writer=None,
+                change_log=None,
+                enabled=False,
+                disabled_reason=WATCHLIST_MISCONFIGURED_MESSAGE,
+            )
+        raw_log_dir = environ.get("JOURNAL_CHANGE_LOG_DIR", "").strip()
+        if not raw_log_dir or raw_log_dir.startswith("<") or raw_log_dir == "CHANGE_ME":
+            return WatchlistChangeService(
+                writer=None,
+                change_log=None,
+                enabled=False,
+                disabled_reason=WATCHLIST_MISCONFIGURED_MESSAGE,
+            )
+        log_dir = Path(raw_log_dir)
+        if not log_dir.is_absolute():
+            return WatchlistChangeService(
+                writer=None,
+                change_log=None,
+                enabled=False,
+                disabled_reason=WATCHLIST_MISCONFIGURED_MESSAGE,
+            )
+        forbidden_roots: list[Path] = []
+        snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
+        if snapshot_dir:
+            snapshot_path = Path(snapshot_dir)
+            if snapshot_path.is_absolute():
+                forbidden_roots.append(snapshot_path)
+        allow_new_instruments = (
+            environ.get("WATCHLIST_WRITER_ALLOW_NEW_INSTRUMENTS", "").strip() == "1"
+        )
+        wl_config = WatchlistWriterConfig(
+            enabled=True,
+            spreadsheet_id=jconfig.spreadsheet_id,
+            watchlist_range=raw_range,
+            expected_owner_ref=jconfig.expected_owner_ref,
+            allow_new_instruments=allow_new_instruments,
+        )
+        change_log = SqliteJournalChangeLog(log_dir, forbidden_roots=tuple(forbidden_roots))
+        associations = SqliteTupleAssociationStore(
+            log_dir, forbidden_roots=tuple(forbidden_roots)
+        )
+        writer_creds = (
+            environ.get("JOURNAL_WRITER_CREDENTIALS_FILE", "").strip()
+            or environ.get("WATCHLIST_WRITER_CREDENTIALS_FILE", "").strip()
+        )
+        reader_creds = environ.get("PORTFOLIO_SHEETS_CREDENTIALS_FILE", "").strip() or None
+        session = build_writer_session(
+            writer_creds,
+            enabled=True,
+            readonly_credentials_file=reader_creds,
+        )
+    except (
+        ConfigurationError,
+        JournalChangeLogError,
+        SheetsWriterCredentialError,
+        TupleAssociationError,
+    ) as exc:
+        logger.warning("watchlist_change_service_disabled type=%s", type(exc).__name__)
+        return WatchlistChangeService(
+            writer=None,
+            change_log=None,
+            enabled=False,
+            disabled_reason=WATCHLIST_MISCONFIGURED_MESSAGE,
+        )
+
+    owner_ref = jconfig.expected_owner_ref
+    spreadsheet_id = jconfig.spreadsheet_id
+    writer = SheetsWatchlistMembershipWriter(
+        wl_config, session, association_store=associations
+    )
+
+    def grant_factory(
+        change_id: str, granted_at: datetime, allow_new_instrument: bool
+    ) -> WatchlistWriteGrant:
+        """Bind each Watchlist write to configured owner, workbook and intent."""
+        return WatchlistWriteGrant(
+            owner_ref=owner_ref,
+            spreadsheet_id=spreadsheet_id,
+            intent_id=change_id,
+            report_id=change_id,
+            granted_at=granted_at,
+            allow_new_instrument=allow_new_instrument,
+        )
+
+    return WatchlistChangeService(
+        writer=writer,
+        change_log=change_log,
+        grant_factory=grant_factory,
+        spreadsheet_id=spreadsheet_id,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Start uvicorn on ``127.0.0.1`` until the process stops.
 
@@ -267,6 +391,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     master_db_path = None if is_demo else _build_master_db_path(os.environ)
     fresh_load_service = None if is_demo else _build_fresh_load_service(os.environ)
     booking_service = None if is_demo else _build_booking_service(os.environ, journal_reader)
+    watchlist_change_service = None if is_demo else _build_watchlist_change_service(os.environ)
     app = create_mcp_app(
         source,
         settings,
@@ -275,6 +400,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         master_db_path=master_db_path,
         fresh_load_service=fresh_load_service,
         booking_service=booking_service,
+        watchlist_change_service=watchlist_change_service,
     )
     # Keep proxy headers off and omit access logs so headers, paths and client IPs stay out of logs.
     uvicorn.run(app, host=LISTEN_HOST, port=settings.port, proxy_headers=False, access_log=False)

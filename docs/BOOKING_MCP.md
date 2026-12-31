@@ -28,6 +28,26 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
   schreibt nichts. Sammelvorschauen gehen in einem einzelnen
   `values:batchUpdate`-Aufruf raus; eine verlorene Antwort wird wie in #510
   über das Änderungsprotokoll (`unklar` / `reconcile`) aufgelöst.
+- **Neue Position beim Erstkauf (#514):** Ist eine gekaufte ISIN (`Kauf` oder
+  `Sparplan`) noch nicht in `Instrumente` vorhanden, verlangt `preview_booking`
+  `name`, `instrument_type` (`Aktie` oder `ETF`, keine Derivate) und
+  `category`. Ohne diese Felder gibt es kein Token, und alle fehlenden Felder
+  werden benannt. Mit vollständigen Angaben plant die Vorschau eine neue Zeile
+  in `Instrumente` (mit `geprueft` leer), eine Zeile in `Kurse_manuell` sowie
+  eine neue Zeile im Positionsblock von `Depot` (nie in den Zeilen 2 bis 9 und
+  nie unterhalb der letzten Position; Nachbarformeln werden angepasst). Beim
+  Bestätigen gehen alle Änderungen in einem atomaren
+  `spreadsheets:batchUpdate`-Aufruf heraus. Bestehende Instrumente werden
+  unverändert wiederverwendet.
+- **`preview_watchlist_change` / `commit_watchlist_change` (#514):** Prüft und
+  übernimmt das Hinzufügen oder Entfernen einer einzelnen Aktie auf der
+  Watchlist mit demselben Vorschau-Token-Prinzip. Hinzufügen nutzt die
+  Identitätsregeln und den Schreiber aus #536 (bereits vorhandene ISIN ergibt
+  „nichts zu tun“; unklare Aktienform/ADR oder Anteilsklasse erzeugt eine
+  Rückfrage ohne Token). Entfernen leert nur die literalen Eingabezellen genau
+  dieser Zeile, lässt Formeln unverändert und führt die Löschung nur aus, wenn
+  ISIN und Symbol beim Bestätigen noch übereinstimmen. Jede Änderung wird im
+  Änderungsprotokoll (`journal_change_log.sqlite3`) erfasst.
 
 ## Regeln und Schutzgrenzen
 

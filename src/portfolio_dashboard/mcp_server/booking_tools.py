@@ -41,11 +41,16 @@ from portfolio_dashboard.booking_plan import (
     _resolve_amount,
     plan_booking,
 )
+from portfolio_dashboard.depot_row_plan import (
+    plan_new_position_rows,
+    validate_new_instrument_fields,
+)
 from portfolio_dashboard.journal_writer import (
     _MESSAGES as _WRITER_MESSAGES,
 )
 from portfolio_dashboard.journal_writer import (
     CellKind,
+    DepotRowInsert,
     JournalCellValue,
     JournalChangeLogError,
     JournalChangeState,
@@ -74,6 +79,7 @@ from portfolio_dashboard.sheet_tables import (
     PRICE_COLUMNS,
     TRANSACTION_COLUMNS,
     TableSchemaError,
+    _isin,
     parse_tables,
 )
 from portfolio_dashboard.sheets_adapter import JournalReadResult
@@ -159,6 +165,17 @@ _ZERO = Decimal("0")
 _MAX_CHANGE_LOG_SCAN = 1000
 _ERROR_CELL_SENTINEL = "#ERROR"
 _BATCH_REQUIRED_FIELDS = ("isin", "date", "kind", "units")
+_NEW_POSITION_FIELDS = (
+    "name",
+    "instrument_type",
+    "category",
+    "equity_form",
+    "share_class",
+    "google_symbol",
+    "yahoo_symbol",
+    "yahoo_venue",
+    "currency",
+)
 _BATCH_ROW_FIELDS = frozenset(
     {
         "isin",
@@ -172,7 +189,25 @@ _BATCH_ROW_FIELDS = frozenset(
         "broker_ref",
         "note",
         "fifo_cost_eur",
+        *_NEW_POSITION_FIELDS,
     }
+)
+_ONE_NEW_POSITION_PER_BATCH_MESSAGE = (
+    "Pro Sammelvorschau kann höchstens eine neue Position angelegt werden; "
+    "bitte weitere neue Positionen einzeln buchen."
+)
+_PARTIAL_INSTRUMENT_MESSAGE = (
+    "Für ISIN '{isin}' existiert bereits eine unvollständige oder doppelte Zeile in "
+    "'Instrumente'; keine automatische Ergänzung."
+)
+_UNKNOWN_DEPOT_INSERT_MESSAGE = (
+    "Ein früherer Depot-Zeileneinfügevorgang hat den Status 'unklar'; bitte zuerst prüfen."
+)
+_NEW_POSITION_TABS = (
+    JournalTabRole.TRANSACTIONS,
+    JournalTabRole.INSTRUMENTS,
+    JournalTabRole.MANUAL_PRICES,
+    JournalTabRole.DEPOT,
 )
 
 
@@ -193,6 +228,15 @@ class _ParsedBatchRow:
     fifo_cost_eur: Decimal | None
     broker_ref: str | None
     note: str | None
+    name: str | None = None
+    instrument_type: str | None = None
+    category: str | None = None
+    equity_form: str | None = None
+    share_class: str | None = None
+    google_symbol: str | None = None
+    yahoo_symbol: str | None = None
+    yahoo_venue: str | None = None
+    currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +263,7 @@ class _BookingPreviewRecord:
     expires_at: datetime
     is_batch: bool = False
     skipped: tuple[dict[str, object], ...] = ()
+    depot_insert: DepotRowInsert | None = None
     first_result: dict[str, object] | None = None
 
     def __repr__(self) -> str:
@@ -442,28 +487,98 @@ def _parse_transactions_grid(grid: Sequence[Sequence[_GridCell]]):
 def _reserved_state_from_log(
     change_log: SqliteJournalChangeLog | None,
 ) -> tuple[set[str], int]:
-    """Read reserved ``txn_id``s and highest ``unklar`` row without creating the log DB."""
+    """Read reserved ``txn_id``s and highest ``unklar`` transaction row without creating DB."""
+    reserved_ids, max_unknown_rows, _ = _reserved_all_tabs_from_log(change_log)
+    return reserved_ids, max_unknown_rows.get(JournalTabRole.TRANSACTIONS, 1)
+
+
+def _reserved_all_tabs_from_log(
+    change_log: SqliteJournalChangeLog | None,
+) -> tuple[set[str], dict[JournalTabRole, int], bool]:
+    """Read reserved IDs, highest ``unklar`` row per tab and pending Depot inserts."""
     if change_log is None or not change_log.db_path.exists():
-        return set(), 1
+        return set(), {}, False
     try:
         records = change_log.list_changes(limit=_MAX_CHANGE_LOG_SCAN)
     except JournalChangeLogError:
         raise ToolError(CHANGE_LOG_READ_ERROR_MESSAGE) from None
     reserved_ids: set[str] = set()
-    max_unknown_row = 1
+    max_unknown_rows: dict[JournalTabRole, int] = {}
+    has_unknown_depot_insert = False
     for record in records:
         for cell in record.cells_after:
-            if cell.tab is not JournalTabRole.TRANSACTIONS:
-                continue
             if (
-                _normal_header(cell.column) == "txn_id"
+                cell.tab is JournalTabRole.TRANSACTIONS
+                and _normal_header(cell.column) == "txn_id"
                 and cell.value.kind is CellKind.TEXT
                 and cell.value.text is not None
             ):
                 reserved_ids.add(cell.value.text)
-            if record.state is JournalChangeState.UNKNOWN and cell.row > max_unknown_row:
-                max_unknown_row = cell.row
-    return reserved_ids, max_unknown_row
+            if record.state is JournalChangeState.UNKNOWN:
+                if cell.row > max_unknown_rows.get(cell.tab, 1):
+                    max_unknown_rows[cell.tab] = cell.row
+                if cell.tab is JournalTabRole.DEPOT and cell.value.kind is CellKind.FORMULA:
+                    has_unknown_depot_insert = True
+    return reserved_ids, max_unknown_rows, has_unknown_depot_insert
+
+
+def _grid_header_map(
+    grid: Sequence[Sequence[_GridCell]],
+    required_headers: Sequence[str],
+    table_label: str,
+) -> tuple[dict[str, str], dict[str, int]]:
+    """Return ``(norm -> original_header, norm -> col_index)`` or raise ``ToolError``."""
+    if not grid:
+        raise ToolError(f"Überschriften in '{table_label}' fehlen oder sind ungültig.")
+    headers: dict[str, str] = {}
+    col_map: dict[str, int] = {}
+    for col_idx, cell in enumerate(grid[0]):
+        if cell.formula is not None:
+            raise ToolError(f"Überschriften in '{table_label}' enthalten eine Formel.")
+        if type(cell.effective) is str:
+            text = cell.effective.strip()
+            norm = _normal_header(text)
+            if norm:
+                if norm in col_map:
+                    raise ToolError(
+                        f"Überschrift '{text}' in '{table_label}' ist mehrfach vorhanden."
+                    )
+                headers[norm] = text
+                col_map[norm] = col_idx
+    for expected in required_headers:
+        if _normal_header(expected) not in col_map:
+            raise ToolError(
+                f"Pflichtspalte '{expected}' fehlt in '{table_label}'."
+            )
+    return headers, col_map
+
+
+def _has_partial_instrument_isin(
+    inst_grid: Sequence[Sequence[_GridCell]],
+    inst_col_map: Mapping[str, int],
+    target_isin: str,
+) -> bool:
+    """Return True if any raw ``Instrumente`` row already carries ``target_isin``."""
+    isin_col = inst_col_map["isin"]
+    for row in inst_grid[1:]:
+        cell = row[isin_col] if isin_col < len(row) else _GridCell()
+        if type(cell.effective) is str and cell.effective.strip().upper() == target_isin:
+            return True
+    return False
+
+
+def _price_exists_for_isin(
+    price_grid: Sequence[Sequence[_GridCell]],
+    price_col_map: Mapping[str, int],
+    target_isin: str,
+) -> bool:
+    """Return True if ``Kurse_manuell`` already has a row for ``target_isin``."""
+    isin_col = price_col_map["isin"]
+    for row in price_grid[1:]:
+        cell = row[isin_col] if isin_col < len(row) else _GridCell()
+        if type(cell.effective) is str and cell.effective.strip().upper() == target_isin:
+            return True
+    return False
 
 
 def _strip_empty_append_cells(rows: tuple[RowChange, ...]) -> tuple[RowChange, ...]:
@@ -649,6 +764,14 @@ def _parse_batch_row(
     for issue in text_issues:
         errors.append(_serialize_batch_issue(row_index, issue.code, issue.message))
 
+    opt_texts: dict[str, str | None] = {}
+    for field_name in _NEW_POSITION_FIELDS:
+        try:
+            opt_texts[field_name] = _parse_optional_text(raw.get(field_name), field_name)
+        except ToolError as exc:
+            opt_texts[field_name] = None
+            errors.append(_serialize_batch_issue(row_index, f"invalid_{field_name}", str(exc)))
+
     if (
         errors
         or normalized_isin is None
@@ -674,6 +797,15 @@ def _parse_batch_row(
             fifo_cost_eur=decimals["fifo_cost_eur"],
             broker_ref=broker_ref,
             note=note,
+            name=opt_texts["name"],
+            instrument_type=opt_texts["instrument_type"],
+            category=opt_texts["category"],
+            equity_form=opt_texts["equity_form"],
+            share_class=opt_texts["share_class"],
+            google_symbol=opt_texts["google_symbol"],
+            yahoo_symbol=opt_texts["yahoo_symbol"],
+            yahoo_venue=opt_texts["yahoo_venue"],
+            currency=opt_texts["currency"],
         ),
         [],
     )
@@ -879,6 +1011,7 @@ class BookingService:
         now: datetime,
         is_batch: bool = False,
         skipped: Sequence[dict[str, object]] = (),
+        depot_insert: DepotRowInsert | None = None,
     ) -> tuple[str, datetime]:
         """Bind a new opaque preview token to ``entries`` and ``journal_fingerprint``."""
         token = secrets.token_urlsafe(32)
@@ -893,6 +1026,7 @@ class BookingService:
             expires_at=expires_at,
             is_batch=is_batch,
             skipped=tuple(copy.deepcopy(dict(item)) for item in skipped),
+            depot_insert=depot_insert,
         )
         with self._lock:
             self._evict_if_full(now)
@@ -913,13 +1047,24 @@ class BookingService:
         broker_ref: str | None = None,
         note: str | None = None,
         fifo_cost_eur: str | float | int | None = None,
+        name: str | None = None,
+        instrument_type: str | None = None,
+        category: str | None = None,
+        equity_form: str | None = None,
+        share_class: str | None = None,
+        google_symbol: str | None = None,
+        yahoo_symbol: str | None = None,
+        yahoo_venue: str | None = None,
+        currency: str | None = None,
         accept_warnings: bool = False,
     ) -> dict[str, object]:
         """Validate one trade and return a non-mutating preview plus optional token.
 
         Writes nothing to Google Sheets and creates no SQLite change log file.
-        Errors never receive a token; warnings receive a token only when
-        ``accept_warnings=True``.
+        For a first purchase of an unknown ISIN, ``name``, ``instrument_type``
+        (``Aktie`` or ``ETF``) and ``category`` are required; ``geprueft`` stays
+        empty. Existing instruments are always reused unchanged. Errors never
+        receive a token; warnings receive a token only when ``accept_warnings=True``.
         """
         if not self.enabled:
             return _disabled_preview_payload(self._disabled_reason)
@@ -939,16 +1084,64 @@ class BookingService:
         parsed_fifo = _parse_optional_decimal(fifo_cost_eur, "fifo_cost_eur")
         parsed_ref = _parse_optional_text(broker_ref, "broker_ref")
         parsed_note = _parse_optional_text(note, "note")
+        parsed_name = _parse_optional_text(name, "name")
+        parsed_inst_type = _parse_optional_text(instrument_type, "instrument_type")
+        parsed_category = _parse_optional_text(category, "category")
+        parsed_equity_form = _parse_optional_text(equity_form, "equity_form")
+        parsed_share_class = _parse_optional_text(share_class, "share_class")
+        parsed_google = _parse_optional_text(google_symbol, "google_symbol")
+        parsed_yahoo_sym = _parse_optional_text(yahoo_symbol, "yahoo_symbol")
+        parsed_yahoo_venue = _parse_optional_text(yahoo_venue, "yahoo_venue")
+        parsed_currency = _parse_optional_text(currency, "currency")
 
         now = self._now()
         today = now.astimezone(_BERLIN).date()
         known_isins = self._read_known_isins(now)
-        tx_grid = self._read_transactions_grid()
-        raw_tables = _parse_transactions_grid(tx_grid)
-        reserved_ids, max_unknown_row = _reserved_state_from_log(self._change_log)
-        next_row = max(_last_non_empty_row(tx_grid), max_unknown_row) + 1
-
         normalized_isin = isin.strip().upper()
+        parsed_kind = _parse_kind(kind)
+        is_new_purchase = (
+            _isin(normalized_isin) is not None
+            and normalized_isin not in known_isins
+            and parsed_kind in INFLOWS
+        )
+
+        all_grids: dict[JournalTabRole, list[list[_GridCell]]] | None = None
+        new_instrument = None
+        missing_fields: list[str] = []
+        extra_errors: list[dict[str, str]] = []
+        if is_new_purchase:
+            new_instrument, inst_issues, missing_fields = validate_new_instrument_fields(
+                isin=normalized_isin,
+                name=parsed_name,
+                instrument_type=parsed_inst_type,
+                category=parsed_category,
+                equity_form=parsed_equity_form,
+                share_class=parsed_share_class,
+                google_symbol=parsed_google,
+                yahoo_symbol=parsed_yahoo_sym,
+                yahoo_venue=parsed_yahoo_venue,
+                currency=parsed_currency,
+            )
+            extra_errors.extend(_serialize_issue(issue) for issue in inst_issues)
+            if new_instrument is not None:
+                all_grids = self._read_plan_grids(_NEW_POSITION_TABS)
+                tx_grid = all_grids[JournalTabRole.TRANSACTIONS]
+            else:
+                tx_grid = self._read_transactions_grid()
+        else:
+            tx_grid = self._read_transactions_grid()
+
+        raw_tables = _parse_transactions_grid(tx_grid)
+        reserved_ids, max_unknown_rows, has_unknown_depot_insert = _reserved_all_tabs_from_log(
+            self._change_log
+        )
+        next_row = max(_last_non_empty_row(tx_grid), max_unknown_rows.get(JournalTabRole.TRANSACTIONS, 1)) + 1
+
+        effective_known_isins = (
+            known_isins | {normalized_isin}
+            if is_new_purchase and new_instrument is not None
+            else known_isins
+        )
         trade = BookingInput(
             isin=normalized_isin,
             day=parsed_day,
@@ -965,13 +1158,17 @@ class BookingService:
         plan = plan_booking(
             trade,
             existing_transactions=raw_tables.transactions,
-            known_isins=known_isins,
+            known_isins=effective_known_isins,
             today=today,
             next_transaction_row=next_row,
             reserved_txn_ids=reserved_ids,
         )
 
-        errors = [_serialize_issue(issue) for issue in plan.errors]
+        errors = list(extra_errors)
+        for issue in plan.errors:
+            if is_new_purchase and issue.code == "unknown_isin":
+                continue
+            errors.append(_serialize_issue(issue))
         journal_incomplete_error = normalized_isin in raw_tables.incomplete and not any(
             item["code"] == "existing_journal_invalid" for item in errors
         )
@@ -985,14 +1182,99 @@ class BookingService:
                     ),
                 }
             )
+
+        new_pos_plan = None
+        if is_new_purchase and new_instrument is not None and not errors and all_grids is not None:
+            from portfolio_dashboard.sheet_parser import SHEET_HEADERS
+
+            inst_grid = all_grids[JournalTabRole.INSTRUMENTS]
+            price_grid = all_grids[JournalTabRole.MANUAL_PRICES]
+            depot_grid = all_grids[JournalTabRole.DEPOT]
+            _, inst_col_map = _grid_header_map(inst_grid, INSTRUMENT_COLUMNS, "Instrumente")
+            _, price_col_map = _grid_header_map(price_grid, PRICE_COLUMNS, "Kurse_manuell")
+            depot_headers, depot_col_map = _grid_header_map(depot_grid, SHEET_HEADERS, "Depot")
+            if _has_partial_instrument_isin(inst_grid, inst_col_map, normalized_isin):
+                errors.append(
+                    {
+                        "code": "partial_existing_instrument",
+                        "message": _PARTIAL_INSTRUMENT_MESSAGE.format(isin=normalized_isin),
+                    }
+                )
+            elif has_unknown_depot_insert:
+                errors.append(
+                    {
+                        "code": "unknown_depot_insert",
+                        "message": _UNKNOWN_DEPOT_INSERT_MESSAGE,
+                    }
+                )
+            else:
+                inst_row = max(
+                    _last_non_empty_row(inst_grid),
+                    max_unknown_rows.get(JournalTabRole.INSTRUMENTS, 1),
+                ) + 1
+                price_row = max(
+                    _last_non_empty_row(price_grid),
+                    max_unknown_rows.get(JournalTabRole.MANUAL_PRICES, 1),
+                ) + 1
+                amount_cell = plan.planned_cells.get("betrag_eur")
+                fee_cell = plan.planned_cells.get("gebuehr_eur")
+                assert amount_cell is not None and amount_cell.number is not None
+                new_pos_plan, pos_issues = plan_new_position_rows(
+                    instrument=new_instrument,
+                    trade_day=parsed_day,
+                    units=parsed_units,
+                    price_eur=parsed_price,
+                    resolved_amount_eur=amount_cell.number,
+                    fee_eur=fee_cell.number if fee_cell is not None else None,
+                    instrument_row=inst_row,
+                    price_row=price_row,
+                    price_already_exists=_price_exists_for_isin(
+                        price_grid, price_col_map, normalized_isin
+                    ),
+                    depot_rows=depot_grid,
+                    depot_headers=depot_headers,
+                    depot_header_map=depot_col_map,
+                )
+                errors.extend(_serialize_issue(issue) for issue in pos_issues)
+
         warnings = [_serialize_issue(issue) for issue in plan.warnings]
         can_issue_token = not errors and (not warnings or accept_warnings)
+
+        combined_changes = (
+            (*plan.row_changes, *new_pos_plan.row_changes)
+            if new_pos_plan is not None
+            else plan.row_changes
+        )
+        serialized_changes = (
+            []
+            if journal_incomplete_error or errors
+            else [_serialize_row_change(change) for change in combined_changes]
+        )
+        if new_pos_plan is not None and not errors:
+            di = new_pos_plan.depot_insert
+            serialized_changes.append(
+                {
+                    "tab": JournalTabRole.DEPOT.value,
+                    "row": di.insert_row,
+                    "mode": "insert_row",
+                    "neighbour_row": di.neighbour_row,
+                    "after": {
+                        col: (val.formula if val.kind is CellKind.FORMULA else _serialize_cell_value(val))
+                        for col, val in di.after.items()
+                    },
+                }
+            )
 
         token: str | None = None
         expires_at: str | None = None
         if can_issue_token:
             assert plan.effect is not None
-            fingerprint = _grid_fingerprint({JournalTabRole.TRANSACTIONS: tx_grid})
+            fp_grids = (
+                all_grids
+                if new_pos_plan is not None and all_grids is not None
+                else {JournalTabRole.TRANSACTIONS: tx_grid}
+            )
+            fingerprint = _grid_fingerprint(fp_grids)
             entry = _PlannedRowEntry(
                 txn_id=plan.txn_id,
                 isin=normalized_isin,
@@ -1003,9 +1285,10 @@ class BookingService:
             )
             issued_token, issued_expiry = self._store_preview(
                 entries=(entry,),
-                row_changes=plan.row_changes,
+                row_changes=combined_changes,
                 journal_fingerprint=fingerprint,
                 now=now,
+                depot_insert=new_pos_plan.depot_insert if new_pos_plan is not None else None,
             )
             token = issued_token
             expires_at = issued_expiry.isoformat()
@@ -1025,17 +1308,24 @@ class BookingService:
             "txn_id": plan.txn_id if not errors else None,
             "target_row": next_row if not errors else None,
             "new_row": None if journal_incomplete_error else _serialize_new_row(plan),
-            "row_changes": (
-                []
-                if journal_incomplete_error
-                else [_serialize_row_change(change) for change in plan.row_changes]
-            ),
+            "new_position": bool(new_pos_plan is not None and not errors),
+            "instrument_reused": bool(normalized_isin in known_isins),
+            "missing_fields": missing_fields,
+            "row_changes": serialized_changes,
             "warnings": warnings,
             "errors": errors,
             "token": token,
             "expires_at": expires_at,
             "note": note_text,
         }
+        if new_pos_plan is not None and not errors:
+            di = new_pos_plan.depot_insert
+            payload["new_instrument_row"] = new_pos_plan.instrument_row
+            payload["new_price_row"] = new_pos_plan.price_row
+            payload["price_skipped_existing"] = new_pos_plan.price_skipped_existing
+            payload["depot_insert_row"] = di.insert_row
+            payload["depot_neighbour_row"] = di.neighbour_row
+            payload["geprueft_remains_empty"] = True
         payload.update(_serialize_effect(None if journal_incomplete_error else plan.effect))
         return payload
 
@@ -1098,13 +1388,35 @@ class BookingService:
 
         now = self._now()
         today = now.astimezone(_BERLIN).date()
-        known_isins = self._read_known_isins(now)
-        tx_grid = self._read_transactions_grid()
+        known_isins = set(self._read_known_isins(now))
+        needs_new_position_check = any(
+            _isin(row.isin) is not None
+            and row.isin not in known_isins
+            and row.parsed_kind in INFLOWS
+            for row in parsed_rows
+        )
+        all_grids: dict[JournalTabRole, list[list[_GridCell]]] | None = None
+        if needs_new_position_check:
+            try:
+                all_grids = self._read_plan_grids(_NEW_POSITION_TABS)
+                tx_grid = all_grids[JournalTabRole.TRANSACTIONS]
+            except ToolError:
+                tx_grid = self._read_transactions_grid()
+        else:
+            tx_grid = self._read_transactions_grid()
         raw_tables = _parse_transactions_grid(tx_grid)
-        reserved_ids, max_unknown_row = _reserved_state_from_log(self._change_log)
-        next_row = max(_last_non_empty_row(tx_grid), max_unknown_row) + 1
+        reserved_ids, max_unknown_rows, has_unknown_depot_insert = _reserved_all_tabs_from_log(
+            self._change_log
+        )
+        next_row = (
+            max(_last_non_empty_row(tx_grid), max_unknown_rows.get(JournalTabRole.TRANSACTIONS, 1))
+            + 1
+        )
 
         cumulative_transactions = list(raw_tables.transactions)
+        cumulative_isins = set(known_isins)
+        created_new_isin: str | None = None
+        batch_depot_insert: DepotRowInsert | None = None
         existing_by_ref: dict[str, list[Transaction]] = {}
         for txn in raw_tables.transactions:
             if txn.broker_ref is not None:
@@ -1144,6 +1456,44 @@ class BookingService:
                     )
                     continue
 
+            row_is_new_purchase = (
+                _isin(row.isin) is not None
+                and row.isin not in cumulative_isins
+                and row.parsed_kind in INFLOWS
+            )
+            row_new_instrument = None
+            row_extra_errors: list[dict[str, str]] = []
+            if row_is_new_purchase:
+                if created_new_isin is not None and created_new_isin != row.isin:
+                    errors.append(
+                        _serialize_batch_issue(
+                            row.input_index,
+                            "multiple_new_positions",
+                            _ONE_NEW_POSITION_PER_BATCH_MESSAGE,
+                        )
+                    )
+                    continue
+                row_new_instrument, inst_issues, _ = validate_new_instrument_fields(
+                    isin=row.isin,
+                    name=row.name,
+                    instrument_type=row.instrument_type,
+                    category=row.category,
+                    equity_form=row.equity_form,
+                    share_class=row.share_class,
+                    google_symbol=row.google_symbol,
+                    yahoo_symbol=row.yahoo_symbol,
+                    yahoo_venue=row.yahoo_venue,
+                    currency=row.currency,
+                )
+                row_extra_errors.extend(_serialize_issue(issue) for issue in inst_issues)
+                if row_new_instrument is not None and all_grids is None:
+                    all_grids = self._read_plan_grids(_NEW_POSITION_TABS)
+
+            row_known_isins = (
+                cumulative_isins | {row.isin}
+                if row_is_new_purchase and row_new_instrument is not None
+                else cumulative_isins
+            )
             trade = BookingInput(
                 isin=row.isin,
                 day=row.day,
@@ -1160,13 +1510,17 @@ class BookingService:
             plan = plan_booking(
                 trade,
                 existing_transactions=cumulative_transactions,
-                known_isins=known_isins,
+                known_isins=row_known_isins,
                 today=today,
                 next_transaction_row=next_row,
                 reserved_txn_ids=reserved_ids,
             )
 
-            row_errors = [_serialize_issue(issue) for issue in plan.errors]
+            row_errors = list(row_extra_errors)
+            for issue in plan.errors:
+                if row_is_new_purchase and issue.code == "unknown_isin":
+                    continue
+                row_errors.append(_serialize_issue(issue))
             if row.isin in raw_tables.incomplete and not any(
                 item["code"] == "existing_journal_invalid" for item in row_errors
             ):
@@ -1179,6 +1533,74 @@ class BookingService:
                         ),
                     }
                 )
+
+            row_new_pos_plan = None
+            if (
+                row_is_new_purchase
+                and row_new_instrument is not None
+                and not row_errors
+                and all_grids is not None
+            ):
+                from portfolio_dashboard.sheet_parser import SHEET_HEADERS
+
+                inst_grid = all_grids[JournalTabRole.INSTRUMENTS]
+                price_grid = all_grids[JournalTabRole.MANUAL_PRICES]
+                depot_grid = all_grids[JournalTabRole.DEPOT]
+                _, inst_col_map = _grid_header_map(inst_grid, INSTRUMENT_COLUMNS, "Instrumente")
+                _, price_col_map = _grid_header_map(price_grid, PRICE_COLUMNS, "Kurse_manuell")
+                depot_headers, depot_col_map = _grid_header_map(
+                    depot_grid, SHEET_HEADERS, "Depot"
+                )
+                if _has_partial_instrument_isin(inst_grid, inst_col_map, row.isin):
+                    row_errors.append(
+                        {
+                            "code": "partial_existing_instrument",
+                            "message": _PARTIAL_INSTRUMENT_MESSAGE.format(isin=row.isin),
+                        }
+                    )
+                elif has_unknown_depot_insert:
+                    row_errors.append(
+                        {
+                            "code": "unknown_depot_insert",
+                            "message": _UNKNOWN_DEPOT_INSERT_MESSAGE,
+                        }
+                    )
+                else:
+                    inst_row = (
+                        max(
+                            _last_non_empty_row(inst_grid),
+                            max_unknown_rows.get(JournalTabRole.INSTRUMENTS, 1),
+                        )
+                        + 1
+                    )
+                    price_row = (
+                        max(
+                            _last_non_empty_row(price_grid),
+                            max_unknown_rows.get(JournalTabRole.MANUAL_PRICES, 1),
+                        )
+                        + 1
+                    )
+                    amount_cell = plan.planned_cells.get("betrag_eur")
+                    fee_cell = plan.planned_cells.get("gebuehr_eur")
+                    assert amount_cell is not None and amount_cell.number is not None
+                    row_new_pos_plan, pos_issues = plan_new_position_rows(
+                        instrument=row_new_instrument,
+                        trade_day=row.day,
+                        units=row.units,
+                        price_eur=row.price_eur,
+                        resolved_amount_eur=amount_cell.number,
+                        fee_eur=fee_cell.number if fee_cell is not None else None,
+                        instrument_row=inst_row,
+                        price_row=price_row,
+                        price_already_exists=_price_exists_for_isin(
+                            price_grid, price_col_map, row.isin
+                        ),
+                        depot_rows=depot_grid,
+                        depot_headers=depot_headers,
+                        depot_header_map=depot_col_map,
+                    )
+                    row_errors.extend(_serialize_issue(issue) for issue in pos_issues)
+
             for err in row_errors:
                 errors.append(
                     _serialize_batch_issue(row.input_index, err["code"], err["message"])
@@ -1209,12 +1631,18 @@ class BookingService:
                 )
             )
             all_row_changes.extend(plan.row_changes)
+            if row_new_pos_plan is not None:
+                all_row_changes.extend(row_new_pos_plan.row_changes)
+                batch_depot_insert = row_new_pos_plan.depot_insert
+                created_new_isin = row.isin
+                cumulative_isins.add(row.isin)
             row_summary: dict[str, object] = {
                 "row_index": row.input_index,
                 "row_number": row.input_index + 1,
                 "txn_id": plan.txn_id,
                 "target_row": next_row,
                 "new_row": _serialize_new_row(plan),
+                "new_position": row_new_pos_plan is not None,
             }
             row_summary.update(_serialize_effect(plan.effect))
             planned_rows.append(row_summary)
@@ -1231,10 +1659,38 @@ class BookingService:
         has_planned = bool(planned_entries)
         can_issue_token = (not has_errors) and has_planned and (not warnings or accept_warnings)
 
+        serialized_row_changes = (
+            []
+            if has_errors
+            else [_serialize_row_change(change) for change in all_row_changes]
+        )
+        if batch_depot_insert is not None and not has_errors:
+            serialized_row_changes.append(
+                {
+                    "tab": JournalTabRole.DEPOT.value,
+                    "row": batch_depot_insert.insert_row,
+                    "mode": "insert_row",
+                    "neighbour_row": batch_depot_insert.neighbour_row,
+                    "after": {
+                        col: (
+                            val.formula
+                            if val.kind is CellKind.FORMULA
+                            else _serialize_cell_value(val)
+                        )
+                        for col, val in batch_depot_insert.after.items()
+                    },
+                }
+            )
+
         token: str | None = None
         expires_at: str | None = None
         if can_issue_token:
-            fingerprint = _grid_fingerprint({JournalTabRole.TRANSACTIONS: tx_grid})
+            fp_grids = (
+                all_grids
+                if batch_depot_insert is not None and all_grids is not None
+                else {JournalTabRole.TRANSACTIONS: tx_grid}
+            )
+            fingerprint = _grid_fingerprint(fp_grids)
             issued_token, issued_expiry = self._store_preview(
                 entries=planned_entries,
                 row_changes=tuple(all_row_changes),
@@ -1242,6 +1698,7 @@ class BookingService:
                 now=now,
                 is_batch=True,
                 skipped=skipped,
+                depot_insert=batch_depot_insert,
             )
             token = issued_token
             expires_at = issued_expiry.isoformat()
@@ -1270,11 +1727,7 @@ class BookingService:
             "txn_ids": [] if has_errors else [entry.txn_id for entry in planned_entries],
             "planned_rows": [] if has_errors else planned_rows,
             "skipped": skipped,
-            "row_changes": (
-                []
-                if has_errors
-                else [_serialize_row_change(change) for change in all_row_changes]
-            ),
+            "row_changes": serialized_row_changes,
             "warnings": warnings,
             "errors": errors,
             "token": token,
@@ -1537,7 +1990,14 @@ class BookingService:
             if record.first_result is not None:
                 return _copy_result(record.first_result)
 
-            roles = tuple(dict.fromkeys(change.tab for change in record.row_changes))
+            roles = tuple(
+                dict.fromkeys(
+                    [
+                        *(change.tab for change in record.row_changes),
+                        *([JournalTabRole.DEPOT] if record.depot_insert is not None else []),
+                    ]
+                )
+            )
             live_grids = self._read_plan_grids(roles)
             live_fingerprint = _grid_fingerprint(live_grids)
             if not hmac.compare_digest(live_fingerprint, record.journal_fingerprint):
@@ -1549,7 +2009,14 @@ class BookingService:
                 rows=_strip_empty_append_cells(record.row_changes),
             )
             grant = self._grant_factory(record.change_id, COMMIT_TOOL_NAME, now)
-            result = self._writer.apply(request, grant=grant)
+            if record.depot_insert is not None:
+                result = self._writer.apply_with_depot_insert(
+                    request,
+                    depot_insert=record.depot_insert,
+                    grant=grant,
+                )
+            else:
+                result = self._writer.apply(request, grant=grant)
 
             if result.status in (JournalWriteStatus.WRITTEN, JournalWriteStatus.ALREADY_WRITTEN):
                 payload = self._build_readback_result(
@@ -1558,6 +2025,8 @@ class BookingService:
                     result.written_ranges,
                     result.message,
                 )
+                if record.depot_insert is not None:
+                    payload["depot_insert_row"] = record.depot_insert.insert_row
                 record.first_result = payload
                 return _copy_result(payload)
 

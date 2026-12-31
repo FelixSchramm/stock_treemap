@@ -69,6 +69,10 @@ from portfolio_dashboard.mcp_server.value_facts import (
     read_value_facts,
     start_fresh_load_tool,
 )
+from portfolio_dashboard.mcp_server.watchlist_tools import (
+    WATCHLIST_DISABLED_MESSAGE,
+    WatchlistChangeService,
+)
 from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
 from portfolio_dashboard.web.server import snapshot_status
@@ -217,6 +221,27 @@ COMMIT_BOOKING_DESCRIPTION = (
 INTERNAL_PREVIEW_BOOKING_ERROR_MESSAGE = "Interner Fehler bei der Buchungsvorschau."
 INTERNAL_PREVIEW_BOOKINGS_ERROR_MESSAGE = "Interner Fehler bei der Sammel-Buchungsvorschau."
 INTERNAL_COMMIT_BOOKING_ERROR_MESSAGE = "Interner Fehler beim Buchen der Transaktion."
+PREVIEW_WATCHLIST_DESCRIPTION = (
+    "Prüft das Hinzufügen oder Entfernen einer einzelnen Aktie auf der Watchlist ohne "
+    "Schreibzugriff und ohne Protokolleintrag. Beim Hinzufügen gelten die Identitätsregeln "
+    "und Schutzgrenzen aus #536 (bereits vorhanden -> nichts zu tun; unklare Aktienform, "
+    "ADR oder Anteilsklasse -> Rückfrage ohne Token; geprueft bleibt immer leer). Beim "
+    "Entfernen werden nur die Eingabezellen genau dieser Zeile geleert, Formeln bleiben "
+    "erhalten. Zeige die Vorschau vollständig an, frage ausdrücklich nach und rufe "
+    "commit_watchlist_change erst nach einem ausdrücklichen Ja des Besitzers auf. "
+    "Ist JOURNAL_WRITES_ENABLED nicht 1 (oder PORTFOLIO_WATCHLIST_RANGE nicht gesetzt), "
+    "meldet das Tool, dass Watchlist-Änderungen deaktiviert sind."
+)
+COMMIT_WATCHLIST_DESCRIPTION = (
+    "Führt eine zuvor geprüfte Watchlist-Änderung ausschließlich anhand des Vorschau-Tokens "
+    "aus. Prüft vor dem Schreiben erneut Watchlist und Instrumente (beim Entfernen zudem "
+    "exakte Übereinstimmung von ISIN und Symbol); bei jeder Abweichung wird mit "
+    "„Bitte neue Vorschau“ abgelehnt und nichts geändert. Formeln bleiben unverändert. "
+    "Jede Änderung steht im Änderungsprotokoll. Zeige die Vorschau vorher vollständig an "
+    "und rufe dieses Tool ausschließlich nach einem ausdrücklichen Ja des Besitzers auf."
+)
+INTERNAL_PREVIEW_WATCHLIST_ERROR_MESSAGE = "Interner Fehler bei der Watchlist-Vorschau."
+INTERNAL_COMMIT_WATCHLIST_ERROR_MESSAGE = "Interner Fehler bei der Watchlist-Änderung."
 INTERNAL_DCF_ERROR_MESSAGE = "Interner Fehler bei der DCF-Berechnung."
 INTERNAL_PORTFOLIO_FIT_ERROR_MESSAGE = "Interner Fehler beim Prüfen des Depot-Fits."
 INTERNAL_PREVIEW_REPORT_ERROR_MESSAGE = "Interner Fehler bei der Berichtsvorschau."
@@ -613,6 +638,8 @@ def create_mcp_server(
     preview_booking_provider: Callable[..., dict[str, object]] | None = None,
     preview_bookings_provider: Callable[..., dict[str, object]] | None = None,
     commit_booking_provider: Callable[[str], dict[str, object]] | None = None,
+    preview_watchlist_change_provider: Callable[..., dict[str, object]] | None = None,
+    commit_watchlist_change_provider: Callable[[str], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -1129,11 +1156,20 @@ def create_mcp_server(
         broker_ref: str | None = None,
         note: str | None = None,
         fifo_cost_eur: str | float | int | None = None,
+        name: str | None = None,
+        instrument_type: str | None = None,
+        category: str | None = None,
+        equity_form: str | None = None,
+        share_class: str | None = None,
+        google_symbol: str | None = None,
+        yahoo_symbol: str | None = None,
+        yahoo_venue: str | None = None,
+        currency: str | None = None,
         accept_warnings: bool = False,
     ) -> dict[str, object]:
         """Validate one completed trade without writing and issue a preview token when allowed.
 
-        :param isin: Target instrument ISIN (must exist in ``Instrumente``).
+        :param isin: Target instrument ISIN (new purchases require name, type and category).
         :param date: Booking date as ``YYYY-MM-DD``.
         :param kind: Trade kind (``Kauf``, ``Sparplan`` or ``Verkauf``).
         :param units: Positive unit count as plain decimal text or number.
@@ -1144,6 +1180,15 @@ def create_mcp_server(
         :param broker_ref: Optional broker reference (duplicates refused).
         :param note: Optional literal note text.
         :param fifo_cost_eur: Optional statement FIFO cost in EUR (sales only).
+        :param name: Required for a first purchase of an unknown ISIN.
+        :param instrument_type: Required for a new position (``Aktie`` or ``ETF``).
+        :param category: Required category for a new position.
+        :param equity_form: Optional ``share`` or ``adr`` for new stocks.
+        :param share_class: Optional share class for new ETFs.
+        :param google_symbol: Optional Google Finance symbol for Sheet display formulas.
+        :param yahoo_symbol: Optional unverified Yahoo symbol suggestion.
+        :param yahoo_venue: Optional unverified Yahoo venue suggestion.
+        :param currency: Optional ISO-4217 currency code.
         :param accept_warnings: Acknowledge warnings in a new preview to receive a token.
         :return: Preview payload or a German disabled hint when writes are off.
         :raises ToolError: On invalid arguments or read errors.
@@ -1163,6 +1208,15 @@ def create_mcp_server(
                 broker_ref=broker_ref,
                 note=note,
                 fifo_cost_eur=fifo_cost_eur,
+                name=name,
+                instrument_type=instrument_type,
+                category=category,
+                equity_form=equity_form,
+                share_class=share_class,
+                google_symbol=google_symbol,
+                yahoo_symbol=yahoo_symbol,
+                yahoo_venue=yahoo_venue,
+                currency=currency,
                 accept_warnings=accept_warnings,
             )
         except ToolError:
@@ -1227,6 +1281,96 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=commit_booking type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_COMMIT_BOOKING_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="preview_watchlist_change",
+        title="Watchlist-Vorschau",
+        description=PREVIEW_WATCHLIST_DESCRIPTION,
+        annotations=_readonly_annotations("Watchlist-Vorschau"),
+    )
+    def preview_watchlist_change(
+        action: str,
+        isin: str | None = None,
+        symbol: str | None = None,
+        venue: str | None = None,
+        currency: str | None = None,
+        name: str | None = None,
+        instrument_type: str | None = None,
+        equity_form: str | None = None,
+        share_class: str | None = None,
+        category: str | None = None,
+        ticker: str | None = None,
+    ) -> dict[str, object]:
+        """Preview adding or removing one share on the Watchlist without writing.
+
+        :param action: ``add`` or ``remove``.
+        :param isin: Optional ISIN for ``add``; required for ``remove``.
+        :param symbol: Optional Yahoo symbol (checked on ``remove`` when supplied).
+        :param venue: Optional Yahoo exchange code for ``add``.
+        :param currency: Optional ISO-4217 currency code for ``add``.
+        :param name: Optional display name for ``add``.
+        :param instrument_type: Optional ``Aktie`` or ``ETF`` (derivatives refused).
+        :param equity_form: Optional ``share`` or ``adr`` for stocks.
+        :param share_class: Optional share class for ETFs.
+        :param category: Optional display category.
+        :param ticker: Optional display ticker.
+        :return: Preview payload, clarification question or disabled hint.
+        :raises ToolError: On invalid arguments.
+        """
+        if preview_watchlist_change_provider is None:
+            return _disabled_preview_payload(WATCHLIST_DISABLED_MESSAGE)
+        try:
+            return preview_watchlist_change_provider(
+                action=action,
+                isin=isin,
+                symbol=symbol,
+                venue=venue,
+                currency=currency,
+                name=name,
+                instrument_type=instrument_type,
+                equity_form=equity_form,
+                share_class=share_class,
+                category=category,
+                ticker=ticker,
+            )
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "mcp_tool_error tool=preview_watchlist_change type=%s", type(exc).__name__
+            )
+            raise ToolError(INTERNAL_PREVIEW_WATCHLIST_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="commit_watchlist_change",
+        title="Watchlist-Änderung ausführen",
+        description=COMMIT_WATCHLIST_DESCRIPTION,
+        annotations=ToolAnnotations(
+            title="Watchlist-Änderung ausführen",
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        ),
+    )
+    def commit_watchlist_change(token: str) -> dict[str, object]:
+        """Commit one previewed Watchlist change strictly from its opaque ``token``.
+
+        :param token: Opaque preview token returned by ``preview_watchlist_change``.
+        :return: Commit outcome or disabled hint.
+        :raises ToolError: On invalid/expired/unknown tokens, changed Sheet or write refusal.
+        """
+        if commit_watchlist_change_provider is None:
+            return _disabled_commit_payload(WATCHLIST_DISABLED_MESSAGE)
+        try:
+            return commit_watchlist_change_provider(token)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "mcp_tool_error tool=commit_watchlist_change type=%s", type(exc).__name__
+            )
+            raise ToolError(INTERNAL_COMMIT_WATCHLIST_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -1241,6 +1385,7 @@ def create_mcp_app(
     master_db_path: Path | None = None,
     fresh_load_service: FreshLoadService | None = None,
     booking_service: BookingService | None = None,
+    watchlist_change_service: WatchlistChangeService | None = None,
 ) -> ASGIApp:
     """Build the authenticated, stateless JSON Streamable HTTP ASGI app for ``/mcp``.
 
@@ -1347,6 +1492,16 @@ def create_mcp_app(
         ),
         commit_booking_provider=(
             booking_service.commit_booking if booking_service is not None else None
+        ),
+        preview_watchlist_change_provider=(
+            watchlist_change_service.preview_watchlist_change
+            if watchlist_change_service is not None
+            else None
+        ),
+        commit_watchlist_change_provider=(
+            watchlist_change_service.commit_watchlist_change
+            if watchlist_change_service is not None
+            else None
         ),
     )
     http_app = mcp_server.streamable_http_app(
