@@ -8,6 +8,7 @@ ASCII characters) and ``MCP_PUBLIC_HOST``; ``MCP_PORT`` defaults to ``8012``.
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -24,7 +25,18 @@ from portfolio_dashboard.backend.adhoc import AdhocStore
 from portfolio_dashboard.backend.depot_performance import demo_journal_result
 from portfolio_dashboard.backend.settings import load_sheet_source
 from portfolio_dashboard.config import ConfigurationError
+from portfolio_dashboard.journal_writer import (
+    JournalChangeLogError,
+    JournalWriteGrant,
+    SheetsJournalWriter,
+    SqliteJournalChangeLog,
+    load_journal_writer_config,
+)
 from portfolio_dashboard.local_source import DEPOT_VENUES
+from portfolio_dashboard.mcp_server.booking_tools import (
+    BOOKING_MISCONFIGURED_MESSAGE,
+    BookingService,
+)
 from portfolio_dashboard.mcp_server.server import (
     LISTEN_HOST,
     McpSettings,
@@ -35,6 +47,12 @@ from portfolio_dashboard.mcp_server.value_facts import FreshLoadService
 from portfolio_dashboard.sheets_adapter import JournalReadResult, JournalSheetsReader
 from portfolio_dashboard.sheets_session import build_readonly_session
 from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.watchlist_writer import (
+    SheetsWriterCredentialError,
+    build_writer_session,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -148,6 +166,92 @@ def _build_fresh_load_service(environ: Mapping[str, str]) -> FreshLoadService | 
     return FreshLoadService(AdhocStore(Path(raw_inputs)), sec_user_agent=sec_user_agent)
 
 
+def _build_booking_service(
+    environ: Mapping[str, str],
+    journal_reader: Callable[[datetime], JournalReadResult] | None,
+) -> BookingService | None:
+    """Configure the opt-in booking service when ``JOURNAL_WRITES_ENABLED=1``.
+
+    Returns ``None`` when the switch is off. Fails closed (never crashing the
+    read-only MCP service and never inventing an owner identity) when enabled
+    with missing or invalid writer, change-log or owner-binding configuration.
+    """
+    if environ.get("JOURNAL_WRITES_ENABLED", "").strip() != "1":
+        return None
+    if journal_reader is None:
+        return BookingService(
+            writer=None,
+            journal_reader=None,
+            disabled_reason=BOOKING_MISCONFIGURED_MESSAGE,
+        )
+    try:
+        config = load_journal_writer_config(environ)
+        if not config.enabled or config.expected_owner_ref is None or config.spreadsheet_id is None:
+            return BookingService(
+                writer=None,
+                journal_reader=None,
+                disabled_reason=BOOKING_MISCONFIGURED_MESSAGE,
+            )
+        raw_log_dir = environ.get("JOURNAL_CHANGE_LOG_DIR", "").strip()
+        if not raw_log_dir or raw_log_dir.startswith("<") or raw_log_dir == "CHANGE_ME":
+            return BookingService(
+                writer=None,
+                journal_reader=None,
+                disabled_reason=BOOKING_MISCONFIGURED_MESSAGE,
+            )
+        log_dir = Path(raw_log_dir)
+        if not log_dir.is_absolute():
+            return BookingService(
+                writer=None,
+                journal_reader=None,
+                disabled_reason=BOOKING_MISCONFIGURED_MESSAGE,
+            )
+        forbidden_roots: list[Path] = []
+        snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
+        if snapshot_dir:
+            snapshot_path = Path(snapshot_dir)
+            if snapshot_path.is_absolute():
+                forbidden_roots.append(snapshot_path)
+        change_log = SqliteJournalChangeLog(log_dir, forbidden_roots=tuple(forbidden_roots))
+        writer_creds = (
+            environ.get("JOURNAL_WRITER_CREDENTIALS_FILE", "").strip()
+            or environ.get("WATCHLIST_WRITER_CREDENTIALS_FILE", "").strip()
+        )
+        reader_creds = environ.get("PORTFOLIO_SHEETS_CREDENTIALS_FILE", "").strip() or None
+        session = build_writer_session(
+            writer_creds,
+            enabled=True,
+            readonly_credentials_file=reader_creds,
+        )
+    except (ConfigurationError, JournalChangeLogError, SheetsWriterCredentialError) as exc:
+        logger.warning("booking_service_disabled type=%s", type(exc).__name__)
+        return BookingService(
+            writer=None,
+            journal_reader=None,
+            disabled_reason=BOOKING_MISCONFIGURED_MESSAGE,
+        )
+    owner_ref = config.expected_owner_ref
+    spreadsheet_id = config.spreadsheet_id
+    writer = SheetsJournalWriter(config, session, change_log=change_log)
+
+    def grant_factory(change_id: str, tool: str, granted_at: datetime) -> JournalWriteGrant:
+        """Bind each booking write strictly to configured owner, workbook and tool."""
+        return JournalWriteGrant(
+            owner_ref=owner_ref,
+            spreadsheet_id=spreadsheet_id,
+            change_id=change_id,
+            tool=tool,
+            granted_at=granted_at,
+        )
+
+    return BookingService(
+        writer=writer,
+        journal_reader=journal_reader,
+        grant_factory=grant_factory,
+        change_log=change_log,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Start uvicorn on ``127.0.0.1`` until the process stops.
 
@@ -162,6 +266,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     report_store = None if is_demo else _build_report_store(os.environ)
     master_db_path = None if is_demo else _build_master_db_path(os.environ)
     fresh_load_service = None if is_demo else _build_fresh_load_service(os.environ)
+    booking_service = None if is_demo else _build_booking_service(os.environ, journal_reader)
     app = create_mcp_app(
         source,
         settings,
@@ -169,6 +274,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         report_store=report_store,
         master_db_path=master_db_path,
         fresh_load_service=fresh_load_service,
+        booking_service=booking_service,
     )
     # Keep proxy headers off and omit access logs so headers, paths and client IPs stay out of logs.
     uvicorn.run(app, host=LISTEN_HOST, port=settings.port, proxy_headers=False, access_log=False)

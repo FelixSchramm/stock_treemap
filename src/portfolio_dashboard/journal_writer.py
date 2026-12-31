@@ -1261,6 +1261,26 @@ class SheetsJournalWriter:
     def __repr__(self) -> str:
         return f"SheetsJournalWriter(enabled={self._config.enabled!r})"
 
+    @property
+    def enabled(self) -> bool:
+        """Return True when the opt-in writer switch is on and a session is attached."""
+        return self._config.enabled and self._session is not None
+
+    def read_tabs(
+        self,
+        roles: Sequence[JournalTabRole],
+    ) -> tuple[dict[JournalTabRole, list[list[_GridCell]]] | None, str | None]:
+        """Read bounded value+formula grids for configured tabs without mutating state.
+
+        :param roles: Allowed tab roles configured in ``self._config.tab_policies``.
+        :return: ``(grids, error_code)`` with ``grids=None`` on refusal or read error.
+        """
+        if not self.enabled:
+            return None, "writer_disabled"
+        if not roles or any(role not in self._config.tab_policies for role in roles):
+            return None, "tab_not_configured"
+        return self._read_tabs(roles)
+
     def _preflight_common(
         self,
         *,
