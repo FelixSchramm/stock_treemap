@@ -82,7 +82,7 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 ### Depot › Rendite
 
 <a id="begriff-gesamtergebnis"></a>
-**Gesamtergebnis.** Was das Depot seit dem ersten Kauf insgesamt gebracht hat: heutiger Wert plus alle Verkäufe minus alle Käufe. Auch längst verkaufte Werte zählen mit. Gerechnet ist vor Steuern und ohne Dividenden.
+**Gesamtergebnis.** Was das Depot seit dem ersten Kauf oder einem gesetzten Starttag insgesamt gebracht hat: heutiger Wert plus alle Verkäufe minus alle Käufe. Ist ein Starttag gesetzt, zählen frühere Buchungen nicht; vorhandene Stücke gehen mit ihrem letzten Wert davor ein. Gerechnet ist vor Steuern und ohne Dividenden.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-vorsprung"></a>
@@ -98,15 +98,15 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-realisiert"></a>
-**Realisiert.** Gewinn oder Verlust aus allem, was schon verkauft oder wertlos ausgebucht ist. Dabei gelten die zuerst gekauften Stücke als zuerst verkauft. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
+**Realisiert.** Gewinn oder Verlust aus allem, was im betrachteten Zeitraum verkauft oder wertlos ausgebucht ist. Dabei gelten die zuerst gekauften Stücke als zuerst verkauft; ein Anfangsbestand geht mit seinem Wert vor dem Starttag ein. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-offen"></a>
-**Offen.** Gewinn oder Verlust der Stücke, die noch im Depot liegen: heutiger Wert minus das, was sie gekostet haben. Die Zahl steht erst fest, wenn verkauft wird. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
+**Offen.** Gewinn oder Verlust der Stücke, die noch im Depot liegen: heutiger Wert minus ihren Einstand; bei einem Anfangsbestand zählt der letzte Wert vor dem Starttag. Die Zahl steht erst fest, wenn verkauft wird. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-nettokaeufe"></a>
-**Nettokäufe.** Alle Käufe minus alle Verkäufe im selben Zeitraum. Eine positive Zahl heißt, es kam Geld ins Depot. Eine negative heißt, es wurde mehr verkauft als gekauft.
+**Nettokäufe.** Alle Käufe minus alle Verkäufe im selben Zeitraum; ein gesetzter Starttag zählt einen Anfangsbestand wie einen Kauf an diesem Tag. Eine positive Zahl heißt, es kam Geld ins Depot. Eine negative heißt, es wurde mehr verkauft als gekauft.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-etf-vergleich"></a>
@@ -826,6 +826,8 @@ Ein Tag ohne Kapital zählt als 1. Die Zahl reagiert stark auf Tage mit wenig Ka
 **ETF-Vergleich.** Jeder Nettokauf eines Tages kauft Anteile zum Schlusskurs, ein Nettoverkauf verkauft welche. Verglichen wird mit fünf thesaurierenden ETFs in Euro: MSCI World (`EUNL.DE`), FTSE All-World (`VWCE.DE`), S&P 500 (`SXR8.DE`), Nasdaq 100 (`SXRV.DE`) und DAX (`EXS1.DE`). Ein Vorsprung in Euro hängt am Zeitpunkt der Käufe, deshalb steht die zeitgewichtete Rendite daneben.
 
 **Varianten.** Die Hauptzahlen sind vor Steuern und ohne Dividenden. Daneben stehen das Ergebnis nach den gebuchten Steuern der Verkäufe und mit geschätzten Dividenden (vor dem Ex-Tag gehaltene Stücke mal Bruttodividende in Euro).
+
+**Starttag.** Ohne gesetzten Starttag (`PORTFOLIO_PERFORMANCE_START`) zählt das Depot ab der ersten Buchung. Ist ein Starttag gesetzt, bleiben frühere Käufe und Verkäufe unberücksichtigt; jede offene Position aus der Zeit davor beginnt am Starttag als Anfangsbestand zum letzten Schlusskurs in Euro vor dem Starttag, und ein bereits gestarteter, noch nicht eingetroffener Übertrag behält diesen Anfangswert ohne Zahlungsfluss.
 
 **Regeln.**
 

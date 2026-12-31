@@ -932,3 +932,34 @@ def test_adhoc_failed_write_is_reported_without_the_path(tmp_path):
         client.submit("facts", "ORCL")
 
     assert str(error.value) == REQUEST_ERROR_TEXT
+
+
+def test_adhoc_archival_helpers_require_matching_capability(tmp_path):
+    """AC4/AC5 (#541): archival grant and status are disclosed only to the owning session."""
+    client, store, clock = _adhoc(tmp_path)
+    owner_ref = "c" * 64
+    facts, capability = client.submit("facts", "ORCL")
+    _, foreign = client.submit("facts", "MSFT")
+    store.finish(facts.id, {"bundle": {}})
+    job, _ = client.submit(
+        "assessment",
+        "ORCL",
+        capability,
+        facts_id=facts.id,
+        consent=True,
+        archival_owner_ref=owner_ref,
+        archival_notice_version=1,
+    )
+    report_id = "abcdef0123456789" * 2
+    assert store.record_archive_status(job.id, "saved", report_id=report_id)
+
+    assert client.archival_grant(job.id, capability, expected_owner_ref=owner_ref) is not None
+    assert client.archival_grant(job.id, foreign, expected_owner_ref=owner_ref) is None
+    assert client.archival_grant(job.id, capability, expected_owner_ref="d" * 64) is None
+    assert client.archive_status(job.id, capability).report_id == report_id
+    assert client.archive_status(job.id, foreign) is None
+
+    clock.now = NOW + ADHOC_LIFETIME
+    assert client.archival_grant(job.id, capability) is None
+    assert client.archive_status(job.id, capability) is None
+

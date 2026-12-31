@@ -2,8 +2,8 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/depot-reliability
-issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
+integration_branch: agents/portfolio-mcp
+issues: [517, 518, 519, 520, 521, 522, 599]
 ---
 
 # HANDOVER
@@ -13,30 +13,27 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- Issue **#466**: PR **#579** merged into `agents/depot-reliability` (`2348382`; review fix `f2e2d53`); follow-up **#580** opened for `markets.py` fallback timestamp retention.
-- Issue **#467**: PR **#581** merged into `agents/depot-reliability` (`ce5f99f`); verified with `ruff check .`, full offline pytest (`5071 passed, 1 skipped`), and 390px/1280px CDP visual inspection.
-- Issue **#468**: PR **#582** merged into `agents/depot-reliability` (`35327c2`, no review fixes needed); verified with `ruff check .` and full offline pytest (`5084 passed, 1 skipped`).
-- Issue **#469**: PR **#583** merged into `agents/depot-reliability` (`02b00da`; review fix `bdbe2a2`); verified with `ruff check .`, targeted tests (`166 passed`), and full offline pytest (`5100 passed, 1 skipped`).
-- Issue **#470**: PR **#584** merged into `agents/depot-reliability` (`5078ffc`, no review fixes needed); verified with `ruff check .`, targeted tests (`47 passed`), and full offline pytest (`5103 passed, 1 skipped`).
-- Issue **#471**: PR **#585** merged into `agents/depot-reliability` (`c1fac66`; review fix `7b6a71a`); verified with `ruff check .`, targeted backend tests (`105` + `93 passed`), full offline pytest (`5112 passed, 1 skipped`), and the documented `metrics` CLI smoke test.
-- Issue **#472**: PR **#586** merged into `agents/depot-reliability` (`b6e4201`, no review fixes needed); verified with `ruff check .`, targeted tests (`65` + `65 passed`), and full offline pytest (`5121 passed, 1 skipped`).
-- Issue **#473**: PR **#587** merged into `agents/depot-reliability` (`27cc9bf`, no review fixes needed); verified with `ruff check .`, targeted tests (`188 passed`), AST parity check, transitive import isolation, and full offline pytest (`5124 passed, 1 skipped`).
-- Issue **#474**: PR **#588** merged into `agents/depot-reliability` (`ffee8e7`, no review fixes needed); verified with `ruff check .`, targeted tests (`152 passed`), isolated imports, AST parity check, and full offline pytest (`5132 passed, 1 skipped`).
-- Issue **#475**: PR **#589** merged into `agents/depot-reliability` (`346a339`, no review fixes needed); verified with `ruff check .`, targeted tests (`148 passed`), AST parity check, fresh stdlib-only import isolation, cycle-free caller imports, and full offline pytest (`5134 passed, 1 skipped`).
+- Issue **#517** – PR **#628** merged into `agents/portfolio-mcp` (`7c0b4c9`); issue closed. Private loopback-only MCP endpoint (`mcp==2.3.0`, API key guard, strict Host/Origin/1 MiB checks, German instructions, `get_status`, `deploy/depot-mcp.service.template`, `httpx2` compatibility in `report_access`). Full CI run `52978146729` green on `db63463`.
+- Issue **#518** – PR **#629** merged into `agents/portfolio-mcp` (`198caf6`); issue closed. Adds `get_depot`, `get_performance`, `get_risk` and `list_transactions` (`depot_tools.py`, shared `{value, unit, as_of, reason}` shape, 60s cached Sheet journal reader, isolated Sheet failure handling, candidate lists for ambiguous names, `demo_journal_result`). Reviewer fixes in `41791f6`; full CI run `52982497443` green on `41791f6`.
+- Issue **#519** – PR **#630** merged into `agents/portfolio-mcp` (`ab00639`); issue closed. Adds `search_shares`, `list_watchlist`, `get_markets`, `get_share_analysis`, `list_reports` and `get_report` (`analysis_tools.py`, `REPORTS_DIR` read-only loader in `__main__.py`, external content markers, `docs/PORTFOLIO_MCP.md`). Reviewer fixes in `983b635`; full CI run `52986546339` green on `983b635`.
+- Issue **#520** – PR **#631** merged into `agents/portfolio-mcp` (`02775c3`); issue closed. Adds `get_value_facts` and `start_fresh_load` (`value_facts.py`, `mcp_server/value_facts.py`, `yahoo_rate_limited` + `_RateLimitProxy` and optional `include_value_facts` hook in `backend/adhoc_facts.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_value_facts.py`). Reviewer fixes in `3a2f4a7`; full CI run `52991725370` green on `3a2f4a7`.
+- Issue **#521** – PR **#632** merged into `agents/portfolio-mcp` (`e93d0f4`); issue closed. Adds `calculate_dcf_cases` and `get_portfolio_fit` (`dcf_tools.py`, `_resolve_stored_share` / `FreshLoadService.raw_result` in `mcp_server/value_facts.py`, tool wiring in `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_dcf_tools.py`). Reviewer fixes in `e9b299f`; full CI run `53001053077` green on `e9b299f`.
+- Issue **#522** – PR **#633** merged into `agents/portfolio-mcp` (`0359295`); issue closed. Adds `preview_report` and `save_report` (`mcp_server/report_tools.py`, `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_report_tools.py`, `tests/test_mcp_server.py`). Reviewer fixes in `bf7ec34`; full CI run `53004807069` green on `bf7ec34`. Follow-ups: `#634` (strict JSON parsing over HTTP/SDK `pre_parse_json`) and `#635` (`deleted_replay` preview effect).
+- Issue **#599** – PR **#636** merged into `agents/portfolio-mcp` (`ae271c1`); issue closed. Adds `skills/value-analysis/SKILL.md`, `docs/MCP_SERVER.md` (linked from `docs/PI_BACKEND.md`) and `tests/test_mcp_skill_e2e.py`. Reviewer doc fix in `de1fad9`; full CI run `53009566485` green on `de1fad9`.
 
 ## In progress
 
-- (none)
+- None.
 
 ## Next step
 
-- All listed epic issues (#466–#475) are merged into `agents/depot-reliability`.
+- All planned issues in epic `#482` (`#517`–`#522`, `#599`) are merged into `agents/portfolio-mcp`. Separate owner steps remain: installing/starting the MCP service on `hal`, opening Tailscale Funnel for `/mcp`, configuring credentials/connector/skill, and merging to `main`.
 
 ## Open questions / decisions taken
 
-- (none — settled decisions recorded in `docs/decisions.md`)
+- Full pytest suite must never run locally on host `hal` (memory limit); run only affected test files sequentially without `-n` and rely on GitHub CI for the full suite.
 
 ## Known pitfalls
 
-- Never force-push `agents/depot-reliability`.
-- Issue PRs target `agents/depot-reliability`, not the default branch; the reviewer closes issues manually after merging.
+- Never force-push `agents/portfolio-mcp`.
+- Issue PRs target `agents/portfolio-mcp`, not the default branch; the reviewer closes issues manually after merging.

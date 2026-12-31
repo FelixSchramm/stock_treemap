@@ -44,6 +44,7 @@ from portfolio_dashboard.backend.settings import load_settings
 from portfolio_dashboard.config import ConfigurationError, Mode, parse_watchlist_range
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
+from portfolio_dashboard.ledger import Transaction, TransactionKind
 from portfolio_dashboard.market_data import YFinanceProvider
 from portfolio_dashboard.models import (
     Instrument,
@@ -52,7 +53,7 @@ from portfolio_dashboard.models import (
     QuoteUnit,
     ValueStatus,
 )
-from portfolio_dashboard.performance import DepotPerformance, Figure
+from portfolio_dashboard.performance import DepotPerformance, Figure, build_performance
 from portfolio_dashboard.portfolio_risk import DepotRisk, ReportDate
 from portfolio_dashboard.refresh import DashboardBundle, PortfolioRefreshCoordinator
 from portfolio_dashboard.sheet_tables import (
@@ -1161,6 +1162,7 @@ def _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows, *, depot_row
     transport = Session(Response(depot_payload), Response(watch_payload), Response({}, 400))
     transport.close = Mock()
     monkeypatch.setattr(daily, "build_readonly_session", Mock(return_value=transport))
+    return yahoo
 
 
 @pytest.mark.parametrize("instrument_rows,expected_form", [
@@ -1176,8 +1178,6 @@ def _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows, *, depot_row
     ([["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "EUR", 46000]], None),
     # AC3: no record at all
     ([], None),
-    # AC3: non-stock record with matching symbol
-    ([["XX0000000011", "Synthetic 1", "ETF", "", "acc", "", "Demo", "", "SYN1", "NMS", "USD", 46000]], None),
     # AC4: two checked records with the same symbol (different venues/forms)
     ([
         ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
@@ -1247,3 +1247,389 @@ def test_depot_and_watchlist_us_share_keeps_depot_equity_form(settings, monkeypa
         updated = store.get_company(db, "SYN1")
     assert updated.sources == ("depot", "watchlist")
     assert updated.equity_form == depot_form
+
+
+def test_watchlist_without_type_registers_from_checked_stock_record(settings, monkeypatch):
+    """AC1: an untyped Watchlist share uses the unique checked matching stock record."""
+    instrument_rows = [
+        ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+    ]
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        company = store.get_company(db, "SYN1")
+    assert company is not None
+    assert company.sources == ("watchlist",)
+    assert company.equity_form == "share"
+
+
+@pytest.mark.parametrize("kind,form,dist", [
+    ("ETF", "", "acc"),
+    ("Derivat", "", ""),
+])
+def test_watchlist_without_type_skips_checked_non_stock(settings, monkeypatch, kind, form, dist):
+    """AC2: an untyped Watchlist row matching a checked ETF or derivative is not registered."""
+    instrument_rows = [
+        ["XX0000000011", "Synthetic 1", kind, form, dist, "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+    ]
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+
+
+@pytest.mark.parametrize("instrument_rows", [
+    # No record at all
+    [],
+    # Record without check date
+    [["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", ""]],
+    # Different venue
+    [["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NYQ", "USD", 46000]],
+    # Different currency
+    [["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "EUR", 46000]],
+    # Two checked records with the same symbol
+    [
+        ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+        ["XX0000000022", "Synthetic 2", "Aktie", "adr", "", "", "Demo", "", "SYN1", "NYQ", "USD", 46000],
+    ],
+])
+def test_watchlist_without_type_skips_unmatched_or_ambiguous_records(
+    settings, monkeypatch, instrument_rows,
+):
+    """AC3: an untyped Watchlist row is not registered without a unique checked match."""
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+
+
+@pytest.mark.parametrize("watch_kind,instrument_rows,registered", [
+    # Contradicting checked ETF record -> excluded
+    (
+        "Aktie",
+        [["XX0000000011", "Synthetic 1", "ETF", "", "acc", "", "Demo", "", "SYN1", "NMS", "USD", 46000]],
+        False,
+    ),
+    # Contradicting checked derivative record -> excluded
+    (
+        "Aktie",
+        [["XX0000000011", "Synthetic 1", "Derivat", "", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000]],
+        False,
+    ),
+    # Explicit Watchlist ETF contradicts checked stock record -> excluded
+    (
+        "ETF",
+        [["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000]],
+        False,
+    ),
+    # Explicit Watchlist stock without checked record still counts
+    ("Aktie", [], True),
+])
+def test_watchlist_explicit_type_respects_checked_record(
+    settings, monkeypatch, watch_kind, instrument_rows, registered,
+):
+    """AC4: an explicit Watchlist type counts unless it contradicts the checked record."""
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=watch_kind),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        company = store.get_company(db, "SYN1")
+    if registered:
+        assert company is not None
+        assert company.sources == ("watchlist",)
+        assert company.equity_form is None
+    else:
+        assert company is None
+
+
+def test_depot_and_watchlist_without_type_stays_one_company(settings, monkeypatch):
+    """AC5: an untyped Watchlist row merges with the active Depot listing without overriding it."""
+    instrument_rows = [
+        ["XX0000000011", "Synthetic 1", "Aktie", "adr", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+    ]
+    depot_rows = [["T00001", 46000, "XX0000000011", "Kauf", 1, "", "", "", 10, "", "", ""]]
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows, depot_rows=depot_rows, held=True)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        company = store.get_company(db, "SYN1")
+    assert company is not None
+    assert company.sources == ("depot", "watchlist")
+    assert company.isin == "XX0000000011"
+    assert company.equity_form == "adr"
+    assert company.exchange == "NMS"
+    assert company.currency == "USD"
+    assert company.scale == Decimal(1)
+
+
+def test_watchlist_price_failure_keeps_registered_company_and_analysis(settings, monkeypatch):
+    """AC7: a failing Watchlist price keeps an existing company and analysis until row or record disappears."""
+    instrument_rows = [
+        ["XX0000000011", "Synthetic 1", "Aktie", "share", "", "", "Demo", "", "SYN1", "NMS", "USD", 46000],
+        ["XX0000000022", "Synthetic 2", "Aktie", "share", "", "", "Demo", "", "SYN2", "NMS", "USD", 46000],
+        ["XX0000000033", "Microsoft", "Aktie", "share", "", "", "Demo", "", "MSFT", "NMS", "USD", 46000],
+    ]
+    watch_rows = [
+        row(name="Synthetic 1", symbol="SYN1", exchange="NMS", currency="USD", ticker="SYN1", kind=""),
+    ]
+    # Run 1: SYN1 loads price and is registered; store a synthetic analysis result.
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db, db:
+        first_run_ids = {run.id for run in _runs(db)}
+        assert store.get_company(db, "SYN1") is not None
+        assert store.get_company(db, "MSFT").sources == ("default",)
+        store.upsert_result(db, store.Result("analysis", "SYN1", "summary", DAY, {"ok": True}))
+
+    # Run 2: SYN1 fails to load price; brand-new SYN2 and default-only MSFT also fail to load price.
+    two_rows = watch_rows + [
+        row(name="Synthetic 2", symbol="SYN2", exchange="NMS", currency="USD", ticker="SYN2", kind=""),
+        row(name="Microsoft", symbol="MSFT", exchange="NMS", currency="USD", ticker="MSFT", kind=""),
+    ]
+    yahoo = _us_watchlist_sources(monkeypatch, instrument_rows, two_rows)
+    yahoo.rejected.update({"SYN1", "SYN2", "MSFT"})
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        second_run = next(run for run in _runs(db) if run.id not in first_run_ids)
+        assert second_run.status == "partial"
+        assert store.get_company(db, "SYN1") is not None
+        assert store.get_result(db, "analysis", "SYN1", "summary", None) is not None
+        assert store.get_company(db, "SYN2") is None
+        assert store.get_company(db, "MSFT").sources == ("default",)
+
+    # Run 3: metadata mismatch still excludes the Watchlist company.
+    yahoo = _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    yahoo.specs["SYN1"]["symbol"] = "SYN-OTHER"
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+        assert store.get_result(db, "analysis", "SYN1", "summary", None) is None
+
+    # Re-register SYN1, then verify removing its checked record removes company and analysis.
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db, db:
+        store.upsert_result(db, store.Result("analysis", "SYN1", "summary", DAY, {"ok": True}))
+    yahoo = _us_watchlist_sources(monkeypatch, [], watch_rows)
+    yahoo.rejected.add("SYN1")
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+        assert store.get_result(db, "analysis", "SYN1", "summary", None) is None
+
+    # Re-register SYN1, then verify removing the Watchlist row removes company and analysis.
+    _us_watchlist_sources(monkeypatch, instrument_rows, watch_rows)
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db, db:
+        store.upsert_result(db, store.Result("analysis", "SYN1", "summary", DAY, {"ok": True}))
+    _us_watchlist_sources(monkeypatch, instrument_rows, [])
+    assert main(["daily", "depot-watchlist"]) == 0
+    with closing(store.open_store(settings.db_path)) as db:
+        assert store.get_company(db, "SYN1") is None
+        assert store.get_result(db, "analysis", "SYN1", "summary", None) is None
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    (None, None), ("", None), ("   ", None), ("2024-06-03", date(2024, 6, 3)),
+    (" 2024-06-03 ", date(2024, 6, 3)),
+])
+def test_performance_start_setting_accepts_empty_and_iso_date(tmp_path, raw, expected):
+    """AC1/AC2: unset or blank disables the start day; ISO YYYY-MM-DD is parsed and hidden from repr."""
+    env = {
+        "DEPOT_DB_PATH": str(tmp_path / "master.sqlite"),
+        "PORTFOLIO_SHEET_ID": "synthetic-source",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/synthetic/key.json",
+    }
+    if raw is not None:
+        env["PORTFOLIO_PERFORMANCE_START"] = raw
+    loaded = load_settings(env)
+    assert loaded.performance_start == expected
+    if expected is not None:
+        assert expected.isoformat() not in repr(loaded)
+
+
+@pytest.mark.parametrize("raw", [
+    "03.06.2024", "2024-13-01", "20240603", "2024-02-30", "<Startdatum>",
+])
+def test_performance_start_setting_rejects_invalid_values_without_echo(tmp_path, raw):
+    """AC3: invalid dates raise ConfigurationError naming the variable without echoing the value."""
+    env = {
+        "DEPOT_DB_PATH": str(tmp_path / "master.sqlite"),
+        "PORTFOLIO_SHEET_ID": "synthetic-source",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/synthetic/key.json",
+        "PORTFOLIO_PERFORMANCE_START": raw,
+    }
+    with pytest.raises(ConfigurationError) as error:
+        load_settings(env)
+    message = str(error.value)
+    assert "PORTFOLIO_PERFORMANCE_START" in message
+    assert raw not in message
+
+
+def test_combine_filters_positions_sold_before_start():
+    """AC1/AC2/AC5: start cuts figures and excludes earlier closed instruments from metadata."""
+    start = date(2024, 6, 3)
+    as_of = date(2025, 6, 3)
+    txns = (
+        Transaction("T1", date(2022, 1, 10), "OLD", TransactionKind.BUY, Decimal(10), 1,
+                    amount_eur=Decimal(1000)),
+        Transaction("T2", date(2023, 5, 5), "OLD", TransactionKind.SALE, Decimal(10), 2,
+                    amount_eur=Decimal(1200), tax_eur=Decimal(0)),
+        Transaction("T3", date(2022, 2, 10), "MISS", TransactionKind.BUY, Decimal(1), 3,
+                    amount_eur=Decimal(100)),
+        Transaction("T4", date(2023, 8, 10), "MISS", TransactionKind.SALE, Decimal(1), 4,
+                    amount_eur=Decimal(110), tax_eur=Decimal(0)),
+        Transaction("T5", date(2022, 3, 1), "HOLD", TransactionKind.BUY, Decimal(1), 5,
+                    amount_eur=Decimal(100)),
+        Transaction("T6", date(2022, 4, 1), "EST", TransactionKind.BUY, Decimal(1), 6,
+                    amount_eur=Decimal(900)),
+    )
+    instruments = {
+        "OLD": PriceSeries({date(2022, 1, 10): Decimal(100), date(2023, 5, 5): Decimal(120)},
+                           {}, estimated=True),
+        "HOLD": PriceSeries({
+            date(2022, 3, 1): Decimal(100), date(2024, 5, 31): Decimal(400),
+            start: Decimal(400), as_of: Decimal(500),
+        }, {}),
+        "EST": PriceSeries({
+            date(2022, 4, 1): Decimal(900), date(2024, 5, 31): Decimal(100),
+            start: Decimal(100), as_of: Decimal(100),
+        }, {}, estimated=True),
+    }
+    prices = PerformancePrices(
+        instruments=instruments,
+        etfs={},
+        missing={"MISS": "fehlt", "EUNL.DE": "fehlt"},
+        estimated_count=2,
+        largest_estimated_share_percent=Decimal("99.9"),
+    )
+    names = {"OLD": "Old Co", "MISS": "Missing Co", "HOLD": "Hold Co", "EST": "Est Co"}
+    values = {"HOLD": Decimal(500), "EST": Decimal(100)}
+
+    full = depot_performance._combine(txns, prices, as_of=as_of, values=values, names=names)
+    assert full.start is None
+    assert set(full.names) == {"OLD", "MISS", "HOLD", "EST"}
+    assert full.estimated == ("EST", "OLD")
+    assert full.missing == {"MISS": "fehlt", "EUNL.DE": "fehlt"}
+    assert full.largest_estimated_share_percent == Decimal("99.9")
+
+    cut = depot_performance._combine(
+        txns, prices, as_of=as_of, values=values, names=names, start=start)
+    expected = build_performance(
+        txns, as_of=as_of, values=values,
+        closes={isin: s.closes for isin, s in instruments.items()},
+        etf_closes={symbol: {} for symbol in COMPARISON_ETFS},
+        start=start,
+    )
+    assert cut.start == start
+    assert cut.performance == expected
+    assert cut.names == {"HOLD": "Hold Co", "EST": "Est Co"}
+    assert cut.estimated == ("EST",)
+    assert cut.missing == {"EUNL.DE": "fehlt"}
+    assert cut.largest_estimated_share_percent == Decimal(20)
+
+
+def test_combine_excludes_sold_only_estimated_instrument_at_start():
+    """AC5: when the only estimated instrument was sold before start, the share becomes zero."""
+    start = date(2024, 6, 3)
+    as_of = date(2025, 6, 3)
+    txns = (
+        Transaction("T1", date(2022, 1, 10), "OLD", TransactionKind.BUY, Decimal(1), 1,
+                    amount_eur=Decimal(100)),
+        Transaction("T2", date(2023, 5, 5), "OLD", TransactionKind.SALE, Decimal(1), 2,
+                    amount_eur=Decimal(120), tax_eur=Decimal(0)),
+        Transaction("T3", date(2022, 3, 1), "HOLD", TransactionKind.BUY, Decimal(1), 3,
+                    amount_eur=Decimal(100)),
+    )
+    instruments = {
+        "OLD": PriceSeries({date(2022, 1, 10): Decimal(100), date(2023, 5, 5): Decimal(120)},
+                           {}, estimated=True),
+        "HOLD": PriceSeries({date(2022, 3, 1): Decimal(100), date(2024, 5, 31): Decimal(110),
+                             as_of: Decimal(120)}, {}),
+    }
+    prices = PerformancePrices(
+        instruments=instruments, etfs={}, missing={},
+        estimated_count=1, largest_estimated_share_percent=Decimal(50),
+    )
+    cut = depot_performance._combine(
+        txns, prices, as_of=as_of, values={"HOLD": Decimal(120)},
+        names={"OLD": "Old Co", "HOLD": "Hold Co"}, start=start)
+    assert cut.estimated == ()
+    assert cut.names == {"HOLD": "Hold Co"}
+    assert cut.largest_estimated_share_percent == Decimal(0)
+
+
+def test_combine_keeps_in_transit_and_guards_unavailable_start():
+    """In-transit transfers stay active across start; failing cuts yield None for estimated share."""
+    start = date(2024, 6, 3)
+    as_of = date(2025, 6, 3)
+    txns = (
+        Transaction("T1", date(2023, 1, 1), "SRC", TransactionKind.BUY, Decimal(1), 1,
+                    amount_eur=Decimal(100)),
+        Transaction("T2", date(2024, 5, 30), "SRC", TransactionKind.TRANSFER_OUT, Decimal(1), 2),
+        Transaction("T3", date(2024, 6, 5), "DST", TransactionKind.TRANSFER_IN, Decimal(1), 3,
+                    reference="T2"),
+    )
+    prices = PerformancePrices(
+        instruments={"SRC": PriceSeries({date(2024, 5, 30): Decimal(100)}, {}, estimated=True)},
+        etfs={}, missing={"DST": "fehlt"}, estimated_count=1,
+        largest_estimated_share_percent=Decimal(100),
+    )
+    names = {"SRC": "Source", "DST": "Dest"}
+
+    # Missing opening close on DST is not needed because DST arrives after start,
+    # but start > as_of and rejected_rows must still keep active metadata and return None share.
+    future = depot_performance._combine(
+        txns, prices, as_of=date(2024, 6, 1), values={"DST": Decimal(100)},
+        names=names, start=start)
+    assert future.names == names
+    assert future.estimated == ("SRC",)
+    assert future.missing == {"DST": "fehlt"}
+    assert future.largest_estimated_share_percent is None
+
+    rejected = depot_performance._combine(
+        txns, prices, as_of=as_of, values={"DST": Decimal(100)},
+        names=names, rejected_rows=1, start=start)
+    assert rejected.names == names
+    assert rejected.largest_estimated_share_percent is None
+
+
+def test_nightly_and_step_store_the_configured_performance_start(settings, sources, series, monkeypatch):
+    """AC6: step depot-performance and full nightly run persist the same start day and figures."""
+    start = date(2026, 6, 3)
+    configured = replace(settings, performance_start=start)
+    sheet, _, _ = sources
+
+    step_run = daily.run_daily(
+        configured, step="depot-performance", clock=lambda: NOW,
+        ticker_factory=series.ticker, sleep=lambda _: None,
+    )
+    assert (step_run.status, step_run.error) == ("ok", None)
+    _, step_result, _ = _results(configured)
+
+    sheet()
+    for name in ("refresh_valuation", "refresh_analysis_data", "refresh_markets"):
+        monkeypatch.setattr(daily, name, Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
+    nightly_run = daily.run_daily(
+        configured, clock=lambda: NOW, ticker_factory=series.ticker, sleep=lambda _: None,
+    )
+    assert (nightly_run.status, nightly_run.error) == ("ok", None)
+    _, nightly_result, _ = _results(configured)
+
+    assert step_result.payload.start == start
+    assert nightly_result.payload.start == start
+    assert nightly_result.payload == step_result.payload

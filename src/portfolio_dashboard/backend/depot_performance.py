@@ -12,13 +12,18 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from itertools import pairwise
 
-from portfolio_dashboard.ledger import Transaction, TransactionKind
+from portfolio_dashboard.ledger import Transaction, TransactionKind, build_ledger
+from portfolio_dashboard.models import InstrumentType, PortfolioSnapshot, SnapshotStatus
 from portfolio_dashboard.performance import (
     DepotPerformance,
+    _cut_at_start,
+    _journal_problem,
     _settled,
+    _units,
     build_performance,
 )
 from portfolio_dashboard.refresh import DashboardBundle
+from portfolio_dashboard.sheet_tables import InstrumentRecord, Tables
 from portfolio_dashboard.sheets_adapter import JournalReadResult
 
 from . import store
@@ -36,14 +41,55 @@ PARTIAL_MESSAGE = "Die Rendite-Berechnung ist unvollständig."
 _LOG = logging.getLogger(__name__)
 
 
+def _active_scope(
+    transactions: Sequence[Transaction],
+    prices: PerformancePrices,
+    *,
+    as_of: date,
+    start: date | None,
+    rejected_rows: int,
+) -> tuple[set[str], Decimal | None]:
+    """Return the ISINs and largest estimated share from ``start`` on.
+
+    Without ``start``, every traded ISIN and the full-history share apply.
+    """
+    if start is None:
+        return {txn.isin for txn in transactions}, prices.largest_estimated_share_percent
+    settled = _settled(transactions)
+    held_before: dict[str, Decimal] = {}
+    for txn in settled:
+        if txn.day < start:
+            held_before[txn.isin] = held_before.get(txn.isin, Decimal(0)) + _units(txn)
+    active = {isin for isin, qty in held_before.items() if qty} | {
+        txn.isin for txn in settled if txn.day >= start
+    }
+    instruments = {
+        isin: series for isin, series in prices.instruments.items() if isin in active
+    }
+    if not any(series.estimated for series in instruments.values()):
+        return active, Decimal(0)
+    if (
+        _journal_problem(transactions, build_ledger(transactions), rejected_rows, as_of) is not None
+        or start > as_of
+    ):
+        return active, None
+    closes = {isin: series.closes for isin, series in prices.instruments.items()}
+    cut, problem = _cut_at_start(transactions, closes, start)
+    if problem is not None:
+        return active, None
+    return active, _largest_estimated_share(_settled(cut), instruments, as_of)
+
+
 def _combine(
     transactions: Sequence[Transaction], prices: PerformancePrices, *, as_of: date,
     values: Mapping[str, Decimal | None], names: Mapping[str, str], rejected_rows: int = 0,
+    start: date | None = None,
 ) -> DepotPerformance:
     """Run the performance core on the series and keep what a view needs beside it.
 
     :param values: EUR value per ISIN of the open positions on ``as_of``.
     :param names: instrument name per ISIN.
+    :param start: optional first day to include; excludes earlier closed positions.
     """
     performance = build_performance(
         transactions, as_of=as_of, values=values,
@@ -54,21 +100,31 @@ def _combine(
             symbol: prices.etfs[symbol].closes if symbol in prices.etfs else {}
             for symbol in COMPARISON_ETFS
         },
-        rejected_rows=rejected_rows, problem=prices.problem,
+        rejected_rows=rejected_rows, problem=prices.problem, start=start,
     )
-    traded = {txn.isin for txn in transactions}
+    active, largest_share = _active_scope(
+        transactions, prices, as_of=as_of, start=start, rejected_rows=rejected_rows)
+    missing = prices.missing if start is None else {
+        key: reason for key, reason in prices.missing.items()
+        if key in active or key in COMPARISON_ETFS
+    }
     return DepotPerformance(
         performance,
-        {isin: name for isin, name in names.items() if isin in traded},
-        tuple(sorted(isin for isin, series in prices.instruments.items() if series.estimated)),
-        prices.largest_estimated_share_percent,
-        prices.missing,
+        {isin: name for isin, name in names.items() if isin in active},
+        tuple(sorted(
+            isin for isin, series in prices.instruments.items()
+            if series.estimated and isin in active
+        )),
+        largest_share,
+        missing,
+        start,
     )
 
 
 def refresh_depot_performance(
     db: sqlite3.Connection, journal: JournalReadResult | None, depot: DashboardBundle | None,
     started: datetime, day: date, *, request_prices: bool, missing_only: bool = False,
+    start: date | None = None,
     **request_options,
 ) -> bool:
     """Store the performance of the journal with the depot values of this run.
@@ -81,6 +137,7 @@ def refresh_depot_performance(
     :param day: valuation day.
     :param request_prices: False uses the stored price series only.
     :param missing_only: True requests only series missing for the current listing.
+    :param start: optional first day to include in the performance calculation.
     :param request_options: passed to ``refresh_performance_prices``.
     :return: False if a price request failed or nothing could be stored.
     """
@@ -94,6 +151,7 @@ def refresh_depot_performance(
                     for item in depot.valuation.positions},
             names={record.isin: record.name for record in journal.tables.instruments},
             rejected_rows=journal.tables.rejected_rows,
+            start=start,
         )
         with db:
             store.upsert_result(db, store.Result("depot", "", "performance", day, result))
@@ -188,3 +246,32 @@ def demo_depot_performance(as_of: date, open_values: Sequence[Decimal]) -> Depot
     return _combine(
         transactions, prices, as_of=as_of, names=_DEMO_NAMES,
         values=dict(zip((_DEMO_A, _DEMO_B), open_values, strict=True)))
+
+
+def demo_journal_result(attempted_at: datetime) -> JournalReadResult:
+    """Build the synthetic journal matching ``demo_depot_performance``.
+
+    :param attempted_at: Timezone-aware synthetic read timestamp.
+    :return: Complete ``JournalReadResult`` with demo instruments, bookings and FIFO ledger.
+    """
+    types = {
+        _DEMO_A: InstrumentType.STOCK,
+        _DEMO_B: InstrumentType.ETF,
+        _DEMO_C: InstrumentType.STOCK,
+        _DEMO_D: InstrumentType.DERIVATIVE,
+    }
+    instruments = tuple(
+        InstrumentRecord(isin=isin, name=name, instrument_type=types[isin], source_row=row)
+        for row, (isin, name) in enumerate(_DEMO_NAMES.items(), start=2)
+    )
+    transactions = tuple(
+        Transaction(
+            f"D{row:02}", day, isin, kind, Decimal(units), row,
+            amount_eur=Decimal(amount),
+            tax_eur=None if tax is None else Decimal(tax),
+        )
+        for row, (day, isin, kind, units, amount, tax) in enumerate(_DEMO_BOOKINGS, start=1)
+    )
+    tables = Tables(instruments, transactions, ())
+    snapshot = PortfolioSnapshot(attempted_at=attempted_at, status=SnapshotStatus.COMPLETE)
+    return JournalReadResult(snapshot, (), tables, build_ledger(transactions))

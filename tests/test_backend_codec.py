@@ -123,3 +123,27 @@ def test_backend_imports_without_streamlit():
         "import sys\nfrom portfolio_dashboard.backend import codec, store\n"
         "assert 'streamlit' not in sys.modules"
     )], check=True)
+
+
+def test_depot_performance_round_trip_and_missing_start():
+    """AC4: older DepotPerformance payloads without start decode with start=None."""
+    from portfolio_dashboard.ledger import Transaction, TransactionKind
+    from portfolio_dashboard.performance import DepotPerformance, build_performance
+
+    txns = (Transaction(
+        "T1", date(2024, 1, 2), "XX0000000011", TransactionKind.BUY, Decimal(1), 1,
+        amount_eur=Decimal(100),
+    ),)
+    perf = build_performance(
+        txns, as_of=date(2025, 1, 2), values={"XX0000000011": Decimal(110)},
+        closes={"XX0000000011": {date(2024, 1, 2): Decimal(100)}}, etf_closes={},
+    )
+    stored = DepotPerformance(
+        perf, {"XX0000000011": "Synth"}, (), Decimal(0), {}, start=date(2024, 6, 3))
+    encoded = json.loads(json.dumps(encode(stored)))
+    assert decode(DepotPerformance, encoded) == stored
+
+    encoded.pop("start")
+    restored = decode(DepotPerformance, encoded)
+    assert restored.start is None
+    assert restored.performance == perf

@@ -65,6 +65,7 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
 | `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:K300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
+| `PORTFOLIO_PERFORMANCE_START` | Nein | Privates Startdatum der Renditeberechnung im Format `JJJJ-MM-TT`. Standardmäßig leer (gesamte Historie). Nach einer Änderung den Schritt `depot-performance` ausführen. |
 | `PORTFOLIO_PRIVATE_DATA_DIR` | Nein | Pfad zur privaten Ablage, etwa `<privates Verzeichnis>`. Für spätere Schritte vorgesehen. |
 | `PORTFOLIO_FUNDAMENTALS_FILE` | Nein | Pfad zur privaten Identitätskonfiguration, etwa `<Pfad zur TOML-Datei>`. Für spätere Schritte vorgesehen. |
 | `PORTFOLIO_QUOTES_TTL_SECONDS` | Nein | Abruffrist für Kurse, standardmäßig 60 Sekunden. |
@@ -201,6 +202,11 @@ fehlender Kursreihe. Ein Split während der Haltedauer macht alle Zahlen „n. v
   Reihen für das aktuelle Listing (und bei einem fehlenden US-Listing einmal
   `EURUSD=X`) und erneuert den letzten Punkt, damit Bestand und Rendite nach
   „Aktualisieren“ denselben Wert zeigen.
+- Ist `PORTFOLIO_PERFORMANCE_START` (`JJJJ-MM-TT`) gesetzt, beginnen Kennzahlen,
+  Kurven, Vergleiche, `names`, `estimated`, `largest_estimated_share_percent`
+  und `missing` (außer Vergleichs-ETFs) an diesem Tag; das angewendete Datum
+  steht in `DepotPerformance.start`. Nach einer Änderung den Schritt
+  `depot-performance` ausführen.
 - Scheitert ein Kursabruf oder der Schritt selbst, ist der Lauf ein Teilergebnis.
   Depot, weitere Schritte und Veröffentlichung laufen weiter. Kann der Schritt
   nichts speichern, bleibt das vorherige Ergebnis mit seinem Stichtag stehen.
@@ -591,6 +597,16 @@ Snapshot-Bereinigung unter `data/` möglich bleiben.
   Tageslauf das aktuelle Watchlist-Ergebnis. Gespeicherte Tagesstände bleiben erhalten.
 - `companies` enthält aktive Depot-Aktien mit geprüfter Yahoo-Zuordnung,
   Watchlist-Aktien mit bestätigtem Anbieterkurs und die Standardauswahl.
+  Fehlt in der Watchlist-Zeile der Typ, übernimmt die Registrierung Typ und
+  Aktienform vom eindeutigen geprüften Eintrag in `Instrumente` mit demselben
+  Yahoo-Symbol, Handelsplatz und derselben Währung. ETFs, Derivate, fehlende,
+  ungeprüfte oder mehrdeutige Einträge sowie abweichende Handelsplätze oder
+  Währungen werden nicht registriert. Ein gesetzter Watchlist-Typ gilt weiter,
+  wird aber nicht registriert, wenn er dem geprüften Eintrag widerspricht.
+  Scheitert nur der Kursabruf einer bereits registrierten Watchlist-Aktie
+  (ohne `metadata_mismatch`), bleiben Eintrag und gespeicherte Analyseergebnisse
+  erhalten, solange Watchlist-Zeile und geprüfte Aktiengrundlage bestehen;
+  entfernte Zeilen entfallen weiterhin.
   Gemeinsame Symbole haben einen Eintrag mit den beteiligten Quellen. Bei
   gemeinsamen Symbolen hat die Depot-Zuordnung Vorrang, gefolgt von Watchlist
   und Standardauswahl. Einträge ohne aktuelle Quelle entfallen.
@@ -730,6 +746,7 @@ DEPOT_WEB_HOST=<Web-App:-Tailnet-Adresse-des-Pi>
 PORTFOLIO_SHEET_ID=<Google-Sheet-ID>
 PORTFOLIO_SHEETS_CREDENTIALS_FILE=<Pfad-zur-Servicekonto-JSON>
 PORTFOLIO_WATCHLIST_RANGE=<Optionaler-Watchlist-A1-Bereich>
+PORTFOLIO_PERFORMANCE_START=<Optionales-Startdatum-JJJJ-MM-TT>
 PORTFOLIO_PRIVATE_DATA_DIR=<Optionales-privates-Datenverzeichnis>
 PORTFOLIO_FUNDAMENTALS_FILE=<Pfad-zur-Identitaets-TOML>
 # Mit Leerzeichen in doppelten Anführungszeichen, etwa:
@@ -790,6 +807,10 @@ systemctl --user list-timers 'depot-*'
 journalctl --user -u depot-adhoc.service -n 100
 systemctl --user disable --now depot-adhoc.timer depot-adhoc.path
 ```
+
+Der optionale private [MCP-Dienst](MCP_SERVER.md) (nur lokal auf `127.0.0.1`,
+Pfad `/mcp`) für Claude-Abfragen und Wertanalysen ist separat eingerichtet und
+wird von `scripts/install_backend.sh` nicht automatisch installiert.
 
 ### Geprüftes Code-Update
 

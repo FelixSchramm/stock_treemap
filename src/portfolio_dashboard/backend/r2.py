@@ -293,8 +293,8 @@ class Publisher:
             self.backup(db_path, day)
 
 
-def load_publisher(values: Mapping[str, str] | None = None) -> Publisher:
-    """Read R2 settings independently of any Sheet or quote-provider configuration."""
+def _load_r2_client_and_bucket(values: Mapping[str, str] | None = None) -> tuple[Any, str]:
+    """Validate R2 environment settings and return the server-side S3 client and bucket."""
     values = os.environ if values is None else values
     names = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET")
     settings = []
@@ -306,12 +306,19 @@ def load_publisher(values: Mapping[str, str] | None = None) -> Publisher:
     account, access_key, secret_key, bucket = settings
     if not re.fullmatch(r"[A-Za-z0-9]+", account):
         raise ConfigurationError("Backend-Konfiguration ungültig: R2_ACCOUNT_ID.")
-    mirror = values.get("DEPOT_SNAPSHOT_DIR", "").strip()
     client = boto3.client(
         "s3", endpoint_url=f"https://{account}.r2.cloudflarestorage.com", region_name="auto",
         aws_access_key_id=access_key, aws_secret_access_key=secret_key,
         config=Config(request_checksum_calculation="when_required"),
     )
+    return client, bucket
+
+
+def load_publisher(values: Mapping[str, str] | None = None) -> Publisher:
+    """Read R2 settings independently of any Sheet or quote-provider configuration."""
+    values = os.environ if values is None else values
+    client, bucket = _load_r2_client_and_bucket(values)
+    mirror = values.get("DEPOT_SNAPSHOT_DIR", "").strip()
     return Publisher(client, bucket, Path(mirror).expanduser().resolve() if mirror else None)
 
 

@@ -108,6 +108,14 @@ Kandidatenfilter: mindestens 20 % unter dem 52-Wochen-Hoch, negatives 12–1-Mom
 - Ein fehlerhaftes Journal oder ein Split während der Haltedauer einer offenen Position macht das ganze Risiko „n. v.“. Eine Position ohne Zeile in `Instrumente` gilt als Position ohne Wert.
 - Berichtstermine liegen nach dem Stichtag; ein Termin am Stichtag selbst zählt nicht.
 
+### Festlegungen zum Starttag (#595)
+
+- Mit einem Starttag wird das vollständige Journal zuerst geprüft; abgelehnte oder widersprüchliche Buchungen davor machen alle Kennzahlen weiter „n. v.“ mit dem bisherigen Grund.
+- Alle Stücke, die aus Buchungen vor dem Starttag übrig sind, werden je ISIN zu einer unverknüpften Einbuchung am Starttag zusammengefasst, vor den Buchungen dieses Tages. Ihr Betrag ist der Anfangswert: Stückzahl × letzter nicht-negativer Schlusskurs in EUR vor dem Starttag. Die bestehende Regel zählt sie als Nettokauf, sodass Zahlungsströme, FIFO-Ergebnisse, XIRR, zeitgewichtete Rendite, Jahreswerte, Steuern, Verkaufsbilanz und ETF-Vergleiche ohne Sonderfälle daraus folgen.
+- Gewinne, Verluste, Verkäufe, Steuern und Dividenden vor dem Starttag zählen nicht.
+- Eine verknüpfte Ausbuchung vor dem Starttag, deren Einbuchung am oder nach dem Starttag ankommt, wird auf den Starttag verschoben (nach den Anfangseinbuchungen, vor den übrigen Buchungen des Tages). So bleiben die Stücke unterwegs im Depot und tragen ihren Anfangswert ohne Zahlungsstrom oder Doppelzählung auf die neue ISIN über.
+- Fehlt für eine Anfangsposition ein Schlusskurs vor dem Starttag, liegt der Starttag nach dem Stichtag oder bleiben ab dem Starttag weder Anfangsbestand noch Buchungen, sind alle Kennzahlen „n. v.“ mit deutschem Grund ohne Instrumentennamen. Ein Starttag vor oder auf der ersten Buchung ändert nichts.
+
 ## Nicht enthalten
 
 Streamlit-Ansichten, Kontostand, Einzahlungen, Zinsen, Quellensteuer, Kaufthesen, Kauf- und Verkaufsempfehlungen, Umschichtungsvorschläge, Kursszenarien aus angenommenem Gewinn und Bewertung, Handelssperren beim Broker, Änderungen am Sheet oder neue Buchungsarten.

@@ -103,7 +103,7 @@ Die synthetischen Tests prüfen den tatsächlichen Einstieg mit anonymen, fremde
 
 ### Automatische Prüfung und PR-Ablauf
 
-Der Workflow [CI](../.github/workflows/ci.yml) prüft Pull Requests nach `agents/integration` und `main` sowie Pushes auf diese beiden Branches. Er verwendet Python 3.12, uv 0.12.23 und die gesperrten Entwicklungsabhängigkeiten. Lokal dieselben drei Schritte ausführen:
+Der Workflow [CI](../.github/workflows/ci.yml) prüft Pull Requests nach `main` und nach allen Integrationsbranches (`agents/**`) sowie Pushes auf `main`, `agents/integration` und `agents/batch-1`. Er verwendet Python 3.12, uv 0.12.23 und die gesperrten Entwicklungsabhängigkeiten. Dieselben drei Schritte lokal, aber nicht auf dem Raspberry Pi, dort nur einzelne Testdateien:
 
 ```bash
 uv sync --locked
@@ -112,6 +112,8 @@ uv run --locked pytest
 ```
 
 Ruff prüft Python-Fehler, ungenutzte/undefinierte Namen und Importreihenfolge im gesamten Quellbaum. Pytest führt die gezielten Tests unter `tests/` aus; ein fehlgeschlagener Test beendet den CI-Job mit Fehler. `pytest-socket` sperrt IP-Sockets standardmäßig über die Pytest-Konfiguration. Lokale Unix-Sockets bleiben für Streamlits asyncio-Ereignisschleife erlaubt; der separate Fachmodul-Importtest sperrt auch diese. Fixtures bleiben synthetisch. CI erhält keine Produktions-Secrets und benötigt weder echtes Sheet noch Kursanbieterzugang. Nur Checkout, Werkzeug- und Dependency-Installation benötigen Netzwerkzugriff.
+
+Der Workflow [Relay check](../.github/workflows/relay-check.yml) führt die ganze Testsuite eines Integrationsbranches auf GitHub aus, damit das Relay sie nach einem Merge nicht auf dem Raspberry Pi laufen lassen muss. Er startet nur von Hand oder durch das Relay, z. B. `gh workflow run relay-check.yml --ref agents/integration`, und erst dann, wenn er auf `main` liegt. Umgebung und Rechte entsprechen der CI. Er führt `uv run --frozen pytest -p no:cacheprovider -rs -n 4` aus und legt die vollständige Ausgabe (`output.txt`) und den Exit-Code (`exit_code.txt`) drei Tage lang als Artefakt `relay-check` ab, auch bei fehlgeschlagenen Tests; der Job ist dann rot. Läufe brechen sich nicht gegenseitig ab. Namen und Dateien des Artefakts liest das Relay, deshalb nur zusammen mit `agent-relay` ändern.
 
 Den Browser-Code der Web-App (`src/portfolio_dashboard/web/static/`, ES-Module ohne Build-Schritt und ohne npm-Pakete) testen `tests/test_web_js.py`, `tests/test_web_shell.py`, `tests/test_web_treemap.py`, `tests/test_web_positions.py`, `tests/test_web_watchlist.py`, `tests/test_web_markets.py`, `tests/test_web_valuation.py`, `tests/test_web_handbook.py` und `tests/test_web_requests.py` im selben Pytest-Lauf: `tests/js_runtime.py` führt die Module mit `node`, ersatzweise `bun` aus, `tests/fake_dom.mjs` ersetzt das DOM. Ohne beide Laufzeiten werden diese Tests mit „node or bun not found on PATH“ übersprungen; die statische Prüfung auf HTML-parsende DOM-Aufrufe läuft immer.
 

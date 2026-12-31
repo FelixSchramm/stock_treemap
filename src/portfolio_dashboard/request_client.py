@@ -28,7 +28,10 @@ from portfolio_dashboard.backend.adhoc import (
     FACTS_UNAVAILABLE_TEXT,
     AdhocJob,
     AdhocStore,
+    ArchivalGrant,
+    ArchiveStatus,
     normalize_ticker,
+    validate_archival_binding,
 )
 from portfolio_dashboard.backend.export import _write_atomic
 from portfolio_dashboard.backend.wake import wake
@@ -415,6 +418,8 @@ class AdhocRequestClient:
     def submit(
         self, kind: str, ticker: str, capability: str | None = None, *,
         facts_id: str | None = None, consent: bool | None = None,
+        archival_owner_ref: str | None = None,
+        archival_notice_version: int | None = None,
     ) -> tuple[AdhocJob, str]:
         """File a request, or return the pending one of this session, kind, ticker and facts.
 
@@ -423,16 +428,25 @@ class AdhocRequestClient:
         :param capability: Capability of the session, ``None`` for its first request.
         :param facts_id: Assessment only: the finished ``facts`` request of this session.
         :param consent: Assessment only: ``True`` after the owner agreed to this one run.
+        :param archival_owner_ref: Optional server-derived owner digest authorizing archival.
+        :param archival_notice_version: Version of the acknowledged archival notice when archiving.
         :return: The job and the session capability, which is new if none was passed.
         :raises ValueError: With a German message if the request is not allowed.
         """
         assessment = kind == ASSESSMENT_KIND
-        if not assessment and (kind not in ADHOC_KINDS or facts_id is not None or consent is not None):
+        want_archival = archival_owner_ref is not None or archival_notice_version is not None
+        if not assessment and (
+            kind not in ADHOC_KINDS or facts_id is not None or consent is not None or want_archival
+        ):
             raise ValueError("Unbekannte Auftragsart.")
         ticker = normalize_ticker(ticker)
         if assessment:
             if consent is not True:
                 raise ValueError(CONSENT_MISSING_TEXT)
+            if want_archival:
+                archival_owner_ref, archival_notice_version = validate_archival_binding(
+                    archival_owner_ref, archival_notice_version,
+                )
             facts = self.owned(facts_id or "", capability)
             if facts is None or (facts.kind, facts.ticker) != ("facts", ticker) or self._store.result(facts.id) is None:
                 raise ValueError(FACTS_UNAVAILABLE_TEXT)
@@ -441,14 +455,32 @@ class AdhocRequestClient:
         elif not _CAPABILITY_PATTERN.fullmatch(capability):
             raise ValueError("Ungültiger Sitzungsschlüssel.")
         session = _session_hash(capability)
+
+        def matches_archival(candidate: AdhocJob) -> bool:
+            """Keep archived and temporary pending jobs strictly separated."""
+            grant = self._store.archival_grant(candidate.id)
+            if not want_archival:
+                return grant is None
+            return (
+                grant is not None
+                and grant.notice_version == archival_notice_version
+                and hmac.compare_digest(grant.owner_ref, archival_owner_ref)
+            )
+
         # Two requests of one session may arrive at once; only one of them may write.
         with self._lock:
             try:
                 job = next(
                     (job for job in self._store.pending()
-                     if (job.session, job.kind, job.ticker, job.facts_id) == (session, kind, ticker, facts_id)),
+                     if (job.session, job.kind, job.ticker, job.facts_id) == (session, kind, ticker, facts_id)
+                     and matches_archival(job)),
                     None,
-                ) or self._store.add(kind, ticker, session, facts_id=facts_id, consent=assessment)
+                ) or self._store.add(
+                    kind, ticker, session,
+                    facts_id=facts_id, consent=assessment,
+                    archival_owner_ref=archival_owner_ref,
+                    archival_notice_version=archival_notice_version,
+                )
             except OSError:
                 raise RequestError(REQUEST_ERROR_TEXT) from None
         return job, capability
@@ -489,6 +521,22 @@ class AdhocRequestClient:
         """
         job = self.owned(request_id, capability)
         return None if job is None else self._store.result(job.id)
+
+    def archival_grant(
+        self, request_id: str, capability: str | None, *, expected_owner_ref: str | None = None,
+    ) -> ArchivalGrant | None:
+        """Return the server-side archival grant for an owned unexpired assessment job."""
+        job = self.owned(request_id, capability)
+        if job is None:
+            return None
+        return self._store.archival_grant(job.id, expected_owner_ref=expected_owner_ref)
+
+    def archive_status(self, request_id: str, capability: str | None) -> ArchiveStatus | None:
+        """Return the content-free archival status for an owned unexpired assessment job."""
+        job = self.owned(request_id, capability)
+        if job is None:
+            return None
+        return self._store.archive_status(job.id)
 
     def cleanup(self) -> None:
         """Delete expired ad-hoc files."""
