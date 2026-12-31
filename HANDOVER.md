@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 511
-current_pr: 639
+next_role: WORKER
+current_issue: 512
+current_pr: null
 integration_branch: agents/portfolio-api
 issues: [510, 511, 512, 513, 514, 515, 516, 600]
 ---
@@ -14,14 +14,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 ## Done
 
 - Issue **#510** merged via PR **#638** (`18d129f`) into `agents/portfolio-api` and closed (CI run `53017622032` green for `1a55582`).
+- Issue **#511** merged via PR **#639** (`362ef0e`) into `agents/portfolio-api` and closed (review fixes in `c9496d4`; CI run `53020968242` green for `c9496d4`).
 
 ## In progress
 
-- Issue **#511** implemented on `issue-511-booking-plan` (`17375d7`), PR **#639** open against `agents/portfolio-api`.
+- None.
 
 ## Next step
 
-- Review PR **#639** (issue **#511**) as `REVIEWER`, wait for green GitHub CI on `17375d7`, merge into `agents/portfolio-api` and close #511.
+- Start issue **#512** as `WORKER` on a new branch from `agents/portfolio-api`.
 
 ## Open questions / decisions taken
 
