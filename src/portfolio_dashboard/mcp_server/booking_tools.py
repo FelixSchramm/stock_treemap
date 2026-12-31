@@ -14,6 +14,7 @@ two-step preview/confirm flow:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -30,10 +31,14 @@ from zoneinfo import ZoneInfo
 from mcp.server.mcpserver.exceptions import ToolError
 
 from portfolio_dashboard.booking_plan import (
+    TOLERANCE_EUR,
     BookingEffect,
     BookingInput,
     BookingPlan,
     PlanIssue,
+    _clean_optional_text,
+    _parse_kind,
+    _resolve_amount,
     plan_booking,
 )
 from portfolio_dashboard.journal_writer import (
@@ -53,7 +58,12 @@ from portfolio_dashboard.journal_writer import (
     SheetsJournalWriter,
     SqliteJournalChangeLog,
 )
-from portfolio_dashboard.ledger import Transaction, build_ledger
+from portfolio_dashboard.ledger import (
+    INFLOWS,
+    Transaction,
+    TransactionKind,
+    build_ledger,
+)
 from portfolio_dashboard.mcp_server.dcf_tools import _parse_decimal
 from portfolio_dashboard.mcp_server.depot_tools import _format_decimal
 from portfolio_dashboard.mcp_server.report_tools import _hash_token
@@ -113,6 +123,27 @@ READBACK_MISMATCH_MESSAGE = (
 INVALID_DATE_MESSAGE = "Ungültiges Buchungsdatum; erwartet wird JJJJ-MM-TT."
 INVALID_TEXT_MESSAGE = "Ungültige Texteingabe für Feld '{field}'."
 INVALID_ACCEPT_WARNINGS_MESSAGE = "accept_warnings muss ein Wahrheitswert (true/false) sein."
+MAX_BATCH_ROWS = 50
+BATCH_ROWS_INVALID_MESSAGE = "rows muss eine Liste von Buchungsobjekten sein."
+BATCH_EMPTY_MESSAGE = "Mindestens eine Buchungszeile ist erforderlich."
+BATCH_TOO_LARGE_MESSAGE = f"Höchstens {MAX_BATCH_ROWS} Buchungszeilen je Vorschau sind erlaubt."
+BATCH_PREVIEW_READY_NOTE = (
+    "Sammelvorschau speichert nichts im Sheet oder Protokoll. Zeige alle geplanten Zeilen, "
+    "übersprungenen Zeilen und Warnungen vollständig an, frage ausdrücklich nach und rufe "
+    "commit_booking(token) erst nach einem ausdrücklichen Ja zu genau dieser Vorschau auf."
+)
+BATCH_PREVIEW_WARNINGS_NOTE = (
+    "Die Sammelvorschau enthält Warnungen und hat deshalb noch kein Token erhalten. "
+    "Zeige alle Zeilen und Warnungen vollständig an. Nur nach ausdrücklicher Bestätigung "
+    "des Besitzers darfst du preview_bookings erneut mit accept_warnings=true aufrufen."
+)
+BATCH_PREVIEW_ERRORS_NOTE = (
+    "Die Sammelvorschau enthält Fehler; es wurde kein Token vergeben und nichts wird gebucht."
+)
+BATCH_ALL_SKIPPED_NOTE = (
+    "Alle Zeilen mit bekannter broker_ref sind bereits im Journal vorhanden; "
+    "es gibt nichts zu buchen und es wurde kein Token vergeben."
+)
 INSTRUMENTS_UNAVAILABLE_MESSAGE = (
     "Instrumentenliste aus dem Sheet konnte nicht gelesen werden; keine Vorschau erstellt."
 )
@@ -127,6 +158,53 @@ _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ZERO = Decimal("0")
 _MAX_CHANGE_LOG_SCAN = 1000
 _ERROR_CELL_SENTINEL = "#ERROR"
+_BATCH_REQUIRED_FIELDS = ("isin", "date", "kind", "units")
+_BATCH_ROW_FIELDS = frozenset(
+    {
+        "isin",
+        "date",
+        "kind",
+        "units",
+        "price_eur",
+        "amount_eur",
+        "fee_eur",
+        "tax_eur",
+        "broker_ref",
+        "note",
+        "fifo_cost_eur",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _ParsedBatchRow:
+    """Validated single input row from ``preview_bookings`` before planning."""
+
+    input_index: int
+    isin: str
+    day: calendar_date
+    kind: str
+    parsed_kind: TransactionKind
+    units: Decimal
+    price_eur: Decimal | None
+    amount_eur: Decimal | None
+    fee_eur: Decimal | None
+    tax_eur: Decimal | None
+    fifo_cost_eur: Decimal | None
+    broker_ref: str | None
+    note: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannedRowEntry:
+    """One planned journal row bound inside a single- or multi-row preview."""
+
+    txn_id: str
+    isin: str
+    trade_day: calendar_date
+    target_row: int
+    planned_cells: Mapping[str, JournalCellValue]
+    units_before: Decimal
 
 
 @dataclass(slots=True)
@@ -134,22 +212,20 @@ class _BookingPreviewRecord:
     """Server-side preview state bound to one SHA-256-indexed opaque token."""
 
     change_id: str
-    txn_id: str
-    isin: str
-    trade_day: calendar_date
-    target_row: int
+    entries: tuple[_PlannedRowEntry, ...]
     row_changes: tuple[RowChange, ...]
-    planned_cells: Mapping[str, JournalCellValue]
-    units_before: Decimal
     journal_fingerprint: str
     created_at: datetime
     expires_at: datetime
+    is_batch: bool = False
+    skipped: tuple[dict[str, object], ...] = ()
     first_result: dict[str, object] | None = None
 
     def __repr__(self) -> str:
+        ids = [entry.txn_id for entry in self.entries]
         return (
-            f"_BookingPreviewRecord(txn_id={self.txn_id!r}, "
-            f"target_row={self.target_row!r}, committed={self.first_result is not None!r})"
+            f"_BookingPreviewRecord(txn_ids={ids!r}, "
+            f"is_batch={self.is_batch!r}, committed={self.first_result is not None!r})"
         )
 
 
@@ -468,11 +544,230 @@ def _serialize_new_row(plan: BookingPlan) -> dict[str, str | None] | None:
 
 
 def _copy_result(payload: Mapping[str, object]) -> dict[str, object]:
-    """Return a shallow copy of a cached commit payload with copied lists."""
-    copied: dict[str, object] = {}
-    for key, value in payload.items():
-        copied[key] = list(value) if isinstance(value, list) else value
-    return copied
+    """Return a deep copy of a cached commit payload so callers cannot mutate it."""
+    return copy.deepcopy(dict(payload))
+
+
+def _serialize_batch_issue(row_index: int, code: str, message: str) -> dict[str, object]:
+    """Format one warning or error with 0-based ``row_index`` and 1-based German row label."""
+    prefix = f"Zeile {row_index + 1}: "
+    return {
+        "row_index": row_index,
+        "row_number": row_index + 1,
+        "code": code,
+        "message": message if message.startswith(prefix) else f"{prefix}{message}",
+    }
+
+
+def _parse_batch_row(
+    row_index: int, raw: object
+) -> tuple[_ParsedBatchRow | None, list[dict[str, object]]]:
+    """Validate one raw batch row, collecting every field error without short-circuiting."""
+    if not isinstance(raw, Mapping):
+        return None, [
+            _serialize_batch_issue(row_index, "invalid_row", "Buchungszeile muss ein Objekt sein.")
+        ]
+
+    errors: list[dict[str, object]] = []
+    unknown = sorted(str(key) for key in raw if type(key) is not str or key not in _BATCH_ROW_FIELDS)
+    if unknown:
+        errors.append(
+            _serialize_batch_issue(
+                row_index,
+                "unknown_fields",
+                f"Unbekannte Felder: {', '.join(unknown)}.",
+            )
+        )
+
+    for required in _BATCH_REQUIRED_FIELDS:
+        if required not in raw or raw[required] is None:
+            errors.append(
+                _serialize_batch_issue(
+                    row_index,
+                    f"missing_{required}",
+                    f"Pflichtfeld '{required}' fehlt.",
+                )
+            )
+
+    raw_isin = raw.get("isin")
+    normalized_isin: str | None = None
+    if "isin" in raw and raw_isin is not None:
+        if type(raw_isin) is not str or not raw_isin.strip():
+            errors.append(
+                _serialize_batch_issue(row_index, "invalid_isin", "ISIN fehlt oder ist ungültig.")
+            )
+        else:
+            normalized_isin = raw_isin.strip().upper()
+
+    parsed_day: calendar_date | None = None
+    if "date" in raw and raw.get("date") is not None:
+        try:
+            parsed_day = _parse_iso_date(raw.get("date"))
+        except ToolError as exc:
+            errors.append(_serialize_batch_issue(row_index, "invalid_day", str(exc)))
+
+    raw_kind = raw.get("kind")
+    parsed_kind: TransactionKind | None = None
+    cleaned_kind: str | None = None
+    if "kind" in raw and raw_kind is not None:
+        if type(raw_kind) is not str or not raw_kind.strip():
+            errors.append(
+                _serialize_batch_issue(
+                    row_index, "unsupported_kind", "Buchungsart fehlt oder ist ungültig."
+                )
+            )
+        else:
+            cleaned_kind = raw_kind.strip()
+            parsed_kind = _parse_kind(cleaned_kind)
+            if parsed_kind is None:
+                errors.append(
+                    _serialize_batch_issue(
+                        row_index,
+                        "unsupported_kind",
+                        "Nicht unterstützte Buchungsart; erlaubt sind nur Kauf, Sparplan und Verkauf.",
+                    )
+                )
+
+    parsed_units: Decimal | None = None
+    if "units" in raw and raw.get("units") is not None:
+        try:
+            parsed_units = _parse_decimal(raw.get("units"), "units")
+        except ToolError as exc:
+            errors.append(_serialize_batch_issue(row_index, "invalid_units", str(exc)))
+
+    decimals: dict[str, Decimal | None] = {}
+    for field_name in ("price_eur", "amount_eur", "fee_eur", "tax_eur", "fifo_cost_eur"):
+        try:
+            decimals[field_name] = _parse_optional_decimal(raw.get(field_name), field_name)
+        except ToolError as exc:
+            decimals[field_name] = None
+            errors.append(_serialize_batch_issue(row_index, f"invalid_{field_name}", str(exc)))
+
+    text_issues: list[PlanIssue] = []
+    broker_ref = _clean_optional_text(raw.get("broker_ref"), "broker_ref", text_issues)
+    note = _clean_optional_text(raw.get("note"), "notiz", text_issues)
+    for issue in text_issues:
+        errors.append(_serialize_batch_issue(row_index, issue.code, issue.message))
+
+    if (
+        errors
+        or normalized_isin is None
+        or parsed_day is None
+        or cleaned_kind is None
+        or parsed_kind is None
+        or parsed_units is None
+    ):
+        return None, errors
+
+    return (
+        _ParsedBatchRow(
+            input_index=row_index,
+            isin=normalized_isin,
+            day=parsed_day,
+            kind=cleaned_kind,
+            parsed_kind=parsed_kind,
+            units=parsed_units,
+            price_eur=decimals["price_eur"],
+            amount_eur=decimals["amount_eur"],
+            fee_eur=decimals["fee_eur"],
+            tax_eur=decimals["tax_eur"],
+            fifo_cost_eur=decimals["fifo_cost_eur"],
+            broker_ref=broker_ref,
+            note=note,
+        ),
+        [],
+    )
+
+
+def _matches_existing_transaction(row: _ParsedBatchRow, existing: Transaction) -> bool:
+    """Return True when ``row`` is valid and matches ``existing`` across key booking fields."""
+    if (existing.day, existing.isin, existing.kind, existing.quantity) != (
+        row.day,
+        row.isin,
+        row.parsed_kind,
+        row.units,
+    ):
+        return False
+    if row.units <= _ZERO:
+        return False
+    if row.parsed_kind in INFLOWS and (
+        (row.tax_eur is not None and row.tax_eur != _ZERO)
+        or row.fifo_cost_eur is not None
+    ):
+        return False
+    if any(
+        value is not None and value < _ZERO
+        for value in (row.price_eur, row.amount_eur, row.fee_eur, row.fifo_cost_eur)
+    ):
+        return False
+    if (
+        row.price_eur is not None
+        and existing.price_eur is not None
+        and row.price_eur != existing.price_eur
+    ):
+        return False
+    resolve_issues: list[PlanIssue] = []
+    resolved_amount, _ = _resolve_amount(
+        kind=row.parsed_kind,
+        units=row.units,
+        price_eur=row.price_eur,
+        amount_eur=row.amount_eur,
+        fee_eur=row.fee_eur,
+        issues=resolve_issues,
+    )
+    if resolve_issues or resolved_amount is None:
+        return False
+    if (
+        existing.amount_eur is not None
+        and abs(resolved_amount - existing.amount_eur) > TOLERANCE_EUR
+    ):
+        return False
+    if row.parsed_kind is TransactionKind.SALE:
+        expected_tax = row.tax_eur if row.tax_eur is not None else _ZERO
+        existing_tax = existing.tax_eur if existing.tax_eur is not None else _ZERO
+        if abs(expected_tax - existing_tax) > TOLERANCE_EUR:
+            return False
+    return True
+
+
+def _is_distinct_ref_duplicate_warning(
+    broker_ref: str | None,
+    row_key: tuple[calendar_date, str, TransactionKind, Decimal],
+    cumulative: Sequence[Transaction],
+) -> bool:
+    """Return True when every matching row carries a different non-empty ``broker_ref``."""
+    if broker_ref is None:
+        return False
+    matches = [
+        txn
+        for txn in cumulative
+        if (txn.day, txn.isin, txn.kind, txn.quantity) == row_key
+    ]
+    return bool(matches) and all(
+        txn.broker_ref is not None and txn.broker_ref != broker_ref for txn in matches
+    )
+
+
+def _planned_transaction(
+    plan: BookingPlan,
+    row: _ParsedBatchRow,
+    target_row: int,
+) -> Transaction:
+    """Build a ``Transaction`` from a checked ``BookingPlan`` for subsequent batch planning."""
+    amount_cell = plan.planned_cells.get("betrag_eur")
+    tax_cell = plan.planned_cells.get("steuern_eur")
+    return Transaction(
+        txn_id=plan.txn_id,
+        day=row.day,
+        isin=row.isin,
+        kind=row.parsed_kind,
+        quantity=row.units,
+        source_row=target_row,
+        amount_eur=amount_cell.number if amount_cell is not None else None,
+        broker_ref=row.broker_ref,
+        tax_eur=tax_cell.number if tax_cell is not None else None,
+        price_eur=row.price_eur,
+    )
 
 
 class BookingService:
@@ -578,30 +873,26 @@ class BookingService:
     def _store_preview(
         self,
         *,
-        plan: BookingPlan,
-        isin: str,
-        trade_day: calendar_date,
-        target_row: int,
+        entries: Sequence[_PlannedRowEntry],
+        row_changes: tuple[RowChange, ...],
         journal_fingerprint: str,
         now: datetime,
+        is_batch: bool = False,
+        skipped: Sequence[dict[str, object]] = (),
     ) -> tuple[str, datetime]:
-        """Bind a new opaque preview token to ``plan`` and ``journal_fingerprint``."""
-        assert plan.effect is not None
+        """Bind a new opaque preview token to ``entries`` and ``journal_fingerprint``."""
         token = secrets.token_urlsafe(32)
         key = _hash_token(token)
         expires_at = now + self._ttl
         record = _BookingPreviewRecord(
             change_id=secrets.token_hex(16),
-            txn_id=plan.txn_id,
-            isin=isin,
-            trade_day=trade_day,
-            target_row=target_row,
-            row_changes=plan.row_changes,
-            planned_cells=dict(plan.planned_cells),
-            units_before=plan.effect.quantity_before,
+            entries=tuple(entries),
+            row_changes=row_changes,
             journal_fingerprint=journal_fingerprint,
             created_at=now,
             expires_at=expires_at,
+            is_batch=is_batch,
+            skipped=tuple(copy.deepcopy(dict(item)) for item in skipped),
         )
         with self._lock:
             self._evict_if_full(now)
@@ -700,12 +991,19 @@ class BookingService:
         token: str | None = None
         expires_at: str | None = None
         if can_issue_token:
+            assert plan.effect is not None
             fingerprint = _grid_fingerprint({JournalTabRole.TRANSACTIONS: tx_grid})
-            issued_token, issued_expiry = self._store_preview(
-                plan=plan,
+            entry = _PlannedRowEntry(
+                txn_id=plan.txn_id,
                 isin=normalized_isin,
                 trade_day=parsed_day,
                 target_row=next_row,
+                planned_cells=dict(plan.planned_cells),
+                units_before=plan.effect.quantity_before,
+            )
+            issued_token, issued_expiry = self._store_preview(
+                entries=(entry,),
+                row_changes=plan.row_changes,
                 journal_fingerprint=fingerprint,
                 now=now,
             )
@@ -741,14 +1039,257 @@ class BookingService:
         payload.update(_serialize_effect(None if journal_incomplete_error else plan.effect))
         return payload
 
-    def _build_readback_result(
+    def preview_bookings(
+        self,
+        rows: Sequence[object],
+        *,
+        accept_warnings: bool = False,
+    ) -> dict[str, object]:
+        """Validate up to 50 bookings sequentially and issue one shared preview token.
+
+        Plans rows in ``(date, input_index)`` order so later rows build on earlier
+        ones (for example purchase then sale in the same batch). Rows whose
+        ``broker_ref`` already matches a journal row are listed as skipped instead
+        of planned; identical rows without a ``broker_ref`` remain warnings.
+        Writes nothing to Google Sheets and creates no SQLite change log file.
+        """
+        if not self.enabled:
+            return _disabled_preview_payload(self._disabled_reason)
+        if type(accept_warnings) is not bool:
+            raise ToolError(INVALID_ACCEPT_WARNINGS_MESSAGE)
+        if not isinstance(rows, list):
+            raise ToolError(BATCH_ROWS_INVALID_MESSAGE)
+        if not rows:
+            raise ToolError(BATCH_EMPTY_MESSAGE)
+        if len(rows) > MAX_BATCH_ROWS:
+            raise ToolError(BATCH_TOO_LARGE_MESSAGE)
+
+        parsed_rows: list[_ParsedBatchRow] = []
+        errors: list[dict[str, object]] = []
+        for idx, raw in enumerate(rows):
+            parsed, row_errors = _parse_batch_row(idx, raw)
+            if row_errors:
+                errors.extend(row_errors)
+            elif parsed is not None:
+                parsed_rows.append(parsed)
+
+        if not parsed_rows:
+            errors.sort(key=lambda item: int(item["row_index"]))
+            return {
+                "available": True,
+                "enabled": True,
+                "stored": False,
+                "can_commit": False,
+                "requires_warning_confirmation": False,
+                "warnings_accepted": False,
+                "total_rows": len(rows),
+                "planned_count": 0,
+                "skipped_count": 0,
+                "txn_ids": [],
+                "planned_rows": [],
+                "skipped": [],
+                "row_changes": [],
+                "warnings": [],
+                "errors": errors,
+                "token": None,
+                "expires_at": None,
+                "note": BATCH_PREVIEW_ERRORS_NOTE,
+            }
+
+        now = self._now()
+        today = now.astimezone(_BERLIN).date()
+        known_isins = self._read_known_isins(now)
+        tx_grid = self._read_transactions_grid()
+        raw_tables = _parse_transactions_grid(tx_grid)
+        reserved_ids, max_unknown_row = _reserved_state_from_log(self._change_log)
+        next_row = max(_last_non_empty_row(tx_grid), max_unknown_row) + 1
+
+        cumulative_transactions = list(raw_tables.transactions)
+        existing_by_ref: dict[str, list[Transaction]] = {}
+        for txn in raw_tables.transactions:
+            if txn.broker_ref is not None:
+                existing_by_ref.setdefault(txn.broker_ref, []).append(txn)
+
+        ordered_rows = sorted(parsed_rows, key=lambda item: (item.day, item.input_index))
+        skipped: list[dict[str, object]] = []
+        planned_rows: list[dict[str, object]] = []
+        planned_entries: list[_PlannedRowEntry] = []
+        all_row_changes: list[RowChange] = []
+        warnings: list[dict[str, object]] = []
+
+        for row in ordered_rows:
+            if row.broker_ref is not None and row.broker_ref in existing_by_ref:
+                existing_matches = existing_by_ref[row.broker_ref]
+                matched = next(
+                    (txn for txn in existing_matches if _matches_existing_transaction(row, txn)),
+                    None,
+                )
+                if matched is not None:
+                    skipped.append(
+                        {
+                            "row_index": row.input_index,
+                            "row_number": row.input_index + 1,
+                            "existing_txn_id": matched.txn_id,
+                            "broker_ref": row.broker_ref,
+                            "isin": row.isin,
+                            "date": row.day.isoformat(),
+                            "kind": row.parsed_kind.value,
+                            "units": _format_decimal(row.units),
+                            "reason": (
+                                f"Zeile {row.input_index + 1} übersprungen: "
+                                f"broker_ref '{row.broker_ref}' ist bereits als "
+                                f"Transaktion {matched.txn_id} im Journal vorhanden."
+                            ),
+                        }
+                    )
+                    continue
+
+            trade = BookingInput(
+                isin=row.isin,
+                day=row.day,
+                kind=row.kind,
+                units=row.units,
+                price_eur=row.price_eur,
+                amount_eur=row.amount_eur,
+                fee_eur=row.fee_eur,
+                tax_eur=row.tax_eur,
+                broker_ref=row.broker_ref,
+                note=row.note,
+                fifo_cost_eur=row.fifo_cost_eur,
+            )
+            plan = plan_booking(
+                trade,
+                existing_transactions=cumulative_transactions,
+                known_isins=known_isins,
+                today=today,
+                next_transaction_row=next_row,
+                reserved_txn_ids=reserved_ids,
+            )
+
+            row_errors = [_serialize_issue(issue) for issue in plan.errors]
+            if row.isin in raw_tables.incomplete and not any(
+                item["code"] == "existing_journal_invalid" for item in row_errors
+            ):
+                row_errors.append(
+                    {
+                        "code": "existing_journal_invalid",
+                        "message": (
+                            f"Bestehendes Journal enthält ungültige Zeile für ISIN '{row.isin}'; "
+                            "Buchung kann nicht sicher geprüft werden."
+                        ),
+                    }
+                )
+            for err in row_errors:
+                errors.append(
+                    _serialize_batch_issue(row.input_index, err["code"], err["message"])
+                )
+
+            row_key = (row.day, row.isin, row.parsed_kind, row.units)
+            for warn in plan.warnings:
+                if warn.code == "possible_duplicate" and _is_distinct_ref_duplicate_warning(
+                    row.broker_ref, row_key, cumulative_transactions
+                ):
+                    continue
+                warnings.append(
+                    _serialize_batch_issue(row.input_index, warn.code, warn.message)
+                )
+
+            if row_errors:
+                continue
+
+            assert plan.effect is not None
+            planned_entries.append(
+                _PlannedRowEntry(
+                    txn_id=plan.txn_id,
+                    isin=row.isin,
+                    trade_day=row.day,
+                    target_row=next_row,
+                    planned_cells=dict(plan.planned_cells),
+                    units_before=plan.effect.quantity_before,
+                )
+            )
+            all_row_changes.extend(plan.row_changes)
+            row_summary: dict[str, object] = {
+                "row_index": row.input_index,
+                "row_number": row.input_index + 1,
+                "txn_id": plan.txn_id,
+                "target_row": next_row,
+                "new_row": _serialize_new_row(plan),
+            }
+            row_summary.update(_serialize_effect(plan.effect))
+            planned_rows.append(row_summary)
+
+            cumulative_transactions.append(_planned_transaction(plan, row, next_row))
+            reserved_ids.add(plan.txn_id)
+            next_row += 1
+
+        errors.sort(key=lambda item: int(item["row_index"]))
+        warnings.sort(key=lambda item: int(item["row_index"]))
+        skipped.sort(key=lambda item: int(item["row_index"]))
+
+        has_errors = bool(errors)
+        has_planned = bool(planned_entries)
+        can_issue_token = (not has_errors) and has_planned and (not warnings or accept_warnings)
+
+        token: str | None = None
+        expires_at: str | None = None
+        if can_issue_token:
+            fingerprint = _grid_fingerprint({JournalTabRole.TRANSACTIONS: tx_grid})
+            issued_token, issued_expiry = self._store_preview(
+                entries=planned_entries,
+                row_changes=tuple(all_row_changes),
+                journal_fingerprint=fingerprint,
+                now=now,
+                is_batch=True,
+                skipped=skipped,
+            )
+            token = issued_token
+            expires_at = issued_expiry.isoformat()
+            note_text = BATCH_PREVIEW_READY_NOTE
+        elif has_errors:
+            note_text = BATCH_PREVIEW_ERRORS_NOTE
+        elif not has_planned:
+            note_text = BATCH_ALL_SKIPPED_NOTE
+        else:
+            note_text = BATCH_PREVIEW_WARNINGS_NOTE
+
+        return {
+            "available": True,
+            "enabled": True,
+            "stored": False,
+            "can_commit": can_issue_token,
+            "requires_warning_confirmation": bool(
+                not has_errors and has_planned and warnings and not accept_warnings
+            ),
+            "warnings_accepted": bool(
+                not has_errors and has_planned and warnings and accept_warnings
+            ),
+            "total_rows": len(rows),
+            "planned_count": 0 if has_errors else len(planned_rows),
+            "skipped_count": len(skipped),
+            "txn_ids": [] if has_errors else [entry.txn_id for entry in planned_entries],
+            "planned_rows": [] if has_errors else planned_rows,
+            "skipped": skipped,
+            "row_changes": (
+                []
+                if has_errors
+                else [_serialize_row_change(change) for change in all_row_changes]
+            ),
+            "warnings": warnings,
+            "errors": errors,
+            "token": token,
+            "expires_at": expires_at,
+            "note": note_text,
+        }
+
+    def _build_batch_readback_result(
         self,
         record: _BookingPreviewRecord,
         status: JournalWriteStatus,
         written_ranges: tuple[str, ...],
         message: str,
     ) -> dict[str, object]:
-        """Read back ``Transaktionen`` after commit to verify ``txn_id`` and units."""
+        """Read back ``Transaktionen`` once after a batch commit and verify every row."""
         assert self._writer is not None
         grids, read_err = self._writer.read_tabs((JournalTabRole.TRANSACTIONS,))
         if read_err is not None or grids is None:
@@ -758,19 +1299,27 @@ class BookingService:
                 "written": True,
                 "status": status.value,
                 "change_id": record.change_id,
-                "txn_id": record.txn_id,
-                "isin": record.isin,
-                "target_row": record.target_row,
+                "txn_ids": [entry.txn_id for entry in record.entries],
+                "target_rows": [entry.target_row for entry in record.entries],
                 "written_ranges": list(written_ranges),
-                "units_before": _format_decimal(record.units_before),
-                "units_after": None,
+                "skipped": copy.deepcopy(list(record.skipped)),
                 "readback_verified": False,
+                "bookings": [
+                    {
+                        "txn_id": entry.txn_id,
+                        "isin": entry.isin,
+                        "target_row": entry.target_row,
+                        "units_before": _format_decimal(entry.units_before),
+                        "units_after": None,
+                        "readback_verified": False,
+                    }
+                    for entry in record.entries
+                ],
                 "message": READBACK_FAILED_MESSAGE,
             }
 
         tx_grid = grids[JournalTabRole.TRANSACTIONS]
         try:
-            cells_ok = _verify_row_cells(tx_grid, record.target_row, record.planned_cells)
             readback_tables = _parse_transactions_grid(tx_grid)
         except ToolError:
             return {
@@ -779,41 +1328,167 @@ class BookingService:
                 "written": True,
                 "status": status.value,
                 "change_id": record.change_id,
-                "txn_id": record.txn_id,
-                "isin": record.isin,
-                "target_row": record.target_row,
+                "txn_ids": [entry.txn_id for entry in record.entries],
+                "target_rows": [entry.target_row for entry in record.entries],
                 "written_ranges": list(written_ranges),
-                "units_before": _format_decimal(record.units_before),
+                "skipped": copy.deepcopy(list(record.skipped)),
+                "readback_verified": False,
+                "bookings": [
+                    {
+                        "txn_id": entry.txn_id,
+                        "isin": entry.isin,
+                        "target_row": entry.target_row,
+                        "units_before": _format_decimal(entry.units_before),
+                        "units_after": None,
+                        "readback_verified": False,
+                    }
+                    for entry in record.entries
+                ],
+                "message": READBACK_MISMATCH_MESSAGE,
+            }
+
+        bookings: list[dict[str, object]] = []
+        all_verified = True
+        for entry in record.entries:
+            cells_ok = _verify_row_cells(tx_grid, entry.target_row, entry.planned_cells)
+            found_row = any(
+                txn.txn_id == entry.txn_id
+                and txn.isin == entry.isin
+                and txn.source_row == entry.target_row
+                for txn in readback_tables.transactions
+            )
+            units_before_readback = _units_at(
+                readback_tables.transactions,
+                entry.isin,
+                entry.trade_day,
+                entry.txn_id,
+                inclusive=False,
+            )
+            units_after_readback = _units_at(
+                readback_tables.transactions,
+                entry.isin,
+                entry.trade_day,
+                entry.txn_id,
+                inclusive=True,
+            )
+            verified = (
+                cells_ok
+                and found_row
+                and entry.isin not in readback_tables.incomplete
+                and units_before_readback == entry.units_before
+                and units_after_readback is not None
+            )
+            if not verified:
+                all_verified = False
+            bookings.append(
+                {
+                    "txn_id": entry.txn_id,
+                    "isin": entry.isin,
+                    "target_row": entry.target_row,
+                    "units_before": _format_decimal(
+                        units_before_readback
+                        if units_before_readback is not None
+                        else entry.units_before
+                    ),
+                    "units_after": (
+                        None
+                        if units_after_readback is None
+                        else _format_decimal(units_after_readback)
+                    ),
+                    "readback_verified": verified,
+                }
+            )
+        return {
+            "available": True,
+            "enabled": True,
+            "written": True,
+            "status": status.value,
+            "change_id": record.change_id,
+            "txn_ids": [entry.txn_id for entry in record.entries],
+            "target_rows": [entry.target_row for entry in record.entries],
+            "written_ranges": list(written_ranges),
+            "skipped": copy.deepcopy(list(record.skipped)),
+            "readback_verified": all_verified,
+            "bookings": bookings,
+            "message": message if all_verified else READBACK_MISMATCH_MESSAGE,
+        }
+
+    def _build_readback_result(
+        self,
+        record: _BookingPreviewRecord,
+        status: JournalWriteStatus,
+        written_ranges: tuple[str, ...],
+        message: str,
+    ) -> dict[str, object]:
+        """Read back ``Transaktionen`` after commit to verify ``txn_id`` and units."""
+        if record.is_batch:
+            return self._build_batch_readback_result(record, status, written_ranges, message)
+        assert self._writer is not None
+        entry = record.entries[0]
+        grids, read_err = self._writer.read_tabs((JournalTabRole.TRANSACTIONS,))
+        if read_err is not None or grids is None:
+            return {
+                "available": True,
+                "enabled": True,
+                "written": True,
+                "status": status.value,
+                "change_id": record.change_id,
+                "txn_id": entry.txn_id,
+                "isin": entry.isin,
+                "target_row": entry.target_row,
+                "written_ranges": list(written_ranges),
+                "units_before": _format_decimal(entry.units_before),
+                "units_after": None,
+                "readback_verified": False,
+                "message": READBACK_FAILED_MESSAGE,
+            }
+
+        tx_grid = grids[JournalTabRole.TRANSACTIONS]
+        try:
+            cells_ok = _verify_row_cells(tx_grid, entry.target_row, entry.planned_cells)
+            readback_tables = _parse_transactions_grid(tx_grid)
+        except ToolError:
+            return {
+                "available": True,
+                "enabled": True,
+                "written": True,
+                "status": status.value,
+                "change_id": record.change_id,
+                "txn_id": entry.txn_id,
+                "isin": entry.isin,
+                "target_row": entry.target_row,
+                "written_ranges": list(written_ranges),
+                "units_before": _format_decimal(entry.units_before),
                 "units_after": None,
                 "readback_verified": False,
                 "message": READBACK_MISMATCH_MESSAGE,
             }
 
         found_row = any(
-            txn.txn_id == record.txn_id
-            and txn.isin == record.isin
-            and txn.source_row == record.target_row
+            txn.txn_id == entry.txn_id
+            and txn.isin == entry.isin
+            and txn.source_row == entry.target_row
             for txn in readback_tables.transactions
         )
         units_before_readback = _units_at(
             readback_tables.transactions,
-            record.isin,
-            record.trade_day,
-            record.txn_id,
+            entry.isin,
+            entry.trade_day,
+            entry.txn_id,
             inclusive=False,
         )
         units_after_readback = _units_at(
             readback_tables.transactions,
-            record.isin,
-            record.trade_day,
-            record.txn_id,
+            entry.isin,
+            entry.trade_day,
+            entry.txn_id,
             inclusive=True,
         )
         verified = (
             cells_ok
             and found_row
-            and record.isin not in readback_tables.incomplete
-            and units_before_readback == record.units_before
+            and entry.isin not in readback_tables.incomplete
+            and units_before_readback == entry.units_before
             and units_after_readback is not None
         )
         return {
@@ -822,14 +1497,14 @@ class BookingService:
             "written": True,
             "status": status.value,
             "change_id": record.change_id,
-            "txn_id": record.txn_id,
-            "isin": record.isin,
-            "target_row": record.target_row,
+            "txn_id": entry.txn_id,
+            "isin": entry.isin,
+            "target_row": entry.target_row,
             "written_ranges": list(written_ranges),
             "units_before": _format_decimal(
                 units_before_readback
                 if units_before_readback is not None
-                else record.units_before
+                else entry.units_before
             ),
             "units_after": (
                 None if units_after_readback is None else _format_decimal(units_after_readback)
@@ -887,21 +1562,48 @@ class BookingService:
                 return _copy_result(payload)
 
             if result.status is JournalWriteStatus.UNKNOWN:
-                payload = {
-                    "available": True,
-                    "enabled": True,
-                    "written": False,
-                    "status": result.status.value,
-                    "change_id": record.change_id,
-                    "txn_id": record.txn_id,
-                    "isin": record.isin,
-                    "target_row": record.target_row,
-                    "written_ranges": list(result.written_ranges),
-                    "units_before": _format_decimal(record.units_before),
-                    "units_after": None,
-                    "readback_verified": False,
-                    "message": result.message,
-                }
+                if record.is_batch:
+                    payload = {
+                        "available": True,
+                        "enabled": True,
+                        "written": False,
+                        "status": result.status.value,
+                        "change_id": record.change_id,
+                        "txn_ids": [entry.txn_id for entry in record.entries],
+                        "target_rows": [entry.target_row for entry in record.entries],
+                        "written_ranges": list(result.written_ranges),
+                        "skipped": copy.deepcopy(list(record.skipped)),
+                        "readback_verified": False,
+                        "bookings": [
+                            {
+                                "txn_id": entry.txn_id,
+                                "isin": entry.isin,
+                                "target_row": entry.target_row,
+                                "units_before": _format_decimal(entry.units_before),
+                                "units_after": None,
+                                "readback_verified": False,
+                            }
+                            for entry in record.entries
+                        ],
+                        "message": result.message,
+                    }
+                else:
+                    entry = record.entries[0]
+                    payload = {
+                        "available": True,
+                        "enabled": True,
+                        "written": False,
+                        "status": result.status.value,
+                        "change_id": record.change_id,
+                        "txn_id": entry.txn_id,
+                        "isin": entry.isin,
+                        "target_row": entry.target_row,
+                        "written_ranges": list(result.written_ranges),
+                        "units_before": _format_decimal(entry.units_before),
+                        "units_after": None,
+                        "readback_verified": False,
+                        "message": result.message,
+                    }
                 # Cache uncertain outcomes so repeated calls never trigger a second write.
                 record.first_result = payload
                 return _copy_result(payload)
@@ -916,5 +1618,6 @@ __all__: list[str] = [
     "BOOKING_MISCONFIGURED_MESSAGE",
     "COMMIT_TOOL_NAME",
     "JOURNAL_CHANGED_MESSAGE",
+    "MAX_BATCH_ROWS",
     "BookingService",
 ]

@@ -23,9 +23,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from portfolio_dashboard.journal_writer import (
     TRANSACTIONS_TAB_POLICY,
+    JournalChangeState,
     JournalTabRole,
     JournalWriteGrant,
     JournalWriterConfig,
+    JournalWriteStatus,
     SheetsJournalWriter,
     SqliteJournalChangeLog,
     date_to_serial,
@@ -34,7 +36,9 @@ from portfolio_dashboard.mcp_server import __main__ as mcp_main
 from portfolio_dashboard.mcp_server.booking_tools import (
     BOOKING_DISABLED_MESSAGE,
     BOOKING_MISCONFIGURED_MESSAGE,
+    COMMIT_TOOL_NAME,
     JOURNAL_CHANGED_MESSAGE,
+    MAX_BATCH_ROWS,
     BookingService,
 )
 from portfolio_dashboard.mcp_server.server import create_mcp_app, load_settings
@@ -883,3 +887,516 @@ def test_main_build_booking_service_boundaries(tmp_path: Path, monkeypatch) -> N
     assert not log_dir.exists()
     # Sanity check referencing repo column constants keeps schema aligned.
     assert len(INSTRUMENT_COLUMNS) == 12 and len(PRICE_COLUMNS) == 3
+
+
+def test_batch_tool_schema_and_disabled_over_asgi(tmp_path: Path) -> None:
+    """``preview_bookings`` is exposed read-only over ASGI and reports disabled when off."""
+    disabled_app = create_mcp_app(
+        SnapshotSource.from_demo(),
+        _settings(),
+        clock=lambda: FIXED_NOW,
+        booking_service=None,
+    )
+    with TestClient(disabled_app, base_url=BASE_URL) as client:
+        list_res = client.post(
+            "/mcp",
+            headers=MCP_HEADERS,
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        assert list_res.status_code == 200
+        tools = {tool["name"]: tool for tool in list_res.json()["result"]["tools"]}
+        assert "preview_bookings" in tools
+        batch_tool = tools["preview_bookings"]
+        assert batch_tool["annotations"]["readOnlyHint"] is True
+        assert set(batch_tool["inputSchema"]["properties"]) == {"rows", "accept_warnings"}
+        assert "50" in batch_tool["description"]
+
+        is_err, payload = _call_tool(
+            client,
+            "preview_bookings",
+            {
+                "rows": [
+                    {
+                        "isin": ISIN_A,
+                        "date": "2026-06-10",
+                        "kind": "Kauf",
+                        "units": "1",
+                        "price_eur": "10",
+                    }
+                ]
+            },
+            req_id=2,
+        )
+        assert is_err is False
+        assert payload["enabled"] is False
+        assert payload["token"] is None
+        assert payload["reason"] == BOOKING_DISABLED_MESSAGE
+
+
+def test_batch_ac1_purchase_then_sale_uses_new_lot(tmp_path: Path) -> None:
+    """AC1: Purchase and later sale in one batch (even reversed input order) use the new lot."""
+    service, session, change_log, _ = _make_service(tmp_path, tx_grid=[_tx_header_row()])
+    # Intentionally pass the sale before the earlier purchase to verify (day, input_index) order.
+    preview = service.preview_bookings(
+        [
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-12",
+                "kind": "Verkauf",
+                "units": "4",
+                "price_eur": "30",
+                "tax_eur": "2",
+                "broker_ref": "BATCH-SELL-1",
+            },
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-10",
+                "kind": "Kauf",
+                "units": "10",
+                "price_eur": "20",
+                "fee_eur": "1",
+                "broker_ref": "BATCH-BUY-1",
+            },
+        ]
+    )
+    assert preview["can_commit"] is True
+    assert preview["errors"] == []
+    assert preview["warnings"] == []
+    assert preview["token"] is not None
+    assert preview["planned_count"] == 2
+    assert preview["skipped_count"] == 0
+    assert preview["txn_ids"] == ["T00001", "T00002"]
+    assert not change_log.db_path.exists()
+    assert _post_count(session) == 0
+
+    buy_row, sell_row = preview["planned_rows"]
+    assert buy_row["row_index"] == 1
+    assert buy_row["units_before"] == "0"
+    assert buy_row["units_after"] == "10"
+    assert sell_row["row_index"] == 0
+    assert sell_row["units_before"] == "10"
+    assert sell_row["units_after"] == "6"
+    # 4 of 10 shares at total cost 201 EUR => FIFO cost 80.40 EUR, proceeds 120 EUR.
+    assert sell_row["realized"]["fifo_cost_eur"] == "80.40"
+    assert sell_row["realized"]["fifo_cost_source"] == "berechnet"
+    assert sell_row["realized"]["realized_before_tax_eur"] == "39.60"
+    assert sell_row["realized"]["realized_after_tax_eur"] == "37.60"
+
+    committed = service.commit_booking(preview["token"])
+    assert committed["written"] is True
+    assert committed["readback_verified"] is True
+    assert committed["txn_ids"] == ["T00001", "T00002"]
+    assert committed["target_rows"] == [2, 3]
+    assert [item["units_before"] for item in committed["bookings"]] == ["0", "10"]
+    assert [item["units_after"] for item in committed["bookings"]] == ["10", "6"]
+    assert _post_count(session) == 1
+
+
+def test_batch_ac1_same_day_purchase_and_sale_respects_input_order(tmp_path: Path) -> None:
+    """Same-day purchase followed by sale plans in input order so the sale sees the new lot."""
+    service, session, _, _ = _make_service(tmp_path, tx_grid=[_tx_header_row()])
+    preview = service.preview_bookings(
+        [
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-10",
+                "kind": "Kauf",
+                "units": "5",
+                "price_eur": "10",
+                "fee_eur": "0",
+                "broker_ref": "SD-BUY",
+            },
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-10",
+                "kind": "Verkauf",
+                "units": "5",
+                "price_eur": "12",
+                "tax_eur": "0",
+                "broker_ref": "SD-SELL",
+            },
+        ]
+    )
+    assert preview["can_commit"] is True
+    assert preview["txn_ids"] == ["T00001", "T00002"]
+    committed = service.commit_booking(preview["token"])
+    assert committed["readback_verified"] is True
+    assert [item["units_after"] for item in committed["bookings"]] == ["5", "0"]
+    assert _post_count(session) == 1
+
+
+def test_batch_ac2_invalid_rows_no_token_and_every_error_named(tmp_path: Path) -> None:
+    """AC2: Any invalid row blocks token issuance and names row and reason for every bad row."""
+    service, session, change_log, _ = _make_service(tmp_path)
+    preview = service.preview_bookings(
+        [
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-10",
+                "kind": "Kauf",
+                "units": "2",
+                "price_eur": "10",
+                "fee_eur": "1",
+            },
+            {
+                "isin": ISIN_A,
+                "date": "2026-13-45",
+                "kind": "Kauf",
+                "units": "1",
+                "extra_col": "nope",
+            },
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-11",
+                "kind": "Kauf",
+                "units": "1",
+                "price_eur": "10",
+                "fee_eur": "1",
+                "amount_eur": "99",
+            },
+            {
+                "isin": ISIN_B,
+                "date": "2026-06-12",
+                "kind": "Kauf",
+                "units": "1",
+                "price_eur": "10",
+            },
+        ]
+    )
+    assert preview["can_commit"] is False
+    assert preview["token"] is None
+    assert preview["planned_rows"] == []
+    assert preview["row_changes"] == []
+    assert not change_log.db_path.exists()
+    assert _post_count(session) == 0
+
+    err_rows = {err["row_index"]: [e for e in preview["errors"] if e["row_index"] == err["row_index"]] for err in preview["errors"]}
+    assert set(err_rows) == {1, 2, 3}
+    assert any("Zeile 2:" in e["message"] and e["code"] == "invalid_day" for e in err_rows[1])
+    assert any("Zeile 2:" in e["message"] and e["code"] == "unknown_fields" for e in err_rows[1])
+    assert any("Zeile 3:" in e["message"] and e["code"] == "amount_mismatch" for e in err_rows[2])
+    assert any("Zeile 4:" in e["message"] and e["code"] == "unknown_isin" for e in err_rows[3])
+
+    # Container validation guards: empty, non-list, non-bool accept_warnings, >50 rows.
+    with pytest.raises(ToolError):
+        service.preview_bookings([])
+    with pytest.raises(ToolError):
+        service.preview_bookings("not-a-list")  # type: ignore[arg-type]
+    with pytest.raises(ToolError):
+        service.preview_bookings([{"isin": ISIN_A}], accept_warnings="yes")  # type: ignore[arg-type]
+    with pytest.raises(ToolError):
+        service.preview_bookings(
+            [
+                {
+                    "isin": ISIN_A,
+                    "date": "2026-06-10",
+                    "kind": "Kauf",
+                    "units": "1",
+                    "price_eur": "10",
+                }
+            ]
+            * (MAX_BATCH_ROWS + 1)
+        )
+
+    # All rows syntactically invalid returns structured errors without reading Sheet.
+    bad_only = service.preview_bookings(["bad-row"])
+    assert bad_only["can_commit"] is False
+    assert bad_only["token"] is None
+    assert bad_only["errors"][0]["row_index"] == 0
+    assert bad_only["errors"][0]["row_number"] == 1
+
+
+def test_batch_ac3_repeat_skips_known_ref_and_warns_without_ref(tmp_path: Path) -> None:
+    """AC3: Known ``broker_ref`` rows skip; matching rows without one warn instead of skip."""
+    service, session, _, _ = _make_service(tmp_path, tx_grid=[_tx_header_row()])
+    batch = [
+        {
+            "isin": ISIN_A,
+            "date": "2026-06-10",
+            "kind": "Kauf",
+            "units": "2",
+            "price_eur": "25",
+            "fee_eur": "1",
+            "broker_ref": "KNOWN-REF-1",
+        },
+        {
+            "isin": ISIN_A,
+            "date": "2026-06-11",
+            "kind": "Sparplan",
+            "units": "1",
+            "price_eur": "50",
+            "fee_eur": "0",
+        },
+    ]
+    first_preview = service.preview_bookings(batch)
+    assert first_preview["can_commit"] is True
+    first_commit = service.commit_booking(first_preview["token"])
+    assert first_commit["readback_verified"] is True
+    assert _post_count(session) == 1
+
+    # Repeating the committed batch skips the known ref and warns on the ref-less row.
+    repeat = service.preview_bookings(batch)
+    assert repeat["can_commit"] is False
+    assert repeat["requires_warning_confirmation"] is True
+    assert repeat["token"] is None
+    assert repeat["skipped_count"] == 1
+    assert repeat["skipped"][0]["row_index"] == 0
+    assert repeat["skipped"][0]["existing_txn_id"] == "T00001"
+    assert repeat["skipped"][0]["broker_ref"] == "KNOWN-REF-1"
+    assert repeat["planned_count"] == 1
+    assert repeat["planned_rows"][0]["row_index"] == 1
+    assert repeat["txn_ids"] == ["T00003"]
+    assert len(repeat["warnings"]) == 1
+    assert repeat["warnings"][0]["row_index"] == 1
+    assert repeat["warnings"][0]["code"] == "possible_duplicate"
+    assert "T00002" in repeat["warnings"][0]["message"]
+
+    # Repeating only the known-ref row skips everything and issues no token.
+    all_skipped = service.preview_bookings([batch[0]])
+    assert all_skipped["can_commit"] is False
+    assert all_skipped["token"] is None
+    assert all_skipped["planned_count"] == 0
+    assert all_skipped["skipped_count"] == 1
+    assert all_skipped["errors"] == []
+
+    # Reusing a known broker_ref with different trade details is an error, not a skip.
+    conflict = service.preview_bookings([dict(batch[0], units="9")])
+    assert conflict["can_commit"] is False
+    assert conflict["token"] is None
+    assert conflict["skipped_count"] == 0
+    assert conflict["errors"][0]["code"] == "duplicate_broker_ref"
+
+    # Reusing a known broker_ref with a different derived amount (fee change) or invalid field
+    # must report an error instead of silently skipping.
+    fee_conflict = service.preview_bookings([dict(batch[0], fee_eur="5")])
+    assert fee_conflict["can_commit"] is False
+    assert fee_conflict["token"] is None
+    assert fee_conflict["skipped_count"] == 0
+    assert any(err["code"] == "duplicate_broker_ref" for err in fee_conflict["errors"])
+
+    tax_invalid = service.preview_bookings([dict(batch[0], tax_eur="3")])
+    assert tax_invalid["can_commit"] is False
+    assert tax_invalid["token"] is None
+    assert tax_invalid["skipped_count"] == 0
+    assert any(err["code"] == "unexpected_tax" for err in tax_invalid["errors"])
+
+    # With explicit accept_warnings=True, only the ref-less row is planned and tokenized.
+    accepted = service.preview_bookings(batch, accept_warnings=True)
+    assert accepted["can_commit"] is True
+    assert accepted["warnings_accepted"] is True
+    assert accepted["token"] is not None
+    assert accepted["skipped_count"] == 1
+    assert accepted["planned_count"] == 1
+    assert accepted["txn_ids"] == ["T00003"]
+
+    # A known sale broker_ref whose existing row carries tax must not skip when tax is omitted.
+    sale_row = {
+        "isin": ISIN_A,
+        "date": "2026-06-12",
+        "kind": "Verkauf",
+        "units": "1",
+        "price_eur": "30",
+        "tax_eur": "2",
+        "broker_ref": "KNOWN-SALE-1",
+    }
+    sale_preview = service.preview_bookings([sale_row])
+    assert sale_preview["can_commit"] is True
+    assert service.commit_booking(sale_preview["token"])["readback_verified"] is True
+
+    sale_tax_conflict = service.preview_bookings(
+        [{k: v for k, v in sale_row.items() if k != "tax_eur"}]
+    )
+    assert sale_tax_conflict["can_commit"] is False
+    assert sale_tax_conflict["token"] is None
+    assert sale_tax_conflict["skipped_count"] == 0
+    assert any(err["code"] == "duplicate_broker_ref" for err in sale_tax_conflict["errors"])
+
+
+def test_batch_ac4_two_partial_fills_different_refs_kept(tmp_path: Path) -> None:
+    """AC4: Equal-valued partial fills with distinct broker references are both kept."""
+    service, session, _, _ = _make_service(tmp_path, tx_grid=[_tx_header_row()])
+    preview = service.preview_bookings(
+        [
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-10",
+                "kind": "Kauf",
+                "units": "3",
+                "price_eur": "40",
+                "fee_eur": "1",
+                "broker_ref": "FILL-001",
+            },
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-10",
+                "kind": "Kauf",
+                "units": "3",
+                "price_eur": "40",
+                "fee_eur": "1",
+                "broker_ref": "FILL-002",
+            },
+        ]
+    )
+    assert preview["can_commit"] is True
+    assert preview["warnings"] == []
+    assert preview["errors"] == []
+    assert preview["skipped"] == []
+    assert preview["planned_count"] == 2
+    assert preview["txn_ids"] == ["T00001", "T00002"]
+
+    committed = service.commit_booking(preview["token"])
+    assert committed["written"] is True
+    assert committed["readback_verified"] is True
+    assert [item["units_after"] for item in committed["bookings"]] == ["3", "6"]
+    assert _post_count(session) == 1
+
+
+def test_batch_ac5_single_request_and_lost_response_reconciled(tmp_path: Path) -> None:
+    """AC5: All rows leave in one POST; lost responses settle read-only via ``reconcile``."""
+    service, session, change_log, _ = _make_service(tmp_path, tx_grid=[_tx_header_row()])
+    writer = service._writer
+    assert writer is not None
+
+    preview = service.preview_bookings(
+        [
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-10",
+                "kind": "Kauf",
+                "units": "4",
+                "price_eur": "15",
+                "fee_eur": "1",
+                "broker_ref": "LOST-1",
+            },
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-11",
+                "kind": "Verkauf",
+                "units": "1",
+                "price_eur": "20",
+                "tax_eur": "0",
+                "broker_ref": "LOST-2",
+            },
+        ]
+    )
+    assert preview["can_commit"] is True
+
+    # Simulate the server applying the full single batchUpdate while the HTTP response is lost.
+    def apply_then_timeout(count: int):
+        sheet_rows = session.workbooks[SHEET_ID]["Transaktionen"]
+        for row_change in preview["row_changes"]:
+            after = row_change["after"]
+            target_idx = row_change["row"] - 1
+            while len(sheet_rows) <= target_idx:
+                sheet_rows.append([])
+            row_cells = []
+            for col in TRANSACTION_COLUMNS:
+                val = after.get(col)
+                if val is None:
+                    row_cells.append({})
+                elif col == "datum":
+                    row_cells.append(cell_value(date_to_serial(date.fromisoformat(val))))
+                elif col in {"stueck", "kurs_eur", "gebuehr_eur", "steuern_eur", "betrag_eur"}:
+                    row_cells.append(cell_value(float(val)))
+                else:
+                    row_cells.append(cell_value(val))
+            sheet_rows[target_idx] = row_cells
+        raise TimeoutError("simulated lost response")
+
+    session.post_hook = apply_then_timeout
+    first = service.commit_booking(preview["token"])
+    assert first["written"] is False
+    assert first["status"] == JournalWriteStatus.UNKNOWN.value
+    assert first["readback_verified"] is False
+    assert first["txn_ids"] == ["T00001", "T00002"]
+    assert _post_count(session) == 1
+
+    # Repeated commit returns cached UNKNOWN outcome without a second POST.
+    second = service.commit_booking(preview["token"])
+    assert second == first
+    assert _post_count(session) == 1
+
+    change_id = first["change_id"]
+    record = change_log.get(change_id)
+    assert record is not None and record.state is JournalChangeState.UNKNOWN
+
+    # Reconcile settles read-only with zero POSTs, matching #510.
+    session.post_hook = None
+    grant = JournalWriteGrant(
+        owner_ref=OWNER_REF,
+        spreadsheet_id=SHEET_ID,
+        change_id=change_id,
+        tool=COMMIT_TOOL_NAME,
+        granted_at=FIXED_NOW,
+    )
+    reconciled = writer.reconcile(change_id, COMMIT_TOOL_NAME, grant=grant)
+    assert reconciled.status is JournalWriteStatus.ALREADY_WRITTEN
+    assert _post_count(session) == 1
+
+    # And journal-change refusal works identically for batch previews.
+    case2_dir = tmp_path / "case2"
+    case2_dir.mkdir()
+    service2, session2, _, _ = _make_service(case2_dir)
+    p2 = service2.preview_bookings(
+        [
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-10",
+                "kind": "Kauf",
+                "units": "1",
+                "price_eur": "10",
+                "fee_eur": "1",
+            }
+        ]
+    )
+    session2.workbooks[SHEET_ID]["Transaktionen"].append([cell_value("T99999")])
+    with pytest.raises(ToolError, match=JOURNAL_CHANGED_MESSAGE):
+        service2.commit_booking(p2["token"])
+    assert _post_count(session2) == 0
+
+
+def test_batch_commit_parallel_replay_and_deepcopy(tmp_path: Path) -> None:
+    """Concurrent batch commits execute once and return independent copies."""
+    service, session, _, _ = _make_service(tmp_path, tx_grid=[_tx_header_row()])
+    preview = service.preview_bookings(
+        [
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-10",
+                "kind": "Kauf",
+                "units": "2",
+                "price_eur": "10",
+                "fee_eur": "1",
+                "broker_ref": "PAR-1",
+            },
+            {
+                "isin": ISIN_A,
+                "date": "2026-06-11",
+                "kind": "Kauf",
+                "units": "3",
+                "price_eur": "12",
+                "fee_eur": "1",
+                "broker_ref": "PAR-2",
+            },
+        ]
+    )
+    token = preview["token"]
+    results: list[dict[str, Any]] = []
+    barrier = threading.Barrier(2)
+
+    def run_commit() -> None:
+        barrier.wait()
+        results.append(service.commit_booking(token))
+
+    threads = [threading.Thread(target=run_commit), threading.Thread(target=run_commit)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(results) == 2
+    assert results[0] == results[1]
+    assert _post_count(session) == 1
+    results[0]["bookings"][0]["units_after"] = "tampered"
+    replay = service.commit_booking(token)
+    assert replay["bookings"][0]["units_after"] == "2"

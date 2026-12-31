@@ -130,7 +130,8 @@ Jeder Werkzeugname und jedes Feld entspricht exakt `tools/list` des MCP-Dienstes
 | `preview_report` | `report` | Bericht im Schema v1 prüfen und Vorschau-Token erzeugen (speichert nichts) |
 | `save_report` | `token` | Geprüften Bericht erst nach ausdrücklichem Ja speichern |
 | `preview_booking` | `isin`, `date`, `kind`, `units`, `price_eur`, `amount_eur`, `fee_eur`, `tax_eur`, `broker_ref`, `note`, `fifo_cost_eur`, `accept_warnings` | Außerhalb der Wertanalyse: Buchung prüfen und Vorschau-Token erzeugen (nur bei `JOURNAL_WRITES_ENABLED=1`, schreibt nichts) |
-| `commit_booking` | `token` | Außerhalb der Wertanalyse: geprüfte Buchung erst nach vollständiger Vorschau und ausdrücklichem Ja buchen (nur bei `JOURNAL_WRITES_ENABLED=1`) |
+| `preview_bookings` | `rows`, `accept_warnings` | Außerhalb der Wertanalyse: bis zu 50 Buchungen gemeinsam prüfen und ein Vorschau-Token erzeugen (nur bei `JOURNAL_WRITES_ENABLED=1`, schreibt nichts) |
+| `commit_booking` | `token` | Außerhalb der Wertanalyse: geprüfte Einzel- oder Sammelvorschau erst nach vollständiger Vorschau und ausdrücklichem Ja buchen (nur bei `JOURNAL_WRITES_ENABLED=1`) |
 
 Unterfelder in `supplements` bei `calculate_dcf_cases`:
 `field`, `period`, `value`, `unit`, `currency`, `source_title`, `source_link`,
