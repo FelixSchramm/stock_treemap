@@ -129,13 +129,14 @@ def _seed_depot(db):
     live_data.save_daily_closes(db, PREVIOUS, {german: history})
 
 
-def _seed_watchlist(db, symbol=GER):
+def _seed_watchlist(db, symbol=GER, *, exchange="GER", currency="EUR"):
     """Add one listing, by default shared with the Depot, and one unmapped Sheet row to the daily view."""
     snapshot = parse_watchlist_rows(
-        FULL_HEADERS, [row(symbol=symbol), row(symbol="")], imported_at=DAILY, number_locale=NumberLocale.GERMAN,
+        FULL_HEADERS, [row(symbol=symbol, exchange=exchange, currency=currency), row(symbol="")],
+        imported_at=DAILY, number_locale=NumberLocale.GERMAN,
     ).snapshot
     item, fallback = snapshot.items
-    entry = demo_entry(item, (Decimal(2),) * 4, Decimal(100), QuoteUnit("EUR", Decimal(1)), PREVIOUS, DAILY)
+    entry = demo_entry(item, (Decimal(2),) * 4, Decimal(100), QuoteUnit(currency, Decimal(1)), PREVIOUS, DAILY)
     store.upsert_result(db, store.Result(
         "watchlist", "", "bundle", PREVIOUS,
         WatchlistBundle(True, snapshot, (entry, sheet_entry(fallback)), DAILY),
@@ -672,10 +673,15 @@ def test_missing_or_zero_reference_keeps_valid_valuation(backend, close, reason)
     assert (reasons[1], rows[1].reference_date) == (reason, "n. v.")
 
 
-def test_daily_timezone_mismatch_keeps_today_unavailable_and_updates_value(backend):
+@pytest.mark.parametrize("old_cache", [False, True])
+def test_daily_timezone_mismatch_keeps_today_unavailable_and_updates_value(backend, old_cache):
     """AC1 (#414): do not compute Heute from an unchecked stored close on a mismatch."""
     path, client, publisher, _, _, start = backend
+    if old_cache:
+        assert start(AFTERNOON) == 0
+        assert _file(client, "depot")["positions"][1]["today"] == "10.0"
     with closing(store.open_store(path)) as db, db:
+        _seed_watchlist(db, NMS, exchange="NMS", currency="USD")
         result = store.get_result(db, "depot", "", "bundle", DashboardBundle)
         bundle = replace(
             result.payload,
@@ -685,9 +691,11 @@ def test_daily_timezone_mismatch_keeps_today_unavailable_and_updates_value(backe
         store.upsert_result(db, replace(result, payload=bundle))
     _publish_daily(path, publisher)
 
-    assert start(AFTERNOON) == 0
+    at = AFTERNOON + timedelta(minutes=5)
+    assert start(at, quotes=[] if old_cache else None) == 0
     depot = _file(client, "depot")
     german, american = depot["positions"]
+    source = "cached_live" if old_cache else "live"
     assert (german["today"], german["today_reason"]) == ("10.0", None)
     assert (
         american["price"],
@@ -696,16 +704,20 @@ def test_daily_timezone_mismatch_keeps_today_unavailable_and_updates_value(backe
         american["reference_date"],
         american["source"],
         Decimal(american["amount_eur"]),
-    ) == ("55", None, "exchange_timezone_mismatch", None, "live", 88)
+    ) == ("55", None, "exchange_timezone_mismatch", None, source, 88)
+    watch = _file(client, "watchlist")[0]
+    assert (watch["today"], watch["today_reason"], watch["source"]) == ("10.0", None, source)
     group = depot["groups"][1]
     assert (group["today"], group["today_reason"], Decimal(group["amount_eur"])) == (
         None, "exchange_timezone_mismatch", 88,
     )
-    rows, reasons = _shown_depot(path, client, AFTERNOON)
+    rows, reasons = _shown_depot(path, client, at)
     assert (reasons[1], rows[1].reference_date) == ("exchange_timezone_mismatch", "n. v.")
+    assert rows[1].percent_label == "n. v."
+    assert "Börsenzeitzone passt nicht zum Handelsplatz" in rows[1].status
 
     # A later failed fetch keeps the cached live quote without inventing a Today return.
-    assert start(AFTERNOON + timedelta(minutes=5), quotes=[]) == 0
+    assert start(at + timedelta(minutes=5), quotes=[]) == 0
     cached = _file(client, "depot")["positions"][1]
     assert (cached["price"], cached["today"], cached["today_reason"], cached["source"]) == (
         "55", None, "exchange_timezone_mismatch", "cached_live",
