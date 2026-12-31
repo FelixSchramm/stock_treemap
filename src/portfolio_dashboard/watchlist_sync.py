@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from portfolio_dashboard.analysis_report_store import (
+    MAX_KEY_LENGTH,
     MembershipOrigin,
     MembershipState,
     RemovalQuestionStatus,
@@ -450,6 +451,11 @@ def _handle_write_result(
         if result.status is MembershipWriteStatus.UNKNOWN
         else "refused"
     )
+    clear_dispatched = (
+        not already_dispatched
+        and not result.written_ranges
+        and result.status in (MembershipWriteStatus.REFUSED, MembershipWriteStatus.CONFLICT)
+    )
     report_store.record_intent_sync_outcome(
         intent.intent_id,
         claim_token=intent.claim_token or "",
@@ -461,6 +467,7 @@ def _handle_write_result(
         identity_digest=digest,
         permanent=True,
         increment_attempt=increment_attempt,
+        clear_dispatched=clear_dispatched,
     )
     return "paused"
 
@@ -481,10 +488,7 @@ def _process_one_intent(
     """
     if intent.claim_token is None:
         return "skipped"
-    try:
-        stored = report_store.get_report(intent.report_id)
-    except ReportStoreError:
-        return "skipped"
+    stored = report_store.get_report(intent.report_id)
     if stored is None:
         return "skipped"
 
@@ -661,6 +665,23 @@ def _process_one_intent(
                 keep_dispatched_phase=False,
             )
             return "paused" if paused else "retried"
+        if (
+            inspected.resolution_action is ResolutionAction.PROPOSE_INSTRUMENT_AND_WATCHLIST
+            and not allow_new_instruments
+        ):
+            report_store.record_intent_sync_outcome(
+                intent.intent_id,
+                claim_token=intent.claim_token,
+                phase=WatchlistSyncPhase.PAUSED,
+                retry_step=0 if sync_state is None else sync_state.retry_step,
+                outcome="refused",
+                error_code="instrument_write_not_permitted",
+                recovery_action=WatchlistRecoveryAction.FIX_CREDENTIALS,
+                identity_digest=digest,
+                permanent=True,
+                increment_attempt=True,
+            )
+            return "paused"
         if inspected.resolution_action not in (
             ResolutionAction.ADD_WATCHLIST_EXISTING_INSTRUMENT,
             ResolutionAction.ADD_WATCHLIST_CANDIDATE,
@@ -748,10 +769,6 @@ def drain_watchlist_intents(
         with backend_lock(lock_target, wait_seconds=0):
             processed = completed = retried = paused = skipped = 0
             for _ in range(limit):
-                intent = report_store.claim_intent(lease_seconds=lease_seconds)
-                if intent is None:
-                    break
-                processed += 1
                 now = clock()
                 if not isinstance(now, datetime) or now.utcoffset() != timedelta(0):
                     return SyncDrainResult(
@@ -763,6 +780,10 @@ def drain_watchlist_intents(
                         skipped=skipped,
                         error_code="invalid_clock",
                     )
+                intent = report_store.claim_intent(lease_seconds=lease_seconds)
+                if intent is None:
+                    break
+                processed += 1
                 try:
                     outcome = _process_one_intent(
                         report_store,
@@ -989,6 +1010,7 @@ def observe_watchlist_membership(
 
     present_map: dict[str, tuple[str, str, str | None, str | None, str | None, str | None]] = {}
     skipped_conflicts = 0
+    block_removals = has_ambiguous_rows
     for item in snapshot.items:
         if item.status is WatchlistRowStatus.FALLBACK:
             skipped_conflicts += 1
@@ -1020,6 +1042,10 @@ def observe_watchlist_membership(
                 skipped_conflicts += 1
                 continue
             key = f"tuple:{sym}:{ven}:{cur}"
+            if len(key) > MAX_KEY_LENGTH:
+                block_removals = True
+                skipped_conflicts += 1
+                continue
             present_map[key] = (key, "tuple", None, sym, ven, cur)
 
     prior_memberships = report_store.list_confirmed_memberships()
@@ -1029,7 +1055,7 @@ def observe_watchlist_membership(
             continue
         if prior.identity_key in present_map:
             continue
-        if has_ambiguous_rows:
+        if block_removals:
             skipped_conflicts += 1
             continue
         if prior.identity_kind == "isin" and prior.isin is not None and isin_counts[prior.isin] > 0:
@@ -1086,10 +1112,20 @@ def load_watchlist_sync_runtime(
     reader_creds = environ.get("PORTFOLIO_SHEETS_CREDENTIALS_FILE", "").strip() or None
     report_store = SqliteAnalysisReportStore(reports_dir, forbidden_roots=roots)
     associations = SqliteTupleAssociationStore(reports_dir, forbidden_roots=roots)
-    session: Any = build_writer_session(
-        writer_creds,
-        enabled=True,
-        readonly_credentials_file=reader_creds,
+    has_grant_binding = (
+        isinstance(config.spreadsheet_id, str)
+        and _SPREADSHEET_ID_RE.fullmatch(config.spreadsheet_id) is not None
+        and isinstance(config.expected_owner_ref, str)
+        and _SHA256_RE.fullmatch(config.expected_owner_ref) is not None
+    )
+    session: Any = (
+        build_writer_session(
+            writer_creds,
+            enabled=True,
+            readonly_credentials_file=reader_creds,
+        )
+        if has_grant_binding
+        else None
     )
     writer = SheetsWatchlistMembershipWriter(config, session, association_store=associations)
     return report_store, writer, config, reports_dir

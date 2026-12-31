@@ -46,6 +46,7 @@ from portfolio_dashboard.models import (
 )
 from portfolio_dashboard.owner_claims import compute_owner_ref
 from portfolio_dashboard.sheet_tables import INSTRUMENT_COLUMNS
+from portfolio_dashboard.watchlist_identity import ResolutionAction
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.watchlist_sheet import (
     BASIC_HEADERS,
@@ -58,6 +59,7 @@ from portfolio_dashboard.watchlist_sheet import (
 from portfolio_dashboard.watchlist_sync import (
     RETRY_BACKOFF_SECONDS,
     cancel_watchlist_intent,
+    drain_from_environ,
     drain_watchlist_intents,
     get_watchlist_sync_status,
     identity_digest,
@@ -69,6 +71,8 @@ from portfolio_dashboard.watchlist_writer import (
     FakeSheetsSession,
     FakeWatchlistMembershipWriter,
     MembershipWriteRequest,
+    MembershipWriteResult,
+    MembershipWriteStatus,
     SheetsWatchlistMembershipWriter,
     SqliteTupleAssociationStore,
     TupleAssociationState,
@@ -558,6 +562,14 @@ def test_ac4_removal_observation_reappearance_decision_and_guards(tmp_path: Path
     assert observe_watchlist_membership(store, _snapshot((invalid_isin_item,), attempted_at=t2)).confirmed_removed_count == 0
     conflict_sym = _wl_item("Anderes", 3, isin=None, symbol=SYMBOL_1)
     assert observe_watchlist_membership(store, _snapshot((conflict_sym,), attempted_at=t2)).confirmed_removed_count == 0
+    overlong_tuple = _wl_item("Zu Lang", 4, isin=None, symbol="L" * 130)
+    overlong_obs = observe_watchlist_membership(
+        store, _snapshot((overlong_tuple,), attempted_at=t2)
+    )
+    assert overlong_obs.observed is True
+    assert overlong_obs.present_count == 0
+    assert overlong_obs.confirmed_removed_count == 0
+    assert overlong_obs.skipped_conflicts >= 1
 
     # Complete authoritative absence creates exactly ONE pending owner question and keeps report.
     t3 = clock.advance(timedelta(minutes=1))
@@ -779,6 +791,135 @@ def test_fake_writer_without_inspect_pauses_when_dispatched(tmp_path: Path) -> N
     assert writer.called is False
     state = store.get_watchlist_sync_state(saved.intent.intent_id)
     assert state is not None and state.last_error_code == "reconcile_unsupported"
+
+
+def test_pre_post_refusal_and_conflict_do_not_wedge_intent(tmp_path: Path) -> None:
+    """Pre-POST refusals and conflicts never leave a dispatched marker blocking cancel or retry."""
+    # 1) PROPOSE_INSTRUMENT_AND_WATCHLIST with allow_new_instruments=False pauses before dispatch.
+    store, _, session, writer, reports_dir, clock = _make_env(tmp_path, instruments=[_inst_row()])
+    saved = store.save_report(_sample_report(run_id="new-inst-disallowed"))
+
+    class ProposingWriter:
+        ensure_calls = 0
+
+        def inspect_membership(self, request, *, grant=None):
+            return MembershipWriteResult(
+                status=MembershipWriteStatus.REFUSED,
+                reason="propose_new_instrument",
+                message="proposal",
+                resolution_action=ResolutionAction.PROPOSE_INSTRUMENT_AND_WATCHLIST,
+            )
+
+        def ensure_membership(self, request, *, grant=None):
+            self.ensure_calls += 1
+            return writer.ensure_membership(request, grant=grant)
+
+    proposing = ProposingWriter()
+    res = _drain(store, proposing, reports_dir, clock, allow_new_instruments=False)
+    assert res.paused == 1
+    assert proposing.ensure_calls == 0
+    assert _post_count(session) == 0
+    state = store.get_watchlist_sync_state(saved.intent.intent_id)
+    assert state is not None
+    assert state.dispatched_at is None
+    assert state.last_error_code == "instrument_write_not_permitted"
+    assert state.recovery_action is WatchlistRecoveryAction.FIX_CREDENTIALS
+
+    # Explicit retry after enabling allow_new_instruments proceeds to ensure_membership.
+    retry_watchlist_intent(store, saved.intent.intent_id)
+    res2 = _drain(store, proposing, reports_dir, clock, allow_new_instruments=True)
+    assert res2.completed == 1
+    assert proposing.ensure_calls == 1
+    assert _post_count(session) == 1
+
+    # 2) Pre-POST REFUSED with empty written_ranges inside ensure_membership clears dispatched_at.
+    base2 = tmp_path / "prepost_refused"
+    base2.mkdir(mode=0o700)
+    store2, _, session2, real_writer, reports_dir2, clock2 = _make_env(
+        base2, instruments=[_inst_row()]
+    )
+    saved2 = store2.save_report(_sample_report(run_id="range-full"))
+
+    class RefusingWriter:
+        def inspect_membership(self, request, *, grant=None):
+            return real_writer.inspect_membership(request, grant=grant)
+
+        def ensure_membership(self, request, *, grant=None):
+            return MembershipWriteResult(
+                status=MembershipWriteStatus.REFUSED,
+                reason="watchlist_range_full",
+                message="full",
+                written_ranges=(),
+            )
+
+    res3 = _drain(store2, RefusingWriter(), reports_dir2, clock2)
+    assert res3.paused == 1
+    state2 = store2.get_watchlist_sync_state(saved2.intent.intent_id)
+    assert state2 is not None and state2.dispatched_at is None
+    assert state2.last_error_code == "watchlist_range_full"
+    # Pre-POST refusal remains cancellable.
+    cancelled = cancel_watchlist_intent(store2, saved2.intent.intent_id)
+    assert cancelled.status is WatchlistIntentStatus.CANCELLED
+    assert _post_count(session2) == 0
+
+
+def test_invalid_clock_get_report_error_and_missing_owner_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Invalid clock skips claiming; store errors surface; missing owner ref skips credentials."""
+    store, _, session, writer, reports_dir, clock = _make_env(
+        tmp_path, instruments=[_inst_row()]
+    )
+    saved = store.save_report(_sample_report(run_id="clk-invalid"))
+    naive_clock = lambda: datetime(2026, 12, 31, 8, 0)  # noqa: E731
+    res = drain_watchlist_intents(
+        store,
+        writer,
+        lock_dir=reports_dir,
+        spreadsheet_id=SHEET_ID,
+        owner_ref=OWNER_REF,
+        clock=naive_clock,
+    )
+    assert res.status == "error"
+    assert res.error_code == "invalid_clock"
+    assert res.processed == 0
+    assert store.list_intents(saved.report.report_id)[0].status is WatchlistIntentStatus.PENDING
+
+    # Store errors during get_report propagate as drain errors rather than silently skipping.
+    def fail_get(_report_id: str):
+        raise ReportStoreError("busy")
+
+    monkeypatch.setattr(store, "get_report", fail_get)
+    err_res = _drain(store, writer, reports_dir, clock)
+    assert err_res.status == "error"
+    assert err_res.error_code == "busy"
+    assert _post_count(session) == 0
+
+    # Missing expected_owner_ref avoids building the writer session and reports missing_grant.
+    reader_key = tmp_path / "reader.json"
+    writer_key = tmp_path / "writer.json"
+    reader_key.write_text("{}", encoding="utf-8")
+    writer_key.write_text("{}", encoding="utf-8")
+    build_calls: list[int] = []
+    monkeypatch.setattr(
+        "portfolio_dashboard.watchlist_sync.build_writer_session",
+        lambda *_args, **_kwargs: build_calls.append(1),
+    )
+    env = {
+        "REPORTS_ENABLED": "1",
+        "REPORTS_WRITER_ENABLED": "1",
+        "WATCHLIST_WRITER_ENABLED": "1",
+        "REPORTS_DIR": str(tmp_path / "env_reports"),
+        "PORTFOLIO_SHEET_ID": SHEET_ID,
+        "WATCHLIST_WRITER_SHEET_ID": SHEET_ID,
+        "PORTFOLIO_WATCHLIST_RANGE": WL_RANGE,
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": str(reader_key),
+        "WATCHLIST_WRITER_CREDENTIALS_FILE": str(writer_key),
+    }
+    disabled_res = drain_from_environ(env)
+    assert disabled_res.status == "disabled"
+    assert disabled_res.error_code == "missing_grant"
+    assert build_calls == []
 
 
 def test_watchlist_sync_imports_without_ui_cloud_or_network() -> None:
