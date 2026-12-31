@@ -14,6 +14,9 @@ All fixtures are synthetic and offline. Covers:
   all four cells, equality at target price and SMA200, and unassigned entries.
 """
 
+import json
+import subprocess
+import sys
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -74,9 +77,12 @@ from portfolio_dashboard.valuation_overview import (
     FundamentalsState,
     MarginStatus,
     TrendBand,
+    ValuationTrendMatrix,
     build_rows,
     build_valuation_trend_matrix,
     collect_subjects,
+    filter_matrix,
+    matrix_summary,
     safety_margin_status,
     trend_band_for,
 )
@@ -678,3 +684,110 @@ def test_ac2_local_mode_displays_stored_valuation_matrix(monkeypatch, tmp_path):
         DEMO_MATRIX_EQUAL_ID,
         DEMO_MATRIX_NOT_REACHED_BELOW_ID,
     }
+
+
+def test_filter_matrix_single_row_and_empty_selection():
+    """AC2: single-row and empty filters keep cell membership and summaries."""
+    rows = evaluate()
+    matrix = build_valuation_trend_matrix(rows)
+    target_row = by_name(rows)["Demo-Aktie Ziel"]
+
+    single = filter_matrix(matrix, (target_row,))
+    assert single.assigned_count == 1
+    assert len(single.unassigned) == 0
+    assert single.considered_count == 1
+    assert [
+        e.row.name
+        for e in single.cell(MarginStatus.REACHED, TrendBand.AT_OR_BELOW_SMA200).entries
+    ] == ["Demo-Aktie Ziel"]
+    assert all(
+        len(cell.entries) == 0
+        for cell in single.cells
+        if not (
+            cell.margin_status is MarginStatus.REACHED
+            and cell.trend_band is TrendBand.AT_OR_BELOW_SMA200
+        )
+    )
+    assert matrix_summary(single) == (
+        "Zugeordnet: 1 von 1 betrachteten Aktien · Nicht zugeordnet: 0."
+    )
+
+    empty = filter_matrix(matrix, ())
+    assert empty.assigned_count == 0
+    assert len(empty.unassigned) == 0
+    assert empty.considered_count == 0
+    assert all(len(cell.entries) == 0 for cell in empty.cells)
+    assert matrix_summary(empty) == (
+        "Zugeordnet: 0 von 0 betrachteten Aktien · Nicht zugeordnet: 0."
+    )
+
+
+def test_fresh_process_imports_and_isolation():
+    """AC3: overview re-exports match valuation_matrix and avoid UI/provider imports."""
+    script = """
+import sys
+import portfolio_dashboard.valuation_matrix as matrix_mod
+import portfolio_dashboard.valuation_rows as rows_mod
+
+forbidden = (
+    "streamlit",
+    "yfinance",
+    "portfolio_dashboard.web",
+    "portfolio_dashboard.backend",
+    "portfolio_dashboard.fundamentals_loader",
+    "portfolio_dashboard.snapshot_source",
+    "portfolio_dashboard.valuation_overview",
+)
+loaded = sorted(m for m in sys.modules if m.startswith(forbidden))
+assert not loaded, f"Unexpected imports in valuation_matrix: {loaded}"
+
+import portfolio_dashboard.valuation_overview as overview_mod
+
+for name in (
+    "MarginStatus",
+    "TrendBand",
+    "MATRIX_ROW_ORDER",
+    "MATRIX_COLUMN_ORDER",
+    "MatrixEntry",
+    "MatrixCell",
+    "UnassignedMatrixEntry",
+    "ValuationTrendMatrix",
+    "safety_margin_status",
+    "trend_band_for",
+    "build_valuation_trend_matrix",
+    "filter_matrix",
+    "matrix_entry_texts",
+    "matrix_summary",
+    "unassigned_texts",
+    "MATRIX_TITLE",
+    "MATRIX_CAPTION",
+    "MATRIX_EMPTY_NOTE",
+    "MATRIX_CELL_EMPTY_NOTE",
+    "ALL_ASSIGNED_NOTE",
+):
+    assert getattr(overview_mod, name) is getattr(matrix_mod, name), name
+
+for name in ("Status", "ScenarioView", "OverviewRow", "comparison_reason_text"):
+    assert getattr(overview_mod, name) is getattr(rows_mod, name), name
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_matrix_codec_round_trip_after_extraction():
+    """AC3: snapshots encoded with existing $type tags and enum names still decode."""
+    from portfolio_dashboard.backend.codec import decode, encode
+
+    matrix = build_valuation_trend_matrix(evaluate())
+    serialized = json.loads(json.dumps(encode(matrix)))
+    assert serialized["$type"] == "ValuationTrendMatrix"
+    assert serialized["cells"][0]["$type"] == "MatrixCell"
+    assert serialized["cells"][0]["margin_status"] == "REACHED"
+    assert serialized["cells"][0]["trend_band"] == "ABOVE_SMA200"
+    assert serialized["cells"][0]["entries"][0]["row"]["$type"] == "OverviewRow"
+    assert decode(ValuationTrendMatrix, serialized) == matrix

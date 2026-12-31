@@ -50,8 +50,13 @@ h2 { font-size: 20px; }
   background: var(--neutral-page); border-bottom: 1px solid var(--neutral-border);
   font-size: 13px; color: var(--neutral-ink-secondary);
 }
-#status { flex: 1; min-width: 0; }
+#status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #refresh-status { flex-basis: 100%; } /* own line; without text it has no height */
+.status-areas { flex-basis: 100%; min-width: 0; font-size: 13px; color: var(--neutral-ink-secondary); }
+.status-areas[hidden] { display: none; }
+.status-areas summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
+.status-areas .facts { padding-bottom: var(--space-xs); }
+.status-areas .facts li { overflow-wrap: anywhere; }
 #refresh {
   flex: none; min-height: 36px; padding: 0 var(--space-s);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: none;

@@ -120,7 +120,58 @@ Fehlgeschlagene Migrationen rollen vollständig zurück. Unbekannte Fassungen un
 Schemaabweichungen werden abgelehnt. Eine ältere App mit Schema 1 kann einen
 Store mit Schema 2 nicht öffnen; kein automatischer Downgrade. Schema 3 (#74) ergänzt
 `fundamentals_cache` für rohe Providerabrufe ([FUNDAMENTALS_CACHE.md](FUNDAMENTALS_CACHE.md)),
-ohne diese Tabelle zu verändern.
+ohne diese Tabelle zu verändern. Schema 4 (#468) ergänzt
+`scenario_request_receipts`, damit `ScenarioRepository.submit(request_id, identity, document, base_revision=...)`
+den Beleg (Anforderungs-ID, opaker Identitätsschlüssel, Basisrevision,
+SHA-256-Hash des kodierten Dokumentinhalts ohne Duplikation des Payloads,
+Fremdschlüssel auf `(instrument_id, revision)`) in derselben
+`BEGIN IMMEDIATE`-Transaktion wie die neue Revision committet. Ein Replay mit
+derselben ID, Identität, Basisrevision und identischem Inhalt liefert dieselbe
+committete Revision zurück, auch wenn spätere Änderungen bereits eine höhere
+Revision erzeugt haben; eine Wiederverwendung der ID mit abweichendem Inhalt,
+anderer Basisrevision oder anderer Identität wird mit `ScenarioConflict`
+abgelehnt, ohne gespeicherte Inhalte zu lesen oder zurückzugeben. Direkte
+`save()`-Aufrufe und `scripts/import_scenarios.py` bleiben unverändert kompatibel.
+Die Migration auf Schema 4 ist rein additiv und entfernt keine Zeilen; bei einem
+Fehler wird sie vollständig zurückgerollt. Vor einem Upgrade eine geschützte
+Sicherung der `private.sqlite3` anlegen; eine ältere App mit Schema 3 kann eine
+Schema-4-Datenbank nicht öffnen. Zur Rückkehr auf Schema 3 die App stoppen und
+die Sicherung zurückspielen (kein automatischer Downgrade). `PRAGMA foreign_key_check`
+prüft beim Öffnen die Referenzintegrität der Belege.
+
+### Wiederanlauf und Replay in `backend/requests.py` (#469)
+
+`poll` nutzt diesen privaten Beleg durchgängig für gekoppelte und reine
+Annahmen-Einreichungen (ohne eigene `requests/`-Datei wird die deterministische
+Fallback-UUID5 aus Quelle und Pfad als `request_id` verwendet):
+
+- **Unterbrechung nach privatem Commit, vor `request_queue`-Eintrag:** Der
+  nächste Lauf ruft `ScenarioRepository.submit()` erneut mit derselben
+  `request_id` auf, erhält dieselbe committete Revision ohne Konflikt und ohne
+  weitere Szenario-Revision, trägt den Auftrag in `request_queue` ein und führt
+  Bewertung und Veröffentlichung genau einmal weiter.
+- **Unterbrechung nach Einreihung, vor Ausführung (oder ältere Auftragsgruppe):**
+  Eingabedateien bleiben erhalten, bis der Endstatus erfolgreich geschrieben
+  wurde. Zusätzlich nimmt `_scan` offene `valuation`-Einträge aus
+  `request_queue` (`run_id IS NULL AND finished_at IS NULL`) wieder auf, sodass
+  reine Annahmen-Aufträge weder durch einen Neustart noch durch eine ältere
+  andere Auftragsgruppe verloren gehen.
+- **Fehlgeschlagener Endstatus:** Bei bereits eingetragenem `run_id` bzw.
+  `finished_at` prüft `_scan_assumptions` den Beleg über
+  `ScenarioRepository.verify_receipt()`, ohne eine neue Revision anzulegen.
+  Passt der Beleg zu einem Auftrag mit `run_id`, wiederholt `_scan` nur
+  `_finish` (ohne zweite Bewertung) und löscht die Eingaben erst nach
+  erfolgreicher Statusquittung. Nach erfolgter Quittung lösen wiederholte Polls
+  keine weitere Verarbeitung aus.
+- **Konflikte und bestehende Jobs:** Echte veraltete Basisrevisionen und
+  abweichende Payloads werden weiterhin mit `code="conflict"` abgelehnt. Bei
+  bereits eingereihten oder abgeschlossenen Aufträgen bleibt deren Status
+  unverändert; widersprüchliche Einreichungen (auch am selben Pfad ohne
+  explizite `id`) landen unter einer eigenen deterministischen Fallback-ID in
+  der Quarantäne. Die Behandlung unterbrochener Läufe für andere Auftragsarten
+  bleibt unverändert. #469 ändert kein Datenbankschema; bestehende
+  Master-Schema-5- und Privat-Schema-4-Ablagen bleiben ohne Migration
+  kompatibel.
 
 `scenario_codec.CODEC_VERSION = 1` kennzeichnet das Payloadformat. Endliche
 Decimal-Zahlen werden als Strings ohne Float-Umweg und Zeitpunkte mit Zeitzone
@@ -142,6 +193,30 @@ ein geeignetes dauerhaftes Verzeichnis und geschützte Sicherungen erforderlich.
 Die Datenbank ist nicht verschlüsselt. Die kleine Ablage liest zur
 Versionsprüfung die Revisionen einer Aktie; sie ist für einen Besitzer gedacht,
 nicht als unbegrenztes Mehrbenutzersystem.
+
+### Getrennte Sicherung und Wiederherstellungsprobe
+
+Die automatische Tagessicherung der Hauptdatenbank (`master-<YYYY-MM-DD>.sqlite.gz`,
+lokal und in R2 unter `backup/`) enthält **keine** Kopie der privaten
+`private.sqlite3`. Vollständige Checkliste, Konsistenzabgleich und
+Wiederaufbau-Verfahren stehen in
+[PI_BACKEND.md](PI_BACKEND.md#gemeinsame-wiederherstellung-von-hauptdatenbank-und-privater-dcf-historie).
+
+- **Wiederherstellungslücke:** Ohne separate, geschützte SQLite-Sicherung von
+  `private.sqlite3` gehen alle Szenario-Revisionen, manuellen Ergänzungen und
+  `scenario_request_receipts` verloren.
+- **Keine stille leere Ersatzdatenbank:** Vor dem Starten von App oder Backend
+  auf einem neuen Zielverzeichnis prüfen, dass `private.sqlite3` existiert,
+  Modus `0600` (Verzeichnis `0700`) besitzt sowie `PRAGMA integrity_check`,
+  `PRAGMA foreign_key_check`, `application_id` und `user_version` besteht.
+  `PrivateDatabase.for_backend` legt in einem leeren Verzeichnis sonst eine
+  neue leere Datei an.
+- **Grenze von `scripts/import_scenarios.py`:** Das Skript kopiert nur
+  `scenario_versions` und übernimmt keine `scenario_request_receipts`. Für eine
+  vollständige Wiederherstellung inklusive Replay-Zustand wird die gesamte
+  SQLite-sichere Sicherung von `private.sqlite3` zurückgespielt.
+- **Offline-Probe (synthetisch):**
+  `uv run --locked pytest -q tests/test_backend_r2.py tests/test_backend_verify.py`
 
 Synthetische Prüfung:
 `uv run --locked pytest tests/test_scenarios.py tests/test_private_store.py tests/test_watchlist.py tests/test_fundamentals.py tests/test_intrinsic_models.py`.

@@ -785,7 +785,7 @@ def test_v1_migration_keeps_orphaned_watchlist_rows_and_adds_versioned_scenarios
         assert (
             connection.execute("PRAGMA user_version").fetchone()[0]
             == storage.SCHEMA_VERSION
-            == 3
+            == 4
         )
         assert (
             connection.execute("PRAGMA application_id").fetchone()[0]
@@ -795,6 +795,7 @@ def test_v1_migration_keeps_orphaned_watchlist_rows_and_adds_versioned_scenarios
             "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"
         ).fetchall() == [
             ("fundamentals_cache",),
+            ("scenario_request_receipts",),
             ("scenario_versions",),
             ("watchlist",),
         ]
@@ -813,6 +814,119 @@ def test_v2_migration_keeps_scenarios_and_adds_the_fundamentals_cache(
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
     assert repository(directory).get(saved.originals.identity) == saved
     with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"
+        ).fetchall() == [
+            ("fundamentals_cache",),
+            ("scenario_request_receipts",),
+            ("scenario_versions",),
+            ("watchlist",),
+        ]
+        assert connection.execute("SELECT COUNT(*) FROM fundamentals_cache").fetchone() == (0,)
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM scenario_request_receipts"
+            ).fetchone()
+            == (0,)
+        )
+
+
+def _v3_database_with_all_tables(directory, monkeypatch):
+    """Create a disposable previous-schema (v3) database populated across all tables."""
+    path = legacy_database(directory)
+    with monkeypatch.context() as previous_app:
+        previous_app.setattr(storage, "SCHEMA_VERSION", 3)
+        repo = repository(directory)
+        rev1 = repo.save(document())
+        rev2 = repo.save(with_plan(rev1))
+        rev3 = repo.save(
+            rev2.refresh(rev2.originals, data_version="synthetic-v3-data", changed_at=AT)
+        )
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO fundamentals_cache VALUES ('synthetic-cache-key', '{\"v\":1}')"
+        )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+    return path, (rev1, rev2, rev3)
+
+
+def test_v3_migration_preserves_scenarios_watchlist_and_cache_and_adds_receipts(
+    tmp_path, monkeypatch
+):
+    directory = tmp_path / "private"
+    path, (rev1, rev2, rev3) = _v3_database_with_all_tables(directory, monkeypatch)
+    with sqlite3.connect(path) as connection:
+        watchlist_before = connection.execute(
+            "SELECT * FROM watchlist ORDER BY entry_id"
+        ).fetchall()
+        scenarios_before = connection.execute(
+            "SELECT * FROM scenario_versions ORDER BY instrument_id, revision"
+        ).fetchall()
+        cache_before = connection.execute(
+            "SELECT * FROM fundamentals_cache ORDER BY fetch_key"
+        ).fetchall()
+
+    repo = repository(directory)
+    assert repo.get(rev3.originals.identity) == rev3
+    assert repo.get(rev3.originals.identity, revision=1) == rev1
+    assert repo.get(rev3.originals.identity, revision=2) == rev2
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert (
+            connection.execute("PRAGMA application_id").fetchone()[0]
+            == storage.APPLICATION_ID
+        )
+        assert connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"
+        ).fetchall() == [
+            ("fundamentals_cache",),
+            ("scenario_request_receipts",),
+            ("scenario_versions",),
+            ("watchlist",),
+        ]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert (
+            connection.execute("SELECT * FROM watchlist ORDER BY entry_id").fetchall()
+            == watchlist_before
+        )
+        assert (
+            connection.execute(
+                "SELECT * FROM scenario_versions ORDER BY instrument_id, revision"
+            ).fetchall()
+            == scenarios_before
+        )
+        assert (
+            connection.execute(
+                "SELECT * FROM fundamentals_cache ORDER BY fetch_key"
+            ).fetchall()
+            == cache_before
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM scenario_request_receipts"
+            ).fetchone()
+            == (0,)
+        )
+
+
+def test_v3_migration_failure_rolls_back_and_schema_drift_is_rejected(
+    tmp_path, monkeypatch
+):
+    directory = tmp_path / "private"
+    path, (_, _, rev3) = _v3_database_with_all_tables(directory, monkeypatch)
+    original_migrations = storage.MIGRATIONS
+    monkeypatch.setattr(
+        storage,
+        "MIGRATIONS",
+        {
+            **original_migrations,
+            4: (storage.SCENARIO_REQUEST_RECEIPT_SCHEMA, "synthetic invalid SQL"),
+        },
+    )
+    with pytest.raises(PrivateStorageError):
+        repository(directory).get(rev3.originals.identity)
+    with sqlite3.connect(path) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert connection.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"
@@ -821,7 +935,20 @@ def test_v2_migration_keeps_scenarios_and_adds_the_fundamentals_cache(
             ("scenario_versions",),
             ("watchlist",),
         ]
-        assert connection.execute("SELECT COUNT(*) FROM fundamentals_cache").fetchone() == (0,)
+    monkeypatch.setattr(storage, "MIGRATIONS", original_migrations)
+    assert repository(directory).get(rev3.originals.identity) == rev3
+
+    drift_dir = tmp_path / "drift"
+    drift_path, _ = _v3_database_with_all_tables(drift_dir, monkeypatch)
+    with sqlite3.connect(drift_path) as connection:
+        connection.execute(
+            "ALTER TABLE fundamentals_cache ADD COLUMN synthetic_unknown TEXT"
+        )
+    before = drift_path.read_bytes()
+    with pytest.raises(PrivateStorageError) as error:
+        repository(drift_dir).get(rev3.originals.identity)
+    assert error.value.code == "incompatible"
+    assert drift_path.read_bytes() == before
 
 
 def test_orphaned_watchlist_table_is_never_read_written_or_dropped(tmp_path):
@@ -956,3 +1083,380 @@ def test_local_gate_and_demo_separation_apply_to_scenarios(tmp_path):
     first.close()
     second.close()
     assert not (tmp_path / "private").exists()
+
+
+def _seed_revision_three(directory):
+    """Save revisions 1 through 3 and return revision 3."""
+    repo = repository(directory)
+    rev1 = repo.save(document())
+    rev2 = repo.save(with_plan(rev1))
+    return repo.save(
+        rev2.refresh(rev2.originals, data_version="synthetic-data-v3", changed_at=AT)
+    )
+
+
+def _revision_and_receipt_rows(path):
+    with sqlite3.connect(path) as connection:
+        revisions = connection.execute(
+            "SELECT instrument_id, revision, payload FROM scenario_versions ORDER BY instrument_id, revision"
+        ).fetchall()
+        receipts = connection.execute(
+            "SELECT request_id, identity_key, base_revision, intent_sha256, instrument_id, revision "
+            "FROM scenario_request_receipts ORDER BY request_id"
+        ).fetchall()
+    return revisions, receipts
+
+
+def test_submit_replay_returns_committed_revision_four_even_after_later_edit(tmp_path):
+    directory = tmp_path / "private"
+    path = directory / "private.sqlite3"
+    rev3 = _seed_revision_three(directory)
+    identity = rev3.originals.identity
+    edit_a = rev3.with_scenario(
+        plan(rev3, Scenario.BASE, version="synthetic-assumptions-v2"), changed_at=AT
+    )
+    committed = repository(directory).submit(
+        "req-A", identity, edit_a, base_revision=3
+    )
+    assert committed.revision == 4
+    revisions_after_a, receipts_after_a = _revision_and_receipt_rows(path)
+    assert [row[1] for row in revisions_after_a] == [1, 2, 3, 4]
+    assert len(receipts_after_a) == 1
+    assert receipts_after_a[0][0] == "req-A"
+    assert receipts_after_a[0][2] == 3
+    assert receipts_after_a[0][5] == 4
+
+    # Replaying after reopening returns the same committed revision without adding a row.
+    replayed = repository(directory).submit(
+        "req-A", identity, decode_document(encode_document(edit_a)), base_revision=3
+    )
+    assert replayed == committed
+    assert _revision_and_receipt_rows(path) == (revisions_after_a, receipts_after_a)
+
+    # Alternative verified listing of the same security also replays identically.
+    other_listing = replace(
+        identity,
+        listing=replace(
+            identity.listing,
+            instrument=replace(
+                identity.listing.instrument,
+                trading_venue="FRA",
+                quote_unit=QuoteUnit("EUR", D(1)),
+                provider_mapping=ProviderMapping("yfinance", "SYNA.F"),
+            ),
+        ),
+    )
+    assert (
+        repository(directory).submit("req-A", other_listing, edit_a, base_revision=3)
+        == committed
+    )
+
+    # A subsequent legitimate edit advances to revision 5; replaying A still returns 4.
+    edit_b = committed.with_scenario(
+        plan(committed, Scenario.OPTIMISTIC, version="synthetic-assumptions-v3"),
+        changed_at=AT,
+    )
+    rev5 = repository(directory).save(edit_b)
+    assert rev5.revision == 5
+    revisions_after_b, receipts_after_b = _revision_and_receipt_rows(path)
+    assert [row[1] for row in revisions_after_b] == [1, 2, 3, 4, 5]
+    assert (
+        repository(directory).submit("req-A", identity, edit_a, base_revision=3)
+        == committed
+    )
+    assert repository(directory).get(identity) == rev5
+    assert _revision_and_receipt_rows(path) == (revisions_after_b, receipts_after_b)
+
+
+def test_submit_rejects_stale_id_and_reused_id_with_different_input_or_identity(
+    tmp_path,
+):
+    directory = tmp_path / "private"
+    path = directory / "private.sqlite3"
+    rev3 = _seed_revision_three(directory)
+    identity = rev3.originals.identity
+    edit_a = rev3.with_scenario(
+        plan(rev3, Scenario.BASE, version="synthetic-assumptions-v2"), changed_at=AT
+    )
+    secret_rationale = "synthetic-secret-rationale-only-in-a"
+    edit_a = edit_a.with_scenario(
+        replace(
+            plan(edit_a, Scenario.BASE, version="synthetic-assumptions-v2"),
+            rationale=secret_rationale,
+        ),
+        changed_at=AT,
+    )
+    committed = repository(directory).submit(
+        "req-A", identity, edit_a, base_revision=3
+    )
+    assert committed.revision == 4
+    before = _revision_and_receipt_rows(path)
+
+    # A different request ID based on stale revision 3 still conflicts.
+    stale_other = rev3.with_scenario(
+        plan(rev3, Scenario.OPTIMISTIC, version="synthetic-assumptions-other"),
+        changed_at=AT,
+    )
+    with pytest.raises(ScenarioConflict) as stale_err:
+        repository(directory).submit(
+            "req-B", identity, stale_other, base_revision=3
+        )
+    assert secret_rationale not in str(stale_err.value)
+
+    # Reusing req-A with different input content or base revision is rejected silently.
+    different_input = rev3.with_scenario(
+        replace(
+            plan(rev3, Scenario.BASE, version="synthetic-assumptions-v2"),
+            rationale="synthetic-different-input",
+        ),
+        changed_at=AT,
+    )
+    for bad_doc, bad_base in (
+        (different_input, 3),
+        (replace(edit_a, revision=4), 4),
+    ):
+        with pytest.raises(ScenarioConflict) as err:
+            repository(directory).submit(
+                "req-A", identity, bad_doc, base_revision=bad_base
+            )
+        assert secret_rationale not in str(err.value)
+        assert "synthetic-different-input" not in str(err.value)
+
+    # Reusing req-A with another security identity is rejected without leaking A.
+    other_identity = replace(
+        identity,
+        share_class_id="synthetic-class-b",
+        listing=replace(
+            identity.listing,
+            instrument=replace(
+                identity.listing.instrument,
+                instrument_id="synthetic-share-b",
+            ),
+        ),
+    )
+    other_doc = replace(
+        document(), originals=replace(rev3.originals, identity=other_identity)
+    )
+    with pytest.raises(ScenarioConflict) as id_err:
+        repository(directory).submit(
+            "req-A", other_identity, other_doc, base_revision=0
+        )
+    assert secret_rationale not in str(id_err.value)
+    assert "synthetic-class-b" not in str(id_err.value)
+    # Spoofing another identity with A's document also conflicts.
+    with pytest.raises(ScenarioConflict):
+        repository(directory).submit("req-A", other_identity, edit_a, base_revision=3)
+
+    assert _revision_and_receipt_rows(path) == before
+    assert repository(directory).get(identity) == committed
+
+
+def test_submit_validates_request_id_and_base_revision_and_keeps_owner_gate(
+    tmp_path, monkeypatch
+):
+    directory = tmp_path / "private"
+    rev3 = _seed_revision_three(directory)
+    identity = rev3.originals.identity
+    repo = repository(directory)
+    for bad_id in ("", "   ", " req-A", "req-A "):
+        with pytest.raises(ValueError, match="request_id"):
+            repo.submit(bad_id, identity, rev3, base_revision=3)
+    for bad_base in (-1, True, 2):
+        with pytest.raises(ValueError, match="base_revision"):
+            repo.submit("req-bad", identity, rev3, base_revision=bad_base)
+
+    monkeypatch.setattr(auth.time, "time", lambda: NOW)
+    user = claims()
+    authed_repo = ScenarioRepository(
+        PrivateDatabase(
+            lambda: config(tmp_path / "prod", Mode.PRODUCTION), user=lambda: user
+        )
+    )
+    saved = authed_repo.submit("req-prod", identity, document(), base_revision=0)
+    assert saved.revision == 1
+    user["exp"] = NOW
+
+    def forbidden(*args):
+        raise AssertionError("access after expired authorization")
+
+    monkeypatch.setattr(storage, "_database_path", forbidden)
+    with pytest.raises(PrivateStorageError) as error:
+        authed_repo.submit("req-prod", identity, document(), base_revision=0)
+    assert error.value.code == "access"
+
+
+@pytest.mark.parametrize("fail_after", ["scenario_versions", "scenario_request_receipts"])
+def test_submit_rolls_back_when_exception_happens_before_commit(
+    tmp_path, monkeypatch, fail_after
+):
+    from contextlib import contextmanager
+
+    directory = tmp_path / "private"
+    path = directory / "private.sqlite3"
+    rev3 = _seed_revision_three(directory)
+    identity = rev3.originals.identity
+    edit_a = rev3.with_scenario(
+        plan(rev3, Scenario.BASE, version="synthetic-assumptions-v2"), changed_at=AT
+    )
+    before = _revision_and_receipt_rows(path)
+
+    class _Boom(Exception):
+        pass
+
+    class _FaultingConnection:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, *args):
+            result = self._inner.execute(sql, *args)
+            if sql.startswith(f"INSERT INTO {fail_after} "):
+                raise _Boom(f"synthetic failure after {fail_after}")
+            return result
+
+    db = database(directory)
+    original_transaction = db.transaction
+
+    @contextmanager
+    def faulting_transaction():
+        with original_transaction() as connection:
+            yield _FaultingConnection(connection)
+
+    monkeypatch.setattr(db, "transaction", faulting_transaction)
+    with pytest.raises(_Boom):
+        ScenarioRepository(db).submit("req-A", identity, edit_a, base_revision=3)
+
+    # Reopening after rollback shows neither revision 4 nor the receipt.
+    assert _revision_and_receipt_rows(path) == before
+    assert repository(directory).get(identity) == rev3
+
+    # Retrying creates revision 4 and receipt A exactly once.
+    committed = repository(directory).submit(
+        "req-A", identity, edit_a, base_revision=3
+    )
+    assert committed.revision == 4
+    revisions, receipts = _revision_and_receipt_rows(path)
+    assert [row[1] for row in revisions] == [1, 2, 3, 4]
+    assert [row[0] for row in receipts] == ["req-A"]
+
+
+def test_submit_detects_tampered_committed_revision_on_replay(tmp_path):
+    directory = tmp_path / "private"
+    path = directory / "private.sqlite3"
+    rev3 = _seed_revision_three(directory)
+    identity = rev3.originals.identity
+    edit_a = rev3.with_scenario(
+        plan(rev3, Scenario.BASE, version="synthetic-assumptions-v2"), changed_at=AT
+    )
+    committed = repository(directory).submit(
+        "req-A", identity, edit_a, base_revision=3
+    )
+    payload = json.loads(encode_document(committed))
+    payload["document"]["scenarios"][0]["assumptions"]["rationale"] = (
+        "synthetic-tampered-after-commit"
+    )
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE scenario_versions SET payload = ? WHERE revision = 4",
+            (json.dumps(payload),),
+        )
+    with pytest.raises(PrivateStorageError) as error:
+        repository(directory).submit("req-A", identity, edit_a, base_revision=3)
+    assert error.value.code == "data"
+
+
+@pytest.mark.parametrize("same_id", [True, False])
+def test_two_connections_competing_for_same_base_commit_one_revision(tmp_path, same_id):
+    directory = tmp_path / "private"
+    path = directory / "private.sqlite3"
+    rev3 = _seed_revision_three(directory)
+    identity = rev3.originals.identity
+    barrier = Barrier(2)
+    edit_base = rev3.with_scenario(
+        plan(rev3, Scenario.BASE, version="synthetic-assumptions-v2"), changed_at=AT
+    )
+    edit_opt = rev3.with_scenario(
+        plan(rev3, Scenario.OPTIMISTIC, version="synthetic-assumptions-v2"),
+        changed_at=AT,
+    )
+
+    def submit_one(args):
+        request_id, doc = args
+        repo = repository(directory)
+        barrier.wait(timeout=5)
+        try:
+            return repo.submit(request_id, identity, doc, base_revision=3)
+        except ScenarioConflict:
+            return None
+
+    jobs = (
+        (("req-same", edit_base), ("req-same", edit_base))
+        if same_id
+        else (("req-first", edit_base), ("req-second", edit_opt))
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = tuple(pool.map(submit_one, jobs))
+
+    revisions, receipts = _revision_and_receipt_rows(path)
+    assert [row[1] for row in revisions] == [1, 2, 3, 4]
+    assert len(receipts) == 1
+    if same_id:
+        assert results[0] == results[1]
+        assert results[0].revision == 4
+        assert receipts[0][0] == "req-same"
+    else:
+        winners = [r for r in results if r is not None]
+        assert len(winners) == 1 and winners[0].revision == 4
+        assert receipts[0][0] in {"req-first", "req-second"}
+
+
+def test_verify_receipt_matches_absent_and_rejects_mismatch(tmp_path):
+    directory = tmp_path / "private"
+    path = directory / "private.sqlite3"
+    rev3 = _seed_revision_three(directory)
+    identity = rev3.originals.identity
+    edit_a = rev3.with_scenario(
+        plan(rev3, Scenario.BASE, version="synthetic-assumptions-v2"), changed_at=AT
+    )
+    edit_b = rev3.with_scenario(
+        plan(rev3, Scenario.OPTIMISTIC, version="synthetic-assumptions-v2"),
+        changed_at=AT,
+    )
+    repo = repository(directory)
+
+    assert repo.verify_receipt("req-missing", identity, edit_a, base_revision=3) is None
+    revisions, receipts = _revision_and_receipt_rows(path)
+    assert [row[1] for row in revisions] == [1, 2, 3]
+    assert receipts == []
+
+    committed = repo.submit("req-a", identity, edit_a, base_revision=3)
+    later = repo.save(
+        committed.with_scenario(
+            plan(committed, Scenario.CAUTIOUS, version="synthetic-assumptions-v3"),
+            changed_at=AT,
+        )
+    )
+    assert later.revision == 5
+    assert repo.verify_receipt("req-a", identity, edit_a, base_revision=3) == committed
+    with pytest.raises(ScenarioConflict):
+        repo.verify_receipt("req-a", identity, edit_b, base_revision=3)
+    with pytest.raises(ScenarioConflict):
+        repo.verify_receipt("req-a", identity, later, base_revision=5)
+    other_identity = replace(
+        identity,
+        share_class_id="synthetic-class-b",
+        listing=replace(
+            identity.listing,
+            instrument=replace(
+                identity.listing.instrument,
+                instrument_id="synthetic-share-b",
+            ),
+        ),
+    )
+    other_doc = replace(
+        document(), originals=replace(rev3.originals, identity=other_identity)
+    )
+    with pytest.raises(ScenarioConflict):
+        repo.verify_receipt("req-a", other_identity, other_doc, base_revision=0)
+    revisions, receipts = _revision_and_receipt_rows(path)
+    assert [row[1] for row in revisions] == [1, 2, 3, 4, 5]
+    assert [row[0] for row in receipts] == ["req-a"]

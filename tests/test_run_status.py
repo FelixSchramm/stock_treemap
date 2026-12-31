@@ -37,6 +37,7 @@ def backend(tmp_path, monkeypatch):
     with closing(store.open_store(path)) as db, db:
         _seed_depot(db)
         _seed_markets(db)
+        store.upsert_snapshot(db, store.Snapshot(DAILY.date(), "depot", {}, DAILY))
         store.upsert_run(db, store.Run("daily", "daily", DAILY, DAILY, "ok", "synthetic"))
     publisher = Publisher(FakeS3(), "synthetic", tmp_path / "mirror")
     monkeypatch.setenv("DEPOT_SNAPSHOT_DIR", str(publisher.mirror))

@@ -242,7 +242,10 @@ def test_details_hold_further_content_only():
         "valuation-editor.js": 1,  # the form
         "view.js": 1,  # data status
     }
-    assert "<details" not in (static / "index.html").read_text(encoding="utf-8")
+    index_html = (static / "index.html").read_text(encoding="utf-8")
+    assert re.findall(r"""<details\b[^>]*>""", index_html) == [
+        '<details id="status-areas" class="status-areas" hidden>',
+    ]  # per-area data-age list in the status bar (#467)
 
 
 def test_blocks_separate_images_from_markdown():

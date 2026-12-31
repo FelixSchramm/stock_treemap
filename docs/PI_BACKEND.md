@@ -628,6 +628,65 @@ oder Schlüssel. Nach R2 gelangt sie nicht.
 
 Die [Web-App](WEB_APP.md#fehlgeschlagene-läufe) liest diese Dateien.
 
+### Kennzahlen für Laufzeit, Ausfälle und Wartezeit
+
+`metrics` liest die Hauptdatenbank schreibgeschützt (`mode=ro`) ohne Prozesssperre
+und fasst Läufe (`runs`) sowie Auftragswartezeiten (`request_queue`) für das
+halboffene UTC-Zeitfenster `[since, until)` zusammen. Beide Parameter brauchen
+einen ISO-8601-Zeitstempel mit Zeitzone (`since < until`).
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend metrics \
+  --since 2026-12-29T00:00:00+00:00 \
+  --until 2026-12-30T00:00:00+00:00
+```
+
+Mit `--json` liefert derselbe Befehl eine maschinenlesbare Zusammenfassung mit
+stabilen Feldnamen. Ein leeres Zeitfenster wird ausdrücklich gemeldet
+(`"empty": true` bzw. „Keine Läufe oder Aufträge im gewählten Zeitraum.“).
+Laufzeit- und Warteeinheiten sind Sekunden (`s`), Ausfallraten stehen sowohl
+als Anteil (`failure_rate`) als auch als Bruch (`failure_ratio`, z. B. `1/3`).
+
+| Kennzahl | Quelle / Zeitanker | Nenner und Abgrenzung |
+| --- | --- | --- |
+| `mean_runtime_s`, `max_runtime_s` | `runs` (`started_at` im Fenster) | Nur abgeschlossene Läufe (`ok`, `partial`, `failed`) mit gültigem `started_at` und `finished_at >= started_at`; `running` und ungültige Zeiten bleiben außen vor. |
+| `failure_rate`, `failure_ratio` | `runs` (`started_at` im Fenster) | `failed_count / completed_count`; `partial` und `running` zählen getrennt und nicht als Ausfall. |
+| `mean_total_wait_s`, `max_total_wait_s` | `request_queue` mit `runs.started_at` (Ersatzanker `queued_at`) | Nur gestartete Aufträge (`run_id IS NOT NULL`) mit bekannter gültiger Einreichungszeit `requested_at` und `runs.started_at >= requested_at`; fehlende oder ungültige Zeiten werden nie als `0 s` gewertet. |
+| `mean_post_admission_wait_s`, `max_post_admission_wait_s` | `request_queue` mit `runs.started_at` (Ersatzanker `queued_at`) | Gestartete Aufträge mit gültigem `queued_at` und `runs.started_at >= queued_at`. Zwei zusammengeführte Aufträge zählen als zwei Wartezeiten und ein Lauf. |
+| `rate_limited_count` | `request_queue` (`finished_at` im Fenster, Ersatzanker `queued_at`) | `run_id IS NULL AND finished_at IS NOT NULL`; nicht in `started_count` oder den Wartezeiten enthalten. |
+| `pending_count` | `request_queue` (`queued_at` im Fenster, Ersatzanker `requested_at`) | `run_id IS NULL AND finished_at IS NULL`. |
+
+Ältere Datenbanken ohne die optionale Spalte `request_queue.requested_at`
+(vor Master-Schema 6) werden weiter schreibgeschützt ausgewertet; fehlende
+Einreichungszeiten erscheinen unter `missing_submission_wait_count`.
+
+Zusätzlich schreibt der Logger `portfolio_dashboard.backend.metrics` kompakte
+Strukturereignisse mit dem Präfix `backend_metric`:
+
+- `event=run_finished kind=daily|live|request status=ok|partial|failed duration_s=<s|invalid> count=1`
+- `event=live_skipped kind=live reason=lock_busy wait_s=<s> count=1`
+  (unterscheidet einen wegen belegter Sperre ausgelassenen Live-Lauf eindeutig
+  von einem fehlgeschlagenen Lauf in `runs`; die bestehende Warnmeldung von
+  `backend/live.py` bleibt erhalten)
+- `event=request_started kind=full|company|valuation total_wait_s=<s>|total_wait=missing|invalid post_admission_wait_s=<s>|post_admission_wait=invalid count=1`
+- `event=request_rate_limited kind=full|company|valuation count=<n>`
+
+```sh
+journalctl --user -u 'depot-*' --since '2026-12-29 00:00' --until '2026-12-30 00:00' \
+  | grep 'backend_metric'
+```
+
+**Datenschutz:** Ausgaben und Ereignisse enthalten ausschließlich aggregierte
+Dauern, Zähler sowie begrenzte Arten und Zustände (`other` für unbekannte
+Werte). Lauf-IDs, Auftrags-IDs, Fehlertexte, Unternehmensschlüssel, Symbole,
+Versionen und Dateipfade werden nicht ausgegeben.
+
+**Aufbewahrung:** `runs` behält für `live` die letzten 50 Läufe
+(`LAST_RUNS_LIMIT = 50`); `daily` und `request` werden derzeit nicht automatisch
+gelöscht. `request_queue` löscht Einträge nach 7 Tagen (`poll`). Die
+Protokollaufbewahrung von `backend_metric`-Zeilen richtet sich nach der
+`journald`-Konfiguration des Hosts.
+
 ## Betrieb auf dem Raspberry Pi
 
 ### R2-Bucket und Zugangsdaten
@@ -806,6 +865,85 @@ systemctl --user start depot-daily.timer depot-live.timer depot-poll.timer depot
 
 Liegt die Sicherung nur noch in R2, wird sie zuvor unter
 `backup/master-<YYYY-MM-DD>.sqlite.gz` heruntergeladen.
+
+#### Gemeinsame Wiederherstellung von Hauptdatenbank und privater DCF-Historie
+
+Die automatische Tagessicherung (`master-<YYYY-MM-DD>.sqlite.gz`) umfasst
+ausschließlich die Hauptdatenbank. Sie enthält **nicht** die separate private
+SQLite-Ablage (`$PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3`) mit der
+DCF-Szenariohistorie, manuellen Ergänzungen und den Replay-Belegen
+(`scenario_request_receipts`). Ein vollständiger Wiederanlauf nach
+Speicherverlust benötigt deshalb beide Artefakte aus einem zusammenpassenden
+Stand.
+
+| Artefakt | Erzeugung und Ablage | Inhalt / bewusste Lücke |
+| --- | --- | --- |
+| Kompakte Hauptdatenbank (`master-<YYYY-MM-DD>.sqlite.gz`) | Automatisch durch `daily` und `publish` (`backend/r2.py`), SQLite-sicher über `backup()` + `VACUUM INTO`, lokal 14 Tage (`0600`) und in R2 unter `backup/`. | Enthält `runs`, `companies`, `prices`, `datasets`, `fetches`, `snapshots`, `alerts`, `request_queue` und Publikationsstände. `results` und `live_quotes` sind absichtlich leer und werden beim nächsten `daily`-Lauf neu aufgebaut. |
+| Separate private Ablage (`private.sqlite3`) | Getrennte, geschützte Sicherung durch den Besitzer (nicht automatisch in R2 `backup/`). Bei gestoppten Diensten per SQLite-Backup-API (`sqlite3 "$PORTFOLIO_PRIVATE_DATA_DIR/private.sqlite3" ".backup <ziel>"`) mit Modus `0600` anlegen. | Enthält `scenario_versions`, `scenario_request_receipts`, `fundamentals_cache` und weitere private Tabellen. **Wiederherstellungslücke:** Fehlt dieses Artefakt, sind alle DCF-Szenario-Revisionen, manuellen Ergänzungen und Replay-Belege unwiederbringlich verloren; die kompakte Hauptdatenbank ersetzt sie nicht. |
+
+**Voraussetzungen und Schutzregeln für eine Probe (Dry-Run):**
+
+- Alle Dienste bzw. Schreibzugriffe müssen vor dem Sichern und vor einem echten
+  Zurückspielen gestoppt sein (`systemctl --user stop ...`).
+- Probe immer in **leeren, neuen Verzeichnissen** (`umask 077`, Verzeichnis
+  `0700`, Dateien `0600`) durchführen, damit Originale bei Fehlern unverändert
+  bleiben. Keine echten Datenbanken oder Zugangsdaten in Tests, Repos, Issues
+  oder PRs kopieren.
+- **Nie** `PrivateDatabase.for_backend` bzw. App/Backend gegen ein leeres
+  `PORTFOLIO_PRIVATE_DATA_DIR` starten, solange `private.sqlite3` noch nicht
+  wiederhergestellt und geprüft ist: Fehlt die Datei, legt der Öffnungspfad
+  stillschweigend eine neue, leere `private.sqlite3` an.
+- `scripts/import_scenarios.py` kopiert ausschließlich Zeilen aus
+  `scenario_versions` und **lässt `scenario_request_receipts` aus**. Für eine
+  vollständige Wiederherstellung inklusive Replay-Zustand muss die gesamte
+  `private.sqlite3` über ein SQLite-sicheres Backup zurückgespielt werden.
+
+**Konsistenz zwischen beiden Sicherungen und Prüfschritte vor einer Umstellung:**
+
+1. **Beide Sicherungen zum selben Zeitpunkt erstellen** (oder beide Stände mit
+   demselben Sicherungsdatum/Wartungsfenster versehen), damit die
+   Wiederherstellungspunkte zusammenpassen.
+2. **In leere Zielverzeichnisse entpacken bzw. kopieren** (`gunzip` für die
+   Hauptdatenbank, `sqlite3 ... ".backup ..."` für `private.sqlite3`, jeweils
+   Modus `0600`, Elternverzeichnis `0700`).
+3. **Integrität und Schema beider Kopien schreibgeschützt prüfen:**
+   - Hauptdatenbank: `PRAGMA integrity_check;` liefert `ok`,
+     `PRAGMA foreign_key_check;` liefert keine Zeilen; `results` und
+     `live_quotes` sind erwartungsgemäß leer (`0` Zeilen), während `runs`,
+     `companies`, `prices`, `datasets`, `fetches`, `snapshots`, `alerts` und
+     `request_queue` befüllt sind.
+   - Private Ablage: `PRAGMA integrity_check;` liefert `ok`,
+     `PRAGMA foreign_key_check;` liefert keine Zeilen, `PRAGMA application_id;`
+     und `PRAGMA user_version;` entsprechen der laufenden App-Version (Schema
+     `4`). Fehlen oder sind Bytes beschädigt, gilt die Wiederherstellung als
+     **unvollständig** – abbrechen, Originale unangetastet lassen.
+4. **Wiederherstellungspunkt abgleichen:** Bekannte IDs früherer
+   Annahmen-Einreichungen aus `request_queue` (`kind = 'valuation'`) gegen
+   `scenario_request_receipts` in der privaten Sicherung prüfen (Hinweis: reine
+   `valuation`-Aktualisierungen ohne Annahmenänderung erzeugen keinen Beleg,
+   und `request_queue` löscht Einträge nach 7 Tagen). Fehlt ein erwarteter
+   Beleg, ist die private Sicherung älter als die Hauptdatenbank.
+5. **Wiederaufbau und Replay prüfen:** Auf den wiederhergestellten Kopien
+   `depot-watchlist` und `valuation` ausführen, den Export mit `verify` prüfen
+   und kontrollieren, dass der exportierte innere Wert zur wiederhergestellten
+   Szenario-Revision passt. Ein wiederholtes Einreichen eines bereits
+   committeten Belegs darf keine zweite Revision erzeugen (Abweichungen müssen
+   mit `ScenarioConflict` abgelehnt werden).
+
+**Reproduzierbare Offline-Probe (synthetisch, ohne Netzwerk):**
+
+```sh
+uv run --locked pytest -q tests/test_backend_r2.py tests/test_backend_verify.py
+```
+
+Die zugehörigen Tests sichern beide Datenbanken SQLite-sicher unter
+isolierten `tmp_path`-Verzeichnissen (inklusive `HOME`), prüfen leere
+`results`/`live_quotes` nach dem Entpacken, den Wiederaufbau mit Fake-Providern,
+den Exportvergleich gegen die wiederhergestellte Revision, fehlende/beschädigte
+sowie zeitlich unpassende private Sicherungen, den Replay-Schutz und die Grenze
+von `scripts/import_scenarios.py`. Auf dem Pi vor Änderungen zusätzlich
+`uv run --locked ruff check .` und `uv run --locked pytest -q --disable-warnings -n 3`
+ausführen (jeweils nur eine Suite gleichzeitig).
 
 ### Umzug von `DEPOT_DB_PATH` auf die SSD
 

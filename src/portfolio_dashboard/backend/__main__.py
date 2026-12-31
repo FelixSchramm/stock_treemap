@@ -1,6 +1,7 @@
 """Command line entry point for the headless portfolio backend."""
 
 import argparse
+import json
 import logging
 import os
 import signal
@@ -27,6 +28,7 @@ from .fundamentals_drafts import (
     write_fundamentals_drafts,
 )
 from .live import LiveTimeout, run_live
+from .metrics import format_summary, parse_utc_timestamp, read_summary_from_path
 from .r2 import load_publisher, publish_from_path
 from .requests import run_poll
 from .settings import load_db_path, load_settings
@@ -146,6 +148,10 @@ def main(argv: list[str] | None = None) -> int:
         "fundamentals-drafts", help="Entwürfe für die Fundamentaldaten-Zuordnung erstellen",
     )
     drafts.add_argument("--out", required=True, type=Path, metavar="PFAD", help="Neue Zieldatei für die TOML-Entwürfe")
+    metrics = commands.add_parser("metrics", help="Laufzeiten, Ausfallraten und Wartezeiten zusammenfassen")
+    metrics.add_argument("--since", required=True, metavar="ISO", help="Inklusiver Startzeitpunkt mit Zeitzone")
+    metrics.add_argument("--until", required=True, metavar="ISO", help="Exklusiver Endzeitpunkt mit Zeitzone")
+    metrics.add_argument("--json", action="store_true", help="Zusammenfassung als JSON ausgeben")
     alert = commands.add_parser("alert", help="Betriebswarnung über Telegram senden")
     alert.add_argument("kind", choices=("update-failed",), help="Art der Warnung")
     args = parser.parse_args(argv)
@@ -173,6 +179,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "fundamentals-drafts":
         return _fundamentals_drafts_command(args.out)
+
+    if args.command == "metrics":
+        since = parse_utc_timestamp(args.since)
+        until = parse_utc_timestamp(args.until)
+        if since is None or until is None or since >= until:
+            print("Zeitfenster ungültig: --since und --until brauchen ISO-Zeitpunkte mit Zeitzone und since < until.", file=sys.stderr)
+            return 1
+        try:
+            summary = read_summary_from_path(load_db_path(), since, until)
+        except ConfigurationError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        except (FileNotFoundError, OSError, sqlite3.Error, ValueError):
+            print("Kennzahlen konnten nicht gelesen werden.", file=sys.stderr)
+            return 1
+        print(json.dumps(summary, sort_keys=True) if args.json else format_summary(summary))
+        return 0
 
     if args.command == "poll":
         try:
@@ -244,6 +267,7 @@ if __name__ == "__main__":
     # Provider diagnostics can contain portfolio symbols and raw responses.
     logging.getLogger("yfinance").disabled = True
     logging.getLogger("portfolio_dashboard.backend.analysis_data").setLevel(logging.INFO)
+    logging.getLogger("portfolio_dashboard.backend.metrics").setLevel(logging.INFO)
     logging.getLogger("portfolio_dashboard.backend.r2").setLevel(logging.INFO)
     logging.basicConfig(level=logging.WARNING)
     sys.exit(main())

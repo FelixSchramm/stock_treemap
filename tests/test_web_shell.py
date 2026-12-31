@@ -331,6 +331,45 @@ def test_status_bar_shows_the_server_text_and_refreshes_every_minute():
     }
 
 
+def test_status_bar_toggles_area_details_lines():
+    """#467: area-age details stay hidden without lines and update only when changed."""
+    result = _run(
+        """
+        const { showStatus } = await load("status.js");
+        const answers = [
+          { message: "Datenstand: A", stale: true, area_lines: ["Depot: 23.10.2026, 12:00 UTC", "Analyse: 28.10.2026, 11:59 UTC"] },
+          { message: "Datenstand: A", stale: true, area_lines: ["Depot: 23.10.2026, 12:00 UTC", "Analyse: 28.10.2026, 11:59 UTC"] },
+          { message: "Datenstand: B", stale: false, area_lines: [] },
+        ];
+        globalThis.fetch = async () => ({
+          ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify(answers.shift()),
+        });
+        const node = document.createElement("p");
+        const details = document.createElement("details");
+        details.hidden = true;
+        details.open = true;
+        const list = document.createElement("ul");
+        list.dataset = {};
+        let writes = 0;
+        const origReplace = list.replaceChildren.bind(list);
+        list.replaceChildren = (...items) => { writes += 1; return origReplace(...items); };
+        details.querySelector = () => list;
+        const seen = [];
+        for (let i = 0; i < 3; i += 1) {
+          await showStatus(node, details);
+          seen.push([details.hidden, details.open, list.children.map((li) => li.children.map((c) => c.data).join("")), writes]);
+        }
+        console.log(JSON.stringify(seen));
+        """
+    )
+
+    assert result == [
+        [False, True, ["Depot: 23.10.2026, 12:00 UTC", "Analyse: 28.10.2026, 11:59 UTC"], 1],
+        [False, True, ["Depot: 23.10.2026, 12:00 UTC", "Analyse: 28.10.2026, 11:59 UTC"], 1],
+        [True, False, [], 2],
+    ]
+
+
 # Fake timers and a fake /api/version for ``watchVersion``: ``tick`` fires the interval once.
 VERSION_HARNESS = """
 const { watchVersion } = await load("version.js");
