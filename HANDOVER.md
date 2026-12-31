@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 542
-current_pr: null
+current_pr: 605
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -21,11 +21,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#542** — PR **#605** (`issue-542-report-import`, commit `ffbe1fb`) ready for review.
 
 ## Next step
 
-- Start issue **#542** as `WORKER`.
+- Review PR **#605** for issue **#542** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
