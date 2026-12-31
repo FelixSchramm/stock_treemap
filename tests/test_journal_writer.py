@@ -945,7 +945,8 @@ def test_ac6_private_log_survives_restart_permissions_locations_and_constraints(
 
     # 3. Loose permissions, symlinks and hardlinks are rejected.
     wide_dir = tmp_path / "wide_dir"
-    wide_dir.mkdir(mode=0o755)
+    wide_dir.mkdir()
+    wide_dir.chmod(0o755)  # The umask (0077 in the nightly update) would narrow a mkdir mode.
     with pytest.raises(JournalChangeLogError) as perm_err:
         SqliteJournalChangeLog(wide_dir).get(CHANGE_1)
     assert perm_err.value.code == "permissions"
