@@ -1,0 +1,98 @@
+# Privater SQLite-Berichtsspeicher (Schema v1)
+
+Dieses Dokument beschreibt den lokalen, privaten SQLite-Speicher für angenommene
+KI-Aktienberichte (`src/portfolio_dashboard/analysis_report_store.py`, Issue #539).
+Er ist vollständig getrennt von veröffentlichten Snapshots, der Legacy-Datenbank
+`private.sqlite3` (`private_store.py`), der stillgelegten `watchlist`-Tabelle,
+dem Ad-hoc-Bereinigungsordner (`DEPOT_INPUTS_DIR/adhoc/`) und öffentlichen bzw.
+statischen Verzeichnissen.
+
+## Speicherort und Dateischutz
+
+- Dateiname: `analysis_reports.sqlite3` in einem explizit übergebenen,
+  absoluten eigenen Verzeichnis außerhalb von Checkout, `sys.prefix`, `/app`,
+  `/tmp`, `web/static`, `public`, `static`, `adhoc`, `*.snapshot`,
+  Verzeichnissen mit `private.sqlite3` oder `manifest.json` sowie zusätzlich
+  übergebenen `forbidden_roots`.
+- Berechtigungen: Verzeichnis `0700`, Datenbankdatei und etwaige Sidecars
+  (`-journal`, `-wal`, `-shm`) reguläre Dateien mit `0600`, einem Hardlink und
+  passender Eigentümer-UID. Symlinks irgendwo im Pfad oder zu weite Rechte
+  führen sofort zum Abbruch (`ReportStoreError`), ohne Fallback auf `/tmp` oder
+  ein öffentliches Verzeichnis und ohne automatisches `chmod`.
+- Betriebsmodi: `PRAGMA trusted_schema = OFF`, `PRAGMA foreign_keys = ON`,
+  `PRAGMA temp_store = MEMORY`, `PRAGMA secure_delete = ON`,
+  `PRAGMA synchronous = FULL` und `BEGIN IMMEDIATE` für alle Schreibvorgänge.
+  Die Datei nutzt bewusst das Rollback-Journal (`DELETE`), damit gelöschte
+  Inhalte sofort überschrieben werden und keine `0644`-WAL/SHM-Sidecars unter
+  offener `umask` entstehen.
+- Aufbewahrung: Es gibt keine automatische 24-Stunden-Löschung; Berichte,
+  Revisionen und Entscheidungen bleiben auch nach Ablauf des Ad-hoc-Fensters
+  erhalten.
+
+## Tabellenmodell (Schema v1, `application_id = 0x41525054`)
+
+| Tabelle | Zweck | Inhalt / Besonderheiten |
+| --- | --- | --- |
+| `report_keys` | Minimale Deduplizierungsmarkierung | `report_id` (32-stellige opake Hex-ID), `UNIQUE(origin, run_id)`, `payload_sha256`, `state` (`active`/`deleted`), monotone `generation >= 1`, Zeitstempel. Kein Berichtsinhalt, kein Listing. Trigger verhindert Rückfall von `generation` oder Reaktivierung nach `deleted`. |
+| `report_records` | Aktiver Berichtskopf | Zeitstempel (`completed_at`, `completed_epoch_us`, `as_of`, `archived_at`, `archived_epoch_us`) und Index für stabile Sortierung `completed_epoch_us DESC, archived_epoch_us DESC, report_id ASC`. |
+| `report_payloads` | Unveränderlicher Berichtsinhalt | Kanonisches Schema-v1-JSON plus `payload_sha256`. `BEFORE UPDATE`-Trigger blockiert Änderungen; Löschung nur über Kaskade aus `report_records`. |
+| `report_identities` | Getrennte Identitätsverknüpfung | `symbol`, `venue`, `currency`, optional `isin`/`share_form`, `identity_status` (`provisional`/`verified`) und unveränderliche `original_source`. Eine ISIN allein setzt niemals `verified`. |
+| `report_dcf_revisions` | Optionale DCF-Revisionen | Append-only-Revisionen (`revision_number`, opake `revision_id`, `generation`, `UNIQUE(report_id, idempotency_key)`), kanonisches Szenarien-JSON mit exakten `Decimal`-Strings und `BEFORE UPDATE`-Trigger. |
+| `watchlist_intents` | Watchlist-Mitgliedschaftsauftrag | Inhaltsfrei (nur `intent_id`, opake `report_id`, Zustand, Versuche, `claim_token`, Fehlercode). Zustandsübergänge sind per Trigger auf `pending -> claimed -> done/retryable/failed` und `-> cancelled` begrenzt; `done` und `cancelled` sind Endzustände. |
+| `replica_ops` | Unabhängige R2-Warteschlange | Inhaltsfrei (nur `op_id`, opake `report_id`, `generation`, `op_type` `upsert`/`delete`, Zustand). Neuere Revisionen und Löschungen markieren ältere offene `upsert`-Aufträge als `superseded`; `delete`-Aufträge können nicht verdrängt werden. |
+| `removal_decisions` / `removal_decision_reports` | Dauerhafte Entfernungsentscheidungen | Unveränderliche Entscheidung (`keep`/`delete`) je eindeutigem `membership_loss_key` und verknüpften opaken `report_id`-Werten (FK auf `report_keys`). |
+
+## Repository-Schnittstelle
+
+`AnalysisReportRepository` definiert die austauschbare Speichergrenze für
+späteren gehosteten Speicher; `SqliteAnalysisReportStore` ist die lokale
+Einzel-Schreiber-Implementierung:
+
+- `save_report`: speichert Bericht, Identitätslink, Watchlist-Intent und
+  R2-`upsert` (`generation = 1`) in einer Transaktion. Wiederholte Lieferung
+  derselben `(origin, run_id)` mit identischem normalisierten Payload liefert
+  den bestehenden Eintrag (`created = False`); geänderter Payload wirft
+  `conflict`, Wiederholung nach Löschung wirft `deleted_replay`.
+- `get_report`, `list_history`: Lesezugriff und begrenzte Keyset-Pagination
+  (`limit` `1..200`) nach Analysezeitpunkt absteigend mit stabilen
+  Tie-Breakern (`archived_at DESC`, `report_id ASC`). Ältere Importe verdrängen
+  niemals neuere Analysen.
+- `attach_dcf_revision`, `list_dcf_revisions`, `get_dcf_revision`: fügt
+  unveränderliche DCF-Revisionen mit idempotentem Schlüssel an, erhöht die
+  `generation` und ersetzt offene ältere R2-`upsert`-Aufträge.
+- `claim_intent`, `retry_intent`, `finish_intent` sowie `claim_replica_op`,
+  `retry_replica_op`, `finish_replica_op`: atomares Reservieren mit
+  `claim_token` und Lease-Ablauf, Wiederholung/Fehlerbehandlung mit kurzem
+  Fehlercode und endgültiges Abschließen ohne Replay.
+- `delete_report`, `record_removal_decision`, `get_removal_decision`:
+  entfernt Bericht, Payload, Identitätslink und DCF-Revisionen, bricht offene
+  Watchlist-Aufträge ab (bereits erledigte `done`-Einträge und andere Berichte
+  bleiben unangetastet), verdrängt offene `upsert`-Aufträge und erzeugt genau
+  einen inhaltsfreien R2-`delete`-Auftrag mit höherer `generation`.
+
+## Migration, destruktive Schritte und Wiederherstellung
+
+- **Erstschema / Upgrades:** `open` prüft bei bestehenden Dateien zuerst
+  schreibgeschützt `PRAGMA user_version`, `PRAGMA application_id`,
+  `PRAGMA quick_check`, das exakte DDL gegen `SCHEMAS[version]` und
+  `PRAGMA foreign_key_check`. Unbekannte, neuere oder manipulierte Schemata
+  brechen ohne Veränderung oder Kürzung ab (`incompatible`/`corrupt`).
+  Künftige Migrationen laufen geschlossen in `BEGIN IMMEDIATE` zusammen mit
+  der Erhöhung von `PRAGMA user_version`.
+- **Legacy-Daten:** Es werden keine Daten aus `private.sqlite3` gelesen,
+  übernommen oder verändert.
+- **Destruktive Schritte:** `delete_report` (und `record_removal_decision` mit
+  `RemovalDecisionKind.DELETE`) löscht Zeilen aus `report_records`,
+  `report_payloads`, `report_identities` und `report_dcf_revisions` endgültig
+  und überschreibt freigegebene Seiten über `PRAGMA secure_delete = ON`.
+  Erhalten bleiben nur die inhaltsfreie Deduplizierungsmarkierung in
+  `report_keys`, der abgeschlossene bzw. abgebrochene Intent-Status, die
+  R2-`delete`-Operation und ggf. der Eintrag in `removal_decisions`.
+- **Rollback und Recovery:** Vor jedem künftigen Schema-Upgrade den Schreiber
+  stoppen und eine konsistente Offline-Sicherung mit `sqlite3 <db> ".backup <ziel>"`
+  (Rechte `0600`) anlegen. Schlägt eine Migration fehl, rollt die
+  Transaktion vollständig zurück. Nach Beschädigung oder versehentlichem
+  Löschen niemals leer neu initialisieren, sondern aus der Offline-Sicherung
+  oder der privaten R2-Replik (`reports/v1/`) wiederherstellen. Bei späteren
+  Datenbank-Fixes kann nach bestätigter Löschung zusätzlich `VACUUM` ausgeführt
+  werden, um freie Seiten physisch neu zu packen.
