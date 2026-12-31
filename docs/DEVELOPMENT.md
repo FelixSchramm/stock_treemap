@@ -103,7 +103,7 @@ Die synthetischen Tests prüfen den tatsächlichen Einstieg mit anonymen, fremde
 
 ### Automatische Prüfung und PR-Ablauf
 
-Der Workflow [CI](../.github/workflows/ci.yml) prüft Pull Requests nach `agents/integration` und `main` sowie Pushes auf diese beiden Branches. Er verwendet Python 3.12, uv 0.12.23 und die gesperrten Entwicklungsabhängigkeiten. Lokal dieselben drei Schritte ausführen:
+Der Workflow [CI](../.github/workflows/ci.yml) prüft Pull Requests nach `main` und nach allen Integrationsbranches (`agents/**`) sowie Pushes auf `main`, `agents/integration` und `agents/batch-1`. Er verwendet Python 3.12, uv 0.12.23 und die gesperrten Entwicklungsabhängigkeiten. Dieselben drei Schritte lokal, aber nicht auf dem Raspberry Pi, dort nur einzelne Testdateien:
 
 ```bash
 uv sync --locked
