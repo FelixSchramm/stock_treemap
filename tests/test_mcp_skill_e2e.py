@@ -216,6 +216,7 @@ def test_booking_skill_exclusions_and_operating_guide() -> None:
     assert "**Tausch von ISINs**" in skill
     assert "**anderen Kapitalmaßnahmen**" in skill
     assert "frage nach der gewünschten Behandlung" in skill
+    assert "beim Verkauf den Erlös nach Gebühren und vor Steuern" in skill
 
     guide = GUIDE_PATH.read_text(encoding="utf-8")
     assert "../skills/portfolio-booking/SKILL.md" in guide
@@ -223,13 +224,16 @@ def test_booking_skill_exclusions_and_operating_guide() -> None:
     assert "SheetsJournalWriter.reconcile" in guide
     assert "JOURNAL_WRITES_ENABLED=0" in guide
     for name in (
+        "PORTFOLIO_SHEET_ID",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE",
         "JOURNAL_WRITER_SHEET_ID",
         "JOURNAL_WRITER_CREDENTIALS_FILE",
         "JOURNAL_CHANGE_LOG_DIR",
         "REPORTS_OIDC_ISSUER",
         "REPORTS_OIDC_OWNER_SUBJECT",
     ):
-        assert re.search(rf"^{name}=(?:https://)?<[^>]+>$", guide, re.MULTILINE), name
+        values = re.findall(rf"^#?\s*{name}=([^\n]+)$", guide, re.MULTILINE)
+        assert values and all(re.fullmatch(r"(?:https://)?<[^>\n]+>", value) for value in values), name
 
 
 def test_ac3_mcp_server_guide_linked_and_placeholders_only() -> None:

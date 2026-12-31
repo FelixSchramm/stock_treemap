@@ -53,12 +53,14 @@ from portfolio_dashboard.journal_writer import (
     SheetsJournalWriter,
     SqliteJournalChangeLog,
 )
+from portfolio_dashboard.ledger import build_ledger
 from portfolio_dashboard.mcp_server import __main__ as mcp_main
 from portfolio_dashboard.mcp_server.booking_tools import (
     COMMIT_TOOL_NAME,
     JOURNAL_CHANGED_MESSAGE,
     REFRESH_DISABLED_MESSAGE,
     BookingService,
+    _parse_transactions_grid,
     read_refresh_status,
 )
 from portfolio_dashboard.mcp_server.server import create_mcp_app
@@ -268,6 +270,8 @@ def test_receipt_to_updated_depot_offline(tmp_path: Path) -> None:
     service, _, change_log = _make_service(
         tmp_path, refresh_client=refresh_client, clock=clock, session=session
     )
+    writer = service._writer
+    assert writer is not None
     workbook = session.workbooks[SHEET_ID]
     app = create_mcp_app(
         SnapshotSource.from_dir(snapshot_dir, clock=clock),
@@ -282,11 +286,12 @@ def test_receipt_to_updated_depot_offline(tmp_path: Path) -> None:
     }
     sale = {
         "isin": DEMO_ISIN, "date": "2026-10-20", "kind": "Verkauf",
-        "units": "3", "price_eur": "40", "tax_eur": "2", "broker_ref": "RECEIPT-2",
+        "units": "3", "price_eur": "40", "amount_eur": "119", "fee_eur": "1",
+        "tax_eur": "2", "broker_ref": "RECEIPT-2",
     }
     batch = {"rows": [
         {**buy, "date": "2026-10-21", "units": "2", "broker_ref": "CSV-1"},
-        {**sale, "date": "2026-10-21", "units": "1", "broker_ref": "CSV-2"},
+        {**sale, "date": "2026-10-21", "units": "1", "amount_eur": "39", "broker_ref": "CSV-2"},
     ]}
 
     with TestClient(app, base_url=BASE_URL) as client:
@@ -327,7 +332,8 @@ def test_receipt_to_updated_depot_offline(tmp_path: Path) -> None:
 
         partial_sale = preview("preview_booking", sale)
         assert (partial_sale["units_before"], partial_sale["units_after"]) == ("15", "12")
-        assert partial_sale["realized"]["realized_after_tax_eur"] == "57.70"
+        assert partial_sale["realized"]["realized_before_tax_eur"] == "58.70"
+        assert partial_sale["realized"]["realized_after_tax_eur"] == "56.70"
         assert confirm(partial_sale)["units_after"] == "12"
 
         collection = preview("preview_bookings", batch)
@@ -359,13 +365,17 @@ def test_receipt_to_updated_depot_offline(tmp_path: Path) -> None:
         assert workbook["Transaktionen"][purchase_commit["target_row"] - 1][4] == cell_value(6)
         assert workbook["Depot"][9][8] == cell_value(221)
         undo = preview("preview_undo", {"change_id": correction_commit["change_id"]})
-        confirm(undo)
+        undo_commit = confirm(undo)
         assert workbook == before_correction
+        assert undo_commit["refresh"]["id"] == request_id
 
         # Simulate the publisher's new snapshot while the old manifest is still cached.
         clock.advance(BOOKING_REFRESH_WINDOW + timedelta(seconds=1))
         assert _position_units(call("get_depot", depot_args), DEMO_POSITION_NAME) == "10"
-        restored_units = Decimal(batch_commit["bookings"][-1]["units_after"])
+        grids, error = writer.read_tabs((JournalTabRole.TRANSACTIONS,))
+        assert error is None and grids is not None
+        tables = _parse_transactions_grid(grids[JournalTabRole.TRANSACTIONS])
+        restored_units = build_ledger(tables.transactions).holdings[DEMO_ISIN].quantity
         _publish_updated_units(snapshot_dir, DEMO_POSITION_NAME, restored_units, clock())
         _write_status(snapshot_dir, request_id, "done")
         assert call("get_refresh_status", refresh_args)["label"] == "fertig"
@@ -388,9 +398,8 @@ def test_receipt_to_updated_depot_offline(tmp_path: Path) -> None:
         log_entry = call("list_changes", {"limit": 1})["changes"][0]
         assert (log_entry["change_id"], log_entry["state"]) == (change_id, "unklar")
         # Operator-side reconciliation reads the Sheet and updates the private log.
-        assert service._writer is not None
         grant = JournalWriteGrant(OWNER_REF, SHEET_ID, change_id, COMMIT_TOOL_NAME, clock())
-        reconciled = service._writer.reconcile(change_id, COMMIT_TOOL_NAME, grant=grant)
+        reconciled = writer.reconcile(change_id, COMMIT_TOOL_NAME, grant=grant)
         assert reconciled.status is JournalWriteStatus.ALREADY_WRITTEN
         assert call("list_changes", {"limit": 1})["changes"][0]["state"] == "geschrieben"
         assert _post_count(session) == posts_before_loss + 1

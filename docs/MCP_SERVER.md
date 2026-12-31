@@ -230,9 +230,9 @@ Hostnamen aus `tailscale funnel status` entsprechen (ohne `https://` und ohne
 Der Schreibzugriff ist standardmäßig aus und bleibt im Demo-Modus aus. Vor der
 Freigabe bestätigt der Besitzer die Überschriften in `Käufe` und `Verkäufe`,
 die Investiert-Spalte und Zuordnung der Depot-Zeilen sowie die OIDC-Bindung.
-Der Dienst braucht für `Käufe` und `Verkäufe` explizite Blattregeln. Plane
-bis zu ihrer Einrichtung die Pflege dieser Blätter von Hand. Prüfe in jeder
-Vorschau, welche Blätter die Buchung tatsächlich ändert.
+In der Standardkonfiguration pflegst du `Käufe` und `Verkäufe` von Hand.
+Die automatische Pflege dieser Blätter braucht explizite Blattregeln.
+Prüfe in jeder Vorschau, welche Blätter die Buchung tatsächlich ändert.
 
 Für eine spätere Freigabe ergänzt der Besitzer lokal `~/.config/depot-mcp.env`:
 
@@ -260,7 +260,7 @@ Claude-Skill hinzugefügt werden. Er zeigt die Vorschau für Beleg, Screenshot
 oder CSV und fordert ein ausdrückliches Ja vor dem Schreiben. Nach einem
 erfolgreichen Commit kann der Dienst mit `DEPOT_INPUTS_DIR` und
 `PORTFOLIO_SNAPSHOT_DIR` einen lokalen Depot-Aktualisierungsauftrag einreihen.
-Ohne Warteschlange übernimmt der nächste nächtliche Lauf.
+Ohne Warteschlange übernimmt der nächste konfigurierte nächtliche Lauf.
 
 ### Änderungsprotokoll und Status „unklar“
 
@@ -273,14 +273,19 @@ Wenn eine Schreibantwort fehlt, die Rücklesung scheitert oder ein Vorgang
 als `unklar` gemeldet wird, pausiere weitere Buchungen. Sichere das private
 Protokoll und gleiche die Zielzellen anhand der Änderungs-ID mit dem aktuellen
 Sheet ab. Prüfe bei einer neuen Depot-Zeile auch die Zeilenlage, Nachbarformeln
-und Summen. Der serverseitige Adapter `SheetsJournalWriter.reconcile` kann mit
-der passenden Freigabe den Status im Protokoll aktualisieren, ohne ins Sheet
-zu schreiben. Der MCP-Connector bietet dafür kein Werkzeug an.
+und Summen. Für den manuellen Abgleich genügen der Protokolleintrag und der
+lesende Zugriff aufs Sheet. Der serverseitige Adapter
+`SheetsJournalWriter.reconcile` ist eine Python-Schnittstelle für den
+Abgleich. Er braucht eine Freigabe für dieselbe Arbeitsmappe, die
+Änderungs-ID und das im Protokoll gespeicherte Werkzeug. Er liest das Sheet
+und kann den Status im Protokoll aktualisieren. Der MCP-Connector bietet
+dafür kein Werkzeug an.
 
 - **Alle Zielzellen entsprechen dem Nachher-Stand.** Die Buchung ist vorhanden
   (`geschrieben`). Erfasse sie kein zweites Mal.
 - **Alle Zielzellen entsprechen dem Vorher-Stand.** Der Abgleich kann den
-  Status auf `geplant` setzen. Erstelle erst nach diesem Abgleich eine frische
+  Status auf `geplant` setzen. Sobald der erste Vorgang sicher abgeschlossen
+  ist und der Besitzer den Vorher-Stand bestätigt hat, erstelle eine frische
   Vorschau und hole eine neue Bestätigung ein.
 - **Teilweise, abweichend oder mit Formelwarnung.** Der Zustand bleibt
   `unklar`. Der Besitzer klärt die betroffenen Zellen und Formeln anhand des
