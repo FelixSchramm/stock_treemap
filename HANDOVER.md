@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 414
-current_pr: null
+current_pr: 649
 integration_branch: agents/follow-ups
 issues: [414, 447, 449, 580, 606, 608, 622]
 ---
@@ -17,15 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- Issue **#414** — PR **#649** (`issue-414-timezone-check` → `agents/follow-ups`), ready for review.
 
 ## Next step
 
-- Start with issue **#414** as `WORKER`.
+- Review PR **#649** for issue **#414** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- Signal-card mismatch note reuses `CardField.detail` (no `SignalCardData` schema change; note repeats per populated close-based field across Streamlit, Web App and MCP). Watchlist-only live runs with `exchange_timezone_mismatch` were left out of scope (#414 targets Depot).
 
 ## Known pitfalls
 
