@@ -46,7 +46,11 @@ from portfolio_dashboard.analysis_session import (
     SessionUnavailable,
     session_detail,
 )
-from portfolio_dashboard.backend.adhoc import ASSESSMENT_KIND
+from portfolio_dashboard.backend.adhoc import (
+    ARCHIVAL_NOTICE_MISSING_TEXT,
+    ARCHIVAL_NOTICE_VERSION,
+    ASSESSMENT_KIND,
+)
 from portfolio_dashboard.backend.export import SOURCE_TIME_AREAS
 from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
 from portfolio_dashboard.exploration.selection import stored_companies
@@ -88,6 +92,15 @@ from portfolio_dashboard.valuation_overview import (
     OverviewRow,
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
+from portfolio_dashboard.web.report_access import (
+    INTERNAL_ERROR_MESSAGE,
+    PRIVATE_NO_STORE,
+    REPORTS_DISABLED_MESSAGE,
+    ReportAccess,
+    ReportAccessConfig,
+    ReportBoundaryGuard,
+    is_reports_path,
+)
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
 from portfolio_dashboard.web.views.adhoc import (
     DEMO_NOTE,
@@ -212,25 +225,53 @@ class _WriteGuard:
 
 
 class _PrivateNoStore:
-    """ASGI middleware forbidding every cache to keep an answer below ``ADHOC_PATH``."""
+    """ASGI middleware forbidding caches on ``ADHOC_PATH`` and ``/api/reports``."""
 
     def __init__(self, app: ASGIApp) -> None:
         """Wrap the application."""
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Mark the answer ``Cache-Control: no-store``, including errors and refusals."""
-        if scope["type"] != "http" or not scope["path"].startswith(ADHOC_PATH):
+        """Mark private answers non-cacheable, including errors, refusals and 500s."""
+        if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
+        path = scope.get("path", "")
+        is_report = is_reports_path(path)
+        if not is_report and not path.startswith(ADHOC_PATH):
+            await self._app(scope, receive, send)
+            return
+        started = False
 
         async def private(message: Message) -> None:
-            """Set the header before the answer starts."""
+            """Set privacy headers before the answer starts."""
+            nonlocal started
             if message["type"] == "http.response.start":
-                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+                started = True
+                headers = MutableHeaders(scope=message)
+                if is_report:
+                    headers["Cache-Control"] = PRIVATE_NO_STORE
+                    headers["Referrer-Policy"] = "no-referrer"
+                    headers["X-Content-Type-Options"] = "nosniff"
+                else:
+                    headers["Cache-Control"] = "no-store"
             await send(message)
 
-        await self._app(scope, receive, private)
+        try:
+            await self._app(scope, receive, private)
+        except Exception:
+            if not is_report or started:
+                raise
+            response = JSONResponse(
+                {"detail": INTERNAL_ERROR_MESSAGE},
+                status_code=500,
+                headers={
+                    "Cache-Control": PRIVATE_NO_STORE,
+                    "Referrer-Policy": "no-referrer",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+            await response(scope, receive, send)
 
 
 class _AdhocSubmission(BaseModel):
@@ -243,6 +284,8 @@ class _AdhocSubmission(BaseModel):
     # Of an assessment only.
     facts_id: str | None = None
     consent: StrictBool | None = None
+    archive: StrictBool | None = None
+    archival_notice: StrictBool | None = None
 
 
 class _SessionReport(BaseModel):
@@ -267,7 +310,9 @@ class _ApiRevalidation:
         # Private answers get no ``ETag``: nothing may keep them.
         if (
             scope["type"] != "http" or scope["method"] != "GET"
-            or not path.startswith("/api/") or path.startswith(ADHOC_PATH)
+            or not path.startswith("/api/")
+            or path.startswith(ADHOC_PATH)
+            or is_reports_path(path)
         ):
             await self._app(scope, receive, send)
             return
@@ -513,6 +558,7 @@ def create_app(
     *,
     requests: LocalRequestClient | None = None,
     adhoc: AdhocRequestClient | None = None,
+    report_access: ReportAccessConfig | None = None,
     clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:
     """Build the web app serving status, view models, design tokens and static files.
@@ -524,6 +570,8 @@ def create_app(
     :param requests: Writer of refresh requests; ``None`` and the demo source disable them.
     :param adhoc: Client of the ad-hoc requests; ``None`` (default) disables them. The demo source
         ignores it and uses ``DemoAdhocClient``, which invents its answers.
+    :param report_access: Optional opt-in report access settings (#540); ``None`` (default) and
+        the demo source keep the feature off and ignore operator OIDC settings.
     :param clock: Reference clock for data age and staleness.
     :return: Configured FastAPI application.
     """
@@ -538,8 +586,15 @@ def create_app(
     manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
 
     if source.name == "demo":
-        # Never the operator's inbox: the demo keeps its requests in memory.
+        # Never the operator's inbox or OIDC settings: the demo stays isolated in memory.
         adhoc = DemoAdhocClient(clock)
+        report_access = None
+
+    active_report_access = (
+        ReportAccess(report_access, clock=clock)
+        if report_access is not None and report_access.enabled
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -563,12 +618,20 @@ def create_app(
 
     # No interactive API docs: they load external scripts and widen the surface.
     app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.report_access = active_report_access
     # Inside the compression, so the ETag belongs to the content and not to its encoding.
     app.add_middleware(_ApiRevalidation)
     # Level 5 saves most of the time of the default 9 for about 5 % more bytes.
     app.add_middleware(GZipMiddleware, compresslevel=5)
     app.add_middleware(_WriteGuard)
-    # Outermost, so a refusal of the write guard is marked as well.
+    if active_report_access is not None:
+        # Gate /api/reports before routing, session lookup or body reads.
+        app.add_middleware(
+            ReportBoundaryGuard,
+            allowed_hosts=active_report_access.config.effective_allowed_hosts,
+        )
+        active_report_access.install(app)
+    # Outermost, so refusals of the guards are marked as well.
     app.add_middleware(_PrivateNoStore)
 
     # The reason why no request can be filed, or None.
@@ -1002,21 +1065,43 @@ def create_app(
 
     @app.post(ADHOC_PATH + "requests")
     def create_adhoc_request(
+        request: Request,
         submission: _AdhocSubmission,
         capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
         """File an ad-hoc request and return its id and the capability that alone can read it."""
+        archival_owner_ref: str | None = None
+        archival_notice_version: int | None = None
+        if submission.kind != ASSESSMENT_KIND:
+            if submission.archive is not None or submission.archival_notice is not None:
+                raise HTTPException(status_code=422, detail="Archivierung gilt nur für Einschätzungen.")
+        elif active_report_access is not None:
+            owner = active_report_access.require_owner(request, require_writer=True)
+            want_archive = submission.archive is not False
+            if want_archive and submission.archival_notice is not True:
+                raise HTTPException(status_code=422, detail=ARCHIVAL_NOTICE_MISSING_TEXT)
+            if want_archive:
+                archival_owner_ref = owner.owner_ref
+                archival_notice_version = ARCHIVAL_NOTICE_VERSION
+        elif submission.archive is True or submission.archival_notice is True:
+            raise HTTPException(status_code=503, detail=REPORTS_DISABLED_MESSAGE)
         client = enabled_adhoc()
         try:
             job, capability = client.submit(
                 submission.kind, submission.ticker, capability,
                 facts_id=submission.facts_id, consent=submission.consent,
+                archival_owner_ref=archival_owner_ref,
+                archival_notice_version=archival_notice_version,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         except RequestError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from None
-        return {"id": job.id, "ticker": job.ticker, "capability": capability}
+        answer: dict[str, object] = {"id": job.id, "ticker": job.ticker, "capability": capability}
+        if archival_owner_ref is not None:
+            answer["archival_requested"] = True
+            answer["archival_notice_version"] = archival_notice_version
+        return answer
 
     @app.get(ADHOC_PATH + "requests/{request_id}")
     def adhoc_status(

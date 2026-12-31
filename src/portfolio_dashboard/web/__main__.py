@@ -17,8 +17,13 @@ from pathlib import Path
 import uvicorn
 
 from portfolio_dashboard.backend.adhoc import AdhocStore
+from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.request_client import AdhocRequestClient, LocalRequestClient
 from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.web.report_access import (
+    ReportAccessConfig,
+    load_report_access_config,
+)
 from portfolio_dashboard.web.server import create_app
 
 DEFAULT_HOST = "127.0.0.1"
@@ -76,13 +81,27 @@ def adhoc_client(environ: Mapping[str, str]) -> AdhocRequestClient | None:
     return AdhocRequestClient(AdhocStore(Path(inputs_dir)))
 
 
+def report_access_config(environ: Mapping[str, str]) -> ReportAccessConfig | None:
+    """Return opt-in report access settings only when ``REPORTS_ENABLED=1``."""
+    return load_report_access_config(environ)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Start uvicorn with the web app until the process is stopped.
 
     :param argv: Command line arguments without the program name; ``None`` uses ``sys.argv``.
     """
     source, requests, host, port = parse_settings(argv, os.environ)
-    app = create_app(source, requests=requests, adhoc=adhoc_client(os.environ))
+    try:
+        report_access = None if source.name == "demo" else report_access_config(os.environ)
+    except ConfigurationError as exc:
+        raise SystemExit(str(exc)) from None
+    app = create_app(
+        source,
+        requests=requests,
+        adhoc=adhoc_client(os.environ),
+        report_access=report_access,
+    )
     # Keep the peer address authentic: the write endpoints check it against the Tailnet.
     uvicorn.run(app, host=host, port=port, proxy_headers=False)
 

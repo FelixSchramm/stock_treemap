@@ -1113,6 +1113,10 @@ class _MemoryStore(AdhocStore):
         """Keep one record as the text a file would hold."""
         self._records[folder, request_id] = json.dumps(body, allow_nan=False)
 
+    def _delete(self, folder: str, request_id: str) -> None:
+        """Drop one in-memory record if present."""
+        self._records.pop((folder, request_id), None)
+
     def _read(self, folder: str, request_id: str) -> dict[str, object] | None:
         """Return a copy of one record, or ``None``."""
         text = self._records.get((folder, request_id))
