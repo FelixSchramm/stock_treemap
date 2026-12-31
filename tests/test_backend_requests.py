@@ -1755,3 +1755,31 @@ def test_assumptions_queued_valuation_survives_malformed_reuse(
     assert cli.main(["poll"]) == 0
     assert [entry["status"] for entry in _history(bucket, orphan_id)] == ["queued", "running", "done"]
     assert bad_orphan not in bucket.objects
+
+
+def test_full_request_stores_configured_performance_start(queue, settings, sources, monkeypatch):
+    """AC6: a refresh request applies PORTFOLIO_PERFORMANCE_START like the nightly and single step."""
+    start = date(2026, 6, 3)
+    monkeypatch.setenv("PORTFOLIO_PERFORMANCE_START", start.isoformat())
+    bucket, publisher, _ = queue
+    yahoo = _stub_performance_yahoo(monkeypatch)
+    _dispatch_mocks(monkeypatch, publisher)
+    request_id = _submit(bucket)
+
+    assert cli.main(["poll"]) == 0
+    assert _history(bucket, request_id)[-1]["status"] == "done"
+    with closing(store.open_store(settings.db_path)) as db:
+        perf = store.get_result(db, "depot", "", "performance", DepotPerformance)
+    assert perf is not None
+    assert perf.payload.start == start
+
+    sources[0]()
+    step_run = daily.run_daily(
+        load_settings(), step="depot-performance", clock=lambda: NOW,
+        ticker_factory=yahoo.ticker, sleep=lambda _: None,
+    )
+    assert step_run.status == "ok"
+    with closing(store.open_store(settings.db_path)) as db:
+        step_perf = store.get_result(db, "depot", "", "performance", DepotPerformance)
+    assert step_perf.payload.start == start
+    assert step_perf.payload == perf.payload

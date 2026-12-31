@@ -177,14 +177,16 @@ class Performance:
 class DepotPerformance:
     """The stored result of a run: the figures plus what a view needs to name
     instruments and disclose gaps. ``names`` is per ISIN, ``estimated`` lists
-    the ISINs with an estimated price series and ``missing`` holds the German
-    reason per ISIN or ETF symbol without a usable one."""
+    the ISINs with an estimated price series, ``missing`` holds the German
+    reason per ISIN or ETF symbol without a usable one and ``start`` is the
+    optional first day applied to the calculation."""
 
     performance: Performance
     names: Mapping[str, str]
     estimated: tuple[str, ...]
     largest_estimated_share_percent: Decimal | None
     missing: Mapping[str, str]
+    start: date | None = None
 
 
 def xirr(flows: Sequence[tuple[date, Decimal]]) -> Figure:
