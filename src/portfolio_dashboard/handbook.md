@@ -707,8 +707,8 @@ $$
 **Umsetzung.**
 
 - `build_treemap` baut je Gruppe eine Kachel mit Fläche, Farbe, Beschriftung und Tooltip ([treemap.py](treemap.py#build_treemap)).
-- `color_scale` bestimmt s ([treemap.py](treemap.py#color_scale)), `color_for` mischt die Farbe ([treemap.py](treemap.py#color_for)). Die Grenzen und RGB-Werte stehen in [treemap.py](treemap.py#COLOR_CAP_PERCENT).
-- `contrast_ratio` und `_relative_luminance` setzen WCAG 2.1 um ([treemap.py](treemap.py#contrast_ratio), [treemap.py](treemap.py#_relative_luminance)).
+- `color_scale` bestimmt s ([treemap_colors.py](treemap_colors.py#color_scale)), `color_for` mischt die Farbe ([treemap_colors.py](treemap_colors.py#color_for)). Die Grenzen und RGB-Werte stehen in [treemap_colors.py](treemap_colors.py#COLOR_CAP_PERCENT).
+- `contrast_ratio` und `_relative_luminance` setzen WCAG 2.1 um ([treemap_colors.py](treemap_colors.py#contrast_ratio), [treemap_colors.py](treemap_colors.py#_relative_luminance)).
 - `build_watchlist_treemap` gibt jeder Watchlist-Zeile dasselbe Gewicht ([watchlist_view.py](watchlist_view.py#build_watchlist_treemap)). `treemap_figure` zeichnet beide mit Plotly ([ui.py](ui.py#treemap_figure)).
 
 <a id="watchlist-filter"></a>
