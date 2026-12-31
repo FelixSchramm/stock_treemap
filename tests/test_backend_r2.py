@@ -7,16 +7,31 @@ import json
 import logging
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import ANY, Mock
 
 import pytest
 from botocore.exceptions import ClientError
+from test_analysis_report_store import _FakeClock, _sample_payload, _SeqIds
 from test_backend_export import DAY, _seed_store, _snapshot_bytes
 
-from portfolio_dashboard.backend import r2, store
+from portfolio_dashboard.analysis_report import (
+    AvailableScenarios,
+    ReportOrigin,
+    ScenarioResult,
+    bind_report,
+    decode_report,
+)
+from portfolio_dashboard.analysis_report_store import (
+    ReportStoreError,
+    SqliteAnalysisReportStore,
+    VerifiedIdentity,
+)
+from portfolio_dashboard.backend import r2, report_r2, store
 from portfolio_dashboard.backend.__main__ import main
+from portfolio_dashboard.backend.lock import backend_lock
 from portfolio_dashboard.config import ConfigurationError
 
 MANIFEST = "data/manifest.json"
@@ -436,3 +451,520 @@ def test_publish_cli_missing_db_and_sanitized_errors(tmp_path, monkeypatch, caps
     )))
     assert main(["publish"]) == 1
     assert "synthetic private" not in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Report R2 replica adapter tests (#546)
+# ---------------------------------------------------------------------------
+
+
+def _make_report_store(tmp_path: Path, name: str = "reports", *, max_attempts: int = 5):
+    """Create an isolated synthetic SQLite report store with deterministic clock and IDs."""
+    clock = _FakeClock()
+    ids = _SeqIds()
+    directory = tmp_path / name
+    repo = SqliteAnalysisReportStore(directory, clock=clock, id_factory=ids, max_attempts=max_attempts)
+    return repo, clock, ids, directory
+
+
+def _make_ingested(
+    *,
+    run_id: str,
+    origin: ReportOrigin = ReportOrigin.WEB_ASSESSMENT,
+    completed_at: str = "2026-10-31T14:25:00+00:00",
+    archived_at: datetime = datetime(2026, 10, 31, 15, 0, 0, tzinfo=UTC),
+):
+    """Build a validated synthetic IngestedReport."""
+    report = decode_report(json.dumps(_sample_payload(run_id=run_id, completed_at=completed_at)))
+    return bind_report(report, origin=origin, archived_at=archived_at)
+
+
+def _make_scenarios(base_value: str, *, origin: str = "owner_dcf") -> AvailableScenarios:
+    """Build valid three-scenario DCF results with exact Decimal values."""
+    base = Decimal(base_value)
+    return AvailableScenarios(
+        origin=origin,
+        as_of=datetime(2026, 10, 31, 16, 0, 0, tzinfo=UTC),
+        cautious=ScenarioResult(base - Decimal("10.25"), "EUR/share", ("s1",)),
+        base=ScenarioResult(base, "EUR/share", ("s1",)),
+        optimistic=ScenarioResult(base + Decimal("15.75"), "EUR/share", ("s1",)),
+        note="Synthetic DCF revision",
+    )
+
+
+def test_report_replica_web_and_import_revisions_idempotent(tmp_path: Path) -> None:
+    """AC1: One private object per report with all revisions; retry adds no duplicates or intents."""
+    repo, clock, _, _ = _make_report_store(tmp_path)
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+
+    web = repo.save_report(
+        _make_ingested(run_id="web-run-1", origin=ReportOrigin.WEB_ASSESSMENT),
+        original_source="web_assessment",
+    )
+    verified = VerifiedIdentity(
+        instrument_id="inst-syn-1",
+        source="registry",
+        verified_at=datetime(2026, 10, 31, 14, 0, 0, tzinfo=UTC),
+    )
+    claude = repo.save_report(
+        _make_ingested(
+            run_id="claude-run-1",
+            origin=ReportOrigin.CLAUDE_IMPORT,
+            completed_at="2026-10-30T12:00:00+00:00",
+        ),
+        original_source="claude_import",
+        verified_identity=verified,
+    )
+    repo.attach_dcf_revision(
+        web.report.report_id,
+        _make_scenarios("100.123456"),
+        calculated_at=clock(),
+        idempotency_key="dcf-rev-1",
+    )
+    clock.advance(timedelta(minutes=5))
+    repo.attach_dcf_revision(
+        web.report.report_id,
+        _make_scenarios("112.987654"),
+        calculated_at=clock(),
+        idempotency_key="dcf-rev-2",
+    )
+
+    intents_before = repo.list_intents()
+    result = adapter.drain(repo)
+    assert result.status == "ok" and result.acked == 2 and result.failed == 0
+
+    web_key = report_r2.report_object_key(web.report.report_id)
+    claude_key = report_r2.report_object_key(claude.report.report_id)
+    assert set(client.objects) == {web_key, claude_key}
+
+    web_env = report_r2.decode_replica_envelope(client.objects[web_key], expected_report_id=web.report.report_id)
+    assert isinstance(web_env, report_r2.ReplicaReportEnvelope)
+    assert web_env.origin is ReportOrigin.WEB_ASSESSMENT
+    assert web_env.generation == 3
+    assert len(web_env.dcf_revisions) == 2
+    assert [rev.revision_number for rev in web_env.dcf_revisions] == [1, 2]
+    assert web_env.dcf_revisions[0].scenarios.base.value_per_share == Decimal("100.123456")
+    assert web_env.dcf_revisions[1].scenarios.base.value_per_share == Decimal("112.987654")
+    assert web_env.identity.original_source == "web_assessment"
+
+    claude_env = report_r2.decode_replica_envelope(client.objects[claude_key], expected_report_id=claude.report.report_id)
+    assert isinstance(claude_env, report_r2.ReplicaReportEnvelope)
+    assert claude_env.origin is ReportOrigin.CLAUDE_IMPORT
+    assert claude_env.identity.verified_instrument_id == "inst-syn-1"
+    assert claude_env.dcf_revisions == ()
+
+    # Re-running drain and checking status adds no duplicates and never changes membership intents.
+    client.operations.clear()
+    second = adapter.drain(repo)
+    assert second.processed == 0
+    assert not client.operations
+    assert repo.list_intents() == intents_before
+    status = report_r2.get_replica_status(repo)
+    assert status.local_active_count == 2 and status.synced_count == 2
+    assert status.pending_count == 0 and status.failed_count == 0
+
+
+def test_report_replica_unavailable_backoff_lost_ack_and_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC2: Local reads stay available; retry uses bounded backoff, recovers lost ack and restart."""
+    repo, clock, ids, directory = _make_report_store(tmp_path, max_attempts=3)
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+    saved = repo.save_report(_make_ingested(run_id="resilient-1"))
+    report_id = saved.report.report_id
+    key = report_r2.report_object_key(report_id)
+
+    # 1) R2 unavailable before write -> local report remains readable, status shows pending/retryable.
+    orig_put = client.put_object
+    monkeypatch.setattr(client, "put_object", Mock(side_effect=OSError("synthetic outage")))
+    first = adapter.drain(repo)
+    assert first.retried == 1 and first.acked == 0
+    assert repo.get_report(report_id) is not None
+    status = report_r2.get_replica_status(repo)
+    assert status.local_active_count == 1
+    assert status.synced_count == 0 and status.pending_count == 1
+    assert status.items[0].local_state == "active"
+    assert status.items[0].replica_status == "retryable"
+    assert status.items[0].synced is False
+
+    # Not due yet before first backoff expires.
+    clock.advance(timedelta(seconds=report_r2.RETRY_BACKOFF_SECONDS[0] - 1))
+    assert adapter.drain(repo).processed == 0
+
+    # 2) Corrupted read-back after PUT must NOT mark synced.
+    def write_corrupt(**kwargs):
+        orig_put(**kwargs)
+        client.objects[kwargs["Key"]] = b"{corrupt"
+        return client.head_object(Bucket=kwargs["Bucket"], Key=kwargs["Key"])
+
+    clock.advance(timedelta(seconds=1))
+    monkeypatch.setattr(client, "put_object", write_corrupt)
+    corrupt_run = adapter.drain(repo)
+    assert corrupt_run.retried == 1 and corrupt_run.acked == 0
+    assert report_r2.get_replica_status(repo).items[0].last_error_code == "readback_mismatch"
+
+    # 3) Simulate process restart with fresh store/adapter and lost ack after a valid PUT.
+    del client.objects[key]
+    restarted_repo = SqliteAnalysisReportStore(directory, clock=clock, id_factory=ids, max_attempts=3)
+    restarted_adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+
+    def put_then_lose_ack(**kwargs):
+        orig_put(**kwargs)
+        raise OSError("lost acknowledgement")
+
+    clock.advance(timedelta(seconds=report_r2.RETRY_BACKOFF_SECONDS[1]))
+    monkeypatch.setattr(client, "put_object", put_then_lose_ack)
+    recovered = restarted_adapter.drain(restarted_repo)
+    assert recovered.acked == 1 and recovered.retried == 0
+    final_status = report_r2.get_replica_status(restarted_repo)
+    assert final_status.synced_count == 1
+    assert final_status.items[0].replica_status == "acked"
+    assert final_status.items[0].synced is True
+
+
+def test_report_replica_lock_busy_and_permanent_auth_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dedicated replica lock returns busy; 403 fails permanently with fixed sanitized code."""
+    repo, _, _, directory = _make_report_store(tmp_path)
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+    repo.save_report(_make_ingested(run_id="auth-fail-1"))
+
+    with backend_lock(directory / report_r2.REPLICA_LOCK_NAME, wait_seconds=0):
+        assert adapter.drain(repo).status == "busy"
+
+    monkeypatch.setattr(
+        client,
+        "head_object",
+        Mock(
+            side_effect=ClientError(
+                {"Error": {"Code": "403", "Message": "secret-transport-detail"}},
+                "HeadObject",
+            )
+        ),
+    )
+    outcome = adapter.drain(repo)
+    assert outcome.failed == 1
+    item = report_r2.get_replica_status(repo).items[0]
+    assert item.local_state == "active"
+    assert item.replica_status == "failed"
+    assert item.last_error_code == "remote_auth"
+    assert item.synced is False
+
+
+def test_report_replica_tombstone_blocks_delayed_upload_and_old_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC3: Deletion is immediate locally, content-free remotely and cannot be revived."""
+    repo, clock, _, _ = _make_report_store(tmp_path)
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+
+    saved = repo.save_report(_make_ingested(run_id="del-run-1"))
+    report_id = saved.report.report_id
+    key = report_r2.report_object_key(report_id)
+    assert adapter.drain(repo).acked == 1
+    stale_gen1_bytes = client.objects[key]
+    stale_env = report_r2.decode_replica_envelope(stale_gen1_bytes, expected_report_id=report_id)
+    assert isinstance(stale_env, report_r2.ReplicaReportEnvelope)
+
+    # Delete locally; simulate R2 outage so remote cleanup stays pending.
+    clock.advance(timedelta(minutes=1))
+    deleted = repo.delete_report(report_id)
+    assert deleted.deleted is True
+    assert repo.get_report(report_id) is None
+    assert repo.list_history().items == ()
+
+    orig_put = client.put_object
+    monkeypatch.setattr(client, "put_object", Mock(side_effect=OSError("r2 down")))
+    assert adapter.drain(repo).retried == 1
+    pending_status = report_r2.get_replica_status(repo).items[0]
+    assert pending_status.local_state == "deleted"
+    assert pending_status.replica_status == "retryable"
+    assert pending_status.synced is False
+
+    # Restore R2 and drain the tombstone to the exact same key.
+    monkeypatch.setattr(client, "put_object", orig_put)
+    clock.advance(timedelta(seconds=report_r2.RETRY_BACKOFF_SECONDS[0]))
+    assert adapter.drain(repo).acked == 1
+    tombstone_raw = client.objects[key]
+    tombstone_doc = json.loads(tombstone_raw.decode("utf-8"))
+    assert set(tombstone_doc) == {"schema_version", "kind", "report_id", "generation", "deleted_at"}
+    assert tombstone_doc["kind"] == "deleted"
+    assert tombstone_doc["generation"] == 2
+    assert b"BSAG.DE" not in tombstone_raw
+    assert b"del-run-1" not in tombstone_raw
+
+    # A delayed gen-1 upload attempting to write over the gen-2 tombstone is rejected.
+    with pytest.raises(report_r2.ReplicaError) as stale_err:
+        adapter._put_and_verify(
+            key,
+            stale_gen1_bytes,
+            report_id=report_id,
+            expected_envelope=stale_env,
+        )
+    assert stale_err.value.code == "stale_generation"
+    assert client.objects[key] == tombstone_raw
+
+    # Replaying an older envelope against tombstone metadata or the local store is rejected.
+    with pytest.raises(report_r2.ReplicaError) as replay_err:
+        report_r2.verify_restore_against_tombstones(stale_env, {report_id: 2})
+    assert replay_err.value.code == "stale_generation"
+    with pytest.raises(ReportStoreError) as store_err:
+        repo.restore_report_snapshot(
+            report_id=stale_env.report_id,
+            generation=stale_env.generation,
+            origin=stale_env.origin,
+            run_id=stale_env.run_id,
+            archived_at=stale_env.archived_at,
+            created_at=stale_env.created_at,
+            payload_sha256=stale_env.payload_sha256,
+            report=stale_env.report,
+            identity=stale_env.identity,
+            dcf_revisions=stale_env.dcf_revisions,
+        )
+    assert store_err.value.code == "deleted_replay"
+
+
+def test_report_replica_delayed_upload_during_delete_does_not_ack_stale_op(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If deletion commits mid-upload, the stale upsert is skipped and the tombstone runs next."""
+    repo, clock, _, _ = _make_report_store(tmp_path)
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+    saved = repo.save_report(_make_ingested(run_id="race-del-1"))
+    report_id = saved.report.report_id
+    key = report_r2.report_object_key(report_id)
+
+    orig_put = client.put_object
+    deleted_once = False
+
+    def delete_during_put(**kwargs):
+        nonlocal deleted_once
+        response = orig_put(**kwargs)
+        if not deleted_once:
+            deleted_once = True
+            clock.advance(timedelta(seconds=5))
+            repo.delete_report(report_id)
+        return response
+
+    monkeypatch.setattr(client, "put_object", delete_during_put)
+    result = adapter.drain(repo)
+    assert result.skipped == 1 and result.acked == 1
+    assert repo.get_report(report_id) is None
+    decoded = report_r2.decode_replica_envelope(client.objects[key], expected_report_id=report_id)
+    assert isinstance(decoded, report_r2.ReplicaTombstone)
+    assert decoded.generation == 2
+
+
+def test_report_restore_rehearsal_paged_and_excludes_deleted(tmp_path: Path) -> None:
+    """AC4: Paged offline restore rebuilds active reports with zero membership or replica actions."""
+    src_repo, clock, _, _ = _make_report_store(tmp_path, "src-reports")
+    client = FakeS3()
+    client.page_size = 1
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+
+    web = src_repo.save_report(
+        _make_ingested(run_id="keep-web", origin=ReportOrigin.WEB_ASSESSMENT),
+        original_source="web_assessment",
+    )
+    src_repo.attach_dcf_revision(
+        web.report.report_id,
+        _make_scenarios("85.50"),
+        calculated_at=clock(),
+        idempotency_key="rev-keep",
+    )
+    claude = src_repo.save_report(
+        _make_ingested(
+            run_id="keep-claude",
+            origin=ReportOrigin.CLAUDE_IMPORT,
+            completed_at="2026-10-29T10:00:00+00:00",
+        ),
+        original_source="claude_import",
+    )
+    gone = src_repo.save_report(_make_ingested(run_id="deleted-run"))
+    clock.advance(timedelta(minutes=1))
+    stale_gone_op_source = src_repo.read_replica_source(gone.report.report_id)
+    assert stale_gone_op_source is not None
+    stale_gone_bytes = report_r2.encode_replica_envelope(stale_gone_op_source)
+    stale_gone_env = report_r2.decode_replica_envelope(stale_gone_bytes)
+    assert isinstance(stale_gone_env, report_r2.ReplicaReportEnvelope)
+
+    src_repo.delete_report(gone.report.report_id)
+    assert adapter.drain(src_repo).acked == 3
+
+    target_repo, _, _, _ = _make_report_store(tmp_path, "restore-target")
+    client.operations.clear()
+    rehearsal = adapter.rehearse_restore(target_repo)
+    assert not client.operations  # Read-only against R2.
+    assert set(rehearsal.restored_report_ids) == {web.report.report_id, claude.report.report_id}
+    assert rehearsal.excluded_deleted_ids == (gone.report.report_id,)
+    assert rehearsal.tombstone_generations == {gone.report.report_id: 2}
+    assert rehearsal.watchlist_intents_created == 0
+    assert rehearsal.replica_ops_created == 0
+    assert target_repo.list_intents() == ()
+    assert target_repo.list_replica_ops() == ()
+    assert target_repo.get_report(gone.report.report_id) is None
+    assert target_repo.has_tombstone(gone.report.report_id) == 2
+
+    restored_web = target_repo.get_report(web.report.report_id)
+    assert restored_web is not None
+    assert restored_web.ingested.origin is ReportOrigin.WEB_ASSESSMENT
+    assert restored_web.identity.original_source == "web_assessment"
+    assert restored_web.ingested.archived_at == web.report.ingested.archived_at
+    assert restored_web.ingested.report.as_of == web.report.ingested.report.as_of
+    assert len(target_repo.list_dcf_revisions(web.report.report_id)) == 1
+    history = target_repo.list_history()
+    assert len(history.items) == 2
+    assert all(item.watchlist_status is None and item.replica_status is None for item in history.items)
+
+    # Restored store rejects stale replay of deleted report and rejects re-running on non-empty target.
+    with pytest.raises(ReportStoreError) as replay_err:
+        target_repo.restore_report_snapshot(
+            report_id=stale_gone_env.report_id,
+            generation=stale_gone_env.generation,
+            origin=stale_gone_env.origin,
+            run_id=stale_gone_env.run_id,
+            archived_at=stale_gone_env.archived_at,
+            created_at=stale_gone_env.created_at,
+            payload_sha256=stale_gone_env.payload_sha256,
+            report=stale_gone_env.report,
+            identity=stale_gone_env.identity,
+            dcf_revisions=stale_gone_env.dcf_revisions,
+        )
+    assert replay_err.value.code == "deleted_replay"
+    with pytest.raises(report_r2.ReplicaError) as non_empty_err:
+        adapter.rehearse_restore(target_repo)
+    assert non_empty_err.value.code == "target_not_empty"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["oversized", "corrupt_json", "bad_version", "wrong_id", "bad_digest", "float_dcf", "dup_key"],
+)
+def test_report_restore_rejects_invalid_objects_without_writing(tmp_path: Path, damage: str) -> None:
+    """AC4: Oversized, corrupt or incompatible objects abort restore before any target write."""
+    src_repo, clock, _, _ = _make_report_store(tmp_path, "src-bad")
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+    saved = src_repo.save_report(_make_ingested(run_id="bad-obj-1"))
+    src_repo.attach_dcf_revision(
+        saved.report.report_id,
+        _make_scenarios("50.00"),
+        calculated_at=clock(),
+        idempotency_key="rev-bad",
+    )
+    assert adapter.drain(src_repo).acked == 1
+    key = report_r2.report_object_key(saved.report.report_id)
+    doc = json.loads(client.objects[key].decode("utf-8"))
+
+    if damage == "oversized":
+        client.objects[key] = b"x" * (report_r2.MAX_ENVELOPE_BYTES + 1)
+    elif damage == "corrupt_json":
+        client.objects[key] = b"{not-json"
+    elif damage == "bad_version":
+        doc["schema_version"] = 99
+        client.objects[key] = json.dumps(doc).encode("utf-8")
+    elif damage == "wrong_id":
+        doc["report_id"] = "f" * 32
+        client.objects[key] = json.dumps(doc).encode("utf-8")
+    elif damage == "bad_digest":
+        doc["payload_sha256"] = "0" * 64
+        client.objects[key] = json.dumps(doc).encode("utf-8")
+    elif damage == "float_dcf":
+        doc["dcf_revisions"][0]["scenarios"]["results"]["base"]["value_per_share"] = 50.0
+        client.objects[key] = json.dumps(doc).encode("utf-8")
+    elif damage == "dup_key":
+        client.objects[key] = b'{"schema_version":1,"schema_version":1,"kind":"deleted"}'
+
+    target_repo, _, _, _ = _make_report_store(tmp_path, "target-bad")
+    with pytest.raises(report_r2.ReplicaError):
+        adapter.rehearse_restore(target_repo)
+    assert target_repo.is_empty_for_restore() is True
+
+
+@pytest.mark.parametrize("fault", ["missing_token", "repeated_token", "unexpected_key", "vanished"])
+def test_report_restore_rejects_incomplete_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """AC4: Incomplete or malformed paged listings fail closed without restoring partial data."""
+    src_repo, _, _, _ = _make_report_store(tmp_path, "src-inc")
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+    saved = src_repo.save_report(_make_ingested(run_id="inc-1"))
+    assert adapter.drain(src_repo).acked == 1
+    key = report_r2.report_object_key(saved.report.report_id)
+
+    if fault == "missing_token":
+        monkeypatch.setattr(
+            client,
+            "list_objects_v2",
+            lambda **_: {"Contents": [{"Key": key}], "IsTruncated": True},
+        )
+    elif fault == "repeated_token":
+        monkeypatch.setattr(
+            client,
+            "list_objects_v2",
+            lambda **_: {
+                "Contents": [{"Key": key}],
+                "IsTruncated": True,
+                "NextContinuationToken": "loop-token",
+            },
+        )
+    elif fault == "unexpected_key":
+        client.objects["reports/v1/BSAG-company-name.json"] = b"{}"
+    elif fault == "vanished":
+        monkeypatch.setattr(
+            client,
+            "head_object",
+            Mock(side_effect=ClientError({"Error": {"Code": "404"}}, "HeadObject")),
+        )
+
+    target_repo, _, _, _ = _make_report_store(tmp_path, "target-inc")
+    with pytest.raises(report_r2.ReplicaError):
+        adapter.rehearse_restore(target_repo)
+    assert target_repo.is_empty_for_restore() is True
+
+
+def test_report_prefix_isolation_and_snapshot_coexistence(setup, tmp_path: Path, monkeypatch) -> None:
+    """AC5: Snapshot publishing/pruning ignores reports/v1/ and report adapter rejects foreign keys."""
+    path, db, client, publisher = setup
+    repo, _, _, _ = _make_report_store(tmp_path, "iso-reports")
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+    saved = repo.save_report(_make_ingested(run_id="iso-1"))
+    assert adapter.drain(repo).acked == 1
+    rep_key = report_r2.report_object_key(saved.report.report_id)
+    rep_bytes = client.objects[rep_key]
+
+    client.page_size = 1
+    for value in ("v1", "v2", "v3"):
+        _change(db, value)
+        publisher.publish_snapshot(db, path)
+    assert client.objects[rep_key] == rep_bytes
+
+    for bad_key in (
+        "data/manifest.json",
+        "data/live/depot-0123456789ab.json.gz",
+        "backup/master-2026-10-31.sqlite.gz",
+        "reports/v1/BSAG.DE.json",
+        "reports/v1/../data/manifest.json",
+        "reports/v1/not-a-hex-id.json",
+    ):
+        with pytest.raises(report_r2.ReplicaError) as key_err:
+            adapter._put(bad_key, b"{}")
+        assert key_err.value.code == "invalid_key"
+    assert not any(key == "reports/v1/BSAG.DE.json" for key in client.objects)
+
+    boto = Mock(return_value=client)
+    monkeypatch.setattr(r2.boto3, "client", boto)
+    loaded = report_r2.load_report_replicator(SETTINGS)
+    assert loaded.bucket == SETTINGS["R2_BUCKET"]
+    boto.assert_called_once()
+    boto.reset_mock()
+    with pytest.raises(ConfigurationError, match="R2_BUCKET"):
+        report_r2.load_report_replicator(SETTINGS | {"R2_BUCKET": "<required>"})
+    boto.assert_not_called()

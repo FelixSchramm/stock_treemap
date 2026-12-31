@@ -1,8 +1,8 @@
-# Privater SQLite-Berichtsspeicher (Schema v2)
+# Privater SQLite-Berichtsspeicher (Schema v3)
 
 Dieses Dokument beschreibt den lokalen, privaten SQLite-Speicher für angenommene
 KI-Aktienberichte (`src/portfolio_dashboard/analysis_report_store.py`, Issue #539,
-erweitert auf Schema v2 in Issue #545).
+erweitert auf Schema v2 in Issue #545 und Schema v3 in Issue #546).
 Er ist vollständig getrennt von veröffentlichten Snapshots, der Legacy-Datenbank
 `private.sqlite3` (`private_store.py`), der stillgelegten `watchlist`-Tabelle,
 dem Ad-hoc-Bereinigungsordner (`DEPOT_INPUTS_DIR/adhoc/`) und öffentlichen bzw.
@@ -30,7 +30,7 @@ statischen Verzeichnissen.
   Revisionen und Entscheidungen bleiben auch nach Ablauf des Ad-hoc-Fensters
   erhalten.
 
-## Tabellenmodell (Schema v2, `application_id = 0x41525054`)
+## Tabellenmodell (Schema v3, `application_id = 0x41525054`)
 
 | Tabelle | Zweck | Inhalt / Besonderheiten |
 | --- | --- | --- |
@@ -44,6 +44,7 @@ statischen Verzeichnissen.
 | `watchlist_confirmed_memberships` | Bestätigte Mitgliedschaften (v2) | Stabile Identität (`isin:<ISIN>` oder `tuple:<SYMBOL>:<VENUE>:<CURRENCY>`), Herkunft (`app_created`/`observed`), Zustand (`present`/`absent`) und Zeitstempel (`confirmed_at`, `last_seen_at`, `absent_since`). |
 | `watchlist_removal_questions` / `watchlist_removal_question_reports` | Offene Entfernungsfragen (v2) | Höchstens eine offene (`pending`) Frage je `identity_key` (partieller Unique-Index `idx_watchlist_removal_one_pending`), verknüpft mit den aktiven betroffenen `report_id`-Werten. Wiedererscheinen setzt `invalidated`; eine gespeicherte Besitzerentscheidung setzt `resolved`. |
 | `replica_ops` | Unabhängige R2-Warteschlange | Inhaltsfrei (nur `op_id`, opake `report_id`, `generation`, `op_type` `upsert`/`delete`, Zustand). Neuere Revisionen und Löschungen markieren ältere offene `upsert`-Aufträge als `superseded`; `delete`-Aufträge können nicht verdrängt werden. |
+| `replica_tombstones` | Inhaltsfreie R2-Löschmarkierungen (v3) | Nur `report_id`, monotone `generation >= 2` und `deleted_at`. Trigger `trg_replica_tombstones_monotone` verhindert Rückfälle. Verhindert bei späterem Replay älterer R2-Objekte die Wiederbelebung gelöschter Berichte nach einer Offline-Wiederherstellung. |
 | `removal_decisions` / `removal_decision_reports` | Dauerhafte Entfernungsentscheidungen | Unveränderliche Entscheidung (`keep`/`delete`) je eindeutigem `membership_loss_key` und verknüpften opaken `report_id`-Werten (FK auf `report_keys`). |
 
 ## Repository-Schnittstelle
@@ -78,6 +79,10 @@ Einzel-Schreiber-Implementierung:
 
 ## Migration, destruktive Schritte und Wiederherstellung
 
+- **Schema-Upgrade v2 -> v3:** Rein additiv und ohne destruktive Änderungen:
+  legt die leere Tabelle `replica_tombstones` sowie den Trigger
+  `trg_replica_tombstones_monotone` an. Alle bestehenden v1/v2-Zeilen und
+  Beziehungen bleiben unverändert erhalten.
 - **Schema-Upgrade v1 -> v2:** Das Upgrade ist rein additiv und ohne
   destruktive Zeilenänderungen: `trg_watchlist_intents_transition` wird
   transaktional ersetzt (erlaubt `failed -> pending` für expliziten
@@ -94,8 +99,8 @@ Einzel-Schreiber-Implementierung:
   Erhöhung von `PRAGMA user_version`.
 - **Legacy-Daten:** Es werden keine Daten aus `private.sqlite3` gelesen,
   übernommen oder verändert.
-- **Destruktive Schritte:** Das Schema-Upgrade v1 -> v2 enthält keine
-  destruktiven Datenänderungen. `delete_report` (und
+- **Destruktive Schritte:** Die Schema-Upgrades v1 -> v2 und v2 -> v3 enthalten
+  keine destruktiven Datenänderungen. `delete_report` (und
   `record_removal_decision` mit `RemovalDecisionKind.DELETE`) löscht Zeilen
   aus `report_records`, `report_payloads`, `report_identities` und
   `report_dcf_revisions` endgültig und überschreibt freigegebene Seiten über
@@ -106,11 +111,13 @@ Einzel-Schreiber-Implementierung:
 - **Rollback und Recovery:** Vor jedem Schema-Upgrade den Schreiber stoppen
   und eine konsistente Offline-Sicherung mit `sqlite3 <db> ".backup <ziel>"`
   (Rechte `0600`) anlegen. Schlägt eine Migration fehl, rollt die
-  Transaktion (einschließlich `DROP/CREATE TRIGGER`) vollständig zurück, sodass
-  `PRAGMA user_version = 1` unverändert bleibt. Ein Rücksprung auf v1-Code nach
-  erfolgreichem Upgrade erfordert das Zurückspielen der Vorab-Sicherung (v1-Code
-  lehnt `user_version = 2` ohne Änderung ab). Nach Beschädigung oder
+  Transaktion (einschließlich `DROP/CREATE TRIGGER` bzw. `CREATE TABLE`)
+  vollständig zurück, sodass die vorherige `PRAGMA user_version` unverändert
+  bleibt. Ein Rücksprung auf v1- oder v2-Code nach erfolgreichem Upgrade
+  erfordert das Zurückspielen der Vorab-Sicherung (älterer Code lehnt eine
+  höhere `user_version` ohne Änderung ab). Nach Beschädigung oder
   versehentlichem Löschen niemals leer neu initialisieren, sondern aus der
-  Offline-Sicherung oder der privaten R2-Replik (`reports/v1/`) wiederherstellen.
+  Offline-Sicherung oder der privaten R2-Replik (`reports/v1/`, siehe
+  `docs/REPORT_R2_REPLICA.md`) wiederherstellen.
   Bei späteren Datenbank-Fixes kann nach bestätigter Löschung zusätzlich
   `VACUUM` ausgeführt werden, um freie Seiten physisch neu zu packen.
