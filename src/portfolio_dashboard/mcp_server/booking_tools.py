@@ -91,6 +91,7 @@ from portfolio_dashboard.models import SnapshotStatus
 from portfolio_dashboard.request_client import (
     STATUS_ERROR_TEXT,
     TIMEOUT_TEXT,
+    LocalRequestClient,
     PendingRequest,
     RequestClient,
     RequestError,
@@ -114,11 +115,9 @@ from portfolio_dashboard.web.report_import import _TOKEN_RE, MAX_PREVIEWS, PREVI
 logger = logging.getLogger(__name__)
 
 REFRESH_KIND = "full"
-REFRESH_COALESCE_WINDOW = timedelta(seconds=60)
-REFRESH_DISABLED_MESSAGE = (
-    "Dashboard-Aktualisierung ist nicht konfiguriert (DEPOT_INPUTS_DIR fehlt)."
-)
+REFRESH_DISABLED_MESSAGE = "Für den MCP-Dienst ist keine Dashboard-Aktualisierung konfiguriert."
 REFRESH_NONE_MESSAGE = "Es liegt noch kein Aktualisierungsauftrag nach einer Buchung vor."
+REFRESH_UNKNOWN_MESSAGE = "Für diese Auftrags-ID liegt kein Aktualisierungsstatus vor."
 REFRESH_QUEUED_MESSAGE = (
     "Dashboard-Aktualisierung wurde eingereiht (Status: wartet). "
     "Kurse und Analysen folgen im normalen nächtlichen Lauf."
@@ -1231,23 +1230,26 @@ def read_refresh_status(
     except ValueError:
         raise ToolError(INVALID_REFRESH_REQUEST_ID_MESSAGE) from None
     now = clock().astimezone(UTC)
+    reason = None
     try:
         payload = client.read_status(normalized_id)
     except RequestError:
+        payload = None
+        reason = STATUS_ERROR_TEXT
+    if reason is not None or (payload is None and pending is None):
+        reason = reason or REFRESH_UNKNOWN_MESSAGE
         return {
             "available": True,
             "id": normalized_id,
             "kind": REFRESH_KIND,
             "status": "unknown",
             "label": TIMEOUT_TEXT,
-            "reason": STATUS_ERROR_TEXT,
+            "reason": reason,
             "code": None,
             "final": False,
             "reload": False,
             "booking_written": booking_written,
-            "message": _refresh_message(
-                "unknown", STATUS_ERROR_TEXT, booking_written=booking_written
-            ),
+            "message": _refresh_message("unknown", reason, booking_written=booking_written),
         }
     tracked = (
         pending
@@ -1274,21 +1276,18 @@ def _not_queued_refresh_payload(
     *,
     reason: str | None,
     message: str,
-    request_id: str | None = None,
-    reused: bool = False,
-    status: str = "not_queued",
     label: str = "nicht eingereiht",
 ) -> dict[str, object]:
     """Build the commit ``refresh`` payload when no new request was queued."""
     return {
-        "id": request_id,
+        "id": None,
         "kind": REFRESH_KIND,
-        "status": status,
+        "status": "not_queued",
         "label": label,
         "final": True,
         "reload": False,
         "queued": False,
-        "reused": reused,
+        "reused": False,
         "booking_written": True,
         "reason": reason,
         "message": message,
@@ -1309,7 +1308,7 @@ class BookingService:
         journal_reader: Callable[[datetime], JournalReadResult] | None,
         grant_factory: Callable[[str, str, datetime], JournalWriteGrant] | None = None,
         change_log: SqliteJournalChangeLog | None = None,
-        refresh_client: RequestClient | None = None,
+        refresh_client: LocalRequestClient | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         ttl: timedelta = PREVIEW_TTL,
         max_previews: int = MAX_PREVIEWS,
@@ -1321,7 +1320,7 @@ class BookingService:
         :param journal_reader: Uncached callable returning ``JournalReadResult`` for ``Instrumente``.
         :param grant_factory: Server-side callable creating a ``JournalWriteGrant``.
         :param change_log: Optional private change log inspected read-only during preview.
-        :param refresh_client: Optional :class:`RequestClient` queueing Depot refreshes after commits.
+        :param refresh_client: Optional local client queueing Depot refreshes after commits.
         :param clock: Reference UTC clock for ``today`` and token expiry checks.
         :param ttl: Token validity duration (defaults to 10 minutes).
         :param max_previews: Maximum retained preview records in memory.
@@ -1338,8 +1337,6 @@ class BookingService:
         self._disabled_reason = disabled_reason
         self._lock = threading.Lock()
         self._records: dict[str, _BookingPreviewRecord] = {}
-        self._last_refresh: PendingRequest | None = None
-        self._last_refresh_at: datetime | None = None
         self._booking_refreshes: dict[str, PendingRequest] = {}
 
     def __repr__(self) -> str:
@@ -1360,17 +1357,7 @@ class BookingService:
         """Return True when a refresh request client is wired into this service."""
         return self._refresh_client is not None
 
-    def _record_booking_refresh(self, pending: PendingRequest, now: datetime) -> None:
-        """Remember the latest refresh request and bound retained booking IDs."""
-        self._last_refresh = pending
-        self._last_refresh_at = now
-        self._booking_refreshes.pop(pending.id, None)
-        while len(self._booking_refreshes) >= self._max_previews:
-            oldest = next(iter(self._booking_refreshes))
-            self._booking_refreshes.pop(oldest, None)
-        self._booking_refreshes[pending.id] = pending
-
-    def _queue_depot_refresh(self, now: datetime) -> dict[str, object]:
+    def _queue_depot_refresh(self) -> dict[str, object]:
         """Queue or coalesce one ``full`` refresh request without failing the booking.
 
         Must be called while ``self._lock`` is held.
@@ -1380,27 +1367,8 @@ class BookingService:
                 reason=REFRESH_DISABLED_MESSAGE,
                 message=REFRESH_NOT_CONFIGURED_MESSAGE,
             )
-        if (
-            self._last_refresh is not None
-            and self._last_refresh_at is not None
-            and timedelta(0) <= (now - self._last_refresh_at) < REFRESH_COALESCE_WINDOW
-        ):
-            pending = self._last_refresh
-            return {
-                "id": pending.id,
-                "kind": REFRESH_KIND,
-                "status": "queued",
-                "label": "wartet",
-                "final": False,
-                "reload": False,
-                "queued": True,
-                "reused": True,
-                "booking_written": True,
-                "reason": None,
-                "message": REFRESH_REUSED_MESSAGE,
-            }
         try:
-            pending = self._refresh_client.submit_refresh(REFRESH_KIND)
+            pending, reused = self._refresh_client.submit_booking_refresh()
         except (RequestError, OSError, ValueError) as exc:
             logger.warning("booking_refresh_queue_failed type=%s", type(exc).__name__)
             reason = str(exc) if isinstance(exc, RequestError) else REFRESH_QUEUE_FAILED_MESSAGE
@@ -1408,8 +1376,10 @@ class BookingService:
                 reason=reason,
                 message=REFRESH_QUEUE_FAILED_MESSAGE,
             )
-        reused = self._last_refresh is not None and pending.id == self._last_refresh.id
-        self._record_booking_refresh(pending, now)
+        self._booking_refreshes.pop(pending.id, None)
+        self._booking_refreshes[pending.id] = pending
+        if len(self._booking_refreshes) > self._max_previews:
+            del self._booking_refreshes[next(iter(self._booking_refreshes))]
         return {
             "id": pending.id,
             "kind": REFRESH_KIND,
@@ -1436,20 +1406,14 @@ class BookingService:
             if client is None:
                 return _unavailable_refresh_status(REFRESH_DISABLED_MESSAGE)
             if request_id is None:
-                pending = self._last_refresh
-                target_id = pending.id if pending is not None else None
-            else:
-                target_id = request_id
-                pending = self._booking_refreshes.get(request_id)
-            booking_written = (
-                True if target_id is not None and target_id in self._booking_refreshes else None
-            )
+                request_id = next(reversed(self._booking_refreshes), None)
+            pending = self._booking_refreshes.get(request_id) if request_id is not None else None
         return read_refresh_status(
             client,
-            target_id,
+            request_id,
             clock=self._clock,
             pending=pending,
-            booking_written=booking_written,
+            booking_written=True if pending is not None else None,
         )
 
     def _now(self) -> datetime:
@@ -3034,15 +2998,11 @@ class BookingService:
                 if record.depot_insert is not None:
                     payload["depot_insert_row"] = record.depot_insert.insert_row
                 if result.status is JournalWriteStatus.WRITTEN:
-                    payload["refresh"] = self._queue_depot_refresh(now)
+                    payload["refresh"] = self._queue_depot_refresh()
                 else:
                     payload["refresh"] = _not_queued_refresh_payload(
                         reason=None,
                         message=REFRESH_ALREADY_WRITTEN_MESSAGE,
-                        request_id=(
-                            self._last_refresh.id if self._last_refresh is not None else None
-                        ),
-                        reused=self._last_refresh is not None,
                         label="nicht erneut eingereiht",
                     )
                 record.first_result = payload
@@ -3130,7 +3090,6 @@ __all__: list[str] = [
     "INTERNAL_REFRESH_STATUS_ERROR_MESSAGE",
     "JOURNAL_CHANGED_MESSAGE",
     "MAX_BATCH_ROWS",
-    "REFRESH_COALESCE_WINDOW",
     "REFRESH_DISABLED_MESSAGE",
     "REFRESH_KIND",
     "BookingService",

@@ -52,7 +52,6 @@ from portfolio_dashboard.journal_writer import (
 )
 from portfolio_dashboard.mcp_server import __main__ as mcp_main
 from portfolio_dashboard.mcp_server.booking_tools import (
-    REFRESH_COALESCE_WINDOW,
     REFRESH_DISABLED_MESSAGE,
     BookingService,
     read_refresh_status,
@@ -60,6 +59,7 @@ from portfolio_dashboard.mcp_server.booking_tools import (
 from portfolio_dashboard.mcp_server.server import create_mcp_app
 from portfolio_dashboard.models import InstrumentType, PortfolioSnapshot, SnapshotStatus
 from portfolio_dashboard.request_client import (
+    BOOKING_REFRESH_WINDOW,
     LocalRequestClient,
     PendingRequest,
     RequestClient,
@@ -79,12 +79,15 @@ class _MutableClock:
     """Deterministic UTC clock advanced explicitly by tests."""
 
     def __init__(self, current: datetime) -> None:
+        """Store the starting time on the same clock used by the queue and the MCP app."""
         self.current = current
 
     def __call__(self) -> datetime:
+        """Return the current synthetic time."""
         return self.current
 
     def advance(self, delta: timedelta) -> None:
+        """Advance the clock without waiting."""
         self.current += delta
 
 
@@ -92,6 +95,7 @@ def _make_reader(isin: str = DEMO_ISIN, name: str = "Demo-Aktie A"):
     """Return a synthetic uncached reader exposing ``isin`` in ``Instrumente``."""
 
     def read(attempted_at: datetime) -> JournalReadResult:
+        """Return the same instrument for each read."""
         tables = Tables(
             instruments=(
                 InstrumentRecord(
@@ -116,7 +120,7 @@ def _make_reader(isin: str = DEMO_ISIN, name: str = "Demo-Aktie A"):
 def _make_service(
     tmp_path: Path,
     *,
-    refresh_client: RequestClient | None,
+    refresh_client: LocalRequestClient | None,
     clock: _MutableClock,
     isin: str = DEMO_ISIN,
     session: FakeSheetsSession | None = None,
@@ -149,6 +153,7 @@ def _make_service(
     writer = SheetsJournalWriter(config, fake_session, change_log=change_log, clock=clock)
 
     def grant_factory(change_id: str, tool: str, granted_at: datetime) -> JournalWriteGrant:
+        """Bind the simulated approval to the expected owner and change."""
         return JournalWriteGrant(
             owner_ref=OWNER_REF,
             spreadsheet_id=SHEET_ID,
@@ -176,9 +181,10 @@ def _write_status(snapshot_dir: Path, request_id: str, status: str, **fields: ob
     (status_dir / f"{request_id}.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
-def _publish_updated_units(snapshot_dir: Path, name: str, new_units: Decimal) -> None:
+def _publish_updated_units(snapshot_dir: Path, name: str, new_units: Decimal, at: datetime) -> None:
     """Update one position's quantity inside the synthetic snapshot copy and manifest."""
     def _update_pos(obj: object) -> int:
+        """Update matching positions in the serialized export."""
         count = 0
         if isinstance(obj, dict):
             if obj.get("name") == name and "quantity" in obj:
@@ -220,7 +226,7 @@ def _publish_updated_units(snapshot_dir: Path, name: str, new_units: Decimal) ->
     manifest["files"]["core"]["object"] = new_core_rel
     manifest["files"]["core"]["sha256"] = digest
     manifest["files"]["core"]["size"] = len(compressed)
-    manifest["generated_at"] = (DEMO_NOW + timedelta(seconds=15)).isoformat()
+    manifest["generated_at"] = at.isoformat()
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
@@ -289,7 +295,8 @@ def test_ac1_commit_queues_refresh_and_done_reloads_get_depot(tmp_path: Path) ->
 
         request_files = list((inputs_dir / "requests").glob("*.json"))
         assert len(request_files) == 1
-        assert json.loads(request_files[0].read_text(encoding="utf-8"))["kind"] == "full"
+        request = json.loads(request_files[0].read_text(encoding="utf-8"))
+        assert request["kind"] == "full" and request["after_booking"] is True
 
         # Before poll runs, both explicit and default get_refresh_status report "wartet".
         is_err, status_waiting = _call_tool(
@@ -306,16 +313,21 @@ def test_ac1_commit_queues_refresh_and_done_reloads_get_depot(tmp_path: Path) ->
         assert status_latest["label"] == "wartet"
 
         # Running state.
-        clock.advance(timedelta(seconds=5))
+        clock.advance(BOOKING_REFRESH_WINDOW + timedelta(seconds=5))
         _write_status(snapshot_dir, request_id, "running")
         is_err, status_running = _call_tool(client, "get_refresh_status", {}, req_id=6)
         assert not is_err
         assert status_running["status"] == "running"
         assert status_running["label"] == "läuft"
 
-        # Synthetic run finishes within the 60s manifest TTL and publishes 15 units.
+        # Renew the old manifest after the collection window, then finish within the cache TTL.
+        is_err, running_depot = _call_tool(
+            client, "get_depot", {"name": DEMO_POSITION_NAME}, req_id=9
+        )
+        assert not is_err
+        assert _position_units(running_depot, DEMO_POSITION_NAME) == "10"
         clock.advance(timedelta(seconds=10))
-        _publish_updated_units(snapshot_dir, DEMO_POSITION_NAME, Decimal("15"))
+        _publish_updated_units(snapshot_dir, DEMO_POSITION_NAME, Decimal("15"), clock())
         _write_status(snapshot_dir, request_id, "done")
         request_files[0].unlink()
 
@@ -357,18 +369,15 @@ def test_ac2_unconfigured_or_failing_queue_keeps_booking_written(tmp_path: Path)
     assert committed_a["refresh"]["booking_written"] is True
     assert "nächtlich" in committed_a["refresh"]["message"]
 
-    # Case (b): submit_refresh raises RequestError.
-    class _FailingClient(RequestClient):
-        def __init__(self) -> None:
-            super().__init__(None, "", clock=clock)
-
-        def submit_refresh(
-            self, kind: str, key: str | None = None, *, request_id: str | None = None
-        ) -> PendingRequest:
-            raise RequestError("Warteschlange nicht beschreibbar.")
-
+    # Case (b): the configured inbox is unwritable because the requests path is a file.
+    inputs_dir = tmp_path / "inputs"
+    inputs_dir.mkdir()
+    (inputs_dir / "requests").touch()
     svc_fail, _, _ = _make_service(
-        tmp_path / "fail", refresh_client=_FailingClient(), clock=clock, isin=ISIN_A
+        tmp_path / "fail",
+        refresh_client=LocalRequestClient(inputs_dir, tmp_path / "snapshot", clock=clock),
+        clock=clock,
+        isin=ISIN_A,
     )
     preview_b = svc_fail.preview_booking(
         isin=ISIN_A,
@@ -396,12 +405,11 @@ def test_ac3_repeat_and_minute_coalescing_queue_once(tmp_path: Path) -> None:
     submitted_ids: list[str] = []
 
     class _CountingLocalClient(LocalRequestClient):
-        def submit_refresh(
-            self, kind: str, key: str | None = None, *, request_id: str | None = None
-        ) -> PendingRequest:
-            pending = super().submit_refresh(kind, key, request_id=request_id)
+        def submit_booking_refresh(self) -> tuple[PendingRequest, bool]:
+            """Record each attempt to submit or reuse a booking request."""
+            pending, reused = super().submit_booking_refresh()
             submitted_ids.append(pending.id)
-            return pending
+            return pending, reused
 
     refresh_client = _CountingLocalClient(inputs_dir, snapshot_dir, clock=clock)
     service, _, _ = _make_service(tmp_path, refresh_client=refresh_client, clock=clock, isin=ISIN_A)
@@ -419,10 +427,11 @@ def test_ac3_repeat_and_minute_coalescing_queue_once(tmp_path: Path) -> None:
     assert c1_repeat == c1
     assert len(submitted_ids) == 1
 
-    # Simulate the first run finishing quickly and removing its inbox file within 60 seconds.
-    for path in (inputs_dir / "requests").glob("*.json"):
-        path.unlink()
+    # The backend holds the request for the entire collection window.
     clock.advance(timedelta(seconds=30))
+    restarted_client = LocalRequestClient(inputs_dir, snapshot_dir, clock=clock)
+    pending, reused = restarted_client.submit_booking_refresh()
+    assert reused and pending.id == first_id
 
     p2 = service.preview_booking(
         isin=ISIN_A, booking_date="2026-10-23", kind="Kauf", units="2", price_eur="10", fee_eur="0"
@@ -431,10 +440,11 @@ def test_ac3_repeat_and_minute_coalescing_queue_once(tmp_path: Path) -> None:
     assert c2["written"] is True
     assert c2["refresh"]["id"] == first_id
     assert c2["refresh"]["reused"] is True
-    assert len(submitted_ids) == 1
+    assert submitted_ids == [first_id, first_id]
+    assert len(list((inputs_dir / "requests").glob("*.json"))) == 1
 
-    # After the 60-second coalesce window passes, a new booking queues a new request.
-    clock.advance(REFRESH_COALESCE_WINDOW)
+    # At exactly 60 seconds a new booking needs a new request even if the old file remains.
+    clock.advance(timedelta(seconds=30))
     p3 = service.preview_booking(
         isin=ISIN_A, booking_date="2026-10-23", kind="Kauf", units="3", price_eur="10", fee_eur="0"
     )
@@ -442,7 +452,7 @@ def test_ac3_repeat_and_minute_coalescing_queue_once(tmp_path: Path) -> None:
     assert c3["written"] is True
     assert c3["refresh"]["id"] != first_id
     assert c3["refresh"]["reused"] is False
-    assert len(submitted_ids) == 2
+    assert submitted_ids == [first_id, first_id, c3["refresh"]["id"]]
 
 
 def test_ac3_unknown_and_already_written_do_not_queue_refresh(tmp_path: Path) -> None:
@@ -450,16 +460,14 @@ def test_ac3_unknown_and_already_written_do_not_queue_refresh(tmp_path: Path) ->
     clock = _MutableClock(DEMO_NOW)
     calls = 0
 
-    class _SpyClient(RequestClient):
-        def __init__(self) -> None:
-            super().__init__(None, "", clock=clock)
-
-        def submit_refresh(
-            self, kind: str, key: str | None = None, *, request_id: str | None = None
-        ) -> PendingRequest:
+    class _SpyClient(LocalRequestClient):
+        def submit_booking_refresh(self) -> tuple[PendingRequest, bool]:
+            """Count queue attempts without filing them."""
             nonlocal calls
             calls += 1
-            return PendingRequest(str(uuid4()), kind, key, clock())
+            return PendingRequest(str(uuid4()), "full", None, clock()), False
+
+    spy = _SpyClient(tmp_path / "inputs", tmp_path / "snapshot", clock=clock)
 
     # UNKNOWN write must not queue a refresh.
     tx_rows = [
@@ -482,7 +490,7 @@ def test_ac3_unknown_and_already_written_do_not_queue_refresh(tmp_path: Path) ->
     )
     svc_unknown, _, _ = _make_service(
         tmp_path / "unknown",
-        refresh_client=_SpyClient(),
+        refresh_client=spy,
         clock=clock,
         isin=ISIN_A,
         session=lost_session,
@@ -498,8 +506,13 @@ def test_ac3_unknown_and_already_written_do_not_queue_refresh(tmp_path: Path) ->
 
     # ALREADY_WRITTEN must not queue a second refresh.
     svc_already, _, _ = _make_service(
-        tmp_path / "already", refresh_client=_SpyClient(), clock=clock, isin=ISIN_A
+        tmp_path / "already", refresh_client=spy, clock=clock, isin=ISIN_A
     )
+    earlier = svc_already.preview_booking(
+        isin=ISIN_A, booking_date="2026-10-23", kind="Kauf", units="2", price_eur="10", fee_eur="0"
+    )
+    assert svc_already.commit_booking(str(earlier["token"]))["refresh"]["id"] is not None
+    assert calls == 1
     p_already = svc_already.preview_booking(
         isin=ISIN_A, booking_date="2026-10-23", kind="Kauf", units="1", price_eur="10", fee_eur="0"
     )
@@ -518,8 +531,9 @@ def test_ac3_unknown_and_already_written_do_not_queue_refresh(tmp_path: Path) ->
     assert c_already["written"] is True
     assert c_already["status"] == "already_written"
     assert c_already["refresh"]["queued"] is False
+    assert c_already["refresh"]["id"] is None
     assert "nächtlich" in c_already["refresh"]["message"]
-    assert calls == 0
+    assert calls == 1
 
 
 def test_ac4_failed_and_rate_limited_runs_never_fail_booking(tmp_path: Path) -> None:
@@ -586,6 +600,10 @@ def test_refresh_status_edge_cases_and_runtime_builder(tmp_path: Path) -> None:
 
     with pytest.raises(ToolError, match="UUID4"):
         read_refresh_status(client, "not-a-uuid", clock=clock)
+
+    unknown = read_refresh_status(client, str(uuid4()), clock=clock)
+    assert unknown["status"] == "unknown"
+    assert unknown["booking_written"] is None
 
     class _ErrorReadClient(RequestClient):
         def __init__(self) -> None:

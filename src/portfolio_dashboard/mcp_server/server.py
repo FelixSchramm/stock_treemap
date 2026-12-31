@@ -696,6 +696,7 @@ def create_mcp_server(
     :param analysis_provider: Optional callable returning stored share analysis data.
     :param reports_list_provider: Optional callable listing archived analysis reports.
     :param report_detail_provider: Optional callable returning one archived analysis report.
+    :param refresh_status_provider: Optional callable reading a booking refresh by request ID.
     :return: Configured ``MCPServer`` instance.
     """
     server = MCPServer(
@@ -1549,6 +1550,7 @@ def create_mcp_app(
     :param status_provider: Optional override for tests (defaults to ``snapshot_status``).
     :param journal_reader: Optional callable returning a ``JournalReadResult`` for ``attempted_at``.
     :param report_store: Optional read-only report archive repository (never from the snapshot).
+    :param refresh_client: Optional request client for reading status without a booking service.
     :return: Wrapped ASGI application ready for uvicorn or an in-memory test client.
     """
     coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")

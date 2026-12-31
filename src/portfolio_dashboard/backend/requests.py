@@ -21,6 +21,7 @@ from portfolio_dashboard.fundamentals_config import (
     load_fundamental_subjects,
 )
 from portfolio_dashboard.private_store import PrivateDatabase, PrivateStorageError
+from portfolio_dashboard.request_client import BOOKING_REFRESH_WINDOW
 from portfolio_dashboard.scenario_codec import decode_document, encode_document
 from portfolio_dashboard.scenarios import (
     ScenarioConflict,
@@ -184,9 +185,10 @@ class _Request:
     key: str | None
     requested_at: datetime
     metric_requested_at: object = _SAME_REQUESTED_AT
+    after_booking: bool = False
 
 
-def _parse(raw: bytes, request_id: str, db) -> _Request:
+def _parse(raw: bytes, request_id: str, db, *, local: bool = False) -> _Request:
     """Check the wire format and allow only registered company keys."""
     if len(raw) > _MAX_BYTES:
         raise _Rejected("Auftrag ist größer als 4 KiB.")
@@ -194,7 +196,8 @@ def _parse(raw: bytes, request_id: str, db) -> _Request:
         body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError):
         raise _Rejected("Auftrag enthält ungültiges JSON.") from None
-    if not isinstance(body, dict) or body.keys() != {"id", "kind", "key", "requested_at"}:
+    required = {"id", "kind", "key", "requested_at"}
+    if not isinstance(body, dict) or body.keys() not in (required, required | {"after_booking"}):
         raise _Rejected("Auftrag hat ungültige Felder.")
     if body["id"] != request_id:
         raise _Rejected("Auftrags-ID stimmt nicht mit dem Dateinamen überein.")
@@ -209,10 +212,13 @@ def _parse(raw: bytes, request_id: str, db) -> _Request:
             raise _Rejected("Unbekannter Unternehmensschlüssel.")
     elif key is not None:
         raise _Rejected("Diese Auftragsart erwartet keinen Unternehmensschlüssel.")
+    after_booking = "after_booking" in body
+    if after_booking and (not local or kind != "full" or body["after_booking"] is not True):
+        raise _Rejected("Auftrag hat ungültige Felder.")
     requested_at = _iso_utc(
         body["requested_at"], "Auftragszeitpunkt braucht ein ISO-Datum mit Zeitzone.",
     )
-    return _Request(kind, key, requested_at)
+    return _Request(kind, key, requested_at, after_booking=after_booking)
 
 
 @dataclass(frozen=True)
@@ -640,7 +646,7 @@ def _scan(
                 except FileNotFoundError:
                     continue
                 available.append(entry)
-                requests.add(_parse(raw, request_id, db))
+                requests.add(_parse(raw, request_id, db, local=entry.local))
             if not available:
                 continue
             if len(requests) != 1:
@@ -666,6 +672,11 @@ def _scan(
                 (request_id, request.kind, queued_at, request.requested_at.astimezone(UTC).isoformat()),
             )
         files.status(request_id, "queued", queued_at=queued_at)
+        if request.after_booking and (
+            now - min(request.requested_at, datetime.fromisoformat(queued_at)) < BOOKING_REFRESH_WINDOW
+        ):
+            # A run could read the journal immediately, before the next booking has joined.
+            continue
         pending_entries = available + (
             accepted_assumptions[request_id][2] if request_id in accepted_assumptions else []
         )
