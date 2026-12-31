@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 520
-current_pr: null
+current_pr: 631
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#520** – PR **#631** (`issue-520-value-facts`) opened against `agents/portfolio-mcp` (`31fabe0`). Adds `get_value_facts` and `start_fresh_load` (`value_facts.py`, `mcp_server/value_facts.py`, rate-limit guard and optional `include_value_facts` hook in `backend/adhoc_facts.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_value_facts.py`). Targeted tests and ruff passed locally; full CI pending on PR #631.
 
 ## Next step
 
-- Start issue **#520** (Deliver value analysis facts for stored and new shares) as `WORKER` on a new branch off `agents/portfolio-mcp`.
+- Review PR **#631** for issue **#520** as `REVIEWER`, wait for green GitHub CI on head commit `31fabe0`, merge into `agents/portfolio-mcp` and close #520.
 
 ## Open questions / decisions taken
 
