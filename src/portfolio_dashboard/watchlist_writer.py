@@ -2378,6 +2378,7 @@ class FakeSheetsSession:
         self.corrupt_updated_range: str | None = None
         self.unexpected_tab_title: str | None = None
         self.drop_post_response = False
+        self.apply_only_first_entries: int | None = None
 
     def _parse_workbook_id(self, url: str) -> str | None:
         """Extract the workbook ID from a Sheets REST URL."""
@@ -2491,7 +2492,12 @@ class FakeSheetsSession:
         if value_mode != "RAW" or not isinstance(data, list):
             return _FakeHttpResponse(400, {})
         responses: list[dict[str, object]] = []
-        for entry in data:
+        for idx, entry in enumerate(data):
+            if (
+                self.apply_only_first_entries is not None
+                and idx >= self.apply_only_first_entries
+            ):
+                break
             parsed = _parse_a1_range(entry.get("range"))
             if parsed is None:
                 return _FakeHttpResponse(400, {})
@@ -2506,10 +2512,14 @@ class FakeSheetsSession:
             for offset, val in enumerate(row_values):
                 col = c1 + offset
                 self._ensure_cell(tab, r1 - 1, col)
+                existing_format = tab[r1 - 1][col].get("effectiveFormat")
                 if self.evaluate_formula_bug and isinstance(val, str) and val.startswith("="):
-                    tab[r1 - 1][col] = cell_formula(val, 2)
+                    written = cell_formula(val, 2)
                 else:
-                    tab[r1 - 1][col] = cell_value(val)
+                    written = cell_value(val)
+                if existing_format is not None:
+                    written["effectiveFormat"] = copy.deepcopy(existing_format)
+                tab[r1 - 1][col] = written
             reported_range = (
                 self.corrupt_updated_range
                 if self.corrupt_updated_range is not None
