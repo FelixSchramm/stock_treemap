@@ -891,17 +891,20 @@ class WatchlistChangeService:
             )
         return self._preview_remove(isin=clean_isin, symbol=clean_symbol)
 
-    def _commit_add(self, record: _WatchlistPreviewRecord, now: datetime) -> dict[str, object]:
-        """Commit a previewed Watchlist add via #536 writer and log it in SQLite."""
-        assert (
-            self._writer is not None
-            and self._change_log is not None
-            and self._grant_factory is not None
-            and self._spreadsheet_id is not None
-            and record.candidate is not None
-        )
+    def _ensure_planned_record(self, record: _WatchlistPreviewRecord, now: datetime) -> None:
+        """Record a ``PLANNED`` audit row, or reuse an identical ``PLANNED`` row on retry."""
+        assert self._change_log is not None and self._spreadsheet_id is not None
         workbook_hash = _compute_workbook_hash(self._spreadsheet_id)
         try:
+            existing = self._change_log.get(record.change_id)
+            if existing is not None:
+                if (
+                    existing.state is JournalChangeState.PLANNED
+                    and hmac.compare_digest(existing.spreadsheet_id_hash, workbook_hash)
+                    and existing.tool == COMMIT_WATCHLIST_TOOL_NAME
+                ):
+                    return
+                raise ToolError(_WRITER_MESSAGES["change_log_error"])
             self._change_log.record_planned(
                 change_id=record.change_id,
                 tool=COMMIT_WATCHLIST_TOOL_NAME,
@@ -912,6 +915,17 @@ class WatchlistChangeService:
             )
         except JournalChangeLogError:
             raise ToolError(_WRITER_MESSAGES["change_log_error"]) from None
+
+    def _commit_add(self, record: _WatchlistPreviewRecord, now: datetime) -> dict[str, object]:
+        """Commit a previewed Watchlist add via #536 writer and log it in SQLite."""
+        assert (
+            self._writer is not None
+            and self._change_log is not None
+            and self._grant_factory is not None
+            and self._spreadsheet_id is not None
+            and record.candidate is not None
+        )
+        self._ensure_planned_record(record, now)
 
         request = MembershipWriteRequest(
             intent_id=record.change_id,
@@ -925,18 +939,23 @@ class WatchlistChangeService:
             MembershipWriteStatus.WRITTEN,
             MembershipWriteStatus.ALREADY_PRESENT,
         ):
+            is_written = result.status is MembershipWriteStatus.WRITTEN
+            new_state = (
+                JournalChangeState.WRITTEN if is_written else JournalChangeState.PLANNED
+            )
+            hint = "" if is_written else WATCHLIST_ALREADY_PRESENT_NOTE
             try:
                 self._change_log.set_state(
                     record.change_id,
-                    JournalChangeState.WRITTEN,
+                    new_state,
                     updated_at=now,
-                    hint="",
+                    hint=hint,
                 )
             except JournalChangeLogError:
                 payload = {
                     "available": True,
                     "enabled": True,
-                    "written": True,
+                    "written": is_written,
                     "status": JournalChangeState.UNKNOWN.value,
                     "action": "add",
                     "change_id": record.change_id,
@@ -950,7 +969,7 @@ class WatchlistChangeService:
             payload = {
                 "available": True,
                 "enabled": True,
-                "written": result.status is MembershipWriteStatus.WRITTEN,
+                "written": is_written,
                 "status": result.status.value,
                 "action": "add",
                 "change_id": record.change_id,
@@ -1032,18 +1051,7 @@ class WatchlistChangeService:
             if not before_cell.value.matches_cell(live_cell):
                 raise ToolError(WATCHLIST_CHANGED_MESSAGE)
 
-        workbook_hash = _compute_workbook_hash(self._spreadsheet_id)
-        try:
-            self._change_log.record_planned(
-                change_id=record.change_id,
-                tool=COMMIT_WATCHLIST_TOOL_NAME,
-                spreadsheet_id_hash=workbook_hash,
-                cells_before=record.cells_before,
-                cells_after=record.cells_after,
-                recorded_at=now,
-            )
-        except JournalChangeLogError:
-            raise ToolError(_WRITER_MESSAGES["change_log_error"]) from None
+        self._ensure_planned_record(record, now)
 
         clear_targets = {col_idx: "" for col_idx in record.clear_col_indices}
         entries = _group_row_targets(wl_title, record.target_watchlist_row, clear_targets)

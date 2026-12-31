@@ -26,6 +26,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from datetime import date as calendar_date
 from decimal import Decimal
+from types import MappingProxyType
 from zoneinfo import ZoneInfo
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -49,6 +50,7 @@ from portfolio_dashboard.journal_writer import (
     _MESSAGES as _WRITER_MESSAGES,
 )
 from portfolio_dashboard.journal_writer import (
+    DEPOT_ALLOWED_INVESTED_COLUMNS,
     CellKind,
     DepotRowInsert,
     JournalCellValue,
@@ -1393,15 +1395,15 @@ class BookingService:
             _isin(row.isin) is not None
             and row.isin not in known_isins
             and row.parsed_kind in INFLOWS
+            and row.name is not None
+            and row.instrument_type is not None
+            and row.category is not None
             for row in parsed_rows
         )
         all_grids: dict[JournalTabRole, list[list[_GridCell]]] | None = None
         if needs_new_position_check:
-            try:
-                all_grids = self._read_plan_grids(_NEW_POSITION_TABS)
-                tx_grid = all_grids[JournalTabRole.TRANSACTIONS]
-            except ToolError:
-                tx_grid = self._read_transactions_grid()
+            all_grids = self._read_plan_grids(_NEW_POSITION_TABS)
+            tx_grid = all_grids[JournalTabRole.TRANSACTIONS]
         else:
             tx_grid = self._read_transactions_grid()
         raw_tables = _parse_transactions_grid(tx_grid)
@@ -1636,6 +1638,23 @@ class BookingService:
                 batch_depot_insert = row_new_pos_plan.depot_insert
                 created_new_isin = row.isin
                 cumulative_isins.add(row.isin)
+            elif (
+                batch_depot_insert is not None
+                and row.isin == created_new_isin
+                and plan.effect.invested_after_eur is not None
+            ):
+                updated_after = dict(batch_depot_insert.after)
+                for col_name, col_val in list(updated_after.items()):
+                    if (
+                        _normal_header(col_name) in DEPOT_ALLOWED_INVESTED_COLUMNS
+                        and col_val.kind is not CellKind.FORMULA
+                    ):
+                        updated_after[col_name] = JournalCellValue.from_number(
+                            plan.effect.invested_after_eur
+                        )
+                batch_depot_insert = replace(
+                    batch_depot_insert, after=MappingProxyType(updated_after)
+                )
             row_summary: dict[str, object] = {
                 "row_index": row.input_index,
                 "row_number": row.input_index + 1,
@@ -1990,14 +2009,11 @@ class BookingService:
             if record.first_result is not None:
                 return _copy_result(record.first_result)
 
-            roles = tuple(
-                dict.fromkeys(
-                    [
-                        *(change.tab for change in record.row_changes),
-                        *([JournalTabRole.DEPOT] if record.depot_insert is not None else []),
-                    ]
-                )
-            )
+            if record.depot_insert is not None:
+                # Match preview's 4-tab fingerprint even when Kurse_manuell was skipped.
+                roles: tuple[JournalTabRole, ...] = _NEW_POSITION_TABS
+            else:
+                roles = tuple(dict.fromkeys(change.tab for change in record.row_changes))
             live_grids = self._read_plan_grids(roles)
             live_fingerprint = _grid_fingerprint(live_grids)
             if not hmac.compare_digest(live_fingerprint, record.journal_fingerprint):

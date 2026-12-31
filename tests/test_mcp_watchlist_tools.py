@@ -494,3 +494,71 @@ def test_main_build_watchlist_change_service_boundaries(tmp_path: Path, monkeypa
         "REPORTS_OIDC_OWNER_SUBJECT": OWNER_SUBJECT,
     })
     assert built is not None and built.enabled
+
+
+def test_remove_retry_after_transient_refusal_reuses_planned_log_row(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Retrying the same token after a retryable REFUSED POST does not fail with conflict."""
+    from portfolio_dashboard.watchlist_writer import MembershipWriteStatus
+
+    service, session, log = _make_service(tmp_path)
+    preview = service.preview_watchlist_change(
+        action="remove", isin=ISIN_EXISTING_WL, symbol="ALPH"
+    )
+    assert preview["can_commit"] is True
+
+    real_post = service._writer.post_values_batch_update  # type: ignore[union-attr]
+    calls = [0]
+
+    def flaky_post(entries):
+        calls[0] += 1
+        if calls[0] == 1:
+            return False, MembershipWriteStatus.REFUSED, "sheet_permission_denied"
+        return real_post(entries)
+
+    monkeypatch.setattr(service._writer, "post_values_batch_update", flaky_post)
+    with pytest.raises(ToolError):
+        service.commit_watchlist_change(str(preview["token"]))
+    assert calls[0] == 1
+
+    committed = service.commit_watchlist_change(str(preview["token"]))
+    assert committed["written"] is True and committed["readback_verified"] is True
+    assert calls[0] == 2
+    rec = log.get(str(committed["change_id"]))
+    assert rec is not None and rec.state is JournalChangeState.WRITTEN
+    assert session.workbooks[SHEET_ID]["Watchlist"][1][10]["userEnteredValue"]["stringValue"] == ""
+
+
+def test_add_already_present_at_commit_keeps_planned_state(tmp_path: Path, monkeypatch) -> None:
+    """If a concurrent write made an add ALREADY_PRESENT, log does not falsely claim WRITTEN."""
+    from portfolio_dashboard.watchlist_writer import (
+        MembershipWriteResult,
+        MembershipWriteStatus,
+    )
+
+    service, _, log = _make_service(tmp_path)
+    preview = service.preview_watchlist_change(
+        action="add",
+        isin=ISIN_IN_INST_ONLY,
+        symbol="BETA",
+        venue="NMS",
+        currency="USD",
+        instrument_type="Aktie",
+        equity_form="share",
+    )
+    assert preview["can_commit"] is True
+
+    monkeypatch.setattr(
+        service._writer,
+        "ensure_membership",
+        lambda req, grant=None: MembershipWriteResult(
+            status=MembershipWriteStatus.ALREADY_PRESENT,
+            reason="already_present",
+            message="Bereits vorhanden.",
+        ),
+    )
+    result = service.commit_watchlist_change(str(preview["token"]))
+    assert result["written"] is False and result["status"] == "already_present"
+    rec = log.get(str(result["change_id"]))
+    assert rec is not None and rec.state is JournalChangeState.PLANNED

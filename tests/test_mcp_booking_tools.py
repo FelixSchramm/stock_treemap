@@ -1769,6 +1769,10 @@ def test_new_position_refuses_on_depot_change_and_batch_reuses_new_isin(tmp_path
     assert len(session2.workbooks[SHEET_ID]["Instrumente"]) == 3
     assert len(session2.workbooks[SHEET_ID]["Kurse_manuell"]) == 3
     assert len(session2.workbooks[SHEET_ID]["Transaktionen"]) == 4
+    # Depot Investiert (EUR) reflects both buys of the new position (101 + 56 = 157).
+    assert (
+        session2.workbooks[SHEET_ID]["Depot"][11][8]["effectiveValue"]["numberValue"] == 157
+    )
 
     # Two distinct new ISINs in one batch are refused cleanly without a token.
     bad_batch = service2.preview_bookings([
@@ -1795,3 +1799,53 @@ def test_new_position_refuses_on_depot_change_and_batch_reuses_new_isin(tmp_path
     ])
     assert bad_batch["can_commit"] is False and bad_batch["token"] is None
     assert any(err["code"] == "multiple_new_positions" for err in bad_batch["errors"])
+
+
+def test_new_position_commit_succeeds_when_manual_price_already_exists(tmp_path: Path) -> None:
+    """Regression: skipping Kurse_manuell write must still match the 4-tab preview fingerprint."""
+    service, session, log = _make_new_position_service(tmp_path)
+    session.workbooks[SHEET_ID]["Kurse_manuell"].append(
+        [cell_value(ISIN_B), cell_value(date_to_serial(date(2026, 6, 1))), cell_value(48)]
+    )
+    preview = service.preview_booking(
+        isin=ISIN_B,
+        booking_date="2026-06-10",
+        kind="Kauf",
+        units="2",
+        price_eur="50",
+        name="Neue AG",
+        instrument_type="Aktie",
+        category="Industrie",
+    )
+    assert preview["can_commit"] is True
+    assert preview["price_skipped_existing"] is True
+    assert preview["new_price_row"] is None
+    assert {item["tab"] for item in preview["row_changes"]} == {
+        "Transaktionen",
+        "Instrumente",
+        "Depot",
+    }
+
+    # Changing Kurse_manuell between preview and commit must be rejected.
+    session.workbooks[SHEET_ID]["Kurse_manuell"][2][2] = cell_value(49)
+    with pytest.raises(ToolError, match="Bitte neue Vorschau"):
+        service.commit_booking(str(preview["token"]))
+    assert not [r for r in session.requests if r["method"] == "POST"]
+
+    # Fresh preview commits cleanly without adding a duplicate Kurse_manuell row.
+    preview2 = service.preview_booking(
+        isin=ISIN_B,
+        booking_date="2026-06-10",
+        kind="Kauf",
+        units="2",
+        price_eur="50",
+        name="Neue AG",
+        instrument_type="Aktie",
+        category="Industrie",
+    )
+    assert preview2["can_commit"] is True
+    committed = service.commit_booking(str(preview2["token"]))
+    assert committed["written"] is True and committed["readback_verified"] is True
+    assert len(session.workbooks[SHEET_ID]["Kurse_manuell"]) == 3
+    rec = log.get(str(committed["change_id"]))
+    assert rec is not None and rec.state is JournalChangeState.WRITTEN
