@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 543
-current_pr: null
+current_pr: 607
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -22,11 +22,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#543** — PR **#607** (`issue-543-watchlist-identity`, commit `b783328`) open against `agents/analysis-reports`.
 
 ## Next step
 
-- Start issue **#543** as `WORKER`.
+- Review PR **#607** for issue **#543** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
