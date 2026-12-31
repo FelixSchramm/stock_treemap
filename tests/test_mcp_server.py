@@ -458,8 +458,13 @@ def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
             "get_share_analysis",
             "list_reports",
             "get_report",
+            "get_value_facts",
+            "start_fresh_load",
         ]
-        assert all(tool["annotations"]["readOnlyHint"] is True for tool in tools)
+        assert all(
+            tool["annotations"]["readOnlyHint"] is (tool["name"] != "start_fresh_load")
+            for tool in tools
+        )
 
         call_res = client.post(
             "/mcp",

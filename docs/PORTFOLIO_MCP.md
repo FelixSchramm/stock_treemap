@@ -21,6 +21,13 @@ Alle Fehler beim Start sind deutsch und enthalten keine Konfigurationswerte:
   bleiben die Berichtstools deaktiviert. Fehlt das Archiv, melden dies nur die beiden
   Berichtstools; alle anderen Tools funktionieren weiter. Im Demo-Modus (`--demo`) wird das
   Archiv nicht geöffnet.
+- `DEPOT_DB_PATH`: optionaler Pfad zur Hauptdatenbank (`master.sqlite`, streng lesend mit
+  `mode=ro`) für `get_value_facts` gespeicherter Aktien. Im Demo-Modus werden synthetische
+  Demo-Daten genutzt.
+- `DEPOT_INPUTS_DIR`: optionales Verzeichnis für die lokale Frischlade-Warteschlange
+  (`adhoc/`) von `start_fresh_load`. Läuft unabhängig vom optionalen Ad-hoc-Timer direkt im
+  MCP-Dienst und startet niemals den Modell-Einschätzungs-Worker.
+- `SEC_USER_AGENT`: optional für SEC-Unternehmensfakten bei Frischladungen.
 
 ## Schutzgrenzen
 
@@ -70,6 +77,17 @@ Alle Fehler beim Start sind deutsch und enthalten keine Konfigurationswerte:
   ausschließlich über das Berichtsarchiv (neueste zuerst, seitengebunden); `get_report`
   liefert Texte, Quellen, Kennzahlen und die neueste DCF-Revision. Texte aus Anbietern und
   Berichten sind mit `external_content: true` markiert.
+- `get_value_facts` (`readOnlyHint: true`): liefert für eine gespeicherte Aktie (streng
+  lesend aus der Hauptdatenbank) oder eine Frischlade-ID (`wartet`, `läuft`, `fertig`,
+  `fehlgeschlagen`) Listing, Währungen (mit ausgewiesener Umrechnung), Kurs,
+  Marktkapitalisierung, bis zu fünf Geschäftsjahre, abgeleitete Margen,
+  Eigenkapitalquote, ROE, KGV/KBV/KUV, Schätzungen, Trend, Abstand zum 52-Wochen-Hoch,
+  Volatilität und die strukturierte Lückenliste `gaps` mit `can_supplement`.
+- `start_fresh_load` (`readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`):
+  reiht eine öffentliche Fakten-Frischladung (`backend.adhoc_facts.run_facts`, ohne Modell)
+  in genau einem Hintergrund-Worker ein (höchstens 20 pro Berliner Tag; wiederholte Anfragen
+  für offene Läufe liefern dieselbe ID). ETFs, Derivate und unbekannte Kürzel werden mit
+  deutschem Grund abgewiesen; Drosselung (HTTP 429) beendet den Lauf mit deutschem Grund.
 
 ## Systemd-Vorlage
 

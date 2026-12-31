@@ -20,6 +20,7 @@ from portfolio_dashboard.analysis_report_store import (
     AnalysisReportRepository,
     SqliteAnalysisReportStore,
 )
+from portfolio_dashboard.backend.adhoc import AdhocStore
 from portfolio_dashboard.backend.depot_performance import demo_journal_result
 from portfolio_dashboard.backend.settings import load_sheet_source
 from portfolio_dashboard.config import ConfigurationError
@@ -30,6 +31,7 @@ from portfolio_dashboard.mcp_server.server import (
     create_mcp_app,
     load_settings,
 )
+from portfolio_dashboard.mcp_server.value_facts import FreshLoadService
 from portfolio_dashboard.sheets_adapter import JournalReadResult, JournalSheetsReader
 from portfolio_dashboard.sheets_session import build_readonly_session
 from portfolio_dashboard.snapshot_source import SnapshotSource
@@ -129,6 +131,23 @@ def _build_report_store(environ: Mapping[str, str]) -> AnalysisReportRepository 
     return SqliteAnalysisReportStore(path, forbidden_roots=tuple(forbidden_roots))
 
 
+def _build_master_db_path(environ: Mapping[str, str]) -> Path | None:
+    """Return the configured master database path or ``None`` when unset."""
+    raw = environ.get("DEPOT_DB_PATH", "").strip()
+    if not raw or raw.startswith("<") or raw == "CHANGE_ME":
+        return None
+    return Path(raw).expanduser().resolve()
+
+
+def _build_fresh_load_service(environ: Mapping[str, str]) -> FreshLoadService | None:
+    """Configure the single-worker fresh-load queue from ``DEPOT_INPUTS_DIR`` when set."""
+    raw_inputs = environ.get("DEPOT_INPUTS_DIR", "").strip()
+    if not raw_inputs or raw_inputs.startswith("<") or raw_inputs == "CHANGE_ME":
+        return None
+    sec_user_agent = environ.get("SEC_USER_AGENT", "").strip() or None
+    return FreshLoadService(AdhocStore(Path(raw_inputs)), sec_user_agent=sec_user_agent)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Start uvicorn on ``127.0.0.1`` until the process stops.
 
@@ -138,15 +157,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         source, settings = resolve_runtime(argv, os.environ)
     except ConfigurationError as exc:
         raise SystemExit(str(exc)) from None
-    journal_reader = (
-        demo_journal_result if source.name == "demo" else _build_sheet_journal_reader(os.environ)
-    )
-    report_store = None if source.name == "demo" else _build_report_store(os.environ)
+    is_demo = source.name == "demo"
+    journal_reader = demo_journal_result if is_demo else _build_sheet_journal_reader(os.environ)
+    report_store = None if is_demo else _build_report_store(os.environ)
+    master_db_path = None if is_demo else _build_master_db_path(os.environ)
+    fresh_load_service = None if is_demo else _build_fresh_load_service(os.environ)
     app = create_mcp_app(
         source,
         settings,
         journal_reader=journal_reader,
         report_store=report_store,
+        master_db_path=master_db_path,
+        fresh_load_service=fresh_load_service,
     )
     # Keep proxy headers off and omit access logs so headers, paths and client IPs stay out of logs.
     uvicorn.run(app, host=LISTEN_HOST, port=settings.port, proxy_headers=False, access_log=False)
