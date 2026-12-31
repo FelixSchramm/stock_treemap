@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main, agents/integration, agents/batch-1]
+    branches: [main, "agents/**"]
   push:
     branches: [main, agents/integration, agents/batch-1]
 
