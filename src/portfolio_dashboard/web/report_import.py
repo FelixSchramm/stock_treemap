@@ -158,7 +158,7 @@ def _safe_json_response(payload: object, *, status_code: int = 200) -> Response:
 
 def _safe_field_path(exc: ReportValidationError) -> str:
     """Return an allowlisted field path or an empty string for untrusted keys."""
-    if exc.code == "duplicate_key":
+    if exc.code in ("duplicate_key", "unexpected_field"):
         return ""
     path = exc.path
     return path if _SAFE_FIELD_PATH_RE.fullmatch(path) else ""
@@ -541,8 +541,7 @@ def _parse_confirm_envelope(raw_bytes: bytes) -> tuple[str, AnalysisReport]:
         raise _field_error("invalid_type", "", _VALIDATION_MESSAGES["invalid_type"])
     unexpected = sorted(set(raw) - _CONFIRM_KEYS)
     if unexpected:
-        safe_field = unexpected[0] if _SAFE_FIELD_PATH_RE.fullmatch(unexpected[0]) else ""
-        raise _field_error("unexpected_field", safe_field, _VALIDATION_MESSAGES["unexpected_field"])
+        raise _field_error("unexpected_field", "", _VALIDATION_MESSAGES["unexpected_field"])
     missing = sorted(_CONFIRM_KEYS - set(raw))
     if missing:
         raise _field_error("missing_field", missing[0], _VALIDATION_MESSAGES["missing_field"])

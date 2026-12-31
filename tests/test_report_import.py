@@ -526,14 +526,26 @@ def test_fake_origin_forged_ids_duplicates_drafts_versions_links_and_citations(t
         ("report_id", "a" * 32),
         ("archived_at", "2026-10-31T14:25:00+00:00"),
         ("owner_ref", "synthetic"),
+        ("untrusted_probe_key", "value"),
     ):
         forged = copy.deepcopy(base)
         forged[extra_key] = extra_val
         resp = h.preview(forged)
         assert resp.status_code == 422
         assert resp.json()["errors"][0]["code"] == "unexpected_field"
+        assert resp.json()["errors"][0]["field"] == ""
+        assert extra_key not in resp.text
 
-    # Forged field in /confirm envelope.
+    # Unknown nested field name must not be echoed either.
+    nested_unknown = copy.deepcopy(base)
+    nested_unknown["listing"]["secret_nested_key"] = "value"  # type: ignore[index]
+    nested_unknown_resp = h.preview(nested_unknown)
+    assert nested_unknown_resp.status_code == 422
+    assert nested_unknown_resp.json()["errors"][0]["code"] == "unexpected_field"
+    assert nested_unknown_resp.json()["errors"][0]["field"] == ""
+    assert "secret_nested_key" not in nested_unknown_resp.text
+
+    # Forged field in /confirm envelope must not echo untrusted key name.
     prev = h.preview(base).json()
     forged_confirm = h.confirm(
         {
@@ -545,6 +557,8 @@ def test_fake_origin_forged_ids_duplicates_drafts_versions_links_and_citations(t
     )
     assert forged_confirm.status_code == 422
     assert forged_confirm.json()["errors"][0]["code"] == "unexpected_field"
+    assert forged_confirm.json()["errors"][0]["field"] == ""
+    assert "origin" not in forged_confirm.text
 
     # Duplicate JSON keys (including attacker-controlled key not echoed in response).
     raw_dup_preview = '{"<script>x</script>":1,"<script>x</script>":2}'
