@@ -739,6 +739,8 @@ def test_cli_watchlist_sync_independent_of_llm_and_daily_hook_safe(
     session.get_hook = None
     assert backend_main.main(["watchlist-sync", "--retry", saved_drain.intent.intent_id]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "pending"
+    # --retry opens its own store and stamps the intent with the real time; the drain must not look earlier.
+    clock.set(datetime.now(UTC))
     assert backend_main.main(["watchlist-sync", "--limit", "5"]) == 0
     assert json.loads(capsys.readouterr().out)["completed"] == 1
     assert _post_count(session) == 1
