@@ -159,7 +159,7 @@ def test_number_beyond_the_integer_digit_limit_is_a_finding(example, bundle):
 
 
 def test_long_statement_of_numbers_is_validated_in_linear_time(example, bundle):
-    """#350: quadratic run time would grow about fourfold with twice the length."""
+    """#350: with 8 times the length, linear run time grows about 8-fold, quadratic about 64-fold."""
 
     def best_time(size: int) -> float:
         example["summary"] = [{"text": "1 " * (size // 2), "fact_ids": ["fund.ebit.FY2026"]}]
@@ -169,7 +169,8 @@ def test_long_statement_of_numbers_is_validated_in_linear_time(example, bundle):
             lambda: validate_output(example, bundle), timer=time.process_time, number=1, repeat=3
         ))
 
-    assert best_time(64 * 1024) < 3 * best_time(32 * 1024)
+    # The wide gap keeps slow or noisy CI machines from failing the test.
+    assert best_time(128 * 1024) < 24 * best_time(16 * 1024)
 
 
 def test_repeated_citations_are_compared_once_per_value(example, bundle, monkeypatch):
