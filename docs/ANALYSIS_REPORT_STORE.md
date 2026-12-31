@@ -1,8 +1,9 @@
-# Privater SQLite-Berichtsspeicher (Schema v3)
+# Privater SQLite-Berichtsspeicher (Schema v4)
 
 Dieses Dokument beschreibt den lokalen, privaten SQLite-Speicher für angenommene
 KI-Aktienberichte (`src/portfolio_dashboard/analysis_report_store.py`, Issue #539,
-erweitert auf Schema v2 in Issue #545 und Schema v3 in Issue #546).
+erweitert auf Schema v2 in Issue #545, Schema v3 in Issue #546 und Schema v4 in
+Issue #547).
 Er ist vollständig getrennt von veröffentlichten Snapshots, der Legacy-Datenbank
 `private.sqlite3` (`private_store.py`), der stillgelegten `watchlist`-Tabelle,
 dem Ad-hoc-Bereinigungsordner (`DEPOT_INPUTS_DIR/adhoc/`) und öffentlichen bzw.
@@ -30,7 +31,7 @@ statischen Verzeichnissen.
   Revisionen und Entscheidungen bleiben auch nach Ablauf des Ad-hoc-Fensters
   erhalten.
 
-## Tabellenmodell (Schema v3, `application_id = 0x41525054`)
+## Tabellenmodell (Schema v4, `application_id = 0x41525054`)
 
 | Tabelle | Zweck | Inhalt / Besonderheiten |
 | --- | --- | --- |
@@ -42,7 +43,7 @@ statischen Verzeichnissen.
 | `watchlist_intents` | Watchlist-Mitgliedschaftsauftrag | Inhaltsfrei (nur `intent_id`, opake `report_id`, Zustand, Versuche, `claim_token`, Fehlercode). Zustandsübergänge sind per Trigger auf `pending -> claimed -> done/retryable/failed`, `failed -> pending` (nur expliziter Besitzer-Retry) und `-> cancelled` begrenzt; `done` und `cancelled` sind Endzustände. |
 | `watchlist_sync_states` | Inhaltsfreier Synchronisationszustand (v2) | 1:1-Erweiterung zu `watchlist_intents` mit `phase` (`queued`/`dispatched`/`paused`/`done`/`cancelled`), SHA-256-`identity_digest` (keine Klartext-Symbole oder ISINs), `retry_step` (0..3), `total_attempts`, `dispatched_at`, `last_attempt_at`, `last_outcome`, `last_error_code` und `recovery_action`. |
 | `watchlist_confirmed_memberships` | Bestätigte Mitgliedschaften (v2) | Stabile Identität (`isin:<ISIN>` oder `tuple:<SYMBOL>:<VENUE>:<CURRENCY>`), Herkunft (`app_created`/`observed`), Zustand (`present`/`absent`) und Zeitstempel (`confirmed_at`, `last_seen_at`, `absent_since`). |
-| `watchlist_removal_questions` / `watchlist_removal_question_reports` | Offene Entfernungsfragen (v2) | Höchstens eine offene (`pending`) Frage je `identity_key` (partieller Unique-Index `idx_watchlist_removal_one_pending`), verknüpft mit den aktiven betroffenen `report_id`-Werten. Wiedererscheinen setzt `invalidated`; eine gespeicherte Besitzerentscheidung setzt `resolved`. |
+| `watchlist_removal_questions` / `watchlist_removal_question_reports` / `watchlist_removal_deferrals` | Offene Entfernungsfragen (v2, v4) | Höchstens eine offene (`pending`) Frage je `identity_key` (partieller Unique-Index `idx_watchlist_removal_one_pending`), verknüpft mit den aktiven betroffenen `report_id`-Werten. Wiedererscheinen setzt `invalidated`; eine gespeicherte Besitzerentscheidung setzt `resolved`. `watchlist_removal_deferrals` (v4) speichert eine vorübergehende Zurückstellung (`dismissed_at`), die bei Auflösung oder Invalidierung gelöscht wird. |
 | `replica_ops` | Unabhängige R2-Warteschlange | Inhaltsfrei (nur `op_id`, opake `report_id`, `generation`, `op_type` `upsert`/`delete`, Zustand). Neuere Revisionen und Löschungen markieren ältere offene `upsert`-Aufträge als `superseded`; `delete`-Aufträge können nicht verdrängt werden. |
 | `replica_tombstones` | Inhaltsfreie R2-Löschmarkierungen (v3) | Nur `report_id`, monotone `generation >= 2` und `deleted_at`. Trigger `trg_replica_tombstones_monotone` verhindert Rückfälle. Verhindert bei späterem Replay älterer R2-Objekte die Wiederbelebung gelöschter Berichte nach einer Offline-Wiederherstellung. |
 | `removal_decisions` / `removal_decision_reports` | Dauerhafte Entfernungsentscheidungen | Unveränderliche Entscheidung (`keep`/`delete`) je eindeutigem `membership_loss_key` und verknüpften opaken `report_id`-Werten (FK auf `report_keys`). |
@@ -79,6 +80,11 @@ Einzel-Schreiber-Implementierung:
 
 ## Migration, destruktive Schritte und Wiederherstellung
 
+- **Schema-Upgrade v3 -> v4:** Rein additiv und ohne destruktive Änderungen:
+  legt die leere Tabelle `watchlist_removal_deferrals` an und erweitert
+  `trg_watchlist_intents_transition`, sodass explizites erneutes Einreihen
+  auch aus `retryable -> pending` zulässig ist. Alle bestehenden v1/v2/v3-Zeilen
+  bleiben unverändert erhalten.
 - **Schema-Upgrade v2 -> v3:** Rein additiv und ohne destruktive Änderungen:
   legt die leere Tabelle `replica_tombstones` sowie den Trigger
   `trg_replica_tombstones_monotone` an. Alle bestehenden v1/v2-Zeilen und

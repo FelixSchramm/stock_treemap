@@ -213,6 +213,13 @@ class Harness:
 
     def _mount_probe_routes(self, access: ra.ReportAccess) -> None:
         """Mount synthetic report routes using the real access dependencies."""
+        # Remove production report routes installed by create_app so probe routes
+        # verify the access boundary and middleware ordering directly.
+        self.app.router.routes = [
+            route
+            for route in self.app.router.routes
+            if getattr(route, "path", None) not in {"/api/reports", "/api/reports/{report_id}"}
+        ]
         reader = [Depends(access.private_reader)]
         preview_owner = [Depends(access.owner_dependency(require_writer=False))]
         writer_owner = [Depends(access.owner_dependency(require_writer=True))]

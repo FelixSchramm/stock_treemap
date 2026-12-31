@@ -834,7 +834,7 @@ def test_disposable_migration_upgrade_preserves_rows_and_rolls_back(tmp_path: Pa
 
     conn = _raw_db(db_dir)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         # FK + CHECK constraints on v2 tables.
         with pytest.raises(sqlite3.IntegrityError):
@@ -1079,7 +1079,7 @@ def test_disposable_migration_v2_to_v3_preserves_rows_and_rolls_back(
 
     conn = _raw_db(db_dir)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
@@ -1138,6 +1138,92 @@ def test_is_empty_for_restore_checks_v2_watchlist_tables(tmp_path: Path) -> None
         conn.close()
 
 
+def test_v4_deferrals_retryable_and_checked_mutations(tmp_path: Path) -> None:
+    """v4 persists removal deferrals, allows retryable->pending and checks versions atomically."""
+    store = _make_store(tmp_path)
+    saved = store.save_report(_ingested(_sample_payload(run_id="v4-run-1")))
+    rid = saved.report.report_id
+    intent_id = saved.intent.intent_id
+
+    # retryable -> pending works with v4 trigger.
+    claimed = store.claim_intent(intent_id)
+    assert claimed is not None and claimed.claim_token is not None
+    retried = store.retry_intent(intent_id, claim_token=claimed.claim_token, error_code="sheet_timeout")
+    assert retried.status is WatchlistIntentStatus.RETRYABLE
+    requeued = store.request_intent_retry(intent_id)
+    assert requeued.status is WatchlistIntentStatus.PENDING
+
+    # Deferral persists across reopen and clears when membership observation invalidates question.
+    store.apply_membership_observation(
+        present=(("isin:DE0000000017", "isin", "DE0000000017", "BSAG.DE", "GER", "EUR"),),
+        absent_keys=(),
+        observed_at=BASE_TIME,
+    )
+    store.apply_membership_observation(
+        present=(),
+        absent_keys=("isin:DE0000000017",),
+        observed_at=BASE_TIME + timedelta(hours=1),
+    )
+    questions = store.list_removal_questions()
+    assert len(questions) == 1
+    deferred = store.defer_removal_question(questions[0].question_id)
+    assert deferred.dismissed_at is not None
+    reopened = _make_store(tmp_path)
+    assert reopened.list_removal_questions()[0].dismissed_at is not None
+    reopened.apply_membership_observation(
+        present=(("isin:DE0000000017", "isin", "DE0000000017", "BSAG.DE", "GER", "EUR"),),
+        absent_keys=(),
+        observed_at=BASE_TIME + timedelta(hours=2),
+    )
+    assert reopened.list_removal_questions()[0].dismissed_at is None
+    with pytest.raises(ReportStoreError) as exc:
+        reopened.request_intent_retry(intent_id, expected_generation=99)
+    assert exc.value.code == "stale_version"
+    with pytest.raises(ReportStoreError) as exc:
+        reopened.request_intent_retry(
+            intent_id,
+            expected_generation=1,
+            expected_status=WatchlistIntentStatus.FAILED,
+        )
+    assert exc.value.code == "conflict"
+    with pytest.raises(ReportStoreError) as exc:
+        reopened.cancel_intent(intent_id, expected_generation=99)
+    assert exc.value.code == "stale_version"
+
+    verified = VerifiedIdentity(
+        instrument_id="DE0000000017",
+        source="instrumente",
+        verified_at=BASE_TIME + timedelta(hours=3),
+    )
+    updated_report, _, _ = reopened.associate_verified_instrument(
+        rid,
+        expected_generation=1,
+        verified_identity=verified,
+    )
+    assert updated_report.generation == 2
+    other_verified = VerifiedIdentity(
+        instrument_id="DE0000000099",
+        source="instrumente",
+        verified_at=BASE_TIME + timedelta(hours=4),
+    )
+    with pytest.raises(ReportStoreError) as exc:
+        reopened.associate_verified_instrument(
+            rid,
+            expected_generation=2,
+            verified_identity=other_verified,
+        )
+    assert exc.value.code == "conflict"
+
+    with pytest.raises(ReportStoreError) as exc:
+        reopened.delete_report_if_version(rid, 99)
+    assert exc.value.code == "stale_version"
+    deleted = reopened.delete_report_if_version(rid, 2)
+    assert deleted.deleted is True
+    with pytest.raises(ReportStoreError) as exc:
+        reopened.delete_report_if_version(rid, 3)
+    assert exc.value.code == "not_found"
+
+
 def test_store_imports_without_ui_cloud_or_network() -> None:
     """Repository module stays isolated from UI, provider, Google, boto3 and sockets."""
     code = """
@@ -1153,6 +1239,6 @@ class Blocker(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, Blocker())
 socket.socket = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('No network allowed'))
 import portfolio_dashboard.analysis_report_store as mod
-assert mod.SCHEMA_VERSION == 3
+assert mod.SCHEMA_VERSION == 4
 """
     subprocess.run([sys.executable, "-c", code], check=True)
