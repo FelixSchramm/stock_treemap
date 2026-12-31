@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 552
-current_pr: 620
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -28,14 +28,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#549** — PR **#617** merged into `agents/analysis-reports` (`80b025e`; review fixes at `bc243bf`, `03d82a8`). Closed.
 - Issue **#550** — PR **#618** merged into `agents/analysis-reports` (`e222629`; review fixes at `8768c29`, `4d3c48f`). Closed.
 - Issue **#551** — PR **#619** merged into `agents/analysis-reports` (`5cf5021`; review fixes at `cc3f109`). Closed.
+- Issue **#552** — PR **#620** merged into `agents/analysis-reports` (`59d3347`; review fixes at `7b3cfe9`). Closed.
 
 ## In progress
 
-- Issue **#552** — PR **#620** (`issue-552-docs-guide` -> `agents/analysis-reports`): German walkthrough, Claude v1 export prompt, private setup, ADR 0012/0014 addenda, fault rehearsal, backup/restore and offline doc checks.
+- None. All issues in this epic (#537–#552) are merged into `agents/analysis-reports` and closed.
 
 ## Next step
 
-- Review PR **#620** for issue **#552** as `REVIEWER`, verify CI checks are green, merge into `agents/analysis-reports` and close issue **#552**.
+- Done. Review `agents/analysis-reports` for integration or owner activation separately (no deployment or live activation performed by relay).
 
 ## Open questions / decisions taken
 
