@@ -282,6 +282,13 @@ def test_ac3_performance_names_start_day_and_returns_comparison_leads():
     assert started_payload["start_day"] == "2024-03-08"
     assert "08.03.2024" in started_payload["start_note"]
 
+    # Missing largest_estimated_share_percent keeps the shared {value, unit, as_of, reason} shape.
+    no_est_share = _performance_payload(replace(domain_perf, largest_estimated_share_percent=None))
+    assert no_est_share["largest_estimated_share_percent"]["value"] is None
+    assert no_est_share["largest_estimated_share_percent"]["unit"] == "%"
+    assert no_est_share["largest_estimated_share_percent"]["as_of"] == domain_perf.performance.as_of.isoformat()
+    assert no_est_share["largest_estimated_share_percent"]["reason"]
+
 
 def test_risk_matches_demo_domain_without_weekly_series():
     """get_risk returns exact domain figures in the shared shape and omits weekly series."""
@@ -425,6 +432,35 @@ def test_journal_cache_respects_60_second_ttl_and_skips_failures():
     assert fourth.snapshot.status is SnapshotStatus.COMPLETE
 
 
+def test_journal_cache_does_not_overwrite_newer_entry_with_older_read():
+    """A slower older read finishing after a newer read must not roll the cache backwards."""
+    import threading
+
+    older_started = threading.Event()
+    allow_older_finish = threading.Event()
+    older_time = DEMO_NOW + timedelta(seconds=60)
+    newer_time = DEMO_NOW + timedelta(seconds=61)
+    times = iter((older_time, newer_time))
+
+    def fake_read(attempted_at: datetime) -> JournalReadResult:
+        if attempted_at == older_time:
+            older_started.set()
+            allow_older_finish.wait(timeout=5)
+        return demo_journal_result(attempted_at)
+
+    cache = CachedJournalReader(fake_read, clock=lambda: next(times))
+    thread = threading.Thread(target=cache.read)
+    thread.start()
+    assert older_started.wait(timeout=5)
+    newer = cache.read()
+    allow_older_finish.set()
+    thread.join(timeout=5)
+
+    assert newer.snapshot.attempted_at == newer_time
+    assert cache._cached is not None
+    assert cache._cached[0] == newer_time
+
+
 def test_ac5_sheet_failure_affects_only_list_transactions(caplog):
     """AC5: Sheet errors (or missing config) affect only list_transactions; other tools work."""
     canary = "CANARY_SHEET_SECRET_42"
@@ -496,3 +532,21 @@ def test_ac6_ambiguous_name_returns_candidates_instead_of_guessing():
         assert unique["ambiguous"] is False
         assert unique["total_count"] == 2
         assert all(row["isin"] == "XXDEMO000029" for row in unique["transactions"])
+
+    # Lowercase ISIN in journal still matches after unique name resolution.
+    lower_inst = (InstrumentRecord("xxdemo000099", "Lowercase AG", InstrumentType.STOCK, 2),)
+    lower_txns = (
+        Transaction(
+            "L01", date(2026, 2, 1), "xxdemo000099", TransactionKind.BUY, Decimal("1"), 2,
+            amount_eur=Decimal("50"),
+        ),
+    )
+    lower_journal = JournalReadResult(
+        PortfolioSnapshot(DEMO_NOW, SnapshotStatus.COMPLETE),
+        (),
+        Tables(lower_inst, lower_txns, ()),
+        build_ledger(lower_txns),
+    )
+    lower_res = transactions_payload(lower_journal, name="Lowercase")
+    assert lower_res["ambiguous"] is False
+    assert [row["txn_id"] for row in lower_res["transactions"]] == ["L01"]

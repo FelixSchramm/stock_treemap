@@ -585,10 +585,16 @@ def _performance_payload(result: DepotPerformance) -> dict[str, object]:
         "comparisons": comparisons,
         "sales": sales_payload,
         "estimated_isins": list(result.estimated),
-        "largest_estimated_share_percent": (
-            _figure(result.largest_estimated_share_percent, "%", as_of, min_decimals=2)
-            if result.largest_estimated_share_percent is not None
-            else None
+        "largest_estimated_share_percent": _figure(
+            result.largest_estimated_share_percent,
+            "%",
+            as_of,
+            reason=(
+                None
+                if result.largest_estimated_share_percent is not None
+                else "Anteil geschätzter Kursreihen nicht verfügbar."
+            ),
+            min_decimals=2,
         ),
         "missing": dict(result.missing),
     }
@@ -904,7 +910,7 @@ def transactions_payload(
             reason = AMBIGUOUS_NAME_REASON
             filtered: list[Transaction] = []
         elif len(matches) == 1:
-            target_isin = matches[0]["isin"]
+            target_isin = (matches[0]["isin"] or "").upper() or None
             filtered = list(tables.transactions)
         else:
             filtered = []
@@ -988,7 +994,9 @@ class CachedJournalReader:
         result = self._read_fn(now)
         if result.snapshot.status is not SnapshotStatus.FAILED and result.tables is not None:
             with self._lock:
-                self._cached = (now, result)
+                # Avoid letting a slower older read overwrite a newer cached snapshot.
+                if self._cached is None or now >= self._cached[0]:
+                    self._cached = (now, result)
         return result
 
 

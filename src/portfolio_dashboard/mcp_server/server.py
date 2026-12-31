@@ -28,6 +28,7 @@ from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.mcp_server.depot_tools import (
     DEFAULT_PAGE_SIZE,
     JOURNAL_NOT_CONFIGURED_MESSAGE,
+    JOURNAL_UNAVAILABLE_MESSAGE,
     CachedJournalReader,
     _journal_unavailable,
     read_depot,
@@ -572,7 +573,7 @@ def create_mcp_server(
         except Exception as exc:
             # Never expose Sheet credentials, URLs or exception details.
             logger.error("mcp_tool_error tool=list_transactions type=%s", type(exc).__name__)
-            return _journal_unavailable("Buchungsjournal (Sheet) konnte nicht gelesen werden.")
+            return _journal_unavailable(JOURNAL_UNAVAILABLE_MESSAGE)
         try:
             return transactions_payload(
                 result,
