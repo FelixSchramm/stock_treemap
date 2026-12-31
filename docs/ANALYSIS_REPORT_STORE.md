@@ -53,10 +53,12 @@ Einzel-Schreiber-Implementierung:
   derselben `(origin, run_id)` mit identischem normalisierten Payload liefert
   den bestehenden Eintrag (`created = False`); geänderter Payload wirft
   `conflict`, Wiederholung nach Löschung wirft `deleted_replay`.
-- `get_report`, `list_history`: Lesezugriff und begrenzte Keyset-Pagination
-  (`limit` `1..200`) nach Analysezeitpunkt absteigend mit stabilen
-  Tie-Breakern (`archived_at DESC`, `report_id ASC`). Ältere Importe verdrängen
-  niemals neuere Analysen.
+- `get_report`, `get_report_by_key`, `list_history`: Lesezugriff (per opaker
+  `report_id` oder `(origin, run_id)` über den bestehenden
+  `UNIQUE(origin, run_id)`-Index ohne Schemaänderung) und begrenzte
+  Keyset-Pagination (`limit` `1..200`) nach Analysezeitpunkt absteigend mit
+  stabilen Tie-Breakern (`archived_at DESC`, `report_id ASC`). Ältere Importe
+  verdrängen niemals neuere Analysen.
 - `attach_dcf_revision`, `list_dcf_revisions`, `get_dcf_revision`: fügt
   unveränderliche DCF-Revisionen mit idempotentem Schlüssel an, erhöht die
   `generation` und ersetzt offene ältere R2-`upsert`-Aufträge.

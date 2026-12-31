@@ -16,6 +16,8 @@ from pathlib import Path
 
 import uvicorn
 
+from portfolio_dashboard.analysis_report_capture import load_report_store
+from portfolio_dashboard.analysis_report_store import ReportStoreError
 from portfolio_dashboard.backend.adhoc import AdhocStore
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.request_client import AdhocRequestClient, LocalRequestClient
@@ -94,13 +96,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     source, requests, host, port = parse_settings(argv, os.environ)
     try:
         report_access = None if source.name == "demo" else report_access_config(os.environ)
-    except ConfigurationError as exc:
+        inputs_dir = os.environ.get("DEPOT_INPUTS_DIR", "").strip()
+        forbidden = (Path(inputs_dir),) if inputs_dir else ()
+        report_store = None if source.name == "demo" else load_report_store(os.environ, forbidden_roots=forbidden)
+    except (ConfigurationError, ReportStoreError) as exc:
         raise SystemExit(str(exc)) from None
     app = create_app(
         source,
         requests=requests,
         adhoc=adhoc_client(os.environ),
         report_access=report_access,
+        report_store=report_store,
     )
     # Keep the peer address authentic: the write endpoints check it against the Tailnet.
     uvicorn.run(app, host=host, port=port, proxy_headers=False)

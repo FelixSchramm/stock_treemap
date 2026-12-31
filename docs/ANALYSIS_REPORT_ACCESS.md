@@ -41,6 +41,7 @@ Demo-Modus bleiben unverändert.
 | `REPORTS_OIDC_ORIGIN` | Für Besitzer-Login | Privater HTTPS-Origin (z. B. `https://depot.example.ts.net`). Daraus wird `redirect_uri` fest abgeleitet und in `allowed_hosts` aufgenommen. |
 | `REPORTS_OIDC_METADATA_URL` | Nein | Optionale Discovery-URL (muss HTTPS und denselben Origin wie der Issuer haben). |
 | `REPORTS_OIDC_CALLBACK_PATH` | Nein | Vorgabe `/api/reports/auth/callback` (muss unter `/api/reports/` liegen). |
+| `REPORTS_DIR` | Für Archivierung | Absolutes privates Verzeichnis für `analysis_reports.sqlite3` (nur aktiv bei `REPORTS_ENABLED=1` und `REPORTS_WRITER_ENABLED=1`). |
 
 Fehlende oder unvollständige OIDC-Einstellungen sperren nur Schreibzugriffe
 (`503`), ohne private Lesezugriffe über `REPORTS_ALLOWED_HOSTS` abzuschwächen.
@@ -102,3 +103,32 @@ und den domänengetrennten Besitzer-Hash (`owner_ref`) gebunden — niemals aus
 Client-Feldern wie `owner_id` oder `isin`. Die Datei wird vor
 `requests/<job-id>.json` geschrieben und nach 24 Stunden gemeinsam mit dem Job
 bereinigt.
+
+## Automatische Archivierung und DCF-Revisionen
+
+- **Nachverarbeitung ohne Web-Stack:** `analysis_report_capture.py` überführt
+  abgeschlossene, genehmigte Einschätzungen außerhalb von `llm.lock` in den
+  v1-Vertrag und speichert Bericht, Watchlist-Intent und R2-Auftrag transaktional
+  in `analysis_reports.sqlite3`. Das Modell wird für Wiederholungsversuche nie
+  erneut gestartet.
+- **Begrenzte Wiederherstellung:** `backend adhoc` führt
+  `recover_unarchived_assessments` vor `run_facts` (und damit vor `cleanup()`)
+  aus. Bei Speicherfehlern bleibt der vorläufige Stand unter `done` bis zum
+  regulären 24-Stunden-Ablauf erhalten; `archive_status/<job-id>.json` meldet
+  den getrennten Zustand `unsaved` (höchstens 5 Versuche bei vorübergehenden
+  Fehlern) und legt keinen Sheet-Schreibauftrag an. Nach expliziter Löschung
+  verhindert `deleted_replay` eine Wiederherstellung.
+- **Szenarien-Anbindung:** Für genehmigte Aufträge verlangt
+  `POST /api/adhoc/requests/{id}/scenarios` bei aktiviertem `REPORTS_ENABLED=1`
+  sowohl die Besitzer-Sitzung (inklusive passendem `owner_ref`, `Origin`,
+  `X-Report-CSRF` und `REPORTS_WRITER_ENABLED=1`) als auch den ursprünglichen
+  `X-Adhoc-Capability`-Header. Es speichert ausschließlich abgeleitete Werte,
+  Sicherheitsmargen (soweit verfügbar), Einheiten, Herkunft und Stichtag als
+  DCF-Revision mit neuem R2-Auftrag — ohne Watchlist-Änderung. Blockierte
+  Bewertungen, identische Wiederholungen, fremde Fähigkeiten und gelöschte
+  Berichte legen keine Revision an.
+- **Rückfall/Recovery:** `archive_status/` enthält keinen Berichtsinhalt und
+  verfällt nach 24 Stunden zusammen mit dem Job. Bestehende Berichte bleiben
+  von der Bereinigung unberührt; bei Schema- oder Datenbankproblemen gilt die
+  Offline-Sicherung bzw. R2-Wiederherstellung aus
+  [`docs/ANALYSIS_REPORT_STORE.md`](ANALYSIS_REPORT_STORE.md).

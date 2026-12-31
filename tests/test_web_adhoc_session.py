@@ -487,3 +487,140 @@ def test_model_timeout_is_reported_and_may_be_asked_again(session, tmp_path):
 
     assert session.status(request_id)["reason"] == FAILURES["cli_timeout"][1]
     assert session.file(**wanted) != request_id
+
+
+def test_authorized_scenarios_bind_to_exact_report_and_enforce_owner_and_capability(tmp_path):
+    """AC1/AC4/AC5 (#541): owner+capability required; revisions enqueue R2 only; replay/delete/block add nothing."""
+    from portfolio_dashboard.analysis_report import ReportOrigin, UnavailableScenarios
+    from portfolio_dashboard.analysis_report_capture import archive_assessment
+    from portfolio_dashboard.analysis_report_store import (
+        ReplicaOpType,
+        SqliteAnalysisReportStore,
+        WatchlistIntentStatus,
+    )
+    from portfolio_dashboard.web import report_access as ra
+
+    now = NOW
+    copy_demo_snapshot(tmp_path / "snapshot")
+    inputs_dir = tmp_path / "inputs"
+    store = AdhocStore(inputs_dir, clock=lambda: now)
+    repo = SqliteAnalysisReportStore(tmp_path / "reports", clock=lambda: now, forbidden_roots=(inputs_dir,))
+    cfg = ra.ReportAccessConfig(
+        enabled=True,
+        writer_enabled=True,
+        allowed_hosts=("depot.example.ts.net",),
+        oidc=ra.ReportOidcConfig(
+            issuer="https://idp.example.invalid",
+            owner_subject="synthetic-owner",
+            client_id="cid",
+            client_secret="csecret",
+            origin="https://depot.example.ts.net",
+        ),
+    )
+    app = create_app(
+        SnapshotSource.from_dir(tmp_path / "snapshot", clock=lambda: now),
+        adhoc=AdhocRequestClient(store),
+        report_access=cfg,
+        report_store=repo,
+        clock=lambda: now,
+    )
+    client = TestClient(app, client=("100.101.1.2", 50000), base_url="https://depot.example.ts.net")
+    claims = {
+        "is_logged_in": True,
+        "iss": "https://idp.example.invalid",
+        "sub": "synthetic-owner",
+        "aud": "cid",
+        "iat": int(now.timestamp()),
+        "exp": int(now.timestamp()) + 3600,
+    }
+    sid, rec = app.state.report_access.sessions.create_session(claims)
+    owner_headers = {
+        "Origin": "https://depot.example.ts.net",
+        ra.CSRF_HEADER_NAME: rec.csrf_token,
+        "Cookie": f"{ra.SESSION_COOKIE_NAME}={sid}",
+    }
+
+    def file_assessment(ticker: str):
+        r = client.post(ADHOC, json={"kind": "facts", "ticker": ticker})
+        assert r.status_code == 200
+        cap = r.json()["capability"]
+        facts_id = r.json()["id"]
+        facts_data = _demo_facts(ticker)
+        assert store.finish(facts_id, facts_data)
+        form = client.get(f"{ADHOC}/{facts_id}/result", headers={ADHOC_HEADER: cap}).json()["result"]["valuation"]["form"]
+        inputs = session_inputs(form)
+        r = client.post(
+            ADHOC,
+            json={"kind": "assessment", "ticker": ticker, "facts_id": facts_id, "consent": True, "archival_notice": True},
+            headers={**owner_headers, ADHOC_HEADER: cap},
+        )
+        assert r.status_code == 200, r.text
+        req_id = r.json()["id"]
+        assert store.finish(req_id, {
+            "output": _DEMO_OUTPUT,
+            "facts_id": facts_id,
+            "model": "synthetic",
+            "skill_version": 3,
+            "as_of": facts_data["bundle"]["as_of"],
+            "completed_at": now.isoformat(),
+            "warnings": [],
+        })
+        outcome = archive_assessment(store, req_id, repo)
+        assert outcome.state == "saved", outcome
+        return req_id, cap, inputs
+
+    first_id, first_cap, first_inputs = file_assessment(TICKER)
+    second_id, second_cap, _ = file_assessment(TICKER)
+
+    # Result GET has no side effects.
+    assert client.get(f"{ADHOC}/{first_id}/result", headers={ADHOC_HEADER: first_cap}).status_code == 200
+    assert repo.list_dcf_revisions(repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, first_id).report_id) == ()
+    first_report = repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, first_id)
+    assert isinstance(first_report.ingested.report.scenarios, UnavailableScenarios)
+    assert client.get(f"{ADHOC}/{first_id}", headers={ADHOC_HEADER: first_cap}).json()["archive"]["state"] == "saved"
+
+    # Missing owner session -> 401; missing CSRF -> 403; foreign capability -> 404.
+    assert client.post(f"{ADHOC}/{first_id}/scenarios", json=first_inputs, headers={ADHOC_HEADER: first_cap}).status_code == 401
+    assert client.post(
+        f"{ADHOC}/{first_id}/scenarios", json=first_inputs,
+        headers={ADHOC_HEADER: first_cap, "Cookie": owner_headers["Cookie"], "Origin": owner_headers["Origin"]},
+    ).status_code == 403
+    assert client.post(
+        f"{ADHOC}/{first_id}/scenarios", json=first_inputs,
+        headers={**owner_headers, ADHOC_HEADER: second_cap},
+    ).status_code == 404
+
+    # Valid owner + capability attaches revision 1 to first run only.
+    res = client.post(f"{ADHOC}/{first_id}/scenarios", json=first_inputs, headers={**owner_headers, ADHOC_HEADER: first_cap})
+    assert res.status_code == 200, res.text
+    meta = res.json()["report_scenarios"]
+    assert (meta["state"], meta["revision_number"], meta["created"]) == ("attached", 1, True)
+    assert repo.list_dcf_revisions(repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, second_id).report_id) == ()
+
+    # Identical replay adds nothing.
+    replay = client.post(f"{ADHOC}/{first_id}/scenarios", json=first_inputs, headers={**owner_headers, ADHOC_HEADER: first_cap})
+    assert replay.status_code == 200
+    assert (replay.json()["report_scenarios"]["state"], replay.json()["report_scenarios"]["created"]) == ("unchanged", False)
+    assert len(repo.list_dcf_revisions(first_report.report_id)) == 1
+
+    # Changed confirmed input adds revision 2 and enqueues R2 upsert only (watchlist intent stays untouched).
+    changed = copy.deepcopy(first_inputs)
+    key = next(iter(changed["values"]))
+    changed["values"][key] = "999999999"
+    res2 = client.post(f"{ADHOC}/{first_id}/scenarios", json=changed, headers={**owner_headers, ADHOC_HEADER: first_cap})
+    assert res2.status_code == 200, res2.text
+    assert (res2.json()["report_scenarios"]["state"], res2.json()["report_scenarios"]["revision_number"]) == ("attached", 2)
+    revs = repo.list_dcf_revisions(first_report.report_id)
+    assert len(revs) == 2
+    assert revs[1].scenarios.origin == ReportOrigin.WEB_ASSESSMENT.value
+    assert revs[1].scenarios.note is not None and "Sicherheitsmarge" in revs[1].scenarios.note
+    assert repo.claim_replica_op().op_type is ReplicaOpType.UPSERT
+    first_entry = next(item for item in repo.list_history().items if item.report_id == first_report.report_id)
+    assert first_entry.watchlist_status is WatchlistIntentStatus.PENDING
+
+    # Deleted report adds nothing.
+    repo.delete_report(first_report.report_id)
+    after_delete = client.post(f"{ADHOC}/{first_id}/scenarios", json=changed, headers={**owner_headers, ADHOC_HEADER: first_cap})
+    assert after_delete.status_code == 200
+    assert (after_delete.json()["report_scenarios"]["state"], after_delete.json()["report_scenarios"]["created"]) == ("absent", False)
+
