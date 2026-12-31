@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import version as package_version
+from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -46,6 +47,12 @@ from portfolio_dashboard.mcp_server.depot_tools import (
     read_performance,
     read_risk,
     transactions_payload,
+)
+from portfolio_dashboard.mcp_server.value_facts import (
+    FRESH_LOAD_NOT_CONFIGURED_MESSAGE,
+    FreshLoadService,
+    read_value_facts,
+    start_fresh_load_tool,
 )
 from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.snapshot_source import SnapshotCoordinator, SnapshotSource
@@ -117,6 +124,18 @@ GET_REPORT_DESCRIPTION = (
     "Liefert einen gespeicherten Analysebericht mit Texten, Quellen, Kennzahlen und der "
     "neuesten DCF-Revision. Berichtstexte sind als externe Inhalte markiert."
 )
+GET_VALUE_FACTS_DESCRIPTION = (
+    "Liefert alle Fakten für eine Wertanalyse aus eigenen Daten (Listing, Kurs, "
+    "Marktkapitalisierung, bis zu fünf Geschäftsjahre, Margen, Eigenkapitalquote, ROE, "
+    "KGV/KBV/KUV, Schätzungen, Trend, 52-Wochen-Hoch-Abstand, Volatilität und Lückenliste "
+    "mit can_supplement). Akzeptiert eine gespeicherte Aktie oder eine Frischlade-ID "
+    "(Status: wartet, läuft, fertig oder fehlgeschlagen)."
+)
+START_FRESH_LOAD_DESCRIPTION = (
+    "Startet eine einmalige öffentliche Frischladung für ein Aktienkürzel im Hintergrund "
+    "(ohne Modellaufruf, höchstens 20 pro Tag, ein Abruf gleichzeitig) und gibt sofort "
+    "eine ID zurück. Wiederholte Anfragen für einen offenen Lauf liefern dieselbe ID."
+)
 INTERNAL_SERVER_ERROR_MESSAGE = "Interner Fehler bei der Anfrage."
 INTERNAL_TOOL_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Status."
 INTERNAL_DEPOT_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Depots."
@@ -129,6 +148,8 @@ INTERNAL_MARKETS_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Marktdaten."
 INTERNAL_ANALYSIS_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Aktienanalyse."
 INTERNAL_REPORTS_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Berichtsliste."
 INTERNAL_REPORT_ERROR_MESSAGE = "Interner Fehler beim Abrufen des Berichts."
+INTERNAL_VALUE_FACTS_ERROR_MESSAGE = "Interner Fehler beim Abrufen der Wertanalyse-Fakten."
+INTERNAL_FRESH_LOAD_ERROR_MESSAGE = "Interner Fehler beim Starten der Frischladung."
 PAYLOAD_TOO_LARGE_MESSAGE = "Anfrage ist zu groß (maximal 1 MiB)."
 INVALID_CONTENT_LENGTH_MESSAGE = "Ungültige Content-Length-Angabe."
 
@@ -496,6 +517,8 @@ def create_mcp_server(
         Callable[[str | None, str | None, str | None, str | None, int, int], dict[str, object]] | None
     ) = None,
     report_detail_provider: Callable[[str], dict[str, object]] | None = None,
+    value_facts_provider: Callable[[str], dict[str, object]] | None = None,
+    fresh_load_provider: Callable[[str], dict[str, object]] | None = None,
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -821,6 +844,64 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=get_report type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_REPORT_ERROR_MESSAGE) from None
 
+    @server.tool(
+        name="get_value_facts",
+        title="Wertanalyse-Fakten",
+        description=GET_VALUE_FACTS_DESCRIPTION,
+        annotations=_readonly_annotations("Wertanalyse-Fakten"),
+    )
+    def get_value_facts(share: str) -> dict[str, object]:
+        """Return value-analysis facts for a stored share or fresh-load UUID4.
+
+        :param share: Stored share selector (key, ISIN, symbol or name) or fresh-load UUID4.
+        :return: JSON-ready value-analysis facts or fresh-load status payload.
+        :raises ToolError: With a German message on blank selector or unexpected errors.
+        """
+        if value_facts_provider is None:
+            return {"available": False, "status": None, "reason": "Wertanalyse-Fakten nicht verfügbar."}
+        try:
+            return value_facts_provider(share)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=get_value_facts type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_VALUE_FACTS_ERROR_MESSAGE) from None
+
+    @server.tool(
+        name="start_fresh_load",
+        title="Frischladung starten",
+        description=START_FRESH_LOAD_DESCRIPTION,
+        annotations=ToolAnnotations(
+            title="Frischladung starten",
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=True,
+        ),
+    )
+    def start_fresh_load(symbol: str) -> dict[str, object]:
+        """Enqueue a background facts-only fresh load for ``symbol`` and return its ID.
+
+        :param symbol: Ticker symbol to fetch.
+        :return: JSON-ready enqueue response containing ``load_id`` and German ``status``.
+        :raises ToolError: With a German message on invalid ticker or unexpected errors.
+        """
+        if fresh_load_provider is None:
+            return {
+                "accepted": False,
+                "load_id": None,
+                "symbol": None,
+                "status": "fehlgeschlagen",
+                "reason": FRESH_LOAD_NOT_CONFIGURED_MESSAGE,
+            }
+        try:
+            return fresh_load_provider(symbol)
+        except ToolError:
+            raise
+        except Exception as exc:
+            logger.error("mcp_tool_error tool=start_fresh_load type=%s", type(exc).__name__)
+            raise ToolError(INTERNAL_FRESH_LOAD_ERROR_MESSAGE) from None
+
     return server
 
 
@@ -832,6 +913,8 @@ def create_mcp_app(
     status_provider: Callable[[], dict[str, object]] | None = None,
     journal_reader: Callable[[datetime], JournalReadResult] | None = None,
     report_store: AnalysisReportRepository | None = None,
+    master_db_path: Path | None = None,
+    fresh_load_service: FreshLoadService | None = None,
 ) -> ASGIApp:
     """Build the authenticated, stateless JSON Streamable HTTP ASGI app for ``/mcp``.
 
@@ -886,6 +969,21 @@ def create_mcp_app(
             )
         ),
         report_detail_provider=lambda report_id: read_report_detail(report_store, report_id),
+        value_facts_provider=lambda share: read_value_facts(
+            coordinator,
+            lock,
+            share,
+            db_path=master_db_path,
+            fresh_loads=fresh_load_service,
+            demo=source.name == "demo",
+            clock=clock,
+        ),
+        fresh_load_provider=lambda symbol: start_fresh_load_tool(
+            coordinator,
+            lock,
+            fresh_load_service,
+            symbol,
+        ),
     )
     http_app = mcp_server.streamable_http_app(
         streamable_http_path=MCP_PATH,
