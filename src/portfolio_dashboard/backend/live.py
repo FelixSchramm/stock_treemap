@@ -376,6 +376,17 @@ def _run(
         (listing.instrument.instrument_id, listing.instrument.trading_venue): listing for listing in verified
     }
     depot_listings, daily_observations = {}, {}
+    timezone_mismatch: set[LiveListing] = set()
+    daily_reasons = (
+        {
+            member.position.source_row: reason
+            for group, reason in zip(
+                depot.valuation.groups, depot.reasons_for("Kursentwicklung", "Heute"), strict=True,
+            )
+            for member in group.members
+        }
+        if depot is not None else {}
+    )
     for position in depot.snapshot.positions if depot is not None else ():
         if position.activity is PositionActivity.ACTIVE:
             instrument = position.instrument
@@ -383,6 +394,8 @@ def _run(
             verified_listing = resolve_listing(instrument, (candidate,)) if candidate is not None else None
             if verified_listing is not None and (listing := _listing(verified_listing.instrument)) is not None:
                 depot_listings[position.source_row] = listing
+                if daily_reasons.get(position.source_row) == "exchange_timezone_mismatch":
+                    timezone_mismatch.add(listing)
                 valuation = position.valuation
                 if valuation is not None and valuation.provenance.provider == "yfinance":
                     observed = valuation.provenance.observed_at
@@ -454,11 +467,16 @@ def _run(
                     failed.add(listing)
                     continue
                 previous = previous_close(quotes, listing.symbol) if listing.calendar is None else None
-                price = _change(
-                    db, listing, observation, venues[listing],
-                    closes.get(listing.key, {}), market_closes.get(listing, {}),
-                    previous_close=previous,
-                )
+                if listing in timezone_mismatch:
+                    # Do not replace a daily time-zone mismatch with an unchecked stored close.
+                    day = observation.valuation.provenance.observed_at.astimezone(ZoneInfo(listing.timezone)).date()
+                    price = LivePrice(observation, day, None, "exchange_timezone_mismatch")
+                else:
+                    price = _change(
+                        db, listing, observation, venues[listing],
+                        closes.get(listing.key, {}), market_closes.get(listing, {}),
+                        previous_close=previous,
+                    )
                 prices[listing] = price
                 store.upsert_live_quote(db, store.LiveQuote(key, observed.astimezone(UTC), price))
 

@@ -672,6 +672,46 @@ def test_missing_or_zero_reference_keeps_valid_valuation(backend, close, reason)
     assert (reasons[1], rows[1].reference_date) == (reason, "n. v.")
 
 
+def test_daily_timezone_mismatch_keeps_today_unavailable_and_updates_value(backend):
+    """AC1 (#414): do not compute Heute from an unchecked stored close on a mismatch."""
+    path, client, publisher, _, _, start = backend
+    with closing(store.open_store(path)) as db, db:
+        result = store.get_result(db, "depot", "", "bundle", DashboardBundle)
+        bundle = replace(
+            result.payload,
+            course_performances={"Heute": (Performance(Decimal(1)), Performance(None))},
+            period_reasons={"Heute": (None, "exchange_timezone_mismatch")},
+        )
+        store.upsert_result(db, replace(result, payload=bundle))
+    _publish_daily(path, publisher)
+
+    assert start(AFTERNOON) == 0
+    depot = _file(client, "depot")
+    german, american = depot["positions"]
+    assert (german["today"], german["today_reason"]) == ("10.0", None)
+    assert (
+        american["price"],
+        american["today"],
+        american["today_reason"],
+        american["reference_date"],
+        american["source"],
+        Decimal(american["amount_eur"]),
+    ) == ("55", None, "exchange_timezone_mismatch", None, "live", 88)
+    group = depot["groups"][1]
+    assert (group["today"], group["today_reason"], Decimal(group["amount_eur"])) == (
+        None, "exchange_timezone_mismatch", 88,
+    )
+    rows, reasons = _shown_depot(path, client, AFTERNOON)
+    assert (reasons[1], rows[1].reference_date) == ("exchange_timezone_mismatch", "n. v.")
+
+    # A later failed fetch keeps the cached live quote without inventing a Today return.
+    assert start(AFTERNOON + timedelta(minutes=5), quotes=[]) == 0
+    cached = _file(client, "depot")["positions"][1]
+    assert (cached["price"], cached["today"], cached["today_reason"], cached["source"]) == (
+        "55", None, "exchange_timezone_mismatch", "cached_live",
+    )
+
+
 def test_time_limit_marks_run_failed_and_releases_lock(backend, monkeypatch):
     """Exercise the real alarm handler inside the yfinance request boundary."""
     path, client, _, load, fetch, _ = backend
