@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 545
-current_pr: 611
+next_role: WORKER
+current_issue: 546
+current_pr: null
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -21,14 +21,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#542** — PR **#605** merged into `agents/analysis-reports` (`b44aa36`; review fix at `9ba6dfe`; follow-up **#606**). Closed.
 - Issue **#543** — PR **#607** merged into `agents/analysis-reports` (`7dd8e24`; review fixes at `3c663ef`; follow-up **#608**). Closed.
 - Issue **#544** — PR **#609** merged into `agents/analysis-reports` (`7725020`; review fixes at `284f95f`). Closed.
+- Issue **#545** — PR **#611** merged into `agents/analysis-reports` (`437666d`; review fixes at `96e90b7`). Closed.
 
 ## In progress
 
-- Issue **#545** — PR **#611** (`issue-545-watchlist-sync`, commit `5720701`) open against `agents/analysis-reports`.
+- None.
 
 ## Next step
 
-- Review PR **#611** for issue **#545** as `REVIEWER`.
+- Implement issue **#546** as `WORKER`.
 
 ## Open questions / decisions taken
 
