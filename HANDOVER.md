@@ -1,20 +1,24 @@
 ---
-next_role: REVIEWER
-current_issue: 600
-current_pr: 647
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/portfolio-api
 issues: [510, 511, 512, 513, 514, 515, 516, 600]
 ---
 
 # HANDOVER
 
+## Done
+
+- PR #647 merged into `agents/portfolio-api` as `bc21432`, and #600 is closed.
+
 ## In progress
 
-- PR #647 implements #600 at `69c2f6a`. All 44 targeted tests and Ruff passed locally. The full suite runs in GitHub CI.
+- None.
 
 ## Next step
 
-- Review PR #647 as `REVIEWER` and verify CI for the PR head.
+- None for Relay.
 
 ## Open questions
 
