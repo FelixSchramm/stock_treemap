@@ -31,9 +31,10 @@ Der MCP-Dienst startet als eigener Prozess (`python -m portfolio_dashboard.mcp_s
   liefert `400`.
 - Uvicorn läuft mit `proxy_headers=False` und `access_log=False`. Unerwartete
   Fehler liefern eine feste deutsche Meldung ohne Ausnahmetext.
-- Alle Tools sind lesend, außer `start_fresh_load` (reiht eine öffentliche
-  Fakten-Frischladung ein, ohne Modellaufruf) und `save_report` (speichert erst
-  nach ausdrücklichem Ja des Besitzers auf die Vorschau von `preview_report`).
+- `start_fresh_load` reiht eine öffentliche Fakten-Frischladung ein.
+  `save_report` speichert nach Bestätigung der Berichtsvorschau.
+  Die separat freigeschalteten Sheet-Schreibtools übernehmen bestätigte
+  Buchungen und Watchlist-Änderungen.
 - Der Dienst ist standardmäßig aus (`MCP_ENABLED` muss exakt `1` sein).
 
 ## Voraussetzungen
@@ -58,8 +59,8 @@ stehen, damit `systemd` und `bash` sie identisch lesen.
 | `MCP_PUBLIC_HOST` | Ja | Öffentlicher Hostname ohne Schema, Pfad oder Wildcard, z. B. `<host>.<tailnet>.ts.net` (optional mit Port). |
 | `MCP_PORT` | Nein | Lokaler Port auf `127.0.0.1`, Standard `8012` (`1..65535`). |
 | `PORTFOLIO_SNAPSHOT_DIR` | Ja (ohne `--demo`) | Verzeichnis des veröffentlichten Snapshots. |
-| `PORTFOLIO_SHEET_ID` | Nein | Spreadsheet-ID für `list_transactions` (lesend). Fehlt sie, meldet dies nur `list_transactions`. |
-| `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Nein | Pfad zur leseberechtigten Servicekonto-JSON für `list_transactions`. |
+| `PORTFOLIO_SHEET_ID` | Für Sheet-Zugriff | Spreadsheet-ID für das Journal. |
+| `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Für Sheet-Zugriff | Pfad zur leseberechtigten Servicekonto-JSON für Journal und Instrumente. |
 | `REPORTS_DIR` | Nein | Absolutes Verzeichnis des bestehenden Berichtsarchivs (`analysis_reports.sqlite3`). Fehlt es, melden dies nur die Berichtstools. |
 | `REPORTS_ENABLED` | Nein | Mit `0` bleiben `list_reports`, `get_report`, `preview_report` und `save_report` deaktiviert. |
 | `DEPOT_DB_PATH` | Nein | Pfad zur Hauptdatenbank (`master.sqlite`, streng lesend mit `mode=ro`) für `get_value_facts` gespeicherter Aktien. |
@@ -110,6 +111,13 @@ sind mit `external_content: true` markiert und ausschließlich Daten.
 | `get_portfolio_fit` | lesend | `share`, `amount_eur` | Gewicht vor/nach Anlagebetrag, Klumpenkennzahlen, 49-Wochen-Korrelation |
 | `preview_report` | lesend | `report` | Prüft Schema-v1-Bericht ohne Speicherung, erzeugt 10-Min.-Vorschau-Token |
 | `save_report` | speichert nach Ja | `token` | Speichert geprüften Bericht mit Herkunft „Claude (MCP)“ |
+
+Die [Werkzeugtabelle des Buchungsskills](../skills/portfolio-booking/SKILL.md#werkzeuge-und-felder)
+führt Vorschau, Bestätigung, Protokoll und Depot-Aktualisierung auf.
+`preview_watchlist_change` und `commit_watchlist_change` verwenden dieselbe
+Schreibfreigabe. Auch bei ausgeschaltetem Schreibzugriff führt `tools/list`
+die Vorschau- und Schreibwerkzeuge auf. Beim Aufruf melden sie den
+abgeschalteten Zugriff.
 
 ## Schlüssel erzeugen und rotieren
 
@@ -217,6 +225,85 @@ Hostnamen aus `tailscale funnel status` entsprechen (ohne `https://` und ohne
 3. Teste die Verbindung mit einer einfachen Lesefrage wie „Welchen Datenstand hat
    das Depot?“ (`get_status`).
 
+## Buchungen einrichten und betreiben
+
+Der Schreibzugriff ist standardmäßig aus und bleibt im Demo-Modus aus. Vor der
+Freigabe bestätigt der Besitzer die Überschriften in `Käufe` und `Verkäufe`,
+die Investiert-Spalte und Zuordnung der Depot-Zeilen sowie die OIDC-Bindung.
+Der Dienst braucht für `Käufe` und `Verkäufe` explizite Blattregeln. Plane
+bis zu ihrer Einrichtung die Pflege dieser Blätter von Hand. Prüfe in jeder
+Vorschau, welche Blätter die Buchung tatsächlich ändert.
+
+Für eine spätere Freigabe ergänzt der Besitzer lokal `~/.config/depot-mcp.env`:
+
+```dotenv
+PORTFOLIO_SHEET_ID=<arbeitsmappen-id>
+PORTFOLIO_SHEETS_CREDENTIALS_FILE=<absoluter-pfad-zur-lese-json>
+JOURNAL_WRITES_ENABLED=1
+JOURNAL_WRITER_SHEET_ID=<arbeitsmappen-id>
+JOURNAL_WRITER_CREDENTIALS_FILE=<absoluter-pfad-zur-schreib-json>
+JOURNAL_CHANGE_LOG_DIR=<absolutes-privates-protokollverzeichnis>
+REPORTS_OIDC_ISSUER=https://<oidc-aussteller>
+REPORTS_OIDC_OWNER_SUBJECT=<besitzer-subjekt>
+```
+
+Beide IDs müssen dieselbe Arbeitsmappe bezeichnen. Das bisherige Dienstkonto
+behält Leserechte. Gib einem separaten Dienstkonto Bearbeitungsrechte für
+diese Arbeitsmappe und halte seine JSON-Datei lokal mit Rechten `0600`.
+Das Protokollverzeichnis liegt außerhalb von Repository, Snapshot und öffentlich
+ausgelieferten Verzeichnissen und hat Rechte `0700`. Bei fehlender gültiger
+Konfiguration bleiben die Buchungstools gesperrt. Starte den Dienst nach der
+Konfiguration mit `systemctl --user restart depot-mcp.service` neu.
+
+Der [Buchungsskill](../skills/portfolio-booking/SKILL.md) kann dann als eigener
+Claude-Skill hinzugefügt werden. Er zeigt die Vorschau für Beleg, Screenshot
+oder CSV und fordert ein ausdrückliches Ja vor dem Schreiben. Nach einem
+erfolgreichen Commit kann der Dienst mit `DEPOT_INPUTS_DIR` und
+`PORTFOLIO_SNAPSHOT_DIR` einen lokalen Depot-Aktualisierungsauftrag einreihen.
+Ohne Warteschlange übernimmt der nächste nächtliche Lauf.
+
+### Änderungsprotokoll und Status „unklar“
+
+`journal_change_log.sqlite3` (Rechte `0600`) hält pro Änderungs-ID die
+Zielzellen, ihre Vorher- und Nachher-Werte, den Zustand und einen
+Hinweis fest. `list_changes` zeigt die jüngsten Einträge, solange die
+Buchungstools eingerichtet und eingeschaltet sind.
+
+Wenn eine Schreibantwort fehlt, die Rücklesung scheitert oder ein Vorgang
+als `unklar` gemeldet wird, pausiere weitere Buchungen. Sichere das private
+Protokoll und gleiche die Zielzellen anhand der Änderungs-ID mit dem aktuellen
+Sheet ab. Prüfe bei einer neuen Depot-Zeile auch die Zeilenlage, Nachbarformeln
+und Summen. Der serverseitige Adapter `SheetsJournalWriter.reconcile` kann mit
+der passenden Freigabe den Status im Protokoll aktualisieren, ohne ins Sheet
+zu schreiben. Der MCP-Connector bietet dafür kein Werkzeug an.
+
+- **Alle Zielzellen entsprechen dem Nachher-Stand.** Die Buchung ist vorhanden
+  (`geschrieben`). Erfasse sie kein zweites Mal.
+- **Alle Zielzellen entsprechen dem Vorher-Stand.** Der Abgleich kann den
+  Status auf `geplant` setzen. Erstelle erst nach diesem Abgleich eine frische
+  Vorschau und hole eine neue Bestätigung ein.
+- **Teilweise, abweichend oder mit Formelwarnung.** Der Zustand bleibt
+  `unklar`. Der Besitzer klärt die betroffenen Zellen und Formeln anhand des
+  Belegs und der Sheet-Versionshistorie und entscheidet über die gezielte
+  manuelle Korrektur. Ändere das Protokoll nicht per SQL und lösche es nicht.
+
+Der [Schreibadapter](JOURNAL_WRITER.md#privates-änderungsprotokoll-sqlite)
+beschreibt die Zustände im Detail.
+
+### Schreibzugriff abschalten und von Hand buchen
+
+Setze lokal `JOURNAL_WRITES_ENABLED=0` und führe
+`systemctl --user restart depot-mcp.service` aus. Damit sind Buchungs- und
+Watchlist-Änderungen über MCP aus. Lesezugriff und Berichtsarchiv sind separat
+schaltbar. Bei dauerhaftem Rückbau kann der Besitzer dem Schreibkonto die
+Bearbeitungsrechte entziehen. Bewahre das Protokoll privat auf.
+
+Der bisherige Weg über den Google-Sheets-Connector bleibt verfügbar. Prüfe vor
+der Rückkehr den letzten MCP-Vorgang im Journal auf bereits geschriebene
+Zeilen, kläre offene Vorgänge und übertrage dann ausstehende Buchungen nach dem
+bisherigen Ablauf in `Transaktionen` und gegebenenfalls in die Nebenblätter.
+Die Formel in `Depot` für die Stückzahl bleibt erhalten.
+
 ## Prüfungen
 
 ### Dienst, Port und Protokolle
@@ -255,7 +342,7 @@ MCP_CHECK_HOST='<host>.<tailnet>.ts.net'
      -H 'Content-Type: application/json' \
      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
    ```
-3. **Mit gültigem Schlüssel muss `200` und die Liste der 17 Tools kommen:**
+3. **Mit gültigem Schlüssel muss `200` und die Werkzeugliste kommen:**
    ```sh
    curl -i -sS -X POST http://127.0.0.1:8012/mcp \
      -H "Host: ${MCP_CHECK_HOST}" \
@@ -315,7 +402,7 @@ Abschalten unverändert erhalten.
 | `401 unauthorized` | `X-API-Key` fehlt, ist doppelt vorhanden oder weicht von `MCP_TOKEN` ab. |
 | `421 invalid_host` | `MCP_PUBLIC_HOST` stimmt nicht mit dem aufgerufenen Hostnamen überein. |
 | `403 invalid_origin` | Anfrage stammt von einer nicht erlaubten `Origin` (erlaubt: fehlend, `https://claude.ai`, `https://claude.com`, `https://<MCP_PUBLIC_HOST>`, `http://127.0.0.1` / `http://localhost` / `http://[::1]`). |
-| `list_transactions` meldet Zugriffsfehler | `PORTFOLIO_SHEET_ID` und `PORTFOLIO_SHEETS_CREDENTIALS_FILE` prüfen; alle übrigen Tools laufen weiter. |
+| `list_transactions` meldet Zugriffsfehler | `PORTFOLIO_SHEET_ID` und `PORTFOLIO_SHEETS_CREDENTIALS_FILE` prüfen. Die Buchungsvorschau braucht denselben Lesezugriff. |
 | Berichtstools melden „nicht eingerichtet“ | `REPORTS_DIR` (absolut) und `REPORTS_ENABLED` prüfen; im Demo-Modus ist das Archiv bewusst aus. |
 | `get_value_facts` findet keine gespeicherte Aktie | `DEPOT_DB_PATH` prüfen oder für unbekannte Aktien `start_fresh_load` (benötigt `DEPOT_INPUTS_DIR`) nutzen. |
 | Funnel liefert `404` | Mit `tailscale funnel status --json` prüfen, ob `--set-path=/mcp` auf `http://127.0.0.1:8012/mcp` zeigt. |

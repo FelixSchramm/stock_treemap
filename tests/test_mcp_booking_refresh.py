@@ -18,6 +18,7 @@ import gzip
 import hashlib
 import json
 import sqlite3
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -31,16 +32,18 @@ from mcp.server.mcpserver.exceptions import ToolError
 from test_mcp_booking_tools import (
     BASE_URL,
     ISIN_A,
+    ISIN_B,
     OWNER_REF,
     SHEET_ID,
     _call_tool,
+    _new_position_workbook,
+    _post_count,
     _settings,
     _tx_header_row,
     _tx_row,
 )
 
 from portfolio_dashboard.journal_writer import (
-    TRANSACTIONS_TAB_POLICY,
     JournalChangeState,
     JournalTabRole,
     JournalWriteGrant,
@@ -52,6 +55,8 @@ from portfolio_dashboard.journal_writer import (
 )
 from portfolio_dashboard.mcp_server import __main__ as mcp_main
 from portfolio_dashboard.mcp_server.booking_tools import (
+    COMMIT_TOOL_NAME,
+    JOURNAL_CHANGED_MESSAGE,
     REFRESH_DISABLED_MESSAGE,
     BookingService,
     read_refresh_status,
@@ -68,10 +73,15 @@ from portfolio_dashboard.request_client import (
 from portfolio_dashboard.sheet_tables import InstrumentRecord, Tables
 from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.snapshot_source import SnapshotSource
-from portfolio_dashboard.watchlist_writer import FakeSheetsSession, _FakeHttpResponse
+from portfolio_dashboard.watchlist_writer import (
+    FakeSheetsSession,
+    _FakeHttpResponse,
+    cell_value,
+)
 
 DEMO_POSITION_NAME = "Demo-Aktie A"
 DEMO_ISIN = "DE000DEMO001"
+DEMO_GOOGLE_SYMBOL = "XETR:DEM"
 DEMO_NOW = datetime(2026, 10, 23, 13, 30, tzinfo=UTC)
 
 
@@ -103,7 +113,7 @@ def _make_reader(isin: str = DEMO_ISIN, name: str = "Demo-Aktie A"):
                     name=name,
                     instrument_type=InstrumentType.STOCK,
                     source_row=2,
-                    google_symbol="XETR:DEM",
+                    google_symbol=DEMO_GOOGLE_SYMBOL,
                 ),
             ),
             transactions=(),
@@ -145,7 +155,6 @@ def _make_service(
         enabled=True,
         spreadsheet_id=SHEET_ID,
         expected_owner_ref=OWNER_REF,
-        tab_policies={JournalTabRole.TRANSACTIONS: TRANSACTIONS_TAB_POLICY},
     )
     tmp_path.mkdir(parents=True, exist_ok=True)
     log_dir = tmp_path / "change-log"
@@ -236,6 +245,165 @@ def _position_units(depot_payload: dict[str, Any], name: str) -> str:
         if pos["name"] == name:
             return str(pos["quantity"]["value"])
     raise AssertionError(f"{name} missing from get_depot payload")
+
+
+def test_receipt_to_updated_depot_offline(tmp_path: Path) -> None:
+    """Rehearse the booking skill against one ASGI session and synthetic workbook (#600).
+
+    :param tmp_path: Isolated workbook log, refresh queue and snapshot files.
+    """
+    clock = _MutableClock(DEMO_NOW)
+    snapshot_dir = tmp_path / "snapshot"
+    copy_demo_snapshot(snapshot_dir)
+    refresh_client = LocalRequestClient(tmp_path / "inputs", snapshot_dir, clock=clock)
+    workbook = _new_position_workbook(depot_positions=[
+        (DEMO_POSITION_NAME, DEMO_GOOGLE_SYMBOL, 10, 201),
+        ("Beispiel Beta", "ETR:BET", 5, 101),
+    ])
+    workbook["Transaktionen"][1][2] = cell_value(DEMO_ISIN)
+    workbook["Instrumente"][1][:2] = [cell_value(DEMO_ISIN), cell_value(DEMO_POSITION_NAME)]
+    workbook["Instrumente"][1][7] = cell_value(DEMO_GOOGLE_SYMBOL)
+    workbook["Kurse_manuell"][1][0] = cell_value(DEMO_ISIN)
+    session = FakeSheetsSession({SHEET_ID: workbook})
+    service, _, change_log = _make_service(
+        tmp_path, refresh_client=refresh_client, clock=clock, session=session
+    )
+    workbook = session.workbooks[SHEET_ID]
+    app = create_mcp_app(
+        SnapshotSource.from_dir(snapshot_dir, clock=clock),
+        _settings(),
+        clock=clock,
+        booking_service=service,
+        refresh_client=refresh_client,
+    )
+    buy = {
+        "isin": DEMO_ISIN, "date": "2026-10-19", "kind": "Kauf",
+        "units": "5", "price_eur": "20", "fee_eur": "1", "broker_ref": "RECEIPT-1",
+    }
+    sale = {
+        "isin": DEMO_ISIN, "date": "2026-10-20", "kind": "Verkauf",
+        "units": "3", "price_eur": "40", "tax_eur": "2", "broker_ref": "RECEIPT-2",
+    }
+    batch = {"rows": [
+        {**buy, "date": "2026-10-21", "units": "2", "broker_ref": "CSV-1"},
+        {**sale, "date": "2026-10-21", "units": "1", "broker_ref": "CSV-2"},
+    ]}
+
+    with TestClient(app, base_url=BASE_URL) as client:
+        def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            """Call a tool and require a successful MCP result."""
+            is_error, payload = _call_tool(client, name, arguments)
+            assert not is_error, payload
+            return payload
+
+        def preview(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            """Require a committable preview that performs no Sheet write."""
+            before = _post_count(session)
+            result = call(name, arguments)
+            assert result["can_commit"] and result["token"], (result["errors"], result["warnings"])
+            assert not result["stored"]
+            assert _post_count(session) == before
+            return result
+
+        def confirm(preview_result: dict[str, Any]) -> dict[str, Any]:
+            """Simulate the owner's yes and verify exactly one write and its readback."""
+            before = _post_count(session)
+            result = call("commit_booking", {"token": preview_result["token"]})
+            assert result["written"] and result["readback_verified"]
+            assert _post_count(session) == before + 1
+            return result
+
+        depot_args = {"name": DEMO_POSITION_NAME}
+        assert _position_units(call("get_depot", depot_args), DEMO_POSITION_NAME) == "10"
+
+        purchase = preview("preview_booking", buy)
+        assert (purchase["units_before"], purchase["units_after"]) == ("10", "15")
+        assert not change_log.db_path.exists()
+        purchase_commit = confirm(purchase)
+        assert purchase_commit["units_after"] == "15"
+        request_id = purchase_commit["refresh"]["id"]
+        refresh_args = {"request_id": request_id}
+        assert call("get_refresh_status", refresh_args)["label"] == "wartet"
+
+        partial_sale = preview("preview_booking", sale)
+        assert (partial_sale["units_before"], partial_sale["units_after"]) == ("15", "12")
+        assert partial_sale["realized"]["realized_after_tax_eur"] == "57.70"
+        assert confirm(partial_sale)["units_after"] == "12"
+
+        collection = preview("preview_bookings", batch)
+        assert collection["planned_count"] == 2
+        batch_commit = confirm(collection)
+        assert [booking["units_after"] for booking in batch_commit["bookings"]] == ["14", "13"]
+        repeated = call("preview_bookings", batch)
+        assert repeated["skipped_count"] == 2 and repeated["planned_count"] == 0
+        assert repeated["token"] is None and _post_count(session) == 3
+
+        first_purchase = preview("preview_booking", {
+            **buy, "isin": ISIN_B, "name": "Beispiel Neu", "instrument_type": "Aktie",
+            "category": "Industrie", "units": "4", "broker_ref": "NEW-1",
+        })
+        assert first_purchase["new_position"]
+        new_position = confirm(first_purchase)
+        assert new_position["units_after"] == "4"
+        row = workbook["Depot"][new_position["depot_insert_row"] - 1]
+        assert row[0]["userEnteredValue"] == {"stringValue": "Beispiel Neu"}
+        assert "formulaValue" in row[3]["userEnteredValue"]
+        assert workbook["Instrumente"][-1][0] == cell_value(ISIN_B)
+
+        before_correction = deepcopy(workbook)
+        correction = preview("preview_correction", {
+            "txn_id": purchase_commit["txn_id"], "changes": {"units": "6"},
+        })
+        assert (correction["units_before"], correction["units_after"]) == ("13", "14")
+        correction_commit = confirm(correction)
+        assert workbook["Transaktionen"][purchase_commit["target_row"] - 1][4] == cell_value(6)
+        assert workbook["Depot"][9][8] == cell_value(221)
+        undo = preview("preview_undo", {"change_id": correction_commit["change_id"]})
+        confirm(undo)
+        assert workbook == before_correction
+
+        # Simulate the publisher's new snapshot while the old manifest is still cached.
+        clock.advance(BOOKING_REFRESH_WINDOW + timedelta(seconds=1))
+        assert _position_units(call("get_depot", depot_args), DEMO_POSITION_NAME) == "10"
+        restored_units = Decimal(batch_commit["bookings"][-1]["units_after"])
+        _publish_updated_units(snapshot_dir, DEMO_POSITION_NAME, restored_units, clock())
+        _write_status(snapshot_dir, request_id, "done")
+        assert call("get_refresh_status", refresh_args)["label"] == "fertig"
+        assert _position_units(call("get_depot", depot_args), DEMO_POSITION_NAME) == "13"
+
+        lost = preview("preview_booking", {
+            **buy, "date": "2026-10-22", "units": "1", "broker_ref": "LOST-1",
+        })
+        session.drop_post_response = True
+        lost_args = {"token": lost["token"]}
+        posts_before_loss = _post_count(session)
+        unknown = call("commit_booking", lost_args)
+        session.drop_post_response = False
+        assert unknown["status"] == "unknown" and not unknown["readback_verified"]
+        assert workbook["Transaktionen"][-1][10] == cell_value("LOST-1")
+        assert call("commit_booking", lost_args) == unknown
+        assert _post_count(session) == posts_before_loss + 1
+
+        change_id = unknown["change_id"]
+        log_entry = call("list_changes", {"limit": 1})["changes"][0]
+        assert (log_entry["change_id"], log_entry["state"]) == (change_id, "unklar")
+        # Operator-side reconciliation reads the Sheet and updates the private log.
+        assert service._writer is not None
+        grant = JournalWriteGrant(OWNER_REF, SHEET_ID, change_id, COMMIT_TOOL_NAME, clock())
+        reconciled = service._writer.reconcile(change_id, COMMIT_TOOL_NAME, grant=grant)
+        assert reconciled.status is JournalWriteStatus.ALREADY_WRITTEN
+        assert call("list_changes", {"limit": 1})["changes"][0]["state"] == "geschrieben"
+        assert _post_count(session) == posts_before_loss + 1
+
+        stale = preview("preview_booking", {
+            **buy, "date": "2026-10-23", "broker_ref": "STALE-1",
+        })
+        workbook["Transaktionen"][1][11] = cell_value("Manuell bearbeitet")
+        manually_edited = deepcopy(workbook)
+        is_error, error = _call_tool(client, "commit_booking", {"token": stale["token"]})
+        assert is_error and JOURNAL_CHANGED_MESSAGE in error
+        assert workbook == manually_edited
+        assert _post_count(session) == posts_before_loss + 1
 
 
 def test_ac1_commit_queues_refresh_and_done_reloads_get_depot(tmp_path: Path) -> None:
