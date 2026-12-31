@@ -48,6 +48,7 @@ export const TABS = [
 ];
 
 export const IMPORT_ROUTE = { id: "import", name: "Claude-Import" };
+export const REPORTS_ROUTE = { id: "berichte", name: "Berichte", open: true };
 export const REPORT_DETAIL_ROUTE = { id: "berichte", name: "Bericht", open: true };
 
 /**
@@ -62,8 +63,8 @@ export function parseRoute(hash) {
   if (id === IMPORT_ROUTE.id && sub === null) {
     return { tab: IMPORT_ROUTE, sub: null, query: query.join("?") };
   }
-  if (id === REPORT_DETAIL_ROUTE.id && sub !== null) {
-    return { tab: REPORT_DETAIL_ROUTE, sub, query: query.join("?") };
+  if (id === REPORTS_ROUTE.id) {
+    return { tab: sub === null ? REPORTS_ROUTE : REPORT_DETAIL_ROUTE, sub, query: query.join("?") };
   }
   const tab = TABS.find((candidate) => candidate.id === id);
   // hasOwn: `#/technik/constructor` must not pass as a sub-area.

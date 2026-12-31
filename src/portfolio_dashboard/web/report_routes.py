@@ -889,6 +889,7 @@ def _removal_question_view(
         affected_reports.append({
             "report_id": stored.report_id,
             "version": stored.generation,
+            "name": stored.ingested.report.listing.name,
             "origin": stored.ingested.origin.value,
             "run_id": stored.ingested.report.run_id,
             "completed_at": _format_temporal(stored.ingested.report.completed_at),

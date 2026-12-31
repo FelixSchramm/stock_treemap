@@ -774,6 +774,7 @@ def test_removal_decision_keep_dismiss_delete_and_guards(tmp_path: Path) -> None
     q = items[0]
     expected_ids = sorted([r1.report.report_id, r2.report.report_id])
     assert q["affected_report_ids"] == expected_ids
+    assert all(isinstance(item.get("name"), str) and item["name"] for item in q["affected_reports"])
     assert r3_later.report.report_id not in q["affected_report_ids"]
     assert q["can_delete"] is True
 

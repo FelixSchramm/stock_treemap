@@ -29,6 +29,23 @@ function errorMessage(status, answer) {
 }
 
 /**
+ * Build a URL path with encoded non-empty query parameters.
+ *
+ * @param {string} path Same-origin path such as `/api/reports`.
+ * @param {object} [params] Key-value map; null, undefined and empty strings are omitted.
+ * @returns {string} Path with optional `?query` suffix.
+ */
+export function buildQuery(path, params = {}) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value === null || value === undefined || value === "") continue;
+    search.set(key, String(value));
+  }
+  const query = search.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+/**
  * Fetch one API path.
  *
  * @param {string} path Same-origin path such as `/api/status`.
@@ -51,8 +68,11 @@ export async function api(path, headers = {}) {
   // Parsed anew for every call, so a caller changing its copy cannot alter the cache.
   if (response.status === 304 && cached) return JSON.parse(cached.text);
   if (!response.ok) {
-    const message = errorMessage(response.status, await response.json().catch(() => null));
-    throw Object.assign(new Error(message), { status: response.status });
+    const answer = await response.json().catch(() => null);
+    throw Object.assign(new Error(errorMessage(response.status, answer)), {
+      status: response.status,
+      body: answer,
+    });
   }
   let text;
   let body;
@@ -118,4 +138,14 @@ export async function post(path, body, headers = {}) {
  */
 export async function postRaw(path, rawBody, contentType = "application/json", headers = {}) {
   return sendPost(path, rawBody, contentType, headers);
+}
+
+/**
+ * Fetch one page of the protected report archive without touching the shared cache.
+ *
+ * @param {object} [params] Optional filters (`limit`, `cursor`, `symbol`, `venue`, `currency`, `identity_status`).
+ * @returns {Promise<{items: object[], next_cursor: ?string}>} Paged history answer.
+ */
+export async function fetchReportHistory(params = {}) {
+  return api(buildQuery("/api/reports", params));
 }
