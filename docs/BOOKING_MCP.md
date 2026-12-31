@@ -48,6 +48,20 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
   dieser Zeile, lässt Formeln unverändert und führt die Löschung nur aus, wenn
   ISIN und Symbol beim Bestätigen noch übereinstimmen. Jede Änderung wird im
   Änderungsprotokoll (`journal_change_log.sqlite3`) erfasst.
+- **`preview_correction`, `list_changes` und `preview_undo` (#515):**
+  Korrigiert oder entfernt eine vorhandene Buchung über dasselbe
+  Vorschau-Token-Prinzip; alle Vorschauen werden über `commit_booking(token)`
+  in einer einzigen `values:batchUpdate`-Anfrage übernommen. Die `txn_id`
+  bleibt bei Korrekturen erhalten; beim Entfernen bleibt eine leere Zeile und
+  die ID wird nicht wiederverwendet (das Änderungsprotokoll prüft dazu sowohl
+  `cells_before` als auch `cells_after`). Die Korrekturvorschau zeigt beide
+  Zeilen (vorher/nachher), Stückzahl, Kosten sowie jeden späteren Verkauf mit
+  geändertem FIFO-Ergebnis; spätere Fehlbestände, verknüpfte Umbuchungen sowie
+  fehlende oder mehrdeutige Nebenblattzeilen (ohne Raten, mit Zeilennummern)
+  werden abgelehnt. `list_changes` listet Korrekturen und Rücknahmen neueste
+  zuerst, ohne die Protokolldatei anzulegen. `preview_undo` stellt exakt die
+  protokollierten Vorher-Zellen wieder her und lehnt ab, sobald eine dieser
+  Zellen inzwischen verändert wurde.
 
 ## Regeln und Schutzgrenzen
 

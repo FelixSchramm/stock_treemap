@@ -469,6 +469,9 @@ def test_initialize_tools_list_and_get_status_match_api_status(tmp_path):
             "commit_booking",
             "preview_watchlist_change",
             "commit_watchlist_change",
+            "preview_correction",
+            "list_changes",
+            "preview_undo",
         ]
         assert all(
             tool["annotations"]["readOnlyHint"]

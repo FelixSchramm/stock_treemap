@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from portfolio_dashboard.analysis_report_store import _HEX32_RE
 from portfolio_dashboard.booking_plan import (
     TOLERANCE_EUR,
     BookingEffect,
@@ -42,6 +43,14 @@ from portfolio_dashboard.booking_plan import (
     _resolve_amount,
     plan_booking,
 )
+from portfolio_dashboard.correction_plan import (
+    AffectedSale,
+    SideTabNote,
+    compute_affected_sales,
+    is_blank_cell,
+    later_oversell_issue,
+    plan_correction,
+)
 from portfolio_dashboard.depot_row_plan import (
     plan_new_position_rows,
     validate_new_instrument_fields,
@@ -51,10 +60,12 @@ from portfolio_dashboard.journal_writer import (
 )
 from portfolio_dashboard.journal_writer import (
     DEPOT_ALLOWED_INVESTED_COLUMNS,
+    DEPOT_FORBIDDEN_COLUMNS,
     CellKind,
     DepotRowInsert,
     JournalCellValue,
     JournalChangeLogError,
+    JournalChangeRecord,
     JournalChangeState,
     JournalTabRole,
     JournalWriteGrant,
@@ -64,6 +75,7 @@ from portfolio_dashboard.journal_writer import (
     RowWriteMode,
     SheetsJournalWriter,
     SqliteJournalChangeLog,
+    _validate_tab_headers,
 )
 from portfolio_dashboard.ledger import (
     INFLOWS,
@@ -80,15 +92,73 @@ from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
     PRICE_COLUMNS,
     TRANSACTION_COLUMNS,
+    InstrumentRecord,
     TableSchemaError,
     _isin,
     parse_tables,
 )
 from portfolio_dashboard.sheets_adapter import JournalReadResult
-from portfolio_dashboard.watchlist_writer import _GridCell
+from portfolio_dashboard.watchlist_writer import _cell_at, _GridCell
 from portfolio_dashboard.web.report_import import _TOKEN_RE, MAX_PREVIEWS, PREVIEW_TTL
 
 COMMIT_TOOL_NAME = "commit_booking"
+COMMIT_CORRECTION_TOOL_NAME = "commit_correction"
+COMMIT_UNDO_TOOL_NAME = "commit_undo"
+DEFAULT_LIST_CHANGES_LIMIT = 50
+MAX_LIST_CHANGES_LIMIT = 1000
+CORRECTION_PREVIEW_READY_NOTE = (
+    "Korrekturvorschau speichert nichts im Sheet oder Protokoll. Zeige beide Zeilen "
+    "(vorher/nachher), Stückzahl, Kosten, betroffene spätere Verkäufe, Nebenblätter und "
+    "Warnungen vollständig an, frage ausdrücklich nach und rufe commit_booking(token) erst "
+    "nach einem ausdrücklichen Ja zu genau dieser Vorschau auf."
+)
+CORRECTION_PREVIEW_WARNINGS_NOTE = (
+    "Die Korrekturvorschau enthält Warnungen und hat deshalb noch kein Token erhalten. "
+    "Zeige alle Details und Warnungen vollständig an. Nur nach ausdrücklicher Bestätigung "
+    "des Besitzers darfst du preview_correction erneut mit accept_warnings=true aufrufen."
+)
+CORRECTION_PREVIEW_ERRORS_NOTE = (
+    "Die Korrekturvorschau enthält Fehler und kann nicht ausgeführt werden. "
+    "Es wurde kein Token vergeben."
+)
+UNDO_PREVIEW_READY_NOTE = (
+    "Rücknahmevorschau speichert nichts im Sheet oder Protokoll. Zeige alle betroffenen "
+    "Zellen (aktuell/wiederhergestellt) und betroffenen Verkäufe vollständig an, frage "
+    "ausdrücklich nach und rufe commit_booking(token) erst nach einem ausdrücklichen Ja "
+    "zu genau dieser Vorschau auf."
+)
+UNDO_PREVIEW_ERRORS_NOTE = (
+    "Die Rücknahme ist nicht möglich; es wurde kein Token vergeben und nichts wird geändert."
+)
+INVALID_CHANGE_ID_MESSAGE = (
+    "Ungültige Änderungs-ID; erwartet wird eine 32-stellige Hex-ID aus list_changes."
+)
+INVALID_LIMIT_MESSAGE = (
+    f"limit muss eine ganze Zahl zwischen 1 und {MAX_LIST_CHANGES_LIMIT} sein."
+)
+INVALID_CHANGES_OBJECT_MESSAGE = "changes muss ein Objekt mit Feldänderungen sein."
+INVALID_REMOVE_MESSAGE = "remove muss ein Wahrheitswert (true/false) sein."
+CHANGE_NOT_FOUND_MESSAGE = "Änderungs-ID ist im Änderungsprotokoll nicht vorhanden."
+CHANGE_NOT_WRITTEN_MESSAGE = (
+    "Diese Änderung wurde noch nicht geschrieben und kann nicht rückgängig gemacht werden."
+)
+CHANGE_STATE_UNKNOWN_MESSAGE = (
+    "Diese Änderung hat den Status 'unklar'; bitte zuerst prüfen/abgleichen, bevor sie "
+    "rückgängig gemacht wird."
+)
+UNDO_FORMULA_UNSUPPORTED_MESSAGE = (
+    "Änderungen mit Formeln (z. B. eingefügte Depot-Zeilen) können nicht automatisch "
+    "rückgängig gemacht werden; bitte manuell prüfen."
+)
+UNDO_NO_CHANGES_MESSAGE = "Diese Änderung enthält keine wiederherstellbaren Zelländerungen."
+UNDO_CORRUPT_RECORD_MESSAGE = (
+    "Protokolleintrag kann nicht eindeutig zugeordnet werden; bitte manuell prüfen."
+)
+_CORRECTION_SIDE_TABS = (
+    JournalTabRole.PURCHASES,
+    JournalTabRole.SALES,
+    JournalTabRole.DEPOT,
+)
 BOOKING_DISABLED_MESSAGE = (
     "Buchungen sind deaktiviert (JOURNAL_WRITES_ENABLED muss exakt 1 sein)."
 )
@@ -263,15 +333,21 @@ class _BookingPreviewRecord:
     journal_fingerprint: str
     created_at: datetime
     expires_at: datetime
+    tool: str = COMMIT_TOOL_NAME
     is_batch: bool = False
+    is_correction: bool = False
+    is_undo: bool = False
+    undo_of: str | None = None
+    remove: bool = False
     skipped: tuple[dict[str, object], ...] = ()
+    affected_sales: tuple[dict[str, object], ...] = ()
     depot_insert: DepotRowInsert | None = None
     first_result: dict[str, object] | None = None
 
     def __repr__(self) -> str:
         ids = [entry.txn_id for entry in self.entries]
         return (
-            f"_BookingPreviewRecord(txn_ids={ids!r}, "
+            f"_BookingPreviewRecord(tool={self.tool!r}, txn_ids={ids!r}, "
             f"is_batch={self.is_batch!r}, committed={self.first_result is not None!r})"
         )
 
@@ -334,6 +410,8 @@ def _serialize_cell_value(cell: JournalCellValue) -> str | None:
     if cell.kind is CellKind.NUMBER:
         assert cell.number is not None
         return _format_decimal(cell.number)
+    if cell.kind is CellKind.FORMULA:
+        return cell.formula
     assert cell.day is not None
     return cell.day.isoformat()
 
@@ -508,7 +586,8 @@ def _reserved_all_tabs_from_log(
     max_unknown_rows: dict[JournalTabRole, int] = {}
     has_unknown_depot_insert = False
     for record in records:
-        for cell in record.cells_after:
+        # Include cells_before so removed or undone booking IDs stay retired forever.
+        for cell in (*record.cells_before, *record.cells_after):
             if (
                 cell.tab is JournalTabRole.TRANSACTIONS
                 and _normal_header(cell.column) == "txn_id"
@@ -516,6 +595,7 @@ def _reserved_all_tabs_from_log(
                 and cell.value.text is not None
             ):
                 reserved_ids.add(cell.value.text)
+        for cell in record.cells_after:
             if record.state is JournalChangeState.UNKNOWN:
                 if cell.row > max_unknown_rows.get(cell.tab, 1):
                     max_unknown_rows[cell.tab] = cell.row
@@ -640,12 +720,126 @@ def _verify_row_cells(
         if col_idx is None:
             return False
         cell = row[col_idx] if col_idx < len(row) else _GridCell()
-        if expected.kind is CellKind.EMPTY:
-            if not cell.is_completely_empty:
-                return False
-        elif not expected.matches_cell(cell):
+        if not expected.matches_cell(cell):
             return False
     return True
+
+
+def _serialize_tx_row(row_map: Mapping[str, JournalCellValue]) -> dict[str, str | None] | None:
+    """Serialize all 12 ``Transaktionen`` columns from a typed cell mapping."""
+    if not row_map:
+        return None
+    return {
+        col: _serialize_cell_value(row_map[col]) if col in row_map else None
+        for col in TRANSACTION_COLUMNS
+    }
+
+
+def _serialize_affected_sale(sale: AffectedSale) -> dict[str, object]:
+    """Serialize one sale whose FIFO cost or realised result changes."""
+    return {
+        "txn_id": sale.txn_id,
+        "source_row": sale.source_row,
+        "date": sale.day.isoformat(),
+        "isin": sale.isin,
+        "proceeds_eur": _format_decimal(sale.proceeds_eur, min_decimals=2),
+        "tax_before_eur": _format_decimal(sale.tax_before_eur, min_decimals=2),
+        "tax_after_eur": _format_decimal(sale.tax_after_eur, min_decimals=2),
+        "fifo_cost_before_eur": _format_decimal(sale.fifo_cost_before_eur, min_decimals=2),
+        "fifo_cost_after_eur": _format_decimal(sale.fifo_cost_after_eur, min_decimals=2),
+        "realized_before_tax_before_eur": _format_decimal(
+            sale.realized_before_tax_before_eur, min_decimals=2
+        ),
+        "realized_before_tax_after_eur": _format_decimal(
+            sale.realized_before_tax_after_eur, min_decimals=2
+        ),
+        "realized_after_tax_before_eur": _format_decimal(
+            sale.realized_after_tax_before_eur, min_decimals=2
+        ),
+        "realized_after_tax_after_eur": _format_decimal(
+            sale.realized_after_tax_after_eur, min_decimals=2
+        ),
+    }
+
+
+def _serialize_side_tab_note(note: SideTabNote) -> dict[str, object]:
+    """Serialize one side-tab inspection note for preview output."""
+    return {
+        "tab": note.tab,
+        "status": note.status,
+        "row": note.row,
+        "message": note.message,
+    }
+
+
+def _parse_correction_changes(raw: object) -> dict[str, object]:
+    """Convert raw JSON-like correction fields into typed ``date``/``Decimal``/text values."""
+    if not isinstance(raw, Mapping):
+        raise ToolError(INVALID_CHANGES_OBJECT_MESSAGE)
+    parsed: dict[str, object] = {}
+    for key, value in raw.items():
+        if type(key) is not str:
+            parsed[str(key)] = value
+            continue
+        if key == "date":
+            parsed[key] = _parse_iso_date(value)
+        elif key in ("units", "price_eur", "amount_eur", "fee_eur", "tax_eur"):
+            parsed[key] = _parse_optional_decimal(value, key)
+        elif key in ("isin", "kind", "broker_ref", "note"):
+            parsed[key] = _parse_optional_text(value, key)
+        else:
+            parsed[key] = value
+    return parsed
+
+
+def _serialize_change_record(record: JournalChangeRecord) -> dict[str, object]:
+    """Format one ``JournalChangeRecord`` for ``list_changes`` output."""
+    txn_ids = sorted(
+        {
+            cell.value.text
+            for cell in (*record.cells_before, *record.cells_after)
+            if cell.tab is JournalTabRole.TRANSACTIONS
+            and _normal_header(cell.column) == "txn_id"
+            and cell.value.kind is CellKind.TEXT
+            and cell.value.text is not None
+        }
+    )
+    tabs = sorted({cell.tab.value for cell in (*record.cells_before, *record.cells_after)})
+    has_formula = any(
+        cell.value.kind is CellKind.FORMULA
+        for cell in (*record.cells_before, *record.cells_after)
+    )
+    return {
+        "change_id": record.change_id,
+        "created_at": record.created_at.isoformat(),
+        "updated_at": record.updated_at.isoformat(),
+        "tool": record.tool,
+        "state": record.state.value,
+        "hint": record.hint,
+        "txn_ids": txn_ids,
+        "tabs": tabs,
+        "cells_before": [
+            {
+                "tab": cell.tab.value,
+                "row": cell.row,
+                "column": cell.column,
+                "range_a1": cell.range_a1,
+                "value": _serialize_cell_value(cell.value),
+            }
+            for cell in record.cells_before
+        ],
+        "cells_after": [
+            {
+                "tab": cell.tab.value,
+                "row": cell.row,
+                "column": cell.column,
+                "range_a1": cell.range_a1,
+                "value": _serialize_cell_value(cell.value),
+            }
+            for cell in record.cells_after
+        ],
+        "can_undo": record.state is JournalChangeState.WRITTEN and not has_formula,
+    }
 
 
 def _serialize_new_row(plan: BookingPlan) -> dict[str, str | None] | None:
@@ -975,8 +1169,8 @@ class BookingService:
             oldest = next(iter(self._records))
             self._records.pop(oldest, None)
 
-    def _read_known_isins(self, now: datetime) -> frozenset[str]:
-        """Read ``Instrumente`` via the uncached read-only reader to verify ISINs."""
+    def _read_instruments(self, now: datetime) -> Mapping[str, InstrumentRecord]:
+        """Read ``Instrumente`` records via the uncached read-only reader."""
         assert self._journal_reader is not None
         try:
             result = self._journal_reader(now)
@@ -984,7 +1178,11 @@ class BookingService:
             raise ToolError(INSTRUMENTS_UNAVAILABLE_MESSAGE) from None
         if result.snapshot.status is SnapshotStatus.FAILED or result.tables is None:
             raise ToolError(INSTRUMENTS_UNAVAILABLE_MESSAGE)
-        return frozenset(rec.isin for rec in result.tables.instruments)
+        return {rec.isin: rec for rec in result.tables.instruments}
+
+    def _read_known_isins(self, now: datetime) -> frozenset[str]:
+        """Read ``Instrumente`` via the uncached read-only reader to verify ISINs."""
+        return frozenset(self._read_instruments(now))
 
     def _read_transactions_grid(self) -> list[list[_GridCell]]:
         """Read the fresh raw ``Transaktionen`` value+formula grid via the writer."""
@@ -1011,8 +1209,14 @@ class BookingService:
         row_changes: tuple[RowChange, ...],
         journal_fingerprint: str,
         now: datetime,
+        tool: str = COMMIT_TOOL_NAME,
         is_batch: bool = False,
+        is_correction: bool = False,
+        is_undo: bool = False,
+        undo_of: str | None = None,
+        remove: bool = False,
         skipped: Sequence[dict[str, object]] = (),
+        affected_sales: Sequence[dict[str, object]] = (),
         depot_insert: DepotRowInsert | None = None,
     ) -> tuple[str, datetime]:
         """Bind a new opaque preview token to ``entries`` and ``journal_fingerprint``."""
@@ -1026,8 +1230,14 @@ class BookingService:
             journal_fingerprint=journal_fingerprint,
             created_at=now,
             expires_at=expires_at,
+            tool=tool,
             is_batch=is_batch,
+            is_correction=is_correction,
+            is_undo=is_undo,
+            undo_of=undo_of,
+            remove=remove,
             skipped=tuple(copy.deepcopy(dict(item)) for item in skipped),
+            affected_sales=tuple(copy.deepcopy(dict(item)) for item in affected_sales),
             depot_insert=depot_insert,
         )
         with self._lock:
@@ -1885,6 +2095,471 @@ class BookingService:
             "message": message if all_verified else READBACK_MISMATCH_MESSAGE,
         }
 
+    def preview_correction(
+        self,
+        *,
+        txn_id: str,
+        changes: dict[str, object] | None = None,
+        remove: bool = False,
+        accept_warnings: bool = False,
+    ) -> dict[str, object]:
+        """Preview correcting or removing one existing booking without writing.
+
+        Keeps ``txn_id`` unchanged on edits, leaves an empty row on removal (with
+        its ``txn_id`` retired via the change log), recalculates configured side
+        tabs and lists every later sale whose FIFO result changes.
+        """
+        if not self.enabled:
+            return _disabled_preview_payload(self._disabled_reason)
+        if type(accept_warnings) is not bool:
+            raise ToolError(INVALID_ACCEPT_WARNINGS_MESSAGE)
+        if type(remove) is not bool:
+            raise ToolError(INVALID_REMOVE_MESSAGE)
+        if type(txn_id) is not str or not txn_id.strip():
+            raise ToolError("txn_id fehlt oder ist ungültig.")
+        if remove and changes is not None:
+            return {
+                "available": True,
+                "enabled": True,
+                "stored": False,
+                "can_commit": False,
+                "requires_warning_confirmation": False,
+                "warnings_accepted": False,
+                "txn_id": txn_id.strip(),
+                "remove": True,
+                "target_row": None,
+                "before_row": None,
+                "after_row": None,
+                "row_changes": [],
+                "affected_sales": [],
+                "side_tab_notes": [],
+                "warnings": [],
+                "errors": [
+                    {
+                        "code": "conflicting_args",
+                        "message": "Bei remove=true dürfen keine changes übergeben werden.",
+                    }
+                ],
+                "token": None,
+                "expires_at": None,
+                "note": CORRECTION_PREVIEW_ERRORS_NOTE,
+            }
+        parsed_changes = None if remove else _parse_correction_changes(changes)
+
+        assert self._writer is not None
+        now = self._now()
+        today = now.astimezone(_BERLIN).date()
+        instruments_by_isin = self._read_instruments(now)
+        tab_policies = self._writer.tab_policies
+        roles = [JournalTabRole.TRANSACTIONS]
+        for side_role in _CORRECTION_SIDE_TABS:
+            if side_role in tab_policies:
+                roles.append(side_role)
+        grids = self._read_plan_grids(tuple(roles))
+
+        plan = plan_correction(
+            txn_id=txn_id,
+            changes=parsed_changes,
+            remove=remove,
+            grids=grids,
+            tab_policies=tab_policies,
+            instruments_by_isin=instruments_by_isin,
+            known_isins=frozenset(instruments_by_isin),
+            today=today,
+        )
+        errors = [_serialize_issue(issue) for issue in plan.errors]
+        warnings = [_serialize_issue(issue) for issue in plan.warnings]
+        affected_sales = [_serialize_affected_sale(sale) for sale in plan.affected_sales]
+        side_tab_notes = [_serialize_side_tab_note(note) for note in plan.side_tab_notes]
+        can_issue_token = not errors and (not warnings or accept_warnings)
+
+        token: str | None = None
+        expires_at: str | None = None
+        if can_issue_token:
+            assert plan.isin is not None and plan.target_row is not None
+            assert plan.units_before is not None
+            fingerprint = _grid_fingerprint(grids)
+            entry = _PlannedRowEntry(
+                txn_id=plan.txn_id,
+                isin=plan.new_isin or plan.isin,
+                trade_day=today,
+                target_row=plan.target_row,
+                planned_cells=dict(plan.after_row),
+                units_before=plan.units_before,
+            )
+            issued_token, issued_expiry = self._store_preview(
+                entries=(entry,),
+                row_changes=plan.row_changes,
+                journal_fingerprint=fingerprint,
+                now=now,
+                tool=COMMIT_CORRECTION_TOOL_NAME,
+                is_correction=True,
+                remove=remove,
+                affected_sales=affected_sales,
+            )
+            token = issued_token
+            expires_at = issued_expiry.isoformat()
+            note_text = CORRECTION_PREVIEW_READY_NOTE
+        elif errors:
+            note_text = CORRECTION_PREVIEW_ERRORS_NOTE
+        else:
+            note_text = CORRECTION_PREVIEW_WARNINGS_NOTE
+
+        return {
+            "available": True,
+            "enabled": True,
+            "stored": False,
+            "can_commit": can_issue_token,
+            "requires_warning_confirmation": bool(not errors and warnings and not accept_warnings),
+            "warnings_accepted": bool(not errors and warnings and accept_warnings),
+            "txn_id": plan.txn_id,
+            "isin": plan.isin,
+            "new_isin": plan.new_isin,
+            "remove": remove,
+            "target_row": plan.target_row,
+            "before_row": _serialize_tx_row(plan.before_row),
+            "after_row": _serialize_tx_row(plan.after_row),
+            "tx_units_before": _serialize_decimal_opt(plan.tx_units_before),
+            "tx_units_after": _serialize_decimal_opt(plan.tx_units_after),
+            "units_before": _serialize_decimal_opt(plan.units_before),
+            "units_after": _serialize_decimal_opt(plan.units_after),
+            "tx_amount_before_eur": _serialize_decimal_opt(
+                plan.tx_amount_before_eur, min_decimals=2
+            ),
+            "tx_amount_after_eur": _serialize_decimal_opt(
+                plan.tx_amount_after_eur, min_decimals=2
+            ),
+            "cost_before_eur": _serialize_decimal_opt(plan.cost_before_eur, min_decimals=2),
+            "cost_after_eur": _serialize_decimal_opt(plan.cost_after_eur, min_decimals=2),
+            "affected_sales": [] if errors else affected_sales,
+            "row_changes": (
+                [] if errors else [_serialize_row_change(change) for change in plan.row_changes]
+            ),
+            "side_tab_notes": side_tab_notes,
+            "warnings": warnings,
+            "errors": errors,
+            "token": token,
+            "expires_at": expires_at,
+            "note": note_text,
+        }
+
+    def list_changes(self, *, limit: int = DEFAULT_LIST_CHANGES_LIMIT) -> dict[str, object]:
+        """List persisted journal change-log records newest first without creating the DB."""
+        if not self.enabled:
+            return {
+                "available": False,
+                "enabled": False,
+                "total_returned": 0,
+                "changes": [],
+                "reason": self._disabled_reason,
+            }
+        if type(limit) is not int or not 1 <= limit <= MAX_LIST_CHANGES_LIMIT:
+            raise ToolError(INVALID_LIMIT_MESSAGE)
+        if self._change_log is None or not self._change_log.db_path.exists():
+            return {
+                "available": True,
+                "enabled": True,
+                "total_returned": 0,
+                "changes": [],
+            }
+        try:
+            records = self._change_log.list_changes(limit=limit)
+        except JournalChangeLogError:
+            raise ToolError(CHANGE_LOG_READ_ERROR_MESSAGE) from None
+        serialized = [_serialize_change_record(record) for record in records]
+        return {
+            "available": True,
+            "enabled": True,
+            "total_returned": len(serialized),
+            "changes": serialized,
+        }
+
+    def preview_undo(self, change_id: str) -> dict[str, object]:
+        """Preview restoring the exact logged ``cells_before`` of a written change.
+
+        Refuses without a token if the change is missing, not ``geschrieben``,
+        contains formulas, or if any logged cell changed in the Sheet since.
+        """
+        if not self.enabled:
+            return _disabled_preview_payload(self._disabled_reason)
+        if type(change_id) is not str or not _HEX32_RE.fullmatch(change_id):
+            raise ToolError(INVALID_CHANGE_ID_MESSAGE)
+
+        def _error_payload(code: str, message: str) -> dict[str, object]:
+            return {
+                "available": True,
+                "enabled": True,
+                "stored": False,
+                "can_commit": False,
+                "undo_of": change_id,
+                "original_tool": None,
+                "row_changes": [],
+                "cells_to_restore": [],
+                "affected_sales": [],
+                "warnings": [],
+                "errors": [{"code": code, "message": message}],
+                "token": None,
+                "expires_at": None,
+                "note": UNDO_PREVIEW_ERRORS_NOTE,
+            }
+
+        if self._change_log is None or not self._change_log.db_path.exists():
+            return _error_payload("change_not_found", CHANGE_NOT_FOUND_MESSAGE)
+        try:
+            record = self._change_log.get(change_id)
+        except JournalChangeLogError:
+            raise ToolError(CHANGE_LOG_READ_ERROR_MESSAGE) from None
+        if record is None:
+            return _error_payload("change_not_found", CHANGE_NOT_FOUND_MESSAGE)
+        if record.state is JournalChangeState.PLANNED:
+            return _error_payload("change_not_written", CHANGE_NOT_WRITTEN_MESSAGE)
+        if record.state is JournalChangeState.UNKNOWN:
+            return _error_payload("change_state_unknown", CHANGE_STATE_UNKNOWN_MESSAGE)
+        if len(record.cells_before) != len(record.cells_after) or not record.cells_after:
+            return _error_payload("corrupt_record", UNDO_CORRUPT_RECORD_MESSAGE)
+        if any(
+            cell.value.kind is CellKind.FORMULA
+            for cell in (*record.cells_before, *record.cells_after)
+        ):
+            return _error_payload("undo_formula_unsupported", UNDO_FORMULA_UNSUPPORTED_MESSAGE)
+
+        assert self._writer is not None
+        tab_policies = self._writer.tab_policies
+        pairs: list[tuple[object, object]] = []
+        roles_ordered: list[JournalTabRole] = []
+        for before_cell, after_cell in zip(record.cells_before, record.cells_after):
+            if (
+                before_cell.tab is not after_cell.tab
+                or before_cell.row != after_cell.row
+                or before_cell.col_index != after_cell.col_index
+                or before_cell.column != after_cell.column
+            ):
+                return _error_payload("corrupt_record", UNDO_CORRUPT_RECORD_MESSAGE)
+            if after_cell.tab not in tab_policies:
+                return _error_payload(
+                    "tab_not_configured",
+                    f"Tabellenblatt '{after_cell.tab.value}' ist nicht konfiguriert.",
+                )
+            policy = tab_policies[after_cell.tab]
+            norm_col = _normal_header(after_cell.column)
+            if (
+                after_cell.tab is JournalTabRole.DEPOT and norm_col in DEPOT_FORBIDDEN_COLUMNS
+            ) or norm_col not in policy.normalized_writable_columns():
+                return _error_payload(
+                    "forbidden_column",
+                    f"Spalte '{after_cell.column}' in '{after_cell.tab.value}' ist gesperrt.",
+                )
+            if after_cell.tab not in roles_ordered:
+                roles_ordered.append(after_cell.tab)
+            if not before_cell.value.same_value(after_cell.value):
+                pairs.append((before_cell, after_cell))
+
+        if not pairs:
+            return _error_payload("no_undo_changes", UNDO_NO_CHANGES_MESSAGE)
+
+        live_grids = self._read_plan_grids(tuple(roles_ordered))
+        for role in roles_ordered:
+            _, hdr_err = _validate_tab_headers(live_grids[role], tab_policies[role])
+            if hdr_err is not None:
+                return _error_payload(hdr_err, _WRITER_MESSAGES[hdr_err])
+
+        grouped_before: dict[tuple[JournalTabRole, int], dict[str, JournalCellValue]] = {}
+        grouped_after: dict[tuple[JournalTabRole, int], dict[str, JournalCellValue]] = {}
+        cells_to_restore: list[dict[str, object]] = []
+        for before_cell, after_cell in pairs:
+            live = _cell_at(live_grids[after_cell.tab], after_cell.row - 1, after_cell.col_index)
+            if live.formula is not None:
+                return _error_payload(
+                    "formula_in_target",
+                    f"Zelle {after_cell.range_a1} ({after_cell.column}) enthält eine Formel; "
+                    "Rücknahme abgelehnt.",
+                )
+            if live.is_error:
+                return _error_payload(
+                    "cell_error_in_target",
+                    f"Zelle {after_cell.range_a1} ({after_cell.column}) enthält einen "
+                    "Sheet-Fehler; Rücknahme abgelehnt.",
+                )
+            if not after_cell.value.matches_cell(live):
+                return _error_payload(
+                    "cell_changed_since",
+                    f"Zelle {after_cell.range_a1} ({after_cell.column}) wurde seit Änderung "
+                    f"{change_id} verändert; Rücknahme abgelehnt. Bitte manuell prüfen.",
+                )
+            key = (after_cell.tab, after_cell.row)
+            grouped_before.setdefault(key, {})[after_cell.column] = after_cell.value
+            grouped_after.setdefault(key, {})[after_cell.column] = before_cell.value
+            cells_to_restore.append(
+                {
+                    "tab": after_cell.tab.value,
+                    "row": after_cell.row,
+                    "column": after_cell.column,
+                    "range_a1": after_cell.range_a1,
+                    "current": _serialize_cell_value(after_cell.value),
+                    "restored": _serialize_cell_value(before_cell.value),
+                }
+            )
+
+        undo_changes = tuple(
+            RowChange(
+                tab=tab,
+                row=row,
+                mode=RowWriteMode.UPDATE_EXISTING,
+                before=MappingProxyType(grouped_before[(tab, row)]),
+                after=MappingProxyType(grouped_after[(tab, row)]),
+            )
+            for tab, row in sorted(grouped_before, key=lambda item: (item[0].value, item[1]))
+        )
+
+        affected_sales: list[dict[str, object]] = []
+        if JournalTabRole.TRANSACTIONS in live_grids:
+            tx_grid = live_grids[JournalTabRole.TRANSACTIONS]
+            header_map = _header_col_map(tx_grid)
+            before_raw = _grid_to_raw_rows(tx_grid)
+            after_raw = [list(row) for row in before_raw]
+            touched_rows: set[int] = set()
+            for before_cell, after_cell in pairs:
+                if after_cell.tab is not JournalTabRole.TRANSACTIONS:
+                    continue
+                row_offset = after_cell.row - 1
+                while len(after_raw) <= row_offset:
+                    after_raw.append([None] * len(header_map))
+                col_idx = header_map.get(_normal_header(after_cell.column))
+                if col_idx is not None:
+                    while len(after_raw[row_offset]) <= col_idx:
+                        after_raw[row_offset].append(None)
+                    after_raw[row_offset][col_idx] = before_cell.value.to_sheets_value()
+                touched_rows.add(after_cell.row)
+            before_tables = parse_tables([INSTRUMENT_COLUMNS], before_raw, [PRICE_COLUMNS])
+            after_tables = parse_tables([INSTRUMENT_COLUMNS], after_raw, [PRICE_COLUMNS])
+            before_ledger = build_ledger(before_tables.transactions)
+            after_ledger = build_ledger(after_tables.transactions)
+            affected_isins = {
+                txn.isin
+                for txn in (*before_tables.transactions, *after_tables.transactions)
+                if txn.source_row in touched_rows
+            }
+            new_invalid = (after_ledger.invalid - before_ledger.invalid) & affected_isins
+            if new_invalid:
+                oversell = later_oversell_issue(
+                    after_tables.transactions,
+                    after_ledger,
+                    new_invalid,
+                    action_label="Rücknahme",
+                )
+                if oversell is not None:
+                    return _error_payload(oversell.code, oversell.message)
+                return _error_payload(
+                    "journal_validation_failed",
+                    "Die Rücknahme würde zu einem inkonsistenten Journal führen.",
+                )
+            affected_sales = [
+                _serialize_affected_sale(sale)
+                for sale in compute_affected_sales(
+                    before_transactions=before_tables.transactions,
+                    after_transactions=after_tables.transactions,
+                    before_ledger=before_ledger,
+                    after_ledger=after_ledger,
+                    affected_isins=affected_isins,
+                )
+            ]
+
+        now = self._now()
+        fingerprint = _grid_fingerprint(live_grids)
+        token, expires_at = self._store_preview(
+            entries=(),
+            row_changes=undo_changes,
+            journal_fingerprint=fingerprint,
+            now=now,
+            tool=COMMIT_UNDO_TOOL_NAME,
+            is_undo=True,
+            undo_of=change_id,
+            affected_sales=affected_sales,
+        )
+        return {
+            "available": True,
+            "enabled": True,
+            "stored": False,
+            "can_commit": True,
+            "undo_of": change_id,
+            "original_tool": record.tool,
+            "row_changes": [_serialize_row_change(change) for change in undo_changes],
+            "cells_to_restore": cells_to_restore,
+            "affected_sales": affected_sales,
+            "warnings": [],
+            "errors": [],
+            "token": token,
+            "expires_at": expires_at.isoformat(),
+            "note": UNDO_PREVIEW_READY_NOTE,
+        }
+
+    def _build_multi_tab_readback_result(
+        self,
+        record: _BookingPreviewRecord,
+        status: JournalWriteStatus,
+        written_ranges: tuple[str, ...],
+        message: str,
+    ) -> dict[str, object]:
+        """Read back all touched tabs once after a correction or undo commit."""
+        assert self._writer is not None
+        roles = tuple(dict.fromkeys(change.tab for change in record.row_changes))
+        grids, read_err = self._writer.read_tabs(roles)
+        base: dict[str, object] = {
+            "available": True,
+            "enabled": True,
+            "written": True,
+            "status": status.value,
+            "tool": record.tool,
+            "change_id": record.change_id,
+            "written_ranges": list(written_ranges),
+            "affected_sales": copy.deepcopy(list(record.affected_sales)),
+        }
+        if record.is_correction and record.entries:
+            entry = record.entries[0]
+            base["txn_id"] = entry.txn_id
+            base["isin"] = entry.isin
+            base["target_row"] = entry.target_row
+            base["remove"] = record.remove
+        if record.is_undo:
+            base["undo_of"] = record.undo_of
+        if read_err is not None or grids is None:
+            base["readback_verified"] = False
+            base["message"] = READBACK_FAILED_MESSAGE
+            return base
+
+        try:
+            all_ok = all(
+                _verify_row_cells(grids[change.tab], change.row, change.after)
+                for change in record.row_changes
+            )
+            if record.is_correction and record.entries and JournalTabRole.TRANSACTIONS in grids:
+                tx_grid = grids[JournalTabRole.TRANSACTIONS]
+                readback_tables = _parse_transactions_grid(tx_grid)
+                entry = record.entries[0]
+                if record.remove:
+                    row_present = any(
+                        txn.txn_id == entry.txn_id for txn in readback_tables.transactions
+                    )
+                    row_blank = all(
+                        is_blank_cell(_cell_at(tx_grid, entry.target_row - 1, col_idx))
+                        for col_idx in range(len(TRANSACTION_COLUMNS))
+                    )
+                    if row_present or not row_blank:
+                        all_ok = False
+                else:
+                    found = any(
+                        txn.txn_id == entry.txn_id and txn.source_row == entry.target_row
+                        for txn in readback_tables.transactions
+                    )
+                    if not found or entry.isin in readback_tables.incomplete:
+                        all_ok = False
+        except ToolError:
+            all_ok = False
+
+        base["readback_verified"] = all_ok
+        base["message"] = message if all_ok else READBACK_MISMATCH_MESSAGE
+        return base
+
     def _build_readback_result(
         self,
         record: _BookingPreviewRecord,
@@ -1893,6 +2568,8 @@ class BookingService:
         message: str,
     ) -> dict[str, object]:
         """Read back ``Transaktionen`` after commit to verify ``txn_id`` and units."""
+        if record.is_correction or record.is_undo:
+            return self._build_multi_tab_readback_result(record, status, written_ranges, message)
         if record.is_batch:
             return self._build_batch_readback_result(record, status, written_ranges, message)
         assert self._writer is not None
@@ -2021,10 +2698,10 @@ class BookingService:
 
             request = JournalWriteRequest(
                 change_id=record.change_id,
-                tool=COMMIT_TOOL_NAME,
+                tool=record.tool,
                 rows=_strip_empty_append_cells(record.row_changes),
             )
-            grant = self._grant_factory(record.change_id, COMMIT_TOOL_NAME, now)
+            grant = self._grant_factory(record.change_id, record.tool, now)
             if record.depot_insert is not None:
                 result = self._writer.apply_with_depot_insert(
                     request,
@@ -2047,7 +2724,28 @@ class BookingService:
                 return _copy_result(payload)
 
             if result.status is JournalWriteStatus.UNKNOWN:
-                if record.is_batch:
+                if record.is_correction or record.is_undo:
+                    payload = {
+                        "available": True,
+                        "enabled": True,
+                        "written": False,
+                        "status": result.status.value,
+                        "tool": record.tool,
+                        "change_id": record.change_id,
+                        "written_ranges": list(result.written_ranges),
+                        "affected_sales": copy.deepcopy(list(record.affected_sales)),
+                        "readback_verified": False,
+                        "message": result.message,
+                    }
+                    if record.is_correction and record.entries:
+                        entry = record.entries[0]
+                        payload["txn_id"] = entry.txn_id
+                        payload["isin"] = entry.isin
+                        payload["target_row"] = entry.target_row
+                        payload["remove"] = record.remove
+                    if record.is_undo:
+                        payload["undo_of"] = record.undo_of
+                elif record.is_batch:
                     payload = {
                         "available": True,
                         "enabled": True,
@@ -2101,7 +2799,9 @@ class BookingService:
 __all__: list[str] = [
     "BOOKING_DISABLED_MESSAGE",
     "BOOKING_MISCONFIGURED_MESSAGE",
+    "COMMIT_CORRECTION_TOOL_NAME",
     "COMMIT_TOOL_NAME",
+    "COMMIT_UNDO_TOOL_NAME",
     "JOURNAL_CHANGED_MESSAGE",
     "MAX_BATCH_ROWS",
     "BookingService",
