@@ -471,15 +471,23 @@ def test_ac2_formula_in_target_stops_change_set_and_depot_quantity_is_forbidden(
     assert _post_requests(f2_session) == []
     assert len(f2_session.workbooks[SHEET_ID]["Transaktionen"]) == 1
 
-    # 5. Tampering an untouched formula in Depot during POST marks the log unklar.
+    # 5. Tampering an untouched formula in Depot during POST marks the log unklar,
+    # and subsequent reconcile()/apply() must not auto-clear it to written.
     tamper_session = FakeSheetsSession(_workbook())
     tamper_session.tamper_formula_on_post = ("Depot", 2, 3, "=999")
-    res_tamper = SheetsJournalWriter(_config(), tamper_session, change_log=log).apply(
-        _purchase_request(), grant=_grant()
-    )
+    tamper_writer = SheetsJournalWriter(_config(), tamper_session, change_log=log)
+    res_tamper = tamper_writer.apply(_purchase_request(), grant=_grant())
     assert res_tamper.status is JournalWriteStatus.UNKNOWN
     assert res_tamper.reason == "formula_not_preserved"
     assert log.get(CHANGE_1).state is JournalChangeState.UNKNOWN
+    tamper_session.tamper_formula_on_post = None
+    posts_before_rec = len(_post_requests(tamper_session))
+    rec_tamper = tamper_writer.reconcile(CHANGE_1, "book_purchase", grant=_grant())
+    assert rec_tamper.status is JournalWriteStatus.UNKNOWN
+    assert rec_tamper.reason == "formula_not_preserved"
+    assert log.get(CHANGE_1).state is JournalChangeState.UNKNOWN
+    assert tamper_writer.apply(_purchase_request(), grant=_grant()).reason == "formula_not_preserved"
+    assert len(_post_requests(tamper_session)) == posts_before_rec
 
 
 def test_ac3_synthetic_purchase_writes_three_tabs_in_one_batch_with_numbers_and_dates(tmp_path):
@@ -831,6 +839,23 @@ def test_http_errors_response_mismatch_and_planned_crash_recovery(tmp_path):
     assert crash_res.status is JournalWriteStatus.ALREADY_WRITTEN
     assert log_crash.get(CHANGE_1).state is JournalChangeState.WRITTEN
     assert len(_post_requests(s_crash)) == posts_before
+
+    # PLANNED retry blocked by an unrelated non-empty cell must not overwrite hint with safe_to_repeat.
+    s_blocked = FakeSheetsSession(_workbook())
+    log_blocked = SqliteJournalChangeLog(_private_dir(tmp_path, "log_blocked"))
+    s_blocked.post_hook = lambda _n: _FakeHttpResponse(403, {})
+    w_blocked = SheetsJournalWriter(_config(), s_blocked, change_log=log_blocked)
+    assert w_blocked.apply(_purchase_request(), grant=_grant()).state is JournalChangeState.PLANNED
+    hint_before = log_blocked.get(CHANGE_1).hint
+    s_blocked.post_hook = None
+    unrelated_row = [cell_empty() for _ in TRANSACTION_COLUMNS]
+    unrelated_row[9] = cell_value("Fremdeinwurf")
+    s_blocked.workbooks[SHEET_ID]["Transaktionen"].append(unrelated_row)
+    blocked_res = w_blocked.apply(_purchase_request(), grant=_grant())
+    assert blocked_res.status is JournalWriteStatus.CONFLICT
+    assert blocked_res.reason == "row_not_empty"
+    assert log_blocked.get(CHANGE_1).state is JournalChangeState.PLANNED
+    assert log_blocked.get(CHANGE_1).hint == hint_before
 
 
 def test_ac5_text_starting_with_equals_stays_literal_and_eval_bug_is_caught(tmp_path):

@@ -1706,6 +1706,18 @@ class SheetsJournalWriter:
     ) -> JournalWriteResult:
         """Read-only reconciliation deciding ``geschrieben``, ``geplant`` or ``unklar``."""
         assert self._change_log is not None
+        # Formula tampering cannot be cleared by re-reading target cells alone
+        # because the original formula text is not stored in the change log.
+        if (
+            record.state is JournalChangeState.UNKNOWN
+            and record.hint == _MESSAGES["formula_not_preserved"]
+        ):
+            return _result(
+                JournalWriteStatus.UNKNOWN,
+                "formula_not_preserved",
+                change_id=record.change_id,
+                state=JournalChangeState.UNKNOWN,
+            )
         roles = tuple(dict.fromkeys(cell.tab for cell in record.cells_after))
         for role in roles:
             if role not in self._config.tab_policies:
@@ -1894,25 +1906,27 @@ class SheetsJournalWriter:
                     cells_after=existing.cells_after,
                     after_grids=before_grids,
                 )
-                hint = "" if rec_state is JournalChangeState.WRITTEN else _MESSAGES[rec_reason]
-                try:
-                    self._change_log.set_state(
-                        existing.change_id, rec_state, updated_at=now, hint=hint
+                if rec_state is not JournalChangeState.PLANNED:
+                    hint = (
+                        "" if rec_state is JournalChangeState.WRITTEN else _MESSAGES[rec_reason]
                     )
-                except JournalChangeLogError:
-                    return _result(
-                        JournalWriteStatus.UNKNOWN,
-                        "change_log_error",
-                        change_id=existing.change_id,
-                    )
-                if rec_state is JournalChangeState.WRITTEN:
-                    return _result(
-                        JournalWriteStatus.ALREADY_WRITTEN,
-                        "already_written",
-                        change_id=existing.change_id,
-                        state=JournalChangeState.WRITTEN,
-                    )
-                if rec_state is JournalChangeState.UNKNOWN:
+                    try:
+                        self._change_log.set_state(
+                            existing.change_id, rec_state, updated_at=now, hint=hint
+                        )
+                    except JournalChangeLogError:
+                        return _result(
+                            JournalWriteStatus.UNKNOWN,
+                            "change_log_error",
+                            change_id=existing.change_id,
+                        )
+                    if rec_state is JournalChangeState.WRITTEN:
+                        return _result(
+                            JournalWriteStatus.ALREADY_WRITTEN,
+                            "already_written",
+                            change_id=existing.change_id,
+                            state=JournalChangeState.WRITTEN,
+                        )
                     return _result(
                         JournalWriteStatus.UNKNOWN,
                         rec_reason,
