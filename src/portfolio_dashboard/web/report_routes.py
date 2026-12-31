@@ -9,6 +9,7 @@ confirmed Watchlist removal:
 - ``GET /api/reports/removal-decisions`` (owner only)
 - ``POST /api/reports/removal-decisions/{question_id}`` (owner + writer only)
 - ``GET /api/reports/{report_id}`` (private reader)
+- ``GET /api/reports/{report_id}/pdf`` (private reader, on-demand A4 PDF)
 - ``POST /api/reports/{report_id}/delete`` (owner + writer only)
 - ``POST /api/reports/{report_id}/retry`` (owner + writer only)
 - ``POST /api/reports/{report_id}/resolve`` (owner + writer only)
@@ -25,6 +26,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -67,6 +69,11 @@ from portfolio_dashboard.analysis_report_store import (
     WatchlistSyncPhase,
     WatchlistSyncState,
 )
+from portfolio_dashboard.report_pdf import (
+    ReportPdfError,
+    render_report_pdf,
+    safe_pdf_filename,
+)
 from portfolio_dashboard.sheet_tables import InstrumentRecord, InstrumentType
 from portfolio_dashboard.watchlist_identity import (
     WatchlistCandidate,
@@ -76,7 +83,11 @@ from portfolio_dashboard.watchlist_identity import (
 )
 from portfolio_dashboard.watchlist_sync import stable_identity_key
 from portfolio_dashboard.watchlist_writer import _MESSAGES as _WRITER_MESSAGES
-from portfolio_dashboard.web.report_access import ReportAccess, _utc_now
+from portfolio_dashboard.web.report_access import (
+    _SECURITY_HEADERS,
+    ReportAccess,
+    _utc_now,
+)
 from portfolio_dashboard.web.report_import import (
     _decode_utf8,
     _ImportHttpError,
@@ -92,11 +103,15 @@ REPORTS_LIST_PATH = "/api/reports"
 REPORTS_REMOVAL_DECISIONS_PATH = "/api/reports/removal-decisions"
 REPORTS_REMOVAL_DECISION_PATH = "/api/reports/removal-decisions/{question_id}"
 REPORT_DETAIL_PATH = "/api/reports/{report_id}"
+REPORT_PDF_PATH = "/api/reports/{report_id}/pdf"
 REPORT_DELETE_PATH = "/api/reports/{report_id}/delete"
 REPORT_RETRY_PATH = "/api/reports/{report_id}/retry"
 REPORT_RESOLVE_PATH = "/api/reports/{report_id}/resolve"
 
+logger = logging.getLogger(__name__)
+
 MAX_ACTION_BYTES = 16 * 1024
+_MAX_REVISION_DIGITS = 10
 _HEX32_RE = re.compile(r"[0-9a-f]{32}")
 _CURSOR_RE = re.compile(r"[A-Za-z0-9_-]{1,256}")
 _SAFE_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
@@ -104,6 +119,7 @@ _SAFE_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 _ALLOWED_LIST_PARAMS = frozenset({
     "limit", "cursor", "instrument_id", "symbol", "venue", "currency", "identity_status",
 })
+_ALLOWED_PDF_PARAMS = frozenset({"revision", "revision_id"})
 _ALLOWED_REMOVAL_LIST_PARAMS = frozenset({"include_deferred"})
 _DELETE_KEYS = frozenset({"expected_version", "confirmed"})
 _RETRY_REQUIRED_KEYS = frozenset({"expected_version"})
@@ -118,6 +134,9 @@ _REMOVAL_ALLOWED_KEYS = frozenset({
 _STORE_UNAVAILABLE_MESSAGE = "Berichtsspeicher ist derzeit nicht verfügbar."
 _STORAGE_ERROR_MESSAGE = "Berichtsspeicher konnte derzeit nicht erreicht werden."
 _REPORT_NOT_FOUND_MESSAGE = "Der angeforderte Bericht wurde nicht gefunden."
+_REVISION_NOT_FOUND_MESSAGE = "Die angeforderte DCF-Revision wurde nicht gefunden."
+_INVALID_REVISION_MESSAGE = "Ungültiger Revisionsparameter."
+_PDF_RENDER_ERROR_MESSAGE = "PDF-Erstellung ist derzeit fehlgeschlagen."
 _QUESTION_NOT_FOUND_MESSAGE = "Die angeforderte Entfernungsrückfrage wurde nicht gefunden."
 _INTENT_NOT_FOUND_MESSAGE = "Für diesen Bericht liegt kein Watchlist-Auftrag vor."
 _INVALID_JSON_MESSAGE = "Ungültiges JSON-Format."
@@ -907,6 +926,117 @@ def _parse_report_id_or_404(report_id: str) -> str:
     return report_id
 
 
+def _build_report_detail_payload(
+    stored: StoredReport,
+    revisions: Sequence[DcfRevision],
+    replica_ops: Sequence[ReplicaOp],
+    intent: WatchlistIntent | None,
+    sync_state: WatchlistSyncState | None,
+    members_by_key: Mapping[str, ConfirmedMembership],
+    instrument_provider: Callable[[], Sequence[InstrumentRecord]] | None,
+) -> dict[str, object]:
+    """Build the sanitized detail dictionary shared by JSON detail and PDF export."""
+    report = stored.ingested.report
+    latest_op = replica_ops[-1] if replica_ops else None
+    membership_state = _identity_membership_state(stored.identity, members_by_key)
+    return {
+        "report_id": stored.report_id,
+        "version": stored.generation,
+        "origin": stored.ingested.origin.value,
+        "origin_label": _ORIGIN_LABELS[stored.ingested.origin],
+        "run_id": report.run_id,
+        "payload_sha256": stored.payload_sha256,
+        "timestamps": {
+            "completed_at": _format_temporal(report.completed_at),
+            "as_of": _format_temporal(report.as_of),
+            "archived_at": stored.ingested.archived_at.isoformat(),
+        },
+        "listing": {
+            "name": report.listing.name,
+            "symbol": report.listing.symbol,
+            "venue": report.listing.venue,
+            "currency": report.listing.currency,
+            "isin": report.listing.isin,
+            "share_form": (
+                None if report.listing.share_form is None else report.listing.share_form.value
+            ),
+        },
+        "identity": _identity_view(stored.identity),
+        "summary": [_statement_view(item) for item in report.summary],
+        "opportunities": [_statement_view(item) for item in report.opportunities],
+        "risks": [_statement_view(item) for item in report.risks],
+        "metrics": {
+            name: _metric_view(metric) for name, metric in report.metrics.by_name().items()
+        },
+        "sources": [
+            {
+                "id": source.id,
+                "kind": source.kind.value,
+                "label": source.label,
+                "url": source.url,
+                "published_at": (
+                    None if source.published_at is None else _format_temporal(source.published_at)
+                ),
+                "reference": source.reference,
+            }
+            for source in report.sources
+        ],
+        "scenarios": _scenarios_view(report),
+        "dcf_origin": report.scenarios.origin,
+        "latest_dcf_revision": revisions[-1].revision_number if revisions else None,
+        "dcf_revisions": [_dcf_revision_view(rev) for rev in revisions],
+        "watchlist_linked": membership_state == MembershipState.PRESENT.value,
+        "statuses": {
+            "local": {
+                "status": "saved",
+                "label": "Lokal gespeichert",
+                "version": stored.generation,
+                "archived_at": stored.ingested.archived_at.isoformat(),
+            },
+            "replica": _replica_detail_view(latest_op),
+            "watchlist": _watchlist_detail_view(
+                stored, intent, sync_state, membership_state, instrument_provider,
+            ),
+        },
+    }
+
+
+def _select_pdf_revision(
+    params: Mapping[str, str],
+    revisions: Sequence[DcfRevision],
+) -> DcfRevision | None:
+    """Resolve the requested DCF revision without ever falling back to latest."""
+    has_num = "revision" in params
+    has_id = "revision_id" in params
+    if has_num and has_id:
+        raise _ImportHttpError(422, {"detail": _INVALID_REVISION_MESSAGE})
+    if has_num:
+        raw_num = params["revision"]
+        if (
+            not raw_num
+            or len(raw_num) > _MAX_REVISION_DIGITS
+            or not raw_num.isascii()
+            or not raw_num.isdigit()
+        ):
+            raise _ImportHttpError(422, {"detail": _INVALID_REVISION_MESSAGE})
+        rev_num = int(raw_num)
+        if rev_num < 1:
+            raise _ImportHttpError(422, {"detail": _INVALID_REVISION_MESSAGE})
+        match = next((rev for rev in revisions if rev.revision_number == rev_num), None)
+        if match is None:
+            raise _ImportHttpError(404, {"detail": _REVISION_NOT_FOUND_MESSAGE})
+        return match
+    if has_id:
+        raw_id = params["revision_id"]
+        if not _HEX32_RE.fullmatch(raw_id):
+            raise _ImportHttpError(404, {"detail": _REVISION_NOT_FOUND_MESSAGE})
+        match = next((rev for rev in revisions if rev.revision_id == raw_id), None)
+        if match is None:
+            raise _ImportHttpError(404, {"detail": _REVISION_NOT_FOUND_MESSAGE})
+        return match
+    return revisions[-1] if revisions else None
+
+
 def _parse_removal_ids_and_versions(
     data: Mapping[str, object],
     *,
@@ -1212,69 +1342,80 @@ def install_report_routes(
         except OSError:
             return _safe_json_response({"detail": _STORAGE_ERROR_MESSAGE}, status_code=503)
 
-        report = stored.ingested.report
-        latest_op = replica_ops[-1] if replica_ops else None
-        membership_state = _identity_membership_state(stored.identity, members_by_key)
-        return _safe_json_response({
-            "report_id": stored.report_id,
-            "version": stored.generation,
-            "origin": stored.ingested.origin.value,
-            "origin_label": _ORIGIN_LABELS[stored.ingested.origin],
-            "run_id": report.run_id,
-            "payload_sha256": stored.payload_sha256,
-            "timestamps": {
-                "completed_at": _format_temporal(report.completed_at),
-                "as_of": _format_temporal(report.as_of),
-                "archived_at": stored.ingested.archived_at.isoformat(),
+        return _safe_json_response(
+            _build_report_detail_payload(
+                stored,
+                revisions,
+                replica_ops,
+                intent,
+                sync_state,
+                members_by_key,
+                instrument_provider,
+            )
+        )
+
+    @app.get(REPORT_PDF_PATH)
+    async def get_report_pdf(request: Request, report_id: str) -> Response:
+        """Render a private on-demand A4 PDF copy of a selected report revision."""
+        report_access.private_reader(request)
+        if report_store is None:
+            return _safe_json_response({"detail": _STORE_UNAVAILABLE_MESSAGE}, status_code=503)
+        try:
+            rid = _parse_report_id_or_404(report_id)
+            params = _parse_single_query_params(request, _ALLOWED_PDF_PARAMS)
+            stored = report_store.get_report(rid)
+            if stored is None:
+                return _safe_json_response({"detail": _REPORT_NOT_FOUND_MESSAGE}, status_code=404)
+            revisions = report_store.list_dcf_revisions(rid)
+            selected = _select_pdf_revision(params, revisions)
+            replica_ops = report_store.list_replica_ops(rid)
+            intents = report_store.list_intents(rid)
+            intent = intents[0] if intents else None
+            sync_state = (
+                report_store.get_watchlist_sync_state(intent.intent_id)
+                if intent is not None
+                else None
+            )
+            members_by_key, _, _ = _membership_index(report_store.list_confirmed_memberships())
+            detail = _build_report_detail_payload(
+                stored,
+                revisions,
+                replica_ops,
+                intent,
+                sync_state,
+                members_by_key,
+                None,
+            )
+        except _ImportHttpError as exc:
+            return _safe_json_response(exc.payload, status_code=exc.status_code)
+        except ReportStoreError as exc:
+            return _store_error_to_response(exc)
+        except OSError:
+            return _safe_json_response({"detail": _STORAGE_ERROR_MESSAGE}, status_code=503)
+
+        selected_view = None if selected is None else _dcf_revision_view(selected)
+        filename = safe_pdf_filename(rid, None if selected is None else selected.revision_number)
+        try:
+            pdf_bytes = render_report_pdf(
+                detail,
+                selected_revision=selected_view,
+                total_revisions=len(revisions),
+            )
+        except ReportPdfError:
+            return _safe_json_response({"detail": _PDF_RENDER_ERROR_MESSAGE}, status_code=500)
+        except Exception as exc:
+            logger.error("report_pdf_render_failed error_type=%s", type(exc).__name__)
+            return _safe_json_response({"detail": _PDF_RENDER_ERROR_MESSAGE}, status_code=500)
+
+        return Response(
+            content=pdf_bytes,
+            status_code=200,
+            media_type="application/pdf",
+            headers={
+                **_SECURITY_HEADERS,
+                "Content-Disposition": f'attachment; filename="{filename}"',
             },
-            "listing": {
-                "name": report.listing.name,
-                "symbol": report.listing.symbol,
-                "venue": report.listing.venue,
-                "currency": report.listing.currency,
-                "isin": report.listing.isin,
-                "share_form": (
-                    None if report.listing.share_form is None else report.listing.share_form.value
-                ),
-            },
-            "identity": _identity_view(stored.identity),
-            "summary": [_statement_view(item) for item in report.summary],
-            "opportunities": [_statement_view(item) for item in report.opportunities],
-            "risks": [_statement_view(item) for item in report.risks],
-            "metrics": {
-                name: _metric_view(metric) for name, metric in report.metrics.by_name().items()
-            },
-            "sources": [
-                {
-                    "id": source.id,
-                    "kind": source.kind.value,
-                    "label": source.label,
-                    "url": source.url,
-                    "published_at": (
-                        None if source.published_at is None else _format_temporal(source.published_at)
-                    ),
-                    "reference": source.reference,
-                }
-                for source in report.sources
-            ],
-            "scenarios": _scenarios_view(report),
-            "dcf_origin": report.scenarios.origin,
-            "latest_dcf_revision": revisions[-1].revision_number if revisions else None,
-            "dcf_revisions": [_dcf_revision_view(rev) for rev in revisions],
-            "watchlist_linked": membership_state == MembershipState.PRESENT.value,
-            "statuses": {
-                "local": {
-                    "status": "saved",
-                    "label": "Lokal gespeichert",
-                    "version": stored.generation,
-                    "archived_at": stored.ingested.archived_at.isoformat(),
-                },
-                "replica": _replica_detail_view(latest_op),
-                "watchlist": _watchlist_detail_view(
-                    stored, intent, sync_state, membership_state, instrument_provider,
-                ),
-            },
-        })
+        )
 
     @app.post(REPORT_DELETE_PATH)
     async def delete_report_route(request: Request, report_id: str) -> Response:
@@ -1493,6 +1634,7 @@ __all__ = [
     "REPORTS_REMOVAL_DECISIONS_PATH",
     "REPORT_DELETE_PATH",
     "REPORT_DETAIL_PATH",
+    "REPORT_PDF_PATH",
     "REPORT_RESOLVE_PATH",
     "REPORT_RETRY_PATH",
     "MembershipRecheckResult",

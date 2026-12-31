@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=1.26",
     "pandas>=2.0",
     "plotly>=5.20",
+    "reportlab>=5.2.0",
     "requests>=2.32.4",
     "scipy>=1.12",
     "streamlit[auth]>=1.49",
@@ -21,6 +22,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "pypdf>=7.4.2",
     "pytest>=8.0",
     "pytest-socket>=0.8.1",
     "pytest-xdist>=3.8",

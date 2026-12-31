@@ -218,7 +218,8 @@ class Harness:
         self.app.router.routes = [
             route
             for route in self.app.router.routes
-            if getattr(route, "path", None) not in {"/api/reports", "/api/reports/{report_id}"}
+            if getattr(route, "path", None)
+            not in {"/api/reports", "/api/reports/{report_id}", "/api/reports/{report_id}/pdf"}
         ]
         reader = [Depends(access.private_reader)]
         preview_owner = [Depends(access.owner_dependency(require_writer=False))]
