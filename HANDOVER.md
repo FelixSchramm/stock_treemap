@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 517
-current_pr: null
+current_pr: 628
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -17,15 +17,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- Issue **#517** – PR **#628** (`issue-517-mcp-endpoint`): private loopback-only MCP endpoint with `mcp==2.3.0`, API key guard, strict Host/Origin/1 MiB checks, German instructions, `get_status`, uninstalled unit template and offline tests.
 
 ## Next step
 
-- Start with issue **#517** as `WORKER`.
+- Review PR **#628** for issue **#517** as `REVIEWER`; confirm GitHub CI (full test suite) is green before merging into `agents/portfolio-mcp`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- Full pytest suite was not run locally due to the host memory limit; targeted tests (`tests/test_mcp_server.py`: 48 passed) and `ruff check .` passed.
+- Unit template is stored as `deploy/systemd/depot-mcp.service.template` so `scripts/install_backend.sh` ignores it.
 
 ## Known pitfalls
 
