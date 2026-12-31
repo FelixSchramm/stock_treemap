@@ -1,5 +1,5 @@
 ---
-next_role: REVIEWER
+next_role: WORKER
 current_issue: 544
 current_pr: null
 integration_branch: agents/analysis-reports
