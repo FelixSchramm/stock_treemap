@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 515
-current_pr: 644
+next_role: WORKER
+current_issue: 516
+current_pr: null
 integration_branch: agents/portfolio-api
 issues: [510, 511, 512, 513, 514, 515, 516, 600]
 ---
@@ -18,14 +18,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Issue **#512** merged via PR **#640** (`2b9b09e`) into `agents/portfolio-api` and closed (review fixes in `84683b3`; CI run `53027417833` green for `84683b3`; follow-up #641 opened for scanning beyond 1000 change-log rows).
 - Issue **#513** merged via PR **#642** (`e90a203`) into `agents/portfolio-api` and closed (review fix in `52c7d4a`; CI run `53031360323` green for `52c7d4a`).
 - Issue **#514** merged via PR **#643** (`d3314ad`) into `agents/portfolio-api` and closed (review fixes in `79d5d13`; CI run `53036109153` green for `79d5d13`).
+- Issue **#515** merged via PR **#644** (`cf9e8d6`) into `agents/portfolio-api` and closed (review fixes in `af2ea0d`; CI run `53041579075` green for `af2ea0d`).
 
 ## In progress
 
-- Issue **#515** implemented on `issue-515-booking-corrections` (`91234a1`) with PR **#644** targeting `agents/portfolio-api` (`preview_correction`, `list_changes`, `preview_undo` committed via `commit_booking`; targeted offline tests and `ruff check .` passed; full suite runs on GitHub CI per host rule).
+- None.
 
 ## Next step
 
-- Review PR **#644** for issue **#515** as `REVIEWER`, wait for green GitHub CI on head `91234a1`, merge into `agents/portfolio-api`, and close **#515**.
+- Pick up issue **#516** as `WORKER` on a new branch off `agents/portfolio-api`.
 
 ## Open questions / decisions taken
 
