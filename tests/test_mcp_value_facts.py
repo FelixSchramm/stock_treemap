@@ -636,3 +636,89 @@ def test_read_master_bundle_rejects_corrupt_db_without_leaking_path(tmp_path: Pa
     assert reason
     assert str(bad) not in reason
     assert not isinstance(sqlite3.OperationalError, type(reason))
+
+
+def test_missing_market_cap_same_currency_does_not_report_currency_mismatch():
+    """Same-currency shares report missing market cap cleanly without blaming currency mismatch."""
+    bundle = _complete_synthetic_bundle("SYN1", info_overrides={"marketCap": None})
+    facts = build_value_facts(bundle, as_of=NOW, source_kind="stored")
+    for name in ("pe_trailing", "pb", "ps"):
+        fig = facts["multiples"]["current"][name]
+        assert fig["value"] is None
+        assert "Marktkapitalisierung" in fig["reason"]
+        assert "weichen ab" not in fig["reason"]
+    # Forward P/E depends on price and EPS estimate, not market cap.
+    assert facts["multiples"]["current"]["pe_forward"]["value"] is not None
+
+
+def test_all_nan_statement_column_is_flagged_as_stale():
+    """A balance-sheet column holding only NaN values does not suppress the stale gap."""
+    bundle = _complete_synthetic_bundle("SYN1")
+    balance = bundle["balance"].copy()
+    balance.iloc[:, -1] = np.nan
+    bundle["balance"] = balance
+    facts = build_value_facts(bundle, as_of=NOW, source_kind="stored")
+    stale_gaps = [g for g in facts["gaps"] if g["field"] == "balance_sheet" and g["code"] == "stale"]
+    assert len(stale_gaps) == 1
+
+
+def test_stale_fx_rate_is_rejected_for_cross_currency_multiples():
+    """FX closes older than 7 calendar days are rejected instead of silently mixing currencies."""
+    bundle = _complete_synthetic_bundle(
+        "EUR1.DE", exchange="GER", trading_currency="EUR", reporting_currency="USD"
+    )
+    fx = bundle["prices"]["EURUSD=X"]
+    bundle["prices"]["EURUSD=X"] = fx.loc[fx.index <= pd.Timestamp(NOW.date() - timedelta(days=10))]
+    facts = build_value_facts(bundle, as_of=NOW, source_kind="stored")
+    assert facts["currencies"]["fx_conversion"] is None
+    for name in ("pe_trailing", "pe_forward", "pb", "ps"):
+        fig = facts["multiples"]["current"][name]
+        assert fig["value"] is None
+        assert "EUR" in fig["reason"] and "USD" in fig["reason"]
+
+
+def test_throttling_inside_get_shares_full_fails_with_yahoo_rate_limited(tmp_path: Path):
+    """HTTP 429 inside get_shares_full() ends the load with yahoo_rate_limited."""
+    thr_store = AdhocStore(tmp_path / "inputs_shares", clock=lambda: NOW)
+    thr_service = FreshLoadService(
+        thr_store,
+        ticker_factory=_FakeYahoo(throttle_on="shares").ticker,
+        sleep=lambda _: None,
+        clock=lambda: NOW,
+    )
+    thr = thr_service.start("THR2")
+    assert thr_service.wait_for_idle(timeout=5)
+    thr_state = thr_service.status_and_facts(thr["load_id"])
+    assert thr_state["available"] is False
+    assert thr_state["status"] == "fehlgeschlagen"
+    assert thr_state["code"] == "yahoo_rate_limited"
+    assert "gedrosselt" in thr_state["reason"]
+
+
+def test_daily_limit_holds_across_berlin_dst_fallback_day(tmp_path: Path):
+    """A 25-hour Berlin DST fallback day still enforces the 20/day cap after 24h cleanup."""
+    # 2026-10-25 is a 25-hour Berlin day (CEST -> CET).
+    current = {"now": datetime(2026, 10, 24, 22, 30, tzinfo=UTC)}  # 2026-10-25 00:30+02:00
+    dst_store = AdhocStore(tmp_path / "inputs_dst", clock=lambda: current["now"])
+    service = FreshLoadService(
+        dst_store,
+        ticker_factory=_FakeYahoo().ticker,
+        sleep=lambda _: None,
+        clock=lambda: current["now"],
+    )
+    for i in range(FRESH_LOAD_DAILY_LIMIT):
+        res = service.start(f"DST{i}")
+        assert res["accepted"] is True
+        assert service.wait_for_idle(timeout=5)
+
+    # 24h15m later is still 2026-10-25 (23:45+01:00) in Berlin; store.cleanup() expires the earlier files.
+    current["now"] = datetime(2026, 10, 25, 22, 45, tzinfo=UTC)
+    refused = service.start("DST20")
+    assert refused["accepted"] is False
+    assert refused["code"] == "daily_limit_reached"
+
+    # Once Berlin crosses midnight into 2026-10-26, the cap resets.
+    current["now"] = datetime(2026, 10, 25, 23, 5, tzinfo=UTC)
+    allowed = service.start("DST20")
+    assert allowed["accepted"] is True
+    assert service.wait_for_idle(timeout=5)

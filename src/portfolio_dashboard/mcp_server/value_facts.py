@@ -15,7 +15,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -210,16 +210,23 @@ class FreshLoadService:
         self._max_daily = max_daily
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
+        # Track current Berlin-day job IDs in memory so 25-hour DST fallback days cannot exceed max_daily.
+        self._daily_day: date | None = None
+        self._daily_ids: set[str] = set()
 
     def _daily_used_locked(self) -> int:
         """Count ``facts`` jobs filed on the current Berlin calendar day."""
         assert self._store is not None
         today = self._clock().astimezone(_BERLIN).date()
-        return sum(
-            1
+        if self._daily_day != today:
+            self._daily_day = today
+            self._daily_ids = set()
+        store_ids = {
+            job.id
             for job in self._store.jobs()
             if job.kind == "facts" and job.requested_at.astimezone(_BERLIN).date() == today
-        )
+        }
+        return len(self._daily_ids | store_ids)
 
     def _has_pending_facts_locked(self) -> bool:
         """Return True when at least one open ``facts`` job remains in the store."""
@@ -344,6 +351,7 @@ class FreshLoadService:
                     "daily_limit": self._max_daily,
                 }
             job = self._store.add("facts", ticker, _MCP_SESSION_HASH)
+            self._daily_ids.add(job.id)
             self._ensure_worker_locked()
             return {
                 "accepted": True,

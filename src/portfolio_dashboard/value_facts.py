@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from statistics import stdev
 
@@ -47,6 +47,7 @@ from portfolio_dashboard.technicals import INSUFFICIENT_HISTORY
 
 VALUE_FACTS_SCHEMA_VERSION = 1
 MAX_ANNUAL_YEARS = 5
+_MAX_FX_AGE_DAYS = 7
 
 _ADR_NAME_RE = re.compile(r"\b(?:ADR|ADS|GDR)S?\b|\bDEPOSITARY\b", re.IGNORECASE)
 
@@ -220,14 +221,20 @@ def _statement_row(frame: object, candidates: Sequence[str]) -> tuple[pd.Series 
 
 
 def _statement_dates(frame: object) -> list[date]:
-    """Return sorted unique annual period-end dates in ``frame``."""
+    """Return sorted unique annual period-end dates with at least one finite numeric value."""
     if not isinstance(frame, pd.DataFrame) or frame.empty:
         return []
-    try:
-        parsed = pd.to_datetime(frame.columns)
-    except (TypeError, ValueError):
-        return []
-    return sorted({ts.date() for ts in parsed if pd.notna(ts)})
+    dates: set[date] = set()
+    for idx, label in enumerate(frame.columns):
+        try:
+            ts = pd.Timestamp(label)
+        except (TypeError, ValueError):
+            continue
+        if pd.isna(ts):
+            continue
+        if any(_to_decimal(val) is not None for val in frame.iloc[:, idx]):
+            dates.add(ts.date())
+    return sorted(dates)
 
 
 def _value_at(frame: object, candidates: Sequence[str], period_end: date) -> tuple[Decimal | None, str | None]:
@@ -281,6 +288,8 @@ def _usd_rate(
     if rate is None or rate <= 0:
         return None, None, None
     rate_date = closes.index[-1].date()
+    if on_date is not None and rate_date < on_date - timedelta(days=_MAX_FX_AGE_DAYS):
+        return None, None, None
     usd_per_unit = (Decimal(1) / rate) if quoted_per_usd else rate
     return usd_per_unit, rate_date, pair
 
@@ -1011,23 +1020,30 @@ def build_value_facts(
 
     # Current multiples computed from own figures with explicit FX conversion when needed (AC2).
     market_cap_reporting: Decimal | None = None
-    last_close_reporting: Decimal | None = None
-    currency_gap_reason: str | None = None
-    if market_cap_dec is not None and reporting_currency:
-        if currencies_match:
-            market_cap_reporting = market_cap_dec
-        elif fx_factor is not None:
-            market_cap_reporting = market_cap_dec * fx_factor
-        else:
-            currency_gap_reason = _currency_reason(trading_currency, reporting_currency)
+    market_cap_reason: str | None = None
+    if not trading_currency or not reporting_currency:
+        market_cap_reason = _currency_reason(trading_currency, reporting_currency)
+    elif market_cap_dec is None:
+        market_cap_reason = "Marktkapitalisierung fehlt."
+    elif currencies_match:
+        market_cap_reporting = market_cap_dec
+    elif fx_factor is not None:
+        market_cap_reporting = market_cap_dec * fx_factor
     else:
-        currency_gap_reason = _currency_reason(trading_currency, reporting_currency)
+        market_cap_reason = _currency_reason(trading_currency, reporting_currency)
 
-    if last_close_dec is not None and reporting_currency:
-        if currencies_match:
-            last_close_reporting = last_close_dec
-        elif fx_factor is not None:
-            last_close_reporting = last_close_dec * fx_factor
+    last_close_reporting: Decimal | None = None
+    last_close_reason: str | None = None
+    if not trading_currency or not reporting_currency:
+        last_close_reason = _currency_reason(trading_currency, reporting_currency)
+    elif last_close_dec is None:
+        last_close_reason = _reason_text(completed.reason)
+    elif currencies_match:
+        last_close_reporting = last_close_dec
+    elif fx_factor is not None:
+        last_close_reporting = last_close_dec * fx_factor
+    else:
+        last_close_reason = _currency_reason(trading_currency, reporting_currency)
 
     estimates = _estimates(analysis, trading_currency, reporting_currency, source, snapshot_at)
     fwd_eps_raw = (
@@ -1039,28 +1055,28 @@ def build_value_facts(
         "pe_trailing": _ratio_figure(
             market_cap_reporting, latest_ni, unit="x", period=None, source="calculated",
             as_of=snapshot_at,
-            missing_reason=currency_gap_reason or "Marktkapitalisierung oder letztes Nettoergebnis fehlt.",
+            missing_reason=market_cap_reason or "Letztes Nettoergebnis fehlt.",
             non_positive_reason="KGV nicht definiert (Nettoergebnis <= 0).",
             fx_conversion=fx_info if not currencies_match else None,
         ),
         "pe_forward": _ratio_figure(
             last_close_reporting, fwd_eps, unit="x", period={"label": "0y"}, source="calculated",
             as_of=snapshot_at,
-            missing_reason=currency_gap_reason or "Kurs oder EPS-Schätzung (0y) fehlt.",
+            missing_reason=last_close_reason or "EPS-Schätzung (0y) fehlt.",
             non_positive_reason="Forward-KGV nicht definiert (EPS-Schätzung <= 0).",
             fx_conversion=fx_info if not currencies_match else None,
         ),
         "pb": _ratio_figure(
             market_cap_reporting, latest_eq, unit="x", period=None, source="calculated",
             as_of=snapshot_at,
-            missing_reason=currency_gap_reason or "Marktkapitalisierung oder letztes Eigenkapital fehlt.",
+            missing_reason=market_cap_reason or "Letztes Eigenkapital fehlt.",
             non_positive_reason="KBV nicht definiert (Eigenkapital <= 0).",
             fx_conversion=fx_info if not currencies_match else None,
         ),
         "ps": _ratio_figure(
             market_cap_reporting, latest_rev, unit="x", period=None, source="calculated",
             as_of=snapshot_at,
-            missing_reason=currency_gap_reason or "Marktkapitalisierung oder letzter Umsatz fehlt.",
+            missing_reason=market_cap_reason or "Letzter Umsatz fehlt.",
             non_positive_reason="KUV nicht definiert (Umsatz <= 0).",
             fx_conversion=fx_info if not currencies_match else None,
         ),

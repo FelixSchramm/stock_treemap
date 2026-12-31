@@ -183,7 +183,9 @@ def _facts(
     info = stock.info or {}
     company = _listing(ticker, info)
     analysis = data.fetch(
-        company, sec_user_agent=sec_user_agent, sleep=sleep, clock=clock,
+        company, sec_user_agent=sec_user_agent,
+        sleep=lambda seconds: None if throttled[0] else sleep(seconds),
+        clock=clock,
         # The checked ticker again: it keeps its metadata, so they are not requested twice.
         ticker_factory=lambda symbol: stock if symbol == ticker else wrapped_factory(symbol),
     )
@@ -209,11 +211,14 @@ def _facts(
     code = block or "identity_unconfirmed"
     now = clock()
     valuation = {"code": code, "reason": DCF_BLOCKS[code]}
+    statements = None if code in HARD_BLOCKS else _statements(stock, analysis, sleep)
+    if throttled[0]:
+        raise _Failure("yahoo_rate_limited")
     result: dict[str, object] = {
         "bundle": build_bundle(
             analysis, None, None, None, analysis.get("sec_events"), as_of=now, company_facts=company_facts,
         ),
-        "statements": None if code in HARD_BLOCKS else _statements(stock, analysis, sleep),
+        "statements": statements,
         "valuation": valuation,
     }
     if include_value_facts:
