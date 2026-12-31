@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 599
-current_pr: null
+current_pr: 636
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -22,11 +22,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#599** – PR **#636** (`issue-599-skill-and-guide`, head `97cac6c`) open against `agents/portfolio-mcp`. Adds `skills/value-analysis/SKILL.md` (German value-analysis skill, rules, tool/field table and synthetic example with `+7,00 %` web deviation and confirmed `capex` gap), `docs/MCP_SERVER.md` (self-contained German setup/Funnel/Claude/rollback guide with placeholders only, linked from `docs/PI_BACKEND.md`) and `tests/test_mcp_skill_e2e.py` (offline AC1–AC4 checks including full ASGI end-to-end flow). Targeted tests (`4 passed`) and `ruff check .` passed; full suite runs in GitHub CI.
 
 ## Next step
 
-- Start issue **#599** (Guide the value analysis with a skill and document the MCP service) as `WORKER` on a branch off `agents/portfolio-mcp`.
+- Review PR **#636** for issue **#599** as `REVIEWER`, wait for green full CI on `97cac6c`, merge into `agents/portfolio-mcp` and close `#599`.
 
 ## Open questions / decisions taken
 
