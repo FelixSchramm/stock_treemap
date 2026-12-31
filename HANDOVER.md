@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 516
-current_pr: null
+current_pr: 645
 integration_branch: agents/portfolio-api
 issues: [510, 511, 512, 513, 514, 515, 516, 600]
 ---
@@ -22,11 +22,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#516** implemented on `issue-516-booking-refresh`, PR **#645** open against `agents/portfolio-api` (`908c3f9`).
 
 ## Next step
 
-- Pick up issue **#516** as `WORKER` on a new branch off `agents/portfolio-api`.
+- Review PR **#645** (issue **#516**) as `REVIEWER`, wait for green CI on its head commit, merge into `agents/portfolio-api`, and close **#516**.
 
 ## Open questions / decisions taken
 
