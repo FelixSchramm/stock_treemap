@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 539
-current_pr: null
+current_pr: 593
 integration_branch: agents/analysis-reports
 issues: [537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#539** — PR **#593** (`issue-539-report-store`, `f422c49`) ready for review (`5238 passed, 1 skipped`; ruff clean).
 
 ## Next step
 
-- Start issue **#539** as `WORKER` on a branch off `agents/analysis-reports`.
+- Review PR **#593** for issue **#539** as `REVIEWER`, merge into `agents/analysis-reports`, and close **#539**.
 
 ## Open questions / decisions taken
 
