@@ -38,7 +38,6 @@ Alle Fehler beim Start sind deutsch und enthalten keine Konfigurationswerte:
 
 ## Systemd-Vorlage
 
-Unter [`deploy/systemd/depot-mcp.service.template`](../deploy/systemd/depot-mcp.service.template)
-liegt eine nicht installierte Vorlage. Sie verwendet eine eigene Datei `~/.config/depot-mcp.env`
-(Dateirechte `0600`) und wird wegen der Endung `.template` von `scripts/install_backend.sh`
-nicht automatisch übernommen.
+Unter [`deploy/depot-mcp.service.template`](../deploy/depot-mcp.service.template)
+liegt eine nicht installierte Vorlage außerhalb von `deploy/systemd/`. Sie verwendet eine eigene Datei `~/.config/depot-mcp.env`
+(Dateirechte `0600`) und wird von `scripts/install_backend.sh` nicht automatisch übernommen.

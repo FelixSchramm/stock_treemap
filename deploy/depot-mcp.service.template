@@ -1,4 +1,4 @@
-# Vorlage (nicht automatisch installiert; Endung .template wird von install_backend.sh ignoriert).
+# Vorlage (nicht automatisch installiert; liegt bewusst außerhalb von deploy/systemd/).
 # Erst nach manueller Prüfung als depot-mcp.service nach ~/.config/systemd/user/ kopieren.
 # Separates Env-File ~/.config/depot-mcp.env mit Rechten 0600 anlegen:
 # MCP_ENABLED=1, MCP_TOKEN (>= 32 Zeichen), MCP_PUBLIC_HOST und PORTFOLIO_SNAPSHOT_DIR.

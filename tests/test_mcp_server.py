@@ -569,11 +569,12 @@ def test_web_app_and_backend_do_not_import_mcp():
 
 
 def test_systemd_unit_template_is_not_auto_installed():
-    """Scope check: unit template lives under deploy/systemd/ with .template suffix."""
+    """Scope check: unit template lives under deploy/ (not deploy/systemd/) with .template suffix."""
     repo_root = Path(__file__).resolve().parents[1]
-    template = repo_root / "deploy" / "systemd" / "depot-mcp.service.template"
+    template = repo_root / "deploy" / "depot-mcp.service.template"
     assert template.is_file()
     content = template.read_text(encoding="utf-8")
     assert "python -m portfolio_dashboard.mcp_server" in content
     assert "depot-mcp.env" in content
-    assert not list((repo_root / "deploy" / "systemd").glob("depot-mcp.service"))
+    assert not (repo_root / "deploy" / "systemd" / "depot-mcp.service.template").exists()
+    assert not list((repo_root / "deploy" / "systemd").glob("depot-mcp.service*"))
