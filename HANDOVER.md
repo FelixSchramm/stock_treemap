@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 522
-current_pr: null
+current_pr: 633
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -21,11 +21,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- None.
+- Issue **#522** – PR **#633** open against `agents/portfolio-mcp` (`74d19f5`). Adds `preview_report` and `save_report` (`mcp_server/report_tools.py`, `server.py`, `docs/PORTFOLIO_MCP.md`, `tests/test_mcp_report_tools.py`, `tests/test_mcp_server.py`).
 
 ## Next step
 
-- Start issue **#522** as `WORKER` on a new branch off `agents/portfolio-mcp`.
+- Review PR **#633** for issue **#522** as `REVIEWER`, wait for green full CI on the PR head commit, merge into `agents/portfolio-mcp`, and close issue **#522**.
 
 ## Open questions / decisions taken
 
