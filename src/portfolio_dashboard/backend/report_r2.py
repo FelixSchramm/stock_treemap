@@ -164,7 +164,7 @@ _ERRORS = {
     "remote_error": "R2-Operation fehlgeschlagen.",
     "target_not_empty": "Wiederherstellungsprobe erfordert einen leeren Zielspeicher.",
 }
-_RETRYABLE_REPLICA_CODES = frozenset({"readback_mismatch", "remote_unavailable"})
+_RETRYABLE_REPLICA_CODES = frozenset({"incomplete_read", "readback_mismatch", "remote_unavailable"})
 
 
 class ReplicaError(ValueError):
@@ -1140,6 +1140,7 @@ class ReportR2Adapter:
         keys = self._list_report_keys()
         actives: list[ReplicaReportEnvelope] = []
         tombstones: dict[str, ReplicaTombstone] = {}
+        seen_run_keys: set[tuple[ReportOrigin, str]] = set()
         for key, report_id in keys:
             try:
                 remote = self._read_remote(key, report_id=report_id)
@@ -1154,6 +1155,10 @@ class ReportR2Adapter:
             if isinstance(envelope, ReplicaTombstone):
                 tombstones[envelope.report_id] = envelope
             else:
+                run_key = (envelope.origin, envelope.run_id)
+                if run_key in seen_run_keys:
+                    raise ReplicaError("invalid_envelope")
+                seen_run_keys.add(run_key)
                 actives.append(envelope)
         actives.sort(key=lambda item: (item.report.completed_at, item.archived_at, item.report_id))
         return actives, tombstones
@@ -1181,27 +1186,30 @@ class ReportR2Adapter:
                 continue
             filtered_actives.append(envelope)
 
-        for marker in tombstones.values():
-            target_store.restore_deletion_marker(
-                report_id=marker.report_id,
-                generation=marker.generation,
-                deleted_at=marker.deleted_at,
-            )
-        restored_ids: list[str] = []
-        for envelope in filtered_actives:
-            target_store.restore_report_snapshot(
-                report_id=envelope.report_id,
-                generation=envelope.generation,
-                origin=envelope.origin,
-                run_id=envelope.run_id,
-                archived_at=envelope.archived_at,
-                created_at=envelope.created_at,
-                payload_sha256=envelope.payload_sha256,
-                report=envelope.report,
-                identity=envelope.identity,
-                dcf_revisions=envelope.dcf_revisions,
-            )
-            restored_ids.append(envelope.report_id)
+        applied = target_store.restore_snapshot_batch(
+            tombstones=[
+                (marker.report_id, marker.generation, marker.deleted_at)
+                for marker in tombstones.values()
+            ],
+            reports=[
+                {
+                    "report_id": envelope.report_id,
+                    "generation": envelope.generation,
+                    "origin": envelope.origin,
+                    "run_id": envelope.run_id,
+                    "archived_at": envelope.archived_at,
+                    "created_at": envelope.created_at,
+                    "payload_sha256": envelope.payload_sha256,
+                    "report": envelope.report,
+                    "identity": envelope.identity,
+                    "dcf_revisions": envelope.dcf_revisions,
+                }
+                for envelope in filtered_actives
+            ],
+        )
+        if not applied:
+            raise ReplicaError("target_not_empty")
+        restored_ids = [envelope.report_id for envelope in filtered_actives]
 
         return RestoreRehearsalResult(
             restored_report_ids=tuple(restored_ids),

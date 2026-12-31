@@ -1098,6 +1098,46 @@ def test_disposable_migration_v2_to_v3_preserves_rows_and_rolls_back(
         conn.close()
 
 
+def test_is_empty_for_restore_checks_v2_watchlist_tables(tmp_path: Path) -> None:
+    """is_empty_for_restore() must return False when v2 watchlist tables contain rows."""
+    db_dir = tmp_path / "restore-check"
+    store = _make_store(db_dir, ids=_SeqIds(start=200))
+    assert store.is_empty_for_restore() is True
+
+    # Trigger schema creation on the disposable DB without inserting any report rows.
+    conn = _raw_db(db_dir) if (db_dir / DATABASE_FILENAME).exists() else None
+    if conn is None:
+        store.restore_deletion_marker(report_id="a" * 32, generation=2, deleted_at=BASE_TIME)
+        conn = _raw_db(db_dir)
+        conn.execute("DELETE FROM replica_tombstones")
+        conn.commit()
+    try:
+        assert store.is_empty_for_restore() is True
+        conn.execute(
+            "INSERT INTO watchlist_confirmed_memberships VALUES "
+            "('isin:DE0000000017', 'isin', 'DE0000000017', NULL, NULL, NULL, "
+            "'observed', 'present', ?, ?, NULL)",
+            ("2026-10-31T15:00:00+00:00", "2026-10-31T15:00:00+00:00"),
+        )
+        conn.commit()
+        assert store.is_empty_for_restore() is False
+
+        conn.execute(
+            "INSERT INTO watchlist_removal_questions VALUES "
+            "(?, 'loss-1', 'isin:DE0000000017', 'pending', ?, ?, NULL, NULL)",
+            ("b" * 32, "2026-10-31T15:05:00+00:00", "2026-10-31T15:05:00+00:00"),
+        )
+        conn.commit()
+        assert store.is_empty_for_restore() is False
+
+        conn.execute("DELETE FROM watchlist_removal_questions")
+        conn.execute("DELETE FROM watchlist_confirmed_memberships")
+        conn.commit()
+        assert store.is_empty_for_restore() is True
+    finally:
+        conn.close()
+
+
 def test_store_imports_without_ui_cloud_or_network() -> None:
     """Repository module stays isolated from UI, provider, Google, boto3 and sockets."""
     code = """

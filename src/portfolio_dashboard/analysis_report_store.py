@@ -2785,8 +2785,9 @@ class SqliteAnalysisReportStore:
             )
         return tuple(result)
 
-    def is_empty_for_restore(self) -> bool:
-        """Return True when no reports, queues, decisions or tombstones exist yet."""
+    @staticmethod
+    def _is_empty_for_restore_in_tx(connection: sqlite3.Connection) -> bool:
+        """Return True when every report, queue, decision, watchlist and tombstone table is empty."""
         tables = (
             "report_keys",
             "report_records",
@@ -2794,15 +2795,24 @@ class SqliteAnalysisReportStore:
             "report_identities",
             "report_dcf_revisions",
             "watchlist_intents",
+            "watchlist_sync_states",
+            "watchlist_confirmed_memberships",
+            "watchlist_removal_questions",
+            "watchlist_removal_question_reports",
             "replica_ops",
             "replica_tombstones",
             "removal_decisions",
+            "removal_decision_reports",
         )
+        return all(
+            connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None
+            for table in tables
+        )
+
+    def is_empty_for_restore(self) -> bool:
+        """Return True when no reports, queues, watchlist rows, decisions or tombstones exist yet."""
         with self._transaction(write=False) as connection:
-            return all(
-                connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None
-                for table in tables
-            )
+            return self._is_empty_for_restore_in_tx(connection)
 
     def has_tombstone(self, report_id: str) -> int | None:
         """Return the deletion generation for ``report_id``, or ``None`` if not deleted."""
@@ -2823,6 +2833,58 @@ class SqliteAnalysisReportStore:
             candidates.append(int(tomb_row["generation"]))
         return max(candidates) if candidates else None
 
+    @staticmethod
+    def _validate_deletion_marker(
+        report_id: str,
+        generation: int,
+        deleted_at: datetime,
+    ) -> str:
+        """Validate a deletion marker and return its canonical UTC ISO timestamp."""
+        _require_opaque_id(report_id)
+        if type(generation) is not int or generation < 2:
+            raise ReportStoreError("invalid_input")
+        return _require_utc(deleted_at).isoformat()
+
+    @staticmethod
+    def _restore_deletion_marker_in_tx(
+        connection: sqlite3.Connection,
+        *,
+        report_id: str,
+        generation: int,
+        deleted_iso: str,
+    ) -> bool:
+        """Insert or advance a deletion marker inside the caller's write transaction."""
+        key_row = connection.execute(
+            "SELECT state, generation FROM report_keys WHERE report_id = ?",
+            (report_id,),
+        ).fetchone()
+        if key_row is not None and key_row["state"] == "active":
+            if key_row["generation"] >= generation:
+                raise ReportStoreError("conflict")
+        existing = connection.execute(
+            "SELECT generation, deleted_at FROM replica_tombstones WHERE report_id = ?",
+            (report_id,),
+        ).fetchone()
+        if existing is not None:
+            if existing["generation"] > generation:
+                raise ReportStoreError("conflict")
+            if existing["generation"] == generation:
+                if existing["deleted_at"] != deleted_iso:
+                    raise ReportStoreError("conflict")
+                return False
+            connection.execute(
+                "UPDATE replica_tombstones SET generation = ?, deleted_at = ? "
+                "WHERE report_id = ?",
+                (generation, deleted_iso, report_id),
+            )
+            return True
+        connection.execute(
+            "INSERT INTO replica_tombstones (report_id, generation, deleted_at) "
+            "VALUES (?, ?, ?)",
+            (report_id, generation, deleted_iso),
+        )
+        return True
+
     def restore_deletion_marker(
         self,
         *,
@@ -2837,44 +2899,17 @@ class SqliteAnalysisReportStore:
         :param deleted_at: UTC deletion timestamp.
         :return: ``True`` when inserted or advanced, ``False`` on identical replay.
         """
-        _require_opaque_id(report_id)
-        if type(generation) is not int or generation < 2:
-            raise ReportStoreError("invalid_input")
-        deleted_iso = _require_utc(deleted_at).isoformat()
+        deleted_iso = self._validate_deletion_marker(report_id, generation, deleted_at)
         with self._transaction(write=True) as connection:
-            key_row = connection.execute(
-                "SELECT state, generation FROM report_keys WHERE report_id = ?",
-                (report_id,),
-            ).fetchone()
-            if key_row is not None and key_row["state"] == "active":
-                if key_row["generation"] >= generation:
-                    raise ReportStoreError("conflict")
-            existing = connection.execute(
-                "SELECT generation, deleted_at FROM replica_tombstones WHERE report_id = ?",
-                (report_id,),
-            ).fetchone()
-            if existing is not None:
-                if existing["generation"] > generation:
-                    raise ReportStoreError("conflict")
-                if existing["generation"] == generation:
-                    if existing["deleted_at"] != deleted_iso:
-                        raise ReportStoreError("conflict")
-                    return False
-                connection.execute(
-                    "UPDATE replica_tombstones SET generation = ?, deleted_at = ? "
-                    "WHERE report_id = ?",
-                    (generation, deleted_iso, report_id),
-                )
-                return True
-            connection.execute(
-                "INSERT INTO replica_tombstones (report_id, generation, deleted_at) "
-                "VALUES (?, ?, ?)",
-                (report_id, generation, deleted_iso),
+            return self._restore_deletion_marker_in_tx(
+                connection,
+                report_id=report_id,
+                generation=generation,
+                deleted_iso=deleted_iso,
             )
-            return True
 
-    def restore_report_snapshot(
-        self,
+    @staticmethod
+    def _validate_restore_report_inputs(
         *,
         report_id: str,
         generation: int,
@@ -2886,23 +2921,8 @@ class SqliteAnalysisReportStore:
         report: AnalysisReport,
         identity: ReportIdentity,
         dcf_revisions: Sequence[DcfRevision],
-    ) -> bool:
-        """Restore one validated R2 report snapshot with zero watchlist or replica actions.
-
-        Rejects deleted replays, stale generations and conflicting payloads.
-
-        :param report_id: Original opaque 32-char lowercase hex report ID.
-        :param generation: Authoritative generation from the replica envelope.
-        :param origin: Server-assigned report origin.
-        :param run_id: Run identifier bound to ``origin``.
-        :param archived_at: Original UTC archival timestamp.
-        :param created_at: Original UTC creation timestamp of ``report_keys``.
-        :param payload_sha256: Verified SHA-256 of canonical ``encode_report(report)``.
-        :param report: Validated :class:`AnalysisReport`.
-        :param identity: Separated :class:`ReportIdentity` link.
-        :param dcf_revisions: Ordered confirmed :class:`DcfRevision` records.
-        :return: ``True`` if inserted, ``False`` on identical replay.
-        """
+    ) -> tuple[str, str, str, datetime, datetime, datetime, list[tuple[DcfRevision, str]]]:
+        """Validate all inputs for restoring a single report snapshot."""
         _require_opaque_id(report_id)
         if type(generation) is not int or generation < 1:
             raise ReportStoreError("invalid_input")
@@ -2977,116 +2997,269 @@ class SqliteAnalysisReportStore:
             last_gen = rev.generation
             seen_idem.add(rev.idempotency_key)
 
-        with self._transaction(write=True) as connection:
-            if connection.execute(
-                "SELECT 1 FROM replica_tombstones WHERE report_id = ?", (report_id,)
-            ).fetchone() is not None:
-                raise ReportStoreError("deleted_replay")
-            by_id = connection.execute(
-                "SELECT origin, run_id, payload_sha256, state, generation "
-                "FROM report_keys WHERE report_id = ?",
-                (report_id,),
-            ).fetchone()
-            if by_id is not None:
-                if by_id["state"] == "deleted":
-                    raise ReportStoreError("deleted_replay")
-                if (
-                    by_id["generation"] == generation
-                    and by_id["origin"] == origin.value
-                    and by_id["run_id"] == clean_run_id
-                    and by_id["payload_sha256"] == clean_sha
-                ):
-                    existing_revs = connection.execute(
-                        "SELECT revision_number, revision_id, generation, payload_sha256 "
-                        "FROM report_dcf_revisions WHERE report_id = ? ORDER BY revision_number ASC",
-                        (report_id,),
-                    ).fetchall()
-                    expected_revs = [
-                        (rev.revision_number, rev.revision_id, rev.generation, rev.payload_sha256)
-                        for rev, _ in encoded_revisions
-                    ]
-                    if [tuple(row) for row in existing_revs] == expected_revs:
-                        return False
-                raise ReportStoreError("conflict")
-            by_key = connection.execute(
-                "SELECT state FROM report_keys WHERE origin = ? AND run_id = ?",
-                (origin.value, clean_run_id),
-            ).fetchone()
-            if by_key is not None:
-                raise ReportStoreError(
-                    "deleted_replay" if by_key["state"] == "deleted" else "conflict"
-                )
+        return (
+            clean_run_id,
+            clean_sha,
+            payload_json,
+            archived_utc,
+            created_utc,
+            completed_utc,
+            encoded_revisions,
+        )
 
+    @staticmethod
+    def _restore_report_snapshot_in_tx(
+        connection: sqlite3.Connection,
+        *,
+        report_id: str,
+        generation: int,
+        origin: ReportOrigin,
+        clean_run_id: str,
+        clean_sha: str,
+        payload_json: str,
+        archived_utc: datetime,
+        created_utc: datetime,
+        completed_utc: datetime,
+        report: AnalysisReport,
+        identity: ReportIdentity,
+        encoded_revisions: Sequence[tuple[DcfRevision, str]],
+    ) -> bool:
+        """Insert a validated report snapshot inside the caller's write transaction."""
+        if connection.execute(
+            "SELECT 1 FROM replica_tombstones WHERE report_id = ?", (report_id,)
+        ).fetchone() is not None:
+            raise ReportStoreError("deleted_replay")
+        by_id = connection.execute(
+            "SELECT origin, run_id, payload_sha256, state, generation "
+            "FROM report_keys WHERE report_id = ?",
+            (report_id,),
+        ).fetchone()
+        if by_id is not None:
+            if by_id["state"] == "deleted":
+                raise ReportStoreError("deleted_replay")
+            if (
+                by_id["generation"] == generation
+                and by_id["origin"] == origin.value
+                and by_id["run_id"] == clean_run_id
+                and by_id["payload_sha256"] == clean_sha
+            ):
+                existing_revs = connection.execute(
+                    "SELECT revision_number, revision_id, generation, payload_sha256 "
+                    "FROM report_dcf_revisions WHERE report_id = ? ORDER BY revision_number ASC",
+                    (report_id,),
+                ).fetchall()
+                expected_revs = [
+                    (rev.revision_number, rev.revision_id, rev.generation, rev.payload_sha256)
+                    for rev, _ in encoded_revisions
+                ]
+                if [tuple(row) for row in existing_revs] == expected_revs:
+                    return False
+            raise ReportStoreError("conflict")
+        by_key = connection.execute(
+            "SELECT state FROM report_keys WHERE origin = ? AND run_id = ?",
+            (origin.value, clean_run_id),
+        ).fetchone()
+        if by_key is not None:
+            raise ReportStoreError(
+                "deleted_replay" if by_key["state"] == "deleted" else "conflict"
+            )
+
+        connection.execute(
+            "INSERT INTO report_keys "
+            "(report_id, origin, run_id, payload_sha256, state, generation, created_at, deleted_at) "
+            "VALUES (?, ?, ?, ?, 'active', ?, ?, NULL)",
+            (
+                report_id,
+                origin.value,
+                clean_run_id,
+                clean_sha,
+                generation,
+                created_utc.isoformat(),
+            ),
+        )
+        connection.execute(
+            "INSERT INTO report_records "
+            "(report_id, schema_version, completed_at, completed_epoch_us, "
+            "as_of, archived_at, archived_epoch_us) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                report_id,
+                report.schema_version,
+                completed_utc.isoformat(),
+                _to_epoch_us(completed_utc),
+                _format_temporal(report.as_of),
+                archived_utc.isoformat(),
+                _to_epoch_us(archived_utc),
+            ),
+        )
+        connection.execute(
+            "INSERT INTO report_payloads (report_id, payload_json, payload_sha256) "
+            "VALUES (?, ?, ?)",
+            (report_id, payload_json, clean_sha),
+        )
+        connection.execute(
+            "INSERT INTO report_identities "
+            "(report_id, symbol, venue, currency, isin, share_form, identity_status, "
+            "original_source, verified_instrument_id, verified_source, verified_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                report_id,
+                identity.symbol,
+                identity.venue,
+                identity.currency,
+                identity.isin,
+                identity.share_form,
+                identity.status.value,
+                identity.original_source,
+                identity.verified_instrument_id,
+                identity.verified_source,
+                None if identity.verified_at is None else identity.verified_at.isoformat(),
+            ),
+        )
+        for rev, rev_json in encoded_revisions:
             connection.execute(
-                "INSERT INTO report_keys "
-                "(report_id, origin, run_id, payload_sha256, state, generation, created_at, deleted_at) "
-                "VALUES (?, ?, ?, ?, 'active', ?, ?, NULL)",
+                "INSERT INTO report_dcf_revisions "
+                "(report_id, revision_number, revision_id, generation, idempotency_key, "
+                "calculated_at, calculated_epoch_us, recorded_at, payload_json, payload_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    report_id,
-                    origin.value,
-                    clean_run_id,
-                    clean_sha,
-                    generation,
-                    created_utc.isoformat(),
+                    rev.report_id,
+                    rev.revision_number,
+                    rev.revision_id,
+                    rev.generation,
+                    rev.idempotency_key,
+                    rev.calculated_at.isoformat(),
+                    _to_epoch_us(rev.calculated_at),
+                    rev.recorded_at.isoformat(),
+                    rev_json,
+                    rev.payload_sha256,
                 ),
             )
-            connection.execute(
-                "INSERT INTO report_records "
-                "(report_id, schema_version, completed_at, completed_epoch_us, "
-                "as_of, archived_at, archived_epoch_us) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    report_id,
-                    report.schema_version,
-                    completed_utc.isoformat(),
-                    _to_epoch_us(completed_utc),
-                    _format_temporal(report.as_of),
-                    archived_utc.isoformat(),
-                    _to_epoch_us(archived_utc),
-                ),
+        return True
+
+    def restore_report_snapshot(
+        self,
+        *,
+        report_id: str,
+        generation: int,
+        origin: ReportOrigin,
+        run_id: str,
+        archived_at: datetime,
+        created_at: datetime,
+        payload_sha256: str,
+        report: AnalysisReport,
+        identity: ReportIdentity,
+        dcf_revisions: Sequence[DcfRevision],
+    ) -> bool:
+        """Restore one validated R2 report snapshot with zero watchlist or replica actions.
+
+        Rejects deleted replays, stale generations and conflicting payloads.
+
+        :param report_id: Original opaque 32-char lowercase hex report ID.
+        :param generation: Authoritative generation from the replica envelope.
+        :param origin: Server-assigned report origin.
+        :param run_id: Run identifier bound to ``origin``.
+        :param archived_at: Original UTC archival timestamp.
+        :param created_at: Original UTC creation timestamp of ``report_keys``.
+        :param payload_sha256: Verified SHA-256 of canonical ``encode_report(report)``.
+        :param report: Validated :class:`AnalysisReport`.
+        :param identity: Separated :class:`ReportIdentity` link.
+        :param dcf_revisions: Ordered confirmed :class:`DcfRevision` records.
+        :return: ``True`` if inserted, ``False`` on identical replay.
+        """
+        (
+            clean_run_id,
+            clean_sha,
+            payload_json,
+            archived_utc,
+            created_utc,
+            completed_utc,
+            encoded_revisions,
+        ) = self._validate_restore_report_inputs(
+            report_id=report_id,
+            generation=generation,
+            origin=origin,
+            run_id=run_id,
+            archived_at=archived_at,
+            created_at=created_at,
+            payload_sha256=payload_sha256,
+            report=report,
+            identity=identity,
+            dcf_revisions=dcf_revisions,
+        )
+        with self._transaction(write=True) as connection:
+            return self._restore_report_snapshot_in_tx(
+                connection,
+                report_id=report_id,
+                generation=generation,
+                origin=origin,
+                clean_run_id=clean_run_id,
+                clean_sha=clean_sha,
+                payload_json=payload_json,
+                archived_utc=archived_utc,
+                created_utc=created_utc,
+                completed_utc=completed_utc,
+                report=report,
+                identity=identity,
+                encoded_revisions=encoded_revisions,
             )
-            connection.execute(
-                "INSERT INTO report_payloads (report_id, payload_json, payload_sha256) "
-                "VALUES (?, ?, ?)",
-                (report_id, payload_json, clean_sha),
-            )
-            connection.execute(
-                "INSERT INTO report_identities "
-                "(report_id, symbol, venue, currency, isin, share_form, identity_status, "
-                "original_source, verified_instrument_id, verified_source, verified_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    report_id,
-                    identity.symbol,
-                    identity.venue,
-                    identity.currency,
-                    identity.isin,
-                    identity.share_form,
-                    identity.status.value,
-                    identity.original_source,
-                    identity.verified_instrument_id,
-                    identity.verified_source,
-                    None if identity.verified_at is None else identity.verified_at.isoformat(),
-                ),
-            )
-            for rev, rev_json in encoded_revisions:
-                connection.execute(
-                    "INSERT INTO report_dcf_revisions "
-                    "(report_id, revision_number, revision_id, generation, idempotency_key, "
-                    "calculated_at, calculated_epoch_us, recorded_at, payload_json, payload_sha256) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        rev.report_id,
-                        rev.revision_number,
-                        rev.revision_id,
-                        rev.generation,
-                        rev.idempotency_key,
-                        rev.calculated_at.isoformat(),
-                        _to_epoch_us(rev.calculated_at),
-                        rev.recorded_at.isoformat(),
-                        rev_json,
-                        rev.payload_sha256,
-                    ),
+
+    def restore_snapshot_batch(
+        self,
+        *,
+        tombstones: Sequence[tuple[str, int, datetime]],
+        reports: Sequence[dict[str, object]],
+    ) -> bool:
+        """Atomically restore deletion markers and report snapshots into an empty store.
+
+        Re-checks emptiness inside the single write transaction so concurrent callers
+        or mid-batch errors never leave a partially restored store.
+
+        :param tombstones: Sequence of ``(report_id, generation, deleted_at)`` tuples.
+        :param reports: Sequence of keyword dicts accepted by :meth:`restore_report_snapshot`.
+        :return: ``True`` if applied, ``False`` if the target store was not empty.
+        """
+        validated_tombstones = [
+            (rid, gen, self._validate_deletion_marker(rid, gen, deleted_at))
+            for rid, gen, deleted_at in tombstones
+        ]
+        validated_reports = [
+            (item, self._validate_restore_report_inputs(**item))  # type: ignore[arg-type]
+            for item in reports
+        ]
+        with self._transaction(write=True) as connection:
+            if not self._is_empty_for_restore_in_tx(connection):
+                return False
+            for rid, gen, deleted_iso in validated_tombstones:
+                self._restore_deletion_marker_in_tx(
+                    connection,
+                    report_id=rid,
+                    generation=gen,
+                    deleted_iso=deleted_iso,
+                )
+            for item, (
+                clean_run_id,
+                clean_sha,
+                payload_json,
+                archived_utc,
+                created_utc,
+                completed_utc,
+                encoded_revisions,
+            ) in validated_reports:
+                self._restore_report_snapshot_in_tx(
+                    connection,
+                    report_id=item["report_id"],  # type: ignore[arg-type]
+                    generation=item["generation"],  # type: ignore[arg-type]
+                    origin=item["origin"],  # type: ignore[arg-type]
+                    clean_run_id=clean_run_id,
+                    clean_sha=clean_sha,
+                    payload_json=payload_json,
+                    archived_utc=archived_utc,
+                    created_utc=created_utc,
+                    completed_utc=completed_utc,
+                    report=item["report"],  # type: ignore[arg-type]
+                    identity=item["identity"],  # type: ignore[arg-type]
+                    encoded_revisions=encoded_revisions,
                 )
             return True
 

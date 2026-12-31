@@ -968,3 +968,108 @@ def test_report_prefix_isolation_and_snapshot_coexistence(setup, tmp_path: Path,
     with pytest.raises(ConfigurationError, match="R2_BUCKET"):
         report_r2.load_report_replicator(SETTINGS | {"R2_BUCKET": "<required>"})
     boto.assert_not_called()
+
+
+def test_report_replica_retries_incomplete_read_before_put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Truncated pre-PUT GET (incomplete_read) retries with backoff instead of failing permanently."""
+    repo, clock, _, _ = _make_report_store(tmp_path, "incomplete-retry")
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+    saved = repo.save_report(_make_ingested(run_id="inc-retry-1"))
+    report_id = saved.report.report_id
+    key = report_r2.report_object_key(report_id)
+    client.objects[key] = b"x" * 20
+
+    orig_head = client.head_object
+
+    def mismatched_head(**kwargs):
+        meta = dict(orig_head(**kwargs))
+        meta["ContentLength"] = 100
+        return meta
+
+    monkeypatch.setattr(client, "head_object", mismatched_head)
+    first = adapter.drain(repo)
+    assert first.retried == 1 and first.failed == 0
+    item = report_r2.get_replica_status(repo).items[0]
+    assert item.replica_status == "retryable"
+    assert item.last_error_code == "incomplete_read"
+
+    # Once remote disappears/becomes readable again, the retry uploads and verifies cleanly.
+    del client.objects[key]
+    monkeypatch.setattr(client, "head_object", orig_head)
+    clock.advance(timedelta(seconds=report_r2.RETRY_BACKOFF_SECONDS[0]))
+    second = adapter.drain(repo)
+    assert second.acked == 1 and second.failed == 0
+    assert report_r2.get_replica_status(repo).items[0].synced is True
+
+
+def test_report_restore_rejects_duplicate_origin_run_id_without_writing(tmp_path: Path) -> None:
+    """AC4: Two active R2 envelopes sharing (origin, run_id) fail closed before any target write."""
+    src_a, _, _, _ = _make_report_store(tmp_path, "src-dup-a")
+    src_b, _, _, _ = _make_report_store(tmp_path, "src-dup-b")
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+
+    saved_a = src_a.save_report(_make_ingested(run_id="dup-run-1"))
+    saved_b = src_b.save_report(_make_ingested(run_id="dup-run-1"))
+    # Ensure distinct opaque report_ids by rewriting src_b envelope under a fresh id.
+    source_b = src_b.read_replica_source(saved_b.report.report_id)
+    assert source_b is not None
+    alt_id = "f" * 32
+    assert alt_id != saved_a.report.report_id
+    dup_source = report_r2.ReplicaSource(
+        report_id=alt_id,
+        state=source_b.state,
+        generation=source_b.generation,
+        created_at=source_b.created_at,
+        origin=source_b.origin,
+        run_id=source_b.run_id,
+        archived_at=source_b.archived_at,
+        payload_sha256=source_b.payload_sha256,
+        report=source_b.report,
+        identity=source_b.identity,
+        dcf_revisions=(),
+    )
+    assert adapter.drain(src_a).acked == 1
+    client.objects[report_r2.report_object_key(alt_id)] = report_r2.encode_replica_envelope(dup_source)
+
+    target_repo, _, _, _ = _make_report_store(tmp_path, "target-dup")
+    with pytest.raises(report_r2.ReplicaError) as exc:
+        adapter.rehearse_restore(target_repo)
+    assert exc.value.code == "invalid_envelope"
+    assert target_repo.is_empty_for_restore() is True
+
+
+def test_report_restore_is_atomic_on_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC4: A mid-batch write error rolls back tombstones and earlier reports atomically."""
+    src_repo, clock, _, _ = _make_report_store(tmp_path, "src-atomic")
+    client = FakeS3()
+    adapter = report_r2.ReportR2Adapter(client, SETTINGS["R2_BUCKET"])
+
+    src_repo.save_report(_make_ingested(run_id="keep-1"))
+    src_repo.save_report(_make_ingested(run_id="keep-2", completed_at="2026-10-30T10:00:00+00:00"))
+    gone = src_repo.save_report(_make_ingested(run_id="gone-1"))
+    clock.advance(timedelta(minutes=1))
+    src_repo.delete_report(gone.report.report_id)
+    assert adapter.drain(src_repo).acked == 3
+
+    target_repo, _, _, _ = _make_report_store(tmp_path, "target-atomic")
+    orig_insert = SqliteAnalysisReportStore._restore_report_snapshot_in_tx
+    calls = 0
+
+    def fail_second(connection, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise sqlite3.OperationalError("synthetic disk error")
+        return orig_insert(connection, **kwargs)
+
+    monkeypatch.setattr(SqliteAnalysisReportStore, "_restore_report_snapshot_in_tx", staticmethod(fail_second))
+    with pytest.raises(ReportStoreError):
+        adapter.rehearse_restore(target_repo)
+    assert target_repo.is_empty_for_restore() is True
+    assert target_repo.has_tombstone(gone.report.report_id) is None
