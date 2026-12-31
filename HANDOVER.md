@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 518
-current_pr: null
+current_pr: 629
 integration_branch: agents/portfolio-mcp
 issues: [517, 518, 519, 520, 521, 522, 599]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none — ready for next issue)
+- Issue **#518** – PR **#629** (`issue-518-depot-tools`, head `0d1a678`) open against `agents/portfolio-mcp`: adds `get_depot`, `get_performance`, `get_risk` and `list_transactions` with shared `{value, unit, as_of, reason}` shape, 60s cached Sheet journal reader, isolated Sheet failure handling and candidate lists for ambiguous names.
 
 ## Next step
 
-- Pick up issue **#518** as `WORKER` on a new branch from `agents/portfolio-mcp`.
+- Review PR **#629** for issue **#518** as `REVIEWER`, verify GitHub CI is green on `0d1a678`, merge into `agents/portfolio-mcp` and close #518.
 
 ## Open questions / decisions taken
 
