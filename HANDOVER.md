@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 474
-current_pr: null
+current_pr: 588
 integration_branch: agents/depot-reliability
 issues: [466, 467, 468, 469, 470, 471, 472, 473, 474, 475]
 ---
@@ -24,11 +24,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#474**: PR **#588** (`issue-474-input-module`) extracts `InputError`, numeric parsing, input round-trip helpers, and shared constants from `valuation_detail.py` into stdlib-only `valuation_inputs.py` with compatibility re-exports. Verified with `uv run --locked ruff check .`, targeted tests (`152 passed`), and full offline pytest (`5132 passed, 1 skipped`).
 
 ## Next step
 
-- Start issue **#474** as `WORKER`.
+- Review PR **#588** for issue **#474** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
