@@ -53,7 +53,7 @@ from portfolio_dashboard.intrinsic_models import Scenario
 
 DATABASE_FILENAME = "analysis_reports.sqlite3"
 APPLICATION_ID = 0x41525054  # "ARPT" — distinct from legacy private_store.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
 MAX_KEY_LENGTH = 128
@@ -439,6 +439,28 @@ _V2_OBJECTS: tuple[tuple[str, str, str], ...] = tuple(
     for kind, name, sql in _V1_OBJECTS
 ) + _V2_ADDED_OBJECTS
 
+# Schema v3 adds content-free replica tombstones recorded during offline R2 restore
+# so older report envelopes can never revive a deleted report on replay.
+_DDL_REPLICA_TOMBSTONES = (
+    "CREATE TABLE replica_tombstones ("
+    "report_id TEXT PRIMARY KEY NOT NULL "
+    "CHECK (length(report_id) = 32 AND report_id NOT GLOB '*[^0-9a-f]*'), "
+    "generation INTEGER NOT NULL CHECK (generation >= 2), "
+    "deleted_at TEXT NOT NULL CHECK (length(deleted_at) > 0))"
+)
+_DDL_TRG_REPLICA_TOMBSTONES_GUARD = (
+    "CREATE TRIGGER trg_replica_tombstones_monotone "
+    "BEFORE UPDATE ON replica_tombstones "
+    "WHEN NEW.generation < OLD.generation "
+    "BEGIN SELECT RAISE(ABORT, 'replica tombstone generation regression'); END"
+)
+
+_V3_ADDED_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    ("table", "replica_tombstones", _DDL_REPLICA_TOMBSTONES),
+    ("trigger", "trg_replica_tombstones_monotone", _DDL_TRG_REPLICA_TOMBSTONES_GUARD),
+)
+_V3_OBJECTS: tuple[tuple[str, str, str], ...] = _V2_OBJECTS + _V3_ADDED_OBJECTS
+
 MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: tuple(sql for _, _, sql in _V1_OBJECTS),
     2: (
@@ -446,10 +468,12 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         _DDL_TRG_INTENT_TRANSITION_V2,
         *(sql for _, _, sql in _V2_ADDED_OBJECTS),
     ),
+    3: tuple(sql for _, _, sql in _V3_ADDED_OBJECTS),
 }
 SCHEMAS: dict[int, list[tuple[str, str, str]]] = {
     1: sorted(_V1_OBJECTS, key=lambda item: item[1]),
     2: sorted(_V2_OBJECTS, key=lambda item: item[1]),
+    3: sorted(_V3_OBJECTS, key=lambda item: item[1]),
 }
 
 _ERRORS = {
@@ -782,8 +806,45 @@ class HistoryEntry:
     archived_at: datetime
     identity: ReportIdentity
     latest_dcf_revision: int | None
-    watchlist_status: WatchlistIntentStatus
-    replica_status: ReplicaOpStatus
+    watchlist_status: WatchlistIntentStatus | None
+    replica_status: ReplicaOpStatus | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReplicaSource:
+    """Authoritative local snapshot used to build an R2 report or tombstone envelope."""
+
+    report_id: str
+    state: str
+    generation: int
+    created_at: datetime
+    deleted_at: datetime | None = None
+    origin: ReportOrigin | None = None
+    run_id: str | None = None
+    archived_at: datetime | None = None
+    payload_sha256: str | None = None
+    report: AnalysisReport | None = None
+    identity: ReportIdentity | None = None
+    dcf_revisions: tuple[DcfRevision, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ReplicaStatusRow:
+    """Content-free join of local report state and its latest R2 replica operation."""
+
+    report_id: str
+    local_state: str
+    local_generation: int
+    op_id: str | None
+    op_type: ReplicaOpType | None
+    replica_status: ReplicaOpStatus | None
+    replica_generation: int | None
+    attempts: int
+    max_attempts: int
+    next_attempt_at: datetime | None
+    last_error_code: str | None
+    updated_at: datetime | None
+    finished_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1853,7 +1914,7 @@ class SqliteAnalysisReportStore:
             "FROM report_keys k "
             "JOIN report_records r ON r.report_id = k.report_id "
             "JOIN report_identities i ON i.report_id = k.report_id "
-            "JOIN watchlist_intents w ON w.report_id = k.report_id "
+            "LEFT JOIN watchlist_intents w ON w.report_id = k.report_id "
             f"WHERE {' AND '.join(clauses)} "
             "ORDER BY r.completed_epoch_us DESC, r.archived_epoch_us DESC, r.report_id ASC "
             "LIMIT ?"
@@ -1864,12 +1925,18 @@ class SqliteAnalysisReportStore:
         page_rows = rows[:limit]
         items: list[HistoryEntry] = []
         for row in page_rows:
-            if row["replica_status"] is None:
-                raise ReportStoreError("corrupt")
             try:
                 origin = ReportOrigin(row["origin"])
-                watchlist_status = WatchlistIntentStatus(row["watchlist_status"])
-                replica_status = ReplicaOpStatus(row["replica_status"])
+                watchlist_status = (
+                    None
+                    if row["watchlist_status"] is None
+                    else WatchlistIntentStatus(row["watchlist_status"])
+                )
+                replica_status = (
+                    None
+                    if row["replica_status"] is None
+                    else ReplicaOpStatus(row["replica_status"])
+                )
             except ValueError:
                 raise ReportStoreError("data") from None
             items.append(
@@ -2610,6 +2677,592 @@ class SqliteAnalysisReportStore:
             ).fetchall()
         return tuple(_row_to_replica_op(row) for row in rows)
 
+    def read_replica_source(self, report_id: str) -> ReplicaSource | None:
+        """Read the authoritative local report or deletion marker for R2 replication.
+
+        :param report_id: Opaque 32-char lowercase hex report ID.
+        :return: :class:`ReplicaSource` snapshot, or ``None`` if no key exists.
+        """
+        _require_opaque_id(report_id)
+        with self._transaction(write=False) as connection:
+            key_row = connection.execute(
+                "SELECT report_id, origin, run_id, payload_sha256, state, generation, "
+                "created_at, deleted_at FROM report_keys WHERE report_id = ?",
+                (report_id,),
+            ).fetchone()
+            if key_row is None:
+                return None
+            if key_row["state"] == "deleted":
+                return ReplicaSource(
+                    report_id=key_row["report_id"],
+                    state="deleted",
+                    generation=key_row["generation"],
+                    created_at=_parse_utc(key_row["created_at"]),
+                    deleted_at=_parse_utc(key_row["deleted_at"]),
+                )
+            if key_row["state"] != "active":
+                raise ReportStoreError("data")
+            stored = self._fetch_active_report(connection, report_id)
+            if stored is None or stored.payload_sha256 != key_row["payload_sha256"]:
+                raise ReportStoreError("corrupt")
+            if stored.ingested.report.run_id != key_row["run_id"]:
+                raise ReportStoreError("corrupt")
+            rev_rows = connection.execute(
+                "SELECT * FROM report_dcf_revisions WHERE report_id = ? "
+                "ORDER BY revision_number ASC",
+                (report_id,),
+            ).fetchall()
+            revisions = tuple(_row_to_dcf_revision(row) for row in rev_rows)
+            return ReplicaSource(
+                report_id=stored.report_id,
+                state="active",
+                generation=stored.generation,
+                created_at=_parse_utc(key_row["created_at"]),
+                origin=stored.ingested.origin,
+                run_id=stored.ingested.report.run_id,
+                archived_at=stored.ingested.archived_at,
+                payload_sha256=stored.payload_sha256,
+                report=stored.ingested.report,
+                identity=stored.identity,
+                dcf_revisions=revisions,
+            )
+
+    def list_replica_status_rows(
+        self, *, limit: int = DEFAULT_PAGE_SIZE
+    ) -> tuple[ReplicaStatusRow, ...]:
+        """Return content-free local state joined with the latest replica op per report.
+
+        :param limit: Maximum entries to return (``1..200``).
+        :return: Tuple of :class:`ReplicaStatusRow` ordered newest first.
+        """
+        if type(limit) is not int or not 1 <= limit <= MAX_PAGE_SIZE:
+            raise ReportStoreError("invalid_input")
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                "SELECT k.report_id, k.state AS local_state, k.generation AS local_generation, "
+                "o.op_id, o.op_type, o.status AS replica_status, "
+                "o.generation AS replica_generation, o.attempts, o.max_attempts, "
+                "o.next_attempt_at, o.last_error_code, o.updated_at, o.finished_at "
+                "FROM report_keys k "
+                "LEFT JOIN replica_ops o ON o.op_id = ("
+                "  SELECT o2.op_id FROM replica_ops o2 "
+                "  WHERE o2.report_id = k.report_id "
+                "  ORDER BY o2.generation DESC, o2.op_id ASC LIMIT 1"
+                ") "
+                "ORDER BY k.created_at DESC, k.report_id ASC "
+                "LIMIT ?",
+                (limit,),
+            ).fetchall()
+        result: list[ReplicaStatusRow] = []
+        for row in rows:
+            try:
+                op_type = None if row["op_type"] is None else ReplicaOpType(row["op_type"])
+                replica_status = (
+                    None
+                    if row["replica_status"] is None
+                    else ReplicaOpStatus(row["replica_status"])
+                )
+            except ValueError:
+                raise ReportStoreError("data") from None
+            result.append(
+                ReplicaStatusRow(
+                    report_id=row["report_id"],
+                    local_state=row["local_state"],
+                    local_generation=row["local_generation"],
+                    op_id=row["op_id"],
+                    op_type=op_type,
+                    replica_status=replica_status,
+                    replica_generation=row["replica_generation"],
+                    attempts=0 if row["attempts"] is None else row["attempts"],
+                    max_attempts=self._max_attempts if row["max_attempts"] is None else row["max_attempts"],
+                    next_attempt_at=(
+                        None if row["next_attempt_at"] is None else _parse_utc(row["next_attempt_at"])
+                    ),
+                    last_error_code=row["last_error_code"],
+                    updated_at=None if row["updated_at"] is None else _parse_utc(row["updated_at"]),
+                    finished_at=None if row["finished_at"] is None else _parse_utc(row["finished_at"]),
+                )
+            )
+        return tuple(result)
+
+    @staticmethod
+    def _is_empty_for_restore_in_tx(connection: sqlite3.Connection) -> bool:
+        """Return True when every report, queue, decision, watchlist and tombstone table is empty."""
+        tables = (
+            "report_keys",
+            "report_records",
+            "report_payloads",
+            "report_identities",
+            "report_dcf_revisions",
+            "watchlist_intents",
+            "watchlist_sync_states",
+            "watchlist_confirmed_memberships",
+            "watchlist_removal_questions",
+            "watchlist_removal_question_reports",
+            "replica_ops",
+            "replica_tombstones",
+            "removal_decisions",
+            "removal_decision_reports",
+        )
+        return all(
+            connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None
+            for table in tables
+        )
+
+    def is_empty_for_restore(self) -> bool:
+        """Return True when no reports, queues, watchlist rows, decisions or tombstones exist yet."""
+        with self._transaction(write=False) as connection:
+            return self._is_empty_for_restore_in_tx(connection)
+
+    def has_tombstone(self, report_id: str) -> int | None:
+        """Return the deletion generation for ``report_id``, or ``None`` if not deleted."""
+        _require_opaque_id(report_id)
+        with self._transaction(write=False) as connection:
+            key_row = connection.execute(
+                "SELECT state, generation FROM report_keys WHERE report_id = ?",
+                (report_id,),
+            ).fetchone()
+            tomb_row = connection.execute(
+                "SELECT generation FROM replica_tombstones WHERE report_id = ?",
+                (report_id,),
+            ).fetchone()
+        candidates: list[int] = []
+        if key_row is not None and key_row["state"] == "deleted":
+            candidates.append(int(key_row["generation"]))
+        if tomb_row is not None:
+            candidates.append(int(tomb_row["generation"]))
+        return max(candidates) if candidates else None
+
+    @staticmethod
+    def _validate_deletion_marker(
+        report_id: str,
+        generation: int,
+        deleted_at: datetime,
+    ) -> str:
+        """Validate a deletion marker and return its canonical UTC ISO timestamp."""
+        _require_opaque_id(report_id)
+        if type(generation) is not int or generation < 2:
+            raise ReportStoreError("invalid_input")
+        return _require_utc(deleted_at).isoformat()
+
+    @staticmethod
+    def _restore_deletion_marker_in_tx(
+        connection: sqlite3.Connection,
+        *,
+        report_id: str,
+        generation: int,
+        deleted_iso: str,
+    ) -> bool:
+        """Insert or advance a deletion marker inside the caller's write transaction."""
+        key_row = connection.execute(
+            "SELECT state, generation FROM report_keys WHERE report_id = ?",
+            (report_id,),
+        ).fetchone()
+        if key_row is not None and key_row["state"] == "active":
+            if key_row["generation"] >= generation:
+                raise ReportStoreError("conflict")
+        existing = connection.execute(
+            "SELECT generation, deleted_at FROM replica_tombstones WHERE report_id = ?",
+            (report_id,),
+        ).fetchone()
+        if existing is not None:
+            if existing["generation"] > generation:
+                raise ReportStoreError("conflict")
+            if existing["generation"] == generation:
+                if existing["deleted_at"] != deleted_iso:
+                    raise ReportStoreError("conflict")
+                return False
+            connection.execute(
+                "UPDATE replica_tombstones SET generation = ?, deleted_at = ? "
+                "WHERE report_id = ?",
+                (generation, deleted_iso, report_id),
+            )
+            return True
+        connection.execute(
+            "INSERT INTO replica_tombstones (report_id, generation, deleted_at) "
+            "VALUES (?, ?, ?)",
+            (report_id, generation, deleted_iso),
+        )
+        return True
+
+    def restore_deletion_marker(
+        self,
+        *,
+        report_id: str,
+        generation: int,
+        deleted_at: datetime,
+    ) -> bool:
+        """Persist a content-free R2 deletion marker without creating report or intent rows.
+
+        :param report_id: Opaque 32-char lowercase hex report ID.
+        :param generation: Monotone deletion generation (``>= 2``).
+        :param deleted_at: UTC deletion timestamp.
+        :return: ``True`` when inserted or advanced, ``False`` on identical replay.
+        """
+        deleted_iso = self._validate_deletion_marker(report_id, generation, deleted_at)
+        with self._transaction(write=True) as connection:
+            return self._restore_deletion_marker_in_tx(
+                connection,
+                report_id=report_id,
+                generation=generation,
+                deleted_iso=deleted_iso,
+            )
+
+    @staticmethod
+    def _validate_restore_report_inputs(
+        *,
+        report_id: str,
+        generation: int,
+        origin: ReportOrigin,
+        run_id: str,
+        archived_at: datetime,
+        created_at: datetime,
+        payload_sha256: str,
+        report: AnalysisReport,
+        identity: ReportIdentity,
+        dcf_revisions: Sequence[DcfRevision],
+    ) -> tuple[str, str, str, datetime, datetime, datetime, list[tuple[DcfRevision, str]]]:
+        """Validate all inputs for restoring a single report snapshot."""
+        _require_opaque_id(report_id)
+        if type(generation) is not int or generation < 1:
+            raise ReportStoreError("invalid_input")
+        if not isinstance(origin, ReportOrigin):
+            raise ReportStoreError("invalid_input")
+        if not isinstance(report, AnalysisReport) or report.schema_version != REPORT_SCHEMA_VERSION:
+            raise ReportStoreError("invalid_input")
+        if not isinstance(identity, ReportIdentity):
+            raise ReportStoreError("invalid_input")
+        clean_run_id = _require_clean_text(run_id, MAX_KEY_LENGTH)
+        if clean_run_id != report.run_id:
+            raise ReportStoreError("invalid_input")
+        clean_sha = _require_sha256_digest(payload_sha256)
+        payload_json = encode_report(report)
+        if _sha256_hex(payload_json) != clean_sha:
+            raise ReportStoreError("invalid_input")
+        archived_utc = _require_utc(archived_at)
+        created_utc = _require_utc(created_at)
+        completed_utc = _require_utc(report.completed_at)
+        if (
+            identity.symbol != report.listing.symbol
+            or identity.venue != report.listing.venue
+            or identity.currency != report.listing.currency
+            or identity.isin != report.listing.isin
+            or identity.share_form
+            != (None if report.listing.share_form is None else report.listing.share_form.value)
+        ):
+            raise ReportStoreError("invalid_input")
+        _require_clean_text(identity.original_source, MAX_SOURCE_LENGTH)
+        if identity.status is IdentityStatus.PROVISIONAL:
+            if (
+                identity.verified_instrument_id is not None
+                or identity.verified_source is not None
+                or identity.verified_at is not None
+            ):
+                raise ReportStoreError("invalid_input")
+        elif identity.status is IdentityStatus.VERIFIED:
+            if (
+                identity.verified_instrument_id is None
+                or identity.verified_source is None
+                or identity.verified_at is None
+            ):
+                raise ReportStoreError("invalid_input")
+            _require_clean_text(identity.verified_instrument_id, MAX_KEY_LENGTH)
+            _require_clean_text(identity.verified_source, MAX_SOURCE_LENGTH)
+            _require_utc(identity.verified_at)
+        else:
+            raise ReportStoreError("invalid_input")
+
+        encoded_revisions: list[tuple[DcfRevision, str]] = []
+        last_gen = 1
+        seen_idem: set[str] = set()
+        for expected_num, rev in enumerate(dcf_revisions, start=1):
+            if not isinstance(rev, DcfRevision):
+                raise ReportStoreError("invalid_input")
+            if (
+                rev.report_id != report_id
+                or rev.revision_number != expected_num
+                or rev.generation > generation
+                or rev.generation <= last_gen
+                or rev.idempotency_key in seen_idem
+            ):
+                raise ReportStoreError("invalid_input")
+            _require_opaque_id(rev.revision_id)
+            _require_clean_text(rev.idempotency_key, MAX_KEY_LENGTH)
+            _require_utc(rev.calculated_at)
+            _require_utc(rev.recorded_at)
+            rev_json = _encode_scenarios(rev.scenarios)
+            if _sha256_hex(rev_json) != _require_sha256_digest(rev.payload_sha256):
+                raise ReportStoreError("invalid_input")
+            encoded_revisions.append((rev, rev_json))
+            last_gen = rev.generation
+            seen_idem.add(rev.idempotency_key)
+
+        return (
+            clean_run_id,
+            clean_sha,
+            payload_json,
+            archived_utc,
+            created_utc,
+            completed_utc,
+            encoded_revisions,
+        )
+
+    @staticmethod
+    def _restore_report_snapshot_in_tx(
+        connection: sqlite3.Connection,
+        *,
+        report_id: str,
+        generation: int,
+        origin: ReportOrigin,
+        clean_run_id: str,
+        clean_sha: str,
+        payload_json: str,
+        archived_utc: datetime,
+        created_utc: datetime,
+        completed_utc: datetime,
+        report: AnalysisReport,
+        identity: ReportIdentity,
+        encoded_revisions: Sequence[tuple[DcfRevision, str]],
+    ) -> bool:
+        """Insert a validated report snapshot inside the caller's write transaction."""
+        if connection.execute(
+            "SELECT 1 FROM replica_tombstones WHERE report_id = ?", (report_id,)
+        ).fetchone() is not None:
+            raise ReportStoreError("deleted_replay")
+        by_id = connection.execute(
+            "SELECT origin, run_id, payload_sha256, state, generation "
+            "FROM report_keys WHERE report_id = ?",
+            (report_id,),
+        ).fetchone()
+        if by_id is not None:
+            if by_id["state"] == "deleted":
+                raise ReportStoreError("deleted_replay")
+            if (
+                by_id["generation"] == generation
+                and by_id["origin"] == origin.value
+                and by_id["run_id"] == clean_run_id
+                and by_id["payload_sha256"] == clean_sha
+            ):
+                existing_revs = connection.execute(
+                    "SELECT revision_number, revision_id, generation, payload_sha256 "
+                    "FROM report_dcf_revisions WHERE report_id = ? ORDER BY revision_number ASC",
+                    (report_id,),
+                ).fetchall()
+                expected_revs = [
+                    (rev.revision_number, rev.revision_id, rev.generation, rev.payload_sha256)
+                    for rev, _ in encoded_revisions
+                ]
+                if [tuple(row) for row in existing_revs] == expected_revs:
+                    return False
+            raise ReportStoreError("conflict")
+        by_key = connection.execute(
+            "SELECT state FROM report_keys WHERE origin = ? AND run_id = ?",
+            (origin.value, clean_run_id),
+        ).fetchone()
+        if by_key is not None:
+            raise ReportStoreError(
+                "deleted_replay" if by_key["state"] == "deleted" else "conflict"
+            )
+
+        connection.execute(
+            "INSERT INTO report_keys "
+            "(report_id, origin, run_id, payload_sha256, state, generation, created_at, deleted_at) "
+            "VALUES (?, ?, ?, ?, 'active', ?, ?, NULL)",
+            (
+                report_id,
+                origin.value,
+                clean_run_id,
+                clean_sha,
+                generation,
+                created_utc.isoformat(),
+            ),
+        )
+        connection.execute(
+            "INSERT INTO report_records "
+            "(report_id, schema_version, completed_at, completed_epoch_us, "
+            "as_of, archived_at, archived_epoch_us) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                report_id,
+                report.schema_version,
+                completed_utc.isoformat(),
+                _to_epoch_us(completed_utc),
+                _format_temporal(report.as_of),
+                archived_utc.isoformat(),
+                _to_epoch_us(archived_utc),
+            ),
+        )
+        connection.execute(
+            "INSERT INTO report_payloads (report_id, payload_json, payload_sha256) "
+            "VALUES (?, ?, ?)",
+            (report_id, payload_json, clean_sha),
+        )
+        connection.execute(
+            "INSERT INTO report_identities "
+            "(report_id, symbol, venue, currency, isin, share_form, identity_status, "
+            "original_source, verified_instrument_id, verified_source, verified_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                report_id,
+                identity.symbol,
+                identity.venue,
+                identity.currency,
+                identity.isin,
+                identity.share_form,
+                identity.status.value,
+                identity.original_source,
+                identity.verified_instrument_id,
+                identity.verified_source,
+                None if identity.verified_at is None else identity.verified_at.isoformat(),
+            ),
+        )
+        for rev, rev_json in encoded_revisions:
+            connection.execute(
+                "INSERT INTO report_dcf_revisions "
+                "(report_id, revision_number, revision_id, generation, idempotency_key, "
+                "calculated_at, calculated_epoch_us, recorded_at, payload_json, payload_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    rev.report_id,
+                    rev.revision_number,
+                    rev.revision_id,
+                    rev.generation,
+                    rev.idempotency_key,
+                    rev.calculated_at.isoformat(),
+                    _to_epoch_us(rev.calculated_at),
+                    rev.recorded_at.isoformat(),
+                    rev_json,
+                    rev.payload_sha256,
+                ),
+            )
+        return True
+
+    def restore_report_snapshot(
+        self,
+        *,
+        report_id: str,
+        generation: int,
+        origin: ReportOrigin,
+        run_id: str,
+        archived_at: datetime,
+        created_at: datetime,
+        payload_sha256: str,
+        report: AnalysisReport,
+        identity: ReportIdentity,
+        dcf_revisions: Sequence[DcfRevision],
+    ) -> bool:
+        """Restore one validated R2 report snapshot with zero watchlist or replica actions.
+
+        Rejects deleted replays, stale generations and conflicting payloads.
+
+        :param report_id: Original opaque 32-char lowercase hex report ID.
+        :param generation: Authoritative generation from the replica envelope.
+        :param origin: Server-assigned report origin.
+        :param run_id: Run identifier bound to ``origin``.
+        :param archived_at: Original UTC archival timestamp.
+        :param created_at: Original UTC creation timestamp of ``report_keys``.
+        :param payload_sha256: Verified SHA-256 of canonical ``encode_report(report)``.
+        :param report: Validated :class:`AnalysisReport`.
+        :param identity: Separated :class:`ReportIdentity` link.
+        :param dcf_revisions: Ordered confirmed :class:`DcfRevision` records.
+        :return: ``True`` if inserted, ``False`` on identical replay.
+        """
+        (
+            clean_run_id,
+            clean_sha,
+            payload_json,
+            archived_utc,
+            created_utc,
+            completed_utc,
+            encoded_revisions,
+        ) = self._validate_restore_report_inputs(
+            report_id=report_id,
+            generation=generation,
+            origin=origin,
+            run_id=run_id,
+            archived_at=archived_at,
+            created_at=created_at,
+            payload_sha256=payload_sha256,
+            report=report,
+            identity=identity,
+            dcf_revisions=dcf_revisions,
+        )
+        with self._transaction(write=True) as connection:
+            return self._restore_report_snapshot_in_tx(
+                connection,
+                report_id=report_id,
+                generation=generation,
+                origin=origin,
+                clean_run_id=clean_run_id,
+                clean_sha=clean_sha,
+                payload_json=payload_json,
+                archived_utc=archived_utc,
+                created_utc=created_utc,
+                completed_utc=completed_utc,
+                report=report,
+                identity=identity,
+                encoded_revisions=encoded_revisions,
+            )
+
+    def restore_snapshot_batch(
+        self,
+        *,
+        tombstones: Sequence[tuple[str, int, datetime]],
+        reports: Sequence[dict[str, object]],
+    ) -> bool:
+        """Atomically restore deletion markers and report snapshots into an empty store.
+
+        Re-checks emptiness inside the single write transaction so concurrent callers
+        or mid-batch errors never leave a partially restored store.
+
+        :param tombstones: Sequence of ``(report_id, generation, deleted_at)`` tuples.
+        :param reports: Sequence of keyword dicts accepted by :meth:`restore_report_snapshot`.
+        :return: ``True`` if applied, ``False`` if the target store was not empty.
+        """
+        validated_tombstones = [
+            (rid, gen, self._validate_deletion_marker(rid, gen, deleted_at))
+            for rid, gen, deleted_at in tombstones
+        ]
+        validated_reports = [
+            (item, self._validate_restore_report_inputs(**item))  # type: ignore[arg-type]
+            for item in reports
+        ]
+        with self._transaction(write=True) as connection:
+            if not self._is_empty_for_restore_in_tx(connection):
+                return False
+            for rid, gen, deleted_iso in validated_tombstones:
+                self._restore_deletion_marker_in_tx(
+                    connection,
+                    report_id=rid,
+                    generation=gen,
+                    deleted_iso=deleted_iso,
+                )
+            for item, (
+                clean_run_id,
+                clean_sha,
+                payload_json,
+                archived_utc,
+                created_utc,
+                completed_utc,
+                encoded_revisions,
+            ) in validated_reports:
+                self._restore_report_snapshot_in_tx(
+                    connection,
+                    report_id=item["report_id"],  # type: ignore[arg-type]
+                    generation=item["generation"],  # type: ignore[arg-type]
+                    origin=item["origin"],  # type: ignore[arg-type]
+                    clean_run_id=clean_run_id,
+                    clean_sha=clean_sha,
+                    payload_json=payload_json,
+                    archived_utc=archived_utc,
+                    created_utc=created_utc,
+                    completed_utc=completed_utc,
+                    report=item["report"],  # type: ignore[arg-type]
+                    identity=item["identity"],  # type: ignore[arg-type]
+                    encoded_revisions=encoded_revisions,
+                )
+            return True
+
     def _upsert_confirmed_membership_in_tx(
         self,
         connection: sqlite3.Connection,
@@ -3190,6 +3843,8 @@ __all__ = [
     "ReplicaOp",
     "ReplicaOpStatus",
     "ReplicaOpType",
+    "ReplicaSource",
+    "ReplicaStatusRow",
     "ReportIdentity",
     "ReportStoreError",
     "SaveReportResult",

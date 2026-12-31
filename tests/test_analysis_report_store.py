@@ -834,7 +834,7 @@ def test_disposable_migration_upgrade_preserves_rows_and_rolls_back(tmp_path: Pa
 
     conn = _raw_db(db_dir)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         # FK + CHECK constraints on v2 tables.
         with pytest.raises(sqlite3.IntegrityError):
@@ -975,6 +975,169 @@ def test_claim_skips_lease_exhausted_row_and_claims_next_due(tmp_path: Path) -> 
     assert first_op.last_error_code == "lease_exhausted"
 
 
+def test_disposable_migration_v2_to_v3_preserves_rows_and_rolls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Upgrade a populated v2 disposable DB to v3, verify rollback, row preservation and constraints."""
+    db_dir = tmp_path / "reports-v2"
+    db_dir.mkdir(mode=0o700)
+    db_path = db_dir / DATABASE_FILENAME
+    ids = _SeqIds(start=100)
+
+    v2_conn = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        v2_conn.execute("PRAGMA foreign_keys = ON")
+        v2_conn.execute("BEGIN IMMEDIATE")
+        for target in (1, 2):
+            for statement in store_mod.MIGRATIONS[target]:
+                v2_conn.execute(statement)
+            v2_conn.execute(f"PRAGMA user_version = {target}")
+        v2_conn.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+        report_id = "a" * 32
+        intent_id = "b" * 32
+        op_id = "c" * 32
+        payload_json = encode_report(decode_report(json.dumps(_sample_payload(run_id="mig-v2"))))
+        payload_sha = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        stamp = "2026-10-31T15:00:00+00:00"
+        epoch_us = 1_793_458_800_000_000
+        v2_conn.execute(
+            "INSERT INTO report_keys VALUES (?, 'web_assessment', 'mig-v2', ?, 'active', 1, ?, NULL)",
+            (report_id, payload_sha, stamp),
+        )
+        v2_conn.execute(
+            "INSERT INTO report_records VALUES (?, 1, ?, ?, '2026-10-31', ?, ?)",
+            (report_id, stamp, epoch_us, stamp, epoch_us),
+        )
+        v2_conn.execute(
+            "INSERT INTO report_payloads VALUES (?, ?, ?)",
+            (report_id, payload_json, payload_sha),
+        )
+        v2_conn.execute(
+            "INSERT INTO report_identities VALUES (?, 'BSAG.DE', 'GER', 'EUR', 'DE0000000017', 'share', 'provisional', 'web_assessment', NULL, NULL, NULL)",
+            (report_id,),
+        )
+        v2_conn.execute(
+            "INSERT INTO watchlist_intents VALUES (?, ?, 'pending', 0, 5, NULL, NULL, NULL, ?, ?, NULL, NULL, ?, ?)",
+            (intent_id, report_id, stamp, epoch_us, stamp, stamp),
+        )
+        v2_conn.execute(
+            "INSERT INTO replica_ops VALUES (?, ?, 1, 'upsert', 'pending', 0, 5, NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?)",
+            (op_id, report_id, stamp, epoch_us, stamp, stamp),
+        )
+        v2_conn.execute(
+            "INSERT INTO watchlist_sync_states VALUES (?, 'queued', NULL, 0, 0, NULL, NULL, NULL, NULL, 'none', ?)",
+            (intent_id, stamp),
+        )
+        v2_conn.execute("COMMIT")
+    finally:
+        v2_conn.close()
+    db_path.chmod(0o600)
+
+    # Read-only access to an unmigrated v2 DB fails closed without mutating it.
+    reader = _make_store(db_dir, ids=ids)
+    with pytest.raises(ReportStoreError) as ro_err:
+        reader.get_report(report_id)
+    assert ro_err.value.code == "incompatible"
+
+    # Failed v3 migration rolls back atomically leaving user_version=2 and existing rows intact.
+    original_v3 = store_mod.MIGRATIONS[3]
+    monkeypatch.setattr(
+        store_mod,
+        "MIGRATIONS",
+        {**store_mod.MIGRATIONS, 3: (*original_v3, "INVALID SQL TO FORCE ROLLBACK")},
+    )
+    with pytest.raises(ReportStoreError):
+        reader.save_report(_ingested(_sample_payload(run_id="mig-v3-fail")))
+    conn = _raw_db(db_dir)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM report_records").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM watchlist_sync_states").fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'replica_tombstones'"
+        ).fetchone() is None
+    finally:
+        conn.close()
+
+    # Valid v3 migration preserves all v2 rows and enforces tombstone CHECK + trigger constraints.
+    monkeypatch.setattr(store_mod, "MIGRATIONS", {**store_mod.MIGRATIONS, 3: original_v3})
+    reopened = _make_store(db_dir, ids=ids)
+    after = reopened.save_report(_ingested(_sample_payload(run_id="mig-after-v3")))
+    assert after.created is True
+    assert reopened.get_report(report_id) is not None
+    assert len(reopened.list_watchlist_sync_states()) == 1
+    assert len(reopened.list_replica_ops(report_id)) == 1
+    assert len(reopened.list_history().items) == 2
+
+    tomb_id = "d" * 32
+    assert reopened.restore_deletion_marker(
+        report_id=tomb_id,
+        generation=2,
+        deleted_at=BASE_TIME,
+    ) is True
+    assert reopened.has_tombstone(tomb_id) == 2
+
+    conn = _raw_db(db_dir)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO replica_tombstones VALUES ('not-hex', 2, ?)", (stamp,)
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO replica_tombstones VALUES (?, 1, ?)", ("e" * 32, stamp)
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE replica_tombstones SET generation = 1 WHERE report_id = ?",
+                (tomb_id,),
+            )
+    finally:
+        conn.close()
+
+
+def test_is_empty_for_restore_checks_v2_watchlist_tables(tmp_path: Path) -> None:
+    """is_empty_for_restore() must return False when v2 watchlist tables contain rows."""
+    db_dir = tmp_path / "restore-check"
+    store = _make_store(db_dir, ids=_SeqIds(start=200))
+    assert store.is_empty_for_restore() is True
+
+    # Trigger schema creation on the disposable DB without inserting any report rows.
+    conn = _raw_db(db_dir) if (db_dir / DATABASE_FILENAME).exists() else None
+    if conn is None:
+        store.restore_deletion_marker(report_id="a" * 32, generation=2, deleted_at=BASE_TIME)
+        conn = _raw_db(db_dir)
+        conn.execute("DELETE FROM replica_tombstones")
+        conn.commit()
+    try:
+        assert store.is_empty_for_restore() is True
+        conn.execute(
+            "INSERT INTO watchlist_confirmed_memberships VALUES "
+            "('isin:DE0000000017', 'isin', 'DE0000000017', NULL, NULL, NULL, "
+            "'observed', 'present', ?, ?, NULL)",
+            ("2026-10-31T15:00:00+00:00", "2026-10-31T15:00:00+00:00"),
+        )
+        conn.commit()
+        assert store.is_empty_for_restore() is False
+
+        conn.execute(
+            "INSERT INTO watchlist_removal_questions VALUES "
+            "(?, 'loss-1', 'isin:DE0000000017', 'pending', ?, ?, NULL, NULL)",
+            ("b" * 32, "2026-10-31T15:05:00+00:00", "2026-10-31T15:05:00+00:00"),
+        )
+        conn.commit()
+        assert store.is_empty_for_restore() is False
+
+        conn.execute("DELETE FROM watchlist_removal_questions")
+        conn.execute("DELETE FROM watchlist_confirmed_memberships")
+        conn.commit()
+        assert store.is_empty_for_restore() is True
+    finally:
+        conn.close()
+
+
 def test_store_imports_without_ui_cloud_or_network() -> None:
     """Repository module stays isolated from UI, provider, Google, boto3 and sockets."""
     code = """
@@ -990,6 +1153,6 @@ class Blocker(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, Blocker())
 socket.socket = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('No network allowed'))
 import portfolio_dashboard.analysis_report_store as mod
-assert mod.SCHEMA_VERSION == 2
+assert mod.SCHEMA_VERSION == 3
 """
     subprocess.run([sys.executable, "-c", code], check=True)
