@@ -5,8 +5,9 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from itertools import count
 from pathlib import Path
 from threading import Barrier
 
@@ -49,18 +50,19 @@ def journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def fixed_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fix the clock for price selection and provenance tests."""
+def backward_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start at RECORDED and step back one hour per price write, like a corrected system clock."""
+    hours = count()
 
-    class FixedClock(datetime):
-        """Give successive price writes the same timestamp to exercise the tie-break."""
+    class BackwardClock(datetime):
+        """Make the recording time contradict the insertion order."""
 
         @classmethod
         def now(cls, tz=None):
-            """Return the synthetic recording time in the requested timezone."""
-            return RECORDED.astimezone(tz)
+            """Return the next synthetic recording time in the requested timezone."""
+            return (RECORDED - timedelta(hours=next(hours))).astimezone(tz)
 
-    monkeypatch.setattr(repository, "datetime", FixedClock)
+    monkeypatch.setattr(repository, "datetime", BackwardClock)
 
 
 def test_upgrade_from_schema_two_preserves_records_and_constraints(
@@ -100,9 +102,9 @@ def test_upgrade_from_schema_two_preserves_records_and_constraints(
             repo.add_watchlist_entry(WatchlistEntry(SHARE.isin))
 
 
-@pytest.mark.usefixtures("fixed_clock")
+@pytest.mark.usefixtures("backward_clock")
 def test_latest_dated_price_matches_sheet_and_uses_last_entry_per_day(journal: Path) -> None:
-    """AC1: a dated quote wins, with insertion order breaking identical recording times."""
+    """AC1: a dated quote wins, and the last entry of a day counts even if the clock stepped back."""
     older = date(2026, 1, 1)
     sheet_prices = [
         ManualPrice(SHARE.isin, Decimal(price), row, day)
@@ -123,7 +125,7 @@ def test_latest_dated_price_matches_sheet_and_uses_last_entry_per_day(journal: P
         assert db.execute("SELECT COUNT(*) FROM kurs_manuell").fetchone() == (4,)
 
 
-@pytest.mark.usefixtures("fixed_clock")
+@pytest.mark.usefixtures("backward_clock")
 def test_undated_import_is_reported_as_unknown_with_empty_day(journal: Path) -> None:
     """AC2: the import timestamp does not fill the empty quote day."""
     with closing(open_journal(journal, create=True)) as db, db:

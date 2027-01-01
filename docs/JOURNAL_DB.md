@@ -51,7 +51,7 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 
 - `add_instrument_without_isin` übernimmt einen Instrumentdatensatz mit leerer ISIN und vergibt unter der Schreibsperre die nächste interne ID des Kontos ab `X-00001`. Vergebene IDs bleiben nach dem Löschen des Instruments reserviert. `yahoo_symbol` und `geprueft` müssen für interne IDs leer bleiben.
 - `add_watchlist_entry` nimmt ein bekanntes Instrument pro Konto einmal auf. `watchlist_entries` liefert die Notiz und die Kennzeichnung `provisional` für einen ungeprüften Kandidaten.
-- `add_manual_price` hängt den EUR-Kurs mit Quelle `hand` oder `import` und UTC-Erfassungszeit an. Ein fehlender Kurstag bleibt als `NULL` gespeichert und wird als „Kursstand unbekannt“ ausgegeben. `manual_prices` liefert pro Tag die neueste Erfassung, bei gleicher Erfassungszeit den zuletzt hinzugefügten Eintrag. Der neueste datierte Kurs steht zuerst, ein undatierter Kurs zuletzt.
+- `add_manual_price` hängt den EUR-Kurs mit Quelle `hand` oder `import` und UTC-Erfassungszeit an. Ein fehlender Kurstag bleibt als `NULL` gespeichert und wird als „Kursstand unbekannt“ ausgegeben. `manual_prices` liefert pro Tag den zuletzt hinzugefügten Eintrag, auch wenn die Systemuhr zwischendurch zurückgestellt wurde. Der neueste datierte Kurs steht zuerst, ein undatierter Kurs zuletzt.
 - `add_derivative` speichert die Eingabespalten aus `LEVERAGE_COLUMNS` als Rohwerte. Berechnete Sheet-Spalten bleiben außerhalb der Datenbank. `derivative` liefert `None`, wenn kein Hebeldatensatz vorhanden ist.
 
 ## Sicherung, Fehlerfall und Rückweg

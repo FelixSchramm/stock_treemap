@@ -217,9 +217,10 @@ class JournalRepository:
 
     def manual_prices(self, isin: str) -> tuple[RecordedPrice, ...]:
         """Return the newest entry per quote day, with the newest day first and the undated entry last."""
+        # The number decides, not the recording time: a system clock can step back between two entries.
         rows = self._db.execute(
             "SELECT datum, kurs_eur, quelle, erfasst_am FROM ("
-            "SELECT *, ROW_NUMBER() OVER (PARTITION BY datum ORDER BY erfasst_am DESC, nummer DESC) AS rang "
+            "SELECT *, ROW_NUMBER() OVER (PARTITION BY datum ORDER BY nummer DESC) AS rang "
             "FROM kurs_manuell WHERE konto_id = ? AND isin = ?"
             ") WHERE rang = 1 ORDER BY datum DESC",
             (self._account_id, isin),

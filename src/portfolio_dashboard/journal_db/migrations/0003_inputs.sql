@@ -19,8 +19,6 @@ CREATE TABLE kurs_manuell (
     FOREIGN KEY (konto_id, isin) REFERENCES instrument (konto_id, isin)
 ) WITHOUT ROWID;
 
-CREATE INDEX kurs_manuell_aktuell ON kurs_manuell (konto_id, isin, datum DESC, erfasst_am DESC, nummer DESC);
-
 CREATE TRIGGER kurs_manuell_nummer BEFORE INSERT ON kurs_manuell
 WHEN NEW.nummer <> 1 + COALESCE((
     SELECT MAX(nummer) FROM kurs_manuell WHERE konto_id = NEW.konto_id AND isin = NEW.isin
