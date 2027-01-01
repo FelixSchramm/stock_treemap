@@ -1,17 +1,21 @@
 ---
-next_role: REVIEWER
-current_issue: 656
-current_pr: 662
+next_role: WORKER
+current_issue: 634
+current_pr: null
 integration_branch: agents/follow-ups-2
 issues: [657, 656, 634, 659]
 ---
 
 # HANDOVER
 
+## Done
+
+- #656: PR #662 merged as `56e714b` after the full GitHub CI run passed for `83445d8`. Issue closed.
+
 ## In progress
 
-- #656: PR #662 is open. The 37 targeted tests, 12 frozen figure cases, and Ruff passed locally.
+- Nothing.
 
 ## Next step
 
-- Review PR #662 and check the full GitHub CI run for its head commit.
+- Implement #634 (MCP `preview_report`: preserve strict JSON parsing across SDK `pre_parse_json` and HTTP JSON-RPC).
