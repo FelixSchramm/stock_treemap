@@ -1,27 +1,33 @@
 ---
-next_role: DONE
-current_issue: null
+next_role: WORKER
+current_issue: 554
 current_pr: null
-integration_branch: agents/follow-ups-2
-issues: [657, 656, 634, 659]
+integration_branch: agents/app-auth
+issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
 
 # HANDOVER
 
+Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
+Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
+
 ## Done
 
-- #659: PR #665 merged as `223a1c1` after the full GitHub CI run passed for `5b19f84`. Issue closed.
-- All issues of this run (#657, #656, #634, #659) are merged into `agents/follow-ups-2`.
+- (nothing yet — relay initialized)
 
 ## In progress
 
-- Nothing.
+- (nothing)
 
 ## Next step
 
-- Owner: create the private layout file on the server and enter the ISIN per position in the Depot tab before switching bookings on (`docs/MCP_SERVER.md`).
+- Start with issue **#554** as `WORKER`.
 
-## Open questions
+## Open questions / decisions taken
 
-- Assumption: the booking writer never inserts rows in side tabs. The owner keeps blank rows above a total row and enters the first sale row by hand.
-- Assumption: later sales and other positions whose cost changes through a backdated trade are named in a warning, not rewritten.
+- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+
+## Known pitfalls
+
+- Never force-push `agents/app-auth`.
+- Issue PRs target `agents/app-auth`, not the default branch; the reviewer closes issues manually after merging.
