@@ -202,9 +202,9 @@ Die Sitzung wird erneut geprüft:
   ihn bestätigt.
 - Beim Zurück- und Vorblättern aus dem Browser-Speicher lädt die öffentliche
   Seite neu beziehungsweise prüft „Mein Bereich“ erneut.
-- Lehnt der Server eine Anfrage mit 401 oder 403 ab, fragt das Dashboard die
-  Sitzung ab. Eine abgelaufene Sitzung fällt so spätestens mit der nächsten
-  Statusabfrage nach 60 Sekunden auf.
+- Lehnt der Server eine Anfrage mit 401 oder 403 ab, verdeckt das Dashboard den
+  Inhalt sofort und fragt die Sitzung ab. Eine abgelaufene Sitzung fällt so
+  spätestens mit der nächsten Statusabfrage nach 60 Sekunden auf.
 
 Lässt sich der Besitzer nicht bestätigen, auch weil der Server nicht erreichbar
 ist, verlässt der Browser das Dashboard. Zwei gleichzeitig sichtbare Fenster

@@ -3715,6 +3715,31 @@ def test_hosted_guard_covers_the_dashboard_until_the_newest_check_confirms_the_o
     }
 
 
+@pytest.mark.parametrize("status", [401, 403])
+def test_hosted_guard_covers_the_dashboard_from_the_refusal_on(status):
+    """#561 AC2: a refused request hides private content at once, not only once the session route answers."""
+    result = _guard(
+        f"const status = {status};\n" + """
+        await protectHostedShell(start);
+        secret.focus();
+        const held = gate();
+        replies["/api/auth/session"] = () => held.promise;
+        replies["/api/status"] = () => Response.json({}, { status });
+        await api("/api/status").catch(() => {});
+        const isCovered = () => "data-covered" in document.body.attributes;
+        const covered = [isCovered()];
+        // The browser takes the focus from an invisible element.
+        document.activeElement = document.body;
+        held.open(Response.json(state));
+        await tick();
+        covered.push(isCovered());
+        console.log(JSON.stringify({ covered, focused: document.activeElement === secret, destinations }));
+        """
+    )
+
+    assert result == {"covered": [True, False], "focused": True, "destinations": []}
+
+
 @pytest.mark.parametrize("trigger", ["member", "signed-out", "offline", "refused-401", "refused-403", "report-403"])
 def test_hosted_guard_ends_the_page_when_the_owner_is_no_longer_confirmed(trigger):
     """#561 AC2/AC3: another identity or an expired session empties the page and silences late answers."""

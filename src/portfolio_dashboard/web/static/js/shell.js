@@ -49,6 +49,8 @@ export async function protectHostedShell(start) {
   let gone = false;
   // Only the newest question counts: an older answer may predate a sign-out in another tab.
   let latest = 0;
+  // Where the reader was when the page was covered; the browser takes the focus from an invisible element.
+  let focused = null;
 
   /** Ask the server who this browser is; anything but a confirmed owner is a no. */
   async function confirmOwner() {
@@ -57,7 +59,10 @@ export async function protectHostedShell(start) {
   }
 
   /** Make the page invisible; not `hidden`, because without layout the reader would lose the place. */
-  const cover = () => document.body.setAttribute("data-covered", "");
+  function cover() {
+    focused ??= document.activeElement;
+    document.body.setAttribute("data-covered", "");
+  }
 
   /** Close the API, drop every private state and empty the page. */
   function forgetAccount() {
@@ -67,9 +72,10 @@ export async function protectHostedShell(start) {
     document.body.replaceChildren();
   }
 
-  /** Check a session that is in doubt: after a tab change or a refused request. */
+  /** Cover the page while its session is in doubt: after a tab change or a refused request. */
   async function verify() {
     if (gone) return;
+    cover();
     const turn = ++latest;
     const owner = await confirmOwner();
     if (gone || turn !== latest) return;
@@ -78,6 +84,8 @@ export async function protectHostedShell(start) {
       returnToLanding();
     } else if (document.visibilityState !== "hidden") {
       document.body.removeAttribute("data-covered");
+      focused?.focus({ preventScroll: true });
+      focused = null;
     }
   }
 

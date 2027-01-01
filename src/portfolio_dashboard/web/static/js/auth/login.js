@@ -128,9 +128,10 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
     clearInputs();
     const leaving = onSession(session);
     if (!leaving) {
-      // A confirmed recheck only uncovers the view, so the focus stays where it was.
-      if (view === "account") views.account.hidden = false;
-      else show("account");
+      if (view !== "account") return show("account");
+      // A confirmed recheck only uncovers the view. A covered button has lost the focus by then.
+      views.account.hidden = false;
+      if (document.activeElement === document.body) heading.focus();
       return;
     }
     for (const element of Object.values(views)) element.hidden = true;
