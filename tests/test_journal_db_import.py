@@ -312,7 +312,7 @@ class _Response:
         self.status_code = status
         self.payload = json.dumps({"valueRanges": [{"values": table} for table in rows]}).replace(
             '"exact-number"', "9007199254740993.125",
-        )
+        ).replace('"tiny-number"', "1.25e-323")
 
     def json(self, **kwargs):
         """Use the same JSON hooks as the authorized transport."""
@@ -361,6 +361,7 @@ def test_export_reads_ranges_once_preserves_decimals_and_is_private(
     """AC6: the frozen output is private and source values never reach diagnostics."""
     raw = frozen["tables"]
     raw["kurse_manuell"][1][-1] = "exact-number"
+    raw["kurse_manuell"][2][-1] = "tiny-number"
     main = [raw[name] for name in ("instrumente", "transaktionen", "kurse_manuell", "watchlist")]
     session = _FakeSession(_Response(200, main), _Response(200, [raw["derivate"]]))
     monkeypatch.setattr(cli, "build_readonly_session", lambda _: session)
@@ -370,6 +371,7 @@ def test_export_reads_ranges_once_preserves_decimals_and_is_private(
     assert target.stat().st_mode & 0o777 == 0o600
     saved = load_export(target)
     assert saved["tables"]["kurse_manuell"][1][-1] == Decimal("9007199254740993.125")
+    assert saved["tables"]["kurse_manuell"][2][-1] == Decimal("1.25e-323")
     assert saved["watchlist_header_row"] == 4
     assert session.ranges == [[*TABLE_RANGES, WATCHLIST], [LEVERAGE_RANGE]]
     assert session.closed

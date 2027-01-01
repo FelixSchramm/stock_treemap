@@ -116,7 +116,7 @@ def _unique_keys(items: list[tuple[str, object]]) -> dict:
 
 
 def _valid_cell(cell: object) -> bool:
-    """Limit numeric exponents to those representable by Sheets and reject structured cells."""
+    """Bound numeric magnitudes without discarding digits from Sheets decimals."""
     if isinstance(cell, Decimal):
-        return cell.is_finite() and -324 <= cell.as_tuple().exponent <= 308 and cell.adjusted() <= 308
+        return cell.is_finite() and -324 <= cell.adjusted() <= 308
     return type(cell) in (str, int, bool, type(None))
