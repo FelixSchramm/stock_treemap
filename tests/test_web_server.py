@@ -343,7 +343,9 @@ def test_hosted_owner_reads_data_and_downloads_without_revalidation(hosted, tmp_
         assert fresh.content == ordinary.content
         assert "last-modified" not in fresh.headers
 
-    _private(owner.get("/dashboard"), 200)
+    dashboard = _private(owner.get("/dashboard"), 200)
+    assert '<html lang="de" data-hosted="true">' in dashboard.text
+    assert "data-hosted" not in legacy.get("/").text
     _private(owner.get("/api/handbook/images/handbook_dcf.svg"), 200)
     _private(owner.get("/api/unknown"), 404)
 

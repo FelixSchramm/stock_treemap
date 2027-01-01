@@ -1330,7 +1330,10 @@ def create_app(
     @app.get("/dashboard" if hosted else "/")
     def index(request: Request) -> Response:
         """Serve ``index.html`` with revalidation; it names the current version of every file."""
-        return _revalidated(request, assets.current().index, "text/html")
+        page = assets.current().index
+        if hosted:
+            page = page.replace(b'<html lang="de">', b'<html lang="de" data-hosted="true">', 1)
+        return _revalidated(request, page, "text/html")
 
     app.mount("/static", static_files, name="static")
     return app

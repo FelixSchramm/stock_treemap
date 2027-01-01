@@ -75,6 +75,8 @@ den verifizierten Besitzerkontext für weitere serverseitige Regeln.
 
 Hosted-Antworten tragen `Cache-Control: private, no-store`. Bedingte
 Leseanfragen liefern nach erfolgreicher Prüfung eine frische Antwort. Für
+einen Schreibaufruf fragt das Hosted-Dashboard den aktuellen CSRF-Nachweis
+über `GET /api/auth/session` ab und sendet ihn als `X-CSRF-Token` mit. Für
 temporäre Ad-hoc-Aufträge bleibt `X-Adhoc-Capability` erforderlich. Hosted
 bindet den Schlüssel zusätzlich an die verifizierte Konto-ID. Bei einem
 Wechsel der Besitzerbindung bleiben frühere Aufträge dem bisherigen Konto

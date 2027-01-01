@@ -6,12 +6,13 @@
 const CACHE_LIMIT = 40;
 const cache = new Map();
 
-/** Tell whether a path carries private report or ad-hoc data that must never enter the shared cache. */
+/** Tell whether a path carries session, report, or ad-hoc data that must never enter the cache. */
 function isPrivatePath(path) {
   return path === "/api/reports"
     || path.startsWith("/api/reports/")
     || path.startsWith("/api/reports?")
-    || path.startsWith("/api/adhoc/");
+    || path.startsWith("/api/adhoc/")
+    || path.startsWith("/api/auth/");
 }
 
 /** Drop any private entries from the in-memory response cache (called on sign-out). */
@@ -93,6 +94,13 @@ export async function api(path, headers = {}) {
 
 /** Send one POST request body and parse its JSON answer. */
 async function sendPost(path, body, contentType, headers) {
+  if (globalThis.document?.documentElement?.dataset?.hosted === "true") {
+    const session = await api("/api/auth/session");
+    if (session?.owner !== true || !session.csrf_token) {
+      throw Object.assign(new Error("Eine gültige Besitzeranmeldung ist erforderlich."), { status: 403 });
+    }
+    headers = { ...headers, "X-CSRF-Token": session.csrf_token };
+  }
   let response;
   try {
     const options = {

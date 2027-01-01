@@ -1727,6 +1727,42 @@ def test_api_never_caches_private_paths_and_posts_raw_verbatim():
     assert result[5]["method"] == "POST"
 
 
+def test_hosted_api_posts_use_the_current_owner_csrf_proof():
+    """#558 AC3: a dashboard write carries an owner proof, and a member cannot submit."""
+    result = _run(
+        "api.js",
+        "post",
+        """
+        document.documentElement = { dataset: { hosted: "true" } };
+        const calls = [];
+        let session = { owner: true, csrf_token: "proof-one" };
+        globalThis.fetch = async (path, options = {}) => {
+          calls.push([path, options.method ?? "GET", options.cache ?? null, options.headers ?? {}]);
+          return new Response(JSON.stringify(path === "/api/auth/session" ? session : { queued: true }));
+        };
+        await post("/api/requests", {});
+        session = { owner: true, csrf_token: "proof-two" };
+        await post("/api/adhoc/requests", {}, { "X-Adhoc-Capability": "synthetic" });
+        session = { owner: false, csrf_token: "member-proof" };
+        const denied = await post("/api/requests", {}).catch((error) => error.status);
+        console.log(JSON.stringify({ calls, denied }));
+        """,
+    )
+
+    assert result == {
+        "calls": [
+            ["/api/auth/session", "GET", "no-store", {}],
+            ["/api/requests", "POST", None, {"Content-Type": "application/json", "X-CSRF-Token": "proof-one"}],
+            ["/api/auth/session", "GET", "no-store", {}],
+            ["/api/adhoc/requests", "POST", "no-store", {
+                "Content-Type": "application/json", "X-CSRF-Token": "proof-two", "X-Adhoc-Capability": "synthetic",
+            }],
+            ["/api/auth/session", "GET", "no-store", {}],
+        ],
+        "denied": 403,
+    }
+
+
 def test_report_session_controls_and_signout_clear_private_state():
     """#549 AC3/AC4: auth bar hides in demo, omits CSRF from snapshot and clears private state on sign-out."""
     owner_session = _synthetic_session_payload()
