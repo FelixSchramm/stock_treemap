@@ -175,6 +175,21 @@ def test_sql_cannot_overwrite_a_version(journal: Path, statement: str, error: st
         assert repo.history(original.txn_id) == (original,)
 
 
+def test_replace_by_rowid_cannot_drop_a_version(journal: Path) -> None:
+    """Leave no hidden row number through which REPLACE deletes another booking."""
+    with closing(open_journal(journal)) as db:
+        repo = JournalRepository(db)
+        with db:
+            original = repo.add_booking(BUY)
+        with pytest.raises(sqlite3.OperationalError, match="rowid"), db:
+            db.execute(
+                "INSERT OR REPLACE INTO buchung (rowid, konto_id, txn_id, fassung, datum, isin, art, stueck, "
+                "erfasst_am, entfernt) SELECT 1, konto_id, 'T00002', 1, datum, isin, art, stueck, erfasst_am, 0 "
+                "FROM buchung"
+            )
+        assert repo.valid_bookings() == (original,)
+
+
 def test_removal_keeps_history_and_number_is_never_reused(journal: Path) -> None:
     """Keep the removal as version 2 and allocate T00004 after removing T00003."""
     with closing(open_journal(journal)) as db:

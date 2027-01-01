@@ -42,7 +42,8 @@ CREATE TABLE buchung (
     entfernt INTEGER NOT NULL CHECK (entfernt IN (0, 1)),
     PRIMARY KEY (konto_id, txn_id, fassung),
     FOREIGN KEY (konto_id, isin) REFERENCES instrument (konto_id, isin)
-);
+-- With a rowid, INSERT OR REPLACE on that number would delete a version without firing a trigger.
+) WITHOUT ROWID;
 
 -- Compare digit strings by their significant length first, even beyond SQLite's integer range.
 CREATE INDEX buchung_nummer ON buchung (
