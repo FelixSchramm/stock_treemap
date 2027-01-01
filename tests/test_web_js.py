@@ -1705,7 +1705,10 @@ def test_firebase_web_adapter_uses_memory_and_supports_both_methods():
         const memory = {};
         const resolver = {};
         const auth = {};
-        const credential = (method) => ({ user: { getIdToken: async () => "synthetic-" + method } });
+        let verified = true;
+        const credential = (method) => ({
+          user: { emailVerified: verified, getIdToken: async () => "synthetic-" + method },
+        });
         const sdk = {
           inMemoryPersistence: memory, browserPopupRedirectResolver: resolver,
           GoogleAuthProvider: class {},
@@ -1722,14 +1725,33 @@ def test_firebase_web_adapter_uses_memory_and_supports_both_methods():
             return credential("password");
           },
           signOut: async (state) => { calls.push(["clear", state === auth]); },
+          createUserWithEmailAndPassword: async (state, email, password) => {
+            calls.push(["register", state === auth, email, password]);
+            state.currentUser = "synthetic-user";
+          },
+          sendEmailVerification: async (user, action) => { calls.push(["verify", user, action]); },
+          sendPasswordResetEmail: async (state, email, action) => {
+            calls.push(["reset", state === auth, email, action]);
+          },
         };
         const apps = { initializeApp: (config) => { calls.push(config); return "synthetic-app"; } };
-        const provider = await loadFirebase({ project: "fake-project", apiKey: "fake-public-key" }, async () => [apps, sdk]);
+        const provider = await loadFirebase(
+          { project: "fake-project", apiKey: "fake-public-key", returnUrl: "https://landing.example.test/" },
+          async () => [apps, sdk]);
         const google = await provider.google();
         await provider.clear();
         const password = await provider.password("test@example.test", "synthetic-password");
         await provider.clear();
-        console.log(JSON.stringify({ calls, google, password, language: auth.languageCode }));
+        const signIns = calls.splice(0);
+        verified = false;
+        const unverified = [await provider.google(), await provider.password("test@example.test", "synthetic-password")];
+        calls.splice(0);
+        await provider.register("new@example.test", "synthetic-password");
+        await provider.sendVerification();
+        await provider.reset("new@example.test");
+        console.log(JSON.stringify({
+          calls: signIns, mails: calls, google, password, unverified, language: auth.languageCode,
+        }));
         """,
     )
     assert result == {
@@ -1738,7 +1760,12 @@ def test_firebase_web_adapter_uses_memory_and_supports_both_methods():
             ["synthetic-app", True, ["persistence"]], [True, True, True], ["clear", True],
             [True, "test@example.test", "synthetic-password"], ["clear", True],
         ],
-        "google": "synthetic-google", "password": "synthetic-password", "language": "de",
+        "mails": [
+            ["register", True, "new@example.test", "synthetic-password"],
+            ["verify", "synthetic-user", {"url": "https://landing.example.test/"}],
+            ["reset", True, "new@example.test", {"url": "https://landing.example.test/"}],
+        ],
+        "google": "synthetic-google", "password": "synthetic-password", "unverified": [None, None], "language": "de",
     }
 
 
@@ -1836,6 +1863,279 @@ def test_public_login_locks_actions_and_reports_generic_results(scenario, messag
         assert result["initialMessage"] == "Anmeldung derzeit nicht verfügbar. Bitte versuche es erneut."
     if scenario in {"cancel", "blocked", "denied", "load-failure"}:
         assert result["focused"]
+
+
+# Public account views with a fake provider: `failures` names the error code one operation answers with,
+# `snapshot()` is everything the page shows or holds and `logged` catches any console output.
+_ACCOUNT_HARNESS = """
+const elements = {};
+document.getElementById = (id) => elements[id]
+  ??= Object.assign(document.createElement("test"), { value: "", textContent: "" });
+const get = (name) => document.getElementById("auth-" + name);
+const logged = [];
+const print = console.log;
+for (const level of ["log", "info", "warn", "error", "debug"]) console[level] = (...args) => logged.push(args);
+const calls = [];
+const requests = [];
+const failures = {};
+let verified = true;
+let gate = null;
+globalThis.location = { reload() { calls.push("reload"); } };
+globalThis.fetch = async (path, options) => {
+  requests.push([path, options.method ?? "GET", options.body ?? ""]);
+  return Response.json({ authenticated: options.method === "POST", owner: false, csrf_token: "synthetic-proof" });
+};
+const act = async (name, ...args) => {
+  calls.push([name, ...args]);
+  await gate;
+  if (failures[name]) throw Object.assign(new Error("synthetic-sensitive-error"), { code: failures[name] });
+};
+const token = () => (verified ? "synthetic-id" : null);
+const provider = {
+  google: async () => { await act("google"); return token(); },
+  password: async (email) => { await act("password", email); return token(); },
+  register: (email) => act("register", email),
+  sendVerification: () => act("sendVerification"),
+  reset: (email) => act("reset", email),
+  clear: () => act("clear"),
+};
+const panel = { dataset: { project: "fake-project", apiKey: "fake-public-key" } };
+await mountLogin(panel, () => "Für dieses Konto ist kein Depot verfügbar.", async () => provider);
+const click = (name) => get(name).listeners.click();
+const send = (name) => get(name).listeners.submit({ preventDefault() {} });
+const fill = (values) => { for (const [name, value] of Object.entries(values)) get(name).value = value; };
+const register = (values = {}) => {
+  fill({ "new-email": "new@example.test", "new-password": "synthetic-password", "new-repeat": "synthetic-password",
+    ...values });
+  return send("register-form");
+};
+const shown = () => ["actions", "register-form", "pending", "recovery-form"].filter((name) => get(name).hidden === false);
+const text = (name) => get(name).textContent;
+const names = () => calls.map((call) => call[0]);
+const posts = () => requests.filter(([, method]) => method === "POST");
+const snapshot = () => Object.entries(elements).map(([id, element]) => [id, element.textContent, element.value]);
+const leaks = () => JSON.stringify([snapshot(), logged, requests])
+  .match(/synthetic-(password|sensitive-error)/g) ?? [];
+"""
+
+
+def _account_views(body: str) -> dict:
+    """Run ``body`` against the mounted public views with an offline fake provider."""
+    return _run("auth/login.js", "mountLogin", _ACCOUNT_HARNESS + body)
+
+
+def test_registration_names_the_fields_to_correct_without_calling_the_provider():
+    """#560 AC1: local validation hints at each field and focuses the first one to fix."""
+    result = _account_views(
+        """
+        click("register");
+        const heading = [shown(), text("heading"), document.activeElement === get("heading")];
+        const attempts = [];
+        for (const values of [
+          { "new-email": "not-an-address", "new-password": "short", "new-repeat": "" },
+          { "new-password": "synthetic-password", "new-repeat": "other-password" },
+        ]) {
+          fill(values);
+          get("new-email").value ||= "new@example.test";
+          await send("register-form");
+          attempts.push({
+            hints: ["new-email", "new-password", "new-repeat"].map((name) => text(name + "-error")),
+            invalid: ["new-email", "new-password", "new-repeat"].map((name) => get(name).attributes["aria-invalid"]),
+            focused: ["new-email", "new-repeat"].find((name) => document.activeElement === get(name)),
+            message: text("message"),
+          });
+          get("new-email").value = "new@example.test";
+        }
+        click("register-cancel");
+        print(JSON.stringify({ heading, attempts, calls, after: [shown(), get("new-email").value,
+          get("new-password").value, text("new-repeat-error")] }));
+        """
+    )
+    assert result["heading"] == [["register-form"], "Konto erstellen", True]
+    first, second = result["attempts"]
+    assert "name@example.de" in first["hints"][0] and "zu kurz" in first["hints"][1]
+    assert first["hints"][2] and first["invalid"] == ["true", "true", "true"]
+    assert first["focused"] == "new-email" and first["message"] == "Bitte korrigiere die markierten Felder."
+    assert second["hints"][:2] == ["", ""] and second["hints"][2]
+    assert second["invalid"] == ["false", "false", "true"] and second["focused"] == "new-repeat"
+    assert result["calls"] == [] and result["after"] == [["actions"], "", "", ""]
+
+
+def test_registration_creates_one_account_then_waits_for_a_fresh_verified_sign_in():
+    """#560 AC1/AC2: one SDK call per submission, no data before verification, exactly one exchange."""
+    result = _account_views(
+        """
+        click("register");
+        let open;
+        gate = new Promise((resolve) => { open = resolve; });
+        const first = register({ "new-email": " new@example.test " });
+        await new Promise((resolve) => setImmediate(resolve));
+        const busy = [get("register-submit").disabled, get("register-cancel").disabled];
+        const again = register();
+        click("register-cancel");
+        open();
+        await Promise.all([first, again]);
+        gate = null;
+        const created = { shown: shown(), heading: text("heading"), address: text("pending-email"),
+          message: text("message"), calls: calls.splice(0), posts: posts().length,
+          passwords: [get("new-password").value, get("new-repeat").value] };
+
+        await click("back");
+        const returned = { shown: shown(), calls: calls.splice(0), address: text("pending-email") };
+
+        verified = false;
+        fill({ email: "new@example.test", password: "synthetic-password" });
+        await send("form");
+        const unverified = { shown: shown(), message: text("message"), calls: names(), posts: posts().length,
+          password: get("password").value };
+        calls.splice(0);
+
+        await click("back");
+        calls.splice(0);
+        verified = true;
+        fill({ email: "new@example.test", password: "synthetic-password" });
+        await Promise.all([send("form"), send("form"), click("google")]);
+        await send("form");
+        print(JSON.stringify({ busy, created, returned, unverified, verified: {
+          calls: names(), posts: posts(), message: text("message"), shown: shown() }, leaks: leaks() }));
+        """
+    )
+    assert result["busy"] == [True, True]
+    assert result["created"] == {
+        "shown": ["pending"], "heading": "E-Mail bestätigen", "address": "new@example.test",
+        "message": "E-Mail gesendet. Prüfe auch den Spam-Ordner.",
+        "calls": [["register", "new@example.test"], ["sendVerification"]], "posts": 0, "passwords": ["", ""],
+    }
+    assert result["returned"] == {"shown": ["actions"], "calls": [["clear"]], "address": ""}
+    assert result["unverified"] == {
+        "shown": ["pending"], "message": "Deine E-Mail-Adresse ist noch nicht bestätigt.",
+        "calls": ["password"], "posts": 0, "password": "",
+    }
+    assert result["verified"]["calls"] == ["password", "clear"]
+    assert result["verified"]["posts"] == [["/api/auth/session", "POST", '{"id_token":"synthetic-id"}']]
+    assert result["verified"]["shown"] == []
+    assert result["verified"]["message"] == "Für dieses Konto ist kein Depot verfügbar."
+    assert result["leaks"] == []
+
+
+def test_verification_resend_is_bounded_and_survives_throttling_and_expired_links():
+    """#560 AC2: visible feedback per attempt, three sent mails at most, failures stay retryable."""
+    result = _account_views(
+        """
+        click("register");
+        failures.sendVerification = "auth/too-many-requests";
+        await register();
+        const first = [shown(), text("message")];
+        const attempts = [];
+        for (const code of ["auth/too-many-requests", "auth/network-request-failed", "", "", ""]) {
+          failures.sendVerification = code;
+          await click("resend");
+          attempts.push([text("message"), get("resend").disabled]);
+        }
+        const limit = [document.activeElement === get("back")];
+        await click("resend");
+        await click("back");
+        verified = false;
+        fill({ email: "new@example.test", password: "synthetic-password" });
+        await send("form");
+        print(JSON.stringify({ first, attempts, limit, disabled: get("resend").disabled,
+          sent: names().filter((name) => name === "sendVerification").length, leaks: leaks() }));
+        """
+    )
+    throttled = "Zu viele Versuche. Warte ein paar Minuten und versuche es erneut."
+    unsent = "Die E-Mail konnte nicht gesendet werden. Bitte versuche es erneut."
+    sent = "E-Mail gesendet. Prüfe auch den Spam-Ordner. "
+    assert result["first"] == [["pending"], throttled]
+    assert result["attempts"] == [
+        [throttled, False], [unsent, False], [sent + "Erneut senden geht noch 2-mal.", False],
+        [sent + "Erneut senden geht noch 1-mal.", False], [sent + "Erneut senden ist jetzt ausgeschöpft.", True],
+    ]
+    assert result["limit"] == [True] and result["disabled"] is True
+    assert result["sent"] == 6 and result["leaks"] == []
+
+
+@pytest.mark.parametrize(("operation", "code", "message"), [
+    ("register", "auth/email-already-in-use", "Mit dieser Adresse konnte kein Konto erstellt werden."),
+    ("register", "auth/too-many-requests", "Zu viele Versuche."),
+    ("register", "auth/internal-error", "Registrierung fehlgeschlagen."),
+    ("register", "auth/weak-password", "Bitte korrigiere das Passwort."),
+    ("register", "auth/password-does-not-meet-requirements", "Bitte korrigiere das Passwort."),
+    ("register", "auth/invalid-email", "Bitte korrigiere die E-Mail-Adresse."),
+    ("google", "auth/account-exists-with-different-credential", "Diese Anmeldeart passt nicht zu deinem Konto."),
+    ("password", "auth/too-many-requests", "Zu viele Versuche."),
+])
+def test_provider_refusals_stay_generic_and_never_join_accounts(operation, code, message):
+    """#560 AC4: own texts only, no exchange or linking, and passwords leave the page."""
+    result = _account_views(
+        f"const operation = {json.dumps(operation)};\nfailures[operation] = {json.dumps(code)};\n" + """
+        if (operation === "register") {
+          click("register");
+          await register();
+        } else if (operation === "google") {
+          await click("google");
+        } else {
+          fill({ email: "test@example.test", password: "synthetic-password" });
+          await send("form");
+        }
+        print(JSON.stringify({ message: text("message"), shown: shown(), calls: names(), posts: posts(),
+          focused: ["new-email", "new-password", "register-submit", "google", "submit"]
+            .find((name) => document.activeElement === get(name)), leaks: leaks() }));
+        """
+    )
+    field = {"auth/weak-password": "new-password", "auth/password-does-not-meet-requirements": "new-password",
+             "auth/invalid-email": "new-email"}.get(code)
+    assert result["message"].startswith(message)
+    assert result["shown"] == (["register-form"] if operation == "register" else [])
+    assert result["calls"] == ([operation] if operation == "register" else [operation, "clear"])
+    assert result["focused"] == field or {"register": "register-submit", "password": "submit"}.get(operation, operation)
+    assert result["posts"] == [] and result["leaks"] == []
+
+
+def test_recovery_answers_known_and_unknown_addresses_alike_and_cancel_clears_inputs():
+    """#560 AC3: one outward confirmation, safe retry after refusals, empty fields on return."""
+    result = _account_views(
+        """
+        click("forgot");
+        const heading = [shown(), text("heading")];
+        const recover = async (address, code = "") => {
+          failures.reset = code;
+          fill({ "recovery-email": address });
+          await send("recovery-form");
+          return snapshot().map(([id, shownText, value]) => [id, shownText, value && "typed"]);
+        };
+        const outcomes = [];
+        for (const code of ["", "auth/user-not-found", "auth/user-disabled"]) {
+          outcomes.push(await recover("test@example.test", code));
+        }
+        const sent = text("message");
+        const refusals = [];
+        for (const code of ["auth/too-many-requests", "auth/unauthorized-continue-uri"]) {
+          await recover("test@example.test", code);
+          refusals.push([text("message"), get("recovery-submit").disabled, get("recovery-email").value]);
+        }
+        const count = calls.length;
+        await recover("not-an-address");
+        const invalid = [text("recovery-email-error"), calls.length === count];
+        click("recovery-cancel");
+        const cancelled = [shown(), text("message"), get("recovery-email").value, text("recovery-email-error")];
+        fill({ email: "test@example.test", password: "synthetic-password" });
+        windowListeners.pagehide();
+        print(JSON.stringify({ heading, outcomes, sent, refusals, invalid, cancelled,
+          hidden: [get("email").value, get("password").value], posts: posts(), leaks: leaks() }));
+        """
+    )
+    assert result["heading"] == [["recovery-form"], "Passwort zurücksetzen"]
+    known, unknown, disabled = result["outcomes"]
+    assert known == unknown == disabled
+    assert result["sent"].startswith("Falls zu dieser Adresse ein Konto besteht")
+    assert result["refusals"] == [
+        ["Zu viele Versuche. Warte ein paar Minuten und versuche es erneut.", False, "test@example.test"],
+        ["Die Anfrage ist fehlgeschlagen. Bitte versuche es erneut.", False, "test@example.test"],
+    ]
+    assert result["invalid"][0] and result["invalid"][1] is True
+    assert result["cancelled"] == [["actions"], "", "", ""]
+    assert result["hidden"] == ["", ""]
+    assert result["posts"] == [] and result["leaks"] == []
 
 
 def test_api_never_caches_private_paths_and_posts_raw_verbatim():

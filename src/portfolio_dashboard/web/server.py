@@ -695,7 +695,7 @@ def create_app(
     # Keep the existing private-mode headers for reports and ad-hoc routes.
     app.add_middleware(_PrivateNoStore)
     if app_auth is not None:
-        public_routes = install_public_login(app, static_files, app_auth.product.browser, dashboard=source is not None)
+        public_routes = install_public_login(app, static_files, app_auth.product, dashboard=source is not None)
         app_auth.install(
             app, clock=clock, may_write=is_private_peer,
             public_routes=public_routes,
