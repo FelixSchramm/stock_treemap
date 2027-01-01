@@ -287,6 +287,17 @@ def test_existing_report_is_not_replaced(journal, frozen, capsys):
     assert target.read_text(encoding="utf-8") == "existing"
 
 
+def test_report_symlink_loop_is_private(journal, frozen, capsys):
+    """Keep path-resolution errors out of the terminal output."""
+    source = _write_export(journal, frozen)
+    loop = journal.with_name("private-symlink-loop")
+    loop.symlink_to(loop)
+    assert cli.main(["reconcile", str(source), "--report", str(loop / "comparison.json")]) == 1
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"code": "report_location"}
+    assert output.err == ""
+
+
 def test_report_argument_is_required(capsys):
     """Missing report path gets the private parser diagnostic without echoing the input."""
     with pytest.raises(SystemExit) as exc:

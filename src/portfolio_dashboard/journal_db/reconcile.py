@@ -190,7 +190,7 @@ def check_report_target(path: Path) -> Path:
     except FrozenExportError as exc:
         code = "report_exists" if str(exc) == "export_exists" else "report_location"
         raise FrozenExportError(code) from None
-    except JournalDbError:
+    except (JournalDbError, RuntimeError):
         raise FrozenExportError("report_location") from None
 
 
