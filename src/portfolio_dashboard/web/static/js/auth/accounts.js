@@ -69,7 +69,8 @@ async function load() {
     clear();
     message.textContent = error.message;
   }
-  document.body.removeAttribute("data-covered");
+  // A decision can end after the tab was left; the names stay covered until the check on return.
+  if (document.visibilityState !== "hidden") document.body.removeAttribute("data-covered");
   return loaded;
 }
 

@@ -561,7 +561,8 @@ def test_waiting_page_and_owner_decisions_in_chromium(width, hosted):
             buttons = row.get_by_role("button")
             expect(buttons).to_have_count(3)
             _check_scrolled(owner, (owner.get_by_role("link", name="Zurück"), *buttons.all()))
-            assert all(button.bounding_box()["height"] >= 44 for button in buttons.all())
+            # One line each: a label that breaks within its word makes the button about 60 px high.
+            assert all(44 <= button.bounding_box()["height"] < 50 for button in buttons.all())
 
             row.get_by_role("button", name="Freigeben: synthetic-member@example.test").click()
             expect(message).to_have_text("Gespeichert: synthetic-member@example.test ist freigegeben.")
@@ -696,9 +697,14 @@ def test_owner_account_page_keeps_names_as_text_and_leaves_with_the_session():
         const covered = "data-covered" in document.body.attributes;
         await tab("visible");
         const back = ["data-covered" in document.body.attributes, list.children[0] === row];
+        const saving = find(list, "button")[0].listeners.click();
+        tab("hidden");
+        await saving;
+        const away = "data-covered" in document.body.attributes;
+        await tab("visible");
         refusal = 403;
         await tab("visible");
-        console.log(JSON.stringify({ first, saved, failed, covered, back, destinations, proofs,
+        console.log(JSON.stringify({ first, saved, failed, covered, back, away, destinations, proofs,
           left: list.children.length, posts: requests.filter((entry) => entry.startsWith("POST")) }));
         """
     )
@@ -711,9 +717,10 @@ def test_owner_account_page_keeps_names_as_text_and_leaves_with_the_session():
     }
     assert result["failed"] == "Nicht gespeichert."
     assert result["covered"] is True and result["back"] == [False, True]
+    assert result["away"] is True  # A decision that ends in a hidden tab keeps the names unseen.
     assert result["destinations"] == ["/"] and result["left"] == 0
-    assert result["posts"] == ["POST /api/accounts/a1/approve", "POST /api/accounts/a1/reject"]
-    assert result["proofs"] == ["synthetic-proof", "synthetic-proof"]
+    assert result["posts"] == ["POST /api/accounts/a1/approve", *["POST /api/accounts/a1/reject"] * 2]
+    assert result["proofs"] == ["synthetic-proof"] * 3
 
 
 @pytest.mark.parametrize(("owner", "dashboard"), [(True, True), (False, True), (True, False)])
