@@ -1,17 +1,21 @@
 ---
-next_role: REVIEWER
-current_issue: 657
-current_pr: 661
+next_role: WORKER
+current_issue: 656
+current_pr: null
 integration_branch: agents/follow-ups-2
 issues: [657, 656, 634, 659]
 ---
 
 # HANDOVER
 
+## Done
+
+- #657: PR #661 merged as `a408189` after the full GitHub CI run passed for `d508166`. Issue closed.
+
 ## In progress
 
-- PR #661 implements #657. Ruff and 60 targeted tests passed locally with the tests under umask 0077.
+- Nothing.
 
 ## Next step
 
-- Review PR #661 and verify the full suite in GitHub CI before merging.
+- Implement #656 (charts: use the shared revenue source when Total Revenue is missing).
