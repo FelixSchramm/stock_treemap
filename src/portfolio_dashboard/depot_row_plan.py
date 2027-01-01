@@ -483,6 +483,8 @@ def _build_depot_insert_cells(
     neighbour_row: int,
     insert_row: int,
     invested_eur: Decimal,
+    sheet_title: str,
+    isin_header: str | None,
 ) -> tuple[dict[str, JournalCellValue], dict[str, str], list[PlanIssue]]:
     """Populate new ``Depot`` row values by adapting neighbour formulas and filling inputs."""
     issues: list[PlanIssue] = []
@@ -512,6 +514,8 @@ def _build_depot_insert_cells(
     invested_cell = JournalCellValue.from_number(invested_eur)
     for invested_col in DEPOT_ALLOWED_INVESTED_COLUMNS:
         literal_by_norm[invested_col] = invested_cell
+    if isin_header is not None:
+        literal_by_norm[_normal_header(isin_header)] = JournalCellValue.from_text(instrument.isin)
 
     for norm, col_idx in sorted(depot_header_map.items(), key=lambda item: item[1]):
         header = depot_headers[norm]
@@ -522,7 +526,7 @@ def _build_depot_insert_cells(
                 post_insert = shift_formula_for_row_insert(
                     neighbour_cell.formula,
                     insert_row=insert_row,
-                    target_sheet=JournalTabRole.DEPOT.value,
+                    target_sheet=sheet_title,
                 )
                 adapted = adapt_formula_for_row(
                     post_insert,
@@ -562,10 +566,13 @@ def plan_new_position_rows(
     depot_rows: Sequence[Sequence[_GridCell]],
     depot_headers: Mapping[str, str],
     depot_header_map: Mapping[str, int],
+    depot_title: str = JournalTabRole.DEPOT.value,
+    depot_isin_header: str | None = None,
 ) -> tuple[NewPositionPlan | None, list[PlanIssue]]:
     """Build ``Instrumente``, optional ``Kurse_manuell`` and ``Depot`` insert plans.
 
-    ``geprueft`` and ``basiswert_isin`` are never written.
+    ``geprueft`` and ``basiswert_isin`` are never written. ``depot_title`` and
+    ``depot_isin_header`` come from a private tab layout.
     """
     block, block_err = find_depot_position_block(
         depot_rows, depot_header_map, column_count=len(SHEET_HEADERS)
@@ -587,6 +594,8 @@ def plan_new_position_rows(
         neighbour_row=neighbour_row,
         insert_row=insert_row,
         invested_eur=resolved_amount_eur,
+        sheet_title=depot_title,
+        isin_header=depot_isin_header,
     )
     if formula_issues:
         return None, formula_issues

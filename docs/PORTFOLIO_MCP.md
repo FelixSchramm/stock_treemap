@@ -113,6 +113,9 @@ Alle Fehler beim Start sind deutsch und enthalten keine Konfigurationswerte:
   unbekannte oder veränderte Tokens speichern nichts; ist das Archiv deaktiviert, geben beide
   Tools einen deutschen Hinweis zurück. Eigene Kennzahlen und abweichende Web-Werte können
   jeweils mit ihren Quellen im Bericht erhalten bleiben.
+  `report` akzeptiert ein JSON-Objekt oder JSON-Text. Für beide Formate gilt eine
+  Grenze von 256 KiB UTF-8 einschließlich Leerraum im Bericht. Die Vorschau weist
+  doppelte JSON-Schlüssel ab und erhält Dezimalzahlen exakt bis zur Archivierung.
 
 ## Systemd-Vorlage
 

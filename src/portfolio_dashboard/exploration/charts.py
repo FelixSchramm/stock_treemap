@@ -236,6 +236,23 @@ def _verified_fcf(bundle: dict) -> tuple[pd.Series, bool]:
     return fcf.where(valid).rename(CF[2]), bool((reported & ~valid).any())
 
 
+def _statement_revenue(bundle: dict, resource: str = "income") -> pd.Series:
+    """Keep the periods of an annual or quarterly statement in chart order.
+
+    :param bundle: analysis bundle of the selected company
+    :param resource: income statement key in the bundle
+    :return: chronological revenue with missing periods retained
+    """
+    # analysis_bundle imports the summary, which uses this chart module.
+    from portfolio_dashboard.analysis_bundle import annual_revenue
+
+    income = bundle[resource]
+    revenue = annual_revenue(income)
+    if revenue is None:
+        revenue = pd.Series(np.nan, index=income.columns)
+    return revenue.sort_index()
+
+
 def _add_if_present(
     theme: ThemeData, title: str, data: pd.DataFrame | pd.Series, unit: str, kind: str = "line"
 ):
@@ -1025,50 +1042,50 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             )
             a.note += " TTM überbrückt keine fehlenden Quartale."
         else:
-            revenue = statement(bundle, "income", ["Total Revenue"])[
-                "Total Revenue"
-            ]
+            revenue = _statement_revenue(bundle)
             ratios = (
                 cf[[CF[1], CF[2]]].div(revenue.where(revenue > 0), axis=0) * 100
             )
-            a.add(
+            _add_if_present(
+                a,
                 "Investitionsintensität und FCF-Marge",
                 ratios.rename(columns=CF_NAMES),
                 "%",
             )
     elif number == 10:
         for resource, label in [("income", "Jahr"), ("quarter_income", "Quartal")]:
+            revenue = _statement_revenue(bundle, resource)
             inc = statement(
                 bundle,
                 resource,
-                ["Total Revenue", "Net Income", "Operating Income", "Gross Profit"],
-            )
-            a.add(
+                ["Net Income", "Operating Income", "Gross Profit"],
+            ).reindex(revenue.index)
+            _add_if_present(
+                a,
                 f"{label} · Umsatz und Gewinn",
-                inc[["Total Revenue", "Net Income"]].rename(
-                    columns={"Total Revenue": "Umsatz", "Net Income": "Gewinn"}
-                )
-                / 1e9,
+                pd.DataFrame({"Umsatz": revenue, "Gewinn": inc["Net Income"]}) / 1e9,
                 "Mrd. USD",
                 "bar",
             )
-            a.add(
+            _add_if_present(
+                a,
                 f"{label} · Margen",
                 inc[["Gross Profit", "Operating Income", "Net Income"]].div(
-                    inc["Total Revenue"].where(inc["Total Revenue"] > 0), axis=0
+                    revenue.where(revenue > 0), axis=0
                 )
                 * 100,
                 "%",
             )
-            prior = inc["Total Revenue"].reindex(inc.index - pd.DateOffset(years=1))
-            prior.index = inc.index
-            a.add(
+            prior = revenue.reindex(revenue.index - pd.DateOffset(years=1))
+            prior.index = revenue.index
+            _add_if_present(
+                a,
                 f"{label} · Umsatzwachstum zum Vorjahr",
-                ((inc["Total Revenue"] / prior.where(prior > 0) - 1) * 100).rename(
-                    "Umsatzwachstum"
-                ),
+                ((revenue / prior.where(prior > 0) - 1) * 100).rename("Umsatzwachstum"),
                 "%",
             )
+        if not a.panels:
+            raise AnalysisUnavailable("Jahr · Umsatz und Gewinn: keine ausreichenden Daten.")
         a.note = "Jahre und Quartale getrennt. Wachstum nur bei vorhandenem Vorjahreszeitpunkt; Die Datumsachse zeigt die jeweiligen Berichtsperioden."
     elif number == 20:
         debt, liquid, leases = (
@@ -1106,6 +1123,7 @@ def _compute(a, number, bundle, currency, total, months, money=None):
         )
         a.note = "Leasing nicht doppelt zu Gesamtschulden addieren. Fälligkeiten und Covenants fehlen."
     elif number == 21:
+        revenue = _statement_revenue(bundle)
         inc = statement(
             bundle,
             "income",
@@ -1113,10 +1131,9 @@ def _compute(a, number, bundle, currency, total, months, money=None):
                 "Operating Income",
                 "Tax Provision",
                 "Pretax Income",
-                "Total Revenue",
                 "Research And Development",
             ],
-        )
+        ).reindex(revenue.index)
         capital = statement(bundle, "balance", ["Invested Capital"])["Invested Capital"]
         a.add(
             "Rendite auf durchschnittliches Kapital",
@@ -1126,11 +1143,12 @@ def _compute(a, number, bundle, currency, total, months, money=None):
         capex = statement(bundle, "cash", ["Capital Expenditure"])[
             "Capital Expenditure"
         ].abs()
-        a.add(
+        _add_if_present(
+            a,
             "Investitionsintensität",
             pd.DataFrame(
                 {"Cash-Capex": capex, "F&E": inc["Research And Development"]}
-            ).div(inc["Total Revenue"].where(inc["Total Revenue"] > 0), axis=0)
+            ).div(revenue.where(revenue > 0), axis=0)
             * 100,
             "% vom Umsatz",
         )
@@ -1142,10 +1160,13 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             [CF[0], "Stock Based Compensation", "Change In Working Capital"],
         )
         fcf, fcf_hidden = _verified_fcf(bundle)
-        inc = statement(bundle, "income", ["Net Income", "Total Revenue"])
+        revenue = _statement_revenue(bundle)
+        net_income = statement(bundle, "income", ["Net Income"])["Net Income"].reindex(
+            revenue.index
+        )
         flows = pd.DataFrame(
             {
-                "Nettogewinn": inc["Net Income"],
+                "Nettogewinn": net_income,
                 "Operativer CF": cf[CF[0]],
             }
         )
@@ -1158,14 +1179,17 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             "Mrd. USD",
             "bar",
         )
-        a.add(
+        _add_if_present(
+            a,
             "Einflüsse auf den operativen CF",
             cf[["Stock Based Compensation", "Change In Working Capital"]].div(
-                inc["Total Revenue"].where(inc["Total Revenue"] > 0), axis=0
+                revenue.where(revenue > 0), axis=0
             )
             * 100,
             "% vom Umsatz",
         )
+        if not a.panels:
+            raise AnalysisUnavailable("Einflüsse auf den operativen CF: keine ausreichenden Daten.")
         a.note = "Aktienvergütung erhöht den operativen Cashflow, hat aber wirtschaftliche Kosten. Nicht doppelt vom bereits belasteten Gewinn abziehen."
         if fcf_hidden:
             a.note += f" {FCF_NOTE}"

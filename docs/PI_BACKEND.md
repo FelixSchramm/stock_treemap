@@ -826,13 +826,22 @@ Ohne `--ref` verwendet das Skript `origin/main`. Es holt den angegebenen
 Stand nach `~/.local/share/depot-backend/releases/<sha>`, führt dort
 `uv sync --frozen` und `uv run --frozen pytest -q` aus und schaltet den
 Symlink `~/.local/share/depot-backend/current` erst bei grünen Tests atomar um.
+Für pytest legt jeder Lauf ein eigenes Verzeichnis mit Modus `0700` direkt unter
+`~/.local/share/depot-backend` an. Die Testdateien liegen damit auf dem
+Datenträger außerhalb des Releases. Das Skript entfernt dieses Verzeichnis
+nach erfolgreichen Tests, bei Testfehlern und beim Abbruch durch
+`SIGHUP`, `SIGINT` oder `SIGTERM`.
+
 Danach ruft es bei vorhandener Datenbank einmalig `publish` auf (Export inkl.
 möglicherweise neuer `SNAPSHOT_SCHEMA`-Version, R2-Upload, Spiegel und
-Sicherung), startet `depot-web.service` neu, falls die Unit installiert ist, und
-behält die drei jüngsten Releases. Der Neustart erfolgt auch, wenn `publish`
-fehlschlägt; das Skript endet dann trotzdem mit Fehler und Warnung. Schlägt ein Schritt vor dem Umschalten
-fehl, bleibt `current` unverändert, das unfertige Release wird entfernt und das
-Skript sendet eine Telegram-Warnung (`update_failed`).
+Sicherung). Es startet `depot-web.service` neu, falls die Unit installiert ist,
+und `depot-mcp.service`, falls die Unit aktiv ist. Das gilt auch bei einem
+Fehler in `publish`. Fehler beim Neustart oder bei `publish` führen zu einem
+Fehlerstatus und einer Telegram-Warnung (`update_failed`). `current` zeigt
+dabei weiter auf das neue Release. Nach den Dienstneustarts behält das Skript
+die drei jüngsten Releases. Schlägt ein Schritt vor dem Umschalten fehl, bleibt
+`current` unverändert, das unfertige Release wird entfernt und das Skript
+sendet ebenfalls eine Warnung.
 
 ### Telegram-Warnungen
 

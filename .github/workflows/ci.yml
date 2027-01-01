@@ -43,6 +43,7 @@ jobs:
       # that was tested: on a pull request that is GitHub's merge of the head into the base, not the head itself.
       - name: Test without IP network access and keep output and exit code
         run: |
+          umask 0077
           mkdir "$RUNNER_TEMP/relay-check"
           commit=$(git rev-parse HEAD)
           set +e

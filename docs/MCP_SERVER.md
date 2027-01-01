@@ -185,6 +185,14 @@ systemctl --user daemon-reload
 systemctl --user enable --now depot-mcp.service
 ```
 
+Beim [geprüften Code-Update](PI_BACKEND.md#geprüftes-code-update) startet
+`scripts/backend_update.sh` den MCP-Dienst nach dem Umschalten auf das neue
+Release neu, wenn die Unit aktiv ist. Inaktive oder fehlende Units bleiben
+unberührt. Ein Neustartfehler wird gemeldet. `current` zeigt dabei weiter auf
+das neue Release. Die Tests vor dem Umschalten verwenden ein privates
+temporäres Verzeichnis im Backend-Basisverzeichnis, das bei Erfolg, Testfehler
+oder Signalabbruch entfernt wird.
+
 Optionaler Trockenlauf ohne echte Daten (mit temporären Demo-Werten im Terminal):
 
 ```sh
@@ -228,11 +236,11 @@ Hostnamen aus `tailscale funnel status` entsprechen (ohne `https://` und ohne
 ## Buchungen einrichten und betreiben
 
 Der Schreibzugriff ist standardmäßig aus und bleibt im Demo-Modus aus. Vor der
-Freigabe bestätigt der Besitzer die Überschriften in `Käufe` und `Verkäufe`,
-die Investiert-Spalte und Zuordnung der Depot-Zeilen sowie die OIDC-Bindung.
-In der Standardkonfiguration pflegst du `Käufe` und `Verkäufe` von Hand.
-Die automatische Pflege dieser Blätter braucht explizite Blattregeln.
-Prüfe in jeder Vorschau, welche Blätter die Buchung tatsächlich ändert.
+Freigabe bestätigt der Besitzer die OIDC-Bindung. Ohne Layoutdatei pflegst du
+`Käufe`, `Verkäufe` und `Investiert (EUR)` bestehender Positionen von Hand. Mit
+`JOURNAL_LAYOUT_FILE` schreibt jede Buchung diese Blätter zusammen mit
+`Transaktionen`. Prüfe in jeder Vorschau, welche Blätter die Buchung
+tatsächlich ändert.
 
 Für eine spätere Freigabe ergänzt der Besitzer lokal `~/.config/depot-mcp.env`:
 
@@ -243,6 +251,8 @@ JOURNAL_WRITES_ENABLED=1
 JOURNAL_WRITER_SHEET_ID=<arbeitsmappen-id>
 JOURNAL_WRITER_CREDENTIALS_FILE=<absoluter-pfad-zur-schreib-json>
 JOURNAL_CHANGE_LOG_DIR=<absolutes-privates-protokollverzeichnis>
+# Optional: Nebenblätter und Investiert automatisch pflegen
+JOURNAL_LAYOUT_FILE=<absoluter-pfad-zur-layout-json>
 REPORTS_OIDC_ISSUER=https://<oidc-aussteller>
 REPORTS_OIDC_OWNER_SUBJECT=<besitzer-subjekt>
 ```
@@ -254,6 +264,17 @@ Das Protokollverzeichnis liegt außerhalb von Repository, Snapshot und öffentli
 ausgelieferten Verzeichnissen und hat Rechte `0700`. Bei fehlender gültiger
 Konfiguration bleiben die Buchungstools gesperrt. Starte den Dienst nach der
 Konfiguration mit `systemctl --user restart depot-mcp.service` neu.
+
+Für die Layoutdatei kopierst du `deploy/journal-layout.example.json` in ein
+privates Verzeichnis außerhalb von Repository, Snapshot und öffentlichen
+Ordnern, setzt die Rechte mit `chmod 600` und trägst deine Blatttitel und
+Überschriften ein. Das Schema beschreibt
+[JOURNAL_WRITER.md](JOURNAL_WRITER.md#private-layoutdatei-659). Trage im
+Depotblatt für jede Position die ISIN in die dort genannte Spalte ein und halte
+in den Nebenblättern über einer Summenzeile leere Zeilen frei. Ist die Datei
+ungültig, nennen die Buchungstools den Grund; die Lesetools laufen weiter.
+Benennst du ein Blatt oder eine Spalte um, passe die Datei an und starte den
+Dienst neu.
 
 Der [Buchungsskill](../skills/portfolio-booking/SKILL.md) kann dann als eigener
 Claude-Skill hinzugefügt werden. Er zeigt die Vorschau für Beleg, Screenshot

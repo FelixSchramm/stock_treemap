@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import hashlib
 import json
+import logging
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types import CLIENT_CAPABILITIES_META_KEY, PROTOCOL_VERSION_META_KEY
 
 from portfolio_dashboard.analysis_report import (
     MAX_REPORT_BYTES,
     ReportOrigin,
     bind_report,
     decode_report,
+    encode_report,
 )
 from portfolio_dashboard.analysis_report_store import (
     DATABASE_FILENAME,
@@ -33,6 +39,7 @@ from portfolio_dashboard.mcp_server.report_tools import (
 )
 from portfolio_dashboard.mcp_server.server import (
     create_mcp_app,
+    create_mcp_server,
     load_settings,
 )
 from portfolio_dashboard.snapshot_source import SnapshotSource
@@ -127,6 +134,9 @@ def test_tool_annotations_and_owner_confirmation_texts() -> None:
     assert save["annotations"]["idempotentHint"] is True
     assert "ausdrücklichen Ja" in preview["description"]
     assert "save_report" in preview["description"]
+    assert {schema["type"] for schema in preview["inputSchema"]["properties"]["report"]["anyOf"]} == {
+        "object", "string",
+    }
     assert "ausdrücklichen Ja" in save["description"]
     assert MCP_ORIGIN_LABEL in save["description"]
 
@@ -469,6 +479,167 @@ def test_ac5_own_figure_and_deviating_web_figure_kept_with_sources(tmp_path: Pat
             "https://example.com/news/bsag-fy2025-revenue-note"
         )
         assert stored_sources["src-web-revenue"]["url"]["external_content"] is True
+
+
+@pytest.fixture(params=[False, True], ids=["legacy", "modern"])
+def preview_transport(request: pytest.FixtureRequest) -> tuple[dict[str, str], dict[str, object]]:
+    """Provide legacy and modern Streamable HTTP headers and params."""
+    headers = dict(MCP_HEADERS)
+    if not request.param:
+        return headers, {}
+    version = "2026-07-28"
+    headers.update({"mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": "preview_report"})
+    return headers, {"_meta": {PROTOCOL_VERSION_META_KEY: version, CLIENT_CAPABILITIES_META_KEY: {}}}
+
+
+def _preview_request(raw: str, *, as_text: bool, params: dict[str, object]) -> str:
+    """Build the HTTP request without reserializing the synthetic report's numbers or keys."""
+    request = {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "tools/call",
+        "params": {"name": "preview_report", "arguments": {"report": "report-placeholder"}, **params},
+    }
+    return json.dumps(request).replace('"report-placeholder"', json.dumps(raw) if as_text else raw, 1)
+
+
+@pytest.mark.parametrize("as_text", [True, False], ids=["text", "object"])
+@pytest.mark.parametrize("invalid", ["duplicate", "oversized"])
+def test_http_preview_rejects_lossy_inputs(
+    tmp_path: Path, caplog, as_text: bool, invalid: str,
+    preview_transport: tuple[dict[str, str], dict[str, object]],
+) -> None:
+    """Reject duplicate keys and valid oversized JSON before a preview token is issued."""
+    archive = tmp_path / "archive"
+    app = create_mcp_app(
+        SnapshotSource.from_demo(),
+        _settings(),
+        clock=lambda: FIXED_NOW,
+        report_store=SqliteAnalysisReportStore(archive, clock=lambda: FIXED_NOW),
+    )
+    raw = json.dumps(_example_report(), ensure_ascii=False)
+    if invalid == "duplicate":
+        raw = raw[:-1] + ', "schema_version": 1}'
+        expected = "Doppelter JSON-Schlüssel"
+    else:
+        # Valid UTF-8 JSON with exactly one byte over the limit, including whitespace.
+        raw = raw[:-1] + " " * (MAX_REPORT_BYTES + 1 - len(raw.encode("utf-8"))) + "}"
+        assert len(raw) <= MAX_REPORT_BYTES
+        expected = "256 KiB"
+
+    headers, params = preview_transport
+    with caplog.at_level(logging.INFO), TestClient(app, base_url=BASE_URL) as client:
+        response = client.post("/mcp", headers=headers, content=_preview_request(raw, as_text=as_text, params=params))
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isError"] is True
+    assert expected in result["content"][0]["text"]
+    assert "preview_token" not in response.text
+    sensitive_text = _example_report()["summary"][0]["text"]
+    assert sensitive_text not in response.text
+    assert sensitive_text not in caplog.text
+    assert not archive.exists()
+
+
+@pytest.mark.parametrize("as_text", [True, False], ids=["text", "object"])
+def test_http_preview_and_save_preserve_exact_decimal(
+    tmp_path: Path, as_text: bool,
+    preview_transport: tuple[dict[str, str], dict[str, object]],
+) -> None:
+    """Authenticate HTTP previews and archive the exact decimal and canonical digest."""
+    archive = tmp_path / "archive"
+    store = SqliteAnalysisReportStore(archive, clock=lambda: FIXED_NOW)
+    app = create_mcp_app(SnapshotSource.from_demo(), _settings(), clock=lambda: FIXED_NOW, report_store=store)
+    value = "124.123456789012345678901"
+    raw = json.dumps(_example_report(), ensure_ascii=False).replace('"value": 124.5', f'"value": {value}', 1)
+    raw = raw[:-1] + " " * (MAX_REPORT_BYTES - len(raw.encode("utf-8"))) + "}"
+    expected = decode_report(raw)
+    digest = hashlib.sha256(encode_report(expected).encode("utf-8")).hexdigest()
+    headers, params = preview_transport
+    request = _preview_request(raw, as_text=as_text, params=params)
+
+    with TestClient(app, base_url=BASE_URL) as client:
+        denied = client.post(
+            "/mcp",
+            headers={key: val for key, val in headers.items() if key != "x-api-key"},
+            content=request,
+        )
+        assert denied.status_code == 401
+        assert denied.json() == {"error": "unauthorized"}
+
+        response = client.post("/mcp", headers=headers, content=request)
+        assert response.status_code == 200
+        result = response.json()["result"]
+        assert result["isError"] is False
+        preview = result["structuredContent"]
+        assert preview["payload_sha256"] == digest
+        assert not archive.exists()
+
+        err, saved = _call_tool(client, "save_report", {"token": preview["preview_token"]})
+        assert err is False
+        assert saved["payload_sha256"] == digest
+
+    stored = store.get_report_by_key(ReportOrigin.CLAUDE_IMPORT, expected.run_id)
+    assert stored is not None
+    assert stored.ingested.report.metrics.last_close.value == Decimal(value)
+    assert stored.payload_sha256 == digest
+
+
+@pytest.mark.parametrize(
+    ("replacement", "expected"),
+    [
+        (r'"ignored", "r\u0065port": "synthetic-private-report"', "Doppelter JSON-Schlüssel"),
+        ('["synthetic-private-report"]', "Erwartet wird ein JSON-Objekt oder JSON-Text"),
+    ],
+)
+def test_http_preview_rejects_ambiguous_or_invalid_report_arguments(
+    tmp_path: Path, caplog, replacement: str, expected: str,
+) -> None:
+    """Reject duplicate argument names and unsupported types without exposing their values."""
+    app = create_mcp_app(
+        SnapshotSource.from_demo(),
+        _settings(),
+        report_store=SqliteAnalysisReportStore(tmp_path / "archive"),
+    )
+    request = _preview_request("null", as_text=False, params={}).replace('"report": null', f'"report": {replacement}')
+    with caplog.at_level(logging.INFO), TestClient(app, base_url=BASE_URL) as client:
+        response = client.post("/mcp", headers=MCP_HEADERS, content=request)
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isError"] is True
+    assert expected in result["content"][0]["text"]
+    assert "synthetic-private-report" not in response.text
+    assert "synthetic-private-report" not in caplog.text
+
+
+@pytest.mark.parametrize("as_text", [True, False], ids=["text", "object"])
+def test_http_preview_names_all_missing_envelope_fields(tmp_path: Path, as_text: bool) -> None:
+    """Both report forms name every missing top-level field in one error."""
+    app = create_mcp_app(
+        SnapshotSource.from_demo(),
+        _settings(),
+        report_store=SqliteAnalysisReportStore(tmp_path / "archive"),
+    )
+    report = _example_report()
+    del report["risks"], report["sources"]
+    request = _preview_request(json.dumps(report), as_text=as_text, params={})
+    with TestClient(app, base_url=BASE_URL) as client:
+        response = client.post("/mcp", headers=MCP_HEADERS, content=request)
+
+    result = response.json()["result"]
+    assert result["isError"] is True
+    assert "Fehlende Pflichtfelder: risks, sources." in result["content"][0]["text"]
+
+
+def test_direct_sdk_preview_passes_original_json_text() -> None:
+    """Direct SDK calls keep JSON text intact before it reaches the report provider."""
+    server = create_mcp_server(lambda: {}, preview_report_provider=lambda report: {"report": report})
+    raw = ' {"schema_version": 1, "schema_version": 1} '
+    result = asyncio.run(server.call_tool("preview_report", {"report": raw}))
+
+    assert result.structured_content == {"report": raw}
 
 
 def test_save_report_maps_deleted_replay_and_validates_original_source_length(tmp_path: Path) -> None:

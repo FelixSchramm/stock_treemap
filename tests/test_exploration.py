@@ -409,6 +409,92 @@ def test_fcf_mismatch_is_rejected(bundle):
         cash(bundle)
 
 
+@pytest.mark.parametrize("reported_revenue", [False, True])
+def test_shared_revenue_in_annual_and_quarterly_charts(bundle, reported_revenue):
+    """Revenue, margins and growth use the same source per period and preserve gaps."""
+    for resource, start in (("income", "2022-12-31"), ("quarter_income", "2022-09-30")):
+        periods = pd.date_range(start, periods=4, freq=pd.DateOffset(years=1))
+        rows = {
+            "Gross Profit": [30, 60, 60, 60],
+            "Cost Of Revenue": [20, 40, np.nan, 40],
+            "Operating Revenue": [999] * 4,
+            "Operating Income": [40] * 4,
+            "Net Income": [20] * 4,
+        }
+        if reported_revenue:
+            rows["Total Revenue"] = [np.nan, np.nan, np.nan, 105]
+        bundle[resource] = pd.DataFrame(rows, index=periods).T * 1e9
+
+    panels = {panel.title: panel for panel in build(10, bundle).panels}
+    latest = 105 if reported_revenue else 100
+    for label, resource in (("Jahr", "income"), ("Quartal", "quarter_income")):
+        revenue = panels[f"{label} · Umsatz und Gewinn"].data["Umsatz"]
+        margins = panels[f"{label} · Margen"].data
+        growth = panels[f"{label} · Umsatzwachstum zum Vorjahr"].data["Umsatzwachstum"]
+        pd.testing.assert_index_equal(revenue.index, bundle[resource].columns)
+        np.testing.assert_allclose(revenue, [50, 100, np.nan, latest])
+        np.testing.assert_allclose(margins.iloc[1], [60, 40, 20])
+        assert margins.iloc[2].isna().all()
+        np.testing.assert_allclose(margins.iloc[3], np.array([60, 40, 20]) / latest * 100)
+        np.testing.assert_allclose(growth, [np.nan, 100, np.nan, np.nan])
+        assert panels[f"{label} · Margen"].figure.data[0].connectgaps is False
+
+
+@pytest.mark.parametrize("topic", [9, 21, 22])
+@pytest.mark.parametrize("missing_all", [False, True])
+def test_shared_revenue_in_annual_cashflow_and_investment_ratios(bundle, topic, missing_all):
+    """Every annual ratio uses derived revenue and gaps leave other charts available."""
+    expected = build(topic, bundle).panels[1].data
+    income = bundle["income"]
+    fallback, gap, reported = income.columns[-3:]
+    income.loc["Operating Revenue"] = 999e9
+    if missing_all:
+        income.loc["Total Revenue"] = np.nan
+    else:
+        income.loc["Cost Of Revenue"] = income.loc["Total Revenue"] - income.loc["Gross Profit"]
+        income.loc["Total Revenue", [fallback, gap]] = np.nan
+        income.loc["Cost Of Revenue", gap] = np.nan
+        income.loc["Cost Of Revenue", reported] = 1e9
+
+    panels = build(topic, bundle).panels
+    if missing_all:
+        assert len(panels) == 1
+    else:
+        actual = panels[1].data
+        pd.testing.assert_frame_equal(actual.drop(index=gap), expected.drop(index=gap))
+        assert actual.loc[gap].isna().all()
+
+
+@pytest.mark.parametrize("net_income_present", [True, False])
+def test_shared_revenue_all_missing_in_income_charts(bundle, net_income_present):
+    """Reported net income remains usable even with no revenue in either statement."""
+    for resource in ("income", "quarter_income"):
+        income = bundle[resource]
+        income.loc["Total Revenue"] = np.nan
+        if not net_income_present:
+            income.loc["Net Income"] = np.nan
+
+    theme = compute_theme(10, bundle)
+    if net_income_present:
+        assert theme.status == "ok"
+        assert [panel.title for panel in theme.panels] == [
+            "Jahr · Umsatz und Gewinn", "Quartal · Umsatz und Gewinn",
+        ]
+    else:
+        assert theme.status == "unavailable"
+        assert not theme.panels
+
+
+def test_shared_revenue_all_missing_with_no_cashflows_or_profit(bundle):
+    """The cashflow breakdown still reports unavailable when every panel lacks data."""
+    bundle["income"].loc[["Total Revenue", "Net Income"]] = np.nan
+    bundle["cash"].loc[:, :] = np.nan
+
+    theme = compute_theme(22, bundle)
+    assert theme.status == "unavailable"
+    assert not theme.panels
+
+
 def test_financial_currency_and_reverse_dcf_snapshot_are_checked(bundle):
     bundle["info"]["financialCurrency"] = None
     with pytest.raises(ValueError, match="Berichtswährung"):
