@@ -1,21 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 608
-current_pr: null
+current_pr: 654
 integration_branch: agents/follow-ups
 issues: [414, 447, 449, 580, 606, 608, 622]
 ---
 
 # HANDOVER
 
-## Done
-
-- PR **#653** wurde in `agents/follow-ups` gemergt. Issue **#606** ist geschlossen.
-
 ## In progress
 
-- Issue **#608** ist als Nächstes vorgesehen.
+- PR **#654** zu Issue **#608** ist offen. Die 58 Tests in `tests/test_sheet_tables.py` und Ruff sind grün.
 
 ## Next step
 
-- Anforderungen von Issue **#608** prüfen und umsetzen.
+- PR **#654** prüfen und den vollständigen GitHub-CI-Lauf für den aktuellen PR-Stand abwarten.
