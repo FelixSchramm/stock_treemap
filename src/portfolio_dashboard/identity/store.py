@@ -50,9 +50,17 @@ def _private_mode(info: os.stat_result, forbidden_bits: int) -> bool:
     return os.name != "posix" or (info.st_uid == os.getuid() and not info.st_mode & forbidden_bits)
 
 
+def _resolve_path(path: Path) -> Path:
+    """Resolve existing path components without requiring the final directory to exist."""
+    try:
+        return path.resolve()
+    except (RuntimeError, ValueError):
+        raise IdentityStoreError("Der Pfad der Kontozuordnung ist ungültig.") from None
+
+
 def _prepare_database(directory: Path, forbidden_roots: tuple[Path, ...]) -> Path:
     """Open a dedicated private location without following aliases or overwriting files."""
-    if not directory.is_absolute() or directory != directory.resolve():
+    if not directory.is_absolute() or directory != _resolve_path(directory):
         raise IdentityStoreError("Die Kontozuordnung benötigt ein absolutes Verzeichnis ohne Verweise.")
     if any(directory.is_relative_to(root) or root.is_relative_to(directory) for root in forbidden_roots):
         raise IdentityStoreError("Das Verzeichnis überschneidet sich mit einer anderen Ablage.")
@@ -142,7 +150,7 @@ class SqliteAccountRepository:
 
         key = (self._product_key, self._issuer, principal.subject)
         try:
-            forbidden_roots = tuple(root.resolve() for root in self._forbidden_roots)
+            forbidden_roots = tuple(_resolve_path(root) for root in self._forbidden_roots)
             database = _prepare_database(self._directory, forbidden_roots)
             with closing(sqlite3.connect(database)) as db, db:
                 # Serialize first use (including schema creation) across independent connections.

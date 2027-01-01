@@ -236,6 +236,19 @@ def test_relative_and_symlinked_directories_are_rejected(tmp_path):
     assert not (target / _FILENAME).exists()
 
 
+@pytest.mark.parametrize("bad_name", ["loop", "invalid\0path"])
+@pytest.mark.parametrize("as_exclusion", [False, True])
+def test_unresolvable_paths_fail_before_creating_storage(tmp_path, bad_name, as_exclusion):
+    """Report an invalid directory or exclusion through the storage error contract."""
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    bad_path = tmp_path / bad_name
+    directory = tmp_path / "accounts" if as_exclusion else bad_path
+    with pytest.raises(IdentityStoreError, match="Pfad"):
+        _store(directory, forbidden_roots=(bad_path,) if as_exclusion else ()).get_or_create(_TREE)
+    assert list(tmp_path.iterdir()) == [loop]
+
+
 def test_public_permissions_are_refused(tmp_path):
     """Check both the created file modes and rejection of overbroad permissions."""
     directory = tmp_path / "accounts"
