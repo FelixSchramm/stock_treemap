@@ -114,7 +114,7 @@ die Anmeldeaktionen deaktiviert. Mit `APP_AUTH_INTRO` und
 `APP_AUTH_SIGN_IN_LABEL` kann der Host den deutschen Einführungstext und die
 Beschriftung der E-Mail-Anmeldung überschreiben.
 
-Der Browser lädt das modulare Firebase SDK erst für eine gewählte Anmeldung.
+Der Browser lädt das modulare Firebase SDK erst für eine gewählte Aktion.
 Er verwendet Google-Pop-ups oder E-Mail und Passwort, hält den SDK-Zustand im
 Speicher und meldet das SDK nach dem Sitzungstausch ab. Das Token geht nur im
 JSON-Body an die Sitzungs-API. Ein bestätigter Besitzer öffnet bei vorhandenem
@@ -125,11 +125,57 @@ Konto ohne Depot bleibt auf der öffentlichen Seite.
 [Firebase-Dokumentation zur Web-Einrichtung](https://firebase.google.com/docs/web/setup)
 [Google-Richtlinien zur Anmeldeschaltfläche](https://developers.google.com/identity/branding-guidelines)
 
-Der Test `test_public_login_in_chromium_at_supported_widths` prüft die Seite
-bei 390 und 1280 Pixeln mit abgefangenen Anfragen. Playwright gehört zu den
-Entwicklungsabhängigkeiten. Der Test benötigt ein `chromium` im `PATH` und
-wird sonst übersprungen. Die übrigen Vertragstests verwenden
-die vorhandene Offline-JavaScript-Testumgebung.
+Die Tests `test_public_login_in_chromium_at_supported_widths` und
+`test_account_views_in_chromium_at_supported_widths` prüfen die Seite bei 390
+und 1280 Pixeln mit abgefangenen Anfragen, auch per Tastatur. Playwright gehört
+zu den Entwicklungsabhängigkeiten. Die Tests benötigen ein `chromium` im `PATH`
+und werden sonst übersprungen. Die übrigen Vertragstests verwenden die
+vorhandene Offline-JavaScript-Testumgebung. Alle Tests nutzen ein synthetisches
+SDK; Versand und Aktionsseiten von Firebase sind nicht live geprüft.
+
+### Registrierung, Bestätigung und Passwort
+
+Die Seite wechselt ohne Adressänderung zwischen Anmeldung, Registrierung,
+Bestätigung und Passwort-Zurücksetzen. Passwörter gehen nur an das Firebase
+SDK, nie an die Produkt-API. Fehlertexte wählt die Seite nach dem Fehlercode;
+Meldungen des Anbieters werden nicht angezeigt.
+
+- **Konto erstellen:** Die Seite prüft Adresse, Mindestlänge (6 Zeichen) und
+  Wiederholung, legt das Konto an und lässt Firebase die Bestätigungs-E-Mail
+  senden. Verlangt das Projekt ein strengeres Passwort, erscheint ein Hinweis
+  am Feld.
+- **E-Mail bestätigen:** Ohne bestätigte Adresse gibt der Browser kein Token an
+  die Sitzungs-API, auch nicht bei einer späteren Anmeldung. Je Seitenaufruf
+  sind bis zu drei weitere E-Mails möglich. „Zur Anmeldung“ meldet das SDK ab;
+  nach der Bestätigung folgt eine neue Anmeldung.
+- **Passwort vergessen:** Bekannte, unbekannte und gesperrte Adressen erhalten
+  dieselbe Rückmeldung. Nach Drosselung oder anderen Fehlern ist ein neuer
+  Versuch möglich.
+- **Google:** Auch die erste Google-Anmeldung mit bestätigter Adresse legt ein
+  Mitgliedskonto an.
+
+Die Links in den E-Mails öffnen die von Firebase gehosteten Aktionsseiten. Deren
+Weiter-Link führt auf `APP_AUTH_ORIGIN` mit abschließendem Schrägstrich. Ist ein
+Link abgelaufen, fordert man ihn auf der Anmeldeseite neu an.
+
+Im Firebase-Projekt ist vor dem Betrieb einzustellen:
+
+- Die Anmeldemethoden E-Mail/Passwort und Google aktivieren.
+- Den Hostnamen aus `APP_AUTH_ORIGIN` als autorisierte Domain eintragen. Sonst
+  lehnt Firebase den Versand ab
+  ([Weiter-Links](https://firebase.google.com/docs/auth/web/passing-state-in-email-actions)).
+- Den [Schutz vor E-Mail-Aufzählung](https://docs.cloud.google.com/identity-platform/docs/admin/email-enumeration-protection)
+  eingeschaltet lassen. Die Registrierung meldet eine vergebene Adresse trotzdem
+  an den Browser; die Seite formuliert dazu neutral.
+- Die [Kontoverknüpfung](https://firebase.google.com/docs/auth/users) bewusst
+  wählen. Die App verknüpft selbst nie Konten und ordnet nach Produkt,
+  Aussteller und Subjekt zu. Mit der Voreinstellung „ein Konto je
+  E-Mail-Adresse“ kann Firebase jedoch eine Google-Anmeldung mit dem bestehenden
+  Konto derselben Adresse zusammenführen, wenn Google für die Adresse maßgeblich
+  ist (etwa `@gmail.com`). Ein unbestätigtes Passwort wird dabei ersetzt. Die
+  Alternative „mehrere Konten je E-Mail-Adresse“ liefert laut Firebase bei
+  Google-Anmeldungen keine E-Mail-Adresse. Die App verlangt eine bestätigte
+  Adresse, deshalb vor einem Wechsel mit einem Testprojekt prüfen.
 
 ## Private Kontozuordnung
 
