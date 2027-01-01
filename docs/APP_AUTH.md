@@ -126,8 +126,9 @@ Konto ohne Depot bleibt auf der öffentlichen Seite.
 [Google-Richtlinien zur Anmeldeschaltfläche](https://developers.google.com/identity/branding-guidelines)
 
 Der Test `test_public_login_in_chromium_at_supported_widths` prüft die Seite
-bei 390 und 1280 Pixeln mit abgefangenen Anfragen. Er benötigt eine lokale
-Playwright-Installation mit Chromium. Die übrigen Vertragstests verwenden
+bei 390 und 1280 Pixeln mit abgefangenen Anfragen. Playwright gehört zu den
+Entwicklungsabhängigkeiten. Der Test benötigt ein `chromium` im `PATH` und
+wird sonst übersprungen. Die übrigen Vertragstests verwenden
 die vorhandene Offline-JavaScript-Testumgebung.
 
 ## Private Kontozuordnung

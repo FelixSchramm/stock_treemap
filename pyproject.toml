@@ -28,6 +28,7 @@ firebase-auth = [
 
 [dependency-groups]
 dev = [
+    "playwright>=1.65.2",
     "pypdf>=7.4.2",
     "pytest>=8.0",
     "pytest-socket>=0.8.1",

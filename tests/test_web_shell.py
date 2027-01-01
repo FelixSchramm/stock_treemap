@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import struct
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ from urllib.parse import urljoin
 import pytest
 from fastapi.testclient import TestClient
 from js_runtime import run_js
+from playwright.sync_api import expect, sync_playwright
 
 from portfolio_dashboard.exploration.charts import TAB_GROUPS
 from portfolio_dashboard.identity.config import (
@@ -71,7 +73,9 @@ def test_public_shell_uses_second_products_configured_logo_labels_and_theme():
 @pytest.mark.parametrize("width", (390, 1280))
 def test_public_login_in_chromium_at_supported_widths(width):
     """#559 AC1/AC2/AC4: verify public layout, keyboard focus and status states using offline routes."""
-    playwright = pytest.importorskip("playwright.sync_api")
+    chromium = shutil.which("chromium")
+    if chromium is None:
+        pytest.skip("chromium not found on PATH")
     height = 844 if width == 390 else 800
     client = _landing_client(BrowserProductSettings(
         "fake-tree", "fake-project", "Stock Tree", "icon.svg", "dark", provider_api_key="fake-key",
@@ -116,13 +120,12 @@ def test_public_login_in_chromium_at_supported_widths(width):
             assert 0 <= box["y"] < box["y"] + box["height"] <= height
             assert control.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
 
-    with playwright.sync_playwright() as driver:
-        browser = driver.chromium.launch()
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(executable_path=chromium)
         try:
             page = browser.new_page(viewport={"width": width, "height": height})
             page.route("**/*", respond)
             page.goto(str(client.base_url))
-            expect = playwright.expect
             expect(page.get_by_role("heading", name="Stock Tree")).to_be_visible()
             expect(page.get_by_text("Behalte dein Depot", exact=False)).to_be_visible()
             google = page.get_by_role("button", name="Mit Google anmelden")
