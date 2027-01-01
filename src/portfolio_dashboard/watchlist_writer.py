@@ -2679,7 +2679,10 @@ class FakeSheetsSession:
                 replies.append({})
             elif "updateCells" in req:
                 payload = req["updateCells"]
-                if not isinstance(payload, dict) or payload.get("fields") != "userEnteredValue":
+                if not isinstance(payload, dict) or payload.get("fields") not in (
+                    "userEnteredValue",
+                    "userEnteredValue,userEnteredFormat.numberFormat",
+                ):
                     return _FakeHttpResponse(400, {})
                 start = payload.get("start")
                 rows_payload = payload.get("rows")
@@ -2707,8 +2710,10 @@ class FakeSheetsSession:
                         if not isinstance(cell_obj, dict):
                             return _FakeHttpResponse(400, {})
                         self._ensure_cell(tab, row_idx + r_off, col_idx + c_off)
-                        existing_format = tab[row_idx + r_off][col_idx + c_off].get(
-                            "effectiveFormat"
+                        existing_format = (
+                            tab[row_idx + r_off][col_idx + c_off].get("effectiveFormat")
+                            if payload["fields"] == "userEnteredValue"
+                            else cell_obj.get("userEnteredFormat")
                         )
                         entered = cell_obj.get("userEnteredValue", {})
                         if not isinstance(entered, dict):
@@ -2721,10 +2726,8 @@ class FakeSheetsSession:
                                 "effectiveValue": {},
                             }
                         else:
-                            written = {
-                                "userEnteredValue": copy.deepcopy(entered),
-                                "effectiveValue": copy.deepcopy(entered),
-                            }
+                            # Like a real response, numbers are read back as Decimal.
+                            written = cell_value(next(iter(entered.values())))
                         if existing_format is not None:
                             written["effectiveFormat"] = copy.deepcopy(existing_format)
                         tab[row_idx + r_off][col_idx + c_off] = written

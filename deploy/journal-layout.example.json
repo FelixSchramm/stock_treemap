@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "purchases": {
+    "title": "Beispiel Zugänge",
+    "headers": ["Kaufdatum", "Kennung", "Firma", "Menge", "Stückpreis", "Kosten", "Gesamt EUR", "Belegnummer", "Kommentar"],
+    "fields": {
+      "datum": "Kaufdatum",
+      "isin": "Kennung",
+      "name": "Firma",
+      "stueck": "Menge",
+      "kurs_eur": "Stückpreis",
+      "gebuehr_eur": "Kosten",
+      "betrag_eur": "Gesamt EUR",
+      "broker_ref": "Belegnummer"
+    },
+    "formula_columns": [],
+    "never_written": ["Kommentar"]
+  },
+  "sales": {
+    "title": "Beispiel Abgänge",
+    "headers": ["Verkaufsdatum", "Firma", "Börsenkürzel", "Menge", "Erlös EUR", "Einstand EUR", "Quelle", "Steuer EUR", "Gewinn EUR", "Gewinn %", "", "Kommentar"],
+    "fields": {
+      "datum": "Verkaufsdatum",
+      "name": "Firma",
+      "google_symbol": "Börsenkürzel",
+      "stueck": "Menge",
+      "betrag_eur": "Erlös EUR",
+      "fifo_cost_eur": "Einstand EUR",
+      "fifo_cost_source": "Quelle",
+      "steuern_eur": "Steuer EUR"
+    },
+    "formula_columns": ["Gewinn EUR", "Gewinn %"],
+    "never_written": ["Kommentar"]
+  },
+  "depot": {
+    "title": "Beispiel Bestand",
+    "isin_column": "Wertpapierkennung"
+  }
+}

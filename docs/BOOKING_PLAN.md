@@ -29,10 +29,14 @@ Schreibzugriff.
   und entsprechend markiert.
 - **`Investiert`:** Kauf addiert `betrag_eur`; Teilverkauf zieht den
   FIFO-Einstand ab; Komplettverkauf lässt den Wert unverändert; ein neuer Kauf
-  nach Komplettverkauf startet wieder mit seinem `betrag_eur`.
+  nach Komplettverkauf startet wieder mit seinem `betrag_eur`. Gibt es für
+  dieselbe ISIN bereits spätere Buchungen, ändert sich der Wert um die
+  Kostendifferenz des heutigen Bestands.
 - **Nebenblätter:** Für `Käufe` und `Verkäufe` rät der Planer keine
   Spaltenköpfe. Nur wenn der Aufrufer ein explizites `SideTabTarget` übergibt,
-  wird die passende `RowChange`-Eintragung erzeugt.
+  wird die passende `RowChange`-Eintragung erzeugt. `journal_layout.py` leitet es
+  aus der [privaten Layoutdatei](JOURNAL_WRITER.md#private-layoutdatei-659) ab,
+  einschließlich der kopierten Formeln.
 - **Gegenprüfung:** Die geplante Journalzeile wird zusammen mit den bestehenden
   Buchungen über `sheet_tables.parse_tables` und `ledger.build_ledger` geprüft.
 
