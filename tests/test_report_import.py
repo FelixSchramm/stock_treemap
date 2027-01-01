@@ -64,6 +64,10 @@ def _synthetic_export() -> dict[str, object]:
         ("0", "EUR", "0,00 EUR"),
         ("1234.5", "CHF", "1.234,50 CHF"),
         ("1250000000000", "USD", "1,25 Bio. USD"),
+        ("0.005", "EUR/share", "0,005 EUR je Aktie"),
+        ("0.00004", "EUR/share", "0,00004 EUR je Aktie"),
+        ("-0.00004", "fraction", "-0,004 %"),
+        ("-0.004", "EUR", "-0,004 EUR"),
         ("1e100", "EUR/share", "10" + ".000" * 33 + ",00 EUR je Aktie"),
     ],
 )

@@ -384,6 +384,12 @@ def _statement_view(statement: ReportStatement) -> dict[str, object]:
     return {"text": statement.text, "source_ids": list(statement.source_ids)}
 
 
+def _report_number(value: Decimal) -> str:
+    """Format a report number without rounding a nonzero value to zero."""
+    places = -value.adjusted() if 0 < value.copy_abs() <= Decimal("0.005") else 2
+    return _german(value, places)
+
+
 def _report_value_label(value: Decimal | None, unit: str | None) -> str:
     """Format a validated report value for both the web view and PDF."""
     if value is None:
@@ -393,15 +399,15 @@ def _report_value_label(value: Decimal | None, unit: str | None) -> str:
         # A valid report can exceed the default precision, even before converting to percent.
         context.prec = max(len(value.as_tuple().digits), MAX_ABS_NUMBER.adjusted() + 5)
         if unit.endswith("/share"):
-            return f"{_german(value, 2)} {unit.removesuffix('/share')} je Aktie"
+            return f"{_report_number(value)} {unit.removesuffix('/share')} je Aktie"
         if unit == "fraction":
-            percent = _german(value.scaleb(2), 2).rstrip("0").rstrip(",")
+            percent = _report_number(value.scaleb(2)).rstrip("0").rstrip(",")
             return f"{percent} %"
         for exponent, suffix in _AMOUNT_SCALES:
             if value.copy_abs() >= 10**exponent:
                 amount = _german(value.scaleb(-exponent), 2).rstrip("0").rstrip(",")
                 return f"{amount} {suffix} {unit}"
-        return f"{_german(value, 2)} {unit}"
+        return f"{_report_number(value)} {unit}"
 
 
 def _metric_view(name: str, metric: ReportMetric) -> dict[str, object]:

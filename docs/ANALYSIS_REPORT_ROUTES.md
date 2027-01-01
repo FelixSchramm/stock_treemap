@@ -30,7 +30,9 @@ Die Historie liefert den gespeicherten Firmennamen als `name`. Das Archiv zeigt
 ihn in der Überschrift und führt Symbol, Handelsplatz und Währung einmal auf.
 Kennzahlen und DCF-Szenarien verwenden in Detailansicht und PDF dieselben Felder
 `label` und `display_value` für deutsche Beschriftungen und Zahlenformate.
-Die exakten Dezimalwerte und Einheiten bleiben zusätzlich in den JSON-Antworten.
+Für kleine Werte zeigt die Formatierung bei Bedarf mehr Nachkommastellen an,
+damit Werte ungleich null erkennbar bleiben. Die exakten Dezimalwerte und
+Einheiten bleiben zusätzlich in den JSON-Antworten.
 
 ## Sicherheits- und Konsistenzgrenzen
 
