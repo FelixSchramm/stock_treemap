@@ -25,6 +25,10 @@ from portfolio_dashboard.backend.adhoc import AdhocStore
 from portfolio_dashboard.backend.depot_performance import demo_journal_result
 from portfolio_dashboard.backend.settings import load_sheet_source
 from portfolio_dashboard.config import ConfigurationError
+from portfolio_dashboard.journal_layout import (
+    JournalLayoutError,
+    load_journal_layout,
+)
 from portfolio_dashboard.journal_writer import (
     JournalChangeLogError,
     JournalWriteGrant,
@@ -203,6 +207,8 @@ def _build_booking_service(
     Returns ``None`` when the switch is off. Fails closed (never crashing the
     read-only MCP service and never inventing an owner identity) when enabled
     with missing or invalid writer, change-log or owner-binding configuration.
+    ``JOURNAL_LAYOUT_FILE`` optionally names the private tab layout; an invalid
+    file disables only the bookings and reports its German reason.
     """
     if environ.get("JOURNAL_WRITES_ENABLED", "").strip() != "1":
         return None
@@ -212,8 +218,22 @@ def _build_booking_service(
             journal_reader=None,
             disabled_reason=BOOKING_MISCONFIGURED_MESSAGE,
         )
+    forbidden_roots: list[Path] = []
+    snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
+    if snapshot_dir:
+        snapshot_path = Path(snapshot_dir)
+        if snapshot_path.is_absolute():
+            forbidden_roots.append(snapshot_path)
     try:
-        config = load_journal_writer_config(environ)
+        layout_file = environ.get("JOURNAL_LAYOUT_FILE", "").strip()
+        config = load_journal_writer_config(
+            environ,
+            tab_policies=(
+                load_journal_layout(layout_file, forbidden_roots=forbidden_roots)
+                if layout_file
+                else None
+            ),
+        )
         if not config.enabled or config.expected_owner_ref is None or config.spreadsheet_id is None:
             return BookingService(
                 writer=None,
@@ -234,12 +254,6 @@ def _build_booking_service(
                 journal_reader=None,
                 disabled_reason=BOOKING_MISCONFIGURED_MESSAGE,
             )
-        forbidden_roots: list[Path] = []
-        snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
-        if snapshot_dir:
-            snapshot_path = Path(snapshot_dir)
-            if snapshot_path.is_absolute():
-                forbidden_roots.append(snapshot_path)
         change_log = SqliteJournalChangeLog(log_dir, forbidden_roots=tuple(forbidden_roots))
         writer_creds = (
             environ.get("JOURNAL_WRITER_CREDENTIALS_FILE", "").strip()
@@ -256,7 +270,11 @@ def _build_booking_service(
         return BookingService(
             writer=None,
             journal_reader=None,
-            disabled_reason=BOOKING_MISCONFIGURED_MESSAGE,
+            disabled_reason=(
+                str(exc)
+                if isinstance(exc, JournalLayoutError)
+                else BOOKING_MISCONFIGURED_MESSAGE
+            ),
         )
     owner_ref = config.expected_owner_ref
     spreadsheet_id = config.spreadsheet_id

@@ -29,6 +29,13 @@ import pytest
 from conftest import copy_demo_snapshot
 from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
+from test_journal_layout import (
+    DEPOT,
+    PURCHASES,
+    SALES,
+    layout_policies,
+    layout_workbook,
+)
 from test_mcp_booking_tools import (
     BASE_URL,
     ISIN_A,
@@ -52,6 +59,7 @@ from portfolio_dashboard.journal_writer import (
     JournalWriteStatus,
     SheetsJournalWriter,
     SqliteJournalChangeLog,
+    TabPolicy,
 )
 from portfolio_dashboard.ledger import build_ledger
 from portfolio_dashboard.mcp_server import __main__ as mcp_main
@@ -136,6 +144,7 @@ def _make_service(
     clock: _MutableClock,
     isin: str = DEMO_ISIN,
     session: FakeSheetsSession | None = None,
+    tab_policies: dict[JournalTabRole, TabPolicy] | None = None,
 ) -> tuple[BookingService, FakeSheetsSession, SqliteJournalChangeLog]:
     """Build a synthetic ``BookingService`` with one initial buy of ``isin``."""
     tx_rows = [
@@ -157,6 +166,7 @@ def _make_service(
         enabled=True,
         spreadsheet_id=SHEET_ID,
         expected_owner_ref=OWNER_REF,
+        **({"tab_policies": tab_policies} if tab_policies else {}),
     )
     tmp_path.mkdir(parents=True, exist_ok=True)
     log_dir = tmp_path / "change-log"
@@ -249,26 +259,36 @@ def _position_units(depot_payload: dict[str, Any], name: str) -> str:
     raise AssertionError(f"{name} missing from get_depot payload")
 
 
-def test_receipt_to_updated_depot_offline(tmp_path: Path) -> None:
+@pytest.mark.parametrize("layout", [False, True], ids=["journal-only", "tab-layout"])
+def test_receipt_to_updated_depot_offline(tmp_path: Path, layout: bool) -> None:
     """Rehearse the booking skill against one ASGI session and synthetic workbook (#600).
 
     :param tmp_path: Isolated workbook log, refresh queue and snapshot files.
+    :param layout: Use a private tab layout with a renamed Depot tab, extra columns,
+        total rows and formula columns in the sale tab (#659).
     """
     clock = _MutableClock(DEMO_NOW)
     snapshot_dir = tmp_path / "snapshot"
     copy_demo_snapshot(snapshot_dir)
     refresh_client = LocalRequestClient(tmp_path / "inputs", snapshot_dir, clock=clock)
-    workbook = _new_position_workbook(depot_positions=[
+    positions = [
         (DEMO_POSITION_NAME, DEMO_GOOGLE_SYMBOL, 10, 201),
         ("Beispiel Beta", "ETR:BET", 5, 101),
-    ])
+    ]
+    depot_title = DEPOT if layout else "Depot"
+    if layout:
+        workbook = layout_workbook(positions, isins=(DEMO_ISIN, "XX0000000003"))
+        workbook[PURCHASES][1][1:3] = [cell_value(DEMO_ISIN), cell_value(DEMO_POSITION_NAME)]
+    else:
+        workbook = _new_position_workbook(depot_positions=positions)
     workbook["Transaktionen"][1][2] = cell_value(DEMO_ISIN)
     workbook["Instrumente"][1][:2] = [cell_value(DEMO_ISIN), cell_value(DEMO_POSITION_NAME)]
     workbook["Instrumente"][1][7] = cell_value(DEMO_GOOGLE_SYMBOL)
     workbook["Kurse_manuell"][1][0] = cell_value(DEMO_ISIN)
     session = FakeSheetsSession({SHEET_ID: workbook})
     service, _, change_log = _make_service(
-        tmp_path, refresh_client=refresh_client, clock=clock, session=session
+        tmp_path, refresh_client=refresh_client, clock=clock, session=session,
+        tab_policies=layout_policies(tmp_path) if layout else None,
     )
     writer = service._writer
     assert writer is not None
@@ -351,7 +371,7 @@ def test_receipt_to_updated_depot_offline(tmp_path: Path) -> None:
         assert first_purchase["new_position"]
         new_position = confirm(first_purchase)
         assert new_position["units_after"] == "4"
-        row = workbook["Depot"][new_position["depot_insert_row"] - 1]
+        row = workbook[depot_title][new_position["depot_insert_row"] - 1]
         assert row[0]["userEnteredValue"] == {"stringValue": "Beispiel Neu"}
         assert "formulaValue" in row[3]["userEnteredValue"]
         assert workbook["Instrumente"][-1][0] == cell_value(ISIN_B)
@@ -363,7 +383,17 @@ def test_receipt_to_updated_depot_offline(tmp_path: Path) -> None:
         assert (correction["units_before"], correction["units_after"]) == ("13", "14")
         correction_commit = confirm(correction)
         assert workbook["Transaktionen"][purchase_commit["target_row"] - 1][4] == cell_value(6)
-        assert workbook["Depot"][9][8] == cell_value(221)
+        # With a layout the earlier bookings already moved Investiert:
+        # 201 + 101 - 60.30 + 41 - 20.10, and the correction adds another 20.
+        expected = Decimal("282.6") if layout else 221
+        assert workbook[depot_title][9][8] == cell_value(expected)
+        if layout:
+            assert workbook[PURCHASES][2][3] == cell_value(6)
+            assert [
+                [cell["userEnteredValue"]["formulaValue"] for cell in sale_row[8:10]]
+                for sale_row in workbook[SALES][1:4]
+            ] == [[f"=E{n}-F{n}-H{n}", f"=I{n}/$F{n}"] for n in (2, 3, 4)]
+            assert workbook[SALES][14][1] == cell_value("Gesamt")
         undo = preview("preview_undo", {"change_id": correction_commit["change_id"]})
         undo_commit = confirm(undo)
         assert workbook == before_correction

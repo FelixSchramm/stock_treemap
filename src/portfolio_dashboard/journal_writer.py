@@ -8,7 +8,10 @@ Every change set performs a fresh value+formula read before mutating, checks
 headers, allowlists and formula absence across all targeted cells, persists a
 ``geplant`` record in a private ``0600`` SQLite change log, issues one bounded
 ``RAW`` ``values:batchUpdate`` request (no ``values.append``) and verifies the
-result via a fresh read-back. Lost responses are resolved on the next read:
+result via a fresh read-back. With a private tab layout (``journal_layout.py``)
+the same checks apply, but the change set goes out as one atomic
+``spreadsheets:batchUpdate`` so copied formulas and dates keep their type.
+Lost responses are resolved on the next read:
 all cells present -> ``geschrieben``, none -> safe to repeat (``geplant``),
 some or diverged -> ``unklar`` with a German hint and no automatic repair.
 
@@ -24,11 +27,12 @@ import hmac
 import json
 import math
 import os
+import re
 import sqlite3
 import stat
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -89,6 +93,11 @@ _MAX_ROWS_PER_CHANGE_SET = 500
 DEPOT_MIN_INSERT_ROW = 10
 DEPOT_FORBIDDEN_COLUMNS = frozenset({"anzahl"})
 DEPOT_ALLOWED_INVESTED_COLUMNS = frozenset({"investiert", "investiert (eur)"})
+# Sheets returns the function name and separator of the workbook locale.
+_DATE_FORMULA_RE = re.compile(
+    r"=\s*(?:DATE|DATUM)\s*\(\s*([0-9]{4})\s*[;,]\s*([0-9]{1,2})\s*[;,]\s*([0-9]{1,2})\s*\)\s*",
+    re.IGNORECASE,
+)
 _READ_FIELDS_WITH_SHEET_ID = (
     "sheets(properties(sheetId,title),"
     "data(startRow,startColumn,rowData(values("
@@ -187,6 +196,10 @@ _MESSAGES = {
         "prüfen. Keine automatische Reparatur."
     ),
     "change_not_found": "Änderungs-ID ist im Protokoll nicht vorhanden.",
+    "formula_source_mismatch": (
+        "Eine kopierte Formel stimmt nicht mit der Zeile darüber überein; "
+        "nichts wurde geschrieben."
+    ),
 }
 
 _LOG_ERRORS = {
@@ -552,15 +565,27 @@ class JournalCellValue:
 
 @dataclass(frozen=True, slots=True)
 class TabPolicy:
-    """Header schema and column write allowlist for one allowed journal/side tab."""
+    """Header schema and column write allowlist for one allowed journal/side tab.
+
+    The fields after ``allow_row_update`` are set only by a private tab layout:
+    ``title`` replaces the role name as sheet title, ``header_row`` is the complete
+    first row in order, ``field_headers`` maps planner fields to sheet headers,
+    ``formula_columns`` take the formula of the row above in a new row, and
+    ``date_columns`` accept ``=DATE(y;m;d)`` as a date.
+    """
 
     role: JournalTabRole
-    expected_headers: tuple[str, ...]
-    writable_columns: frozenset[str]
+    expected_headers: tuple[str, ...] = field(repr=False)
+    writable_columns: frozenset[str] = field(repr=False)
     max_rows: int
     column_count: int
     allow_row_append: bool
     allow_row_update: bool = True
+    title: str | None = field(default=None, repr=False)
+    header_row: tuple[str, ...] = field(default=(), repr=False)
+    field_headers: Mapping[str, str] = field(default_factory=dict, repr=False)
+    formula_columns: frozenset[str] = field(default=frozenset(), repr=False)
+    date_columns: frozenset[str] = field(default=frozenset(), repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.role, JournalTabRole):
@@ -598,8 +623,16 @@ class TabPolicy:
             if norm not in header_set:
                 raise ConfigurationError("Konfiguration ungültig: Journal-Schreibspalten.")
             normalized_writable.add(norm)
+        formulas = self.normalized_formula_columns()
+        if (
+            not formulas <= header_set
+            or formulas & normalized_writable
+            or not {_normal_header(col) for col in self.date_columns} <= header_set
+            or not {_normal_header(col) for col in self.field_headers.values()} <= header_set
+        ):
+            raise ConfigurationError("Konfiguration ungültig: Journal-Spaltenzuordnung.")
         if self.role is JournalTabRole.DEPOT:
-            if self.allow_row_append:
+            if self.allow_row_append or formulas:
                 raise ConfigurationError("Konfiguration ungültig: Depot-Zeileneinfügung.")
             if normalized_writable & DEPOT_FORBIDDEN_COLUMNS:
                 raise ConfigurationError("Konfiguration ungültig: Depot-Anzahl ist gesperrt.")
@@ -613,11 +646,20 @@ class TabPolicy:
     @property
     def range_a1(self) -> str:
         """Return the bounded A1 read range covering all configured tab columns."""
-        return _format_a1_range(self.role.value, 0, 1, self.column_count - 1, self.max_rows)
+        return _format_a1_range(self.sheet_title, 0, 1, self.column_count - 1, self.max_rows)
+
+    @property
+    def sheet_title(self) -> str:
+        """Return the tab title in the workbook (the role name unless a layout renames it)."""
+        return self.role.value if self.title is None else self.title
 
     def normalized_writable_columns(self) -> frozenset[str]:
         """Return normalized lowercase column headers allowed for writes."""
         return frozenset(_normal_header(col) for col in self.writable_columns)
+
+    def normalized_formula_columns(self) -> frozenset[str]:
+        """Return normalized headers of columns that take the formula of the row above."""
+        return frozenset(_normal_header(col) for col in self.formula_columns)
 
 
 TRANSACTIONS_TAB_POLICY = TabPolicy(
@@ -709,6 +751,14 @@ class JournalWriterConfig:
             self.spreadsheet_id
         ):
             raise ConfigurationError("Konfiguration ungültig: PORTFOLIO_SHEET_ID.")
+
+    @property
+    def has_layout(self) -> bool:
+        """Return True when the tab policies come from a private tab layout."""
+        return any(
+            policy.field_headers or policy.formula_columns
+            for policy in self.tab_policies.values()
+        )
 
 
 def load_journal_writer_config(
@@ -1308,6 +1358,10 @@ def _validate_tab_headers(
         _normal_header(header_row[col].effective) if col < len(header_row) else ""
         for col in range(policy.column_count)
     ]
+    if policy.header_row:
+        wanted = [_normal_header(header) for header in policy.header_row]
+        if normalized != wanted + [""] * (policy.column_count - len(wanted)):
+            return None, "changed_headers"
     mapping: dict[str, int] = {}
     for expected in policy.expected_headers:
         norm = _normal_header(expected)
@@ -1316,6 +1370,73 @@ def _validate_tab_headers(
             return None, "changed_headers"
         mapping[norm] = matches[0]
     return mapping, None
+
+
+def _literal_date(cell: _GridCell) -> _GridCell:
+    """Return a ``=DATE(y;m;d)`` cell as the literal date it shows, others unchanged."""
+    match = _DATE_FORMULA_RE.fullmatch(cell.formula or "")
+    if match is None:
+        return cell
+    try:
+        serial = date_to_serial(date(*(int(part) for part in match.groups())))
+    except ValueError:
+        return cell
+    return replace(cell, formula=None) if cell.effective == serial else cell
+
+
+def _with_literal_dates(rows: list[list[_GridCell]], policy: TabPolicy) -> list[list[_GridCell]]:
+    """Decode typed-in date formulas in the date columns of ``policy``."""
+    wanted = {_normal_header(header) for header in policy.date_columns}
+    if not wanted or not rows:
+        return rows
+    for col, header in enumerate(rows[0]):
+        if _normal_header(header.effective) in wanted:
+            for row in rows[1:]:
+                if col < len(row):
+                    row[col] = _literal_date(row[col])
+    return rows
+
+
+def layout_row_blocker(
+    rows: Sequence[Sequence[_GridCell]], row: int, policy: TabPolicy
+) -> str | None:
+    """Return why ``row`` of a layout tab cannot take a new entry, or ``None`` if it is free.
+
+    Formulas already filled down from the row above and results spilled by an
+    array formula do not occupy a row. Anything else does, such as a total row.
+    """
+    for col in range(policy.column_count):
+        cell = _cell_at(rows, row - 1, col)
+        if not cell.entered_present:
+            continue
+        if cell.formula is None:
+            return "row_not_empty"
+        if not _is_copy_of_row_above(cell.formula, _cell_at(rows, row - 2, col).formula, row):
+            return "formula_in_target"
+    return None
+
+
+def _is_copy_of_row_above(formula: str, source: str | None, row: int) -> bool:
+    """Return True when ``formula`` is ``source`` (from ``row - 1``) adapted to ``row``."""
+    from portfolio_dashboard.depot_row_plan import adapt_formula_for_row
+
+    try:
+        return source is not None and formula == adapt_formula_for_row(
+            source, from_row=row - 1, to_row=row
+        )
+    except ValueError:
+        return False
+
+
+def _entry_value(value: JournalCellValue) -> str | int | float:
+    """Encode a cell for the A1 entries; only a layout change set may hold a formula.
+
+    Its entries just name the written ranges, the cells go out as typed ``updateCells``.
+    """
+    if value.kind is CellKind.FORMULA:
+        assert value.formula is not None
+        return value.formula
+    return value.to_sheets_value()
 
 
 def _result(
@@ -1383,6 +1504,11 @@ class SheetsJournalWriter:
     def tab_policies(self) -> Mapping[JournalTabRole, TabPolicy]:
         """Return the immutable tab-policy mapping configured on this writer."""
         return self._config.tab_policies
+
+    @property
+    def has_layout(self) -> bool:
+        """Return True when a private tab layout describes side tabs and ``Depot``."""
+        return self._config.has_layout
 
     def read_tabs(
         self,
@@ -1472,16 +1598,19 @@ class SheetsJournalWriter:
             if not row_change.after:
                 return "invalid_request"
             allowed = policy.normalized_writable_columns()
+            formula_columns = policy.normalized_formula_columns()
             after_norm: dict[str, JournalCellValue] = {}
             for col_name, val in row_change.after.items():
                 if type(col_name) is not str or not isinstance(val, JournalCellValue):
                     return "invalid_cell_value"
-                if val.kind is CellKind.FORMULA:
-                    return "invalid_cell_value"
                 norm = _normal_header(col_name)
+                if val.kind is CellKind.FORMULA and norm not in formula_columns:
+                    return "invalid_cell_value"
                 if row_change.tab is JournalTabRole.DEPOT and norm in DEPOT_FORBIDDEN_COLUMNS:
                     return "forbidden_column"
-                if norm not in allowed or norm in after_norm:
+                if norm not in allowed | formula_columns or norm in after_norm:
+                    return "forbidden_column"
+                if norm in formula_columns and val.kind not in (CellKind.FORMULA, CellKind.EMPTY):
                     return "forbidden_column"
                 after_norm[norm] = val
             if row_change.mode is RowWriteMode.APPEND_EMPTY:
@@ -1498,15 +1627,21 @@ class SheetsJournalWriter:
                 for col_name, val in row_change.before.items():
                     if type(col_name) is not str or not isinstance(val, JournalCellValue):
                         return "invalid_cell_value"
-                    if val.kind is CellKind.FORMULA:
-                        return "invalid_cell_value"
                     norm = _normal_header(col_name)
+                    if val.kind is CellKind.FORMULA and norm not in formula_columns:
+                        return "invalid_cell_value"
                     if norm in before_norm:
                         return "invalid_request"
                     before_norm[norm] = val
                 if set(before_norm) != set(after_norm):
                     return "invalid_request"
                 if any(before_norm[col].same_value(after_norm[col]) for col in after_norm):
+                    return "invalid_request"
+                # An undo may take back a copied formula or restore it, never replace one.
+                if any(
+                    CellKind.EMPTY not in (before_norm[col].kind, after_norm[col].kind)
+                    for col in formula_columns & set(after_norm)
+                ):
                     return "invalid_request"
         return None
 
@@ -1578,19 +1713,22 @@ class SheetsJournalWriter:
             if not isinstance(title, str) or title in by_title:
                 return None, None, "unexpected_tab"
             by_title[title] = sheet
-        expected_titles = {policy.role.value for policy in policies}
+        expected_titles = {policy.sheet_title for policy in policies}
         if set(by_title) != expected_titles:
             return None, None, "unexpected_tab"
         grids: dict[JournalTabRole, list[list[_GridCell]]] = {}
         sheet_ids: dict[JournalTabRole, int] = {}
         try:
             for policy in policies:
-                sheet_obj = by_title[policy.role.value]
-                grids[policy.role] = _decode_tab_grid(
-                    sheet_obj,
-                    expected_start_row=0,
-                    expected_rows=policy.max_rows,
-                    expected_cols=policy.column_count,
+                sheet_obj = by_title[policy.sheet_title]
+                grids[policy.role] = _with_literal_dates(
+                    _decode_tab_grid(
+                        sheet_obj,
+                        expected_start_row=0,
+                        expected_rows=policy.max_rows,
+                        expected_cols=policy.column_count,
+                    ),
+                    policy,
                 )
                 if include_sheet_ids:
                     props = sheet_obj.get("properties")
@@ -1624,13 +1762,36 @@ class SheetsJournalWriter:
         cells_before: list[LoggedCell] = []
         cells_after: list[LoggedCell] = []
         entries: list[dict[str, object]] = []
+        copied_formulas: dict[tuple[JournalTabRole, int, int], str] = {}
         for row_change in request.rows:
             policy = self._config.tab_policies[row_change.tab]
             rows = grids[row_change.tab]
             col_map = header_maps[row_change.tab]
             row_offset = row_change.row - 1
+            for col_name, new_val in row_change.after.items():
+                if new_val.kind is not CellKind.FORMULA:
+                    continue
+                assert new_val.formula is not None
+                col_idx = col_map[_normal_header(col_name)]
+                source = (
+                    copied_formulas.get((row_change.tab, row_change.row - 1, col_idx))
+                    or _cell_at(rows, row_offset - 1, col_idx).formula
+                )
+                if not _is_copy_of_row_above(new_val.formula, source, row_change.row):
+                    return None, None, None, (
+                        JournalWriteStatus.REFUSED,
+                        "formula_source_mismatch",
+                    )
+                copied_formulas[(row_change.tab, row_change.row, col_idx)] = new_val.formula
             if row_change.mode is RowWriteMode.APPEND_EMPTY:
-                for col_idx in range(policy.column_count):
+                if policy.header_row:
+                    blocker = layout_row_blocker(rows, row_change.row, policy)
+                    if blocker is not None:
+                        return None, None, None, (JournalWriteStatus.CONFLICT, blocker)
+                    checked_columns = [col_map[_normal_header(name)] for name in row_change.after]
+                else:
+                    checked_columns = list(range(policy.column_count))
+                for col_idx in checked_columns:
                     cell = _cell_at(rows, row_offset, col_idx)
                     if cell.formula is not None:
                         return None, None, None, (JournalWriteStatus.REFUSED, "formula_in_target")
@@ -1641,7 +1802,7 @@ class SheetsJournalWriter:
                     norm = _normal_header(col_name)
                     col_idx = col_map[norm]
                     range_a1 = (
-                        f"{_quote_sheet_title(row_change.tab.value)}!"
+                        f"{_quote_sheet_title(policy.sheet_title)}!"
                         f"{_col_letter(col_idx)}{row_change.row}"
                     )
                     cells_before.append(
@@ -1664,9 +1825,9 @@ class SheetsJournalWriter:
                             value=new_val,
                         )
                     )
-                    col_values[col_idx] = new_val.to_sheets_value()
+                    col_values[col_idx] = _entry_value(new_val)
                 entries.extend(
-                    _group_row_targets(row_change.tab.value, row_change.row, col_values)
+                    _group_row_targets(policy.sheet_title, row_change.row, col_values)
                 )
             else:
                 before_by_norm = {
@@ -1695,9 +1856,9 @@ class SheetsJournalWriter:
                     col_idx = col_map[norm]
                     old_val = before_by_norm[norm]
                     cell = _cell_at(rows, row_offset, col_idx)
-                    if cell.formula is not None:
+                    if cell.formula is not None and not old_val.matches_cell(cell):
                         return None, None, None, (JournalWriteStatus.REFUSED, "formula_in_target")
-                    if cell.is_error:
+                    if cell.is_error and old_val.kind is not CellKind.FORMULA:
                         return (
                             None,
                             None,
@@ -1707,7 +1868,7 @@ class SheetsJournalWriter:
                     if not old_val.matches_cell(cell):
                         return None, None, None, (JournalWriteStatus.CONFLICT, "before_mismatch")
                     range_a1 = (
-                        f"{_quote_sheet_title(row_change.tab.value)}!"
+                        f"{_quote_sheet_title(policy.sheet_title)}!"
                         f"{_col_letter(col_idx)}{row_change.row}"
                     )
                     cells_before.append(
@@ -1730,9 +1891,9 @@ class SheetsJournalWriter:
                             value=new_val,
                         )
                     )
-                    col_values[col_idx] = new_val.to_sheets_value()
+                    col_values[col_idx] = _entry_value(new_val)
                 entries.extend(
-                    _group_row_targets(row_change.tab.value, row_change.row, col_values)
+                    _group_row_targets(policy.sheet_title, row_change.row, col_values)
                 )
 
         cells_before.sort(key=lambda c: (c.tab.value, c.row, c.col_index))
@@ -2063,7 +2224,9 @@ class SheetsJournalWriter:
                 return self._reconcile_record(existing, now)
 
         roles = tuple(dict.fromkeys(row.tab for row in request.rows))
-        before_grids, read_err = self._read_tabs(roles)
+        before_grids, sheet_ids, read_err = self._read_tabs_full(
+            roles, include_sheet_ids=self._config.has_layout
+        )
         if read_err is not None or before_grids is None:
             return _result(
                 JournalWriteStatus.REFUSED,
@@ -2148,7 +2311,13 @@ class SheetsJournalWriter:
                     JournalWriteStatus.REFUSED, reason, change_id=request.change_id
                 )
 
-        ok, err_status, err_reason = self._post_batch_update(entries)
+        if self._config.has_layout:
+            assert sheet_ids is not None
+            ok, err_status, err_reason = self._post_spreadsheet_batch_update(
+                self._typed_requests(cells_after, sheet_ids)
+            )
+        else:
+            ok, err_status, err_reason = self._post_batch_update(entries)
         if not ok:
             assert err_status is not None and err_reason is not None
             if err_status is JournalWriteStatus.REFUSED:
@@ -2312,51 +2481,65 @@ class SheetsJournalWriter:
         col_values: Mapping[int, JournalCellValue],
     ) -> list[dict[str, object]]:
         """Build minimal contiguous ``updateCells`` requests preserving untouched cells."""
-        sorted_cols = sorted(col_values)
-        requests: list[dict[str, object]] = []
-        start = end = sorted_cols[0]
-        for col in sorted_cols[1:]:
-            if col == end + 1:
-                end = col
+        def is_date(col: int) -> bool:
+            """Return True when this cell also needs a date format to be shown as a date."""
+            return self._config.has_layout and col_values[col].kind is CellKind.DATE
+
+        runs: list[list[int]] = []
+        for col in sorted(col_values):
+            if runs and col == runs[-1][-1] + 1 and is_date(col) == is_date(runs[-1][-1]):
+                runs[-1].append(col)
             else:
-                requests.append({
-                    "updateCells": {
-                        "start": {
-                            "sheetId": sheet_id,
-                            "rowIndex": row_number - 1,
-                            "columnIndex": start,
-                        },
-                        "rows": [
-                            {
-                                "values": [
-                                    {"userEnteredValue": col_values[c].to_user_entered_value()}
-                                    for c in range(start, end + 1)
-                                ]
-                            }
-                        ],
-                        "fields": "userEnteredValue",
-                    }
-                })
-                start = end = col
-        requests.append({
-            "updateCells": {
-                "start": {
-                    "sheetId": sheet_id,
-                    "rowIndex": row_number - 1,
-                    "columnIndex": start,
-                },
-                "rows": [
-                    {
-                        "values": [
-                            {"userEnteredValue": col_values[c].to_user_entered_value()}
-                            for c in range(start, end + 1)
-                        ]
-                    }
-                ],
-                "fields": "userEnteredValue",
-            }
-        })
+                runs.append([col])
+        requests: list[dict[str, object]] = []
+        for run in runs:
+            # Dates get their own request because ``fields`` applies to every cell in it.
+            cell_format = (
+                {"userEnteredFormat": {"numberFormat": {"type": "DATE"}}} if is_date(run[0]) else {}
+            )
+            requests.append({
+                "updateCells": {
+                    "start": {
+                        "sheetId": sheet_id,
+                        "rowIndex": row_number - 1,
+                        "columnIndex": run[0],
+                    },
+                    "rows": [
+                        {
+                            "values": [
+                                {
+                                    "userEnteredValue": col_values[c].to_user_entered_value(),
+                                    **cell_format,
+                                }
+                                for c in run
+                            ]
+                        }
+                    ],
+                    "fields": (
+                        "userEnteredValue,userEnteredFormat.numberFormat"
+                        if cell_format
+                        else "userEnteredValue"
+                    ),
+                }
+            })
         return requests
+
+    def _typed_requests(
+        self,
+        cells: Sequence[LoggedCell],
+        sheet_ids: Mapping[JournalTabRole, int],
+    ) -> list[dict[str, object]]:
+        """Build the ``updateCells`` requests of one change set across all its tabs."""
+        by_row: dict[tuple[JournalTabRole, int], dict[int, JournalCellValue]] = {}
+        for cell in cells:
+            by_row.setdefault((cell.tab, cell.row), {})[cell.col_index] = cell.value
+        return [
+            request
+            for (role, row), col_values in by_row.items()
+            for request in self._group_update_cells_requests(
+                sheet_id=sheet_ids[role], row_number=row, col_values=col_values
+            )
+        ]
 
     def _post_spreadsheet_batch_update(
         self,
@@ -2542,7 +2725,7 @@ class SheetsJournalWriter:
             norm = _normal_header(col_name)
             col_idx = depot_map[norm]
             range_a1 = (
-                f"{_quote_sheet_title(JournalTabRole.DEPOT.value)}!"
+                f"{_quote_sheet_title(depot_policy.sheet_title)}!"
                 f"{_col_letter(col_idx)}{depot_insert.insert_row}"
             )
             cells_before.append(
@@ -2594,7 +2777,7 @@ class SheetsJournalWriter:
         written_range_list.extend(
             str(entry["range"])
             for entry in _group_row_targets(
-                JournalTabRole.DEPOT.value,
+                depot_policy.sheet_title,
                 depot_insert.insert_row,
                 {idx: idx for idx in depot_col_values},
             )
@@ -2617,7 +2800,7 @@ class SheetsJournalWriter:
             written_range_list.extend(
                 str(entry["range"])
                 for entry in _group_row_targets(
-                    row_change.tab.value,
+                    policy.sheet_title,
                     row_change.row,
                     {idx: idx for idx in row_col_values},
                 )
@@ -2731,7 +2914,7 @@ class SheetsJournalWriter:
                     expected_shifted = shift_formula_for_row_insert(
                         old_formula,
                         insert_row=depot_insert.insert_row,
-                        target_sheet=JournalTabRole.DEPOT.value,
+                        target_sheet=depot_policy.sheet_title,
                     )
                     if _cell_at(after_depot, sum_row, col_idx).formula != expected_shifted:
                         new_state, reason = JournalChangeState.UNKNOWN, "formula_not_preserved"
@@ -2745,7 +2928,7 @@ class SheetsJournalWriter:
                 expected_neighbour = shift_formula_for_row_insert(
                     old_formula,
                     insert_row=depot_insert.insert_row,
-                    target_sheet=JournalTabRole.DEPOT.value,
+                    target_sheet=depot_policy.sheet_title,
                 )
                 if (
                     _cell_at(after_depot, depot_insert.neighbour_row - 1, col_idx).formula

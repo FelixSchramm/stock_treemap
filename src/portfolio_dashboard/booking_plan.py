@@ -55,11 +55,13 @@ _SUPPORTED_KINDS = frozenset(
     {TransactionKind.BUY, TransactionKind.SAVINGS_PLAN, TransactionKind.SALE}
 )
 _KINDS_BY_NAME = {kind.value.casefold(): kind for kind in _SUPPORTED_KINDS}
-_SIDE_TAB_FIELDS = frozenset(
+SIDE_TAB_FIELDS = frozenset(
     {
         "txn_id",
         "datum",
         "isin",
+        "name",
+        "google_symbol",
         "art",
         "stueck",
         "kurs_eur",
@@ -115,12 +117,16 @@ class SideTabTarget:
 
     Live headers for those tabs are not stored in the repository, so callers
     must supply them explicitly instead of letting the planner guess.
+    ``formulas`` maps further headers to formulas copied from the row above.
     """
 
     row: int
     columns: Mapping[str, str]
     mode: RowWriteMode = RowWriteMode.APPEND_EMPTY
     before: Mapping[str, JournalCellValue] = field(default_factory=dict)
+    name: str | None = None
+    google_symbol: str | None = None
+    formulas: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,6 +298,27 @@ def _to_number_cell(
         return JournalCellValue.empty()
 
 
+def _to_text_cell(
+    value: str | None,
+    field_name: str,
+    issues: list[PlanIssue],
+) -> JournalCellValue:
+    """Convert optional master data text to a ``JournalCellValue`` or record an error."""
+    if not value:
+        return JournalCellValue.empty()
+    try:
+        return JournalCellValue.from_text(value)
+    except ValueError:
+        issues.append(
+            _error(
+                "invalid_text",
+                f"{field_name} in 'Instrumente' enthält Zeilenumbrüche oder Steuerzeichen "
+                "oder ist zu lang; bitte dort korrigieren.",
+            )
+        )
+        return JournalCellValue.empty()
+
+
 def _serialize_day(day: date) -> int | str:
     """Encode a date as a Sheets serial day number, falling back to ISO text."""
     try:
@@ -372,7 +399,7 @@ def _build_side_tab_change(
         return None
     after: dict[str, JournalCellValue] = {}
     for canonical_key, header in target.columns.items():
-        if canonical_key not in _SIDE_TAB_FIELDS:
+        if canonical_key not in SIDE_TAB_FIELDS:
             issues.append(
                 _error(
                     "unknown_side_tab_field",
@@ -389,6 +416,8 @@ def _build_side_tab_change(
             )
             return None
         after[header] = field_values.get(canonical_key, JournalCellValue.empty())
+    for header, formula in target.formulas.items():
+        after[header] = JournalCellValue.from_formula(formula)
     return RowChange(
         tab=role,
         row=target.row,
@@ -534,7 +563,9 @@ def plan_booking(
     :param today: Reference calendar date supplied by the caller (no system clock).
     :param next_transaction_row: Optional 1-based target row in ``Transaktionen``.
     :param reserved_txn_ids: Extra historical IDs that must never be reused.
-    :param depot_row: Optional existing 1-based row in ``Depot`` for ``Investiert``.
+    :param depot_row: Optional existing 1-based row in ``Depot`` for ``Investiert``. A trade
+        dated before later bookings of the same ISIN then changes it by the cost effect
+        on today's holding instead of the one at the booking date.
     :param current_invested_eur: Optional current ``Investiert`` value in ``Depot``.
     :param depot_invested_column: Allowed ``Depot`` column header for ``Investiert``.
     :param side_tab_target: Optional explicit header mapping for ``Käufe``/``Verkäufe``.
@@ -863,7 +894,46 @@ def plan_booking(
     )
     complete_sale = False
     invested_reset = False
-    if kind in INFLOWS:
+    updates_invested = True
+    if depot_row is not None and any(
+        txn.isin == isin and (txn.day, txn.txn_id) > (planned_txn.day, planned_txn.txn_id)
+        for txn in existing_transactions
+    ):
+        assert full_ledger is not None
+        held_before = build_ledger(existing_transactions).holdings.get(isin)
+        held_after = full_ledger.holdings.get(isin)
+        qty_delta = trade.units if kind in INFLOWS else -trade.units
+        qty_after = qty_before + qty_delta
+        complete_sale = kind is TransactionKind.SALE and qty_after == _ZERO
+        cost_before = _ZERO if held_before is None else held_before.remaining_cost_eur
+        cost_after = _ZERO if held_after is None else held_after.remaining_cost_eur
+        invested_before = (
+            current_invested_eur if current_invested_eur is not None else _round_eur(cost_before)
+        )
+        updates_invested = held_after is not None and held_after.quantity > _ZERO
+        if not updates_invested:
+            invested_after = invested_before
+        elif held_before is None or held_before.quantity == _ZERO:
+            invested_reset = True
+            invested_after = _round_eur(cost_after)
+            issues.append(
+                _warning(
+                    "invested_reset",
+                    f"Position war geschlossen: Investiert startet neu "
+                    f"mit {_fmt_eur(invested_after)}.",
+                )
+            )
+        else:
+            invested_after = _round_eur(invested_before + cost_after - cost_before)
+            if invested_after < _ZERO:
+                issues.append(
+                    _warning(
+                        "negative_invested",
+                        f"Investiert ({_fmt_eur(invested_before)}) würde negativ.",
+                    )
+                )
+        invested_delta = _round_eur(invested_after - invested_before)
+    elif kind in INFLOWS:
         qty_delta = trade.units
         qty_after = qty_before + trade.units
         if qty_before == _ZERO:
@@ -895,6 +965,7 @@ def plan_booking(
         invested_before = invested_base
         if qty_after == _ZERO:
             complete_sale = True
+            updates_invested = False
             invested_after = invested_base
             invested_delta = _ZERO.quantize(_CENT)
         else:
@@ -935,6 +1006,12 @@ def plan_booking(
             JournalTabRole.PURCHASES if kind in INFLOWS else JournalTabRole.SALES
         )
         side_fields: dict[str, JournalCellValue] = dict(planned_cells)
+        for field_name, text in (
+            ("name", side_tab_target.name),
+            ("google_symbol", side_tab_target.google_symbol),
+        ):
+            if field_name in side_tab_target.columns:
+                side_fields[field_name] = _to_text_cell(text, field_name, issues)
         if sale_summary is not None:
             side_fields["fifo_cost_eur"] = _to_number_cell(
                 sale_summary.fifo_cost_eur, "FIFO-Einstand", issues
@@ -957,7 +1034,7 @@ def plan_booking(
         if side_change is not None:
             row_changes.append(side_change)
 
-    if depot_row is not None and not complete_sale:
+    if depot_row is not None and updates_invested:
         before_val = (
             JournalCellValue.empty()
             if current_invested_eur is None
