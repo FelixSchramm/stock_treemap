@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -92,18 +92,27 @@ def _field_error(booking: Booking) -> BookingIssue | None:
 def check_booking(
     proposed: BookingVersion, current: Sequence[BookingVersion], *, instrument_exists: bool,
 ) -> BookingCheck:
-    """Check the resulting account journal and report a possible duplicate for an active proposal."""
+    """Report errors the change would cause in the account journal, or a possible duplicate."""
     if not proposed.removed and not instrument_exists:
         return BookingCheck(errors=(BookingIssue("unknown_instrument", "Das Instrument fehlt im Journal."),))
+    if not proposed.removed and (error := _field_error(proposed.booking)) is not None:
+        return BookingCheck(errors=(error,))
     others = [version for version in current if version.txn_id != proposed.txn_id]
     active = others if proposed.removed else [proposed, *others]
-    errors = tuple(error for version in active if (error := _field_error(version.booking)) is not None)
-    if errors:
-        return BookingCheck(errors=errors)
 
-    ledger = build_ledger([version.as_transaction() for version in active])
+    # The position serves as source row, so that each ledger warning leads back to its instrument.
+    ledger = build_ledger([replace(version.as_transaction(), source_row=row) for row, version in enumerate(active, 1)])
     if ledger.warnings:
-        return BookingCheck(errors=tuple(BookingIssue(warning.code, warning.message) for warning in ledger.warnings))
+        # An instrument that was inconsistent before must block neither other bookings nor its own repair.
+        tolerated = build_ledger([version.as_transaction() for version in current]).invalid
+        if not proposed.removed:
+            tolerated -= {proposed.booking.isin}
+        errors = tuple(dict.fromkeys(
+            BookingIssue(warning.code, warning.message) for warning in ledger.warnings
+            if active[warning.source_row - 1].booking.isin not in tolerated
+        ))
+        if errors:
+            return BookingCheck(errors=errors)
 
     booking = proposed.booking
     if not proposed.removed and not booking.broker_ref:

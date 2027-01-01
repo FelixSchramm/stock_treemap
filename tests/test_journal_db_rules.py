@@ -17,6 +17,7 @@ from portfolio_dashboard.journal_db import JournalDbError, database, open_journa
 from portfolio_dashboard.journal_db.bookings import Booking, JournalRepository
 from portfolio_dashboard.journal_db.rules import BookingRejected
 from portfolio_dashboard.ledger import TransactionKind as Kind
+from portfolio_dashboard.ledger import build_ledger
 from portfolio_dashboard.models import InstrumentType
 from portfolio_dashboard.sheet_tables import InstrumentRecord
 
@@ -172,6 +173,8 @@ def test_request_replays_original_version_and_compares_all_content(seeded: Path)
         with pytest.raises(BookingRejected) as rejected:
             repo.add_booking(replace(initial, fee_eur=Decimal("1")), bestaetigt=True)
         assert rejected.value.check.errors[0].code == "request_id_conflict"
+        with pytest.raises(BookingRejected):
+            repo.add_booking(replace(initial, quantity=Decimal("sNaN")))
         assert repo.valid_bookings() == (first,)
         other = JournalRepository(db, account_id=2).add_booking(initial)
         assert other.txn_id == first.txn_id
@@ -261,6 +264,30 @@ def test_upgrade_preserves_versions_and_protects_integrity(
             old.setattr(database, "_MIGRATIONS_DIR", previous)
             with pytest.raises(JournalDbError, match="neuer"):
                 open_journal(journal)
+
+
+def test_upgraded_inconsistency_blocks_only_its_own_instrument(journal: Path, upgrade_script: Path) -> None:
+    """Schema 3 accepted uncovered sales; they must stay repairable one by one."""
+    second, third = "XX0000000002", "XX0000000003"
+    with closing(open_journal(journal)) as db, db:
+        for isin in (second, third):
+            JournalRepository(db).add_instrument(replace(SHARE, isin=isin))
+        for txn_id, isin in (("T00001", SHARE.isin), ("T00002", SHARE.isin), ("T00003", second)):
+            db.execute(LEGACY_INSERT.replace("'Kauf'", "'Verkauf'"), (txn_id, 1, isin, "3", None, 0))
+    shutil.copy(upgrade_script, database._MIGRATIONS_DIR)
+    with closing(open_journal(journal)) as db, db:
+        repo = JournalRepository(db)
+        repo.add_booking(replace(BUY, isin=third))
+        with pytest.raises(BookingRejected) as rejected:
+            repo.add_booking(replace(SELL, isin=third, quantity=Decimal("4")))
+        assert [issue.code for issue in rejected.value.check.errors] == ["negative_holding"]
+        with pytest.raises(BookingRejected):
+            repo.add_booking(SELL)
+        repo.remove_booking("T00001", reason="Synthetic repair")
+        repo.correct_booking("T00002", BUY, reason="Synthetic repair")
+        repo.add_booking(SELL)
+        repo.correct_booking("T00003", replace(BUY, isin=second), reason="Synthetic repair")
+        assert not build_ledger([version.as_transaction() for version in repo.valid_bookings()]).invalid
 
 
 @pytest.mark.parametrize("collision", [True, False])

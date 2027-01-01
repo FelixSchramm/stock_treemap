@@ -311,7 +311,8 @@ class JournalRepository:
             return None
         stored = self._read_version(row)
         same_target = stored.version == 1 if txn_id is None else stored.version > 1 and stored.txn_id == txn_id
-        if same_target and stored.reason == reason and stored.booking == booking and _field_error(booking) is None:
+        # Fields first: comparing a signaling NaN raises.
+        if same_target and stored.reason == reason and _field_error(booking) is None and stored.booking == booking:
             return stored
         raise BookingRejected(BookingCheck(errors=(BookingIssue(
             "request_id_conflict", "Die Anfrage-ID gehört bereits zu einer anderen Änderung.",
