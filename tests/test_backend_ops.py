@@ -472,6 +472,81 @@ def test_backend_update_cleans_only_its_private_pytest_directory(
     assert (base / "releases" / sha).is_dir() is (exit_status == 0)
 
 
+def test_backend_update_stops_pytest_on_a_signal_right_after_its_start(tmp_path: Path):
+    """A signal before the script reaches ``wait`` must not leave pytest running without its directory."""
+    home, _upstream, sha = _init_repo(tmp_path)
+    data_dir = home / ".local" / "share"
+    base = data_dir / "depot-backend"
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "uv.log"
+    _write_fake_uv(bin_dir, log_file, fail_pytest=False, wait_for_signal=True)
+    # Runs before the first command after the start: wait for the stub, then send the signal.
+    # The no-op makes bash handle it before that command.
+    hook = tmp_path / "hook.sh"
+    hook.write_text(
+        f"""trap 'if [ -n "$(jobs -pr)" ]; then
+    trap - DEBUG
+    until grep -q pytest-temp "{log_file}"; do sleep 0.05; done
+    kill -TERM "$$"
+    :
+fi' DEBUG
+""",
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(data_dir),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "DEPOT_DB_PATH": "",
+        "BASH_ENV": str(hook),
+    }
+    # A pytest stub that survives keeps the output pipe open, so the run would time out.
+    result = subprocess.run(["bash", str(UPDATE_SCRIPT)], env=env, capture_output=True, text=True, timeout=10)
+
+    assert result.returncode == 143, result.stderr
+    assert not list(base.glob(".pytest.*"))
+    assert not (base / "releases" / sha).exists()
+
+
+def test_backend_update_finishes_the_failure_cleanup_when_a_signal_arrives(tmp_path: Path):
+    """A signal while the test files are removed must not skip the release cleanup and the alert."""
+    home, upstream, sha1 = _init_repo(tmp_path)
+    data_dir = home / ".local" / "share"
+    base = data_dir / "depot-backend"
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "uv.log"
+    _write_fake_uv(bin_dir, log_file, fail_pytest=False)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(data_dir),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "DEPOT_DB_PATH": "",
+    }
+    first = subprocess.run(["bash", str(UPDATE_SCRIPT)], env=env, capture_output=True, text=True)
+    assert first.returncode == 0, first.stderr
+
+    sha2 = _commit(upstream, "v2")
+    _write_fake_uv(bin_dir, log_file, fail_pytest=True)
+    fake_rm = bin_dir / "rm"
+    fake_rm.write_text(
+        f"""#!/usr/bin/env bash
+case "$*" in *"/.pytest."*) kill -TERM "$PPID" ;; esac
+exec "{shutil.which("rm")}" "$@"
+""",
+        encoding="utf-8",
+    )
+    fake_rm.chmod(0o755)
+    result = subprocess.run(["bash", str(UPDATE_SCRIPT)], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1, result.stderr
+    assert not list(base.glob(".pytest.*"))
+    assert not (base / "releases" / sha2).exists()
+    assert (base / "current").resolve().name == sha1
+    assert "alert update-failed" in log_file.read_text(encoding="utf-8")
+
+
 def test_backend_update_keeps_current_on_failing_pytest(tmp_path: Path):
     """AC2: A failing pytest run leaves current unchanged, cleans up and alerts."""
     home, upstream, sha1 = _init_repo(tmp_path)

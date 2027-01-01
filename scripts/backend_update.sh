@@ -40,7 +40,6 @@ fi
 PREV_TARGET="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
 STAGE_DIR=""
 TEST_TMP_DIR=""
-PYTEST_PID=""
 SWITCHED=0
 
 send_update_alert() {
@@ -56,6 +55,8 @@ send_update_alert() {
 on_failure() {
     local status=$?
     trap - EXIT
+    # A second signal must not cut the cleanup or the alert short.
+    trap '' HUP INT TERM
     if [ "$status" -ne 0 ]; then
         if [ -n "$TEST_TMP_DIR" ]; then
             rm -rf -- "$TEST_TMP_DIR" || true
@@ -75,10 +76,9 @@ trap on_failure EXIT
 
 abort_tests() {
     trap '' HUP INT TERM
-    if [ -n "$PYTEST_PID" ]; then
-        kill -TERM "$PYTEST_PID" 2>/dev/null || true
-        wait "$PYTEST_PID" || true
-    fi
+    # The job list knows pytest from its start on; a saved PID would be set a moment later.
+    kill -TERM $(jobs -pr) 2>/dev/null || true
+    wait
     exit "$1"
 }
 
@@ -123,9 +123,7 @@ TEST_TMP_DIR="$(mktemp -d -- "$BASE_DIR/.pytest.XXXXXXXX")"
     # A trapped signal interrupts wait immediately so we can stop uv before cleanup.
     TMPDIR="$TEST_TMP_DIR" exec uv run --frozen pytest -q --basetemp "$TEST_TMP_DIR/pytest"
 ) &
-PYTEST_PID=$!
-wait "$PYTEST_PID"
-PYTEST_PID=""
+wait "$!"
 rm -rf -- "$TEST_TMP_DIR"
 TEST_TMP_DIR=""
 trap - HUP INT TERM
