@@ -57,3 +57,6 @@ Make the same approach usable for another product through configuration and adap
 - `web/public_login.py` registers the public login and its exact asset routes. `web/static/js/auth/` holds the lazy Firebase adapter, browser session client and reusable form behavior.
 - `web/static/js/router.js:resumeView` rebuilds a return fragment from known dashboard routes and drops query parameters and free-form subroutes.
 - `web/static/js/shell.js:protectHostedShell` requires a fresh owner check before startup and discards a pending check after `pagehide`. A persisted history restore returns through the public entry.
+- `web/static/js/auth/login.js:mountLogin` switches the views of the public page (`login`, `register`, `pending`, `recovery`) without a URL change. `run` allows one provider operation at a time and picks texts by error code; `show` clears all inputs and focuses the heading.
+- `web/static/js/auth/firebase.js` returns `null` instead of a token while the address is unverified, so the session API never sees that sign-in. Mail links return to `HostedProductSettings.origin` plus `/`.
+- Test public views with `_account_views` in `tests/test_web_js.py` (fake provider, leak check) and `_public_page` in `tests/test_web_shell.py` (offline Chromium). The browser tests skip without a `chromium` on `PATH`; CI has one.
