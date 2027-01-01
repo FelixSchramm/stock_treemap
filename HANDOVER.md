@@ -1,21 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 559
-current_pr: null
+current_pr: 673
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
 
 # HANDOVER
 
-## Done
-
-- #558 closed after PR #672 merged into `agents/app-auth` with green full GitHub CI for `dd4dae0`.
-
 ## In progress
 
-- #559 is queued.
+- PR #673 implements #559 on `issue-559-public-login` at `d6019b8`.
 
 ## Next step
 
-- Read #559 and the app-auth spec, then start the assigned slice from `agents/app-auth`.
+- Review PR #673 and verify full GitHub CI for its head commit.
