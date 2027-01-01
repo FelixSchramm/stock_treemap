@@ -107,6 +107,7 @@ function listingLine(listing) {
 /** Render the preview section for human verification before explicit confirmation. */
 function previewSection(data, handlers) {
   const effect = data.watchlist_effect ?? {};
+  const isDeletedReplay = effect.action === "deleted_replay";
   const isConflict = CONFLICT_ACTIONS.has(effect.action);
   const badgeAction = isConflict ? "conflict" : effect.action;
   const badgeInfo = Object.hasOwn(EFFECT_BADGES, badgeAction)
@@ -162,8 +163,8 @@ function previewSection(data, handlers) {
       el("dd", null, data.name || data.listing?.name || "n. v."),
       el("dt", null, "Listing"),
       el("dd", null, listingLine(data.listing ?? {}) || "n. v."),
-      el("dt", null, "Identitätsstatus"),
-      el("dd", null, effect.identity_status === "verified" ? "Geprüft" : "Vorläufig (ungeprüft)"),
+      !isDeletedReplay && el("dt", null, "Identitätsstatus"),
+      !isDeletedReplay && el("dd", null, effect.identity_status === "verified" ? "Geprüft" : "Vorläufig (ungeprüft)"),
       el("dt", null, "Abgeschlossen am"),
       el("dd", null, formatIsoDe(data.completed_at)),
       el("dt", null, "Datenstand"),
@@ -206,7 +207,7 @@ function previewSection(data, handlers) {
       isConflict && el(
         "p",
         { class: "field-error", role: "alert" },
-        effect.action === "deleted_replay"
+        isDeletedReplay
           ? "Bitte wählen Sie einen Export für einen anderen Lauf oder brechen Sie ab."
           : "Zu dieser Lauf-ID existiert bereits ein Bericht mit abweichendem Inhalt. Bitte Datei korrigieren oder abbrechen.",
       ),

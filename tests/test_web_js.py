@@ -2167,6 +2167,7 @@ def test_import_preview_confirm_cancel_double_submit_and_safe_errors():
         "31.12.2026",
         "Solide Bilanz <script>alert(1)</script>.",
         "Claude-Import (extern)",
+        "Vorläufig (ungeprüft)",
         "Neuer Bericht + Watchlist-Auftrag",
         "100 EUR/share",
     ):
@@ -2177,6 +2178,7 @@ def test_import_preview_confirm_cancel_double_submit_and_safe_errors():
     assert "Konflikt – Speicherung gesperrt" in result["deletedText"]
     assert "wurde bereits gelöscht" in result["deletedText"]
     assert "Export für einen anderen Lauf" in result["deletedText"]
+    assert "Identitätsstatus" not in result["deletedText"]
     assert "Vorhandenen Bericht öffnen" not in result["deletedText"]
     assert result["deletedBoxHidden"] is True
     assert result["deletedButtonDisabled"] is True
