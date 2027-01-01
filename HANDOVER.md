@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 483
-current_pr: 683
+next_role: WORKER
+current_issue: 484
+current_pr: null
 integration_branch: agents/d1-journal
 issues: [483, 484, 485, 486, 682, 487, 488, 489]
 ---
@@ -13,15 +13,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- **#483**: journal database with versioned migrations, merged with PR #683.
 
 ## In progress
 
-- **#483**: PR #683 (`issue-483-journal-db`) is open for review; full CI passed for `6f07acf`.
+- Nothing.
 
 ## Next step
 
-- Review PR #683 against #483 as `REVIEWER`.
+- Implement #484 as `WORKER`: the first business tables, as migration `0002`.
 
 ## Open questions / decisions taken
 

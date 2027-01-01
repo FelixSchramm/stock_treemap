@@ -36,3 +36,8 @@ database, a repeatable import, an exact comparison and an encrypted backup. Noth
 - **Valid booking**: highest version, unless it is a removal.
 - **Star views**: read-only SQL views on the journal for analysis.
 - **Frozen export**: JSON file with the Sheet cells of one moment, input of import and comparison.
+
+## Learnings
+- `journal_db/database.py` has the only way in: `open_journal(path, create=...)`. It checks the location, migrates at once and returns a connection with foreign keys on, where `with db:` commits or rolls back. `configured_journal_path()` reads `JOURNAL_DB_FILE` and returns `None` while the feature is off.
+- New tables are a new file `journal_db/migrations/NNNN_name.sql`, numbered without gaps and never changed after shipping; version 1 is empty. The runner owns the transaction. `tests/test_journal_db.py` checks every file against the D1 deny list and compiles all views and triggers.
+- Tests that need their own migrations copy the shipped ones and patch `database._MIGRATIONS_DIR`. Every `JournalDbError` has a fixed German text without a path.
