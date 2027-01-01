@@ -62,3 +62,5 @@ Make the same approach usable for another product through configuration and adap
 - Test public views with `_account_views` in `tests/test_web_js.py` (fake provider, leak check) and `_public_page` in `tests/test_web_shell.py` (offline Chromium). The browser tests skip without a `chromium` on `PATH`; CI has one.
 - `web/static/js/api.js:closeApi` ends a page for its account: open and later requests never settle, and only `/api/auth/` still works. Every identity change then loads a new document instead of resetting modules one by one.
 - Use `_guard` and `_member` in `tests/test_web_js.py` for session changes with held answers. `test_member_owner_and_signed_out_states_in_chromium` in `tests/test_web_shell.py` runs two identities against the real hosted app through Playwright routes.
+- `tests/test_web_isolation.py` is the two-product, three-account matrix. Add new private routes to the `paths` table of `test_only_the_verified_owner_reaches_a_private_loader`.
+- Chromium applies `Set-Cookie` from a fulfilled Playwright route, so a replay can forward the browser's own cookie header. A fulfilled redirect is not intercepted again and leaves the offline harness.

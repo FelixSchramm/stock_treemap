@@ -92,7 +92,7 @@ def test_exchange_and_verify_session(sdk, sessions, method, minted):
     sdk.auth.create_session_cookie.return_value = minted
 
     assert sessions.create_session(_ID_TOKEN) == _COOKIE
-    name = f"portfolio-dashboard-auth:{_PROJECT}"
+    name = f"app-auth:{_PROJECT}"
     sdk.admin.initialize_app.assert_called_once_with(options={"projectId": _PROJECT}, name=name)
     app = sdk.admin.get_app.side_effect(name)
     sdk.auth.verify_id_token.assert_called_once_with(_ID_TOKEN, check_revoked=True, app=app)
@@ -200,7 +200,7 @@ def test_other_product_rejects_session_and_selects_own_app(sdk, sessions):
     other = FirebaseSessions(_product("test-book", other_project), clock=lambda: _NOW, load_sdk=sdk.load)
     assert other.verify_session(_COOKIE) is None
     sdk.admin.initialize_app.assert_called_with(
-        options={"projectId": other_project}, name=f"portfolio-dashboard-auth:{other_project}",
+        options={"projectId": other_project}, name=f"app-auth:{other_project}",
     )
     assert sdk.auth.verify_session_cookie.call_args.kwargs["app"].project_id == other_project
 
