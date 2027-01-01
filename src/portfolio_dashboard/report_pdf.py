@@ -66,18 +66,6 @@ _REGISTERED_FONTS: tuple[str, str] | None = None
 _HEX32_RE = re.compile(r"[0-9a-f]{32}")
 _CONTROL_STRIP_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
-_METRIC_LABELS: tuple[tuple[str, str], ...] = (
-    ("last_close", "Letzter Schlusskurs"),
-    ("market_cap", "Marktkapitalisierung"),
-    ("latest_annual_revenue", "Letzter Jahresumsatz"),
-    ("revenue_yoy_growth", "Umsatzwachstum (YoY)"),
-    ("eligible_fcf", "Eligible FCF"),
-)
-_SCENARIO_LABELS: tuple[tuple[str, str], ...] = (
-    ("cautious", "Vorsichtig (cautious)"),
-    ("base", "Basis (base)"),
-    ("optimistic", "Optimistisch (optimistic)"),
-)
 _IDENTITY_LABELS: dict[str, str] = {
     "provisional": "vorläufig (unbestätigt)",
     "verified": "geprüft",
@@ -413,18 +401,12 @@ def _render_statements(
 
 
 def _render_metrics(builder: _A4PageBuilder, metrics: Mapping[str, Mapping[str, Any]]) -> None:
-    """Render the five supporting metrics with exact values, units, periods and gap reasons."""
-    for field_name, label in _METRIC_LABELS:
-        metric = metrics.get(field_name)
-        if not isinstance(metric, Mapping):
-            continue
-        value = metric.get("value")
-        unit = metric.get("unit")
-        reason = metric.get("reason")
-        if value is None:
-            headline = f"n. v. — Grund: {_sanitize_text(reason) or 'nicht angegeben'}"
-        else:
-            headline = f"{_sanitize_text(value)} {_sanitize_text(unit)}".strip()
+    """Render the localized metric values, periods and gap reasons from the detail view."""
+    for metric in metrics.values():
+        label = _sanitize_text(metric["label"])
+        headline = _sanitize_text(metric["display_value"])
+        if metric.get("value") is None:
+            headline += f" — Grund: {_sanitize_text(metric.get('reason')) or 'nicht angegeben'}"
         period_text = _format_period(metric.get("period"))
         provenance = _sanitize_text(metric.get("provenance")) or "n. v."
         as_of = _sanitize_text(metric.get("as_of")) or "n. v."
@@ -454,14 +436,10 @@ def _render_scenarios(
             builder.key_value("Stand", as_of)
         results = scenarios.get("results")
         if isinstance(results, Mapping):
-            for key, label in _SCENARIO_LABELS:
-                entry = results.get(key)
-                if not isinstance(entry, Mapping):
-                    continue
-                val = _sanitize_text(entry.get("value_per_share"))
-                unit = _sanitize_text(entry.get("unit"))
+            for entry in results.values():
+                label = _sanitize_text(entry["label"])
+                rendered = _sanitize_text(entry["display_value"])
                 source_line = _format_sources_ref(entry.get("source_ids") or ())
-                rendered = f"{val} {unit}".strip()
                 if source_line:
                     rendered = f"{rendered} ({source_line})"
                 builder.key_value(label, rendered)

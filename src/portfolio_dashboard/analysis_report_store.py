@@ -854,6 +854,7 @@ class HistoryEntry:
     latest_dcf_revision: int | None
     watchlist_status: WatchlistIntentStatus | None
     replica_status: ReplicaOpStatus | None
+    name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1973,6 +1974,8 @@ class SqliteAnalysisReportStore:
             "i.symbol, i.venue, i.currency, i.isin, i.share_form, "
             "i.identity_status, i.original_source, "
             "i.verified_instrument_id, i.verified_source, i.verified_at, "
+            "(SELECT json_extract(p.payload_json, '$.listing.name') FROM report_payloads p "
+            " WHERE p.report_id = k.report_id) AS name, "
             "(SELECT MAX(d.revision_number) FROM report_dcf_revisions d "
             " WHERE d.report_id = k.report_id) AS latest_dcf_revision, "
             "w.status AS watchlist_status, "
@@ -2019,6 +2022,7 @@ class SqliteAnalysisReportStore:
                     latest_dcf_revision=row["latest_dcf_revision"],
                     watchlist_status=watchlist_status,
                     replica_status=replica_status,
+                    name=row["name"],
                 )
             )
         next_cursor = None

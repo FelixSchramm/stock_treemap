@@ -11,6 +11,7 @@ import copy
 import json
 from collections.abc import Iterator
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,24 @@ CONFIRM_URL = ri.IMPORT_CONFIRM_PATH
 def _synthetic_export() -> dict[str, object]:
     """Load a fresh copy of the repository's synthetic v1 report example."""
     return copy.deepcopy(json.loads(EXAMPLE_PATH.read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize(
+    ("value", "unit", "expected"),
+    [
+        ("0", "EUR", "0,00 EUR"),
+        ("1234.5", "CHF", "1.234,50 CHF"),
+        ("1250000000000", "USD", "1,25 Bio. USD"),
+        ("0.005", "EUR/share", "0,005 EUR je Aktie"),
+        ("0.00004", "EUR/share", "0,00004 EUR je Aktie"),
+        ("-0.00004", "fraction", "-0,004 %"),
+        ("-0.004", "EUR", "-0,004 EUR"),
+        ("1e100", "EUR/share", "10" + ".000" * 33 + ",00 EUR je Aktie"),
+    ],
+)
+def test_report_value_label_edge_amounts(value: str, unit: str, expected: str) -> None:
+    """Keep the original currency and support zero and the full valid magnitude range."""
+    assert ri._report_value_label(Decimal(value), unit) == expected
 
 
 def _store_counts(store: SqliteAnalysisReportStore) -> tuple[int, int, int]:

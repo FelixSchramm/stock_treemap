@@ -24,16 +24,19 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, localcontext
 
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 
 from portfolio_dashboard.analysis_report import (
+    MAX_ABS_NUMBER,
     MAX_REPORT_BYTES,
     AnalysisReport,
     AvailableScenarios,
     ReportMetric,
     ReportOrigin,
+    ReportScenarios,
     ReportStatement,
     ReportValidationError,
     _format_decimal,
@@ -51,6 +54,8 @@ from portfolio_dashboard.analysis_report_store import (
     IdentityStatus,
     ReportStoreError,
 )
+from portfolio_dashboard.treemap import NOT_AVAILABLE, _german
+from portfolio_dashboard.valuation_rows import SCENARIO_LABELS
 from portfolio_dashboard.web.report_access import (
     _SECURITY_HEADERS,
     ReportAccess,
@@ -62,6 +67,15 @@ IMPORT_PREVIEW_PATH = "/api/reports/import/preview"
 IMPORT_CONFIRM_PATH = "/api/reports/import/confirm"
 PREVIEW_TTL = timedelta(minutes=10)
 MAX_PREVIEWS = 64
+
+_METRIC_LABELS = {
+    "last_close": "Letzter Schlusskurs",
+    "market_cap": "Marktkapitalisierung",
+    "latest_annual_revenue": "Letzter Jahresumsatz",
+    "revenue_yoy_growth": "Umsatzwachstum (Vorjahr)",
+    "eligible_fcf": "Freier Cashflow (DCF)",
+}
+_AMOUNT_SCALES = ((12, "Bio."), (9, "Mrd."), (6, "Mio."))
 
 _CONFIRM_KEYS = frozenset({"preview_token", "confirmed", "report"})
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -370,8 +384,34 @@ def _statement_view(statement: ReportStatement) -> dict[str, object]:
     return {"text": statement.text, "source_ids": list(statement.source_ids)}
 
 
-def _metric_view(metric: ReportMetric) -> dict[str, object]:
-    """Serialize one supporting metric with exact decimal string representation."""
+def _report_number(value: Decimal) -> str:
+    """Format a report number without rounding a nonzero value to zero."""
+    places = -value.adjusted() if 0 < value.copy_abs() <= Decimal("0.005") else 2
+    return _german(value, places)
+
+
+def _report_value_label(value: Decimal | None, unit: str | None) -> str:
+    """Format a validated report value for both the web view and PDF."""
+    if value is None:
+        return NOT_AVAILABLE
+    assert unit is not None  # Report metrics with values and all DCF results have units.
+    with localcontext() as context:
+        # A valid report can exceed the default precision, even before converting to percent.
+        context.prec = max(len(value.as_tuple().digits), MAX_ABS_NUMBER.adjusted() + 5)
+        if unit.endswith("/share"):
+            return f"{_report_number(value)} {unit.removesuffix('/share')} je Aktie"
+        if unit == "fraction":
+            percent = _report_number(value.scaleb(2)).rstrip("0").rstrip(",")
+            return f"{percent} %"
+        for exponent, suffix in _AMOUNT_SCALES:
+            if value.copy_abs() >= 10**exponent:
+                amount = _german(value.scaleb(-exponent), 2).rstrip("0").rstrip(",")
+                return f"{amount} {suffix} {unit}"
+        return f"{_report_number(value)} {unit}"
+
+
+def _metric_view(name: str, metric: ReportMetric) -> dict[str, object]:
+    """Serialize a metric with its exact decimal value and German display text."""
     period = (
         None
         if metric.period is None
@@ -382,6 +422,8 @@ def _metric_view(metric: ReportMetric) -> dict[str, object]:
         }
     )
     return {
+        "label": _METRIC_LABELS[name],
+        "display_value": _report_value_label(metric.value, metric.unit),
         "value": None if metric.value is None else _format_decimal(metric.value),
         "unit": metric.unit,
         "period": period,
@@ -392,9 +434,8 @@ def _metric_view(metric: ReportMetric) -> dict[str, object]:
     }
 
 
-def _scenarios_view(report: AnalysisReport) -> dict[str, object]:
+def _scenarios_view(scenarios: ReportScenarios) -> dict[str, object]:
     """Serialize available or unavailable DCF scenarios with exact decimal strings."""
-    scenarios = report.scenarios
     if isinstance(scenarios, AvailableScenarios):
         return {
             "status": "available",
@@ -402,6 +443,8 @@ def _scenarios_view(report: AnalysisReport) -> dict[str, object]:
             "as_of": _format_temporal(scenarios.as_of),
             "results": {
                 scenario.value: {
+                    "label": SCENARIO_LABELS[scenario],
+                    "display_value": _report_value_label(result.value_per_share, result.unit),
                     "value_per_share": _format_decimal(result.value_per_share),
                     "unit": result.unit,
                     "source_ids": list(result.source_ids),
@@ -511,7 +554,7 @@ def _build_preview_payload(
         "opportunities": [_statement_view(item) for item in report.opportunities],
         "risks": [_statement_view(item) for item in report.risks],
         "metrics": {
-            name: _metric_view(metric) for name, metric in report.metrics.by_name().items()
+            name: _metric_view(name, metric) for name, metric in report.metrics.by_name().items()
         },
         "sources": [
             {
@@ -526,7 +569,7 @@ def _build_preview_payload(
             }
             for source in report.sources
         ],
-        "scenarios": _scenarios_view(report),
+        "scenarios": _scenarios_view(report.scenarios),
         "dcf_origin": report.scenarios.origin,
         "watchlist_effect": dict(watchlist_effect),
         "note": _PREVIEW_NOTE,

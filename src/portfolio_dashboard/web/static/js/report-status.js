@@ -10,12 +10,6 @@ const HEX32_RE = /^[0-9a-f]{32}$/;
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 
-const SCENARIO_LABELS = {
-  bear: "Pessimistisch (Bear)",
-  base: "Basis (Base)",
-  bull: "Optimistisch (Bull)",
-};
-
 const DCF_ORIGIN_LABELS = {
   web_assessment: "Web-Einschätzung",
   claude_import: "Claude-Import (extern)",
@@ -364,7 +358,7 @@ export function sourcesList(sources) {
 
 /** Render the metrics table with values, units, period, provenance and missing reasons. */
 export function metricsTable(metrics) {
-  const entries = Object.entries(metrics ?? {});
+  const entries = Object.values(metrics ?? {});
   if (!entries.length) return note("Keine Kennzahlen enthalten.");
   return el(
     "div",
@@ -375,17 +369,14 @@ export function metricsTable(metrics) {
       el("thead", null, el("tr", null, ["Kennzahl", "Wert", "Zeitraum", "Stand", "Herkunft / Grund"].map((col) => (
         el("th", { scope: "col" }, col)
       )))),
-      el("tbody", null, entries.map(([name, metric]) => {
-        const valueText = metric.value !== null && metric.value !== undefined
-          ? `${metric.value}${metric.unit ? ` ${metric.unit}` : ""}`
-          : "n. v.";
+      el("tbody", null, entries.map((metric) => {
         const periodText = metric.period?.label || (metric.period?.end ? formatIsoDe(metric.period.end) : "n. v.");
         const detail = metric.reason || metric.provenance || "n. v.";
         return el(
           "tr",
           null,
-          el("th", { scope: "row" }, name),
-          el("td", null, valueText),
+          el("th", { scope: "row" }, metric.label),
+          el("td", null, metric.display_value),
           el("td", null, periodText),
           el("td", null, formatIsoDe(metric.as_of)),
           el("td", null, detail),
@@ -406,11 +397,11 @@ export function scenariosSection(scenarios, dcfOrigin) {
       el("p", { class: "notice" }, scenarios?.reason || "Keine DCF-Szenarien verfügbar."),
     );
   }
-  const rows = Object.entries(scenarios.results ?? {}).map(([key, item]) => el(
+  const rows = Object.values(scenarios.results ?? {}).map((item) => el(
     "tr",
     null,
-    el("th", { scope: "row" }, Object.hasOwn(SCENARIO_LABELS, key) ? SCENARIO_LABELS[key] : key),
-    el("td", null, `${item.value_per_share} ${item.unit}`),
+    el("th", { scope: "row" }, item.label),
+    el("td", null, item.display_value),
     el("td", null, Array.isArray(item.source_ids) && item.source_ids.length ? item.source_ids.join(", ") : "n. v."),
   ));
   return el(
