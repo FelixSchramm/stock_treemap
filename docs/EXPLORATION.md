@@ -39,6 +39,16 @@ Am Seitenende stehen drei getrennte aufklappbare Bereiche: **Glossar – Kennzah
 fehlgeschlagenen Abrufen und nicht verfügbaren Analysen erreichbar.
 [Glossar und unverändertes Pipeline-Original](glossary.md).
 
+## Umsatz in den Fundamentalthemen
+
+Die Diagramme und umsatzbezogenen Kennzahlen verwenden je Geschäftsjahr oder
+Quartal den gemeldeten Gesamtumsatz (`Total Revenue`). Fehlt er, ergibt sich der
+Umsatz aus Bruttogewinn plus Umsatzkosten, sofern beide Werte vorliegen.
+`Operating Revenue` ist dafür ausgeschlossen. Ohne Umsatzquelle bleibt die
+Berichtsperiode eine Lücke, auch bei Margen und umsatzbezogenen Quoten.
+Das Vorjahreswachstum setzt auch einen positiven Umsatz zum entsprechenden
+Vorjahreszeitpunkt voraus.
+
 ## Gestaltung und Navigation
 
 Die Seite ist wie die Startseite **Märkte im Überblick** aufgebaut und zeigt
