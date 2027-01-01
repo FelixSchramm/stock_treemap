@@ -698,7 +698,7 @@ def create_app(
         public_routes = install_public_login(app, static_files, app_auth.product, dashboard=source is not None)
         app_auth.install(
             app, clock=clock, may_write=is_private_peer,
-            public_routes=public_routes,
+            public_routes=public_routes, sign_in_pages=frozenset({"/dashboard"} if source is not None else ()),
         )
     if source is None:
         return app

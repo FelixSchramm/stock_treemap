@@ -1,9 +1,9 @@
-/** Public account views: sign-in, registration, verification and recovery. Branding, provider settings,
- * the return address and destinations belong to the host. Messages are chosen here by error code, so
- * provider texts never reach the page. */
+/** Public account views: sign-in, registration, verification, recovery and the signed-in account.
+ * Branding, provider settings, the return address, destinations and what the account view says belong to
+ * the host. Messages are chosen here by error code, so provider texts never reach the page. */
 
 import { loadFirebase } from "./firebase.js";
-import { exchangeSession, readSession } from "./session.js";
+import { exchangeSession, readSession, signOut } from "./session.js";
 
 const CANCELLED = new Set(["auth/popup-closed-by-user", "auth/cancelled-popup-request"]);
 const WEAK = new Set(["auth/weak-password", "auth/password-does-not-meet-requirements"]);
@@ -23,14 +23,27 @@ const MIN_PASSWORD = 6; // Firebase's minimum. A stricter project policy answers
 const RESEND_LIMIT = 3;
 const HEADINGS = {
   login: "Anmelden", register: "Konto erstellen", pending: "E-Mail bestätigen", recovery: "Passwort zurücksetzen",
+  account: "Mein Bereich",
 };
+const SIGNED_OUT = "Du bist abgemeldet.";
+const UNCONFIRMED = "Die Abmeldung auf dem Server ist nicht bestätigt. Deine Sitzung kann dort noch bis zu "
+  + "acht Stunden gültig sein.";
+const UNCHECKED = "Deine Anmeldung konnte nicht geprüft werden. Bitte melde dich erneut an.";
 
-/** Wire the host's labeled views. Only one provider operation and exchange may be pending. */
+/**
+ * Wire the host's labeled views. Only one provider operation and exchange may be pending.
+ *
+ * `onSession(session)` returns the message to show while the host leaves the page, or an empty one to keep
+ * the visitor here in the account view.
+ */
 export async function mountLogin(panel, onSession, loadProvider = loadFirebase) {
   const { project, apiKey, returnUrl } = panel.dataset;
   const configured = Boolean(project && apiKey);
   const $ = (id) => document.getElementById(`auth-${id}`);
-  const views = { login: $("actions"), register: $("register-form"), pending: $("pending"), recovery: $("recovery-form") };
+  const views = {
+    login: $("actions"), register: $("register-form"), pending: $("pending"), recovery: $("recovery-form"),
+    account: $("account"),
+  };
   const heading = $("heading");
   const message = $("message");
   const form = $("form");
@@ -44,6 +57,8 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
   const recoveryEmail = $("recovery-email");
   const resend = $("resend");
   const back = $("back");
+  const logout = $("logout");
+  const retry = $("logout-retry");
   const buttons = [
     google, submit, $("forgot"), $("register"), $("register-submit"), $("register-cancel"),
     resend, back, $("recovery-submit"), $("recovery-cancel"),
@@ -55,6 +70,7 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
   let view = "login";
   let busy = true;
   let signedIn = false;
+  let checks = 0;
   let resends = 0;
   let provider;
 
@@ -63,6 +79,8 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
     busy = value;
     for (const element of Object.values(views)) element.setAttribute("aria-busy", String(value));
     for (const button of buttons) button.disabled = value || signedIn || !configured;
+    // Signing out needs the server session only, not the provider.
+    logout.disabled = retry.disabled = value;
     if (resends >= RESEND_LIMIT) resend.disabled = true;
   }
 
@@ -91,6 +109,7 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
   function show(name) {
     view = name;
     for (const [key, element] of Object.entries(views)) element.hidden = key !== name;
+    retry.hidden = true;
     clearInputs();
     heading.textContent = HEADINGS[name];
     message.textContent = "";
@@ -103,13 +122,64 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
     $("pending-email").textContent = address;
   }
 
-  /** Hand the confirmed session to the host once the provider state is gone. */
+  /** Hand the confirmed session to the host; it leaves the page or keeps the visitor in the account view. */
   function activate(session) {
     signedIn = true;
     clearInputs();
+    const leaving = onSession(session);
+    if (!leaving) {
+      if (view !== "account") return show("account");
+      // A confirmed recheck only uncovers the view. A covered button has lost the focus by then.
+      views.account.hidden = false;
+      if (document.activeElement === document.body) heading.focus();
+      return;
+    }
     for (const element of Object.values(views)) element.hidden = true;
+    retry.hidden = true;
     heading.textContent = "Angemeldet";
-    message.textContent = onSession(session);
+    message.textContent = leaving;
+  }
+
+  /** Leave the account view at once and say plainly when the server has not confirmed it. */
+  async function leave() {
+    if (busy) return;
+    signedIn = false;
+    show("login");
+    setBusy(true);
+    message.textContent = "Abmeldung läuft …";
+    try {
+      await signOut();
+      message.textContent = SIGNED_OUT;
+    } catch {
+      message.textContent = UNCONFIRMED;
+      retry.hidden = false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Keep the account view covered while it may be outdated; a check on its way is void. */
+  function cover() {
+    checks += 1;
+    if (signedIn && view === "account") views.account.hidden = true;
+  }
+
+  /** Ask again before the covered account view is shown once more. */
+  async function recheck() {
+    if (!signedIn || view !== "account") return;
+    cover();
+    const turn = checks;
+    const state = await readSession().catch(() => null);
+    // A sign-out, another tab change or a newer check has taken over meanwhile.
+    if (turn !== checks || !signedIn || view !== "account") return;
+    if (state?.authenticated) {
+      activate(state);
+    } else {
+      signedIn = false;
+      show("login");
+      setBusy(false);
+      message.textContent = state ? SIGNED_OUT : UNCHECKED;
+    }
   }
 
   /** Drop the in-memory provider session. */
@@ -279,7 +349,16 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
     await release(sdk);
     show("login");
   }, () => FAILURE));
-  addEventListener("pagehide", clearInputs);
+  logout.addEventListener("click", leave);
+  retry.addEventListener("click", leave);
+  document.addEventListener("visibilitychange", () => (document.visibilityState === "hidden" ? cover() : recheck()));
+  addEventListener("pageshow", (event) => {
+    if (event.persisted) return recheck();
+  });
+  addEventListener("pagehide", () => {
+    clearInputs();
+    cover();
+  });
 
   try {
     const state = await readSession();

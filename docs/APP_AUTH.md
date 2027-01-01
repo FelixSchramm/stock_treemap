@@ -70,7 +70,10 @@ weist `APP_AUTH_MODE=hosted` ab. Der direkte Privatbetrieb und die Demo sind
 und die unten aufgeführten Sitzungsrouten. Die Startseite lädt keine Depotdaten.
 Alle weiteren Pfade verlangen eine verifizierte Besitzeranmeldung, auch
 `/dashboard`, Downloads und neue Routen. Es gilt HTTP 401 ohne gültige Sitzung
-und HTTP 403 für Mitglieder. Dieselbe Anmeldung liefert über `require_owner`
+und HTTP 403 für Mitglieder. Nur `GET /dashboard` leitet in beiden Fällen mit
+HTTP 303 auf `/` um, damit eine eingefügte oder gemerkte Adresse bei der
+Anmeldung oder im eigenen Bereich endet. Der Browser behält dabei das
+URL-Fragment. Dieselbe Anmeldung liefert über `require_owner`
 den verifizierten Besitzerkontext für weitere serverseitige Regeln.
 
 Hosted-Antworten tragen `Cache-Control: private, no-store`. Bedingte
@@ -120,8 +123,9 @@ Speicher und meldet das SDK nach dem Sitzungstausch ab. Das Token geht nur im
 JSON-Body an die Sitzungs-API. Ein bestätigter Besitzer öffnet bei vorhandenem
 Depot eine bekannte Ansicht aus dem lokalen URL-Fragment. Freie Unterpfade
 werden auf den zugehörigen Bereich, unbekannte Ansichten auf Start zurückgeführt.
-Queryparameter und externe Rücksprungziele werden verworfen. Ein bestätigtes
-Konto ohne Depot bleibt auf der öffentlichen Seite.
+Queryparameter und externe Rücksprungziele werden verworfen. Jedes andere
+bestätigte Konto bleibt auf der öffentlichen Seite (siehe „Persönlicher Bereich
+und Abmelden“).
 [Firebase-Dokumentation zur Web-Einrichtung](https://firebase.google.com/docs/web/setup)
 [Google-Richtlinien zur Anmeldeschaltfläche](https://developers.google.com/identity/branding-guidelines)
 
@@ -176,6 +180,40 @@ Im Firebase-Projekt ist vor dem Betrieb einzustellen:
   Alternative „mehrere Konten je E-Mail-Adresse“ liefert laut Firebase bei
   Google-Anmeldungen keine E-Mail-Adresse. Die App verlangt eine bestätigte
   Adresse, deshalb vor einem Wechsel mit einem Testprojekt prüfen.
+
+### Persönlicher Bereich und Abmelden
+
+Ein Mitglied und ein Besitzer ohne Depot sehen „Mein Bereich“: den Hinweis, dass
+zum Konto noch kein Depot gehört, und die Abmeldung. Ein privates URL-Fragment
+wird dort aus der Adresse entfernt. Kurse, Warteschlange, Berichte und Uploads
+lädt diese Seite nicht.
+
+Das Dashboard des Besitzers hat in der Statusleiste die Schaltfläche
+„Abmelden“. Bei jedem Ende der Sitzung verwirft die Seite ihren Zustand: Der
+API-Client leert den ETag-Cache und reicht weder offene noch neue Antworten
+weiter, auch die Abfragen im Hintergrund enden. Ad-hoc-Schlüssel,
+Import-Entwürfe und die Berichtssitzung werden gelöscht und die Seite wird
+geleert. Danach lädt der Browser die öffentliche Seite neu. Helles oder dunkles
+Design bleibt erhalten.
+
+Die Sitzung wird erneut geprüft:
+
+- Beim Wechsel des Tabs oder der App ist der Inhalt verdeckt, bis die Prüfung
+  ihn bestätigt.
+- Beim Zurück- und Vorblättern aus dem Browser-Speicher lädt die öffentliche
+  Seite neu beziehungsweise prüft „Mein Bereich“ erneut.
+- Lehnt der Server eine Anfrage mit 401 oder 403 ab, verdeckt das Dashboard den
+  Inhalt sofort und fragt die Sitzung ab. Eine abgelaufene Sitzung fällt so
+  spätestens mit der nächsten Statusabfrage nach 60 Sekunden auf.
+
+Lässt sich der Besitzer nicht bestätigen, auch weil der Server nicht erreichbar
+ist, verlässt der Browser das Dashboard. Zwei gleichzeitig sichtbare Fenster
+erfahren von einer Abmeldung im anderen erst durch die nächste Abfrage.
+
+Bestätigt der Server die Abmeldung nicht, sind die privaten Ansichten trotzdem
+sofort geschlossen. Die Seite sagt, dass die Sitzung auf dem Server noch bis zu
+acht Stunden gültig sein kann, und bietet „Erneut abmelden“ an. „Mein Bereich“
+zeigt dann zugleich wieder die Anmeldung.
 
 ## Private Kontozuordnung
 

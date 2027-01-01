@@ -1,4 +1,5 @@
-/** Stock Tree public entry. Only the server session can send a visitor to the owner dashboard. */
+/** Stock Tree public entry. Only the server session can send a visitor to the owner dashboard; every
+ * other account stays here, in its own still empty area. */
 
 import { mountLogin } from "./auth/login.js";
 import { resumeView } from "./router.js";
@@ -9,5 +10,7 @@ await mountLogin(panel, (session) => {
     location.replace(`/dashboard${resumeView(location.hash)}`);
     return "Depot wird geöffnet …";
   }
-  return "Für dieses Konto ist kein Depot verfügbar.";
+  // A pasted private address is not a place of this account.
+  history.replaceState(null, "", location.pathname);
+  return "";
 });
