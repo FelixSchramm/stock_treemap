@@ -11,7 +11,12 @@ from graphlib import CycleError, TopologicalSorter
 
 from portfolio_dashboard.ledger import build_ledger
 from portfolio_dashboard.models import SnapshotStatus, ValueStatus
-from portfolio_dashboard.sheet_parser import NumberLocale, _normal_header, _number
+from portfolio_dashboard.sheet_parser import (
+    NumberLocale,
+    _missing,
+    _normal_header,
+    _number,
+)
 from portfolio_dashboard.sheet_tables import (
     LEVERAGE_COLUMNS,
     TRANSACTION_COLUMNS,
@@ -169,10 +174,18 @@ def _watchlist_writes(repo, rows, header_row, instruments, report) -> Iterable[C
             else report.warning
         )
         record("watchlist", warning.source_row, warning.code)
-    notes = [index for index, cell in enumerate(rows[0]) if _normal_header(cell) == "notiz"]
+    headers = [_normal_header(cell) for cell in rows[0]]
+    notes = [index for index, header in enumerate(headers) if header == "notiz"]
     if len(notes) > 1:
         report.rejected_row("watchlist", header_row, "duplicate_column")
         return
+    # The display reader ignores notes and treats invalid ISIN cells as empty.
+    raw_columns = [index for index, header in enumerate(headers) if header in {"isin", "notiz"}]
+    for item in parsed.excluded_rows:
+        if item.reason == "empty":
+            cells = rows[item.source_row - header_row]
+            if any(index < len(cells) and not _missing(cells[index]) for index in raw_columns):
+                report.rejected_row("watchlist", item.source_row, "invalid_name")
     current = {entry.isin: entry for entry in repo.watchlist_entries()}
     seen = set()
     for item in parsed.snapshot.items:

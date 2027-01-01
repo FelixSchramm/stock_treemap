@@ -195,6 +195,16 @@ def test_bad_row_and_schema_codes(empty_journal, tmp_path, capsys, frozen, table
     assert empty_journal.read_bytes() == before
 
 
+@pytest.mark.parametrize("row", [["", "", "", "", "", NOTE], ["", "", "", "", "invalid-isin"]])
+def test_watchlist_rejects_nonempty_identity_or_note_without_name(empty_journal, tmp_path, capsys, frozen, row):
+    """Raw identity and note cells must not vanish when the display parser skips a row."""
+    frozen["tables"]["watchlist"].extend([[], row])
+    before = empty_journal.read_bytes()
+    report = _run(tmp_path, capsys, frozen, "--apply", expected=1)
+    assert report["rejections"] == [{"table": "watchlist", "row": 7, "code": "invalid_name"}]
+    assert empty_journal.read_bytes() == before
+
+
 def test_warnings_do_not_block_the_import(empty_journal, tmp_path, capsys, frozen):
     """Keep accepted rows with parser warnings and report content duplicates by code."""
     rows = frozen["tables"]["transaktionen"]
