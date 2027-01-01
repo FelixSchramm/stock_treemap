@@ -52,10 +52,12 @@ def migrations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _add(migrations: Path, number: int, sql: str) -> None:
+    """Write one more disposable migration."""
     (migrations / f"{number:04d}_test.sql").write_text(sql, encoding="utf-8")
 
 
 def _query(path: Path, sql: str) -> list[tuple]:
+    """Read a file with plain SQLite, without the code under test."""
     with closing(sqlite3.connect(path)) as db:
         return db.execute(sql).fetchall()
 
@@ -71,6 +73,7 @@ def _refused(path: str | Path, *, create: bool = False) -> str:
 
 
 def _create(path: Path) -> None:
+    """Create a journal and close it again."""
     open_journal(path, create=True).close()
 
 
@@ -147,6 +150,14 @@ def test_public_snapshot_and_application_folders_are_refused(tmp_path: Path, fol
     assert not (root / "deep").exists()
 
 
+def test_installed_package_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # An installed package has no Git data or app.py above it that would refuse the path.
+    monkeypatch.setattr(database, "_PACKAGE_DIR", tmp_path / "package")
+    (tmp_path / "package").mkdir(mode=0o700)
+    assert "außerhalb" in _refused(tmp_path / "package" / "journal.db", create=True)
+    assert not list((tmp_path / "package").iterdir())
+
+
 @pytest.mark.parametrize("setting", ["PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR"])
 def test_configured_snapshot_folder_is_refused(
     tmp_path: Path, journal: Path, monkeypatch: pytest.MonkeyPatch, setting: str
@@ -160,6 +171,12 @@ def test_configured_snapshot_folder_is_refused(
 def test_file_open_to_others_is_refused(journal: Path, mode: int) -> None:
     _create(journal)
     journal.chmod(mode)
+    assert "nicht privat" in _refused(journal)
+
+
+def test_journal_of_another_user_is_refused(journal: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _create(journal)
+    monkeypatch.setattr(database.os, "getuid", lambda: journal.stat().st_uid + 1)
     assert "nicht privat" in _refused(journal)
 
 
