@@ -1,21 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 557
-current_pr: null
+current_pr: 671
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
 
 # HANDOVER
 
-## Done
-
-- #556 merged in PR #669 after full GitHub CI and closed.
-
 ## In progress
 
-- #557 is queued for the worker.
+- #557 is implemented in PR #671. The 75 targeted tests and Ruff passed locally.
 
 ## Next step
 
-- Read #557 and the app-auth spec, then implement the assigned slice.
+- Review PR #671 against the acceptance criteria and check full GitHub CI.
