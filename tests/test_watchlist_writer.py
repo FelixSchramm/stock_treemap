@@ -849,8 +849,8 @@ def test_sqlite_tuple_store_enforces_permissions_and_protocol_conformance(tmp_pa
     with pytest.raises(TupleAssociationError):
         SqliteTupleAssociationStore("relative/path")
     wide_dir = tmp_path / "wide"
-    wide_dir.mkdir(mode=0o755)
-    os.chmod(wide_dir, 0o755)
+    wide_dir.mkdir()
+    wide_dir.chmod(0o755)
     with pytest.raises(TupleAssociationError) as perm:
         SqliteTupleAssociationStore(wide_dir).get_by_tuple("SYN.DE", "GER", "EUR")
     assert perm.value.code == "permissions"

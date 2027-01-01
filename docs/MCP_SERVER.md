@@ -185,6 +185,14 @@ systemctl --user daemon-reload
 systemctl --user enable --now depot-mcp.service
 ```
 
+Beim [geprüften Code-Update](PI_BACKEND.md#geprüftes-code-update) startet
+`scripts/backend_update.sh` den MCP-Dienst nach dem Umschalten auf das neue
+Release neu, wenn die Unit aktiv ist. Inaktive oder fehlende Units bleiben
+unberührt. Ein Neustartfehler wird gemeldet. `current` zeigt dabei weiter auf
+das neue Release. Die Tests vor dem Umschalten verwenden ein privates
+temporäres Verzeichnis im Backend-Basisverzeichnis, das bei Erfolg, Testfehler
+oder Signalabbruch entfernt wird.
+
 Optionaler Trockenlauf ohne echte Daten (mit temporären Demo-Werten im Terminal):
 
 ```sh

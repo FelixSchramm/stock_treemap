@@ -3,7 +3,9 @@
 import configparser
 import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 from collections import OrderedDict
 from pathlib import Path
@@ -171,8 +173,11 @@ def test_web_unit_limits_memory_and_serves_port_8505_from_the_env_file():
     assert unit["Install"]["WantedBy"] == "default.target"
 
 
-def _write_fake_systemctl(bin_dir: Path, log_file: Path, *, load_state: str = "not-found") -> None:
-    """Create a fake systemctl that logs its arguments and reports one load state for ``show``."""
+def _write_fake_systemctl(
+    bin_dir: Path, log_file: Path, *, load_state: str = "not-found", web_restart_status: int = 0,
+    mcp_active_status: int = 4, mcp_restart_status: int = 0,
+) -> None:
+    """Log calls and simulate the web load state and the MCP activation and restart results."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     systemctl = bin_dir / "systemctl"
     systemctl.write_text(
@@ -180,6 +185,12 @@ def _write_fake_systemctl(bin_dir: Path, log_file: Path, *, load_state: str = "n
 echo "$*" >> "{log_file}"
 case "$*" in
     *" show "*) echo "{load_state}" ;;
+    "--user restart depot-web.service") exit {web_restart_status} ;;
+    "--user is-active --quiet depot-mcp.service") exit {mcp_active_status} ;;
+    "--user try-restart depot-mcp.service")
+        readlink -f "$XDG_DATA_HOME/depot-backend/current" >> "{log_file}"
+        exit {mcp_restart_status}
+        ;;
 esac
 """,
         encoding="utf-8",
@@ -287,6 +298,53 @@ def test_backend_update_restarts_an_installed_web_unit(tmp_path: Path, load_stat
     assert (f"--user restart {unit}" in calls) is restarts
 
 
+@pytest.mark.parametrize(("active_status", "mcp_restart_status", "web_restart_status"), [
+    (0, 0, 0), (3, 0, 0), (4, 0, 0), (0, 5, 0), (0, 0, 5),
+], ids=["active", "inactive", "missing", "mcp-restart-failed", "web-restart-failed"])
+def test_backend_update_restarts_only_active_mcp(
+    tmp_path: Path, active_status: int, mcp_restart_status: int, web_restart_status: int,
+):
+    """Switch first, restart only active MCP, and keep the new release on restart failure."""
+    home, upstream, _sha1 = _init_repo(tmp_path)
+    data_dir = home / ".local" / "share"
+    base = data_dir / "depot-backend"
+    bin_dir = tmp_path / "bin"
+    uv_log = tmp_path / "uv.log"
+    systemctl_log = tmp_path / "systemctl.log"
+    _write_fake_uv(bin_dir, uv_log, fail_pytest=False)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(data_dir),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "DEPOT_DB_PATH": "",
+    }
+    first = subprocess.run(["bash", str(UPDATE_SCRIPT)], env=env, capture_output=True, text=True)
+    assert first.returncode == 0, first.stderr
+
+    sha2 = _commit(upstream, "v2")
+    release = base / "releases" / sha2
+    _write_fake_systemctl(
+        bin_dir, systemctl_log, load_state="loaded", web_restart_status=web_restart_status,
+        mcp_active_status=active_status, mcp_restart_status=mcp_restart_status,
+    )
+    result = subprocess.run(["bash", str(UPDATE_SCRIPT)], env=env, capture_output=True, text=True)
+
+    assert result.returncode == (mcp_restart_status or web_restart_status), result.stderr
+    assert (base / "current").resolve() == release and release.is_dir()
+    calls = systemctl_log.read_text(encoding="utf-8").splitlines()
+    mcp_calls = [line for line in calls if "depot-mcp.service" in line]
+    expected = ["--user is-active --quiet depot-mcp.service"]
+    if active_status == 0:
+        expected.append("--user try-restart depot-mcp.service")
+        assert calls[calls.index(expected[-1]) + 1] == str(release)
+    assert mcp_calls == expected
+    if mcp_restart_status:
+        assert "Failed to restart depot-mcp.service" in result.stderr
+    if result.returncode:
+        assert "alert update-failed" in uv_log.read_text(encoding="utf-8")
+
+
 def _git(repo: Path, *args: str) -> str:
     """Run git in a temporary repository with deterministic author metadata."""
     env = {
@@ -332,25 +390,86 @@ def _commit(repo: Path, label: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
-def _write_fake_uv(bin_dir: Path, log_file: Path, *, fail_pytest: bool) -> None:
+def _write_fake_uv(bin_dir: Path, log_file: Path, *, fail_pytest: bool, wait_for_signal: bool = False) -> None:
     """Create a fake uv executable that logs invocations and simulates test outcomes.
 
     A fake systemctl comes with it: on the Pi the real one would restart the running web app.
     """
     _write_fake_systemctl(bin_dir, bin_dir / "systemctl.log")
     uv = bin_dir / "uv"
-    pytest_exit = 1 if fail_pytest else 0
+    pytest_outcome = 'echo "pytest-ready"; exec sleep 60' if wait_for_signal else f"exit {int(fail_pytest)}"
     uv.write_text(
         f"""#!/usr/bin/env bash
+set -eu
 echo "$*" >> "{log_file}"
 case "$*" in
-    *"pytest"*) exit {pytest_exit} ;;
+    *" pytest "*)
+        [ "${{@: -2:1}}" = --basetemp ]
+        basetemp="${{@: -1}}"
+        [ "$(dirname -- "$basetemp")" = "$TMPDIR" ]
+        mkdir -- "$basetemp"
+        touch -- "$basetemp/test-artifact"
+        printf 'pytest-temp %s %s\\n' "$(stat -c '%a' -- "$TMPDIR")" "$TMPDIR" >> "{log_file}"
+        {pytest_outcome}
+        ;;
     *) exit 0 ;;
 esac
 """,
         encoding="utf-8",
     )
     uv.chmod(0o755)
+
+
+@pytest.mark.parametrize(("exit_status", "abort_signal"), [
+    (0, None), (1, None), (129, signal.SIGHUP), (130, signal.SIGINT), (143, signal.SIGTERM),
+], ids=["passed", "failed", "hangup", "interrupt", "terminated"])
+def test_backend_update_cleans_only_its_private_pytest_directory(
+    tmp_path: Path, exit_status: int, abort_signal: signal.Signals | None,
+):
+    """Use a private base next to releases and remove it when tests complete or are interrupted."""
+    home, _upstream, sha = _init_repo(tmp_path)
+    data_dir = home / ".local" / "share"
+    base = data_dir / "depot-backend"
+    other_run = base / ".pytest.sibling"
+    other_run.mkdir()
+    marker = other_run / "keep"
+    marker.touch()
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "uv.log"
+    _write_fake_uv(bin_dir, log_file, fail_pytest=exit_status == 1, wait_for_signal=abort_signal is not None)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(data_dir),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "DEPOT_DB_PATH": "",
+    }
+
+    with subprocess.Popen(
+        ["bash", str(UPDATE_SCRIPT)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True, umask=0o022,
+    ) as process:
+        try:
+            if abort_signal is not None:
+                assert select.select([process.stdout], [], [], 10)[0], "pytest never became ready"
+                assert process.stdout.readline() == "pytest-ready\n"
+                process.send_signal(abort_signal)
+            _stdout, stderr = process.communicate(timeout=10)
+        finally:
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate(timeout=10)
+
+    assert process.returncode == exit_status, stderr
+    [temp_entry] = [line for line in log_file.read_text(encoding="utf-8").splitlines() if line.startswith("pytest-temp ")]
+    _, mode, directory = temp_entry.split(" ", 2)
+    test_dir = Path(directory)
+    assert mode == "700"
+    assert test_dir.parent == base
+    assert test_dir != other_run
+    assert not test_dir.exists()
+    assert marker.is_file()
+    assert (base / "releases" / sha).is_dir() is (exit_status == 0)
 
 
 def test_backend_update_keeps_current_on_failing_pytest(tmp_path: Path):
