@@ -5,7 +5,7 @@ import re
 import shutil
 import struct
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -13,6 +13,8 @@ import pytest
 from fastapi.testclient import TestClient
 from js_runtime import run_js
 from playwright.sync_api import expect, sync_playwright
+from test_web_auth import _NOW, _ORIGIN
+from test_web_auth import hosted as hosted
 
 from portfolio_dashboard.exploration.charts import TAB_GROUPS
 from portfolio_dashboard.identity.config import (
@@ -69,7 +71,7 @@ def test_public_shell_uses_second_products_configured_logo_labels_and_theme():
     assert 'src="/static/icons/icon-192.png"' in page.text
     assert client.get("/static/icons/icon-192.png").status_code == 200
     assert client.get("/static/icons/icon-512.png").status_code == 401
-    assert client.get("/dashboard").status_code == 401
+    assert client.get("/dashboard").status_code == 401  # no dataset, so no dashboard page to enter
 
 
 @contextmanager
@@ -293,6 +295,164 @@ def test_account_views_in_chromium_at_supported_widths(width):
         assert not any("/dashboard" in url or "/assets/" in url for url in requests)
 
 
+@pytest.mark.parametrize("width", (390, 1280))
+def test_member_owner_and_signed_out_states_in_chromium(width, hosted):
+    """#561 AC1–AC4: one browser, two synthetic identities and the real hosted server, all offline."""
+    chromium = shutil.which("chromium")
+    if chromium is None:
+        pytest.skip("chromium not found on PATH")
+    # The bundled demo data, served like an operator's snapshot: the demo itself never has a sign-in.
+    demo = SnapshotSource.from_demo()
+    application = hosted.app(snapshot=SnapshotSource("dir", demo._read_daily, demo._read_live), api_key="fake-key")
+    client = hosted.client(application)
+    sdk = {"firebase-app.js": "export const initializeApp = () => ({});", "firebase-auth.js": """
+        export const inMemoryPersistence = {};
+        export const initializeAuth = () => ({});
+        export class GoogleAuthProvider {}
+        export const browserPopupRedirectResolver = {};
+        export async function signInWithEmailAndPassword(auth, email) {
+            const subject = "synthetic-" + email.split("@")[0];
+            return { user: { emailVerified: true, getIdToken: async () => "test.id." + subject } };
+        }
+        export async function signOut() {}
+    """}
+    requests, errors = [], []
+    logout_fails = False
+
+    def respond(route):
+        """Replay every request in the in-process host, whose client keeps this browser's cookies."""
+        request = route.request
+        url = request.url
+        requests.append(url)
+        if url.startswith("https://www.gstatic.com/firebasejs/13.5.1/"):
+            route.fulfill(content_type="text/javascript", headers={"Access-Control-Allow-Origin": "*"},
+                          body=sdk[url.rsplit("/", 1)[-1]])
+        elif not url.startswith(_ORIGIN):
+            route.abort()
+        elif logout_fails and url.endswith("/api/auth/logout"):
+            route.fulfill(status=500, content_type="application/json", body="{}")
+        else:
+            headers = {name: value for name, value in request.headers.items()
+                       if name in ("content-type", "x-csrf-token")}
+            if request.method == "POST":
+                headers["origin"] = _ORIGIN
+            response = client.request(request.method, url, headers=headers, content=request.post_data_buffer,
+                                      follow_redirects=False)
+            route.fulfill(status=response.status_code, body=response.content,
+                          headers={"content-type": response.headers.get("content-type", "text/plain")})
+
+    def private_requests():
+        """List every request beyond the public page and its session routes."""
+        return [url for url in requests
+                if "/dashboard" in url or "/assets/" in url or ("/api/" in url and "/api/auth/" not in url)]
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(executable_path=chromium)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 844 if width == 390 else 800})
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route("**/*", respond)
+            heading = page.locator("#auth-heading")
+            status = page.locator("#auth-message")
+            logout = page.locator("#auth-logout")
+            view_heading = page.locator("#view h1")
+            sign_out = page.locator("#sign-out")
+
+            def sign_in(account):
+                """Sign one synthetic account in through the e-mail form."""
+                expect(page.locator("#auth-submit")).to_be_enabled()
+                page.locator("#auth-email").fill(f"{account}@example.test")
+                page.locator("#auth-password").fill("synthetic-password")
+                page.locator("#auth-password").press("Enter")
+
+            def tab(visibility):
+                """Report a tab change, which headless Chromium does not do by itself."""
+                page.evaluate("""(value) => {
+                    Object.defineProperty(document, "visibilityState", { get: () => value, configurable: true });
+                    document.dispatchEvent(new Event("visibilitychange"));
+                }""", visibility)
+
+            # A member with a pasted private address gets the own, empty area and nothing of the owner.
+            page.goto(f"{_ORIGIN}/#/depot/risiko")
+            sign_in("member")
+            expect(heading).to_have_text("Mein Bereich")
+            expect(heading).to_be_focused()
+            expect(page.get_by_text("Dein Bereich ist noch leer.")).to_be_visible()
+            assert page.url == f"{_ORIGIN}/"
+            expect(page.get_by_role("button")).to_have_count(1)
+            _check_layout(page, (heading, logout))
+            assert private_requests() == []
+            page.keyboard.press("Tab")
+            expect(logout).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(heading).to_have_text("Anmelden")
+            expect(heading).to_be_focused()
+            expect(status).to_have_text("Du bist abgemeldet.")
+            expect(page.locator("#auth-account")).to_be_hidden()
+
+            # The owner opens the dashboard, loses it while away and keeps the place on return.
+            page.goto(f"{_ORIGIN}/#/depot")
+            sign_in("owner")
+            page.wait_for_url(f"{_ORIGIN}/dashboard#/depot")
+            expect(view_heading).to_have_text("Depot")
+            expect(view_heading).to_be_focused()
+            expect(page.locator("#status")).not_to_have_text("Datenstand wird geladen …")
+            expect(page.locator(".treemap, #view svg").first).to_be_visible()
+            _check_layout(page, (sign_out, page.locator("#refresh"), page.locator("#theme-toggle")))
+            page.evaluate("scrollTo(0, 200)")
+            scrolled = page.evaluate("scrollY")
+            assert scrolled > 0
+            page.evaluate("document.getElementById('sheet').showModal()")
+            tab("hidden")
+            expect(view_heading).to_be_hidden()
+            expect(page.locator("#sheet")).to_be_hidden()
+            tab("visible")
+            expect(page.locator("#sheet")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(view_heading).to_be_visible()
+            assert page.evaluate("scrollY") == scrolled
+
+            # A refused logout is reported as unconfirmed, with the private page already gone.
+            logout_fails = True
+            sign_out.click()
+            gone = page.get_by_role("heading", name="Abmeldung nicht bestätigt")
+            retry = page.get_by_role("button", name="Erneut abmelden")
+            expect(gone).to_be_focused()
+            expect(page.get_by_role("alert")).to_contain_text("nicht bestätigt")
+            expect(page.locator("#view, #tabbar, #sheet")).to_have_count(0)
+            _check_layout(page, (gone, retry))
+            logout_fails = False
+            page.keyboard.press("Tab")
+            expect(retry).to_be_focused()
+            page.keyboard.press("Enter")
+            page.wait_for_url(f"{_ORIGIN}/")
+            expect(page.locator("#auth-submit")).to_be_enabled()
+            expect(heading).to_have_text("Anmelden")
+
+            # Signed out, then a member: nothing of the owner returns and nothing keeps asking.
+            requests.clear()
+            sign_in("member")
+            expect(heading).to_have_text("Mein Bereich")
+            assert private_requests() == []
+            logout.click()
+            expect(heading).to_have_text("Anmelden")
+
+            # An expired session leaves the dashboard for the sign-in page.
+            sign_in("owner")
+            page.wait_for_url(f"{_ORIGIN}/dashboard#/start")
+            expect(view_heading).to_be_focused()
+            hosted.clock.return_value = _NOW + timedelta(hours=9)
+            tab("hidden")
+            tab("visible")
+            page.wait_for_url(f"{_ORIGIN}/#/start")
+            expect(heading).to_have_text("Anmelden")
+            expect(page.locator("#auth-submit")).to_be_enabled()
+            expect(page.locator("#view")).to_have_count(0)
+            assert errors == []
+        finally:
+            browser.close()
+
+
 def test_hosted_dashboard_checks_authorization_before_startup_and_hides_on_pagehide():
     """#559 AC1/AC3: rejected startup and history restore return to a safe public path."""
     result = _run(
@@ -363,19 +523,27 @@ def test_landing_resumes_only_allowed_dashboard_routes_for_the_owner(owner, dash
         globalThis.location = {
           hash: "#/fundamental/innerer-wert?return=https://remote.example.test",
           search: "?return=https://remote.example.test",
+          pathname: "/",
           replace: (path) => destinations.push(path),
         };
+        const addresses = [];
+        globalThis.history = { replaceState: (state, title, url) => addresses.push(url) };
         globalThis.fetch = async () => Response.json({ authenticated: true, owner, csrf_token: "synthetic-proof" });
         await load("landing.js");
         const checked = ["https://remote.example.test", "#//remote.example.test", "#/depot/%2F%2Fremote.example.test",
           "#/technik/constructor", "#/berichte/random-id?secret=synthetic-value", "#/import"].map(resumeView);
-        console.log(JSON.stringify({destinations, checked, message: document.getElementById("auth-message").textContent}));
+        console.log(JSON.stringify({destinations, addresses, checked,
+          message: document.getElementById("auth-message").textContent,
+          heading: document.getElementById("auth-heading").textContent}));
         """
     )
     assert result == {
         "destinations": ["/dashboard#/fundamental/innerer-wert"] if owner and dashboard else [],
         "checked": ["#/start", "#/start", "#/depot", "#/start", "#/berichte", "#/import"],
-        "message": "Depot wird geöffnet …" if owner and dashboard else "Für dieses Konto ist kein Depot verfügbar.",
+        # Everyone else loses the private address and stays in the own, empty area.
+        "addresses": [] if owner and dashboard else ["/"],
+        "message": "Depot wird geöffnet …" if owner and dashboard else "",
+        "heading": "Angemeldet" if owner and dashboard else "Mein Bereich",
     }
 
 

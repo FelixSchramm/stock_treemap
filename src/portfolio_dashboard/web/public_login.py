@@ -119,7 +119,13 @@ def install_public_login(
         <button class="auth-button auth-submit" id="auth-recovery-submit" type="submit">Link anfordern</button>
         <button class="auth-button auth-secondary" id="auth-recovery-cancel" type="button">Abbrechen</button>
       </form>
+      <div class="auth-view" id="auth-account" hidden>
+        <p>Dein Bereich ist noch leer. Zu diesem Konto gehört noch kein Depot, und ein Import ist noch nicht
+          verfügbar.</p>
+        <button class="auth-button auth-secondary" id="auth-logout" type="button">Abmelden</button>
+      </div>
       <p id="auth-message" class="auth-message" role="status">Anmeldung wird geladen …</p>
+      <button class="auth-button auth-secondary" id="auth-logout-retry" type="button" hidden>Erneut abmelden</button>
       <noscript>Für die Anmeldung ist JavaScript erforderlich.</noscript>
     </section>
   </main>

@@ -58,6 +58,11 @@ function clearSessionAndPrivateState() {
   for (const listener of [...clearListeners]) listener();
 }
 
+/** Drop the report session and all registered private state when the app account goes. */
+export function endReportSession() {
+  clearSessionAndPrivateState();
+}
+
 /**
  * Return a safe read-only snapshot of the current report session (without the CSRF token).
  *

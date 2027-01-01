@@ -21,3 +21,9 @@ export async function exchangeSession(token) {
   if (session?.authenticated !== true) throw new Error("Invalid session exchange");
   return session;
 }
+
+/** End the server session. Resolves only once the server has confirmed it. */
+export async function signOut() {
+  const state = await readSession();
+  await post("/api/auth/logout", {}, { "X-CSRF-Token": state.csrf_token });
+}
