@@ -456,9 +456,13 @@ def run_assessments(
                     job = store.job(pending.popleft())
                     if job is None or job.kind != ASSESSMENT_KIND:
                         continue
-                    _, should_archive = _run_assessment_locked(
-                        store, job, environ, TIMEOUT_SECONDS, DAILY_LIMIT, completed,
-                    )
+                    try:
+                        _, should_archive = _run_assessment_locked(
+                            store, job, environ, TIMEOUT_SECONDS, DAILY_LIMIT, completed,
+                        )
+                    except TimeoutError:
+                        # A timeout processing one job leaves it for a later pass.
+                        continue
                     if should_archive and report_store is not None:
                         archive_id = job.id
                         break

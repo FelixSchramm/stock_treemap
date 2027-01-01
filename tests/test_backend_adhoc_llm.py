@@ -501,7 +501,10 @@ def test_a_duplicate_does_not_start_the_model_again(harness):
 
 
 @pytest.mark.parametrize("backlog", [20, 80])
-def test_a_batch_reads_request_records_in_proportion_to_the_backlog(harness, answer, monkeypatch, backlog):
+@pytest.mark.parametrize("with_report_store", [False, True])
+def test_a_batch_reads_request_records_in_proportion_to_the_backlog(
+    harness, answer, monkeypatch, tmp_path, backlog, with_report_store,
+):
     """Count synthetic inbox reads, including jobs above the daily start limit."""
     requests = [harness.request() for _ in range(backlog)]
     reads = 0
@@ -523,13 +526,35 @@ def test_a_batch_reads_request_records_in_proportion_to_the_backlog(harness, ans
     monkeypatch.setattr(harness.store, "_read", count_read)
     monkeypatch.setattr(adhoc_llm, "_run_cli", model)
 
-    assert adhoc_llm.run_assessments(harness.store, harness.environ) == backlog
-    assert reads <= 16 * backlog
+    report_store = _report_store(tmp_path) if with_report_store else None
+    assert adhoc_llm.run_assessments(harness.store, harness.environ, report_store=report_store) == backlog
+    # The report store adds a recovery scan and a refresh after each of five completions.
+    assert reads <= (32 if with_report_store else 16) * backlog
     assert starts == 5
     outcomes = [harness.store.status(request_id) for request_id in requests]
     assert Counter(status.get("code", status["status"]) for status in outcomes) == {
         "done": 5, "daily_limit_reached": backlog - 5,
     }
+
+
+def test_a_batch_continues_after_one_job_times_out_writing_its_start(harness, monkeypatch):
+    """Leave a job with a transient filesystem timeout pending and continue the batch."""
+    first = harness.request()
+    harness.now += timedelta(seconds=1)
+    second = harness.request()
+    write_atomic = adhoc_llm._write_atomic
+
+    def time_out_once(path, data):
+        """Fail the first update of the daily start counter."""
+        monkeypatch.setattr(adhoc_llm, "_write_atomic", write_atomic)
+        raise TimeoutError("synthetic filesystem timeout")
+
+    monkeypatch.setattr(adhoc_llm, "_write_atomic", time_out_once)
+
+    assert adhoc_llm.run_assessments(harness.store, harness.environ) == 2
+    assert harness.store.status(first) is None
+    assert harness.store.status(second)["status"] == "done"
+    assert len(harness.calls()) == 1
 
 
 def test_a_batch_rejects_a_duplicate_completed_earlier_in_the_batch(harness):
