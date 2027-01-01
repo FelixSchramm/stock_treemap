@@ -923,12 +923,12 @@ def decode_report_object(raw: object) -> AnalysisReport:
     )
 
 
-def decode_report(payload: str | bytes) -> AnalysisReport:
-    """Strictly decode a version 1 analysis report JSON document.
+def _parse_report_json(payload: str | bytes) -> object:
+    """Parse bounded report JSON before applying schema validation.
 
     :param payload: Raw JSON text or UTF-8 bytes from an untrusted producer.
-    :return: Validated immutable :class:`AnalysisReport`.
-    :raises ReportValidationError: If any schema, type, reference or safety rule fails.
+    :return: Parsed JSON with exact decimal numbers and unique keys.
+    :raises ReportValidationError: If the input exceeds the size limit or is invalid JSON.
     """
     if isinstance(payload, bytes):
         if len(payload) > MAX_REPORT_BYTES:
@@ -947,7 +947,7 @@ def decode_report(payload: str | bytes) -> AnalysisReport:
     else:
         _fail("invalid_type", "", "JSON string or UTF-8 bytes required")
     try:
-        raw = json.loads(
+        return json.loads(
             text,
             object_pairs_hook=_unique_object_pairs,
             parse_constant=_reject_constant,
@@ -958,7 +958,15 @@ def decode_report(payload: str | bytes) -> AnalysisReport:
     except (ValueError, RecursionError):
         _fail("invalid_json", "", "malformed JSON")
 
-    return decode_report_object(raw)
+
+def decode_report(payload: str | bytes) -> AnalysisReport:
+    """Strictly decode a version 1 analysis report JSON document.
+
+    :param payload: Raw JSON text or UTF-8 bytes from an untrusted producer.
+    :return: Validated immutable :class:`AnalysisReport`.
+    :raises ReportValidationError: If any schema, type, reference or safety rule fails.
+    """
+    return decode_report_object(_parse_report_json(payload))
 
 
 def _format_temporal(value: date | datetime) -> str:

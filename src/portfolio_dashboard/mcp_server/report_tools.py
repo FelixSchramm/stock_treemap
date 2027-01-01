@@ -10,6 +10,8 @@ report contents or tokens.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import secrets
 import threading
 from collections.abc import Callable
@@ -24,6 +26,7 @@ from portfolio_dashboard.analysis_report import (
     AnalysisReport,
     ReportOrigin,
     ReportValidationError,
+    _parse_report_json,
     bind_report,
     decode_report,
     decode_report_object,
@@ -61,6 +64,9 @@ from portfolio_dashboard.web.report_import import (
 MCP_ORIGIN_LABEL = "Claude (MCP)"
 _MAX_INPUT_DEPTH = 32
 _MAX_INPUT_NODES = 10_000
+_JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
+# Only use this decoder to locate values. The report decoder validates their original text.
+_JSON_SPANS = json.JSONDecoder(parse_int=str, parse_float=str)
 _PREVIEW_NOTE = (
     "Vorschau speichert nichts und legt keine Watchlist-Aktion an. "
     "Erst nach ausdrücklichem Ja des Besitzers mit save_report(token) speichern."
@@ -214,8 +220,53 @@ def _format_validation_error(exc: ReportValidationError) -> str:
     return f"{_INVALID_SCHEMA_MESSAGE} {message}"
 
 
+def _json_member_span(text: str, start: int, member: str) -> tuple[int, int]:
+    """Find one member in an SDK-parsed JSON object without losing its wire representation."""
+    pos = _JSON_WHITESPACE.match(text, start).end()
+    if text[pos:pos + 1] != "{":
+        raise ValueError
+    pos = _JSON_WHITESPACE.match(text, pos + 1).end()
+    span = None
+    while text[pos:pos + 1] == '"':
+        key, key_end = _JSON_SPANS.raw_decode(text, pos)
+        colon = _JSON_WHITESPACE.match(text, key_end).end()
+        if text[colon:colon + 1] != ":":
+            raise ValueError
+        value_start = _JSON_WHITESPACE.match(text, colon + 1).end()
+        _, value_end = _JSON_SPANS.raw_decode(text, value_start)
+        if key == member:
+            if span is not None:
+                raise ReportValidationError("duplicate_key", "", "duplicate JSON key")
+            span = (value_start, value_end)
+        pos = _JSON_WHITESPACE.match(text, value_end).end()
+        if text[pos:pos + 1] != ",":
+            break
+        pos = _JSON_WHITESPACE.match(text, pos + 1).end()
+    if text[pos:pos + 1] != "}" or span is None:
+        raise ValueError
+    return span
+
+
+def read_http_report_input(body: bytes) -> str | bytes:
+    """Recover report text or wire bytes of a report object from the authenticated HTTP request."""
+    try:
+        text = body.decode("utf-8-sig")
+        start = 0
+        for member in ("params", "arguments", "report"):
+            start, end = _json_member_span(text, start, member)
+        if text[start] == '"':
+            return json.loads(text[start:end])
+        if text[start] == "{":
+            return text[start:end].encode("utf-8")
+    except ReportValidationError as exc:
+        raise ToolError(_format_validation_error(exc)) from None
+    except (ValueError, RecursionError):
+        raise ToolError(f"{_INVALID_SCHEMA_MESSAGE} {_VALIDATION_MESSAGES['invalid_json']}") from None
+    raise ToolError(f"{_INVALID_SCHEMA_MESSAGE} Erwartet wird ein JSON-Objekt oder JSON-Text.")
+
+
 def _decode_report_input(report_input: object) -> AnalysisReport:
-    """Decode either a raw JSON string or an already-parsed JSON dict as schema v1.
+    """Decode raw JSON or an in-process JSON dict as schema v1.
 
     :param report_input: Report payload supplied to ``preview_report``.
     :return: Validated immutable :class:`AnalysisReport`.
@@ -224,6 +275,8 @@ def _decode_report_input(report_input: object) -> AnalysisReport:
     try:
         if type(report_input) is str:
             return decode_report(report_input)
+        if isinstance(report_input, bytes):
+            report_input = _parse_report_json(report_input)
         if isinstance(report_input, dict):
             missing = sorted(_ENVELOPE_KEYS - set(report_input))
             if len(missing) > 1:
@@ -273,7 +326,7 @@ def preview_report_tool(
 
     :param report_store: Configured report repository, or ``None`` when disabled.
     :param preview_store: Bounded preview token store.
-    :param report_input: Schema v1 report as JSON object or JSON text.
+    :param report_input: Schema v1 report as a dict, JSON text or raw JSON object bytes.
     :return: Preview payload with summary, listing, DCF cases, sources, Watchlist
         effect and preview token; or a German unavailable hint when archive is off.
     :raises ToolError: On invalid report input or repository failures.
