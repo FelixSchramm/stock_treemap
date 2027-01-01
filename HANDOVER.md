@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 562
-current_pr: null
+current_pr: 676
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
@@ -15,11 +15,11 @@ issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 
 ## In progress
 
-- Nothing.
+- PR #676 for issue #562 awaits review. Branch `issue-562-isolation-matrix`, head `50736f2`; its GitHub CI run passed.
 
 ## Next step
 
-- Implement issue #562: prove account and product isolation across the web stack.
+- Review PR #676 against issue #562. Its body lists the evidence per acceptance criterion and the reviewer brief.
 
 ## Open questions
 
