@@ -237,6 +237,9 @@ def _depot_view(
             observed.date() if observed is not None else None, percent, reason,
         )
         display[row] = _display(listing, prices, fallback, failed)
+        if live is not None and reason == "exchange_timezone_mismatch":
+            # The daily Depot check also applies to quotes cached by an older live run.
+            display[row].update(today=None, today_reason=reason, reference_date=None)
         use_live = False
         if live is not None:
             unit = live.observation.valuation.unit

@@ -38,6 +38,12 @@ from .charts import DATA_ERRORS
 from .signal_card_data import CardField, SignalCardData
 from .summary import NA, _reason_text, bundle_history
 
+TIMEZONE_MISMATCH = "exchange_timezone_mismatch"
+TIMEZONE_MISMATCH_NOTE = (
+    "Börsenzeitzone passt nicht zum Handelsplatz; "
+    "Wert kann um eine Sitzung abweichen."
+)
+
 
 def compute_signal_card(bundle: dict, currency: str | None = None) -> SignalCardData:
     """Prepare the card from closing prices in trading currency at retrieval time.
@@ -179,7 +185,7 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
     else:
         cross = "keines"
     momentum = signals.momentum_12_1
-    return (
+    fields = (
         CardField(
             "Trend",
             trend.value if trend is not None else _missing(signals.trend_reason),
@@ -256,4 +262,26 @@ def card_fields(signals: TechnicalSignals) -> tuple[CardField, ...]:
             "experimentell, keine Anlageempfehlung",
             reason=signals.bottom_candidate.reason if not signals.bottom_candidate.available else None,
         ),
+    )
+    mismatch = any(
+        result.reason == TIMEZONE_MISMATCH
+        for result in (
+            signals.daily_sma200,
+            signals.momentum_12_1,
+            signals.resolved_high_52w,
+            signals.bottom_candidate,
+        )
+    )
+    if not mismatch:
+        return fields
+    return tuple(
+        replace(
+            field,
+            detail=f"{field.detail} · {TIMEZONE_MISMATCH_NOTE}"
+            if field.detail
+            else TIMEZONE_MISMATCH_NOTE,
+        )
+        if field.reason is None and not field.value.startswith(NA)
+        else field
+        for field in fields
     )
