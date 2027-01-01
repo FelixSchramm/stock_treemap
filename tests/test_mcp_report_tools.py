@@ -614,6 +614,25 @@ def test_http_preview_rejects_ambiguous_or_invalid_report_arguments(
     assert "synthetic-private-report" not in caplog.text
 
 
+@pytest.mark.parametrize("as_text", [True, False], ids=["text", "object"])
+def test_http_preview_names_all_missing_envelope_fields(tmp_path: Path, as_text: bool) -> None:
+    """Both report forms name every missing top-level field in one error."""
+    app = create_mcp_app(
+        SnapshotSource.from_demo(),
+        _settings(),
+        report_store=SqliteAnalysisReportStore(tmp_path / "archive"),
+    )
+    report = _example_report()
+    del report["risks"], report["sources"]
+    request = _preview_request(json.dumps(report), as_text=as_text, params={})
+    with TestClient(app, base_url=BASE_URL) as client:
+        response = client.post("/mcp", headers=MCP_HEADERS, content=request)
+
+    result = response.json()["result"]
+    assert result["isError"] is True
+    assert "Fehlende Pflichtfelder: risks, sources." in result["content"][0]["text"]
+
+
 def test_direct_sdk_preview_passes_original_json_text() -> None:
     """Direct SDK calls keep JSON text intact before it reaches the report provider."""
     server = create_mcp_server(lambda: {}, preview_report_provider=lambda report: {"report": report})

@@ -28,7 +28,6 @@ from portfolio_dashboard.analysis_report import (
     ReportValidationError,
     _parse_report_json,
     bind_report,
-    decode_report,
     decode_report_object,
 )
 from portfolio_dashboard.analysis_report_store import (
@@ -221,7 +220,15 @@ def _format_validation_error(exc: ReportValidationError) -> str:
 
 
 def _json_member_span(text: str, start: int, member: str) -> tuple[int, int]:
-    """Find one member in an SDK-parsed JSON object without losing its wire representation."""
+    """Find one member in an SDK-parsed JSON object without losing its wire representation.
+
+    :param text: Complete JSON-RPC request text.
+    :param start: Position where the JSON object starts.
+    :param member: Member name to locate.
+    :return: Start and end position of the member's value.
+    :raises ReportValidationError: If the member occurs more than once.
+    :raises ValueError: If the member is missing or the value is no JSON object.
+    """
     pos = _JSON_WHITESPACE.match(text, start).end()
     if text[pos:pos + 1] != "{":
         raise ValueError
@@ -248,7 +255,12 @@ def _json_member_span(text: str, start: int, member: str) -> tuple[int, int]:
 
 
 def read_http_report_input(body: bytes) -> str | bytes:
-    """Recover report text or wire bytes of a report object from the authenticated HTTP request."""
+    """Recover the original report argument from the authenticated HTTP request.
+
+    :param body: Raw JSON-RPC request body that the SDK already parsed successfully.
+    :return: Report text, or the unchanged UTF-8 bytes of a report object.
+    :raises ToolError: On duplicate argument names or unsupported report types.
+    """
     try:
         text = body.decode("utf-8-sig")
         start = 0
@@ -273,9 +285,7 @@ def _decode_report_input(report_input: object) -> AnalysisReport:
     :raises ToolError: With a safe German message naming failing fields.
     """
     try:
-        if type(report_input) is str:
-            return decode_report(report_input)
-        if isinstance(report_input, bytes):
+        if isinstance(report_input, str | bytes):
             report_input = _parse_report_json(report_input)
         if isinstance(report_input, dict):
             missing = sorted(_ENVELOPE_KEYS - set(report_input))
