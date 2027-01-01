@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 601
-current_pr: 679
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
@@ -10,18 +10,18 @@ issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 
 ## Done
 
-- PR #678 merged as `fe1325b` after full GitHub CI for `78fbf1f`. Issue #563 is closed.
-- `docs/APP_AUTH_SETUP.md` is the operator guide for setup and rollback. `tests/test_app_auth_guide.py` runs its host entry point, backup command and disable steps. The review needed no fixes.
+- PR #679 merged as `648a662` after full GitHub CI for `9239a9e` (6231 passed, 1 skipped). Issue #601 is closed: new accounts wait for the owner's approval on `/accounts`.
+- The review fixed a label that broke within the word at 390 px and kept the account names covered when a decision ends in a hidden tab.
+- All issues of this chain are closed.
 
 ## In progress
 
-- PR #679 (issue #601) awaits review: new accounts wait for the owner's approval; owner page `/accounts`.
+- Nothing.
 
 ## Next step
 
-- Review PR #679. Locally run only the affected test files, one pytest process at a time; the full suite runs in CI and was not run on this host.
-- Browser tests skip here unless a `chromium` wrapper for the Playwright headless shell is on `PATH`.
-- Follow-up #677, outside this chain: login page texts that mention "Depot" for any product.
+- None in this chain. Merging `agents/app-auth` into `main` is the owner's decision.
+- Follow-ups outside this chain: #677 (login page texts that mention "Depot" for any product) and #680 (one account's sign-ins can evict other sessions; fix before public sign-ins).
 
 ## Open questions
 

@@ -48,7 +48,7 @@ Make the same approach usable for another product through configuration and adap
 - `firebase-admin` is in the optional extra `firebase-auth`, which CI does not install. Tests inject a fake SDK through `load_sdk` and must not import `firebase_admin`.
 - Use `AccountRepository.get_or_create` in `identity/store.py` for an opaque account ID. The SQLite adapter checks the configured product, canonical issuer and verified email before opening storage. The host assigns permissions and workspaces.
 - Pass the absolute static, snapshot and business-store paths as `forbidden_roots` even before those locations exist. Reserve a dedicated private identity directory under a service-controlled parent.
-- SQLite schema v1 bootstraps only an empty, unmarked database. The schema, version and first mapping commit together. See `docs/APP_AUTH.md` for backup and recovery.
+- SQLite schema v2 adds `account_approval` next to the unchanged `account_mapping`; a v1 file is updated on first access, and an account without a row is waiting. Schema, version and first mapping commit together. See `docs/APP_AUTH.md` for backup and recovery.
 - `web/server.py:create_app(source, app_auth=...)` selects the hosted FastAPI app. Pass `source=None` for the public shell and sessions without a dashboard dataset.
 - `AppAuth` derives the expected Firebase issuer from `HostedProductSettings.browser.provider_project`. Owner access also requires a matching product key and the explicitly configured owner subject.
 - The session status endpoint supplies the current CSRF proof, and a successful exchange returns its replacement. Status leaves the session cookie alone so an older response cannot clear a newer cookie.
@@ -69,3 +69,6 @@ Make the same approach usable for another product through configuration and adap
 - `tests/test_app_auth_guide.py` executes the Python host and the backup command from `docs/APP_AUTH_SETUP.md` and compares its settings table with `identity/config.py`. Change the guide together with constructor signatures, `APP_AUTH_*` settings or the store schema.
 - `public_routes` in `AppAuth.install` holds exact method/path pairs, so a route with a path parameter never matches and stays owner-only. A listed route is open to anonymous visitors and must call `require_user` itself.
 - The safe landing page after a disable is the same hosted app without dataset, owner and web API key. The session API still accepts valid provider tokens there; only a stopped process or disabled provider methods prevent sign-in.
+- `require_user` in `web/app_auth.py` admits approved accounts only and reads the state from the store on every request; the configured owner needs no approval. Waiting and rejected accounts keep a session that reaches just `/api/auth/`.
+- `web/account_admin.py` and `web/static/js/auth/accounts.js` are the owner's account page. Code that uncovers a page (`data-covered`) after a request must first check that the tab is still visible.
+- `.auth-page` and `.accounts-page` inherit `overflow-wrap: anywhere`, so a button in a narrow row can break within its word. Size such buttons from their label (`flex: 1 1 auto`) and test for a one-line height.
