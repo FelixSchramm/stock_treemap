@@ -43,3 +43,6 @@ Make the same approach usable for another product through configuration and adap
 - `identity/config.py` parses `APP_AUTH_*` settings. `None` means the feature is off; the prefix is reserved, and any other `APP_AUTH_*` key without `hosted` or `demo` is an error. A new setting for private mode needs an explicit exception there.
 - Only `HostedProductSettings.browser` may reach the browser. Origins need a DNS host, because Python and browsers serialize some IP literals differently.
 - `identity/` imports only the standard library on load of `config.py` and `session.py` (checked by an isolated-interpreter test). Keep provider SDK imports in separate adapter modules.
+- `FirebaseSessions.verify_session` returns the ID token issuer (`https://securetoken.google.com/<project>`) as `VerifiedIdentity.issuer`, not the session cookie issuer. Use it with subject and product key as the account key.
+- `verify_session` also returns identities with `email_verified=False`; only `create_session` requires a verified email. Stores and hosts must check the flag themselves.
+- `firebase-admin` is in the optional extra `firebase-auth`, which CI does not install. Tests inject a fake SDK through `load_sdk` and must not import `firebase_admin`.
