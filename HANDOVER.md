@@ -1,17 +1,21 @@
 ---
-next_role: REVIEWER
-current_issue: 554
-current_pr: 667
+next_role: WORKER
+current_issue: 555
+current_pr: null
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
 
 # HANDOVER
 
+## Done
+
+- #554 is merged (PR #667): product modes, hosted settings and session contracts in `src/portfolio_dashboard/identity/`. The full suite passed on GitHub for the merged head.
+
 ## In progress
 
-- #554 is ready for review in PR #667. The targeted identity tests and Ruff passed.
+- Nothing.
 
 ## Next step
 
-- Review PR #667 against #554 and check the GitHub CI result.
+- Implement #555: the Firebase adapter for `SessionOperations` with offline SDK doubles.

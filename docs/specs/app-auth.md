@@ -40,3 +40,6 @@ Make the same approach usable for another product through configuration and adap
 - **Member** means a verified account with its own workspace and no implicit rights to owner resources.
 
 ## Learnings
+- `identity/config.py` parses `APP_AUTH_*` settings. `None` means the feature is off; the prefix is reserved, and any other `APP_AUTH_*` key without `hosted` or `demo` is an error. A new setting for private mode needs an explicit exception there.
+- Only `HostedProductSettings.browser` may reach the browser. Origins need a DNS host, because Python and browsers serialize some IP literals differently.
+- `identity/` imports only the standard library on load of `config.py` and `session.py` (checked by an isolated-interpreter test). Keep provider SDK imports in separate adapter modules.
