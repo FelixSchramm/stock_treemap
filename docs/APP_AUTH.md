@@ -13,7 +13,7 @@ Für `APP_AUTH_MODE=hosted` sind folgende Servereinstellungen erforderlich.
 | --- | --- |
 | `APP_AUTH_PRODUCT_KEY` | Eindeutiger Schlüssel je Produkt. Er beginnt mit einem ASCII-Kleinbuchstaben und enthält bis zu 63 Kleinbuchstaben, Ziffern und Bindestriche insgesamt. |
 | `APP_AUTH_PROVIDER_PROJECT` | Eigenes Projekt beim Identitätsanbieter für jedes Produkt. |
-| `APP_AUTH_ORIGIN` | HTTPS-Origin genau in der Schreibweise des Browsers, ohne Schrägstrich am Ende. Standardport 443 entfällt. |
+| `APP_AUTH_ORIGIN` | HTTPS-Origin mit DNS-Namen (keine IP-Adresse) genau in der Schreibweise des Browsers, ohne Schrägstrich am Ende. Standardport 443 entfällt. |
 | `APP_AUTH_DISPLAY_NAME` | Anzeigename des Produkts. |
 | `APP_AUTH_LOGO`, `APP_AUTH_THEME` | Kennungen für Logo und Gestaltung, die der Web-Host auflöst. |
 

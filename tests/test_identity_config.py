@@ -149,13 +149,6 @@ def test_invalid_product_key_is_rejected(key):
         parse_identity_config(_TREE_SETTINGS | {"APP_AUTH_PRODUCT_KEY": key})
 
 
-@pytest.mark.parametrize("host", ("192.0.2.1", "[2001:db8::1]"))
-def test_ip_origin_uses_browser_serialization(host):
-    """Canonical HTTPS IP literals can identify a product origin."""
-    origin = f"https://{host}"
-    assert _hosted(_TREE_SETTINGS | {"APP_AUTH_ORIGIN": origin}).origin == origin
-
-
 @pytest.mark.parametrize("origin", (
     "http://tree.example.test",
     "https://tree.example.test/sign-in",
@@ -167,8 +160,11 @@ def test_ip_origin_uses_browser_serialization(host):
     "https://tree.example.test:0",
     "https://tree.example.test:65536",
     "https://*.example.test",
+    "https://192.0.2.1",
     "https://0x7f000001",
-    "https://[fe80::1%25zone]",
+    "https://[2001:db8::1]",
+    "https://[::ffff:192.0.2.1]",
+    f"https://{'a.' * 126}ab",
 ))
 def test_invalid_origins_are_rejected_without_echoing_values(origin):
     """The setting must exactly match a browser HTTPS origin."""

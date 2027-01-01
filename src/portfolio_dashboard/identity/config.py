@@ -4,7 +4,6 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 _MODE_KEY = "APP_AUTH_MODE"
@@ -65,11 +64,11 @@ def _required(values: Mapping[str, str], name: str) -> str:
     return setting.strip()
 
 
-def _origin_host(host: str) -> str:
-    """Return a serialized IP or DNS hostname suitable for an HTTPS origin."""
+def _https_origin(value: str) -> str:
+    """Validate a DNS-based origin in the form browsers use in the Origin header."""
     try:
-        address = ip_address(host)
-    except ValueError:
+        parsed = urlsplit(value)
+        host = parsed.hostname or ""
         labels = host.split(".")
         # Browsers interpret numeric final labels as IPv4, including legacy spellings.
         if (
@@ -77,21 +76,7 @@ def _origin_host(host: str) -> str:
             or _NUMERIC_LABEL.fullmatch(labels[-1])
             or not all(_DNS_LABEL.fullmatch(label) for label in labels)
         ):
-            raise ValueError from None
-        return host
-    if address.version == 6:
-        # An IPv6 zone identifier has no representation in a browser origin.
-        if "%" in host:
             raise ValueError
-        return f"[{address}]"
-    return str(address)
-
-
-def _https_origin(value: str) -> str:
-    """Validate an origin in the form browsers use in the Origin header."""
-    try:
-        parsed = urlsplit(value)
-        host = _origin_host(parsed.hostname or "")
         port = parsed.port
         if port == 0:
             raise ValueError
