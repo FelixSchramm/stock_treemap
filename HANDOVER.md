@@ -1,21 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 488
-current_pr: null
+current_pr: 689
 integration_branch: agents/d1-journal
 issues: [483, 484, 485, 486, 682, 487, 488, 489]
 ---
 
 # HANDOVER
 
-## Done
-
-- #487 closed after PR #688 merged as `6cf81cf`. The full GitHub suite passed for the reviewed head `fb6bd7a`.
-
 ## In progress
 
-- #488 is queued.
+- PR #689 implements #488 at `58b0894`. The 69 targeted tests and Ruff passed locally, and the full GitHub CI run `53216539865` passed.
 
 ## Next step
 
-- Implement the Sheet-to-database comparison for #488 with a synthetic frozen export.
+- Review PR #689 against AC1–AC6.
