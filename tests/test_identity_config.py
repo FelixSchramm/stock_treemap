@@ -81,13 +81,20 @@ def test_hosted_products_have_an_explicit_browser_allowlist():
         "HOST_OWNER_SUBJECT": "synthetic-owner",
     }
     tree = _hosted(_TREE_SETTINGS | server_only)
-    book = _hosted(_BOOK_SETTINGS)
+    book = _hosted(_BOOK_SETTINGS | {
+        "APP_AUTH_FIREBASE_API_KEY": "synthetic-public-key",
+        "APP_AUTH_INTRO": "Synthetische Bibliothek",
+        "APP_AUTH_SIGN_IN_LABEL": "Bibliothek öffnen",
+    })
     assert asdict(tree.browser) == {
         "product_key": "test-tree",
         "provider_project": "test-tree-project",
         "display_name": "Test Tree",
         "logo": "tree-mark",
         "theme": "spruce",
+        "provider_api_key": "",
+        "intro": "",
+        "sign_in_label": "",
     }
     assert asdict(book.browser) == {
         "product_key": "test-book",
@@ -95,6 +102,9 @@ def test_hosted_products_have_an_explicit_browser_allowlist():
         "display_name": "Test Book",
         "logo": "book-mark",
         "theme": "indigo",
+        "provider_api_key": "synthetic-public-key",
+        "intro": "Synthetische Bibliothek",
+        "sign_in_label": "Bibliothek öffnen",
     }
     assert tree.origin == "https://tree.example.test"
     assert book.origin == "https://book.example.test:8443"

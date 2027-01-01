@@ -3,6 +3,7 @@
  */
 import { analysisView } from "./analysis.js";
 import { analysisHash, readAnalysisChoice } from "./analysis-state.js";
+import { readSession } from "./auth/session.js";
 import { performanceView } from "./depot-performance.js";
 import { riskView } from "./depot-risk.js";
 import { depotNav, depotView } from "./depot.js";
@@ -12,7 +13,7 @@ import { indexView, marketsView } from "./markets.js";
 import { reportsArchiveView } from "./report-archive.js";
 import { reportDetailView } from "./report-detail.js";
 import { importView } from "./report-import.js";
-import { parseRoute, TABS } from "./router.js";
+import { parseRoute, resumeView, TABS } from "./router.js";
 import { startView } from "./start.js";
 import { closeTerm } from "./term.js";
 import { watchlistView } from "./watchlist.js";
@@ -31,6 +32,28 @@ const analysisAreas = new Map();
 let analysisChoice;
 // Newest route outside the Handbuch, where «Zurück» leads after a hint.
 let origin = null;
+
+/** Start only on current owner authorization, and keep history restores hidden. */
+export async function protectHostedShell(start) {
+  const returnToLanding = () => location.replace(`/${resumeView(location.hash)}`);
+  let left = false;
+  addEventListener("pagehide", () => {
+    left = true;
+    document.body.hidden = true;
+  });
+  addEventListener("pageshow", (event) => {
+    if (event.persisted) returnToLanding();
+  });
+
+  const session = await readSession().catch(() => null);
+  if (left) return;
+  if (session?.authenticated === true && session.owner === true) {
+    document.body.hidden = false;
+    start();
+  } else {
+    returnToLanding();
+  }
+}
 
 /** Keep the tab links shareable, including the last sub-area of each analysis tab. */
 function updateAnalysisLinks(tabbar) {

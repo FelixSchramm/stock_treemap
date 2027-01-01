@@ -1696,6 +1696,148 @@ def _js_modules(names: dict[str, str], body: str) -> object:
     return run_js(f"await import({json.dumps(FAKE_DOM.as_uri())});\n{imports}\n{body}")
 
 
+def test_firebase_web_adapter_uses_memory_and_supports_both_methods():
+    """#559 AC3: initialize the injected modular SDK in memory and clear after each login."""
+    result = _run(
+        "auth/firebase.js", "loadFirebase",
+        """
+        const calls = [];
+        const memory = {};
+        const resolver = {};
+        const auth = {};
+        const credential = (method) => ({ user: { getIdToken: async () => "synthetic-" + method } });
+        const sdk = {
+          inMemoryPersistence: memory, browserPopupRedirectResolver: resolver,
+          GoogleAuthProvider: class {},
+          initializeAuth: (app, config) => {
+            calls.push([app, config.persistence === memory, Object.keys(config)]);
+            return auth;
+          },
+          signInWithPopup: (state, provider, popupResolver) => {
+            calls.push([state === auth, provider instanceof sdk.GoogleAuthProvider, popupResolver === resolver]);
+            return credential("google");
+          },
+          signInWithEmailAndPassword: (state, email, password) => {
+            calls.push([state === auth, email, password]);
+            return credential("password");
+          },
+          signOut: async (state) => { calls.push(["clear", state === auth]); },
+        };
+        const apps = { initializeApp: (config) => { calls.push(config); return "synthetic-app"; } };
+        const provider = await loadFirebase({ project: "fake-project", apiKey: "fake-public-key" }, async () => [apps, sdk]);
+        const google = await provider.google();
+        await provider.clear();
+        const password = await provider.password("test@example.test", "synthetic-password");
+        await provider.clear();
+        console.log(JSON.stringify({ calls, google, password, language: auth.languageCode }));
+        """,
+    )
+    assert result == {
+        "calls": [
+            {"projectId": "fake-project", "authDomain": "fake-project.firebaseapp.com", "apiKey": "fake-public-key"},
+            ["synthetic-app", True, ["persistence"]], [True, True, True], ["clear", True],
+            [True, "test@example.test", "synthetic-password"], ["clear", True],
+        ],
+        "google": "synthetic-google", "password": "synthetic-password", "language": "de",
+    }
+
+
+@pytest.mark.parametrize(("scenario", "message", "steps"), [
+    ("success", "Angemeldet", ["load", "password", "exchange", "clear", "resume"]),
+    ("cancel", "Anmeldung abgebrochen.", ["load", "google", "clear"]),
+    ("blocked", "Das Google-Fenster wurde blockiert.", ["load", "google", "clear"]),
+    ("denied", "Anmeldung fehlgeschlagen.", ["load", "google", "exchange", "clear"]),
+    ("bad-exchange", "Anmeldung fehlgeschlagen.", ["load", "google", "exchange", "clear"]),
+    ("status-failure", "Angemeldet", ["load", "google", "exchange", "clear", "resume"]),
+    ("missing", "Anmeldung derzeit nicht verfügbar.", []),
+    ("load-failure", "Anmeldung konnte nicht geladen werden.", ["load"]),
+    ("clear-failure", "Anmeldung fehlgeschlagen.", ["load", "google", "exchange", "clear", "reload"]),
+    ("signed-in", "Angemeldet", ["resume"]),
+])
+def test_public_login_locks_actions_and_reports_generic_results(scenario, message, steps):
+    """#559 AC1–AC4: only the auth API runs, retries stay public and exchange clears transient state."""
+    result = _run(
+        "auth/login.js", "mountLogin",
+        "const scenario = " + json.dumps(scenario) + ";\n" + """
+        const elements = {};
+        document.getElementById = (id) => elements[id] ??= document.createElement("test");
+        const get = (name) => document.getElementById("auth-" + name);
+        const calls = [];
+        const steps = [];
+        let settleExchange;
+        const pending = new Promise((resolve) => { settleExchange = resolve; });
+        globalThis.location = { reload() { steps.push("reload"); } };
+        globalThis.fetch = async (path, options) => {
+          calls.push([path, options]);
+          if (options.method === "POST") {
+            steps.push("exchange");
+            await pending;
+            return Response.json(scenario === "denied" || scenario === "bad-exchange"
+              ? {detail: "synthetic-sensitive-error"} : { authenticated: true, owner: true },
+              { status: scenario === "denied" ? 401 : 200 });
+          }
+          if (scenario === "status-failure" && calls.length === 1) return Response.json(null);
+          return Response.json({ authenticated: scenario === "signed-in", owner: true, csrf_token: "synthetic-proof" });
+        };
+        const panel = { dataset: {project: "fake-project", apiKey: scenario === "missing" ? "" : "fake-public-key"} };
+        await mountLogin(panel, (state) => { steps.push("resume"); return state.owner ? "Angemeldet" : "Fehler"; },
+          async () => {
+            steps.push("load");
+            if (scenario === "load-failure") throw new Error("synthetic-sensitive-error");
+            return {
+              async google() {
+                steps.push("google");
+                if (scenario === "cancel") throw {code: "auth/popup-closed-by-user"};
+                if (scenario === "blocked") throw {code: "auth/popup-blocked"};
+                return "synthetic-id";
+              },
+              async password(email, password) {
+                if (email === "test@example.test" && password === "synthetic-password") steps.push("password");
+                return "synthetic-id";
+              },
+              async clear() {
+                steps.push("clear");
+                if (scenario === "clear-failure") throw new Error("synthetic-sensitive-error");
+              },
+            };
+          });
+        const before = [...steps];
+        const initialMessage = get("message").textContent;
+        get("email").value = "test@example.test";
+        get("password").value = "synthetic-password";
+        const submit = () => get("form").listeners.submit({preventDefault() {}});
+        const click = () => get("google").listeners.click();
+        const attempt = scenario === "success" ? submit() : click();
+        await new Promise((resolve) => setImmediate(resolve));
+        const busy = [get("actions").attributes["aria-busy"], get("message").textContent, get("google").disabled];
+        if (scenario === "success") await Promise.all([submit(), click()]);
+        settleExchange();
+        await attempt;
+        console.log(JSON.stringify({
+          before, busy, calls, steps, initialMessage, message: get("message").textContent,
+          focused: document.activeElement === get("google"), signedIn: get("actions").hidden === true,
+        }));
+        """,
+    )
+    assert result["steps"] == steps
+    assert result["before"] == (["resume"] if scenario == "signed-in" else [])
+    assert result["message"].startswith(message)
+    assert result["signedIn"] == (scenario in {"success", "signed-in", "status-failure"})
+    assert all(path == "/api/auth/session" and opts["cache"] == "no-store" for path, opts in result["calls"])
+    posts = [options for _, options in result["calls"] if options.get("method") == "POST"]
+    assert len(posts) == steps.count("exchange")
+    if posts:
+        assert posts[0]["redirect"] == "error"
+        assert posts[0]["headers"] == {"Content-Type": "application/json", "X-CSRF-Token": "synthetic-proof"}
+        assert json.loads(posts[0]["body"]) == {"id_token": "synthetic-id"}
+    if scenario == "success":
+        assert result["busy"] == ["true", "Anmeldung läuft …", True]
+    if scenario == "status-failure":
+        assert result["initialMessage"] == "Anmeldung derzeit nicht verfügbar. Bitte versuche es erneut."
+    if scenario in {"cancel", "blocked", "denied", "load-failure"}:
+        assert result["focused"]
+
+
 def test_api_never_caches_private_paths_and_posts_raw_verbatim():
     """#549 AC4: private report/ad-hoc calls bypass the ETag cache and send raw JSON unchanged."""
     result = _run(

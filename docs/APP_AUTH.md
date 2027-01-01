@@ -15,7 +15,7 @@ Für `APP_AUTH_MODE=hosted` sind folgende Servereinstellungen erforderlich.
 | `APP_AUTH_PROVIDER_PROJECT` | Eigenes Projekt beim Identitätsanbieter für jedes Produkt. |
 | `APP_AUTH_ORIGIN` | HTTPS-Origin mit DNS-Namen (keine IP-Adresse) genau in der Schreibweise des Browsers, ohne Schrägstrich am Ende. Standardport 443 entfällt. |
 | `APP_AUTH_DISPLAY_NAME` | Anzeigename des Produkts. |
-| `APP_AUTH_LOGO`, `APP_AUTH_THEME` | Kennungen für Logo und Gestaltung, die der Web-Host auflöst. |
+| `APP_AUTH_LOGO`, `APP_AUTH_THEME` | Lokaler Dateiname unter `web/static/icons/` (`.svg`, `.png` oder `.webp`) und Gestaltung `light` oder `dark`. Bei unbekannten Werten greift das gebündelte Symbol beziehungsweise die dunkle Gestaltung. |
 
 `HostedProductSettings.browser` ist für die Ausgabe an den Browser vorgesehen.
 Der Server behält die konfigurierte Origin und den aus dem Produktschlüssel
@@ -66,7 +66,7 @@ steht er auch ohne Depotdaten zur Verfügung. Der bisherige HTTP-CLI-Einstieg
 weist `APP_AUTH_MODE=hosted` ab. Der direkte Privatbetrieb und die Demo sind
 über ihre bisherigen Einstiege verfügbar.
 
-Öffentlich sind `GET /`, das gebündelte Symbol `GET /static/icons/icon.svg`
+Öffentlich sind `GET /`, die einzeln freigegebenen Dateien der Anmeldeseite
 und die unten aufgeführten Sitzungsrouten. Die Startseite lädt keine Depotdaten.
 Alle weiteren Pfade verlangen eine verifizierte Besitzeranmeldung, auch
 `/dashboard`, Downloads und neue Routen. Es gilt HTTP 401 ohne gültige Sitzung
@@ -104,6 +104,31 @@ Prozesses. Ein Neustart erfordert eine neue Anmeldung. Die lokale Abmeldung
 beendet diese Browsersitzung. Abgewiesene Provider-Prüfungen beim Tausch ergeben
 eine allgemeine 401-Antwort, ein Fehler der Kontozuordnung eine allgemeine
 503-Antwort.
+
+## Öffentliche Anmeldeseite
+
+`APP_AUTH_FIREBASE_API_KEY` enthält den öffentlichen Schlüssel der Firebase-Web-App.
+Der Browser verwendet die Projekt-ID aus `APP_AUTH_PROVIDER_PROJECT` und die
+Standarddomain `<Projekt>.firebaseapp.com`. Bei fehlendem Web-Schlüssel bleiben
+die Anmeldeaktionen deaktiviert. Mit `APP_AUTH_INTRO` und
+`APP_AUTH_SIGN_IN_LABEL` kann der Host den deutschen Einführungstext und die
+Beschriftung der E-Mail-Anmeldung überschreiben.
+
+Der Browser lädt das modulare Firebase SDK erst für eine gewählte Anmeldung.
+Er verwendet Google-Pop-ups oder E-Mail und Passwort, hält den SDK-Zustand im
+Speicher und meldet das SDK nach dem Sitzungstausch ab. Das Token geht nur im
+JSON-Body an die Sitzungs-API. Ein bestätigter Besitzer öffnet bei vorhandenem
+Depot eine bekannte Ansicht aus dem lokalen URL-Fragment. Freie Unterpfade
+werden auf den zugehörigen Bereich, unbekannte Ansichten auf Start zurückgeführt.
+Queryparameter und externe Rücksprungziele werden verworfen. Ein bestätigtes
+Konto ohne Depot bleibt auf der öffentlichen Seite.
+[Firebase-Dokumentation zur Web-Einrichtung](https://firebase.google.com/docs/web/setup)
+[Google-Richtlinien zur Anmeldeschaltfläche](https://developers.google.com/identity/branding-guidelines)
+
+Der Test `test_public_login_in_chromium_at_supported_widths` prüft die Seite
+bei 390 und 1280 Pixeln mit abgefangenen Anfragen. Er benötigt eine lokale
+Playwright-Installation mit Chromium. Die übrigen Vertragstests verwenden
+die vorhandene Offline-JavaScript-Testumgebung.
 
 ## Private Kontozuordnung
 

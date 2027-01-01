@@ -1,0 +1,52 @@
+/* Hosted sign-in. Google supplies its own button palette, mark and type. */
+@font-face {
+  font-family: "Google Sans"; font-weight: 500; font-display: swap;
+  src: url("fonts/GoogleSans-Medium.woff2") format("woff2");
+}
+.auth-page {
+  min-height: 100svh; max-width: 62rem; margin-inline: auto;
+  display: grid; align-content: center; gap: var(--space-l);
+  padding: max(var(--space-l), env(safe-area-inset-top)) max(var(--space-m), env(safe-area-inset-right))
+    max(var(--space-l), env(safe-area-inset-bottom)) max(var(--space-m), env(safe-area-inset-left));
+  overflow-wrap: anywhere;
+}
+.auth-brand img { display: block; object-fit: contain; margin-bottom: var(--space-m); }
+.auth-brand h1 { font-size: clamp(2.5rem, 5vw, 4.5rem); letter-spacing: -.025em; border: 0; }
+.auth-brand p { max-width: 36ch; color: var(--neutral-ink-secondary); font-size: 1.125rem; }
+.auth-panel {
+  min-width: 0; padding: var(--space-l); border: 1px solid var(--neutral-axis);
+  border-radius: var(--radius-l); background: var(--neutral-surface);
+}
+.auth-panel h2 { margin-bottom: var(--space-m); font-size: 1.5rem; }
+.auth-panel form { display: grid; gap: var(--space-s); }
+.auth-panel input, .auth-button {
+  min-width: 0; min-height: 44px; padding: var(--space-s) 12px;
+  border: 1px solid var(--neutral-ink-muted); border-radius: var(--radius-m);
+}
+.auth-panel input { background: var(--neutral-page); color: inherit; font: inherit; font-size: 1rem; }
+.auth-panel input + label { margin-top: var(--space-xs); }
+.auth-button {
+  width: 100%; touch-action: manipulation; font-weight: 700;
+}
+.auth-button:disabled { opacity: .65; cursor: default; }
+.auth-button:active:not(:disabled) { box-shadow: inset 0 0 0 2px currentColor; }
+.auth-google {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  background: #fff; color: #1f1f1f; border-color: #747775;
+  font: 500 14px/20px "Google Sans", Arial, sans-serif;
+}
+.auth-google img { flex: none; object-fit: contain; }
+.auth-submit { margin-top: var(--space-s); background: var(--accent); color: var(--neutral-page); }
+.auth-divider {
+  display: flex; gap: var(--space-s); align-items: center;
+  margin-block: var(--space-m); color: var(--neutral-ink-secondary);
+}
+.auth-divider::before, .auth-divider::after {
+  content: ""; flex: 1; border-top: 1px solid var(--neutral-axis);
+}
+.auth-message { min-block-size: 3em; margin-top: var(--space-m); color: var(--neutral-ink-secondary); }
+
+@media (min-width: 768px) {
+  .auth-page { grid-template-columns: minmax(0, 1fr) minmax(0, 26rem); align-items: center; gap: var(--space-xl); }
+  .auth-panel { padding: var(--space-xl); }
+}

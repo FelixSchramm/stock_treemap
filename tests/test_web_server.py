@@ -277,15 +277,22 @@ def test_hosted_public_shell_and_default_private_route_inventory(hosted, monkeyp
     public = _private(anonymous.get("/"), 200)
     assert public.headers["content-type"].startswith("text/html")
     assert '<h1>Test</h1>' in public.text
-    assert '<script' not in public.text
+    assert 'src="/static/js/landing.js"' in public.text
+    assert 'id="tabbar"' not in public.text
     assert _private(anonymous.get("/static/icons/icon.svg"), 200).content == (
         STATIC_DIR / "icons/icon.svg"
     ).read_bytes()
 
-    permitted = {
-        ("GET", "/"), ("GET", "/static/icons/icon.svg"), ("GET", "/api/auth/session"),
-        ("POST", "/api/auth/session"), ("POST", "/api/auth/logout"),
+    public_files = {
+        "icons/icon.svg", "icons/google-g.png", "fonts/GoogleSans-Medium.woff2",
+        "fonts/Questrial-Regular.woff2", "app.css", "auth.css", "tokens.css", "js/api.js",
+        "js/router.js", "js/landing.js", "js/auth/firebase.js", "js/auth/session.js", "js/auth/login.js",
     }
+    permitted = {("GET", f"/static/{name}") for name in public_files} | {
+        ("GET", "/"), ("GET", "/api/auth/session"), ("POST", "/api/auth/session"), ("POST", "/api/auth/logout"),
+    }
+    for path in public_files:
+        _private(anonymous.get(f"/static/{path}"), 200)
     inventory = {
         (method, re.sub(r"\{[^}]+\}", "synthetic", route.path))
         for route in app.routes for method in getattr(route, "methods", ())
@@ -294,6 +301,7 @@ def test_hosted_public_shell_and_default_private_route_inventory(hosted, monkeyp
     extra_private = {
         ("GET", "/api/handbook/images/handbook_dcf.svg"), ("GET", "/static/index.html"),
         ("GET", "/api/unknown"), ("GET", "/api/auth/unknown"), ("GET", "/static/icons/missing.svg"),
+        ("GET", "/static/js/app.js"), ("GET", "/static/js/auth/unknown.js"),
     }
     for method, path in sorted((inventory - permitted) | extra_private):
         # A known origin lets even an unsafe request reach the session check.

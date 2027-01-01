@@ -27,7 +27,6 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from html import escape
 from importlib.metadata import version as package_version
 from ipaddress import ip_address, ip_network
 from mimetypes import guess_type
@@ -38,7 +37,7 @@ from fastapi import Body, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -105,6 +104,7 @@ from portfolio_dashboard.valuation_overview import (
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
 from portfolio_dashboard.web.app_auth import AppAuth, require_owner
+from portfolio_dashboard.web.public_login import install_public_login
 from portfolio_dashboard.web.report_access import (
     INTERNAL_ERROR_MESSAGE,
     OWNER_FORBIDDEN_MESSAGE,
@@ -183,7 +183,6 @@ from portfolio_dashboard.web.views.watchlist import PERIODS as COURSE_PERIODS
 from portfolio_dashboard.web.views.watchlist import watchlist_view
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-_PUBLIC_ICON = "/static/icons/icon.svg"
 UNKNOWN_PERIOD_MESSAGE = f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(PERIODS)}."
 # Watchlist and Märkte have no purchase data, so they know the course periods only.
 UNKNOWN_COURSE_PERIOD_MESSAGE = (
@@ -658,24 +657,12 @@ def create_app(
         title="Depot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan,
         redirect_slashes=not hosted,
     )
-    if app_auth is not None:
-        display_name = escape(app_auth.product.browser.display_name)
+    stylesheet = tokens_css(CI).encode()
 
-        @app.get("/")
-        def public_shell() -> HTMLResponse:
-            """Serve the public entry without loading application data or starting the dashboard."""
-            return HTMLResponse(
-                '<!doctype html><html lang="de"><head><meta charset="utf-8">'
-                '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                f'<link rel="icon" href="{_PUBLIC_ICON}"><title>{display_name}</title></head>'
-                f'<body><main><h1>{display_name}</h1>'
-                '<p>Für das Depot ist eine Anmeldung erforderlich.</p></main></body></html>'
-            )
-
-        @app.get(_PUBLIC_ICON)
-        async def public_icon(request: Request) -> Response:
-            """Serve only the bundled icon through the static directory containment check."""
-            return await static_files.get_response("icons/icon.svg", request.scope)
+    @app.get("/static/tokens.css")
+    async def tokens(request: Request) -> Response:
+        """Serve the CSS variables generated from ``ci.json``."""
+        return _revalidated(request, stylesheet, "text/css")
 
     app.state.report_access = active_report_access
     # Inside the compression, so the ETag belongs to the content and not to its encoding.
@@ -708,9 +695,10 @@ def create_app(
     # Keep the existing private-mode headers for reports and ad-hoc routes.
     app.add_middleware(_PrivateNoStore)
     if app_auth is not None:
+        public_routes = install_public_login(app, static_files, app_auth.product.browser, dashboard=source is not None)
         app_auth.install(
             app, clock=clock, may_write=is_private_peer,
-            public_routes=frozenset({("GET", "/"), ("GET", _PUBLIC_ICON)}),
+            public_routes=public_routes,
         )
     if source is None:
         return app
@@ -720,7 +708,6 @@ def create_app(
     # sync routes in a thread pool.
     coordinator_lock = threading.Lock()
     code_version = package_version("portfolio-dashboard")
-    stylesheet = tokens_css(CI).encode()
     assets = _Assets(STATIC_DIR, stylesheet)
     manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
 
@@ -1311,12 +1298,6 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
 
-    # Registered before the mount, which would otherwise look for a file of that name.
-    @app.get("/static/tokens.css")
-    async def tokens(request: Request) -> Response:
-        """Serve the CSS variables generated from ``ci.json``."""
-        return _revalidated(request, stylesheet, "text/css")
-
     @app.get("/manifest.webmanifest")
     async def web_app_manifest(request: Request) -> Response:
         """Serve the manifest at the root, so its scope covers the whole app."""
@@ -1333,6 +1314,7 @@ def create_app(
         page = assets.current().index
         if hosted:
             page = page.replace(b'<html lang="de">', b'<html lang="de" data-hosted="true">', 1)
+            page = page.replace(b"<body>", b"<body hidden>", 1)
         return _revalidated(request, page, "text/html")
 
     app.mount("/static", static_files, name="static")
