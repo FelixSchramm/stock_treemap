@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from portfolio_dashboard.journal_db import __main__ as cli
-from portfolio_dashboard.journal_db import open_journal
+from portfolio_dashboard.journal_db import open_journal, reconcile
 from portfolio_dashboard.journal_db.bookings import JournalRepository
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
@@ -277,6 +277,33 @@ def test_report_refused_in_checkout(journal, frozen, capsys):
     assert output.err == ""
 
 
+def test_report_refuses_parent_redirect_after_validation(journal, frozen, capsys, monkeypatch):
+    """Keep the report out of the checkout if an ancestor is swapped after validation."""
+    source = _write_export(journal, frozen)
+    ancestor = journal.parent / "reports"
+    parent = ancestor / "private"
+    parent.mkdir(parents=True, mode=0o700)
+    target = parent / "comparison.json"
+    original = cli.save_report
+
+    with TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as directory:
+        checkout_parent = Path(directory) / parent.name
+        checkout_parent.mkdir(mode=0o700)
+
+        def redirected_save(path, report):
+            """Replace an ancestor between the CLI check and publication."""
+            ancestor.rename(ancestor.with_name("old-reports"))
+            ancestor.symlink_to(directory, target_is_directory=True)
+            original(path, report)
+
+        monkeypatch.setattr(cli, "save_report", redirected_save)
+        assert cli.main(["reconcile", str(source), "--report", str(target)]) == 1
+        assert list(checkout_parent.iterdir()) == []
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"code": "report_location"}
+    assert output.err == ""
+
+
 def test_existing_report_is_not_replaced(journal, frozen, capsys):
     """Refuse an occupied path with a fixed code and retain its contents."""
     source = _write_export(journal, frozen)
@@ -285,6 +312,24 @@ def test_existing_report_is_not_replaced(journal, frozen, capsys):
     assert cli.main(["reconcile", str(source), "--report", str(target)]) == 1
     assert json.loads(capsys.readouterr().out) == {"code": "report_exists"}
     assert target.read_text(encoding="utf-8") == "existing"
+
+
+def test_concurrent_report_is_not_replaced(journal, frozen, capsys, monkeypatch):
+    """Leave a competing report intact when it appears just before publication."""
+    source = _write_export(journal, frozen)
+    target = journal.with_name("comparison.json")
+    link = reconcile.os.link
+
+    def competing_link(*args, **kwargs):
+        """Create the destination after the last location check."""
+        target.write_text("existing", encoding="utf-8")
+        link(*args, **kwargs)
+
+    monkeypatch.setattr(reconcile.os, "link", competing_link)
+    assert cli.main(["reconcile", str(source), "--report", str(target)]) == 1
+    assert json.loads(capsys.readouterr().out) == {"code": "report_exists"}
+    assert target.read_text(encoding="utf-8") == "existing"
+    assert list(target.parent.glob(".reconcile-*.tmp")) == []
 
 
 def test_report_symlink_loop_is_private(journal, frozen, capsys):

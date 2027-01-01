@@ -10,7 +10,7 @@ from datetime import date
 from decimal import Decimal, localcontext
 from enum import Enum
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 from portfolio_dashboard.ledger import Transaction, build_ledger
 from portfolio_dashboard.models import ValueStatus
@@ -196,12 +196,27 @@ def check_report_target(path: Path) -> Path:
 
 def save_report(path: Path, report: Reconciliation) -> None:
     """Publish a complete mode-0600 JSON report without replacing any existing file."""
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent) as output:
-        os.fchmod(output.fileno(), 0o600)
-        json.dump(asdict(report), output, default=_json_value, allow_nan=False)
-        output.write("\n")
-        output.flush()
-        os.link(output.name, path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        # Revalidate after opening and keep every write relative to that directory.
+        check_report_target(path)
+        if not os.path.samestat(os.fstat(directory), path.parent.lstat()):
+            raise FrozenExportError("report_location")
+        temp_name = f".reconcile-{uuid4().hex}.tmp"
+        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as output:
+                os.fchmod(output.fileno(), 0o600)
+                json.dump(asdict(report), output, default=_json_value, allow_nan=False)
+                output.write("\n")
+            try:
+                os.link(temp_name, path.name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            except FileExistsError:
+                raise FrozenExportError("report_exists") from None
+        finally:
+            os.unlink(temp_name, dir_fd=directory)
+    finally:
+        os.close(directory)
 
 
 def _json_value(value: object) -> object:
