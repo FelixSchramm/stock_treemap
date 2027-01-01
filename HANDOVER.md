@@ -1,21 +1,33 @@
 ---
-next_role: DONE
-current_issue: null
+next_role: WORKER
+current_issue: 657
 current_pr: null
-integration_branch: agents/follow-ups
-issues: [414, 447, 449, 580, 606, 608, 622]
+integration_branch: agents/follow-ups-2
+issues: [657, 656, 634, 659]
 ---
 
 # HANDOVER
 
+Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
+Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
+
 ## Done
 
-- PR **#655** ist nach vollständiger grüner GitHub-CI für `ca7c4d1` als `129f277` in `agents/follow-ups` gemergt. Issue **#622** ist geschlossen.
+- (nothing yet — relay initialized)
 
 ## In progress
 
-- Keine laufende Aufgabe.
+- (nothing)
 
 ## Next step
 
-- Relay prüft den Merge-Stand auf GitHub.
+- Start with issue **#657** as `WORKER`.
+
+## Open questions / decisions taken
+
+- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+
+## Known pitfalls
+
+- Never force-push `agents/follow-ups-2`.
+- Issue PRs target `agents/follow-ups-2`, not the default branch; the reviewer closes issues manually after merging.
