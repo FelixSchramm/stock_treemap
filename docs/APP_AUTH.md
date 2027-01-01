@@ -61,9 +61,26 @@ leitet den kanonischen Aussteller `https://securetoken.google.com/<Projekt>`
 aus dem konfigurierten Provider-Projekt ab. Die optionale
 `owner_subject`-Einstellung benennt das Besitzersubjekt in genau diesem
 Projekt. Ohne diese Einstellung erhalten verifizierte Konten Mitgliederrechte.
-`create_app(None, app_auth=...)` aktiviert die Sitzungs-API als eigenen Einstieg.
-Der bisherige HTTP-CLI-Einstieg weist `APP_AUTH_MODE=hosted` ab. Der direkte
-Privatbetrieb und die Demo sind über ihre bisherigen Einstiege verfügbar.
+`create_app(source, app_auth=...)` wählt den Hosted-Einstieg. Mit `source=None`
+steht er auch ohne Depotdaten zur Verfügung. Der bisherige HTTP-CLI-Einstieg
+weist `APP_AUTH_MODE=hosted` ab. Der direkte Privatbetrieb und die Demo sind
+über ihre bisherigen Einstiege verfügbar.
+
+Öffentlich sind `GET /`, das gebündelte Symbol `GET /static/icons/icon.svg`
+und die unten aufgeführten Sitzungsrouten. Die Startseite lädt keine Depotdaten.
+Alle weiteren Pfade verlangen eine verifizierte Besitzeranmeldung, auch
+`/dashboard`, Downloads und neue Routen. Es gilt HTTP 401 ohne gültige Sitzung
+und HTTP 403 für Mitglieder. Dieselbe Anmeldung liefert über `require_owner`
+den verifizierten Besitzerkontext für weitere serverseitige Regeln.
+
+Hosted-Antworten tragen `Cache-Control: private, no-store`. Bedingte
+Leseanfragen liefern nach erfolgreicher Prüfung eine frische Antwort. Für
+einen Schreibaufruf fragt das Hosted-Dashboard den aktuellen CSRF-Nachweis
+über `GET /api/auth/session` ab und sendet ihn als `X-CSRF-Token` mit. Für
+temporäre Ad-hoc-Aufträge bleibt `X-Adhoc-Capability` erforderlich. Hosted
+bindet den Schlüssel zusätzlich an die verifizierte Konto-ID. Bei einem
+Wechsel der Besitzerbindung bleiben frühere Aufträge dem bisherigen Konto
+zugeordnet.
 
 | Route | Vertrag |
 | --- | --- |

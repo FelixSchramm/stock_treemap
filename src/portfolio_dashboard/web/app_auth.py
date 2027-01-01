@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from hmac import compare_digest, digest
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
+from starlette._utils import get_route_path
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
@@ -88,27 +89,43 @@ class AppAuth:
 
     def install(
         self, app: FastAPI, *, clock: Callable[[], datetime], may_write: Callable[[Request], bool],
+        public_routes: frozenset[tuple[str, str]] = frozenset(),
     ) -> None:
-        """Register browser routes and dependencies on the dedicated hosted app."""
+        """Register sessions and require the owner before routing any unlisted request."""
         runtime = _AuthRuntime(self, clock=clock, may_write=may_write)
         app.state.app_auth = runtime
-
-        @app.middleware("http")
-        async def private(request, call_next):
-            """Protect session responses and authorization errors from caching."""
-            try:
-                response = await call_next(request)
-            except Exception:
-                # Validation or provider details may include token material.
-                response = JSONResponse({"detail": _UNAVAILABLE}, status_code=500)
-            response.headers.update(_PRIVATE)
-            return response
 
         router = APIRouter(prefix="/api/auth")
         router.add_api_route("/session", runtime.status, methods=["GET"])
         router.add_api_route("/session", runtime.exchange, methods=["POST"])
         router.add_api_route("/logout", runtime.logout, methods=["POST"], status_code=204)
+        allowed = public_routes | {
+            (method, route.path) for route in router.routes for method in route.methods
+        }
         app.include_router(router)
+
+        @app.middleware("http")
+        async def private(request, call_next):
+            """Authorize before handlers, body parsing, file delivery or revalidation."""
+            try:
+                if (request.method, get_route_path(request.scope)) not in allowed:
+                    request.state.verified_user = await run_in_threadpool(require_owner, request)
+                # Hosted clients must receive a fresh response even for conditional file requests.
+                request.scope["headers"] = [
+                    (name, value) for name, value in request.scope["headers"]
+                    if name.lower() not in {b"if-none-match", b"if-modified-since"}
+                ]
+                response = await call_next(request)
+            except HTTPException as exc:
+                response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+            except Exception:
+                # Validation or provider details may include token material.
+                response = JSONResponse({"detail": _UNAVAILABLE}, status_code=500)
+            response.headers.update(_PRIVATE)
+            for name in ("etag", "last-modified"):
+                if name in response.headers:
+                    del response.headers[name]
+            return response
 
 
 class _AuthRuntime:
@@ -314,6 +331,9 @@ class _AuthRuntime:
 
 def require_user(request: Request) -> VerifiedUser:
     """Resolve the current authenticated account without trusting request-selected roles."""
+    user = getattr(request.state, "verified_user", None)
+    if user is not None:
+        return user
     auth = getattr(request.app.state, "app_auth", None)
     if auth is None:
         raise HTTPException(401, _UNAUTHENTICATED, headers=_PRIVATE)

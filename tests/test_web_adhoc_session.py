@@ -11,6 +11,8 @@ from conftest import copy_demo_snapshot
 from fastapi.testclient import TestClient
 from test_backend_adhoc import AGENT, SEC_ANSWERS, FakeYahoo
 from test_edgar import FakeFetcher
+from test_web_auth import _MEMBER, _OWNER, _headers, _private, _sign_in
+from test_web_auth import hosted as hosted
 from test_web_js import session_inputs
 
 from portfolio_dashboard import edgar
@@ -444,6 +446,35 @@ def test_wrong_session_cannot_ask_for_or_read_an_assessment(session):
 
     assert (refused.status_code, refused.json()["detail"]) == (422, FAILURES["facts_unavailable"][1])
     assert session.client.get(f"{ADHOC}/{request_id}/result", headers=session.headers).status_code == 404
+
+
+def test_hosted_adhoc_capability_is_bound_to_the_verified_account(hosted, tmp_path):
+    """AC3: a member or a newly bound owner cannot reuse another account's capability."""
+    store = AdhocStore(tmp_path / "hosted-jobs", clock=hosted.clock)
+    jobs = AdhocRequestClient(store)
+    app = hosted.app(adhoc=jobs)
+    owner, member = hosted.client(app), hosted.client(app)
+    headers = _headers(_sign_in(owner, _OWNER))
+    _sign_in(member)
+    body = {"kind": "facts", "ticker": TICKER}
+    _private(owner.post(ADHOC, headers={**headers, ADHOC_HEADER: "short"}, json=body), 422)
+    created = _private(owner.post(ADHOC, headers=headers, json=body), 200).json()
+    capability = {ADHOC_HEADER: created["capability"]}
+    headers |= capability
+    status_path = f'{ADHOC}/{created["id"]}'
+    result_path = status_path + "/result"
+    assert _private(owner.post(ADHOC, headers=headers, json=body), 200).json() == created
+    assert store.finish(created["id"], _demo_facts(TICKER))
+
+    # Rebinding the host leaves both accounts and the inbox in place.
+    new_owner = hosted.client(hosted.app(owner_subject=_MEMBER, adhoc=jobs))
+    _sign_in(new_owner, _MEMBER)
+    for path in (status_path, result_path):
+        _private(owner.get(path), 404)
+        _private(owner.get(path, headers=capability), 200)
+        _private(member.get(path, headers=capability), 403)
+        denied = _private(new_owner.get(path, headers=capability), 404)
+        assert denied.json() == {"detail": UNKNOWN_ADHOC_MESSAGE}
 
 
 def test_disabled_model_is_reported_without_a_start(session, tmp_path):

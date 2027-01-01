@@ -13,10 +13,13 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version as package_version
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from conftest import copy_demo_snapshot
 from fastapi.testclient import TestClient
+from test_web_auth import _OWNER, _private, _sign_in
+from test_web_auth import hosted as hosted
 
 from portfolio_dashboard.backend.export import SNAPSHOT_SCHEMA
 from portfolio_dashboard.snapshot_source import (
@@ -260,6 +263,115 @@ def test_json_answers_revalidate_by_etag_and_compress(tmp_path):
     assert changed.status_code == 200
     assert changed.json()["age_minutes"] == status.json()["age_minutes"] + 5
     assert changed.headers["etag"] != status.headers["etag"]
+
+
+def test_hosted_public_shell_and_default_private_route_inventory(hosted, monkeypatch):
+    """AC1/AC2: every registered nonpublic route is stopped before reaching data or files."""
+    jobs = Mock()
+    files = Mock(side_effect=AssertionError("Private handbook access"))
+    monkeypatch.setattr(web_server.handbook, "load", files)
+    app = hosted.app(requests=jobs, adhoc=jobs)
+    anonymous, member = hosted.client(app), hosted.client(app)
+    _sign_in(member)
+
+    public = _private(anonymous.get("/"), 200)
+    assert public.headers["content-type"].startswith("text/html")
+    assert '<h1>Test</h1>' in public.text
+    assert '<script' not in public.text
+    assert _private(anonymous.get("/static/icons/icon.svg"), 200).content == (
+        STATIC_DIR / "icons/icon.svg"
+    ).read_bytes()
+
+    permitted = {
+        ("GET", "/"), ("GET", "/static/icons/icon.svg"), ("GET", "/api/auth/session"),
+        ("POST", "/api/auth/session"), ("POST", "/api/auth/logout"),
+    }
+    inventory = {
+        (method, re.sub(r"\{[^}]+\}", "synthetic", route.path))
+        for route in app.routes for method in getattr(route, "methods", ())
+    }
+    assert {("GET", "/api/depot"), ("POST", "/api/requests")} <= inventory
+    extra_private = {
+        ("GET", "/api/handbook/images/handbook_dcf.svg"), ("GET", "/static/index.html"),
+        ("GET", "/api/unknown"), ("GET", "/api/auth/unknown"), ("GET", "/static/icons/missing.svg"),
+    }
+    for method, path in sorted((inventory - permitted) | extra_private):
+        # A known origin lets even an unsafe request reach the session check.
+        headers = {"Origin": str(anonymous.base_url).rstrip("/"), "If-None-Match": "*"}
+        _private(anonymous.request(method, path, headers=headers), 401)
+        _private(member.request(method, path, headers=headers), 403)
+    hosted.reader.assert_not_called()
+    assert jobs.mock_calls == []
+    files.assert_not_called()
+
+
+def test_hosted_public_icon_cannot_escape_the_static_directory(hosted, tmp_path, monkeypatch):
+    """AC1: a symlink outside of the public bundle cannot serve a private file."""
+    bundle = tmp_path / "static"
+    (bundle / "icons").mkdir(parents=True)
+    private = tmp_path / "private.svg"
+    private.write_text("synthetic private file")
+    (bundle / "icons/icon.svg").symlink_to(private)
+    monkeypatch.setattr(web_server, "STATIC_DIR", bundle)
+
+    denied = _private(hosted.client().get("/static/icons/icon.svg"), 404)
+    assert "synthetic private file" not in denied.text
+
+
+def test_hosted_owner_reads_data_and_downloads_without_revalidation(hosted, tmp_path, monkeypatch):
+    """AC2/AC4: owner reads work and neither files nor JSON can produce a hosted 304."""
+    now = hosted.clock()
+    snapshot = SnapshotSource.from_dir(_copy_demo_snapshot(tmp_path), clock=hosted.clock)
+    legacy = _client(snapshot, now)
+    app = hosted.app(snapshot=snapshot)
+    owner, member = hosted.client(app), hosted.client(app)
+    _sign_in(owner, _OWNER)
+    _sign_in(member)
+    reads = Mock(wraps=snapshot.read_manifest)
+    monkeypatch.setattr(snapshot, "read_manifest", reads)
+
+    for path in ("/api/depot", "/static/index.html"):
+        ordinary = legacy.get(path)
+        reads.reset_mock()
+        headers = {"If-None-Match": ordinary.headers["etag"], "If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT"}
+        assert legacy.get(path, headers=headers).status_code == 304
+        reads.reset_mock()
+        denied = _private(member.get(path, headers=headers), 403)
+        assert denied.content != ordinary.content
+        reads.assert_not_called()
+        fresh = _private(owner.get(path, headers=headers), 200)
+        assert fresh.content == ordinary.content
+        assert "last-modified" not in fresh.headers
+
+    dashboard = _private(owner.get("/dashboard"), 200)
+    assert '<html lang="de" data-hosted="true">' in dashboard.text
+    assert "data-hosted" not in legacy.get("/").text
+    _private(owner.get("/api/handbook/images/handbook_dcf.svg"), 200)
+    _private(owner.get("/api/unknown"), 404)
+
+
+def test_hosted_new_route_reuses_only_verified_owner(hosted):
+    """AC2: an unlisted route requires a bound owner and verifies the provider once per request."""
+    app = hosted.app()
+    owner, member, anonymous = (hosted.client(app) for _ in range(3))
+    _sign_in(owner, _OWNER)
+    _sign_in(member)
+    forged = {"X-Owner": "true", "X-Subject": _OWNER, "Forwarded": "for=127.0.0.1"}
+    _private(anonymous.get("/owner", headers=forged), 401)
+    _private(member.get("/owner", params={"owner": _OWNER}, headers=forged), 403)
+    hosted.sdk.verify_session_cookie.reset_mock()
+    _private(owner.get("/owner"), 200)
+    hosted.sdk.verify_session_cookie.assert_called_once()
+
+
+def test_hosted_unavailable_provider_does_not_read_snapshot(hosted):
+    """AC2: provider verification failure keeps private data inaccessible."""
+    client = hosted.client()
+    _sign_in(client, _OWNER)
+    hosted.sdk.verify_session_cookie.side_effect = RuntimeError("synthetic private provider detail")
+    denied = _private(client.get("/api/depot"), 401)
+    assert "private provider detail" not in denied.text
+    hosted.reader.assert_not_called()
 
 
 @pytest.mark.parametrize(

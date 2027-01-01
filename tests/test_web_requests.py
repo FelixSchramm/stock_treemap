@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -17,6 +18,9 @@ from test_backend_daily import sources as sources
 from test_backend_requests import _dispatch_mocks, _submit
 from test_backend_requests import assumptions_queue as assumptions_queue
 from test_backend_requests import queue as queue
+from test_web_auth import _OWNER, _headers, _sign_in
+from test_web_auth import _private as _hosted_private
+from test_web_auth import hosted as hosted
 
 from portfolio_dashboard import request_client
 from portfolio_dashboard.backend import __main__ as cli
@@ -101,6 +105,40 @@ def test_post_from_the_tailnet_writes_one_request_file(folders, address):
     [path] = _files(folders)
     assert path == folders[0].resolve() / "requests" / f"{request_id}.json"
     assert json.loads(path.read_bytes()) == {"id": request_id, **FULL, "requested_at": NOW.isoformat()}
+
+
+def test_hosted_refresh_requires_owner_origin_csrf_and_direct_peer(hosted, folders, monkeypatch):
+    """AC3: rejected requests never reach the submission or parse the body."""
+    writer = LocalRequestClient(*folders, clock=hosted.clock)
+    submit = Mock(wraps=writer.submit_refresh)
+    monkeypatch.setattr(writer, "submit_refresh", submit)
+    app = hosted.app(requests=writer)
+    owner, member, anonymous = (hosted.client(app) for _ in range(3))
+    owner_headers = _headers(_sign_in(owner, _OWNER))
+    member_headers = _headers(_sign_in(member))
+    foreign_peer = hosted.client(app, peer="198.51.100.2")
+    foreign_peer.cookies.update(owner.cookies)
+    path = "/api/requests"
+    for browser, headers, status in (
+        (anonymous, owner_headers, 401),
+        (member, member_headers, 403),
+        (owner, {"Origin": owner_headers["Origin"]}, 403),
+        (owner, member_headers, 403),
+        (owner, {**owner_headers, "Origin": "https://other.example.test"}, 403),
+        (owner, {**owner_headers, "X-Forwarded-For": TAILNET}, 403),
+        (owner, {**owner_headers, "X-Forwarded-Proto": "https"}, 403),
+        (foreign_peer, owner_headers, 403),
+    ):
+        _hosted_private(browser.post(path, headers=headers, content=b"synthetic invalid JSON"), status)
+    submit.assert_not_called()
+    assert _files(folders) == []
+
+    tailnet = hosted.client(app, peer=TAILNET)
+    tailnet.cookies.update(owner.cookies)
+    response = _hosted_private(tailnet.post(path, headers=owner_headers, json=FULL), 200)
+    assert response.json()["status"] == "queued"
+    submit.assert_called_once_with("full", None)
+    assert len(_files(folders)) == 1
 
 
 @pytest.mark.parametrize(
