@@ -54,3 +54,6 @@ Make the same approach usable for another product through configuration and adap
 - The session status endpoint supplies the current CSRF proof, and a successful exchange returns its replacement. Status leaves the session cookie alone so an older response cannot clear a newer cookie.
 - `AppAuth.install` checks the owner before routing except for explicit method/path allowlists. `require_owner` in `web/app_auth.py` reuses the verified principal for the request.
 - The hosted dashboard marks its HTML with `data-hosted`. The shared browser API client reads the current CSRF proof from `GET /api/auth/session` before a dashboard POST.
+- `web/public_login.py` registers the public login and its exact asset routes. `web/static/js/auth/` holds the lazy Firebase adapter, browser session client and reusable form behavior.
+- `web/static/js/router.js:resumeView` rebuilds a return fragment from known dashboard routes and drops query parameters and free-form subroutes.
+- `web/static/js/shell.js:protectHostedShell` requires a fresh owner check before startup and discards a pending check after `pagehide`. A persisted history restore returns through the public entry.
