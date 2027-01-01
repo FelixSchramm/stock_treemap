@@ -1,14 +1,15 @@
-"""Typed repository for the account's instrument records and append-only bookings."""
+"""Typed repository for the account's instruments, bookings and other journal inputs."""
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from portfolio_dashboard.instruments import EquityForm
 from portfolio_dashboard.ledger import Transaction, TransactionKind
 from portfolio_dashboard.models import InstrumentType
-from portfolio_dashboard.sheet_tables import InstrumentRecord
+from portfolio_dashboard.sheet_tables import LEVERAGE_COLUMNS, InstrumentRecord
 
 from .database import JournalDbError
 
@@ -23,6 +24,8 @@ _BOOKING_COLUMNS = (
     "bezug_txn_id, broker_ref, notiz, erfasst_am, grund, entfernt"
 )
 _AMOUNT_REQUIRED = {TransactionKind.BUY, TransactionKind.SAVINGS_PLAN, TransactionKind.SALE}
+_DERIVATIVE_COLUMNS = ", ".join(LEVERAGE_COLUMNS)
+PriceSource = Literal["hand", "import"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +65,45 @@ class BookingVersion:
             amount_eur=booking.amount_eur, reference=booking.reference, broker_ref=booking.broker_ref,
             tax_eur=booking.tax_eur, price_eur=booking.price_eur,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class WatchlistEntry:
+    """A watchlist instrument and the account's notes and verification status."""
+
+    isin: str
+    note: str | None = None
+    provisional: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedPrice:
+    """An EUR price with separate quote day and recording time."""
+
+    isin: str
+    price_eur: Decimal
+    day: date | None
+    source: PriceSource
+    recorded_at: datetime
+
+    @property
+    def day_label(self) -> str:
+        """Report the quote day or explain that it is unknown."""
+        return "Kursstand unbekannt" if self.day is None else self.day.isoformat()
+
+
+@dataclass(frozen=True, slots=True)
+class DerivativeInputs:
+    """The raw leverage inputs in LEVERAGE_COLUMNS order, before any FX conversion."""
+
+    isin: str
+    direction: Literal["Long", "Short"]
+    factor_at_purchase: Decimal
+    underlying_at_purchase: Decimal
+    fx_at_purchase: Decimal
+    price_at_purchase_eur: Decimal
+    underlying_now: Decimal
+    fx_now: Decimal
 
 
 def _day_text(day: date) -> str:
@@ -110,6 +152,21 @@ class JournalRepository:
              _day_text(record.verified_on) if record.verified_on is not None else None),
         )
 
+    def add_instrument_without_isin(self, record: InstrumentRecord) -> InstrumentRecord:
+        """Assign a permanent internal ID to an instrument with an empty ISIN."""
+        if record.isin:
+            raise ValueError("Für eine interne Nummer muss die ISIN leer sein.")
+        self._begin_write()
+        row = self._db.execute(
+            "SELECT isin FROM instrument_intern WHERE konto_id = ? "
+            "ORDER BY length(ltrim(substr(isin, 3), '0')) DESC, ltrim(substr(isin, 3), '0') DESC LIMIT 1",
+            (self._account_id,),
+        ).fetchone()
+        number = int(row[0][2:]) + 1 if row else 1
+        assigned = replace(record, isin=f"X-{number:05d}")
+        self.add_instrument(assigned)
+        return assigned
+
     def instruments(self) -> tuple[InstrumentRecord, ...]:
         """Return the account's instruments by ISIN, with source row 0."""
         rows = self._db.execute(
@@ -125,6 +182,78 @@ class JournalRepository:
             for isin, name, kind, form, share_class, underlying, category, google, yahoo, venue, currency, verified
             in rows
         )
+
+    def add_watchlist_entry(self, entry: WatchlistEntry) -> None:
+        """Add one known instrument to the account's watchlist."""
+        self._db.execute(
+            "INSERT INTO watchlist (konto_id, isin, notiz, provisional) VALUES (?, ?, ?, ?)",
+            (self._account_id, entry.isin, entry.note, entry.provisional),
+        )
+
+    def watchlist_entries(self) -> tuple[WatchlistEntry, ...]:
+        """Return the account's watchlist entries by instrument ID."""
+        rows = self._db.execute(
+            "SELECT isin, notiz, provisional FROM watchlist WHERE konto_id = ? ORDER BY isin",
+            (self._account_id,),
+        )
+        return tuple(WatchlistEntry(isin, note, bool(provisional)) for isin, note, provisional in rows)
+
+    def add_manual_price(
+        self, isin: str, price_eur: Decimal, *, source: PriceSource, day: date | None = None,
+    ) -> None:
+        """Append a manual price, with no quote day unless one was supplied."""
+        price = _decimal_text(price_eur)
+        if price is None or price_eur < 0:
+            raise ValueError("Ein Kurs muss angegeben und darf nicht negativ sein.")
+        day_text = _day_text(day) if day is not None else None
+        self._begin_write()
+        now = datetime.now(UTC).isoformat(timespec="microseconds")
+        self._db.execute(
+            "INSERT INTO kurs_manuell (konto_id, isin, nummer, datum, kurs_eur, quelle, erfasst_am) "
+            "SELECT ?, ?, COALESCE(MAX(nummer), 0) + 1, ?, ?, ?, ? "
+            "FROM kurs_manuell WHERE konto_id = ? AND isin = ?",
+            (self._account_id, isin, day_text, price, source, now, self._account_id, isin),
+        )
+
+    def manual_prices(self, isin: str) -> tuple[RecordedPrice, ...]:
+        """Return the newest entry per quote day, with the newest day first and the undated entry last."""
+        rows = self._db.execute(
+            "SELECT datum, kurs_eur, quelle, erfasst_am FROM ("
+            "SELECT *, ROW_NUMBER() OVER (PARTITION BY datum ORDER BY erfasst_am DESC, nummer DESC) AS rang "
+            "FROM kurs_manuell WHERE konto_id = ? AND isin = ?"
+            ") WHERE rang = 1 ORDER BY datum DESC",
+            (self._account_id, isin),
+        )
+        return tuple(
+            RecordedPrice(isin, Decimal(price), date.fromisoformat(day) if day is not None else None,
+                          source, datetime.fromisoformat(recorded_at))
+            for day, price, source, recorded_at in rows
+        )
+
+    def add_derivative(self, inputs: DerivativeInputs) -> None:
+        """Store the exact input values of one leverage row."""
+        values = (
+            inputs.factor_at_purchase, inputs.underlying_at_purchase, inputs.fx_at_purchase,
+            inputs.price_at_purchase_eur, inputs.underlying_now, inputs.fx_now,
+        )
+        numbers = tuple(_decimal_text(value) for value in values)
+        if any(value is None or value <= 0 for value in values):
+            raise ValueError("Hebeldaten müssen vollständig und positiv sein.")
+        self._db.execute(
+            f"INSERT INTO derivat (konto_id, {_DERIVATIVE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (self._account_id, inputs.isin, inputs.direction, *numbers),
+        )
+
+    def derivative(self, isin: str) -> DerivativeInputs | None:
+        """Return stored leverage inputs, or None when no row exists."""
+        row = self._db.execute(
+            f"SELECT {_DERIVATIVE_COLUMNS} FROM derivat WHERE konto_id = ? AND isin = ?",
+            (self._account_id, isin),
+        ).fetchone()
+        if row is None:
+            return None
+        instrument_id, direction, *numbers = row
+        return DerivativeInputs(instrument_id, direction, *(Decimal(value) for value in numbers))
 
     def add_booking(self, booking: Booking) -> BookingVersion:
         """Assign the next number using all versions, including removals."""

@@ -42,17 +42,17 @@ def test_upgrade_from_schema_one_preserves_rows_and_enforces_integrity(
 ) -> None:
     """Apply the shipped 0002 to a disposable 0001 with a fixture-only sentinel row."""
     migration_dir = database._MIGRATIONS_DIR
-    old_dir = tmp_path / "migrations-v1"
+    old_dir = tmp_path / "migrations"
     old_dir.mkdir()
     shutil.copy(migration_dir / "0001_journal.sql", old_dir)
     path = tmp_path / "journal" / "upgrade.db"
-    with monkeypatch.context() as old:
-        old.setattr(database, "_MIGRATIONS_DIR", old_dir)
-        with closing(open_journal(path, create=True)) as db, db:
-            assert db.execute("PRAGMA user_version").fetchone() == (1,)
-            db.execute("CREATE TABLE fixture_only (value TEXT NOT NULL)")
-            db.execute("INSERT INTO fixture_only VALUES ('preserved')")
+    monkeypatch.setattr(database, "_MIGRATIONS_DIR", old_dir)
+    with closing(open_journal(path, create=True)) as db, db:
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        db.execute("CREATE TABLE fixture_only (value TEXT NOT NULL)")
+        db.execute("INSERT INTO fixture_only VALUES ('preserved')")
 
+    shutil.copy(migration_dir / "0002_bookings.sql", old_dir)
     with closing(open_journal(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (2,)
         assert db.execute("SELECT value FROM fixture_only").fetchall() == [("preserved",)]
