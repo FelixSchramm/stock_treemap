@@ -1,7 +1,6 @@
 /**
  * Entry point of the web app: wires the shell to the page.
  */
-import { readSession } from "./auth/session.js";
 import { showRefreshNote, watchRefresh } from "./refresh.js";
 import { mountRemovalBanner } from "./report-removal.js";
 import { mountReportBar } from "./report-session.js";
@@ -74,14 +73,7 @@ function startDashboard() {
 }
 
 if (document.documentElement?.dataset?.hosted === "true") {
-  const returnToLanding = protectHostedShell();
-  const session = await readSession().catch(() => null);
-  if (session?.authenticated === true && session.owner === true) {
-    document.body.hidden = false;
-    startDashboard();
-  } else {
-    returnToLanding();
-  }
+  await protectHostedShell(startDashboard);
 } else {
   startDashboard();
 }

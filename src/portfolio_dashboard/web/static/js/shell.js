@@ -3,6 +3,7 @@
  */
 import { analysisView } from "./analysis.js";
 import { analysisHash, readAnalysisChoice } from "./analysis-state.js";
+import { readSession } from "./auth/session.js";
 import { performanceView } from "./depot-performance.js";
 import { riskView } from "./depot-risk.js";
 import { depotNav, depotView } from "./depot.js";
@@ -32,14 +33,26 @@ let analysisChoice;
 // Newest route outside the Handbuch, where «Zurück» leads after a hint.
 let origin = null;
 
-/** Keep a history restore hidden until a fresh document has checked the owner session. */
-export function protectHostedShell() {
+/** Start only on current owner authorization, and keep history restores hidden. */
+export async function protectHostedShell(start) {
   const returnToLanding = () => location.replace(`/${resumeView(location.hash)}`);
-  addEventListener("pagehide", () => { document.body.hidden = true; });
+  let left = false;
+  addEventListener("pagehide", () => {
+    left = true;
+    document.body.hidden = true;
+  });
   addEventListener("pageshow", (event) => {
     if (event.persisted) returnToLanding();
   });
-  return returnToLanding;
+
+  const session = await readSession().catch(() => null);
+  if (left) return;
+  if (session?.authenticated === true && session.owner === true) {
+    document.body.hidden = false;
+    start();
+  } else {
+    returnToLanding();
+  }
 }
 
 /** Keep the tab links shareable, including the last sub-area of each analysis tab. */

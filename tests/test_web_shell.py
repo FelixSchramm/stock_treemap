@@ -186,6 +186,37 @@ def test_hosted_dashboard_checks_authorization_before_startup_and_hides_on_pageh
     }
 
 
+def test_hosted_dashboard_discards_startup_authorization_after_pagehide():
+    """#559 AC1: a delayed owner response cannot start a hidden or restored document."""
+    result = _run(
+        """
+        document.documentElement = { dataset: { hosted: "true" } };
+        document.body.hidden = true;
+        let resolveSession;
+        let requestStarted;
+        const requested = new Promise((resolve) => { requestStarted = resolve; });
+        const listeners = {};
+        const destinations = [];
+        const paths = [];
+        globalThis.addEventListener = (name, handler) => { listeners[name] = handler; };
+        globalThis.location = {hash: "#/depot", replace: (url) => destinations.push(url)};
+        globalThis.fetch = (path) => {
+          paths.push(path);
+          requestStarted();
+          return new Promise((resolve) => { resolveSession = resolve; });
+        };
+        const startup = load("app.js");
+        await requested;
+        listeners.pagehide();
+        listeners.pageshow({persisted: true});
+        resolveSession(Response.json({ authenticated: true, owner: true, csrf_token: "synthetic-proof" }));
+        await startup;
+        console.log(JSON.stringify({paths, destinations, hidden: document.body.hidden}));
+        """
+    )
+    assert result == {"paths": ["/api/auth/session"], "destinations": ["/#/depot"], "hidden": True}
+
+
 @pytest.mark.parametrize(("owner", "dashboard"), [(True, True), (False, True), (True, False)])
 def test_landing_resumes_only_allowed_dashboard_routes_for_the_owner(owner, dashboard):
     """#559 AC3: a remote return URL or free-form sub-area cannot control navigation."""
