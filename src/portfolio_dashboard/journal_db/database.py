@@ -9,7 +9,13 @@ import sqlite3
 import stat
 from collections.abc import Mapping
 from contextlib import suppress
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+
+from portfolio_dashboard.ledger import TransactionKind
+
+from .rules import booking_check_value
 
 _APPLICATION_ID = 0x4A4F5552  # JOUR
 _BUSY_TIMEOUT_SECONDS = 5.0
@@ -132,6 +138,35 @@ def _schema_version(db: sqlite3.Connection, latest: int) -> int:
     return version
 
 
+def _backfill_booking_check_values(db: sqlite3.Connection) -> None:
+    """Hash all schema 3 versions and refuse pre-existing active broker reference collisions."""
+    collision = db.execute(
+        "SELECT 1 FROM buchung_gueltig WHERE broker_ref IS NOT NULL AND broker_ref <> '' "
+        "GROUP BY konto_id, broker_ref HAVING COUNT(*) > 1 LIMIT 1"
+    ).fetchone()
+    if collision is not None:
+        raise JournalDbError("Mehrfach vergebene Broker-Referenzen verhindern die Aktualisierung.")
+
+    update_trigger = db.execute(
+        "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'buchung_update'"
+    ).fetchone()[0]
+    rows = db.execute(
+        "SELECT konto_id, txn_id, fassung, datum, isin, art, stueck, betrag_eur FROM buchung"
+    ).fetchall()
+    # D1-compatible SQL cannot compute the digest. The migration lock keeps the
+    # backfill and reinstatement of the append-only guard in the same commit.
+    db.execute("DROP TRIGGER buchung_update")
+    db.executemany(
+        "UPDATE buchung SET pruefwert = ? WHERE konto_id = ? AND txn_id = ? AND fassung = ?",
+        (
+            (booking_check_value(date.fromisoformat(day), isin, TransactionKind(kind), Decimal(quantity),
+                                 Decimal(amount) if amount is not None else None), account, txn_id, version)
+            for account, txn_id, version, day, isin, kind, quantity, amount in rows
+        ),
+    )
+    db.execute(update_trigger)
+
+
 def _migrate(db: sqlite3.Connection, migrations: list[str]) -> None:
     """Apply the pending migrations, each in one transaction with its version number.
 
@@ -147,6 +182,8 @@ def _migrate(db: sqlite3.Connection, migrations: list[str]) -> None:
         version = _schema_version(db, latest)
         if version < latest:
             db.executescript(migrations[version])
+            if version == 3:
+                _backfill_booking_check_values(db)
             db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
             db.execute(f"PRAGMA user_version = {version + 1}")
         db.execute("COMMIT")
@@ -175,6 +212,6 @@ def open_journal(path: str | Path, *, create: bool = False) -> sqlite3.Connectio
         except BaseException:
             db.close()
             raise
-    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+    except (OSError, RuntimeError, ValueError, InvalidOperation, sqlite3.Error):
         raise JournalDbError("Die Journaldatenbank konnte nicht geöffnet oder aktualisiert werden.") from None
     return db

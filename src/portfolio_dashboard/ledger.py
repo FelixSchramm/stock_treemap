@@ -107,7 +107,8 @@ class Ledger:
 
 
 def _warning(code: str, message: str, row: int) -> DataWarning:
-    return DataWarning(code, message, "transaktionen", row)
+    """Keep the Sheet row when the transaction came from the Sheet."""
+    return DataWarning(code, message, "transaktionen", row or None)
 
 
 def build_ledger(transactions: Sequence[Transaction]) -> Ledger:

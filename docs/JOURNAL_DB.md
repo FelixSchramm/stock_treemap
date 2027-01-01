@@ -37,6 +37,7 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 - Nur SQL, das Cloudflare D1 annimmt: kein `ATTACH`, `VACUUM`, `PRAGMA journal_mode`, `load_extension`, keine eigenen Funktionen und keine Transaktionsbefehle (`BEGIN`, `COMMIT` …) in der Datei. `tests/test_journal_db.py` prüft das für jede Migration.
 - Migration `0002` legt `konto`, `instrument`, `buchung` und die Sicht `buchung_gueltig` an und fügt Konto `1` ein. Das Upgrade von Schema 1 ist additiv und hat keine destruktiven Schritte. `tests/test_journal_db_bookings.py` führt es an einer temporären Datei aus und prüft Zeilenerhalt, Integrität und Fremdschlüssel.
 - Migration `0003` ergänzt die Eingabetabellen und die Vergabehistorie für interne IDs. Das Upgrade von Schema 2 erhält bestehende Zeilen ohne Lösch- oder Überschreibschritte. `tests/test_journal_db_inputs.py` probt es an einer temporären Datei mit synthetischen Instrumenten und Buchungsfassungen und prüft Integrität und Fremdschlüssel.
+- Migration `0004` ergänzt Prüfwerte, Anfrage-IDs und den SQL-Schutz gegen mehrfach vergebene Broker-Referenzen. Der lokale Migrationsläufer berechnet die Prüfwerte aller Fassungen, auch für korrigierte oder entfernte Buchungen. Dafür setzt er den Änderungsschutz innerhalb derselben Transaktion kurz aus und stellt ihn vor dem Commit wieder her. Bestehende Buchungsfelder und Zeilen bleiben erhalten. `tests/test_journal_db_rules.py` prüft das Upgrade von Schema 3 und den Rückfall bei einem Fehler an temporären Dateien.
 
 ## Buchungen und Fassungen
 
@@ -46,6 +47,10 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 - `correct_booking` und `remove_booking` hängen eine Fassung an die gültige Buchung an. `history(txn_id)` liefert auch frühere und entfernte Fassungen. Die Sicht `buchung_gueltig` liefert die höchste Fassung, sofern sie keine Entfernung ist.
 - `valid_bookings()` liefert die gültigen Fassungen nach Tag und Buchungsnummer. `BookingVersion.as_transaction()` übergibt die Felder für die FIFO-Berechnung an `ledger.py`. Die Quellzeile ist `0`, weil es keine Sheet-Zeile gibt.
 - Beträge und Stückzahlen werden als endliche `Decimal`-Werte übergeben. SQLite speichert sie als Text mit Dezimalpunkt, ohne Exponent und ohne überflüssige Nachkommastellen. Tage stehen im ISO-Format, Erfassungszeiten in UTC.
+- Vor jeder Änderung prüft `check_booking` den daraus entstehenden Stand des Kontos mit dem FIFO-Ledger. Auch nachträgliche Korrekturen und Entfernungen dürfen keinen späteren Abgang ungedeckt lassen. War ein Instrument schon vorher fehlerhaft, etwa nach dem Upgrade von Schema 3, sperrt das weder Buchungen anderer Instrumente noch das Entfernen seiner Buchungen. Eine neue oder korrigierte Buchung für dieses Instrument muss seinen Stand in Ordnung bringen. Eine gesetzte Broker-Referenz darf je Konto nur einmal in den gültigen Fassungen erscheinen.
+- Der Prüfwert ist SHA-256 über die kompakte JSON-Liste aus ISO-Tag, ISIN, Buchungsart, kanonischer Stückzahl und kanonischem Betrag. Dezimalwerte sind JSON-Strings. Ein fehlender Betrag ist `null`.
+- Eine neue oder korrigierte Buchung ohne Broker-Referenz, deren Prüfwert bereits im gültigen Journal vorkommt, löst `moegliche_dublette` aus. Die Meldung in `BookingRejected.check.warnings` nennt die bestehende `txn_id`. Nach Prüfung erlaubt `bestaetigt=True` die Buchung. Fehler in `BookingRejected.check.errors` sperren sie weiterhin.
+- Eine optionale `anfrage_id` gehört je Konto zu einer Buchung oder Korrektur. Ein erneuter Aufruf mit identischen Feldern liefert die ursprünglich gespeicherte Fassung, auch nach Korrektur oder Entfernung. Bei einer Korrektur gehören die Zielnummer und die Begründung zur Anfrage. Geänderte Felder mit derselben ID ergeben `request_id_conflict`.
 
 ## Watchlist, Kurse und Hebeldaten
 
@@ -63,6 +68,7 @@ cp -p "$JOURNAL_DB_FILE" '<private Kopie>'
 ```
 
 - **Migration schlägt fehl:** Der letzte vollständig gespeicherte Stand bleibt mit seinen Daten. Ursache beheben und erneut öffnen.
+- **Kollision in Schema 3:** Mehrfach vergebene Broker-Referenzen in gültigen Fassungen brechen Migration `0004` ab. Mit Schema-3-Code an einer privaten Kopie die kollidierenden Buchungen anhand der Abrechnungen prüfen und berechtigte Korrekturen als neue Fassungen erfassen. Das Upgrade zuerst an dieser Kopie wiederholen.
 - **Datei ist neuer als der Code** (nach einem Zurücksetzen des Codes): Sie wird abgelehnt und nicht verändert. Den neueren Code wieder einspielen oder die Kopie zurücklegen; spätere Änderungen fehlen in der Kopie.
 - **Kopie zurücklegen:** Schreiber anhalten, die Datei und eine vorhandene `-journal`-Datei gemeinsam wegschieben, dann die Kopie mit `cp -p` an den alten Platz legen. Eine alte `-journal`-Datei neben der Kopie kann diese beschädigen.
 - **Nach einem Absturz** liegt eventuell eine `-journal`-Datei neben der Datenbank. Nicht löschen: Das nächste Öffnen räumt sie auf.

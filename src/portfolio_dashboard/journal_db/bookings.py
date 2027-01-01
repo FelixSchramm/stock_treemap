@@ -12,6 +12,16 @@ from portfolio_dashboard.models import InstrumentType
 from portfolio_dashboard.sheet_tables import LEVERAGE_COLUMNS, InstrumentRecord
 
 from .database import JournalDbError
+from .rules import (
+    BookingCheck,
+    BookingIssue,
+    BookingRejected,
+    _day_text,
+    _decimal_text,
+    _field_error,
+    booking_check_value,
+    check_booking,
+)
 
 _INSTRUMENT_COLUMNS = (
     "isin, name, typ, aktienform, anteilsklasse, basiswert_isin, kategorie, google_symbol, "
@@ -21,9 +31,8 @@ _INSTRUMENT_TYPES = {"Aktie": InstrumentType.STOCK, "ETF": InstrumentType.ETF, "
 _INSTRUMENT_LABELS = {kind: label for label, kind in _INSTRUMENT_TYPES.items()}
 _BOOKING_COLUMNS = (
     "txn_id, fassung, datum, isin, art, stueck, kurs_eur, gebuehr_eur, steuern_eur, betrag_eur, "
-    "bezug_txn_id, broker_ref, notiz, erfasst_am, grund, entfernt"
+    "bezug_txn_id, broker_ref, notiz, erfasst_am, grund, entfernt, pruefwert, anfrage_id"
 )
-_AMOUNT_REQUIRED = {TransactionKind.BUY, TransactionKind.SAVINGS_PLAN, TransactionKind.SALE}
 _DERIVATIVE_COLUMNS = ", ".join(LEVERAGE_COLUMNS)
 PriceSource = Literal["hand", "import"]
 
@@ -43,6 +52,7 @@ class Booking:
     reference: str | None = None
     broker_ref: str | None = None
     note: str | None = None
+    anfrage_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,13 +66,14 @@ class BookingVersion:
     recorded_at: datetime
     reason: str | None
     removed: bool
+    check_value: str = ""
 
     def as_transaction(self) -> Transaction:
         """Return the ledger fields, with source row 0 because the database has no sheet rows."""
         booking = self.booking
         return Transaction(
             self.txn_id, booking.day, booking.isin, booking.kind, booking.quantity, 0,
-            amount_eur=booking.amount_eur, reference=booking.reference, broker_ref=booking.broker_ref,
+            amount_eur=booking.amount_eur, reference=booking.reference or None, broker_ref=booking.broker_ref or None,
             tax_eur=booking.tax_eur, price_eur=booking.price_eur,
         )
 
@@ -104,25 +115,6 @@ class DerivativeInputs:
     price_at_purchase_eur: Decimal
     underlying_now: Decimal
     fx_now: Decimal
-
-
-def _day_text(day: date) -> str:
-    """Encode an execution or verification day as ISO date text."""
-    if not isinstance(day, date) or isinstance(day, datetime):
-        raise TypeError("Ein Tag benötigt ein Datum.")
-    return day.isoformat()
-
-
-def _decimal_text(value: Decimal | None) -> str | None:
-    """Encode an optional finite Decimal without rounding or relying on Decimal context."""
-    if value is None:
-        return None
-    if not isinstance(value, Decimal):
-        raise TypeError("Zahlen benötigen den Typ Decimal.")
-    if not value.is_finite():
-        raise ValueError("Zahlen müssen endlich sein.")
-    text = format(value, "f") if value else "0"
-    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def _decimal_value(value: str | None) -> Decimal | None:
@@ -256,24 +248,33 @@ class JournalRepository:
         instrument_id, direction, *numbers = row
         return DerivativeInputs(instrument_id, direction, *(Decimal(value) for value in numbers))
 
-    def add_booking(self, booking: Booking) -> BookingVersion:
+    def add_booking(self, booking: Booking, *, bestaetigt: bool = False) -> BookingVersion:
         """Assign the next number using all versions, including removals."""
         self._begin_write()
+        if replay := self._replay(booking):
+            return replay
         row = self._db.execute(
             "SELECT txn_id FROM buchung WHERE konto_id = ? "
             "ORDER BY length(ltrim(substr(txn_id, 2), '0')) DESC, ltrim(substr(txn_id, 2), '0') DESC LIMIT 1",
             (self._account_id,),
         ).fetchone()
         number = int(row[0][1:]) + 1 if row else 1
-        return self._append(f"T{number:05d}", 1, booking, reason=None, removed=False)
+        proposed = BookingVersion(self._account_id, f"T{number:05d}", 1, booking, datetime.now(UTC), None, False)
+        return self._append(proposed, bestaetigt=bestaetigt)
 
-    def correct_booking(self, txn_id: str, booking: Booking, *, reason: str) -> BookingVersion:
+    def correct_booking(
+        self, txn_id: str, booking: Booking, *, reason: str, bestaetigt: bool = False,
+    ) -> BookingVersion:
         """Append replacement fields under the existing ID of a valid booking."""
-        return self._revise(txn_id, booking, reason)
+        self._begin_write()
+        if replay := self._replay(booking, txn_id=txn_id, reason=reason):
+            return replay
+        return self._revise(txn_id, booking, reason, bestaetigt=bestaetigt)
 
     def remove_booking(self, txn_id: str, *, reason: str) -> BookingVersion:
         """Append a removal carrying the last valid booking's fields."""
-        return self._revise(txn_id, None, reason)
+        self._begin_write()
+        return self._revise(txn_id, None, reason, bestaetigt=False)
 
     def history(self, txn_id: str) -> tuple[BookingVersion, ...]:
         """Return every version of a booking, in order from first to last."""
@@ -296,9 +297,31 @@ class JournalRepository:
         if not self._db.in_transaction:
             self._db.execute("BEGIN IMMEDIATE")
 
-    def _revise(self, txn_id: str, booking: Booking | None, reason: str) -> BookingVersion:
+    def _replay(
+        self, booking: Booking, *, txn_id: str | None = None, reason: str | None = None,
+    ) -> BookingVersion | None:
+        """Return the original version for an identical request, even after a later revision."""
+        if not isinstance(booking.anfrage_id, str):
+            return None
+        row = self._db.execute(
+            f"SELECT {_BOOKING_COLUMNS} FROM buchung WHERE konto_id = ? AND anfrage_id = ?",
+            (self._account_id, booking.anfrage_id),
+        ).fetchone()
+        if row is None:
+            return None
+        stored = self._read_version(row)
+        same_target = stored.version == 1 if txn_id is None else stored.version > 1 and stored.txn_id == txn_id
+        # Fields first: comparing a signaling NaN raises.
+        if same_target and stored.reason == reason and _field_error(booking) is None and stored.booking == booking:
+            return stored
+        raise BookingRejected(BookingCheck(errors=(BookingIssue(
+            "request_id_conflict", "Die Anfrage-ID gehört bereits zu einer anderen Änderung.",
+        ),)))
+
+    def _revise(
+        self, txn_id: str, booking: Booking | None, reason: str, *, bestaetigt: bool,
+    ) -> BookingVersion:
         """Advance the latest active version while holding the write lock."""
-        self._begin_write()
         row = self._db.execute(
             f"SELECT {_BOOKING_COLUMNS} FROM buchung_gueltig WHERE konto_id = ? AND txn_id = ?",
             (self._account_id, txn_id),
@@ -306,42 +329,45 @@ class JournalRepository:
         if row is None:
             raise JournalDbError("Für diese Nummer gibt es keine gültige Buchung.")
         previous = self._read_version(row)
-        return self._append(txn_id, previous.version + 1, booking or previous.booking,
-                            reason=reason, removed=booking is None)
+        proposed = BookingVersion(
+            self._account_id, txn_id, previous.version + 1,
+            booking if booking is not None else replace(previous.booking, anfrage_id=None),
+            datetime.now(UTC), reason, booking is None,
+        )
+        return self._append(proposed, bestaetigt=bestaetigt)
 
-    def _append(
-        self, txn_id: str, version: int, booking: Booking, *, reason: str | None, removed: bool
-    ) -> BookingVersion:
+    def _append(self, proposed: BookingVersion, *, bestaetigt: bool) -> BookingVersion:
         """Validate and insert one immutable version."""
+        booking = proposed.booking
+        instrument_exists = self._db.execute(
+            "SELECT 1 FROM instrument WHERE konto_id = ? AND isin = ?", (self._account_id, booking.isin),
+        ).fetchone() is not None
+        check = check_booking(proposed, self.valid_bookings(), instrument_exists=instrument_exists)
+        if check.errors or (check.warnings and bestaetigt is not True):
+            raise BookingRejected(check)
+
         quantity, price, fee, tax, amount = (
             _decimal_text(value) for value in
             (booking.quantity, booking.price_eur, booking.fee_eur, booking.tax_eur, booking.amount_eur)
         )
-        if quantity is None or booking.quantity <= 0:
-            raise ValueError("Die Stückzahl muss positiv sein.")
-        if amount is None and booking.kind in _AMOUNT_REQUIRED:
-            raise ValueError("Für diese Buchungsart ist der Betrag erforderlich.")
-        if (booking.amount_eur is not None and booking.amount_eur < 0
-                or booking.price_eur is not None and booking.price_eur < 0):
-            raise ValueError("Betrag und Kurs dürfen nicht negativ sein.")
-        now = datetime.now(UTC)
+        value = booking_check_value(booking.day, booking.isin, booking.kind, booking.quantity, booking.amount_eur)
         self._db.execute(
             f"INSERT INTO buchung (konto_id, {_BOOKING_COLUMNS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (self._account_id, txn_id, version, _day_text(booking.day), booking.isin, booking.kind.value,
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (self._account_id, proposed.txn_id, proposed.version, _day_text(booking.day), booking.isin, booking.kind.value,
              quantity, price, fee, tax, amount, booking.reference, booking.broker_ref, booking.note,
-             now.isoformat(), reason, int(removed)),
+             proposed.recorded_at.isoformat(), proposed.reason, int(proposed.removed), value, booking.anfrage_id),
         )
-        return BookingVersion(self._account_id, txn_id, version, booking, now, reason, removed)
+        return replace(proposed, check_value=value)
 
     def _read_version(self, row: tuple) -> BookingVersion:
         """Decode one selected database version and its exact values."""
         (txn_id, version, day, isin, kind, quantity, price, fee, tax, amount, reference, broker_ref, note,
-         recorded_at, reason, removed) = row
+         recorded_at, reason, removed, check_value, anfrage_id) = row
         booking = Booking(
             date.fromisoformat(day), isin, TransactionKind(kind), Decimal(quantity),
             amount_eur=_decimal_value(amount), price_eur=_decimal_value(price), fee_eur=_decimal_value(fee),
-            tax_eur=_decimal_value(tax), reference=reference, broker_ref=broker_ref, note=note,
+            tax_eur=_decimal_value(tax), reference=reference, broker_ref=broker_ref, note=note, anfrage_id=anfrage_id,
         )
         return BookingVersion(self._account_id, txn_id, version, booking, datetime.fromisoformat(recorded_at),
-                              reason, bool(removed))
+                              reason, bool(removed), check_value)
