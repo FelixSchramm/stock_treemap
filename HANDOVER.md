@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 659
-current_pr: 665
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/follow-ups-2
 issues: [657, 656, 634, 659]
 ---
@@ -10,17 +10,18 @@ issues: [657, 656, 634, 659]
 
 ## Done
 
-- #634: PR #663 merged as `4781a6d` after the full GitHub CI run passed for `e427cca`. Issue closed.
+- #659: PR #665 merged as `223a1c1` after the full GitHub CI run passed for `5b19f84`. Issue closed.
+- All issues of this run (#657, #656, #634, #659) are merged into `agents/follow-ups-2`.
 
 ## In progress
 
-- #659: PR #665 (`issue-659-tab-layout-file`) is open against `agents/follow-ups-2`. Affected test files and `ruff check .` pass locally; the full suite runs on GitHub.
+- Nothing.
 
 ## Next step
 
-- Review PR #665. Start with its `## Reviewer brief`; it lists the open doubts.
+- Owner: create the private layout file on the server and enter the ISIN per position in the Depot tab before switching bookings on (`docs/MCP_SERVER.md`).
 
 ## Open questions
 
 - Assumption: the booking writer never inserts rows in side tabs. The owner keeps blank rows above a total row and enters the first sale row by hand.
-- Assumption: later sales whose FIFO cost changes through a backdated trade are named in a warning, not rewritten in the sale tab.
+- Assumption: later sales and other positions whose cost changes through a backdated trade are named in a warning, not rewritten.
