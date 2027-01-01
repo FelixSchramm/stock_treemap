@@ -28,3 +28,28 @@ nach einer erfolgreichen Sitzungsprüfung Aussteller, Subjekt, Produkt und
 E-Mail-Verifikationsstatus. Der Web-Host entscheidet anhand der verifizierten
 Identität über Rollen und Datenzugriff und entfernt beim lokalen Abmelden
 das Sitzungscookie.
+
+## Firebase-Sitzungen
+
+`FirebaseSessions` nutzt das optionale Extra `firebase-auth` (`uv sync --locked
+--extra firebase-auth`). Der Adapter lädt das Admin SDK erst beim Sitzungstausch
+oder bei der Prüfung eines Sitzungscookies. Für die Serveranmeldung verwendet er
+Application Default Credentials und übergibt die Projekt-ID ausdrücklich an das
+SDK. Jedes Produkt braucht ein eigenes Firebase-Projekt. Die SDK-Option für den
+Auth-Emulator wird im Hosted-Betrieb abgewiesen. Die App verwendet ausschließlich
+Firebase Authentication.
+
+Beim Tausch muss die Anmeldung über Google oder E-Mail/Passwort erfolgt sein,
+die E-Mail-Adresse muss bestätigt sein und die Anmeldung darf standardmäßig
+höchstens fünf Minuten zurückliegen. Firebase stellt das Cookie standardmäßig
+für acht Stunden aus. Beide Fristen lassen sich beim Erzeugen des Adapters
+setzen. Der Adapter lässt beide Tokenarten vom SDK auf Widerruf, gesperrte Konten
+und Gültigkeit prüfen und bindet sie an das konfigurierte Projekt. Für die
+Kontozuordnung liefert er bei Sitzungscookies den kanonischen Firebase-Aussteller
+des Projekts und die Benutzer-ID. Der Web-Host muss die E-Mail-Verifikation vor
+der Freigabe privater Daten berücksichtigen.
+
+Bei fehlenden Zugangsdaten, Providerfehlern oder ungültigen Werten verweigert
+der Adapter die Operation ohne Ausgabe von Token, Kennungen oder Fehlerdetails.
+Die Anbindung an Web-Routen, Cookie-Attribute und CSRF-Schutz folgen im Web-Host.
+Die Vertragstests verwenden synthetische SDK-Antworten. [Firebase-Dokumentation zu Sitzungscookies](https://firebase.google.com/docs/auth/admin/manage-cookies)
