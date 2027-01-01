@@ -14,6 +14,7 @@ const UNAVAILABLE = "Anmeldung derzeit nicht verfügbar.";
 const THROTTLED = "Zu viele Versuche. Warte ein paar Minuten und versuche es erneut.";
 const CORRECT = "Bitte korrigiere die markierten Felder.";
 const MAIL_SENT = "E-Mail gesendet. Prüfe auch den Spam-Ordner.";
+const EXHAUSTED = "Erneut senden ist jetzt ausgeschöpft.";
 const RECOVERY_SENT = "Falls zu dieser Adresse ein Konto besteht, erhältst du eine E-Mail mit einem Link. "
   + "Prüfe auch den Spam-Ordner.";
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -167,7 +168,8 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
       }
       if (!unverified) return activate(session);
       showPending(address);
-      message.textContent = "Deine E-Mail-Adresse ist noch nicht bestätigt.";
+      message.textContent = `Deine E-Mail-Adresse ist noch nicht bestätigt.${
+        resends < RESEND_LIMIT ? "" : ` ${EXHAUSTED}`}`;
     }, signInFailure);
     if (!signedIn && view === "login") trigger.focus();
   }
@@ -181,7 +183,7 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
   /** Correct what the provider refused, without saying more about an existing account. */
   function registerFailure(code) {
     if (WEAK.has(code)) {
-      valid([[newPassword, "Dieses Passwort ist zu schwach. Nimm ein längeres mit Buchstaben, Ziffern und Zeichen."]]);
+      valid([[newPassword, "Dieses Passwort ist zu schwach. Nimm ein längeres mit Buchstaben, Ziffern und Sonderzeichen."]]);
       return "Bitte korrigiere das Passwort.";
     }
     if (code === "auth/invalid-email") {
@@ -269,7 +271,7 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
       resends += 1;
       const left = RESEND_LIMIT - resends;
       message.textContent = `${MAIL_SENT} ${left
-        ? `Erneut senden geht noch ${left}-mal.` : "Erneut senden ist jetzt ausgeschöpft."}`;
+        ? `Erneut senden geht noch ${left}-mal.` : EXHAUSTED}`;
     }, mailFailure);
     (resends < RESEND_LIMIT ? resend : back).focus();
   });
