@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 560
-current_pr: null
+current_pr: 674
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
@@ -15,8 +15,12 @@ issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 
 ## In progress
 
-- No active PR.
+- PR #674 (`issue-560-self-registration`) implements issue #560 and awaits review. Ruff and the changed-area tests pass locally, including the browser tests with headless Chromium. The full suite runs on GitHub.
 
 ## Next step
 
-- Read and implement issue #560 within the scope of the app-auth epic.
+- Review PR #674 against issue #560 and merge only when its full GitHub CI run is green.
+
+## Open questions
+
+- Owner: Firebase's default "one account per email" setting can itself join a Google sign-in to an existing account with the same address. The app never links accounts. Which setting the real project uses is operator work, described in `docs/APP_AUTH.md` (PR #674).
