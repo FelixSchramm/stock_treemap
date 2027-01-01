@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import struct
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urljoin
@@ -64,39 +65,29 @@ def test_public_shell_uses_second_products_configured_logo_labels_and_theme():
     assert "Bibliothek öffnen</button>" in page.text
     assert 'data-api-key="public&quot;key"' in page.text
     assert 'data-dashboard="false"' in page.text
+    assert 'data-return-url="https://landing.example.test/"' in page.text
     assert 'src="/static/icons/icon-192.png"' in page.text
     assert client.get("/static/icons/icon-192.png").status_code == 200
     assert client.get("/static/icons/icon-512.png").status_code == 401
     assert client.get("/dashboard").status_code == 401
 
 
-@pytest.mark.parametrize("width", (390, 1280))
-def test_public_login_in_chromium_at_supported_widths(width):
-    """#559 AC1/AC2/AC4: verify public layout, keyboard focus and status states using offline routes."""
+@contextmanager
+def _public_page(width: int, firebase_auth: str):
+    """Open the hosted public entry in one offline Chromium page with a fake provider SDK.
+
+    :param width: Viewport width in CSS pixels, 390 for a phone or 1280 for a desktop.
+    :param firebase_auth: Module source that stands in for ``firebase-auth.js``.
+    :return: The page, the list of requested URLs and the entry origin.
+    """
     chromium = shutil.which("chromium")
     if chromium is None:
         pytest.skip("chromium not found on PATH")
-    height = 844 if width == 390 else 800
     client = _landing_client(BrowserProductSettings(
         "fake-tree", "fake-project", "Stock Tree", "icon.svg", "dark", provider_api_key="fake-key",
     ))
     requests = []
-    sdk = {
-        "firebase-app.js": "export const initializeApp = () => ({});",
-        "firebase-auth.js": """
-            export const inMemoryPersistence = {};
-            export const initializeAuth = () => ({});
-            export class GoogleAuthProvider {}
-            export const browserPopupRedirectResolver = {};
-            export async function signInWithPopup() { throw { code: "auth/popup-closed-by-user" }; }
-            export function signInWithEmailAndPassword() {
-                return new Promise((resolve, reject) => {
-                    window.rejectSyntheticPassword = () => reject(new Error("synthetic-private-error"));
-                });
-            }
-            export async function signOut() {}
-        """,
-    }
+    sdk = {"firebase-app.js": "export const initializeApp = () => ({});", "firebase-auth.js": firebase_auth}
 
     def respond(route):
         """Reply to every browser request from the in-process host or the injected SDK."""
@@ -111,56 +102,195 @@ def test_public_login_in_chromium_at_supported_widths(width):
         else:
             route.abort()
 
-    def check_layout(page, controls):
-        """Assert each visible control fits the viewport without overflowing its box."""
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        for control in controls:
-            box = control.bounding_box()
-            assert box and 0 <= box["x"] < box["x"] + box["width"] <= width
-            assert 0 <= box["y"] < box["y"] + box["height"] <= height
-            assert control.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
-
     with sync_playwright() as driver:
         browser = driver.chromium.launch(executable_path=chromium)
         try:
-            page = browser.new_page(viewport={"width": width, "height": height})
+            page = browser.new_page(viewport={"width": width, "height": 844 if width == 390 else 800})
             page.route("**/*", respond)
             page.goto(str(client.base_url))
-            expect(page.get_by_role("heading", name="Stock Tree")).to_be_visible()
-            expect(page.get_by_text("Behalte dein Depot", exact=False)).to_be_visible()
-            google = page.get_by_role("button", name="Mit Google anmelden")
-            email = page.get_by_label("E-Mail-Adresse")
-            password = page.get_by_label("Passwort")
-            submit = page.get_by_role("button", name="Mit E-Mail anmelden")
-            status = page.get_by_role("status")
-            expect(google).to_be_enabled()
-            check_layout(page, (google, email, password, submit))
-            assert not any("gstatic.com" in url for url in requests)
-            expect(page.get_by_role("navigation")).to_have_count(0)
-            for control in (google, email, password, submit):
-                page.keyboard.press("Tab")
-                expect(control).to_be_focused()
-                assert control.evaluate("(el) => getComputedStyle(el).outlineStyle === 'solid'")
-            assert email.get_attribute("autocomplete") == "username"
-            assert password.get_attribute("autocomplete") == "current-password"
-            google.click()
-            expect(status).to_contain_text("Anmeldung abgebrochen")
-            check_layout(page, (status,))
-            email.fill("test@example.test")
-            password.fill("synthetic-password")
-            submit.click()
-            expect(status).to_have_text("Anmeldung läuft …")
-            expect(submit).to_be_disabled()
-            check_layout(page, (status,))
-            page.wait_for_function("() => typeof window.rejectSyntheticPassword === 'function'")
-            page.evaluate("window.rejectSyntheticPassword()")
-            expect(status).to_have_text("Anmeldung fehlgeschlagen. Bitte versuche es erneut.")
-            expect(password).to_have_value("")
-            check_layout(page, (status,))
-            assert [url for url in requests if "/api/" in url] == [str(client.base_url) + "/api/auth/session"]
-            assert not any("/dashboard" in url or "/assets/" in url for url in requests)
+            yield page, requests, str(client.base_url)
         finally:
             browser.close()
+
+
+def _check_layout(page, controls):
+    """Assert each visible control fits the viewport without overflowing its box."""
+    width, height = page.viewport_size["width"], page.viewport_size["height"]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    for control in controls:
+        box = control.bounding_box()
+        assert box and 0 <= box["x"] < box["x"] + box["width"] <= width
+        assert 0 <= box["y"] < box["y"] + box["height"] <= height
+        assert control.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+
+
+def _check_scrolled(page, controls):
+    """Check each control of a view that may be taller than the phone screen once it is scrolled to."""
+    for control in controls:
+        control.evaluate("(el) => el.scrollIntoView({ block: 'center' })")
+        _check_layout(page, (control,))
+
+
+def _tab_through(page, controls):
+    """Reach each control in order by keyboard and see its focus outline."""
+    for control in controls:
+        page.keyboard.press("Tab")
+        expect(control).to_be_focused()
+        assert control.evaluate("(el) => getComputedStyle(el).outlineStyle === 'solid'")
+
+
+@pytest.mark.parametrize("width", (390, 1280))
+def test_public_login_in_chromium_at_supported_widths(width):
+    """#559 AC1/AC2/AC4: verify public layout, keyboard focus and status states using offline routes."""
+    sdk = """
+        export const inMemoryPersistence = {};
+        export const initializeAuth = () => ({});
+        export class GoogleAuthProvider {}
+        export const browserPopupRedirectResolver = {};
+        export async function signInWithPopup() { throw { code: "auth/popup-closed-by-user" }; }
+        export function signInWithEmailAndPassword() {
+            return new Promise((resolve, reject) => {
+                window.rejectSyntheticPassword = () => reject(new Error("synthetic-private-error"));
+            });
+        }
+        export async function signOut() {}
+    """
+    with _public_page(width, sdk) as (page, requests, base):
+        expect(page.get_by_role("heading", name="Stock Tree")).to_be_visible()
+        expect(page.get_by_text("Behalte dein Depot", exact=False)).to_be_visible()
+        google = page.get_by_role("button", name="Mit Google anmelden")
+        email = page.locator("#auth-actions").get_by_label("E-Mail-Adresse")
+        password = page.locator("#auth-actions").get_by_label("Passwort")
+        submit = page.get_by_role("button", name="Mit E-Mail anmelden")
+        status = page.get_by_role("status")
+        expect(google).to_be_enabled()
+        _check_layout(page, (google, email, password, submit))
+        assert not any("gstatic.com" in url for url in requests)
+        expect(page.get_by_role("navigation")).to_have_count(0)
+        _tab_through(page, (google, email, password, submit))
+        assert email.get_attribute("autocomplete") == "username"
+        assert password.get_attribute("autocomplete") == "current-password"
+        google.click()
+        expect(status).to_contain_text("Anmeldung abgebrochen")
+        _check_layout(page, (status,))
+        email.fill("test@example.test")
+        password.fill("synthetic-password")
+        submit.click()
+        expect(status).to_have_text("Anmeldung läuft …")
+        expect(submit).to_be_disabled()
+        _check_layout(page, (status,))
+        page.wait_for_function("() => typeof window.rejectSyntheticPassword === 'function'")
+        page.evaluate("window.rejectSyntheticPassword()")
+        expect(status).to_have_text("Anmeldung fehlgeschlagen. Bitte versuche es erneut.")
+        expect(password).to_have_value("")
+        _check_layout(page, (status,))
+        assert [url for url in requests if "/api/" in url] == [base + "/api/auth/session"]
+        assert not any("/dashboard" in url or "/assets/" in url for url in requests)
+
+
+@pytest.mark.parametrize("width", (390, 1280))
+def test_account_views_in_chromium_at_supported_widths(width):
+    """#560 AC1–AC4: register, verify, resend and recover by keyboard with an offline provider."""
+    sdk = """
+        window.sdkCalls = [];
+        export const inMemoryPersistence = {};
+        export const initializeAuth = () => ({});
+        export class GoogleAuthProvider {}
+        export const browserPopupRedirectResolver = {};
+        export async function createUserWithEmailAndPassword(auth) {
+            window.sdkCalls.push("register");
+            auth.currentUser = {};
+        }
+        export async function sendEmailVerification(user, action) { window.sdkCalls.push("verify " + action.url); }
+        export async function sendPasswordResetEmail(auth, email, action) {
+            window.sdkCalls.push("reset " + action.url);
+            if (email.startsWith("unknown")) throw { code: "auth/user-not-found" };
+        }
+        export async function signInWithEmailAndPassword() { return { user: { emailVerified: false } }; }
+        export async function signOut() { window.sdkCalls.push("signOut"); }
+    """
+    with _public_page(width, sdk) as (page, requests, base):
+        heading = page.locator("#auth-heading")
+        status = page.get_by_role("status")
+        create = page.get_by_role("button", name="Konto erstellen")
+        forgot = page.get_by_role("button", name="Passwort vergessen?")
+        expect(create).to_be_enabled()
+        page.locator("#auth-submit").focus()
+        _tab_through(page, (forgot, create))
+        page.keyboard.press("Enter")
+
+        expect(heading).to_have_text("Konto erstellen")
+        expect(heading).to_be_focused()
+        expect(page.locator("#auth-actions")).to_be_hidden()
+        view = page.locator("#auth-register-form")
+        address = view.get_by_label("E-Mail-Adresse")
+        secret = view.get_by_label("Neues Passwort")
+        repeat = view.get_by_label("Passwort wiederholen")
+        cancel = view.get_by_role("button", name="Abbrechen")
+        controls = (address, secret, repeat, create, cancel)
+        _tab_through(page, controls)
+        create.press("Enter")
+        expect(address).to_be_focused()
+        expect(address).to_have_attribute("aria-invalid", "true")
+        expect(page.locator("#auth-new-email-error")).to_contain_text("name@example.de")
+        expect(status).to_have_text("Bitte korrigiere die markierten Felder.")
+        _check_scrolled(page, (*controls, page.locator("#auth-new-repeat-error")))
+        address.fill("test@example.test")
+        secret.fill("synthetic-password")
+        repeat.fill("synthetic-password")
+        repeat.press("Enter")
+
+        expect(heading).to_have_text("E-Mail bestätigen")
+        expect(status).to_have_text("E-Mail gesendet. Prüfe auch den Spam-Ordner.")
+        expect(page.get_by_text("test@example.test")).to_be_visible()
+        expect(view).to_be_hidden()
+        resend = page.get_by_role("button", name="E-Mail erneut senden")
+        back = page.get_by_role("button", name="Zur Anmeldung")
+        _tab_through(page, (resend, back))
+        _check_scrolled(page, (resend, back, status))
+        resend.press("Enter")
+        expect(status).to_contain_text("noch 2-mal")
+        back.click()
+        expect(heading).to_have_text("Anmelden")
+        expect(page.locator("#auth-pending")).to_be_hidden()
+
+        forgot.click()
+        expect(heading).to_have_text("Passwort zurücksetzen")
+        view = page.locator("#auth-recovery-form")
+        address = view.get_by_label("E-Mail-Adresse")
+        request = view.get_by_role("button", name="Link anfordern")
+        cancel = view.get_by_role("button", name="Abbrechen")
+        expect(address).to_have_value("")
+        _tab_through(page, (address, request, cancel))
+        answers = []
+        for mail in ("test@example.test", "unknown@example.test"):
+            address.fill(mail)
+            address.press("Enter")
+            expect(request).to_be_focused()
+            expect(status).to_contain_text("Falls zu dieser Adresse ein Konto besteht")
+            answers.append(view.inner_text() + status.inner_text())
+        assert answers[0] == answers[1]
+        _check_scrolled(page, (address, request, cancel, status))
+        cancel.click()
+        expect(heading).to_have_text("Anmelden")
+        expect(page.locator("#auth-email")).to_have_value("")
+
+        page.locator("#auth-email").fill("test@example.test")
+        page.locator("#auth-password").fill("synthetic-password")
+        page.locator("#auth-password").press("Enter")
+        expect(status).to_have_text("Deine E-Mail-Adresse ist noch nicht bestätigt.")
+        back.click()
+        expect(heading).to_have_text("Anmelden")
+
+        action = f"{base}/"
+        assert page.evaluate("window.sdkCalls") == [
+            "register", f"verify {action}", f"verify {action}", "signOut",
+            f"reset {action}", f"reset {action}", "signOut",
+        ]
+        assert page.url == action and "synthetic-password" not in page.content()
+        assert page.locator("input").evaluate_all("(all) => all.every((input) => input.value === '')")
+        assert [url for url in requests if "/api/" in url] == [f"{base}/api/auth/session"]
+        assert not any("/dashboard" in url or "/assets/" in url for url in requests)
 
 
 def test_hosted_dashboard_checks_authorization_before_startup_and_hides_on_pagehide():

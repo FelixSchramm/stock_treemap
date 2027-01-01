@@ -1,79 +1,246 @@
-/** Public sign-in controls and state. Branding, provider settings and destinations belong to the host. */
+/** Public account views: sign-in, registration, verification and recovery. Branding, provider settings,
+ * the return address and destinations belong to the host. Messages are chosen here by error code, so
+ * provider texts never reach the page. */
 
 import { loadFirebase } from "./firebase.js";
 import { exchangeSession, readSession } from "./session.js";
 
 const CANCELLED = new Set(["auth/popup-closed-by-user", "auth/cancelled-popup-request"]);
+const WEAK = new Set(["auth/weak-password", "auth/password-does-not-meet-requirements"]);
+// Answering these would tell a registered address apart from an unknown one.
+const CONCEALED = new Set(["auth/user-not-found", "auth/user-disabled"]);
 const FAILURE = "Anmeldung fehlgeschlagen. Bitte versuche es erneut.";
 const UNAVAILABLE = "Anmeldung derzeit nicht verfügbar.";
+const THROTTLED = "Zu viele Versuche. Warte ein paar Minuten und versuche es erneut.";
+const CORRECT = "Bitte korrigiere die markierten Felder.";
+const MAIL_SENT = "E-Mail gesendet. Prüfe auch den Spam-Ordner.";
+const EXHAUSTED = "Erneut senden ist jetzt ausgeschöpft.";
+const RECOVERY_SENT = "Falls zu dieser Adresse ein Konto besteht, erhältst du eine E-Mail mit einem Link. "
+  + "Prüfe auch den Spam-Ordner.";
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_HINT = "Gib eine vollständige E-Mail-Adresse ein, zum Beispiel name@example.de.";
+const MIN_PASSWORD = 6; // Firebase's minimum. A stricter project policy answers with its own error code.
+const RESEND_LIMIT = 3;
+const HEADINGS = {
+  login: "Anmelden", register: "Konto erstellen", pending: "E-Mail bestätigen", recovery: "Passwort zurücksetzen",
+};
 
-/** Wire the host's labeled form. Only one provider operation and exchange may be pending. */
+/** Wire the host's labeled views. Only one provider operation and exchange may be pending. */
 export async function mountLogin(panel, onSession, loadProvider = loadFirebase) {
-  const { project, apiKey } = panel.dataset;
+  const { project, apiKey, returnUrl } = panel.dataset;
   const configured = Boolean(project && apiKey);
-  const actions = document.getElementById("auth-actions");
-  const form = document.getElementById("auth-form");
-  const google = document.getElementById("auth-google");
-  const submit = document.getElementById("auth-submit");
-  const email = document.getElementById("auth-email");
-  const password = document.getElementById("auth-password");
-  const message = document.getElementById("auth-message");
+  const $ = (id) => document.getElementById(`auth-${id}`);
+  const views = { login: $("actions"), register: $("register-form"), pending: $("pending"), recovery: $("recovery-form") };
+  const heading = $("heading");
+  const message = $("message");
+  const form = $("form");
+  const google = $("google");
+  const submit = $("submit");
+  const email = $("email");
+  const password = $("password");
+  const newEmail = $("new-email");
+  const newPassword = $("new-password");
+  const repeat = $("new-repeat");
+  const recoveryEmail = $("recovery-email");
+  const resend = $("resend");
+  const back = $("back");
+  const buttons = [
+    google, submit, $("forgot"), $("register"), $("register-submit"), $("register-cancel"),
+    resend, back, $("recovery-submit"), $("recovery-cancel"),
+  ];
+  const hints = new Map([
+    [newEmail, $("new-email-error")], [newPassword, $("new-password-error")],
+    [repeat, $("new-repeat-error")], [recoveryEmail, $("recovery-email-error")],
+  ]);
+  let view = "login";
   let busy = true;
   let signedIn = false;
+  let resends = 0;
   let provider;
 
   /** Keep accessible status outside the busy controls so updates are announced immediately. */
   function setBusy(value) {
     busy = value;
-    actions.setAttribute("aria-busy", String(value));
-    google.disabled = submit.disabled = value || signedIn || !configured;
+    for (const element of Object.values(views)) element.setAttribute("aria-busy", String(value));
+    for (const button of buttons) button.disabled = value || signedIn || !configured;
+    if (resends >= RESEND_LIMIT) resend.disabled = true;
+  }
+
+  /** Show or remove the correction hint of one validated field. */
+  function hint(input, problem) {
+    hints.get(input).textContent = problem;
+    input.setAttribute("aria-invalid", String(Boolean(problem)));
+  }
+
+  /** Apply all hints, move to the first field that needs a correction and report whether none does. */
+  function valid(fields) {
+    for (const [input, problem] of fields) hint(input, problem);
+    const first = fields.find(([, problem]) => problem)?.[0];
+    first?.focus();
+    return !first;
+  }
+
+  /** Leaving a view or the page takes every typed value and hint with it. */
+  function clearInputs() {
+    for (const input of [email, password, ...hints.keys()]) input.value = "";
+    for (const input of hints.keys()) hint(input, "");
+    $("pending-email").textContent = "";
+  }
+
+  /** Switch to one view with empty fields and announce it through its heading. */
+  function show(name) {
+    view = name;
+    for (const [key, element] of Object.entries(views)) element.hidden = key !== name;
+    clearInputs();
+    heading.textContent = HEADINGS[name];
+    message.textContent = "";
+    heading.focus();
+  }
+
+  /** Explain that the address needs verification, keeping the provider session for a resend. */
+  function showPending(address) {
+    show("pending");
+    $("pending-email").textContent = address;
   }
 
   /** Hand the confirmed session to the host once the provider state is gone. */
   function activate(session) {
     signedIn = true;
-    actions.hidden = true;
-    document.getElementById("auth-heading").textContent = "Angemeldet";
+    clearInputs();
+    for (const element of Object.values(views)) element.hidden = true;
+    heading.textContent = "Angemeldet";
     message.textContent = onSession(session);
   }
 
-  /** Run sign-in, CSRF exchange and cleanup as one action. */
-  async function signIn(getToken, trigger) {
+  /** Drop the in-memory provider session. */
+  function release(sdk) {
+    return sdk.clear().catch(() => {
+      // A new document also clears the in-memory SDK if sign-out fails.
+      location.reload();
+      throw new Error("Provider sign-out failed");
+    });
+  }
+
+  /** Run one provider operation at a time and answer a failure by its code alone. */
+  async function run(progress, operation, failure) {
     if (busy || signedIn || !configured) return;
     setBusy(true);
-    message.textContent = "Anmeldung läuft …";
+    message.textContent = progress;
     try {
       try {
-        provider ??= await loadProvider({ project, apiKey });
+        provider ??= await loadProvider({ project, apiKey, returnUrl });
       } catch {
         message.textContent = "Anmeldung konnte nicht geladen werden. Lade die Seite neu oder versuche es erneut.";
         return;
       }
+      await operation(provider);
+    } catch (error) {
+      message.textContent = failure(error?.code);
+    } finally {
+      password.value = newPassword.value = repeat.value = "";
+      setBusy(false);
+    }
+  }
 
+  /** Describe a failed sign-in. The provider never joins two methods here, and neither does the app. */
+  function signInFailure(code) {
+    if (CANCELLED.has(code)) return "Anmeldung abgebrochen. Du kannst es erneut versuchen.";
+    if (code === "auth/popup-blocked") {
+      return "Das Google-Fenster wurde blockiert. Erlaube Pop-ups oder melde dich per E-Mail an.";
+    }
+    if (code === "auth/account-exists-with-different-credential") {
+      return "Diese Anmeldeart passt nicht zu deinem Konto. Melde dich so an wie bisher.";
+    }
+    return code === "auth/too-many-requests" ? THROTTLED : FAILURE;
+  }
+
+  /** Run sign-in, CSRF exchange and cleanup as one action; an unverified account waits instead. */
+  async function signIn(getToken, trigger, address = "") {
+    await run("Anmeldung läuft …", async (sdk) => {
+      let unverified = false;
       let session;
       try {
-        session = await exchangeSession(await getToken(provider));
+        const token = await getToken(sdk);
+        unverified = token === null;
+        if (!unverified) session = await exchangeSession(token);
       } finally {
-        await provider.clear().catch(() => {
-          // A new document also clears the in-memory SDK if sign-out fails.
-          location.reload();
-          throw new Error("Provider sign-out failed");
-        });
+        if (!unverified) await release(sdk);
       }
-      activate(session);
-    } catch (error) {
-      if (CANCELLED.has(error?.code)) {
-        message.textContent = "Anmeldung abgebrochen. Du kannst es erneut versuchen.";
-      } else if (error?.code === "auth/popup-blocked") {
-        message.textContent = "Das Google-Fenster wurde blockiert. Erlaube Pop-ups oder melde dich per E-Mail an.";
-      } else {
-        message.textContent = FAILURE;
-      }
-    } finally {
-      password.value = "";
-      setBusy(false);
-      if (!signedIn) trigger.focus();
+      if (!unverified) return activate(session);
+      showPending(address);
+      message.textContent = `Deine E-Mail-Adresse ist noch nicht bestätigt.${
+        resends < RESEND_LIMIT ? "" : ` ${EXHAUSTED}`}`;
+    }, signInFailure);
+    if (!signedIn && view === "login") trigger.focus();
+  }
+
+  /** Describe why no verification mail left. The account exists either way. */
+  function mailFailure(code) {
+    return code === "auth/too-many-requests"
+      ? THROTTLED : "Die E-Mail konnte nicht gesendet werden. Bitte versuche es erneut.";
+  }
+
+  /** Correct what the provider refused, without saying more about an existing account. */
+  function registerFailure(code) {
+    if (WEAK.has(code)) {
+      valid([[newPassword, "Dieses Passwort ist zu schwach. Nimm ein längeres mit Buchstaben, Ziffern und Sonderzeichen."]]);
+      return "Bitte korrigiere das Passwort.";
     }
+    if (code === "auth/invalid-email") {
+      valid([[newEmail, EMAIL_HINT]]);
+      return "Bitte korrigiere die E-Mail-Adresse.";
+    }
+    if (code === "auth/email-already-in-use") {
+      return "Mit dieser Adresse konnte kein Konto erstellt werden. Melde dich an oder setze dein Passwort zurück.";
+    }
+    return code === "auth/too-many-requests" ? THROTTLED : "Registrierung fehlgeschlagen. Bitte versuche es erneut.";
+  }
+
+  /** Validate locally, create the account once and ask the provider for the verification mail. */
+  async function register() {
+    if (busy) return;
+    const address = newEmail.value.trim();
+    const secret = newPassword.value;
+    const complete = valid([
+      [newEmail, EMAIL.test(address) ? "" : EMAIL_HINT],
+      [newPassword, secret.length >= MIN_PASSWORD ? "" : "Das Passwort ist noch zu kurz."],
+      [repeat, repeat.value && repeat.value === secret ? "" : "Gib hier dasselbe Passwort noch einmal ein."],
+    ]);
+    if (!complete) {
+      message.textContent = CORRECT;
+      return;
+    }
+    await run("Konto wird erstellt …", async (sdk) => {
+      await sdk.register(address, secret);
+      showPending(address);
+      message.textContent = "E-Mail wird gesendet …";
+      await sdk.sendVerification();
+      message.textContent = MAIL_SENT;
+    }, (code) => (view === "pending" ? mailFailure(code) : registerFailure(code)));
+    if (view === "register") {
+      ([newEmail, newPassword].find((input) => input.getAttribute("aria-invalid") === "true")
+        ?? $("register-submit")).focus();
+    }
+  }
+
+  /** Request a reset link with one outward answer for known and unknown addresses. */
+  async function recover() {
+    if (busy) return;
+    const address = recoveryEmail.value.trim();
+    if (!valid([[recoveryEmail, EMAIL.test(address) ? "" : EMAIL_HINT]])) {
+      message.textContent = CORRECT;
+      return;
+    }
+    await run("Anfrage läuft …", async (sdk) => {
+      try {
+        await sdk.reset(address);
+      } catch (error) {
+        if (!CONCEALED.has(error?.code)) throw error;
+      }
+      message.textContent = RECOVERY_SENT;
+    }, (code) => (code === "auth/too-many-requests"
+      ? THROTTLED : "Die Anfrage ist fehlgeschlagen. Bitte versuche es erneut."));
+    $("recovery-submit").focus();
   }
 
   google.addEventListener("click", () => signIn((sdk) => sdk.google(), google));
@@ -81,8 +248,38 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
     event.preventDefault();
     const username = email.value;
     const secret = password.value;
-    return signIn((sdk) => sdk.password(username, secret), submit);
+    return signIn((sdk) => sdk.password(username, secret), submit, username);
   });
+  for (const [id, name] of [["register", "register"], ["forgot", "recovery"],
+    ["register-cancel", "login"], ["recovery-cancel", "login"]]) {
+    $(id).addEventListener("click", () => {
+      if (!busy && !signedIn && configured) show(name);
+    });
+  }
+  views.register.addEventListener("submit", (event) => {
+    event.preventDefault();
+    return register();
+  });
+  views.recovery.addEventListener("submit", (event) => {
+    event.preventDefault();
+    return recover();
+  });
+  resend.addEventListener("click", async () => {
+    if (resends >= RESEND_LIMIT) return;
+    await run("E-Mail wird gesendet …", async (sdk) => {
+      await sdk.sendVerification();
+      resends += 1;
+      const left = RESEND_LIMIT - resends;
+      message.textContent = `${MAIL_SENT} ${left
+        ? `Erneut senden geht noch ${left}-mal.` : EXHAUSTED}`;
+    }, mailFailure);
+    (resends < RESEND_LIMIT ? resend : back).focus();
+  });
+  back.addEventListener("click", () => run("", async (sdk) => {
+    await release(sdk);
+    show("login");
+  }, () => FAILURE));
+  addEventListener("pagehide", clearInputs);
 
   try {
     const state = await readSession();

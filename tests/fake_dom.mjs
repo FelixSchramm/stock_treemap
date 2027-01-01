@@ -110,6 +110,12 @@ globalThis.MutationObserver = class {
   }
 };
 
+// Window events: a test reads the handlers from `windowListeners`.
+globalThis.windowListeners = {};
+globalThis.addEventListener = (type, listener) => {
+  globalThis.windowListeners[type] = listener;
+};
+
 globalThis.document = {
   body: new Element("body"),
   documentElement: {},
