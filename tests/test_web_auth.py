@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from fastapi import Depends
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from portfolio_dashboard.identity.config import (
@@ -23,6 +23,7 @@ from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.web import __main__ as web_main
 from portfolio_dashboard.web import app_auth
 from portfolio_dashboard.web.app_auth import AppAuth, require_owner, require_user
+from portfolio_dashboard.web.report_access import is_private_peer
 from portfolio_dashboard.web.server import create_app
 
 _ORIGIN = "https://tree.example.test"
@@ -80,16 +81,22 @@ def hosted(tmp_path, monkeypatch):
     reader = Mock(side_effect=AssertionError("Hosted auth must not load a snapshot"))
     source = SnapshotSource("dir", reader, reader)
 
-    def app(owner_subject=_OWNER, *, provider_project=_PROJECT, with_snapshot=True):
-        """Install test routes that exercise the production authorization dependencies."""
+    def app(owner_subject=_OWNER, *, provider_project=_PROJECT, with_snapshot=True,
+            snapshot=source, member_dependency=False, **kwargs):
+        """Build the production boundary or a separate host to exercise the member dependency."""
         settings = replace(product, browser=replace(product.browser, provider_project=provider_project))
         auth = AppAuth(settings, provider, accounts, owner_subject=owner_subject)
-        application = create_app(source if with_snapshot else None, app_auth=auth, clock=clock)
-
-        @application.api_route("/verified", methods=["GET", "PATCH"])
-        def verified(user=Depends(require_user)):
-            """Allow authenticated users, with CSRF on the mutation."""
-            return {"account_id": user.account_id}
+        if member_dependency:
+            application = FastAPI()
+            application.add_api_route(
+                "/verified", verified, methods=["GET", "PATCH"],
+            )
+            auth.install(
+                application, clock=clock, may_write=is_private_peer,
+                public_routes=frozenset({("GET", "/verified"), ("PATCH", "/verified")}),
+            )
+        else:
+            application = create_app(snapshot if with_snapshot else None, app_auth=auth, clock=clock, **kwargs)
 
         @application.get("/owner", dependencies=[Depends(require_owner)])
         def owner():
@@ -97,6 +104,10 @@ def hosted(tmp_path, monkeypatch):
             return {"allowed": True}
 
         return application
+
+    def verified(user=Depends(require_user)):
+        """Allow authenticated users, with CSRF on the mutation."""
+        return {"account_id": user.account_id}
 
     def client(application=None, *, peer="127.0.0.1", origin=_ORIGIN):
         """Create an offline HTTPS client with a controlled connected peer."""
@@ -145,7 +156,7 @@ def test_anonymous_bootstrap_and_exchange(hosted, with_snapshot):
     assert not hosted.db.exists()
     hosted.load_sdk.assert_not_called()
     hosted.reader.assert_not_called()
-    assert client.get("/api/depot").status_code == 404
+    _private(client.get("/api/depot"), 401)
 
     exchange = _private(_exchange(client, csrf), 200)
     refreshed = exchange.json()["csrf_token"]
@@ -365,7 +376,7 @@ def test_logout_with_rotated_proof_leaves_current_session_untouched(hosted):
 
 def test_status_is_current_and_only_verified_owner_is_allowed(hosted):
     """AC3. Each browser only sees its own state and forged role headers grant nothing."""
-    application = hosted.app()
+    application = hosted.app(member_dependency=True)
     member = hosted.client(application)
     owner = hosted.client(application)
     _private(member.get("/verified"), 401)
@@ -443,7 +454,7 @@ def test_logout_clears_cookies_and_invalidates_the_local_session(hosted, expired
 
     replay = hosted.client(application)
     replay.cookies.set(_SESSION, handle, domain="tree.example.test", path="/")
-    _private(replay.get("/verified"), 401)
+    _private(replay.get("/owner"), 401)
     _private(_exchange(replay, csrf), 403)
     _private(replay.post(_LOGOUT, headers=_headers(csrf)), 403)
 
@@ -488,14 +499,14 @@ def test_bootstrap_capacity_does_not_evict_authenticated_sessions(hosted, monkey
     csrf = first.get(_STATUS).json()["csrf_token"]
     second.get(_STATUS)
     _private(_exchange(first, csrf), 403)
-    _private(member.get("/verified"), 200)
+    assert _private(member.get(_STATUS), 200).json()["authenticated"]
 
 
 def test_auth_errors_are_private_even_before_routing_and_on_unexpected_failure(hosted, monkeypatch):
     """AC3. Cache protection also covers method errors and unexpected server errors."""
     client = hosted.client()
-    _private(client.put(_STATUS), 405)
-    _private(client.get(_STATUS + "/"), 404)
+    _private(client.put(_STATUS), 403)
+    _private(client.get(_STATUS + "/"), 401)
     _private(client.get(_STATUS, headers={"Host": "wrong.example.test"}), 403)
 
     csrf = client.get(_STATUS).json()["csrf_token"]
@@ -529,18 +540,21 @@ def test_feature_off_and_demo_keep_existing_entry_points(hosted):
     hosted.load_sdk.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", ["hosted", "broken"])
-def test_private_cli_rejects_hosted_or_incomplete_settings(mode, tmp_path, capsys):
+@pytest.mark.parametrize(("mode", "project", "message"), [
+    ("hosted", _PROJECT, "HTTPS-ASGI-App"),
+    ("hosted", "", "APP_AUTH_PROVIDER_PROJECT"),
+    ("broken", _PROJECT, "APP_AUTH_MODE"),
+])
+def test_private_cli_rejects_hosted_or_incomplete_settings(mode, project, message, tmp_path, capsys):
     """Hosted environment settings cannot fall back to the legacy private application."""
     with pytest.raises(SystemExit) as exc:
         web_main.parse_settings([], {
-            "APP_AUTH_MODE": mode, "APP_AUTH_PRODUCT_KEY": _PRODUCT, "APP_AUTH_PROVIDER_PROJECT": _PROJECT,
+            "APP_AUTH_MODE": mode, "APP_AUTH_PRODUCT_KEY": _PRODUCT, "APP_AUTH_PROVIDER_PROJECT": project,
             "APP_AUTH_ORIGIN": _ORIGIN, "APP_AUTH_DISPLAY_NAME": "Test", "APP_AUTH_LOGO": "logo",
             "APP_AUTH_THEME": "theme", "PORTFOLIO_SNAPSHOT_DIR": str(tmp_path),
         })
     assert exc.value.code == 2
-    expected = "APP_AUTH_MODE" if mode == "broken" else "HTTPS-ASGI-App"
-    assert expected in capsys.readouterr().err
+    assert message in capsys.readouterr().err
 
 
 def test_demo_mode_needs_no_snapshot_settings():

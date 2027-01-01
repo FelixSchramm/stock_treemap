@@ -21,11 +21,13 @@ import hmac
 import json
 import logging
 import os
+import secrets
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from html import escape
 from importlib.metadata import version as package_version
 from ipaddress import ip_address, ip_network
 from mimetypes import guess_type
@@ -36,7 +38,7 @@ from fastapi import Body, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -75,6 +77,7 @@ from portfolio_dashboard.request_client import (
     LocalRequestClient,
     PendingRequest,
     RequestError,
+    bind_adhoc_capability,
     interpret_status,
 )
 from portfolio_dashboard.sheet_tables import InstrumentRecord
@@ -101,7 +104,7 @@ from portfolio_dashboard.valuation_overview import (
     OverviewRow,
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
-from portfolio_dashboard.web.app_auth import AppAuth
+from portfolio_dashboard.web.app_auth import AppAuth, require_owner
 from portfolio_dashboard.web.report_access import (
     INTERNAL_ERROR_MESSAGE,
     OWNER_FORBIDDEN_MESSAGE,
@@ -180,6 +183,7 @@ from portfolio_dashboard.web.views.watchlist import PERIODS as COURSE_PERIODS
 from portfolio_dashboard.web.views.watchlist import watchlist_view
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+_PUBLIC_ICON = "/static/icons/icon.svg"
 UNKNOWN_PERIOD_MESSAGE = f"Unbekannter Zeitraum. Erlaubt sind: {', '.join(PERIODS)}."
 # Watchlist and Märkte have no purchase data, so they know the course periods only.
 UNKNOWN_COURSE_PERIOD_MESSAGE = (
@@ -590,8 +594,8 @@ def create_app(
     Only the bundled demo source (``SnapshotSource.from_demo()``) is treated as
     synthetic data without staleness warnings; a flag could hide warnings on real data.
 
-    :param source: Legacy snapshot source. The hosted app needs no source.
-    :param app_auth: Explicit hosted session API configuration, ignored by the bundled demo.
+    :param source: Snapshot source, or ``None`` for a hosted app without a dataset.
+    :param app_auth: Explicit hosted access configuration, ignored by the bundled demo.
     :param requests: Writer of refresh requests; ``None`` and the demo source disable them.
     :param adhoc: Client of the ad-hoc requests; ``None`` (default) disables them. The demo source
         ignores it and uses ``DemoAdhocClient``, which invents its answers.
@@ -606,25 +610,16 @@ def create_app(
     :param clock: Reference clock for data age and staleness.
     :return: Configured FastAPI application.
     """
-    if app_auth is not None and (source is None or source.name != "demo"):
-        # Hosted requests must never fall through to the legacy owner's snapshot or jobs.
-        app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
-        app_auth.install(app, clock=clock, may_write=is_private_peer)
-        return app
-    if source is None:
+    demo = source is not None and source.name == "demo"
+    if demo:
+        app_auth = None
+    hosted = app_auth is not None
+    if source is None and not hosted:
         raise ValueError("Für den Betrieb ohne Hosted-Anmeldung fehlt die Snapshot-Quelle.")
 
-    coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
-    # The coordinator holds mutable cached and pinned state, and FastAPI runs
-    # sync routes in a thread pool.
-    coordinator_lock = threading.Lock()
-    code_version = package_version("portfolio-dashboard")
     static_files = _RevalidatedStaticFiles(directory=STATIC_DIR)
-    stylesheet = tokens_css(CI).encode()
-    assets = _Assets(STATIC_DIR, stylesheet)
-    manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
 
-    if source.name == "demo":
+    if demo:
         # Never the operator's inbox, OIDC settings or report store: the demo stays isolated in memory.
         adhoc = DemoAdhocClient(clock)
         report_access = None
@@ -634,14 +629,14 @@ def create_app(
 
     active_report_access = (
         ReportAccess(report_access, clock=clock)
-        if report_access is not None and report_access.enabled
+        if source is not None and report_access is not None and report_access.enabled
         else None
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         """Delete expired ad-hoc files at start and then regularly, with or without requests."""
-        if adhoc is None:
+        if source is None or adhoc is None:
             yield
             return
 
@@ -659,10 +654,33 @@ def create_app(
             task.cancel()
 
     # No interactive API docs: they load external scripts and widen the surface.
-    app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app = FastAPI(
+        title="Depot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan,
+        redirect_slashes=not hosted,
+    )
+    if app_auth is not None:
+        display_name = escape(app_auth.product.browser.display_name)
+
+        @app.get("/")
+        def public_shell() -> HTMLResponse:
+            """Serve the public entry without loading application data or starting the dashboard."""
+            return HTMLResponse(
+                '<!doctype html><html lang="de"><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                f'<link rel="icon" href="{_PUBLIC_ICON}"><title>{display_name}</title></head>'
+                f'<body><main><h1>{display_name}</h1>'
+                '<p>Für das Depot ist eine Anmeldung erforderlich.</p></main></body></html>'
+            )
+
+        @app.get(_PUBLIC_ICON)
+        async def public_icon(request: Request) -> Response:
+            """Serve only the bundled icon through the static directory containment check."""
+            return await static_files.get_response("icons/icon.svg", request.scope)
+
     app.state.report_access = active_report_access
     # Inside the compression, so the ETag belongs to the content and not to its encoding.
-    app.add_middleware(_ApiRevalidation)
+    if not hosted:
+        app.add_middleware(_ApiRevalidation)
     # Level 5 saves most of the time of the default 9 for about 5 % more bytes.
     app.add_middleware(GZipMiddleware, compresslevel=5)
     app.add_middleware(_WriteGuard)
@@ -687,8 +705,30 @@ def create_app(
             membership_checker=report_membership_checker,
             instrument_provider=report_instrument_provider,
         )
-    # Outermost, so refusals of the guards are marked as well.
+    # Keep the existing private-mode headers for reports and ad-hoc routes.
     app.add_middleware(_PrivateNoStore)
+    if app_auth is not None:
+        app_auth.install(
+            app, clock=clock, may_write=is_private_peer,
+            public_routes=frozenset({("GET", "/"), ("GET", _PUBLIC_ICON)}),
+        )
+    if source is None:
+        return app
+
+    coordinator = SnapshotCoordinator(source, clock=clock, demo=demo)
+    # The coordinator holds mutable cached and pinned state, and FastAPI runs
+    # sync routes in a thread pool.
+    coordinator_lock = threading.Lock()
+    code_version = package_version("portfolio-dashboard")
+    stylesheet = tokens_css(CI).encode()
+    assets = _Assets(STATIC_DIR, stylesheet)
+    manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
+
+    def store_capability(request: Request, capability: str | None) -> str | None:
+        """Bind hosted jobs to the verified account as well as the browser capability."""
+        if hosted:
+            return bind_adhoc_capability(capability, require_owner(request).account_id)
+        return capability
 
     # The reason why no request can be filed, or None.
     requests_blocked = (
@@ -921,6 +961,7 @@ def create_app(
 
     @app.post("/api/dcf/preview")
     def dcf_preview(
+        request: Request,
         draft: Annotated[Draft, Body()],
         identity: Annotated[str | None, Body()] = None,
         session: Annotated[_SessionReport | None, Body()] = None,
@@ -931,7 +972,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=PREVIEW_BASIS_MESSAGE)
         try:
             if session is not None:
-                facts = adhoc_facts(session.facts_id, capability)
+                facts = adhoc_facts(session.facts_id, store_capability(request, capability))
                 now = valuation_time(facts)
                 return {
                     "available": True,
@@ -1142,9 +1183,11 @@ def create_app(
         elif submission.archive is True or submission.archival_notice is True:
             raise HTTPException(status_code=503, detail=REPORTS_DISABLED_MESSAGE)
         client = enabled_adhoc()
+        if hosted and capability is None and submission.kind != ASSESSMENT_KIND:
+            capability = secrets.token_urlsafe(32)
         try:
-            job, capability = client.submit(
-                submission.kind, submission.ticker, capability,
+            job, stored_capability = client.submit(
+                submission.kind, submission.ticker, store_capability(request, capability),
                 facts_id=submission.facts_id, consent=submission.consent,
                 archival_owner_ref=archival_owner_ref,
                 archival_notice_version=archival_notice_version,
@@ -1153,7 +1196,9 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from None
         except RequestError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from None
-        answer: dict[str, object] = {"id": job.id, "ticker": job.ticker, "capability": capability}
+        answer: dict[str, object] = {
+            "id": job.id, "ticker": job.ticker, "capability": capability if hosted else stored_capability,
+        }
         if archival_owner_ref is not None:
             answer["archival_requested"] = True
             answer["archival_notice_version"] = archival_notice_version
@@ -1161,9 +1206,10 @@ def create_app(
 
     @app.get(ADHOC_PATH + "requests/{request_id}")
     def adhoc_status(
-        request_id: str, capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
+        request: Request, request_id: str, capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
     ) -> dict[str, object]:
         """Return the state of one ad-hoc request of this session."""
+        capability = store_capability(request, capability)
         client = enabled_adhoc()
         view = client.status(request_id, capability)
         if view is None:
@@ -1186,9 +1232,10 @@ def create_app(
 
     @app.get(ADHOC_PATH + "requests/{request_id}/result")
     def adhoc_result(
-        request_id: str, capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
+        request: Request, request_id: str, capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
     ) -> dict[str, object]:
         """Return the view model of one finished ad-hoc request of this session."""
+        capability = store_capability(request, capability)
         client = enabled_adhoc()
         job, stored = client.owned(request_id, capability), client.result(request_id, capability)
         if job is None or stored is None:
@@ -1206,11 +1253,11 @@ def create_app(
 
     @app.post(ADHOC_PATH + "requests/{request_id}/valuation", response_model=None)
     def adhoc_valuation(
-        request_id: str, inputs: Annotated[SessionInputs, Body()],
+        request: Request, request_id: str, inputs: Annotated[SessionInputs, Body()],
         capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
     ) -> dict[str, object] | Response:
         """Return the temporary report of confirmed inputs with its preview editor; nothing is written."""
-        facts = adhoc_facts(request_id, capability)
+        facts = adhoc_facts(request_id, store_capability(request, capability))
         now = valuation_time(facts)
         try:
             return session_view(session_report(facts, inputs, now), now)
@@ -1229,6 +1276,7 @@ def create_app(
         requires both owner authorization (matching ``owner_ref``) and the original
         capability before attaching derived DCF results to that exact report.
         """
+        capability = store_capability(request, capability)
         client = enabled_adhoc()
         job, stored = client.owned(request_id, capability), client.result(request_id, capability)
         if job is None or stored is None or job.kind != ASSESSMENT_KIND:
@@ -1279,7 +1327,7 @@ def create_app(
         """Serve one static file under the version the page names, for good."""
         return assets.response(version, name)
 
-    @app.get("/")
+    @app.get("/dashboard" if hosted else "/")
     def index(request: Request) -> Response:
         """Serve ``index.html`` with revalidation; it names the current version of every file."""
         return _revalidated(request, assets.current().index, "text/html")
