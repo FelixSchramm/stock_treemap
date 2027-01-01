@@ -211,7 +211,7 @@ def test_two_products_share_the_modules_but_no_account_or_session(stack):
 
 
 def test_the_second_product_shows_only_its_own_branding(stack):
-    """AC1: settings alone brand the reused sign-in page, without a trace of the first product."""
+    """AC1: settings alone brand the reused sign-in page, without any setting of the first product."""
     tree = _client(stack.app(_TREE), _TREE).get("/").text
     library = _client(stack.app(_LIBRARY), _LIBRARY).get("/").text
     own_library = (
@@ -661,7 +661,8 @@ def test_an_account_change_leaves_nothing_of_the_owner_in_a_real_browser(stack):
                 "library-project.id.synthetic", "synthetic-password",
             ]
             seen = [*requests, *output]
-            for page in (switched, second):
+            # Session storage belongs to one tab, and only the first one held the capability.
+            for page in (owner, restored, switched, second):
                 stored = page.evaluate(_PERSISTED)
                 local = stored.pop("local")
                 assert {key for key, _ in local} <= {"theme", "term-seen"}
