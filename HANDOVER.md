@@ -1,21 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 447
-current_pr: null
+current_pr: 650
 integration_branch: agents/follow-ups
 issues: [414, 447, 449, 580, 606, 608, 622]
 ---
 
 # HANDOVER
 
-## Done
-
-- Issue **#414** closed after PR **#649** merged into `agents/follow-ups` as `1e83f04`. Full GitHub CI passed for `48b2656`.
-
 ## In progress
 
-- Issue **#447** is queued for the Worker.
+- PR **#650** implements issue **#447** at `30cba53`. The 77 targeted tests and Ruff passed locally.
 
 ## Next step
 
-- Start issue **#447** as `WORKER` on a branch from `agents/follow-ups`.
+- Review PR **#650** against issue **#447** and check full GitHub CI for the PR head.
