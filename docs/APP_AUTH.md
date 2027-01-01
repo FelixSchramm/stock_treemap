@@ -19,7 +19,10 @@ Besitzerbindung verwalten Provider-Adapter und Web-Host separat.
 `SessionOperations` bindet einen Provider-Adapter an genau ein Produkt und
 Projekt. Der Adapter prüft das Provider-Token beim Sitzungstausch und liefert
 nach einer erfolgreichen Sitzungsprüfung Aussteller, Subjekt, Produkt und
-E-Mail-Verifikationsstatus. Der Web-Host entscheidet anhand der verifizierten
+E-Mail-Verifikationsstatus, dazu Name und E-Mail-Adresse, soweit der Provider sie
+nennt. Beide sind vom Kontoinhaber gewählter Anzeigetext ohne Steuerzeichen,
+höchstens 320 Zeichen lang, und gehen in keine Zugriffsentscheidung ein. Der
+Web-Host entscheidet anhand der verifizierten
 Identität über Rollen und Datenzugriff und entfernt beim lokalen Abmelden
 das Sitzungscookie.
 
@@ -54,7 +57,9 @@ Ein HTTPS-ASGI-Host übergibt die geparsten Hosted-Produkteinstellungen,
 leitet den kanonischen Aussteller `https://securetoken.google.com/<Projekt>`
 aus dem konfigurierten Provider-Projekt ab. Die optionale
 `owner_subject`-Einstellung benennt das Besitzersubjekt in genau diesem
-Projekt. Ohne diese Einstellung erhalten verifizierte Konten Mitgliederrechte.
+Projekt. Jedes andere verifizierte Konto braucht die
+[Freigabe durch den Besitzer](#freigabe-neuer-konten); ohne diese Einstellung
+kann niemand freigeben.
 `create_app(source, app_auth=...)` wählt den Hosted-Einstieg. Mit `source=None`
 steht er auch ohne Depotdaten zur Verfügung. Der bisherige HTTP-CLI-Einstieg
 weist `APP_AUTH_MODE=hosted` ab. Der direkte Privatbetrieb und die Demo sind
@@ -64,9 +69,10 @@ weist `APP_AUTH_MODE=hosted` ab. Der direkte Privatbetrieb und die Demo sind
 und die unten aufgeführten Sitzungsrouten. Die Startseite lädt keine Depotdaten.
 Alle weiteren Pfade verlangen eine verifizierte Besitzeranmeldung, auch
 `/dashboard`, Downloads und neue Routen. Es gilt HTTP 401 ohne gültige Sitzung
-und HTTP 403 für Mitglieder. Nur `GET /dashboard` leitet in beiden Fällen mit
-HTTP 303 auf `/` um, damit eine eingefügte oder gemerkte Adresse bei der
-Anmeldung oder im eigenen Bereich endet. Der Browser behält dabei das
+und HTTP 403 für jedes andere Konto, auch für ein freigegebenes. Nur
+`GET /dashboard` und `GET /accounts` leiten in beiden Fällen mit HTTP 303 auf `/`
+um, damit eine eingefügte oder gemerkte Adresse bei der Anmeldung oder im eigenen
+Bereich endet. Der Browser behält dabei das
 URL-Fragment. Dieselbe Anmeldung liefert über `require_owner`
 den verifizierten Besitzerkontext für weitere serverseitige Regeln.
 
@@ -81,16 +87,19 @@ zugeordnet.
 
 | Route | Vertrag |
 | --- | --- |
-| `GET /api/auth/session` | Liefert `authenticated`, `owner` und `csrf_token` für den aktuellen Browser. Bei anonymen Aufrufen richtet der Server bei Bedarf einen zehn Minuten gültigen CSRF-Bootstrap ein. |
-| `POST /api/auth/session` | Tauscht ein JSON-Objekt mit genau einem Feld `id_token` gegen eine Sitzung ein. Die Antwort hat dieselben Felder wie GET. Bei Erfolg ersetzt der Server Cookie und CSRF-Wert. |
+| `GET /api/auth/session` | Liefert `authenticated`, `owner`, `account_state` (`waiting`, `approved`, `rejected`, ohne Sitzung `null`) und `csrf_token` für den aktuellen Browser. Bei anonymen Aufrufen richtet der Server bei Bedarf einen zehn Minuten gültigen CSRF-Bootstrap ein. |
+| `POST /api/auth/session` | Tauscht ein JSON-Objekt mit genau einem Feld `id_token` gegen eine Sitzung ein. Die Antwort hat dieselben Felder wie GET. Bei Erfolg ersetzt der Server Cookie und CSRF-Wert. Ein gesperrtes Konto erhält 423 und keine Sitzung. |
 | `POST /api/auth/logout` | Antwortet mit 204 und löscht die lokale Sitzung und beide Cookies. Die CSRF-Prüfung funktioniert auch bei abgelaufener Sitzung. |
+| `GET /api/accounts` | Nur Besitzer. Liefert unter `accounts` je Konto `id`, `name`, `email`, `created_at` (UTC) und `state`, neueste zuerst, ohne das Besitzerkonto. |
+| `POST /api/accounts/{id}/{action}` | Nur Besitzer, mit `X-CSRF-Token`. `action` ist `approve`, `reject` oder `block`; Antwort 204. Unbekannte Konten und Aktionen sowie das eigene Konto ergeben 404. |
 
 Die API verlangt HTTPS und exakt den Host der konfigurierten Origin. Mutationen
 erfordern zusätzlich eine direkte private Verbindung, den exakten `Origin`-Header
 und den aktuellen `X-CSRF-Token`. Der ASGI-Server muss die echte Gegenstelle
 weitergeben. Bei Uvicorn ist dazu `proxy_headers=False` erforderlich.
 `require_user` und `require_owner` prüfen vor
-geschützten Aktionen erneut die Provider-Sitzung auf Gültigkeit und Widerruf.
+geschützten Aktionen erneut die Provider-Sitzung auf Gültigkeit und Widerruf
+sowie den Freigabestand des Kontos.
 Browser-Cookies sind hostgebunden und haben `Secure`, `HttpOnly`, `SameSite=Lax`
 und `Path=/`. Alle Auth-Antworten tragen `Cache-Control: private, no-store`.
 [OWASP-Leitfaden zu CSRF](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
@@ -101,6 +110,34 @@ Prozesses. Ein Neustart erfordert eine neue Anmeldung. Die lokale Abmeldung
 beendet diese Browsersitzung. Abgewiesene Provider-Prüfungen beim Tausch ergeben
 eine allgemeine 401-Antwort, ein Fehler der Kontozuordnung eine allgemeine
 503-Antwort.
+
+## Freigabe neuer Konten
+
+Anmelden und ein Konto anlegen darf jeder, hinein lässt nur der Besitzer. Ein
+bestätigtes neues Konto beginnt mit `waiting`.
+
+| Stand | Anzeige | Wirkung |
+| --- | --- | --- |
+| `waiting` | wartet auf Freigabe | Anmeldung möglich, jede private Route antwortet mit 403. Die Seite zeigt die Warteseite. |
+| `approved` | freigegeben | `require_user` lässt das Konto durch. Besitzerrouten bleiben gesperrt. |
+| `rejected` | abgelehnt | Wie wartend, mit dem Hinweis „Nicht freigegeben“. |
+| `blocked` | gesperrt | Offene Sitzungen enden sofort, die nächste Anfrage ist abgemeldet. Eine neue Anmeldung erhält 423. |
+
+Der Besitzer kann jeden Stand wieder ändern. Eine Freigabe wirkt ab der nächsten
+Anfrage derselben Sitzung; nach einer Sperre ist eine neue Anmeldung nötig. Der
+Server liest den Stand bei jeder Anfrage neu. Lässt er sich nicht lesen, antwortet
+er mit 503. Das Besitzerkonto braucht keine Freigabe.
+
+Der Besitzer öffnet `/accounts` über „Konten“ in der Statusleiste des Dashboards,
+ohne Depot über „Konten freigeben“ in „Mein Bereich“. Die Seite
+(`web/account_admin.py`, `static/js/auth/accounts.js`) zeigt Name, E-Mail-Adresse,
+Registrierungsdatum und Stand, keine Daten der Konten. Bei der Anmeldung per
+E-Mail und Passwort kennt der Provider keinen Namen; dort steht „Ohne Namen“.
+Beim Tabwechsel ist die Liste verdeckt und wird danach neu geladen; ohne
+Besitzersitzung verlässt der Browser die Seite.
+
+Ohne `app_auth` gibt es weder Seite noch Routen: Der private Tailnet-Betrieb
+bleibt unverändert.
 
 ## Öffentliche Anmeldeseite
 
@@ -150,7 +187,7 @@ Meldungen des Anbieters werden nicht angezeigt.
   dieselbe Rückmeldung. Nach Drosselung oder anderen Fehlern ist ein neuer
   Versuch möglich.
 - **Google:** Auch die erste Google-Anmeldung mit bestätigter Adresse legt ein
-  Mitgliedskonto an.
+  wartendes Konto an.
 
 Die Links in den E-Mails öffnen die von Firebase gehosteten Aktionsseiten. Deren
 Weiter-Link führt auf `APP_AUTH_ORIGIN` mit abschließendem Schrägstrich. Ist ein
@@ -161,9 +198,12 @@ Firebase-Projekts: [Firebase-Projekt vorbereiten](APP_AUTH_SETUP.md#firebase-pro
 
 ### Persönlicher Bereich und Abmelden
 
-Ein Mitglied und ein Besitzer ohne Depot sehen „Mein Bereich“: den Hinweis, dass
-zum Konto noch kein Depot gehört, und die Abmeldung. Ein privates URL-Fragment
-wird dort aus der Adresse entfernt. Kurse, Warteschlange, Berichte und Uploads
+Ein freigegebenes Mitglied und ein Besitzer ohne Depot sehen „Mein Bereich“: den
+Hinweis, dass zum Konto noch kein Depot gehört, und die Abmeldung. Ein wartendes
+oder abgelehntes Konto sieht an derselben Stelle „Wartet auf Freigabe“
+beziehungsweise „Nicht freigegeben“ mit „Status prüfen“ und „Abmelden“. Diese
+Ansichten fragen nur die Sitzungs-API. Ein privates URL-Fragment wird dort aus der
+Adresse entfernt. Kurse, Warteschlange, Berichte und Uploads
 lädt diese Seite nicht.
 
 Das Dashboard des Besitzers hat in der Statusleiste die Schaltfläche
@@ -199,9 +239,13 @@ zeigt dann zugleich wieder die Anmeldung.
 für das Tupel aus Produktschlüssel, kanonischem Aussteller und Subjekt.
 Der Host übergibt ausschließlich das Ergebnis einer serverseitigen
 Sitzungsprüfung. `SqliteAccountRepository` prüft Produkt, Aussteller und
-E-Mail-Verifikation vor dem Öffnen der Datenbank. Die Datenbank speichert nur
-das Tupel und die interne ID. Die Registrierung vergibt keine Rechte und
-ordnet kein Depot zu. Die Besitzerbindung liegt beim Host.
+E-Mail-Verifikation vor dem Öffnen der Datenbank. Die Datenbank speichert das
+Tupel und die interne ID (`account_mapping`) und je Konto Freigabestand, Name,
+E-Mail-Adresse und Zeitpunkt der ersten Anmeldung (`account_approval`). Name und
+Adresse folgen der letzten Anmeldung. `state()`, `accounts()` und `set_state()`
+gelten nur für Konten des konfigurierten Produkts und Ausstellers. Die
+Registrierung vergibt keine Rechte und ordnet kein Depot zu. Die Besitzerbindung
+liegt beim Host.
 
 Der Host reserviert ein eigenes absolutes Verzeichnis in einem
 dienstkontrollierten Elternverzeichnis. Der Adapter legt das Verzeichnis mit
@@ -213,11 +257,14 @@ eine öffentlich ausgelieferte Dateistruktur.
 
 ### Schema und Wiederherstellung
 
-Version 1 ist das erste Schema. Der Schritt von Version 0 ist nur bei einer
-leeren, unmarkierten Datenbank zulässig. Schema, Versionsmarkierung und erste
-Zuordnung werden gemeinsam bestätigt. Bestehende Zuordnungen bleiben bei
-weiteren Anmeldungen erhalten. Die Initialisierung enthält keine Lösch- oder
-Umbauoperationen. `tests/test_identity_store.py` prüft sie in temporären
+Aktuell ist Version 2. Der Schritt von Version 0 ist nur bei einer leeren,
+unmarkierten Datenbank zulässig. Version 1 (nur `account_mapping`) erhält beim
+ersten Zugriff die Tabelle `account_approval`; Konto-IDs bleiben gleich. Konten
+ohne Eintrag darin gelten als wartend und erscheinen nach ihrer nächsten Anmeldung
+in der Liste. Schema, Versionsmarkierung und erste Zuordnung werden gemeinsam
+bestätigt. Weder Initialisierung noch Aktualisierung enthalten Lösch- oder
+Umbauoperationen. Eine Programmversion mit Schema 1 weist Version 2 ab, deshalb
+vor der Aktualisierung [sichern](APP_AUTH_SETUP.md#kontozuordnung-sichern). `tests/test_identity_store.py` prüft sie in temporären
 SQLite-Dateien, einschließlich Integritätsregeln und abgebrochenem Commit.
 
 Bei einem Speicherfehler wird die Transaktion zurückgerollt. Nach Behebung der
@@ -240,9 +287,13 @@ Damit ist die Prüfung der App selbst nachgewiesen.
 | Frage | Nachweis |
 | --- | --- |
 | Konten, Sitzungen und Gestaltung je Produkt | Gleiche Adresse und gleiches Subjekt ergeben getrennte Konto-IDs. Fremde Sitzungswerte und Token werden abgewiesen, Token vor der Kontoanlage. |
-| Zugriff je Sitzungszustand | Anonym, unbestätigt, abgelaufen und widerrufen ergeben 401, ein Mitglied 403, jeweils ohne Ladezugriff. `GET /dashboard` leitet stattdessen mit 303 um. |
+| Zugriff je Sitzungszustand | Anonym, unbestätigt, gesperrt, abgelaufen und widerrufen ergeben 401, wartende, freigegebene und abgelehnte Konten 403, jeweils ohne Ladezugriff. `GET /dashboard` und `GET /accounts` leiten stattdessen mit 303 um. |
 | Kontowechsel | Verzögerte Anfrage, altes Cookie, Ad-hoc-Schlüssel und bedingte Anfragen liefern nichts vom Vorgänger, auch im Offline-Chromium. Token, Cookie-Werte, CSRF-Nachweise und Ad-hoc-Schlüssel stehen weder in Protokollen noch in HTML, Snapshot oder Web-Speicher des Browsers. |
 | Fehlende Einstellungen oder Zugangsdaten | Kein Rückfall in den Privatbetrieb. Demo und direkter Privatbetrieb laufen ohne Admin SDK. |
+
+Die Freigabe selbst prüfen `tests/test_web_auth.py`,
+`tests/test_identity_store.py` und in zwei Offline-Browsern
+`test_waiting_page_and_owner_decisions_in_chromium` bei 390 und 1280 Pixeln.
 
 Die Browser-Prüfung braucht `chromium` im `PATH` und wird sonst übersprungen.
 Nicht geprüft sind echtes Firebase (Tokenprüfung, Widerruf, Aktionsseiten), der
