@@ -3834,7 +3834,6 @@ document.getElementById = (id) => elements[id]
 const get = (name) => document.getElementById("auth-" + name);
 document.visibilityState = "visible";
 const requests = [];
-const session = { authenticated: true, owner: false };
 let logout = () => new Response(null, { status: 204 });
 let status = () => Response.json({ ...session, csrf_token: "synthetic-proof" });
 globalThis.fetch = async (path, options) => {
@@ -3850,7 +3849,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 const routed = [];
 await mountLogin({ dataset: { project: "fake-project", apiKey: "fake-public-key" } }, (state) => {
   routed.push(state.owner);
-  return state.owner ? "Depot wird geöffnet …" : "";
+  return state.owner && state.dashboard !== false ? "Depot wird geöffnet …" : "";
 });
 const shown = () => ["actions", "register-form", "pending", "recovery-form", "account"]
   .filter((name) => get(name).hidden === false);
@@ -3862,9 +3861,58 @@ const tab = (visibility) => {
 """
 
 
-def _member(body: str) -> dict:
-    """Run ``body`` against the public page of a signed-in account."""
-    return _run("auth/login.js", "mountLogin", _MEMBER_HARNESS + body)
+def _member(body: str, **session) -> dict:
+    """Run ``body`` against the public page of a signed-in, by default approved, account."""
+    session = {"authenticated": True, "owner": False, "account_state": "approved"} | session
+    return _run("auth/login.js", "mountLogin", f"const session = {json.dumps(session)};\n" + _MEMBER_HARNESS + body)
+
+
+@pytest.mark.parametrize(("state", "heading", "shown"), [
+    ("waiting", "Wartet auf Freigabe", "waiting"), ("rejected", "Nicht freigegeben", "rejected"),
+    (None, "Wartet auf Freigabe", "waiting"), ("toString", "Wartet auf Freigabe", "waiting"),
+])
+def test_an_account_without_approval_sees_only_why_and_can_ask_again(state, heading, shown):
+    """#601 AC1/AC2/AC3: the waiting page asks the session API only; an unknown state stays closed."""
+    result = _member(
+        """
+        const texts = () => ["approved", "waiting", "rejected"].filter((name) => get(name + "-text").hidden === false);
+        const start = [get("heading").textContent, texts(), get("check").hidden, get("accounts").hidden];
+        await get("check").listeners.click();
+        const unchanged = look();
+        session.account_state = "approved";
+        await get("check").listeners.click();
+        console.log(JSON.stringify({ start, unchanged, approved: [get("heading").textContent, texts(),
+          get("check").hidden, get("message").textContent], paths: [...new Set(requests)] }));
+        """,
+        account_state=state,
+    )
+    assert result["start"] == [heading, [shown], False, True]
+    still = "Noch nicht freigegeben." if shown == "waiting" else ""
+    assert result["unchanged"] == [["account"], heading, still, True]
+    assert result["approved"] == ["Mein Bereich", ["approved"], True, ""]
+    assert result["paths"] == ["GET /api/auth/session"]
+
+
+def test_only_the_owner_without_a_dataset_is_offered_the_account_page():
+    """#601 AC4: members never see the link."""
+    result = _member("console.log(JSON.stringify([look(), get('accounts').hidden]));", owner=True, dashboard=False)
+    assert result == [[["account"], "Mein Bereich", "", True], False]
+
+
+def test_a_blocked_account_is_told_so_and_keeps_no_provider_session():
+    """#601 AC3: the refused exchange names the block and shows no server text."""
+    result = _account_views(
+        """
+        const answer = globalThis.fetch;
+        globalThis.fetch = async (path, options) => (options.method === "POST"
+          ? Response.json({ detail: "synthetic-sensitive-error" }, { status: 423 }) : answer(path, options));
+        fill({ email: "member@example.test", password: "synthetic-password" });
+        await send("form");
+        print(JSON.stringify({ message: text("message"), calls: names(), leaks: leaks() }));
+        """
+    )
+    assert result["message"] == "Dieses Konto ist gesperrt."
+    assert result["calls"] == ["password", "clear"] and result["leaks"] == []
 
 
 def test_member_account_view_hides_at_once_on_sign_out_and_warns_when_unconfirmed():

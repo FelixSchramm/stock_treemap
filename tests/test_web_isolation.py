@@ -36,7 +36,7 @@ from portfolio_dashboard.identity.firebase import (
     FirebaseSessions,
     firebase_id_token_issuer,
 )
-from portfolio_dashboard.identity.store import SqliteAccountRepository
+from portfolio_dashboard.identity.store import AccountState, SqliteAccountRepository
 from portfolio_dashboard.request_client import (
     AdhocRequestClient,
     LocalRequestClient,
@@ -194,7 +194,7 @@ def test_two_products_share_the_modules_but_no_account_or_session(stack):
     # The owner binding of one host grants nothing in the other.
     assert tree.get(_STATUS).json()["owner"] is True
     assert library.get(_STATUS).json() | {"csrf_token": ""} == {
-        "authenticated": True, "owner": False, "csrf_token": "",
+        "authenticated": True, "owner": False, "account_state": "waiting", "csrf_token": "",
     }
     assert library.get("/api/depot").status_code == 403
 
@@ -261,9 +261,10 @@ def _report_access():
 
 # The state of the browser and the status of every private path; ``None`` is the configured owner.
 _STATES = {
-    "anonymous": 401, "unverified": 401, "unverified_later": 401, "ordinary": 403, "expired": 401,
-    "revoked": 401, "owner": None,
+    "anonymous": 401, "unverified": 401, "unverified_later": 401, "waiting": 403, "approved": 403,
+    "rejected": 403, "blocked": 401, "expired": 401, "revoked": 401, "owner": None,
 }
+_DECIDED = {"approved": AccountState.APPROVED, "rejected": AccountState.REJECTED, "blocked": AccountState.BLOCKED}
 
 
 @pytest.mark.parametrize("state", _STATES)
@@ -300,6 +301,10 @@ def test_only_the_verified_owner_reaches_a_private_loader(stack, monkeypatch, st
         ("GET", "/dashboard", {"headers": etags["/dashboard"]}, 200, {"page": 1}),
         ("GET", "/api/reports", {}, 200, {"report_list": 1}),
         ("GET", f"{report}/pdf", {}, 404, {"report_file": 1}),  # The store holds no report.
+        ("GET", "/accounts", {}, 200, {}),
+        ("GET", "/static/js/auth/accounts.js", {}, 200, {"static": 1}),
+        ("GET", "/api/accounts", {}, 200, {"accounts": 1}),
+        ("POST", f"/api/accounts/{601:032x}/approve", {}, 404, {"decision": 1}),  # There is no such account.
     ]
     # Warm every server cache, so a hit could answer anyone who gets past the access check.
     warm = _client(app, _TREE)
@@ -317,7 +322,15 @@ def test_only_the_verified_owner_reaches_a_private_loader(stack, monkeypatch, st
         assert [row[2] for row in stack.mappings(_TREE)] == [_OWNER]
         csrf = client.get(_STATUS).json()["csrf_token"]
     else:
-        csrf = _sign_in(client, _TREE, _MEMBER if state == "ordinary" else _OWNER)
+        member = state == "waiting" or state in _DECIDED
+        csrf = _sign_in(client, _TREE, _MEMBER if member else _OWNER)
+    if state in _DECIDED:
+        accounts = SqliteAccountRepository(
+            stack.root / "test-tree-identity", product_key="test-tree",
+            issuer=firebase_id_token_issuer("tree-project"), forbidden_roots=(),
+        )
+        [account_id] = [row[3] for row in stack.mappings(_TREE) if row[2] == _MEMBER]
+        assert accounts.set_state(account_id, _DECIDED[state])
     if state == "unverified_later":
         stack.provider.unverified.add(_OWNER)
     elif state == "expired":
@@ -348,6 +361,8 @@ def test_only_the_verified_owner_reaches_a_private_loader(stack, monkeypatch, st
     count(jobs, "submit", "adhoc")
     count(SqliteAnalysisReportStore, "list_history", "report_list")
     count(SqliteAnalysisReportStore, "get_report", "report_file")
+    count(SqliteAccountRepository, "accounts", "accounts")
+    count(SqliteAccountRepository, "set_state", "decision")
 
     denied = _STATES[state]
     for method, path, kwargs, owner_status, owner_loads in paths:
@@ -360,7 +375,7 @@ def test_only_the_verified_owner_reaches_a_private_loader(stack, monkeypatch, st
         if denied is None:
             loads.pop("snapshot", None)  # How often the manifest is read is the coordinator's business.
             assert (response.status_code, dict(loads)) == (owner_status, owner_loads), case
-        elif (method, path) == ("GET", "/dashboard"):
+        elif (method, path) in {("GET", "/dashboard"), ("GET", "/accounts")}:
             assert (response.status_code, response.headers["location"], dict(loads)) == (303, "/", {}), case
         else:
             assert (response.status_code, dict(loads)) == (denied, {}), case
@@ -618,7 +633,7 @@ def test_an_account_change_leaves_nothing_of_the_owner_in_a_real_browser(stack):
             switched.wait_for_url(f"{tree}/dashboard#/start")
             switched.locator("#sign-out").click()
             sign_in(switched, "member")
-            expect(switched.locator("#auth-heading")).to_have_text("Mein Bereich")
+            expect(switched.locator("#auth-heading")).to_have_text("Wartet auf Freigabe")
             changed = len(answered)
 
             route.fulfill(**answer)
@@ -631,7 +646,7 @@ def test_an_account_change_leaves_nothing_of_the_owner_in_a_real_browser(stack):
             restored.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
             for page in (owner, restored, switched):
                 page.wait_for_url(f"{tree}/")
-                expect(page.locator("#auth-heading")).to_have_text("Mein Bereich")
+                expect(page.locator("#auth-heading")).to_have_text("Wartet auf Freigabe")
                 expect(page.locator("#view, #tabbar, #sheet")).to_have_count(0)
                 assert _HOLDING not in page.content()
             assert all(status in (303, 401, 403) for url, status in answered[changed:] if private(url))
@@ -642,7 +657,7 @@ def test_an_account_change_leaves_nothing_of_the_owner_in_a_real_browser(stack):
             expect(second.get_by_role("heading", name="Synthetic Library")).to_be_visible()
             expect(second.locator("#auth-submit")).to_have_text("Bibliothek öffnen")
             sign_in(second, "member")
-            expect(second.locator("#auth-heading")).to_have_text("Mein Bereich")
+            expect(second.locator("#auth-heading")).to_have_text("Wartet auf Freigabe")
             assert all(
                 _TREE_SESSION not in cookie and "__Host-test-tree" not in cookie
                 for origin, cookie in cookies_sent if origin == library

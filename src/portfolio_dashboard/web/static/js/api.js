@@ -18,6 +18,7 @@ function isPrivatePath(path) {
     || path.startsWith("/api/reports/")
     || path.startsWith("/api/reports?")
     || path.startsWith("/api/adhoc/")
+    || path.startsWith("/api/accounts")
     || path.startsWith("/api/auth/");
 }
 

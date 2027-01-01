@@ -120,8 +120,14 @@ def install_public_login(
         <button class="auth-button auth-secondary" id="auth-recovery-cancel" type="button">Abbrechen</button>
       </form>
       <div class="auth-view" id="auth-account" hidden>
-        <p>Dein Bereich ist noch leer. Zu diesem Konto gehört noch kein Depot, und ein Import ist noch nicht
-          verfügbar.</p>
+        <p id="auth-approved-text">Dein Bereich ist noch leer. Zu diesem Konto gehört noch kein Depot, und ein
+          Import ist noch nicht verfügbar.</p>
+        <p id="auth-waiting-text" hidden>Dein Konto wartet auf die Freigabe durch den Betreiber. Bis dahin
+          siehst du keine Daten.</p>
+        <p id="auth-rejected-text" hidden>Deine Anfrage wurde nicht freigegeben. Hältst du das für ein
+          Versehen, wende dich an den Betreiber.</p>
+        <button class="auth-button auth-submit" id="auth-check" type="button" hidden>Status prüfen</button>
+        <a class="auth-button auth-secondary" id="auth-accounts" href="/accounts" hidden>Konten freigeben</a>
         <button class="auth-button auth-secondary" id="auth-logout" type="button">Abmelden</button>
       </div>
       <p id="auth-message" class="auth-message" role="status">Anmeldung wird geladen …</p>

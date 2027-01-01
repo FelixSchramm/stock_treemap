@@ -306,8 +306,8 @@ def test_hosted_public_shell_and_default_private_route_inventory(hosted, monkeyp
     for method, path in sorted((inventory - permitted) | extra_private):
         # A known origin lets even an unsafe request reach the session check.
         headers = {"Origin": str(anonymous.base_url).rstrip("/"), "If-None-Match": "*"}
-        if (method, path) == ("GET", "/dashboard"):
-            # The one page that sends a browser on, to sign in or to its own area (#561).
+        if (method, path) in {("GET", "/dashboard"), ("GET", "/accounts")}:
+            # The two pages that send a browser on, to sign in or to its own area (#561, #601).
             for client in (anonymous, member):
                 refused = _private(client.get(path, headers=headers, follow_redirects=False), 303)
                 assert refused.headers["location"] == "/" and not refused.content

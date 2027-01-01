@@ -6,11 +6,11 @@ import secrets
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hmac import compare_digest, digest
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from starlette._utils import get_route_path
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, RedirectResponse, Response
@@ -18,7 +18,11 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from portfolio_dashboard.identity.config import HostedProductSettings
 from portfolio_dashboard.identity.firebase import firebase_id_token_issuer
 from portfolio_dashboard.identity.session import SessionOperations, VerifiedIdentity
-from portfolio_dashboard.identity.store import AccountRepository, IdentityStoreError
+from portfolio_dashboard.identity.store import (
+    AccountRepository,
+    AccountState,
+    IdentityStoreError,
+)
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _COOKIE_VALUE = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -31,15 +35,20 @@ _PRIVATE = {"Cache-Control": "private, no-store"}
 _FORBIDDEN = "Herkunfts- oder CSRF-Prüfung fehlgeschlagen."
 _UNAUTHENTICATED = "Eine gültige Anmeldung ist erforderlich."
 _UNAVAILABLE = "Anmeldung ist derzeit nicht verfügbar."
+_NOT_APPROVED = "Dieses Konto ist nicht freigegeben."
+_BLOCKED = "Dieses Konto ist gesperrt."
+_NO_ACCOUNT = "Dieses Konto oder diese Aktion gibt es nicht."
+_DECISIONS = {"approve": AccountState.APPROVED, "reject": AccountState.REJECTED, "block": AccountState.BLOCKED}
 
 
 @dataclass(frozen=True, slots=True)
 class VerifiedUser:
-    """Host-side account context, with only the owner flag exposed by the UI API."""
+    """Host-side account context; the UI API exposes only the owner flag and the approval state."""
 
     account_id: str = field(repr=False)
     identity: VerifiedIdentity = field(repr=False)
     owner: bool
+    state: AccountState = AccountState.WAITING
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +100,7 @@ class AppAuth:
         self, app: FastAPI, *, clock: Callable[[], datetime], may_write: Callable[[Request], bool],
         public_routes: frozenset[tuple[str, str]] = frozenset(), sign_in_pages: frozenset[str] = frozenset(),
     ) -> None:
-        """Register sessions and require the owner before routing any unlisted request.
+        """Register sessions and account decisions and require the owner before routing any unlisted request.
 
         A browser that opens one of ``sign_in_pages`` without owner access is sent to the public entry at
         ``/``, which keeps the fragment and shows what this account may see.
@@ -107,6 +116,12 @@ class AppAuth:
             (method, route.path) for route in router.routes for method in route.methods
         }
         app.include_router(router)
+
+        # Not part of ``allowed``, so the owner check below covers these like any other private route.
+        decisions = APIRouter(prefix="/api/accounts", dependencies=[Depends(require_owner)])
+        decisions.add_api_route("", runtime.list_accounts, methods=["GET"])
+        decisions.add_api_route("/{account_id}/{action}", runtime.decide, methods=["POST"], status_code=204)
+        app.include_router(decisions)
 
         @app.middleware("http")
         async def private(request, call_next):
@@ -219,20 +234,36 @@ class _AuthRuntime:
             return None
         return identity
 
+    def _account_state(self, account_id: str, *, owner: bool) -> AccountState:
+        """Read the current decision; the configured owner needs none."""
+        if owner:
+            return AccountState.APPROVED
+        try:
+            return self._auth.accounts.state(account_id)
+        except IdentityStoreError:
+            raise HTTPException(503, _UNAVAILABLE) from None
+
     def _user(self, handle: str) -> VerifiedUser | None:
-        """Verify the provider cookie again and reject concurrent local invalidation."""
+        """Verify provider cookie and approval again and reject concurrent local invalidation."""
         with self._lock:
             record = self._active(self._session_cookie, handle)
         if record is None or record.user is None or self._principal(record.provider_cookie) != record.user.identity:
             return None
+        state = self._account_state(record.user.account_id, owner=record.user.owner)
         with self._lock:
-            return record.user if self._active(self._session_cookie, handle) is record else None
+            if self._active(self._session_cookie, handle) is not record:
+                return None
+            if state is AccountState.BLOCKED:
+                del self._records[self._session_cookie][handle]
+                return None
+        return replace(record.user, state=state)
 
     def _state(self, name: str, handle: str, user: VerifiedUser | None = None) -> JSONResponse:
         """Expose only the minimal UI state and the proof for this browser."""
         return JSONResponse({
             "authenticated": user is not None,
             "owner": user is not None and user.owner,
+            "account_state": user.state if user is not None else None,
             "csrf_token": self._csrf(name, handle),
         })
 
@@ -293,7 +324,11 @@ class _AuthRuntime:
                 raise HTTPException(503, _UNAVAILABLE) from None
             except ValueError:
                 raise HTTPException(401, _UNAUTHENTICATED) from None
-            user = VerifiedUser(account_id, identity, identity.subject == self._auth.owner_subject)
+            owner = identity.subject == self._auth.owner_subject
+            state = self._account_state(account_id, owner=owner)
+            if state is AccountState.BLOCKED:
+                raise HTTPException(423, _BLOCKED)
+            user = VerifiedUser(account_id, identity, owner, state)
             self._records[name].pop(handle)
             self._remember(
                 self._session_cookie, new_handle,
@@ -328,19 +363,53 @@ class _AuthRuntime:
         response.delete_cookie(self._bootstrap_cookie, **_COOKIE_OPTIONS)
         return response
 
+    def list_accounts(self) -> dict[str, list[dict[str, str]]]:
+        """Show the owner who asks for access, without any account data beyond that."""
+        try:
+            accounts = self._auth.accounts.accounts()
+        except IdentityStoreError:
+            raise HTTPException(503, _UNAVAILABLE) from None
+        return {"accounts": [
+            {
+                "id": account.account_id, "name": account.name, "email": account.email,
+                "created_at": account.created_at, "state": account.state,
+            }
+            for account in accounts if account.subject != self._auth.owner_subject
+        ]}
+
+    def decide(self, account_id: str, action: str, request: Request) -> None:
+        """Record one decision of the owner; blocking also ends the account's sessions at once."""
+        state = _DECISIONS.get(action)
+        # Blocking would not refuse the owner, but it would end the owner's own sessions.
+        if state is None or account_id == require_owner(request).account_id:
+            raise HTTPException(404, _NO_ACCOUNT)
+        with self._lock:
+            try:
+                found = self._auth.accounts.set_state(account_id, state)
+            except IdentityStoreError:
+                raise HTTPException(503, _UNAVAILABLE) from None
+            if not found:
+                raise HTTPException(404, _NO_ACCOUNT)
+            if state is AccountState.BLOCKED:
+                sessions = self._records[self._session_cookie]
+                for handle in [key for key, record in sessions.items() if record.user.account_id == account_id]:
+                    del sessions[handle]
+
     def require_user(self, request: Request) -> VerifiedUser:
-        """Authorize a verified account and protect any authenticated mutation."""
+        """Authorize an approved account and protect any authenticated mutation."""
         self._boundary(request)
         handle = self._cookie(request, self._session_cookie)
         if (user := self._user(handle)) is None:
             raise HTTPException(401, _UNAUTHENTICATED)
         if request.method not in _SAFE_METHODS:
             self._check_csrf(request, self._session_cookie, handle)
+        if user.state is not AccountState.APPROVED:
+            raise HTTPException(403, _NOT_APPROVED)
         return user
 
 
 def require_user(request: Request) -> VerifiedUser:
-    """Resolve the current authenticated account without trusting request-selected roles."""
+    """Resolve the current approved account without trusting request-selected roles."""
     user = getattr(request.state, "verified_user", None)
     if user is not None:
         return user
