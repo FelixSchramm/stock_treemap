@@ -73,8 +73,14 @@ Bereiche und Datenherkunft:
 - `depot` und `watchlist`: gespeicherter Schreibzeitpunkt aus `snapshots.written_at` zum
   jeweiligen `results`-Tag (`scope='depot'|'watchlist', key='', name='bundle'`). Eine fehlende
   Watchlist hat keinen Eintrag in `source_times`.
-- `markets`: `fetched_at` aus dem gespeicherten `MarketBundle`-Payload
-  (`scope='markets', key='', name='bundle'`).
+- `markets`: Quellzeiten für Kurse und Marktstimmung aus `results`
+  (`scope='markets', key='', name='source_times'`). Nach einem unvollständigen
+  Yahoo-Kursabruf oder bei Rückgriff auf eine bereits verfügbare Kurshistorie
+  bleibt die vorige Kurszeit erhalten. Fehlt sie, ist die Kurszeit unbekannt. Für
+  die Marktstimmung zählt der älteste Abrufzeitpunkt der angezeigten Werte, auch bei einem
+  übernommenen Wert. `total_count` ist 2. Zu älteren Marktständen ohne passende
+  Quellzeiten liefert `MarketBundle.fetched_at` wie bisher einen Zeitstempel
+  (`total_count` ist 1).
 - `fundamentals`: aggregierte Zeiten aus `valuation`-Detailzeilen (`scope='valuation',
   name='detail'`), ausschließlich aus `fundamentals.last_checked_at` (Fallback:
   `fundamentals.retrieved_at`). `last_attempt_at` (fehlgeschlagene Versuche) und

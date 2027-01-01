@@ -306,6 +306,7 @@ def test_market_write_failure_keeps_previous_bundle(settings, index_provider, mo
     assert run(clock=lambda: NOW).status == "ok"
     with closing(store.open_store(settings.db_path)) as db:
         previous = store.get_result(db, "markets", "", "bundle", markets.MarketBundle)
+        previous_sources = store.get_result(db, "markets", "", "source_times", dict[str, datetime | None])
         assert previous.payload.groups["Weltindizes"].entries[0].quote.reasons == {
             "Woche": "period_unavailable", "Monat": "period_unavailable",
         }
@@ -315,13 +316,15 @@ def test_market_write_failure_keeps_previous_bundle(settings, index_provider, mo
     def fail_after_write(db, result):
         """Inject a failure within the same transaction after the write."""
         write(db, result)
-        raise sqlite3.OperationalError("synthetic write failure")
+        if result.name == "source_times":
+            raise sqlite3.OperationalError("synthetic write failure")
 
     monkeypatch.setattr(store, "upsert_result", fail_after_write)
     failed = run(clock=lambda: NOW + timedelta(days=1))
     assert failed.status == "failed" and failed.error == "Der Marktstand konnte nicht gespeichert werden."
     with closing(store.open_store(settings.db_path)) as db:
         assert store.get_result(db, "markets", "", "bundle", markets.MarketBundle) == previous
+        assert store.get_result(db, "markets", "", "source_times", dict[str, datetime | None]) == previous_sources
 
 
 def test_missing_yahoo_events_preserve_the_official_dates(settings, index_provider, monkeypatch):
@@ -374,19 +377,30 @@ def test_daily_stores_and_exports_all_sentiment_indicators(settings, plain_marke
     assert all(CATALOG[reading.indicator_id].citation for reading in exported)
 
 
-def test_failed_feed_is_partial_but_keeps_the_market_view(settings, plain_markets):
-    """AC2. An outage marks the run incomplete and leaves quotes and the last value usable."""
+def test_failed_feed_is_partial_but_keeps_the_market_view(settings, plain_markets, tmp_path):
+    """A retained reading keeps its source time in the bundle and the manifest (#580)."""
     with closing(store.open_store(settings.db_path)) as db:
-        refresh = partial(markets.refresh_markets, db, fred_series=BOTH)
-        assert refresh(NOW, http_get=FakeFeeds())
+        def refresh(now, feeds):
+            """Refresh with all four quotes available and the supplied synthetic feeds."""
+            return markets.refresh_markets(
+                db, now, clock=lambda: now, fred_series=BOTH, http_get=feeds,
+                quote_fetch=lambda symbols: _asset_quote_rows(now),
+            )
+
+        assert refresh(NOW, FakeFeeds())
         later = NOW + timedelta(days=1)
-        assert not refresh(later, http_get=FakeFeeds({"VIXCLS": requests.Timeout("synthetic")}))
+        assert not refresh(later, FakeFeeds({"VIXCLS": requests.Timeout("synthetic")}))
         bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
     assert bundle.fetched_at == later and bundle.groups["Weltindizes"].entries[0].status == "ok"
     vix = bundle.sentiment[1]
     assert (vix.value, vix.as_of, vix.fetched_at, vix.reason) == (
         Decimal("18.450"), date(2026, 12, 22), NOW, "fred_unavailable",
     )
+    manifest = export.export_from_path(settings.db_path, tmp_path / "snapshot")
+    assert manifest["source_times"]["markets"] == {
+        "oldest_at": NOW.isoformat(), "newest_at": later.isoformat(),
+        "known_count": 2, "total_count": 2, "as_of": later.date().isoformat(),
+    }
 
 
 def test_disabled_sentiment_asks_only_the_ecb_and_stays_complete(settings, plain_markets, monkeypatch):
@@ -539,6 +553,11 @@ def _asset_quote_row(item, price, observed: datetime, previous_close=...):
     return row
 
 
+def _asset_quote_rows(observed: datetime):
+    """Build a complete batch of synthetic v7 quotes."""
+    return {item.symbol: _asset_quote_row(item, 80, observed, 82) for item in market_overview.ASSETS}
+
+
 def test_refresh_markets_uses_previous_close_for_assets_and_leaves_others_unchanged(
     settings, index_provider, monkeypatch, tmp_path,
 ):
@@ -653,38 +672,62 @@ def test_refresh_markets_rejects_unusable_asset_previous_close(
         assert entry.quote.reasons["Heute"] == "missing_reference_close"
 
 
-@pytest.mark.parametrize("mode", ["empty", "raise"])
+@pytest.mark.parametrize("mode", ["empty", "raise", "malformed", "partial"])
 def test_refresh_markets_failed_quote_request_still_stores_bundle(
-    index_provider, monkeypatch, tmp_path, mode,
+    monkeypatch, tmp_path, mode,
 ):
-    """#528 AC4: an empty or failing v7 request does not fail the markets step."""
+    """An incomplete v7 batch leaves prices usable and preserves their source time (#528, #580)."""
     started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
     calendars = market_overview.market_calendars(started.date())
     yahoo = FakeYahoo(calendars, lambda: started)
-    for symbols in GROUPS.values():
-        for item in symbols:
-            yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
-                      frame_exchange=item.calendar or "GER")
+    assets = market_overview.ASSETS
+    for item in assets:
+        yahoo.add(item.symbol, item.exchange, item.currency, exchangeTimezoneName=item.timezone,
+                  frame_exchange="GER")
+    monkeypatch.setattr(markets, "_GROUPS", {market_overview.ASSETS_GROUP: assets})
+    monkeypatch.setattr(index_members, "members", lambda: {})
     monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
     monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
 
     def quote_fetch(symbols):
+        """Return a batch with missing quotes or simulate a transport failure."""
         if mode == "raise":
             raise RuntimeError("synthetic quote error")
+        if mode == "malformed":
+            return None
+        if mode == "partial":
+            return {symbols[0]: _asset_quote_rows(started)[symbols[0]]}
         return {}
 
-    with closing(store.open_store(tmp_path / "markets.sqlite")) as db:
-        ok = markets.refresh_markets(
-            db, started, ticker_factory=yahoo.factory, clock=lambda: started, quote_fetch=quote_fetch,
-        )
+    database = tmp_path / "markets.sqlite"
+    with closing(store.open_store(database)) as db:
+        def refresh(now, fetch):
+            """Run the market step with a supplied v7 outcome."""
+            assert markets.refresh_markets(
+                db, now, ticker_factory=yahoo.factory, clock=lambda: now, quote_fetch=fetch,
+            ) is True
+
+        refresh(started, quote_fetch)
+        sources = store.get_result(db, "markets", "", "source_times", dict[str, datetime | None])
+        assert sources.payload["quotes"] is None
+        previous = started + timedelta(minutes=5)
+        refresh(previous, lambda symbols: _asset_quote_rows(previous))
+        refresh(started + timedelta(minutes=10), quote_fetch)
+        latest = started + timedelta(minutes=15)
+        refresh(latest, quote_fetch)
         bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
-    assert ok is True
     entries = bundle.groups[market_overview.ASSETS_GROUP].entries
     assert len(entries) == 4
-    for entry in entries:
+    for entry in entries[1:] if mode == "partial" else entries:
         assert entry.status == "ok" and entry.quote.price is not None
         assert entry.quote.percent("Heute") is None
         assert entry.quote.reasons["Heute"] == "missing_reference_close"
+    assert bundle.fetched_at == latest
+    manifest = export.export_from_path(database, tmp_path / "snapshot")
+    assert manifest["source_times"]["markets"] == {
+        "oldest_at": previous.isoformat(), "newest_at": bundle.fetched_at.isoformat(),
+        "known_count": 2, "total_count": 2, "as_of": started.date().isoformat(),
+    }
 
 
 def _market_key(item):
@@ -767,13 +810,20 @@ def test_refresh_markets_completes_etf_and_member_and_logs_counts(monkeypatch, t
     monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
     monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
 
-    with closing(store.open_store(tmp_path / "markets.sqlite")) as db:
+    database = tmp_path / "markets.sqlite"
+    previous = started - timedelta(days=1)
+    with closing(store.open_store(database)) as db:
+        with db:
+            store.upsert_result(db, store.Result(
+                "markets", "", "bundle", previous.date(), replace(markets.demo_markets(), fetched_at=previous),
+            ))
         _seed_closes(db, oct_27, {
             etf_key: {oct_26: Decimal("100"), oct_27: Decimal("102")},
             member_key: {oct_26: Decimal("100"), oct_27: Decimal("102")},
         })
         with caplog.at_level("WARNING", logger=markets.__name__):
-            markets.refresh_markets(db, started, ticker_factory=factory, clock=lambda: started)
+            markets.refresh_markets(db, started, ticker_factory=factory, clock=lambda: started,
+                                    quote_fetch=lambda symbols: _asset_quote_rows(started))
         bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
         stored = live_data.load_daily_closes(db)
 
@@ -789,6 +839,8 @@ def test_refresh_markets_completes_etf_and_member_and_logs_counts(monkeypatch, t
     assert stored[member_key][oct_27] == Decimal("102")
     warnings = [r.getMessage() for r in caplog.records if r.name == markets.__name__]
     assert warnings == ["Gespeicherte Schlusskurse ergänzt · Titel=2 · Tage=2"]
+    manifest = export.export_from_path(database, tmp_path / "snapshot")
+    assert manifest["source_times"]["markets"]["oldest_at"] == previous.astimezone(UTC).isoformat()
 
 
 def test_refresh_markets_and_depot_watchlist_share_store(monkeypatch, tmp_path):
@@ -1009,7 +1061,7 @@ def test_refresh_markets_rolls_back_closes_on_bundle_write_failure(monkeypatch, 
 
 
 def test_refresh_markets_keeps_usable_history_for_overlapping_member(monkeypatch, tmp_path):
-    """#530: a transient failure for a duplicate index member keeps the usable fetch in live/closes."""
+    """A transient member failure preserves closes and the previous price source time (#530, #580)."""
     from portfolio_dashboard.backend import live_data
     from portfolio_dashboard.models import QuoteUnit
 
@@ -1050,12 +1102,21 @@ def test_refresh_markets_keeps_usable_history_for_overlapping_member(monkeypatch
     monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
     monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
 
-    with closing(store.open_store(tmp_path / "overlap.sqlite")) as db:
-        markets.refresh_markets(db, started, ticker_factory=_FlakyMemberTicker, clock=lambda: started)
+    database = tmp_path / "overlap.sqlite"
+    previous = started - timedelta(days=1)
+    with closing(store.open_store(database)) as db:
+        with db:
+            store.upsert_result(db, store.Result(
+                "markets", "", "bundle", previous.date(), replace(markets.demo_markets(), fetched_at=previous),
+            ))
+        markets.refresh_markets(db, started, ticker_factory=_FlakyMemberTicker, clock=lambda: started,
+                                quote_fetch=lambda symbols: _asset_quote_rows(started))
         stored = live_data.load_daily_closes(db)
 
     assert member_history_calls == 2
     assert key in stored and oct_27 in stored[key]
+    manifest = export.export_from_path(database, tmp_path / "snapshot")
+    assert manifest["source_times"]["markets"]["oldest_at"] == previous.isoformat()
 
 
 def test_refresh_markets_mismatch_overrides_usable_history_for_overlapping_member(monkeypatch, tmp_path):
