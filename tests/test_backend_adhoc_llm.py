@@ -9,6 +9,7 @@ import json
 import re
 import sys
 import tempfile
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -497,6 +498,74 @@ def test_a_duplicate_does_not_start_the_model_again(harness):
     assert harness.store.status(first)["status"] == "done"
     assert harness.store.status(second)["reason"] == FAILURES["duplicate_request"][1]
     assert len(harness.calls()) == 1
+
+
+@pytest.mark.parametrize("backlog", [20, 80])
+def test_a_batch_reads_request_records_in_proportion_to_the_backlog(harness, answer, monkeypatch, backlog):
+    """Count synthetic inbox reads, including jobs above the daily start limit."""
+    requests = [harness.request() for _ in range(backlog)]
+    reads = 0
+    starts = 0
+    read = harness.store._read
+
+    def count_read(folder, request_id):
+        """Count reads of request records, including repeated reads of the same file."""
+        nonlocal reads
+        reads += folder == "requests"
+        return read(folder, request_id)
+
+    def model(*_args):
+        """Return the synthetic answer without starting a subprocess."""
+        nonlocal starts
+        starts += 1
+        return json.dumps(answer).encode()
+
+    monkeypatch.setattr(harness.store, "_read", count_read)
+    monkeypatch.setattr(adhoc_llm, "_run_cli", model)
+
+    assert adhoc_llm.run_assessments(harness.store, harness.environ) == backlog
+    assert reads <= 16 * backlog
+    assert starts == 5
+    outcomes = [harness.store.status(request_id) for request_id in requests]
+    assert Counter(status.get("code", status["status"]) for status in outcomes) == {
+        "done": 5, "daily_limit_reached": backlog - 5,
+    }
+
+
+def test_a_batch_rejects_a_duplicate_completed_earlier_in_the_batch(harness):
+    """A completion under the batch lock suppresses the next job for the same facts."""
+    facts_id = harness.facts()
+    first = harness.request(facts_id)
+    harness.now += timedelta(seconds=1)
+    duplicate = harness.request(facts_id)
+
+    assert adhoc_llm.run_assessments(harness.store, harness.environ) == 2
+    assert harness.store.status(first)["status"] == "done"
+    assert harness.store.status(duplicate)["code"] == "duplicate_request"
+    assert len(harness.calls()) == 1
+
+
+def test_a_batch_sees_another_runners_completion_during_archival(harness, tmp_path, monkeypatch):
+    """Reacquiring the lock also sees completed jobs filed after the batch started."""
+    first = harness.request()
+    harness.now += timedelta(seconds=1)
+    facts_id = harness.facts()
+    duplicate = harness.request(facts_id)
+    other_store = AdhocStore(harness.store.root.parent, clock=lambda: harness.now)
+
+    def archive(_store, request_id, _report_store):
+        """Run a second worker while the first has released its assessment lock."""
+        assert request_id == first
+        newcomer = harness.request(facts_id)
+        assert run_assessment(other_store, newcomer, harness.environ) == "done"
+
+    monkeypatch.setattr(adhoc_llm, "archive_assessment", archive)
+
+    assert adhoc_llm.run_assessments(
+        harness.store, harness.environ, report_store=_report_store(tmp_path), recover=False,
+    ) == 2
+    assert harness.store.status(duplicate)["code"] == "duplicate_request"
+    assert len(harness.calls()) == 2
 
 
 def test_a_failed_run_is_final_but_a_new_request_may_retry(harness):

@@ -270,6 +270,9 @@ Geschäftsjahrs dazwischen, ist Jahr 1 dort schon das folgende Jahr.
 - Jeder Auftrag startet das Modell höchstens einmal; ein weiterer Aufruf liefert den
   gespeicherten Ausgang. Liegt zu denselben Fakten schon eine Einschätzung vor, wird ein
   neuer Auftrag abgelehnt. Nach einem Fehler ist ein neuer Auftrag möglich.
+- Der Worker liest abgeschlossene Einschätzungen für die Duplikatprüfung einmal pro
+  Sperrabschnitt ein und ergänzt neue Abschlüsse direkt. Zur Archivierung gibt er
+  `adhoc/llm.lock` frei. Beim nächsten Sperrabschnitt liest er den Stand erneut ein.
 - `adhoc/llm_starts.txt` enthält je Start des Tages eine Zeile. Auch fehlgeschlagene Starts
   zählen. Wer den Ordner `adhoc/` löscht, setzt den Zähler zurück.
 
@@ -708,9 +711,9 @@ Zustimmung, Text statt HTML, kein Speichern).
 `tests/test_analysis_scenarios.py` (Umrechnung, Ablehnungen, Basisumsatz und die drei
 Demo-Szenarien gegen eine eigene Nachrechnung).
 
-`tests/test_backend_adhoc_llm.py` (Freigaben, Datenschutz-Marker, Sperre, Tageslimit,
-Zeitlimit, Prüfung der Antwort) mit gestellter Uhr und einem Skript namens `claude` als
-einzigem Programm im `PATH`; die echte CLI wird nie gestartet.
+`tests/test_backend_adhoc_llm.py` (Freigaben, Datenschutz-Marker, Sperre, Duplikate im
+Auftragsstapel, Tageslimit, Zeitlimit, Prüfung der Antwort) mit gestellter Uhr und
+einem Skript namens `claude` als einzigem Programm im `PATH`; die echte CLI wird nie gestartet.
 
 `tests/test_analysis_bundle.py` (Byte-Gleichheit, Pflichtschlüssel, Gründe, Abschnitte,
 Reverse DCF in beiden Modi, Abgleich, Datenschutz-Marker) und
