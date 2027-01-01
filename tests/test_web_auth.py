@@ -82,9 +82,10 @@ def hosted(tmp_path, monkeypatch):
     source = SnapshotSource("dir", reader, reader)
 
     def app(owner_subject=_OWNER, *, provider_project=_PROJECT, with_snapshot=True,
-            snapshot=source, member_dependency=False, **kwargs):
+            snapshot=source, member_dependency=False, api_key="", **kwargs):
         """Build the production boundary or a separate host to exercise the member dependency."""
-        settings = replace(product, browser=replace(product.browser, provider_project=provider_project))
+        browser = replace(product.browser, provider_project=provider_project, provider_api_key=api_key)
+        settings = replace(product, browser=browser)
         auth = AppAuth(settings, provider, accounts, owner_subject=owner_subject)
         if member_dependency:
             application = FastAPI()
@@ -396,6 +397,22 @@ def test_status_is_current_and_only_verified_owner_is_allowed(hosted):
     _private(member.patch("/verified", headers={**_headers(member_csrf), "Origin": "https://other.example.test"}), 403)
     member_account = _private(member.patch("/verified", headers=_headers(member_csrf)), 200).json()
     assert member_account != owner.get("/verified").json()
+
+
+@pytest.mark.parametrize("subject", [None, _MEMBER])
+def test_a_pasted_dashboard_address_leads_everyone_else_to_the_public_entry(hosted, subject):
+    """#561 AC4: no raw error page and no dashboard content; only the page itself redirects."""
+    client = hosted.client()
+    if subject:
+        _sign_in(client, subject)
+    refused = _private(client.get("/dashboard", follow_redirects=False), 303)
+    assert refused.headers["location"] == "/" and not refused.content
+    _private(client.get("/api/depot", follow_redirects=False), 403 if subject else 401)
+    _private(client.head("/dashboard", follow_redirects=False), 403 if subject else 401)
+    owner = hosted.client()
+    _sign_in(owner, _OWNER)
+    page = _private(owner.get("/dashboard", follow_redirects=False), 200)
+    assert 'data-hosted="true"' in page.text and 'id="sign-out" hidden' in page.text
 
 
 def test_missing_owner_binding_grants_no_owner_access(hosted):

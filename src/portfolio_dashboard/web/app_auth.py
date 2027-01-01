@@ -13,7 +13,7 @@ from hmac import compare_digest, digest
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from starlette._utils import get_route_path
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from portfolio_dashboard.identity.config import HostedProductSettings
 from portfolio_dashboard.identity.firebase import firebase_id_token_issuer
@@ -89,9 +89,13 @@ class AppAuth:
 
     def install(
         self, app: FastAPI, *, clock: Callable[[], datetime], may_write: Callable[[Request], bool],
-        public_routes: frozenset[tuple[str, str]] = frozenset(),
+        public_routes: frozenset[tuple[str, str]] = frozenset(), sign_in_pages: frozenset[str] = frozenset(),
     ) -> None:
-        """Register sessions and require the owner before routing any unlisted request."""
+        """Register sessions and require the owner before routing any unlisted request.
+
+        A browser that opens one of ``sign_in_pages`` without owner access is sent to the public entry at
+        ``/``, which keeps the fragment and shows what this account may see.
+        """
         runtime = _AuthRuntime(self, clock=clock, may_write=may_write)
         app.state.app_auth = runtime
 
@@ -117,7 +121,13 @@ class AppAuth:
                 ]
                 response = await call_next(request)
             except HTTPException as exc:
-                response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+                if (
+                    request.method == "GET" and exc.status_code in {401, 403}
+                    and get_route_path(request.scope) in sign_in_pages
+                ):
+                    response = RedirectResponse("/", status_code=303)
+                else:
+                    response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
             except Exception:
                 # Validation or provider details may include token material.
                 response = JSONResponse({"detail": _UNAVAILABLE}, status_code=500)
