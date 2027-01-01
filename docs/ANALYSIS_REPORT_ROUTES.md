@@ -24,6 +24,16 @@ Endpunkte nicht installiert.
 | `POST /api/reports/{report_id}/retry` | `require_owner(require_writer=True)` | Stellt pausierte oder auf Neuversuch wartende Watchlist-Aufträge (`failed`/`retryable`) erneut in die Warteschlange (`pending`). Ruft niemals Claude auf. |
 | `POST /api/reports/{report_id}/resolve` | `require_owner(require_writer=True)` | `dismiss` verwirft einen nicht abgesendeten Watchlist-Auftrag ohne Berichtslöschung. `associate_instrument` verknüpft ein bereits geprüftes, eindeutiges und kompatibles Instrument aus dem aktuellen Katalog und merkt die sichere Watchlist-Übertragung erneut vor. |
 
+## Anzeige im Archiv und im PDF
+
+Die Historie liefert den gespeicherten Firmennamen als `name`. Das Archiv zeigt
+ihn in der Überschrift und führt Symbol, Handelsplatz und Währung einmal auf.
+Kennzahlen und DCF-Szenarien verwenden in Detailansicht und PDF dieselben Felder
+`label` und `display_value` für deutsche Beschriftungen und Zahlenformate.
+Für kleine Werte zeigt die Formatierung bei Bedarf mehr Nachkommastellen an,
+damit Werte ungleich null erkennbar bleiben. Die exakten Dezimalwerte und
+Einheiten bleiben zusätzlich in den JSON-Antworten.
+
 ## Sicherheits- und Konsistenzgrenzen
 
 - **Prüfungsreihenfolge:** Berechtigungsprüfungen laufen vor dem Auswerten von

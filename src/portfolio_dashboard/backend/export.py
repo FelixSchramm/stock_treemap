@@ -305,7 +305,10 @@ def _export_source_times(
         )
 
     market_row = db.execute(
-        "SELECT as_of, payload FROM results WHERE scope = 'markets' AND key = '' AND name = 'bundle'"
+        "SELECT bundle.as_of, bundle.payload, sources.payload FROM results AS bundle "
+        "LEFT JOIN results AS sources ON sources.scope = 'markets' AND sources.key = '' "
+        "AND sources.name = 'source_times' AND sources.as_of = bundle.as_of "
+        "WHERE bundle.scope = 'markets' AND bundle.key = '' AND bundle.name = 'bundle'"
     ).fetchone()
     if market_row is not None:
         market_stamp: datetime | None = None
@@ -315,9 +318,24 @@ def _export_source_times(
             market_payload = None
         if isinstance(market_payload, dict):
             market_stamp = _parse_utc_timestamp(market_payload.get("fetched_at"))
-        area_times["markets"] = _source_time_entry(
-            [market_stamp] if market_stamp is not None else [], 1, _parse_iso_date(market_row[0]),
-        )
+        stamps = [market_stamp] if market_stamp is not None else []
+        total_count = 1
+        if market_row[2] is not None:
+            try:
+                sources = json.loads(market_row[2])
+            except (ValueError, TypeError):
+                sources = {}
+            if not isinstance(sources, dict):
+                sources = {}
+            owner_stamp = _parse_utc_timestamp(sources.get("bundle_fetched_at"))
+            # A legacy writer can replace the bundle without replacing source metadata.
+            if owner_stamp is None or market_stamp is None:
+                stamps, total_count = [], 2
+            elif owner_stamp == market_stamp:
+                stamps = [stamp for key in ("quotes", "sentiment")
+                          if (stamp := _parse_utc_timestamp(sources.get(key))) is not None]
+                total_count = 2
+        area_times["markets"] = _source_time_entry(stamps, total_count, _parse_iso_date(market_row[0]))
 
     detail_rows = db.execute(
         "SELECT as_of, payload FROM results WHERE scope = 'valuation' AND name = 'detail'"

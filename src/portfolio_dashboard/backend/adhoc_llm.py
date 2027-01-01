@@ -15,10 +15,12 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from collections import deque
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict
 from datetime import date, timezone
+from functools import cached_property
 from pathlib import Path
 from time import monotonic, sleep
 from zoneinfo import ZoneInfo
@@ -116,6 +118,23 @@ class _Failure(Exception):
         self.detail = detail
 
 
+class _CompletedAssessments:
+    """Index completed assessments for one uninterrupted hold of ``llm.lock``."""
+
+    def __init__(self, store: AdhocStore) -> None:
+        """Defer scanning the inbox until the first eligible duplicate check."""
+        self.store = store
+
+    @cached_property
+    def by_facts(self) -> dict[str | None, str]:
+        """Map facts IDs to the newest unexpired completed assessment on disk."""
+        return {
+            job.facts_id: job.id
+            for job in self.store.jobs()
+            if job.kind == ASSESSMENT_KIND and (self.store.status(job.id) or {}).get("status") == "done"
+        }
+
+
 def public_bundle(bundle: Mapping) -> dict[str, object]:
     """Copy only the allowlisted public facts of a bundle.
 
@@ -186,11 +205,6 @@ def _originating_facts(store: AdhocStore, job: AdhocJob) -> dict[str, object]:
         raise _Failure("facts_invalid") from None
     if bundle["schema_version"] != SCHEMA_VERSION or not job.ticker == facts.ticker == bundle["ticker"]:
         raise _Failure("facts_invalid")
-    if any(
-        other.facts_id == job.facts_id and (store.status(other.id) or {}).get("status") == "done"
-        for other in store.jobs()
-    ):
-        raise _Failure("duplicate_request")
     return bundle
 
 
@@ -216,53 +230,61 @@ def _run_cli(executable: str, system_prompt: str, facts: str, timeout_seconds: f
     :param token: Subscription token passed as ``CLAUDE_CODE_OAUTH_TOKEN``.
     :return: Standard output, at most one byte more than ``MAX_OUTPUT_BYTES``.
     """
-    with (
-        tempfile.TemporaryDirectory(prefix="adhoc-llm-") as folder,
-        # Files instead of pipes: a helper process that keeps a pipe open cannot block us.
-        tempfile.TemporaryFile() as stdin,
-        tempfile.TemporaryFile() as stdout,
-    ):
-        stdin.write(facts.encode())
-        stdin.seek(0)
-        process = subprocess.Popen(
-            [
-                "claude", "--print", "--model", MODEL, "--output-format", "text",
-                "--system-prompt", system_prompt,
-                "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
-                "--safe-mode", "--setting-sources", "", "--no-session-persistence",
-            ],
-            executable=executable,
-            cwd=folder,
-            # Nothing else from our environment: it holds other credentials and private paths.
-            env={
-                "HOME": folder, "TMPDIR": folder, "PATH": os.defpath, "LANG": "C.UTF-8",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                "CLAUDE_CODE_OAUTH_TOKEN": token,
-            },
-            stdin=stdin,
-            stdout=stdout,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        try:
-            exit_code = process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
+    timed_out = False
+    try:
+        with (
+            tempfile.TemporaryDirectory(prefix="adhoc-llm-") as folder,
+            # Files instead of pipes: a helper process that keeps a pipe open cannot block us.
+            tempfile.TemporaryFile() as stdin,
+            tempfile.TemporaryFile() as stdout,
+        ):
+            stdin.write(facts.encode())
+            stdin.seek(0)
+            process = subprocess.Popen(
+                [
+                    "claude", "--print", "--model", MODEL, "--output-format", "text",
+                    "--system-prompt", system_prompt,
+                    "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+                    "--safe-mode", "--setting-sources", "", "--no-session-persistence",
+                ],
+                executable=executable,
+                cwd=folder,
+                # Nothing else from our environment: it holds other credentials and private paths.
+                env={
+                    "HOME": folder, "TMPDIR": folder, "PATH": os.defpath, "LANG": "C.UTF-8",
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                    "CLAUDE_CODE_OAUTH_TOKEN": token,
+                },
+                stdin=stdin,
+                stdout=stdout,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                exit_code = process.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                raise _Failure("cli_timeout") from None
+            finally:
+                # Also after a normal end, so no helper process survives the run.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+                    # Helpers die a moment later; until then they could still write into the
+                    # folder while it is being deleted.
+                    deadline = monotonic() + 5
+                    while monotonic() < deadline:
+                        os.killpg(process.pid, 0)
+                        sleep(0.01)
+            if exit_code != 0:
+                raise _Failure("cli_failed", f"Exitcode {exit_code}")
+            stdout.seek(0)
+            return stdout.read(MAX_OUTPUT_BYTES + 1)
+    except OSError:
+        # An error during cleanup can replace the timeout as the exception leaves the context.
+        if timed_out:
             raise _Failure("cli_timeout") from None
-        finally:
-            # Also after a normal end, so no helper process survives the run.
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-                # Helpers die a moment later; until then they could still write into the
-                # folder while it is being deleted.
-                deadline = monotonic() + 5
-                while monotonic() < deadline:
-                    os.killpg(process.pid, 0)
-                    sleep(0.01)
-        if exit_code != 0:
-            raise _Failure("cli_failed", f"Exitcode {exit_code}")
-        stdout.seek(0)
-        return stdout.read(MAX_OUTPUT_BYTES + 1)
+        raise
 
 
 def _checked_output(
@@ -302,6 +324,7 @@ def _checked_output(
 
 def _assess(
     store: AdhocStore, job: AdhocJob, environ: Mapping[str, str], timeout_seconds: float, daily_limit: int,
+    completed: _CompletedAssessments,
 ) -> dict[str, object]:
     """Check every precondition, then start the model once and return the result to store."""
     if environ.get("ADHOC_LLM_ENABLED", "").strip() != "1":
@@ -309,6 +332,10 @@ def _assess(
     if not job.consent:
         raise _Failure("consent_missing")
     bundle = _originating_facts(store, job)
+    previous_id = completed.by_facts.get(job.facts_id)
+    # Recheck the latest match because its request can expire during the batch.
+    if previous_id is not None and (store.status(previous_id) or {}).get("status") == "done":
+        raise _Failure("duplicate_request")
     try:
         forecast_years = _forecast_years(bundle, store.now().astimezone(timezone.utc).date())
     except (KeyError, TypeError, ValueError):
@@ -338,6 +365,31 @@ def _assess(
     }
 
 
+def _run_assessment_locked(
+    store: AdhocStore, job: AdhocJob, environ: Mapping[str, str], timeout_seconds: float, daily_limit: int,
+    completed: _CompletedAssessments,
+) -> tuple[str, bool]:
+    """Process a job under ``llm.lock`` and return its outcome and whether to archive it."""
+    state = store.status(job.id) or {}
+    if state.get("status") in ("done", "failed", "rejected"):
+        return state.get("code") or state["status"], state["status"] == "done"
+    try:
+        if state:
+            # We hold the lock, so the process that reported this is gone.
+            raise _Failure("interrupted")
+        result = _assess(store, job, environ, timeout_seconds, daily_limit, completed)
+    except _Failure as failure:
+        status, reason = FAILURES[failure.code]
+        if failure.detail:
+            reason = f"{reason} ({failure.detail})"
+        store.report(job.id, status, reason=reason, code=failure.code)
+        return failure.code, False
+    if not store.finish(job.id, result):
+        return "expired_input", False
+    completed.by_facts[job.facts_id] = job.id
+    return "done", True
+
+
 def run_assessment(
     store: AdhocStore,
     request_id: str,
@@ -364,32 +416,12 @@ def run_assessment(
         return "expired_input"
     if job.kind != ASSESSMENT_KIND:
         raise ValueError("Kein Auftrag für eine Modell-Einschätzung.")
-    should_archive = False
-    outcome = "expired_input"
     try:
         # A lock of its own (``adhoc/llm.lock``), so the backend poller never waits for the CLI.
         with backend_lock(store.root / "llm"):
-            state = store.status(job.id) or {}
-            if state.get("status") in ("done", "failed", "rejected"):
-                outcome = state.get("code") or state["status"]
-                should_archive = state.get("status") == "done"
-            else:
-                try:
-                    if state:
-                        # We hold the lock, so the process that reported this is gone.
-                        raise _Failure("interrupted")
-                    result = _assess(store, job, environ, timeout_seconds, daily_limit)
-                except _Failure as failure:
-                    status, reason = FAILURES[failure.code]
-                    if failure.detail:
-                        reason = f"{reason} ({failure.detail})"
-                    store.report(job.id, status, reason=reason, code=failure.code)
-                    return failure.code
-                if store.finish(job.id, result):
-                    outcome = "done"
-                    should_archive = True
-                else:
-                    outcome = "expired_input"
+            outcome, should_archive = _run_assessment_locked(
+                store, job, environ, timeout_seconds, daily_limit, _CompletedAssessments(store),
+            )
     except TimeoutError:
         return "busy"
     if should_archive and report_store is not None:
@@ -416,11 +448,34 @@ def run_assessments(
     :param report_store: Optional report repository for archival and recovery.
     :param recover: Run ``recover_unarchived_assessments`` before pending jobs;
         set ``False`` when the caller already ran recovery in the same pass.
-    :return: Number of jobs taken; a job another runner holds stays open.
+    :return: Number of pending assessments observed. On lock contention, remaining jobs stay open.
     """
     if report_store is not None and recover:
         recover_unarchived_assessments(store, report_store)
-    jobs = [job for job in store.pending() if job.kind == ASSESSMENT_KIND]
-    for job in jobs:
-        run_assessment(store, job.id, environ, report_store=report_store)
-    return len(jobs)
+    pending = deque(job.id for job in store.pending() if job.kind == ASSESSMENT_KIND)
+    count = len(pending)
+    while pending:
+        archive_id = None
+        try:
+            with backend_lock(store.root / "llm"):
+                # Another runner could complete jobs each time we release the lock for archival.
+                completed = _CompletedAssessments(store)
+                while pending:
+                    job = store.job(pending.popleft())
+                    if job is None or job.kind != ASSESSMENT_KIND:
+                        continue
+                    try:
+                        _, should_archive = _run_assessment_locked(
+                            store, job, environ, TIMEOUT_SECONDS, DAILY_LIMIT, completed,
+                        )
+                    except TimeoutError:
+                        # A timeout processing one job leaves it for a later pass.
+                        continue
+                    if should_archive and report_store is not None:
+                        archive_id = job.id
+                        break
+        except TimeoutError:
+            break
+        if archive_id is not None:
+            archive_assessment(store, archive_id, report_store)
+    return count

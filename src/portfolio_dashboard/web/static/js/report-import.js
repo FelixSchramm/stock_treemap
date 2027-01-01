@@ -47,6 +47,7 @@ const EFFECT_BADGES = {
   unchanged_replay: { key: "present", label: "Identischer Wiederholungslauf" },
   conflict: { key: "review", label: "Konflikt – Speicherung gesperrt" },
 };
+const CONFLICT_ACTIONS = new Set(["conflict", "deleted_replay"]);
 
 // Ephemeral in-memory draft state only; cleared on cancel, success and sign-out.
 let rawText = null;
@@ -106,10 +107,12 @@ function listingLine(listing) {
 /** Render the preview section for human verification before explicit confirmation. */
 function previewSection(data, handlers) {
   const effect = data.watchlist_effect ?? {};
-  const badgeInfo = Object.hasOwn(EFFECT_BADGES, effect.action)
-    ? EFFECT_BADGES[effect.action]
+  const isDeletedReplay = effect.action === "deleted_replay";
+  const isConflict = CONFLICT_ACTIONS.has(effect.action);
+  const badgeAction = isConflict ? "conflict" : effect.action;
+  const badgeInfo = Object.hasOwn(EFFECT_BADGES, badgeAction)
+    ? EFFECT_BADGES[badgeAction]
     : { key: "pending", label: "Prüfung erforderlich" };
-  const isConflict = effect.action === "conflict";
   const detailHref = reportDetailHref(effect.existing_report_id);
 
   const confirmBox = el("input", {
@@ -160,8 +163,8 @@ function previewSection(data, handlers) {
       el("dd", null, data.name || data.listing?.name || "n. v."),
       el("dt", null, "Listing"),
       el("dd", null, listingLine(data.listing ?? {}) || "n. v."),
-      el("dt", null, "Identitätsstatus"),
-      el("dd", null, effect.identity_status === "verified" ? "Geprüft" : "Vorläufig (ungeprüft)"),
+      !isDeletedReplay && el("dt", null, "Identitätsstatus"),
+      !isDeletedReplay && el("dd", null, effect.identity_status === "verified" ? "Geprüft" : "Vorläufig (ungeprüft)"),
       el("dt", null, "Abgeschlossen am"),
       el("dd", null, formatIsoDe(data.completed_at)),
       el("dt", null, "Datenstand"),
@@ -204,7 +207,9 @@ function previewSection(data, handlers) {
       isConflict && el(
         "p",
         { class: "field-error", role: "alert" },
-        "Zu dieser Lauf-ID existiert bereits ein Bericht mit abweichendem Inhalt. Bitte Datei korrigieren oder abbrechen.",
+        isDeletedReplay
+          ? "Bitte wählen Sie einen Export für einen anderen Lauf oder brechen Sie ab."
+          : "Zu dieser Lauf-ID existiert bereits ein Bericht mit abweichendem Inhalt. Bitte Datei korrigieren oder abbrechen.",
       ),
       el("div", { class: "report-actions" }, confirmButton, cancelButton),
     ),
@@ -363,7 +368,7 @@ export function importView(origin = null) {
   /** Submit the exact previewed report after explicit owner confirmation. */
   async function handleConfirm() {
     if (busyMode || !preview || !rawText || !confirmChecked) return;
-    if (preview.watchlist_effect?.action === "conflict") return;
+    if (CONFLICT_ACTIONS.has(preview.watchlist_effect?.action)) return;
     const envelope = (
       `{"preview_token":${JSON.stringify(preview.preview_token)},"confirmed":true,"report":${rawText.trim()}}`
     );

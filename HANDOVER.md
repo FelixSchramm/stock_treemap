@@ -2,24 +2,20 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/portfolio-api
-issues: [510, 511, 512, 513, 514, 515, 516, 600]
+integration_branch: agents/follow-ups
+issues: [414, 447, 449, 580, 606, 608, 622]
 ---
 
 # HANDOVER
 
 ## Done
 
-- PR #647 merged into `agents/portfolio-api` as `bc21432`, and #600 is closed.
+- PR **#655** ist nach vollständiger grüner GitHub-CI für `ca7c4d1` als `129f277` in `agents/follow-ups` gemergt. Issue **#622** ist geschlossen.
 
 ## In progress
 
-- None.
+- Keine laufende Aufgabe.
 
 ## Next step
 
-- None for Relay.
-
-## Open questions
-
-- Before live writes, confirm the exact `Käufe` and `Verkäufe` headers, the `Depot` invested column and row matching without an `ISIN` column in `A:M`, and the owner binding (`REPORTS_OIDC_ISSUER` and `REPORTS_OIDC_OWNER_SUBJECT`).
+- Relay prüft den Merge-Stand auf GitHub.

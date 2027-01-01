@@ -785,3 +785,32 @@ def test_absent_watchlist_and_date_only_sources_never_invent_exact_times(tmp_pat
         "as_of": DAY.isoformat(),
     }
     assert "source_time" not in manifest["files"]["analysis/BBB"]
+
+
+@pytest.mark.parametrize("metadata", ["older", "malformed_json", "wrong_type", "invalid_time"])
+def test_market_source_times_require_matching_bundle_metadata(tmp_path, metadata):
+    """Use legacy times after a rollback and omit unusable source metadata (#580)."""
+    db_path = tmp_path / "master.sqlite"
+    with closing(store.open_store(db_path)) as db, db:
+        store.upsert_result(db, store.Result("markets", "", "bundle", DAY, {"fetched_at": NOW}))
+        source = NOW - timedelta(hours=1)
+        payload = {
+            "bundle_fetched_at": source if metadata == "older" else NOW,
+            "quotes": source,
+            "sentiment": "2026-10-23T12:00:00",
+        }
+        store.upsert_result(db, store.Result(
+            "markets", "", "source_times", DAY, [] if metadata == "wrong_type" else payload,
+        ))
+        if metadata == "malformed_json":
+            db.execute("UPDATE results SET payload = '{' WHERE scope = 'markets' AND name = 'source_times'")
+
+    manifest = export.export_from_path(db_path, tmp_path / "out")
+    oldest = {"older": NOW.isoformat(), "invalid_time": source.isoformat()}.get(metadata)
+    assert manifest["source_times"]["markets"] == {
+        "oldest_at": oldest,
+        "newest_at": oldest,
+        "known_count": int(oldest is not None),
+        "total_count": 1 if metadata == "older" else 2,
+        "as_of": DAY.isoformat(),
+    }

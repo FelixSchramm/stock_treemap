@@ -37,6 +37,7 @@ from portfolio_dashboard.analysis_report_store import (
     RemovalDecisionKind,
     ReplicaOpStatus,
     ReplicaOpType,
+    ReportKeyLookup,
     ReportStoreError,
     SqliteAnalysisReportStore,
     VerifiedIdentity,
@@ -487,6 +488,26 @@ def test_intent_lifecycle_lease_reclaim_and_constrained_transitions(tmp_path: Pa
             )
     finally:
         conn.close()
+
+
+def test_lookup_report_key_distinguishes_absent_active_and_deleted(tmp_path: Path) -> None:
+    """The key lookup returns an active report or a content-free result scoped by origin."""
+    store = _make_store(tmp_path / "reports")
+    origin = ReportOrigin.CLAUDE_IMPORT
+    run_id = "lookup-key-test"
+    assert store.lookup_report_key(origin, run_id) == ReportKeyLookup()
+    saved = store.save_report(_ingested(_sample_payload(run_id=run_id), origin=origin))
+    assert store.lookup_report_key(origin, run_id) == ReportKeyLookup(report=saved.report)
+    assert store.get_report_by_key(origin, run_id) == saved.report
+
+    store.delete_report(saved.report.report_id)
+    assert store.lookup_report_key(origin, run_id) == ReportKeyLookup(deleted=True)
+    assert store.get_report_by_key(origin, run_id) is None
+    assert store.lookup_report_key(ReportOrigin.WEB_ASSESSMENT, run_id) == ReportKeyLookup()
+
+    with pytest.raises(ReportStoreError) as invalid:
+        store.lookup_report_key("claude_import", run_id)  # type: ignore[arg-type]
+    assert invalid.value.code == "invalid_input"
 
 
 def test_ac4_deletion_supersedes_uploads_cancels_intent_and_blocks_replay(tmp_path: Path) -> None:

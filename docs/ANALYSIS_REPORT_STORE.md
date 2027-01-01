@@ -65,6 +65,8 @@ Einzel-Schreiber-Implementierung:
   Keyset-Pagination (`limit` `1..200`) nach Analysezeitpunkt absteigend mit
   stabilen Tie-Breakern (`archived_at DESC`, `report_id ASC`). Ältere Importe
   verdrängen niemals neuere Analysen.
+- `lookup_report_key`: unterscheidet in einer Lesetransaktion aktive, gelöschte
+  und unbekannte Schlüssel. Gelöschte Schlüssel liefern nur eine Löschmarkierung.
 - `attach_dcf_revision`, `list_dcf_revisions`, `get_dcf_revision`: fügt
   unveränderliche DCF-Revisionen mit idempotentem Schlüssel an, erhöht die
   `generation` und ersetzt offene ältere R2-`upsert`-Aufträge.

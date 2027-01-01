@@ -12,6 +12,7 @@ from portfolio_dashboard.exploration.demo import demo_bundle
 from portfolio_dashboard.exploration.signal_card_data import CardField, SignalCardData
 from portfolio_dashboard.exploration.summary import bundle_history, high_52w_from_bundle
 from portfolio_dashboard.exploration.technical_card import (
+    TIMEZONE_MISMATCH_NOTE,
     bundle_signals,
     card_fields,
     compute_signal_card,
@@ -243,13 +244,49 @@ def test_missing_retrieval_time_never_falls_back_to_the_wall_clock():
 
 
 def test_timezone_mismatch_marks_session_results_unavailable():
-    """A provider time zone that differs from the exchange's never yields a value."""
+    """AC2/AC3 (#414): session results stay unavailable; close-based fields carry the note."""
+    clean = card(synthetic_bundle(range(1, 251)))
+    assert all(
+        TIMEZONE_MISMATCH_NOTE not in (field.detail or "")
+        for field in clean.values()
+    )
+
     bundle = synthetic_bundle(range(1, 251))
     bundle["info"] = {"exchangeTimezoneName": "Europe/Berlin"}
-    fields = card(bundle)
-    for label in ("Momentum 12–1", "SMA200-Status", "Abstand zum 52-Wochen-Hoch"):
+    fields = {field.label: field for field in SignalCardData.from_json(compute_signal_card(bundle).to_json()).fields}
+    for label in ("Momentum 12–1", "SMA200-Status", "Abstand zum 52-Wochen-Hoch", "Boden-Kandidat"):
         assert fields[label].value == "n. v. (Börsenzeitzone passt nicht zum Handelsplatz)", label
+        assert fields[label].reason == "exchange_timezone_mismatch", label
+        assert TIMEZONE_MISMATCH_NOTE not in (fields[label].detail or ""), label
     assert fields["Trend"].value == "Aufwärtstrend"
+    for label in ("Trend", "Kurs", "RSI (14)", "SMA20", "SMA50", "SMA200",
+                  "Nächste Unterstützung", "Golden/Death Cross"):
+        assert fields[label].reason is None, label
+        assert TIMEZONE_MISMATCH_NOTE in (fields[label].detail or ""), label
+    # Already-unavailable close-based fields keep their own reason without the mismatch note.
+    assert fields["Nächster Widerstand"].value == "n. v. – kein Widerstand über dem Kurs"
+    assert fields["Nächster Widerstand"].reason == "no_resistance_above"
+    assert fields["Nächster Widerstand"].detail is None
+
+
+def test_timezone_mismatch_with_short_history_and_resistance():
+    """Only populated close-based fields receive the mismatch note; n. v. reasons stay intact."""
+    falling = [*range(1, 201), *range(200, 160, -1)]
+    bundle = synthetic_bundle(falling)
+    bundle["info"] = {"exchangeTimezoneName": "Europe/Berlin"}
+    fields = card(bundle)
+    assert not fields["Nächster Widerstand"].value.startswith("n. v.")
+    assert TIMEZONE_MISMATCH_NOTE in (fields["Nächster Widerstand"].detail or "")
+
+    short = synthetic_bundle(range(1, 11))
+    short["info"] = {"exchangeTimezoneName": "Europe/Berlin"}
+    short_fields = card(short)
+    assert short_fields["Kurs"].reason is None
+    assert TIMEZONE_MISMATCH_NOTE in (short_fields["Kurs"].detail or "")
+    for label in ("Trend", "RSI (14)", "SMA20", "SMA50", "SMA200", "Nächste Unterstützung",
+                  "Nächster Widerstand", "Golden/Death Cross"):
+        assert short_fields[label].reason == "insufficient_history", label
+        assert TIMEZONE_MISMATCH_NOTE not in (short_fields[label].detail or ""), label
 
 
 def test_non_finite_and_missing_closes_are_dropped_not_priced():

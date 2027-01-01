@@ -83,10 +83,9 @@ function renderEntryRow(entry) {
   const href = reportDetailHref(entry.report_id);
   const label = reportEntryLabel(entry);
   const id = entry.identity ?? {};
+  const listing = [id.symbol, id.venue, id.currency].filter(Boolean).join(" · ");
   const metaParts = [
-    id.symbol,
-    id.venue,
-    id.currency,
+    listing !== label && listing,
     entry.identity?.status === "verified" ? "Geprüft" : "Vorläufig",
     entry.watchlist_linked ? "In Watchlist" : "Nicht auf Watchlist",
     entry.latest_dcf_revision ? `DCF Rev. ${entry.latest_dcf_revision}` : null,
