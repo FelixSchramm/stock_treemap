@@ -1,22 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 485
-current_pr: null
+current_pr: 685
 integration_branch: agents/d1-journal
 issues: [483, 484, 485, 486, 682, 487, 488, 489]
 ---
 
 # HANDOVER
 
-## Done
-
-- **#483**: journal database with versioned migrations, merged with PR #683.
-- **#484**: accounts, instruments and versioned bookings (migration `0002`, `journal_db/bookings.py`), merged with PR #684.
-
 ## In progress
 
-- Nothing.
+- PR #685 implements #485. All 92 targeted tests and Ruff passed. The full GitHub CI run passed (53204343048).
 
 ## Next step
 
-- Implement #485 as `WORKER`: watchlist, manual prices, leverage data and instruments without ISIN, as migration `0003`.
+- Review PR #685 against the acceptance criteria in #485.
