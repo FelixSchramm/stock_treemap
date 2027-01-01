@@ -36,6 +36,7 @@ from portfolio_dashboard.journal_writer import (
     RowChange,
     RowWriteMode,
     TabPolicy,
+    _validate_tab_headers,
     date_to_serial,
 )
 from portfolio_dashboard.ledger import (
@@ -268,6 +269,25 @@ def _header_map(
                 ),
             )
     return col_map, headers, None
+
+
+def _planner_columns(
+    policy: TabPolicy,
+    col_map: dict[str, int],
+    headers: dict[str, str],
+) -> tuple[dict[str, int], dict[str, str], frozenset[str]]:
+    """Key columns, sheet headers and writable columns of a side tab by planner field.
+
+    Without a private layout the sheet headers themselves are the planner fields.
+    """
+    if not policy.field_headers:
+        return col_map, headers, policy.normalized_writable_columns()
+    by_field = {name: _normal_header(header) for name, header in policy.field_headers.items()}
+    return (
+        {name: col_map[norm] for name, norm in by_field.items()},
+        {name: headers[norm] for name, norm in by_field.items()},
+        frozenset(by_field),
+    )
 
 
 def _cell_text(cell: _GridCell) -> str | None:
@@ -625,6 +645,7 @@ def _build_side_tab_row_update(
     policy: TabPolicy,
     col_map: Mapping[str, int],
     headers: Mapping[str, str],
+    writable: frozenset[str],
     row_num: int,
     new_values: Mapping[str, JournalCellValue],
     clear_all_writable: bool,
@@ -633,7 +654,6 @@ def _build_side_tab_row_update(
     allow_formula_skip: bool = False,
 ) -> RowChange | None:
     """Build one ``RowChange(UPDATE_EXISTING)`` for a uniquely matched side-tab row."""
-    writable = policy.normalized_writable_columns()
     row_offset = row_num - 1
     before: dict[str, JournalCellValue] = {}
     after: dict[str, JournalCellValue] = {}
@@ -1454,6 +1474,14 @@ def plan_correction(
         if side_hdr_issue is not None or side_col_map is None or side_headers is None:
             issues.append(side_hdr_issue or _error("changed_headers", "Überschriften ungültig."))
             continue
+        if policy.header_row and _validate_tab_headers(side_grid, policy)[1] is not None:
+            issues.append(
+                _error("changed_headers", f"Überschriften in '{side_role.value}' wurden geändert.")
+            )
+            continue
+        side_col_map, side_headers, side_writable = _planner_columns(
+            policy, side_col_map, side_headers
+        )
 
         if side_role is target_side_role:
             inst = instruments_by_isin.get(target_txn.isin)
@@ -1483,6 +1511,13 @@ def plan_correction(
                 )
                 continue
             new_vals = dict(tx_after_diff)
+            if policy.field_headers and not remove and new_isin != target_txn.isin:
+                new_inst = instruments_by_isin.get(new_isin)
+                for identity in ("name", "google_symbol"):
+                    text = getattr(new_inst, identity, None)
+                    new_vals[identity] = (
+                        JournalCellValue.from_text(text) if text else JournalCellValue.empty()
+                    )
             if (
                 side_role is JournalTabRole.SALES
                 and not remove
@@ -1511,6 +1546,7 @@ def plan_correction(
                 policy=policy,
                 col_map=side_col_map,
                 headers=side_headers,
+                writable=side_writable,
                 row_num=matches[0],
                 new_values=new_vals,
                 clear_all_writable=remove,
@@ -1522,7 +1558,7 @@ def plan_correction(
 
         # Propagate recalculated FIFO figures into Verkäufe for affected later sales.
         if side_role is JournalTabRole.SALES and (
-            set(side_col_map) & policy.normalized_writable_columns() & _FIFO_SIDE_TAB_FIELDS
+            set(side_col_map) & side_writable & _FIFO_SIDE_TAB_FIELDS
         ):
             for sale in affected_sales:
                 if sale.txn_id == clean_id:
@@ -1576,6 +1612,7 @@ def plan_correction(
                     policy=policy,
                     col_map=side_col_map,
                     headers=side_headers,
+                    writable=side_writable,
                     row_num=matches[0],
                     new_values=sale_updates,
                     clear_all_writable=False,
@@ -1609,6 +1646,10 @@ def plan_correction(
             if depot_hdr_issue is not None or depot_col_map is None or depot_headers is None:
                 issues.append(depot_hdr_issue or _error("changed_headers", "Überschriften ungültig."))
             else:
+                if depot_policy.field_headers:
+                    depot_col_map["isin"] = depot_col_map[
+                        _normal_header(depot_policy.field_headers["isin"])
+                    ]
                 inv_norm = next(iter(depot_policy.normalized_writable_columns()))
                 if inv_norm not in DEPOT_ALLOWED_INVESTED_COLUMNS:
                     issues.append(

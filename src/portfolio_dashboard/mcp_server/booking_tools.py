@@ -53,8 +53,15 @@ from portfolio_dashboard.correction_plan import (
     plan_correction,
 )
 from portfolio_dashboard.depot_row_plan import (
+    NewInstrumentInput,
     plan_new_position_rows,
     validate_new_instrument_fields,
+)
+from portfolio_dashboard.journal_layout import (
+    LayoutPlanner,
+    LayoutTargets,
+    later_sales_warning,
+    side_tab_for,
 )
 from portfolio_dashboard.journal_writer import (
     _MESSAGES as _WRITER_MESSAGES,
@@ -309,6 +316,10 @@ _ONE_NEW_POSITION_PER_BATCH_MESSAGE = (
     "Pro Sammelvorschau kann höchstens eine neue Position angelegt werden; "
     "bitte weitere neue Positionen einzeln buchen."
 )
+_MIXED_NEW_POSITION_MESSAGE = (
+    "Mit Layoutdatei können eine neue Position und Buchungen auf bestehende Positionen "
+    "nicht in derselben Vorschau stehen; bitte getrennt buchen."
+)
 _PARTIAL_INSTRUMENT_MESSAGE = (
     "Für ISIN '{isin}' existiert bereits eine unvollständige oder doppelte Zeile in "
     "'Instrumente'; keine automatische Ergänzung."
@@ -543,15 +554,32 @@ def _grid_cell_token(cell: _GridCell) -> list[object]:
     ]
 
 
-def _grid_fingerprint(grids: Mapping[JournalTabRole, Sequence[Sequence[_GridCell]]]) -> str:
-    """Compute a SHA-256 fingerprint over all non-empty cells (values and formulas)."""
+def _grid_fingerprint(
+    grids: Mapping[JournalTabRole, Sequence[Sequence[_GridCell]]],
+    *,
+    ignore_results: bool = False,
+) -> str:
+    """Compute a SHA-256 fingerprint over all non-empty cells (values and formulas).
+
+    :param ignore_results: Leave formula results outside ``Transaktionen`` out, because
+        live prices in ``Depot`` change between preview and commit.
+    """
     canonical: dict[str, list[list[object]]] = {}
     for role in sorted(grids, key=lambda item: item.value):
         entries: list[list[object]] = []
         for row_idx, row in enumerate(grids[role]):
             for col_idx, cell in enumerate(row):
-                if not cell.is_completely_empty:
-                    entries.append([row_idx, col_idx, *_grid_cell_token(cell)])
+                if cell.is_completely_empty:
+                    continue
+                if (
+                    ignore_results
+                    and role is not JournalTabRole.TRANSACTIONS
+                    and (cell.formula is not None or not cell.entered_present)
+                ):
+                    if cell.formula is not None:
+                        entries.append([row_idx, col_idx, cell.formula])
+                    continue
+                entries.append([row_idx, col_idx, *_grid_cell_token(cell)])
         canonical[role.value] = entries
     encoded = json.dumps(canonical, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -726,6 +754,17 @@ def _strip_empty_append_cells(rows: tuple[RowChange, ...]) -> tuple[RowChange, .
     return tuple(cleaned)
 
 
+def _target_arguments(targets: LayoutTargets | None) -> dict[str, object]:
+    """Return the ``plan_booking`` arguments for the tabs of a private layout."""
+    if targets is None:
+        return {}
+    return {
+        "side_tab_target": targets.side_tab_target,
+        "depot_row": targets.depot_row,
+        "current_invested_eur": targets.current_invested_eur,
+    }
+
+
 def _units_at(
     transactions: Sequence[Transaction],
     isin: str,
@@ -847,8 +886,9 @@ def _serialize_change_record(record: JournalChangeRecord) -> dict[str, object]:
         }
     )
     tabs = sorted({cell.tab.value for cell in (*record.cells_before, *record.cells_after)})
+    # Side tab formulas are copies an undo can take back; a Depot formula means a new row.
     has_formula = any(
-        cell.value.kind is CellKind.FORMULA
+        cell.value.kind is CellKind.FORMULA and cell.tab is JournalTabRole.DEPOT
         for cell in (*record.cells_before, *record.cells_after)
     )
     return {
@@ -1444,10 +1484,6 @@ class BookingService:
             raise ToolError(INSTRUMENTS_UNAVAILABLE_MESSAGE)
         return {rec.isin: rec for rec in result.tables.instruments}
 
-    def _read_known_isins(self, now: datetime) -> frozenset[str]:
-        """Read ``Instrumente`` via the uncached read-only reader to verify ISINs."""
-        return frozenset(self._read_instruments(now))
-
     def _read_transactions_grid(self) -> list[list[_GridCell]]:
         """Read the fresh raw ``Transaktionen`` value+formula grid via the writer."""
         assert self._writer is not None
@@ -1465,6 +1501,47 @@ class BookingService:
         if err is not None or grids is None:
             raise ToolError(_WRITER_MESSAGES.get(err or "", JOURNAL_READ_ERROR_MESSAGE))
         return grids
+
+    def _fingerprint(
+        self, grids: Mapping[JournalTabRole, Sequence[Sequence[_GridCell]]]
+    ) -> str:
+        """Fingerprint ``grids`` the same way for preview and commit."""
+        assert self._writer is not None
+        return _grid_fingerprint(grids, ignore_results=self._writer.has_layout)
+
+    def _booking_tabs(
+        self, kinds: Sequence[TransactionKind], *, new_position: bool
+    ) -> tuple[JournalTabRole, ...]:
+        """Return every tab a booking preview reads, in one request."""
+        assert self._writer is not None
+        tabs = _NEW_POSITION_TABS if new_position else (JournalTabRole.TRANSACTIONS,)
+        if self._writer.has_layout:
+            tabs = (*tabs, *(side_tab_for(kind) for kind in kinds), JournalTabRole.DEPOT)
+        return tuple(dict.fromkeys(tabs))
+
+    def _depot_layout(self) -> dict[str, object]:
+        """Return title and ISIN header of ``Depot`` for planning a new position row."""
+        assert self._writer is not None
+        policy = self._writer.tab_policies.get(JournalTabRole.DEPOT)
+        if policy is None or not policy.field_headers:
+            return {}
+        return {
+            "depot_title": policy.sheet_title,
+            "depot_isin_header": policy.field_headers["isin"],
+        }
+
+    def _depot_header_map(
+        self, depot_grid: Sequence[Sequence[_GridCell]]
+    ) -> tuple[dict[str, str], dict[str, int]]:
+        """Return the ``Depot`` columns a new position row may fill."""
+        assert self._writer is not None
+        expected = self._writer.tab_policies[JournalTabRole.DEPOT].expected_headers
+        headers, col_map = _grid_header_map(depot_grid, expected, "Depot")
+        known = {_normal_header(header) for header in expected}
+        return (
+            {norm: text for norm, text in headers.items() if norm in known},
+            {norm: col for norm, col in col_map.items() if norm in known},
+        )
 
     def _store_preview(
         self,
@@ -1574,7 +1651,8 @@ class BookingService:
 
         now = self._now()
         today = now.astimezone(_BERLIN).date()
-        known_isins = self._read_known_isins(now)
+        instruments = self._read_instruments(now)
+        known_isins = frozenset(instruments)
         normalized_isin = isin.strip().upper()
         parsed_kind = _parse_kind(kind)
         is_new_purchase = (
@@ -1601,11 +1679,19 @@ class BookingService:
                 currency=parsed_currency,
             )
             extra_errors.extend(_serialize_issue(issue) for issue in inst_issues)
-            if new_instrument is not None:
-                all_grids = self._read_plan_grids(_NEW_POSITION_TABS)
-                tx_grid = all_grids[JournalTabRole.TRANSACTIONS]
-            else:
-                tx_grid = self._read_transactions_grid()
+        layout: LayoutPlanner | None = None
+        uses_layout = (
+            self._writer is not None
+            and self._writer.has_layout
+            and parsed_kind is not None
+            and (normalized_isin in known_isins or new_instrument is not None)
+        )
+        if uses_layout or new_instrument is not None:
+            assert parsed_kind is not None
+            all_grids = self._read_plan_grids(
+                self._booking_tabs((parsed_kind,), new_position=new_instrument is not None)
+            )
+            tx_grid = all_grids[JournalTabRole.TRANSACTIONS]
         else:
             tx_grid = self._read_transactions_grid()
 
@@ -1633,6 +1719,19 @@ class BookingService:
             note=parsed_note,
             fifo_cost_eur=parsed_fifo,
         )
+        targets = None
+        if uses_layout:
+            assert all_grids is not None and parsed_kind is not None
+            layout = LayoutPlanner(self._writer.tab_policies, all_grids, max_unknown_rows)
+            identity = new_instrument or instruments[normalized_isin]
+            targets, layout_issues = layout.targets(
+                isin=normalized_isin,
+                kind=parsed_kind,
+                name=identity.name,
+                google_symbol=identity.google_symbol,
+                in_new_position=new_instrument is not None,
+            )
+            extra_errors.extend(_serialize_issue(issue) for issue in layout_issues)
         plan = plan_booking(
             trade,
             existing_transactions=raw_tables.transactions,
@@ -1640,6 +1739,7 @@ class BookingService:
             today=today,
             next_transaction_row=next_row,
             reserved_txn_ids=reserved_ids,
+            **_target_arguments(targets),
         )
 
         errors = list(extra_errors)
@@ -1663,14 +1763,12 @@ class BookingService:
 
         new_pos_plan = None
         if is_new_purchase and new_instrument is not None and not errors and all_grids is not None:
-            from portfolio_dashboard.sheet_parser import SHEET_HEADERS
-
             inst_grid = all_grids[JournalTabRole.INSTRUMENTS]
             price_grid = all_grids[JournalTabRole.MANUAL_PRICES]
             depot_grid = all_grids[JournalTabRole.DEPOT]
             _, inst_col_map = _grid_header_map(inst_grid, INSTRUMENT_COLUMNS, "Instrumente")
             _, price_col_map = _grid_header_map(price_grid, PRICE_COLUMNS, "Kurse_manuell")
-            depot_headers, depot_col_map = _grid_header_map(depot_grid, SHEET_HEADERS, "Depot")
+            depot_headers, depot_col_map = self._depot_header_map(depot_grid)
             if _has_partial_instrument_isin(inst_grid, inst_col_map, normalized_isin):
                 errors.append(
                     {
@@ -1712,10 +1810,15 @@ class BookingService:
                     depot_rows=depot_grid,
                     depot_headers=depot_headers,
                     depot_header_map=depot_col_map,
+                    **self._depot_layout(),
                 )
                 errors.extend(_serialize_issue(issue) for issue in pos_issues)
 
         warnings = [_serialize_issue(issue) for issue in plan.warnings]
+        if layout is not None:
+            later_sales = later_sales_warning(raw_tables.transactions, plan)
+            if later_sales is not None:
+                warnings.append(_serialize_issue(later_sales))
         can_issue_token = not errors and (not warnings or accept_warnings)
 
         combined_changes = (
@@ -1748,11 +1851,9 @@ class BookingService:
         if can_issue_token:
             assert plan.effect is not None
             fp_grids = (
-                all_grids
-                if new_pos_plan is not None and all_grids is not None
-                else {JournalTabRole.TRANSACTIONS: tx_grid}
+                all_grids if all_grids is not None else {JournalTabRole.TRANSACTIONS: tx_grid}
             )
-            fingerprint = _grid_fingerprint(fp_grids)
+            fingerprint = self._fingerprint(fp_grids)
             entry = _PlannedRowEntry(
                 txn_id=plan.txn_id,
                 isin=normalized_isin,
@@ -1766,6 +1867,7 @@ class BookingService:
                 row_changes=combined_changes,
                 journal_fingerprint=fingerprint,
                 now=now,
+                fingerprint_tabs=tuple(fp_grids),
                 depot_insert=new_pos_plan.depot_insert if new_pos_plan is not None else None,
             )
             token = issued_token
@@ -1866,7 +1968,9 @@ class BookingService:
 
         now = self._now()
         today = now.astimezone(_BERLIN).date()
-        known_isins = set(self._read_known_isins(now))
+        instruments = self._read_instruments(now)
+        known_isins = set(instruments)
+        ordered_rows = sorted(parsed_rows, key=lambda item: (item.day, item.input_index))
         needs_new_position_check = any(
             _isin(row.isin) is not None
             and row.isin not in known_isins
@@ -1876,9 +1980,14 @@ class BookingService:
             and row.category is not None
             for row in parsed_rows
         )
+        assert self._writer is not None
+        has_layout = self._writer.has_layout
+        booking_tabs = self._booking_tabs(
+            [row.parsed_kind for row in ordered_rows], new_position=needs_new_position_check
+        )
         all_grids: dict[JournalTabRole, list[list[_GridCell]]] | None = None
-        if needs_new_position_check:
-            all_grids = self._read_plan_grids(_NEW_POSITION_TABS)
+        if needs_new_position_check or has_layout:
+            all_grids = self._read_plan_grids(booking_tabs)
             tx_grid = all_grids[JournalTabRole.TRANSACTIONS]
         else:
             tx_grid = self._read_transactions_grid()
@@ -1894,13 +2003,18 @@ class BookingService:
         cumulative_transactions = list(raw_tables.transactions)
         cumulative_isins = set(known_isins)
         created_new_isin: str | None = None
+        new_instrument: NewInstrumentInput | None = None
         batch_depot_insert: DepotRowInsert | None = None
         existing_by_ref: dict[str, list[Transaction]] = {}
         for txn in raw_tables.transactions:
             if txn.broker_ref is not None:
                 existing_by_ref.setdefault(txn.broker_ref, []).append(txn)
 
-        ordered_rows = sorted(parsed_rows, key=lambda item: (item.day, item.input_index))
+        layout = (
+            LayoutPlanner(self._writer.tab_policies, all_grids, max_unknown_rows)
+            if has_layout and all_grids is not None
+            else None
+        )
         skipped: list[dict[str, object]] = []
         planned_rows: list[dict[str, object]] = []
         planned_entries: list[_PlannedRowEntry] = []
@@ -1964,8 +2078,31 @@ class BookingService:
                     currency=row.currency,
                 )
                 row_extra_errors.extend(_serialize_issue(issue) for issue in inst_issues)
-                if row_new_instrument is not None and all_grids is None:
-                    all_grids = self._read_plan_grids(_NEW_POSITION_TABS)
+                if row_new_instrument is not None:
+                    new_instrument = row_new_instrument
+
+            targets = None
+            if layout is not None and (row.isin in cumulative_isins or row_new_instrument):
+                in_new_position = row_new_instrument is not None or row.isin == created_new_isin
+                if planned_entries and in_new_position != (created_new_isin is not None):
+                    row_extra_errors.append(
+                        {
+                            "code": "mixed_new_position",
+                            "message": _MIXED_NEW_POSITION_MESSAGE,
+                        }
+                    )
+                else:
+                    identity = (
+                        instruments[row.isin] if row.isin in instruments else new_instrument
+                    )
+                    targets, layout_issues = layout.targets(
+                        isin=row.isin,
+                        kind=row.parsed_kind,
+                        name=identity.name,
+                        google_symbol=identity.google_symbol,
+                        in_new_position=in_new_position,
+                    )
+                    row_extra_errors.extend(_serialize_issue(issue) for issue in layout_issues)
 
             row_known_isins = (
                 cumulative_isins | {row.isin}
@@ -1992,6 +2129,7 @@ class BookingService:
                 today=today,
                 next_transaction_row=next_row,
                 reserved_txn_ids=reserved_ids,
+                **_target_arguments(targets),
             )
 
             row_errors = list(row_extra_errors)
@@ -2019,16 +2157,12 @@ class BookingService:
                 and not row_errors
                 and all_grids is not None
             ):
-                from portfolio_dashboard.sheet_parser import SHEET_HEADERS
-
                 inst_grid = all_grids[JournalTabRole.INSTRUMENTS]
                 price_grid = all_grids[JournalTabRole.MANUAL_PRICES]
                 depot_grid = all_grids[JournalTabRole.DEPOT]
                 _, inst_col_map = _grid_header_map(inst_grid, INSTRUMENT_COLUMNS, "Instrumente")
                 _, price_col_map = _grid_header_map(price_grid, PRICE_COLUMNS, "Kurse_manuell")
-                depot_headers, depot_col_map = _grid_header_map(
-                    depot_grid, SHEET_HEADERS, "Depot"
-                )
+                depot_headers, depot_col_map = self._depot_header_map(depot_grid)
                 if _has_partial_instrument_isin(inst_grid, inst_col_map, row.isin):
                     row_errors.append(
                         {
@@ -2076,6 +2210,7 @@ class BookingService:
                         depot_rows=depot_grid,
                         depot_headers=depot_headers,
                         depot_header_map=depot_col_map,
+                        **self._depot_layout(),
                     )
                     row_errors.extend(_serialize_issue(issue) for issue in pos_issues)
 
@@ -2085,7 +2220,12 @@ class BookingService:
                 )
 
             row_key = (row.day, row.isin, row.parsed_kind, row.units)
-            for warn in plan.warnings:
+            plan_warnings = list(plan.warnings)
+            if layout is not None:
+                later_sales = later_sales_warning(cumulative_transactions, plan)
+                if later_sales is not None:
+                    plan_warnings.append(later_sales)
+            for warn in plan_warnings:
                 if warn.code == "possible_duplicate" and _is_distinct_ref_duplicate_warning(
                     row.broker_ref, row_key, cumulative_transactions
                 ):
@@ -2108,7 +2248,14 @@ class BookingService:
                     units_before=plan.effect.quantity_before,
                 )
             )
-            all_row_changes.extend(plan.row_changes)
+            if layout is None:
+                all_row_changes.extend(plan.row_changes)
+            else:
+                # Several trades of one position share one ``Investiert`` cell, added below.
+                layout.accept(plan, row.isin, row.parsed_kind)
+                all_row_changes.extend(
+                    change for change in plan.row_changes if change.tab is not JournalTabRole.DEPOT
+                )
             if row_new_pos_plan is not None:
                 all_row_changes.extend(row_new_pos_plan.row_changes)
                 batch_depot_insert = row_new_pos_plan.depot_insert
@@ -2146,6 +2293,9 @@ class BookingService:
             reserved_ids.add(plan.txn_id)
             next_row += 1
 
+        if layout is not None:
+            all_row_changes.extend(layout.depot_changes())
+
         errors.sort(key=lambda item: int(item["row_index"]))
         warnings.sort(key=lambda item: int(item["row_index"]))
         skipped.sort(key=lambda item: int(item["row_index"]))
@@ -2182,10 +2332,10 @@ class BookingService:
         if can_issue_token:
             fp_grids = (
                 all_grids
-                if batch_depot_insert is not None and all_grids is not None
+                if all_grids is not None and (batch_depot_insert is not None or has_layout)
                 else {JournalTabRole.TRANSACTIONS: tx_grid}
             )
-            fingerprint = _grid_fingerprint(fp_grids)
+            fingerprint = self._fingerprint(fp_grids)
             issued_token, issued_expiry = self._store_preview(
                 entries=planned_entries,
                 row_changes=tuple(all_row_changes),
@@ -2193,6 +2343,7 @@ class BookingService:
                 now=now,
                 is_batch=True,
                 skipped=skipped,
+                fingerprint_tabs=tuple(fp_grids),
                 depot_insert=batch_depot_insert,
             )
             token = issued_token
@@ -2444,7 +2595,7 @@ class BookingService:
         if can_issue_token:
             assert plan.isin is not None and plan.target_row is not None
             assert plan.units_before is not None
-            fingerprint = _grid_fingerprint(grids)
+            fingerprint = self._fingerprint(grids)
             entry = _PlannedRowEntry(
                 txn_id=plan.txn_id,
                 isin=plan.new_isin or plan.isin,
@@ -2584,14 +2735,18 @@ class BookingService:
             return _error_payload("change_state_unknown", CHANGE_STATE_UNKNOWN_MESSAGE)
         if len(record.cells_before) != len(record.cells_after) or not record.cells_after:
             return _error_payload("corrupt_record", UNDO_CORRUPT_RECORD_MESSAGE)
+        assert self._writer is not None
+        tab_policies = self._writer.tab_policies
+        formula_columns = {
+            role: policy.normalized_formula_columns() for role, policy in tab_policies.items()
+        }
         if any(
             cell.value.kind is CellKind.FORMULA
+            and _normal_header(cell.column) not in formula_columns.get(cell.tab, ())
             for cell in (*record.cells_before, *record.cells_after)
         ):
             return _error_payload("undo_formula_unsupported", UNDO_FORMULA_UNSUPPORTED_MESSAGE)
 
-        assert self._writer is not None
-        tab_policies = self._writer.tab_policies
         pairs: list[tuple[object, object]] = []
         roles_ordered: list[JournalTabRole] = []
         for before_cell, after_cell in zip(record.cells_before, record.cells_after):
@@ -2611,7 +2766,9 @@ class BookingService:
             norm_col = _normal_header(after_cell.column)
             if (
                 after_cell.tab is JournalTabRole.DEPOT and norm_col in DEPOT_FORBIDDEN_COLUMNS
-            ) or norm_col not in policy.normalized_writable_columns():
+            ) or norm_col not in (
+                policy.normalized_writable_columns() | formula_columns[after_cell.tab]
+            ):
                 return _error_payload(
                     "forbidden_column",
                     f"Spalte '{after_cell.column}' in '{after_cell.tab.value}' ist gesperrt.",
@@ -2642,13 +2799,16 @@ class BookingService:
             if col_maps[after_cell.tab].get(_normal_header(after_cell.column)) != after_cell.col_index:
                 return _error_payload("changed_headers", _WRITER_MESSAGES["changed_headers"])
             live = _cell_at(live_grids[after_cell.tab], after_cell.row - 1, after_cell.col_index)
-            if live.formula is not None:
+            is_copied_formula = (
+                after_cell.value.kind is CellKind.FORMULA and after_cell.value.matches_cell(live)
+            )
+            if live.formula is not None and not is_copied_formula:
                 return _error_payload(
                     "formula_in_target",
                     f"Zelle {after_cell.range_a1} ({after_cell.column}) enthält eine Formel; "
                     "Rücknahme abgelehnt.",
                 )
-            if live.is_error:
+            if live.is_error and not is_copied_formula:
                 return _error_payload(
                     "cell_error_in_target",
                     f"Zelle {after_cell.range_a1} ({after_cell.column}) enthält einen "
@@ -2739,7 +2899,7 @@ class BookingService:
             ]
 
         now = self._now()
-        fingerprint = _grid_fingerprint(live_grids)
+        fingerprint = self._fingerprint(live_grids)
         token, expires_at = self._store_preview(
             entries=(),
             row_changes=undo_changes,
@@ -2961,15 +3121,8 @@ class BookingService:
             if record.first_result is not None:
                 return _copy_result(record.first_result)
 
-            if record.fingerprint_tabs:
-                roles: tuple[JournalTabRole, ...] = record.fingerprint_tabs
-            elif record.depot_insert is not None:
-                # Match preview's 4-tab fingerprint even when Kurse_manuell was skipped.
-                roles = _NEW_POSITION_TABS
-            else:
-                roles = tuple(dict.fromkeys(change.tab for change in record.row_changes))
-            live_grids = self._read_plan_grids(roles)
-            live_fingerprint = _grid_fingerprint(live_grids)
+            live_grids = self._read_plan_grids(record.fingerprint_tabs)
+            live_fingerprint = self._fingerprint(live_grids)
             if not hmac.compare_digest(live_fingerprint, record.journal_fingerprint):
                 raise ToolError(JOURNAL_CHANGED_MESSAGE)
 
