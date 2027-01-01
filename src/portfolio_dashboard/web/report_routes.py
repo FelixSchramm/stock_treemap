@@ -38,7 +38,6 @@ from fastapi.responses import Response
 
 from portfolio_dashboard.analysis_report import (
     ReportOrigin,
-    _format_decimal,
     _format_temporal,
     _reject_constant,
     _unique_object_pairs,
@@ -788,6 +787,7 @@ def _history_entry_view(
         "completed_at": entry.completed_at.isoformat(),
         "as_of": _format_temporal(entry.as_of),
         "archived_at": entry.archived_at.isoformat(),
+        "name": entry.name,
         "identity": _identity_view(entry.identity),
         "latest_dcf_revision": entry.latest_dcf_revision,
         "watchlist_linked": membership_state == MembershipState.PRESENT.value,
@@ -801,30 +801,6 @@ def _history_entry_view(
 
 def _dcf_revision_view(revision: DcfRevision) -> dict[str, object]:
     """Serialize one append-only DCF revision."""
-    scenarios = revision.scenarios
-    if hasattr(scenarios, "by_scenario"):
-        scenario_payload: dict[str, object] = {
-            "status": "available",
-            "origin": scenarios.origin,
-            "as_of": _format_temporal(scenarios.as_of),
-            "results": {
-                case.value: {
-                    "value_per_share": _format_decimal(result.value_per_share),
-                    "unit": result.unit,
-                    "source_ids": list(result.source_ids),
-                }
-                for case, result in scenarios.by_scenario().items()
-            },
-            "note": scenarios.note,
-        }
-    else:
-        scenario_payload = {
-            "status": "unavailable",
-            "origin": scenarios.origin,
-            "reason": scenarios.reason,
-            "source_ids": list(scenarios.source_ids),
-            "as_of": None if scenarios.as_of is None else _format_temporal(scenarios.as_of),
-        }
     return {
         "revision_number": revision.revision_number,
         "revision_id": revision.revision_id,
@@ -832,7 +808,7 @@ def _dcf_revision_view(revision: DcfRevision) -> dict[str, object]:
         "calculated_at": revision.calculated_at.isoformat(),
         "recorded_at": revision.recorded_at.isoformat(),
         "payload_sha256": revision.payload_sha256,
-        "scenarios": scenario_payload,
+        "scenarios": _scenarios_view(revision.scenarios),
     }
 
 
@@ -967,7 +943,7 @@ def _build_report_detail_payload(
         "opportunities": [_statement_view(item) for item in report.opportunities],
         "risks": [_statement_view(item) for item in report.risks],
         "metrics": {
-            name: _metric_view(metric) for name, metric in report.metrics.by_name().items()
+            name: _metric_view(name, metric) for name, metric in report.metrics.by_name().items()
         },
         "sources": [
             {
@@ -982,7 +958,7 @@ def _build_report_detail_payload(
             }
             for source in report.sources
         ],
-        "scenarios": _scenarios_view(report),
+        "scenarios": _scenarios_view(report.scenarios),
         "dcf_origin": report.scenarios.origin,
         "latest_dcf_revision": revisions[-1].revision_number if revisions else None,
         "dcf_revisions": [_dcf_revision_view(rev) for rev in revisions],

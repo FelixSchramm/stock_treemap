@@ -137,13 +137,30 @@ def test_pdf_ac1_headers_filename_and_content_match_detail(tmp_path: Path) -> No
     for source in detail["sources"]:
         assert source["label"] in text
         assert source["id"] in text
+    expected_metrics = {
+        "last_close": ("Letzter Schlusskurs", "124,50 EUR je Aktie"),
+        "market_cap": ("Marktkapitalisierung", "18,5 Mrd. EUR"),
+        "latest_annual_revenue": ("Letzter Jahresumsatz", "4,2 Mrd. USD"),
+        "revenue_yoy_growth": ("Umsatzwachstum (Vorjahr)", "8,4 %"),
+        "eligible_fcf": ("Freier Cashflow (DCF)", "710 Mio. USD"),
+    }
+    expected_scenarios = {
+        "cautious": ("Vorsichtig", "102,50 EUR je Aktie"),
+        "base": ("Basis", "131,75 EUR je Aktie"),
+        "optimistic": ("Optimistisch", "162,20 EUR je Aktie"),
+    }
+    for fields, expected in (
+        (detail["metrics"], expected_metrics),
+        (detail["scenarios"]["results"], expected_scenarios),
+    ):
+        assert {key: (row["label"], row["display_value"]) for key, row in fields.items()} == expected
+        for label, display_value in expected.values():
+            assert label in text
+            assert display_value in text
     for metric in detail["metrics"].values():
-        assert metric["value"] in text
-        assert metric["unit"] in text
         assert metric["provenance"] in text
-    for result in detail["scenarios"]["results"].values():
-        assert result["value_per_share"] in text
-        assert result["unit"] in text
+    assert "EUR/share" not in text
+    assert "fraction" not in text
     # Zero clickable URI annotations in the rendered PDF.
     assert all("/Annots" not in page for page in reader.pages)
 
@@ -245,16 +262,16 @@ def test_pdf_ac2_revisions_and_no_fallback(tmp_path: Path) -> None:
     assert latest.headers["content-disposition"].endswith(f'bericht-{report_a.report_id[:12]}-rev2.pdf"')
     _, latest_text = _extract_pdf_text(latest.content)
     assert "Neuberechnung wegen fehlender Fremdkapitalquote pausiert" in " ".join(latest_text.split())
-    assert "111.22" not in latest_text
+    assert "111,22 EUR je Aktie" not in latest_text
 
     # Explicit revision number selects previous revision (rev1).
     old_by_num = client.get(f"/api/reports/{report_a.report_id}/pdf?revision=1")
     assert old_by_num.status_code == 200
     assert old_by_num.headers["content-disposition"].endswith(f'bericht-{report_a.report_id[:12]}-rev1.pdf"')
     _, old_text = _extract_pdf_text(old_by_num.content)
-    assert "111.22" in old_text
-    assert "91.11" in old_text
-    assert "141.33" in old_text
+    assert "111,22 EUR je Aktie" in old_text
+    assert "91,11 EUR je Aktie" in old_text
+    assert "141,33 EUR je Aktie" in old_text
     assert "Erste Revision mit altem Zinsfuß" in " ".join(old_text.split())
     assert t1.isoformat() in old_text
     assert "Neuberechnung wegen fehlender Fremdkapitalquote pausiert" not in old_text
@@ -263,7 +280,7 @@ def test_pdf_ac2_revisions_and_no_fallback(tmp_path: Path) -> None:
     old_by_id = client.get(f"/api/reports/{report_a.report_id}/pdf?revision_id={rev1.revision_id}")
     assert old_by_id.status_code == 200
     _, old_id_text = _extract_pdf_text(old_by_id.content)
-    assert "111.22" in old_id_text
+    assert "111,22 EUR je Aktie" in old_id_text
     assert rev1.revision_id in old_id_text
 
     # Never falls back to latest on unknown, wrong-report, malformed, or deleted revisions.
@@ -406,8 +423,8 @@ def test_pdf_ac3_multipage_wrapping_german_euro_negatives_and_inert_markup(
     assert "Größe" in text
     assert "€" in text
     assert "-12,50" in text
-    assert "-0.084" in text
-    assert "-710000000" in text
+    assert "-8,4 %" in text
+    assert "-710 Mio. USD" in text
     assert long_token in compact
     assert markup_img.replace(" ", "") in compact
     assert markup_url in flat or markup_url.replace(" ", "") in compact

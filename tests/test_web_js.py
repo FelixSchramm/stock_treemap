@@ -1558,7 +1558,9 @@ def _synthetic_preview_payload(**overrides: object) -> dict:
         "opportunities": [{"text": "Wachsender Cashflow.", "source_ids": ["s1"]}],
         "risks": [{"text": "Kundendichte.", "source_ids": ["s2"]}],
         "metrics": {
-            "revenue": {
+            "latest_annual_revenue": {
+                "label": "Letzter Jahresumsatz",
+                "display_value": "1.200,50 EUR",
                 "value": "1200.5",
                 "unit": "EUR",
                 "period": {"label": "GJ 2026", "start": "2026-01-01", "end": "2026-12-31"},
@@ -1567,7 +1569,9 @@ def _synthetic_preview_payload(**overrides: object) -> dict:
                 "source_ids": ["s1"],
                 "reason": None,
             },
-            "margin": {
+            "eligible_fcf": {
+                "label": "Freier Cashflow (DCF)",
+                "display_value": "n. v.",
                 "value": None,
                 "unit": None,
                 "period": None,
@@ -1600,9 +1604,18 @@ def _synthetic_preview_payload(**overrides: object) -> dict:
             "origin": "claude_import",
             "as_of": "2026-12-31",
             "results": {
-                "bear": {"value_per_share": "80", "unit": "EUR/share", "source_ids": ["s1"]},
-                "base": {"value_per_share": "100", "unit": "EUR/share", "source_ids": ["s1"]},
-                "bull": {"value_per_share": "125", "unit": "EUR/share", "source_ids": ["s1"]},
+                "cautious": {
+                    "label": "Vorsichtig", "display_value": "80,00 EUR je Aktie",
+                    "value_per_share": "80", "unit": "EUR/share", "source_ids": ["s1"],
+                },
+                "base": {
+                    "label": "Basis", "display_value": "100,00 EUR je Aktie",
+                    "value_per_share": "100", "unit": "EUR/share", "source_ids": ["s1"],
+                },
+                "optimistic": {
+                    "label": "Optimistisch", "display_value": "125,00 EUR je Aktie",
+                    "value_per_share": "125", "unit": "EUR/share", "source_ids": ["s1"],
+                },
             },
             "note": "Synthetisches Beispiel.",
         },
@@ -2169,7 +2182,7 @@ def test_import_preview_confirm_cancel_double_submit_and_safe_errors():
         "Claude-Import (extern)",
         "Vorläufig (ungeprüft)",
         "Neuer Bericht + Watchlist-Auftrag",
-        "100 EUR/share",
+        "100,00 EUR je Aktie",
     ):
         assert part in result["previewText"]
     assert result["sourceLinks"] == [["Jahresbericht 2026", "https://example.invalid/bericht"]]
@@ -2413,7 +2426,7 @@ def test_api_build_query_and_fetch_report_history_no_store():
 
 
 def test_report_archive_filters_pagination_and_reader_isolation():
-    """#550 AC2/AC5: Berichte lists imports, removed and unresolved reports; readers see no write actions."""
+    """Berichte shows company names and listing details, with filters and read-only access."""
     r_import = {
         "report_id": "1" * 32,
         "version": 1,
@@ -2422,6 +2435,7 @@ def test_report_archive_filters_pagination_and_reader_isolation():
         "completed_at": "2026-12-30T10:00:00+00:00",
         "as_of": "2026-12-30",
         "archived_at": "2026-12-30T10:01:00+00:00",
+        "name": "Synthetische <Firma> AG",
         "identity": {"symbol": "OLDIMP", "venue": "GER", "currency": "EUR", "status": "provisional"},
         "latest_dcf_revision": 2,
         "watchlist_linked": False,
@@ -2475,8 +2489,14 @@ def test_report_archive_filters_pagination_and_reader_isolation():
         view.page = true;
         await new Promise((resolve) => setTimeout(resolve, 40));
         const initialText = text(view);
+        const headings = all(view, "h3").map(text);
         const buttons = all(view, "button").map(text);
         const removalAsked = initialText.includes("Auch die Berichte löschen?");
+
+        const search = all(view, "input")[0];
+        search.listeners.input({{ target: {{ value: "synthetische <firma>" }} }});
+        const searchedHeadings = all(view, "h3").map(text);
+        search.listeners.input({{ target: {{ value: "" }} }});
 
         const select = all(view, "select")[0];
         select.value = "removed";
@@ -2495,7 +2515,9 @@ def test_report_archive_filters_pagination_and_reader_isolation():
         const afterMoreText = text(view);
 
         console.log(JSON.stringify({{
-          calls, buttons, removalAsked,
+          calls, buttons, removalAsked, headings, searchedHeadings,
+          oldListingCount: initialText.split("OLDIMP · GER · EUR").length - 1,
+          activeListingCount: initialText.split("ACTV · NMS · USD").length - 1,
           hasOldImport: initialText.includes("OLDIMP") && initialText.includes("Claude-Import"),
           removedOnlyHasOld: removedOnlyText.includes("OLDIMP"),
           removedOnlyHasActive: removedOnlyText.includes("ACTV"),
@@ -2508,6 +2530,9 @@ def test_report_archive_filters_pagination_and_reader_isolation():
     assert all("/removal-decisions" not in call for call in result["calls"])
     assert result["removalAsked"] is False
     assert result["hasOldImport"] is True
+    assert result["headings"] == ["Synthetische <Firma> AG", "ACTV · NMS · USD"]
+    assert result["searchedHeadings"] == ["Synthetische <Firma> AG"]
+    assert result["oldListingCount"] == result["activeListingCount"] == 1
     assert result["removedOnlyHasOld"] is True and result["removedOnlyHasActive"] is False
     assert result["unresolvedHasOld"] is True
     assert result["afterMoreHasPage2"] is True
@@ -2523,6 +2548,8 @@ def test_report_detail_revision_picker_safe_sources_and_stale_param():
         {"id": "S2", "kind": "web", "label": "<script>alert(1)</script>", "url": "javascript:alert(1)"},
         {"id": "S3", "kind": "web", "label": "Creds", "url": "https://user:pass@example.invalid/x"},
     ]
+    results = _synthetic_preview_payload()["scenarios"]["results"]
+    results["base"].update(value_per_share="110", display_value="110,00 EUR je Aktie")
     base["dcf_revisions"] = [
         {
             "revision_number": 1,
@@ -2532,11 +2559,7 @@ def test_report_detail_revision_picker_safe_sources_and_stale_param():
                 "status": "available",
                 "origin": "session_confirmed_inputs",
                 "as_of": "2026-12-15",
-                "results": {
-                    "bear": {"value_per_share": "80.00", "unit": "EUR/share", "source_ids": ["S1"]},
-                    "base": {"value_per_share": "100.00", "unit": "EUR/share", "source_ids": ["S1"]},
-                    "bull": {"value_per_share": "120.00", "unit": "EUR/share", "source_ids": ["S1"]},
-                },
+                "results": results,
                 "note": "Revisionsstand 1",
             },
         },
@@ -2577,6 +2600,8 @@ def test_report_detail_revision_picker_safe_sources_and_stale_param():
         select.listeners.change({{ target: select }});
         const rev1Links = all(view, "a").map((a) => [text(a), a.attributes.href ?? null]);
         const rev1Text = text(view);
+        const localizedRows = all(view, "tr").filter((row) => row.children[0]?.attributes.scope === "row")
+          .map((row) => row.children.slice(0, 2).map(text));
 
         select.value = "2";
         select.listeners.change({{ target: select }});
@@ -2590,7 +2615,7 @@ def test_report_detail_revision_picker_safe_sources_and_stale_param():
         console.log(JSON.stringify({{
           buttons: all(view, "button").length,
           rev1Links,
-          rev1HasValue: rev1Text.includes("100.00 EUR/share"),
+          localizedRows,
           rev1HasDate: rev1Text.includes("15.12.2026, 09:30 UTC"),
           rev2HasReason: rev2Text.includes("Daten für Revision 2 unvollständig."),
           staleWarns: staleText.includes("nicht verfügbar"),
@@ -2600,7 +2625,13 @@ def test_report_detail_revision_picker_safe_sources_and_stale_param():
     )
 
     assert result["buttons"] == 0
-    assert result["rev1HasValue"] is True
+    assert result["localizedRows"] == [
+        ["Letzter Jahresumsatz", "1.200,50 EUR"],
+        ["Freier Cashflow (DCF)", "n. v."],
+        ["Vorsichtig", "80,00 EUR je Aktie"],
+        ["Basis", "110,00 EUR je Aktie"],
+        ["Optimistisch", "125,00 EUR je Aktie"],
+    ]
     assert result["rev1HasDate"] is True
     assert ["PDF für Revision 1 herunterladen", f"/api/reports/{REPORT_ID_SAMPLE}/pdf?revision=1"] in result["rev1Links"]
     assert ["Sicherer Bericht", long_url] in result["rev1Links"]

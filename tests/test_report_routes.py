@@ -365,6 +365,7 @@ def test_history_restart_newest_first_detail_pagination_and_filters(tmp_path: Pa
     assert page1.status_code == 200
     body1 = page1.json()
     assert [item["report_id"] for item in body1["items"]] == [newer.report.report_id]
+    assert body1["items"][0]["name"] == "Example Synthetic AG"
     assert body1["next_cursor"] is not None
 
     page2 = reader.get("/api/reports", params={"limit": "1", "cursor": body1["next_cursor"]})
@@ -372,6 +373,7 @@ def test_history_restart_newest_first_detail_pagination_and_filters(tmp_path: Pa
     assert page2.status_code == 200
     body2 = page2.json()
     assert [item["report_id"] for item in body2["items"]] == [older.report.report_id]
+    assert body2["items"][0]["name"] == "Example <Synthetic> & Co"
     assert body2["items"][0]["watchlist_linked"] is False
     assert body2["next_cursor"] is None
     # Readers never receive removal decision metadata on list or detail.
