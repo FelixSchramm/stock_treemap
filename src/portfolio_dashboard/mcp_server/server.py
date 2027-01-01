@@ -18,11 +18,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import version as package_version
 from pathlib import Path
+from typing import Annotated
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
+from pydantic import SkipValidation, WithJsonSchema
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from portfolio_dashboard.analysis_report_store import AnalysisReportRepository
@@ -66,6 +70,7 @@ from portfolio_dashboard.mcp_server.depot_tools import (
 from portfolio_dashboard.mcp_server.report_tools import (
     McpReportPreviewStore,
     preview_report_tool,
+    read_http_report_input,
     save_report_tool,
 )
 from portfolio_dashboard.mcp_server.value_facts import (
@@ -1135,17 +1140,34 @@ def create_mcp_server(
         description=PREVIEW_REPORT_DESCRIPTION,
         annotations=_readonly_annotations("Berichtsvorschau"),
     )
-    def preview_report(report: dict[str, object] | str) -> dict[str, object]:
+    async def preview_report(
+        report: Annotated[
+            str,
+            SkipValidation(),
+            WithJsonSchema({"anyOf": [{"type": "object", "additionalProperties": True}, {"type": "string"}]}),
+        ],
+        ctx: Context,
+    ) -> dict[str, object]:
         """Validate a v1 report without storing and return preview details plus a token.
 
         :param report: Analysis report matching schema v1 (JSON object or JSON text).
+        :param ctx: Injected SDK context with the original HTTP request.
         :return: Preview payload or a German hint when the archive is disabled.
         :raises ToolError: On invalid report fields or unexpected errors.
         """
         if preview_report_provider is None:
             return {"available": False, "stored": False, "reason": REPORTS_NOT_CONFIGURED_MESSAGE}
         try:
-            return preview_report_provider(report)
+            # The string annotation disables SDK JSON coercion. Validation belongs to
+            # the report decoder, which also accepts object arguments.
+            try:
+                request = ctx.request_context.request
+            except ValueError:
+                request = None  # Direct SDK calls have no transport context.
+            report_input: object = report
+            if isinstance(request, Request):
+                report_input = await run_in_threadpool(read_http_report_input, await request.body())
+            return await run_in_threadpool(preview_report_provider, report_input)
         except ToolError:
             raise
         except Exception as exc:
