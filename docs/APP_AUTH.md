@@ -53,3 +53,39 @@ Bei fehlenden Zugangsdaten, Providerfehlern oder ungültigen Werten verweigert
 der Adapter die Operation ohne Ausgabe von Token, Kennungen oder Fehlerdetails.
 Die Anbindung an Web-Routen, Cookie-Attribute und CSRF-Schutz folgen im Web-Host.
 Die Vertragstests verwenden synthetische SDK-Antworten. [Firebase-Dokumentation zu Sitzungscookies](https://firebase.google.com/docs/auth/admin/manage-cookies)
+
+## Private Kontozuordnung
+
+`AccountRepository.get_or_create()` liefert eine zufällige, dauerhafte Konto-ID
+für das Tupel aus Produktschlüssel, kanonischem Aussteller und Subjekt.
+Der Host übergibt ausschließlich das Ergebnis einer serverseitigen
+Sitzungsprüfung. `SqliteAccountRepository` prüft Produkt, Aussteller und
+E-Mail-Verifikation vor dem Öffnen der Datenbank. Die Datenbank speichert nur
+das Tupel und die interne ID. Die Registrierung vergibt keine Rechte und
+ordnet kein Depot zu. Die Besitzerbindung liegt beim Host.
+
+Der Host reserviert ein eigenes absolutes Verzeichnis in einem
+dienstkontrollierten Elternverzeichnis. Der Adapter legt das Verzeichnis mit
+`0700` und `identity.sqlite3` mit `0600` an. Unter `forbidden_roots` übergibt
+der Host die absoluten Pfade seiner statischen Dateien, Snapshot-Ausgaben,
+Master-, Ad-hoc- und Berichtsspeicher. Das gilt auch für noch nicht angelegte
+Verzeichnisse. Die Identitätsdatenbank gehört weder in einen Snapshot noch in
+eine öffentlich ausgelieferte Dateistruktur.
+
+### Schema und Wiederherstellung
+
+Version 1 ist das erste Schema. Der Schritt von Version 0 ist nur bei einer
+leeren, unmarkierten Datenbank zulässig. Schema, Versionsmarkierung und erste
+Zuordnung werden gemeinsam bestätigt. Bestehende Zuordnungen bleiben bei
+weiteren Anmeldungen erhalten. Die Initialisierung enthält keine Lösch- oder
+Umbauoperationen. `tests/test_identity_store.py` prüft sie in temporären
+SQLite-Dateien, einschließlich Integritätsregeln und abgebrochenem Commit.
+
+Bei einem Speicherfehler wird die Transaktion zurückgerollt. Nach Behebung der
+Ursache kann der Host die Anmeldung erneut durchführen. Bei einem unbekannten
+Schema den Zugriff gesperrt lassen und die Datei sichern. Eine kompatible
+Programmversion verwenden oder eine konsistente SQLite-Sicherung wiederherstellen.
+Dafür die SQLite-Backup-Funktion nutzen oder die Datenbank bei gestopptem
+Dienst sichern. Versionsnummer und Schema nicht von Hand zurücksetzen.
+Löschen oder Ersetzen durch eine leere Datei verliert die bisherigen Konto-IDs
+und kann Verweise auf Arbeitsbereiche unbrauchbar machen.
