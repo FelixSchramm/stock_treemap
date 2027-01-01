@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 562
-current_pr: 676
+next_role: WORKER
+current_issue: 563
+current_pr: null
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
@@ -10,16 +10,17 @@ issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 
 ## Done
 
-- PR #675 merged as `915550d` after full GitHub CI for `7ea49dd`. Issue #561 is closed.
-- Members have an empty personal area. The owner dashboard has sign-out and rechecks the session after a tab change or a refusal. The review made a refusal cover the page at once and kept the keyboard focus over a recheck.
+- PR #676 merged as `bacd831` after full GitHub CI for `bb951ab`. Issue #562 is closed.
+- `tests/test_web_isolation.py` shows the separation of two products and three accounts through the real app factory. No leak was found. The review extended the browser storage check to every tab.
 
 ## In progress
 
-- PR #676 for issue #562 awaits review. Branch `issue-562-isolation-matrix`, head `50736f2`; its GitHub CI run passed.
+- Nothing. Issue #563 has not been started.
 
 ## Next step
 
-- Review PR #676 against issue #562. Its body lists the evidence per acceptance criterion and the reviewer brief.
+- Start issue #563 (rehearse the skill, document setup and rollback). The two products in `tests/test_web_isolation.py` are the second-product fixture for its AC1. Evidence, gaps and remaining coupling are in `docs/APP_AUTH.md`.
+- Follow-up #677, outside this chain: login page texts that mention "Depot" for any product.
 
 ## Open questions
 

@@ -64,3 +64,5 @@ Make the same approach usable for another product through configuration and adap
 - Use `_guard` and `_member` in `tests/test_web_js.py` for session changes with held answers. `test_member_owner_and_signed_out_states_in_chromium` in `tests/test_web_shell.py` runs two identities against the real hosted app through Playwright routes.
 - `tests/test_web_isolation.py` is the two-product, three-account matrix. Add new private routes to the `paths` table of `test_only_the_verified_owner_reaches_a_private_loader`.
 - Chromium applies `Set-Cookie` from a fulfilled Playwright route, so a replay can forward the browser's own cookie header. A fulfilled redirect is not intercepted again and leaves the offline harness.
+- Session storage belongs to one tab. A browser leak check must read every tab that held private data, as the last test step in `tests/test_web_isolation.py` does.
+- `web/public_login.py` is the host's page and still contains Stock Tree texts (#677). `identity/` and `web/static/js/auth/` must not name a host, which `test_the_reusable_modules_name_no_host` checks.
