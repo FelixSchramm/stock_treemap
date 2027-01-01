@@ -1,33 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 657
-current_pr: null
+current_pr: 661
 integration_branch: agents/follow-ups-2
 issues: [657, 656, 634, 659]
 ---
 
 # HANDOVER
 
-Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
-Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
-
-## Done
-
-- (nothing yet — relay initialized)
-
 ## In progress
 
-- (nothing)
+- PR #661 implements #657. Ruff and 60 targeted tests passed locally with the tests under umask 0077.
 
 ## Next step
 
-- Start with issue **#657** as `WORKER`.
-
-## Open questions / decisions taken
-
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
-
-## Known pitfalls
-
-- Never force-push `agents/follow-ups-2`.
-- Issue PRs target `agents/follow-ups-2`, not the default branch; the reviewer closes issues manually after merging.
+- Review PR #661 and verify the full suite in GitHub CI before merging.
