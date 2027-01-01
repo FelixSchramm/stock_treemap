@@ -130,16 +130,21 @@ def _plan(repo: JournalRepository, frozen: dict, report: Report, *, allow_remova
             ))
 
     if "derivate" in raw:
-        writes.extend(_derivative_writes(repo, raw["derivate"], instruments, report))
+        for inputs in derivative_rows(raw["derivate"], instruments, report):
+            if report.differs(repo.derivative(inputs.isin), inputs):
+                writes.append(partial(repo.add_derivative, inputs, update_existing=True))
     if "watchlist" in raw:
-        writes.extend(_watchlist_writes(repo, raw["watchlist"], frozen["watchlist_header_row"], instruments, report))
+        current = {entry.isin: entry for entry in repo.watchlist_entries()}
+        for entry in watchlist_rows(raw["watchlist"], frozen["watchlist_header_row"], instruments, report):
+            if report.differs(current.get(entry.isin), entry):
+                writes.append(partial(repo.add_watchlist_entry, entry, update_existing=True))
     writes.extend(_booking_writes(
         repo, tables.transactions, raw["transaktionen"], instruments, report, allow_removals=allow_removals,
     ))
     return writes
 
 
-def _derivative_writes(repo, rows, instruments, report) -> Iterable[Callable[[], None]]:
+def derivative_rows(rows, instruments, report: Report) -> Iterable[DerivativeInputs]:
     """Validate leverage with the Sheet reader and keep all six raw inputs."""
     leverage, warnings = parse_leverage(rows)
     for warning in warnings:
@@ -154,12 +159,10 @@ def _derivative_writes(repo, rows, instruments, report) -> Iterable[Callable[[],
             continue
         numbers = [_number(cells[name], NumberLocale.GERMAN, euro=name == "kurs_kauf_eur")[0]
                    for name in LEVERAGE_COLUMNS[2:]]
-        inputs = DerivativeInputs(isin, "Short" if leverage[isin].short else "Long", *numbers)
-        if report.differs(repo.derivative(isin), inputs):
-            yield partial(repo.add_derivative, inputs, update_existing=True)
+        yield DerivativeInputs(isin, "Short" if leverage[isin].short else "Long", *numbers)
 
 
-def _watchlist_writes(repo, rows, header_row, instruments, report) -> Iterable[Callable[[], None]]:
+def watchlist_rows(rows, header_row, instruments, report: Report) -> Iterable[WatchlistEntry]:
     """Resolve watchlist membership using explicit ISINs and keep raw notes."""
     if not rows:
         return
@@ -186,7 +189,6 @@ def _watchlist_writes(repo, rows, header_row, instruments, report) -> Iterable[C
             cells = rows[item.source_row - header_row]
             if any(index < len(cells) and not _missing(cells[index]) for index in raw_columns):
                 report.rejected_row("watchlist", item.source_row, "invalid_name")
-    current = {entry.isin: entry for entry in repo.watchlist_entries()}
     seen = set()
     for item in parsed.snapshot.items:
         row, isin = item.source_row, item.isin
@@ -201,9 +203,7 @@ def _watchlist_writes(repo, rows, header_row, instruments, report) -> Iterable[C
                 report.rejected_row("watchlist", row, "invalid_note")
                 continue
             seen.add(isin)
-            entry = WatchlistEntry(isin, note or None, instruments[isin].verified_on is None)
-            if report.differs(current.get(isin), entry):
-                yield partial(repo.add_watchlist_entry, entry, update_existing=True)
+            yield WatchlistEntry(isin, note or None, instruments[isin].verified_on is None)
 
 
 def _booking_writes(repo, transactions, rows, instruments, report, *, allow_removals) -> Iterable[Callable[[], None]]:

@@ -78,6 +78,16 @@ Der Import zählt neue, unveränderte und geänderte Datensätze sowie fehlende 
 
 `--apply` übernimmt alle Änderungen in einer Transaktion. Bei einer Ablehnung oder einem Schreibfehler bleibt der vorherige Datenstand erhalten. Für den Rückweg nach einem erfolgreichen Import die veränderte Datei beiseitelegen und die private Kopie von vor dem Import nach dem unten beschriebenen Verfahren zurücklegen. Die Preise und Buchungsfassungen aus dem Import stehen weiterhin in der beiseitegelegten Datei. Die Tests in `tests/test_journal_db_import.py` proben Import, Upgrade von Schema 4 auf 5, Zeilenerhalt und Integritätsregeln mit synthetischen Daten in temporären SQLite-Dateien.
 
+## Abgleich mit einem eingefrorenen Export
+
+```bash
+python -m portfolio_dashboard.journal_db reconcile "$EXPORT_DATEI" --report "$BERICHT_DATEI"
+```
+
+Der Abgleich wertet den Export und die gültigen Buchungen aus `JOURNAL_DB_FILE` mit demselben FIFO-Ledger aus. Die Datenbank wird mit aktuellem Schema schreibgeschützt geöffnet. Je Instrument werden Stückzahl, offene Lose mit Datum, Stückzahl und Kosten, verbleibender Einstand sowie Verkäufe und Ausbuchungen mit realisiertem Ergebnis verglichen. Dazu kommen die Summen der erfassten Gebühren und Steuern, die Stammdaten, die Watchlist-Zugehörigkeit mit Notiz und Prüfflag, die manuellen Kurse je Kurstag und die rohen Hebeldaten. Die Dezimalwerte werden ohne Toleranz verglichen. Verschiedene Schreibweisen wie `10` und `10.00` sind gleich.
+
+Ein Instrument mit denselben FIFO-Fehlercodes auf beiden Seiten zählt unter `equal_invalid`. Unterschiedliche Fehlerzustände und nicht auswertbare Eingabezeilen erscheinen als Abweichungen. Die Terminalausgabe enthält Anzahlen und Codes. Exitcode 0 steht für null Abweichungen, Exitcode 1 für Abweichungen oder einen fehlgeschlagenen Abgleich. Der JSON-Bericht hält die betroffenen Instrumente und Werte fest. Er braucht einen neuen Dateipfad in einem privaten Verzeichnis außerhalb von Repository, Web-Dateien und Snapshot-Ordnern und erhält Dateirechte 0600.
+
 ## Sternschema
 
 Nach dem Öffnen mit `open_journal` stehen die Analysesichten auf derselben SQLite-Verbindung bereit. `fakt_buchung` enthält je `(konto_id, txn_id)` die gültige Fassung aus `buchung_gueltig`. `dim_instrument` hat den Schlüssel `(konto_id, isin)`, `dim_konto` den Schlüssel `konto_id`. `dim_datum` enthält jeden ISO-Tag mit einer gültigen Buchung oder einem datierten manuellen Kurs einmal. Frühere Fassungen, entfernte Buchungen und undatierte Kurse tragen keinen Tag bei.
