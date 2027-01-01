@@ -59,12 +59,16 @@ def test_upgrade_from_schema_one_preserves_rows_and_enforces_integrity(
         assert db.execute("SELECT konto_id FROM konto").fetchall() == [(1,)]
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        insert = (
+            "INSERT INTO buchung (konto_id, txn_id, fassung, datum, isin, art, stueck, betrag_eur, erfasst_am, "
+            "entfernt) VALUES (?, 'T00001', 1, '2026-01-01', ?, 'Kauf', '5', '50', '2026-01-01T12:00:00+00:00', 0)"
+        )
         with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"), db:
-            JournalRepository(db).add_booking(BUY)
+            db.execute(insert, (1, A))
         with db:
             JournalRepository(db).add_instrument(InstrumentRecord(A, "Synthetic share", InstrumentType.STOCK, 0))
         with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"), db:
-            JournalRepository(db, account_id=2).add_booking(BUY)
+            db.execute(insert, (2, A))
         assert db.execute("SELECT * FROM buchung").fetchall() == []
 
 
@@ -131,7 +135,7 @@ def test_invalid_values_roll_back(journal: Path, fields: dict, error: type[Excep
         repo = JournalRepository(db)
         with pytest.raises(error), db:
             repo.add_booking(BUY)
-            repo.add_booking(replace(BUY, **fields))
+            repo.add_booking(replace(BUY, **fields), bestaetigt=True)
         assert not repo.valid_bookings()
         with db:
             assert repo.add_booking(BUY).txn_id == "T00001"
@@ -143,7 +147,7 @@ def test_correction_keeps_number_and_history(journal: Path) -> None:
         repo = JournalRepository(db)
         with db:
             for _ in range(11):
-                original = repo.add_booking(BUY)
+                original = repo.add_booking(BUY, bestaetigt=True)
         with db:
             corrected = repo.correct_booking("T00011", replace(BUY, quantity=Decimal("6")), reason="Synthetic fix")
         first, second = repo.history("T00011")
@@ -196,7 +200,7 @@ def test_removal_keeps_history_and_number_is_never_reused(journal: Path) -> None
         repo = JournalRepository(db)
         with db:
             for _ in range(3):
-                original = repo.add_booking(BUY)
+                original = repo.add_booking(BUY, bestaetigt=True)
             removed = repo.remove_booking("T00003", reason="Synthetic removal")
         assert removed.version == 2 and removed.removed and removed.booking == original.booking
         assert repo.history("T00003") == (original, removed)
@@ -207,19 +211,21 @@ def test_removal_keeps_history_and_number_is_never_reused(journal: Path) -> None
         with pytest.raises(JournalDbError, match="keine gültige Buchung"), db:
             repo.correct_booking("T00003", BUY, reason="Synthetic fix")
         with db:
-            assert repo.add_booking(BUY).txn_id == "T00004"
+            assert repo.add_booking(BUY, bestaetigt=True).txn_id == "T00004"
 
 
 def test_next_number_uses_numeric_maximum_for_different_widths(journal: Path) -> None:
     """Compare the numeric values of existing IDs, independent of zero padding."""
     with closing(open_journal(journal)) as db, db:
+        repo = JournalRepository(db)
+        first = repo.add_booking(BUY)
         for txn_id in ("T99999", "T000001"):
             db.execute(
                 "INSERT INTO buchung (konto_id, txn_id, fassung, datum, isin, art, stueck, betrag_eur, "
-                "erfasst_am, entfernt) VALUES (1, ?, 1, ?, ?, 'Kauf', '5', '50', ?, 0)",
-                (txn_id, DAY.isoformat(), A, datetime(2026, 1, 1, tzinfo=UTC).isoformat()),
+                "erfasst_am, entfernt, pruefwert) VALUES (1, ?, 1, ?, ?, 'Kauf', '5', '50', ?, 0, ?)",
+                (txn_id, DAY.isoformat(), A, first.recorded_at.isoformat(), first.check_value),
             )
-        assert JournalRepository(db).add_booking(BUY).txn_id == "T100000"
+        assert repo.add_booking(BUY, bestaetigt=True).txn_id == "T100000"
 
 
 def test_concurrent_writers_get_distinct_numbers(journal: Path) -> None:
@@ -230,7 +236,7 @@ def test_concurrent_writers_get_distinct_numbers(journal: Path) -> None:
         """Wait for the other connection, then commit a booking."""
         with closing(open_journal(journal)) as db, db:
             ready.wait()
-            return JournalRepository(db).add_booking(BUY).txn_id
+            return JournalRepository(db).add_booking(BUY, bestaetigt=True).txn_id
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, second = pool.submit(write), pool.submit(write)

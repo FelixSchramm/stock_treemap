@@ -16,12 +16,10 @@ import pytest
 from portfolio_dashboard.journal_db import bookings as repository
 from portfolio_dashboard.journal_db import database, open_journal
 from portfolio_dashboard.journal_db.bookings import (
-    Booking,
     DerivativeInputs,
     JournalRepository,
     WatchlistEntry,
 )
-from portfolio_dashboard.ledger import TransactionKind
 from portfolio_dashboard.models import InstrumentType
 from portfolio_dashboard.sheet_tables import (
     LEVERAGE_COLUMNS,
@@ -75,7 +73,6 @@ def test_upgrade_from_schema_two_preserves_records_and_constraints(
     for name in ("0001_journal.sql", "0002_bookings.sql"):
         shutil.copy(migration_dir / name, old_dir)
     preexisting_internal = replace(INTERNAL, isin="X-00005")
-    buy = Booking(DAY, SHARE.isin, TransactionKind.BUY, Decimal("1"), Decimal("12.34"))
     with monkeypatch.context() as old:
         old.setattr(database, "_MIGRATIONS_DIR", old_dir)
         with closing(open_journal(journal, create=True)) as db, db:
@@ -83,16 +80,22 @@ def test_upgrade_from_schema_two_preserves_records_and_constraints(
             repo = JournalRepository(db)
             repo.add_instrument(SHARE)
             repo.add_instrument(preexisting_internal)
-            first = repo.add_booking(buy)
-            revised = repo.correct_booking(first.txn_id, replace(buy, amount_eur=Decimal("12")), reason="Synthetic")
+            db.executemany(
+                "INSERT INTO buchung (konto_id, txn_id, fassung, datum, isin, art, stueck, betrag_eur, erfasst_am, "
+                "grund, entfernt) VALUES (1, 'T00001', ?, ?, ?, 'Kauf', '1', ?, '2026-01-01T12:00:00+00:00', ?, 0)",
+                [(1, DAY.isoformat(), SHARE.isin, "12.34", None), (2, DAY.isoformat(), SHARE.isin, "12", "Synthetic")],
+            )
+            versions = db.execute("SELECT * FROM buchung ORDER BY fassung").fetchall()
 
+    shutil.copy(migration_dir / "0003_inputs.sql", old_dir)
+    monkeypatch.setattr(database, "_MIGRATIONS_DIR", old_dir)
     with closing(open_journal(journal)) as db:
         repo = JournalRepository(db)
         assert db.execute("PRAGMA user_version").fetchone() == (3,)
         assert db.execute("SELECT konto_id FROM konto").fetchall() == [(1,)]
         assert repo.instruments() == (preexisting_internal, SHARE)
-        assert repo.history(first.txn_id) == (first, revised)
-        assert repo.valid_bookings() == (revised,)
+        assert db.execute("SELECT * FROM buchung ORDER BY fassung").fetchall() == versions
+        assert db.execute("SELECT * FROM buchung_gueltig").fetchall() == versions[1:]
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"), db:
