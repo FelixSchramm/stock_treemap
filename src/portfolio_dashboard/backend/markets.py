@@ -1,5 +1,6 @@
 """Prepare the public market tab and its synthetic equivalent for snapshot storage."""
 
+import json
 import logging
 import sqlite3
 import threading
@@ -37,6 +38,7 @@ from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from . import store
+from .codec import decode
 from .live_data import (
     ListingKey,
     checked_quote,
@@ -151,7 +153,7 @@ def venue_clocks(sessions: tuple[VenueSessions, ...], now: datetime) -> tuple[Ve
 class MarketBundle:
     """Complete daily market result, using exact numbers and dated series."""
 
-    fetched_at: datetime
+    fetched_at: datetime  # Run start used for session boundaries.
     groups: dict[str, MarketGroup]
     indices: dict[str, MarketIndex]
     sessions: tuple[VenueSessions, ...]
@@ -232,6 +234,29 @@ def _venue_sessions(
     return tuple(results)
 
 
+def _previous_quote_source(db: sqlite3.Connection) -> datetime | None:
+    """Read the last market price source time, with the bundle time for legacy writes."""
+    previous = store.get_result(db, "markets", "", "bundle", MarketBundle)
+    if previous is None:
+        return None
+    stamp = previous.payload.fetched_at
+    row = db.execute(
+        "SELECT payload FROM results WHERE scope = 'markets' AND key = '' "
+        "AND name = 'source_times' AND as_of = ?", (previous.as_of.isoformat(),),
+    ).fetchone()
+    if row is None:
+        return stamp
+    try:
+        sources = json.loads(row[0])
+        if not isinstance(sources, dict):
+            return None
+        if decode(datetime, sources.get("bundle_fetched_at")) != stamp:
+            return stamp
+        return decode(datetime | None, sources.get("quotes"))
+    except (TypeError, ValueError):
+        return None
+
+
 def refresh_markets(
     db: sqlite3.Connection, now: datetime, *, ticker_factory=None, fred_series: Collection[str] = (),
     manual_sentiment_path: Path | None = None, http_get: Callable | None = None,
@@ -248,11 +273,13 @@ def refresh_markets(
     lock = threading.Lock()
     collected: dict[ListingKey, tuple[PriceHistory, str, SessionCalendar]] = {}
     filled: dict[ListingKey, set[date]] = {}
+    retained_history = False
 
     def history_completer(
         key: ListingKey, timezone: str, history: PriceHistory, calendar: SessionCalendar,
     ) -> PriceHistory:
         """Complete one history from in-memory closes and collect it for saving."""
+        nonlocal retained_history
         completed = complete_listing_history(key, timezone, history, stored_closes, calendar)
         added = (
             {point.session_date for point in completed.points}
@@ -273,7 +300,9 @@ def refresh_markets(
                 and history_problem(completed) is not None
                 and not mismatch
             )
-            if not keep_previous:
+            if keep_previous:
+                retained_history = True
+            else:
                 collected[key] = (completed, timezone, calendar)
             if added:
                 filled.setdefault(key, set()).update(added)
@@ -326,7 +355,22 @@ def refresh_markets(
         now, groups, indices, _venue_sessions(day, calendars), kept, yahoo_available, sentiment,
     )
     with db:
+        # Only a refresh without quote or history fallbacks advances the price source time.
+        quote_fallback = (
+            retained_history or bool(filled)
+            or len(asset_quotes) < len(market_overview.ASSETS)
+            or any(entry.quote.percent("Heute") is None
+                   for entry in groups[market_overview.ASSETS_GROUP].entries)
+        )
+        quote_source_at = _previous_quote_source(db) if quote_fallback else now
+        sentiment_source_at = min(
+            (reading.fetched_at for reading in sentiment if reading.value is not None and reading.fetched_at),
+            default=None,
+        )
         store.upsert_result(db, store.Result("markets", "", "bundle", day, bundle))
+        store.upsert_result(db, store.Result("markets", "", "source_times", day, {
+            "bundle_fetched_at": now, "quotes": quote_source_at, "sentiment": sentiment_source_at,
+        }))
         sessions = _venue_sessions(day - timedelta(days=14), calendars, venues=_LIVE_VENUES.values(), days=21)
         store.upsert_result(db, store.Result("live", "", "sessions", day, sessions))
         save_listing_closes(db, day, collected)
