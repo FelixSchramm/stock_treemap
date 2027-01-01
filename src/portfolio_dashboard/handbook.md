@@ -82,7 +82,7 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 ### Depot › Rendite
 
 <a id="begriff-gesamtergebnis"></a>
-**Gesamtergebnis.** Was das Depot seit dem ersten Kauf insgesamt gebracht hat: heutiger Wert plus alle Verkäufe minus alle Käufe. Auch längst verkaufte Werte zählen mit. Gerechnet ist vor Steuern und ohne Dividenden.
+**Gesamtergebnis.** Was das Depot seit dem ersten Kauf oder einem gesetzten Starttag insgesamt gebracht hat: heutiger Wert plus alle Verkäufe minus alle Käufe. Ist ein Starttag gesetzt, zählen frühere Buchungen nicht; vorhandene Stücke gehen mit ihrem letzten Wert davor ein. Gerechnet ist vor Steuern und ohne Dividenden.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-vorsprung"></a>
@@ -98,15 +98,15 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-realisiert"></a>
-**Realisiert.** Gewinn oder Verlust aus allem, was schon verkauft oder wertlos ausgebucht ist. Dabei gelten die zuerst gekauften Stücke als zuerst verkauft. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
+**Realisiert.** Gewinn oder Verlust aus allem, was im betrachteten Zeitraum verkauft oder wertlos ausgebucht ist. Dabei gelten die zuerst gekauften Stücke als zuerst verkauft; ein Anfangsbestand geht mit seinem Wert vor dem Starttag ein. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-offen"></a>
-**Offen.** Gewinn oder Verlust der Stücke, die noch im Depot liegen: heutiger Wert minus das, was sie gekostet haben. Die Zahl steht erst fest, wenn verkauft wird. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
+**Offen.** Gewinn oder Verlust der Stücke, die noch im Depot liegen: heutiger Wert minus ihren Einstand; bei einem Anfangsbestand zählt der letzte Wert vor dem Starttag. Die Zahl steht erst fest, wenn verkauft wird. Realisiert und Offen ergeben zusammen das Gesamtergebnis.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-nettokaeufe"></a>
-**Nettokäufe.** Alle Käufe minus alle Verkäufe im selben Zeitraum. Eine positive Zahl heißt, es kam Geld ins Depot. Eine negative heißt, es wurde mehr verkauft als gekauft.
+**Nettokäufe.** Alle Käufe minus alle Verkäufe im selben Zeitraum; ein gesetzter Starttag zählt einen Anfangsbestand wie einen Kauf an diesem Tag. Eine positive Zahl heißt, es kam Geld ins Depot. Eine negative heißt, es wurde mehr verkauft als gekauft.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-etf-vergleich"></a>
@@ -114,7 +114,7 @@ Diese kurzen Erklärungen öffnet die Web-App, wenn man eine gepunktet unterstri
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-endwert"></a>
-**Endwert.** Was am Ende da ist: beim Depot der Wert aller gehaltenen Stücke, bei einem ETF der Wert der Anteile, die dieselben Käufe und Verkäufe ergeben hätten. Der Stand ist der der letzten nächtlichen Berechnung, Live-Kurse ändern ihn nicht.
+**Endwert.** Was am Ende da ist: beim Depot der Wert aller gehaltenen Stücke, bei einem ETF der Wert der Anteile, die dieselben Käufe und Verkäufe ergeben hätten. Der Stand ist der der letzten Berechnung (nächtlicher Lauf oder vollständige Aktualisierung), Live-Kurse ändern ihn nicht.
 [Mehr dazu](#gesamtergebnis)
 
 <a id="begriff-gewinn"></a>
@@ -573,7 +573,7 @@ Werte ohne Kurs zählen weder zu N₊ noch zu N₋. Daneben stehen der stärkste
 
 **Definition.** Die Übersicht verfolgt 15 Weltindizes in Europa, Amerika und Asien sowie 11 US-Sektoren über die Select-Sector-SPDR-ETFs. Hinzu kommen 19 europäische Sektoren über die iShares-STOXX-Europe-600-Sektor-ETFs und EUR/USD, Gold, Brent und Bitcoin. Die Sektor-ETFs ersetzen Sektorindizes, die Yahoo nicht verlässlich führt.
 
-**Formel.** Indizes und ETFs nutzen die Kursperioden aus [Kapitel 2.1](#kursperioden). Devisen, Rohstoffe und Krypto handeln rund um die Uhr. „Heute“ ist für sie die Veränderung zum vorherigen Tagesbalken. Das gilt auch für Euro Stoxx 50 und STOXX Europe 600, weil deren Tagesbalken bei Yahoo keinem Börsenkalender folgen. Woche, Monat und Jahr vergleichen mit dem letzten Tagesschluss am oder vor demselben Zieldatum wie in Kapitel 2.1:
+**Formel.** Indizes und ETFs nutzen die Kursperioden aus [Kapitel 2.1](#kursperioden). Devisen, Rohstoffe und Krypto handeln rund um die Uhr. „Heute“ vergleicht für sie mit dem von Yahoo in derselben Kursantwort genannten Vortagesschluss (`regularMarketPreviousClose`), ohne Referenzdatum. Im Nacht- und Volllauf ersetzt ein Kurs desselben lokalen Tags den Schlusskurs des letzten Tagesbalkens, sodass Kurs und alle vier Zeiträume denselben Stand beschreiben. Fehlt ein nutzbarer Kurs oder Vortagesschluss oder liegen Kurs und letzter Balken an verschiedenen Tagen, zeigt „Heute“ „n. v.“ (`missing_reference_close`) ohne Rückgriff auf den vorigen Tagesbalken. Euro Stoxx 50 und STOXX Europe 600 vergleichen „Heute“ weiter mit dem vorherigen Tagesbalken, weil deren Tagesbalken bei Yahoo keinem Börsenkalender folgen. Woche, Monat und Jahr vergleichen mit dem letzten Tagesschluss am oder vor demselben Zieldatum wie in Kapitel 2.1:
 
 $$
 r = 100 \cdot \left( \frac{P_{\text{letzter}}}{P_{\text{ref}}} - 1 \right), \qquad P_{\text{ref}} = \text{letzter Tagesschluss am oder vor dem Ziel}
@@ -586,7 +586,7 @@ Reichen die Tagesschlüsse nicht bis zum Ziel zurück, gibt es für den Zeitraum
 **Umsetzung.**
 
 - Geprüfte Symbole: `WORLD_INDICES` ([market_overview.py](market_overview.py#WORLD_INDICES)), `US_SECTORS` ([market_overview.py](market_overview.py#US_SECTORS)), `EUROPE_SECTORS` ([market_overview.py](market_overview.py#EUROPE_SECTORS)), `ASSETS` ([market_overview.py](market_overview.py#ASSETS)).
-- `_fetch` lädt Historie und Kurs je Symbol und verwirft Antworten mit falscher Zeitzone ([market_overview.py](market_overview.py#_fetch)). `load_quotes` ruft bis zu acht Symbole parallel ab ([market_overview.py](market_overview.py#load_quotes)).
+- `_fetch` lädt Historie und Kurs je Symbol und verwirft Antworten mit falscher Zeitzone ([market_overview.py](market_overview.py#_fetch)); `previous_close` liest den Vortagesschluss der geprüften Antwort ([backend/live_data.py](backend/live_data.py#previous_close)). `load_quotes` ruft bis zu acht Symbole parallel ab ([market_overview.py](market_overview.py#load_quotes)).
 - `_close_period` rechnet Woche, Monat und Jahr der rund um die Uhr gehandelten Märkte und der beiden STOXX-Indizes ([market_overview.py](market_overview.py#_close_period)), `_last_year` kürzt die Tagesschlüsse auf ein Jahr ab dem Jahresvergleichskurs ([market_overview.py](market_overview.py#_last_year)).
 - `build_market_figure` baut die Treemap ([start_view.py](start_view.py#build_market_figure)), `_render_trend_tile` die Kacheln ([start_view.py](start_view.py#_render_trend_tile)) und `_period_curve` deren Kurve vom Vergleichskurs bis zum aktuellen Kurs ([start_view.py](start_view.py#_period_curve)).
 
@@ -663,7 +663,7 @@ $$
 | Monat | 1 Kalendermonat zurück, Monatsende gekappt | letzter Schluss am oder vor dem Ziel |
 | Jahr | 12 Kalendermonate zurück, 29.02. wird 28.02. | letzter Schluss am oder vor dem Ziel |
 
-**Datenqualität.** P₀ ist während der Sitzung der laufende Kurs, sonst der Schluss der letzten abgeschlossenen Sitzung. Ein Kurs aus einer früheren Sitzung gilt nicht als laufend (`stale_quote`). Fehlen vor dem Ziel mehr als zwei erwartete Sitzungen in Folge, lautet das Ergebnis „n. v.“ (`unexpected_gap`).
+**Datenqualität.** P₀ ist während der Sitzung der laufende Kurs, sonst der Schluss der letzten abgeschlossenen Sitzung. Ein Kurs aus einer früheren Sitzung gilt nicht als laufend (`stale_quote`): dann ist nur „Heute“ „n. v.“, während Woche, Monat und Jahr wie vor der Eröffnung ab dem letzten abgeschlossenen Schlusskurs rechnen (fehlt dieser, `missing_current_close`). Fehlen vor dem Ziel mehr als zwei erwartete Sitzungen in Folge, lautet das Ergebnis „n. v.“ (`unexpected_gap`).
 
 **Umsetzung.**
 
@@ -707,8 +707,8 @@ $$
 **Umsetzung.**
 
 - `build_treemap` baut je Gruppe eine Kachel mit Fläche, Farbe, Beschriftung und Tooltip ([treemap.py](treemap.py#build_treemap)).
-- `color_scale` bestimmt s ([treemap.py](treemap.py#color_scale)), `color_for` mischt die Farbe ([treemap.py](treemap.py#color_for)). Die Grenzen und RGB-Werte stehen in [treemap.py](treemap.py#COLOR_CAP_PERCENT).
-- `contrast_ratio` und `_relative_luminance` setzen WCAG 2.1 um ([treemap.py](treemap.py#contrast_ratio), [treemap.py](treemap.py#_relative_luminance)).
+- `color_scale` bestimmt s ([treemap_colors.py](treemap_colors.py#color_scale)), `color_for` mischt die Farbe ([treemap_colors.py](treemap_colors.py#color_for)). Die Grenzen und RGB-Werte stehen in [treemap_colors.py](treemap_colors.py#COLOR_CAP_PERCENT).
+- `contrast_ratio` und `_relative_luminance` setzen WCAG 2.1 um ([treemap_colors.py](treemap_colors.py#contrast_ratio), [treemap_colors.py](treemap_colors.py#_relative_luminance)).
 - `build_watchlist_treemap` gibt jeder Watchlist-Zeile dasselbe Gewicht ([watchlist_view.py](watchlist_view.py#build_watchlist_treemap)). `treemap_figure` zeichnet beide mit Plotly ([ui.py](ui.py#treemap_figure)).
 
 <a id="watchlist-filter"></a>
@@ -827,11 +827,13 @@ Ein Tag ohne Kapital zählt als 1. Die Zahl reagiert stark auf Tage mit wenig Ka
 
 **Varianten.** Die Hauptzahlen sind vor Steuern und ohne Dividenden. Daneben stehen das Ergebnis nach den gebuchten Steuern der Verkäufe und mit geschätzten Dividenden (vor dem Ex-Tag gehaltene Stücke mal Bruttodividende in Euro).
 
+**Starttag.** Ohne gesetzten Starttag (`PORTFOLIO_PERFORMANCE_START`) zählt das Depot ab der ersten Buchung. Ist ein Starttag gesetzt, bleiben frühere Käufe und Verkäufe unberücksichtigt; jede offene Position aus der Zeit davor beginnt am Starttag als Anfangsbestand zum letzten Schlusskurs in Euro vor dem Starttag, und ein bereits gestarteter, noch nicht eingetroffener Übertrag behält diesen Anfangswert ohne Zahlungsfluss.
+
 **Regeln.**
 
 - Abgelehnte oder widersprüchliche Journalzeilen machen alle Ergebnisse „n. v.“, ebenso ein Split während der Haltedauer. Eine Teilsumme gibt es nie.
 - Kurse kommen aus dem geprüften EUR-Listing, sonst aus dem geprüften US-Listing, geteilt durch EUR/USD, sonst werden sie linear zwischen den eigenen Handelskursen geschätzt. Geschätzte Werte nennt die Seite.
-- Berechnet wird im nächtlichen Lauf. Live-Kurse ändern das Ergebnis nicht.
+- Berechnet wird im nächtlichen Lauf; eine vollständige Aktualisierung lädt nur fehlende Kursreihen nach und erneuert das Ergebnis. Live-Kurse ändern das Ergebnis nicht.
 - Ein durchgerechnetes Beispiel steht in [docs/DEPOT_PERFORMANCE.md](../../docs/DEPOT_PERFORMANCE.md).
 
 **Umsetzung.**
@@ -1273,7 +1275,7 @@ $$
 Z = W_{\mathrm{Basis}} \cdot (1 - s), \quad 0 \le s < 1, \qquad \text{erreicht} \iff P \le Z \iff 1 - \frac{P}{W_{\mathrm{Basis}}} \ge s
 $$
 
-**Umsetzung.** Der Zielpreis entsteht in `calculate_scenario` ([dcf.py](dcf.py#calculate_scenario)). `safety_margin_status` klassifiziert ([valuation_overview.py](valuation_overview.py#safety_margin_status)), `_compared_target_price` rechnet den Zielpreis in die Vergleichswährung ([valuation_overview.py](valuation_overview.py#_compared_target_price)).
+**Umsetzung.** Der Zielpreis entsteht in `calculate_scenario` ([dcf.py](dcf.py#calculate_scenario)). `safety_margin_status` klassifiziert ([valuation_matrix.py](valuation_matrix.py#safety_margin_status)), `_compared_target_price` rechnet den Zielpreis in die Vergleichswährung ([valuation_matrix.py](valuation_matrix.py#_compared_target_price)).
 
 <a id="matrix"></a>
 ### 5.5 Matrix aus Sicherheitsabschlag und SMA200
@@ -1287,7 +1289,7 @@ $$
 
 Jede geprüfte Aktie erscheint höchstens einmal. Fehlt eine Achse, steht sie mit allen Gründen unter „Nicht zugeordnete Titel“.
 
-**Umsetzung.** `build_valuation_trend_matrix` ([valuation_overview.py](valuation_overview.py#build_valuation_trend_matrix)) mit den Achsen `_valuation_axis_status` ([valuation_overview.py](valuation_overview.py#_valuation_axis_status)) und `trend_band_for` ([valuation_overview.py](valuation_overview.py#trend_band_for)). `render_matrix` zeigt die vier Felder ([valuation_view.py](valuation_view.py#render_matrix)).
+**Umsetzung.** `build_valuation_trend_matrix` ([valuation_matrix.py](valuation_matrix.py#build_valuation_trend_matrix)) mit den Achsen `_valuation_axis_status` ([valuation_matrix.py](valuation_matrix.py#_valuation_axis_status)) und `trend_band_for` ([valuation_matrix.py](valuation_matrix.py#trend_band_for)). `render_matrix` zeigt die vier Felder ([valuation_view.py](valuation_view.py#render_matrix)).
 
 <a id="unternehmensanalyse"></a>
 ## 6 Unternehmensanalyse
@@ -1432,7 +1434,7 @@ $$
 F wird mit dem Brent-Verfahren zwischen 0 und MC gelöst; ohne Lösung bleibt der Wert n. v. (`implied_target_fcf` in [exploration/calculations.py](exploration/calculations.py#implied_target_fcf)).
 
 <a id="sec-meldungen"></a>
-**Meldungen (SEC).** Die Tabelle gibt es nur für US-Listings, deren Stammaktie geprüft ist. Bei einem ADR oder einer ungeprüften Aktienform, etwa bei einem Wert nur aus der Watchlist, nennt die Karte diesen Grund, statt „keine Meldungen“ zu zeigen. Das Archivdokument öffnet sich über den Link in der Tabelle. „Kritisch“ markiert bei 8-K die Items 1.03 (Insolvenz oder Zwangsverwaltung), 2.06 (wesentliche Wertminderungen), 4.01 (Wechsel des Abschlussprüfers), 4.02 (frühere Abschlüsse oder Prüfberichte nicht verlässlich) und 5.02 (Wechsel in Führung oder Aufsichtsgremium). Bei einer kritischen 8-K nennt die Bezeichnung die kritischen Meldeanlässe. Bei normalen 8-K stehen dort die bekannten Bezeichnungen und die Nummern unbekannter Items. Die Spalte „Items“ enthält in beiden Fällen alle gemeldeten Nummern.
+**Meldungen (SEC).** Die Tabelle gibt es nur für US-Listings, deren Stammaktie geprüft ist. Bei einem ADR oder einer ungeprüften Aktienform, etwa bei einem Wert nur aus der Watchlist ohne eindeutigen geprüften Eintrag in `Instrumente`, nennt die Karte diesen Grund, statt „keine Meldungen“ zu zeigen. Das Archivdokument öffnet sich über den Link in der Tabelle. „Kritisch“ markiert bei 8-K die Items 1.03 (Insolvenz oder Zwangsverwaltung), 2.06 (wesentliche Wertminderungen), 4.01 (Wechsel des Abschlussprüfers), 4.02 (frühere Abschlüsse oder Prüfberichte nicht verlässlich) und 5.02 (Wechsel in Führung oder Aufsichtsgremium). Bei einer kritischen 8-K nennt die Bezeichnung die kritischen Meldeanlässe. Bei normalen 8-K stehen dort die bekannten Bezeichnungen und die Nummern unbekannter Items. Die Spalte „Items“ enthält in beiden Fällen alle gemeldeten Nummern.
 
 Die Formulare NT 10-K und NT 10-Q (verspätete Berichte) sowie 10-K/A und 10-Q/A (geänderte Berichte) gelten ebenfalls als kritisch. Reguläre 10-K und 10-Q sowie die übrigen 8-K-Einreichungen werden als normale Meldungen geführt. Weitere Angaben liefert das [SEC-Formular 8-K](https://www.sec.gov/about/form8-k.pdf).
 

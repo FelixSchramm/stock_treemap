@@ -7,7 +7,7 @@ unavailable; other holdings stay usable. Warnings name rows, never cell values.
 
 from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from enum import Enum
@@ -83,6 +83,7 @@ class Sale:
     proceeds_eur: Decimal
     cost_eur: Decimal
     realized_eur: Decimal
+    txn_id: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,7 +183,7 @@ def build_ledger(transactions: Sequence[Transaction]) -> Ledger:
                 lots[txn.isin].popleft()
         if txn.kind is TransactionKind.SALE:
             realized[txn.isin] += txn.amount_eur - cost
-            sales.append(Sale(txn.day, txn.isin, txn.amount_eur, cost, txn.amount_eur - cost))
+            sales.append(Sale(txn.day, txn.isin, txn.amount_eur, cost, txn.amount_eur - cost, txn_id=txn.txn_id))
         else:
             transfers_out[txn.txn_id] = (txn, cost, acquired)
 
@@ -190,7 +191,7 @@ def build_ledger(transactions: Sequence[Transaction]) -> Ledger:
     for txn_id, (txn, cost, _) in transfers_out.items():
         if txn_id not in used_refs:
             realized[txn.isin] -= cost
-            sales.append(Sale(txn.day, txn.isin, Decimal(0), cost, -cost))
+            sales.append(Sale(txn.day, txn.isin, Decimal(0), cost, -cost, txn_id=txn.txn_id))
 
     holdings = {}
     for isin in dict.fromkeys(t.isin for t in transactions):

@@ -177,10 +177,17 @@ def _row(
     columns[after_high:after_high] = CORRELATION_COLUMNS
     # A one-row model yields the tooltip exactly as Streamlit's tile shows it.
     model = build_watchlist_treemap((row,))
+    mapping = entry.item.mapping
     return {
         "id": row.source_row,
         "name": row.name,
         "ticker": row.ticker,
+        # Non-ISIN listing metadata so the browser can match reports without leaking ISINs.
+        "listing": None if mapping is None else {
+            "symbol": mapping.symbol,
+            "venue": mapping.exchange,
+            "currency": mapping.currency,
+        },
         "search": [
             text for text in (row.name, row.ticker, row.symbol, entry.item.category) if text
         ],

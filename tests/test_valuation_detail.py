@@ -14,6 +14,7 @@ from test_dcf import base_report, investment_report
 from test_scenarios import repository
 
 import portfolio_dashboard.valuation_detail as detail
+import portfolio_dashboard.valuation_inputs as inputs
 from portfolio_dashboard.dcf import MODEL_VERSION, calculate_scenario
 from portfolio_dashboard.fundamentals import (
     FundamentalField,
@@ -118,11 +119,71 @@ def test_units_percent_and_millions_convert_exactly():
     assert detail.parse_percent("12,5 %") == D("0.125")
     assert detail.parse_percent("12,5") == D("0.125")
     assert detail.parse_money("1,5") == D(1_500_000)
+    assert inputs.parse_percent("12,5 %") == D("0.125")
+    assert inputs.parse_money("1.25") == D("1250000")
     assert detail.money_input(D(160_000_000)) == "160"
     assert detail.money_input(D("52640000")) == "52,64"
+    assert detail.money_input(D(0)) == "0"
     assert detail.percent_input(D("0.125")) == "12,5"
+    assert detail.percent_input(D(0)) == "0"
+    assert detail.to_input(D("0.00")) == "0"
+    assert detail.parse_money(detail.money_input(D(0))) == D(0)
+    assert detail.parse_percent(detail.percent_input(D(0))) == D(0)
     assert detail.money_input(None) == "" and detail.percent_input(None) == ""
     assert detail.format_money(None) == "n. v."  # missing is never zero
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_message"),
+    [
+        ("", "Bitte einen Wert eingeben."),
+        ("  ", "Bitte einen Wert eingeben."),
+        (None, "Bitte einen Wert eingeben."),
+        ("1e3", inputs.NUMBER_HELP),
+        ("0,1234567890123", "Höchstens 12 Nachkommastellen."),
+        ("1000000000001", "Der Wert ist zu groß."),
+    ],
+)
+def test_validation_messages_match_on_inputs_and_detail(text, expected_message):
+    with pytest.raises(inputs.InputError) as direct_error:
+        inputs.parse_number(text)
+    with pytest.raises(detail.InputError) as reexport_error:
+        detail.parse_number(text)
+    assert str(direct_error.value) == expected_message
+    assert str(reexport_error.value) == expected_message
+
+
+def test_valuation_detail_reexports_valuation_inputs_symbols():
+    names = (
+        "UNIT",
+        "MAX_INPUT",
+        "MAX_FRACTION_DIGITS",
+        "NUMBER_HELP",
+        "InputError",
+        "parse_number",
+        "parse_percent",
+        "parse_money",
+        "to_input",
+        "money_input",
+        "money_input_rounded",
+        "percent_input",
+    )
+    for name in names:
+        assert getattr(detail, name) is getattr(inputs, name)
+
+
+def test_valuation_inputs_has_only_stdlib_imports():
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(inputs.__file__).read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert imported == {"re", "decimal"}
 
 
 def test_add_years_handles_leap_day():

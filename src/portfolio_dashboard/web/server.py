@@ -17,11 +17,12 @@ See ADR 0015.
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
 import threading
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -40,13 +41,25 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from portfolio_dashboard import handbook, index_members
+from portfolio_dashboard.analysis_report import ReportOrigin
+from portfolio_dashboard.analysis_report_capture import (
+    attach_web_scenarios,
+    format_archive_status,
+    pick_scenario_source_ids,
+)
+from portfolio_dashboard.analysis_report_store import SqliteAnalysisReportStore
 from portfolio_dashboard.analysis_session import (
     SessionInputError,
     SessionInputs,
     SessionUnavailable,
     session_detail,
 )
-from portfolio_dashboard.backend.adhoc import ASSESSMENT_KIND
+from portfolio_dashboard.backend.adhoc import (
+    ARCHIVAL_NOTICE_MISSING_TEXT,
+    ARCHIVAL_NOTICE_VERSION,
+    ASSESSMENT_KIND,
+)
+from portfolio_dashboard.backend.export import SOURCE_TIME_AREAS
 from portfolio_dashboard.exploration.comparison import COMPARISON_WINDOWS
 from portfolio_dashboard.exploration.selection import stored_companies
 from portfolio_dashboard.refresh import _format_timestamp
@@ -64,10 +77,13 @@ from portfolio_dashboard.request_client import (
     RequestError,
     interpret_status,
 )
+from portfolio_dashboard.sheet_tables import InstrumentRecord
 from portfolio_dashboard.snapshot_source import (
+    AREA_LABELS,
     SnapshotCoordinator,
     SnapshotError,
     SnapshotSource,
+    format_source_time,
 )
 from portfolio_dashboard.valuation_detail import NOT_SAVED_TEXT
 from portfolio_dashboard.valuation_overview import (
@@ -85,12 +101,30 @@ from portfolio_dashboard.valuation_overview import (
     OverviewRow,
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
+from portfolio_dashboard.web.report_access import (
+    INTERNAL_ERROR_MESSAGE,
+    OWNER_FORBIDDEN_MESSAGE,
+    PRIVATE_NO_STORE,
+    REPORTS_DISABLED_MESSAGE,
+    ReportAccess,
+    ReportAccessConfig,
+    ReportAccessError,
+    ReportBoundaryGuard,
+    is_reports_path,
+)
+from portfolio_dashboard.web.report_import import install_report_import_routes
+from portfolio_dashboard.web.report_routes import (
+    MembershipRecheckResult,
+    install_report_routes,
+)
 from portfolio_dashboard.web.tokens import CI, tokens_css, web_manifest
 from portfolio_dashboard.web.views.adhoc import (
     DEMO_NOTE,
     LIVE_NOTE,
     DemoAdhocClient,
     assessment_view,
+    build_available_scenarios,
+    compute_proposal,
     listing_view,
     proposal_view,
     session_preview,
@@ -209,25 +243,53 @@ class _WriteGuard:
 
 
 class _PrivateNoStore:
-    """ASGI middleware forbidding every cache to keep an answer below ``ADHOC_PATH``."""
+    """ASGI middleware forbidding caches on ``ADHOC_PATH`` and ``/api/reports``."""
 
     def __init__(self, app: ASGIApp) -> None:
         """Wrap the application."""
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Mark the answer ``Cache-Control: no-store``, including errors and refusals."""
-        if scope["type"] != "http" or not scope["path"].startswith(ADHOC_PATH):
+        """Mark private answers non-cacheable, including errors, refusals and 500s."""
+        if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
+        path = scope.get("path", "")
+        is_report = is_reports_path(path)
+        if not is_report and not path.startswith(ADHOC_PATH):
+            await self._app(scope, receive, send)
+            return
+        started = False
 
         async def private(message: Message) -> None:
-            """Set the header before the answer starts."""
+            """Set privacy headers before the answer starts."""
+            nonlocal started
             if message["type"] == "http.response.start":
-                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+                started = True
+                headers = MutableHeaders(scope=message)
+                if is_report:
+                    headers["Cache-Control"] = PRIVATE_NO_STORE
+                    headers["Referrer-Policy"] = "no-referrer"
+                    headers["X-Content-Type-Options"] = "nosniff"
+                else:
+                    headers["Cache-Control"] = "no-store"
             await send(message)
 
-        await self._app(scope, receive, private)
+        try:
+            await self._app(scope, receive, private)
+        except Exception:
+            if not is_report or started:
+                raise
+            response = JSONResponse(
+                {"detail": INTERNAL_ERROR_MESSAGE},
+                status_code=500,
+                headers={
+                    "Cache-Control": PRIVATE_NO_STORE,
+                    "Referrer-Policy": "no-referrer",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+            await response(scope, receive, send)
 
 
 class _AdhocSubmission(BaseModel):
@@ -240,6 +302,8 @@ class _AdhocSubmission(BaseModel):
     # Of an assessment only.
     facts_id: str | None = None
     consent: StrictBool | None = None
+    archive: StrictBool | None = None
+    archival_notice: StrictBool | None = None
 
 
 class _SessionReport(BaseModel):
@@ -264,7 +328,9 @@ class _ApiRevalidation:
         # Private answers get no ``ETag``: nothing may keep them.
         if (
             scope["type"] != "http" or scope["method"] != "GET"
-            or not path.startswith("/api/") or path.startswith(ADHOC_PATH)
+            or not path.startswith("/api/")
+            or path.startswith(ADHOC_PATH)
+            or is_reports_path(path)
         ):
             await self._app(scope, receive, send)
             return
@@ -405,11 +471,14 @@ def _iso(moment: datetime | None) -> str | None:
 def snapshot_status(coordinator: SnapshotCoordinator, now: datetime) -> dict[str, object]:
     """Describe data age and quality of the served snapshot for ``/api/status``.
 
-    ``stale`` follows the Streamlit banner (#203): it is true whenever the app must
-    not show the data without a warning (older than one trading day, last run
-    failed, unsupported ``snapshot_schema`` or no usable snapshot), and ``reason``
-    then names the cause in German. ``age_minutes`` refers to the newest data
-    stand, i.e. the live file when it is newer than the daily manifest.
+    ``stale`` follows the Streamlit banner (#203, #467): it is true whenever the app must
+    not show the data without a warning (Depot data older than one trading day or of
+    unknown age in a manifest with ``source_times``, last run failed, unsupported
+    ``snapshot_schema`` or no usable snapshot), and ``reason`` then names the cause in
+    German. ``generated_at`` keeps the manifest generation timestamp separately from
+    ``daily_at`` (the actual Depot data timestamp) and ``live_at`` (the active live
+    overlay). ``age_minutes`` refers to the newest usable Depot/live stand, or ``None``
+    when the Depot age is unknown and no live overlay is active.
 
     :param coordinator: Coordinator of the served snapshot; this call pins the
         version it reports until the next ``status`` call.
@@ -421,20 +490,50 @@ def snapshot_status(coordinator: SnapshotCoordinator, now: datetime) -> dict[str
     if not banner.available:
         return {
             "generated_at": None,
+            "daily_at": None,
             "live_at": None,
             "age_minutes": None,
             "snapshot_schema": None,
             "last_run": None,
             "stale": True,
+            "depot_age_unknown": False,
+            "source_time_fallback": False,
+            "areas": {},
+            "area_lines": [],
             "reason": banner.reason,
             "message": banner.message,
         }
     last_run = coordinator.last_run
-    age_seconds = (now - banner.effective_at).total_seconds()
+    age_minutes = (
+        None
+        if banner.effective_at is None
+        else max(0, int((now - banner.effective_at).total_seconds() // 60))
+    )
+    areas: dict[str, dict[str, object]] = {}
+    if not banner.source_time_fallback:
+        source_times = coordinator.source_times
+        for area in SOURCE_TIME_AREAS:
+            entry = source_times.get(area)
+            area_age = (
+                None
+                if entry is None or entry.oldest_at is None
+                else max(0, int((now - entry.oldest_at).total_seconds() // 60))
+            )
+            areas[area] = {
+                "label": AREA_LABELS[area],
+                "oldest_at": _iso(entry.oldest_at) if entry is not None else None,
+                "newest_at": _iso(entry.newest_at) if entry is not None else None,
+                "age_minutes": area_age,
+                "known_count": entry.known_count if entry is not None else 0,
+                "total_count": entry.total_count if entry is not None else 0,
+                "as_of": entry.as_of.isoformat() if entry is not None and entry.as_of is not None else None,
+                "text": format_source_time(area, entry, now),
+            }
     return {
-        "generated_at": _iso(banner.daily_at),
+        "generated_at": _iso(banner.generated_at),
+        "daily_at": _iso(banner.daily_at),
         "live_at": _iso(banner.live_at),
-        "age_minutes": max(0, int(age_seconds // 60)),
+        "age_minutes": age_minutes,
         "snapshot_schema": coordinator.snapshot_schema,
         "last_run": None if last_run is None else {
             "kind": last_run.kind,
@@ -443,6 +542,10 @@ def snapshot_status(coordinator: SnapshotCoordinator, now: datetime) -> dict[str
             "finished_at": _iso(last_run.finished_at),
         },
         "stale": banner.stale or banner.failed_run is not None,
+        "depot_age_unknown": banner.depot_age_unknown,
+        "source_time_fallback": banner.source_time_fallback,
+        "areas": areas,
+        "area_lines": list(banner.area_lines),
         "reason": banner.reason,
         "message": banner.message,
     }
@@ -473,6 +576,10 @@ def create_app(
     *,
     requests: LocalRequestClient | None = None,
     adhoc: AdhocRequestClient | None = None,
+    report_access: ReportAccessConfig | None = None,
+    report_store: SqliteAnalysisReportStore | None = None,
+    report_membership_checker: Callable[[str], MembershipRecheckResult] | None = None,
+    report_instrument_provider: Callable[[], Sequence[InstrumentRecord]] | None = None,
     clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:
     """Build the web app serving status, view models, design tokens and static files.
@@ -484,6 +591,14 @@ def create_app(
     :param requests: Writer of refresh requests; ``None`` and the demo source disable them.
     :param adhoc: Client of the ad-hoc requests; ``None`` (default) disables them. The demo source
         ignores it and uses ``DemoAdhocClient``, which invents its answers.
+    :param report_access: Optional opt-in report access settings (#540); ``None`` (default) and
+        the demo source keep the feature off and ignore operator OIDC settings.
+    :param report_store: Optional report repository (#541, #547) for report history, detail,
+        deletion, recovery and attaching confirmed DCF revisions; ignored in demo mode.
+    :param report_membership_checker: Optional read-only second membership check before
+        destructive removal-decision deletion (#547); ignored in demo mode.
+    :param report_instrument_provider: Optional read-only provider of current
+        ``InstrumentRecord`` entries for owner conflict resolution (#547); ignored in demo mode.
     :param clock: Reference clock for data age and staleness.
     :return: Configured FastAPI application.
     """
@@ -498,8 +613,18 @@ def create_app(
     manifest = json.dumps(web_manifest(CI), ensure_ascii=False).encode()
 
     if source.name == "demo":
-        # Never the operator's inbox: the demo keeps its requests in memory.
+        # Never the operator's inbox, OIDC settings or report store: the demo stays isolated in memory.
         adhoc = DemoAdhocClient(clock)
+        report_access = None
+        report_store = None
+        report_membership_checker = None
+        report_instrument_provider = None
+
+    active_report_access = (
+        ReportAccess(report_access, clock=clock)
+        if report_access is not None and report_access.enabled
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -523,12 +648,34 @@ def create_app(
 
     # No interactive API docs: they load external scripts and widen the surface.
     app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.report_access = active_report_access
     # Inside the compression, so the ETag belongs to the content and not to its encoding.
     app.add_middleware(_ApiRevalidation)
     # Level 5 saves most of the time of the default 9 for about 5 % more bytes.
     app.add_middleware(GZipMiddleware, compresslevel=5)
     app.add_middleware(_WriteGuard)
-    # Outermost, so a refusal of the write guard is marked as well.
+    if active_report_access is not None:
+        # Gate /api/reports before routing, session lookup or body reads.
+        app.add_middleware(
+            ReportBoundaryGuard,
+            allowed_hosts=active_report_access.config.effective_allowed_hosts,
+        )
+        active_report_access.install(app)
+        install_report_import_routes(
+            app,
+            report_access=active_report_access,
+            report_store=report_store,
+            clock=clock,
+        )
+        install_report_routes(
+            app,
+            report_access=active_report_access,
+            report_store=report_store,
+            clock=clock,
+            membership_checker=report_membership_checker,
+            instrument_provider=report_instrument_provider,
+        )
+    # Outermost, so refusals of the guards are marked as well.
     app.add_middleware(_PrivateNoStore)
 
     # The reason why no request can be filed, or None.
@@ -962,31 +1109,54 @@ def create_app(
 
     @app.post(ADHOC_PATH + "requests")
     def create_adhoc_request(
+        request: Request,
         submission: _AdhocSubmission,
         capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
         """File an ad-hoc request and return its id and the capability that alone can read it."""
+        archival_owner_ref: str | None = None
+        archival_notice_version: int | None = None
+        if submission.kind != ASSESSMENT_KIND:
+            if submission.archive is not None or submission.archival_notice is not None:
+                raise HTTPException(status_code=422, detail="Archivierung gilt nur für Einschätzungen.")
+        elif active_report_access is not None:
+            owner = active_report_access.require_owner(request, require_writer=True)
+            want_archive = submission.archive is not False
+            if want_archive and submission.archival_notice is not True:
+                raise HTTPException(status_code=422, detail=ARCHIVAL_NOTICE_MISSING_TEXT)
+            if want_archive:
+                archival_owner_ref = owner.owner_ref
+                archival_notice_version = ARCHIVAL_NOTICE_VERSION
+        elif submission.archive is True or submission.archival_notice is True:
+            raise HTTPException(status_code=503, detail=REPORTS_DISABLED_MESSAGE)
         client = enabled_adhoc()
         try:
             job, capability = client.submit(
                 submission.kind, submission.ticker, capability,
                 facts_id=submission.facts_id, consent=submission.consent,
+                archival_owner_ref=archival_owner_ref,
+                archival_notice_version=archival_notice_version,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         except RequestError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from None
-        return {"id": job.id, "ticker": job.ticker, "capability": capability}
+        answer: dict[str, object] = {"id": job.id, "ticker": job.ticker, "capability": capability}
+        if archival_owner_ref is not None:
+            answer["archival_requested"] = True
+            answer["archival_notice_version"] = archival_notice_version
+        return answer
 
     @app.get(ADHOC_PATH + "requests/{request_id}")
     def adhoc_status(
         request_id: str, capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
     ) -> dict[str, object]:
         """Return the state of one ad-hoc request of this session."""
-        view = enabled_adhoc().status(request_id, capability)
+        client = enabled_adhoc()
+        view = client.status(request_id, capability)
         if view is None:
             raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
-        return {
+        answer: dict[str, object] = {
             "id": request_id,
             "status": view.state,
             "label": view.label,
@@ -994,6 +1164,13 @@ def create_app(
             "code": view.code,
             "final": view.is_final,
         }
+        archive = format_archive_status(
+            grant_present=client.archival_grant(request_id, capability) is not None,
+            archive_status=client.archive_status(request_id, capability),
+        )
+        if archive is not None:
+            answer["archive"] = archive
+        return answer
 
     @app.get(ADHOC_PATH + "requests/{request_id}/result")
     def adhoc_result(
@@ -1005,7 +1182,12 @@ def create_app(
         if job is None or stored is None:
             raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
         if job.kind == ASSESSMENT_KIND:
-            view = assessment_view(stored, adhoc_facts(job.facts_id, capability)["bundle"])
+            view = assessment_view(
+                stored,
+                adhoc_facts(job.facts_id, capability)["bundle"],
+                facts_id=job.facts_id,
+                bundle_facts_id=job.facts_id,
+            )
         else:
             view = listing_view(stored, valuation_time(stored))
         return {"id": request_id, "result": view}
@@ -1025,19 +1207,47 @@ def create_app(
 
     @app.post(ADHOC_PATH + "requests/{request_id}/scenarios")
     def adhoc_scenarios(
+        request: Request,
         request_id: str, inputs: Annotated[SessionInputs, Body()],
         capability: Annotated[str | None, Header(alias=ADHOC_HEADER)] = None,
     ) -> dict[str, object]:
-        """Value the drivers of a finished assessment on the temporary report; nothing is written."""
+        """Value the drivers of a finished assessment on the temporary report.
+
+        When the job has a server-side archival grant and report access is enabled,
+        requires both owner authorization (matching ``owner_ref``) and the original
+        capability before attaching derived DCF results to that exact report.
+        """
         client = enabled_adhoc()
         job, stored = client.owned(request_id, capability), client.result(request_id, capability)
         if job is None or stored is None or job.kind != ASSESSMENT_KIND:
             raise HTTPException(status_code=404, detail=UNKNOWN_ADHOC_MESSAGE)
         # Only the facts the model read: a later request for the same ticker has other ones.
         facts = adhoc_facts(job.facts_id, capability)
+        grant = client.archival_grant(request_id, capability)
+        if grant is not None and active_report_access is not None:
+            owner = active_report_access.require_owner(request, require_writer=True)
+            if not hmac.compare_digest(owner.owner_ref, grant.owner_ref):
+                raise ReportAccessError(403, OWNER_FORBIDDEN_MESSAGE)
         now = valuation_time(facts)
         try:
-            return proposal_view(session_report(facts, inputs, now), stored, facts["bundle"], now)
+            detail = session_report(facts, inputs, now)
+            if grant is not None and active_report_access is not None and report_store is not None:
+                view, proposed = compute_proposal(detail, stored, facts["bundle"], now)
+                view["report_scenarios"] = attach_web_scenarios(
+                    report_store,
+                    run_id=job.id,
+                    ticker=job.ticker,
+                    bundle_as_of=datetime.fromisoformat(facts["bundle"]["as_of"]).astimezone(UTC),
+                    build_scenarios=lambda report: build_available_scenarios(
+                        proposed,
+                        facts["bundle"],
+                        origin=ReportOrigin.WEB_ASSESSMENT.value,
+                        source_ids=pick_scenario_source_ids(report),
+                    ),
+                    calculated_at=now.astimezone(UTC),
+                )
+                return view
+            return proposal_view(detail, stored, facts["bundle"], now)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
 

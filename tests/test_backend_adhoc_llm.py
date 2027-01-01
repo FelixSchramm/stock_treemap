@@ -7,8 +7,10 @@ process handling is tested as it runs and the installed CLI cannot be reached.
 import copy
 import json
 import re
+import subprocess
 import sys
 import tempfile
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -499,6 +501,99 @@ def test_a_duplicate_does_not_start_the_model_again(harness):
     assert len(harness.calls()) == 1
 
 
+@pytest.mark.parametrize("backlog", [20, 80])
+@pytest.mark.parametrize("with_report_store", [False, True])
+def test_a_batch_reads_request_records_in_proportion_to_the_backlog(
+    harness, answer, monkeypatch, tmp_path, backlog, with_report_store,
+):
+    """Count synthetic inbox reads, including jobs above the daily start limit."""
+    requests = [harness.request() for _ in range(backlog)]
+    reads = 0
+    starts = 0
+    read = harness.store._read
+
+    def count_read(folder, request_id):
+        """Count reads of request records, including repeated reads of the same file."""
+        nonlocal reads
+        reads += folder == "requests"
+        return read(folder, request_id)
+
+    def model(*_args):
+        """Return the synthetic answer without starting a subprocess."""
+        nonlocal starts
+        starts += 1
+        return json.dumps(answer).encode()
+
+    monkeypatch.setattr(harness.store, "_read", count_read)
+    monkeypatch.setattr(adhoc_llm, "_run_cli", model)
+
+    report_store = _report_store(tmp_path) if with_report_store else None
+    assert adhoc_llm.run_assessments(harness.store, harness.environ, report_store=report_store) == backlog
+    # The report store adds a recovery scan and a refresh after each of five completions.
+    assert reads <= (32 if with_report_store else 16) * backlog
+    assert starts == 5
+    outcomes = [harness.store.status(request_id) for request_id in requests]
+    assert Counter(status.get("code", status["status"]) for status in outcomes) == {
+        "done": 5, "daily_limit_reached": backlog - 5,
+    }
+
+
+def test_a_batch_continues_after_one_job_times_out_writing_its_start(harness, monkeypatch):
+    """Leave a job with a transient filesystem timeout pending and continue the batch."""
+    first = harness.request()
+    harness.now += timedelta(seconds=1)
+    second = harness.request()
+    write_atomic = adhoc_llm._write_atomic
+
+    def time_out_once(path, data):
+        """Fail the first update of the daily start counter."""
+        monkeypatch.setattr(adhoc_llm, "_write_atomic", write_atomic)
+        raise TimeoutError("synthetic filesystem timeout")
+
+    monkeypatch.setattr(adhoc_llm, "_write_atomic", time_out_once)
+
+    assert adhoc_llm.run_assessments(harness.store, harness.environ) == 2
+    assert harness.store.status(first) is None
+    assert harness.store.status(second)["status"] == "done"
+    assert len(harness.calls()) == 1
+
+
+def test_a_batch_rejects_a_duplicate_completed_earlier_in_the_batch(harness):
+    """A completion under the batch lock suppresses the next job for the same facts."""
+    facts_id = harness.facts()
+    first = harness.request(facts_id)
+    harness.now += timedelta(seconds=1)
+    duplicate = harness.request(facts_id)
+
+    assert adhoc_llm.run_assessments(harness.store, harness.environ) == 2
+    assert harness.store.status(first)["status"] == "done"
+    assert harness.store.status(duplicate)["code"] == "duplicate_request"
+    assert len(harness.calls()) == 1
+
+
+def test_a_batch_sees_another_runners_completion_during_archival(harness, tmp_path, monkeypatch):
+    """Reacquiring the lock also sees completed jobs filed after the batch started."""
+    first = harness.request()
+    harness.now += timedelta(seconds=1)
+    facts_id = harness.facts()
+    duplicate = harness.request(facts_id)
+    other_store = AdhocStore(harness.store.root.parent, clock=lambda: harness.now)
+
+    def archive(_store, request_id, _report_store):
+        """Run a second worker while the first has released its assessment lock."""
+        assert request_id == first
+        newcomer = harness.request(facts_id)
+        assert run_assessment(other_store, newcomer, harness.environ) == "done"
+
+    monkeypatch.setattr(adhoc_llm, "archive_assessment", archive)
+
+    assert adhoc_llm.run_assessments(
+        harness.store, harness.environ, report_store=_report_store(tmp_path), recover=False,
+    ) == 2
+    assert harness.store.status(duplicate)["code"] == "duplicate_request"
+    assert len(harness.calls()) == 2
+
+
 def test_a_failed_run_is_final_but_a_new_request_may_retry(harness):
     """A failure is kept for its job; only a new, again confirmed request starts another run."""
     facts_id = harness.facts()
@@ -579,9 +674,41 @@ def test_helpers_writing_until_they_are_killed_leave_no_folder(harness, monkeypa
     assert list(folders.iterdir()) == []
 
 
+@pytest.mark.parametrize(("timed_out", "expected"), [(True, "cli_timeout"), (False, "cli_failed")])
+def test_folder_cleanup_failure_preserves_a_cli_timeout(harness, monkeypatch, timed_out, expected):
+    """#449: a cleanup error only decides the outcome if the CLI has not timed out."""
+    wait = subprocess.Popen.wait
+    cleanup = tempfile.TemporaryDirectory.cleanup
+
+    def wait_for_cli(process, timeout=None):
+        """Simulate a time limit during the timed wait and still reap the child."""
+        if timed_out and timeout is not None:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        return wait(process, timeout=timeout)
+
+    def fail_cleanup(directory):
+        """Inject a cleanup error without retaining test files."""
+        cleanup(directory)
+        raise OSError("synthetic cleanup failure")
+
+    monkeypatch.setattr(subprocess.Popen, "wait", wait_for_cli)
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", fail_cleanup)
+    request_id = harness.request()
+
+    assert harness.run(request_id) == expected
+    assert harness.store.status(request_id) == {
+        "id": request_id, "status": "failed", "reason": FAILURES[expected][1], "code": expected,
+    }
+    assert harness.store.result(request_id) is None
+
+
 def test_the_defaults_are_fifteen_minutes_and_five_starts():
     """AC3 and AC4: the limits that hold unless the caller sets others."""
-    assert run_assessment.__kwdefaults__ == {"timeout_seconds": 900, "daily_limit": 5}
+    assert run_assessment.__kwdefaults__ == {
+        "timeout_seconds": 900,
+        "daily_limit": 5,
+        "report_store": None,
+    }
     # The validator has no time limit; a runaway answer must not reach it.
     assert adhoc_llm.MAX_OUTPUT_BYTES == 64 * 1024
 
@@ -654,26 +781,51 @@ def test_a_citation_of_withheld_facts_is_refused(harness, answer):
 
 
 def test_a_valid_result_keeps_citations_origin_and_warnings(harness, answer, bundle):
-    """AC5: the stored result names its sources, model, skill version, time of the facts and warnings."""
+    """AC5: the stored result names its sources, facts id, model, skill version, timestamps and warnings."""
     answer = copy.deepcopy(answer)
     answer["events"].append(
         {"text": "Der Auftrag umfasst 4,2 Mrd. USD.", "fact_ids": [], "urls": ["https://example.com/order"]}
     )
     harness.answer(answer)
-    request_id = harness.request()
+    facts_id = harness.facts()
+    request_id = harness.request(facts_id)
 
     assert harness.run(request_id) == "done"
 
     assert harness.store.status(request_id) == {"id": request_id, "status": "done"}
     assert harness.store.result(request_id) == {
         "output": answer,
+        "facts_id": facts_id,
         "model": "claude-opus-5-6",
-        "skill_version": 2,
+        "skill_version": 3,
         "as_of": bundle["as_of"],
+        "completed_at": harness.now.isoformat(),
         "warnings": [
             {"code": "web_sourced_number", "path": f"events[{len(answer['events']) - 1}]", "detail": "4,2"},
         ],
     }
+
+
+def test_runner_rejects_legacy_v1_and_bad_opportunities_before_storage(harness, answer):
+    """AC1 (#538): new runner assessments require schema v2 and valid opportunities citations."""
+    legacy = copy.deepcopy(answer)
+    legacy["schema_version"] = 1
+    del legacy["opportunities"]
+    harness.answer(legacy)
+    legacy_id = harness.request()
+    assert harness.run(legacy_id) == "invalid_output"
+    assert "unsupported_schema_version" in harness.store.status(legacy_id)["reason"]
+    assert harness.store.result(legacy_id) is None
+
+    bad_opp = copy.deepcopy(answer)
+    bad_opp["opportunities"] = [
+        {"text": "Unbelegte Chance.", "fact_ids": ["nonexistent.fact"], "urls": []}
+    ]
+    harness.answer(bad_opp)
+    bad_id = harness.request()
+    assert harness.run(bad_id) == "invalid_output"
+    assert "unknown_fact_id" in harness.store.status(bad_id)["reason"]
+    assert harness.store.result(bad_id) is None
 
 
 def revenue_facts(*ends: str) -> dict:
@@ -745,3 +897,288 @@ def test_a_revenue_fact_without_a_usable_year_end_starts_no_model(harness, bundl
     assert harness.run(request_id) == "facts_invalid"
     assert harness.calls() == []
     assert not (harness.store.root / "llm_starts.txt").exists()
+
+
+# --- #541: automatic report capture, bounded recovery and privacy ---------------
+
+
+def _grant_archival(harness: Harness, request_id: str, owner_ref: str = "f" * 64) -> None:
+    """Attach a server-side archival grant directly to an assessment filed in ``harness``."""
+    job = harness.store.job(request_id)
+    assert job is not None and job.facts_id is not None
+    harness.store._write("archival", job.id, {
+        "id": job.id,
+        "session": job.session,
+        "ticker": job.ticker,
+        "facts_id": job.facts_id,
+        "owner_ref": owner_ref,
+        "archival_notice": True,
+        "notice_version": 1,
+        "granted_at": job.requested_at.isoformat(),
+    })
+
+
+def _report_store(tmp_path: Path):
+    """Create an isolated private SQLite report store outside the ad-hoc inbox."""
+    from portfolio_dashboard.analysis_report_store import SqliteAnalysisReportStore
+
+    return SqliteAnalysisReportStore(
+        tmp_path / "reports",
+        clock=lambda: NOW,
+        forbidden_roots=(tmp_path / "PRIVATE-PATH",),
+    )
+
+
+def test_authorized_assessment_archives_once_without_polling(harness, tmp_path):
+    """AC1/AC4 (#541): one sanitized report plus independent Watchlist/R2 ops; repeat is harmless."""
+    from portfolio_dashboard.analysis_report import ReportOrigin
+    from portfolio_dashboard.analysis_report_store import (
+        ReplicaOpStatus,
+        WatchlistIntentStatus,
+    )
+
+    repo = _report_store(tmp_path)
+    facts_id = harness.facts(result={"bundle": harness.bundle, "statements": {"secret": "raw-statement"}})
+    request_id = harness.request(facts_id)
+    _grant_archival(harness, request_id)
+
+    assert harness.run(request_id, report_store=repo) == "done"
+    assert len(harness.calls()) == 1
+
+    # Repeated worker pass neither re-runs the model nor duplicates report/intent/replica op.
+    assert adhoc_llm.run_assessments(harness.store, harness.environ, report_store=repo) == 0
+    assert harness.run(request_id, report_store=repo) == "done"
+    assert len(harness.calls()) == 1
+
+    stored = repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, request_id)
+    assert stored is not None
+    page = repo.list_history()
+    assert len(page.items) == 1
+    assert page.items[0].watchlist_status is WatchlistIntentStatus.PENDING
+    assert page.items[0].replica_status is ReplicaOpStatus.PENDING
+    assert repo.claim_intent() is not None
+    assert repo.claim_replica_op() is not None
+
+    # Raw secrets, prompts, tokens, statements, session hashes and owner_ref never enter history.
+    payload_text = json.dumps(stored.ingested.report.listing.symbol) + (
+        tmp_path / "reports" / "analysis_reports.sqlite3"
+    ).read_bytes().decode("latin-1")
+    for forbidden in ("test-token", "raw-statement", "Forecast years", MINE, "f" * 64, "llm_starts"):
+        assert forbidden not in payload_text
+
+    status = harness.store.archive_status(request_id)
+    assert status is not None and status.state == "saved" and status.report_id == stored.report_id
+
+    # After 24h raw files expire while the archived report remains.
+    harness.now += ADHOC_LIFETIME
+    harness.store.cleanup()
+    assert harness.store.job(request_id) is None
+    assert harness.store.result(request_id) is None
+    assert harness.store.archive_status(request_id) is None
+    assert repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, request_id) is not None
+
+
+def test_negative_and_two_assessments_for_same_symbol_archive_distinctly(harness, tmp_path):
+    """AC1/AC2 (#541): accepted negative assessments save, and two runs for one symbol stay separate."""
+    from portfolio_dashboard.analysis_report import ReportOrigin
+
+    repo = _report_store(tmp_path)
+    first_facts = harness.facts()
+    first = harness.request(first_facts)
+    _grant_archival(harness, first)
+    assert harness.run(first, report_store=repo) == "done"
+
+    second_facts = harness.facts()
+    second = harness.request(second_facts)
+    _grant_archival(harness, second)
+    assert harness.run(second, report_store=repo) == "done"
+
+    assert len(harness.calls()) == 2
+    r1 = repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, first)
+    r2 = repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, second)
+    assert r1 is not None and r2 is not None and r1.report_id != r2.report_id
+    assert len(repo.list_history().items) == 2
+
+
+def test_non_archivable_outcomes_and_temporary_jobs_produce_nothing(harness, tmp_path):
+    """AC2/AC4 (#541): temporary, failed, rejected, invalid or mismatched jobs write nothing to history."""
+    from portfolio_dashboard.analysis_report_capture import archive_assessment
+
+    repo = _report_store(tmp_path)
+    good_answer = json.loads((harness.log / "answer").read_text())
+
+    # Temporary (no archival grant)
+    temp_req = harness.request()
+    assert harness.run(temp_req, report_store=repo) == "done"
+    assert harness.store.archive_status(temp_req) is None
+
+    # Failed invalid output
+    bad_req = harness.request()
+    _grant_archival(harness, bad_req)
+    harness.answer("not json")
+    assert harness.run(bad_req, report_store=repo) == "invalid_output"
+
+    # Rejected disabled
+    off_req = harness.request()
+    _grant_archival(harness, off_req)
+    assert run_assessment(harness.store, off_req, harness.environ | {"ADHOC_LLM_ENABLED": "0"}, report_store=repo) == "llm_disabled"
+
+    # Facts-only job
+    facts_only = harness.facts()
+    assert archive_assessment(harness.store, facts_only, repo).state == "temporary"
+
+    # Mismatched facts_id in stored result
+    mismatch_facts = harness.facts()
+    mismatch_req = harness.request(mismatch_facts)
+    _grant_archival(harness, mismatch_req)
+    harness.store.finish(mismatch_req, {
+        "output": good_answer,
+        "facts_id": "00000000-0000-4000-8000-000000000099",
+        "model": MODEL,
+        "skill_version": 3,
+        "as_of": harness.bundle["as_of"],
+        "completed_at": harness.now.isoformat(),
+        "warnings": [],
+    })
+    assert archive_assessment(harness.store, mismatch_req, repo).state == "unsaved"
+    assert harness.store.archive_status(mismatch_req).code == "facts_invalid"
+
+    assert repo.list_history().items == ()
+    assert repo.claim_intent() is None
+    assert repo.claim_replica_op() is None
+
+
+def test_crash_recovery_and_bounded_storage_failure_without_llm_rerun(harness, tmp_path):
+    """AC3 (#541): crash after done recovers once; storage failure stays unsaved and never queues writes."""
+    from portfolio_dashboard.analysis_report import ReportOrigin
+    from portfolio_dashboard.analysis_report_capture import (
+        MAX_ARCHIVE_ATTEMPTS,
+        archive_assessment,
+        recover_unarchived_assessments,
+    )
+    from portfolio_dashboard.analysis_report_store import ReportStoreError
+
+    repo = _report_store(tmp_path)
+    facts_id = harness.facts()
+    request_id = harness.request(facts_id)
+    _grant_archival(harness, request_id)
+
+    # Simulate crash after done before archive commit.
+    assert harness.run(request_id, report_store=None) == "done"
+    assert len(harness.calls()) == 1
+    assert repo.list_history().items == ()
+
+    class BusyRepo:
+        def save_report(self, *_args, **_kwargs):
+            raise ReportStoreError("busy")
+
+    for expected in range(1, MAX_ARCHIVE_ATTEMPTS + 1):
+        recover_unarchived_assessments(harness.store, BusyRepo())
+        status = harness.store.archive_status(request_id)
+        assert status.state == "unsaved"
+        assert status.code == "storage_busy"
+        assert status.attempts == expected
+        assert harness.store.result(request_id) is not None  # Temporary result retained.
+
+    # Once attempts are exhausted, recovery stops retrying even with a healthy repo.
+    assert recover_unarchived_assessments(harness.store, repo) == []
+    assert repo.list_history().items == ()
+    assert len(harness.calls()) == 1
+
+    # Fresh crash-recovery job succeeds on next pass without re-running the model.
+    second_facts = harness.facts()
+    second_req = harness.request(second_facts)
+    _grant_archival(harness, second_req)
+    assert harness.run(second_req, report_store=None) == "done"
+    assert len(harness.calls()) == 2
+    outcomes = recover_unarchived_assessments(harness.store, repo)
+    assert [item.state for item in outcomes] == ["saved"]
+    assert len(harness.calls()) == 2
+    assert (harness.store.root / "llm_starts.txt").read_bytes().splitlines().__len__() == 2
+
+    # Explicit owner deletion prevents resurrection during later recovery.
+    saved = repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, second_req)
+    assert saved is not None
+    repo.delete_report(saved.report_id)
+    (harness.store.root / "archive_status" / f"{second_req}.json").unlink()
+    deleted_outcome = archive_assessment(harness.store, second_req, repo)
+    assert deleted_outcome.state == "deleted"
+    assert repo.get_report_by_key(ReportOrigin.WEB_ASSESSMENT, second_req) is None
+
+
+def test_capture_module_stays_free_of_web_stack():
+    """Scope (#541): report capture does not import FastAPI, Starlette, Streamlit or web views."""
+    import subprocess
+
+    code = (
+        "import sys; import portfolio_dashboard.analysis_report_capture; "
+        "bad = [m for m in sys.modules if m.startswith(('fastapi','starlette','streamlit','uvicorn','portfolio_dashboard.web'))]; "
+        "assert not bad, bad"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_cli_recovers_before_cleanup_without_rerunning_model(harness, tmp_path, monkeypatch):
+    """AC3 (#541): ``backend adhoc`` runs bounded recovery once before ``run_facts`` calls ``cleanup()``."""
+    from portfolio_dashboard.backend import __main__ as cli
+
+    facts_id = harness.facts()
+    request_id = harness.request(facts_id)
+    _grant_archival(harness, request_id)
+    assert harness.run(request_id, report_store=None) == "done"
+
+    events: list[str] = []
+    recover_flags: list[bool] = []
+    monkeypatch.setenv("ADHOC_ENABLED", "1")
+    monkeypatch.setenv("ADHOC_LLM_ENABLED", "0")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DEPOT_INPUTS_DIR", "PRIVATE-PATH")
+    monkeypatch.setenv("REPORTS_ENABLED", "1")
+    monkeypatch.setenv("REPORTS_WRITER_ENABLED", "1")
+    monkeypatch.setenv("REPORTS_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(cli, "recover_unarchived_assessments", lambda *_a, **_k: events.append("recover"))
+    monkeypatch.setattr(cli, "run_facts", lambda *_a, **_k: events.append("facts"))
+
+    def fake_run_assessments(*_a, **kwargs):
+        events.append("assessments")
+        recover_flags.append(kwargs.get("recover", True))
+
+    monkeypatch.setattr(cli, "run_assessments", fake_run_assessments)
+
+    assert cli._adhoc_command() == 0
+    assert events == ["recover", "facts", "assessments"]
+    assert recover_flags == [False]
+
+
+def test_archive_assessment_skips_when_archive_lock_busy_and_run_assessments_respects_recover_flag(
+    harness, tmp_path,
+):
+    """AC3 (#541): concurrent archive lock contention skips cleanly; ``recover=False`` avoids double retries."""
+    from portfolio_dashboard.analysis_report_capture import archive_assessment
+    from portfolio_dashboard.analysis_report_store import ReportStoreError
+    from portfolio_dashboard.backend.lock import backend_lock
+
+    facts_id = harness.facts()
+    request_id = harness.request(facts_id)
+    _grant_archival(harness, request_id)
+    assert harness.run(request_id, report_store=None) == "done"
+
+    class BusyRepo:
+        def save_report(self, *_args, **_kwargs):
+            raise ReportStoreError("busy")
+
+    # Seed an unsaved status with 1 attempt, then hold archive.lock to simulate another worker.
+    assert archive_assessment(harness.store, request_id, BusyRepo()).attempts == 1
+    with backend_lock(harness.store.root / "archive"):
+        skipped = archive_assessment(harness.store, request_id, BusyRepo())
+    assert skipped.state == "skipped"
+    status = harness.store.archive_status(request_id)
+    assert status is not None and (status.state, status.attempts) == ("unsaved", 1)
+
+    # Calling run_assessments with recover=False must not burn another attempt.
+    assert adhoc_llm.run_assessments(
+        harness.store, harness.environ | {"ADHOC_LLM_ENABLED": "0"}, report_store=BusyRepo(), recover=False,
+    ) == 0
+    assert harness.store.archive_status(request_id).attempts == 1
+
+

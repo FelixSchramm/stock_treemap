@@ -47,6 +47,10 @@ export const TABS = [
   { id: "handbuch", name: "Handbuch", open: true },
 ];
 
+export const IMPORT_ROUTE = { id: "import", name: "Claude-Import" };
+export const REPORTS_ROUTE = { id: "berichte", name: "Berichte", open: true };
+export const REPORT_DETAIL_ROUTE = { id: "berichte", name: "Bericht", open: true };
+
 /**
  * Read a location hash.
  *
@@ -56,6 +60,12 @@ export const TABS = [
 export function parseRoute(hash) {
   const [path, ...query] = hash.split("?");
   const [, id, sub = null] = /^#\/([^/]+)(?:\/([^/]+))?$/.exec(path) ?? [];
+  if (id === IMPORT_ROUTE.id && sub === null) {
+    return { tab: IMPORT_ROUTE, sub: null, query: query.join("?") };
+  }
+  if (id === REPORTS_ROUTE.id) {
+    return { tab: sub === null ? REPORTS_ROUTE : REPORT_DETAIL_ROUTE, sub, query: query.join("?") };
+  }
   const tab = TABS.find((candidate) => candidate.id === id);
   // hasOwn: `#/technik/constructor` must not pass as a sub-area.
   if (!tab || (sub !== null && !tab.open && !Object.hasOwn(tab.subs ?? {}, sub))) {

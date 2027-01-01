@@ -39,6 +39,7 @@ fi
 
 PREV_TARGET="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
 STAGE_DIR=""
+TEST_TMP_DIR=""
 SWITCHED=0
 
 send_update_alert() {
@@ -54,7 +55,12 @@ send_update_alert() {
 on_failure() {
     local status=$?
     trap - EXIT
+    # A second signal must not cut the cleanup or the alert short.
+    trap '' HUP INT TERM
     if [ "$status" -ne 0 ]; then
+        if [ -n "$TEST_TMP_DIR" ]; then
+            rm -rf -- "$TEST_TMP_DIR" || true
+        fi
         if [ "$SWITCHED" -eq 0 ] && [ -n "$STAGE_DIR" ] && [ "$STAGE_DIR" != "$PREV_TARGET" ]; then
             rm -rf "$STAGE_DIR"
         fi
@@ -67,6 +73,14 @@ on_failure() {
     exit "$status"
 }
 trap on_failure EXIT
+
+abort_tests() {
+    trap '' HUP INT TERM
+    # The job list knows pytest from its start on; a saved PID would be set a moment later.
+    kill -TERM $(jobs -pr) 2>/dev/null || true
+    wait
+    exit "$1"
+}
 
 if [ ! -d "$REPO_DIR" ]; then
     echo "Repository directory not found: $REPO_DIR" >&2
@@ -97,8 +111,22 @@ git -C "$REPO_DIR" archive "$SHA" | tar -x -C "$RELEASE_DIR"
 (
     cd "$RELEASE_DIR"
     uv sync --frozen
-    uv run --frozen pytest -q
 )
+
+trap 'abort_tests 129' HUP
+trap 'abort_tests 130' INT
+trap 'abort_tests 143' TERM
+# Keep the test files off /tmp (tmpfs) and outside the release being tested.
+TEST_TMP_DIR="$(mktemp -d -- "$BASE_DIR/.pytest.XXXXXXXX")"
+(
+    cd "$RELEASE_DIR"
+    # A trapped signal interrupts wait immediately so we can stop uv before cleanup.
+    TMPDIR="$TEST_TMP_DIR" exec uv run --frozen pytest -q --basetemp "$TEST_TMP_DIR/pytest"
+) &
+wait "$!"
+rm -rf -- "$TEST_TMP_DIR"
+TEST_TMP_DIR=""
+trap - HUP INT TERM
 
 TMP_LINK="$BASE_DIR/.current.tmp.$$"
 ln -s "$RELEASE_DIR" "$TMP_LINK"
@@ -117,11 +145,21 @@ if [ -n "${DEPOT_DB_PATH:-}" ] && [ -f "$DEPOT_DB_PATH" ]; then
     ) || PUBLISH_STATUS=$?
 fi
 
+RESTART_STATUS=0
 if command -v systemctl >/dev/null 2>&1; then
     load_state="$(systemctl --user show -p LoadState --value depot-web.service 2>/dev/null || true)"
     if [ "$load_state" = "loaded" ]; then
-        systemctl --user restart depot-web.service
+        systemctl --user restart depot-web.service || RESTART_STATUS=$?
     fi
+    if systemctl --user is-active --quiet depot-mcp.service; then
+        systemctl --user try-restart depot-mcp.service || {
+            RESTART_STATUS=$?
+            echo "Failed to restart depot-mcp.service (exit $RESTART_STATUS)" >&2
+        }
+    fi
+fi
+if [ "$RESTART_STATUS" -ne 0 ]; then
+    exit "$RESTART_STATUS"
 fi
 
 while IFS= read -r old_name; do

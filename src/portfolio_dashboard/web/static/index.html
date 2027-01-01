@@ -24,7 +24,13 @@
     <button type="button" id="refresh" disabled>Aktualisieren</button>
     <button type="button" id="theme-toggle" aria-label="Hell oder dunkel" title="Hell oder dunkel"></button>
     <p id="refresh-status" role="status"></p>
+    <details id="status-areas" class="status-areas" hidden>
+      <summary>Datenalter je Bereich</summary>
+      <ul class="facts"></ul>
+    </details>
   </header>
+  <div id="report-bar" class="report-bar" hidden></div>
+  <div id="report-removal-banner" class="report-removal-banner" hidden></div>
   <p id="refresh-note" class="note"></p>
   <main id="view" tabindex="-1"></main>
   <nav id="tabbar" aria-label="Bereiche"></nav>

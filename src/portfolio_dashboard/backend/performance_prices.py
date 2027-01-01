@@ -218,16 +218,20 @@ def refresh_performance_prices(
     db, journal: JournalReadResult, started: datetime, *, ticker_factory: Callable = _ticker,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC), pause: float = 1,
+    missing_only: bool = False,
 ) -> bool:
     """Load open positions and ETFs completely and each sold instrument once.
 
     A sold instrument is loaded again only if its journal range or listing
-    changed. A failed request keeps the stored series.
+    changed. With ``missing_only``, only instruments and comparison ETFs without
+    a stored series for their current listing are requested. A failed request
+    keeps the stored series.
 
     :param db: open master store.
     :param journal: journal of a successful Sheet read.
     :param started: start of the run; its Berlin day is the valuation day.
     :param pause: seconds between two requests.
+    :param missing_only: True skips series already stored for the current listing.
     :return: True if every request succeeded, False for a partial run.
     """
     day = started.astimezone(_BERLIN).date()
@@ -237,16 +241,21 @@ def refresh_performance_prices(
     sources = _sources(journal.tables)
     year_ago = day - _RISK_HISTORY
     begin = min(year_ago, *(first for first, _ in periods.values()))
-    jobs = [_Job(symbol, _Source(symbol, "GER", "EUR"), begin, None) for symbol in COMPARISON_ETFS]
+    jobs: list[_Job] = []
     unchanged = 0
+    for symbol in COMPARISON_ETFS:
+        source = _Source(symbol, "GER", "EUR")
+        stored = _stored(db, symbol) if missing_only else None
+        if stored is not None and (stored.symbol, stored.venue) == (source.symbol, source.venue):
+            unchanged += 1
+            continue
+        jobs.append(_Job(symbol, source, begin, None))
     for isin, (first, last) in periods.items():
         if isin not in sources:
             continue
         source, stored = sources[isin], _stored(db, isin)
-        if last is not None and stored is not None and (
-            (stored.symbol, stored.venue, stored.first, stored.last)
-            == (source.symbol, source.venue, first, last)
-        ):
+        same_listing = stored is not None and (stored.symbol, stored.venue) == (source.symbol, source.venue)
+        if same_listing and (missing_only or (last is not None and (stored.first, stored.last) == (first, last))):
             unchanged += 1
             continue
         jobs.append(_Job(isin, source, first, last))

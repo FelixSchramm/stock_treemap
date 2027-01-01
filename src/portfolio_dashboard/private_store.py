@@ -25,7 +25,7 @@ from portfolio_dashboard.config import (
 )
 
 APPLICATION_ID = 0x50574442
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 # Retired by #95: the Sheet tab is the only watchlist. Nothing reads or writes this
 # table any more. It stays in the schema so existing databases keep validating and
 # no stored row is ever dropped automatically; new databases get it empty.
@@ -45,10 +45,27 @@ FUNDAMENTALS_CACHE_SCHEMA = (
     "CREATE TABLE fundamentals_cache (fetch_key TEXT PRIMARY KEY NOT NULL, "
     "payload TEXT NOT NULL)"
 )
+# Request receipts bind a replay key to the validated identity, base revision,
+# canonical intent digest and its immutable committed scenario revision.
+SCENARIO_REQUEST_RECEIPT_SCHEMA = (
+    "CREATE TABLE scenario_request_receipts ("
+    "request_id TEXT PRIMARY KEY NOT NULL "
+    "CHECK (length(request_id) > 0 AND request_id = trim(request_id)), "
+    "identity_key TEXT NOT NULL CHECK (length(identity_key) = 64), "
+    "base_revision INTEGER NOT NULL CHECK (base_revision >= 0), "
+    "intent_sha256 TEXT NOT NULL CHECK (length(intent_sha256) = 64), "
+    "instrument_id TEXT NOT NULL, "
+    "revision INTEGER NOT NULL CHECK (revision >= 1), "
+    "UNIQUE (instrument_id, revision), "
+    "CHECK (revision = base_revision + 1), "
+    "FOREIGN KEY (instrument_id, revision) "
+    "REFERENCES scenario_versions (instrument_id, revision))"
+)
 MIGRATIONS = {
     1: (WATCHLIST_SCHEMA,),
     2: (SCENARIO_SCHEMA,),
     3: (FUNDAMENTALS_CACHE_SCHEMA,),
+    4: (SCENARIO_REQUEST_RECEIPT_SCHEMA,),
 }
 SCHEMAS = {
     1: [("table", "watchlist", WATCHLIST_SCHEMA)],
@@ -58,6 +75,12 @@ SCHEMAS = {
     ],
     3: [
         ("table", "fundamentals_cache", FUNDAMENTALS_CACHE_SCHEMA),
+        ("table", "scenario_versions", SCENARIO_SCHEMA),
+        ("table", "watchlist", WATCHLIST_SCHEMA),
+    ],
+    4: [
+        ("table", "fundamentals_cache", FUNDAMENTALS_CACHE_SCHEMA),
+        ("table", "scenario_request_receipts", SCENARIO_REQUEST_RECEIPT_SCHEMA),
         ("table", "scenario_versions", SCENARIO_SCHEMA),
         ("table", "watchlist", WATCHLIST_SCHEMA),
     ],
@@ -228,6 +251,8 @@ def _schema(connection: sqlite3.Connection, *, created: bool) -> None:
         "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
     ).fetchall() != SCHEMAS[SCHEMA_VERSION]:
         raise PrivateStorageError("incompatible")
+    if connection.execute("PRAGMA foreign_key_check").fetchall():
+        raise PrivateStorageError("corrupt")
 
 
 class PrivateDatabase:

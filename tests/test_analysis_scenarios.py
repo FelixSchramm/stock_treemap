@@ -277,3 +277,33 @@ def test_demo_returns_the_same_three_scenarios_offline(demo):
     for result, comparison in zip(results, demo.scenarios.comparisons.comparisons):
         margin_of_safety = (1 - float(comparison.price_major / result.value_per_share)) * 100
         assert float(comparison.discount_to_model_percent) == pytest.approx(margin_of_safety)
+
+
+def test_build_available_scenarios_preserves_attribution_and_blocks_incomplete(demo):
+    """AC5 (#541): derived results keep origin/unit/margin; blocked or negative values attach nothing."""
+    from portfolio_dashboard.analysis_report import AvailableScenarios
+    from portfolio_dashboard.web.views.adhoc import build_available_scenarios
+
+    scenarios, reason = build_available_scenarios(
+        demo.scenarios, demo.bundle, origin="claude_import", source_ids=("src-1",),
+    )
+    assert reason is None
+    assert isinstance(scenarios, AvailableScenarios)
+    assert scenarios.origin == "claude_import"
+    assert scenarios.note is not None and "Sicherheitsmarge" in scenarios.note
+    assert {scenarios.cautious.unit, scenarios.base.unit, scenarios.optimistic.unit} == {
+        f"{demo.scenarios.comparisons.comparisons[0].reporting_currency}/share",
+    }
+
+    # Missing source IDs or incomplete scenarios refuse attachment with an explicit reason.
+    none_src, src_reason = build_available_scenarios(
+        demo.scenarios, demo.bundle, origin="claude_import", source_ids=(),
+    )
+    assert none_src is None and src_reason
+    # Empty comparison map simulates blocked/incomplete output.
+    incomplete = replace(demo.scenarios, comparisons=replace(demo.scenarios.comparisons, comparisons=()))
+    blocked, blocked_reason = build_available_scenarios(
+        incomplete, demo.bundle, origin="web_assessment", source_ids=("src-1",),
+    )
+    assert blocked is None and blocked_reason
+

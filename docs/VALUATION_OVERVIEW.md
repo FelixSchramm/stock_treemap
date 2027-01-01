@@ -149,14 +149,18 @@ geprüfte Depot-Registry. Bei einer bestehenden Hauptdatenbank zuerst
 `daily depot-watchlist` ausführen, um diese Registry zu speichern.
 
 Der Lauf liest `PORTFOLIO_FUNDAMENTALS_FILE` und die aktuelle Szenario-Revision aus
-der separaten SQLite-Ablage unter `PORTFOLIO_PRIVATE_DATA_DIR`. Sonntags und am
-Tag nach einem gespeicherten Ergebnistermin wird der jeweilige Lader aufgerufen.
-An anderen Tagen gilt der letzte verwertbare Berichtssatz. Fehlt er, kann ein
-vorhandenes Szenario seinen ursprünglichen Berichtssatz liefern, wenn er zur
+der separaten SQLite-Ablage unter `PORTFOLIO_PRIVATE_DATA_DIR`. Sonntags, am
+Tag nach einem gespeicherten Ergebnistermin und immer dann, wenn eine
+zugeordnete Aktie ohne sperrende Identitätsprobleme keinen zur aktuellen
+Zuordnung passenden Berichtssatz hat, wird der Lader aufgerufen. Ein vorhandenes
+Szenario kann seinen ursprünglichen Berichtssatz liefern, wenn er zur
 aktuellen Zuordnung, zum bestätigten Geschäftsjahresende und zu den
-Bestätigungen passt. Scheitert ein Abruf, bleiben der letzte verwertbare
-Berichtssatz und sein Abrufdatum sichtbar. Ein Konflikt zwischen geprüfter
-Identität und gespeicherten Annahmen betrifft nur die jeweilige Aktie.
+Bestätigungen passt; dann bleibt ein zusätzlicher Abruf außerhalb des Plans
+aus. Nach einem fehlgeschlagenen Abruf bleibt die Aktie fällig, und der Backoff
+des Laders begrenzt weitere Anfragen. Scheitert ein Abruf bei vorhandenem
+Stand, bleiben der letzte verwertbare Berichtssatz und sein Abrufdatum
+sichtbar. Ein Konflikt zwischen geprüfter Identität und gespeicherten Annahmen
+betrifft nur die jeweilige Aktie und löst keinen Abruf aus.
 
 Die Hauptdatenbank speichert unter `results` im Bereich `valuation` die Zeilen,
 Kennzahlen (einschließlich ausgeschlossener Produktarten), Matrix und Hinweise

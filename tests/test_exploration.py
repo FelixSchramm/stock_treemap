@@ -409,6 +409,92 @@ def test_fcf_mismatch_is_rejected(bundle):
         cash(bundle)
 
 
+@pytest.mark.parametrize("reported_revenue", [False, True])
+def test_shared_revenue_in_annual_and_quarterly_charts(bundle, reported_revenue):
+    """Revenue, margins and growth use the same source per period and preserve gaps."""
+    for resource, start in (("income", "2022-12-31"), ("quarter_income", "2022-09-30")):
+        periods = pd.date_range(start, periods=4, freq=pd.DateOffset(years=1))
+        rows = {
+            "Gross Profit": [30, 60, 60, 60],
+            "Cost Of Revenue": [20, 40, np.nan, 40],
+            "Operating Revenue": [999] * 4,
+            "Operating Income": [40] * 4,
+            "Net Income": [20] * 4,
+        }
+        if reported_revenue:
+            rows["Total Revenue"] = [np.nan, np.nan, np.nan, 105]
+        bundle[resource] = pd.DataFrame(rows, index=periods).T * 1e9
+
+    panels = {panel.title: panel for panel in build(10, bundle).panels}
+    latest = 105 if reported_revenue else 100
+    for label, resource in (("Jahr", "income"), ("Quartal", "quarter_income")):
+        revenue = panels[f"{label} · Umsatz und Gewinn"].data["Umsatz"]
+        margins = panels[f"{label} · Margen"].data
+        growth = panels[f"{label} · Umsatzwachstum zum Vorjahr"].data["Umsatzwachstum"]
+        pd.testing.assert_index_equal(revenue.index, bundle[resource].columns)
+        np.testing.assert_allclose(revenue, [50, 100, np.nan, latest])
+        np.testing.assert_allclose(margins.iloc[1], [60, 40, 20])
+        assert margins.iloc[2].isna().all()
+        np.testing.assert_allclose(margins.iloc[3], np.array([60, 40, 20]) / latest * 100)
+        np.testing.assert_allclose(growth, [np.nan, 100, np.nan, np.nan])
+        assert panels[f"{label} · Margen"].figure.data[0].connectgaps is False
+
+
+@pytest.mark.parametrize("topic", [9, 21, 22])
+@pytest.mark.parametrize("missing_all", [False, True])
+def test_shared_revenue_in_annual_cashflow_and_investment_ratios(bundle, topic, missing_all):
+    """Every annual ratio uses derived revenue and gaps leave other charts available."""
+    expected = build(topic, bundle).panels[1].data
+    income = bundle["income"]
+    fallback, gap, reported = income.columns[-3:]
+    income.loc["Operating Revenue"] = 999e9
+    if missing_all:
+        income.loc["Total Revenue"] = np.nan
+    else:
+        income.loc["Cost Of Revenue"] = income.loc["Total Revenue"] - income.loc["Gross Profit"]
+        income.loc["Total Revenue", [fallback, gap]] = np.nan
+        income.loc["Cost Of Revenue", gap] = np.nan
+        income.loc["Cost Of Revenue", reported] = 1e9
+
+    panels = build(topic, bundle).panels
+    if missing_all:
+        assert len(panels) == 1
+    else:
+        actual = panels[1].data
+        pd.testing.assert_frame_equal(actual.drop(index=gap), expected.drop(index=gap))
+        assert actual.loc[gap].isna().all()
+
+
+@pytest.mark.parametrize("net_income_present", [True, False])
+def test_shared_revenue_all_missing_in_income_charts(bundle, net_income_present):
+    """Reported net income remains usable even with no revenue in either statement."""
+    for resource in ("income", "quarter_income"):
+        income = bundle[resource]
+        income.loc["Total Revenue"] = np.nan
+        if not net_income_present:
+            income.loc["Net Income"] = np.nan
+
+    theme = compute_theme(10, bundle)
+    if net_income_present:
+        assert theme.status == "ok"
+        assert [panel.title for panel in theme.panels] == [
+            "Jahr · Umsatz und Gewinn", "Quartal · Umsatz und Gewinn",
+        ]
+    else:
+        assert theme.status == "unavailable"
+        assert not theme.panels
+
+
+def test_shared_revenue_all_missing_with_no_cashflows_or_profit(bundle):
+    """The cashflow breakdown still reports unavailable when every panel lacks data."""
+    bundle["income"].loc[["Total Revenue", "Net Income"]] = np.nan
+    bundle["cash"].loc[:, :] = np.nan
+
+    theme = compute_theme(22, bundle)
+    assert theme.status == "unavailable"
+    assert not theme.panels
+
+
 def test_financial_currency_and_reverse_dcf_snapshot_are_checked(bundle):
     bundle["info"]["financialCurrency"] = None
     with pytest.raises(ValueError, match="Berichtswährung"):
@@ -1888,6 +1974,375 @@ def test_malformed_price_target_stores_unavailable_status(bundle, target):
     bundle["targets"]["mean"] = target
     stored = ThemeData.from_json(compute_theme(15, bundle).to_json())
     assert (stored.status, stored.reason, stored.panels) == ("unavailable", GENERIC_FAILURE, [])
+
+
+def _price_target_change_bundle(bundle, exchange, currency):
+    """Build a synthetic bundle with one price target change from 90 to 120."""
+    symbol = bundle["symbol"]
+    updated = dict(bundle)
+    updated["exchange"] = exchange
+    updated["currencies"] = {symbol: currency} if currency is not None else {}
+    updated["actions"] = pd.DataFrame(
+        {
+            "Firm": ["Example Research"],
+            "ToGrade": ["Buy"],
+            "FromGrade": ["Hold"],
+            "Action": ["up"],
+            "priceTargetAction": ["Raises"],
+            "currentPriceTarget": [120.0],
+            "priorPriceTarget": [90.0],
+        },
+        index=pd.DatetimeIndex([pd.Timestamp("2026-06-15")]),
+    )
+    return updated
+
+
+@pytest.mark.parametrize(
+    ("exchange", "currency"),
+    [
+        ("GER", "EUR"),
+        ("NYQ", "EUR"),
+        ("NYQ", None),
+    ],
+)
+def test_price_target_changes_hide_unconfirmed_currency(bundle, exchange, currency):
+    """Topic 16 only labels USD on confirmed US USD listings."""
+    theme = compute_theme(16, _price_target_change_bundle(bundle, exchange, currency))
+    panel = theme.panels[0]
+    assert panel.unit == "Währung unbestätigt"
+    assert [list(s.y) for s in panel.series] == [[90.0], [120.0]]
+    assert (
+        "Yahoo nennt für diese Kursziele keine Währung; "
+        "sie kann von der Handelswährung abweichen."
+    ) in theme.note
+    for forbidden in ("EUR", "USD"):
+        assert forbidden not in panel.unit
+        assert forbidden not in theme.note
+
+
+def test_price_target_changes_keep_usd_for_us_listing(bundle):
+    """Topic 16 keeps USD and its original note for a US venue quoted in USD."""
+    theme = compute_theme(16, _price_target_change_bundle(bundle, "NMS", "USD"))
+    panel = theme.panels[0]
+    assert panel.unit == "USD"
+    assert [list(s.y) for s in panel.series] == [[90.0], [120.0]]
+    assert (
+        theme.note
+        == "Einzelne Analystenaktionen, kein rekonstruierter historischer Konsens."
+    )
+
+
+def test_current_price_targets_keep_listing_currency(bundle):
+    """Topic 15 stays unchanged and keeps EUR for a German EUR listing."""
+    theme = compute_theme(15, _price_target_change_bundle(bundle, "GER", "EUR"))
+    assert theme.panels[0].unit == "EUR"
+
+
+def _fcf_case_bundle(bundle, cash_overrides: dict, income_overrides: dict | None = None):
+    """Build a copy of ``bundle`` with overridden annual cash and income rows."""
+    updated = dict(bundle)
+    cash_frame = bundle["cash"].copy()
+    for row, value in cash_overrides.items():
+        cash_frame.loc[row] = value
+    updated["cash"] = cash_frame
+    income_frame = bundle["income"].copy()
+    for row, value in (income_overrides or {}).items():
+        income_frame.loc[row] = value
+    updated["income"] = income_frame
+    return updated
+
+
+_EXPECTED_FCF_NOTE = (
+    "FCF n. v. für Perioden, in denen Capex fehlt oder nicht zum operativen Cashflow passt."
+)
+
+
+def test_topic_14_payout_ratio_uses_verified_fcf(bundle):
+    """AC1: verified FCF yields exact payout ratios without hiding note."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": -3e9,
+            "Free Cash Flow": 7e9,
+            "Cash Dividends Paid": -1e9,
+        },
+        {"Net Income": 2e9},
+    )
+    theme = compute_theme(14, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE not in theme.note
+    panel = next(p for p in theme.panels if p.title == "Jährliche Ausschüttungsquote")
+    by_name = {s.name: s.y for s in panel.series}
+    assert set(by_name) == {"vom Gewinn", "vom FCF"}
+    np.testing.assert_allclose(by_name["vom Gewinn"], 50.0)
+    np.testing.assert_allclose(by_name["vom FCF"], 100.0 / 7.0)
+    assert round(by_name["vom FCF"][-1], 2) == 14.29
+
+
+@pytest.mark.parametrize(
+    ("capex", "reported_fcf"),
+    [
+        (np.nan, 10e9),
+        (-3e9, 8e9),
+    ],
+)
+def test_topic_14_hides_unverified_fcf_and_keeps_earnings_ratio(
+    bundle, capex, reported_fcf
+):
+    """AC2: missing or contradicting Capex hides 'vom FCF' and keeps 'vom Gewinn'."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": capex,
+            "Free Cash Flow": reported_fcf,
+            "Cash Dividends Paid": -1e9,
+        },
+        {"Net Income": 2e9},
+    )
+    theme = compute_theme(14, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE in theme.note
+    panel = next(p for p in theme.panels if p.title == "Jährliche Ausschüttungsquote")
+    by_name = {s.name: s.y for s in panel.series}
+    assert list(by_name) == ["vom Gewinn"]
+    np.testing.assert_allclose(by_name["vom Gewinn"], 50.0)
+
+
+def test_topics_22_23_24_omit_unverified_fcf_in_mixed_years(bundle):
+    """AC2/AC3: only periods with verified Capex keep their FCF value."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": -3e9,
+            "Free Cash Flow": 7e9,
+            "Cash Dividends Paid": -1e9,
+        },
+        {"Net Income": 2e9},
+    )
+    bad_year = case["cash"].columns[-1]
+    case["cash"].loc["Capital Expenditure", bad_year] = np.nan
+    case["cash"].loc["Free Cash Flow", bad_year] = 10e9
+
+    for number, panel_title, fcf_name in (
+        (14, "Jährliche Ausschüttungsquote", "vom FCF"),
+        (22, "Gewinn und Zahlungsströme", "FCF"),
+        (23, "Kapitalverwendung nach Capex", "FCF nach Capex"),
+        (24, "Je Aktie", "FCF je Aktie"),
+    ):
+        theme = compute_theme(number, case)
+        assert theme.status == "ok"
+        assert _EXPECTED_FCF_NOTE in theme.note
+        panel = next(p for p in theme.panels if p.title == panel_title)
+        series = next(s for s in panel.series if s.name == fcf_name)
+        assert series.y[-1] is None
+        assert all(v is not None for v in series.y[:-1])
+
+
+@pytest.mark.parametrize(
+    ("number", "panel_title", "fcf_name", "kept_names"),
+    [
+        (22, "Gewinn und Zahlungsströme", "FCF", ["Nettogewinn", "Operativer CF"]),
+        (
+            23,
+            "Kapitalverwendung nach Capex",
+            "FCF nach Capex",
+            ["Rückkäufe", "Dividenden", "Akquisitionen"],
+        ),
+        (24, "Je Aktie", "FCF je Aktie", ["Verwässertes EPS"]),
+    ],
+)
+def test_topics_22_23_24_drop_fcf_series_when_no_year_qualifies(
+    bundle, number, panel_title, fcf_name, kept_names
+):
+    """AC3: topics 22-24 drop the FCF series and keep remaining series and styling."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": np.nan,
+            "Free Cash Flow": 10e9,
+        },
+    )
+    theme = compute_theme(number, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE in theme.note
+    panel = next(p for p in theme.panels if p.title == panel_title)
+    names = [s.name for s in panel.series]
+    assert fcf_name not in names
+    assert names == kept_names
+    if number == 23:
+        assert panel.kind == "stack"
+        acquisitions = panel.series[-1]
+        assert acquisitions.name == "Akquisitionen"
+        assert acquisitions.color is None
+        assert acquisitions.kind is None
+
+
+def test_topic_14_survives_empty_payout_panel(bundle):
+    """AC4: missing Capex and Net Income drop the empty payout panel, not the card."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": np.nan,
+            "Free Cash Flow": 10e9,
+            "Cash Dividends Paid": -1e9,
+        },
+        {"Net Income": np.nan},
+    )
+    theme = compute_theme(14, case)
+    assert theme.status == "ok"
+    assert [p.title for p in theme.panels] == [
+        "Ausschüttung am Ex-Tag",
+        "Tatsächliche Zwölfmonatsrendite",
+    ]
+    assert _EXPECTED_FCF_NOTE in theme.note
+
+
+def test_verified_fcf_accepts_cash_tolerance_and_positive_capex(bundle):
+    """Tolerance matches cash() (rtol=0.002, atol=1e6) and uses abs(Capex)."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": 3e9,
+            "Free Cash Flow": 7.01e9,
+            "Cash Dividends Paid": -1e9,
+        },
+        {"Net Income": 2e9},
+    )
+    theme = compute_theme(22, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE not in theme.note
+    panel = next(p for p in theme.panels if p.title == "Gewinn und Zahlungsströme")
+    assert "FCF" in [s.name for s in panel.series]
+
+
+def test_verified_fcf_does_not_add_note_when_no_fcf_was_reported(bundle):
+    """No note is appended when the provider reported no FCF at all."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": np.nan,
+            "Free Cash Flow": np.nan,
+            "Cash Dividends Paid": -1e9,
+        },
+        {"Net Income": 2e9},
+    )
+    theme = compute_theme(14, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE not in theme.note
+
+
+def test_topic_14_drops_empty_fcf_series_when_verified_fcf_is_non_positive(bundle):
+    """Verified negative FCF yields no 'vom FCF' series instead of an all-None line."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": -12e9,
+            "Free Cash Flow": -2e9,
+            "Cash Dividends Paid": -1e9,
+        },
+        {"Net Income": 2e9},
+    )
+    theme = compute_theme(14, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE not in theme.note
+    panel = next(p for p in theme.panels if p.title == "Jährliche Ausschüttungsquote")
+    assert [s.name for s in panel.series] == ["vom Gewinn"]
+
+
+def test_topic_24_drops_empty_fcf_per_share_series_without_positive_shares(bundle):
+    """Zero diluted shares omit 'FCF je Aktie' instead of an all-None line."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": -3e9,
+            "Free Cash Flow": 7e9,
+        },
+        {"Diluted Average Shares": 0.0, "Diluted EPS": 2.0},
+    )
+    theme = compute_theme(24, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE not in theme.note
+    panel = next(p for p in theme.panels if p.title == "Je Aktie")
+    assert [s.name for s in panel.series] == ["Verwässertes EPS"]
+
+
+def test_topic_23_keeps_verified_fcf_year_without_uses_or_funding(bundle):
+    """A year with verified FCF is kept even when capital uses and funding are missing."""
+    case = _fcf_case_bundle(
+        bundle,
+        {
+            "Operating Cash Flow": 10e9,
+            "Capital Expenditure": np.nan,
+            "Free Cash Flow": 10e9,
+            "Repurchase Of Capital Stock": np.nan,
+            "Cash Dividends Paid": np.nan,
+            "Purchase Of Business": np.nan,
+            "Issuance Of Debt": 1e9,
+            "Repayment Of Debt": np.nan,
+        },
+    )
+    extra_year = case["cash"].columns[-1] + pd.DateOffset(years=1)
+    case["cash"].loc["Operating Cash Flow", extra_year] = 10e9
+    case["cash"].loc["Capital Expenditure", extra_year] = -3e9
+    case["cash"].loc["Free Cash Flow", extra_year] = 7e9
+    theme = compute_theme(23, case)
+    assert theme.status == "ok"
+    assert _EXPECTED_FCF_NOTE in theme.note
+    panel = next(p for p in theme.panels if p.title == "Kapitalverwendung nach Capex")
+    fcf_series = panel.series[-1]
+    assert fcf_series.name == "FCF nach Capex"
+    assert fcf_series.color == "neutral"
+    assert fcf_series.kind == "line"
+    assert fcf_series.y[-1] == pytest.approx(7.0)
+    assert all(v is None for v in fcf_series.y[:-1])
+
+
+@pytest.mark.parametrize(
+    ("industry", "label"),
+    [
+        ("insurance-life", "Bei Versicherern"),
+        ("banks-regional", "Bei Banken"),
+        ("reit-office", "Bei Immobiliengesellschaften (REITs)"),
+    ],
+)
+def test_reverse_dcf_is_blocked_for_financial_and_reit_industries(
+    bundle, industry, label
+):
+    """AC5: topic 27 reports unavailable with industry-specific German reason."""
+    updated = dict(bundle)
+    updated["info"] = {**bundle["info"], "industryKey": industry}
+    theme = compute_theme(27, updated)
+    assert theme.status == "unavailable"
+    assert (
+        theme.reason
+        == f"n. v. – {label} ist CFO − Capex kein freier Cashflow; der Reverse DCF ist dafür nicht geeignet."
+    )
+
+
+@pytest.mark.parametrize(
+    "industry",
+    ["software-infrastructure", "real-estate-services", None],
+)
+def test_reverse_dcf_allows_non_blocked_or_missing_industry(bundle, industry):
+    """AC5: non-blocked industries and a missing industryKey keep working."""
+    updated = dict(bundle)
+    info = dict(bundle["info"])
+    if industry is None:
+        info.pop("industryKey", None)
+    else:
+        info["industryKey"] = industry
+    updated["info"] = info
+    theme = compute_theme(27, updated)
+    assert theme.status == "ok"
 
 
 def test_freezing_new_topics_preserves_the_preconversion_reference(tmp_path, monkeypatch):

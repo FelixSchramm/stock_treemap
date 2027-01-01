@@ -2,34 +2,26 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/depot-usd
-issues: [455, 456]
+integration_branch: agents/follow-ups-2
+issues: [657, 656, 634, 659]
 ---
 
 # HANDOVER
 
-Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
-Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
-
 ## Done
 
-- Issue **#455** / PR **#457** merged into `agents/depot-usd` (`148483723826c3f1b9b5136a8ac484556e462d03`, issue closed): keep EUR Sheet value when FX rate to EUR is missing in daily and live runs, with German label `"Wechselkurs fehlt"`.
-
-- Issue **#456** / PR **#476** merged into `agents/depot-usd` (`291e521fb276e55b8c885eead78d189a0ebb8891`, issue closed): accept verified US listings (`NMS`, `NGM`, `NCM`, `NYQ`, `ASE`, `PCX`) in USD as Depot prices, convert via explicit `USDEUR=X` (`CCY`), drop redundant US extension in `backend/performance_prices.py`, update tests (AC1–AC4) and living docs including `docs/DATA_SOURCE.md` (AC5).
+- #659: PR #665 merged as `223a1c1` after the full GitHub CI run passed for `5b19f84`. Issue closed.
+- All issues of this run (#657, #656, #634, #659) are merged into `agents/follow-ups-2`.
 
 ## In progress
 
-- None.
+- Nothing.
 
 ## Next step
 
-- Epic **#454** issues `[455, 456]` are merged into `agents/depot-usd`; ready for owner review/integration.
+- Owner: create the private layout file on the server and enter the ISIN per position in the Depot tab before switching bookings on (`docs/MCP_SERVER.md`).
 
-## Open questions / decisions taken
+## Open questions
 
-- None.
-
-## Known pitfalls
-
-- Never force-push `agents/depot-usd`.
-- Issue PRs target `agents/depot-usd`, not the default branch; the reviewer closes issues manually after merging.
+- Assumption: the booking writer never inserts rows in side tabs. The owner keeps blank rows above a total row and enters the first sale row by hand.
+- Assumption: later sales and other positions whose cost changes through a backdated trade are named in a warning, not rewritten.

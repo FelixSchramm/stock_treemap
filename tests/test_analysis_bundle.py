@@ -8,7 +8,12 @@ from decimal import Decimal
 import pandas as pd
 import pytest
 
-from portfolio_dashboard.analysis_bundle import _year_tokens, build_bundle, dumps
+from portfolio_dashboard.analysis_bundle import (
+    _year_tokens,
+    annual_revenue,
+    build_bundle,
+    dumps,
+)
 from portfolio_dashboard.dcf import calculate_scenarios
 from portfolio_dashboard.edgar import RestatementHint, SourceMismatch
 from portfolio_dashboard.exploration.demo import demo_bundle
@@ -455,3 +460,17 @@ def test_bundle_contains_no_depot_or_owner_data():
     )
     for marker in (*MARKERS.values(), *DEPOT_NUMBERS):
         assert marker not in text
+
+
+def test_annual_revenue_fills_only_missing_periods():
+    """A reported total wins per period; a missing one is gross profit plus cost of revenue."""
+    income = pd.DataFrame(
+        {
+            pd.Timestamp("2025-12-31"): {"Total Revenue": None, "Gross Profit": 30.0, "Cost Of Revenue": 70.0},
+            pd.Timestamp("2024-12-31"): {"Total Revenue": 90.0, "Gross Profit": 1.0, "Cost Of Revenue": 1.0},
+        }
+    )
+
+    assert annual_revenue(income).tolist() == [100.0, 90.0]
+    assert annual_revenue(income.drop(index=["Total Revenue", "Cost Of Revenue"])) is None
+    assert annual_revenue(None) is None

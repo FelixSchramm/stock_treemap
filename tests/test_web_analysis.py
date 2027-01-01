@@ -23,6 +23,15 @@ from test_snapshot_source import (
 from test_web_depot import _cells, _client
 from test_web_shell import _run
 
+from portfolio_dashboard.analysis_report import (
+    ReportOrigin,
+    SourceKind,
+    UnavailableScenarios,
+    bind_report,
+    decode_report,
+    encode_report,
+)
+from portfolio_dashboard.backend.adhoc import DCF_BLOCKS
 from portfolio_dashboard.exploration import view
 from portfolio_dashboard.exploration.charts import (
     GENERIC_FAILURE,
@@ -59,9 +68,12 @@ from portfolio_dashboard.web.server import (
 )
 from portfolio_dashboard.web.views.adhoc import (
     ASSESSMENT_TITLE,
+    LEGACY_OPPORTUNITIES_MISSING_TEXT,
     REJECTED_TEXT,
+    SCENARIOS_UNAVAILABLE_TEXT,
     WEB_SOURCED_NOTE,
     DemoAdhocClient,
+    assessment_report,
     assessment_view,
     facts_view,
 )
@@ -694,10 +706,10 @@ def test_demo_assessment_has_title_sources_timestamps_model_and_skill_version():
 
     assert (view["title"], view["rejected"]) == (ASSESSMENT_TITLE, None)
     assert view["meta"] == [
-        "Modell: Demo (kein Modellaufruf)", "Skill-Version: 2", "Stand der Fakten: 31.10.2026, 12:00 UTC",
+        "Modell: Demo (kein Modellaufruf)", "Skill-Version: 3", "Stand der Fakten: 31.10.2026, 12:00 UTC",
     ]
-    assert [section["title"] for section in view["sections"]][:5] == [
-        "Zusammenfassung", "Geschäftsmodell", "Risiken", "Plausibilität", "Ereignisse",
+    assert [section["title"] for section in view["sections"]][:6] == [
+        "Zusammenfassung", "Geschäftsmodell", "Chancen", "Risiken", "Plausibilität", "Ereignisse",
     ]
     statements = [statement for section in view["sections"] for statement in section["statements"]]
     assert all(statement["sources"] for statement in statements)
@@ -856,3 +868,232 @@ def test_demo_adhoc_records_expire_after_24_hours_and_are_dropped():
     consumer.cleanup()
 
     assert {request_id for _, request_id in consumer._store._records} == {young.id}
+
+
+def test_assessment_report_maps_v2_opportunities_and_round_trips():
+    """AC1 (#538): v2 opportunities map with citations and round-trip through analysis_report v1."""
+    result, bundle = _stored_demo_answer()
+    mapped = assessment_report(
+        result,
+        bundle,
+        run_id="run-538-v2",
+        facts_id=result["facts_id"],
+        bundle_facts_id=result["facts_id"],
+    )
+
+    assert mapped.opportunities_reason is None
+    assert mapped.output_schema_version == 2
+    assert mapped.skill_version == 3
+    assert mapped.model == result["model"]
+    assert mapped.report.opportunities
+    assert mapped.report.summary
+    assert mapped.report.risks
+    assert mapped.report.listing.symbol == bundle["ticker"]
+    assert mapped.report.listing.venue == "NYQ"
+    assert mapped.report.listing.currency == "USD"
+    assert mapped.report.metrics.last_close.unit == "USD/share"
+    assert mapped.report.scenarios == UnavailableScenarios(
+        origin="web_assessment",
+        reason=SCENARIOS_UNAVAILABLE_TEXT,
+        as_of=datetime.fromisoformat(bundle["as_of"]),
+    )
+
+    encoded = encode_report(mapped.report)
+    decoded = decode_report(encoded)
+    assert decoded == mapped.report
+    ingested = bind_report(
+        decoded,
+        origin=ReportOrigin.WEB_ASSESSMENT,
+        archived_at=datetime(2026, 10, 31, 12, 5, tzinfo=UTC),
+    )
+    assert ingested.origin is ReportOrigin.WEB_ASSESSMENT
+
+
+def test_assessment_report_rejects_nonexistent_opportunity_fact():
+    """AC1 (#538): a claim in opportunities citing an unknown fact is rejected before archival."""
+    result, bundle = _stored_demo_answer()
+    result["output"]["opportunities"].append(
+        {"text": "Erfundene Chance.", "fact_ids": ["fund.ebit.FY1999"], "urls": []}
+    )
+
+    with pytest.raises(ValueError, match="unknown_fact_id"):
+        assessment_report(
+            result,
+            bundle,
+            run_id="run-538-bad-opp",
+            facts_id=result["facts_id"],
+            bundle_facts_id=result["facts_id"],
+        )
+
+
+def test_legacy_v1_assessment_stays_readable_with_missing_opportunities_reason():
+    """AC2 (#538): legacy v1 keeps an empty opportunities list and explicit reason, never scenarios."""
+    result, bundle = _stored_demo_answer()
+    result["output"]["schema_version"] = 1
+    del result["output"]["opportunities"]
+    result["skill_version"] = 2
+
+    view = assessment_view(result, bundle)
+    assert view["rejected"] is None
+    chancen = next(section for section in view["sections"] if section["title"] == "Chancen")
+    assert chancen["statements"] == [{"text": LEGACY_OPPORTUNITIES_MISSING_TEXT, "flag": None, "sources": []}]
+
+    mapped = assessment_report(
+        result,
+        bundle,
+        run_id="run-538-v1",
+        facts_id=result["facts_id"],
+        bundle_facts_id=result["facts_id"],
+    )
+    assert mapped.output_schema_version == 1
+    assert mapped.skill_version == 2
+    assert mapped.report.opportunities == ()
+    assert mapped.opportunities_reason == LEGACY_OPPORTUNITIES_MISSING_TEXT
+    assert decode_report(encode_report(mapped.report)) == mapped.report
+
+
+def test_assessment_report_binds_facts_id_preserves_warnings_and_excludes_private_data():
+    """AC3 (#538): two bundles for the same symbol cannot swap; private markers never enter the report."""
+    result, bundle = _stored_demo_answer()
+    other_bundle = {
+        **bundle,
+        "as_of": "2026-10-31T13:00:00+00:00",
+        "sections": {
+            **bundle["sections"],
+            "price": [
+                {**fact, "value": 999.0} if fact["id"] == "price.last_close" else fact
+                for fact in bundle["sections"]["price"]
+            ],
+        },
+    }
+    with pytest.raises(ValueError, match="facts_id_mismatch"):
+        assessment_report(
+            result,
+            other_bundle,
+            run_id="run-538-swap",
+            facts_id=result["facts_id"],
+            bundle_facts_id="other-facts-id",
+        )
+    with pytest.raises(ValueError, match="as_of_mismatch"):
+        assessment_report(
+            result,
+            other_bundle,
+            run_id="run-538-swap",
+            facts_id=result["facts_id"],
+            bundle_facts_id=result["facts_id"],
+        )
+
+    assert assessment_view(result, other_bundle)["rejected"] == REJECTED_TEXT
+
+    # Attach private markers, owner overrides, prompts, secrets, full statements and web-sourced claim.
+    result["prompt"] = "SECRET-PROMPT"
+    result["CLAUDE_CODE_OAUTH_TOKEN"] = "SECRET-TOKEN"
+    result["output"]["opportunities"].append(
+        {"text": "Web-Chance über 3,5 Mrd. USD.", "fact_ids": [], "urls": ["https://example.com/opp"]}
+    )
+    bundle["statements"] = "PRIVATE-STATEMENTS"
+    bundle["positions"] = ["PRIVATE-POSITION"]
+    bundle["sections"]["dcf"] = [
+        {"id": "dcf.base.value_per_share", "value": 123, "unit": "USD/share", "period": None,
+         "source": "fcff-dcf", "as_of": bundle["as_of"]}
+    ]
+    bundle["sections"]["data_quality"].append(
+        {"id": "quality.manually_supplemented.tax", "value": "PRIVATE-OVERRIDE", "unit": None,
+         "period": None, "source": "app", "as_of": bundle["as_of"]}
+    )
+
+    mapped = assessment_report(
+        result,
+        bundle,
+        run_id="run-538-sanitized",
+        facts_id=result["facts_id"],
+        bundle_facts_id=result["facts_id"],
+        valuation_code="PRIVATE-RAW-REASON",
+    )
+    assert mapped.facts_id == result["facts_id"]
+    assert mapped.model == result["model"]
+    assert mapped.skill_version == 3
+    assert any(
+        w.code == "web_sourced_number" and w.path.startswith("opportunities[")
+        for w in mapped.warnings
+    )
+    assert any(source.kind is SourceKind.WEB for source in mapped.report.sources)
+    encoded = encode_report(mapped.report)
+    for secret in ("SECRET-PROMPT", "SECRET-TOKEN", "PRIVATE-STATEMENTS", "PRIVATE-POSITION",
+                   "PRIVATE-OVERRIDE", "PRIVATE-RAW-REASON", "dcf.base.value_per_share"):
+        assert secret not in encoded
+
+
+def test_assessment_report_keeps_summary_for_unsupported_security_with_blocked_fcf_and_dcf():
+    """AC4 (#538): blocked issuer keeps summary while FCF and DCF stay unavailable with explicit reasons."""
+    result, bundle = _stored_demo_answer()
+    bundle["sections"]["reverse_dcf"] = [
+        {"id": "rdcf.base_fcf", "value": None, "unit": "USD", "period": None,
+         "source": "yahoo", "as_of": bundle["as_of"], "reason": "issuer_bank"}
+    ]
+    # Remove rdcf citations from summary so the assessment stays valid without reverse DCF facts.
+    result["output"]["summary"] = [
+        {"text": "Der Umsatz stieg zuletzt um 8,64 % auf 220 Mrd. USD.",
+         "fact_ids": ["revenue.FY2026", "revenue.growth.FY2026"], "urls": []}
+    ]
+
+    mapped = assessment_report(
+        result,
+        bundle,
+        run_id="run-538-bank",
+        facts_id=result["facts_id"],
+        bundle_facts_id=result["facts_id"],
+        valuation_code="issuer_bank",
+    )
+    assert mapped.report.summary
+    assert mapped.report.metrics.eligible_fcf.value is None
+    assert mapped.report.metrics.eligible_fcf.reason == DCF_BLOCKS["issuer_bank"]
+    assert mapped.report.scenarios == UnavailableScenarios(
+        origin="web_assessment",
+        reason=DCF_BLOCKS["issuer_bank"],
+        as_of=datetime.fromisoformat(bundle["as_of"]),
+    )
+    assert decode_report(encode_report(mapped.report)) == mapped.report
+
+
+def test_assessment_report_degrades_out_of_domain_metrics_without_orphan_sources():
+    """Invalid provider metric values or units become unavailable with a reason instead of crashing."""
+    result, bundle = _stored_demo_answer()
+    # Keep only revenue.FY2026 cited so market_cap and revenue.growth sources would be orphans if added.
+    result["output"]["summary"] = [
+        {"text": "Der Umsatz lag bei 220 Mrd. USD.", "fact_ids": ["revenue.FY2026"], "urls": []}
+    ]
+    result["output"]["opportunities"] = []
+    for scenario in result["output"]["scenario_drivers"].values():
+        scenario["rationale"] = {
+            "text": "Umsatzbasis bekannt.", "fact_ids": ["revenue.FY2026"], "urls": []
+        }
+    for fact in bundle["sections"]["price"]:
+        if fact["id"] == "price.market_cap":
+            fact["value"] = 0
+    for fact in bundle["sections"]["revenue"]:
+        if fact["id"] == "revenue.growth.FY2026":
+            fact["value"] = -1.0
+    for fact in bundle["sections"]["reverse_dcf"]:
+        if fact["id"] == "rdcf.base_fcf":
+            fact["unit"] = "GBp"
+
+    mapped = assessment_report(
+        result,
+        bundle,
+        run_id="run-538-domain",
+        facts_id=result["facts_id"],
+        bundle_facts_id=result["facts_id"],
+    )
+    metrics = mapped.report.metrics
+    assert metrics.market_cap.value is None
+    assert metrics.market_cap.reason == "Wert außerhalb des zulässigen Bereichs."
+    assert metrics.revenue_yoy_growth.value is None
+    assert metrics.revenue_yoy_growth.reason == "Wert außerhalb des zulässigen Bereichs."
+    assert metrics.eligible_fcf.value is None
+    assert metrics.eligible_fcf.reason == "Währung oder Einheit ungültig."
+    source_ids = {source.id for source in mapped.report.sources}
+    assert "price.market_cap" not in source_ids
+    assert "revenue.growth.FY2026" not in source_ids
+    assert "rdcf.base_fcf" not in source_ids
+    assert decode_report(encode_report(mapped.report)) == mapped.report

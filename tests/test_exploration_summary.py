@@ -8,7 +8,6 @@ import pytest
 
 from portfolio_dashboard.exploration.charts import (
     TITLES,
-    AnalysisUnavailable,
     build,
 )
 from portfolio_dashboard.exploration.demo import demo_bundle
@@ -179,6 +178,15 @@ def test_fcf_margin_tile_shows_not_available_without_latest_revenue(bundle):
     assert "Umsatz oder Cashflow-Positionen fehlen" in figure.help
 
 
+def test_fcf_margin_tile_names_the_reason_without_any_revenue(bundle):
+    """Topic 9 omits the ratio panel then; the tile still says what is missing (#656)."""
+    bundle["income"].loc["Total Revenue"] = np.nan
+    figure = {f.label: f for f in key_figures(bundle)}["FCF-Marge"]
+    assert figure.value == NA
+    assert figure.reason.startswith("Umsatz oder Cashflow-Positionen fehlen")
+    assert "Umsatz oder Cashflow-Positionen fehlen" in figure.help
+
+
 def test_fcf_margin_tile_shows_not_available_without_latest_free_cash_flow(bundle):
     bundle["cash"].loc["Free Cash Flow", _latest(bundle["cash"])] = np.nan
     figure = {f.label: f for f in key_figures(bundle)}["FCF-Marge"]
@@ -196,8 +204,11 @@ def test_period_delta_needs_the_directly_preceding_period(bundle):
 
 def test_dividend_yield_does_not_depend_on_payout_ratio_inputs(bundle):
     bundle["cash"] = bundle["cash"].drop(index="Cash Dividends Paid")
-    with pytest.raises(AnalysisUnavailable):
-        build(14, bundle)
+    analysis = build(14, bundle)
+    assert [p.title for p in analysis.panels] == [
+        "Ausschüttung am Ex-Tag",
+        "Tatsächliche Zwölfmonatsrendite",
+    ]
     figure = {f.label: f for f in key_figures(bundle)}["Dividendenrendite"]
     assert figure.value.endswith(" %")
 

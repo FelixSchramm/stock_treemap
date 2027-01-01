@@ -23,11 +23,13 @@ from portfolio_dashboard.sheet_tables import (
     PRICE_COLUMNS,
     TABLE_RANGES,
     TRANSACTION_COLUMNS,
+    InstrumentRecord,
     TableSchemaError,
     build_portfolio,
     parse_day,
     parse_leverage,
     parse_tables,
+    verified_listings,
 )
 from portfolio_dashboard.sheets_adapter import JournalSheetsReader, read_leverage
 
@@ -133,6 +135,30 @@ def test_etf_needs_share_class_and_derivatives_never_get_listings():
              "EUR", 46334]
     result = portfolio([etf, deriv], [])
     assert [listing.instrument.instrument_type for listing in result.listings] == [InstrumentType.ETF]
+
+
+@pytest.mark.parametrize("share_class", [None, "", "   "])
+def test_direct_etf_listing_warns_for_missing_or_blank_share_class(share_class):
+    """Direct ETF records without nonblank share class text yield a row warning."""
+    record = InstrumentRecord(
+        isin=ETF,
+        name="Synthetik ETF",
+        instrument_type=InstrumentType.ETF,
+        source_row=2,
+        share_class=share_class,
+        yahoo_symbol="SYNE.DE",
+        yahoo_venue="GER",
+        currency="EUR",
+        verified_on=NOW.date(),
+    )
+
+    listings, warnings = verified_listings([record], VENUES)
+
+    assert listings == ()
+    (warning,) = warnings
+    assert (warning.code, warning.field, warning.source_row) == (
+        "incomplete_listing", "instrumente", record.source_row,
+    )
 
 
 def test_zero_holdings_are_skipped_and_missing_price_stays_missing():

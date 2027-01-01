@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "run_id": "demo-run-2026-10-31-example",
+  "completed_at": "2026-10-31T14:25:00+00:00",
+  "as_of": "2026-10-30T21:00:00+00:00",
+  "listing": {
+    "name": "Beispiel Software AG (Synthetisch)",
+    "symbol": "BSAG.DE",
+    "venue": "GER",
+    "currency": "EUR",
+    "isin": "DE0000000017",
+    "share_form": "share"
+  },
+  "summary": [
+    {
+      "text": "Das synthetische Beispielunternehmen weist ein wiederkehrendes Softwaregeschäft mit solidem freien Cashflow auf; Handels- und Berichtswährung unterscheiden sich bewusst (EUR vs. USD).",
+      "source_ids": ["src-annual-report", "src-market-data"]
+    }
+  ],
+  "opportunities": [
+    {
+      "text": "Wiederkehrende Abonnementerlöse stützen den Cashflow im letzten Geschäftsjahr.",
+      "source_ids": ["src-annual-report", "src-ir-web"]
+    }
+  ],
+  "risks": [
+    {
+      "text": "Wechselkursschwankungen zwischen der Berichtswährung USD und der Notierung in EUR beeinflussen die Bewertung.",
+      "source_ids": ["src-annual-report", "src-market-data"]
+    }
+  ],
+  "metrics": {
+    "last_close": {
+      "value": 124.5,
+      "unit": "EUR/share",
+      "period": {
+        "label": "Schlusskurs 2026-10-30",
+        "start": null,
+        "end": "2026-10-30"
+      },
+      "provenance": "yfinance",
+      "as_of": "2026-10-30T21:00:00+00:00",
+      "source_ids": ["src-market-data"],
+      "reason": null
+    },
+    "market_cap": {
+      "value": 18500000000,
+      "unit": "EUR",
+      "period": {
+        "label": "Stand 2026-10-30",
+        "start": null,
+        "end": "2026-10-30"
+      },
+      "provenance": "yfinance",
+      "as_of": "2026-10-30T21:00:00+00:00",
+      "source_ids": ["src-market-data"],
+      "reason": null
+    },
+    "latest_annual_revenue": {
+      "value": 4200000000,
+      "unit": "USD",
+      "period": {
+        "label": "FY2025",
+        "start": "2025-01-01",
+        "end": "2025-12-31"
+      },
+      "provenance": "sec-edgar",
+      "as_of": "2026-03-15",
+      "source_ids": ["src-annual-report"],
+      "reason": null
+    },
+    "revenue_yoy_growth": {
+      "value": 0.084,
+      "unit": "fraction",
+      "period": {
+        "label": "FY2025 vs. FY2024",
+        "start": "2024-01-01",
+        "end": "2025-12-31"
+      },
+      "provenance": "sec-edgar",
+      "as_of": "2026-03-15",
+      "source_ids": ["src-annual-report"],
+      "reason": null
+    },
+    "eligible_fcf": {
+      "value": 710000000,
+      "unit": "USD",
+      "period": {
+        "label": "FY2025",
+        "start": "2025-01-01",
+        "end": "2025-12-31"
+      },
+      "provenance": "sec-edgar",
+      "as_of": "2026-03-15",
+      "source_ids": ["src-annual-report"],
+      "reason": null
+    }
+  },
+  "sources": [
+    {
+      "id": "src-annual-report",
+      "kind": "filing",
+      "label": "Synthetischer Geschäftsbericht FY2025",
+      "url": "https://example.com/filings/bsag-fy2025",
+      "published_at": "2026-03-15",
+      "reference": "SYNTH-10K-2025"
+    },
+    {
+      "id": "src-market-data",
+      "kind": "market_data",
+      "label": "Synthetische Marktdaten BSAG.DE",
+      "url": null,
+      "published_at": "2026-10-30T21:00:00+00:00",
+      "reference": "quote:BSAG.DE"
+    },
+    {
+      "id": "src-ir-web",
+      "kind": "web",
+      "label": "Synthetische Investor-Relations-Seite",
+      "url": "https://example.com/ir/overview",
+      "published_at": "2026-10-01",
+      "reference": null
+    },
+    {
+      "id": "src-dcf-model",
+      "kind": "model",
+      "label": "Synthetische FCFF-DCF-Berechnung v1",
+      "url": null,
+      "published_at": "2026-10-31T14:20:00+00:00",
+      "reference": "model:fcff-dcf-v1"
+    }
+  ],
+  "scenarios": {
+    "status": "available",
+    "origin": "claude-value-analysis",
+    "as_of": "2026-10-31T14:20:00+00:00",
+    "results": {
+      "cautious": {
+        "value_per_share": 102.5,
+        "unit": "EUR/share",
+        "source_ids": ["src-dcf-model"]
+      },
+      "base": {
+        "value_per_share": 131.75,
+        "unit": "EUR/share",
+        "source_ids": ["src-dcf-model"]
+      },
+      "optimistic": {
+        "value_per_share": 162.2,
+        "unit": "EUR/share",
+        "source_ids": ["src-dcf-model"]
+      }
+    },
+    "note": "Alle Werte sind vollständig synthetisch und dienen nur als Exportbeispiel."
+  }
+}

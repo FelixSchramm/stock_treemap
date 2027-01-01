@@ -1,0 +1,22 @@
+# Vorlage (nicht automatisch installiert; liegt bewusst außerhalb von deploy/systemd/).
+# Erst nach manueller Prüfung als depot-mcp.service nach ~/.config/systemd/user/ kopieren.
+# Separates Env-File ~/.config/depot-mcp.env mit Rechten 0600 anlegen:
+# MCP_ENABLED=1, MCP_TOKEN (>= 32 Zeichen), MCP_PUBLIC_HOST und PORTFOLIO_SNAPSHOT_DIR.
+[Unit]
+Description=Depot-MCP-Dienst (nur lokal auf 127.0.0.1)
+
+[Service]
+Environment=MCP_PORT=8012
+EnvironmentFile=%h/.config/depot-mcp.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+WorkingDirectory=%h/.local/share/depot-backend/current
+ExecStart=/usr/bin/env uv run --frozen python -m portfolio_dashboard.mcp_server
+MemoryMax=300M
+Restart=on-failure
+RestartSec=10
+# uv run exits with 143 after SIGTERM; without this a stop leaves the unit failed.
+SuccessExitStatus=143
+
+[Install]
+WantedBy=default.target

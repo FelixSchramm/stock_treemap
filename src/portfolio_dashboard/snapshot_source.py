@@ -14,9 +14,9 @@ import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import InvalidOperation
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -32,13 +32,11 @@ from portfolio_dashboard.backend.export import (
     DEMO_SNAPSHOT_DIR,
     RUN_STATUS_FILE,
     SNAPSHOT_SCHEMA,
+    SOURCE_TIME_AREAS,
 )
 from portfolio_dashboard.backend.markets import (
-    GroupBreadth,
     MarketBundle,
-    MarketGroup,
     VenueSessions,
-    group_breadth,
 )
 from portfolio_dashboard.backend.r2 import _LIVE_OBJECT, _SNAPSHOT_OBJECT
 from portfolio_dashboard.backend.verify import (
@@ -56,37 +54,28 @@ from portfolio_dashboard.instruments import (
     _validate_registry,
     resolve_listing,
 )
-from portfolio_dashboard.market_overview import Breadth, MarketQuote, period_curve
+from portfolio_dashboard.market_overview import Breadth, MarketQuote
 from portfolio_dashboard.models import (
     DataWarning,
     PortfolioSnapshot,
-    PositionActivity,
-    Provenance,
-    QuoteUnit,
     SnapshotStatus,
-    Valuation,
-    ValuationSource,
-    ValueStatus,
 )
 from portfolio_dashboard.performance import DepotPerformance, Figure
 from portfolio_dashboard.portfolio_risk import DepotRisk
-from portfolio_dashboard.price_periods import price_change_percent
 from portfolio_dashboard.refresh import (
     DashboardBundle,
     _format_timestamp,
     format_snapshot_age,
 )
-from portfolio_dashboard.treemap import Performance
-from portfolio_dashboard.valuation_snapshot import ValuationDetail, ValuationOverview
-from portfolio_dashboard.valuations import EurValuationStatus, ValuationGroup
-from portfolio_dashboard.watchlist_quotes import (
-    PERIODS,
-    WatchlistBundle,
-    WatchlistEntry,
-    WatchlistEntryStatus,
-    WatchlistOrigin,
-    WatchlistPeriodValue,
+from portfolio_dashboard.snapshot_overlay import (
+    _overlay_depot,  # noqa: F401 - re-exported for existing callers/tests
+    _overlay_markets,  # noqa: F401 - re-exported for existing callers/tests
+    _overlay_watchlist,  # noqa: F401 - re-exported for existing callers/tests
+    apply_live_overlays,
+    is_live_overlay_active,
 )
+from portfolio_dashboard.valuation_snapshot import ValuationDetail, ValuationOverview
+from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.watchlist_sheet import WatchlistSnapshot
 
 MANIFEST_TTL_SECONDS = 60
@@ -105,6 +94,13 @@ _RUN_LABELS = {
     "daily": "Tageslauf",
     "live": "Live-Lauf",
     "request": "Auftragslauf",
+}
+AREA_LABELS = {
+    "depot": "Depot",
+    "watchlist": "Watchlist",
+    "markets": "Märkte",
+    "fundamentals": "Fundamentaldaten",
+    "analysis": "Analyse",
 }
 _R2_REQUIRED_FIELDS = ("endpoint", "bucket", "access_key_id", "secret_access_key")
 
@@ -126,6 +122,17 @@ class SnapshotSchemaError(SnapshotError):
 
 
 @dataclass(frozen=True, slots=True)
+class SourceTime:
+    """UTC source or write coverage for one data area or company analysis."""
+
+    oldest_at: datetime | None = None
+    newest_at: datetime | None = None
+    known_count: int = 0
+    total_count: int = 0
+    as_of: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SnapshotManifest:
     """Validated metadata parsed from ``manifest.json`` or ``live/manifest.json``."""
 
@@ -135,6 +142,9 @@ class SnapshotManifest:
     files: dict[str, dict[str, object]]
     digest: str
     core_sha256: str | None = None  # Live only: the daily core its rows belong to.
+    source_times: dict[str, SourceTime] = field(default_factory=dict)
+    analysis_source_times: dict[str, SourceTime] = field(default_factory=dict)
+    has_source_times: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +172,10 @@ class SnapshotBanner:
     reason: str | None
     message: str
     version: tuple[str | None, ...]
+    generated_at: datetime | None = None
+    depot_age_unknown: bool = False
+    source_time_fallback: bool = False
+    area_lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +271,52 @@ def _read_local_object(root: Path, relative_name: str) -> bytes | None:
         return None
 
 
+def _parse_iso_date(raw: object) -> date | None:
+    """Parse a strict ``YYYY-MM-DD`` date string without inventing a time of day.
+
+    :param raw: Raw JSON value for ``as_of``.
+    :return: Parsed ``date`` or ``None`` if absent or invalid.
+    """
+    if not isinstance(raw, str) or len(raw) != 10:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _parse_source_time(raw: object) -> SourceTime | None:
+    """Parse one optional ``source_time`` entry without accepting naive or inverted bounds.
+
+    :param raw: Raw JSON mapping describing area or company timestamp coverage.
+    :return: Validated ``SourceTime``, or ``None`` if ``raw`` is not a mapping.
+    """
+    if not isinstance(raw, dict):
+        return None
+    oldest_at = _parse_generated_at(raw.get("oldest_at"))
+    newest_at = _parse_generated_at(raw.get("newest_at"))
+    if (
+        (oldest_at is None) != (newest_at is None)
+        or (oldest_at is not None and newest_at is not None and oldest_at > newest_at)
+    ):
+        oldest_at = newest_at = None
+    raw_known = raw.get("known_count")
+    raw_total = raw.get("total_count")
+    known_count = raw_known if type(raw_known) is int and raw_known >= 0 else 0
+    total_count = raw_total if type(raw_total) is int and raw_total >= 0 else 0
+    if oldest_at is None:
+        known_count = 0
+    if known_count > total_count:
+        total_count = known_count
+    return SourceTime(
+        oldest_at=oldest_at,
+        newest_at=newest_at,
+        known_count=known_count,
+        total_count=total_count,
+        as_of=_parse_iso_date(raw.get("as_of")),
+    )
+
+
 def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
     """Decode and validate a daily or live manifest JSON payload.
 
@@ -288,6 +348,7 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
     pattern = _LIVE_OBJECT if live else _SNAPSHOT_OBJECT
     suffix = ".json.gz" if live else ".sqlite.gz"
     files: dict[str, dict[str, object]] = {}
+    analysis_source_times: dict[str, SourceTime] = {}
     for logical, entry in raw_files.items():
         if not isinstance(logical, str) or not isinstance(entry, dict):
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
@@ -306,6 +367,19 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
         if size is not None and (type(size) is not int or size < 1):
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
         files[logical] = dict(entry)
+        if not live and logical.startswith("analysis/"):
+            parsed_company_time = _parse_source_time(entry.get("source_time"))
+            if parsed_company_time is not None:
+                analysis_source_times[logical.removeprefix("analysis/")] = parsed_company_time
+
+    has_source_times = not live and "source_times" in data
+    source_times: dict[str, SourceTime] = {}
+    if has_source_times and isinstance(raw_source_times := data.get("source_times"), dict):
+        for area, raw_entry in raw_source_times.items():
+            if area in SOURCE_TIME_AREAS:
+                parsed_area_time = _parse_source_time(raw_entry)
+                if parsed_area_time is not None:
+                    source_times[area] = parsed_area_time
 
     code_version = data.get("code_version")
     core_sha256 = data.get("core_sha256")
@@ -316,6 +390,9 @@ def _parse_manifest(raw: bytes, *, live: bool = False) -> SnapshotManifest:
         files=files,
         digest=hashlib.sha256(raw).hexdigest(),
         core_sha256=core_sha256 if isinstance(core_sha256, str) else None,
+        source_times=source_times,
+        analysis_source_times=analysis_source_times,
+        has_source_times=has_source_times,
     )
 
 
@@ -480,302 +557,6 @@ def _decode_core(
     return depot, listings, watchlist, markets, runs, companies, results, valuation_at
 
 
-def _overlay_depot(
-    daily: DashboardBundle, live_payload: object, live_at: datetime
-) -> DashboardBundle:
-    """Apply precomputed live depot valuations and Today returns without recalculating."""
-    if not isinstance(live_payload, dict):
-        return daily
-    try:
-        total_eur = decode(Decimal | None, live_payload.get("total_eur"))
-        raw_positions = live_payload.get("positions", ())
-        raw_groups = live_payload.get("groups", ())
-        if not isinstance(raw_positions, list) or not isinstance(raw_groups, list):
-            return daily
-        pos_updates: dict[int, dict[str, Any]] = {}
-        for item in raw_positions:
-            if not isinstance(item, dict) or type(item.get("source_row")) is not int:
-                return daily
-            pos_updates[item["source_row"]] = item
-        group_updates: dict[tuple[int, ...], dict[str, Any]] = {}
-        for item in raw_groups:
-            if not isinstance(item, dict) or not isinstance(item.get("source_rows"), list):
-                return daily
-            rows_key = tuple(sorted(item["source_rows"]))
-            group_updates[rows_key] = item
-
-        updated_positions = []
-        updated_pos_vals = []
-        by_row = {}
-        for pv in daily.valuation.positions:
-            row = pv.position.source_row
-            live_row = pos_updates.get(row)
-            if live_row is None:
-                updated_positions.append(pv.position)
-                updated_pos_vals.append(pv)
-                by_row[row] = pv
-                continue
-            source = live_row.get("source")
-            position = pv.position
-            if source in ("live", "cached_live"):
-                price = decode(Decimal | None, live_row.get("price"))
-                unit = decode(QuoteUnit | None, live_row.get("unit"))
-                observed_at = decode(datetime | None, live_row.get("observed_at"))
-                if price is not None and unit is not None:
-                    prov_source = (
-                        ValuationSource.CACHED_PROVIDER
-                        if source == "cached_live"
-                        else ValuationSource.PROVIDER
-                    )
-                    provenance = Provenance(
-                        prov_source,
-                        observed_at or live_at,
-                        observed_at=observed_at,
-                        provider="yfinance",
-                    )
-                    warnings = ()
-                    if live_row.get("quote_reason") == "quote_fetch_failed":
-                        warnings = (DataWarning("quote_fetch_failed", "Kursabruf fehlgeschlagen"),)
-                    position = replace(
-                        position,
-                        valuation=Valuation(
-                            price=price,
-                            unit=unit,
-                            status=ValueStatus.AVAILABLE,
-                            provenance=provenance,
-                            warnings=warnings,
-                        ),
-                    )
-            amount_eur = decode(Decimal | None, live_row.get("amount_eur"))
-            weight_fraction = decode(Decimal | None, live_row.get("weight_fraction"))
-            val_status_raw = live_row.get("valuation_status")
-            val_status = (
-                EurValuationStatus(val_status_raw)
-                if isinstance(val_status_raw, str)
-                else pv.status
-            )
-            new_pv = replace(
-                pv,
-                position=position,
-                amount_eur=amount_eur,
-                weight_fraction=weight_fraction,
-                status=val_status,
-            )
-            updated_positions.append(position)
-            updated_pos_vals.append(new_pv)
-            by_row[row] = new_pv
-
-        daily_today_perfs = daily.course_performances.get(
-            "Heute", (Performance(None),) * len(daily.valuation.groups)
-        )
-        daily_today_reasons = daily.period_reasons.get(
-            "Heute", (None,) * len(daily.valuation.groups)
-        )
-        updated_groups = []
-        today_perfs = []
-        today_reasons = []
-        for idx, group in enumerate(daily.valuation.groups):
-            members = tuple(by_row[m.position.source_row] for m in group.members)
-            rows_key = tuple(sorted(m.position.source_row for m in group.members))
-            live_group = group_updates.get(rows_key)
-            if live_group is None:
-                updated_groups.append(replace(group, members=members))
-                today_perfs.append(daily_today_perfs[idx])
-                today_reasons.append(daily_today_reasons[idx])
-                continue
-            amount_eur = decode(Decimal | None, live_group.get("amount_eur"))
-            weight_fraction = decode(Decimal | None, live_group.get("weight_fraction"))
-            today = decode(Decimal | None, live_group.get("today"))
-            today_reason = live_group.get("today_reason")
-            first = next(
-                (m for m in members if m.position.activity is PositionActivity.ACTIVE),
-                members[0],
-            )
-            live_row = pos_updates.get(first.position.source_row, {})
-            if live_row.get("source") == "daily":
-                reference = daily_today_perfs[idx]
-            else:
-                # Files of the previous version have no reference date, which stays "n. v.".
-                reference = Performance(None, decode(date | None, live_row.get("reference_date")))
-            updated_groups.append(
-                ValuationGroup(members, amount_eur, weight_fraction)
-            )
-            today_perfs.append(
-                replace(reference, percent=today)
-            )
-            today_reasons.append(today_reason if isinstance(today_reason, str) else None)
-    except (TypeError, ValueError, KeyError, IndexError, InvalidOperation, OverflowError):
-        return daily
-
-    new_snapshot = replace(
-        daily.snapshot,
-        attempted_at=live_at,
-        positions=tuple(updated_positions),
-    )
-    new_valuation = replace(
-        daily.valuation,
-        snapshot=new_snapshot,
-        positions=tuple(updated_pos_vals),
-        groups=tuple(updated_groups),
-        total_eur=total_eur,
-    )
-    return replace(
-        daily,
-        snapshot=new_snapshot,
-        valuation=new_valuation,
-        course_performances={**daily.course_performances, "Heute": tuple(today_perfs)},
-        period_reasons={**daily.period_reasons, "Heute": tuple(today_reasons)},
-        last_attempt_at=live_at,
-    )
-
-
-def _overlay_watchlist(
-    daily: WatchlistBundle, live_payload: object, live_at: datetime
-) -> WatchlistBundle:
-    """Apply live price and Today fields to a decoded ``WatchlistBundle``."""
-    if not isinstance(live_payload, list):
-        return daily
-    try:
-        updates = {
-            item["source_row"]: item
-            for item in live_payload
-            if isinstance(item, dict) and type(item.get("source_row")) is int
-        }
-        entries: list[WatchlistEntry] = []
-        for entry in daily.entries:
-            row = updates.get(entry.item.source_row)
-            if row is None or row.get("source") not in ("live", "cached_live"):
-                entries.append(entry)
-                continue
-            source = row["source"]
-            cached = source == "cached_live"
-            today = decode(Decimal | None, row.get("today"))
-            raw_reason = row.get("today_reason")
-            reason = raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None
-            if today is None:
-                new_today = WatchlistPeriodValue(
-                    "Heute",
-                    None,
-                    WatchlistOrigin.NONE,
-                    reason or "quote_unavailable",
-                )
-            else:
-                new_today = WatchlistPeriodValue(
-                    "Heute",
-                    today,
-                    WatchlistOrigin.CACHED_PROVIDER if cached else WatchlistOrigin.PROVIDER,
-                    reason,
-                    decode(date | None, row.get("reference_date")),
-                )
-            price = decode(Decimal | None, row.get("price"))
-            unit = decode(QuoteUnit | None, row.get("unit"))
-            observed_at = decode(datetime | None, row.get("observed_at"))
-            current_date = decode(date | None, row.get("current_date"))
-            price_origin = entry.price_origin
-            if price is not None and unit is not None:
-                price_origin = (
-                    WatchlistOrigin.CACHED_PROVIDER if cached else WatchlistOrigin.PROVIDER
-                )
-            entries.append(
-                replace(
-                    entry,
-                    status=WatchlistEntryStatus.CACHED if cached else WatchlistEntryStatus.LIVE,
-                    periods=(new_today, *entry.periods[1:]),
-                    price=price if price is not None else entry.price,
-                    price_unit=unit if unit is not None else entry.price_unit,
-                    price_origin=price_origin,
-                    current_date=current_date or entry.current_date,
-                    retrieved_at=observed_at or entry.retrieved_at,
-                    age_text=format_snapshot_age(observed_at, live_at) if cached and observed_at else None,
-                )
-            )
-    except (TypeError, ValueError, KeyError, InvalidOperation, OverflowError):
-        return daily
-    return replace(daily, entries=tuple(entries), last_attempt_at=live_at)
-
-
-def _overlay_markets(
-    daily: MarketBundle, live_payload: object, live_at: datetime
-) -> MarketBundle:
-    """Apply live market quotes to a decoded ``MarketBundle``.
-
-    The live file carries price and Today. Week, month and year compare a live price with the
-    stored close at the start of the period, and their breadth follows.
-
-    :param daily: Market result of the daily run.
-    :param live_payload: Decoded JSON of the live markets file.
-    :param live_at: Generation time of the live file.
-    :return: Updated bundle, or ``daily`` if the payload is unusable.
-    """
-    if not isinstance(live_payload, dict):
-        return daily
-    try:
-        groups: dict[str, MarketGroup] = {}
-        for name, group in daily.groups.items():
-            raw_group = live_payload.get(name)
-            if not isinstance(raw_group, dict) or not isinstance(raw_group.get("entries"), list):
-                groups[name] = group
-                continue
-            by_symbol = {
-                item["symbol"]: item
-                for item in raw_group["entries"]
-                if isinstance(item, dict) and isinstance(item.get("symbol"), str)
-            }
-            new_entries = []
-            for entry in group.entries:
-                row = by_symbol.get(entry.quote.item.symbol)
-                if row is None or row.get("source") not in ("live", "cached_live"):
-                    new_entries.append(entry)
-                    continue
-                price = decode(Decimal | None, row.get("price"))
-                current_date = decode(date | None, row.get("current_date"))
-                today = decode(Decimal | None, row.get("today"))
-                raw_reason = row.get("today_reason")
-                reason = raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None
-                percents = {**entry.quote.percents, "Heute": today}
-                reasons = dict(entry.quote.reasons)
-                if today is None:
-                    reasons["Heute"] = reason or "quote_unavailable"
-                else:
-                    reasons.pop("Heute", None)
-                starts = dict(entry.quote.starts)
-                if price is not None:
-                    closes = dict(entry.quote.closes)
-                    for period in PERIODS[1:]:
-                        start_close = closes.get(entry.quote.start(period))
-                        if start_close:
-                            percents[period] = price_change_percent(price, start_close)
-                        else:
-                            # Never keep last night's change beside a live price.
-                            percents[period] = starts[period] = None
-                            # Without a daily price the stored reason names that price, which now exists.
-                            if entry.quote.price is None or period not in reasons:
-                                reasons[period] = "missing_reference_close"
-                quote = replace(
-                    entry.quote,
-                    percents=percents,
-                    price=price if price is not None else entry.quote.price,
-                    current_date=current_date or entry.quote.current_date,
-                    starts=starts,
-                    reasons=reasons,
-                )
-                status = "ok" if quote.price is not None else entry.status
-                entry_reason = None if quote.price is not None else entry.reason
-                new_entries.append(replace(
-                    entry, quote=quote, status=status, reason=entry_reason,
-                    year_curve=period_curve(quote, "Jahr") if price is not None else entry.year_curve,
-                ))
-            quotes = [entry.quote for entry in new_entries]
-            breadth = dict(group.breadth)
-            breadth.update({period: group_breadth(quotes, period) for period in PERIODS[1:]})
-            if "breadth" in raw_group:
-                breadth["Heute"] = decode(GroupBreadth, raw_group["breadth"])
-            groups[name] = MarketGroup(tuple(new_entries), breadth)
-    except (TypeError, ValueError, KeyError, InvalidOperation, OverflowError):
-        return daily
-    return replace(daily, fetched_at=live_at, groups=groups)
-
-
 def trading_day_elapsed(start: datetime, end: datetime) -> timedelta:
     """Measure elapsed UTC time falling on German or US regular trading days.
 
@@ -818,6 +599,64 @@ def is_snapshot_stale(daily_at: datetime, now: datetime) -> bool:
     return trading_day_elapsed(daily_at, now) > MAX_TRADING_AGE
 
 
+def format_source_time(area: str, source_time: SourceTime | None, now: datetime) -> str:
+    """Format one area's source timestamp coverage into concise German status text.
+
+    :param area: Canonical area name from ``SOURCE_TIME_AREAS``.
+    :param source_time: Parsed coverage entry, or ``None`` if absent.
+    :param now: Reference timezone-aware clock timestamp.
+    :return: German status line describing the area's data age.
+    """
+    label = AREA_LABELS.get(area, area)
+    if source_time is None:
+        return f"{label}: nicht enthalten"
+    if source_time.oldest_at is None or source_time.newest_at is None:
+        if source_time.as_of is not None:
+            return f"{label}: Datum {source_time.as_of:%d.%m.%Y}, Zeitstempel unbekannt"
+        return f"{label}: Datenalter unbekannt"
+    old_stamp = _format_timestamp(source_time.oldest_at.astimezone(UTC))
+    old_age = format_snapshot_age(source_time.oldest_at, now)
+    partial = (
+        f"{source_time.known_count}/{source_time.total_count} mit Zeitstempel"
+        if source_time.known_count < source_time.total_count
+        else None
+    )
+    if source_time.oldest_at == source_time.newest_at:
+        detail = f"{old_age}, {partial}" if partial is not None else old_age
+        return f"{label}: {old_stamp} ({detail})"
+    new_stamp = _format_timestamp(source_time.newest_at.astimezone(UTC))
+    coverage = partial or f"{source_time.known_count}/{source_time.total_count}"
+    return f"{label}: {old_stamp} – {new_stamp} ({coverage}, älteste {old_age})"
+
+
+def format_area_status_lines(
+    daily_manifest: SnapshotManifest,
+    live_manifest: SnapshotManifest | None,
+    now: datetime,
+) -> tuple[str, ...]:
+    """Build per-area German data-age lines for manifests carrying ``source_times``.
+
+    :param daily_manifest: Validated daily snapshot manifest.
+    :param live_manifest: Newer active live manifest, or ``None``.
+    :param now: Reference timezone-aware clock timestamp.
+    :return: Ordered tuple of status lines, empty for legacy manifests without ``source_times``.
+    """
+    if not daily_manifest.has_source_times:
+        return ()
+    lines: list[str] = []
+    if live_manifest is not None and live_manifest.generated_at > daily_manifest.generated_at:
+        live_stamp = _format_timestamp(live_manifest.generated_at.astimezone(UTC))
+        lines.append(f"Live-Kurse: {live_stamp} ({format_snapshot_age(live_manifest.generated_at, now)})")
+    for area in SOURCE_TIME_AREAS:
+        lines.append(format_source_time(area, daily_manifest.source_times.get(area), now))
+    depot_time = daily_manifest.source_times.get("depot")
+    depot_at = depot_time.oldest_at if depot_time is not None else None
+    if depot_at is None or daily_manifest.generated_at != depot_at:
+        gen_stamp = _format_timestamp(daily_manifest.generated_at.astimezone(UTC))
+        lines.append(f"Manifest erzeugt: {gen_stamp}")
+    return tuple(lines)
+
+
 def build_banner(
     daily_manifest: SnapshotManifest,
     live_manifest: SnapshotManifest | None,
@@ -828,6 +667,11 @@ def build_banner(
 ) -> SnapshotBanner:
     """Compose the status banner shown above the dashboard tabs.
 
+    Modern manifests carrying ``source_times`` measure staleness against the Depot's
+    actual source/write timestamp rather than ``generated_at``, so a partial company
+    refresh or live overlay cannot clear an old Depot warning. Legacy manifests
+    without ``source_times`` fall back to ``generated_at``.
+
     :param daily_manifest: Validated daily snapshot manifest.
     :param live_manifest: Newer live manifest if present, else ``None``.
     :param runs: Stored run history from the core database.
@@ -835,30 +679,51 @@ def build_banner(
     :param demo: True suppresses staleness/run-failure warnings for synthetic data.
     :return: Prepared ``SnapshotBanner`` with German text.
     """
-    daily_at = daily_manifest.generated_at
+    generated_at = daily_manifest.generated_at
     live_at = (
         live_manifest.generated_at
-        if live_manifest is not None and live_manifest.generated_at > daily_at
+        if live_manifest is not None and live_manifest.generated_at > generated_at
         else None
     )
+    has_source_times = daily_manifest.has_source_times
+    depot_time = daily_manifest.source_times.get("depot") if has_source_times else None
+    if has_source_times:
+        daily_at = depot_time.oldest_at if depot_time is not None else None
+        depot_age_unknown = daily_at is None
+        source_time_fallback = False
+    else:
+        daily_at = generated_at
+        depot_age_unknown = False
+        source_time_fallback = True
     effective_at = live_at or daily_at
-    stamp = _format_timestamp(effective_at.astimezone(UTC))
+    stamp = (
+        _format_timestamp(effective_at.astimezone(UTC))
+        if effective_at is not None
+        else "unbekannt"
+    )
     version = (daily_manifest.digest, live_manifest.digest if live_at is not None else None)
+    area_lines = format_area_status_lines(daily_manifest, live_manifest if live_at is not None else None, now)
     if demo:
+        demo_effective = live_at or generated_at
+        demo_stamp = _format_timestamp(demo_effective.astimezone(UTC))
         return SnapshotBanner(
             available=True,
             schema_mismatch=False,
-            effective_at=effective_at,
+            effective_at=demo_effective,
             daily_at=daily_at,
             live_at=live_at,
             stale=False,
             failed_run=None,
             reason=None,
-            message=f"Datenstand: {stamp} (synthetisch)",
+            message=f"Datenstand: {demo_stamp} (synthetisch)",
             version=version,
+            generated_at=generated_at,
+            depot_age_unknown=False,
+            source_time_fallback=source_time_fallback,
+            area_lines=area_lines,
         )
 
-    stale = is_snapshot_stale(daily_at, now)
+    stale = depot_age_unknown or (daily_at is not None and is_snapshot_stale(daily_at, now))
     failed_run = _select_failed_run(runs)
     reasons: list[str] = []
     if failed_run is not None:
@@ -867,18 +732,31 @@ def build_banner(
         if failed_run.error:
             detail += f" ({failed_run.error})"
         reasons.append(detail)
-    if stale:
-        if live_at is not None:
+    if depot_age_unknown:
+        if depot_time is not None and depot_time.as_of is not None:
             reasons.append(
-                f"Tagesstand vom {_format_timestamp(daily_at.astimezone(UTC))} "
-                f"({format_snapshot_age(daily_at, now)}) ist älter als ein Handelstag"
+                f"Depot-Datenalter unbekannt (Datum {depot_time.as_of:%d.%m.%Y}, keine Uhrzeit)"
             )
+        else:
+            reasons.append("Depot-Datenalter unbekannt")
+    elif stale and daily_at is not None:
+        depot_stamp = _format_timestamp(daily_at.astimezone(UTC))
+        if live_at is not None:
+            base = "Depot-Stand" if has_source_times else "Tagesstand"
+            reasons.append(
+                f"{base} vom {depot_stamp} ({format_snapshot_age(daily_at, now)}) ist älter als ein Handelstag"
+            )
+        elif has_source_times:
+            reasons.append(f"Depot-Stand vom {depot_stamp} ist älter als ein Handelstag")
         else:
             reasons.append("Daten sind älter als ein Handelstag")
 
     reason = " · ".join(reasons) if reasons else None
     if reason is not None:
-        message = f"Datenstand: {stamp} · Alter: {format_snapshot_age(effective_at, now)} · Grund: {reason}"
+        if effective_at is not None:
+            message = f"Datenstand: {stamp} · Alter: {format_snapshot_age(effective_at, now)} · Grund: {reason}"
+        else:
+            message = f"Datenstand: {stamp} · Grund: {reason}"
     else:
         message = f"Datenstand: {stamp}"
     return SnapshotBanner(
@@ -892,6 +770,10 @@ def build_banner(
         reason=reason,
         message=message,
         version=version,
+        generated_at=generated_at,
+        depot_age_unknown=depot_age_unknown,
+        source_time_fallback=source_time_fallback,
+        area_lines=area_lines,
     )
 
 
@@ -1236,11 +1118,11 @@ class SnapshotCoordinator:
             return self._pinned
         daily_manifest = self._source.read_manifest(refresh=refresh)
         live_manifest = self._source.read_live_manifest(refresh=refresh)
-        live_active = (
-            live_manifest is not None
-            and live_manifest.generated_at > daily_manifest.generated_at
-            # Live rows carry only row numbers, which another core can assign to other listings.
-            and live_manifest.core_sha256 == daily_manifest.files["core"]["sha256"]
+        live_active = live_manifest is not None and is_live_overlay_active(
+            daily_manifest.generated_at,
+            str(daily_manifest.files["core"]["sha256"]),
+            live_manifest.generated_at,
+            live_manifest.core_sha256,
         )
         effective_live = live_manifest if live_active else None
         version = (
@@ -1262,32 +1144,33 @@ class SnapshotCoordinator:
         daily_depot = depot
         retry_live_at = None
         if effective_live is not None:
-            live_at = effective_live.generated_at
-            live_depot = _overlay_depot(depot, self._source.read_live_json(effective_live, "depot"), live_at)
-            live_watchlist = watchlist if watchlist is None else _overlay_watchlist(
-                watchlist, self._source.read_live_json(effective_live, "watchlist"), live_at
+            payloads = {
+                "depot": self._source.read_live_json(effective_live, "depot"),
+                "watchlist": (
+                    self._source.read_live_json(effective_live, "watchlist")
+                    if watchlist is not None
+                    else None
+                ),
+                "markets": (
+                    self._source.read_live_json(effective_live, "markets")
+                    if markets is not None
+                    else None
+                ),
+            }
+            overlay = apply_live_overlays(
+                depot,
+                watchlist,
+                markets,
+                payloads,
+                effective_live.generated_at,
+                expected_areas=effective_live.files.keys(),
             )
-            live_markets = markets if markets is None else _overlay_markets(
-                markets, self._source.read_live_json(effective_live, "markets"), live_at
-            )
-            applied = tuple(
-                area
-                for area, before, after in (
-                    ("depot", depot, live_depot),
-                    ("watchlist", watchlist, live_watchlist),
-                    ("markets", markets, live_markets),
-                )
-                if after is not before
-            )
-            if any(
-                area in effective_live.files and before is not None and area not in applied
-                for area, before in (("depot", depot), ("watchlist", watchlist), ("markets", markets))
-            ):
+            if overlay.retry_needed:
                 retry_live_at = now + timedelta(seconds=MANIFEST_TTL_SECONDS)
-            version = (*version, *applied)
-            if not applied:
+            version = (*version, *overlay.applied)
+            if not overlay.applied:
                 effective_live = None
-            depot, watchlist, markets = live_depot, live_watchlist, live_markets
+            depot, watchlist, markets = overlay.depot, overlay.watchlist, overlay.markets
         self._cached = _LoadedSnapshot(
             version, daily_manifest, effective_live, runs, depot, daily_depot, listings, watchlist, markets,
             retry_live_at, companies, results, valuation_at,
@@ -1382,6 +1265,19 @@ class SnapshotCoordinator:
     def valuation_at(self) -> datetime | None:
         """Return the time when the published valuation overview was calculated."""
         return self._load_state().valuation_at
+
+    @property
+    def source_times(self) -> Mapping[str, SourceTime]:
+        """Return per-area source timestamp coverage from the active daily manifest."""
+        return self._load_state().daily_manifest.source_times
+
+    def source_time(self, area: str) -> SourceTime | None:
+        """Return the source timestamp coverage for one area, or ``None`` if absent."""
+        return self._load_state().daily_manifest.source_times.get(area)
+
+    def analysis_source_time(self, key: str) -> SourceTime | None:
+        """Return one company's source timestamp coverage from the manifest without loading its object."""
+        return self._load_state().daily_manifest.analysis_source_times.get(key)
 
     def analysis_results(self, key: str) -> Mapping[str, str]:
         """Load a company's stored variants once per content-hashed object name."""

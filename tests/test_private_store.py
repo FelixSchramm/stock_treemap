@@ -578,3 +578,74 @@ def test_new_database_contains_the_empty_fundamentals_cache(tmp_path):
         assert connection.execute(
             "SELECT COUNT(*) FROM fundamentals_cache"
         ).fetchone() == (0,)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM scenario_request_receipts"
+        ).fetchone() == (0,)
+
+
+def test_receipt_table_enforces_integrity_constraints_and_fk_check(tmp_path):
+    directory = tmp_path / "private"
+    database = PrivateDatabase(
+        lambda: config(directory), server_address=lambda: "127.0.0.1"
+    )
+    digest_a = "a" * 64
+    digest_b = "b" * 64
+    with database.transaction() as connection:
+        connection.execute(
+            "INSERT INTO scenario_versions VALUES ('synthetic-id', 1, '{}')"
+        )
+        connection.execute(
+            "INSERT INTO scenario_versions VALUES ('synthetic-id', 2, '{}')"
+        )
+        connection.execute(
+            "INSERT INTO scenario_request_receipts VALUES (?, ?, ?, ?, ?, ?)",
+            ("req-1", digest_a, 0, digest_b, "synthetic-id", 1),
+        )
+        # Missing referenced revision, duplicate request ID, duplicate target revision,
+        # mismatched revision/base, negative base, blank/padded ID and bad digest length.
+        invalid_rows = [
+            ("req-missing-fk", digest_a, 8, digest_b, "synthetic-id", 9),
+            ("req-1", digest_a, 1, digest_b, "synthetic-id", 2),
+            ("req-dup-rev", digest_a, 0, digest_b, "synthetic-id", 1),
+            ("req-gap", digest_a, 0, digest_b, "synthetic-id", 2),
+            ("req-neg", digest_a, -1, digest_b, "synthetic-id", 2),
+            ("", digest_a, 1, digest_b, "synthetic-id", 2),
+            (" req-pad ", digest_a, 1, digest_b, "synthetic-id", 2),
+            ("req-short-id", "a" * 63, 1, digest_b, "synthetic-id", 2),
+            ("req-short-intent", digest_a, 1, "b" * 63, "synthetic-id", 2),
+        ]
+        for row in invalid_rows:
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO scenario_request_receipts VALUES (?, ?, ?, ?, ?, ?)",
+                    row,
+                )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "DELETE FROM scenario_versions WHERE instrument_id = 'synthetic-id' AND revision = 1"
+            )
+
+    # An orphan receipt introduced with foreign keys disabled is rejected on reopen.
+    with sqlite3.connect(directory / "private.sqlite3") as connection:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        connection.execute(
+            "INSERT INTO scenario_request_receipts VALUES (?, ?, ?, ?, ?, ?)",
+            ("req-orphan", digest_a, 8, digest_b, "synthetic-id", 9),
+        )
+    with pytest.raises(PrivateStorageError) as error:
+        repo_for(directory).list()
+    assert error.value.code == "corrupt"
+
+
+def test_next_schema_version_is_rejected_without_touching_file(tmp_path):
+    directory = tmp_path / "private"
+    repo = repo_for(directory)
+    repo.list()
+    path = directory / "private.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute(f"PRAGMA user_version = {storage.SCHEMA_VERSION + 1}")
+    before = path.read_bytes()
+    with pytest.raises(PrivateStorageError) as error:
+        repo.list()
+    assert error.value.code == "incompatible"
+    assert path.read_bytes() == before

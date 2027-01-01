@@ -80,6 +80,34 @@ jeweils aktuellen Kapitalstand und bleibt mit `class_count_verified_at` sichtbar
 Ändern sich Klassenanzahl oder Bestätigungen, ändert sich die `input_version` des
 Berichtssatzes (`<report_set_id>/c<Anzahl>f<Flags>`), nicht der Abruf.
 
+### Entwürfe für die Zuordnung erzeugen
+
+Der Backend-Befehl bereitet neue `[[fundamental]]`-Einträge aus der Hauptdatenbank
+(`DEPOT_DB_PATH`) vor, ohne die bestehende Zuordnung (`PORTFOLIO_FUNDAMENTALS_FILE`)
+zu ändern oder das Netzwerk zu nutzen:
+
+```sh
+uv run --locked python -m portfolio_dashboard.backend fundamentals-drafts --out <Pfad>
+```
+
+- Die Datenbank wird ausschließlich schreibgeschützt (`mode=ro`) gelesen.
+- Je aktiver Depot-Aktie (`equity_form = "share"`) mit geprüftem Listing und ohne
+  Eintrag in der bestehenden Zuordnung entsteht genau ein Block. Bereits zugeordnete,
+  verkaufte oder nicht geprüfte Positionen sowie ADRs, ETFs, Derivate und
+  Watchlist-Werte erhalten keinen Block.
+- Aus den gespeicherten Daten werden `isin`, `venue`, `symbol`, `trading_currency`,
+  `equity_form`, `share_class_id` (die ISIN), `reporting_currency` (`financialCurrency`
+  aus `info`) und `fiscal_year_end` (jüngste Spalte von `income` als `MM-TT`) gefüllt.
+  `source_symbol` wird nie geschrieben, damit die Handelswährung des Listings und
+  seine Abschlussquelle übereinstimmen.
+- `issuer_id`, `consolidation_scope`, `issuer_kind`, `evidence_reference`,
+  `verified_at` und alle fehlenden gespeicherten Felder bleiben als `# TODO`-Kommentare
+  stehen. Ein unbearbeiteter Entwurf wird daher von `parse_fundamental_subjects`
+  abgelehnt; erst nach dem Ausfüllen durch den Besitzer wird er angenommen.
+- Die Zieldatei wird mit Modus `0600` angelegt. Eine vorhandene Datei wird nicht
+  überschrieben (Exitcode `1` mit deutscher Meldung). Die Standardausgabe nennt nur
+  die Anzahl der erzeugten Entwürfe, keine Aktie, kein Symbol und keine ISIN.
+
 ## Zugriffsgrenze
 
 `load` ruft zuerst `PrivateDatabase.require_real_access()`: Produktion verlangt die

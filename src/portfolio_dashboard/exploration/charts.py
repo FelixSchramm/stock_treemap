@@ -58,7 +58,14 @@ from .comparison import (
     comparison_data,
     render_comparison,
 )
-from .data import currency_code, dates, prices, statement
+from .data import (
+    BLOCKED_INDUSTRIES,
+    US_VENUE_HOURS,
+    currency_code,
+    dates,
+    prices,
+    statement,
+)
 from .theme_data import (
     AnalysisUnavailable,
     Band,
@@ -179,6 +186,12 @@ HANDBOOK_SECTIONS: dict[int, str | tuple[str, ...]] = {
 CF = ["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"]
 CF_NAMES = dict(zip(CF, ["Operativer CF", "Cash-Capex", "Free Cashflow"]))
 CASH_NOTE = "CFO − absoluter Cash-Capex = FCF. Berichtete Geschäftsjahresperioden; Cash-Capex trennt Erhaltungs- und Wachstumsinvestitionen nicht."
+FCF_NOTE = "FCF n. v. für Perioden, in denen Capex fehlt oder nicht zum operativen Cashflow passt."
+_BLOCKED_INDUSTRY_LABELS = {
+    "issuer_bank": "Banken",
+    "issuer_insurer": "Versicherern",
+    "issuer_reit": "Immobiliengesellschaften (REITs)",
+}
 # Topics in reporting currency; their note names it.
 BUSINESS_TOPICS = {3, 9, 10, 20, 21, 22, 23, 24, 25, 27, 29}
 # Topics supported by compute_theme, including the existing topic 6 entry point.
@@ -198,6 +211,65 @@ def cash(bundle, quarterly=False):
             "Anbieter-FCF passt nicht zu operativem CF minus Cash-Capex."
         )
     return frame
+
+
+def _verified_fcf(bundle: dict) -> tuple[pd.Series, bool]:
+    """Return annual FCF where CFO minus absolute Capex matches the provider row.
+
+    :param bundle: analysis bundle of the selected company
+    :return: verified FCF series (NaN for rejected periods) and whether any reported FCF was hidden
+    """
+    cf = statement(bundle, "cash", CF)
+    cfo = pd.to_numeric(cf[CF[0]], errors="coerce")
+    capex = pd.to_numeric(cf[CF[1]], errors="coerce")
+    fcf = pd.to_numeric(cf[CF[2]], errors="coerce")
+    reported = fcf.notna()
+    cfo_arr = cfo.to_numpy(dtype=float)
+    capex_arr = capex.to_numpy(dtype=float)
+    fcf_arr = fcf.to_numpy(dtype=float)
+    valid = (
+        np.isfinite(cfo_arr)
+        & np.isfinite(capex_arr)
+        & np.isfinite(fcf_arr)
+        & np.isclose(cfo_arr - np.abs(capex_arr), fcf_arr, rtol=0.002, atol=1e6)
+    )
+    return fcf.where(valid).rename(CF[2]), bool((reported & ~valid).any())
+
+
+def _statement_revenue(bundle: dict, resource: str = "income") -> pd.Series:
+    """Keep the periods of an annual or quarterly statement in chart order.
+
+    :param bundle: analysis bundle of the selected company
+    :param resource: income statement key in the bundle
+    :return: chronological revenue with missing periods retained
+    """
+    # analysis_bundle imports the summary, which uses this chart module.
+    from portfolio_dashboard.analysis_bundle import annual_revenue
+
+    income = bundle[resource]
+    revenue = annual_revenue(income)
+    if revenue is None:
+        revenue = pd.Series(np.nan, index=income.columns)
+    return revenue.sort_index()
+
+
+def _add_if_present(
+    theme: ThemeData, title: str, data: pd.DataFrame | pd.Series, unit: str, kind: str = "line"
+):
+    """Append a chart panel only when at least one finite value remains.
+
+    :param theme: target theme data
+    :param title: panel title
+    :param data: series or frame to plot
+    :param unit: y-axis unit
+    :param kind: chart kind passed to ``ThemeData.add``
+    :return: created panel or ``None`` when skipped
+    """
+    frame = data.to_frame() if isinstance(data, pd.Series) else data
+    frame = frame.replace([np.inf, -np.inf], np.nan)
+    if frame.empty or frame.isna().all().all():
+        return None
+    return theme.add(title, frame, unit, kind)
 
 
 def pe_series(bundle):
@@ -811,6 +883,13 @@ def _compute_sec_events(analysis: ThemeData, bundle: dict) -> None:
     )
 
 
+UNCONFIRMED_TARGET_CURRENCY = "Währung unbestätigt"
+UNCONFIRMED_TARGET_NOTE = (
+    "Yahoo nennt für diese Kursziele keine Währung; "
+    "sie kann von der Handelswährung abweichen."
+)
+
+
 def _currencies(number, bundle):
     """Check the listing preconditions of a topic and return its display currencies.
 
@@ -826,6 +905,13 @@ def _currencies(number, bundle):
     money = report_currency if number in BUSINESS_TOPICS else quote_currency
     if number == 11:
         money = "USD"  # Reactions are explicitly compared in USD against SPY.
+    if number == 16:
+        # Yahoo names no currency for analyst price target changes.
+        money = (
+            "USD"
+            if quote_currency == "USD" and bundle.get("exchange") in US_VENUE_HOURS
+            else UNCONFIRMED_TARGET_CURRENCY
+        )
     if number in (30, 31, 32, 33, 34, 35, 36, 37, 38):
         money = None  # These panels already carry their final names and units.
     if number == 28:
@@ -851,6 +937,15 @@ def _currencies(number, bundle):
             raise AnalysisUnavailable(
                 "Noch nicht angebunden – Aktien-/ADR-Zuordnung für den Vergleich von Unternehmensgewinn und Kurs fehlt."
             )
+    if number == 27:
+        industry = bundle.get("info", {}).get("industryKey")
+        if isinstance(industry, str):
+            code = BLOCKED_INDUSTRIES.get(industry.split("-", 1)[0])
+            if code is not None:
+                raise AnalysisUnavailable(
+                    f"n. v. – Bei {_BLOCKED_INDUSTRY_LABELS[code]} ist CFO − Capex kein freier Cashflow; "
+                    "der Reverse DCF ist dafür nicht geeignet."
+                )
     if number == 17 and (
         quote_currency != "USD"
         or bundle.get("exchange") not in {"NMS", "NYQ", "NGM", "NCM", "ASE"}
@@ -947,50 +1042,50 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             )
             a.note += " TTM überbrückt keine fehlenden Quartale."
         else:
-            revenue = statement(bundle, "income", ["Total Revenue"])[
-                "Total Revenue"
-            ]
+            revenue = _statement_revenue(bundle)
             ratios = (
                 cf[[CF[1], CF[2]]].div(revenue.where(revenue > 0), axis=0) * 100
             )
-            a.add(
+            _add_if_present(
+                a,
                 "Investitionsintensität und FCF-Marge",
                 ratios.rename(columns=CF_NAMES),
                 "%",
             )
     elif number == 10:
         for resource, label in [("income", "Jahr"), ("quarter_income", "Quartal")]:
+            revenue = _statement_revenue(bundle, resource)
             inc = statement(
                 bundle,
                 resource,
-                ["Total Revenue", "Net Income", "Operating Income", "Gross Profit"],
-            )
-            a.add(
+                ["Net Income", "Operating Income", "Gross Profit"],
+            ).reindex(revenue.index)
+            _add_if_present(
+                a,
                 f"{label} · Umsatz und Gewinn",
-                inc[["Total Revenue", "Net Income"]].rename(
-                    columns={"Total Revenue": "Umsatz", "Net Income": "Gewinn"}
-                )
-                / 1e9,
+                pd.DataFrame({"Umsatz": revenue, "Gewinn": inc["Net Income"]}) / 1e9,
                 "Mrd. USD",
                 "bar",
             )
-            a.add(
+            _add_if_present(
+                a,
                 f"{label} · Margen",
                 inc[["Gross Profit", "Operating Income", "Net Income"]].div(
-                    inc["Total Revenue"].where(inc["Total Revenue"] > 0), axis=0
+                    revenue.where(revenue > 0), axis=0
                 )
                 * 100,
                 "%",
             )
-            prior = inc["Total Revenue"].reindex(inc.index - pd.DateOffset(years=1))
-            prior.index = inc.index
-            a.add(
+            prior = revenue.reindex(revenue.index - pd.DateOffset(years=1))
+            prior.index = revenue.index
+            _add_if_present(
+                a,
                 f"{label} · Umsatzwachstum zum Vorjahr",
-                ((inc["Total Revenue"] / prior.where(prior > 0) - 1) * 100).rename(
-                    "Umsatzwachstum"
-                ),
+                ((revenue / prior.where(prior > 0) - 1) * 100).rename("Umsatzwachstum"),
                 "%",
             )
+        if not a.panels:
+            raise AnalysisUnavailable("Jahr · Umsatz und Gewinn: keine ausreichenden Daten.")
         a.note = "Jahre und Quartale getrennt. Wachstum nur bei vorhandenem Vorjahreszeitpunkt; Die Datumsachse zeigt die jeweiligen Berichtsperioden."
     elif number == 20:
         debt, liquid, leases = (
@@ -1028,6 +1123,7 @@ def _compute(a, number, bundle, currency, total, months, money=None):
         )
         a.note = "Leasing nicht doppelt zu Gesamtschulden addieren. Fälligkeiten und Covenants fehlen."
     elif number == 21:
+        revenue = _statement_revenue(bundle)
         inc = statement(
             bundle,
             "income",
@@ -1035,10 +1131,9 @@ def _compute(a, number, bundle, currency, total, months, money=None):
                 "Operating Income",
                 "Tax Provision",
                 "Pretax Income",
-                "Total Revenue",
                 "Research And Development",
             ],
-        )
+        ).reindex(revenue.index)
         capital = statement(bundle, "balance", ["Invested Capital"])["Invested Capital"]
         a.add(
             "Rendite auf durchschnittliches Kapital",
@@ -1048,11 +1143,12 @@ def _compute(a, number, bundle, currency, total, months, money=None):
         capex = statement(bundle, "cash", ["Capital Expenditure"])[
             "Capital Expenditure"
         ].abs()
-        a.add(
+        _add_if_present(
+            a,
             "Investitionsintensität",
             pd.DataFrame(
                 {"Cash-Capex": capex, "F&E": inc["Research And Development"]}
-            ).div(inc["Total Revenue"].where(inc["Total Revenue"] > 0), axis=0)
+            ).div(revenue.where(revenue > 0), axis=0)
             * 100,
             "% vom Umsatz",
         )
@@ -1061,31 +1157,42 @@ def _compute(a, number, bundle, currency, total, months, money=None):
         cf = statement(
             bundle,
             "cash",
-            [CF[0], CF[2], "Stock Based Compensation", "Change In Working Capital"],
+            [CF[0], "Stock Based Compensation", "Change In Working Capital"],
         )
-        inc = statement(bundle, "income", ["Net Income", "Total Revenue"])
-        a.add(
+        fcf, fcf_hidden = _verified_fcf(bundle)
+        revenue = _statement_revenue(bundle)
+        net_income = statement(bundle, "income", ["Net Income"])["Net Income"].reindex(
+            revenue.index
+        )
+        flows = pd.DataFrame(
+            {
+                "Nettogewinn": net_income,
+                "Operativer CF": cf[CF[0]],
+            }
+        )
+        if fcf.notna().any():
+            flows["FCF"] = fcf
+        _add_if_present(
+            a,
             "Gewinn und Zahlungsströme",
-            pd.DataFrame(
-                {
-                    "Nettogewinn": inc["Net Income"],
-                    "Operativer CF": cf[CF[0]],
-                    "FCF": cf[CF[2]],
-                }
-            )
-            / 1e9,
+            flows / 1e9,
             "Mrd. USD",
             "bar",
         )
-        a.add(
+        _add_if_present(
+            a,
             "Einflüsse auf den operativen CF",
             cf[["Stock Based Compensation", "Change In Working Capital"]].div(
-                inc["Total Revenue"].where(inc["Total Revenue"] > 0), axis=0
+                revenue.where(revenue > 0), axis=0
             )
             * 100,
             "% vom Umsatz",
         )
+        if not a.panels:
+            raise AnalysisUnavailable("Einflüsse auf den operativen CF: keine ausreichenden Daten.")
         a.note = "Aktienvergütung erhöht den operativen Cashflow, hat aber wirtschaftliche Kosten. Nicht doppelt vom bereits belasteten Gewinn abziehen."
+        if fcf_hidden:
+            a.note += f" {FCF_NOTE}"
     elif number == 24:
         inc = statement(
             bundle, "income", ["Diluted Average Shares", "Net Income", "Diluted EPS"]
@@ -1101,21 +1208,17 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             comparison / comparison.iloc[0].replace(0, np.nan) * 100,
             "Start = 100",
         )
-        fcf = statement(bundle, "cash", [CF[2]])[CF[2]]
-        a.add(
-            "Je Aktie",
-            pd.DataFrame(
-                {
-                    "Verwässertes EPS": inc["Diluted EPS"],
-                    "FCF je Aktie": fcf
-                    / inc["Diluted Average Shares"].where(
-                        inc["Diluted Average Shares"] > 0
-                    ),
-                }
-            ),
-            "USD",
+        fcf, fcf_hidden = _verified_fcf(bundle)
+        per_share = pd.DataFrame({"Verwässertes EPS": inc["Diluted EPS"]})
+        fcf_per_share = fcf / inc["Diluted Average Shares"].where(
+            inc["Diluted Average Shares"] > 0
         )
+        if fcf_per_share.notna().any():
+            per_share["FCF je Aktie"] = fcf_per_share
+        _add_if_present(a, "Je Aktie", per_share, "USD")
         a.note = "Periodendurchschnittliche verwässerte Aktien, keine aktuelle Stichtagszahl als historischer Nenner. FCF je Aktie ist ein Proxy."
+        if fcf_hidden:
+            a.note += f" {FCF_NOTE}"
     elif number == 1:
         close = prices(bundle, (symbol,), "EUR", False)[symbol].dropna()
         close = close.loc[close.index[-1] - pd.DateOffset(months=months) :]
@@ -1145,23 +1248,23 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             dividend_yield(payouts, close).rename("Dividendenrendite"),
             "%",
         )
-        cf = statement(bundle, "cash", ["Cash Dividends Paid", CF[2]])
+        cf = statement(bundle, "cash", ["Cash Dividends Paid"])
         inc = statement(bundle, "income", ["Net Income"])
-        a.add(
-            "Jährliche Ausschüttungsquote",
-            pd.DataFrame(
-                {
-                    "vom Gewinn": cf["Cash Dividends Paid"].abs()
-                    / inc["Net Income"].where(inc["Net Income"] > 0)
-                    * 100,
-                    "vom FCF": cf["Cash Dividends Paid"].abs()
-                    / cf[CF[2]].where(cf[CF[2]] > 0)
-                    * 100,
-                }
-            ),
-            "%",
+        fcf, fcf_hidden = _verified_fcf(bundle)
+        payout = pd.DataFrame(
+            {
+                "vom Gewinn": cf["Cash Dividends Paid"].abs()
+                / inc["Net Income"].where(inc["Net Income"] > 0)
+                * 100,
+            }
         )
+        fcf_payout = cf["Cash Dividends Paid"].abs() / fcf.where(fcf > 0) * 100
+        if fcf_payout.notna().any():
+            payout["vom FCF"] = fcf_payout
+        _add_if_present(a, "Jährliche Ausschüttungsquote", payout, "%")
         a.note = "Ex-Tage in den zwölf Monaten bis zum jeweiligen Tag, nicht letzte Rate × 4. Jährliche Deckung nur bei positivem Gewinn bzw. FCF."
+        if fcf_hidden:
+            a.note += f" {FCF_NOTE}"
     elif number == 15:
         t = bundle["targets"]
         a.add(
@@ -1203,6 +1306,8 @@ def _compute(a, number, bundle, currency, total, months, money=None):
         a.note = (
             "Einzelne Analystenaktionen, kein rekonstruierter historischer Konsens."
         )
+        if money != "USD":
+            a.note += f" {UNCONFIRMED_TARGET_NOTE}"
     elif number == 17:
         data = bundle["insiders"].copy()
         data["Datum"] = (
@@ -1327,7 +1432,8 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             "Purchase Of Business",
         ]
         funding = ["Issuance Of Debt", "Repayment Of Debt"]
-        cf = statement(bundle, "cash", uses + funding + [CF[2]])
+        cf = statement(bundle, "cash", uses + funding)
+        fcf, fcf_hidden = _verified_fcf(bundle)
         frame = (
             cf[uses]
             .abs()
@@ -1336,10 +1442,15 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             )
             / 1e9
         )
-        frame["FCF nach Capex"] = cf[CF[2]] / 1e9
-        panel = a.add("Kapitalverwendung nach Capex", frame, "Mrd. USD", "stack")
-        panel.series[-1].color = "neutral"
-        panel.series[-1].kind = "line"
+        fcf_valid = fcf.dropna()
+        has_fcf = not fcf_valid.empty
+        if has_fcf:
+            frame = frame.reindex(frame.index.union(fcf_valid.index)).sort_index()
+            frame["FCF nach Capex"] = fcf_valid / 1e9
+        panel = _add_if_present(a, "Kapitalverwendung nach Capex", frame, "Mrd. USD", "stack")
+        if panel is not None and has_fcf:
+            panel.series[-1].color = "neutral"
+            panel.series[-1].kind = "line"
         a.add(
             "Finanzierung separat",
             cf[funding]
@@ -1350,6 +1461,8 @@ def _compute(a, number, bundle, currency, total, months, money=None):
             "bar",
         )
         a.note = "Bruttozahlungen; keine vollständige Cashflow-Überleitung. Rückkäufe zusammen mit Verwässerung beurteilen."
+        if fcf_hidden:
+            a.note += f" {FCF_NOTE}"
     elif number == 2:
         close = prices(bundle, (symbol,), "EUR", False)[symbol].dropna()
         close = close.loc[close.index[-1] - pd.DateOffset(months=months) :]

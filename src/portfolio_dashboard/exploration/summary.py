@@ -111,6 +111,9 @@ def _periodic(bundle, topic, panel, column, label, unit, help_text, missing):
     """
     try:
         raw = build(topic, bundle).panels[panel].data[column]
+    except IndexError:
+        # A topic omits a panel in which no period has a value.
+        return _unavailable(label, help_text, missing)
     except DATA_ERRORS as exc:
         reason = str(exc) if isinstance(exc, AnalysisUnavailable) and str(exc) != GENERIC_FAILURE else NA
         return _unavailable(label, help_text, reason)

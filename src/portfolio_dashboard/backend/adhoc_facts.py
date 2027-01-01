@@ -23,8 +23,10 @@ from portfolio_dashboard.backend.analysis_data import _sec_fundamentals
 from portfolio_dashboard.backend.lock import backend_lock
 from portfolio_dashboard.exploration import data
 from portfolio_dashboard.exploration.selection import Company
+from portfolio_dashboard.fundamentals_provider import is_rate_limited
 from portfolio_dashboard.instruments import EquityForm
 from portfolio_dashboard.local_source import US_VENUE_HOURS
+from portfolio_dashboard.value_facts import build_value_facts
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 _LOG = logging.getLogger(__name__)
@@ -36,11 +38,14 @@ FAILURES = {
     "adhoc_unknown_venue": ("rejected", "Der Börsenplatz ist unbekannt oder wird nicht unterstützt."),
     "adhoc_unknown_currency": ("rejected", "Die Handelswährung ist unbekannt oder passt nicht zum Börsenplatz."),
     "adhoc_data_unavailable": ("failed", "Für dieses Kürzel sind keine Daten verfügbar."),
+    "yahoo_rate_limited": (
+        "failed",
+        "Der Datenanbieter hat den Abruf vorübergehend gedrosselt (zu viele Anfragen). "
+        "Bitte später erneut versuchen.",
+    ),
     "interrupted": ("failed", "Der Datenabruf wurde unterbrochen."),
 }
 _CURRENCIES = {"USD", *data.FX, *(currency for _, _, currency in EXCHANGES.values() if currency)}
-# Yahoo industry keys start with the kind: "banks-regional", "insurance-life", "reit-office".
-_BLOCKED_INDUSTRIES = {"banks": "issuer_bank", "insurance": "issuer_insurer", "reit": "issuer_reit"}
 _ADR_NAME = re.compile(r"\b(?:ADR|ADS|GDR)S?\b|\bDEPOSITARY\b", re.IGNORECASE)
 
 
@@ -84,7 +89,7 @@ def _dcf_block(company: Company, info: Mapping) -> str | None:
     industry, sector = info.get("industryKey"), info.get("sectorKey")
     if not industry or not sector:
         return "issuer_kind_unknown"
-    if block := _BLOCKED_INDUSTRIES.get(industry.split("-")[0]):
+    if block := data.BLOCKED_INDUSTRIES.get(industry.split("-")[0]):
         return block
     if sector == "financial-services":
         return "issuer_kind_unknown"
@@ -111,19 +116,81 @@ def _statements(stock: object, analysis: Mapping, sleep: Callable[[float], None]
     return encode_statements(analysis, shares)
 
 
+class _RateLimitProxy:
+    """Wrap a Yahoo ticker object so throttling inside ``data.fetch`` is preserved."""
+
+    def __init__(self, target: object, state: list[bool]) -> None:
+        """Keep the underlying ticker and shared ``[throttled]`` flag."""
+        self._target = target
+        self._state = state
+
+    def _guard(self, read: Callable[[], object]) -> object:
+        """Run ``read`` unless already throttled, recording provider rate limits."""
+        if self._state[0]:
+            raise RuntimeError("rate_limited")
+        try:
+            return read()
+        except Exception as exc:
+            if is_rate_limited(exc):
+                self._state[0] = True
+            raise
+
+    @property
+    def info(self) -> dict:
+        """Read provider metadata through the rate-limit guard."""
+        return self._guard(lambda: self._target.info)  # type: ignore[return-value]
+
+    def history(self, *args, **kwargs):
+        """Read daily price history through the rate-limit guard."""
+        return self._guard(lambda: self._target.history(*args, **kwargs))
+
+    def get_shares_full(self, *args, **kwargs):
+        """Read dated share counts through the rate-limit guard."""
+        return self._guard(lambda: self._target.get_shares_full(*args, **kwargs))
+
+    def get_valuation_measures(self, *args, **kwargs):
+        """Read historical valuation measures through the rate-limit guard."""
+        return self._guard(lambda: self._target.get_valuation_measures(*args, **kwargs))
+
+    def __getattr__(self, name: str) -> object:
+        """Expose remaining dataset attributes with rate-limit detection."""
+        if self._state[0]:
+            raise RuntimeError("rate_limited")
+        try:
+            attr = getattr(self._target, name)
+        except Exception as exc:
+            if is_rate_limited(exc):
+                self._state[0] = True
+            raise
+        if callable(attr):
+            return lambda *args, **kwargs: self._guard(lambda: attr(*args, **kwargs))
+        return attr
+
+
 def _facts(
     ticker: str, *, ticker_factory: Callable, sec_client: edgar.EdgarClient, sec_user_agent: str | None,
     sleep: Callable[[float], None], clock: Callable[[], datetime],
+    include_value_facts: bool = False,
 ) -> dict[str, object]:
     """Load one listing and build its result; nothing is kept outside the return value."""
-    stock = ticker_factory(ticker)
+    throttled = [False]
+
+    def wrapped_factory(symbol: str) -> _RateLimitProxy:
+        """Wrap every ticker created during this job to preserve throttling errors."""
+        return _RateLimitProxy(ticker_factory(symbol), throttled)
+
+    stock = wrapped_factory(ticker)
     info = stock.info or {}
     company = _listing(ticker, info)
     analysis = data.fetch(
-        company, sec_user_agent=sec_user_agent, sleep=sleep, clock=clock,
+        company, sec_user_agent=sec_user_agent,
+        sleep=lambda seconds: None if throttled[0] else sleep(seconds),
+        clock=clock,
         # The checked ticker again: it keeps its metadata, so they are not requested twice.
-        ticker_factory=lambda symbol: stock if symbol == ticker else ticker_factory(symbol),
+        ticker_factory=lambda symbol: stock if symbol == ticker else wrapped_factory(symbol),
     )
+    if throttled[0]:
+        raise _Failure("yahoo_rate_limited")
     if ticker not in analysis["prices"]:
         raise _Failure("adhoc_data_unavailable")
     errors = analysis["errors"]
@@ -142,13 +209,27 @@ def _facts(
     else:
         errors["edgar_fundamentals"] = coverage
     code = block or "identity_unconfirmed"
-    return {
+    now = clock()
+    valuation = {"code": code, "reason": DCF_BLOCKS[code]}
+    statements = None if code in HARD_BLOCKS else _statements(stock, analysis, sleep)
+    if throttled[0]:
+        raise _Failure("yahoo_rate_limited")
+    result: dict[str, object] = {
         "bundle": build_bundle(
-            analysis, None, None, None, analysis.get("sec_events"), as_of=clock(), company_facts=company_facts,
+            analysis, None, None, None, analysis.get("sec_events"), as_of=now, company_facts=company_facts,
         ),
-        "statements": None if code in HARD_BLOCKS else _statements(stock, analysis, sleep),
-        "valuation": {"code": code, "reason": DCF_BLOCKS[code]},
+        "statements": statements,
+        "valuation": valuation,
     }
+    if include_value_facts:
+        result["value_facts"] = build_value_facts(
+            analysis,
+            as_of=now,
+            source_kind="fresh_load",
+            valuation_block=valuation,
+            company_facts=company_facts,
+        )
+    return result
 
 
 def run_facts(
@@ -158,6 +239,7 @@ def run_facts(
     ticker_factory: Callable | None = None,
     sec_client: edgar.EdgarClient | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    include_value_facts: bool = False,
 ) -> int:
     """Delete expired files, then process every open ``facts`` job once, oldest first.
 
@@ -166,6 +248,7 @@ def run_facts(
     :param ticker_factory: Yahoo ticker by symbol; ``None`` uses yfinance.
     :param sec_client: Client of the SEC company facts; ``None`` builds one.
     :param sleep: Pause between Yahoo requests.
+    :param include_value_facts: Attach the unified MCP ``value_facts`` payload to results.
     :return: Number of processed jobs; 0 if another worker is running.
     """
     store.cleanup()
@@ -178,7 +261,8 @@ def run_facts(
         with tempfile.TemporaryDirectory(prefix="adhoc-facts-") as scratch:
             yf.set_tz_cache_location(scratch)
             return run_facts(
-                store, sec_user_agent=sec_user_agent, ticker_factory=yf.Ticker, sec_client=sec_client, sleep=sleep,
+                store, sec_user_agent=sec_user_agent, ticker_factory=yf.Ticker, sec_client=sec_client,
+                sleep=sleep, include_value_facts=include_value_facts,
             )
     if sec_client is None:
         sec_client = edgar.EdgarClient(sec_user_agent, clock=store.now)
@@ -198,9 +282,15 @@ def run_facts(
                         store.finish(job.id, _facts(
                             job.ticker, ticker_factory=ticker_factory, sec_client=sec_client,
                             sec_user_agent=sec_user_agent, sleep=sleep, clock=store.now,
+                            include_value_facts=include_value_facts,
                         ))
                 except Exception as exc:
-                    code = str(exc) if isinstance(exc, _Failure) else "adhoc_data_unavailable"
+                    if isinstance(exc, _Failure):
+                        code = str(exc)
+                    elif is_rate_limited(exc):
+                        code = "yahoo_rate_limited"
+                    else:
+                        code = "adhoc_data_unavailable"
                     if not isinstance(exc, _Failure):
                         # Only the type: the text can name the listing or quote the provider.
                         _LOG.warning("Ad-hoc-Datenabruf fehlgeschlagen (%s).", type(exc).__name__)

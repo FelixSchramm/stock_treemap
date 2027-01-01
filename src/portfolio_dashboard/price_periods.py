@@ -260,6 +260,47 @@ def price_period_returns(
                 problem = "missing_current_close"
         if problem is None and has_unexpected_newer_bar(history, sessions, current_date):
             problem = "calendar_incomplete"
+    if problem == "stale_quote":
+        today_result = PeriodReturn(
+            PricePeriod.TODAY,
+            reason=problem,
+            market_open=running,
+            current_date=today,
+            unit=history.unit,
+        )
+        # Only "Heute" depends on today's quote; reuse the last completed close
+        # before the running session for the longer periods, as before the open.
+        last_date = max(completed_sessions(sessions, local), default=None)
+        last_close = closes.get(last_date)
+        if last_date is None:
+            fallback_problem = "calendar_incomplete"
+        elif last_close is None:
+            fallback_problem = "missing_current_close"
+        elif has_unexpected_newer_bar(history, sessions, last_date):
+            fallback_problem = "calendar_incomplete"
+        else:
+            fallback_problem = None
+        longer = (PricePeriod.WEEK, PricePeriod.MONTH, PricePeriod.YEAR)
+        if fallback_problem is not None:
+            known = fallback_problem != "calendar_incomplete"
+            others = {
+                period: PeriodReturn(
+                    period,
+                    reason=fallback_problem,
+                    market_open=running if known else None,
+                    current_date=last_date if known else None,
+                    unit=history.unit,
+                )
+                for period in longer
+            }
+        else:
+            others = {
+                period: _period(
+                    period, history.unit, running, last_date, last_close, closes, sessions
+                )
+                for period in longer
+            }
+        return {PricePeriod.TODAY: today_result, **others}
     if problem is not None:
         # Keep the dates that are known: the expected session and its state.
         known = problem != "calendar_incomplete"
@@ -308,11 +349,14 @@ def _live_quote(history, quote, sessions, local):
     if observed is None:
         return None, None, "missing_quote_time"
     observed = observed.astimezone(local.tzinfo)
+    # Compare against the quote's own retrieval time, not the run start, so a
+    # fresh quote fetched later in the same run is not rejected as future data.
+    retrieved = quote.valuation.provenance.retrieved_at
     # A quote left from a previous session is not today's running price.
     if (
         observed.date() != local.date()
         or not sessions.open_time <= observed.time() < sessions.close_on(local.date())
-        or observed > local
+        or observed > retrieved
     ):
         return None, None, "stale_quote"
     return observed.date(), quote.valuation.price, None

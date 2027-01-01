@@ -35,6 +35,12 @@ OPTIONAL_DATASETS = frozenset({
     "quarter_income", "quarter_cash", "earnings",
     "estimates", "revenue_estimates", "eps_trend", "eps_revisions",
 })
+# Yahoo industry keys start with the kind: "banks-regional", "insurance-life", "reit-office".
+BLOCKED_INDUSTRIES = {
+    "banks": "issuer_bank",
+    "insurance": "issuer_insurer",
+    "reit": "issuer_reit",
+}
 BENCHMARKS = {"SPY", "QQQ", "^GSPC", "^NDX"}
 
 

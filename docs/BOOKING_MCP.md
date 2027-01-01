@@ -1,0 +1,154 @@
+# Buchungsvorschau und Bestätigung über MCP (#512)
+
+`src/portfolio_dashboard/mcp_server/booking_tools.py` verbindet den reinen
+Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
+(`journal_writer.py`) über zwei MCP-Tools:
+
+- **`preview_booking`** (nur lesend, `readOnlyHint: true`): prüft eine
+  abgeschlossene Buchung (`Kauf`, `Sparplan` oder `Verkauf`; Knock-out als
+  `Verkauf` zum Restwert), schreibt nichts ins Sheet und legt keine
+  `journal_change_log.sqlite3`-Datei an. Liefert die neue Journalzeile,
+  Stückzahl und Kosten vor/nach, das realisierte Ergebnis bei Verkäufen,
+  Fehler/Warnungen sowie bei fehlerfreier Prüfung ein 10 Minuten gültiges
+  Vorschau-Token.
+- **`preview_bookings(rows)`** (nur lesend, `readOnlyHint: true`, #513): prüft
+  bis zu 50 abgeschlossene Buchungen in Reihenfolge von Datum und Eingabe,
+  jeweils aufbauend auf den vorherigen Zeilen (z. B. Kauf und späterer Verkauf
+  derselben Aktie in einem Lauf). Zeilen mit bekannter `broker_ref` und
+  übereinstimmenden Eckdaten werden als `skipped` ausgewiesen; gleiche Zeilen
+  ohne `broker_ref` bleiben Warnungen. Unterschiedliche, nicht-leere
+  `broker_ref`-Werte (echte Teilausführungen) werden beide ohne
+  Dublettenwarnung übernommen. Ein einziger Fehler verhindert jedes Token und
+  nennt Zeile und Grund jeder fehlerhaften Zeile.
+- **`commit_booking(token)`** (schreibend, idempotent): akzeptiert
+  ausschließlich das opake Vorschau-Token (aus `preview_booking` oder
+  `preview_bookings`). Vor dem Schreiben liest es das Journal erneut ein und
+  vergleicht einen SHA-256-Fingerabdruck über alle nicht-leeren Zellen (Werte
+  und Formeln). Bei jeder Abweichung lehnt es mit „Bitte neue Vorschau“ ab und
+  schreibt nichts. Sammelvorschauen gehen in einem einzelnen
+  Schreibaufruf raus; eine verlorene Antwort wird wie in #510
+  über das Änderungsprotokoll (`unklar` / `reconcile`) aufgelöst.
+- **Neue Position beim Erstkauf (#514):** Ist eine gekaufte ISIN (`Kauf` oder
+  `Sparplan`) noch nicht in `Instrumente` vorhanden, verlangt `preview_booking`
+  `name`, `instrument_type` (`Aktie` oder `ETF`, keine Derivate) und
+  `category`. Ohne diese Felder gibt es kein Token, und alle fehlenden Felder
+  werden benannt. Mit vollständigen Angaben plant die Vorschau eine neue Zeile
+  in `Instrumente` (mit `geprueft` leer), eine Zeile in `Kurse_manuell` sowie
+  eine neue Zeile im Positionsblock von `Depot` (nie in den Zeilen 2 bis 9 und
+  nie unterhalb der letzten Position; Nachbarformeln werden angepasst). Beim
+  Bestätigen gehen alle Änderungen in einem atomaren
+  `spreadsheets:batchUpdate`-Aufruf heraus. Bestehende Instrumente werden
+  unverändert wiederverwendet.
+- **`preview_watchlist_change` / `commit_watchlist_change` (#514):** Prüft und
+  übernimmt das Hinzufügen oder Entfernen einer einzelnen Aktie auf der
+  Watchlist mit demselben Vorschau-Token-Prinzip. Hinzufügen nutzt die
+  Identitätsregeln und den Schreiber aus #536 (bereits vorhandene ISIN ergibt
+  „nichts zu tun“; unklare Aktienform/ADR oder Anteilsklasse erzeugt eine
+  Rückfrage ohne Token). Entfernen leert nur die literalen Eingabezellen genau
+  dieser Zeile, lässt Formeln unverändert und führt die Löschung nur aus, wenn
+  ISIN und Symbol beim Bestätigen noch übereinstimmen. Jede Änderung wird im
+  Änderungsprotokoll (`journal_change_log.sqlite3`) erfasst.
+- **`preview_correction`, `list_changes` und `preview_undo` (#515):**
+  Korrigiert oder entfernt eine vorhandene Buchung über dasselbe
+  Vorschau-Token-Prinzip; alle Vorschauen werden über `commit_booking(token)`
+  in einer einzigen Schreibanfrage übernommen. Die `txn_id`
+  bleibt bei Korrekturen erhalten; beim Entfernen bleibt eine leere Zeile und
+  die ID wird nicht wiederverwendet (das Änderungsprotokoll prüft dazu sowohl
+  `cells_before` als auch `cells_after`). Die Korrekturvorschau zeigt beide
+  Zeilen (vorher/nachher), Stückzahl, Kosten sowie jeden späteren Verkauf mit
+  geändertem FIFO-Ergebnis; spätere Fehlbestände, verknüpfte Umbuchungen sowie
+  fehlende oder mehrdeutige Nebenblattzeilen (ohne Raten, mit Zeilennummern)
+  werden abgelehnt. `list_changes` listet Korrekturen und Rücknahmen neueste
+  zuerst, ohne die Protokolldatei anzulegen. `preview_undo` stellt exakt die
+  protokollierten Vorher-Zellen wieder her und lehnt ab, sobald eine dieser
+  Zellen inzwischen verändert wurde.
+- **`get_refresh_status` und `refresh` in `commit_booking` (#516).** Nach
+  einem erfolgreich geschriebenen Commit (`WRITTEN`) reiht der MCP-Dienst
+  einen lokalen `full`-Auftrag ein und gibt `refresh` mit Status `wartet` in
+  der Buchungsantwort zurück. Weitere Commits teilen sich diesen Auftrag
+  während seiner ersten 60 Sekunden. Der Poller kann ihn anschließend
+  starten und alle Buchungen dieser Minute aus dem Journal lesen.
+  Wiederholte Commits rufen das gespeicherte Ergebnis ab. Nur neue,
+  erfolgreich geschriebene Commits lösen eine Aktualisierung aus.
+  Schlägt das Einreihen fehl oder fehlen `DEPOT_INPUTS_DIR` und/oder
+  `PORTFOLIO_SNAPSHOT_DIR`, bleibt die Buchung gespeichert und die Antwort
+  verweist auf den nächsten nächtlichen Lauf.
+  `get_refresh_status(request_id?)` liest den Auftragsstatus (`wartet`,
+  `läuft`, `fertig`, `fehlgeschlagen`). Bei `fertig` wird der
+  Manifest-Cache sofort neu geladen, damit `get_depot` die neuen Stückzahlen
+  liefert. Bei einem fehlgeschlagenen Lauf bleibt die Buchung gespeichert.
+
+## Nebenblätter und Investiert mit Layoutdatei (#659)
+
+Ohne `JOURNAL_LAYOUT_FILE` ändern Buchungen auf bestehende Positionen nur
+`Transaktionen`. Mit einer gültigen
+[Layoutdatei](JOURNAL_WRITER.md#private-layoutdatei-659) plant jede Vorschau
+zusätzlich das Nebenblatt und `Investiert (EUR)`; `commit_booking` schreibt alle
+drei Blätter in einer atomaren Anfrage.
+
+- **Kauf und Sparplan** ergänzen das Kaufblatt, **Verkäufe** das Verkaufsblatt
+  mit den angepassten Formeln der Zeile darüber. `row_changes` nennt jedes
+  Blatt unter seinem festen Namen (`Käufe`, `Verkäufe`, `Depot`).
+- **Vor dem Schreiben gestoppt** wird die gesamte Buchung bei geänderten
+  Überschriften (`changed_headers`), belegter Zielzeile oder Summenzeile direkt
+  unter dem letzten Eintrag (`side_tab_row_in_use`), fehlender Formel zum
+  Kopieren (`formula_source_missing`), fehlender oder mehrfacher ISIN im
+  Depotblatt (`missing_side_tab_row`, `ambiguous_side_tab_row`), Formel oder
+  Text in `Investiert (EUR)` und unbekanntem Blatttitel.
+- **Sammelvorschau:** Mehrere Buchungen einer Position ergeben eine gemeinsame
+  Änderung von `Investiert (EUR)`. Eine neue Position und Buchungen auf
+  bestehende Positionen brauchen getrennte Vorschauen (`mixed_new_position`).
+- **Neue Position:** Die eingefügte Depot-Zeile erhält die ISIN in der
+  ISIN-Spalte; weitere Spalten rechts von `M` bleiben leer. Verweist eine zu
+  kopierende Formel auf das Depotblatt, ist die Position von Hand anzulegen
+  (`formula_refers_to_depot`).
+- **Rückwirkende Buchungen** ändern `Investiert (EUR)` um die Kostendifferenz
+  des heutigen Bestands. Ändert sich dadurch der FIFO-Einstand späterer
+  Verkäufe, nennt die Warnung `later_sales_changed` deren IDs. Ihre Zeilen im
+  Verkaufsblatt passt der Dienst nicht an. Ändert sich über eine verknüpfte
+  Umbuchung der Einstand einer anderen Position, nennt
+  `other_position_cost_changed` deren ISIN; auch dort prüfst du `Investiert (EUR)`
+  von Hand.
+- **Korrektur und Rücknahme** umfassen die Nebenblätter und erhalten Formeln.
+- **Fingerabdruck:** Formelergebnisse außerhalb von `Transaktionen` zählen nicht
+  mit, weil sich Kurse laufend ändern. Geänderte Formeln und Werte zählen.
+
+## Regeln und Schutzgrenzen
+
+- **Eigener Schalter (Standard: aus):** Erst mit `JOURNAL_WRITES_ENABLED=1`,
+  getrenntem Schreibschlüssel (`JOURNAL_WRITER_CREDENTIALS_FILE` bzw.
+  `WATCHLIST_WRITER_CREDENTIALS_FILE`), passender `JOURNAL_WRITER_SHEET_ID`,
+  absolutem privatem `JOURNAL_CHANGE_LOG_DIR` und Besitzerbindung
+  (`REPORTS_OIDC_ISSUER` / `REPORTS_OIDC_OWNER_SUBJECT`) sind Buchungen aktiv.
+  Im Demo-Modus oder bei ausgeschaltetem Schalter melden beide Tools, dass
+  Buchungen deaktiviert sind. Fehlt bei `JOURNAL_WRITES_ENABLED=1` eine
+  Pflichtangabe, bleiben nur die Buchungstools gesperrt; der lesende MCP-Dienst
+  läuft weiter. Dasselbe gilt bei einer ungültigen Layoutdatei; die Tools
+  nennen dann den Grund, ohne Titel oder Überschriften zu zitieren.
+- **Warnungen und Fehler:** Fehler erhalten nie ein Token. Warnungen erhalten
+  erst in einer neuen Vorschau mit `accept_warnings=true` ein Token.
+- **Wiederholung und Parallelität:** Tokens werden nur als SHA-256-Hash im
+  Speicher gehalten (begrenzt auf `MAX_PREVIEWS`, 10 Minuten gültig). Eine
+  einzelne Sperre serialisiert `commit_booking`; parallele oder wiederholte
+  Aufrufe mit demselben Token liefern das erste Ergebnis ohne erneutes
+  Schreiben. Abgelaufene und unbekannte Tokens werden abgelehnt.
+- **Rücklesung:** Nach erfolgreichem Schreiben liest `commit_booking`
+  `Transaktionen` erneut ein und prüft alle 12 Spalten der Zielzeile, die
+  `txn_id` sowie Stückzahl vor und nach der Buchung.
+- **Leere Zellen bei `APPEND_EMPTY`:** `booking_plan.py` erzeugt alle 12
+  Journalspalten inklusive leerer Zellen; vor der Übergabe an
+  `SheetsJournalWriter` entfernt `commit_booking` nur `EMPTY`-Einträge aus
+  `APPEND_EMPTY`-Zeilen, damit der Schreiber seine strenge Prüfung behält.
+
+## Offene Punkte vor Live-Aktivierung
+
+- Der Besitzer legt die Layoutdatei mit den echten Titeln und Überschriften auf
+  dem Server an und trägt im Depotblatt je Position die ISIN ein. Bis dahin
+  schreibt der MCP-Buchungspfad für bestehende Positionen ausschließlich geprüfte
+  neue Zeilen in `Transaktionen`.
+- `REPORTS_OIDC_ISSUER` und `REPORTS_OIDC_OWNER_SUBJECT` müssen für die
+  serverseitige Besitzerbindung der Schreibfreigabe gesetzt sein; es wird
+  keine Identität erraten.
+
+Prüfung (offline, synthetisch):
+`uv run --locked pytest -q --disable-warnings tests/test_mcp_booking_tools.py tests/test_journal_layout.py tests/test_mcp_booking_refresh.py`.

@@ -51,6 +51,97 @@ Schema 4 ergänzt die Live-Dateien um das Referenzdatum der Veränderung **Heute
 Live-Manifest um die zugehörige Kerndatei. Schema 5 ergänzt die Watchlist-Einträge um die ISIN.
 Die Schemas 1 bis 3 werden nicht mehr gelesen.
 
+## Quellenzeiten je Datenbereich (#466)
+
+Um eine neu veröffentlichte Generation (`generated_at`) vom tatsächlichen Datenalter zu
+trennen, enthält das Tages-Manifest optional `source_times` je Datenbereich sowie optional
+`source_time` je Eintrag `files["analysis/<Schlüssel>"]`. Das Snapshot-Schema bleibt
+unverändert (Schema 5); ältere unterstützte Manifeste ohne diese Felder werden weiter
+geladen (`source_times == {}`, `analysis_source_times == {}`). Dateisystem- oder
+Objekt-Änderungszeiten werden nicht verwendet.
+
+Jeder Eintrag hat dasselbe Format (`SourceTime` in `snapshot_source.py`):
+
+- `oldest_at`: ältester bekannter UTC-Zeitstempel (`YYYY-MM-DDTHH:MM:SS+00:00`) oder `null`.
+- `newest_at`: jüngster bekannter UTC-Zeitstempel oder `null`.
+- `known_count`: Anzahl der Einträge mit bekanntem exakten UTC-Zeitstempel.
+- `total_count`: Gesamtanzahl der im Bereich vorhandenen Einträge.
+- `as_of`: optionales ISO-Kalenderdatum (`YYYY-MM-DD`, z. B. Berliner Laufdatum) oder `null`.
+
+Bereiche und Datenherkunft:
+
+- `depot` und `watchlist`: gespeicherter Schreibzeitpunkt aus `snapshots.written_at` zum
+  jeweiligen `results`-Tag (`scope='depot'|'watchlist', key='', name='bundle'`). Eine fehlende
+  Watchlist hat keinen Eintrag in `source_times`.
+- `markets`: Quellzeiten für Kurse und Marktstimmung aus `results`
+  (`scope='markets', key='', name='source_times'`). Bei einem unvollständigen oder
+  für den Tagesvergleich unbrauchbaren Yahoo-Kursabruf und beim Rückgriff auf
+  eine bereits verfügbare Kurshistorie bleibt die vorige Kurszeit erhalten.
+  Fehlt eine gültige vorige Kurszeit, ist sie unbekannt. Für
+  die Marktstimmung zählt der älteste Abrufzeitpunkt der angezeigten Werte, auch bei einem
+  übernommenen Wert. `total_count` ist 2. Zu älteren Marktständen ohne passende
+  Quellzeiten liefert `MarketBundle.fetched_at` wie bisher einen Zeitstempel
+  (`total_count` ist 1).
+- `fundamentals`: aggregierte Zeiten aus `valuation`-Detailzeilen (`scope='valuation',
+  name='detail'`), ausschließlich aus `fundamentals.last_checked_at` (Fallback:
+  `fundamentals.retrieved_at`). `last_attempt_at` (fehlgeschlagene Versuche) und
+  `snapshots.written_at` (Rechenzeitpunkt, weiter über `SnapshotCoordinator.valuation_at`)
+  werden nicht verwendet. Es werden keine privaten Unternehmens- oder Identitäts-IDs im
+  Manifest veröffentlicht.
+- `analysis`: auf Bereichsebene über alle exportierten Yahoo-Unternehmen aggregiert
+  (`total_count` = Anzahl exportierter Unternehmen, `known_count` = Anzahl mit mindestens
+  einem gültigen `datasets.fetched_at`). Auf Unternehmensebene steht `source_time` direkt am
+  jeweiligen Manifest-Eintrag (`files["analysis/<Schlüssel>"]`), sodass der Reader keine
+  Analysedateien beim Start laden muss. `known_count` und `total_count` zählen dort die
+  gespeicherten Datensätze des Unternehmens.
+
+Regeln für fehlende, reine Datums- und gemischte Zeitstände:
+
+- Fehlende Bereiche entfallen aus `source_times`.
+- Reine Datumsquellen (nur `as_of`, kein passender zeitzonenbehafteter UTC-Zeitstempel)
+  behalten `oldest_at = null`, `newest_at = null`, `known_count = 0` und `as_of`. Es wird
+  nie eine Uhrzeit erfunden.
+- Gemischte Bereiche zeigen mit `oldest_at` und `newest_at` die gesamte Spannweite und mit
+  `known_count < total_count` fehlende Einzelzeitstempel, sodass alte Eingänge nicht frisch
+  wirken.
+- Fehlgeschlagene Abrufe lassen `datasets.fetched_at` bzw. `last_checked_at` / `retrieved_at`
+  unverändert und erneuern den Datenstand nicht.
+- Lokaler Reader (`SnapshotSource.from_dir`) und R2-Reader (`SnapshotSource.from_r2`) werten
+  dieselben Manifest-Bytes aus und liefern über `SnapshotCoordinator.source_times`,
+  `source_time(area)` und `analysis_source_time(key)` identische Metadaten.
+
+## Datenalter in Prüfung und Statusanzeige (#467)
+
+Die Erzeugungszeit des Manifests (`generated_at`), das tatsächliche Depot-Datenalter
+(`source_times.depot.oldest_at`) und ein jüngerer Live-Stand (`live_at`) werden getrennt
+ausgewertet und ausgewiesen:
+
+- **Teilaktualisierung vs. Depot-Alter**: Ein reiner Firmen- oder Analyselauf erneuert nur
+  `generated_at` und die betroffene Analysedatei. Ist `source_times` vorhanden, misst die
+  Altersprüfung in beiden Dashboards (`build_banner`, `/api/status`) sowie in
+  `backend/verify.py` (lokales Verzeichnis und R2) das Depot-Alter gegen
+  `source_times.depot.oldest_at`, sodass ein veraltetes Depot trotz frischem Manifest als
+  veraltet markiert bzw. abgelehnt wird. Ein jüngerer Live-Stand behält seinen eigenen
+  Zeitstempel (`live_at`), kann eine veraltete Depot-Basis aber nicht freischalten.
+- **Getrennte Fristen**: `backend/verify.py` hält seine strikte 30-Stunden-Grenze
+  (Echtzeit, unabhängig vom Handelskalender). Banner und `/api/status` halten die
+  Handelstagsregel (24 Stunden auf `GER`/`NYQ`-Handelstagen nach Berliner Kalendertag).
+  Wochenenden bleiben daher im UI unauffällig, während `verify.py` die 30-Stunden-Grenze
+  weiterhin meldet.
+- **Alt-Manifeste und unbekanntes Alter**: Fehlt `source_times` im Manifest (z. B.
+  unterstützte ältere Snapshots und `demo_snapshot/`), fällt die Prüfung klar erkennbar auf
+  `generated_at` zurück. Ist `source_times` vorhanden, fehlt jedoch `depot` oder trägt
+  keinen gültigen zeitzonenbehafteten UTC-Zeitstempel (etwa reine Datumsangabe), wird ein
+  unbekanntes Depot-Datenalter gemeldet (`stale=true` bzw. Fehler in `verify.py`).
+- **Bereichszeiten in beiden Clients**: `/api/status` liefert `generated_at`, `daily_at`,
+  `live_at`, `depot_age_unknown`, `source_time_fallback`, `areas` und `area_lines`
+  getrennt für Depot, Watchlist, Märkte, Fundamentaldaten und Analyse (plus aktive
+  Live-Kurse und abweichende Manifest-Erzeugungszeit). Web-Statusleiste und
+  Streamlit-Banner zeigen diese Zeilen aufklappbar unter **Datenalter je Bereich**; ein
+  fehlender optionaler Bereich macht ein gültiges Depot nicht ungültig.
+- Fehlgeschlagene Läufe, Demo-Verhalten (`stale=false`, synthetisch) und unterstützte
+  Schemas bleiben unverändert.
+
 ## Aktualisieren in der Web-App (#238)
 
 Der Knopf **Aktualisieren** steht in der Statusleiste jeder Ansicht. Auf Technik, Fundamental und

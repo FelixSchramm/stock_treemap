@@ -58,3 +58,41 @@ Abweichungen bzw. Konkretisierungen gegenüber dem ursprünglichen Entwurf:
 - Der Live-Timer (`depot-live.timer`) läuft montags bis freitags 08:00–22:15 Europe/Berlin alle 15 Minuten; asiatische Handelsplätze außerhalb dieses Fensters werden nur im Tageslauf aktualisiert.
 - `poll` prüft ab 09:00 Uhr Europe/Berlin zusätzlich auf veraltete Daten nach einem Handelstag an `GER` oder `NYQ` und sendet höchstens einmal täglich die Warnung `stale_data`.
 - `export` legt für die Demo einen eingecheckten synthetischen Snapshot unter `src/portfolio_dashboard/demo_snapshot/` ab.
+
+## Nachtrag (Nachholung wöchentlicher Analysedatensätze, #459)
+
+Abweichend vom rein sonntäglichen Rhythmus holt der Analyseabruf einen
+wöchentlichen Datensatz auch an anderen Tagen nach, wenn sein letzter
+Abrufversuch in `fetches` fehlt, mit einem vorübergehenden Grund endete
+(`yahoo_rate_limited`, `access_restricted`, `timeout`, `provider_error`) oder
+mindestens sieben Berliner Kalendertage zurückliegt. Dauerhafte Gründe wie
+`provider_empty` werden erst wieder regulär sonntags, nach einem
+Ergebnistermin oder nach sieben Tagen angefragt.
+
+## Nachtrag: Privates Berichtsarchiv unter `reports/v1/` (#546, #552)
+
+Neben `data/`, `inputs/` und `backup/` nutzt derselbe private Cloudflare-R2-Bucket
+(`R2_BUCKET`) ein eigenes, streng isoliertes Präfix `reports/v1/` für die
+asynchrone Replikation angenommener KI-Aktienberichte
+(`src/portfolio_dashboard/backend/report_r2.py`,
+[REPORT_R2_REPLICA.md](../REPORT_R2_REPLICA.md)):
+
+- **Lokaler Master auf `hal`:** Alle Lese- und Schreibzugriffe (inklusive
+  PDF-Abrufen) laufen gegen die private SQLite-Datei `analysis_reports.sqlite3`
+  (`REPORTS_DIR`). R2 dient ausschließlich als wiederherstellbare Sekundärkopie;
+  es gibt keinen Live-Failover und keinen zweiten Schreiber.
+- **Präfix-Isolation und Schlüssel:** Objekte heißen ausschließlich
+  `reports/v1/<32-hex-report_id>.json`. Der Replikationsadapter darf weder
+  `data/`, `data/live/` noch `backup/` lesen, schreiben oder löschen. Es gibt
+  keine öffentlichen ACLs, keine signierten URLs und keine Browser-Zugangsdaten.
+- **Aufbewahrung und Löschmarkierungen:** Rohdaten unter
+  `<DEPOT_INPUTS_DIR>/adhoc/` verfallen nach 24 Stunden. Berichte und
+  DCF-Revisionen bleiben dauerhaft erhalten. Bestätigte Löschungen ersetzen
+  das Objekt durch eine inhaltsfreie Löschmarkierung (`kind: "deleted"`) und
+  schützen bei einer isolierten Wiederherstellungsprobe (`rehearse_restore`)
+  über `replica_tombstones` gegen das Wiederbeleben älterer Kopien.
+- **Keine automatische Rückwirkung:** Eine Wiederherstellung aus `reports/v1/`
+  läuft nur in einen leeren isolierten Zielspeicher und legt weder
+  `watchlist_intents` noch `replica_ops` an. Hinweise zur späteren
+  Journal-Migration (#477–#482) stehen in
+  [PRIVATE_WATCHLIST.md](../PRIVATE_WATCHLIST.md#lokale-sicherung-isolierte-r2-wiederherstellung-und-477482).

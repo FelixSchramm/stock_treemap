@@ -49,12 +49,20 @@ und frühere Schlüsse der übrigen deutschen Plätze (`FRA`, `STU`, `MUN`, `DUS
 ## Regeln
 
 - Läuft die Sitzung (Handelstag, Öffnung <= lokale Zeit < Schluss), zählt der
-  Kurs der Quote (muss vom heutigen Tag und innerhalb der Sitzung sein, gleiche
-  Einheit/Basis; sonst `stale_quote` für alle vier Perioden, auch Woche, Monat
-  und Jahr, z. B. bei verzögerten Kursen kurz nach Öffnung oder Instrumenten
-  ohne Handel am Tag), der unvollständige heutige Historienbalken wird ignoriert.
-  Sonst gilt die letzte abgeschlossene Sitzung (Wochenende, Feiertag, vor
-  Öffnung, nach Schluss) mit ihrem Schlusskurs.
+  Kurs der Quote (muss vom heutigen Tag, innerhalb der Sitzung und nicht nach
+  dem eigenen Abrufzeitpunkt `retrieved_at` liegen, gleiche Einheit/Basis).
+  Stammt die Quote aus einer früheren Sitzung oder liegt sie nach ihrem
+  Abrufzeitpunkt, ist nur „Heute“ „n. v.“ (`stale_quote`, z. B. bei
+  verzögerten Kursen kurz nach Öffnung oder Instrumenten ohne Handel am Tag);
+  Woche, Monat und Jahr rechnen dann wie vor der Eröffnung ab dem letzten
+  abgeschlossenen Schlusskurs vor der laufenden Sitzung (fehlt dieser,
+  `missing_current_close`). Alle übrigen Quote-Gründe (z. B. `missing_quote`,
+  `missing_quote_time`, `unit_mismatch`, `unknown_adjustment_basis`) lassen
+  alle vier Perioden auf „n. v.“. Ein Kurs nach dem Laufstart bleibt gültig,
+  solange er vor seinem Abruf liegt. Der unvollständige heutige
+  Historienbalken wird ignoriert. Sonst gilt die letzte abgeschlossene
+  Sitzung (Wochenende, Feiertag, vor Öffnung, nach Schluss) mit ihrem
+  Schlusskurs.
 - Mittagspause (`break_start` <= lokale Zeit < `break_end`, nur Tokio und
   Hongkong, `local_source.LUNCH_BREAKS`, #133): Die Sitzung ist nicht beendet,
   es zählt weiter die Quote mit dem letzten Kurs des Vormittags. Weil nicht
