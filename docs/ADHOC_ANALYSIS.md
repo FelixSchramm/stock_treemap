@@ -242,9 +242,9 @@ Sitzung gehören und noch gültig sein.
   nur URLs aus dem Bündel; Aussagen aus Modellwissen zitieren `identity.name` und sind
   damit nicht belegt) und die [Prognosejahre](#prognosejahre-356).
 - Nichts weiter. Der Prozess läuft ohne Shell und ohne Werkzeuge in einem neuen, leeren
-  Ordner, der zugleich sein `HOME` ist und danach gelöscht wird. Er erbt keine
-  Umgebungsvariablen, sondern erhält neben den festen Minimalwerten (`HOME`, `TMPDIR`,
-  `PATH`, `LANG`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`) allein
+  Ordner, der zugleich sein `HOME` ist. Der Runner versucht danach, den Ordner zu löschen.
+  Der Prozess erbt keine Umgebungsvariablen. Neben den festen Minimalwerten (`HOME`, `TMPDIR`,
+  `PATH`, `LANG`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`) erhält er allein
   `CLAUDE_CODE_OAUTH_TOKEN` – also keinen API-Schlüssel. Er lädt weder
   Projektanweisungen noch Einstellungen oder MCP-Server.
 
@@ -301,7 +301,7 @@ Neue Einschätzungen des Runners verlangen `schema_version` 2 mit dem Abschnitt
 | `daily_limit_reached` | `rejected` | Tageslimit erreicht. |
 | `interrupted` | `failed` | Ein früherer Lauf brach ab, zum Beispiel durch einen Neustart; er wird nicht wiederholt. |
 | `cli_failed` | `failed` | Die CLI ließ sich nicht ausführen oder endete mit einem Fehlercode (steht im Grund). |
-| `cli_timeout` | `failed` | Zeitlimit überschritten. |
+| `cli_timeout` | `failed` | Zeitlimit überschritten. Der Code bleibt auch bei einem Fehler während der anschließenden Bereinigung erhalten. |
 | `invalid_output` | `failed` | Antwort unlesbar, größer als 64 KiB oder mit blockierendem Befund; der Grund nennt nur die Codes der Befunde. |
 
 Nur als Rückgabewert, ohne geschriebenen Status: `expired_input` (Auftrag unbekannt oder

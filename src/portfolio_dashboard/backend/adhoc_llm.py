@@ -230,53 +230,61 @@ def _run_cli(executable: str, system_prompt: str, facts: str, timeout_seconds: f
     :param token: Subscription token passed as ``CLAUDE_CODE_OAUTH_TOKEN``.
     :return: Standard output, at most one byte more than ``MAX_OUTPUT_BYTES``.
     """
-    with (
-        tempfile.TemporaryDirectory(prefix="adhoc-llm-") as folder,
-        # Files instead of pipes: a helper process that keeps a pipe open cannot block us.
-        tempfile.TemporaryFile() as stdin,
-        tempfile.TemporaryFile() as stdout,
-    ):
-        stdin.write(facts.encode())
-        stdin.seek(0)
-        process = subprocess.Popen(
-            [
-                "claude", "--print", "--model", MODEL, "--output-format", "text",
-                "--system-prompt", system_prompt,
-                "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
-                "--safe-mode", "--setting-sources", "", "--no-session-persistence",
-            ],
-            executable=executable,
-            cwd=folder,
-            # Nothing else from our environment: it holds other credentials and private paths.
-            env={
-                "HOME": folder, "TMPDIR": folder, "PATH": os.defpath, "LANG": "C.UTF-8",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                "CLAUDE_CODE_OAUTH_TOKEN": token,
-            },
-            stdin=stdin,
-            stdout=stdout,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        try:
-            exit_code = process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
+    timed_out = False
+    try:
+        with (
+            tempfile.TemporaryDirectory(prefix="adhoc-llm-") as folder,
+            # Files instead of pipes: a helper process that keeps a pipe open cannot block us.
+            tempfile.TemporaryFile() as stdin,
+            tempfile.TemporaryFile() as stdout,
+        ):
+            stdin.write(facts.encode())
+            stdin.seek(0)
+            process = subprocess.Popen(
+                [
+                    "claude", "--print", "--model", MODEL, "--output-format", "text",
+                    "--system-prompt", system_prompt,
+                    "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+                    "--safe-mode", "--setting-sources", "", "--no-session-persistence",
+                ],
+                executable=executable,
+                cwd=folder,
+                # Nothing else from our environment: it holds other credentials and private paths.
+                env={
+                    "HOME": folder, "TMPDIR": folder, "PATH": os.defpath, "LANG": "C.UTF-8",
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                    "CLAUDE_CODE_OAUTH_TOKEN": token,
+                },
+                stdin=stdin,
+                stdout=stdout,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                exit_code = process.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                raise _Failure("cli_timeout") from None
+            finally:
+                # Also after a normal end, so no helper process survives the run.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+                    # Helpers die a moment later; until then they could still write into the
+                    # folder while it is being deleted.
+                    deadline = monotonic() + 5
+                    while monotonic() < deadline:
+                        os.killpg(process.pid, 0)
+                        sleep(0.01)
+            if exit_code != 0:
+                raise _Failure("cli_failed", f"Exitcode {exit_code}")
+            stdout.seek(0)
+            return stdout.read(MAX_OUTPUT_BYTES + 1)
+    except OSError:
+        # An error during cleanup can replace the timeout as the exception leaves the context.
+        if timed_out:
             raise _Failure("cli_timeout") from None
-        finally:
-            # Also after a normal end, so no helper process survives the run.
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-                # Helpers die a moment later; until then they could still write into the
-                # folder while it is being deleted.
-                deadline = monotonic() + 5
-                while monotonic() < deadline:
-                    os.killpg(process.pid, 0)
-                    sleep(0.01)
-        if exit_code != 0:
-            raise _Failure("cli_failed", f"Exitcode {exit_code}")
-        stdout.seek(0)
-        return stdout.read(MAX_OUTPUT_BYTES + 1)
+        raise
 
 
 def _checked_output(

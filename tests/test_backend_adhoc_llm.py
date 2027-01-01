@@ -7,6 +7,7 @@ process handling is tested as it runs and the installed CLI cannot be reached.
 import copy
 import json
 import re
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -671,6 +672,34 @@ def test_helpers_writing_until_they_are_killed_leave_no_folder(harness, monkeypa
     for _ in range(5):
         assert harness.run(harness.request(), timeout_seconds=0.2) == "cli_timeout"
     assert list(folders.iterdir()) == []
+
+
+@pytest.mark.parametrize(("timed_out", "expected"), [(True, "cli_timeout"), (False, "cli_failed")])
+def test_folder_cleanup_failure_preserves_a_cli_timeout(harness, monkeypatch, timed_out, expected):
+    """#449: a cleanup error only decides the outcome if the CLI has not timed out."""
+    wait = subprocess.Popen.wait
+    cleanup = tempfile.TemporaryDirectory.cleanup
+
+    def wait_for_cli(process, timeout=None):
+        """Simulate a time limit during the timed wait and still reap the child."""
+        if timed_out and timeout is not None:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        return wait(process, timeout=timeout)
+
+    def fail_cleanup(directory):
+        """Inject a cleanup error without retaining test files."""
+        cleanup(directory)
+        raise OSError("synthetic cleanup failure")
+
+    monkeypatch.setattr(subprocess.Popen, "wait", wait_for_cli)
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", fail_cleanup)
+    request_id = harness.request()
+
+    assert harness.run(request_id) == expected
+    assert harness.store.status(request_id) == {
+        "id": request_id, "status": "failed", "reason": FAILURES[expected][1], "code": expected,
+    }
+    assert harness.store.result(request_id) is None
 
 
 def test_the_defaults_are_fifteen_minutes_and_five_starts():
