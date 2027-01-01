@@ -1894,7 +1894,7 @@ const token = () => (verified ? "synthetic-id" : null);
 const provider = {
   google: async () => { await act("google"); return token(); },
   password: async (email) => { await act("password", email); return token(); },
-  register: (email) => act("register", email),
+  register: (email, secret) => act("register", email, secret === "synthetic-password"),
   sendVerification: () => act("sendVerification"),
   reset: (email) => act("reset", email),
   clear: () => act("clear"),
@@ -2004,7 +2004,7 @@ def test_registration_creates_one_account_then_waits_for_a_fresh_verified_sign_i
     assert result["created"] == {
         "shown": ["pending"], "heading": "E-Mail bestätigen", "address": "new@example.test",
         "message": "E-Mail gesendet. Prüfe auch den Spam-Ordner.",
-        "calls": [["register", "new@example.test"], ["sendVerification"]], "posts": 0, "passwords": ["", ""],
+        "calls": [["register", "new@example.test", True], ["sendVerification"]], "posts": 0, "passwords": ["", ""],
     }
     assert result["returned"] == {"shown": ["actions"], "calls": [["clear"]], "address": ""}
     assert result["unverified"] == {
@@ -2038,7 +2038,7 @@ def test_verification_resend_is_bounded_and_survives_throttling_and_expired_link
         verified = false;
         fill({ email: "new@example.test", password: "synthetic-password" });
         await send("form");
-        print(JSON.stringify({ first, attempts, limit, disabled: get("resend").disabled,
+        print(JSON.stringify({ first, attempts, limit, disabled: get("resend").disabled, returned: text("message"),
           sent: names().filter((name) => name === "sendVerification").length, leaks: leaks() }));
         """
     )
@@ -2051,6 +2051,7 @@ def test_verification_resend_is_bounded_and_survives_throttling_and_expired_link
         [sent + "Erneut senden geht noch 1-mal.", False], [sent + "Erneut senden ist jetzt ausgeschöpft.", True],
     ]
     assert result["limit"] == [True] and result["disabled"] is True
+    assert result["returned"] == "Deine E-Mail-Adresse ist noch nicht bestätigt. Erneut senden ist jetzt ausgeschöpft."
     assert result["sent"] == 6 and result["leaks"] == []
 
 
@@ -2087,7 +2088,8 @@ def test_provider_refusals_stay_generic_and_never_join_accounts(operation, code,
     assert result["message"].startswith(message)
     assert result["shown"] == (["register-form"] if operation == "register" else [])
     assert result["calls"] == ([operation] if operation == "register" else [operation, "clear"])
-    assert result["focused"] == field or {"register": "register-submit", "password": "submit"}.get(operation, operation)
+    trigger = {"register": "register-submit", "password": "submit"}.get(operation, operation)
+    assert result["focused"] == (field or trigger)
     assert result["posts"] == [] and result["leaks"] == []
 
 
