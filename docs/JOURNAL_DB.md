@@ -1,6 +1,6 @@
 # Journaldatenbank
 
-Eigene SQLite-Datei für das Depot-Journal (Epic #477, [ADR 0018](adr/0018-journaldatenbank.md)). Sie enthält noch keine Tabellen, und Dashboard, Nachtlauf und MCP-Dienst verwenden sie nicht.
+Eigene SQLite-Datei für das Depot-Journal (Epic #477, [ADR 0018](adr/0018-journaldatenbank.md)). Sie speichert Instrumente und Buchungsfassungen für Konto `1`. Die Anbindung von Dashboard, Nachtlauf und MCP-Dienst ist in #478 geplant.
 
 ## Einstellung
 
@@ -35,6 +35,16 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 - Beim Öffnen werden fehlende Migrationen sofort angewendet.
 - Eine ausgelieferte Datei wird nicht mehr geändert; jede Änderung ist eine neue Nummer.
 - Nur SQL, das Cloudflare D1 annimmt: kein `ATTACH`, `VACUUM`, `PRAGMA journal_mode`, `load_extension`, keine eigenen Funktionen und keine Transaktionsbefehle (`BEGIN`, `COMMIT` …) in der Datei. `tests/test_journal_db.py` prüft das für jede Migration.
+- Migration `0002` legt `konto`, `instrument`, `buchung` und die Sicht `buchung_gueltig` an und fügt Konto `1` ein. Das Upgrade von Schema 1 ist additiv und hat keine destruktiven Schritte. `tests/test_journal_db_bookings.py` führt es an einer temporären Datei aus und prüft Zeilenerhalt, Integrität und Fremdschlüssel.
+
+## Buchungen und Fassungen
+
+- `JournalRepository` in `portfolio_dashboard.journal_db.bookings` arbeitet mit einer Verbindung aus `open_journal`. Schreibvorgänge stehen in `with db:`. Bei einem Fehler wird der gesamte Block zurückgerollt.
+- `add_instrument` speichert die Spalten aus `Instrumente`. `geprueft` bleibt das Datum der Besitzerprüfung des Listings. `aktienform` ist für Aktien, `anteilsklasse` für ETFs. `instruments()` liefert die Stammdaten des Kontos.
+- `add_booking` vergibt die nächste Nummer anhand aller Fassungen des Kontos. Auch entfernte Buchungen zählen mit. Die Nummernvergabe und das Schreiben laufen unter derselben SQLite-Schreibsperre.
+- `correct_booking` und `remove_booking` hängen eine Fassung an die gültige Buchung an. `history(txn_id)` liefert auch frühere und entfernte Fassungen. Die Sicht `buchung_gueltig` liefert die höchste Fassung, sofern sie keine Entfernung ist.
+- `valid_bookings()` liefert die gültigen Fassungen nach Tag und Buchungsnummer. `BookingVersion.as_transaction()` übergibt die Felder für die FIFO-Berechnung an `ledger.py`. Die Quellzeile ist `0`, weil es keine Sheet-Zeile gibt.
+- Beträge und Stückzahlen werden als endliche `Decimal`-Werte übergeben. SQLite speichert sie als Text mit Dezimalpunkt, ohne Exponent und ohne überflüssige Nachkommastellen. Tage stehen im ISO-Format, Erfassungszeiten in UTC.
 
 ## Sicherung, Fehlerfall und Rückweg
 
