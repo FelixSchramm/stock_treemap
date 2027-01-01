@@ -197,16 +197,31 @@ def open_journal(path: str | Path, *, create: bool = False) -> sqlite3.Connectio
     :return: Connection with foreign keys on; the caller closes it.
     :raises JournalDbError: The location, file or version is refused, or a migration failed.
     """
+    return _open_journal(path, create=create, read_only=False, upgrade=True)
+
+
+def open_current_journal(path: Path, *, read_only: bool) -> sqlite3.Connection:
+    """Open an initialized journal for import without creating or migrating it."""
+    return _open_journal(path, create=False, read_only=read_only, upgrade=False)
+
+
+def _open_journal(path: str | Path, *, create: bool, read_only: bool, upgrade: bool) -> sqlite3.Connection:
+    """Share journal location, access and connection checks across opening modes."""
     try:
         path = Path(path)
         _prepare_file(path, create)
         # mode=rw: SQLite itself never creates a file with its default permissions.
+        mode = "ro" if read_only else "rw"
         db = sqlite3.connect(
-            f"{path.as_uri()}?mode=rw", uri=True, timeout=_BUSY_TIMEOUT_SECONDS, autocommit=True
+            f"{path.as_uri()}?mode={mode}", uri=True, timeout=_BUSY_TIMEOUT_SECONDS, autocommit=True
         )
         try:
             db.execute("PRAGMA foreign_keys = ON")
-            _migrate(db, _load_migrations())
+            migrations = _load_migrations()
+            if upgrade:
+                _migrate(db, migrations)
+            elif _schema_version(db, len(migrations)) != len(migrations):
+                raise JournalDbError("Die Journaldatenbank benötigt vor dem Import das aktuelle Schema.")
             # Callers get the usual implicit transactions, so ``with db:`` commits and rolls back.
             db.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
         except BaseException:

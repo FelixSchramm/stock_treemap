@@ -60,6 +60,24 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 - `add_manual_price` hängt den EUR-Kurs mit Quelle `hand` oder `import` und UTC-Erfassungszeit an. Ein fehlender Kurstag bleibt als `NULL` gespeichert und wird als „Kursstand unbekannt“ ausgegeben. `manual_prices` liefert pro Tag den zuletzt hinzugefügten Eintrag, auch wenn die Systemuhr zwischendurch zurückgestellt wurde. Der neueste datierte Kurs steht zuerst, ein undatierter Kurs zuletzt.
 - `add_derivative` speichert die Eingabespalten aus `LEVERAGE_COLUMNS` als Rohwerte. Berechnete Sheet-Spalten bleiben außerhalb der Datenbank. `derivative` liefert `None`, wenn kein Hebeldatensatz vorhanden ist.
 
+## Sheet-Export und Import
+
+Der Betreiber führt den Export lokal mit dem Nur-Lese-Servicekonto aus. Es gelten `PORTFOLIO_SHEET_ID`, `PORTFOLIO_SHEETS_CREDENTIALS_FILE` und optional `PORTFOLIO_WATCHLIST_RANGE`. Der Export liest `Instrumente`, `Transaktionen`, `Kurse_manuell` und die konfigurierte Watchlist in einer Anfrage. Für das optionale Blatt `Derivate` gibt es eine eigene Anfrage. Die JSON-Datei enthält die gelesenen Zellwerte. Sie entsteht mit Rechten 0600 in einem privaten Verzeichnis außerhalb von Repository, Web-Dateien und Snapshot-Ordnern. Für jeden Export einen neuen Dateinamen wählen.
+
+```bash
+python -m portfolio_dashboard.journal_db export "$EXPORT_DATEI"
+python -m portfolio_dashboard.journal_db import "$EXPORT_DATEI"
+python -m portfolio_dashboard.journal_db import "$EXPORT_DATEI" --apply
+```
+
+Der Import braucht eine private, initialisierte Datei mit aktuellem Schema unter `JOURNAL_DB_FILE`. Bei einem älteren Stand zuerst eine Kopie sichern und das Upgrade separat mit `open_journal` wie oben beschrieben ausführen. Der Probelauf liest die Datenbank schreibgeschützt. Beide Importmodi prüfen den entstehenden Buchungsstand mit dem FIFO-Ledger und melden nur Anzahlen sowie bei Befunden Tabellen, Zeilennummern und Codes. Ein `null` für die Zeilennummer bezeichnet einen Befund ohne zugehörige Exportzeile. Abgelehnte Zeilen führen zu Exitcode 1.
+
+Der Import zählt neue, unveränderte und geänderte Datensätze sowie fehlende aktive Buchungen. `txn_id` bleibt erhalten. Änderungen hängen eine Fassung mit Grund `import` an. Bei einer erneuten Aufnahme nach einer Entfernung entsteht die nächste Fassung. Stammdaten, Watchlist-Notizen und Hebeldaten werden über ihre Schlüssel aktualisiert. Die Watchlist braucht pro Zeile eine ISIN eines bekannten Instruments. Für manuelle Kurse gilt pro Instrument und Kurstag die letzte Zeile im Export. Ein geänderter Kurs hängt einen Preiseintrag an.
+
+`--allow-removals` meldet im Probelauf die Folgen einer Entfernung. Zusammen mit `--apply` hängt es für jede fehlende aktive Buchung eine Entfernungsfassung an. Frühere Fassungen bleiben erhalten. Vor diesem Schritt die Anzahl fehlender Buchungen für genau diese Exportdatei prüfen. Beim Tausch von Broker-Referenzen zwischen Buchungen kann die Datenbank die Eindeutigkeit nur mit einem Zwischenschritt wahren. Der Import meldet solche Zyklen mit `broker_ref_cycle` und verlangt eine vorherige Klärung.
+
+`--apply` übernimmt alle Änderungen in einer Transaktion. Bei einer Ablehnung oder einem Schreibfehler bleibt der vorherige Datenstand erhalten. Für den Rückweg nach einem erfolgreichen Import die veränderte Datei beiseitelegen und die private Kopie von vor dem Import nach dem unten beschriebenen Verfahren zurücklegen. Die Preise und Buchungsfassungen aus dem Import stehen weiterhin in der beiseitegelegten Datei. Die Tests in `tests/test_journal_db_import.py` proben Import, Upgrade von Schema 4 auf 5, Zeilenerhalt und Integritätsregeln mit synthetischen Daten in temporären SQLite-Dateien.
+
 ## Sternschema
 
 Nach dem Öffnen mit `open_journal` stehen die Analysesichten auf derselben SQLite-Verbindung bereit. `fakt_buchung` enthält je `(konto_id, txn_id)` die gültige Fassung aus `buchung_gueltig`. `dim_instrument` hat den Schlüssel `(konto_id, isin)`, `dim_konto` den Schlüssel `konto_id`. `dim_datum` enthält jeden ISO-Tag mit einer gültigen Buchung oder einem datierten manuellen Kurs einmal. Frühere Fassungen, entfernte Buchungen und undatierte Kurse tragen keinen Tag bei.
