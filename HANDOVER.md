@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 483
-current_pr: null
+current_pr: 683
 integration_branch: agents/d1-journal
 issues: [483, 484, 485, 486, 682, 487, 488, 489]
 ---
@@ -17,15 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- **#483**: PR #683 (`issue-483-journal-db`) is open for review; full CI passed for `6f07acf`.
 
 ## Next step
 
-- Start with issue **#483** as `WORKER`.
+- Review PR #683 against #483 as `REVIEWER`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- None open.
 
 ## Known pitfalls
 
