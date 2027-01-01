@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 561
-current_pr: 675
+next_role: WORKER
+current_issue: 562
+current_pr: null
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
@@ -10,16 +10,16 @@ issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 
 ## Done
 
-- PR #674 merged as `a017a91` after full GitHub CI for `65e4298`. Issue #560 is closed.
-- The public page now has registration, verification, resend and recovery views. The review fixed the missing reason for a used-up resend and one focus assertion that could not fail.
+- PR #675 merged as `915550d` after full GitHub CI for `7ea49dd`. Issue #561 is closed.
+- Members have an empty personal area. The owner dashboard has sign-out and rechecks the session after a tab change or a refusal. The review made a refusal cover the page at once and kept the keyboard focus over a recheck.
 
 ## In progress
 
-- PR #675 implements issue #561 (personal area, sign-out, session rechecks) and awaits review.
+- Nothing.
 
 ## Next step
 
-- Review PR #675. Its reviewer brief lists the judgment calls and limits.
+- Implement issue #562: prove account and product isolation across the web stack.
 
 ## Open questions
 
