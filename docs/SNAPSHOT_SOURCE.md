@@ -74,9 +74,10 @@ Bereiche und Datenherkunft:
   jeweiligen `results`-Tag (`scope='depot'|'watchlist', key='', name='bundle'`). Eine fehlende
   Watchlist hat keinen Eintrag in `source_times`.
 - `markets`: Quellzeiten für Kurse und Marktstimmung aus `results`
-  (`scope='markets', key='', name='source_times'`). Nach einem unvollständigen
-  Yahoo-Kursabruf oder bei Rückgriff auf eine bereits verfügbare Kurshistorie
-  bleibt die vorige Kurszeit erhalten. Fehlt sie, ist die Kurszeit unbekannt. Für
+  (`scope='markets', key='', name='source_times'`). Bei einem unvollständigen oder
+  für den Tagesvergleich unbrauchbaren Yahoo-Kursabruf und beim Rückgriff auf
+  eine bereits verfügbare Kurshistorie bleibt die vorige Kurszeit erhalten.
+  Fehlt eine gültige vorige Kurszeit, ist sie unbekannt. Für
   die Marktstimmung zählt der älteste Abrufzeitpunkt der angezeigten Werte, auch bei einem
   übernommenen Wert. `total_count` ist 2. Zu älteren Marktständen ohne passende
   Quellzeiten liefert `MarketBundle.fetched_at` wie bisher einen Zeitstempel

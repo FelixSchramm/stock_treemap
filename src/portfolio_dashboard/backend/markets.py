@@ -1,5 +1,6 @@
 """Prepare the public market tab and its synthetic equivalent for snapshot storage."""
 
+import json
 import logging
 import sqlite3
 import threading
@@ -37,6 +38,7 @@ from portfolio_dashboard.watchlist_quotes import PERIODS
 from portfolio_dashboard.watchlist_sheet import EXCHANGES
 
 from . import store
+from .codec import decode
 from .live_data import (
     ListingKey,
     checked_quote,
@@ -238,14 +240,21 @@ def _previous_quote_source(db: sqlite3.Connection) -> datetime | None:
     if previous is None:
         return None
     stamp = previous.payload.fetched_at
-    sources = store.get_result(db, "markets", "", "source_times", dict[str, datetime | None])
-    if (
-        sources is not None
-        and sources.as_of == previous.as_of
-        and sources.payload.get("bundle_fetched_at") == stamp
-    ):
-        return sources.payload.get("quotes")
-    return stamp
+    row = db.execute(
+        "SELECT payload FROM results WHERE scope = 'markets' AND key = '' "
+        "AND name = 'source_times' AND as_of = ?", (previous.as_of.isoformat(),),
+    ).fetchone()
+    if row is None:
+        return stamp
+    try:
+        sources = json.loads(row[0])
+        if not isinstance(sources, dict):
+            return None
+        if decode(datetime, sources.get("bundle_fetched_at")) != stamp:
+            return stamp
+        return decode(datetime | None, sources.get("quotes"))
+    except (TypeError, ValueError):
+        return None
 
 
 def refresh_markets(
@@ -347,7 +356,12 @@ def refresh_markets(
     )
     with db:
         # Only a refresh without quote or history fallbacks advances the price source time.
-        quote_fallback = retained_history or bool(filled) or len(asset_quotes) < len(market_overview.ASSETS)
+        quote_fallback = (
+            retained_history or bool(filled)
+            or len(asset_quotes) < len(market_overview.ASSETS)
+            or any(entry.quote.percent("Heute") is None
+                   for entry in groups[market_overview.ASSETS_GROUP].entries)
+        )
         quote_source_at = _previous_quote_source(db) if quote_fallback else now
         sentiment_source_at = min(
             (reading.fetched_at for reading in sentiment if reading.value is not None and reading.fetched_at),

@@ -639,7 +639,7 @@ def test_refresh_markets_uses_previous_close_for_assets_and_leaves_others_unchan
 def test_refresh_markets_rejects_unusable_asset_previous_close(
     index_provider, monkeypatch, tmp_path, bad_prev, quote_day, expected_price,
 ):
-    """#528 AC3: unusable previous close or mismatched quote day yields missing_reference_close."""
+    """Unusable asset quotes leave the previous price source time in place (#528, #580)."""
     started = datetime(2026, 10, 28, 18, 0, tzinfo=UTC)
     day = started.date()
     observed = datetime.combine(quote_day, time(12, 0), UTC)
@@ -654,6 +654,11 @@ def test_refresh_markets_rejects_unusable_asset_previous_close(
     monkeypatch.setattr(economic_calendar, "load_events", Mock(return_value=((), True)))
     monkeypatch.setattr(requests, "get", FakeFeeds({"ECB": ECB_CSV.replace(b"2026-12", b"2026-10")}))
     with closing(store.open_store(tmp_path / "markets.sqlite")) as db:
+        previous = started - timedelta(days=1)
+        with db:
+            store.upsert_result(db, store.Result(
+                "markets", "", "bundle", previous.date(), replace(markets.demo_markets(), fetched_at=previous),
+            ))
         ok = markets.refresh_markets(
             db, started,
             ticker_factory=lambda s: _OverrideBarsTicker(yahoo.factory(s), bars) if s in asset_symbols
@@ -665,6 +670,8 @@ def test_refresh_markets_rejects_unusable_asset_previous_close(
             },
         )
         bundle = store.get_result(db, "markets", "", "bundle", markets.MarketBundle).payload
+        sources = store.get_result(db, "markets", "", "source_times", dict[str, datetime | None])
+        assert sources.payload["quotes"] == previous
     assert ok is True
     for entry in bundle.groups[market_overview.ASSETS_GROUP].entries:
         assert entry.status == "ok" and entry.quote.price == expected_price
@@ -728,6 +735,27 @@ def test_refresh_markets_failed_quote_request_still_stores_bundle(
         "oldest_at": previous.isoformat(), "newest_at": bundle.fetched_at.isoformat(),
         "known_count": 2, "total_count": 2, "as_of": started.date().isoformat(),
     }
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    ("{", None),
+    ('"invalid"', None),
+    ("{}", None),
+    (json.dumps({"bundle_fetched_at": NOW.isoformat(), "quotes": NOW.replace(tzinfo=None).isoformat()}), None),
+    (json.dumps({"bundle_fetched_at": NOW.isoformat(), "quotes": NOW.isoformat(), "sentiment": "invalid"}), NOW),
+])
+def test_refresh_markets_recovers_from_invalid_source_metadata(settings, plain_markets, payload, expected):
+    """An incomplete refresh can replace malformed metadata without inventing a price time."""
+    with closing(store.open_store(settings.db_path)) as db:
+        assert markets.refresh_markets(db, NOW, clock=lambda: NOW, http_get=FakeFeeds())
+        with db:
+            db.execute("UPDATE results SET payload = ? WHERE scope = 'markets' AND name = 'source_times'",
+                       (payload,))
+        later = NOW + timedelta(days=1)
+        assert markets.refresh_markets(db, later, clock=lambda: later, http_get=FakeFeeds())
+        sources = store.get_result(db, "markets", "", "source_times", dict[str, datetime | None])
+        assert sources.payload["bundle_fetched_at"] == later
+        assert sources.payload["quotes"] == expected
 
 
 def _market_key(item):
