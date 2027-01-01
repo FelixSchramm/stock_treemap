@@ -1,21 +1,17 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 558
-current_pr: null
+current_pr: 672
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
 
 # HANDOVER
 
-## Done
-
-- #557 closed after PR #671 merged into `agents/app-auth` with green GitHub CI.
-
 ## In progress
 
-- #558 is queued for the worker.
+- PR #672 implements #558. All 221 tests in the four affected files and Ruff passed locally.
 
 ## Next step
 
-- Start #558 from `agents/app-auth`.
+- Review PR #672 against AC1–AC4 and verify the full GitHub CI for the PR head.
