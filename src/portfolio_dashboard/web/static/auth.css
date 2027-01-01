@@ -78,7 +78,7 @@ a.auth-button { display: grid; place-items: center; color: inherit; text-decorat
 }
 .accounts h2 { font-size: 1.125rem; }
 .accounts-actions { display: flex; flex-wrap: wrap; gap: var(--space-s); margin-top: var(--space-xs); }
-.accounts-actions .auth-button { flex: 1 1 6rem; width: auto; background: transparent; }
+.accounts-actions .auth-button { flex: 1 1 auto; width: auto; background: transparent; }
 
 @media (min-width: 768px) {
   .auth-page { grid-template-columns: minmax(0, 1fr) minmax(0, 26rem); align-items: center; gap: var(--space-xl); }
