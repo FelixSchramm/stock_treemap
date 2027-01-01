@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 561
-current_pr: null
+current_pr: 675
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
@@ -15,11 +15,11 @@ issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 
 ## In progress
 
-- Nothing. Issue #561 has not been started.
+- PR #675 implements issue #561 (personal area, sign-out, session rechecks) and awaits review.
 
 ## Next step
 
-- Implement issue #561 (isolated personal area, sign-out clears browser state) on a new branch from `agents/app-auth`.
+- Review PR #675. Its reviewer brief lists the judgment calls and limits.
 
 ## Open questions
 
