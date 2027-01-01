@@ -49,6 +49,8 @@ Make the same approach usable for another product through configuration and adap
 - Use `AccountRepository.get_or_create` in `identity/store.py` for an opaque account ID. The SQLite adapter checks the configured product, canonical issuer and verified email before opening storage. The host assigns permissions and workspaces.
 - Pass the absolute static, snapshot and business-store paths as `forbidden_roots` even before those locations exist. Reserve a dedicated private identity directory under a service-controlled parent.
 - SQLite schema v1 bootstraps only an empty, unmarked database. The schema, version and first mapping commit together. See `docs/APP_AUTH.md` for backup and recovery.
-- `web/server.py:create_app(None, app_auth=...)` selects the hosted FastAPI app before snapshot setup. Hosted routes use the `require_user` and `require_owner` dependencies in `web/app_auth.py`.
+- `web/server.py:create_app(source, app_auth=...)` selects the hosted FastAPI app. Pass `source=None` for the public shell and sessions without a dashboard dataset.
 - `AppAuth` derives the expected Firebase issuer from `HostedProductSettings.browser.provider_project`. Owner access also requires a matching product key and the explicitly configured owner subject.
 - The session status endpoint supplies the current CSRF proof, and a successful exchange returns its replacement. Status leaves the session cookie alone so an older response cannot clear a newer cookie.
+- `AppAuth.install` checks the owner before routing except for explicit method/path allowlists. `require_owner` in `web/app_auth.py` reuses the verified principal for the request.
+- The hosted dashboard marks its HTML with `data-hosted`. The shared browser API client reads the current CSRF proof from `GET /api/auth/session` before a dashboard POST.
