@@ -2054,9 +2054,21 @@ def test_import_preview_confirm_cancel_double_submit_and_safe_errors():
                 errors: [{{ code: "missing_field", field: "summary", message: "Pflichtfeld fehlt." }}],
               }}, 422);
             }}
+            if (previewMode === "deleted") {{
+              return reply({{ ...preview, watchlist_effect: {{
+                action: "deleted_replay",
+                creates_report: false,
+                creates_intent: false,
+                creates_replica_op: false,
+                identity_status: null,
+                existing_report_id: null,
+                note: "Der Bericht zu diesem Lauf wurde bereits gelöscht und wird nicht erneut angelegt.",
+              }} }});
+            }}
             return reply(preview);
           }}
           if (path === "/api/reports/import/confirm") {{
+            if (previewMode === "deleted") return reply({{}}, 409);
             await new Promise((resolve) => {{ releaseConfirm = resolve; }});
             return reply(confirmAnswer);
           }}
@@ -2097,7 +2109,21 @@ def test_import_preview_confirm_cancel_double_submit_and_safe_errors():
         const afterCancel = text(page);
         const confirmsAfterCancel = sent.filter((r) => r.path.endsWith("/confirm")).length;
 
-        // 4. Valid file -> preview -> confirm -> rapid double click only submits once.
+        // 4. Deleted replay -> conflict message and no confirmation, even on a forced click.
+        previewMode = "deleted";
+        fileInput.files = [{{ name: "deleted.json", size: 120, text: async () => '{{"run_id":"run-synth-1"}}' }}];
+        await submitPreview();
+        const deletedText = text(page);
+        const deletedBox = all(page, "input").find((i) => i.attributes.id === "import-confirm-check");
+        const deletedButton = named("Import bestätigen und speichern");
+        const deletedBoxHidden = !deletedBox;
+        const deletedButtonDisabled = deletedButton.getAttribute("disabled") !== null;
+        await deletedButton.listeners.click();
+        const confirmsAfterDeleted = sent.filter((r) => r.path.endsWith("/confirm")).length;
+        await named("Abbrechen").listeners.click();
+
+        // 5. Valid file -> preview -> confirm -> rapid double click only submits once.
+        previewMode = "valid";
         fileInput.files = [{{ name: "good.json", size: 120, text: async () => '{{"run_id":"run-synth-1"}}' }}];
         await submitPreview();
         const confirmBox = all(page, "input").find((i) => i.attributes.id === "import-confirm-check");
@@ -2119,6 +2145,7 @@ def test_import_preview_confirm_cancel_double_submit_and_safe_errors():
         console.log(JSON.stringify({{
           badText, oversizeSent, oversizeText, previewText, sourceLinks,
           afterCancel, confirmsAfterCancel,
+          deletedText, deletedBoxHidden, deletedButtonDisabled, confirmsAfterDeleted,
           confirmCount: confirmCalls.length,
           confirmHasCsrf: Boolean(confirmCalls[0]?.csrf),
           resultText, detailLinks,
@@ -2147,6 +2174,13 @@ def test_import_preview_confirm_cancel_double_submit_and_safe_errors():
     assert result["sourceLinks"] == [["Jahresbericht 2026", "https://example.invalid/bericht"]]
     assert "Vorschau verworfen" in result["afterCancel"]
     assert result["confirmsAfterCancel"] == 0
+    assert "Konflikt – Speicherung gesperrt" in result["deletedText"]
+    assert "wurde bereits gelöscht" in result["deletedText"]
+    assert "Export für einen anderen Lauf" in result["deletedText"]
+    assert "Vorhandenen Bericht öffnen" not in result["deletedText"]
+    assert result["deletedBoxHidden"] is True
+    assert result["deletedButtonDisabled"] is True
+    assert result["confirmsAfterDeleted"] == 0
     assert result["confirmCount"] == 1
     assert result["confirmHasCsrf"] is True
     assert "Bericht gespeichert" in result["resultText"]

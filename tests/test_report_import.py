@@ -32,6 +32,7 @@ from test_report_access import (
 
 from portfolio_dashboard.analysis_report import MAX_REPORT_BYTES, ReportOrigin
 from portfolio_dashboard.analysis_report_store import (
+    ReportKeyLookup,
     ReportStoreError,
     SqliteAnalysisReportStore,
 )
@@ -294,14 +295,32 @@ def test_confirm_replay_conflict_and_deleted_replay(tmp_path: Path) -> None:
     assert conflict_resp.status_code == 409
     assert _store_counts(h.store) == (1, 1, 1)
 
-    # Replaying a deleted run_id fails safely with 409 and creates no new report.
+    # Neither the original nor a changed payload can recreate a deleted run.
     h.store.delete_report(first_body["report_id"])
-    deleted_prev = h.preview(export).json()
-    deleted_resp = h.confirm(
-        {"preview_token": deleted_prev["preview_token"], "confirmed": True, "report": export}
-    )
-    assert deleted_resp.status_code == 409
-    assert len(h.store.list_history().items) == 0
+    counts_after_delete = _store_counts(h.store)
+    assert counts_after_delete == (0, 1, 2)
+    for candidate in (export, changed):
+        deleted_preview = h.preview(candidate)
+        assert deleted_preview.status_code == 200
+        deleted_body = deleted_preview.json()
+        deleted_effect = deleted_body["watchlist_effect"]
+        assert deleted_effect == {
+            "action": "deleted_replay",
+            "creates_report": False,
+            "creates_intent": False,
+            "creates_replica_op": False,
+            "identity_status": None,
+            "existing_report_id": None,
+            "note": str(ReportStoreError("deleted_replay")),
+        }
+        assert deleted_body["summary"] == candidate["summary"]
+        assert _store_counts(h.store) == counts_after_delete
+        deleted_confirm = h.confirm(
+            {"preview_token": deleted_body["preview_token"], "confirmed": True, "report": candidate}
+        )
+        assert deleted_confirm.status_code == 409
+        assert deleted_confirm.json() == {"detail": deleted_effect["note"]}
+        assert _store_counts(h.store) == counts_after_delete
 
 
 def test_confirm_accepts_blocked_dcf_and_keeps_server_origin(tmp_path: Path) -> None:
@@ -685,7 +704,8 @@ def test_storage_errors_map_to_safe_status_codes(tmp_path: Path) -> None:
     """Busy store and OSError map to safe 503 messages without leaking internals."""
 
     class BusyStore:
-        def get_report_by_key(self, origin, run_id):
+        def lookup_report_key(self, origin, run_id):
+            """Simulate a locked repository during preview."""
             raise ReportStoreError("busy")
 
         def save_report(self, ingested, *, original_source=None, verified_identity=None):
@@ -699,8 +719,9 @@ def test_storage_errors_map_to_safe_status_codes(tmp_path: Path) -> None:
     assert "disk" not in resp.text
 
     class SaveFailingStore:
-        def get_report_by_key(self, origin, run_id):
-            return None
+        def lookup_report_key(self, origin, run_id):
+            """Simulate an available repository with an unused key."""
+            return ReportKeyLookup()
 
         def save_report(self, ingested, *, original_source=None, verified_identity=None):
             raise OSError("disk full secret path")

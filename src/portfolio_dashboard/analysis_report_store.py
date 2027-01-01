@@ -901,6 +901,14 @@ class HistoryPage:
     next_cursor: HistoryCursor | None
 
 
+@dataclass(frozen=True, slots=True)
+class ReportKeyLookup:
+    """Active report, deletion marker, or absent key when both fields are empty."""
+
+    report: StoredReport | None = None
+    deleted: bool = False
+
+
 @runtime_checkable
 class AnalysisReportRepository(Protocol):
     """Repository boundary allowing later hosted storage without changing callers."""
@@ -921,6 +929,10 @@ class AnalysisReportRepository(Protocol):
 
     def get_report_by_key(self, origin: ReportOrigin, run_id: str) -> StoredReport | None:
         """Return an active report by ``(origin, run_id)``, or ``None`` if absent or deleted."""
+        ...
+
+    def lookup_report_key(self, origin: ReportOrigin, run_id: str) -> ReportKeyLookup:
+        """Read an active report or detect a deleted or absent key without deleted content."""
         ...
 
     def list_history(
@@ -1871,24 +1883,28 @@ class SqliteAnalysisReportStore:
         :param run_id: Run identifier bound to that origin.
         :return: :class:`StoredReport` or ``None``.
         """
+        return self.lookup_report_key(origin, run_id).report
+
+    def lookup_report_key(self, origin: ReportOrigin, run_id: str) -> ReportKeyLookup:
+        """Read a report key and any active report in one read transaction.
+
+        :param origin: Server-assigned report origin.
+        :param run_id: Run identifier bound to that origin.
+        :return: The active report, a content-free deletion marker, or an absent key.
+        """
         if not isinstance(origin, ReportOrigin):
             raise ReportStoreError("invalid_input")
         normalized_run_id = _require_clean_text(run_id, MAX_KEY_LENGTH)
         with self._transaction(write=False) as connection:
             row = connection.execute(
-                "SELECT k.report_id, k.origin, k.generation, "
-                "r.archived_at, p.payload_json, p.payload_sha256, "
-                "i.symbol, i.venue, i.currency, i.isin, i.share_form, "
-                "i.identity_status, i.original_source, "
-                "i.verified_instrument_id, i.verified_source, i.verified_at "
-                "FROM report_keys k "
-                "JOIN report_records r ON r.report_id = k.report_id "
-                "JOIN report_payloads p ON p.report_id = k.report_id "
-                "JOIN report_identities i ON i.report_id = k.report_id "
-                "WHERE k.origin = ? AND k.run_id = ? AND k.state = 'active'",
+                "SELECT report_id, state FROM report_keys WHERE origin = ? AND run_id = ?",
                 (origin.value, normalized_run_id),
             ).fetchone()
-            return None if row is None else _row_to_stored_report(row)
+            if row is None:
+                return ReportKeyLookup()
+            if row["state"] == "deleted":
+                return ReportKeyLookup(deleted=True)
+            return ReportKeyLookup(report=self._fetch_active_report(connection, row["report_id"]))
 
     def list_history(
         self,
