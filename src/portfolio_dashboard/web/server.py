@@ -103,6 +103,7 @@ from portfolio_dashboard.valuation_overview import (
     OverviewRow,
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
+from portfolio_dashboard.web.account_admin import install_account_page
 from portfolio_dashboard.web.app_auth import AppAuth, require_owner
 from portfolio_dashboard.web.public_login import install_public_login
 from portfolio_dashboard.web.report_access import (
@@ -696,9 +697,10 @@ def create_app(
     app.add_middleware(_PrivateNoStore)
     if app_auth is not None:
         public_routes = install_public_login(app, static_files, app_auth.product, dashboard=source is not None)
+        install_account_page(app, static_files, app_auth.product)
         app_auth.install(
-            app, clock=clock, may_write=is_private_peer,
-            public_routes=public_routes, sign_in_pages=frozenset({"/dashboard"} if source is not None else ()),
+            app, clock=clock, may_write=is_private_peer, public_routes=public_routes,
+            sign_in_pages=frozenset({"/accounts", "/dashboard"} if source is not None else {"/accounts"}),
         )
     if source is None:
         return app

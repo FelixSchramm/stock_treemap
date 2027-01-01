@@ -183,6 +183,19 @@ def test_session_principal_preserves_email_verification_state(sdk, sessions):
     )
 
 
+@pytest.mark.parametrize(("claim", "text"), [
+    ("Synthetic Name", "Synthetic Name"), (" pad\u202e\x00ded\n ", "padded"), ("\ud800x", "x"),
+    ("n" * 400, "n" * 320), (None, ""), (42, ""), (["a"], ""),
+])
+def test_profile_claims_are_bounded_text_and_never_identify(sdk, sessions, claim, text):
+    """#601: name and address are display text the account holder controls."""
+    sdk.auth.verify_session_cookie.return_value.update(name=claim, email=claim)
+    principal = sessions.verify_session(_COOKIE)
+    assert (principal.name, principal.email) == (text, text)
+    assert principal == VerifiedIdentity(principal.issuer, principal.subject, principal.product_key, True)
+    assert not text or text not in repr(principal)
+
+
 def test_token_kinds_cannot_be_substituted(sdk, sessions):
     """Reject the other token kind even if a verifier returned its claims."""
     sdk.auth.verify_id_token.return_value = _claims(_SESSION_ISSUER)

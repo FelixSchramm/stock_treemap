@@ -15,7 +15,7 @@ wird nicht global installiert; man nennt dem Agenten diesen Pfad.
 |---|---|
 | Anbieter (Firebase Authentication) | Konten, Passwörter, E-Mails, Adressbestätigung, Token, Sperren und Widerruf. Eine erfolgreiche Anmeldung gibt keine Rechte im Produkt. |
 | Host (die Produkt-App) | Sitzung, öffentliche Routen, Netzgrenze, Besitzerzuordnung und jede Zugriffsprüfung. |
-| Datenhoheit | Der Altbestand gehört allein dem ausdrücklich zugeordneten Besitzer. Jedes andere Konto beginnt mit einem leeren Bereich. Die interne Konto-ID kennzeichnet ein Konto und gewährt nichts. |
+| Datenhoheit | Der Altbestand gehört allein dem ausdrücklich zugeordneten Besitzer. Jedes andere Konto wartet auf dessen [Freigabe](#konten-freigeben) und beginnt danach mit einem leeren Bereich. Die interne Konto-ID kennzeichnet ein Konto und gewährt nichts. |
 
 Produkte teilen weder Anbieterprojekt noch Cookies, Sitzungen oder Konten. Es gibt kein SSO.
 
@@ -166,11 +166,21 @@ Login. `FIREBASE_AUTH_EMULATOR_HOST` darf nicht gesetzt sein.
 
 ### Besitzer ausdrücklich zuordnen
 
-Ohne `HOST_OWNER_SUBJECT` gibt es keinen Besitzer. Zum Zuordnen meldet sich der Besitzer einmal an,
-der Betreiber liest in der Firebase-Konsole unter Authentication > Users die „User UID“ dieses
+Ohne `HOST_OWNER_SUBJECT` gibt es keinen Besitzer und niemand kann Konten freigeben. Zum Zuordnen
+meldet sich der Besitzer einmal an (er sieht noch „Wartet auf Freigabe“), der Betreiber liest in der Firebase-Konsole unter Authentication > Users die „User UID“ dieses
 Kontos, trägt sie ein und startet neu. Die Zuordnung gilt nur mit passendem Produkt, Projekt und
 bestätigter Adresse. Registrierung, Reihenfolge, Name oder E-Mail-Adresse machen niemanden zum
-Besitzer. Wird das Konto gelöscht und neu angelegt, hat es eine neue UID.
+Besitzer. Wird das Konto gelöscht und neu angelegt, hat es eine neue UID. Das Besitzerkonto braucht
+keine Freigabe.
+
+### Konten freigeben
+
+Jeder darf ein Konto anlegen, hinein kommt es erst durch den Besitzer. Er meldet sich an, öffnet
+„Konten“ in der Statusleiste (ohne Depot „Konten freigeben“ in „Mein Bereich“) und wählt je Konto
+**Freigeben**, **Ablehnen** oder **Sperren**. Es gibt keine Benachrichtigung per Mail; wartende Konten
+stehen nur auf dieser Seite. Auch diese Aktionen brauchen die direkte private Verbindung. Vor der
+Freigabe die E-Mail-Adresse prüfen: Den Namen wählt der Kontoinhaber selbst. Wirkung je Stand:
+[Freigabe neuer Konten](APP_AUTH.md#freigabe-neuer-konten).
 
 ### Private Besitzerfreigabe für Berichte (#540)
 
@@ -187,6 +197,8 @@ der Besitzerprüfung der App.
 | Vorgang | Wirkung |
 |---|---|
 | „Abmelden“ in der App | Beendet die Sitzung dieses Browsers sofort. Andere Geräte bleiben angemeldet, das Firebase-Konto bleibt unverändert. |
+| „Sperren“ unter „Konten“ | Beendet alle Sitzungen des Kontos in dieser App und verweigert neue. Umkehrbar durch „Freigeben“; das Firebase-Konto bleibt unverändert. |
+| „Ablehnen“ unter „Konten“ | Verweigert ab der nächsten Anfrage den Zugriff, die Anmeldung selbst bleibt möglich. |
 | Neustart der App | Beendet alle Sitzungen dieser App. |
 | Konto in Firebase sperren oder löschen | Gilt ab der nächsten geschützten Anfrage, weil die App jedes Mal auf Widerruf prüft. Löschen vergibt bei neuer Registrierung eine neue Konto-ID; Sperren ist umkehrbar. |
 | `auth.revoke_refresh_tokens(uid)` (Admin SDK) oder neues Passwort | Widerruft alle Sitzungen des Kontos, auch auf anderen Geräten. |
@@ -197,8 +209,12 @@ Berichtsarchivs (#540) ist davon getrennt.
 
 ## Kontozuordnung sichern
 
-`identity.sqlite3` verbindet Anbieterkonten mit den internen Konto-IDs. Geht sie verloren, erhalten
-alle Konten neue IDs. Die Sicherung läuft auch bei laufender App:
+`identity.sqlite3` verbindet Anbieterkonten mit den internen Konto-IDs und hält Freigabestand, Name,
+E-Mail-Adresse und Registrierungsdatum. Geht sie verloren, erhalten alle Konten neue IDs und warten
+erneut auf die Freigabe. Vor einem Programm-Update sichern: Das Update von Schema 1 auf 2 passiert beim
+ersten Zugriff, eine ältere Programmversion startet damit keine Anmeldung mehr (503). Eine
+Wiederherstellung setzt auch spätere Freigaben und Sperren zurück, danach die Liste prüfen. Die
+Sicherung läuft auch bei laufender App:
 
 ```sh
 umask 077
@@ -220,6 +236,7 @@ Heute haben Mitglieder keine Daten und keine Datenrouten. Bevor ein Import oder 
 Konto benutzt wird, muss gelten:
 
 - Der Server leitet das Konto aus `require_user(request).account_id` ab, nie aus der Anfrage.
+  `require_user` lässt nur freigegebene Konten durch.
 - Jede Liste, Detailansicht, Änderung, Datei, jeder Auftrag, Worker und Cache ist auf dieses Konto
   beschränkt.
 - Die Route ist ausdrücklich für Mitglieder freigegeben (`public_routes` in `AppAuth.install`) und
@@ -234,7 +251,8 @@ Konto benutzt wird, muss gelten:
 2. **Optional eine sichere Startseite:** denselben Einstieg ohne `PORTFOLIO_SNAPSHOT_DIR`,
    `HOST_OWNER_SUBJECT` und `APP_AUTH_FIREBASE_API_KEY` starten. Er lädt kein Depot, kennt keinen
    Besitzer und deaktiviert die Anmeldeaktionen; alte Sitzungen sind mit dem Neustart ungültig. Die
-   Sitzungs-API nimmt gültige Token weiter an, solche Konten sehen nur den leeren Bereich. Soll sich
+   Sitzungs-API nimmt gültige Token weiter an, solche Konten sehen nur die Warteseite oder, falls schon
+   freigegeben, den leeren Bereich. Ohne Besitzer kann niemand neu freigegeben werden. Soll sich
    niemand mehr anmelden können, den Prozess gestoppt lassen oder die Anmeldemethoden in Firebase
    deaktivieren.
 3. **Nie** unter derselben Adresse, DNS-Namen oder Proxy auf

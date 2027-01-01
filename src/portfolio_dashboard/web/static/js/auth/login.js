@@ -23,8 +23,11 @@ const MIN_PASSWORD = 6; // Firebase's minimum. A stricter project policy answers
 const RESEND_LIMIT = 3;
 const HEADINGS = {
   login: "Anmelden", register: "Konto erstellen", pending: "E-Mail bestätigen", recovery: "Passwort zurücksetzen",
-  account: "Mein Bereich",
 };
+// What the account view says depends on the owner's decision.
+const ACCESS_HEADINGS = { approved: "Mein Bereich", waiting: "Wartet auf Freigabe", rejected: "Nicht freigegeben" };
+const STILL_WAITING = "Noch nicht freigegeben.";
+const BLOCKED = 423; // The session API's answer for a blocked account.
 const SIGNED_OUT = "Du bist abgemeldet.";
 const UNCONFIRMED = "Die Abmeldung auf dem Server ist nicht bestätigt. Deine Sitzung kann dort noch bis zu "
   + "acht Stunden gültig sein.";
@@ -58,6 +61,7 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
   const resend = $("resend");
   const back = $("back");
   const logout = $("logout");
+  const check = $("check");
   const retry = $("logout-retry");
   const buttons = [
     google, submit, $("forgot"), $("register"), $("register-submit"), $("register-cancel"),
@@ -106,12 +110,12 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
   }
 
   /** Switch to one view with empty fields and announce it through its heading. */
-  function show(name) {
+  function show(name, title = HEADINGS[name]) {
     view = name;
     for (const [key, element] of Object.entries(views)) element.hidden = key !== name;
     retry.hidden = true;
     clearInputs();
-    heading.textContent = HEADINGS[name];
+    heading.textContent = title;
     message.textContent = "";
     heading.focus();
   }
@@ -122,14 +126,26 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
     $("pending-email").textContent = address;
   }
 
+  /** Fill the account view with what this account may see and return its heading. Unknown means waiting. */
+  function describe({ owner, account_state: state }) {
+    const access = Object.hasOwn(ACCESS_HEADINGS, state) ? state : "waiting";
+    for (const name of Object.keys(ACCESS_HEADINGS)) $(`${name}-text`).hidden = name !== access;
+    check.hidden = access === "approved";
+    $("accounts").hidden = !owner;
+    return ACCESS_HEADINGS[access];
+  }
+
   /** Hand the confirmed session to the host; it leaves the page or keeps the visitor in the account view. */
   function activate(session) {
     signedIn = true;
     clearInputs();
     const leaving = onSession(session);
     if (!leaving) {
-      if (view !== "account") return show("account");
+      const title = describe(session);
+      if (view !== "account") return show("account", title);
       // A confirmed recheck only uncovers the view. A covered button has lost the focus by then.
+      heading.textContent = title;
+      message.textContent = "";
       views.account.hidden = false;
       if (document.activeElement === document.body) heading.focus();
       return;
@@ -205,7 +221,7 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
       }
       await operation(provider);
     } catch (error) {
-      message.textContent = failure(error?.code);
+      message.textContent = failure(error?.code ?? error?.status);
     } finally {
       password.value = newPassword.value = repeat.value = "";
       setBusy(false);
@@ -214,6 +230,7 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
 
   /** Describe a failed sign-in. The provider never joins two methods here, and neither does the app. */
   function signInFailure(code) {
+    if (code === BLOCKED) return "Dieses Konto ist gesperrt.";
     if (CANCELLED.has(code)) return "Anmeldung abgebrochen. Du kannst es erneut versuchen.";
     if (code === "auth/popup-blocked") {
       return "Das Google-Fenster wurde blockiert. Erlaube Pop-ups oder melde dich per E-Mail an.";
@@ -349,6 +366,10 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
     await release(sdk);
     show("login");
   }, () => FAILURE));
+  check.addEventListener("click", async () => {
+    await recheck();
+    if (signedIn && !$("waiting-text").hidden) message.textContent = STILL_WAITING;
+  });
   logout.addEventListener("click", leave);
   retry.addEventListener("click", leave);
   document.addEventListener("visibilitychange", () => (document.visibilityState === "hidden" ? cover() : recheck()));

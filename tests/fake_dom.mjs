@@ -53,6 +53,13 @@ class Element {
     this.append(...nodes);
   }
 
+  // Elements only. As in the browser nothing happens without a parent.
+  before(...nodes) {
+    if (!this.parent) return;
+    for (const node of nodes) node.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this), 0, ...nodes);
+  }
+
   // As in the browser: whether the node still hangs below the page, which a test marks with `page`.
   get isConnected() {
     return this.page === true || Boolean(this.parent?.isConnected);

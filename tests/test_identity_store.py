@@ -5,14 +5,17 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
 
 import pytest
 
+from portfolio_dashboard.identity import store as identity_store
 from portfolio_dashboard.identity.session import VerifiedIdentity
 from portfolio_dashboard.identity.store import (
     AccountRepository,
+    AccountState,
     IdentityStoreError,
     SqliteAccountRepository,
 )
@@ -123,7 +126,7 @@ def test_invalid_store_configuration(tmp_path):
 
 
 def test_v0_upgrade_preserves_committed_row_and_enforces_constraints(tmp_path):
-    """Upgrade a real empty v0 database, then reopen v1 with its original row intact."""
+    """Set up a real empty v0 database, then reopen it with its original row intact."""
     directory = tmp_path / "accounts"
     directory.mkdir(mode=0o700)
     database = directory / _FILENAME
@@ -134,7 +137,7 @@ def test_v0_upgrade_preserves_committed_row_and_enforces_constraints(tmp_path):
 
     account_id = _store(directory).get_or_create(_TREE)
     with closing(sqlite3.connect(database)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         insert = "INSERT INTO account_mapping VALUES (?, ?, ?, ?)"
         for row in (
@@ -185,9 +188,100 @@ def test_failed_commit_rolls_back_schema_and_rows(tmp_path, monkeypatch, initial
     assert _store(directory).get_or_create(_OTHER) != account_id
 
 
+def _version_one(directory):
+    """Write the database as the previous program version left it, with one mapping."""
+    directory.mkdir(mode=0o700)
+    database = directory / _FILENAME
+    database.touch(mode=0o600)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(identity_store._SCHEMA)
+        db.execute(f"PRAGMA application_id = {identity_store._APPLICATION_ID}")
+        db.execute("PRAGMA user_version = 1")
+        db.execute("INSERT INTO account_mapping VALUES (?, ?, ?, ?)", (
+            _TREE.product_key, _TREE.issuer, _TREE.subject, "1" * 32,
+        ))
+    return database
+
+
+def test_version_one_keeps_its_ids_and_waits_for_approval(tmp_path):
+    """#601: the update only adds; an account from before it is not let in silently."""
+    directory = tmp_path / "accounts"
+    _version_one(directory)
+    repository = _store(directory)
+    assert repository.state("1" * 32) is AccountState.WAITING
+    assert repository.accounts() == []  # No name or address until the account signs in again.
+    assert repository.get_or_create(_TREE) == "1" * 32
+    [account] = repository.accounts()
+    assert (account.account_id, account.state) == ("1" * 32, AccountState.WAITING)
+
+
+def test_a_failed_update_leaves_version_one_untouched(tmp_path, monkeypatch):
+    """#601: table and version number commit together or not at all."""
+    directory = tmp_path / "accounts"
+    database = _version_one(directory)
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        """Refuse the commit of the update."""
+        connection = real_connect(*args, **kwargs)
+        connection.set_authorizer(lambda action, operation, *_: (
+            sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT"
+            else sqlite3.SQLITE_OK
+        ))
+        return connection
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", connect)
+        with pytest.raises(IdentityStoreError, match="nicht verfügbar"):
+            _store(directory).state("1" * 32)
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("SELECT name FROM sqlite_schema WHERE type = 'table'").fetchall() == [("account_mapping",)]
+
+
+def test_new_accounts_wait_until_a_decision_that_later_sign_ins_keep(tmp_path):
+    """#601 AC1/AC3: state, first date and latest profile; only the decision changes the state."""
+    directory = tmp_path / "accounts"
+    clock = [datetime(2027, 1, 1, 12, 30, tzinfo=UTC)]
+    repository = SqliteAccountRepository(
+        directory, product_key=_TREE.product_key, issuer=_TREE.issuer, forbidden_roots=(), clock=lambda: clock[0],
+    )
+    first = repository.get_or_create(replace(_TREE, name="Synthetic Name", email="first@example.test"))
+    clock[0] += timedelta(days=1)
+    second = repository.get_or_create(_OTHER)
+    assert repository.state(first) is repository.state(second) is AccountState.WAITING
+
+    for state in (AccountState.APPROVED, AccountState.REJECTED, AccountState.BLOCKED):
+        assert repository.set_state(first, state) is True
+        assert repository.state(first) is state
+    repository.get_or_create(replace(_TREE, name="New Name", email="second@example.test"))
+    newest, oldest = repository.accounts()
+    assert (newest.account_id, newest.created_at) == (second, "2027-01-02T12:30:00+00:00")
+    assert (oldest.account_id, oldest.subject, oldest.name, oldest.email, oldest.created_at, oldest.state) == (
+        first, _TREE.subject, "New Name", "second@example.test", "2027-01-01T12:30:00+00:00", AccountState.BLOCKED,
+    )
+    assert "second@example.test" not in repr(oldest) and "New Name" not in repr(oldest)
+
+    assert repository.set_state("f" * 32, AccountState.APPROVED) is False
+    with pytest.raises(ValueError):
+        repository.set_state(first, "owner")
+    assert repository.state(first) is AccountState.BLOCKED
+
+
+def test_a_shared_file_keeps_each_products_accounts_apart(tmp_path):
+    """#601 AC4: one product neither lists nor decides the accounts of another."""
+    directory = tmp_path / "accounts"
+    book = replace(_TREE, product_key="test-book")
+    tree_store, book_store = _store(directory), _store(directory, expected=book)
+    tree_id, book_id = tree_store.get_or_create(_TREE), book_store.get_or_create(book)
+    assert [account.account_id for account in tree_store.accounts()] == [tree_id]
+    assert tree_store.set_state(book_id, AccountState.APPROVED) is False
+    assert book_store.state(book_id) is AccountState.WAITING
+
+
 @pytest.mark.parametrize("statement", [
-    "PRAGMA user_version = 2", "PRAGMA user_version = 0", "PRAGMA application_id = 42",
-    "ALTER TABLE account_mapping ADD COLUMN role TEXT",
+    "PRAGMA user_version = 3", "PRAGMA user_version = 1", "PRAGMA user_version = 0", "PRAGMA application_id = 42",
+    "ALTER TABLE account_mapping ADD COLUMN role TEXT", "DROP TABLE account_approval",
 ])
 def test_unsupported_schema_is_left_intact(tmp_path, statement):
     """Refuse unknown formats without changing even their existing data bytes."""

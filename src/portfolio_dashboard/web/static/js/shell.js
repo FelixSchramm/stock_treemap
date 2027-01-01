@@ -141,6 +141,8 @@ export async function protectHostedShell(start) {
   const signOutButton = document.getElementById("sign-out");
   signOutButton.hidden = false;
   signOutButton.addEventListener("click", signOutHere);
+  // Built here, so the direct private app, which has no accounts, ships no link to them.
+  signOutButton.before(el("a", { id: "accounts-link", href: "/accounts" }, "Konten"));
   const heading = document.querySelector("#view h1");
   if (heading) {
     heading.tabIndex = -1;

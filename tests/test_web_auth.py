@@ -18,7 +18,12 @@ from portfolio_dashboard.identity.config import (
     HostedProductSettings,
 )
 from portfolio_dashboard.identity.firebase import FirebaseSessions
-from portfolio_dashboard.identity.store import SqliteAccountRepository
+from portfolio_dashboard.identity.session import VerifiedIdentity
+from portfolio_dashboard.identity.store import (
+    AccountState,
+    IdentityStoreError,
+    SqliteAccountRepository,
+)
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.web import __main__ as web_main
 from portfolio_dashboard.web import app_auth
@@ -53,6 +58,7 @@ def hosted(tmp_path, monkeypatch):
         BrowserProductSettings(_PRODUCT, _PROJECT, "Test", "test-logo", "test-theme"), _ORIGIN,
     )
     admin = SimpleNamespace(get_app=Mock(return_value=SimpleNamespace(project_id=_PROJECT)))
+    profiles = {}
 
     def claims(value, *, app, check_revoked):
         """Return synthetic claims only for known users and the expected token kind."""
@@ -65,6 +71,7 @@ def hosted(tmp_path, monkeypatch):
             "iss": issuer, "aud": _PROJECT, "sub": subject,
             "auth_time": int(_NOW.timestamp()), "exp": int((_NOW + timedelta(hours=8)).timestamp()),
             "email_verified": True, "firebase": {"sign_in_provider": "password"},
+            "email": f"{subject}@example.test", **profiles.get(subject, {}),
         }
 
     sdk = SimpleNamespace(
@@ -114,9 +121,16 @@ def hosted(tmp_path, monkeypatch):
         """Create an offline HTTPS client with a controlled connected peer."""
         return TestClient(application or app(), base_url=origin, client=(peer, 42000))
 
+    def decide(state, subject=_MEMBER):
+        """Put one synthetic account into ``state``, as the owner would have done."""
+        account_id = accounts.get_or_create(VerifiedIdentity(_ISSUER, subject, _PRODUCT, True))
+        assert accounts.set_state(account_id, state)
+        return account_id
+
     return SimpleNamespace(
         app=app, client=client, clock=clock, sdk=sdk, provider=provider, load_sdk=load_sdk,
-        db=path / "identity.sqlite3", source=source, reader=reader,
+        db=path / "identity.sqlite3", source=source, reader=reader, accounts=accounts, decide=decide,
+        profiles=profiles,
     )
 
 
@@ -150,7 +164,7 @@ def test_anonymous_bootstrap_and_exchange(hosted, with_snapshot):
     client = hosted.client(hosted.app(with_snapshot=with_snapshot))
     anonymous = _private(client.get(_STATUS, headers={"If-None-Match": "*"}), 200)
     csrf = anonymous.json()["csrf_token"]
-    assert anonymous.json() == {"authenticated": False, "owner": False, "csrf_token": csrf}
+    assert anonymous.json() == {"authenticated": False, "owner": False, "account_state": None, "csrf_token": csrf}
     assert _SESSION not in client.cookies
     assert _BOOTSTRAP in client.cookies
     assert client.get(_STATUS).json() == anonymous.json()
@@ -162,7 +176,9 @@ def test_anonymous_bootstrap_and_exchange(hosted, with_snapshot):
     exchange = _private(_exchange(client, csrf), 200)
     refreshed = exchange.json()["csrf_token"]
     assert refreshed != csrf
-    assert exchange.json() == {"authenticated": True, "owner": False, "csrf_token": refreshed}
+    assert exchange.json() == {
+        "authenticated": True, "owner": False, "account_state": "waiting", "csrf_token": refreshed,
+    }
     cookies = SimpleCookie()
     cookies.load("; ".join(exchange.headers.get_list("set-cookie")))
     session = cookies[_SESSION]
@@ -381,14 +397,15 @@ def test_status_is_current_and_only_verified_owner_is_allowed(hosted):
     member = hosted.client(application)
     owner = hosted.client(application)
     _private(member.get("/verified"), 401)
+    hosted.decide(AccountState.APPROVED)
     member_csrf = _sign_in(member)
     owner_csrf = _sign_in(owner, _OWNER)
 
     assert _private(member.get(_STATUS), 200).json() == {
-        "authenticated": True, "owner": False, "csrf_token": member_csrf,
+        "authenticated": True, "owner": False, "account_state": "approved", "csrf_token": member_csrf,
     }
     assert _private(owner.get(_STATUS), 200).json() == {
-        "authenticated": True, "owner": True, "csrf_token": owner_csrf,
+        "authenticated": True, "owner": True, "account_state": "approved", "csrf_token": owner_csrf,
     }
     _private(member.get("/owner", headers={"X-Owner": "true", "X-Subject": _OWNER}), 403)
     _private(owner.get("/owner"), 200)
@@ -397,6 +414,184 @@ def test_status_is_current_and_only_verified_owner_is_allowed(hosted):
     _private(member.patch("/verified", headers={**_headers(member_csrf), "Origin": "https://other.example.test"}), 403)
     member_account = _private(member.patch("/verified", headers=_headers(member_csrf)), 200).json()
     assert member_account != owner.get("/verified").json()
+
+
+_ACCOUNTS = "/api/accounts"
+
+
+def _boundary(hosted, **kwargs):
+    """One host with an owner, a member route and a browser for each of two identities."""
+    application = hosted.app(member_dependency=True, **kwargs)
+    return application, hosted.client(application), hosted.client(application)
+
+
+def _decide(owner, proof, account_id, action):
+    """Send one decision like the owner page does."""
+    return owner.post(f"{_ACCOUNTS}/{account_id}/{action}", headers=_headers(proof))
+
+
+def test_a_verified_new_account_waits_and_reaches_no_private_data(hosted):
+    """#601 AC1: 403 on every private route before any data access."""
+    client = hosted.client()
+    proof = _sign_in(client)
+    assert _private(client.get(_STATUS), 200).json()["account_state"] == "waiting"
+    for path in ("/api/depot", "/api/markets", "/static/index.html", "/owner", _ACCOUNTS):
+        _private(client.get(path), 403)
+    _private(client.post("/api/requests", headers=_headers(proof), json={"kind": "full"}), 403)
+    _private(client.get("/dashboard", follow_redirects=False), 303)
+    hosted.reader.assert_not_called()
+    member = hosted.client(hosted.app(member_dependency=True))
+    _sign_in(member)
+    _private(member.get("/verified"), 403)
+
+
+def test_approval_takes_effect_on_the_next_request_of_the_same_session(hosted):
+    """#601 AC2: no new sign-in; a rejection refuses that session again."""
+    application, member, owner = _boundary(hosted)
+    _sign_in(member)
+    proof = _sign_in(owner, _OWNER)
+    _private(member.get("/verified"), 403)
+
+    [account] = _private(owner.get(_ACCOUNTS), 200).json()["accounts"]
+    assert account | {"id": "", "created_at": ""} == {
+        "id": "", "created_at": "", "name": "", "email": f"{_MEMBER}@example.test", "state": "waiting",
+    }
+    assert datetime.fromisoformat(account["created_at"]).utcoffset() == timedelta(0)
+    _private(_decide(owner, proof, account["id"], "approve"), 204)
+    assert _private(member.get("/verified"), 200).json() == {"account_id": account["id"]}
+    assert member.get(_STATUS).json()["account_state"] == "approved"
+
+    _private(_decide(owner, proof, account["id"], "reject"), 204)
+    _private(member.get("/verified"), 403)
+    assert member.get(_STATUS).json()["account_state"] == "rejected"
+
+
+@pytest.mark.parametrize("reapproved", [False, True])
+def test_blocking_ends_open_sessions(hosted, reapproved):
+    """#601 AC3: the next request is signed out, also if the owner has approved again meanwhile."""
+    application, member, owner = _boundary(hosted)
+    hosted.decide(AccountState.APPROVED)
+    _sign_in(member)
+    second = hosted.client(application)
+    _sign_in(second)
+    proof = _sign_in(owner, _OWNER)
+    [account] = owner.get(_ACCOUNTS).json()["accounts"]
+    _private(_decide(owner, proof, account["id"], "block"), 204)
+    if reapproved:
+        _private(_decide(owner, proof, account["id"], "approve"), 204)
+
+    for browser in (member, second):
+        _private(browser.get("/verified"), 401)
+        assert browser.get(_STATUS).json()["authenticated"] is False
+    again = hosted.client(application)
+    response = _exchange(again, again.get(_STATUS).json()["csrf_token"])
+    assert response.status_code == (200 if reapproved else 423)
+    assert (_SESSION in again.cookies) is reapproved
+    assert owner.get(_STATUS).json()["owner"] is True
+
+
+def test_a_block_recorded_elsewhere_ends_the_session_with_the_next_request(hosted):
+    """#601 AC3: the state is read again for every request, not taken from the sign-in."""
+    application, member, _ = _boundary(hosted)
+    hosted.decide(AccountState.APPROVED)
+    _sign_in(member)
+    _private(member.get("/verified"), 200)
+    hosted.decide(AccountState.BLOCKED)
+    _private(member.get("/verified"), 401)
+    hosted.decide(AccountState.APPROVED)
+    _private(member.get("/verified"), 401)
+
+
+@pytest.mark.parametrize("subject", [None, _MEMBER])
+@pytest.mark.parametrize("approved", [False, True])
+def test_only_the_owner_opens_the_account_view_or_decides(hosted, subject, approved):
+    """#601 AC4: neither anonymous visitors nor members, approved or not."""
+    target = hosted.decide(AccountState.WAITING, "synthetic-owner")  # Any existing account ID.
+    if approved:
+        hosted.decide(AccountState.APPROVED)
+    client = hosted.client()
+    proof = _sign_in(client, subject) if subject else client.get(_STATUS).json()["csrf_token"]
+    denied = 403 if subject else 401
+    page = _private(client.get("/accounts", follow_redirects=False), 303)
+    assert page.headers["location"] == "/" and not page.content
+    for path in (_ACCOUNTS, "/static/js/auth/accounts.js"):
+        _private(client.get(path), denied)
+    for action in ("approve", "reject", "block"):
+        _private(_decide(client, proof, target, action), denied)
+    assert hosted.accounts.state(target) is AccountState.WAITING
+
+
+def test_a_decision_needs_the_browser_proof_and_a_known_other_account(hosted):
+    """#601 AC4: no forged, cross-site or self-directed decision."""
+    application, member, owner = _boundary(hosted)
+    _sign_in(member)
+    proof = _sign_in(owner, _OWNER)
+    [account] = owner.get(_ACCOUNTS).json()["accounts"]  # The owner's own account is not listed.
+    own = hosted.decide(AccountState.WAITING, _OWNER)
+    path = f"{_ACCOUNTS}/{account['id']}/approve"
+    _private(owner.post(path, headers={"Origin": _ORIGIN}), 403)
+    _private(owner.post(path, headers={**_headers(proof), "Origin": "https://other.example.test"}), 403)
+    _private(owner.post(path, headers={"X-CSRF-Token": proof}), 403)
+    _private(owner.get(path), 405)
+    _private(_decide(owner, proof, own, "block"), 404)
+    _private(_decide(owner, proof, "f" * 32, "approve"), 404)
+    _private(_decide(owner, proof, account["id"], "promote"), 404)
+    assert hosted.accounts.state(account["id"]) is AccountState.WAITING
+    assert owner.get(_STATUS).json()["owner"] is True
+
+
+def test_the_owner_needs_no_approval(hosted):
+    """#601 AC5: even a stored block of the owner's own mapping changes nothing."""
+    hosted.decide(AccountState.BLOCKED, _OWNER)
+    client = hosted.client()
+    _sign_in(client, _OWNER)
+    _private(client.get("/owner"), 200)
+    assert client.get(_STATUS).json()["account_state"] == "approved"
+    page = _private(client.get("/accounts"), 200).text
+    assert 'data-hosted="true"' in page and "Konten freigeben" in page
+    _private(client.get("/static/js/auth/accounts.js"), 200)
+
+
+@pytest.mark.parametrize("with_snapshot", [True, False])
+def test_the_account_page_escapes_branding_and_loads_its_modules(hosted, with_snapshot):
+    """#601: a host without a dataset serves the page's modules too."""
+    client = hosted.client(hosted.app(with_snapshot=with_snapshot))
+    _sign_in(client, _OWNER)
+    for path in ("/accounts", "/static/js/auth/accounts.js", "/static/js/dom.js", "/static/js/api.js",
+                 "/static/js/auth/session.js", "/static/app.css", "/static/auth.css"):
+        _private(client.get(path), 200)
+
+
+@pytest.mark.parametrize("failing", ["state", "accounts", "set_state"])
+def test_an_unavailable_account_store_fails_closed(hosted, failing, monkeypatch):
+    """#601: without a readable decision there is no access and no half decision."""
+    application, member, owner = _boundary(hosted)
+    account_id = hosted.decide(AccountState.APPROVED)
+    member_proof = _sign_in(member)
+    proof = _sign_in(owner, _OWNER)
+    monkeypatch.setattr(hosted.accounts, failing, Mock(side_effect=IdentityStoreError("synthetic-detail")))
+    if failing == "state":
+        response = _private(member.get("/verified"), 503)
+        assert "synthetic-detail" not in response.text
+        _private(member.get(_STATUS), 503)
+        again = hosted.client(application)
+        _private(_exchange(again, again.get(_STATUS).json()["csrf_token"]), 503)
+        assert _SESSION not in again.cookies
+        _private(owner.get("/owner"), 200)
+    elif failing == "accounts":
+        _private(owner.get(_ACCOUNTS), 503)
+    else:
+        _private(_decide(owner, proof, account_id, "block"), 503)
+        _private(member.get("/verified", headers={"X-CSRF-Token": member_proof}), 200)
+
+
+def test_private_mode_without_sign_in_has_no_account_view(hosted):
+    """#601 AC5: the direct private app gains no route and no link."""
+    client = TestClient(create_app(SnapshotSource.from_demo()), client=("127.0.0.1", 42000))
+    assert client.get("/accounts").status_code == 404
+    assert client.get(_ACCOUNTS).status_code == 404
+    assert client.post(f"{_ACCOUNTS}/{'f' * 32}/approve").status_code in {404, 405}
+    assert "accounts" not in client.get("/").text
 
 
 @pytest.mark.parametrize("subject", [None, _MEMBER])
