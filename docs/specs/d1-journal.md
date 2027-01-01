@@ -54,3 +54,5 @@ database, a repeatable import, an exact comparison and an encrypted backup. Noth
 - The SQL examples in `docs/JOURNAL_DB.md`, section "Sternschema", are extracted and run by `tests/test_journal_db_views.py`; that section must hold exactly three `sql` blocks.
 - `journal_db/frozen.py:load_export(path)` validates version 1 JSON and decodes fractional cells as `Decimal`. The raw rows live under `tables`; `watchlist_header_row` preserves the original row offset.
 - `journal_db/sheet_import.py:import_frozen` previews or applies against one SQLite snapshot. Apply takes the writer lock before planning and appends booking versions after validating the final ledger.
+- `journal_db/reconcile.py:reconcile_frozen` uses one read-only SQLite snapshot and the shared FIFO ledger. Matching invalid codes are counted separately for each instrument.
+- `journal_db/reconcile.py:save_report` anchors publication to the validated private directory descriptor and links a complete mode-0600 file into a previously unused name.
