@@ -12,7 +12,7 @@ import { indexView, marketsView } from "./markets.js";
 import { reportsArchiveView } from "./report-archive.js";
 import { reportDetailView } from "./report-detail.js";
 import { importView } from "./report-import.js";
-import { parseRoute, TABS } from "./router.js";
+import { parseRoute, resumeView, TABS } from "./router.js";
 import { startView } from "./start.js";
 import { closeTerm } from "./term.js";
 import { watchlistView } from "./watchlist.js";
@@ -31,6 +31,16 @@ const analysisAreas = new Map();
 let analysisChoice;
 // Newest route outside the Handbuch, where «Zurück» leads after a hint.
 let origin = null;
+
+/** Keep a history restore hidden until a fresh document has checked the owner session. */
+export function protectHostedShell() {
+  const returnToLanding = () => location.replace(`/${resumeView(location.hash)}`);
+  addEventListener("pagehide", () => { document.body.hidden = true; });
+  addEventListener("pageshow", (event) => {
+    if (event.persisted) returnToLanding();
+  });
+  return returnToLanding;
+}
 
 /** Keep the tab links shareable, including the last sub-area of each analysis tab. */
 function updateAnalysisLinks(tabbar) {

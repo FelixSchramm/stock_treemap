@@ -109,6 +109,7 @@ async function sendPost(path, body, contentType, headers) {
       body,
     };
     if (isPrivatePath(path)) options.cache = "no-store";
+    if (path === "/api/auth/session") options.redirect = "error";
     response = await fetch(path, options);
   } catch (cause) {
     throw new Error("Der Server ist nicht erreichbar.", { cause });

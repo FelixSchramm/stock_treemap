@@ -7,11 +7,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urljoin
 
+import pytest
 from fastapi.testclient import TestClient
 from js_runtime import run_js
 
 from portfolio_dashboard.exploration.charts import TAB_GROUPS
+from portfolio_dashboard.identity.config import (
+    BrowserProductSettings,
+    HostedProductSettings,
+)
 from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.web.app_auth import AppAuth
 from portfolio_dashboard.web.server import STATIC_DIR, create_app
 from portfolio_dashboard.web.tokens import CI
 
@@ -32,6 +38,181 @@ def _client() -> TestClient:
     """Create a test client of the demo snapshot."""
     now = datetime(2026, 10, 23, 13, 0, tzinfo=UTC)
     return TestClient(create_app(SnapshotSource.from_demo(), clock=lambda: now))
+
+
+def _landing_client(product: BrowserProductSettings) -> TestClient:
+    """Build the public entry without any provider, account repository or snapshot calls."""
+    origin = "https://landing.example.test"
+    auth = AppAuth(HostedProductSettings(product, origin), None, None)
+    return TestClient(create_app(None, app_auth=auth), base_url=origin)
+
+
+def test_public_shell_uses_second_products_configured_logo_labels_and_theme():
+    """#559 AC1/AC4: host metadata changes branding and escapes text and attributes."""
+    client = _landing_client(BrowserProductSettings(
+        "fake-library", "fake-project", "Buch & <Regal>", "icon-192.png", "light",
+        provider_api_key='public"key', intro="Deine <Sammlung> im Blick.",
+        sign_in_label="Bibliothek öffnen",
+    ))
+    page = client.get("/")
+    assert page.status_code == 200 and page.headers["cache-control"] == "private, no-store"
+    assert '<html lang="de" data-theme="light">' in page.text
+    assert "<h1>Buch &amp; &lt;Regal&gt;</h1>" in page.text
+    assert "Deine &lt;Sammlung&gt; im Blick." in page.text
+    assert "Bibliothek öffnen</button>" in page.text
+    assert 'data-api-key="public&quot;key"' in page.text
+    assert 'data-dashboard="false"' in page.text
+    assert 'src="/static/icons/icon-192.png"' in page.text
+    assert client.get("/static/icons/icon-192.png").status_code == 200
+    assert client.get("/static/icons/icon-512.png").status_code == 401
+    assert client.get("/dashboard").status_code == 401
+
+
+@pytest.mark.parametrize("width", (390, 1280))
+def test_public_login_in_chromium_at_supported_widths(width):
+    """#559 AC1/AC2/AC4: verify public layout, keyboard focus and status states using offline routes."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    height = 844 if width == 390 else 800
+    client = _landing_client(BrowserProductSettings(
+        "fake-tree", "fake-project", "Stock Tree", "icon.svg", "dark", provider_api_key="fake-key",
+    ))
+    requests = []
+    sdk = {
+        "firebase-app.js": "export const initializeApp = () => ({});",
+        "firebase-auth.js": """
+            export const inMemoryPersistence = {};
+            export const initializeAuth = () => ({});
+            export class GoogleAuthProvider {}
+            export const browserPopupRedirectResolver = {};
+            export async function signInWithPopup() { throw { code: "auth/popup-closed-by-user" }; }
+            export function signInWithEmailAndPassword() {
+                return new Promise((resolve, reject) => {
+                    window.rejectSyntheticPassword = () => reject(new Error("synthetic-private-error"));
+                });
+            }
+            export async function signOut() {}
+        """,
+    }
+
+    def respond(route):
+        """Reply to every browser request from the in-process host or the injected SDK."""
+        url = route.request.url
+        requests.append(url)
+        if url.startswith(str(client.base_url)):
+            response = client.get(url)
+            route.fulfill(status=response.status_code, content_type=response.headers["content-type"], body=response.content)
+        elif url.startswith("https://www.gstatic.com/firebasejs/13.5.1/"):
+            route.fulfill(content_type="text/javascript", headers={"Access-Control-Allow-Origin": "*"},
+                          body=sdk[url.rsplit("/", 1)[-1]])
+        else:
+            route.abort()
+
+    def check_layout(page, controls):
+        """Assert each visible control fits the viewport without overflowing its box."""
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        for control in controls:
+            box = control.bounding_box()
+            assert box and 0 <= box["x"] < box["x"] + box["width"] <= width
+            assert 0 <= box["y"] < box["y"] + box["height"] <= height
+            assert control.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+
+    with playwright.sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": width, "height": height})
+            page.route("**/*", respond)
+            page.goto(str(client.base_url))
+            expect = playwright.expect
+            expect(page.get_by_role("heading", name="Stock Tree")).to_be_visible()
+            expect(page.get_by_text("Behalte dein Depot", exact=False)).to_be_visible()
+            google = page.get_by_role("button", name="Mit Google anmelden")
+            email = page.get_by_label("E-Mail-Adresse")
+            password = page.get_by_label("Passwort")
+            submit = page.get_by_role("button", name="Mit E-Mail anmelden")
+            status = page.get_by_role("status")
+            expect(google).to_be_enabled()
+            check_layout(page, (google, email, password, submit))
+            assert not any("gstatic.com" in url for url in requests)
+            expect(page.get_by_role("navigation")).to_have_count(0)
+            for control in (google, email, password, submit):
+                page.keyboard.press("Tab")
+                expect(control).to_be_focused()
+                assert control.evaluate("(el) => getComputedStyle(el).outlineStyle === 'solid'")
+            assert email.get_attribute("autocomplete") == "username"
+            assert password.get_attribute("autocomplete") == "current-password"
+            google.click()
+            expect(status).to_contain_text("Anmeldung abgebrochen")
+            check_layout(page, (status,))
+            email.fill("test@example.test")
+            password.fill("synthetic-password")
+            submit.click()
+            expect(status).to_have_text("Anmeldung läuft …")
+            expect(submit).to_be_disabled()
+            check_layout(page, (status,))
+            page.wait_for_function("() => typeof window.rejectSyntheticPassword === 'function'")
+            page.evaluate("window.rejectSyntheticPassword()")
+            expect(status).to_have_text("Anmeldung fehlgeschlagen. Bitte versuche es erneut.")
+            expect(password).to_have_value("")
+            check_layout(page, (status,))
+            assert [url for url in requests if "/api/" in url] == [str(client.base_url) + "/api/auth/session"]
+            assert not any("/dashboard" in url or "/assets/" in url for url in requests)
+        finally:
+            browser.close()
+
+
+def test_hosted_dashboard_checks_authorization_before_startup_and_hides_on_pagehide():
+    """#559 AC1/AC3: rejected startup and history restore return to a safe public path."""
+    result = _run(
+        """
+        document.documentElement = { dataset: { hosted: "true" } };
+        const listeners = {};
+        const destinations = [];
+        const paths = [];
+        globalThis.addEventListener = (name, handler) => { listeners[name] = handler; };
+        globalThis.location = {hash: "#/depot/risiko?return=https://remote.example.test", replace: (url) => destinations.push(url)};
+        globalThis.fetch = async (path) => {
+          paths.push(path);
+          return Response.json({ authenticated: true, owner: false, csrf_token: "synthetic-proof" });
+        };
+        await load("app.js");
+        listeners.pagehide();
+        listeners.pageshow({persisted: false});
+        listeners.pageshow({persisted: true});
+        console.log(JSON.stringify({paths, destinations, hidden: document.body.hidden}));
+        """
+    )
+    assert result == {
+        "paths": ["/api/auth/session"], "destinations": ["/#/depot/risiko", "/#/depot/risiko"], "hidden": True,
+    }
+
+
+@pytest.mark.parametrize(("owner", "dashboard"), [(True, True), (False, True), (True, False)])
+def test_landing_resumes_only_allowed_dashboard_routes_for_the_owner(owner, dashboard):
+    """#559 AC3: a remote return URL or free-form sub-area cannot control navigation."""
+    result = _run(
+        f"const owner = {json.dumps(owner)}, dashboard = {json.dumps(str(dashboard).lower())};\n" + """
+        const { resumeView } = await load("router.js");
+        const elements = {};
+        document.getElementById = (id) => elements[id] ??= document.createElement("test");
+        document.getElementById("auth-login").dataset = { dashboard };
+        const destinations = [];
+        globalThis.location = {
+          hash: "#/fundamental/innerer-wert?return=https://remote.example.test",
+          search: "?return=https://remote.example.test",
+          replace: (path) => destinations.push(path),
+        };
+        globalThis.fetch = async () => Response.json({ authenticated: true, owner, csrf_token: "synthetic-proof" });
+        await load("landing.js");
+        const checked = ["https://remote.example.test", "#//remote.example.test", "#/depot/%2F%2Fremote.example.test",
+          "#/technik/constructor", "#/berichte/random-id?secret=synthetic-value", "#/import"].map(resumeView);
+        console.log(JSON.stringify({destinations, checked, message: document.getElementById("auth-message").textContent}));
+        """
+    )
+    assert result == {
+        "destinations": ["/dashboard#/fundamental/innerer-wert"] if owner and dashboard else [],
+        "checked": ["#/start", "#/start", "#/depot", "#/start", "#/berichte", "#/import"],
+        "message": "Depot wird geöffnet …" if owner and dashboard else "Für dieses Konto ist kein Depot verfügbar.",
+    }
 
 
 def test_router_reads_tabs_and_sub_areas_and_opens_start_for_anything_else():

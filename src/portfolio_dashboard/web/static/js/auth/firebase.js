@@ -1,0 +1,28 @@
+/** Lazy Firebase web adapter. The browser only keeps the provider session in memory. */
+
+const SDK = "https://www.gstatic.com/firebasejs/13.5.1/";
+
+/** Import the official modular SDK only after the visitor chooses a sign-in method. */
+function importSdk() {
+  return Promise.all([import(SDK + "firebase-app.js"), import(SDK + "firebase-auth.js")]);
+}
+
+/** Initialize a Firebase app and expose only recent login and cleanup operations. */
+export async function loadFirebase({ project, apiKey }, loadSdk = importSdk) {
+  const [apps, sdk] = await loadSdk();
+  const app = apps.initializeApp({ projectId: project, authDomain: `${project}.firebaseapp.com`, apiKey });
+  const auth = sdk.initializeAuth(app, { persistence: sdk.inMemoryPersistence });
+  auth.languageCode = "de";
+
+  return {
+    async google() {
+      const { user } = await sdk.signInWithPopup(auth, new sdk.GoogleAuthProvider(), sdk.browserPopupRedirectResolver);
+      return user.getIdToken();
+    },
+    async password(email, password) {
+      const { user } = await sdk.signInWithEmailAndPassword(auth, email, password);
+      return user.getIdToken();
+    },
+    clear: () => sdk.signOut(auth),
+  };
+}

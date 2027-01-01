@@ -51,6 +51,16 @@ export const IMPORT_ROUTE = { id: "import", name: "Claude-Import" };
 export const REPORTS_ROUTE = { id: "berichte", name: "Berichte", open: true };
 export const REPORT_DETAIL_ROUTE = { id: "berichte", name: "Bericht", open: true };
 
+/** Rebuild a known return view using static routes and no query or free-form sub-area. */
+export function resumeView(hash) {
+  const { tab, sub } = parseRoute(hash);
+  if (sub === null) return `#/${tab.id}`;
+  if (tab.subs || (tab.id === "depot" && ["bestand", "rendite", "risiko"].includes(sub))) {
+    return `#/${tab.id}/${sub}`;
+  }
+  return `#/${tab.id}`;
+}
+
 /**
  * Read a location hash.
  *
