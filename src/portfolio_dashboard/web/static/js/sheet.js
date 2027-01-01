@@ -23,5 +23,6 @@ export function openSheet(title, ...content) {
  * Close the sheet; nothing happens when it is closed already.
  */
 export function closeSheet() {
-  document.getElementById("sheet").close();
+  // The page may already be empty after a sign-out, while the history buttons still work.
+  document.getElementById("sheet")?.close();
 }

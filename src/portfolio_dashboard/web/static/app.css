@@ -57,10 +57,31 @@ h2 { font-size: 20px; }
 .status-areas summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
 .status-areas .facts { padding-bottom: var(--space-xs); }
 .status-areas .facts li { overflow-wrap: anywhere; }
-#refresh {
+#refresh, #sign-out, #accounts-link, .signed-out button {
   flex: none; min-height: 36px; padding: 0 var(--space-s);
   border: 1px solid var(--neutral-axis); border-radius: var(--radius-m); background: none;
 }
+/* A tab change covers private content until the session is confirmed again. The `*` is needed because the
+   browser itself sets `visibility` on an open dialog. */
+body[data-covered], body[data-covered] * { visibility: hidden !important; }
+#sign-out { margin-left: auto; user-select: none; -webkit-user-select: none; } /* hosted only */
+#accounts-link { /* hosted only */
+  display: inline-flex; align-items: center; margin-left: auto; color: inherit; text-decoration: none;
+  user-select: none; -webkit-user-select: none;
+}
+#accounts-link + #sign-out { margin-left: 0; }
+/* Three controls leave the data stand a narrow column on a phone, so it gets a row of its own. */
+@media (max-width: 599px) {
+  html[data-hosted] #status { flex-basis: 100%; }
+}
+/* Focused after a sign-in so that a screen reader starts here; a heading is nothing to operate. */
+#view h1:focus { outline: none; }
+.signed-out {
+  display: grid; justify-items: start; gap: var(--space-m); max-width: 36rem; margin-inline: auto;
+  padding: calc(env(safe-area-inset-top) + var(--space-l)) var(--space-m) var(--space-l);
+}
+.signed-out p:empty { display: none; }
+.signed-out button { min-height: 44px; }
 #refresh-note { padding: var(--space-s) var(--space-m) 0; }
 #refresh-note:empty { display: none; }
 #refresh:disabled { opacity: .5; cursor: default; }

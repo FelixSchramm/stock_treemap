@@ -5,19 +5,54 @@
 // Every company and choice of the analysis tabs is a path of its own, so the oldest answers go.
 const CACHE_LIMIT = 40;
 const cache = new Map();
+// Set once the account of this page is gone: from then on only the session routes work.
+let closed = false;
+let denied = () => {};
 
-/** Tell whether a path carries private report or ad-hoc data that must never enter the shared cache. */
+const isSessionPath = (path) => path.startsWith("/api/auth/");
+const never = () => new Promise(() => {});
+
+/** Tell whether a path carries session, report, or ad-hoc data that must never enter the cache. */
 function isPrivatePath(path) {
   return path === "/api/reports"
     || path.startsWith("/api/reports/")
     || path.startsWith("/api/reports?")
-    || path.startsWith("/api/adhoc/");
+    || path.startsWith("/api/adhoc/")
+    || path.startsWith("/api/accounts")
+    || path.startsWith("/api/auth/");
 }
 
 /** Drop any private entries from the in-memory response cache (called on sign-out). */
 export function clearPrivateCache() {
   for (const key of [...cache.keys()]) {
     if (isPrivatePath(key)) cache.delete(key);
+  }
+}
+
+/**
+ * Forget every answer and deliver none any more, open requests included. The next account gets a new page.
+ */
+export function closeApi() {
+  closed = true;
+  cache.clear();
+}
+
+/** Name who checks the session again when a protected route refuses a request. */
+export function onDenied(listener) {
+  denied = listener;
+}
+
+/** Hand an outcome to its caller only while this page still belongs to the account that asked. */
+async function whileOpen(path, request) {
+  if (isSessionPath(path)) return request();
+  if (closed) return never();
+  try {
+    const answer = await request();
+    return closed ? never() : answer;
+  } catch (error) {
+    if (closed) return never();
+    if (error.status === 401 || error.status === 403) denied();
+    throw error;
   }
 }
 
@@ -54,7 +89,12 @@ export function buildQuery(path, params = {}) {
  * @throws {Error} With a German message when the server is unreachable, reports an error (its reason, if
  *   it gives one, and its `status`) or sends an unreadable body.
  */
-export async function api(path, headers = {}) {
+export function api(path, headers = {}) {
+  return whileOpen(path, () => sendGet(path, headers));
+}
+
+/** Send one GET request, revalidating a cached answer. */
+async function sendGet(path, headers) {
   const noCache = isPrivatePath(path);
   const cached = noCache ? null : cache.get(path);
   let response;
@@ -82,7 +122,7 @@ export async function api(path, headers = {}) {
   } catch (cause) {
     throw new Error("Die Antwort des Servers ist nicht lesbar.", { cause });
   }
-  if (!noCache) {
+  if (!noCache && !closed) {
     const etag = response.headers.get("ETag");
     cache.delete(path);
     if (etag) cache.set(path, { etag, text });
@@ -93,6 +133,15 @@ export async function api(path, headers = {}) {
 
 /** Send one POST request body and parse its JSON answer. */
 async function sendPost(path, body, contentType, headers) {
+  // The session routes bring their own proof: a member or an expired session may still sign out.
+  if (globalThis.document?.documentElement?.dataset?.hosted === "true" && !isSessionPath(path)) {
+    const session = await api("/api/auth/session");
+    if (session?.owner !== true || !session.csrf_token) {
+      throw Object.assign(new Error("Eine gültige Besitzeranmeldung ist erforderlich."), { status: 403 });
+    }
+    headers = { ...headers, "X-CSRF-Token": session.csrf_token };
+    if (closed) return never();
+  }
   let response;
   try {
     const options = {
@@ -101,10 +150,12 @@ async function sendPost(path, body, contentType, headers) {
       body,
     };
     if (isPrivatePath(path)) options.cache = "no-store";
+    if (path === "/api/auth/session") options.redirect = "error";
     response = await fetch(path, options);
   } catch (cause) {
     throw new Error("Der Server ist nicht erreichbar.", { cause });
   }
+  if (response.status === 204) return null;
   const answer = await response.json().catch(() => null);
   if (!response.ok) {
     throw Object.assign(new Error(errorMessage(response.status, answer)), { status: response.status, body: answer });
@@ -119,12 +170,12 @@ async function sendPost(path, body, contentType, headers) {
  * @param {string} path Same-origin path such as `/api/requests`.
  * @param {object} body Request body.
  * @param {object} [headers] Further request headers, such as a session capability.
- * @returns {Promise<*>} Parsed JSON answer.
+ * @returns {Promise<*>} Parsed JSON answer, or null for an empty one (`204`).
  * @throws {Error} With a German message, for a refusal the reason the server gives; a refusal also carries
  *   `status` and `body`, which may name more than its text.
  */
 export async function post(path, body, headers = {}) {
-  return sendPost(path, JSON.stringify(body), "application/json", headers);
+  return whileOpen(path, () => sendPost(path, JSON.stringify(body), "application/json", headers));
 }
 
 /**
@@ -137,7 +188,7 @@ export async function post(path, body, headers = {}) {
  * @returns {Promise<*>} Parsed JSON answer.
  */
 export async function postRaw(path, rawBody, contentType = "application/json", headers = {}) {
-  return sendPost(path, rawBody, contentType, headers);
+  return whileOpen(path, () => sendPost(path, rawBody, contentType, headers));
 }
 
 /**

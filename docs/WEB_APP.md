@@ -2,8 +2,9 @@
 
 Die Web-App „Depot“ zeigt den Stand des [Pi-Backends](PI_BACKEND.md) auf Handy und Desktop
 ([ADR 0015](adr/0015-web-app.md)). Sie läuft neben der Streamlit-App, liest nur den Snapshot und
-legt Aktualisierungsaufträge und DCF-Annahmen für das Backend ab. Ein Login gibt es nicht: Den
-Zugang regelt allein das Tailnet.
+legt Aktualisierungsaufträge und DCF-Annahmen für das Backend ab. Der hier beschriebene Betrieb hat
+kein Login: Den Zugang regelt allein das Tailnet. Daneben gibt es den standardmäßig ausgeschalteten
+[Hosted-Betrieb mit Anmeldung](#hosted-betrieb-mit-anmeldung).
 
 ## Lokal starten
 
@@ -29,6 +30,7 @@ PORTFOLIO_SNAPSHOT_DIR='<Snapshot-Verzeichnis>' uv run --locked python -m portfo
 | `ADHOC_ENABLED` | Nein | `1` schaltet Bedienung und Endpunkte der [Ad-hoc-Analyse](ADHOC_ANALYSIS.md#betrieb-342) ein, sofern `DEPOT_INPUTS_DIR` gesetzt ist. Vorgabe: aus. Die Aufträge bearbeiten die optionalen Units `depot-adhoc.path` und `depot-adhoc.timer` oder ein Aufruf von Hand; Modellstarts brauchen dort zusätzlich `ADHOC_LLM_ENABLED=1`. Die Demo zeigt die Ad-hoc-Bedienung unabhängig davon, mit [erfundenen Daten](ADHOC_ANALYSIS.md#web-oberfläche-156). |
 | `DEPOT_WEB_HOST` | Auf dem Pi ja | Adresse, auf der die App lauscht, Vorgabe `127.0.0.1`. Auf dem Pi seine Tailnet-Adresse. |
 | `DEPOT_WEB_PORT` | Nein | Port, Vorgabe 8505. |
+| `APP_AUTH_MODE` | Nein | Ungesetzt oder `private`: Betrieb ohne Login wie hier beschrieben. `demo`: wie `--demo`. `hosted` weist dieser Befehl ab, siehe [Hosted-Betrieb](#hosted-betrieb-mit-anmeldung). |
 
 ## Fehlgeschlagene Läufe
 
@@ -208,6 +210,18 @@ Dienst wegen Speichermangels (`oom-kill` im Protokoll), mit
 [Service]
 MemoryMax=450M
 ```
+
+## Hosted-Betrieb mit Anmeldung
+
+Nicht eingerichtet und standardmäßig aus. Er ist ein eigener HTTPS-Prozess neben `depot-web.service`
+mit eigenem Firebase-Projekt; der Dienst oben bleibt dafür unverändert.
+
+- **Einrichten:** Einstellungen, Firebase-Projekt, Start und Besitzerzuordnung stehen in
+  [Anmeldung einrichten, betreiben und zurückbauen](APP_AUTH_SETUP.md). Fehlt eine Pflichtangabe,
+  startet er nicht. Anmelden kann man sich zurzeit nur über eine direkte private Verbindung.
+- **Zurückbauen:** zuerst den Hosted-Prozess und den Weg dorthin schließen. Nie dessen Adresse auf
+  diese App ohne Login umlegen. Die Kontozuordnung behalten und sichern
+  ([Abschalten und Rückbau](APP_AUTH_SETUP.md#abschalten-und-rückbau)).
 
 ## Tailnet-URL
 

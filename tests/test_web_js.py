@@ -1696,6 +1696,450 @@ def _js_modules(names: dict[str, str], body: str) -> object:
     return run_js(f"await import({json.dumps(FAKE_DOM.as_uri())});\n{imports}\n{body}")
 
 
+def test_firebase_web_adapter_uses_memory_and_supports_both_methods():
+    """#559 AC3: initialize the injected modular SDK in memory and clear after each login."""
+    result = _run(
+        "auth/firebase.js", "loadFirebase",
+        """
+        const calls = [];
+        const memory = {};
+        const resolver = {};
+        const auth = {};
+        let verified = true;
+        const credential = (method) => ({
+          user: { emailVerified: verified, getIdToken: async () => "synthetic-" + method },
+        });
+        const sdk = {
+          inMemoryPersistence: memory, browserPopupRedirectResolver: resolver,
+          GoogleAuthProvider: class {},
+          initializeAuth: (app, config) => {
+            calls.push([app, config.persistence === memory, Object.keys(config)]);
+            return auth;
+          },
+          signInWithPopup: (state, provider, popupResolver) => {
+            calls.push([state === auth, provider instanceof sdk.GoogleAuthProvider, popupResolver === resolver]);
+            return credential("google");
+          },
+          signInWithEmailAndPassword: (state, email, password) => {
+            calls.push([state === auth, email, password]);
+            return credential("password");
+          },
+          signOut: async (state) => { calls.push(["clear", state === auth]); },
+          createUserWithEmailAndPassword: async (state, email, password) => {
+            calls.push(["register", state === auth, email, password]);
+            state.currentUser = "synthetic-user";
+          },
+          sendEmailVerification: async (user, action) => { calls.push(["verify", user, action]); },
+          sendPasswordResetEmail: async (state, email, action) => {
+            calls.push(["reset", state === auth, email, action]);
+          },
+        };
+        const apps = { initializeApp: (config) => { calls.push(config); return "synthetic-app"; } };
+        const provider = await loadFirebase(
+          { project: "fake-project", apiKey: "fake-public-key", returnUrl: "https://landing.example.test/" },
+          async () => [apps, sdk]);
+        const google = await provider.google();
+        await provider.clear();
+        const password = await provider.password("test@example.test", "synthetic-password");
+        await provider.clear();
+        const signIns = calls.splice(0);
+        verified = false;
+        const unverified = [await provider.google(), await provider.password("test@example.test", "synthetic-password")];
+        calls.splice(0);
+        await provider.register("new@example.test", "synthetic-password");
+        await provider.sendVerification();
+        await provider.reset("new@example.test");
+        console.log(JSON.stringify({
+          calls: signIns, mails: calls, google, password, unverified, language: auth.languageCode,
+        }));
+        """,
+    )
+    assert result == {
+        "calls": [
+            {"projectId": "fake-project", "authDomain": "fake-project.firebaseapp.com", "apiKey": "fake-public-key"},
+            ["synthetic-app", True, ["persistence"]], [True, True, True], ["clear", True],
+            [True, "test@example.test", "synthetic-password"], ["clear", True],
+        ],
+        "mails": [
+            ["register", True, "new@example.test", "synthetic-password"],
+            ["verify", "synthetic-user", {"url": "https://landing.example.test/"}],
+            ["reset", True, "new@example.test", {"url": "https://landing.example.test/"}],
+        ],
+        "google": "synthetic-google", "password": "synthetic-password", "unverified": [None, None], "language": "de",
+    }
+
+
+@pytest.mark.parametrize(("scenario", "message", "steps"), [
+    ("success", "Angemeldet", ["load", "password", "exchange", "clear", "resume"]),
+    ("cancel", "Anmeldung abgebrochen.", ["load", "google", "clear"]),
+    ("blocked", "Das Google-Fenster wurde blockiert.", ["load", "google", "clear"]),
+    ("denied", "Anmeldung fehlgeschlagen.", ["load", "google", "exchange", "clear"]),
+    ("bad-exchange", "Anmeldung fehlgeschlagen.", ["load", "google", "exchange", "clear"]),
+    ("status-failure", "Angemeldet", ["load", "google", "exchange", "clear", "resume"]),
+    ("missing", "Anmeldung derzeit nicht verfügbar.", []),
+    ("load-failure", "Anmeldung konnte nicht geladen werden.", ["load"]),
+    ("clear-failure", "Anmeldung fehlgeschlagen.", ["load", "google", "exchange", "clear", "reload"]),
+    ("signed-in", "Angemeldet", ["resume"]),
+])
+def test_public_login_locks_actions_and_reports_generic_results(scenario, message, steps):
+    """#559 AC1–AC4: only the auth API runs, retries stay public and exchange clears transient state."""
+    result = _run(
+        "auth/login.js", "mountLogin",
+        "const scenario = " + json.dumps(scenario) + ";\n" + """
+        const elements = {};
+        document.getElementById = (id) => elements[id] ??= document.createElement("test");
+        const get = (name) => document.getElementById("auth-" + name);
+        const calls = [];
+        const steps = [];
+        let settleExchange;
+        const pending = new Promise((resolve) => { settleExchange = resolve; });
+        globalThis.location = { reload() { steps.push("reload"); } };
+        globalThis.fetch = async (path, options) => {
+          calls.push([path, options]);
+          if (options.method === "POST") {
+            steps.push("exchange");
+            await pending;
+            return Response.json(scenario === "denied" || scenario === "bad-exchange"
+              ? {detail: "synthetic-sensitive-error"} : { authenticated: true, owner: true },
+              { status: scenario === "denied" ? 401 : 200 });
+          }
+          if (scenario === "status-failure" && calls.length === 1) return Response.json(null);
+          return Response.json({ authenticated: scenario === "signed-in", owner: true, csrf_token: "synthetic-proof" });
+        };
+        const panel = { dataset: {project: "fake-project", apiKey: scenario === "missing" ? "" : "fake-public-key"} };
+        await mountLogin(panel, (state) => { steps.push("resume"); return state.owner ? "Angemeldet" : "Fehler"; },
+          async () => {
+            steps.push("load");
+            if (scenario === "load-failure") throw new Error("synthetic-sensitive-error");
+            return {
+              async google() {
+                steps.push("google");
+                if (scenario === "cancel") throw {code: "auth/popup-closed-by-user"};
+                if (scenario === "blocked") throw {code: "auth/popup-blocked"};
+                return "synthetic-id";
+              },
+              async password(email, password) {
+                if (email === "test@example.test" && password === "synthetic-password") steps.push("password");
+                return "synthetic-id";
+              },
+              async clear() {
+                steps.push("clear");
+                if (scenario === "clear-failure") throw new Error("synthetic-sensitive-error");
+              },
+            };
+          });
+        const before = [...steps];
+        const initialMessage = get("message").textContent;
+        get("email").value = "test@example.test";
+        get("password").value = "synthetic-password";
+        const submit = () => get("form").listeners.submit({preventDefault() {}});
+        const click = () => get("google").listeners.click();
+        const attempt = scenario === "success" ? submit() : click();
+        await new Promise((resolve) => setImmediate(resolve));
+        const busy = [get("actions").attributes["aria-busy"], get("message").textContent, get("google").disabled];
+        if (scenario === "success") await Promise.all([submit(), click()]);
+        settleExchange();
+        await attempt;
+        console.log(JSON.stringify({
+          before, busy, calls, steps, initialMessage, message: get("message").textContent,
+          focused: document.activeElement === get("google"), signedIn: get("actions").hidden === true,
+        }));
+        """,
+    )
+    assert result["steps"] == steps
+    assert result["before"] == (["resume"] if scenario == "signed-in" else [])
+    assert result["message"].startswith(message)
+    assert result["signedIn"] == (scenario in {"success", "signed-in", "status-failure"})
+    assert all(path == "/api/auth/session" and opts["cache"] == "no-store" for path, opts in result["calls"])
+    posts = [options for _, options in result["calls"] if options.get("method") == "POST"]
+    assert len(posts) == steps.count("exchange")
+    if posts:
+        assert posts[0]["redirect"] == "error"
+        assert posts[0]["headers"] == {"Content-Type": "application/json", "X-CSRF-Token": "synthetic-proof"}
+        assert json.loads(posts[0]["body"]) == {"id_token": "synthetic-id"}
+    if scenario == "success":
+        assert result["busy"] == ["true", "Anmeldung läuft …", True]
+    if scenario == "status-failure":
+        assert result["initialMessage"] == "Anmeldung derzeit nicht verfügbar. Bitte versuche es erneut."
+    if scenario in {"cancel", "blocked", "denied", "load-failure"}:
+        assert result["focused"]
+
+
+# Public account views with a fake provider: `failures` names the error code one operation answers with,
+# `snapshot()` is everything the page shows or holds and `logged` catches any console output.
+_ACCOUNT_HARNESS = """
+const elements = {};
+document.getElementById = (id) => elements[id]
+  ??= Object.assign(document.createElement("test"), { value: "", textContent: "" });
+const get = (name) => document.getElementById("auth-" + name);
+const logged = [];
+const print = console.log;
+for (const level of ["log", "info", "warn", "error", "debug"]) console[level] = (...args) => logged.push(args);
+const calls = [];
+const requests = [];
+const failures = {};
+let verified = true;
+let gate = null;
+globalThis.location = { reload() { calls.push("reload"); } };
+globalThis.fetch = async (path, options) => {
+  requests.push([path, options.method ?? "GET", options.body ?? ""]);
+  return Response.json({ authenticated: options.method === "POST", owner: false, csrf_token: "synthetic-proof" });
+};
+const act = async (name, ...args) => {
+  calls.push([name, ...args]);
+  await gate;
+  if (failures[name]) throw Object.assign(new Error("synthetic-sensitive-error"), { code: failures[name] });
+};
+const token = () => (verified ? "synthetic-id" : null);
+const provider = {
+  google: async () => { await act("google"); return token(); },
+  password: async (email) => { await act("password", email); return token(); },
+  register: (email, secret) => act("register", email, secret === "synthetic-password"),
+  sendVerification: () => act("sendVerification"),
+  reset: (email) => act("reset", email),
+  clear: () => act("clear"),
+};
+const panel = { dataset: { project: "fake-project", apiKey: "fake-public-key" } };
+await mountLogin(panel, () => "Für dieses Konto ist kein Depot verfügbar.", async () => provider);
+const click = (name) => get(name).listeners.click();
+const send = (name) => get(name).listeners.submit({ preventDefault() {} });
+const fill = (values) => { for (const [name, value] of Object.entries(values)) get(name).value = value; };
+const register = (values = {}) => {
+  fill({ "new-email": "new@example.test", "new-password": "synthetic-password", "new-repeat": "synthetic-password",
+    ...values });
+  return send("register-form");
+};
+const shown = () => ["actions", "register-form", "pending", "recovery-form"].filter((name) => get(name).hidden === false);
+const text = (name) => get(name).textContent;
+const names = () => calls.map((call) => call[0]);
+const posts = () => requests.filter(([, method]) => method === "POST");
+const snapshot = () => Object.entries(elements).map(([id, element]) => [id, element.textContent, element.value]);
+const leaks = () => JSON.stringify([snapshot(), logged, requests])
+  .match(/synthetic-(password|sensitive-error)/g) ?? [];
+"""
+
+
+def _account_views(body: str) -> dict:
+    """Run ``body`` against the mounted public views with an offline fake provider."""
+    return _run("auth/login.js", "mountLogin", _ACCOUNT_HARNESS + body)
+
+
+def test_registration_names_the_fields_to_correct_without_calling_the_provider():
+    """#560 AC1: local validation hints at each field and focuses the first one to fix."""
+    result = _account_views(
+        """
+        click("register");
+        const heading = [shown(), text("heading"), document.activeElement === get("heading")];
+        const attempts = [];
+        for (const values of [
+          { "new-email": "not-an-address", "new-password": "short", "new-repeat": "" },
+          { "new-password": "synthetic-password", "new-repeat": "other-password" },
+        ]) {
+          fill(values);
+          get("new-email").value ||= "new@example.test";
+          await send("register-form");
+          attempts.push({
+            hints: ["new-email", "new-password", "new-repeat"].map((name) => text(name + "-error")),
+            invalid: ["new-email", "new-password", "new-repeat"].map((name) => get(name).attributes["aria-invalid"]),
+            focused: ["new-email", "new-repeat"].find((name) => document.activeElement === get(name)),
+            message: text("message"),
+          });
+          get("new-email").value = "new@example.test";
+        }
+        click("register-cancel");
+        print(JSON.stringify({ heading, attempts, calls, after: [shown(), get("new-email").value,
+          get("new-password").value, text("new-repeat-error")] }));
+        """
+    )
+    assert result["heading"] == [["register-form"], "Konto erstellen", True]
+    first, second = result["attempts"]
+    assert "name@example.de" in first["hints"][0] and "zu kurz" in first["hints"][1]
+    assert first["hints"][2] and first["invalid"] == ["true", "true", "true"]
+    assert first["focused"] == "new-email" and first["message"] == "Bitte korrigiere die markierten Felder."
+    assert second["hints"][:2] == ["", ""] and second["hints"][2]
+    assert second["invalid"] == ["false", "false", "true"] and second["focused"] == "new-repeat"
+    assert result["calls"] == [] and result["after"] == [["actions"], "", "", ""]
+
+
+def test_registration_creates_one_account_then_waits_for_a_fresh_verified_sign_in():
+    """#560 AC1/AC2: one SDK call per submission, no data before verification, exactly one exchange."""
+    result = _account_views(
+        """
+        click("register");
+        let open;
+        gate = new Promise((resolve) => { open = resolve; });
+        const first = register({ "new-email": " new@example.test " });
+        await new Promise((resolve) => setImmediate(resolve));
+        const busy = [get("register-submit").disabled, get("register-cancel").disabled];
+        const again = register();
+        click("register-cancel");
+        open();
+        await Promise.all([first, again]);
+        gate = null;
+        const created = { shown: shown(), heading: text("heading"), address: text("pending-email"),
+          message: text("message"), calls: calls.splice(0), posts: posts().length,
+          passwords: [get("new-password").value, get("new-repeat").value] };
+
+        await click("back");
+        const returned = { shown: shown(), calls: calls.splice(0), address: text("pending-email") };
+
+        verified = false;
+        fill({ email: "new@example.test", password: "synthetic-password" });
+        await send("form");
+        const unverified = { shown: shown(), message: text("message"), calls: names(), posts: posts().length,
+          password: get("password").value };
+        calls.splice(0);
+
+        await click("back");
+        calls.splice(0);
+        verified = true;
+        fill({ email: "new@example.test", password: "synthetic-password" });
+        await Promise.all([send("form"), send("form"), click("google")]);
+        await send("form");
+        print(JSON.stringify({ busy, created, returned, unverified, verified: {
+          calls: names(), posts: posts(), message: text("message"), shown: shown() }, leaks: leaks() }));
+        """
+    )
+    assert result["busy"] == [True, True]
+    assert result["created"] == {
+        "shown": ["pending"], "heading": "E-Mail bestätigen", "address": "new@example.test",
+        "message": "E-Mail gesendet. Prüfe auch den Spam-Ordner.",
+        "calls": [["register", "new@example.test", True], ["sendVerification"]], "posts": 0, "passwords": ["", ""],
+    }
+    assert result["returned"] == {"shown": ["actions"], "calls": [["clear"]], "address": ""}
+    assert result["unverified"] == {
+        "shown": ["pending"], "message": "Deine E-Mail-Adresse ist noch nicht bestätigt.",
+        "calls": ["password"], "posts": 0, "password": "",
+    }
+    assert result["verified"]["calls"] == ["password", "clear"]
+    assert result["verified"]["posts"] == [["/api/auth/session", "POST", '{"id_token":"synthetic-id"}']]
+    assert result["verified"]["shown"] == []
+    assert result["verified"]["message"] == "Für dieses Konto ist kein Depot verfügbar."
+    assert result["leaks"] == []
+
+
+def test_verification_resend_is_bounded_and_survives_throttling_and_expired_links():
+    """#560 AC2: visible feedback per attempt, three sent mails at most, failures stay retryable."""
+    result = _account_views(
+        """
+        click("register");
+        failures.sendVerification = "auth/too-many-requests";
+        await register();
+        const first = [shown(), text("message")];
+        const attempts = [];
+        for (const code of ["auth/too-many-requests", "auth/network-request-failed", "", "", ""]) {
+          failures.sendVerification = code;
+          await click("resend");
+          attempts.push([text("message"), get("resend").disabled]);
+        }
+        const limit = [document.activeElement === get("back")];
+        await click("resend");
+        await click("back");
+        verified = false;
+        fill({ email: "new@example.test", password: "synthetic-password" });
+        await send("form");
+        print(JSON.stringify({ first, attempts, limit, disabled: get("resend").disabled, returned: text("message"),
+          sent: names().filter((name) => name === "sendVerification").length, leaks: leaks() }));
+        """
+    )
+    throttled = "Zu viele Versuche. Warte ein paar Minuten und versuche es erneut."
+    unsent = "Die E-Mail konnte nicht gesendet werden. Bitte versuche es erneut."
+    sent = "E-Mail gesendet. Prüfe auch den Spam-Ordner. "
+    assert result["first"] == [["pending"], throttled]
+    assert result["attempts"] == [
+        [throttled, False], [unsent, False], [sent + "Erneut senden geht noch 2-mal.", False],
+        [sent + "Erneut senden geht noch 1-mal.", False], [sent + "Erneut senden ist jetzt ausgeschöpft.", True],
+    ]
+    assert result["limit"] == [True] and result["disabled"] is True
+    assert result["returned"] == "Deine E-Mail-Adresse ist noch nicht bestätigt. Erneut senden ist jetzt ausgeschöpft."
+    assert result["sent"] == 6 and result["leaks"] == []
+
+
+@pytest.mark.parametrize(("operation", "code", "message"), [
+    ("register", "auth/email-already-in-use", "Mit dieser Adresse konnte kein Konto erstellt werden."),
+    ("register", "auth/too-many-requests", "Zu viele Versuche."),
+    ("register", "auth/internal-error", "Registrierung fehlgeschlagen."),
+    ("register", "auth/weak-password", "Bitte korrigiere das Passwort."),
+    ("register", "auth/password-does-not-meet-requirements", "Bitte korrigiere das Passwort."),
+    ("register", "auth/invalid-email", "Bitte korrigiere die E-Mail-Adresse."),
+    ("google", "auth/account-exists-with-different-credential", "Diese Anmeldeart passt nicht zu deinem Konto."),
+    ("password", "auth/too-many-requests", "Zu viele Versuche."),
+])
+def test_provider_refusals_stay_generic_and_never_join_accounts(operation, code, message):
+    """#560 AC4: own texts only, no exchange or linking, and passwords leave the page."""
+    result = _account_views(
+        f"const operation = {json.dumps(operation)};\nfailures[operation] = {json.dumps(code)};\n" + """
+        if (operation === "register") {
+          click("register");
+          await register();
+        } else if (operation === "google") {
+          await click("google");
+        } else {
+          fill({ email: "test@example.test", password: "synthetic-password" });
+          await send("form");
+        }
+        print(JSON.stringify({ message: text("message"), shown: shown(), calls: names(), posts: posts(),
+          focused: ["new-email", "new-password", "register-submit", "google", "submit"]
+            .find((name) => document.activeElement === get(name)), leaks: leaks() }));
+        """
+    )
+    field = {"auth/weak-password": "new-password", "auth/password-does-not-meet-requirements": "new-password",
+             "auth/invalid-email": "new-email"}.get(code)
+    assert result["message"].startswith(message)
+    assert result["shown"] == (["register-form"] if operation == "register" else [])
+    assert result["calls"] == ([operation] if operation == "register" else [operation, "clear"])
+    trigger = {"register": "register-submit", "password": "submit"}.get(operation, operation)
+    assert result["focused"] == (field or trigger)
+    assert result["posts"] == [] and result["leaks"] == []
+
+
+def test_recovery_answers_known_and_unknown_addresses_alike_and_cancel_clears_inputs():
+    """#560 AC3: one outward confirmation, safe retry after refusals, empty fields on return."""
+    result = _account_views(
+        """
+        click("forgot");
+        const heading = [shown(), text("heading")];
+        const recover = async (address, code = "") => {
+          failures.reset = code;
+          fill({ "recovery-email": address });
+          await send("recovery-form");
+          return snapshot().map(([id, shownText, value]) => [id, shownText, value && "typed"]);
+        };
+        const outcomes = [];
+        for (const code of ["", "auth/user-not-found", "auth/user-disabled"]) {
+          outcomes.push(await recover("test@example.test", code));
+        }
+        const sent = text("message");
+        const refusals = [];
+        for (const code of ["auth/too-many-requests", "auth/unauthorized-continue-uri"]) {
+          await recover("test@example.test", code);
+          refusals.push([text("message"), get("recovery-submit").disabled, get("recovery-email").value]);
+        }
+        const count = calls.length;
+        await recover("not-an-address");
+        const invalid = [text("recovery-email-error"), calls.length === count];
+        click("recovery-cancel");
+        const cancelled = [shown(), text("message"), get("recovery-email").value, text("recovery-email-error")];
+        fill({ email: "test@example.test", password: "synthetic-password" });
+        windowListeners.pagehide();
+        print(JSON.stringify({ heading, outcomes, sent, refusals, invalid, cancelled,
+          hidden: [get("email").value, get("password").value], posts: posts(), leaks: leaks() }));
+        """
+    )
+    assert result["heading"] == [["recovery-form"], "Passwort zurücksetzen"]
+    known, unknown, disabled = result["outcomes"]
+    assert known == unknown == disabled
+    assert result["sent"].startswith("Falls zu dieser Adresse ein Konto besteht")
+    assert result["refusals"] == [
+        ["Zu viele Versuche. Warte ein paar Minuten und versuche es erneut.", False, "test@example.test"],
+        ["Die Anfrage ist fehlgeschlagen. Bitte versuche es erneut.", False, "test@example.test"],
+    ]
+    assert result["invalid"][0] and result["invalid"][1] is True
+    assert result["cancelled"] == [["actions"], "", "", ""]
+    assert result["hidden"] == ["", ""]
+    assert result["posts"] == [] and result["leaks"] == []
+
+
 def test_api_never_caches_private_paths_and_posts_raw_verbatim():
     """#549 AC4: private report/ad-hoc calls bypass the ETag cache and send raw JSON unchanged."""
     result = _run(
@@ -1725,6 +2169,42 @@ def test_api_never_caches_private_paths_and_posts_raw_verbatim():
     assert result[4]["body"] == '{"a":1,"a":2}'
     assert result[4]["headers"]["X-Report-CSRF"] == "tok"
     assert result[5]["method"] == "POST"
+
+
+def test_hosted_api_posts_use_the_current_owner_csrf_proof():
+    """#558 AC3: a dashboard write carries an owner proof, and a member cannot submit."""
+    result = _run(
+        "api.js",
+        "post",
+        """
+        document.documentElement = { dataset: { hosted: "true" } };
+        const calls = [];
+        let session = { owner: true, csrf_token: "proof-one" };
+        globalThis.fetch = async (path, options = {}) => {
+          calls.push([path, options.method ?? "GET", options.cache ?? null, options.headers ?? {}]);
+          return new Response(JSON.stringify(path === "/api/auth/session" ? session : { queued: true }));
+        };
+        await post("/api/requests", {});
+        session = { owner: true, csrf_token: "proof-two" };
+        await post("/api/adhoc/requests", {}, { "X-Adhoc-Capability": "synthetic" });
+        session = { owner: false, csrf_token: "member-proof" };
+        const denied = await post("/api/requests", {}).catch((error) => error.status);
+        console.log(JSON.stringify({ calls, denied }));
+        """,
+    )
+
+    assert result == {
+        "calls": [
+            ["/api/auth/session", "GET", "no-store", {}],
+            ["/api/requests", "POST", None, {"Content-Type": "application/json", "X-CSRF-Token": "proof-one"}],
+            ["/api/auth/session", "GET", "no-store", {}],
+            ["/api/adhoc/requests", "POST", "no-store", {
+                "Content-Type": "application/json", "X-CSRF-Token": "proof-two", "X-Adhoc-Capability": "synthetic",
+            }],
+            ["/api/auth/session", "GET", "no-store", {}],
+        ],
+        "denied": 403,
+    }
 
 
 def test_report_session_controls_and_signout_clear_private_state():
@@ -3083,3 +3563,425 @@ def test_removal_decisions_banner_sync_409_reload_401_notice_and_cleanup():
     assert "/api/reports/auth/login" in result["links401"]
 
 
+
+
+def test_closed_api_client_delivers_no_late_or_later_answer():
+    """#561 AC3: after an account has gone, open and new requests never reach their callers."""
+    result = _js_modules(
+        {"api.js": "api, post, closeApi, onDenied"},
+        """
+        document.documentElement = { dataset: { hosted: "true" } };
+        const requests = [];
+        const replies = {};
+        globalThis.fetch = (path, options = {}) => {
+          requests.push([options.method ?? "GET", path, options.headers?.["If-None-Match"] ?? null]);
+          return Promise.resolve(replies[path]?.()
+            ?? new Response(JSON.stringify({ owner: true, csrf_token: "synthetic-proof" }), { headers: { ETag: '"1"' } }));
+        };
+        const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+        const gate = () => {
+          let open;
+          const promise = new Promise((resolve) => { open = resolve; });
+          return { promise, open };
+        };
+        const seen = [];
+        const watch = (name, promise) => promise.then((value) => seen.push([name, value]),
+          (error) => seen.push([name, error.status]));
+        let denied = 0;
+        onDenied(() => { denied += 1; });
+
+        for (const [path, status] of [["/api/a", 401], ["/api/b", 403], ["/api/c", 404], ["/api/auth/session", 401]]) {
+          replies[path] = () => Response.json({}, { status });
+          await watch(path, api(path));
+          delete replies[path];
+        }
+        const refusals = denied;
+        seen.length = 0;
+        // A member or an expired session signs out with its own proof; 204 has no body.
+        replies["/api/auth/logout"] = () => new Response(null, { status: 204 });
+        await watch("logout", post("/api/auth/logout", {}, { "X-CSRF-Token": "member-proof" }));
+        const logout = requests.at(-1).slice(0, 2);
+
+        await api("/api/status");
+        const answered = gate();
+        const failed = gate();
+        const proof = gate();
+        replies["/api/status"] = () => answered.promise;
+        replies["/api/depot"] = () => failed.promise;
+        watch("open answer", api("/api/status"));
+        watch("open refusal", api("/api/depot"));
+        replies["/api/auth/session"] = () => proof.promise;
+        watch("open write", post("/api/requests", {}));
+        await tick();
+        const revalidated = requests.findLast(([, path]) => path === "/api/status")[2];
+        closeApi();
+        answered.open(Response.json({ private: "synthetic" }));
+        failed.open(Response.json({}, { status: 401 }));
+        proof.open(Response.json({ owner: true, csrf_token: "next-proof" }));
+        await tick();
+        delete replies["/api/status"];
+        delete replies["/api/auth/session"];
+        const sent = requests.length;
+        watch("later read", api("/api/status"));
+        watch("later write", post("/api/requests", {}));
+        await tick();
+        const afterwards = requests.length - sent;
+        await watch("session", api("/api/auth/session").then((session) => session.owner));
+        print();
+        function print() {
+          console.log(JSON.stringify({ refusals, denied, logout, revalidated, afterwards, seen,
+            writes: requests.filter(([method, path]) => method === "POST" && path === "/api/requests").length }));
+        }
+        """,
+    )
+
+    assert result == {
+        "refusals": 2, "denied": 2, "logout": ["POST", "/api/auth/logout"], "revalidated": '"1"',
+        "afterwards": 0, "writes": 0, "seen": [["logout", None], ["session", True]],
+    }
+
+
+# The hosted dashboard guard with a fake page: `replies[path]` overrides the answer of one route, `state`
+# is what the session route says otherwise and `gate()` holds an answer back.
+_GUARD_HARNESS = """
+const listeners = {};
+const windowEvents = {};
+document.addEventListener = (type, handler) => { listeners[type] = handler; };
+globalThis.addEventListener = (type, handler) => { windowEvents[type] = handler; };
+const signOutButton = document.createElement("button");
+const viewHeading = document.createElement("h1");
+document.getElementById = () => signOutButton;
+document.querySelector = (selector) => (selector === "#view h1" ? viewHeading : null);
+document.visibilityState = "visible";
+const destinations = [];
+globalThis.location = { hash: "#/depot/rendite?job=synthetic-job", replace: (url) => destinations.push(url) };
+const requests = [];
+const state = { authenticated: true, owner: true, csrf_token: "synthetic-proof" };
+const replies = {};
+globalThis.fetch = (path, options = {}) => {
+  requests.push([options.method ?? "GET", path, options.headers?.["X-CSRF-Token"] ?? null]);
+  return Promise.resolve(replies[path]?.() ?? Response.json(state));
+};
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+const gate = () => {
+  let open;
+  const promise = new Promise((resolve) => { open = resolve; });
+  return { promise, open };
+};
+const tab = (visibility) => {
+  document.visibilityState = visibility;
+  listeners.visibilitychange();
+  return tick();
+};
+const secret = document.createElement("p");
+const start = () => { document.body.append(secret); };
+"""
+
+
+def _guard(body: str) -> dict:
+    """Run ``body`` against the hosted dashboard guard with an offline session route."""
+    return _js_modules({"shell.js": "protectHostedShell", "api.js": "api"}, _GUARD_HARNESS + body)
+
+
+def test_hosted_guard_covers_the_dashboard_until_the_newest_check_confirms_the_owner():
+    """#561 AC2/AC4: a tab change covers private content at once; an outdated answer uncovers nothing."""
+    result = _guard(
+        """
+        await protectHostedShell(start);
+        const started = [document.body.hidden, document.body.children.length, signOutButton.hidden,
+          document.activeElement === viewHeading];
+        const isCovered = () => "data-covered" in document.body.attributes;
+        await tab("hidden");
+        const covered = [isCovered()];
+        const held = gate();
+        replies["/api/auth/session"] = () => held.promise;
+        await tab("visible");
+        covered.push(isCovered());
+        await tab("hidden");
+        document.visibilityState = "visible";
+        held.open(Response.json(state));
+        await tick();
+        covered.push(isCovered());
+        delete replies["/api/auth/session"];
+        await tab("visible");
+        covered.push(isCovered());
+        console.log(JSON.stringify({ started, covered, destinations, kept: document.body.children.length }));
+        """
+    )
+
+    assert result == {
+        "started": [False, 1, False, True], "covered": [True, True, True, False],
+        "destinations": [], "kept": 1,
+    }
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_hosted_guard_covers_the_dashboard_from_the_refusal_on(status):
+    """#561 AC2: a refused request hides private content at once, not only once the session route answers."""
+    result = _guard(
+        f"const status = {status};\n" + """
+        await protectHostedShell(start);
+        secret.focus();
+        const held = gate();
+        replies["/api/auth/session"] = () => held.promise;
+        replies["/api/status"] = () => Response.json({}, { status });
+        await api("/api/status").catch(() => {});
+        const isCovered = () => "data-covered" in document.body.attributes;
+        const covered = [isCovered()];
+        // The browser takes the focus from an invisible element.
+        document.activeElement = document.body;
+        held.open(Response.json(state));
+        await tick();
+        covered.push(isCovered());
+        console.log(JSON.stringify({ covered, focused: document.activeElement === secret, destinations }));
+        """
+    )
+
+    assert result == {"covered": [True, False], "focused": True, "destinations": []}
+
+
+@pytest.mark.parametrize("trigger", ["member", "signed-out", "offline", "refused-401", "refused-403", "report-403"])
+def test_hosted_guard_ends_the_page_when_the_owner_is_no_longer_confirmed(trigger):
+    """#561 AC2/AC3: another identity or an expired session empties the page and silences late answers."""
+    result = _guard(
+        "const trigger = " + json.dumps(trigger) + ";\n" + """
+        await protectHostedShell(start);
+        const delivered = [];
+        const late = gate();
+        replies["/api/depot"] = () => late.promise;
+        api("/api/depot").then(() => delivered.push("depot"), () => delivered.push("depot error"));
+        if (trigger !== "report-403") state.owner = false;
+        if (trigger === "signed-out" || trigger === "refused-401") state.authenticated = false;
+        if (trigger === "offline") replies["/api/auth/session"] = () => Promise.reject(new Error("synthetic"));
+        if (trigger.includes("-")) {
+          if (trigger === "signed-out") {
+            await tab("hidden");
+            await tab("visible");
+          } else {
+            const status = trigger.endsWith("401") ? 401 : 403;
+            replies["/api/status"] = () => Response.json({}, { status });
+            await api("/api/status").catch(() => {});
+            await tick();
+            delete replies["/api/status"];
+          }
+        } else {
+          await tab("hidden");
+          await tab("visible");
+        }
+        late.open(Response.json({ positions: "synthetic" }));
+        await tick();
+        const sent = requests.length;
+        if (trigger !== "report-403") api("/api/status").then(() => delivered.push("later"));
+        await tick();
+        console.log(JSON.stringify({ destinations, delivered, sent: requests.length - sent,
+          kept: document.body.children.length }));
+        """
+    )
+
+    if trigger == "report-403":
+        # The report archive has its own sign-in; the owner's app session is still confirmed.
+        assert result == {"destinations": [], "delivered": ["depot"], "sent": 0, "kept": 1}
+    else:
+        assert result == {"destinations": ["/#/depot/rendite"], "delivered": [], "sent": 0, "kept": 0}
+
+
+def test_hosted_sign_out_empties_the_page_and_warns_until_the_server_confirms():
+    """#561 AC2/AC3: private content goes before the answer, and a failure is never reported as success."""
+    result = _guard(
+        """
+        await protectHostedShell(start);
+        const held = gate();
+        replies["/api/auth/logout"] = () => held.promise;
+        const sent = requests.length;
+        const leaving = signOutButton.listeners.click();
+        await tick();
+        const page = () => document.body.children[0];
+        const look = () => page().children.map((node) => node.textContent ?? null);
+        const pending = [document.body.children.includes(secret), look().slice(0, 2), page().children[2].hidden];
+        held.open(Response.json({ detail: "synthetic-sensitive-error" }, { status: 500 }));
+        await leaving;
+        const [heading, warning, retry] = page().children;
+        const failed = [heading.textContent, warning.textContent, warning.attributes.role, retry.hidden,
+          document.activeElement === heading, destinations.length];
+        await tab("hidden");
+        const covered = "data-covered" in document.body.attributes;
+        await tab("visible");
+        replies["/api/auth/logout"] = () => new Response(null, { status: 204 });
+        await retry.listeners.click();
+        console.log(JSON.stringify({ pending, failed, covered, destinations, calls: requests.slice(sent) }));
+        """
+    )
+
+    assert result["pending"] == [False, ["Abmeldung läuft …", ""], True]
+    heading, warning, role, retry_hidden, focused, destinations = result["failed"]
+    assert heading == "Abmeldung nicht bestätigt" and "nicht bestätigt" in warning and role == "alert"
+    assert "synthetic" not in warning
+    # A tab change must not cover the warning for good.
+    assert result["covered"] is False
+    assert (retry_hidden, focused, destinations) == (False, True, 0)
+    assert result["destinations"] == ["/"]
+    assert result["calls"] == [
+        ["GET", "/api/auth/session", None], ["POST", "/api/auth/logout", "synthetic-proof"],
+    ] * 2
+
+
+# The signed-in account view of the public page: `session` is what the server says, `logout` answers a
+# sign-out and `onSession` leaves for the owner only.
+_MEMBER_HARNESS = """
+const elements = {};
+document.getElementById = (id) => elements[id]
+  ??= Object.assign(document.createElement("test"), { value: "", textContent: "" });
+const get = (name) => document.getElementById("auth-" + name);
+document.visibilityState = "visible";
+const requests = [];
+let logout = () => new Response(null, { status: 204 });
+let status = () => Response.json({ ...session, csrf_token: "synthetic-proof" });
+globalThis.fetch = async (path, options) => {
+  requests.push(`${options.method ?? "GET"} ${path}`);
+  return path === "/api/auth/logout" ? logout() : status();
+};
+const gate = () => {
+  let open;
+  const promise = new Promise((resolve) => { open = resolve; });
+  return { promise, open };
+};
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+const routed = [];
+await mountLogin({ dataset: { project: "fake-project", apiKey: "fake-public-key" } }, (state) => {
+  routed.push(state.owner);
+  return state.owner && state.dashboard !== false ? "Depot wird geöffnet …" : "";
+});
+const shown = () => ["actions", "register-form", "pending", "recovery-form", "account"]
+  .filter((name) => get(name).hidden === false);
+const look = () => [shown(), get("heading").textContent, get("message").textContent, get("logout-retry").hidden];
+const tab = (visibility) => {
+  document.visibilityState = visibility;
+  return document.listeners.visibilitychange();
+};
+"""
+
+
+def _member(body: str, **session) -> dict:
+    """Run ``body`` against the public page of a signed-in, by default approved, account."""
+    session = {"authenticated": True, "owner": False, "account_state": "approved"} | session
+    return _run("auth/login.js", "mountLogin", f"const session = {json.dumps(session)};\n" + _MEMBER_HARNESS + body)
+
+
+@pytest.mark.parametrize(("state", "heading", "shown"), [
+    ("waiting", "Wartet auf Freigabe", "waiting"), ("rejected", "Nicht freigegeben", "rejected"),
+    (None, "Wartet auf Freigabe", "waiting"), ("toString", "Wartet auf Freigabe", "waiting"),
+])
+def test_an_account_without_approval_sees_only_why_and_can_ask_again(state, heading, shown):
+    """#601 AC1/AC2/AC3: the waiting page asks the session API only; an unknown state stays closed."""
+    result = _member(
+        """
+        const texts = () => ["approved", "waiting", "rejected"].filter((name) => get(name + "-text").hidden === false);
+        const start = [get("heading").textContent, texts(), get("check").hidden, get("accounts").hidden];
+        await get("check").listeners.click();
+        const unchanged = look();
+        session.account_state = "approved";
+        await get("check").listeners.click();
+        console.log(JSON.stringify({ start, unchanged, approved: [get("heading").textContent, texts(),
+          get("check").hidden, get("message").textContent], paths: [...new Set(requests)] }));
+        """,
+        account_state=state,
+    )
+    assert result["start"] == [heading, [shown], False, True]
+    still = "Noch nicht freigegeben." if shown == "waiting" else ""
+    assert result["unchanged"] == [["account"], heading, still, True]
+    assert result["approved"] == ["Mein Bereich", ["approved"], True, ""]
+    assert result["paths"] == ["GET /api/auth/session"]
+
+
+def test_only_the_owner_without_a_dataset_is_offered_the_account_page():
+    """#601 AC4: members never see the link."""
+    result = _member("console.log(JSON.stringify([look(), get('accounts').hidden]));", owner=True, dashboard=False)
+    assert result == [[["account"], "Mein Bereich", "", True], False]
+
+
+def test_a_blocked_account_is_told_so_and_keeps_no_provider_session():
+    """#601 AC3: the refused exchange names the block and shows no server text."""
+    result = _account_views(
+        """
+        const answer = globalThis.fetch;
+        globalThis.fetch = async (path, options) => (options.method === "POST"
+          ? Response.json({ detail: "synthetic-sensitive-error" }, { status: 423 }) : answer(path, options));
+        fill({ email: "member@example.test", password: "synthetic-password" });
+        await send("form");
+        print(JSON.stringify({ message: text("message"), calls: names(), leaks: leaks() }));
+        """
+    )
+    assert result["message"] == "Dieses Konto ist gesperrt."
+    assert result["calls"] == ["password", "clear"] and result["leaks"] == []
+
+
+def test_member_account_view_hides_at_once_on_sign_out_and_warns_when_unconfirmed():
+    """#561 AC1/AC2/AC4: sign-in returns immediately; the server decides whether it was a sign-out."""
+    result = _member(
+        """
+        const start = [...look(), document.activeElement === get("heading"), get("logout").disabled];
+        const held = gate();
+        logout = () => held.promise;
+        const leaving = get("logout").listeners.click();
+        await tick();
+        const pending = [...look(), get("google").disabled];
+        held.open(new Response("{}", { status: 500 }));
+        await leaving;
+        const failed = [...look(), get("google").disabled, document.activeElement === get("heading")];
+        logout = () => new Response(null, { status: 204 });
+        await get("logout-retry").listeners.click();
+        const confirmed = look();
+        const sent = requests.length;
+        await tab("hidden");
+        await tab("visible");
+        console.log(JSON.stringify({ start, pending, failed, confirmed, quiet: requests.length - sent }));
+        """
+    )
+
+    assert result["start"] == [["account"], "Mein Bereich", "", True, True, False]
+    assert result["pending"] == [["actions"], "Anmelden", "Abmeldung läuft …", True, True]
+    shown, heading, message, retry_hidden, disabled, focused = result["failed"]
+    assert (shown, heading, retry_hidden, disabled, focused) == (["actions"], "Anmelden", False, False, True)
+    assert "nicht bestätigt" in message
+    assert result["confirmed"] == [["actions"], "Anmelden", "Du bist abgemeldet.", True]
+    assert result["quiet"] == 0
+
+
+@pytest.mark.parametrize("change", ["same", "signed-out", "owner", "unreachable"])
+@pytest.mark.parametrize("cause", ["tab", "restore"])
+def test_member_account_view_rechecks_before_it_is_shown_again(change, cause):
+    """#561 AC2/AC3: a second tab or a history restore cannot bring back an outdated account view."""
+    result = _member(
+        "const change = " + json.dumps(change) + ", cause = " + json.dumps(cause) + ";\n" + """
+        get("new-email").focus();
+        if (change === "signed-out") session.authenticated = false;
+        if (change === "owner") session.owner = true;
+        const held = gate();
+        const answer = status;
+        status = async () => { await held.promise; return change === "unreachable"
+          ? Promise.reject(new Error("synthetic")) : answer(); };
+        if (cause === "tab") await tab("hidden");
+        else windowListeners.pagehide();
+        const covered = get("account").hidden;
+        const check = cause === "tab" ? tab("visible") : windowListeners.pageshow({ persisted: true });
+        await tick();
+        const waiting = get("account").hidden;
+        held.open();
+        await check;
+        console.log(JSON.stringify({ covered, waiting, after: look(), routed,
+          kept: document.activeElement === get("new-email") }));
+        """
+    )
+
+    assert result["covered"] is True and result["waiting"] is True
+    if change == "same":
+        assert result["after"] == [["account"], "Mein Bereich", "", True]
+        assert result["kept"] is True
+    elif change == "owner":
+        assert result["after"] == [[], "Angemeldet", "Depot wird geöffnet …", True]
+        assert result["routed"] == [False, True]
+    else:
+        shown, heading, message, _ = result["after"]
+        assert (shown, heading) == (["actions"], "Anmelden")
+        assert message == ("Du bist abgemeldet." if change == "signed-out" else
+                           "Deine Anmeldung konnte nicht geprüft werden. Bitte melde dich erneut an.")

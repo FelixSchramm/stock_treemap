@@ -2,16 +2,17 @@
 next_role: DONE
 current_issue: null
 current_pr: null
-integration_branch: agents/follow-ups-2
-issues: [657, 656, 634, 659]
+integration_branch: agents/app-auth
+issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
 
 # HANDOVER
 
 ## Done
 
-- #659: PR #665 merged as `223a1c1` after the full GitHub CI run passed for `5b19f84`. Issue closed.
-- All issues of this run (#657, #656, #634, #659) are merged into `agents/follow-ups-2`.
+- PR #679 merged as `648a662` after full GitHub CI for `9239a9e` (6231 passed, 1 skipped). Issue #601 is closed: new accounts wait for the owner's approval on `/accounts`.
+- The review fixed a label that broke within the word at 390 px and kept the account names covered when a decision ends in a hidden tab.
+- All issues of this chain are closed.
 
 ## In progress
 
@@ -19,9 +20,11 @@ issues: [657, 656, 634, 659]
 
 ## Next step
 
-- Owner: create the private layout file on the server and enter the ISIN per position in the Depot tab before switching bookings on (`docs/MCP_SERVER.md`).
+- None in this chain. Merging `agents/app-auth` into `main` is the owner's decision.
+- Follow-ups outside this chain: #677 (login page texts that mention "Depot" for any product) and #680 (one account's sign-ins can evict other sessions; fix before public sign-ins).
 
 ## Open questions
 
-- Assumption: the booking writer never inserts rows in side tabs. The owner keeps blank rows above a total row and enters the first sale row by hand.
-- Assumption: later sales and other positions whose cost changes through a backdated trade are named in a warning, not rewritten.
+- The spec allows an app-auth owner session in private mode for #540. None is wired; the guide documents #540's own `REPORTS_OIDC_*` opt-in.
+- Owner: Firebase's default "one account per email" setting can itself join a Google sign-in to an existing account with the same address. The app never links accounts. Which setting the real project uses is operator work, described in `docs/APP_AUTH_SETUP.md`.
+- Owner: email/password accounts carry no provider name, so the owner view shows "Ohne Namen" next to the mail address. A name field at registration would need its own issue.

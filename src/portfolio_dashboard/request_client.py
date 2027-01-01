@@ -10,6 +10,7 @@ import json
 import re
 import secrets
 import threading
+from base64 import urlsafe_b64encode
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
@@ -419,6 +420,14 @@ class LocalRequestClient(RequestClient):
             if pending is not None:
                 return pending, True
             return self._submit_request("full", None, str(uuid4()), after_booking=True), False
+
+
+def bind_adhoc_capability(capability: str | None, account_id: str) -> str | None:
+    """Derive a store capability scoped to the verified account, preserving invalid inputs for validation."""
+    if capability is None or not _CAPABILITY_PATTERN.fullmatch(capability):
+        return capability
+    binding = hmac.digest(capability.encode("ascii"), f"hosted-adhoc:{account_id}".encode(), "sha256")
+    return urlsafe_b64encode(binding).decode("ascii").rstrip("=")
 
 
 def _session_hash(capability: str) -> str:

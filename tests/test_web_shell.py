@@ -2,16 +2,28 @@
 
 import json
 import re
+import shutil
 import struct
-from datetime import UTC, datetime
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
+import pytest
 from fastapi.testclient import TestClient
 from js_runtime import run_js
+from playwright.sync_api import expect, sync_playwright
+from test_web_auth import _NOW, _ORIGIN
+from test_web_auth import hosted as hosted
 
 from portfolio_dashboard.exploration.charts import TAB_GROUPS
+from portfolio_dashboard.identity.config import (
+    BrowserProductSettings,
+    HostedProductSettings,
+)
+from portfolio_dashboard.identity.store import AccountState
 from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.web.app_auth import AppAuth
 from portfolio_dashboard.web.server import STATIC_DIR, create_app
 from portfolio_dashboard.web.tokens import CI
 
@@ -32,6 +44,721 @@ def _client() -> TestClient:
     """Create a test client of the demo snapshot."""
     now = datetime(2026, 10, 23, 13, 0, tzinfo=UTC)
     return TestClient(create_app(SnapshotSource.from_demo(), clock=lambda: now))
+
+
+def _landing_client(product: BrowserProductSettings) -> TestClient:
+    """Build the public entry without any provider, account repository or snapshot calls."""
+    origin = "https://landing.example.test"
+    auth = AppAuth(HostedProductSettings(product, origin), None, None)
+    return TestClient(create_app(None, app_auth=auth), base_url=origin)
+
+
+def test_public_shell_uses_second_products_configured_logo_labels_and_theme():
+    """#559 AC1/AC4: host metadata changes branding and escapes text and attributes."""
+    client = _landing_client(BrowserProductSettings(
+        "fake-library", "fake-project", "Buch & <Regal>", "icon-192.png", "light",
+        provider_api_key='public"key', intro="Deine <Sammlung> im Blick.",
+        sign_in_label="Bibliothek öffnen",
+    ))
+    page = client.get("/")
+    assert page.status_code == 200 and page.headers["cache-control"] == "private, no-store"
+    assert '<html lang="de" data-theme="light">' in page.text
+    assert "<h1>Buch &amp; &lt;Regal&gt;</h1>" in page.text
+    assert "Deine &lt;Sammlung&gt; im Blick." in page.text
+    assert "Bibliothek öffnen</button>" in page.text
+    assert 'data-api-key="public&quot;key"' in page.text
+    assert 'data-dashboard="false"' in page.text
+    assert 'data-return-url="https://landing.example.test/"' in page.text
+    assert 'src="/static/icons/icon-192.png"' in page.text
+    assert client.get("/static/icons/icon-192.png").status_code == 200
+    assert client.get("/static/icons/icon-512.png").status_code == 401
+    assert client.get("/dashboard").status_code == 401  # no dataset, so no dashboard page to enter
+
+
+@contextmanager
+def _public_page(width: int, firebase_auth: str):
+    """Open the hosted public entry in one offline Chromium page with a fake provider SDK.
+
+    :param width: Viewport width in CSS pixels, 390 for a phone or 1280 for a desktop.
+    :param firebase_auth: Module source that stands in for ``firebase-auth.js``.
+    :return: The page, the list of requested URLs and the entry origin.
+    """
+    chromium = shutil.which("chromium")
+    if chromium is None:
+        pytest.skip("chromium not found on PATH")
+    client = _landing_client(BrowserProductSettings(
+        "fake-tree", "fake-project", "Stock Tree", "icon.svg", "dark", provider_api_key="fake-key",
+    ))
+    requests = []
+    sdk = {"firebase-app.js": "export const initializeApp = () => ({});", "firebase-auth.js": firebase_auth}
+
+    def respond(route):
+        """Reply to every browser request from the in-process host or the injected SDK."""
+        url = route.request.url
+        requests.append(url)
+        if url.startswith(str(client.base_url)):
+            response = client.get(url)
+            route.fulfill(status=response.status_code, content_type=response.headers["content-type"], body=response.content)
+        elif url.startswith("https://www.gstatic.com/firebasejs/13.5.1/"):
+            route.fulfill(content_type="text/javascript", headers={"Access-Control-Allow-Origin": "*"},
+                          body=sdk[url.rsplit("/", 1)[-1]])
+        else:
+            route.abort()
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(executable_path=chromium)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 844 if width == 390 else 800})
+            page.route("**/*", respond)
+            page.goto(str(client.base_url))
+            yield page, requests, str(client.base_url)
+        finally:
+            browser.close()
+
+
+def _check_layout(page, controls):
+    """Assert each visible control fits the viewport without overflowing its box."""
+    width, height = page.viewport_size["width"], page.viewport_size["height"]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    for control in controls:
+        box = control.bounding_box()
+        assert box and 0 <= box["x"] < box["x"] + box["width"] <= width
+        assert 0 <= box["y"] < box["y"] + box["height"] <= height
+        assert control.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+
+
+def _check_scrolled(page, controls):
+    """Check each control of a view that may be taller than the phone screen once it is scrolled to."""
+    for control in controls:
+        control.evaluate("(el) => el.scrollIntoView({ block: 'center' })")
+        _check_layout(page, (control,))
+
+
+def _tab_through(page, controls):
+    """Reach each control in order by keyboard and see its focus outline."""
+    for control in controls:
+        page.keyboard.press("Tab")
+        expect(control).to_be_focused()
+        assert control.evaluate("(el) => getComputedStyle(el).outlineStyle === 'solid'")
+
+
+@pytest.mark.parametrize("width", (390, 1280))
+def test_public_login_in_chromium_at_supported_widths(width):
+    """#559 AC1/AC2/AC4: verify public layout, keyboard focus and status states using offline routes."""
+    sdk = """
+        export const inMemoryPersistence = {};
+        export const initializeAuth = () => ({});
+        export class GoogleAuthProvider {}
+        export const browserPopupRedirectResolver = {};
+        export async function signInWithPopup() { throw { code: "auth/popup-closed-by-user" }; }
+        export function signInWithEmailAndPassword() {
+            return new Promise((resolve, reject) => {
+                window.rejectSyntheticPassword = () => reject(new Error("synthetic-private-error"));
+            });
+        }
+        export async function signOut() {}
+    """
+    with _public_page(width, sdk) as (page, requests, base):
+        expect(page.get_by_role("heading", name="Stock Tree")).to_be_visible()
+        expect(page.get_by_text("Behalte dein Depot", exact=False)).to_be_visible()
+        google = page.get_by_role("button", name="Mit Google anmelden")
+        email = page.locator("#auth-actions").get_by_label("E-Mail-Adresse")
+        password = page.locator("#auth-actions").get_by_label("Passwort")
+        submit = page.get_by_role("button", name="Mit E-Mail anmelden")
+        status = page.get_by_role("status")
+        expect(google).to_be_enabled()
+        _check_layout(page, (google, email, password, submit))
+        assert not any("gstatic.com" in url for url in requests)
+        expect(page.get_by_role("navigation")).to_have_count(0)
+        _tab_through(page, (google, email, password, submit))
+        assert email.get_attribute("autocomplete") == "username"
+        assert password.get_attribute("autocomplete") == "current-password"
+        google.click()
+        expect(status).to_contain_text("Anmeldung abgebrochen")
+        _check_layout(page, (status,))
+        email.fill("test@example.test")
+        password.fill("synthetic-password")
+        submit.click()
+        expect(status).to_have_text("Anmeldung läuft …")
+        expect(submit).to_be_disabled()
+        _check_layout(page, (status,))
+        page.wait_for_function("() => typeof window.rejectSyntheticPassword === 'function'")
+        page.evaluate("window.rejectSyntheticPassword()")
+        expect(status).to_have_text("Anmeldung fehlgeschlagen. Bitte versuche es erneut.")
+        expect(password).to_have_value("")
+        _check_layout(page, (status,))
+        assert [url for url in requests if "/api/" in url] == [base + "/api/auth/session"]
+        assert not any("/dashboard" in url or "/assets/" in url for url in requests)
+
+
+@pytest.mark.parametrize("width", (390, 1280))
+def test_account_views_in_chromium_at_supported_widths(width):
+    """#560 AC1–AC4: register, verify, resend and recover by keyboard with an offline provider."""
+    sdk = """
+        window.sdkCalls = [];
+        export const inMemoryPersistence = {};
+        export const initializeAuth = () => ({});
+        export class GoogleAuthProvider {}
+        export const browserPopupRedirectResolver = {};
+        export async function createUserWithEmailAndPassword(auth) {
+            window.sdkCalls.push("register");
+            auth.currentUser = {};
+        }
+        export async function sendEmailVerification(user, action) { window.sdkCalls.push("verify " + action.url); }
+        export async function sendPasswordResetEmail(auth, email, action) {
+            window.sdkCalls.push("reset " + action.url);
+            if (email.startsWith("unknown")) throw { code: "auth/user-not-found" };
+        }
+        export async function signInWithEmailAndPassword() { return { user: { emailVerified: false } }; }
+        export async function signOut() { window.sdkCalls.push("signOut"); }
+    """
+    with _public_page(width, sdk) as (page, requests, base):
+        heading = page.locator("#auth-heading")
+        status = page.get_by_role("status")
+        create = page.get_by_role("button", name="Konto erstellen")
+        forgot = page.get_by_role("button", name="Passwort vergessen?")
+        expect(create).to_be_enabled()
+        page.locator("#auth-submit").focus()
+        _tab_through(page, (forgot, create))
+        page.keyboard.press("Enter")
+
+        expect(heading).to_have_text("Konto erstellen")
+        expect(heading).to_be_focused()
+        expect(page.locator("#auth-actions")).to_be_hidden()
+        view = page.locator("#auth-register-form")
+        address = view.get_by_label("E-Mail-Adresse")
+        secret = view.get_by_label("Neues Passwort")
+        repeat = view.get_by_label("Passwort wiederholen")
+        cancel = view.get_by_role("button", name="Abbrechen")
+        controls = (address, secret, repeat, create, cancel)
+        _tab_through(page, controls)
+        create.press("Enter")
+        expect(address).to_be_focused()
+        expect(address).to_have_attribute("aria-invalid", "true")
+        expect(page.locator("#auth-new-email-error")).to_contain_text("name@example.de")
+        expect(status).to_have_text("Bitte korrigiere die markierten Felder.")
+        _check_scrolled(page, (*controls, page.locator("#auth-new-repeat-error")))
+        address.fill("test@example.test")
+        secret.fill("synthetic-password")
+        repeat.fill("synthetic-password")
+        repeat.press("Enter")
+
+        expect(heading).to_have_text("E-Mail bestätigen")
+        expect(status).to_have_text("E-Mail gesendet. Prüfe auch den Spam-Ordner.")
+        expect(page.get_by_text("test@example.test")).to_be_visible()
+        expect(view).to_be_hidden()
+        resend = page.get_by_role("button", name="E-Mail erneut senden")
+        back = page.get_by_role("button", name="Zur Anmeldung")
+        _tab_through(page, (resend, back))
+        _check_scrolled(page, (resend, back, status))
+        resend.press("Enter")
+        expect(status).to_contain_text("noch 2-mal")
+        back.click()
+        expect(heading).to_have_text("Anmelden")
+        expect(page.locator("#auth-pending")).to_be_hidden()
+
+        forgot.click()
+        expect(heading).to_have_text("Passwort zurücksetzen")
+        view = page.locator("#auth-recovery-form")
+        address = view.get_by_label("E-Mail-Adresse")
+        request = view.get_by_role("button", name="Link anfordern")
+        cancel = view.get_by_role("button", name="Abbrechen")
+        expect(address).to_have_value("")
+        _tab_through(page, (address, request, cancel))
+        answers = []
+        for mail in ("test@example.test", "unknown@example.test"):
+            address.fill(mail)
+            address.press("Enter")
+            expect(request).to_be_focused()
+            expect(status).to_contain_text("Falls zu dieser Adresse ein Konto besteht")
+            answers.append(view.inner_text() + status.inner_text())
+        assert answers[0] == answers[1]
+        _check_scrolled(page, (address, request, cancel, status))
+        cancel.click()
+        expect(heading).to_have_text("Anmelden")
+        expect(page.locator("#auth-email")).to_have_value("")
+
+        page.locator("#auth-email").fill("test@example.test")
+        page.locator("#auth-password").fill("synthetic-password")
+        page.locator("#auth-password").press("Enter")
+        expect(status).to_have_text("Deine E-Mail-Adresse ist noch nicht bestätigt.")
+        back.click()
+        expect(heading).to_have_text("Anmelden")
+
+        action = f"{base}/"
+        assert page.evaluate("window.sdkCalls") == [
+            "register", f"verify {action}", f"verify {action}", "signOut",
+            f"reset {action}", f"reset {action}", "signOut",
+        ]
+        assert page.url == action and "synthetic-password" not in page.content()
+        assert page.locator("input").evaluate_all("(all) => all.every((input) => input.value === '')")
+        assert [url for url in requests if "/api/" in url] == [f"{base}/api/auth/session"]
+        assert not any("/dashboard" in url or "/assets/" in url for url in requests)
+
+
+@pytest.mark.parametrize("width", (390, 1280))
+def test_member_owner_and_signed_out_states_in_chromium(width, hosted):
+    """#561 AC1–AC4: one browser, two synthetic identities and the real hosted server, all offline."""
+    chromium = shutil.which("chromium")
+    if chromium is None:
+        pytest.skip("chromium not found on PATH")
+    # The bundled demo data, served like an operator's snapshot: the demo itself never has a sign-in.
+    demo = SnapshotSource.from_demo()
+    application = hosted.app(snapshot=SnapshotSource("dir", demo._read_daily, demo._read_live), api_key="fake-key")
+    client = hosted.client(application)
+    hosted.decide(AccountState.APPROVED)
+    sdk = {"firebase-app.js": "export const initializeApp = () => ({});", "firebase-auth.js": """
+        export const inMemoryPersistence = {};
+        export const initializeAuth = () => ({});
+        export class GoogleAuthProvider {}
+        export const browserPopupRedirectResolver = {};
+        export async function signInWithEmailAndPassword(auth, email) {
+            const subject = "synthetic-" + email.split("@")[0];
+            return { user: { emailVerified: true, getIdToken: async () => "test.id." + subject } };
+        }
+        export async function signOut() {}
+    """}
+    requests, errors = [], []
+    logout_fails = False
+
+    def respond(route):
+        """Replay every request in the in-process host, whose client keeps this browser's cookies."""
+        request = route.request
+        url = request.url
+        requests.append(url)
+        if url.startswith("https://www.gstatic.com/firebasejs/13.5.1/"):
+            route.fulfill(content_type="text/javascript", headers={"Access-Control-Allow-Origin": "*"},
+                          body=sdk[url.rsplit("/", 1)[-1]])
+        elif not url.startswith(_ORIGIN):
+            route.abort()
+        elif logout_fails and url.endswith("/api/auth/logout"):
+            route.fulfill(status=500, content_type="application/json", body="{}")
+        else:
+            headers = {name: value for name, value in request.headers.items()
+                       if name in ("content-type", "x-csrf-token")}
+            if request.method == "POST":
+                headers["origin"] = _ORIGIN
+            response = client.request(request.method, url, headers=headers, content=request.post_data_buffer,
+                                      follow_redirects=False)
+            route.fulfill(status=response.status_code, body=response.content,
+                          headers={"content-type": response.headers.get("content-type", "text/plain")})
+
+    def private_requests():
+        """List every request beyond the public page and its session routes."""
+        return [url for url in requests
+                if "/dashboard" in url or "/assets/" in url or ("/api/" in url and "/api/auth/" not in url)]
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(executable_path=chromium)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 844 if width == 390 else 800})
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route("**/*", respond)
+            heading = page.locator("#auth-heading")
+            status = page.locator("#auth-message")
+            logout = page.locator("#auth-logout")
+            view_heading = page.locator("#view h1")
+            sign_out = page.locator("#sign-out")
+
+            def sign_in(account):
+                """Sign one synthetic account in through the e-mail form."""
+                expect(page.locator("#auth-submit")).to_be_enabled()
+                page.locator("#auth-email").fill(f"{account}@example.test")
+                page.locator("#auth-password").fill("synthetic-password")
+                page.locator("#auth-password").press("Enter")
+
+            def tab(visibility):
+                """Report a tab change, which headless Chromium does not do by itself."""
+                page.evaluate("""(value) => {
+                    Object.defineProperty(document, "visibilityState", { get: () => value, configurable: true });
+                    document.dispatchEvent(new Event("visibilitychange"));
+                }""", visibility)
+
+            # An approved member with a pasted private address gets the own, empty area and nothing of the owner.
+            page.goto(f"{_ORIGIN}/#/depot/risiko")
+            sign_in("member")
+            expect(heading).to_have_text("Mein Bereich")
+            expect(heading).to_be_focused()
+            expect(page.get_by_text("Dein Bereich ist noch leer.")).to_be_visible()
+            assert page.url == f"{_ORIGIN}/"
+            expect(page.get_by_role("button")).to_have_count(1)
+            _check_layout(page, (heading, logout))
+            assert private_requests() == []
+            page.keyboard.press("Tab")
+            expect(logout).to_be_focused()
+            tab("hidden")
+            expect(logout).to_be_hidden()
+            expect(logout).not_to_be_focused()
+            tab("visible")
+            expect(logout).to_be_visible()
+            expect(heading).to_be_focused()
+            page.keyboard.press("Tab")
+            page.keyboard.press("Enter")
+            expect(heading).to_have_text("Anmelden")
+            expect(heading).to_be_focused()
+            expect(status).to_have_text("Du bist abgemeldet.")
+            expect(page.locator("#auth-account")).to_be_hidden()
+
+            # The owner opens the dashboard, loses it while away and keeps the place on return.
+            page.goto(f"{_ORIGIN}/#/depot")
+            sign_in("owner")
+            page.wait_for_url(f"{_ORIGIN}/dashboard#/depot")
+            expect(view_heading).to_have_text("Depot")
+            expect(view_heading).to_be_focused()
+            expect(page.locator("#status")).not_to_have_text("Datenstand wird geladen …")
+            expect(page.locator(".treemap, #view svg").first).to_be_visible()
+            _check_layout(page, (sign_out, page.locator("#refresh"), page.locator("#theme-toggle")))
+            page.evaluate("scrollTo(0, 200)")
+            scrolled = page.evaluate("scrollY")
+            assert scrolled > 0
+            page.evaluate("document.getElementById('sheet').showModal()")
+            tab("hidden")
+            expect(view_heading).to_be_hidden()
+            expect(page.locator("#sheet")).to_be_hidden()
+            expect(page.locator("#sheet button")).not_to_be_focused()
+            tab("visible")
+            expect(page.locator("#sheet")).to_be_visible()
+            expect(page.locator("#sheet button")).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(view_heading).to_be_visible()
+            assert page.evaluate("scrollY") == scrolled
+
+            # A refused logout is reported as unconfirmed, with the private page already gone.
+            logout_fails = True
+            sign_out.click()
+            gone = page.get_by_role("heading", name="Abmeldung nicht bestätigt")
+            retry = page.get_by_role("button", name="Erneut abmelden")
+            expect(gone).to_be_focused()
+            expect(page.get_by_role("alert")).to_contain_text("nicht bestätigt")
+            expect(page.locator("#view, #tabbar, #sheet")).to_have_count(0)
+            _check_layout(page, (gone, retry))
+            logout_fails = False
+            page.keyboard.press("Tab")
+            expect(retry).to_be_focused()
+            page.keyboard.press("Enter")
+            page.wait_for_url(f"{_ORIGIN}/")
+            expect(page.locator("#auth-submit")).to_be_enabled()
+            expect(heading).to_have_text("Anmelden")
+
+            # Signed out, then a member: nothing of the owner returns and nothing keeps asking.
+            requests.clear()
+            sign_in("member")
+            expect(heading).to_have_text("Mein Bereich")
+            assert private_requests() == []
+            logout.click()
+            expect(heading).to_have_text("Anmelden")
+
+            # An expired session leaves the dashboard for the sign-in page.
+            sign_in("owner")
+            page.wait_for_url(f"{_ORIGIN}/dashboard#/start")
+            expect(view_heading).to_be_focused()
+            hosted.clock.return_value = _NOW + timedelta(hours=9)
+            tab("hidden")
+            tab("visible")
+            page.wait_for_url(f"{_ORIGIN}/#/start")
+            expect(heading).to_have_text("Anmelden")
+            expect(page.locator("#auth-submit")).to_be_enabled()
+            expect(page.locator("#view")).to_have_count(0)
+            assert errors == []
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("width", (390, 1280))
+def test_waiting_page_and_owner_decisions_in_chromium(width, hosted):
+    """#601 AC1–AC4: two browsers with their own cookies against the real hosted app, all offline."""
+    chromium = shutil.which("chromium")
+    if chromium is None:
+        pytest.skip("chromium not found on PATH")
+    demo = SnapshotSource.from_demo()
+    application = hosted.app(snapshot=SnapshotSource("dir", demo._read_daily, demo._read_live), api_key="fake-key")
+    client = hosted.client(application)
+    long_name = "Synthetische-Person-mit-sehr-langem-Namen " * 3 + "<img src=x>"
+    hosted.profiles["synthetic-member"] = {"name": long_name}
+    sdk = {"firebase-app.js": "export const initializeApp = () => ({});", "firebase-auth.js": """
+        export const inMemoryPersistence = {};
+        export const initializeAuth = () => ({});
+        export class GoogleAuthProvider {}
+        export const browserPopupRedirectResolver = {};
+        export async function signInWithEmailAndPassword(auth, email) {
+            const subject = "synthetic-" + email.split("@")[0];
+            return { user: { emailVerified: true, getIdToken: async () => "test.id." + subject } };
+        }
+        export async function signOut() {}
+    """}
+    requests, errors = [], []
+
+    def respond(route):
+        """Replay a request with exactly the cookies the asking browser chose to send."""
+        request = route.request
+        url = request.url
+        requests.append((request.frame.page, url))
+        if url.startswith("https://www.gstatic.com/firebasejs/13.5.1/"):
+            route.fulfill(content_type="text/javascript", headers={"Access-Control-Allow-Origin": "*"},
+                          body=sdk[url.rsplit("/", 1)[-1]])
+            return
+        if not url.startswith(_ORIGIN):
+            route.abort()
+            return
+        client.cookies.clear()
+        headers = {name: value for name, value in request.headers.items()
+                   if name in ("content-type", "x-csrf-token", "cookie")}
+        if request.method == "POST":
+            headers["origin"] = _ORIGIN
+        response = client.request(request.method, url, headers=headers, content=request.post_data_buffer,
+                                  follow_redirects=False)
+        answer = {"content-type": response.headers.get("content-type", "text/plain")}
+        if cookies := response.headers.get_list("set-cookie"):
+            answer["set-cookie"] = "\n".join(cookies)
+        route.fulfill(status=response.status_code, body=response.content, headers=answer)
+
+    def open_page(driver_browser):
+        """Open the public entry in a browser profile of its own."""
+        context = driver_browser.new_context(viewport={"width": width, "height": 844 if width == 390 else 800})
+        context.route("**/*", respond)
+        page = context.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{_ORIGIN}/")
+        return page
+
+    def sign_in(page, account):
+        """Sign one synthetic account in through the e-mail form."""
+        expect(page.locator("#auth-submit")).to_be_enabled()
+        page.locator("#auth-email").fill(f"{account}@example.test")
+        page.locator("#auth-password").fill("synthetic-password")
+        page.locator("#auth-password").press("Enter")
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(executable_path=chromium)
+        try:
+            member, owner = open_page(browser), open_page(browser)
+            heading = member.locator("#auth-heading")
+            check = member.get_by_role("button", name="Status prüfen")
+            sign_in(member, "member")
+            expect(heading).to_have_text("Wartet auf Freigabe")
+            expect(heading).to_be_focused()
+            expect(member.locator("#auth-waiting-text")).to_be_visible()
+            expect(member.locator("#auth-approved-text, #auth-accounts")).to_have_count(2)
+            expect(member.locator("#auth-approved-text")).to_be_hidden()
+            expect(member.locator("#auth-accounts")).to_be_hidden()
+            _check_layout(member, (heading, check, member.locator("#auth-logout")))
+            check.click()
+            expect(member.locator("#auth-message")).to_have_text("Noch nicht freigegeben.")
+
+            sign_in(owner, "owner")
+            owner.wait_for_url(f"{_ORIGIN}/dashboard#/start")
+            link = owner.get_by_role("link", name="Konten")
+            _check_layout(owner, (link, owner.locator("#sign-out")))
+            link.click()
+            row = owner.locator("#accounts-list li")
+            message = owner.locator("#accounts-message")
+            expect(message).to_have_text("Wartet auf Freigabe: 1")
+            expect(row).to_have_count(1)
+            expect(row).to_contain_text("synthetic-member@example.test")
+            expect(row).to_contain_text("Registriert am 01.01.2027 · wartet auf Freigabe")
+            expect(row.locator("h2")).to_have_text(long_name)
+            expect(row.locator("img")).to_have_count(0)
+            buttons = row.get_by_role("button")
+            expect(buttons).to_have_count(3)
+            _check_scrolled(owner, (owner.get_by_role("link", name="Zurück"), *buttons.all()))
+            # One line each: a label that breaks within its word makes the button about 60 px high.
+            assert all(44 <= button.bounding_box()["height"] < 50 for button in buttons.all())
+
+            row.get_by_role("button", name="Freigeben: synthetic-member@example.test").click()
+            expect(message).to_have_text("Gespeichert: synthetic-member@example.test ist freigegeben.")
+            expect(row).to_be_focused()
+            check.click()
+            expect(heading).to_have_text("Mein Bereich")
+            expect(member.locator("#auth-approved-text")).to_be_visible()
+            expect(check).to_be_hidden()
+
+            row.get_by_role("button", name="Ablehnen: synthetic-member@example.test").click()
+            expect(row).to_contain_text("abgelehnt")
+            member.reload()
+            expect(heading).to_have_text("Nicht freigegeben")
+            _check_layout(member, (heading, check, member.locator("#auth-logout")))
+
+            row.get_by_role("button", name="Sperren: synthetic-member@example.test").click()
+            expect(row).to_contain_text("gesperrt")
+            check.click()
+            expect(heading).to_have_text("Anmelden")
+            expect(member.locator("#auth-message")).to_have_text("Du bist abgemeldet.")
+            sign_in(member, "member")
+            expect(member.locator("#auth-message")).to_have_text("Dieses Konto ist gesperrt.")
+
+            assert not [url for page, url in requests if page is member and (
+                "/dashboard" in url or "/assets/" in url or ("/api/" in url and "/api/auth/" not in url))]
+            assert errors == []
+        finally:
+            browser.close()
+
+
+def test_hosted_dashboard_checks_authorization_before_startup_and_hides_on_pagehide():
+    """#559 AC1/AC3: rejected startup and history restore return to a safe public path."""
+    result = _run(
+        """
+        document.documentElement = { dataset: { hosted: "true" } };
+        const listeners = {};
+        const destinations = [];
+        const paths = [];
+        globalThis.addEventListener = (name, handler) => { listeners[name] = handler; };
+        globalThis.location = {hash: "#/depot/risiko?return=https://remote.example.test", replace: (url) => destinations.push(url)};
+        globalThis.fetch = async (path) => {
+          paths.push(path);
+          return Response.json({ authenticated: true, owner: false, csrf_token: "synthetic-proof" });
+        };
+        await load("app.js");
+        listeners.pagehide();
+        listeners.pageshow({persisted: false});
+        listeners.pageshow({persisted: true});
+        console.log(JSON.stringify({paths, destinations, hidden: document.body.hidden}));
+        """
+    )
+    assert result == {
+        "paths": ["/api/auth/session"], "destinations": ["/#/depot/risiko", "/#/depot/risiko"], "hidden": True,
+    }
+
+
+def test_hosted_dashboard_discards_startup_authorization_after_pagehide():
+    """#559 AC1: a delayed owner response cannot start a hidden or restored document."""
+    result = _run(
+        """
+        document.documentElement = { dataset: { hosted: "true" } };
+        document.body.hidden = true;
+        let resolveSession;
+        let requestStarted;
+        const requested = new Promise((resolve) => { requestStarted = resolve; });
+        const listeners = {};
+        const destinations = [];
+        const paths = [];
+        globalThis.addEventListener = (name, handler) => { listeners[name] = handler; };
+        globalThis.location = {hash: "#/depot", replace: (url) => destinations.push(url)};
+        globalThis.fetch = (path) => {
+          paths.push(path);
+          requestStarted();
+          return new Promise((resolve) => { resolveSession = resolve; });
+        };
+        const startup = load("app.js");
+        await requested;
+        listeners.pagehide();
+        listeners.pageshow({persisted: true});
+        resolveSession(Response.json({ authenticated: true, owner: true, csrf_token: "synthetic-proof" }));
+        await startup;
+        console.log(JSON.stringify({paths, destinations, hidden: document.body.hidden}));
+        """
+    )
+    assert result == {"paths": ["/api/auth/session"], "destinations": ["/#/depot"], "hidden": True}
+
+
+def test_owner_account_page_keeps_names_as_text_and_leaves_with_the_session():
+    """#601 AC2/AC4: decide with the browser proof, cover on a tab change and leave once refused."""
+    result = _run(
+        """
+        const elements = {};
+        document.getElementById = (id) => elements[id] ??= document.createElement("test");
+        document.documentElement = { dataset: { hosted: "true" } };
+        document.visibilityState = "visible";
+        const requests = [], destinations = [], proofs = [];
+        globalThis.location = { replace: (url) => destinations.push(url) };
+        const account = { id: "a1", name: "<img src=x>", email: "a@example.test",
+          created_at: "2027-01-01T12:00:00+00:00", state: "waiting" };
+        let refusal = null;
+        let failing = false;
+        globalThis.fetch = async (path, options = {}) => {
+          requests.push(`${options.method ?? "GET"} ${path}`);
+          if (path === "/api/auth/session") {
+            return Response.json({ authenticated: true, owner: true, csrf_token: "synthetic-proof" });
+          }
+          if (refusal) return Response.json({ detail: "Kein Besitzerzugriff." }, { status: refusal });
+          if (options.method !== "POST") return Response.json({ accounts: [account] });
+          proofs.push(options.headers["X-CSRF-Token"]);
+          if (failing) return Response.json({ detail: "Nicht gespeichert." }, { status: 503 });
+          account.state = "approved";
+          return new Response(null, { status: 204 });
+        };
+        await load("auth/accounts.js");
+        const list = elements["accounts-list"], message = elements["accounts-message"];
+        const find = (node, tag) => (node.tag === tag ? [node] : (node.children ?? []).flatMap((c) => find(c, tag)));
+        const labels = () => find(list, "button").map((button) => button.children[0].data);
+        const first = { name: find(list, "h2")[0].children.map((child) => child.data), images: find(list, "img").length,
+          labels: labels(), message: message.textContent };
+        await find(list, "button")[0].listeners.click();
+        const saved = { labels: labels(), message: message.textContent,
+          focused: document.activeElement === elements["account-a1"] };
+        failing = true;
+        await find(list, "button")[0].listeners.click();
+        const failed = message.textContent;
+        const row = list.children[0];
+        const tab = (visibility) => {
+          document.visibilityState = visibility;
+          return document.listeners.visibilitychange();
+        };
+        tab("hidden");
+        const covered = "data-covered" in document.body.attributes;
+        await tab("visible");
+        const back = ["data-covered" in document.body.attributes, list.children[0] === row];
+        const saving = find(list, "button")[0].listeners.click();
+        tab("hidden");
+        await saving;
+        const away = "data-covered" in document.body.attributes;
+        await tab("visible");
+        refusal = 403;
+        await tab("visible");
+        console.log(JSON.stringify({ first, saved, failed, covered, back, away, destinations, proofs,
+          left: list.children.length, posts: requests.filter((entry) => entry.startsWith("POST")) }));
+        """
+    )
+    assert result["first"] == {
+        "name": ["<img src=x>"], "images": 0, "labels": ["Freigeben", "Ablehnen", "Sperren"],
+        "message": "Wartet auf Freigabe: 1",
+    }
+    assert result["saved"] == {
+        "labels": ["Ablehnen", "Sperren"], "message": "Gespeichert: a@example.test ist freigegeben.", "focused": True,
+    }
+    assert result["failed"] == "Nicht gespeichert."
+    assert result["covered"] is True and result["back"] == [False, True]
+    assert result["away"] is True  # A decision that ends in a hidden tab keeps the names unseen.
+    assert result["destinations"] == ["/"] and result["left"] == 0
+    assert result["posts"] == ["POST /api/accounts/a1/approve", *["POST /api/accounts/a1/reject"] * 2]
+    assert result["proofs"] == ["synthetic-proof"] * 3
+
+
+@pytest.mark.parametrize(("owner", "dashboard"), [(True, True), (False, True), (True, False)])
+def test_landing_resumes_only_allowed_dashboard_routes_for_the_owner(owner, dashboard):
+    """#559 AC3: a remote return URL or free-form sub-area cannot control navigation."""
+    result = _run(
+        f"const owner = {json.dumps(owner)}, dashboard = {json.dumps(str(dashboard).lower())};\n" + """
+        const { resumeView } = await load("router.js");
+        const elements = {};
+        document.getElementById = (id) => elements[id] ??= document.createElement("test");
+        document.getElementById("auth-login").dataset = { dashboard };
+        const destinations = [];
+        globalThis.location = {
+          hash: "#/fundamental/innerer-wert?return=https://remote.example.test",
+          search: "?return=https://remote.example.test",
+          pathname: "/",
+          replace: (path) => destinations.push(path),
+        };
+        const addresses = [];
+        globalThis.history = { replaceState: (state, title, url) => addresses.push(url) };
+        globalThis.fetch = async () => Response.json(
+          { authenticated: true, owner, account_state: "approved", csrf_token: "synthetic-proof" });
+        await load("landing.js");
+        const checked = ["https://remote.example.test", "#//remote.example.test", "#/depot/%2F%2Fremote.example.test",
+          "#/technik/constructor", "#/berichte/random-id?secret=synthetic-value", "#/import"].map(resumeView);
+        console.log(JSON.stringify({destinations, addresses, checked,
+          message: document.getElementById("auth-message").textContent,
+          heading: document.getElementById("auth-heading").textContent}));
+        """
+    )
+    assert result == {
+        "destinations": ["/dashboard#/fundamental/innerer-wert"] if owner and dashboard else [],
+        "checked": ["#/start", "#/start", "#/depot", "#/start", "#/berichte", "#/import"],
+        # Everyone else loses the private address and stays in the own, empty area.
+        "addresses": [] if owner and dashboard else ["/"],
+        "message": "Depot wird geöffnet …" if owner and dashboard else "",
+        "heading": "Angemeldet" if owner and dashboard else "Mein Bereich",
+    }
 
 
 def test_router_reads_tabs_and_sub_areas_and_opens_start_for_anything_else():
