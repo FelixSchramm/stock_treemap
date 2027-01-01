@@ -347,7 +347,10 @@ def verified_listings(
             continue
         if record.currency != venues[record.yahoo_venue] or (
             record.instrument_type is InstrumentType.STOCK and record.equity_form is None
-        ) or (record.instrument_type is InstrumentType.ETF and record.share_class is None):
+        ) or (
+            record.instrument_type is InstrumentType.ETF
+            and not (isinstance(record.share_class, str) and record.share_class.strip())
+        ):
             warnings.append(_warning(
                 "incomplete_listing",
                 "Geprüftes Listing unvollständig oder widersprüchlich; keine Kurszuordnung.",
