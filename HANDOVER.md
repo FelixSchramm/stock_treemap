@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 601
-current_pr: null
+current_pr: 679
 integration_branch: agents/app-auth
 issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ---
@@ -15,16 +15,16 @@ issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 
 ## In progress
 
-- Nothing.
+- PR #679 (issue #601) awaits review: new accounts wait for the owner's approval; owner page `/accounts`.
 
 ## Next step
 
-- Start issue #601 (only the owner approves new registrations). Today every verified account is a member at once; the mapping (`identity/store.py`, schema v1) stores neither a state nor a name, mail address or date.
-- Update `docs/APP_AUTH_SETUP.md` and `docs/APP_AUTH.md` with the new states, the owner view and the schema change.
-- Locally run only the affected test files, one pytest process at a time; the full suite runs in CI.
+- Review PR #679. Locally run only the affected test files, one pytest process at a time; the full suite runs in CI and was not run on this host.
+- Browser tests skip here unless a `chromium` wrapper for the Playwright headless shell is on `PATH`.
 - Follow-up #677, outside this chain: login page texts that mention "Depot" for any product.
 
 ## Open questions
 
 - The spec allows an app-auth owner session in private mode for #540. None is wired; the guide documents #540's own `REPORTS_OIDC_*` opt-in.
 - Owner: Firebase's default "one account per email" setting can itself join a Google sign-in to an existing account with the same address. The app never links accounts. Which setting the real project uses is operator work, described in `docs/APP_AUTH_SETUP.md`.
+- Owner: email/password accounts carry no provider name, so the owner view shows "Ohne Namen" next to the mail address. A name field at registration would need its own issue.
