@@ -26,7 +26,7 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
   vergleicht einen SHA-256-Fingerabdruck über alle nicht-leeren Zellen (Werte
   und Formeln). Bei jeder Abweichung lehnt es mit „Bitte neue Vorschau“ ab und
   schreibt nichts. Sammelvorschauen gehen in einem einzelnen
-  `values:batchUpdate`-Aufruf raus; eine verlorene Antwort wird wie in #510
+  Schreibaufruf raus; eine verlorene Antwort wird wie in #510
   über das Änderungsprotokoll (`unklar` / `reconcile`) aufgelöst.
 - **Neue Position beim Erstkauf (#514):** Ist eine gekaufte ISIN (`Kauf` oder
   `Sparplan`) noch nicht in `Instrumente` vorhanden, verlangt `preview_booking`
@@ -51,7 +51,7 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
 - **`preview_correction`, `list_changes` und `preview_undo` (#515):**
   Korrigiert oder entfernt eine vorhandene Buchung über dasselbe
   Vorschau-Token-Prinzip; alle Vorschauen werden über `commit_booking(token)`
-  in einer einzigen `values:batchUpdate`-Anfrage übernommen. Die `txn_id`
+  in einer einzigen Schreibanfrage übernommen. Die `txn_id`
   bleibt bei Korrekturen erhalten; beim Entfernen bleibt eine leere Zeile und
   die ID wird nicht wiederverwendet (das Änderungsprotokoll prüft dazu sowohl
   `cells_before` als auch `cells_after`). Die Korrekturvorschau zeigt beide
@@ -78,6 +78,38 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
   Manifest-Cache sofort neu geladen, damit `get_depot` die neuen Stückzahlen
   liefert. Bei einem fehlgeschlagenen Lauf bleibt die Buchung gespeichert.
 
+## Nebenblätter und Investiert mit Layoutdatei (#659)
+
+Ohne `JOURNAL_LAYOUT_FILE` ändern Buchungen auf bestehende Positionen nur
+`Transaktionen`. Mit einer gültigen
+[Layoutdatei](JOURNAL_WRITER.md#private-layoutdatei-659) plant jede Vorschau
+zusätzlich das Nebenblatt und `Investiert (EUR)`; `commit_booking` schreibt alle
+drei Blätter in einer atomaren Anfrage.
+
+- **Kauf und Sparplan** ergänzen das Kaufblatt, **Verkäufe** das Verkaufsblatt
+  mit den angepassten Formeln der Zeile darüber. `row_changes` nennt jedes
+  Blatt unter seinem festen Namen (`Käufe`, `Verkäufe`, `Depot`).
+- **Vor dem Schreiben gestoppt** wird die gesamte Buchung bei geänderten
+  Überschriften (`changed_headers`), belegter Zielzeile oder Summenzeile direkt
+  unter dem letzten Eintrag (`side_tab_row_in_use`), fehlender Formel zum
+  Kopieren (`formula_source_missing`), fehlender oder mehrfacher ISIN im
+  Depotblatt (`missing_side_tab_row`, `ambiguous_side_tab_row`), Formel oder
+  Text in `Investiert (EUR)` und unbekanntem Blatttitel.
+- **Sammelvorschau:** Mehrere Buchungen einer Position ergeben eine gemeinsame
+  Änderung von `Investiert (EUR)`. Eine neue Position und Buchungen auf
+  bestehende Positionen brauchen getrennte Vorschauen (`mixed_new_position`).
+- **Neue Position:** Die eingefügte Depot-Zeile erhält die ISIN in der
+  ISIN-Spalte; weitere Spalten rechts von `M` bleiben leer. Verweist eine zu
+  kopierende Formel auf das Depotblatt, ist die Position von Hand anzulegen
+  (`formula_refers_to_depot`).
+- **Rückwirkende Buchungen** ändern `Investiert (EUR)` um die Kostendifferenz
+  des heutigen Bestands. Ändert sich dadurch der FIFO-Einstand späterer
+  Verkäufe, nennt die Warnung `later_sales_changed` deren IDs. Ihre Zeilen im
+  Verkaufsblatt passt der Dienst nicht an.
+- **Korrektur und Rücknahme** umfassen die Nebenblätter und erhalten Formeln.
+- **Fingerabdruck:** Formelergebnisse außerhalb von `Transaktionen` zählen nicht
+  mit, weil sich Kurse laufend ändern. Geänderte Formeln und Werte zählen.
+
 ## Regeln und Schutzgrenzen
 
 - **Eigener Schalter (Standard: aus):** Erst mit `JOURNAL_WRITES_ENABLED=1`,
@@ -88,7 +120,8 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
   Im Demo-Modus oder bei ausgeschaltetem Schalter melden beide Tools, dass
   Buchungen deaktiviert sind. Fehlt bei `JOURNAL_WRITES_ENABLED=1` eine
   Pflichtangabe, bleiben nur die Buchungstools gesperrt; der lesende MCP-Dienst
-  läuft weiter.
+  läuft weiter. Dasselbe gilt bei einer ungültigen Layoutdatei; die Tools
+  nennen dann den Grund, ohne Titel oder Überschriften zu zitieren.
 - **Warnungen und Fehler:** Fehler erhalten nie ein Token. Warnungen erhalten
   erst in einer neuen Vorschau mit `accept_warnings=true` ein Token.
 - **Wiederholung und Parallelität:** Tokens werden nur als SHA-256-Hash im
@@ -106,14 +139,13 @@ Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter
 
 ## Offene Punkte vor Live-Aktivierung
 
-- Die Spaltenköpfe von `Käufe` und `Verkäufe` sowie die genaue Bezeichnung von
-  `Investiert` vs. `Investiert (EUR)` (und die eindeutige Zuordnung der
-  `Depot`-Zeile ohne ISIN-Spalte in `A:M`) müssen vom Besitzer bestätigt
-  werden; bis dahin schreibt der MCP-Buchungspfad ausschließlich geprüfte neue
-  Zeilen in `Transaktionen`.
+- Der Besitzer legt die Layoutdatei mit den echten Titeln und Überschriften auf
+  dem Server an und trägt im Depotblatt je Position die ISIN ein. Bis dahin
+  schreibt der MCP-Buchungspfad für bestehende Positionen ausschließlich geprüfte
+  neue Zeilen in `Transaktionen`.
 - `REPORTS_OIDC_ISSUER` und `REPORTS_OIDC_OWNER_SUBJECT` müssen für die
   serverseitige Besitzerbindung der Schreibfreigabe gesetzt sein; es wird
   keine Identität erraten.
 
 Prüfung (offline, synthetisch):
-`uv run --locked pytest -q --disable-warnings tests/test_mcp_booking_tools.py`.
+`uv run --locked pytest -q --disable-warnings tests/test_mcp_booking_tools.py tests/test_journal_layout.py tests/test_mcp_booking_refresh.py`.
