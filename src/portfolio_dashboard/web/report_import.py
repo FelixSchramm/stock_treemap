@@ -425,7 +425,18 @@ def _watchlist_effect(
     payload_sha256: str,
 ) -> dict[str, object]:
     """Describe the intended durable effect without modifying the report store."""
-    existing = report_store.get_report_by_key(ReportOrigin.CLAUDE_IMPORT, report.run_id)
+    key = report_store.lookup_report_key(ReportOrigin.CLAUDE_IMPORT, report.run_id)
+    if key.deleted:
+        return {
+            "action": "deleted_replay",
+            "creates_report": False,
+            "creates_intent": False,
+            "creates_replica_op": False,
+            "identity_status": None,
+            "existing_report_id": None,
+            "note": str(ReportStoreError("deleted_replay")),
+        }
+    existing = key.report
     if existing is None:
         return {
             "action": "enqueue_membership_intent",

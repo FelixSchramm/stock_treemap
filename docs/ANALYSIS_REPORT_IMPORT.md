@@ -25,6 +25,11 @@ Ist kein privater Berichtsspeicher konfiguriert, antworten beide Routen mit `503
   (`completed_at`, `as_of`), Zusammenfassung, Chancen, Risiken, Kennzahlen,
   Quellen, optionalen DCF-Ursprung (`dcf_origin` und `scenarios`) sowie die
   beabsichtigte Watchlist-Wirkung (`watchlist_effect`) zurück.
+- Wurde der Bericht zu dieser `run_id` bereits gelöscht, meldet
+  `watchlist_effect.action` den Konflikt `deleted_replay`. Alle drei
+  `creates_*`-Angaben sind `false`. Berichts-ID und Identitätsstatus des
+  gelöschten Berichts werden nicht ausgegeben. Die Importmaske sperrt die
+  Bestätigung und zeigt den Löschhinweis.
 - Erzeugt ein opakes `preview_token`, gebunden an den SHA-256-Hash der
   normalisierten Berichtsdaten, die verifizierte `owner_ref` und eine
   Gültigkeit von **10 Minuten** (`expires_at`). Der Speicher hält nur
