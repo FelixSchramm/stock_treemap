@@ -97,8 +97,9 @@ werden abgelehnt):
 - **Ein Auftrag:** Alle Zellen gehen typisiert in einem atomaren
   `spreadsheets:batchUpdate` (`updateCells`) heraus. Texte mit führendem `=`
   bleiben auch hier Text.
-- **Zielzeile:** die Zeile nach dem letzten Eintrag mit Datum oder `txn_id`.
-  Summenzeilen zählen nie als Eintrag. Die Zielzeile darf nur Formeln enthalten,
+- **Zielzeile:** die Zeile nach dem letzten Eintrag mit eingetragenem Datum, ohne
+  Datumsspalte nach der letzten `txn_id`. Summenzeilen zählen nie als Eintrag, auch
+  nicht mit berechnetem Datum. Die Zielzeile darf nur Formeln enthalten,
   die genau der Zeile darüber entsprechen. Ein fester Wert, eine andere Formel
   oder eine Summenzeile stoppt die gesamte Buchung. Der Adapter fügt in
   Nebenblättern keine Zeilen ein: Halte über einer Summenzeile leere Zeilen
@@ -111,8 +112,10 @@ werden abgelehnt):
   Datum. Neue Datumswerte erhalten Seriennummer und Datumsformat. Die Rücknahme
   einer Datumskorrektur stellt denselben Tag als Wert wieder her, nicht den
   Formeltext.
-- **Depot:** Die Zeile wird nur über die ISIN gefunden. Keine oder mehrere
-  Treffer sowie Formel oder Text in `Investiert (EUR)` stoppen die Buchung.
+- **Depot:** Die Zeile wird nur über die ISIN gefunden. Summen- und
+  Vergleichszeilen ohne `Typ` zählen nicht, auch wenn sie eine ISIN tragen.
+  Keine oder mehrere Treffer sowie Formel oder Text in `Investiert (EUR)`
+  stoppen die Buchung.
 - **Überschriften:** Die erste Zeile der Nebenblätter muss bis Spalte Z exakt
   der Layoutdatei entsprechen, sonst wird nichts geschrieben.
 - **Rücknahme:** Die Rücknahme einer Buchung entfernt auch die dabei kopierten

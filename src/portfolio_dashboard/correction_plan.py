@@ -27,6 +27,7 @@ from portfolio_dashboard.booking_plan import (
     _resolve_amount,
     _round_eur,
     _to_number_cell,
+    _to_text_cell,
     _warning,
 )
 from portfolio_dashboard.journal_writer import (
@@ -49,6 +50,7 @@ from portfolio_dashboard.ledger import (
 from portfolio_dashboard.sheet_parser import (
     _SUMMARY_LABELS,
     NumberLocale,
+    _is_summary,
     _normal_header,
     _number,
 )
@@ -594,14 +596,24 @@ def _match_depot_rows(
         row_cells = [_cell_at(grid, row_offset, idx) for idx in range(policy.column_count)]
         if all(is_blank_cell(cell) for cell in row_cells):
             continue
-        if pos_col is not None:
-            pos_text = _cell_text(_cell_at(grid, row_offset, pos_col))
-            if pos_text is not None and _normal_header(pos_text) in _SUMMARY_LABELS:
-                continue
+        pos_text = None if pos_col is None else _cell_text(_cell_at(grid, row_offset, pos_col))
         if has_isin:
+            # Same rule as the sheet import: "Vergleich MSCI World" is no position, a
+            # holding named "Total" with a type is one.
+            type_col = col_map.get("typ")
+            type_cell = None if type_col is None else _cell_at(grid, row_offset, type_col)
+            if _is_summary(
+                {
+                    "name": pos_text,
+                    "instrument_type": None if type_cell is None else _cell_text(type_cell),
+                }
+            ):
+                continue
             row_isin = _isin(_cell_text(_cell_at(grid, row_offset, col_map["isin"])))
             if row_isin == isin:
                 matches.append(row_num)
+        elif pos_text is not None and _normal_header(pos_text) in _SUMMARY_LABELS:
+            continue
         elif use_sym and sym_col is not None and instrument is not None:
             row_sym = _cell_text(_cell_at(grid, row_offset, sym_col))
             if (
@@ -1514,10 +1526,10 @@ def plan_correction(
             if policy.field_headers and not remove and new_isin != target_txn.isin:
                 new_inst = instruments_by_isin.get(new_isin)
                 for identity in ("name", "google_symbol"):
-                    text = getattr(new_inst, identity, None)
-                    new_vals[identity] = (
-                        JournalCellValue.from_text(text) if text else JournalCellValue.empty()
-                    )
+                    if identity in side_col_map:
+                        new_vals[identity] = _to_text_cell(
+                            getattr(new_inst, identity, None), identity, issues
+                        )
             if (
                 side_role is JournalTabRole.SALES
                 and not remove

@@ -60,7 +60,7 @@ from portfolio_dashboard.depot_row_plan import (
 from portfolio_dashboard.journal_layout import (
     LayoutPlanner,
     LayoutTargets,
-    later_sales_warning,
+    backdated_warnings,
     side_tab_for,
 )
 from portfolio_dashboard.journal_writer import (
@@ -1816,9 +1816,10 @@ class BookingService:
 
         warnings = [_serialize_issue(issue) for issue in plan.warnings]
         if layout is not None:
-            later_sales = later_sales_warning(raw_tables.transactions, plan)
-            if later_sales is not None:
-                warnings.append(_serialize_issue(later_sales))
+            warnings.extend(
+                _serialize_issue(issue)
+                for issue in backdated_warnings(raw_tables.transactions, plan, normalized_isin)
+            )
         can_issue_token = not errors and (not warnings or accept_warnings)
 
         combined_changes = (
@@ -2222,9 +2223,7 @@ class BookingService:
             row_key = (row.day, row.isin, row.parsed_kind, row.units)
             plan_warnings = list(plan.warnings)
             if layout is not None:
-                later_sales = later_sales_warning(cumulative_transactions, plan)
-                if later_sales is not None:
-                    plan_warnings.append(later_sales)
+                plan_warnings.extend(backdated_warnings(cumulative_transactions, plan, row.isin))
             for warn in plan_warnings:
                 if warn.code == "possible_duplicate" and _is_distinct_ref_duplicate_warning(
                     row.broker_ref, row_key, cumulative_transactions

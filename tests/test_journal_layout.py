@@ -500,6 +500,66 @@ def test_unsafe_target_stops_the_whole_booking(tmp_path: Path, change, code: str
     assert _post_count(session) == 0 and not service._change_log.db_path.exists()
 
 
+def test_total_and_benchmark_rows_are_told_apart_by_type_not_name(tmp_path: Path) -> None:
+    """A labelled benchmark never takes ``Investiert``, a holding named Total does."""
+    workbook = layout_workbook()
+    _set(DEPOT, 14, 0, cell_value("Vergleich MSCI World"))(workbook)
+    _set(DEPOT, 10, 0, cell_value("Total"))(workbook)
+    service, live, _, _ = make_service(tmp_path, workbook)
+    book(service)
+    assert live[DEPOT][9][8] == cell_value(262) and live[DEPOT][13][8] == {}
+
+    workbook = layout_workbook()
+    _set(DEPOT, 14, 0, cell_value("Vergleich MSCI World"))(workbook)
+    _set(DEPOT, 10, 14, {})(workbook)
+    service, _, _, _ = make_service(tmp_path / "benchmark-only", workbook)
+    errors = preview_trade(service)["errors"]
+    assert [error["code"] for error in errors] == ["missing_side_tab_row"]
+
+
+def test_next_side_tab_row_ignores_totals_but_not_a_security_named_total(tmp_path: Path) -> None:
+    """A calculated day in the total row is no entry, the name ``Total`` hides none."""
+    workbook = layout_workbook()
+    _set(PURCHASES, 2, 2, cell_value("Total"))(workbook)
+    last_day = cell_formula("=MAX(A2:A14)", date_to_serial(date(2026, 6, 1)))
+    _set(PURCHASES, 15, 0, last_day)(workbook)
+    _set(PURCHASES, 15, 1, cell_value("Summe Käufe"))(workbook)
+    service, _, _, _ = make_service(tmp_path, workbook)
+    rows = {change["tab"]: change["row"] for change in preview_trade(service)["row_changes"]}
+    assert rows["Käufe"] == 3
+
+
+def test_side_tab_without_day_column_finds_rows_by_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled total in the ID column is no entry either."""
+    data = _changed("purchases.headers", ["ID", "Menge"])
+    data["purchases"].update(fields={"txn_id": "ID", "stueck": "Menge"}, never_written=[])
+    path = str(write_layout(tmp_path, data))
+    monkeypatch.setattr(f"{__name__}.layout_policies", lambda _: load_journal_layout(path))
+    workbook = layout_workbook()
+    workbook[PURCHASES] = [
+        [cell_value("ID"), cell_value("Menge")],
+        [cell_value("T00001"), cell_value(10)],
+        [],
+        [cell_value("Summe Käufe"), cell_formula("=SUM(B2:B3)", 10)],
+    ]
+    service, live, _, _ = make_service(tmp_path, workbook)
+    book(service)
+    assert entered(live[PURCHASES][2]) == ["T00002", 2]
+
+
+def test_unsafe_instrument_name_is_reported_in_german(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line break in ``Instrumente`` stops a booking that would copy the name."""
+    monkeypatch.setitem(NAMES, ISIN_A, ("Alpha\nAG", "ETR:ALP"))
+    service, _, _, _ = make_service(tmp_path)
+    preview = preview_trade(service)
+    assert [error["code"] for error in preview["errors"]] == ["invalid_text"]
+    assert "Alpha" not in preview["errors"][0]["message"] and preview["token"] is None
+
+
 def test_unknown_tab_title_stops_before_any_write(tmp_path: Path) -> None:
     """A renamed tab in the workbook is not found under the configured title."""
     workbook = layout_workbook()
@@ -613,7 +673,9 @@ def test_new_position_fills_side_tab_and_isin_column(tmp_path: Path) -> None:
     assert entered(workbook[DEPOT][13])[8] == "=SUM(I10:I12)"
 
 
-def test_new_position_batch_follow_up_and_depot_reference(tmp_path: Path) -> None:
+def test_new_position_batch_follow_up_and_depot_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A follow-up trade shares the inserted row; a formula on Depot rows is refused."""
     service, workbook, _, _ = make_service(tmp_path)
     new = {
@@ -635,6 +697,17 @@ def test_new_position_batch_follow_up_and_depot_reference(tmp_path: Path) -> Non
     refused = other.preview_bookings([new, sale])
     assert [error["code"] for error in refused["errors"]] == ["formula_refers_to_depot"]
 
+    # Sheets doubles an apostrophe of the title inside references.
+    title = "Felix' Bestand"
+    path = str(write_layout(tmp_path, _changed("depot.title", title)))
+    monkeypatch.setattr(f"{__name__}.layout_policies", lambda _: load_journal_layout(path))
+    quoted = layout_workbook()
+    quoted[title] = quoted.pop(DEPOT)
+    _set(SALES, 2, 8, cell_formula("=E2-SUM('Felix'' Bestand'!I$10:I$11)", 0))(quoted)
+    other, _, _, _ = make_service(tmp_path / "quoted", quoted)
+    refused = other.preview_bookings([new, sale])
+    assert [error["code"] for error in refused["errors"]] == ["formula_refers_to_depot"]
+
 
 def test_backdated_trades_change_todays_cost_and_name_later_sales(tmp_path: Path) -> None:
     """Receipts entered late neither reset ``Investiert`` nor hide changed sale results."""
@@ -652,6 +725,26 @@ def test_backdated_trades_change_todays_cost_and_name_later_sales(tmp_path: Path
     assert "T00003" in late["warnings"][0]["message"] and late["token"] is None
     # The sale now uses the later 31 EUR share instead of one for 20.10 EUR.
     assert Decimal(late["cost_after_eur"]) == invested + Decimal("20.1")
+
+
+def test_backdated_trade_names_a_position_that_took_over_shares(tmp_path: Path) -> None:
+    """An older lot moves into the linked transfer, so the other ISIN costs less."""
+    workbook = layout_workbook()
+    day = date(2026, 6, 2)
+    workbook["Transaktionen"] += [
+        _tx_row(txn_id="T00002", day=day, isin=ISIN_A, kind="Ausbuchung", units=10),
+        _tx_row(txn_id="T00003", day=day, isin=ISIN_B, kind="Einbuchung", units=10, ref="T00002"),
+    ]
+    service, _, _, _ = make_service(tmp_path, workbook)
+    trade = {"booking_date": "2026-05-04", "units": "5", "price_eur": "1", "fee_eur": "0"}
+    single = preview_trade(service, **trade)
+    batch = service.preview_bookings(
+        [{"isin": ISIN_A, "kind": "Kauf", "date": trade.pop("booking_date"), **trade}]
+    )
+    for preview in (single, batch):
+        found = {warning["code"]: warning["message"] for warning in preview["warnings"]}
+        assert set(found) == {"invested_reset", "other_position_cost_changed"}
+        assert ISIN_B in found["other_position_cost_changed"] and preview["token"] is None
 
 
 # --- dates, corrections, undo ------------------------------------------------------

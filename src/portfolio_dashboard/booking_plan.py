@@ -298,6 +298,27 @@ def _to_number_cell(
         return JournalCellValue.empty()
 
 
+def _to_text_cell(
+    value: str | None,
+    field_name: str,
+    issues: list[PlanIssue],
+) -> JournalCellValue:
+    """Convert optional master data text to a ``JournalCellValue`` or record an error."""
+    if not value:
+        return JournalCellValue.empty()
+    try:
+        return JournalCellValue.from_text(value)
+    except ValueError:
+        issues.append(
+            _error(
+                "invalid_text",
+                f"{field_name} in 'Instrumente' enthält Zeilenumbrüche oder Steuerzeichen "
+                "oder ist zu lang; bitte dort korrigieren.",
+            )
+        )
+        return JournalCellValue.empty()
+
+
 def _serialize_day(day: date) -> int | str:
     """Encode a date as a Sheets serial day number, falling back to ISO text."""
     try:
@@ -989,8 +1010,8 @@ def plan_booking(
             ("name", side_tab_target.name),
             ("google_symbol", side_tab_target.google_symbol),
         ):
-            if text is not None:
-                side_fields[field_name] = JournalCellValue.from_text(text)
+            if field_name in side_tab_target.columns:
+                side_fields[field_name] = _to_text_cell(text, field_name, issues)
         if sale_summary is not None:
             side_fields["fifo_cost_eur"] = _to_number_cell(
                 sale_summary.fifo_cost_eur, "FIFO-Einstand", issues

@@ -63,8 +63,8 @@ from portfolio_dashboard.ledger import (
     build_ledger,
 )
 from portfolio_dashboard.sheet_parser import (
-    _SUMMARY_LABELS,
     SHEET_HEADERS,
+    _is_summary,
     _normal_header,
 )
 from portfolio_dashboard.sheet_tables import parse_day
@@ -278,32 +278,49 @@ def side_tab_for(kind: TransactionKind) -> JournalTabRole:
     return JournalTabRole.PURCHASES if kind in INFLOWS else JournalTabRole.SALES
 
 
-def later_sales_warning(
-    existing_transactions: Sequence[Transaction], plan: BookingPlan
-) -> PlanIssue | None:
-    """Warn when a backdated trade changes the FIFO result of sales already listed.
+def backdated_warnings(
+    existing_transactions: Sequence[Transaction], plan: BookingPlan, isin: str
+) -> list[PlanIssue]:
+    """Warn when a backdated trade changes figures this booking does not write.
 
-    Their rows in the sale tab keep the old figures, so the owner has to know.
+    That is the FIFO result of sales already listed, and the cost of another
+    position that took over shares of ``isin`` through a linked transfer.
     """
     if plan.validated_ledger is None:
-        return None
-    costs = {
-        sale.txn_id: _round_eur(sale.cost_eur)
-        for sale in build_ledger(existing_transactions).sales
-    }
+        return []
+    before, after = build_ledger(existing_transactions), plan.validated_ledger
+    warnings: list[PlanIssue] = []
+    costs = {sale.txn_id: _round_eur(sale.cost_eur) for sale in before.sales}
     changed = sorted(
         sale.txn_id
-        for sale in plan.validated_ledger.sales
+        for sale in after.sales
         if sale.txn_id in costs and costs[sale.txn_id] != _round_eur(sale.cost_eur)
     )
-    if not changed:
-        return None
-    return _warning(
-        "later_sales_changed",
-        f"Rückwirkende Buchung ändert den FIFO-Einstand späterer Verkäufe "
-        f"({', '.join(changed)}). Ihre Zeilen in 'Verkäufe' werden nicht angepasst; "
-        "bitte dort von Hand prüfen.",
+    if changed:
+        warnings.append(
+            _warning(
+                "later_sales_changed",
+                f"Rückwirkende Buchung ändert den FIFO-Einstand späterer Verkäufe "
+                f"({', '.join(changed)}). Ihre Zeilen in 'Verkäufe' werden nicht angepasst; "
+                "bitte dort von Hand prüfen.",
+            )
+        )
+    others = sorted(
+        other
+        for other in (before.holdings.keys() & after.holdings.keys()) - {isin}
+        if _round_eur(before.holdings[other].remaining_cost_eur)
+        != _round_eur(after.holdings[other].remaining_cost_eur)
     )
+    if others:
+        warnings.append(
+            _warning(
+                "other_position_cost_changed",
+                f"Rückwirkende Buchung ändert über eine Umbuchung den Einstand von "
+                f"{', '.join(others)}. 'Investiert (EUR)' wird dort nicht angepasst; "
+                "bitte von Hand prüfen.",
+            )
+        )
+    return warnings
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,21 +379,24 @@ class LayoutPlanner:
         return col_map, None
 
     def _last_entry_row(self, role: JournalTabRole, col_map: Mapping[str, int]) -> int:
-        """Return the last row holding a dated or numbered entry, never a total row."""
+        """Return the last row with a typed-in day, or ``txn_id`` in a tab without days.
+
+        A total row may show a calculated day such as ``=MAX(A2:A14)``. Labels elsewhere
+        in the row do not count, because a security can be named ``Total``.
+        """
         fields = self.policies[role].field_headers
-        date_col = col_map[_normal_header(fields["datum"])] if "datum" in fields else None
-        id_col = col_map[_normal_header(fields["txn_id"])] if "txn_id" in fields else None
+        by_day = "datum" in fields
+        col = col_map[_normal_header(fields["datum" if by_day else "txn_id"])]
         last = 1
-        for number, row in enumerate(self.grids[role][1:], start=2):
-            if any(_normal_header(_cell_text(cell)) in _SUMMARY_LABELS for cell in row):
+        for number in range(2, len(self.grids[role]) + 1):
+            cell = _cell_at(self.grids[role], number - 1, col)
+            if cell.formula is not None:
                 continue
-            offset = number - 1
+            text = _cell_text(cell)
             if (
-                date_col is not None
-                and parse_day(_cell_at(self.grids[role], offset, date_col).effective) is not None
-            ) or (
-                id_col is not None
-                and _cell_text(_cell_at(self.grids[role], offset, id_col)) is not None
+                parse_day(cell.effective) is not None
+                if by_day
+                else text is not None and not _is_summary({"name": text, "instrument_type": None})
             ):
                 last = number
         return last
@@ -480,7 +500,8 @@ class LayoutPlanner:
             issues.append(issue)
         invested: _Invested | None = None
         if in_new_position:
-            title = self.policies[JournalTabRole.DEPOT].sheet_title.casefold()
+            # References double an apostrophe in the title: 'Felix'' Depot'!A1.
+            title = self.policies[JournalTabRole.DEPOT].sheet_title.casefold().replace("'", "''")
             if slot is not None and any(title in text.casefold() for text in slot.formulas.values()):
                 # Inserting the Depot row shifts such references while the copy is written.
                 issues.append(

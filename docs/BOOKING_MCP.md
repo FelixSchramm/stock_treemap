@@ -105,7 +105,10 @@ drei Blätter in einer atomaren Anfrage.
 - **Rückwirkende Buchungen** ändern `Investiert (EUR)` um die Kostendifferenz
   des heutigen Bestands. Ändert sich dadurch der FIFO-Einstand späterer
   Verkäufe, nennt die Warnung `later_sales_changed` deren IDs. Ihre Zeilen im
-  Verkaufsblatt passt der Dienst nicht an.
+  Verkaufsblatt passt der Dienst nicht an. Ändert sich über eine verknüpfte
+  Umbuchung der Einstand einer anderen Position, nennt
+  `other_position_cost_changed` deren ISIN; auch dort prüfst du `Investiert (EUR)`
+  von Hand.
 - **Korrektur und Rücknahme** umfassen die Nebenblätter und erhalten Formeln.
 - **Fingerabdruck:** Formelergebnisse außerhalb von `Transaktionen` zählen nicht
   mit, weil sich Kurse laufend ändern. Geänderte Formeln und Werte zählen.
