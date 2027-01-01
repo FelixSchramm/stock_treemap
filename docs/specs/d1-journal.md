@@ -38,7 +38,7 @@ database, a repeatable import, an exact comparison and an encrypted backup. Noth
 - **Frozen export**: JSON file with the Sheet cells of one moment, input of import and comparison.
 
 ## Learnings
-- `journal_db/database.py` has the only way in: `open_journal(path, create=...)`. It checks the location, migrates at once and returns a connection with foreign keys on, where `with db:` commits or rolls back. `configured_journal_path()` reads `JOURNAL_DB_FILE` and returns `None` while the feature is off.
+- `journal_db/database.py` checks the location and enables foreign keys for both openers. `open_journal(path, create=...)` applies migrations. `open_current_journal(path, read_only=...)` requires the current schema and supports read-only comparisons. `configured_journal_path()` reads `JOURNAL_DB_FILE` and returns `None` while the feature is off.
 - New tables are a new file `journal_db/migrations/NNNN_name.sql`, numbered without gaps and never changed after shipping; version 1 is empty. The runner owns the transaction. `tests/test_journal_db.py` checks every file against the D1 deny list and compiles all views and triggers.
 - Tests that need their own migrations copy the shipped ones and patch `database._MIGRATIONS_DIR`. Every `JournalDbError` has a fixed German text without a path.
 - `journal_db/bookings.py` has `JournalRepository(db, account_id=1)`. Writes run inside `with db:`; `_begin_write()` takes the write lock before the next number is read, so numbers stay distinct across connections. Refused bookings raise `BookingRejected` with `check.errors` or `check.warnings`; an unknown instrument is the error `unknown_instrument`.
@@ -52,3 +52,5 @@ database, a repeatable import, an exact comparison and an encrypted backup. Noth
 - `anfrage_id` is unique per account over all versions and belongs to one request: a correction needs its own ID or `None`, never the one of the original booking.
 - Migration `0005` has the star views `fakt_buchung`, `dim_instrument`, `dim_konto` and `dim_datum`. They read `buchung_gueltig`, never `buchung`, so superseded and removed versions stay out of every analysis. `stueck_signiert` is text with the sign; join instruments by `(konto_id, isin)`.
 - The SQL examples in `docs/JOURNAL_DB.md`, section "Sternschema", are extracted and run by `tests/test_journal_db_views.py`; that section must hold exactly three `sql` blocks.
+- `journal_db/frozen.py:load_export(path)` validates version 1 JSON and decodes fractional cells as `Decimal`. The raw rows live under `tables`; `watchlist_header_row` preserves the original row offset.
+- `journal_db/sheet_import.py:import_frozen` previews or applies against one SQLite snapshot. Apply takes the writer lock before planning and appends booking versions after validating the final ledger.

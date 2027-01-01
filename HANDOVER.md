@@ -1,17 +1,21 @@
 ---
-next_role: REVIEWER
-current_issue: 487
-current_pr: 688
+next_role: WORKER
+current_issue: 488
+current_pr: null
 integration_branch: agents/d1-journal
 issues: [483, 484, 485, 486, 682, 487, 488, 489]
 ---
 
 # HANDOVER
 
+## Done
+
+- #487 closed after PR #688 merged as `6cf81cf`. The full GitHub suite passed for the reviewed head `fb6bd7a`.
+
 ## In progress
 
-- PR #688 implements the frozen Sheet export and journal import for #487. The 352 targeted local tests, Ruff and the full GitHub CI check passed.
+- #488 is queued.
 
 ## Next step
 
-- Review PR #688 against the acceptance criteria for #487 using synthetic data.
+- Implement the Sheet-to-database comparison for #488 with a synthetic frozen export.
