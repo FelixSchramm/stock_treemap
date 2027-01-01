@@ -48,6 +48,8 @@ Umsatz aus Bruttogewinn plus Umsatzkosten, sofern beide Werte vorliegen.
 Berichtsperiode eine Lücke, auch bei Margen und umsatzbezogenen Quoten.
 Das Vorjahreswachstum setzt auch einen positiven Umsatz zum entsprechenden
 Vorjahreszeitpunkt voraus.
+Hat keine Periode eine Umsatzquelle, entfallen die Diagramme der Quoten; die
+Kachel **FCF-Marge** zeigt dann „n. v.“ mit dem Grund.
 
 ## Gestaltung und Navigation
 

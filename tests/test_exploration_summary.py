@@ -178,6 +178,15 @@ def test_fcf_margin_tile_shows_not_available_without_latest_revenue(bundle):
     assert "Umsatz oder Cashflow-Positionen fehlen" in figure.help
 
 
+def test_fcf_margin_tile_names_the_reason_without_any_revenue(bundle):
+    """Topic 9 omits the ratio panel then; the tile still says what is missing (#656)."""
+    bundle["income"].loc["Total Revenue"] = np.nan
+    figure = {f.label: f for f in key_figures(bundle)}["FCF-Marge"]
+    assert figure.value == NA
+    assert figure.reason.startswith("Umsatz oder Cashflow-Positionen fehlen")
+    assert "Umsatz oder Cashflow-Positionen fehlen" in figure.help
+
+
 def test_fcf_margin_tile_shows_not_available_without_latest_free_cash_flow(bundle):
     bundle["cash"].loc["Free Cash Flow", _latest(bundle["cash"])] = np.nan
     figure = {f.label: f for f in key_figures(bundle)}["FCF-Marge"]
