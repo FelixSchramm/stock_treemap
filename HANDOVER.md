@@ -25,4 +25,4 @@ issues: [554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 601]
 ## Open questions
 
 - The spec allows an app-auth owner session in private mode for #540. None is wired; the guide documents #540's own `REPORTS_OIDC_*` opt-in.
-- Owner: Firebase's default "one account per email" setting can itself join a Google sign-in to an existing account with the same address. The app never links accounts. Which setting the real project uses is operator work, described in `docs/APP_AUTH.md`.
+- Owner: Firebase's default "one account per email" setting can itself join a Google sign-in to an existing account with the same address. The app never links accounts. Which setting the real project uses is operator work, described in `docs/APP_AUTH_SETUP.md` (PR #678).
