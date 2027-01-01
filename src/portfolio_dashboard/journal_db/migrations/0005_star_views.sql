@@ -7,7 +7,7 @@ SELECT konto_id
 FROM konto;
 
 CREATE VIEW dim_datum AS
-SELECT datum FROM buchung
+SELECT datum FROM buchung_gueltig
 UNION
 SELECT datum FROM kurs_manuell WHERE datum IS NOT NULL;
 

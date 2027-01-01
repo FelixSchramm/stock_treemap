@@ -85,8 +85,9 @@ def test_fact_signs_for_savings_and_transfers(db: sqlite3.Connection) -> None:
 
 
 def test_fact_shows_current_version_until_removed(db: sqlite3.Connection) -> None:
-    """Corrections replace the fact row and removals hide it immediately."""
+    """Corrections replace the fact row and its day, and removals hide both immediately."""
     repo = JournalRepository(db)
+    days = "SELECT datum FROM dim_datum"
     query = "SELECT txn_id, fassung, datum, stueck_signiert FROM fakt_buchung"
     with db:
         buy = repo.add_booking(BUY)
@@ -95,14 +96,12 @@ def test_fact_shows_current_version_until_removed(db: sqlite3.Connection) -> Non
     with db:
         repo.correct_booking(buy.txn_id, replace(BUY, day=LATER, quantity=Decimal("3")), reason="Synthetic correction")
     assert db.execute(query).fetchall() == [(buy.txn_id, 2, LATER.isoformat(), "3")]
+    assert db.execute(days).fetchall() == [(LATER.isoformat(),)]
 
     with db:
         repo.remove_booking(buy.txn_id, reason="Synthetic removal")
-    assert db.execute(query).fetchall() == []
+    assert db.execute(query).fetchall() == db.execute(days).fetchall() == []
     assert [version.version for version in repo.history(buy.txn_id)] == [1, 2, 3]
-    assert db.execute("SELECT datum FROM dim_datum ORDER BY datum").fetchall() == [
-        (DAY.isoformat(),), (LATER.isoformat(),),
-    ]
 
 
 def test_fact_keys_resolve_once_in_their_dimensions(booked: sqlite3.Connection) -> None:
@@ -178,7 +177,7 @@ def test_upgrade_from_schema_four_preserves_rows_and_constraints(
         }
         assert db.execute("SELECT txn_id, fassung FROM fakt_buchung").fetchall() == [(buy.txn_id, 2)]
         assert db.execute("SELECT datum FROM dim_datum ORDER BY datum").fetchall() == [
-            (DAY.isoformat(),), (LATER.isoformat(),), (PRICE_DAY.isoformat(),),
+            (LATER.isoformat(),), (PRICE_DAY.isoformat(),),
         ]
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []

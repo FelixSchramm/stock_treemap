@@ -62,7 +62,7 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 
 ## Sternschema
 
-Nach dem Öffnen mit `open_journal` stehen die Analysesichten auf derselben SQLite-Verbindung bereit. `fakt_buchung` enthält je `(konto_id, txn_id)` die gültige Fassung aus `buchung_gueltig`. `dim_instrument` hat den Schlüssel `(konto_id, isin)`, `dim_konto` den Schlüssel `konto_id`. `dim_datum` enthält jeden ISO-Tag aus der Buchungshistorie und aus datierten manuellen Kursen einmal. Undatierte Kurse tragen keinen Tag bei.
+Nach dem Öffnen mit `open_journal` stehen die Analysesichten auf derselben SQLite-Verbindung bereit. `fakt_buchung` enthält je `(konto_id, txn_id)` die gültige Fassung aus `buchung_gueltig`. `dim_instrument` hat den Schlüssel `(konto_id, isin)`, `dim_konto` den Schlüssel `konto_id`. `dim_datum` enthält jeden ISO-Tag mit einer gültigen Buchung oder einem datierten manuellen Kurs einmal. Frühere Fassungen, entfernte Buchungen und undatierte Kurse tragen keinen Tag bei.
 
 `stueck_signiert` ist Dezimaltext mit einem Minuszeichen bei Verkauf und Ausbuchung. Betrag, Gebühr, Steuer und Kurs behalten ihren exakten Textwert oder `NULL` bei fehlender Angabe. SQL-Summen über Dezimalwerte sind Näherungen. Exakte Summen werden in Python aus den Textwerten mit `Decimal` und ausreichender Präzision berechnet. FIFO-Kosten und realisierte Ergebnisse kommen aus `ledger.py`.
 
