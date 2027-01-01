@@ -117,6 +117,12 @@ class DerivativeInputs:
     fx_now: Decimal
 
 
+def _update_existing(columns: tuple[str, ...]) -> str:
+    """Build the update clause for trusted column names after the ISIN key."""
+    updates = ", ".join(f"{name} = excluded.{name}" for name in columns[1:])
+    return f" ON CONFLICT (konto_id, isin) DO UPDATE SET {updates}"
+
+
 def _decimal_value(value: str | None) -> Decimal | None:
     """Decode an optional exact decimal from SQLite text."""
     return None if value is None else Decimal(value)
@@ -133,10 +139,12 @@ class JournalRepository:
         self._db = db
         self._account_id = account_id
 
-    def add_instrument(self, record: InstrumentRecord) -> None:
-        """Store an instrument, including its optional listing verification date."""
+    def add_instrument(self, record: InstrumentRecord, *, update_existing: bool = False) -> None:
+        """Store instrument data, optionally updating the same key in place."""
+        update = _update_existing(tuple(_INSTRUMENT_COLUMNS.split(", "))) if update_existing else ""
         self._db.execute(
-            f"INSERT INTO instrument (konto_id, {_INSTRUMENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT INTO instrument (konto_id, {_INSTRUMENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            + update,
             (self._account_id, record.isin, record.name, _INSTRUMENT_LABELS[record.instrument_type],
              record.equity_form.value if record.equity_form is not None else None, record.share_class,
              record.underlying_isin, record.category, record.google_symbol, record.yahoo_symbol,
@@ -175,10 +183,11 @@ class JournalRepository:
             in rows
         )
 
-    def add_watchlist_entry(self, entry: WatchlistEntry) -> None:
-        """Add one known instrument to the account's watchlist."""
+    def add_watchlist_entry(self, entry: WatchlistEntry, *, update_existing: bool = False) -> None:
+        """Store watchlist metadata for one known instrument."""
+        update = _update_existing(("isin", "notiz", "provisional")) if update_existing else ""
         self._db.execute(
-            "INSERT INTO watchlist (konto_id, isin, notiz, provisional) VALUES (?, ?, ?, ?)",
+            "INSERT INTO watchlist (konto_id, isin, notiz, provisional) VALUES (?, ?, ?, ?)" + update,
             (self._account_id, entry.isin, entry.note, entry.provisional),
         )
 
@@ -223,7 +232,7 @@ class JournalRepository:
             for day, price, source, recorded_at in rows
         )
 
-    def add_derivative(self, inputs: DerivativeInputs) -> None:
+    def add_derivative(self, inputs: DerivativeInputs, *, update_existing: bool = False) -> None:
         """Store the exact input values of one leverage row."""
         values = (
             inputs.factor_at_purchase, inputs.underlying_at_purchase, inputs.fx_at_purchase,
@@ -232,8 +241,9 @@ class JournalRepository:
         numbers = tuple(_decimal_text(value) for value in values)
         if any(value is None or value <= 0 for value in values):
             raise ValueError("Hebeldaten müssen vollständig und positiv sein.")
+        update = _update_existing(LEVERAGE_COLUMNS) if update_existing else ""
         self._db.execute(
-            f"INSERT INTO derivat (konto_id, {_DERIVATIVE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT INTO derivat (konto_id, {_DERIVATIVE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)" + update,
             (self._account_id, inputs.isin, inputs.direction, *numbers),
         )
 
@@ -292,6 +302,16 @@ class JournalRepository:
         )
         return tuple(self._read_version(row) for row in rows)
 
+    def latest_bookings(self) -> tuple[BookingVersion, ...]:
+        """Return the latest version per ID, including removals."""
+        rows = self._db.execute(
+            f"SELECT {_BOOKING_COLUMNS} FROM buchung AS b WHERE konto_id = ? AND fassung = ("
+            "SELECT MAX(v.fassung) FROM buchung AS v WHERE v.konto_id = b.konto_id AND v.txn_id = b.txn_id"
+            ") ORDER BY txn_id",
+            (self._account_id,),
+        )
+        return tuple(self._read_version(row) for row in rows)
+
     def _begin_write(self) -> None:
         """Reserve the writer slot before reading a number or version to increment."""
         if not self._db.in_transaction:
@@ -345,7 +365,11 @@ class JournalRepository:
         check = check_booking(proposed, self.valid_bookings(), instrument_exists=instrument_exists)
         if check.errors or (check.warnings and bestaetigt is not True):
             raise BookingRejected(check)
+        return self._insert_version(proposed)
 
+    def _insert_version(self, proposed: BookingVersion) -> BookingVersion:
+        """Insert a version after the caller validates the resulting journal."""
+        booking = proposed.booking
         quantity, price, fee, tax, amount = (
             _decimal_text(value) for value in
             (booking.quantity, booking.price_eur, booking.fee_eur, booking.tax_eur, booking.amount_eur)

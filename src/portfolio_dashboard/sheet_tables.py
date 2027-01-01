@@ -78,6 +78,11 @@ _LOCALE = NumberLocale.GERMAN
 class TableSchemaError(ValueError):
     """A required header is missing or duplicated; message names table and column."""
 
+    def __init__(self, table: str, message: str) -> None:
+        """Carry the fixed table identifier separately from the German message."""
+        self.table = table
+        super().__init__(f"{table}: {message}")
+
 
 @dataclass(frozen=True, slots=True)
 class InstrumentRecord:
@@ -132,14 +137,14 @@ def _columns(headers: Sequence[object], names: Sequence[str], table: str) -> dic
     for name in names:
         matches = [i for i, header in enumerate(normalized) if header == name]
         if len(matches) != 1:
-            raise TableSchemaError(f"{table}: Spalte '{name}' fehlt oder ist mehrfach vorhanden.")
+            raise TableSchemaError(table, f"Spalte '{name}' fehlt oder ist mehrfach vorhanden.")
         mapping[name] = matches[0]
     return mapping
 
 
 def _rows(values: Sequence[Sequence[object]], names, table, header_row):
     if not values:
-        raise TableSchemaError(f"{table}: Überschriftenzeile fehlt.")
+        raise TableSchemaError(table, "Überschriftenzeile fehlt.")
     columns = _columns(values[0], names, table)
     for offset, row in enumerate(values[1:], 1):
         cells = {name: row[i] if i < len(row) else None for name, i in columns.items()}

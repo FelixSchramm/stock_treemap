@@ -54,7 +54,8 @@ _TRANSPORT_LOG_FILTER = _TransportLogFilter()
 def _private_transport_diagnostics():
     # HTTP DEBUG records can contain full URLs or provider details.
     # Filters remain inert outside this context and do not silence other threads.
-    logging.getLogger("urllib3.connectionpool").addFilter(_TRANSPORT_LOG_FILTER)
+    for name in ("urllib3.connectionpool", "google.auth.transport.requests"):
+        logging.getLogger(name).addFilter(_TRANSPORT_LOG_FILTER)
     token = _PRIVATE_READ.set(True)
     try:
         yield
@@ -228,8 +229,9 @@ def _fetch_tables(
         return invalid
     values = []
     for entry, cell_range in zip(tables, ranges):
-        match = re.search(r"!A1:([A-Z])([0-9]+)$", cell_range)
-        columns, rows_allowed = ord(match.group(1)) - ord("A") + 1, int(match.group(2))
+        match = re.search(r"!A([0-9]+):([A-Z])([0-9]+)$", cell_range)
+        columns = ord(match.group(2)) - ord("A") + 1
+        rows_allowed = int(match.group(3)) - int(match.group(1)) + 1
         rows = entry.get("values", []) if isinstance(entry, dict) else None
         if (
             not isinstance(entry, dict)
