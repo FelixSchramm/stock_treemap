@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
 from portfolio_dashboard.identity.config import HostedProductSettings
+from portfolio_dashboard.identity.firebase import firebase_id_token_issuer
 from portfolio_dashboard.identity.session import SessionOperations, VerifiedIdentity
 from portfolio_dashboard.identity.store import AccountRepository, IdentityStoreError
 
@@ -83,7 +84,6 @@ class AppAuth:
     product: HostedProductSettings
     sessions: SessionOperations = field(repr=False)
     accounts: AccountRepository = field(repr=False)
-    issuer: str = field(kw_only=True)
     owner_subject: str | None = field(default=None, repr=False, kw_only=True)
 
     def install(
@@ -123,6 +123,7 @@ class _AuthRuntime:
         self._may_write = may_write
         self._origin = auth.product.origin
         self._host = self._origin.removeprefix("https://")
+        self._issuer = firebase_id_token_issuer(auth.product.browser.provider_project)
         self._session_cookie = auth.product.session_cookie_name
         self._bootstrap_cookie = f"__Host-{auth.product.browser.product_key}-csrf"
         self._csrf_key = secrets.token_bytes(32)
@@ -185,7 +186,7 @@ class _AuthRuntime:
         identity = self._auth.sessions.verify_session(provider_cookie)
         if (
             identity is None or identity.email_verified is not True
-            or identity.issuer != self._auth.issuer
+            or identity.issuer != self._issuer
             or identity.product_key != self._auth.product.browser.product_key
         ):
             return None
@@ -229,18 +230,20 @@ class _AuthRuntime:
             response.set_cookie(
                 self._bootstrap_cookie, bootstrap, max_age=int(_BOOTSTRAP_TTL.total_seconds()), **_COOKIE_OPTIONS,
             )
-        if session_handle:
-            response.delete_cookie(self._session_cookie, **_COOKIE_OPTIONS)
+        # A concurrent exchange may already have set a replacement session cookie.
         return response
 
     async def exchange(self, request: Request) -> Response:
         """Check the browser boundary before reading or exchanging a provider token."""
         self._boundary(request)
         session_handle = self._cookie(request, self._session_cookie)
-        name = self._session_cookie if session_handle else self._bootstrap_cookie
-        handle = session_handle or self._cookie(request, name)
-        self._check_csrf(request, name, handle)
+        bootstrap = self._cookie(request, self._bootstrap_cookie)
         with self._lock:
+            if self._active(self._session_cookie, session_handle) is not None:
+                name, handle = self._session_cookie, session_handle
+            else:
+                name, handle = self._bootstrap_cookie, bootstrap
+            self._check_csrf(request, name, handle)
             if self._active(name, handle) is None:
                 raise HTTPException(403, _FORBIDDEN)
         token = await _read_token(request)
@@ -282,9 +285,15 @@ class _AuthRuntime:
         self._boundary(request)
         session_handle = self._cookie(request, self._session_cookie)
         bootstrap = self._cookie(request, self._bootstrap_cookie)
-        name = self._session_cookie if session_handle else self._bootstrap_cookie
-        self._check_csrf(request, name, session_handle or bootstrap)
         with self._lock:
+            if session_handle in self._records[self._session_cookie]:
+                name, handle = self._session_cookie, session_handle
+            else:
+                name, handle = self._bootstrap_cookie, bootstrap
+            self._check_csrf(request, name, handle)
+            # A rotated proof must not clear a newer cookie in the same browser.
+            if handle not in self._records[name]:
+                raise HTTPException(403, _FORBIDDEN)
             self._records[self._session_cookie].pop(session_handle, None)
             self._records[self._bootstrap_cookie].pop(bootstrap, None)
         response = Response(status_code=204)

@@ -18,6 +18,11 @@ _TOKEN = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2}")
 _APP_LOCK = Lock()
 
 
+def firebase_id_token_issuer(project: str) -> str:
+    """Return the canonical account issuer for the configured Firebase project."""
+    return f"{_ID_ISSUER}/{project}"
+
+
 def _load_sdk() -> tuple[ModuleType, ModuleType]:
     """Import the optional Admin SDK when a session operation needs it."""
     import firebase_admin
@@ -52,7 +57,7 @@ class FirebaseSessions:
             raise ValueError("Das Zeitfenster für den Sitzungstausch muss positiv sein.")
         self._project = product.browser.provider_project
         self._product_key = product.browser.product_key
-        self._id_issuer = f"{_ID_ISSUER}/{self._project}"
+        self._id_issuer = firebase_id_token_issuer(self._project)
         self._session_issuer = f"{_SESSION_ISSUER}/{self._project}"
         self._session_lifetime = session_lifetime
         self._exchange_seconds = exchange_window.total_seconds()

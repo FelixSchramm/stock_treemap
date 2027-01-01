@@ -56,8 +56,9 @@ Die Vertragstests verwenden synthetische SDK-Antworten. [Firebase-Dokumentation 
 ## FastAPI-Sitzungs-API
 
 Ein HTTPS-ASGI-Host übergibt die geparsten Hosted-Produkteinstellungen,
-`FirebaseSessions`, die private Kontozuordnung und den kanonischen Aussteller
-`https://securetoken.google.com/<Projekt>` an `AppAuth`. Die optionale
+`FirebaseSessions` und die private Kontozuordnung an `AppAuth`. Der Web-Host
+leitet den kanonischen Aussteller `https://securetoken.google.com/<Projekt>`
+aus dem konfigurierten Provider-Projekt ab. Die optionale
 `owner_subject`-Einstellung benennt das Besitzersubjekt in genau diesem
 Projekt. Ohne diese Einstellung erhalten verifizierte Konten Mitgliederrechte.
 `create_app(None, app_auth=...)` aktiviert die Sitzungs-API als eigenen Einstieg.
@@ -72,7 +73,9 @@ Privatbetrieb und die Demo sind über ihre bisherigen Einstiege verfügbar.
 
 Die API verlangt HTTPS und exakt den Host der konfigurierten Origin. Mutationen
 erfordern zusätzlich eine direkte private Verbindung, den exakten `Origin`-Header
-und den aktuellen `X-CSRF-Token`. `require_user` und `require_owner` prüfen vor
+und den aktuellen `X-CSRF-Token`. Der ASGI-Server muss die echte Gegenstelle
+weitergeben. Bei Uvicorn ist dazu `proxy_headers=False` erforderlich.
+`require_user` und `require_owner` prüfen vor
 geschützten Aktionen erneut die Provider-Sitzung auf Gültigkeit und Widerruf.
 Browser-Cookies sind hostgebunden und haben `Secure`, `HttpOnly`, `SameSite=Lax`
 und `Path=/`. Alle Auth-Antworten tragen `Cache-Control: private, no-store`.

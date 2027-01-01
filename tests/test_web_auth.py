@@ -2,9 +2,10 @@
 
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -79,10 +80,11 @@ def hosted(tmp_path, monkeypatch):
     reader = Mock(side_effect=AssertionError("Hosted auth must not load a snapshot"))
     source = SnapshotSource("dir", reader, reader)
 
-    def app(owner_subject=_OWNER):
+    def app(owner_subject=_OWNER, *, provider_project=_PROJECT, with_snapshot=True):
         """Install test routes that exercise the production authorization dependencies."""
-        auth = AppAuth(product, provider, accounts, issuer=_ISSUER, owner_subject=owner_subject)
-        application = create_app(source, app_auth=auth, clock=clock)
+        settings = replace(product, browser=replace(product.browser, provider_project=provider_project))
+        auth = AppAuth(settings, provider, accounts, owner_subject=owner_subject)
+        application = create_app(source if with_snapshot else None, app_auth=auth, clock=clock)
 
         @application.api_route("/verified", methods=["GET", "PATCH"])
         def verified(user=Depends(require_user)):
@@ -130,9 +132,10 @@ def _sign_in(client, subject=_MEMBER):
     return _private(_exchange(client, csrf, subject), 200).json()["csrf_token"]
 
 
-def test_anonymous_bootstrap_and_exchange(hosted):
+@pytest.mark.parametrize("with_snapshot", [True, False])
+def test_anonymous_bootstrap_and_exchange(hosted, with_snapshot):
     """AC1. Bootstrap is anonymous and a successful exchange rotates the browser state."""
-    client = hosted.client()
+    client = hosted.client(hosted.app(with_snapshot=with_snapshot))
     anonymous = _private(client.get(_STATUS, headers={"If-None-Match": "*"}), 200)
     csrf = anonymous.json()["csrf_token"]
     assert anonymous.json() == {"authenticated": False, "owner": False, "csrf_token": csrf}
@@ -313,6 +316,53 @@ def test_parallel_exchange_commits_only_one_session(hosted):
         assert db.execute("SELECT count(*) FROM account_mapping").fetchone() == (1,)
 
 
+def test_status_does_not_clear_a_session_rotated_in_parallel(hosted):
+    """AC1/AC3. An older status response must leave the replacement session cookie alone."""
+    application = hosted.app()
+    client = hosted.client(application)
+    csrf = _sign_in(client)
+    old_handle = client.cookies[_SESSION]
+    started, rotated = Event(), Event()
+    verify = hosted.sdk.verify_session_cookie.side_effect
+
+    def wait_for_exchange(value, **kwargs):
+        """Pause the member lookup while the browser exchanges the session."""
+        if value.endswith(_MEMBER):
+            started.set()
+            assert rotated.wait(timeout=5)
+        return verify(value, **kwargs)
+
+    hosted.sdk.verify_session_cookie.side_effect = wait_for_exchange
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        status = workers.submit(
+            hosted.client(application).get, _STATUS, headers={"Cookie": f"{_SESSION}={old_handle}"},
+        )
+        try:
+            assert started.wait(timeout=5)
+            _private(_exchange(client, csrf, _OWNER), 200)
+        finally:
+            rotated.set()
+        stale = _private(status.result(timeout=5), 200)
+    assert all(not value.startswith(f"{_SESSION}=") for value in stale.headers.get_list("set-cookie"))
+    _private(client.get("/owner"), 200)
+
+
+def test_logout_with_rotated_proof_leaves_current_session_untouched(hosted):
+    """AC4. A stale logout proof cannot clear the browser's replacement cookie."""
+    application = hosted.app()
+    client = hosted.client(application)
+    old_csrf = _sign_in(client)
+    old_handle = client.cookies[_SESSION]
+    _private(_exchange(client, old_csrf, _OWNER), 200)
+
+    stale = hosted.client(application).post(
+        _LOGOUT, headers={**_headers(old_csrf), "Cookie": f"{_SESSION}={old_handle}"},
+    )
+    _private(stale, 403)
+    assert "set-cookie" not in stale.headers
+    _private(client.get("/owner"), 200)
+
+
 def test_status_is_current_and_only_verified_owner_is_allowed(hosted):
     """AC3. Each browser only sees its own state and forged role headers grant nothing."""
     application = hosted.app()
@@ -361,6 +411,16 @@ def test_exchange_rechecks_the_minted_cookie_identity(hosted, change):
     assert _SESSION not in client.cookies
 
 
+def test_owner_binding_uses_the_host_configured_provider_project(hosted):
+    """AC2/AC3. An adapter for a different product project cannot establish owner access."""
+    client = hosted.client(hosted.app(provider_project="other-project"))
+    csrf = client.get(_STATUS).json()["csrf_token"]
+    _private(_exchange(client, csrf, _OWNER), 401)
+    _private(client.get("/owner"), 401)
+    assert not hosted.db.exists()
+    assert _SESSION not in client.cookies
+
+
 @pytest.mark.parametrize("expired", [False, True])
 def test_logout_clears_cookies_and_invalidates_the_local_session(hosted, expired):
     """AC4. Logout still works after expiry and a copied local cookie cannot authorize."""
@@ -385,6 +445,7 @@ def test_logout_clears_cookies_and_invalidates_the_local_session(hosted, expired
     replay.cookies.set(_SESSION, handle, domain="tree.example.test", path="/")
     _private(replay.get("/verified"), 401)
     _private(_exchange(replay, csrf), 403)
+    _private(replay.post(_LOGOUT, headers=_headers(csrf)), 403)
 
 
 def test_revoked_provider_cookie_never_authorizes(hosted):
@@ -398,11 +459,11 @@ def test_revoked_provider_cookie_never_authorizes(hosted):
     _private(client.get("/owner"), 401)
     anonymous = _private(client.get(_STATUS), 200)
     assert anonymous.json()["authenticated"] is False
-    assert _SESSION not in client.cookies
     hosted.sdk.verify_session_cookie.side_effect = verify
     replay = hosted.client(application)
     replay.cookies.set(_SESSION, handle, domain="tree.example.test", path="/")
     _private(replay.get("/owner"), 401)
+    _private(_exchange(client, anonymous.json()["csrf_token"]), 200)
 
 
 def test_logout_consumes_anonymous_bootstrap(hosted):
@@ -460,7 +521,7 @@ def test_feature_off_and_demo_keep_existing_entry_points(hosted):
     demo = hosted.client(create_app(
         SnapshotSource.from_demo(), app_auth=AppAuth(
             HostedProductSettings(BrowserProductSettings(_PRODUCT, _PROJECT, "Test", "logo", "theme"), _ORIGIN),
-            hosted.provider, Mock(), issuer=_ISSUER,
+            hosted.provider, Mock(),
         ),
     ))
     assert demo.get(_STATUS).status_code == 404
