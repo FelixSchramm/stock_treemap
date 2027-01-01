@@ -46,3 +46,6 @@ Make the same approach usable for another product through configuration and adap
 - `FirebaseSessions.verify_session` returns the ID token issuer (`https://securetoken.google.com/<project>`) as `VerifiedIdentity.issuer`, not the session cookie issuer. Use it with subject and product key as the account key.
 - `verify_session` also returns identities with `email_verified=False`; only `create_session` requires a verified email. Stores and hosts must check the flag themselves.
 - `firebase-admin` is in the optional extra `firebase-auth`, which CI does not install. Tests inject a fake SDK through `load_sdk` and must not import `firebase_admin`.
+- Use `AccountRepository.get_or_create` in `identity/store.py` for an opaque account ID. The SQLite adapter checks the configured product, canonical issuer and verified email before opening storage. The host assigns permissions and workspaces.
+- Pass the absolute static, snapshot and business-store paths as `forbidden_roots` even before those locations exist. Reserve a dedicated private identity directory under a service-controlled parent.
+- SQLite schema v1 bootstraps only an empty, unmarked database. The schema, version and first mapping commit together. See `docs/APP_AUTH.md` for backup and recovery.
