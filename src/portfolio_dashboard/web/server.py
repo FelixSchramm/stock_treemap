@@ -101,6 +101,7 @@ from portfolio_dashboard.valuation_overview import (
     OverviewRow,
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
+from portfolio_dashboard.web.app_auth import AppAuth
 from portfolio_dashboard.web.report_access import (
     INTERNAL_ERROR_MESSAGE,
     OWNER_FORBIDDEN_MESSAGE,
@@ -110,6 +111,7 @@ from portfolio_dashboard.web.report_access import (
     ReportAccessConfig,
     ReportAccessError,
     ReportBoundaryGuard,
+    is_private_peer,
     is_reports_path,
 )
 from portfolio_dashboard.web.report_import import install_report_import_routes
@@ -572,8 +574,9 @@ def _sweep_adhoc(adhoc: AdhocRequestClient) -> None:
 
 
 def create_app(
-    source: SnapshotSource,
+    source: SnapshotSource | None,
     *,
+    app_auth: AppAuth | None = None,
     requests: LocalRequestClient | None = None,
     adhoc: AdhocRequestClient | None = None,
     report_access: ReportAccessConfig | None = None,
@@ -587,7 +590,8 @@ def create_app(
     Only the bundled demo source (``SnapshotSource.from_demo()``) is treated as
     synthetic data without staleness warnings; a flag could hide warnings on real data.
 
-    :param source: Snapshot source the server reads from.
+    :param source: Legacy snapshot source. The hosted app needs no source.
+    :param app_auth: Explicit hosted session API configuration, ignored by the bundled demo.
     :param requests: Writer of refresh requests; ``None`` and the demo source disable them.
     :param adhoc: Client of the ad-hoc requests; ``None`` (default) disables them. The demo source
         ignores it and uses ``DemoAdhocClient``, which invents its answers.
@@ -602,6 +606,14 @@ def create_app(
     :param clock: Reference clock for data age and staleness.
     :return: Configured FastAPI application.
     """
+    if app_auth is not None and (source is None or source.name != "demo"):
+        # Hosted requests must never fall through to the legacy owner's snapshot or jobs.
+        app = FastAPI(title="Depot", docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+        app_auth.install(app, clock=clock, may_write=is_private_peer)
+        return app
+    if source is None:
+        raise ValueError("Für den Betrieb ohne Hosted-Anmeldung fehlt die Snapshot-Quelle.")
+
     coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
     # The coordinator holds mutable cached and pinned state, and FastAPI runs
     # sync routes in a thread pool.

@@ -20,6 +20,11 @@ from portfolio_dashboard.analysis_report_capture import load_report_store
 from portfolio_dashboard.analysis_report_store import ReportStoreError
 from portfolio_dashboard.backend.adhoc import AdhocStore
 from portfolio_dashboard.config import ConfigurationError
+from portfolio_dashboard.identity.config import (
+    IdentityConfigError,
+    ProductMode,
+    parse_identity_config,
+)
 from portfolio_dashboard.request_client import AdhocRequestClient, LocalRequestClient
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.web.report_access import (
@@ -51,17 +56,28 @@ def parse_settings(
     )
     args = parser.parse_args(argv)
 
+    demo = args.demo
+    if not demo:
+        try:
+            identity = parse_identity_config(environ)
+        except IdentityConfigError as exc:
+            parser.error(str(exc))
+        if identity is not None:
+            if identity.mode is ProductMode.HOSTED:
+                parser.error("Hosted-Anmeldung erfordert eine konfigurierte HTTPS-ASGI-App.")
+            demo = identity.mode is ProductMode.DEMO
+
     host = environ.get("DEPOT_WEB_HOST", "").strip() or DEFAULT_HOST
     raw_port = environ.get("DEPOT_WEB_PORT", "").strip()
     try:
         port = int(raw_port) if raw_port else DEFAULT_PORT
     except ValueError:
         parser.error("Web-Konfiguration ungültig: DEPOT_WEB_PORT.")
-    min_port = 0 if args.demo else 1
+    min_port = 0 if demo else 1
     if not min_port <= port <= 65535:
         parser.error("Web-Konfiguration ungültig: DEPOT_WEB_PORT.")
 
-    if args.demo:
+    if demo:
         return SnapshotSource.from_demo(), None, host, port
     snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
     if not snapshot_dir:

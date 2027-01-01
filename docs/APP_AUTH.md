@@ -51,8 +51,39 @@ der Freigabe privater Daten berücksichtigen.
 
 Bei fehlenden Zugangsdaten, Providerfehlern oder ungültigen Werten verweigert
 der Adapter die Operation ohne Ausgabe von Token, Kennungen oder Fehlerdetails.
-Die Anbindung an Web-Routen, Cookie-Attribute und CSRF-Schutz folgen im Web-Host.
 Die Vertragstests verwenden synthetische SDK-Antworten. [Firebase-Dokumentation zu Sitzungscookies](https://firebase.google.com/docs/auth/admin/manage-cookies)
+
+## FastAPI-Sitzungs-API
+
+Ein HTTPS-ASGI-Host übergibt die geparsten Hosted-Produkteinstellungen,
+`FirebaseSessions`, die private Kontozuordnung und den kanonischen Aussteller
+`https://securetoken.google.com/<Projekt>` an `AppAuth`. Die optionale
+`owner_subject`-Einstellung benennt das Besitzersubjekt in genau diesem
+Projekt. Ohne diese Einstellung erhalten verifizierte Konten Mitgliederrechte.
+`create_app(None, app_auth=...)` aktiviert die Sitzungs-API als eigenen Einstieg.
+Der bisherige HTTP-CLI-Einstieg weist `APP_AUTH_MODE=hosted` ab. Der direkte
+Privatbetrieb und die Demo sind über ihre bisherigen Einstiege verfügbar.
+
+| Route | Vertrag |
+| --- | --- |
+| `GET /api/auth/session` | Liefert `authenticated`, `owner` und `csrf_token` für den aktuellen Browser. Bei anonymen Aufrufen richtet der Server bei Bedarf einen zehn Minuten gültigen CSRF-Bootstrap ein. |
+| `POST /api/auth/session` | Tauscht ein JSON-Objekt mit genau einem Feld `id_token` gegen eine Sitzung ein. Die Antwort hat dieselben Felder wie GET. Bei Erfolg ersetzt der Server Cookie und CSRF-Wert. |
+| `POST /api/auth/logout` | Antwortet mit 204 und löscht die lokale Sitzung und beide Cookies. Die CSRF-Prüfung funktioniert auch bei abgelaufener Sitzung. |
+
+Die API verlangt HTTPS und exakt den Host der konfigurierten Origin. Mutationen
+erfordern zusätzlich eine direkte private Verbindung, den exakten `Origin`-Header
+und den aktuellen `X-CSRF-Token`. `require_user` und `require_owner` prüfen vor
+geschützten Aktionen erneut die Provider-Sitzung auf Gültigkeit und Widerruf.
+Browser-Cookies sind hostgebunden und haben `Secure`, `HttpOnly`, `SameSite=Lax`
+und `Path=/`. Alle Auth-Antworten tragen `Cache-Control: private, no-store`.
+[OWASP-Leitfaden zu CSRF](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
+[MDN-Referenz zu Cookie-Attributen](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)
+
+Der Server hält die Sitzung bis zu acht Stunden im Speicher eines einzelnen
+Prozesses. Ein Neustart erfordert eine neue Anmeldung. Die lokale Abmeldung
+beendet diese Browsersitzung. Abgewiesene Provider-Prüfungen beim Tausch ergeben
+eine allgemeine 401-Antwort, ein Fehler der Kontozuordnung eine allgemeine
+503-Antwort.
 
 ## Private Kontozuordnung
 
