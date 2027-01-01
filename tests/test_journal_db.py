@@ -267,12 +267,13 @@ def test_upgrade_keeps_rows_and_enforces_constraints(journal: Path, migrations: 
 def test_failing_migration_keeps_the_previous_version(journal: Path, migrations: Path, broken: str) -> None:
     _add(migrations, _LATEST + 1, "CREATE TABLE booking(x TEXT NOT NULL);\nINSERT INTO booking VALUES ('kept');")
     _create(journal)
+    schema = _query(journal, "SELECT name FROM sqlite_schema ORDER BY name")
     _add(migrations, _LATEST + 2, broken)
 
     assert "nicht geöffnet oder aktualisiert" in _refused(journal)
     assert _query(journal, "PRAGMA user_version") == [(_LATEST + 1,)]
     assert _query(journal, "SELECT x FROM booking") == [("kept",)]
-    assert _query(journal, "SELECT name FROM sqlite_schema") == [("booking",)]
+    assert _query(journal, "SELECT name FROM sqlite_schema ORDER BY name") == schema
 
 
 def test_migration_done_by_another_process_is_not_repeated(
@@ -292,7 +293,7 @@ def test_migration_done_by_another_process_is_not_repeated(
         assert db.execute("PRAGMA user_version").fetchone() == (_LATEST + 1,)
 
 
-@pytest.mark.parametrize("name", ["0001_again.sql", "0003_gap.sql", "next.sql"])
+@pytest.mark.parametrize("name", ["0001_again.sql", f"{_LATEST + 2:04d}_gap.sql", "next.sql"])
 def test_migration_numbers_without_gaps(journal: Path, migrations: Path, name: str) -> None:
     (migrations / name).write_text("", encoding="utf-8")
     _refused(journal, create=True)
