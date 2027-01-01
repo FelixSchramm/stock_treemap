@@ -23,6 +23,11 @@ def firebase_id_token_issuer(project: str) -> str:
     return f"{_ID_ISSUER}/{project}"
 
 
+def _profile_text(claim: object) -> str:
+    """Keep a bounded printable form of a profile claim, which the account holder controls."""
+    return "".join(filter(str.isprintable, claim)).strip()[:320] if isinstance(claim, str) else ""
+
+
 def _load_sdk() -> tuple[ModuleType, ModuleType]:
     """Import the optional Admin SDK when a session operation needs it."""
     import firebase_admin
@@ -134,4 +139,7 @@ class FirebaseSessions:
         if exchange and (not email_verified or now - signed_in > self._exchange_seconds):
             return None
         # A cookie has its own token issuer, but represents the same Firebase account.
-        return VerifiedIdentity(self._id_issuer, subject, self._product_key, email_verified)
+        return VerifiedIdentity(
+            self._id_issuer, subject, self._product_key, email_verified,
+            email=_profile_text(claims.get("email")), name=_profile_text(claims.get("name")),
+        )

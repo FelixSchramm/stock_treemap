@@ -16,6 +16,9 @@ class VerifiedIdentity:
     subject: str = field(repr=False)
     product_key: str
     email_verified: bool
+    # Profile text for the owner's decision only: it is user-controlled and never identifies an account.
+    email: str = field(default="", repr=False, compare=False)
+    name: str = field(default="", repr=False, compare=False)
 
 
 class SessionOperations(Protocol):

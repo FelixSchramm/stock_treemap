@@ -205,9 +205,11 @@ def test_session_contract_scopes_verified_identity_to_product():
     assert tree.verify_session(tree_session) == VerifiedIdentity(
         "https://issuer.example.test/test-tree-project", "synthetic-subject", "test-tree", False,
     )
-    assert {field.name for field in fields(VerifiedIdentity)} == {
+    assert {field.name for field in fields(VerifiedIdentity) if field.compare} == {
         "issuer", "subject", "product_key", "email_verified",
     }
+    # Display text for the owner's decision; it never takes part in recognizing a principal (#601).
+    assert {field.name for field in fields(VerifiedIdentity) if not field.compare} == {"email", "name"}
 
 
 def test_identity_import_needs_only_stdlib_and_identity_package():
