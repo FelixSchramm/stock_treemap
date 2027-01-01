@@ -250,3 +250,32 @@ Dafür die SQLite-Backup-Funktion nutzen oder die Datenbank bei gestopptem
 Dienst sichern. Versionsnummer und Schema nicht von Hand zurücksetzen.
 Löschen oder Ersetzen durch eine leere Datei verliert die bisherigen Konto-IDs
 und kann Verweise auf Arbeitsbereiche unbrauchbar machen.
+
+## Nachweis der Trennung
+
+`tests/test_web_isolation.py` prüft die Trennung offline über `create_app` mit
+zwei synthetischen Produkten (Stock Tree mit Besitzer und Demodaten, eine
+Bibliothek ohne beides), einem Besitzer und zwei gewöhnlichen Konten. Beide
+Produkte teilen sich ein synthetisches SDK, das auch fremde Token annimmt.
+Damit ist die Prüfung der App selbst nachgewiesen.
+
+| Frage | Nachweis |
+| --- | --- |
+| Konten, Sitzungen und Gestaltung je Produkt | Gleiche Adresse und gleiches Subjekt ergeben getrennte Konto-IDs. Fremde Sitzungswerte und Token werden abgewiesen, Token vor der Kontoanlage. |
+| Zugriff je Sitzungszustand | Anonym, unbestätigt, abgelaufen und widerrufen ergeben 401, ein Mitglied 403, jeweils ohne Ladezugriff. `GET /dashboard` leitet stattdessen mit 303 um. |
+| Kontowechsel | Verzögerte Anfrage, altes Cookie, Ad-hoc-Schlüssel und bedingte Anfragen liefern nichts vom Vorgänger, auch im Offline-Chromium. Token, Cookie-Werte, CSRF-Nachweise und Ad-hoc-Schlüssel stehen weder in Protokollen noch in HTML, Snapshot oder Web-Speicher des Browsers. |
+| Fehlende Einstellungen oder Zugangsdaten | Kein Rückfall in den Privatbetrieb. Demo und direkter Privatbetrieb laufen ohne Admin SDK. |
+
+Die Browser-Prüfung braucht `chromium` im `PATH` und wird sonst übersprungen.
+Nicht geprüft sind echtes Firebase (Tokenprüfung, Widerruf, Aktionsseiten), der
+Zurück-Vorwärts-Speicher eines Browsers (die Rückkehr wird als Ereignis
+nachgestellt) und mehr als ein Serverprozess.
+
+### Verbleibende Kopplung an Stock Tree
+
+Für die Trennung braucht ein zweites Produkt eigene Einstellungen und einen
+eigenen Kontospeicher. Die Seite aus `web/public_login.py` gehört zum Host: Ihr
+Text für „Mein Bereich“ und der voreingestellte Einführungstext sprechen vom
+Depot. Ein anderes Produkt liefert dafür eine eigene Seite. Die Browser-Module
+unter `js/auth/` nutzen den API-Client des Hosts (`js/api.js`), und die
+Sitzungsschicht liegt in `web/app_auth.py`.
