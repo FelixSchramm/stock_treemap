@@ -40,4 +40,6 @@ jobs:
       - name: Lint
         run: uv run --locked ruff check .
       - name: Test synthetic behavior without IP network access
-        run: uv run --locked pytest
+        run: |
+          umask 0077
+          uv run --locked pytest
