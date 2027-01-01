@@ -69,7 +69,7 @@ class FirebaseSessions:
         if os.environ.get("FIREBASE_AUTH_EMULATOR_HOST"):
             raise ValueError("Der Firebase-Emulator ist im Hosted-Betrieb unzulässig.")
         admin, auth = self._load_sdk()
-        name = f"portfolio-dashboard-auth:{self._project}"
+        name = f"app-auth:{self._project}"
         with _APP_LOCK:
             try:
                 app = admin.get_app(name)
