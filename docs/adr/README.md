@@ -21,6 +21,7 @@ Stand: 25. Dezember 2026. **Angenommen** bedeutet für die Planung festgelegt, n
 | [0015](0015-web-app.md) | Web-App auf dem Pi mit FastAPI, liest nur den Snapshot; ergänzt 0003 und 0014 | Angenommen; Umsetzung Epic #208 | Besitzerentscheidungen 18.12.2026; Endpunkte und Caching technisch |
 | [0016](0016-marktstimmung.md) | Marktstimmung unter Märkte: Kennzahlen aus ausdrücklich freigegebenen Quellen oder manuellen Werten; ergänzt 0014 und 0015 | Vorgeschlagen; Umsetzung Epic #129 | Epic #129 und Spezifikation; Datentypen und Auswahlregeln technisch |
 | [0017](0017-rendite-und-risiko.md) | Rendite und Risiko im Depot: Nettokäufe, ETF-Vergleich, realisierte Gewinne, Risikoregeln; ergänzt 0001 und 0007 | Angenommen; Umsetzung Epic #357 | Besitzerentscheidungen 25.12.2026; Rechenregeln technisch |
+| [0018](0018-journaldatenbank.md) | Depot-Journal in eigener SQLite-Datenbank mit versionierten Migrationen; ergänzt 0012 | Angenommen; Umsetzung Epic #477 | Epic #477 und Spezifikation |
 
 ## Verbindliche Nutzerentscheidungen
 
