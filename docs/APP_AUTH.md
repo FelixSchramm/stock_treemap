@@ -7,15 +7,9 @@ Produkteinstellungen zurück. `demo` verwirft die Produkteinstellungen und
 benötigt keine Zugangsdaten. Ein unbekannter Modus oder eine unvollständige
 Hosted-Konfiguration führt zu einem Konfigurationsfehler.
 
-Für `APP_AUTH_MODE=hosted` sind folgende Servereinstellungen erforderlich.
-
-| Einstellung | Wert |
-| --- | --- |
-| `APP_AUTH_PRODUCT_KEY` | Eindeutiger Schlüssel je Produkt. Er beginnt mit einem ASCII-Kleinbuchstaben und enthält bis zu 63 Kleinbuchstaben, Ziffern und Bindestriche insgesamt. |
-| `APP_AUTH_PROVIDER_PROJECT` | Eigenes Projekt beim Identitätsanbieter für jedes Produkt. |
-| `APP_AUTH_ORIGIN` | HTTPS-Origin mit DNS-Namen (keine IP-Adresse) genau in der Schreibweise des Browsers, ohne Schrägstrich am Ende. Standardport 443 entfällt. |
-| `APP_AUTH_DISPLAY_NAME` | Anzeigename des Produkts. |
-| `APP_AUTH_LOGO`, `APP_AUTH_THEME` | Lokaler Dateiname unter `web/static/icons/` (`.svg`, `.png` oder `.webp`) und Gestaltung `light` oder `dark`. Bei unbekannten Werten greift das gebündelte Symbol beziehungsweise die dunkle Gestaltung. |
+Für `APP_AUTH_MODE=hosted` nennt [Anmeldung einrichten, betreiben und
+zurückbauen](APP_AUTH_SETUP.md#einstellungen) alle Einstellungen, den Start,
+die Betreiberschritte und den Rückbau.
 
 `HostedProductSettings.browser` ist für die Ausgabe an den Browser vorgesehen.
 Der Server behält die konfigurierte Origin und den aus dem Produktschlüssel
@@ -162,24 +156,8 @@ Die Links in den E-Mails öffnen die von Firebase gehosteten Aktionsseiten. Dere
 Weiter-Link führt auf `APP_AUTH_ORIGIN` mit abschließendem Schrägstrich. Ist ein
 Link abgelaufen, fordert man ihn auf der Anmeldeseite neu an.
 
-Im Firebase-Projekt ist vor dem Betrieb einzustellen:
-
-- Die Anmeldemethoden E-Mail/Passwort und Google aktivieren.
-- Den Hostnamen aus `APP_AUTH_ORIGIN` als autorisierte Domain eintragen. Sonst
-  lehnt Firebase den Versand ab
-  ([Weiter-Links](https://firebase.google.com/docs/auth/web/passing-state-in-email-actions)).
-- Den [Schutz vor E-Mail-Aufzählung](https://docs.cloud.google.com/identity-platform/docs/admin/email-enumeration-protection)
-  eingeschaltet lassen. Die Registrierung meldet eine vergebene Adresse trotzdem
-  an den Browser; die Seite formuliert dazu neutral.
-- Die [Kontoverknüpfung](https://firebase.google.com/docs/auth/users) bewusst
-  wählen. Die App verknüpft selbst nie Konten und ordnet nach Produkt,
-  Aussteller und Subjekt zu. Mit der Voreinstellung „ein Konto je
-  E-Mail-Adresse“ kann Firebase jedoch eine Google-Anmeldung mit dem bestehenden
-  Konto derselben Adresse zusammenführen, wenn Google für die Adresse maßgeblich
-  ist (etwa `@gmail.com`). Ein unbestätigtes Passwort wird dabei ersetzt. Die
-  Alternative „mehrere Konten je E-Mail-Adresse“ liefert laut Firebase bei
-  Google-Anmeldungen keine E-Mail-Adresse. Die App verlangt eine bestätigte
-  Adresse, deshalb vor einem Wechsel mit einem Testprojekt prüfen.
+Anmeldemethoden, autorisierte Domains, Vorlagen, Kontoverknüpfung und Grenzen des
+Firebase-Projekts: [Firebase-Projekt vorbereiten](APP_AUTH_SETUP.md#firebase-projekt-vorbereiten).
 
 ### Persönlicher Bereich und Abmelden
 
