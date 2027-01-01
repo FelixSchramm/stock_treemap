@@ -1,0 +1,38 @@
+# Portfolio journal in a database
+
+Epic: #477. Integration branch: `agents/d1-journal`.
+
+## Goal
+Keep the complete portfolio journal in a small database that can replace the Sheet later. This epic builds the
+database, a repeatable import, an exact comparison and an encrypted backup. Nothing in the dashboard uses it yet.
+
+## Success criteria
+- A frozen synthetic export is imported twice; the second run changes nothing.
+- Holdings, open lots, cost and realized results are equal to the Sheet path, without tolerance.
+- A correction never overwrites a booking; the old version stays readable.
+- A backup is encrypted before it leaves the machine, and a restore is rehearsed by a command and a test.
+- Without `JOURNAL_DB_FILE` the app behaves exactly as before.
+
+## Non-goals
+- Reading or booking in the dashboard, nightly job or MCP through the database (#478).
+- Switching the source, a Cloudflare account, a remote D1 database or other users' depots.
+- Data Vault, stored star tables, splits, dividends.
+
+## Constraints
+- Local SQLite through the standard library. SQL stays within what Cloudflare D1 accepts.
+- Decimals are canonical text and `Decimal` in Python, never float. Dates are ISO text.
+- `konto_id` is part of every owner table from the start, although only account `1` exists.
+- FIFO is calculated only in `ledger.py`. Same-day order is by `txn_id`.
+- The Sheet stays the source and is only read. No writes, no new scope.
+- The repository is public: synthetic data only, no names, ISINs, amounts, paths or IDs of the owner in code, tests,
+  logs, issues or PRs. Messages carry codes and row numbers.
+- Workers never open the configured database, the real Sheet, real R2 or real keys.
+- Code and issues in English; table names, messages to the owner and guides in German.
+
+## Glossary
+- **Journal**: all bookings and the instruments they refer to. The only source of truth.
+- **Booking** (`buchung`): one event, identified by `konto_id` and `txn_id` (`T00011`).
+- **Version** (`fassung`): state of a booking. A correction or removal adds the next version under the same number.
+- **Valid booking**: highest version, unless it is a removal.
+- **Star views**: read-only SQL views on the journal for analysis.
+- **Frozen export**: JSON file with the Sheet cells of one moment, input of import and comparison.
