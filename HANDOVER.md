@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 492
-current_pr: 699
+next_role: WORKER
+current_issue: 493
+current_pr: null
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -15,14 +15,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 - #490: common journal source contract with the Sheet as default (PR #697, merged).
 - #491: read the journal from the database with `DatabaseJournalSource` (PR #698, merged).
+- #492: nightly run and MCP transaction list use the selected source (PR #699, merged).
 
 ## In progress
 
-- #492: PR #699 (`issue-492-journal-source-runtime`) open against `agents/journal-source`; ready for review and CI check.
+- (none)
 
 ## Next step
 
-- Review and verify PR **#699** (issue **#492**) as `REVIEWER`.
+- Implement **#493** as `WORKER`: read watchlist and leverage inputs from the selected source. With `journal_db` the nightly run has no watchlist yet and removes its stored results.
 
 ## Open questions / decisions taken
 
@@ -33,3 +34,4 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - Never force-push `agents/journal-source`.
 - Issue PRs target `agents/journal-source`, not the default branch; the reviewer closes issues manually after merging.
 - Run `tests/test_runtime_guard.py` when imports of `local_source.py`, `watchlist_refresh.py` or `journal_source.py` change.
+- Run `tests/test_run_status.py` when `run_steps` in `backend/daily.py` changes; its settings have no source, so read the source only inside the step that needs it.
