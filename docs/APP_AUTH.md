@@ -80,9 +80,24 @@ Bereich endet. Der Browser behält dabei das
 URL-Fragment. Dieselbe Anmeldung liefert über `require_owner`
 den verifizierten Besitzerkontext für weitere serverseitige Regeln.
 
-Hosted-Antworten tragen `Cache-Control: private, no-store`. Bedingte
-Leseanfragen liefern nach erfolgreicher Prüfung eine frische Antwort. Für
-einen Schreibaufruf fragt das Hosted-Dashboard den aktuellen CSRF-Nachweis
+Erfolgreiche Antworten (HTTP 200) für versionierte Dateien unter
+`/assets/<version>/` tragen `Cache-Control: private, max-age=31536000, immutable`.
+Diese Dateien enthalten ausschließlich öffentlich verfügbaren Projektcode und
+statische Ressourcen. Der Browser darf sie ein Jahr speichern. Jeder Abruf
+beim Server erfordert weiterhin eine gültige Besitzersitzung.
+
+Für HTML (auch unter `/assets/`), APIs, unversionierte Dateien, Fehler,
+Weiterleitungen und etwaige 304-Antworten gilt
+`Cache-Control: private, no-store`. Hosted entfernt `ETag` und `Last-Modified`
+und liefert bei bedingten Leseanfragen nach erfolgreicher Prüfung eine
+frische Antwort. Der direkte Privatbetrieb behält seine ETag-Prüfung.
+
+Die bestätigte Abmeldung und Antworten ohne gültige Sitzung bei der
+Sitzungsabfrage oder beim Zugriff auf eine geschützte Route senden
+`Clear-Site-Data: "cache"`. Damit kann der Browser den HTTP-Cache dieses
+Ursprungs leeren.
+
+Für einen Schreibaufruf fragt das Hosted-Dashboard den aktuellen CSRF-Nachweis
 über `GET /api/auth/session` ab und sendet ihn als `X-CSRF-Token` mit. Für
 temporäre Ad-hoc-Aufträge bleibt `X-Adhoc-Capability` erforderlich. Hosted
 bindet den Schlüssel zusätzlich an die verifizierte Konto-ID. Bei einem

@@ -1,7 +1,11 @@
 """Offline tests for the owner-only hosted entry point ``python -m portfolio_dashboard.web.hosted`` (#505)."""
 
+import base64
+import hashlib
 import itertools
 import json
+import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -9,12 +13,17 @@ from contextlib import closing
 from datetime import timedelta
 from functools import partial
 from http.cookies import SimpleCookie
+from pathlib import Path
+from threading import Thread
 from unittest.mock import Mock
 
 import pytest
+import uvicorn
 from botocore.exceptions import BotoCoreError
 from conftest import copy_demo_snapshot
 from fastapi.testclient import TestClient
+from playwright.sync_api import expect, sync_playwright
+from starlette.responses import Response
 from test_snapshot_source import (
     FakeR2Client,
     _build_live_payloads,
@@ -24,6 +33,7 @@ from test_snapshot_source import (
 )
 from test_web_isolation import (
     _HOLDING,
+    _LOGOUT,
     _MEMBER,
     _NOW,
     _OWNER,
@@ -36,6 +46,7 @@ from test_web_isolation import (
     _headers,
     _Provider,
     _proxy_app_routes,
+    _proxy_path,
     _sign_in,
 )
 
@@ -57,6 +68,7 @@ from portfolio_dashboard.web.server import (
     HOSTED_READ_ONLY_MESSAGE,
     NO_INPUTS_MESSAGE,
     NO_SAVE_INPUTS_MESSAGE,
+    _Assets,
     create_app,
 )
 
@@ -480,6 +492,169 @@ def test_documented_route_table_matches_hosted_app(hosted_env):
     assert set(documented.values()) == {
         "öffentlich", "Besitzer lesen", "Besitzer schreiben", "abgewiesen",
     }
+
+
+def test_hosted_cache_policy_covers_every_route(hosted_env):
+    """#507 AC1–AC3: conditional requests still need authorization and only assets can be cached."""
+    app = web_hosted.build_app(hosted_env["dir"] | {"APP_AUTH_TLS_PROXY": "1"})
+    owner = _client(app, _TREE)
+    anonymous = _client(app, _TREE)
+    for client in (owner, anonymous):
+        client.headers.update({
+            "X-Forwarded-Proto": "https", "If-None-Match": "*",
+            "If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT",
+        })
+    csrf = _sign_in(owner, _TREE, _OWNER)
+    version = owner.get("/api/version").json()["assets"]
+    asset = f"/assets/{version}/js/app.js"
+    asset_route = ("GET", "/assets/{version}/{name:path}")
+    routes = _documented_routes()
+    assert _proxy_app_routes(app) == set(routes)
+
+    def assert_private(response):
+        """Check that the response has neither a freshness lifetime nor validators."""
+        assert response.headers["cache-control"] == "private, no-store", response.url.path
+        assert "etag" not in response.headers and "last-modified" not in response.headers, response.url.path
+
+    for method, template in sorted(routes, key=lambda route: (route == ("POST", _LOGOUT), route)):
+        path = asset if (method, template) == asset_route else _proxy_path(template)
+        if template == "/api/reports{path:path}":
+            path = "/api/reports"
+        response = owner.request(
+            method, path, headers=_headers(owner, csrf), follow_redirects=False,
+            json={"id_token": f'{_TREE["APP_AUTH_PROVIDER_PROJECT"]}.id.{_OWNER}'} if (method, path) == (
+                "POST", _STATUS,
+            ) else None,
+        )
+        if (method, path) == ("POST", _STATUS):
+            assert response.status_code == 200
+            csrf = response.json()["csrf_token"]
+        if (method, template) == asset_route:
+            assert response.status_code == 200 and response.content
+            assert response.headers["cache-control"] == "private, max-age=31536000, immutable"
+        else:
+            assert response.status_code != 304, path
+            assert_private(response)
+
+    denied = anonymous.get(asset)
+    assert denied.status_code == 401
+    assert_private(denied)
+    redirect = anonymous.get("/dashboard", follow_redirects=False)
+    assert redirect.status_code == 303
+    assert_private(redirect)
+
+    _sign_in(owner, _TREE, _OWNER)
+    wrong_version = ("1" if version[0] == "0" else "0") + version[1:]
+    for path in (f"/assets/{wrong_version}/js/app.js", f"/assets/{version}/missing.js"):
+        missing = owner.get(path)
+        assert missing.status_code == 404
+        assert_private(missing)
+    html = owner.get(f"/assets/{version}/index.html")
+    assert html.status_code == 200
+    assert_private(html)
+    method_error = owner.head(asset)
+    assert method_error.status_code == 405
+    assert_private(method_error)
+
+
+def test_hosted_asset_304_is_never_cacheable(hosted_env, monkeypatch):
+    """#507 AC1: even an asset handler emitting a 304 cannot grant a cache lifetime."""
+    app = web_hosted.build_app(hosted_env["dir"])
+    owner = _client(app, _TREE)
+    _sign_in(owner, _TREE, _OWNER)
+    version = owner.get("/api/version").json()["assets"]
+    monkeypatch.setattr(_Assets, "response", Mock(return_value=Response(status_code=304, headers={
+        "Cache-Control": "max-age=31536000, immutable", "ETag": '"synthetic"',
+        "Last-Modified": "Fri, 01 Jan 2100 00:00:00 GMT",
+    })))
+    response = owner.get(f"/assets/{version}/js/app.js")
+    assert response.status_code == 304
+    assert response.headers["cache-control"] == "private, no-store"
+    assert "etag" not in response.headers and "last-modified" not in response.headers
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_hosted_browser_reuses_assets_and_forgets_private_history(hosted_env, tmp_path):
+    """#507 AC4–AC5: exercise the real HTTP cache and back navigation on a synthetic HTTPS origin."""
+    origin = _TREE["APP_AUTH_ORIGIN"]
+    app = web_hosted.build_app(hosted_env["dir"])
+    requests = []
+
+    @app.middleware("http")
+    async def record(request, call_next):
+        """Record arrivals at the server without using browser routing, which disables its cache."""
+        requests.append(request.url.path)
+        return await call_next(request)
+
+    owner = _client(app, _TREE)
+    _sign_in(owner, _TREE, _OWNER)
+    with sync_playwright() as driver:
+        chromium = shutil.which("chromium") or shutil.which("google-chrome") or driver.chromium.executable_path
+        if not Path(chromium).is_file():
+            pytest.skip("Chromium is not installed")
+        key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", "/CN=tree.example.test", "-addext", "subjectAltName=DNS:tree.example.test",
+             "-keyout", str(key), "-out", str(cert)],
+            check=True, capture_output=True,
+        )
+        # Pin this fixture's certificate so Chromium uses the normal HTTPS cache.
+        public_key = subprocess.check_output(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"])
+        spki = base64.b64decode(b"".join(public_key.splitlines()[1:-1]))
+        pin = base64.b64encode(hashlib.sha256(spki).digest()).decode()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            config = uvicorn.Config(
+                app, lifespan="off", ws="none", proxy_headers=False, access_log=False,
+                ssl_certfile=str(cert), ssl_keyfile=str(key),
+            )
+            server = uvicorn.Server(config)
+            thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                browser = driver.chromium.launch(
+                    executable_path=chromium,
+                    args=[
+                        "--no-proxy-server", f"--ignore-certificate-errors-spki-list={pin}",
+                        f"--host-resolver-rules=MAP tree.example.test 127.0.0.1:{port}, MAP * ~NOTFOUND",
+                    ],
+                    ignore_default_args=["--disable-back-forward-cache"],
+                )
+                try:
+                    context = browser.new_context()
+                    context.add_cookies([{
+                        "name": _TREE_SESSION, "value": owner.cookies[_TREE_SESSION],
+                        "url": origin, "secure": True, "httpOnly": True, "sameSite": "Lax",
+                    }])
+                    page = context.new_page()
+                    page.goto(f"{origin}/dashboard#/depot", wait_until="networkidle")
+                    expect(page.locator("#view")).to_contain_text(_HOLDING)
+                    assert any(path.endswith("/js/app.js") and path.startswith("/assets/") for path in requests)
+
+                    requests.clear()
+                    page.goto(f"{origin}/dashboard?visit=2#/depot", wait_until="networkidle")
+                    expect(page.locator("#view")).to_contain_text(_HOLDING)
+                    assert {"/dashboard", "/api/depot"} <= set(requests)
+                    assert not [path for path in requests if path.startswith("/assets/")]
+
+                    with page.expect_response(f"{origin}{_LOGOUT}") as logout:
+                        page.locator("#sign-out").click()
+                    assert logout.value.status == 204
+                    assert logout.value.header_value("clear-site-data") == '"cache"'
+                    page.wait_for_url(f"{origin}/")
+                    page.go_back()
+                    expect(page.locator("#auth-heading")).to_be_visible()
+                    expect(page.locator("#view")).to_have_count(0)
+                    assert _HOLDING not in page.content()
+                finally:
+                    browser.close()
+            finally:
+                server.should_exit = True
+                thread.join(timeout=10)
+                assert not thread.is_alive()
 
 
 @pytest.mark.parametrize("bad_value", ["true", "yes", "2", f"{_SECRET_SENTINEL}\n"])

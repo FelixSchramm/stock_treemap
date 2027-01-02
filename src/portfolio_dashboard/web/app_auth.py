@@ -45,6 +45,8 @@ _MAX_SIGN_INS_PER_CLIENT = 10
 _MAX_SIGN_INS_TOTAL = 60
 _MAX_BODY_BYTES = 16 * 1024
 _PRIVATE = {"Cache-Control": "private, no-store"}
+_ASSET_CACHE = "private, max-age=31536000, immutable"
+_CLEAR_CACHE = {"Clear-Site-Data": '"cache"'}
 _FORBIDDEN = "Herkunfts- oder CSRF-Prüfung fehlgeschlagen."
 _UNAUTHENTICATED = "Eine gültige Anmeldung ist erforderlich."
 _UNAVAILABLE = "Anmeldung ist derzeit nicht verfügbar."
@@ -184,13 +186,16 @@ class AppAuth:
                     request.method == "GET" and exc.status_code in {401, 403}
                     and get_route_path(request.scope) in sign_in_pages
                 ):
-                    response = RedirectResponse("/", status_code=303)
+                    response = RedirectResponse("/", status_code=303, headers=exc.headers)
                 else:
                     response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
             except Exception:
                 # Validation or provider details may include token material.
                 response = JSONResponse({"detail": _UNAVAILABLE}, status_code=500)
-            response.headers.update(_PRIVATE)
+            if response.status_code == 200 and getattr(request.state, "cache_versioned_asset", False):
+                response.headers["Cache-Control"] = _ASSET_CACHE
+            else:
+                response.headers.update(_PRIVATE)
             for name in ("etag", "last-modified"):
                 if name in response.headers:
                     del response.headers[name]
@@ -451,6 +456,8 @@ class _AuthRuntime:
                     bootstrap = secrets.token_urlsafe(32)
                     self._remember_bootstrap(bootstrap, _BrowserSession(self._clock() + _BOOTSTRAP_TTL))
         response = self._state(self._bootstrap_cookie, bootstrap)
+        # A browser may already have removed an expired session cookie.
+        response.headers.update(_CLEAR_CACHE)
         if new_bootstrap:
             response.set_cookie(
                 self._bootstrap_cookie, bootstrap, max_age=int(_BOOTSTRAP_TTL.total_seconds()), **_COOKIE_OPTIONS,
@@ -531,7 +538,7 @@ class _AuthRuntime:
             self._records[self._session_cookie].pop(session_handle, None)
             if bootstrap:
                 self._consume(self._bootstrap_cookie, bootstrap)
-        response = Response(status_code=204)
+        response = Response(status_code=204, headers=_CLEAR_CACHE)
         response.delete_cookie(self._session_cookie, **_COOKIE_OPTIONS)
         response.delete_cookie(self._bootstrap_cookie, **_COOKIE_OPTIONS)
         return response
@@ -573,7 +580,7 @@ class _AuthRuntime:
         self._boundary(request)
         handle = self._cookie(request, self._session_cookie)
         if (user := self._user(handle)) is None:
-            raise HTTPException(401, _UNAUTHENTICATED)
+            raise HTTPException(401, _UNAUTHENTICATED, headers=_CLEAR_CACHE)
         if request.method not in _SAFE_METHODS:
             self._check_csrf(request, self._session_cookie, handle)
         if user.state is not AccountState.APPROVED:
