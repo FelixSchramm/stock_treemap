@@ -81,22 +81,28 @@ jobs:
           docker run --rm --network none --user 0 --entrypoint find depot-web:ci / -xdev > "$RUNNER_TEMP/web-files"
           awk '
             { path = tolower($0) }
-            path ~ /\/(\.git|\.env(\.[^/]*)?|test|tests|secrets)(\/|$)/ { bad = 1 }
-            path ~ /\/(test_[^/]*\.pyc?|secrets\.toml|[^/]*(credentials|service[-_]account)[^/]*\.json)$/ { bad = 1 }
-            path ~ /\.(key|p12|pfx)$/ { bad = 1 }
+            path ~ /\/(\.git|\.env(\.[^/]*)?|secrets)(\/|$)/ { bad["environment, secrets or Git path"] = 1 }
+            path ~ /\/(test|tests)(\/|$)|\/test_[^/]*\.pyc?$/ && path != "/usr/bin/test" { bad["test path"] = 1 }
+            path ~ /\/(secrets\.toml|[^/]*(credentials|service[-_]account)[^/]*\.json)$/ ||
+              path ~ /\.(key|p12|pfx)$/ { bad["credential or key path"] = 1 }
             # Keep system and SDK trust roots, which contain public certificates.
             path ~ /\.pem$/ && path != "/usr/lib/ssl/cert.pem" && path !~ /^\/etc\/ssl\/certs\/[^/]+\.pem$/ &&
-              path !~ /\/site-packages\/((botocore|certifi)\/cacert|grpc\/_cython\/_credentials\/roots)\.pem$/ { bad = 1 }
+              path !~ /\/site-packages\/((botocore|certifi|pip\/_vendor\/certifi)\/cacert|grpc\/_cython\/_credentials\/roots)\.pem$/ {
+                bad["PEM path"] = 1
+              }
             path ~ /\.(db|sqlite3?)(-[^/]+|\.(gz|zip|xz|zst))?$/ &&
-              path !~ /\/site-packages\/portfolio_dashboard\/demo_snapshot\/(core-[0-9a-f]+|analysis\/[a-z0-9_.-]+)\.sqlite\.gz$/ { bad = 1 }
+              path !~ /\/site-packages\/portfolio_dashboard\/demo_snapshot\/(core-[0-9a-f]+|analysis\/[a-z0-9_.-]+)\.sqlite\.gz$/ {
+                bad["database path"] = 1
+              }
             path ~ /\/site-packages\/portfolio_dashboard\// &&
               path ~ /\/(snapshots?(\/|$)|manifest\.json$)/ &&
-              path !~ /\/demo_snapshot\/manifest\.json$/ { bad = 1 }
+              path !~ /\/demo_snapshot\/manifest\.json$/ { bad["snapshot path"] = 1 }
             END {
-              if (bad) {
-                print "Unexpected private or test paths in the web image file list." > "/dev/stderr"
-                exit 1
+              for (reason in bad) {
+                print "Unexpected " reason " in the web image file list." > "/dev/stderr"
+                failed = 1
               }
+              exit failed
             }
           ' "$RUNNER_TEMP/web-files"
       - name: Missing configuration fails closed
