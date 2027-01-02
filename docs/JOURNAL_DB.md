@@ -14,8 +14,9 @@ nicht ausgewertet. Die Watchlist steht in Namensreihenfolge und hat keine
 Sheet-Ersatzwerte. Eine Yahoo-Zuordnung bekommen nur geprüfte Einträge mit
 vollständigem Listing, auch an den zusätzlichen Börsen der
 [Watchlist](WATCHLIST_QUOTES.md). Ohne Anbieterwert bleibt ein Eintrag `n. v.`
-mit Grund. Buchungs- und Watchlist-Änderungen des MCP-Dienstes
-schreiben nur ins Sheet und sind mit `journal_db` abgeschaltet. Der CLI-Befehl
+mit Grund. Mit `journal_db` gehen bestätigte Käufe und Verkäufe an die
+aktive Journaldatenbank. Watchlist-Änderungen, Korrekturen und Rücknahmen
+sind für diese Quelle abgeschaltet. Der CLI-Befehl
 `journal_db export` liest unabhängig von der Auswahl das Sheet und braucht dessen
 Einstellungen.
 
@@ -62,6 +63,7 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 - Migration `0003` ergänzt die Eingabetabellen und die Vergabehistorie für interne IDs. Das Upgrade von Schema 2 erhält bestehende Zeilen ohne Lösch- oder Überschreibschritte. `tests/test_journal_db_inputs.py` probt es an einer temporären Datei mit synthetischen Instrumenten und Buchungsfassungen und prüft Integrität und Fremdschlüssel.
 - Migration `0004` ergänzt Prüfwerte, Anfrage-IDs und den SQL-Schutz gegen mehrfach vergebene Broker-Referenzen. Der lokale Migrationsläufer berechnet die Prüfwerte aller Fassungen, auch für korrigierte oder entfernte Buchungen. Dafür setzt er den Änderungsschutz innerhalb derselben Transaktion kurz aus und stellt ihn vor dem Commit wieder her. Bestehende Buchungsfelder und Zeilen bleiben erhalten. `tests/test_journal_db_rules.py` prüft das Upgrade von Schema 3 und den Rückfall bei einem Fehler an temporären Dateien.
 - Migration `0005` legt vier schreibgeschützte Sichten an. Das Upgrade von Schema 4 enthält keine Lösch- oder Überschreibschritte. `tests/test_journal_db_views.py` prüft Zeilenerhalt, Integrität und Schreibschutz an einer temporären SQLite-Datei mit synthetischen Daten.
+- Migration `0006` ergänzt die leere Tabelle `journal_aktiv`. Sie kann genau einen Eintrag mit dem Aktivierungszeitpunkt in UTC aufnehmen. Alle vorhandenen Zeilen bleiben erhalten. Die Migration aktiviert die Datenbank nicht. `tests/test_journal_db_booking_service.py` prüft das Upgrade von Schema 5, den Zeilenerhalt und die Integritätsregeln an einer temporären Datei.
 
 ## Buchungen und Fassungen
 
@@ -105,7 +107,7 @@ Der Import zählt neue, unveränderte und geänderte Datensätze sowie fehlende 
 
 `--allow-removals` meldet im Probelauf die Folgen einer Entfernung. Zusammen mit `--apply` hängt es für jede fehlende aktive Buchung eine Entfernungsfassung an. Frühere Fassungen bleiben erhalten. Vor diesem Schritt die Anzahl fehlender Buchungen für genau diese Exportdatei prüfen. Beim Tausch von Broker-Referenzen zwischen Buchungen kann die Datenbank die Eindeutigkeit nur mit einem Zwischenschritt wahren. Der Import meldet solche Zyklen mit `broker_ref_cycle` und verlangt eine vorherige Klärung.
 
-`--apply` übernimmt alle Änderungen in einer Transaktion. Bei einer Ablehnung oder einem Schreibfehler bleibt der vorherige Datenstand erhalten. Für den Rückweg nach einem erfolgreichen Import die veränderte Datei beiseitelegen und die private Kopie von vor dem Import nach dem unten beschriebenen Verfahren zurücklegen. Die Preise und Buchungsfassungen aus dem Import stehen weiterhin in der beiseitegelegten Datei. Die Tests in `tests/test_journal_db_import.py` proben Import, Upgrade von Schema 4 auf 5, Zeilenerhalt und Integritätsregeln mit synthetischen Daten in temporären SQLite-Dateien.
+`--apply` übernimmt alle Änderungen in einer Transaktion. Sobald `journal_aktiv` einen Eintrag enthält, lehnt dieselbe Transaktion den schreibenden Import mit `journal_already_active` ab. Probelauf und Abgleich bleiben möglich. Bei einer Ablehnung oder einem Schreibfehler bleibt der vorherige Datenstand erhalten. Für den Rückweg nach einem erfolgreichen Import die veränderte Datei beiseitelegen und die private Kopie von vor dem Import nach dem unten beschriebenen Verfahren zurücklegen. Die Preise und Buchungsfassungen aus dem Import stehen weiterhin in der beiseitegelegten Datei. Die Tests in `tests/test_journal_db_import.py` proben Import, Upgrade von Schema 4, Zeilenerhalt und Integritätsregeln mit synthetischen Daten in temporären SQLite-Dateien.
 
 ## Abgleich mit einem eingefrorenen Export
 
@@ -212,6 +214,7 @@ cp -p "$JOURNAL_DB_FILE" '<private Kopie>'
 - **Migration schlägt fehl:** Der letzte vollständig gespeicherte Stand bleibt mit seinen Daten. Ursache beheben und erneut öffnen.
 - **Kollision in Schema 3:** Mehrfach vergebene Broker-Referenzen in gültigen Fassungen brechen Migration `0004` ab. Mit Schema-3-Code an einer privaten Kopie die kollidierenden Buchungen anhand der Abrechnungen prüfen und berechtigte Korrekturen als neue Fassungen erfassen. Das Upgrade zuerst an dieser Kopie wiederholen.
 - **Rückweg von Schema 5:** Bei einem Fehler in Migration `0005` bleiben Schema 4 und seine Daten nutzbar. Nach einem erfolgreichen Upgrade braucht der Schema-4-Code die private Kopie von vor dem Upgrade. Änderungen seit der Kopie bleiben in der beiseitegelegten Datei erhalten.
+- **Rückweg von Schema 6:** Schlägt die Migration fehl, bleibt Schema 5 nutzbar. Nach erfolgreicher Migration braucht der Schema-5-Code die private Kopie von vor dem Upgrade. Sobald Buchungen in Schema 6 hinzugekommen sind, muss die neuere Datei für den Abgleich erhalten bleiben. Die Kopie allein enthält diese Buchungen nicht.
 - **Datei ist neuer als der Code** (nach einem Zurücksetzen des Codes): Sie wird abgelehnt und nicht verändert. Den neueren Code wieder einspielen oder die Kopie zurücklegen; spätere Änderungen fehlen in der Kopie.
 - **Kopie zurücklegen:** Schreiber anhalten, die Datei samt vorhandenen SQLite-Begleitdateien (`-journal`, `-wal`, `-shm`) gemeinsam wegschieben, dann die Kopie mit `cp -p` an den alten Platz legen. Alte Begleitdateien neben der Kopie können diese beschädigen.
 - **Nach einem Absturz** liegt eventuell eine `-journal`-Datei neben der Datenbank. Nicht löschen: Das nächste Öffnen räumt sie auf.

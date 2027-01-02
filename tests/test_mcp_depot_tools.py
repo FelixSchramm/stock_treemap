@@ -27,6 +27,7 @@ from portfolio_dashboard.mcp_server.depot_tools import (
     _risk_payload,
     transactions_payload,
 )
+from portfolio_dashboard.mcp_server.journal_db_booking import DatabaseBookingService
 from portfolio_dashboard.mcp_server.server import (
     DEFAULT_MCP_PORT,
     create_mcp_app,
@@ -729,6 +730,8 @@ def test_main_wires_selected_source_and_keeps_sheet_writers_off_for_journal_db(
     assert options["journal_source_label"] == label
     assert options["journal_reader"] is not None
     assert writer_session.called is sheet_changes
-    for name in ("booking_service", "watchlist_change_service"):
-        service = options[name]
-        assert (service is not None and service.enabled) is sheet_changes
+    booking = options["booking_service"]
+    assert booking.enabled
+    assert isinstance(booking, DatabaseBookingService) is (not sheet_changes)
+    watchlist = options["watchlist_change_service"]
+    assert (watchlist is not None and watchlist.enabled) is sheet_changes

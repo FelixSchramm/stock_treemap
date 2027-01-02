@@ -35,6 +35,7 @@ from .bookings import (
     JournalRepository,
     WatchlistEntry,
 )
+from .database import active_journal_since
 from .rules import _field_error, booking_check_value
 
 _REJECTED_CODES = {"invalid_instrument", "duplicate_isin", "invalid_transaction", "invalid_manual_price", "invalid_leverage"}
@@ -87,6 +88,9 @@ def import_frozen(
     repo = JournalRepository(db)
     with db:
         db.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+        if apply and active_journal_since(db) is not None:
+            report.rejected_row("journal", None, "journal_already_active")
+            return report
         try:
             writes = _plan(repo, frozen, report, allow_removals=allow_removals)
         except TableSchemaError as exc:

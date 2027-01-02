@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from portfolio_dashboard.journal_db import __main__ as cli
-from portfolio_dashboard.journal_db import database, open_journal
+from portfolio_dashboard.journal_db import database, open_journal, sheet_import
 from portfolio_dashboard.journal_db.bookings import JournalRepository
 from portfolio_dashboard.journal_db.frozen import load_export
 from portfolio_dashboard.sheet_tables import (
@@ -105,6 +105,19 @@ def test_dry_run_apply_and_replay(empty_journal, tmp_path, capsys, frozen):
     replay = _run(tmp_path, capsys, frozen, "--apply")
     assert (replay["new"], replay["changed"], replay["unchanged"]) == (0, 0, 7)
     assert empty_journal.read_bytes() == applied
+
+
+def test_active_journal_refuses_apply_but_allows_dry_run(empty_journal, tmp_path, capsys, frozen):
+    """AC7: activating the database fences all import rows inside the writer transaction."""
+    _run(tmp_path, capsys, frozen, "--apply")
+    with closing(open_journal(empty_journal)) as db, db:
+        db.execute("INSERT INTO journal_aktiv VALUES (1, '2026-01-05T00:00:00Z')")
+    frozen["tables"]["transaktionen"][1][5] = 4
+    before = empty_journal.read_bytes()
+    assert _run(tmp_path, capsys, frozen)["changed"] == 1
+    result = _run(tmp_path, capsys, frozen, "--apply", "--allow-removals", expected=1)
+    assert result["rejections"] == [{"table": "journal", "row": None, "code": "journal_already_active"}]
+    assert empty_journal.read_bytes() == before
 
 
 def test_changed_rows_are_reconciled(empty_journal, tmp_path, capsys, frozen):
@@ -266,7 +279,10 @@ def test_upgrade_before_import_preserves_rows_and_constraints(journal, tmp_path,
     monkeypatch.setattr(database, "_MIGRATIONS_DIR", scripts)
     with closing(open_journal(journal, create=True)):
         pass
-    _run(tmp_path, capsys, frozen, "--apply")
+    with monkeypatch.context() as legacy:
+        # A schema-4 writer had no activation check.
+        legacy.setattr(sheet_import, "active_journal_since", lambda db: None)
+        _run(tmp_path, capsys, frozen, "--apply")
     with closing(open_journal(journal)) as db:
         original = db.execute("SELECT * FROM buchung ORDER BY txn_id").fetchall()
         assert db.execute("PRAGMA user_version").fetchone() == (4,)
@@ -277,7 +293,7 @@ def test_upgrade_before_import_preserves_rows_and_constraints(journal, tmp_path,
         assert _run(tmp_path, capsys, frozen, *flags, expected=1) == {"code": "journal_unavailable"}
         assert journal.read_bytes() == before
     with closing(open_journal(journal)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (5,)
+        assert db.execute("PRAGMA user_version").fetchone() == (len(list(shipped.glob("*.sql"))),)
     frozen["tables"]["transaktionen"][1][5] = 4
     assert _run(tmp_path, capsys, frozen, "--apply")["changed"] == 1
     with closing(open_journal(journal)) as db:

@@ -50,6 +50,7 @@ from portfolio_dashboard.mcp_server.booking_tools import (
     BOOKING_MISCONFIGURED_MESSAGE,
     BookingService,
 )
+from portfolio_dashboard.mcp_server.journal_db_booking import DatabaseBookingService
 from portfolio_dashboard.mcp_server.server import (
     LISTEN_HOST,
     McpSettings,
@@ -224,7 +225,7 @@ def _build_booking_service(
     journal_reader: Callable[[datetime], JournalReadResult] | None,
     *,
     refresh_client: LocalRequestClient | None = None,
-) -> BookingService | None:
+) -> BookingService | DatabaseBookingService | None:
     """Configure the opt-in booking service when ``JOURNAL_WRITES_ENABLED=1``.
 
     Returns ``None`` when the switch is off. Fails closed (never crashing the
@@ -235,6 +236,12 @@ def _build_booking_service(
     """
     if environ.get("JOURNAL_WRITES_ENABLED", "").strip() != "1":
         return None
+    source_kind = validate_journal_source(environ)
+    if source_kind is SourceKind.JOURNAL_DB:
+        return DatabaseBookingService(
+            Path(environ["JOURNAL_DB_FILE"].strip()),
+            source=source_kind, writes_enabled=True, refresh_client=refresh_client,
+        )
     if journal_reader is None:
         return BookingService(
             writer=None,
@@ -453,13 +460,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     master_db_path = None if is_demo else _build_master_db_path(os.environ)
     fresh_load_service = None if is_demo else _build_fresh_load_service(os.environ)
     refresh_client = None if is_demo else _build_refresh_client(os.environ)
-    # Both change services write only to the Sheet, which nobody reads with journal_db.
     sheet_selected = source_kind is SourceKind.GOOGLE_SHEETS
-    booking_reader = journal_reader if sheet_selected else None
     booking_service = (
         None
         if is_demo
-        else _build_booking_service(os.environ, booking_reader, refresh_client=refresh_client)
+        else _build_booking_service(os.environ, journal_reader, refresh_client=refresh_client)
     )
     watchlist_change_service = (
         _build_watchlist_change_service(os.environ) if sheet_selected and not is_demo else None
