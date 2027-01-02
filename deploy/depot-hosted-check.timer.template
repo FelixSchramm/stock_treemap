@@ -1,0 +1,9 @@
+[Unit]
+Description=Depot-Dashboard Hosted-Prüfung alle 15 Minuten
+
+[Timer]
+OnCalendar=*-*-* *:00/15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
