@@ -123,10 +123,10 @@ def sources(settings, monkeypatch):
     build = daily.build_local_coordinator
     coordinators = []
 
-    def build_depot(config, session, *, provider_wrapper=None, source=None):
+    def build_depot(config, session, *, provider_wrapper=None, source=None, stored_closes=None):
         """Capture the real coordinator so AC1 can compare persisted and computed bundles."""
         coordinator = build(
-            config, session=session, provider_wrapper=provider_wrapper, source=source
+            config, session=session, provider_wrapper=provider_wrapper, source=source, stored_closes=stored_closes,
         )
         coordinators.append(coordinator)
         return coordinator
@@ -1754,9 +1754,15 @@ def test_journal_db_daily_matches_sheet_without_google_access(
     ) as ddb:
         s_depot = store.get_result(sdb, "depot", "", "bundle", DashboardBundle).payload
         d_depot = store.get_result(ddb, "depot", "", "bundle", DashboardBundle).payload
-        assert _normalized_positions(d_depot.snapshot.positions) == _normalized_positions(
-            s_depot.snapshot.positions
+        sheet_positions = _normalized_positions(s_depot.snapshot.positions)
+        # A missing Sheet candidate is a Sheet diagnostic, even with a usable provider quote.
+        assert all(
+            [(w.code, w.field) for w in position.warnings] == [("missing_price", "kurse_manuell")]
+            for position in sheet_positions
         )
+        assert _normalized_positions(d_depot.snapshot.positions) == [
+            replace(position, warnings=()) for position in sheet_positions
+        ]
         assert d_depot.valuation.total_eur == s_depot.valuation.total_eur
         assert {p.position.instrument.instrument_id: p.amount_eur for p in d_depot.valuation.positions} == {
             p.position.instrument.instrument_id: p.amount_eur for p in s_depot.valuation.positions
