@@ -64,3 +64,6 @@ This epic prepares it and puts nothing online.
 - The Docker target `web` runs as UID 10001 with a writable `/tmp` for `HOST_IDENTITY_DIR`. The hosted entry chooses the port from `--port`, `DEPOT_WEB_PORT`, `PORT`, then 8505.
 - `GET /health` returns the fixed body `ok` without opening storage or checking a session. The container job uses it for liveness and limits the demo snapshot files to the objects named in the packaged manifest.
 - `docs/CONTAINER.md` records the release order. The web reader supports the current and previous schemas, so update it before the worker and roll it back after the worker and compatible snapshot.
+- `python -m portfolio_dashboard.web.hosted_check URL` checks the hosted app anonymously; codes and timer templates are in `docs/HOSTED_CHECK.md`. Exit code 0 means no finding, 1 a finding, 2 an invalid argument.
+- `test_hosted_check_accepts_the_real_app` in `tests/test_web_hosted.py` runs that check against the real app. A change to the sign-in form id, the `/dashboard` redirect, `/health` or the cache headers also needs a change in `web/hosted_check.py`.
+- `test_hosted_browser_release_check` in the same file walks sign-in, all main views, expiry, stale data, a storage outage and logout at 390 and 1280 px. A new main view gets a row in its list.
