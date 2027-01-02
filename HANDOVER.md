@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 503
-current_pr: null
+current_pr: 717
 integration_branch: agents/private-hosting
 issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 ---
@@ -20,15 +20,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#503** — PR **#717** (`issue-503-hosted-readonly`): read-only hosted dashboard with hidden refresh/save/report controls, `#/import` & `#/berichte` redirecting to Start, DCF preview without saving, and `docs/WEB_APP.md` scope docs.
 
 ## Next step
 
-- Implement issue **#503** (serve a read-only dashboard in hosted mode) as `WORKER`, on a branch off `agents/private-hosting`. A new or removed route also needs its row in the route table of `docs/APP_AUTH.md`.
+- Review PR **#717** for issue **#503** as `REVIEWER`. Check CI (including the full test suite and Chromium 390/1280 px check in `tests/test_web_shell.py`), merge if clean, and close issue #503.
 
 ## Open questions / decisions taken
 
-- (none)
+- `chromium` is not installed on this host, so visual verification at 390/1280 px runs in CI / reviewer environment.
+- Behind `APP_AUTH_TLS_PROXY=1`, `app_auth._boundary` intercepts disallowed POSTs before `_WriteGuard`, returning its fixed German 403 (`Herkunfts- oder CSRF-Prüfung fehlgeschlagen.`).
 
 ## Known pitfalls
 
