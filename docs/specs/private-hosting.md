@@ -41,3 +41,5 @@ This epic prepares it and puts nothing online.
 - `web/app_auth.py` bounds its two pools by different rules: `_remember_session` (three per account, 503 when full, only the owner displaces others) and `_remember_bootstrap` (the oldest anonymous entry goes). Both run while the caller holds `_lock`.
 - A refused sign-in raises before any session changes, so the browser keeps its current session or bootstrap and can try again.
 - `tests/test_web_auth.py`: `_use_live_clock_claims(hosted, subjects)` gives further synthetic accounts and lets sessions expire with the injected clock; `_session_pool(app)` reads the stored sessions.
+- A new `APP_AUTH_*` text goes through `BrowserProductSettings` in `identity/config.py`, is escaped in `web/public_login.py` and needs a row in the settings table of `docs/APP_AUTH_SETUP.md`, which `tests/test_app_auth_guide.py` compares with the code.
+- The sign-in page defaults are product-neutral. `test_the_second_product_shows_only_its_own_branding` in `tests/test_web_isolation.py` fails if "Depot" returns to the library product's page.

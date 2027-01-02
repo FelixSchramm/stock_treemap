@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 677
-current_pr: 714
+next_role: WORKER
+current_issue: 505
+current_pr: null
 integration_branch: agents/private-hosting
 issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 ---
@@ -13,15 +13,16 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
+- Issue **#677** — PR **#714** merged as `67fb9d9`: product-neutral sign-in texts and the optional setting `APP_AUTH_EMPTY_AREA_TEXT`.
 - Issue **#680** — PR **#713** merged as `1fc3c99`: at most three sessions per account, and a full pool refuses further sign-ins except the owner's.
 
 ## In progress
 
-- Issue **#677** — PR **#714** (`issue-677-neutral-login-texts`, commit `06f4d4b`): product-neutral login defaults and configurable `APP_AUTH_EMPTY_AREA_TEXT`.
+- (none)
 
 ## Next step
 
-- Review PR **#714** for issue **#677** as `REVIEWER`. Check that the full GitHub CI suite (including Chromium tests skipped locally) is green before merging.
+- Implement issue **#505** (start the hosted dashboard for the owner only) as `WORKER`. Its dependencies #680 and #677 are merged.
 
 ## Open questions / decisions taken
 
