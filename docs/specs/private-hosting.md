@@ -1,0 +1,40 @@
+# Private online hosting
+
+Epic: #480. Integration branch: `agents/private-hosting`.
+
+## Goal
+The web app can run online for the owner alone, reading the published snapshots from private object storage.
+This epic prepares it and puts nothing online.
+
+## Success criteria
+- One command starts the hosted app. It never starts without sign-in, and only the configured owner gets in.
+- Every route has an entry in a tested table: public, owner read, owner write or refused.
+- All reading views work at phone and desktop width. Features that need the private side are not offered.
+- An outage of the storage keeps the last complete data with a notice.
+- Private answers are never cached; versioned code files are.
+- The image builds and starts in CI. Update and way back are documented.
+- The owner has a German guide with a provider comparison and one recommendation.
+
+## Non-goals
+- Creating accounts, buckets, domains, keys or timers, a deployment, or any cost.
+- Several users, data per account, bookings, requests, reports or ad-hoc analysis online.
+- D1 projections. #501 only measures whether they would help.
+- Changes to the direct private web app, the demo, the MCP service and the Streamlit app.
+
+## Constraints
+- Build on #553: `AppAuth`, `identity/`, `web/public_login.py`. Read `docs/specs/app-auth.md` with its learnings first.
+- Hosted is off by default. A missing setting ends the start; it never falls back to an app without sign-in.
+- A network address or proxy header never gives identity. Forwarded headers count only with `APP_AUTH_TLS_PROXY=1`, and then only for the scheme and the sign-in limit.
+- One process. Sessions and limits live in memory; a restart signs the owner out.
+- The hosted process only reads from storage and gets no key that can write.
+- The repository is public: synthetic data only, no real domain, project, bucket or account. Logs and messages carry codes, no values.
+- Tests are offline. Container builds run in CI only. At most two test processes on the worker's machine.
+- Code and issues in English; messages to the owner and guides in German.
+
+## Glossary
+- **Hosted app**: the web app with sign-in, started by `python -m portfolio_dashboard.web.hosted`.
+- **Private side**: the calculation worker with its web app, MCP service and journal.
+- **Snapshot**: one published generation of results, named by its manifest.
+- **Platform proxy**: the part of the hosting provider that ends TLS and passes requests to the container.
+
+## Learnings
