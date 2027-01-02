@@ -31,8 +31,9 @@ def install_public_login(
             logo = candidate
     theme = product.theme if product.theme in MODES else "dark"
     name = escape(product.display_name)
-    intro = escape(product.intro or "Behalte dein Depot, seine Entwicklung und die Märkte im Blick.")
+    intro = escape(product.intro or "Melde dich an, um auf deinen Bereich zuzugreifen.")
     sign_in = escape(product.sign_in_label or "Mit E-Mail anmelden")
+    empty_area = escape(product.empty_area_text or "Dein Bereich ist noch leer.")
     project = escape(product.provider_project)
     api_key = escape(product.provider_api_key)
     # Provider action pages link back here. Only the configured public origin may be that target.
@@ -120,8 +121,7 @@ def install_public_login(
         <button class="auth-button auth-secondary" id="auth-recovery-cancel" type="button">Abbrechen</button>
       </form>
       <div class="auth-view" id="auth-account" hidden>
-        <p id="auth-approved-text">Dein Bereich ist noch leer. Zu diesem Konto gehört noch kein Depot, und ein
-          Import ist noch nicht verfügbar.</p>
+        <p id="auth-approved-text">{empty_area}</p>
         <p id="auth-waiting-text" hidden>Dein Konto wartet auf die Freigabe durch den Betreiber. Bis dahin
           siehst du keine Daten.</p>
         <p id="auth-rejected-text" hidden>Deine Anfrage wurde nicht freigegeben. Hältst du das für ein

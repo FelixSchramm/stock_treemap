@@ -214,6 +214,8 @@ def test_the_second_product_shows_only_its_own_branding(stack):
     """AC1: settings alone brand the reused sign-in page, without any setting of the first product."""
     tree = _client(stack.app(_TREE), _TREE).get("/").text
     library = _client(stack.app(_LIBRARY), _LIBRARY).get("/").text
+    library_no_intro = {key: value for key, value in _LIBRARY.items() if key != "APP_AUTH_INTRO"}
+    library_default = _client(stack.app(library_no_intro), library_no_intro).get("/").text
     own_library = (
         "<h1>Synthetic Library</h1>", "/static/icons/icon-192.png", 'data-theme="light"', "Deine Regale im Blick.",
         "Bibliothek öffnen", 'data-project="library-project"', 'data-api-key="library-public-key"',
@@ -225,6 +227,25 @@ def test_the_second_product_shows_only_its_own_branding(stack):
     )
     assert all(text in library and text not in tree for text in own_library)
     assert all(text in tree and text not in library for text in own_tree)
+    # #677 AC1: default and branded pages of a second product carry no portfolio wording.
+    assert "Depot" not in library
+    assert "Depot" not in library_default
+    assert '<p id="auth-approved-text">Dein Bereich ist noch leer.</p>' in library_default
+    # #677 AC2: Stock Tree keeps its own personal-area wording via APP_AUTH_EMPTY_AREA_TEXT.
+    tree_area = "Dein Bereich ist noch leer. Zu diesem Konto gehört noch kein Depot."
+    tree_custom_settings = _TREE | {"APP_AUTH_EMPTY_AREA_TEXT": tree_area}
+    tree_custom = _client(stack.app(tree_custom_settings), tree_custom_settings).get("/").text
+    assert f'<p id="auth-approved-text">{tree_area}</p>' in tree_custom
+    # #677 AC3: setting texts are escaped as HTML text.
+    escaped_settings = _LIBRARY | {
+        "APP_AUTH_INTRO": "<b>intro</b>",
+        "APP_AUTH_SIGN_IN_LABEL": "<b>label</b>",
+        "APP_AUTH_EMPTY_AREA_TEXT": "<b>x</b>",
+    }
+    escaped = _client(stack.app(escaped_settings), escaped_settings).get("/").text
+    assert "<p>&lt;b&gt;intro&lt;/b&gt;</p>" in escaped and "<b>intro</b>" not in escaped
+    assert "&lt;b&gt;label&lt;/b&gt;</button>" in escaped and "<b>label</b>" not in escaped
+    assert '<p id="auth-approved-text">&lt;b&gt;x&lt;/b&gt;</p>' in escaped and "<b>x</b>" not in escaped
 
 
 @pytest.mark.parametrize("foreign", [True, False], ids=["library-token-at-tree", "tree-token-at-library"])

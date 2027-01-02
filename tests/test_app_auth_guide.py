@@ -71,6 +71,7 @@ def host(tmp_path, monkeypatch):
     optional = (
         "PORTFOLIO_SNAPSHOT_DIR", "HOST_OWNER_SUBJECT", "HOST_IDENTITY_DIR",
         "APP_AUTH_FIREBASE_API_KEY", "APP_AUTH_INTRO", "APP_AUTH_SIGN_IN_LABEL",
+        "APP_AUTH_EMPTY_AREA_TEXT",
     )
 
     def build(settings):
