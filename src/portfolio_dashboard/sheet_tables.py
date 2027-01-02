@@ -8,7 +8,7 @@ Warnings name table, field and row, never cell values.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -295,27 +295,27 @@ def parse_tables(
                   frozenset(incomplete), rejected)
 
 
-def parse_leverage(
-    rows: Sequence[Sequence[object]],
+def leverage_from_inputs(
+    entries: Iterable[tuple[int, object, object, Sequence[Decimal | None]]],
 ) -> tuple[dict[str, Leverage], tuple[DataWarning, ...]]:
-    """Parse the optional table Derivate; schema errors raise ``TableSchemaError``.
+    """Validate raw leverage inputs and build ``Leverage`` values per product ISIN.
 
-    ``fx_kauf`` and ``fx_jetzt`` are EUR per unit of the underlying's currency
-    (1 for EUR), as ``GOOGLEFINANCE("CURRENCY:USDEUR")`` returns them.
-
-    :return: leverage data per product ISIN and one warning per unusable row.
+    :param entries: ``(source_row, isin, direction, numbers)`` with the six values
+        of ``LEVERAGE_COLUMNS[2:]`` before FX conversion.
+    :return: Leverage data per product ISIN and one warning per unusable or duplicate row.
     """
     leverage: dict[str, Leverage] = {}
     warnings: list[DataWarning] = []
-    for row, cells in _rows(rows, LEVERAGE_COLUMNS, "derivate", 1):
-        isin = _isin(cells["isin"])
-        direction = (_text(cells["richtung"]) or "").casefold()
-        numbers = [
-            _number(cells[name], _LOCALE, euro=name == "kurs_kauf_eur")[0]
-            for name in LEVERAGE_COLUMNS[2:]
-        ]
-        if isin is None or direction not in ("long", "short") or any(
-            number is None or number <= 0 for number in numbers
+    for row, raw_isin, raw_direction, numbers in entries:
+        isin = _isin(raw_isin)
+        direction = (_text(raw_direction) or "").casefold()
+        if (
+            isin is None
+            or direction not in ("long", "short")
+            or any(
+                number is None or not number.is_finite() or number <= 0
+                for number in numbers
+            )
         ):
             warnings.append(_warning(
                 "invalid_leverage",
@@ -330,6 +330,29 @@ def parse_leverage(
         leverage[isin] = Leverage(
             direction == "short", factor, price, bought * fx_bought, now * fx_now)
     return leverage, tuple(warnings)
+
+
+def parse_leverage(
+    rows: Sequence[Sequence[object]],
+) -> tuple[dict[str, Leverage], tuple[DataWarning, ...]]:
+    """Parse the optional table Derivate; schema errors raise ``TableSchemaError``.
+
+    ``fx_kauf`` and ``fx_jetzt`` are EUR per unit of the underlying's currency
+    (1 for EUR), as ``GOOGLEFINANCE("CURRENCY:USDEUR")`` returns them.
+
+    :return: leverage data per product ISIN and one warning per unusable row.
+    """
+    entries = (
+        (
+            row,
+            cells["isin"],
+            cells["richtung"],
+            [_number(cells[name], _LOCALE, euro=name == "kurs_kauf_eur")[0]
+             for name in LEVERAGE_COLUMNS[2:]],
+        )
+        for row, cells in _rows(rows, LEVERAGE_COLUMNS, "derivate", 1)
+    )
+    return leverage_from_inputs(entries)
 
 
 def verified_listings(

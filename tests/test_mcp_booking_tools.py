@@ -317,10 +317,8 @@ def test_ac1_switch_off_reports_disabled_for_both_tools(tmp_path: Path) -> None:
     assert p_payload["stored"] is False
     assert p_payload["token"] is None
     assert p_payload["reason"] == BOOKING_DISABLED_MESSAGE
-    assert c_err is False
-    assert c_payload["enabled"] is False
-    assert c_payload["written"] is False
-    assert c_payload["reason"] == BOOKING_DISABLED_MESSAGE
+    assert c_err is True
+    assert "commit_booking" in c_payload
 
     service_off, session_off, log_off, _ = _make_service(tmp_path, enabled=False)
     assert service_off.preview_booking(

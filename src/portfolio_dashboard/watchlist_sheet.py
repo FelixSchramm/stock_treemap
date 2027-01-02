@@ -167,7 +167,7 @@ class WatchlistItem:
         _warnings(self.warnings)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class WatchlistSnapshot:
     """One import attempt; same status contract as PortfolioSnapshot.
 
@@ -193,6 +193,10 @@ class WatchlistSnapshot:
             raise ValueError("failed snapshot cannot contain items")
         if self.status is not SnapshotStatus.COMPLETE and not self.warnings:
             raise ValueError("partial or failed snapshot requires an explanation")
+
+    def __repr__(self) -> str:
+        """Return the read status without private row data."""
+        return f"WatchlistSnapshot(status={self.status.value!r})"
 
 
 @dataclass(frozen=True, slots=True)

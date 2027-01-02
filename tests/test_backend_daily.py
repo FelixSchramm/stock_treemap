@@ -123,9 +123,11 @@ def sources(settings, monkeypatch):
     build = daily.build_local_coordinator
     coordinators = []
 
-    def build_depot(config, session, *, provider_wrapper=None):
+    def build_depot(config, session, *, provider_wrapper=None, source=None, stored_closes=None):
         """Capture the real coordinator so AC1 can compare persisted and computed bundles."""
-        coordinator = build(config, session=session, provider_wrapper=provider_wrapper)
+        coordinator = build(
+            config, session=session, provider_wrapper=provider_wrapper, source=source, stored_closes=stored_closes,
+        )
         coordinators.append(coordinator)
         return coordinator
 
@@ -1633,3 +1635,359 @@ def test_nightly_and_step_store_the_configured_performance_start(settings, sourc
     assert step_result.payload.start == start
     assert nightly_result.payload.start == start
     assert nightly_result.payload == step_result.payload
+
+
+def _daily_parity_export() -> dict:
+    """Build synthetic Sheet tables matching the depot daily fixture plus one derivative."""
+    from portfolio_dashboard.sheet_tables import PRICE_COLUMNS, TRANSACTION_COLUMNS
+
+    return {
+        "version": 1,
+        "watchlist_header_row": 4,
+        "tables": {
+            "instrumente": [
+                list(INSTRUMENT_COLUMNS),
+                ["XX0000000011", "Synthetic stock 1", "Aktie", "share", "", "", "Core", "", "SYN1.DE", "GER", "EUR", "2026-01-01"],
+                ["XX0000000022", "Synthetic stock 2", "Aktie", "share", "", "", "Core", "", "SAP.DE", "GER", "EUR", "2026-01-01"],
+                ["XX0000000033", "Synthetic turbo", "Derivat", "", "", "XX0000000011", "Hebel"],
+            ],
+            "transaktionen": [
+                list(TRANSACTION_COLUMNS),
+                ["T00001", "2026-01-02", "XX0000000011", "Kauf", 1, "", "", "", 100],
+                ["T00002", "2026-01-03", "XX0000000022", "Kauf", 2, "", "", "", 200],
+                ["T00003", "2026-01-04", "XX0000000033", "Kauf", 1, "", "", "", 10],
+                ["T00004", "2026-01-05", "XX0000000033", "Ausbuchung", 1],
+            ],
+            "kurse_manuell": [list(PRICE_COLUMNS)],
+            "derivate": [list(LEVERAGE_COLUMNS), ["XX0000000033", "Long", 3, 10, 1, 100, 1, 110]],
+        },
+    }
+
+
+@pytest.mark.disable_socket
+def test_journal_db_daily_matches_sheet_without_google_access(
+    tmp_path, sources, series, monkeypatch
+):
+    """AC2, AC3: journal_db stores the same depot, performance and risk results with zero Google access."""
+    from test_journal_source_db import (
+        _import_into,
+        _normalized_positions,
+        _sheet_payload,
+    )
+
+    from portfolio_dashboard import sheets_adapter, sheets_session
+    from portfolio_dashboard.journal_source import DatabaseJournalSource
+
+    raw = _daily_parity_export()
+    tables = raw["tables"]
+    for key in ("PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR", "JOURNAL_BACKUP_KEY_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    private_dir = tmp_path / "private_journal"
+    private_dir.mkdir(mode=0o700)
+    journal_db = private_dir / "journal.db"
+    _import_into(journal_db, raw)
+
+    # Guard: stub non-journal steps so both runs finish cleanly and compare only depot/perf/risk.
+    for name in ("refresh_valuation", "refresh_analysis_data", "refresh_markets"):
+        monkeypatch.setattr(daily, name, Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
+    sheet_transport = Session(
+        Response(_sheet_payload((tables["instrumente"], tables["transaktionen"], tables["kurse_manuell"]))),
+        Response(_sheet_payload((tables["derivate"],))),
+    )
+    sheet_transport.close = Mock()
+    monkeypatch.setattr(daily, "build_readonly_session", Mock(return_value=sheet_transport))
+    sheet_settings = load_settings({
+        "DEPOT_DB_PATH": str(tmp_path / "sheet_ok.sqlite"),
+        "PORTFOLIO_SHEET_ID": "synthetic-source",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/synthetic/key.json",
+    })
+    sheet_run = daily.run_daily(
+        sheet_settings, clock=lambda: NOW, ticker_factory=series.ticker, sleep=lambda _: None,
+    )
+    assert (sheet_run.status, sheet_run.error) == ("ok", None)
+
+    # Run 2: journal_db with NO Sheet settings and strict Google/credentials guards.
+    for key in (
+        "PORTFOLIO_SHEET_ID",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE",
+        "PORTFOLIO_WATCHLIST_RANGE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    def fail_google(*_args, **_kwargs):
+        pytest.fail("Google session or Sheet reader must not be used for journal_db")
+
+    monkeypatch.setattr(daily, "build_readonly_session", fail_google)
+    monkeypatch.setattr(sheets_session, "build_readonly_session", fail_google)
+    monkeypatch.setattr(sheets_adapter, "JournalSheetsReader", fail_google)
+    monkeypatch.setattr(sheets_adapter, "read_leverage", fail_google)
+    for loader in ("from_service_account_file", "from_service_account_info"):
+        monkeypatch.setattr(f"google.oauth2.service_account.Credentials.{loader}", fail_google)
+    monkeypatch.setattr(
+        "google.auth.transport.requests.AuthorizedSession.request", fail_google
+    )
+
+    read_calls = 0
+    original_read = DatabaseJournalSource.read_journal
+
+    def spy_read(self, attempted_at):
+        nonlocal read_calls
+        read_calls += 1
+        return original_read(self, attempted_at)
+
+    monkeypatch.setattr(DatabaseJournalSource, "read_journal", spy_read)
+
+    db_settings = load_settings({
+        "DEPOT_DB_PATH": str(tmp_path / "db_ok.sqlite"),
+        "PORTFOLIO_SOURCE": "journal_db",
+        "JOURNAL_DB_FILE": str(journal_db),
+    })
+    db_run = daily.run_daily(
+        db_settings, clock=lambda: NOW, ticker_factory=series.ticker, sleep=lambda _: None,
+    )
+    assert (db_run.status, db_run.error) == ("ok", None)
+    assert read_calls == 1  # one journal read per run shared by depot, performance, risk, companies
+
+    with closing(store.open_store(sheet_settings.db_path)) as sdb, closing(
+        store.open_store(db_settings.db_path)
+    ) as ddb:
+        s_depot = store.get_result(sdb, "depot", "", "bundle", DashboardBundle).payload
+        d_depot = store.get_result(ddb, "depot", "", "bundle", DashboardBundle).payload
+        assert _normalized_positions(d_depot.snapshot.positions) == _normalized_positions(
+            s_depot.snapshot.positions
+        )
+        assert d_depot.valuation.total_eur == s_depot.valuation.total_eur
+        assert {p.position.instrument.instrument_id: p.amount_eur for p in d_depot.valuation.positions} == {
+            p.position.instrument.instrument_id: p.amount_eur for p in s_depot.valuation.positions
+        }
+        assert store.get_result(ddb, "depot", "", "performance", DepotPerformance).payload == (
+            store.get_result(sdb, "depot", "", "performance", DepotPerformance).payload
+        )
+        assert store.get_result(ddb, "depot", "", "risk", DepotRisk).payload == (
+            store.get_result(sdb, "depot", "", "risk", DepotRisk).payload
+        )
+        d_watchlist = store.get_result(ddb, "watchlist", "", "bundle", WatchlistBundle).payload
+        assert d_watchlist.available is True and d_watchlist.entries == ()
+        assert {row["key"] for row in ddb.execute("SELECT key FROM companies")} == (
+            set(DEPOT_SYMBOLS) | {company.symbol for company in DEFAULT_COMPANIES}
+        )
+
+
+@pytest.mark.disable_socket
+def test_journal_db_daily_watchlist_held_and_missing_leverage_match_sheet(
+    tmp_path, sources, series, monkeypatch
+):
+    """AC1, AC2, AC4, AC5 (#493): watchlist, held filter and missing leverage match Sheet in one snapshot."""
+    from test_journal_source_db import _import_into, _sheet_payload
+
+    from portfolio_dashboard import journal_source
+    from portfolio_dashboard.models import SnapshotStatus
+    from portfolio_dashboard.sheet_tables import PRICE_COLUMNS, TRANSACTION_COLUMNS
+    from portfolio_dashboard.watchlist_quotes import (
+        WatchlistEntryStatus,
+        WatchlistOrigin,
+    )
+    from portfolio_dashboard.watchlist_sheet import BASIC_HEADERS, OPTIONAL_HEADERS
+    from portfolio_dashboard.watchlist_view import is_candidate
+
+    wl_headers = [*BASIC_HEADERS, *OPTIONAL_HEADERS]
+    wl_rows = [
+        ["Synthetic stock 1", "100,00", "1,0", "1,00", "SYN1", "Aktie", "SYN1.DE", "GER", "EUR", "Core", "XX0000000011"],
+        ["Synthetic stock 2", "200,00", "-0,5", "-1,00", "SAP", "Aktie", "SAP.DE", "GER", "EUR", "Core", "XX0000000022"],
+        ["Synthetic watch only", "50,00", "0,5", "0,25", "", "Aktie", "", "", "", "Watch", "XX0000000044"],
+    ]
+    raw = {
+        "version": 1,
+        "watchlist_header_row": 4,
+        "tables": {
+            "instrumente": [
+                list(INSTRUMENT_COLUMNS),
+                ["XX0000000011", "Synthetic stock 1", "Aktie", "share", "", "", "Core", "", "SYN1.DE", "GER", "EUR", "2026-01-01"],
+                ["XX0000000022", "Synthetic stock 2", "Aktie", "share", "", "", "Core", "", "SAP.DE", "GER", "EUR", "2026-01-01"],
+                ["XX0000000033", "Synthetic turbo", "Derivat", "", "", "XX0000000011", "Hebel"],
+                ["XX0000000044", "Synthetic watch only", "Aktie", "share", "", "", "Watch"],
+            ],
+            "transaktionen": [
+                list(TRANSACTION_COLUMNS),
+                ["T00001", "2026-01-02", "XX0000000011", "Kauf", 1, "", "", "", 100],
+                ["T00002", "2026-01-03", "XX0000000033", "Kauf", 1, "", "", "", 10],
+            ],
+            "kurse_manuell": [list(PRICE_COLUMNS)],
+            "derivate": [list(LEVERAGE_COLUMNS)],
+            "watchlist": [wl_headers, *wl_rows],
+        },
+    }
+    tables = raw["tables"]
+    for key in ("PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR", "JOURNAL_BACKUP_KEY_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    private_dir = tmp_path / "private_wl_daily"
+    private_dir.mkdir(mode=0o700)
+    journal_db = private_dir / "journal.db"
+    _import_into(journal_db, raw)
+
+    for name in ("refresh_valuation", "refresh_analysis_data", "refresh_markets"):
+        monkeypatch.setattr(daily, name, Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
+
+    sheet_transport = Session(
+        Response(_sheet_payload((tables["instrumente"], tables["transaktionen"], tables["kurse_manuell"]))),
+        Response(payload(wl_rows, wl_headers)),
+        Response(_sheet_payload((tables["derivate"],))),
+    )
+    sheet_transport.close = Mock()
+    monkeypatch.setattr(daily, "build_readonly_session", Mock(return_value=sheet_transport))
+    sheet_settings = load_settings({
+        "DEPOT_DB_PATH": str(tmp_path / "sheet_wl.sqlite"),
+        "PORTFOLIO_SHEET_ID": "synthetic-source",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": "/synthetic/key.json",
+        "PORTFOLIO_WATCHLIST_RANGE": "Watchlist!A4:K20",
+    })
+    sheet_run = daily.run_daily(
+        sheet_settings, clock=lambda: NOW, ticker_factory=series.ticker, sleep=lambda _: None,
+    )
+    assert (sheet_run.status, sheet_run.error) == ("ok", None)
+
+    for key in ("PORTFOLIO_SHEET_ID", "PORTFOLIO_SHEETS_CREDENTIALS_FILE", "PORTFOLIO_WATCHLIST_RANGE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(
+        daily, "build_readonly_session", lambda *_: pytest.fail("Google session opened"),
+    )
+    snapshot_reads = 0
+    original_read = journal_source._read_database_snapshot
+
+    def spy_snapshot(path):
+        nonlocal snapshot_reads
+        snapshot_reads += 1
+        return original_read(path)
+
+    monkeypatch.setattr(journal_source, "_read_database_snapshot", spy_snapshot)
+    db_settings = load_settings({
+        "DEPOT_DB_PATH": str(tmp_path / "db_wl.sqlite"),
+        "PORTFOLIO_SOURCE": "journal_db",
+        "JOURNAL_DB_FILE": str(journal_db),
+    })
+    db_run = daily.run_daily(
+        db_settings, clock=lambda: NOW, ticker_factory=series.ticker, sleep=lambda _: None,
+    )
+    assert (db_run.status, db_run.error) == ("ok", None)
+    assert snapshot_reads == 1
+
+    with closing(store.open_store(sheet_settings.db_path)) as sdb, closing(
+        store.open_store(db_settings.db_path)
+    ) as ddb:
+        s_wl = store.get_result(sdb, "watchlist", "", "bundle", WatchlistBundle).payload
+        d_wl = store.get_result(ddb, "watchlist", "", "bundle", WatchlistBundle).payload
+        assert d_wl.snapshot.status is SnapshotStatus.COMPLETE
+        s_by_isin = {entry.item.isin: entry for entry in s_wl.entries}
+        d_by_isin = {entry.item.isin: entry for entry in d_wl.entries}
+        assert set(d_by_isin) == set(s_by_isin)
+        for isin in ("XX0000000011", "XX0000000022"):
+            assert d_by_isin[isin].item.mapping == s_by_isin[isin].item.mapping
+            assert d_by_isin[isin].price == s_by_isin[isin].price
+            assert d_by_isin[isin].periods == s_by_isin[isin].periods
+            assert d_by_isin[isin].item.sheet_price.status is ValueStatus.MISSING
+            assert d_by_isin[isin].item.sheet_change_percent_points is None
+        prov = d_by_isin["XX0000000044"]
+        assert prov.status is WatchlistEntryStatus.UNAVAILABLE
+        assert prov.price is None and prov.price_origin is WatchlistOrigin.NONE
+        assert prov.period("Heute").percent is None
+
+        s_held = store.get_result(sdb, "watchlist", "", "held", tuple[str, ...]).payload
+        d_held = store.get_result(ddb, "watchlist", "", "held", tuple[str, ...]).payload
+        assert d_held == s_held
+        assert is_candidate(d_by_isin["XX0000000011"], d_held) is is_candidate(
+            s_by_isin["XX0000000011"], s_held
+        ) is False
+
+        s_risk = store.get_result(sdb, "depot", "", "risk", DepotRisk).payload
+        d_risk = store.get_result(ddb, "depot", "", "risk", DepotRisk).payload
+        assert d_risk == s_risk
+        assert d_risk.risk.leverage_eur.value is None
+
+
+def test_journal_db_unavailable_fails_without_path_and_keeps_snapshot(
+    tmp_path, sources, series, monkeypatch
+):
+    """AC4: an unavailable journal database fails safely, keeps the last snapshot and hides its path."""
+    from test_journal_source_db import _import_into
+
+    for key in ("PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR", "JOURNAL_BACKUP_KEY_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    for key in ("PORTFOLIO_SHEET_ID", "PORTFOLIO_SHEETS_CREDENTIALS_FILE", "PORTFOLIO_WATCHLIST_RANGE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(
+        daily, "build_readonly_session", lambda *_: pytest.fail("Google session opened"),
+    )
+
+    private_dir = tmp_path / "private_unavailable"
+    private_dir.mkdir(mode=0o700)
+    journal_db = private_dir / "secret_journal.sqlite"
+    _import_into(journal_db, _daily_parity_export())
+    for name in ("refresh_valuation", "refresh_analysis_data", "refresh_markets"):
+        monkeypatch.setattr(daily, name, Mock(return_value=True))
+    monkeypatch.setattr(daily, "refresh_analysis_results", Mock())
+
+    settings_db = load_settings({
+        "DEPOT_DB_PATH": str(tmp_path / "master_db.sqlite"),
+        "PORTFOLIO_SOURCE": "journal_db",
+        "JOURNAL_DB_FILE": str(journal_db),
+    })
+    ok_run = daily.run_daily(
+        settings_db, clock=lambda: NOW, ticker_factory=series.ticker, sleep=lambda _: None,
+    )
+    assert ok_run.status == "ok"
+    with closing(store.open_store(settings_db.db_path)) as db:
+        before = {
+            table: [tuple(r) for r in db.execute(f"SELECT * FROM {table}")]
+            for table in ("results", "snapshots", "companies")
+        }
+
+    # Remove the database file so the next run hits JournalDbError.
+    journal_db.unlink()
+    publish = Mock()
+    failed_run = daily.run_daily(
+        settings_db, clock=lambda: NOW, publish=publish,
+        ticker_factory=series.ticker, sleep=lambda _: None,
+    )
+    publish.assert_not_called()
+    assert failed_run.status == "failed"
+    assert failed_run.error is not None
+    assert "Journaldatenbank" in failed_run.error
+    assert str(journal_db) not in failed_run.error
+    assert journal_db.name not in failed_run.error
+    assert str(private_dir) not in failed_run.error
+    with closing(store.open_store(settings_db.db_path)) as db:
+        after = {
+            table: [tuple(r) for r in db.execute(f"SELECT * FROM {table}")]
+            for table in ("results", "snapshots", "companies")
+        }
+    assert after == before
+
+
+def test_journal_db_partial_reason_names_source(tmp_path, sources, series, monkeypatch):
+    """Run status partial wording names the Journaldatenbank instead of Sheet."""
+    from test_journal_source_db import _import_into
+
+    for key in ("PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR", "JOURNAL_BACKUP_KEY_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    private_dir = tmp_path / "private_partial"
+    private_dir.mkdir(mode=0o700)
+    journal_db = private_dir / "journal.db"
+    _import_into(journal_db, _daily_parity_export())
+    monkeypatch.setattr(
+        daily, "build_readonly_session", lambda *_: pytest.fail("Google session opened"),
+    )
+    # Force one quote failure so _partial(depot, None) is True.
+    sources[1].specs["SYN1.DE"]["quote"] = None
+    settings_db = load_settings({
+        "DEPOT_DB_PATH": str(tmp_path / "master_partial.sqlite"),
+        "PORTFOLIO_SOURCE": "journal_db",
+        "JOURNAL_DB_FILE": str(journal_db),
+    })
+    run = daily.run_daily(
+        settings_db, step="depot-watchlist", clock=lambda: NOW,
+        ticker_factory=series.ticker, sleep=lambda _: None,
+    )
+    assert run.status == "partial"
+    assert run.error == "Journaldatenbank- oder Kursdaten sind unvollständig."

@@ -7,8 +7,8 @@ Location rules, upgrade and recovery: ``docs/JOURNAL_DB.md`` and ADR 0018.
 import os
 import sqlite3
 import stat
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager, suppress
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -187,6 +187,28 @@ def _migrate(db: sqlite3.Connection, migrations: list[str]) -> None:
             db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
             db.execute(f"PRAGMA user_version = {version + 1}")
         db.execute("COMMIT")
+
+
+def active_journal_since(db: sqlite3.Connection) -> str | None:
+    """Read the UTC activation marker from the caller's transaction."""
+    row = db.execute("SELECT aktiv_seit FROM journal_aktiv WHERE singleton = 1").fetchone()
+    return row[0] if row is not None else None
+
+
+@contextmanager
+def sheet_write_slot(path: Path | None) -> Iterator[None]:
+    """Serialize a Sheet write with activation of the configured SQLite journal."""
+    if path is None:
+        yield
+        return
+    try:
+        with closing(open_current_journal(path, read_only=False)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if active_journal_since(db) is not None:
+                raise JournalDbError("Schreibzugriff auf das Sheet ist bei aktivem Datenbankjournal gesperrt.")
+            yield
+    except sqlite3.Error:
+        raise JournalDbError("Die Aktiv-Markierung konnte nicht geprüft werden.") from None
 
 
 def open_journal(path: str | Path, *, create: bool = False) -> sqlite3.Connection:

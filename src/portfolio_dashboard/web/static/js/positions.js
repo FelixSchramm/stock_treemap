@@ -124,7 +124,10 @@ export function positionTable(positions, open, label = "Positionsübersicht", ch
       "tr",
       { onclick },
       // The button opens the sheet by keyboard; its click reaches the row.
-      el("th", { scope: "row" }, el("button", { type: "button" }, position.name)),
+      el(
+        "th", { scope: "row" }, el("button", { type: "button" }, position.name),
+        position.price_note ? el("span", { class: "position-price-note" }, position.price_note) : null,
+      ),
       position.fields.slice(1).map((field) => el("td", null, renderCell(field))),
     );
   };

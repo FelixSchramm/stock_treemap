@@ -10,6 +10,7 @@ from collections.abc import Callable
 from datetime import date, time, timedelta
 from decimal import Decimal
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from dateutil.easter import easter
 from exchange_calendars.exchange_calendar_xams import XAMSExchangeCalendar
@@ -25,21 +26,27 @@ from exchange_calendars.exchange_calendar_xswx import XSWXExchangeCalendar
 from exchange_calendars.exchange_calendar_xtai import XTAIExchangeCalendar
 from exchange_calendars.exchange_calendar_xtks import XTKSExchangeCalendar
 
-from portfolio_dashboard.config import AppConfig
+from portfolio_dashboard.config import AppConfig, SourceKind
 from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
+from portfolio_dashboard.journal_source import (
+    JournalSource,
+    SheetsJournalSource,
+    build_journal_source,
+)
 from portfolio_dashboard.market_data import (
     MarketDataProvider,
     VerifiedFxPair,
     YFinanceProvider,
 )
 from portfolio_dashboard.models import ProviderMapping, QuoteUnit, SnapshotStatus
+from portfolio_dashboard.price_gaps import StoredCloses
 from portfolio_dashboard.price_periods import SessionCalendar, session_calendar
 from portfolio_dashboard.quote_cache import QuoteCache
 from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
-from portfolio_dashboard.sheet_parser import NumberLocale
 
-# Owner decision: the Sheet uses German number formatting.
-SHEET_NUMBER_LOCALE = NumberLocale.GERMAN
+if TYPE_CHECKING:
+    from portfolio_dashboard.sheets_adapter import JournalReadResult
+
 # Regular hours (Europe/Berlin) per supported Yahoo exchangeName code.
 VENUE_HOURS = {
     "GER": (time(9), time(17, 30)),  # Xetra
@@ -276,19 +283,24 @@ def build_local_coordinator(
     session=None,
     *,
     provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+    source: JournalSource | None = None,
+    stored_closes: StoredCloses | None = None,
 ) -> PortfolioRefreshCoordinator:
     """Local mode: reuse a read-only session or load the configured key file.
 
     :param config: Application runtime configuration.
     :param session: Optional shared read-only Google Sheets session.
     :param provider_wrapper: Optional wrapper around the market data provider.
+    :param source: Optional pre-built journal source shared within one run.
+    :param stored_closes: Completed provider closes for journal database valuation gaps.
     :return: Configured ``PortfolioRefreshCoordinator``.
     """
-    if session is None:
-        from portfolio_dashboard.sheets_session import build_readonly_session
-
-        session = build_readonly_session(config.source.credentials_file)
-    return _coordinator(config, session, provider_wrapper=provider_wrapper)
+    if source is None:
+        source = build_journal_source(config.source, DEPOT_VENUES, session=session)
+    return _coordinator(
+        config, source, provider_wrapper=provider_wrapper,
+        stored_closes=(stored_closes or {}) if config.source.kind is SourceKind.JOURNAL_DB else None,
+    )
 
 
 def build_production_coordinator(
@@ -301,22 +313,18 @@ def build_production_coordinator(
     """
     from portfolio_dashboard.sheets_session import build_readonly_session_from_info
 
-    return _coordinator(config, build_readonly_session_from_info(service_account))
+    session = build_readonly_session_from_info(service_account)
+    return _coordinator(config, SheetsJournalSource(config.source, session, DEPOT_VENUES))
 
 
 def _coordinator(
     config: AppConfig,
-    session,
+    source: JournalSource,
     *,
     provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+    stored_closes: StoredCloses | None = None,
 ) -> PortfolioRefreshCoordinator:
     """Holdings, cost basis and verified listings from one journal read."""
-    from portfolio_dashboard.sheets_adapter import (
-        JournalReadResult,
-        JournalSheetsReader,
-    )
-
-    reader = JournalSheetsReader(config.source, session, DEPOT_VENUES)
     journal: JournalReadResult | None = None
 
     def current_listings() -> tuple[VerifiedListing, ...]:
@@ -325,7 +333,7 @@ def _coordinator(
 
     def read_holdings(attempted_at):
         nonlocal journal
-        result = reader.read(attempted_at=attempted_at)
+        result = source.read_journal(attempted_at)
         if result.snapshot.status is not SnapshotStatus.FAILED:
             # Listings and journal always belong to the holdings they were read with.
             journal = result
@@ -333,7 +341,7 @@ def _coordinator(
 
     def read_selection(attempted_at):
         # A catalog read must not replace the registry of the cached holdings.
-        result = reader.read(attempted_at=attempted_at)
+        result = source.read_journal(attempted_at)
         if result.snapshot.status is SnapshotStatus.FAILED:
             return result.snapshot, {}
         mappings = {}
@@ -357,4 +365,5 @@ def _coordinator(
         selection_reader=read_selection,
         fx_pairs={"USD": _USD_EUR_PAIR},
         calendars=venue_calendars(date.today()),
+        stored_closes=stored_closes,
     )

@@ -15,6 +15,7 @@ import logging
 import subprocess
 import sys
 import threading
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -35,6 +36,10 @@ from portfolio_dashboard.analysis_report_store import (
 )
 from portfolio_dashboard.backend import __main__ as backend_main
 from portfolio_dashboard.backend.daily import _observe_watchlist_safely
+from portfolio_dashboard.instruments import EquityForm
+from portfolio_dashboard.journal_db import backup, open_journal
+from portfolio_dashboard.journal_db.bookings import JournalRepository
+from portfolio_dashboard.journal_db_watchlist import DatabaseWatchlistMembershipWriter
 from portfolio_dashboard.models import (
     DataWarning,
     InstrumentType,
@@ -45,7 +50,7 @@ from portfolio_dashboard.models import (
     ValueStatus,
 )
 from portfolio_dashboard.owner_claims import compute_owner_ref
-from portfolio_dashboard.sheet_tables import INSTRUMENT_COLUMNS
+from portfolio_dashboard.sheet_tables import INSTRUMENT_COLUMNS, InstrumentRecord
 from portfolio_dashboard.watchlist_identity import ResolutionAction
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.watchlist_sheet import (
@@ -438,6 +443,33 @@ def test_ac3_transient_backoff_1_5_30_then_pause_and_reports_stay_readable(tmp_p
     assert intent.status is WatchlistIntentStatus.FAILED
     assert _post_count(session) == 0
     assert store.get_report(saved.report.report_id) is not None
+
+
+def test_database_outage_is_retried_before_the_entry_is_written(tmp_path: Path, monkeypatch) -> None:
+    """A journal database that is briefly unavailable follows the backoff of a Sheet outage."""
+    monkeypatch.setattr(backup, "backup_after_write", lambda path: None)
+    clock = _FakeClock()
+    reports_dir = tmp_path / "reports"
+    store = SqliteAnalysisReportStore(reports_dir, clock=clock, id_factory=_SeqIds())
+    path = tmp_path / "private" / "journal.db"
+    with closing(open_journal(path, create=True)) as db, db:
+        JournalRepository(db).add_instrument(InstrumentRecord(
+            ISIN_1, "Beispiel Synthetik AG", InstrumentType.STOCK, 0,
+            yahoo_symbol=SYMBOL_1, yahoo_venue="GER", currency="EUR", equity_form=EquityForm.SHARE,
+        ))
+        db.execute("INSERT INTO journal_aktiv VALUES (1, '2026-12-01T00:00:00Z')")
+    writer = DatabaseWatchlistMembershipWriter(
+        path, WatchlistWriterConfig(spreadsheet_id=SHEET_ID, expected_owner_ref=OWNER_REF),
+    )
+    store.save_report(_sample_report(run_id="journal-db"))
+
+    unavailable = path.rename(path.with_name("moved.db"))
+    assert _drain(store, writer, reports_dir, clock).retried == 1
+    unavailable.rename(path)
+    clock.advance(timedelta(seconds=RETRY_BACKOFF_SECONDS[0]))
+    assert _drain(store, writer, reports_dir, clock).completed == 1
+    with closing(open_journal(path)) as db:
+        assert [entry.isin for entry in JournalRepository(db).watchlist_entries()] == [ISIN_1]
 
 
 @pytest.mark.parametrize(

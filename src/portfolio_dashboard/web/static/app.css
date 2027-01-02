@@ -269,6 +269,10 @@ body[data-covered], body[data-covered] * { visibility: hidden !important; }
   display: block; width: 30vw; max-width: 220px; padding: 0; border: 0; background: none;
   color: var(--accent); font-weight: 700; line-height: inherit; text-align: left; overflow-wrap: anywhere;
 }
+.position-price-note {
+  display: block; width: 30vw; max-width: 220px; margin-top: var(--space-xs);
+  color: var(--neutral-ink-secondary); font-weight: 400;
+}
 
 /* Detail sheet of a position, and the data status below the list. */
 .position { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); overflow-wrap: anywhere; }

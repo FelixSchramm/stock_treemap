@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
+from test_mcp_booking_tools import _make_service as _make_booking_service
 from test_mcp_dcf_tools import (
     NOW,
     PUBLIC_HOST,
@@ -21,6 +22,7 @@ from test_mcp_dcf_tools import (
     _write_dcf_snapshot,
 )
 from test_mcp_value_facts import _FakeYahoo
+from test_mcp_watchlist_tools import _make_service as _make_watchlist_service
 
 import portfolio_dashboard.backend.adhoc_llm as adhoc_llm
 from portfolio_dashboard.analysis_report_store import (
@@ -28,8 +30,13 @@ from portfolio_dashboard.analysis_report_store import (
     SqliteAnalysisReportStore,
 )
 from portfolio_dashboard.backend.adhoc import AdhocStore
+from portfolio_dashboard.config import SourceKind
 from portfolio_dashboard.fundamentals import QualityStatus
 from portfolio_dashboard.mcp_server.dcf_tools import MANUAL_SUPPLEMENT_LABEL
+from portfolio_dashboard.mcp_server.journal_db_booking import DatabaseBookingService
+from portfolio_dashboard.mcp_server.journal_db_watchlist import (
+    DatabaseWatchlistChangeService,
+)
 from portfolio_dashboard.mcp_server.server import McpSettings, create_mcp_app
 from portfolio_dashboard.mcp_server.value_facts import FreshLoadService
 from portfolio_dashboard.snapshot_source import SnapshotSource
@@ -106,12 +113,16 @@ def _parse_skill_tool_table(text: str) -> dict[str, list[str]]:
     return rows
 
 
-def test_ac1_skill_tools_and_fields_match_tools_list() -> None:
-    """AC1: Every tool name and input field referenced in the skill exists in ``tools/list``."""
+def test_ac1_skill_tools_and_fields_match_tools_list(tmp_path: Path) -> None:
+    """AC1: Compare the tool table against the enabled Sheet tool set."""
+    booking, _, _, _ = _make_booking_service(tmp_path)
+    watchlist, _, _ = _make_watchlist_service(tmp_path)
     app = create_mcp_app(
         SnapshotSource.from_demo(),
         McpSettings(token=TEST_TOKEN, public_host=PUBLIC_HOST),
         clock=lambda: NOW,
+        booking_service=booking,
+        watchlist_change_service=watchlist,
     )
     with TestClient(app, base_url=BASE_URL) as client:
         tools = _list_tools(client)
@@ -181,12 +192,16 @@ def test_ac2_skill_contains_synthetic_example_deviation_and_supplement() -> None
     assert "Sicherheitsmarge" in text
 
 
-def test_booking_skill_matches_mcp_tools_list() -> None:
-    """Check all booking skill tool references and input fields against live ASGI schemas."""
+def test_booking_skill_matches_mcp_tools_list(tmp_path: Path) -> None:
+    """Check the booking skill tool table against enabled database MCP schemas."""
     app = create_mcp_app(
         SnapshotSource.from_demo(),
         McpSettings(token=TEST_TOKEN, public_host=PUBLIC_HOST),
         clock=lambda: NOW,
+        booking_service=DatabaseBookingService(
+            tmp_path / "journal.db", source=SourceKind.JOURNAL_DB, writes_enabled=True,
+        ),
+        watchlist_change_service=DatabaseWatchlistChangeService(tmp_path / "journal.db", allow_new=False),
     )
     with TestClient(app, base_url=BASE_URL) as client:
         tools = _list_tools(client)

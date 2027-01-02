@@ -6,7 +6,7 @@ import os
 import sqlite3
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -18,9 +18,24 @@ from zoneinfo import ZoneInfo
 from portfolio_dashboard import local_source
 from portfolio_dashboard.analysis_report_capture import load_report_store
 from portfolio_dashboard.analysis_report_store import ReportStoreError
-from portfolio_dashboard.config import AppConfig
+from portfolio_dashboard.config import AppConfig, SourceKind
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
+from portfolio_dashboard.journal_db.compare import (
+    is_compare_enabled,
+    run_nightly_compare,
+    sanitize_codes,
+)
+from portfolio_dashboard.journal_db.database import configured_journal_path
+from portfolio_dashboard.journal_db.sheet_copy import (
+    is_sheet_copy_enabled,
+    run_sheet_copy,
+)
+from portfolio_dashboard.journal_source import (
+    JournalSource,
+    build_journal_source,
+    journal_source_label,
+)
 from portfolio_dashboard.local_source import build_local_coordinator
 from portfolio_dashboard.market_data import (
     FxObservation,
@@ -38,11 +53,7 @@ from portfolio_dashboard.models import (
 from portfolio_dashboard.price_periods import SessionCalendar
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.sheet_tables import InstrumentRecord
-from portfolio_dashboard.sheets_adapter import (
-    JournalReadResult,
-    LeverageReadResult,
-    read_leverage,
-)
+from portfolio_dashboard.sheets_adapter import JournalReadResult, LeverageReadResult
 from portfolio_dashboard.sheets_session import (
     SheetsCredentialError,
     build_readonly_session,
@@ -160,20 +171,32 @@ class _StoredCloseProvider:
         return completed
 
 
+def _depot_refresh_error(config: AppConfig, depot: DashboardBundle) -> str:
+    """Return a safe operator-facing error message naming the selected source."""
+    if config.source.kind is SourceKind.JOURNAL_DB:
+        for warning in depot.snapshot.warnings:
+            if warning.code == "journal_unavailable":
+                return f"Depot-Daten konnten nicht aktualisiert werden: {warning.message}"
+        return "Depot-Daten konnten nicht aus der Journaldatenbank aktualisiert werden."
+    return "Depot-Daten konnten nicht aktualisiert werden."
+
+
 def _load_bundles(
     config: AppConfig,
     stored_closes: DailyCloses | None = None,
     *,
     day: date | None = None,
+    source: JournalSource | None = None,
 ) -> tuple[
     DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...],
     dict[Instrument, PriceHistory], JournalReadResult | None,
 ]:
-    """Refresh both configured sources using one authenticated read-only session.
+    """Refresh the configured sources without creating a Google session for ``journal_db``.
 
     :param config: Application runtime configuration.
-    :param stored_closes: Stored completed closes used to fill dropped provider bars.
+    :param stored_closes: Completed closes for history gaps and journal database valuation.
     :param day: Run date in Europe/Berlin used for exchange calendars.
+    :param source: Pinned database source of this run; ``None`` reads the Sheet.
     :return: Depot bundle, optional Watchlist bundle, listings, histories and journal.
     """
     filled: dict[ListingKey, set[date]] = {}
@@ -185,13 +208,20 @@ def _load_bundles(
             """Wrap a coordinator provider so only ``history()`` adds stored closes."""
             return _StoredCloseProvider(provider, stored_closes, calendars, filled)
 
-    with closing(build_readonly_session(config.source.credentials_file)) as session:
-        coordinator = build_local_coordinator(config, session=session, provider_wrapper=wrapper)
+    session_ctx = (
+        nullcontext()
+        if config.source.kind is SourceKind.JOURNAL_DB
+        else closing(build_readonly_session(config.source.credentials_file))
+    )
+    with session_ctx as session:
+        coordinator = build_local_coordinator(
+            config, session=session, provider_wrapper=wrapper, source=source, stored_closes=stored_closes,
+        )
         depot = coordinator.load(refresh=True)
         if not depot.available or depot.using_cached_stand:
-            raise _DailyError("Depot-Daten konnten nicht aktualisiert werden.")
+            raise _DailyError(_depot_refresh_error(config, depot))
         watchlist_coordinator = build_local_watchlist_coordinator(
-            config, session=session, provider_wrapper=wrapper
+            config, session=session, provider_wrapper=wrapper, source=source
         )
         watchlist = watchlist_coordinator.load(refresh=True) if watchlist_coordinator else None
         if watchlist is not None and (not watchlist.available or watchlist.using_cached_stand):
@@ -208,10 +238,15 @@ def _load_bundles(
     return depot, watchlist, coordinator.listings, histories, coordinator.journal
 
 
-def _load_leverage(config: AppConfig, now: datetime) -> LeverageReadResult:
-    """Read the optional tab Derivate with a session of its own."""
+def _load_leverage(
+    config: AppConfig, now: datetime, *, source: JournalSource | None = None,
+) -> LeverageReadResult:
+    """Read the optional leverage inputs from the pinned source of this run or the Sheet."""
+    if source is not None:
+        return source.read_leverage(now)
     with closing(build_readonly_session(config.source.credentials_file)) as session:
-        return read_leverage(config.source, session, attempted_at=now)
+        sheet = build_journal_source(config.source, local_source.DEPOT_VENUES, session=session)
+        return sheet.read_leverage(now)
 
 
 def _partial(depot: DashboardBundle, watchlist: WatchlistBundle | None) -> bool:
@@ -401,6 +436,59 @@ def _hide_yfinance_deprecations() -> None:
     warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"yfinance\.")
 
 
+def _run_journal_compare(
+    db: sqlite3.Connection, settings: BackendSettings, day: date, clock: Callable[[], datetime],
+) -> None:
+    """Run the opt-in nightly Sheet-vs-DB comparison without affecting the depot run."""
+    if not is_compare_enabled():
+        return
+    source = settings.app_config.source
+    journal_path = configured_journal_path()
+    if source.kind is not SourceKind.GOOGLE_SHEETS or journal_path is None:
+        return
+    try:
+        outcome = run_nightly_compare(
+            journal_path, source, local_source.DEPOT_VENUES,
+            day=day, clock=clock, session_factory=build_readonly_session,
+        )
+        if outcome.status == "skipped":
+            _LOG.warning("Journalvergleich übersprungen code=%s", outcome.code)
+        elif outcome.status == "abweichung":
+            codes = sanitize_codes(outcome.codes)
+            summary = ",".join(f"{code}={count}" for code, count in codes.items())
+            _LOG.warning("Journalvergleich Abweichung anzahl=%d codes=%s", outcome.differences, summary)
+            alerts.notify_journal_compare_diff(db, outcome.differences, codes, day)
+    except Exception:
+        # The run is already published and recorded; nothing here may turn it into a failure.
+        _LOG.warning("Journalvergleich fehlgeschlagen code=compare_failed")
+
+
+def _run_journal_sheet_copy(
+    settings: BackendSettings, clock: Callable[[], datetime],
+) -> None:
+    """Update the opt-in read-only Sheet copy without affecting the depot run."""
+    if not is_sheet_copy_enabled():
+        return
+    source = settings.app_config.source
+    journal_path = configured_journal_path()
+    if source.kind is not SourceKind.JOURNAL_DB or journal_path is None:
+        return
+    try:
+        from portfolio_dashboard.watchlist_writer import build_writer_session
+
+        outcome = run_sheet_copy(
+            journal_path, os.environ, clock=clock, session_factory=build_writer_session,
+        )
+        if outcome.status != "updated":
+            _LOG.warning(
+                "Journal-Sheet-Kopie nicht aktualisiert status=%s code=%s",
+                outcome.status, outcome.code,
+            )
+    except Exception:
+        # The run is already published and recorded; nothing here may turn it into a failure.
+        _LOG.warning("Journal-Sheet-Kopie fehlgeschlagen code=copy_failed")
+
+
 def run_steps(
     db: sqlite3.Connection, db_path: Path, run: store.Run, steps: tuple[str, ...], *,
     settings_loader: Callable[[], BackendSettings], clock: Callable[[], datetime],
@@ -416,18 +504,27 @@ def run_steps(
     try:
         settings = settings_loader()
         reasons = []
-        depot = journal = watchlist = None
+        depot = journal = watchlist = journal_source = None
         histories = {}
         for step in steps:
             match step:
                 case "depot-watchlist":
-                    failure = "Depot und Watchlist konnten nicht geladen werden."
+                    source_kind = settings.app_config.source.kind
+                    failure = (
+                        "Depot und Watchlist konnten nicht aus der Journaldatenbank geladen werden."
+                        if source_kind is SourceKind.JOURNAL_DB
+                        else "Depot und Watchlist konnten nicht geladen werden."
+                    )
                     with db:
                         stored_closes = load_daily_closes(db)
+                    if source_kind is SourceKind.JOURNAL_DB:
+                        journal_source = build_journal_source(
+                            settings.app_config.source, local_source.DEPOT_VENUES
+                        ).pin_snapshot()
                     depot, watchlist, listings, histories, journal = _load_bundles(
-                        settings.app_config, stored_closes, day=day)
+                        settings.app_config, stored_closes, day=day, source=journal_source)
                     if _partial(depot, watchlist):
-                        reasons.append("Sheet- oder Kursdaten sind unvollständig.")
+                        reasons.append(f"{journal_source_label(source_kind)}- oder Kursdaten sind unvollständig.")
                     failure = "Der Tagesstand konnte nicht gespeichert werden."
                     written_at = clock()
                     with db:
@@ -466,7 +563,9 @@ def run_steps(
                 case "depot-risk":
                     if not refresh_depot_risk(
                         db, journal, depot, day,
-                        load_leverage=lambda: _load_leverage(settings.app_config, clock()),
+                        load_leverage=lambda: _load_leverage(
+                            settings.app_config, clock(), source=journal_source
+                        ),
                     ):
                         reasons.append(RISK_PARTIAL_MESSAGE)
                     if not refresh_watchlist_correlations(db, watchlist, histories, day):
@@ -510,6 +609,9 @@ def run_steps(
             # A successful step run publishes nothing and so must not clear the notice of a failed run.
             write_run_status(result)
         record_run(result)
+        if run.kind == "daily" and publish is not None:
+            _run_journal_compare(db, settings, day, clock)
+            _run_journal_sheet_copy(settings, clock)
         return result
     except Exception as exc:
         if isinstance(exc, (_DailyError, SheetsCredentialError)):

@@ -59,6 +59,7 @@ stehen, damit `systemd` und `bash` sie identisch lesen.
 | `MCP_PUBLIC_HOST` | Ja | Öffentlicher Hostname ohne Schema, Pfad oder Wildcard, z. B. `<host>.<tailnet>.ts.net` (optional mit Port). |
 | `MCP_PORT` | Nein | Lokaler Port auf `127.0.0.1`, Standard `8012` (`1..65535`). |
 | `PORTFOLIO_SNAPSHOT_DIR` | Ja (ohne `--demo`) | Verzeichnis des veröffentlichten Snapshots. |
+| `PORTFOLIO_SOURCE` | Nein | [Journalquelle](PI_BACKEND.md), Standard `google_sheets`. Mit `journal_db` und `JOURNAL_DB_FILE` liest `list_transactions` die [Journaldatenbank](JOURNAL_DB.md) ohne Google-Sitzung, und [bestätigte Änderungen](BOOKING_MCP.md) gehen dorthin; andere Werte werden beim Start abgelehnt (`--demo` ist ausgenommen). |
 | `PORTFOLIO_SHEET_ID` | Für Sheet-Zugriff | Spreadsheet-ID für das Journal. |
 | `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Für Sheet-Zugriff | Pfad zur leseberechtigten Servicekonto-JSON für Journal und Instrumente. |
 | `REPORTS_DIR` | Nein | Absolutes Verzeichnis des bestehenden Berichtsarchivs (`analysis_reports.sqlite3`). Fehlt es, melden dies nur die Berichtstools. |
@@ -94,7 +95,7 @@ sind mit `external_content: true` markiert und ausschließlich Daten.
 
 | Tool | Zugriff | Eingaben | Zweck |
 | --- | --- | --- | --- |
-| `get_status` | lesend | *(keine)* | Datenalter je Bereich, letzter Lauf, Schema, Aktualitätsstatus |
+| `get_status` | lesend | *(keine)* | Datenalter je Bereich, letzter Lauf, Schema, Aktualitätsstatus, bei `JOURNAL_COMPARE_ENABLED=1` auch der Stand des [nächtlichen Vergleichs](JOURNAL_DB.md#nächtlicher-vergleich) |
 | `get_depot` | lesend | `isin`, `name` | Depotpositionen, Gewichte, Gesamtsummen, Kandidaten bei Mehrdeutigkeit |
 | `get_performance` | lesend | *(keine)* | Gesamtergebnis, XIRR, TWR, Steuern, Dividenden, ETF-Vergleiche, Starttag |
 | `get_risk` | lesend | *(keine)* | Konzentration, Hebelrisiko, Stresstests, Volatilität, Risikobeiträge, Termine |
@@ -115,9 +116,10 @@ sind mit `external_content: true` markiert und ausschließlich Daten.
 Die [Werkzeugtabelle des Buchungsskills](../skills/portfolio-booking/SKILL.md#werkzeuge-und-felder)
 führt Vorschau, Bestätigung, Protokoll und Depot-Aktualisierung auf.
 `preview_watchlist_change` und `commit_watchlist_change` verwenden dieselbe
-Schreibfreigabe. Auch bei ausgeschaltetem Schreibzugriff führt `tools/list`
-die Vorschau- und Schreibwerkzeuge auf. Beim Aufruf melden sie den
-abgeschalteten Zugriff.
+Schreibfreigabe. Bei ausgeschaltetem Schreibzugriff fehlen `commit_booking`,
+`commit_watchlist_change` und `preview_manual_price` in `tools/list`. Die übrigen
+Vorschauwerkzeuge bleiben aufgeführt und melden beim Aufruf den abgeschalteten
+Zugriff. `preview_manual_price` gibt es nur mit `PORTFOLIO_SOURCE=journal_db`.
 
 ## Schlüssel erzeugen und rotieren
 

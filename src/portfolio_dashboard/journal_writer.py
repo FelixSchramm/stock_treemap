@@ -50,6 +50,7 @@ from portfolio_dashboard.analysis_report_store import (
     _normalize_forbidden_roots,
 )
 from portfolio_dashboard.config import ConfigurationError, _required, _text
+from portfolio_dashboard.journal_db.database import JournalDbError, sheet_write_slot
 from portfolio_dashboard.owner_claims import compute_owner_ref
 from portfolio_dashboard.sheet_parser import SHEET_HEADERS, _normal_header
 from portfolio_dashboard.sheet_tables import (
@@ -178,6 +179,9 @@ _MESSAGES = {
     "write_response_mismatch": (
         "Schreibantwort stimmt nicht mit den Zielbereichen überein; Ergebnis unklar. "
         "Keine automatische Reparatur."
+    ),
+    "journal_db_write_guard": (
+        "Das Sheet ist gesperrt. Die Journaldatenbank ist aktiv oder ihre Aktiv-Markierung konnte nicht geprüft werden."
     ),
     "readback_failed": (
         "Rückleseprüfung nach dem Schreiben fehlgeschlagen; Ergebnis unklar. "
@@ -1477,6 +1481,7 @@ class SheetsJournalWriter:
         *,
         change_log: SqliteJournalChangeLog | None = None,
         clock=None,
+        journal_db_path: Path | None = None,
     ) -> None:
         """Create a writer bound strictly to ``config``.
 
@@ -1489,6 +1494,7 @@ class SheetsJournalWriter:
             raise ConfigurationError("Konfiguration ungültig: JournalWriterConfig.")
         self._config = config
         self._session = session
+        self._journal_db_path = journal_db_path
         self._change_log = change_log
         self._clock = _utc_now if clock is None else clock
 
@@ -1949,7 +1955,7 @@ class SheetsJournalWriter:
             "data": entries,
         }
         try:
-            with _private_transport_diagnostics():
+            with sheet_write_slot(self._journal_db_path), _private_transport_diagnostics():
                 response = self._session.post(
                     url,
                     json=body,
@@ -1970,6 +1976,8 @@ class SheetsJournalWriter:
                     )
                 finally:
                     response.close()
+        except JournalDbError:
+            return False, JournalWriteStatus.REFUSED, "journal_db_write_guard"
         except Exception:
             return False, JournalWriteStatus.UNKNOWN, "write_outcome_unknown"
 
@@ -2553,7 +2561,7 @@ class SheetsJournalWriter:
             f"{quote(self._config.spreadsheet_id, safe='')}:batchUpdate"
         )
         try:
-            with _private_transport_diagnostics():
+            with sheet_write_slot(self._journal_db_path), _private_transport_diagnostics():
                 response = self._session.post(
                     url,
                     json={"requests": requests},
@@ -2574,6 +2582,8 @@ class SheetsJournalWriter:
                     )
                 finally:
                     response.close()
+        except JournalDbError:
+            return False, JournalWriteStatus.REFUSED, "journal_db_write_guard"
         except Exception:
             return False, JournalWriteStatus.UNKNOWN, "write_outcome_unknown"
 

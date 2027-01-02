@@ -51,8 +51,6 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
 DEFAULT_MISSING_REASON = "Wert nicht verfügbar."
 AMBIGUOUS_NAME_REASON = "Mehrere Instrumente passen zum Namen; bitte ISIN angeben."
-JOURNAL_NOT_CONFIGURED_MESSAGE = "Buchungsjournal (Sheet) ist nicht konfiguriert."
-JOURNAL_UNAVAILABLE_MESSAGE = "Buchungsjournal (Sheet) konnte nicht gelesen werden."
 UNKNOWN_KIND_MESSAGE = (
     "Ungültige Buchungsart. Erlaubt sind: Kauf, Sparplan, Einbuchung, Verkauf, Ausbuchung."
 )
@@ -67,6 +65,16 @@ NO_WEIGHT_REASON = "Ohne positiven Gesamtwert gibt es keinen Anteil."
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _KINDS_BY_NAME = {kind.value.casefold(): kind for kind in TransactionKind}
 _PERIOD_KEYS = tuple((label.casefold(), label) for label in PERIOD_KEY_TO_ENUM)
+
+
+def journal_not_configured_message(source_label: str) -> str:
+    """Return the unavailable reason when the selected journal source is not configured."""
+    return f"Buchungsjournal ({source_label}) ist nicht konfiguriert."
+
+
+def journal_unavailable_message(source_label: str) -> str:
+    """Return the unavailable reason when the selected journal source cannot be read."""
+    return f"Buchungsjournal ({source_label}) konnte nicht gelesen werden."
 
 
 def _format_decimal(value: Decimal, *, min_decimals: int = 0) -> str:
@@ -859,10 +867,11 @@ def transactions_payload(
     to_date: str | None = None,
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
+    source_label: str = "Sheet",
 ) -> dict[str, object]:
     """Filter, order (newest first) and paginate bookings from a ``JournalReadResult``.
 
-    :param result: Read result from the Sheet reader or demo fixture.
+    :param result: Read result from the selected journal reader or demo fixture.
     :param isin: Optional exact ISIN filter.
     :param name: Optional name/ticker/ISIN substring filter; returns candidates when ambiguous.
     :param kind: Optional German transaction kind (e.g. ``Kauf``, ``Verkauf``).
@@ -870,6 +879,7 @@ def transactions_payload(
     :param to_date: Optional inclusive ISO end date ``YYYY-MM-DD``.
     :param page: 1-based page number.
     :param page_size: Rows per page (default 50, maximum 100).
+    :param source_label: German display name of the selected journal source.
     :return: JSON-ready paginated booking list.
     :raises ToolError: With a German message on invalid filter or pagination inputs.
     """
@@ -882,7 +892,7 @@ def transactions_payload(
 
     if result.snapshot.status is SnapshotStatus.FAILED or result.tables is None:
         code = result.snapshot.warnings[0].code if result.snapshot.warnings else None
-        return _journal_unavailable(JOURNAL_UNAVAILABLE_MESSAGE, code=code)
+        return _journal_unavailable(journal_unavailable_message(source_label), code=code)
 
     tables = result.tables
     by_isin = {inst.isin: inst for inst in tables.instruments}

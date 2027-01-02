@@ -231,8 +231,7 @@ def test_watchlist_tool_schema_and_disabled_over_asgi(tmp_path: Path) -> None:
         )
         tools = {t["name"]: t for t in tools_res.json()["result"]["tools"]}
         assert tools["preview_watchlist_change"]["annotations"]["readOnlyHint"] is True
-        assert set(tools["commit_watchlist_change"]["inputSchema"]["properties"]) == {"token"}
-        assert tools["commit_watchlist_change"]["inputSchema"]["required"] == ["token"]
+        assert "commit_watchlist_change" not in tools
         err, payload = _call_tool(
             client, "preview_watchlist_change", {"action": "add", "isin": ISIN_EXISTING_WL}
         )
@@ -240,7 +239,17 @@ def test_watchlist_tool_schema_and_disabled_over_asgi(tmp_path: Path) -> None:
         assert payload["reason"] == WATCHLIST_DISABLED_MESSAGE
         assert payload["token"] is None
         err2, payload2 = _call_tool(client, "commit_watchlist_change", {"token": "x" * 43})
-        assert not err2 and payload2["written"] is False
+        assert err2 and "commit_watchlist_change" in payload2
+
+    service, _, _ = _make_service(tmp_path)
+    app_on = create_mcp_app(SnapshotSource.from_demo(), _settings(), watchlist_change_service=service)
+    with TestClient(app_on, base_url=BASE_URL) as client:
+        tools_res = client.post(
+            "/mcp", headers=MCP_HEADERS, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        tools = {t["name"]: t for t in tools_res.json()["result"]["tools"]}
+        assert set(tools["commit_watchlist_change"]["inputSchema"]["properties"]) == {"token"}
+        assert tools["commit_watchlist_change"]["inputSchema"]["required"] == ["token"]
 
 
 def test_ac4_already_present_and_ambiguous_adr_or_share_class(tmp_path: Path) -> None:

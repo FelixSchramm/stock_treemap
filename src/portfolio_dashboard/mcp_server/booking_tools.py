@@ -1334,63 +1334,18 @@ def _not_queued_refresh_payload(
     }
 
 
-class BookingService:
-    """Stateful preview/confirm coordinator for guarded Sheet bookings.
-
-    Holds a single lock across commit operations so parallel calls with the same
-    token (or different tokens) execute at most one write on the Sheet.
-    """
+class _BookingRefresh:
+    """Track refresh requests for a booking service under its commit lock."""
 
     def __init__(
-        self,
-        *,
-        writer: SheetsJournalWriter | None,
-        journal_reader: Callable[[datetime], JournalReadResult] | None,
-        grant_factory: Callable[[str, str, datetime], JournalWriteGrant] | None = None,
-        change_log: SqliteJournalChangeLog | None = None,
-        refresh_client: LocalRequestClient | None = None,
-        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-        ttl: timedelta = PREVIEW_TTL,
-        max_previews: int = MAX_PREVIEWS,
-        disabled_reason: str = BOOKING_DISABLED_MESSAGE,
+        self, refresh_client: LocalRequestClient | None, clock: Callable[[], datetime], max_previews: int,
     ) -> None:
-        """Initialize the coordinator; disabled whenever ``writer`` is absent or off.
-
-        :param writer: Configured :class:`SheetsJournalWriter`, or ``None`` when off.
-        :param journal_reader: Uncached callable returning ``JournalReadResult`` for ``Instrumente``.
-        :param grant_factory: Server-side callable creating a ``JournalWriteGrant``.
-        :param change_log: Optional private change log inspected read-only during preview.
-        :param refresh_client: Optional local client queueing Depot refreshes after commits.
-        :param clock: Reference UTC clock for ``today`` and token expiry checks.
-        :param ttl: Token validity duration (defaults to 10 minutes).
-        :param max_previews: Maximum retained preview records in memory.
-        :param disabled_reason: German reason returned when writes are unavailable.
-        """
-        self._writer = writer
-        self._journal_reader = journal_reader
-        self._grant_factory = grant_factory
-        self._change_log = change_log
+        """Share the clock, lock and request tracking with the booking coordinator."""
         self._refresh_client = refresh_client
         self._clock = clock
-        self._ttl = ttl
         self._max_previews = max_previews
-        self._disabled_reason = disabled_reason
         self._lock = threading.Lock()
-        self._records: dict[str, _BookingPreviewRecord] = {}
         self._booking_refreshes: dict[str, PendingRequest] = {}
-
-    def __repr__(self) -> str:
-        return f"BookingService(enabled={self.enabled!r})"
-
-    @property
-    def enabled(self) -> bool:
-        """Return True only when writer, reader and grant factory are active."""
-        return (
-            self._writer is not None
-            and self._writer.enabled
-            and self._journal_reader is not None
-            and self._grant_factory is not None
-        )
 
     @property
     def has_refresh_client(self) -> bool:
@@ -1454,6 +1409,61 @@ class BookingService:
             clock=self._clock,
             pending=pending,
             booking_written=True if pending is not None else None,
+        )
+
+
+class BookingService(_BookingRefresh):
+    """Stateful preview/confirm coordinator for guarded Sheet bookings.
+
+    Holds a single lock across commit operations so parallel calls with the same
+    token (or different tokens) execute at most one write on the Sheet.
+    """
+
+    def __init__(
+        self,
+        *,
+        writer: SheetsJournalWriter | None,
+        journal_reader: Callable[[datetime], JournalReadResult] | None,
+        grant_factory: Callable[[str, str, datetime], JournalWriteGrant] | None = None,
+        change_log: SqliteJournalChangeLog | None = None,
+        refresh_client: LocalRequestClient | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        ttl: timedelta = PREVIEW_TTL,
+        max_previews: int = MAX_PREVIEWS,
+        disabled_reason: str = BOOKING_DISABLED_MESSAGE,
+    ) -> None:
+        """Initialize the coordinator; disabled whenever ``writer`` is absent or off.
+
+        :param writer: Configured :class:`SheetsJournalWriter`, or ``None`` when off.
+        :param journal_reader: Uncached callable returning ``JournalReadResult`` for ``Instrumente``.
+        :param grant_factory: Server-side callable creating a ``JournalWriteGrant``.
+        :param change_log: Optional private change log inspected read-only during preview.
+        :param refresh_client: Optional local client queueing Depot refreshes after commits.
+        :param clock: Reference UTC clock for ``today`` and token expiry checks.
+        :param ttl: Token validity duration (defaults to 10 minutes).
+        :param max_previews: Maximum retained preview records in memory.
+        :param disabled_reason: German reason returned when writes are unavailable.
+        """
+        super().__init__(refresh_client, clock, max_previews)
+        self._writer = writer
+        self._journal_reader = journal_reader
+        self._grant_factory = grant_factory
+        self._change_log = change_log
+        self._ttl = ttl
+        self._disabled_reason = disabled_reason
+        self._records: dict[str, _BookingPreviewRecord] = {}
+
+    def __repr__(self) -> str:
+        return f"BookingService(enabled={self.enabled!r})"
+
+    @property
+    def enabled(self) -> bool:
+        """Return True only when writer, reader and grant factory are active."""
+        return (
+            self._writer is not None
+            and self._writer.enabled
+            and self._journal_reader is not None
+            and self._grant_factory is not None
         )
 
     def _now(self) -> datetime:
@@ -2518,6 +2528,7 @@ class BookingService:
         changes: dict[str, object] | None = None,
         remove: bool = False,
         accept_warnings: bool = False,
+        reason: str | None = None,
     ) -> dict[str, object]:
         """Preview correcting or removing one existing booking without writing.
 
@@ -2527,6 +2538,8 @@ class BookingService:
         """
         if not self.enabled:
             return _disabled_preview_payload(self._disabled_reason)
+        if reason is not None:
+            raise ToolError("Ein eigener Korrekturgrund ist nur für die Journaldatenbank verfügbar.")
         if type(accept_warnings) is not bool:
             raise ToolError(INVALID_ACCEPT_WARNINGS_MESSAGE)
         if type(remove) is not bool:

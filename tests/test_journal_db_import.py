@@ -11,8 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from portfolio_dashboard.journal_db import __main__ as cli
-from portfolio_dashboard.journal_db import database, open_journal
-from portfolio_dashboard.journal_db.bookings import JournalRepository
+from portfolio_dashboard.journal_db import database, open_journal, sheet_import
+from portfolio_dashboard.journal_db.bookings import JournalRepository, WatchlistEntry
 from portfolio_dashboard.journal_db.frozen import load_export
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
@@ -105,6 +105,19 @@ def test_dry_run_apply_and_replay(empty_journal, tmp_path, capsys, frozen):
     replay = _run(tmp_path, capsys, frozen, "--apply")
     assert (replay["new"], replay["changed"], replay["unchanged"]) == (0, 0, 7)
     assert empty_journal.read_bytes() == applied
+
+
+def test_active_journal_refuses_apply_but_allows_dry_run(empty_journal, tmp_path, capsys, frozen):
+    """AC7: activating the database fences all import rows inside the writer transaction."""
+    _run(tmp_path, capsys, frozen, "--apply")
+    with closing(open_journal(empty_journal)) as db, db:
+        db.execute("INSERT INTO journal_aktiv VALUES (1, '2026-01-05T00:00:00Z')")
+    frozen["tables"]["transaktionen"][1][5] = 4
+    before = empty_journal.read_bytes()
+    assert _run(tmp_path, capsys, frozen)["changed"] == 1
+    result = _run(tmp_path, capsys, frozen, "--apply", "--allow-removals", expected=1)
+    assert result["rejections"] == [{"table": "journal", "row": None, "code": "journal_already_active"}]
+    assert empty_journal.read_bytes() == before
 
 
 def test_changed_rows_are_reconciled(empty_journal, tmp_path, capsys, frozen):
@@ -266,7 +279,26 @@ def test_upgrade_before_import_preserves_rows_and_constraints(journal, tmp_path,
     monkeypatch.setattr(database, "_MIGRATIONS_DIR", scripts)
     with closing(open_journal(journal, create=True)):
         pass
-    _run(tmp_path, capsys, frozen, "--apply")
+    def legacy_entries(repo):
+        """Read historical membership as the version-4 importer did."""
+        return tuple(WatchlistEntry(*row) for row in repo._db.execute(
+            "SELECT isin, notiz, provisional FROM watchlist ORDER BY isin",
+        ))
+
+    def legacy_add_entry(repo, entry, *, update_existing=False):
+        """Upsert membership before the activation and version columns existed."""
+        repo._db.execute(
+            "INSERT INTO watchlist (konto_id, isin, notiz, provisional) VALUES (1, ?, ?, ?) "
+            "ON CONFLICT (konto_id, isin) DO UPDATE SET notiz = excluded.notiz, provisional = excluded.provisional",
+            (entry.isin, entry.note, entry.provisional),
+        )
+
+    with monkeypatch.context() as legacy:
+        # A schema-4 writer had no activation check.
+        legacy.setattr(sheet_import, "active_journal_since", lambda db: None)
+        legacy.setattr(JournalRepository, "watchlist_entries", legacy_entries)
+        legacy.setattr(JournalRepository, "add_watchlist_entry", legacy_add_entry)
+        _run(tmp_path, capsys, frozen, "--apply")
     with closing(open_journal(journal)) as db:
         original = db.execute("SELECT * FROM buchung ORDER BY txn_id").fetchall()
         assert db.execute("PRAGMA user_version").fetchone() == (4,)
@@ -277,7 +309,7 @@ def test_upgrade_before_import_preserves_rows_and_constraints(journal, tmp_path,
         assert _run(tmp_path, capsys, frozen, *flags, expected=1) == {"code": "journal_unavailable"}
         assert journal.read_bytes() == before
     with closing(open_journal(journal)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (5,)
+        assert db.execute("PRAGMA user_version").fetchone() == (len(list(shipped.glob("*.sql"))),)
     frozen["tables"]["transaktionen"][1][5] = 4
     assert _run(tmp_path, capsys, frozen, "--apply")["changed"] == 1
     with closing(open_journal(journal)) as db:
@@ -349,7 +381,7 @@ class _FakeSession:
 @pytest.fixture
 def sheet_settings(monkeypatch):
     """Supply only synthetic source settings to the CLI."""
-    for key in ("PORTFOLIO_SOURCE", "PORTFOLIO_PROVIDER"):
+    for key in ("PORTFOLIO_SOURCE", "PORTFOLIO_PROVIDER", "JOURNAL_DB_FILE"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("PORTFOLIO_SHEET_ID", SHEET_ID)
     monkeypatch.setenv("PORTFOLIO_WATCHLIST_RANGE", WATCHLIST)
@@ -398,6 +430,35 @@ def test_optional_derivative_tab(sheet_settings, tmp_path, monkeypatch, capsys, 
         assert set(load_export(target)["tables"]) == {"instrumente", "transaktionen", "kurse_manuell"}
     else:
         assert not target.exists()
+
+
+def test_export_reads_the_sheet_while_the_database_is_selected(
+    sheet_settings, tmp_path, monkeypatch, capsys, frozen,
+):
+    """The operator can still freeze the Sheet after switching the source."""
+    monkeypatch.setenv("PORTFOLIO_SOURCE", "journal_db")
+    monkeypatch.setenv("JOURNAL_DB_FILE", str(tmp_path / "journal.sqlite"))
+    raw = frozen["tables"]
+    main = [raw[name] for name in ("instrumente", "transaktionen", "kurse_manuell", "watchlist")]
+    session = _FakeSession(_Response(200, main), _Response(200, [raw["derivate"]]))
+    monkeypatch.setattr(cli, "build_readonly_session", lambda _: session)
+    target = tmp_path / "frozen.json"
+    assert cli.main(["export", str(target)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"code": "exported"}
+    assert set(load_export(target)["tables"]) == set(raw)
+
+
+@pytest.mark.parametrize("selection", ["synthetic-private-value", "journal_db"])
+def test_export_refuses_invalid_source_selection_before_read(
+    sheet_settings, tmp_path, monkeypatch, capsys, selection,
+):
+    """An unknown source or a missing JOURNAL_DB_FILE stops the export without a session."""
+    monkeypatch.setenv("PORTFOLIO_SOURCE", selection)
+    monkeypatch.setattr(cli, "build_readonly_session", lambda _: pytest.fail("session opened"))
+    target = tmp_path / "frozen.json"
+    assert cli.main(["export", str(target)]) == 1
+    assert json.loads(capsys.readouterr().out) == {"code": "sheet_configuration"}
+    assert not target.exists()
 
 
 def test_refuse_archive_range_before_read(sheet_settings, tmp_path, monkeypatch, capsys):

@@ -10,8 +10,10 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sqlite3
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -23,11 +25,35 @@ from portfolio_dashboard.analysis_report_store import (
 )
 from portfolio_dashboard.backend.adhoc import AdhocStore
 from portfolio_dashboard.backend.depot_performance import demo_journal_result
-from portfolio_dashboard.backend.settings import load_sheet_source
-from portfolio_dashboard.config import ConfigurationError
+from portfolio_dashboard.backend.settings import (
+    load_sheet_source,
+    validate_journal_source,
+)
+from portfolio_dashboard.config import ConfigurationError, SourceKind
+from portfolio_dashboard.journal_db.compare import (
+    is_compare_enabled,
+    read_compare_status,
+)
+from portfolio_dashboard.journal_db.database import (
+    JournalDbError,
+    configured_journal_path,
+    open_current_journal,
+)
+from portfolio_dashboard.journal_db.sheet_copy import (
+    CopyOutcome,
+    is_sheet_copy_enabled,
+    run_sheet_copy,
+    snapshot_copy_environ,
+)
 from portfolio_dashboard.journal_layout import (
     JournalLayoutError,
     load_journal_layout,
+)
+from portfolio_dashboard.journal_source import (
+    DatabaseJournalSource,
+    JournalSource,
+    SheetsJournalSource,
+    journal_source_label,
 )
 from portfolio_dashboard.journal_writer import (
     JournalChangeLogError,
@@ -41,6 +67,10 @@ from portfolio_dashboard.mcp_server.booking_tools import (
     BOOKING_MISCONFIGURED_MESSAGE,
     BookingService,
 )
+from portfolio_dashboard.mcp_server.journal_db_booking import DatabaseBookingService
+from portfolio_dashboard.mcp_server.journal_db_watchlist import (
+    DatabaseWatchlistChangeService,
+)
 from portfolio_dashboard.mcp_server.server import (
     LISTEN_HOST,
     McpSettings,
@@ -53,7 +83,7 @@ from portfolio_dashboard.mcp_server.watchlist_tools import (
     WatchlistChangeService,
 )
 from portfolio_dashboard.request_client import LocalRequestClient
-from portfolio_dashboard.sheets_adapter import JournalReadResult, JournalSheetsReader
+from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.sheets_session import build_readonly_session
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.watchlist_writer import (
@@ -102,6 +132,7 @@ def resolve_runtime(
     settings = load_settings(environ)
     if args.demo:
         return SnapshotSource.from_demo(), settings
+    validate_journal_source(environ)
     snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
     if not snapshot_dir:
         raise ConfigurationError("MCP-Konfiguration fehlt: PORTFOLIO_SNAPSHOT_DIR (oder --demo).")
@@ -125,7 +156,7 @@ def _build_sheet_journal_reader(
     except ConfigurationError:
         return None
     lock = threading.Lock()
-    reader: JournalSheetsReader | None = None
+    reader: JournalSource | None = None
 
     def read(attempted_at: datetime) -> JournalReadResult:
         """Build the authorized readonly session lazily and fetch the journal once."""
@@ -133,9 +164,41 @@ def _build_sheet_journal_reader(
         with lock:
             if reader is None:
                 session = build_readonly_session(source.credentials_file)
-                reader = JournalSheetsReader(source, session, DEPOT_VENUES)
+                reader = SheetsJournalSource(source, session, DEPOT_VENUES)
             current = reader
-        return current.read(attempted_at=attempted_at)
+        return current.read_journal(attempted_at)
+
+    return read
+
+
+def _build_journal_reader(
+    environ: Mapping[str, str],
+) -> Callable[[datetime], JournalReadResult] | None:
+    """Build the journal reader for the validated ``PORTFOLIO_SOURCE``.
+
+    With ``journal_db``, no Google session is built and Sheet settings may be missing.
+    """
+    if validate_journal_source(environ) is SourceKind.JOURNAL_DB:
+        db_file = environ["JOURNAL_DB_FILE"].strip()
+        return DatabaseJournalSource(Path(db_file), DEPOT_VENUES).read_journal
+    return _build_sheet_journal_reader(environ)
+
+
+def _build_journal_compare_status_provider(
+    environ: Mapping[str, str],
+) -> Callable[[], dict[str, object]] | None:
+    """Read nightly comparison progress when ``JOURNAL_DB_FILE`` and compare mode are active."""
+    path = configured_journal_path(environ)
+    if path is None or not is_compare_enabled(environ):
+        return None
+
+    def read() -> dict[str, object]:
+        """Return sanitized comparison counts and codes without leaking paths or values."""
+        try:
+            with closing(open_current_journal(path, read_only=True)) as db:
+                return read_compare_status(db).as_dict()
+        except (JournalDbError, sqlite3.Error, ValueError):
+            return {"available": False, "code": "journal_unavailable"}
 
     return read
 
@@ -196,12 +259,32 @@ def _build_refresh_client(environ: Mapping[str, str]) -> LocalRequestClient | No
     return LocalRequestClient(Path(raw_inputs), Path(raw_snapshot))
 
 
+def _build_sheet_copy_runner(
+    environ: Mapping[str, str],
+    journal_path: Path,
+) -> Callable[[], CopyOutcome] | None:
+    """Build the opt-in Sheet copy callback when ``JOURNAL_SHEET_COPY_ENABLED=1``."""
+    if not is_sheet_copy_enabled(environ):
+        return None
+    if validate_journal_source(environ) is not SourceKind.JOURNAL_DB:
+        return None
+    env_snapshot = snapshot_copy_environ(environ)
+
+    def run() -> CopyOutcome:
+        """Update the three read-only Sheet copy tabs from the active database."""
+        return run_sheet_copy(
+            journal_path, env_snapshot, session_factory=build_writer_session,
+        )
+
+    return run
+
+
 def _build_booking_service(
     environ: Mapping[str, str],
     journal_reader: Callable[[datetime], JournalReadResult] | None,
     *,
     refresh_client: LocalRequestClient | None = None,
-) -> BookingService | None:
+) -> BookingService | DatabaseBookingService | None:
     """Configure the opt-in booking service when ``JOURNAL_WRITES_ENABLED=1``.
 
     Returns ``None`` when the switch is off. Fails closed (never crashing the
@@ -212,6 +295,16 @@ def _build_booking_service(
     """
     if environ.get("JOURNAL_WRITES_ENABLED", "").strip() != "1":
         return None
+    source_kind = validate_journal_source(environ)
+    if source_kind is SourceKind.JOURNAL_DB:
+        journal_path = Path(environ["JOURNAL_DB_FILE"].strip())
+        return DatabaseBookingService(
+            journal_path,
+            source=source_kind,
+            writes_enabled=True,
+            refresh_client=refresh_client,
+            sheet_copy_runner=_build_sheet_copy_runner(environ, journal_path),
+        )
     if journal_reader is None:
         return BookingService(
             writer=None,
@@ -278,7 +371,10 @@ def _build_booking_service(
         )
     owner_ref = config.expected_owner_ref
     spreadsheet_id = config.spreadsheet_id
-    writer = SheetsJournalWriter(config, session, change_log=change_log)
+    db_file = environ.get("JOURNAL_DB_FILE", "").strip()
+    writer = SheetsJournalWriter(
+        config, session, change_log=change_log, journal_db_path=Path(db_file) if db_file else None,
+    )
 
     def grant_factory(change_id: str, tool: str, granted_at: datetime) -> JournalWriteGrant:
         """Bind each booking write strictly to configured owner, workbook and tool."""
@@ -301,7 +397,7 @@ def _build_booking_service(
 
 def _build_watchlist_change_service(
     environ: Mapping[str, str],
-) -> WatchlistChangeService | None:
+) -> WatchlistChangeService | DatabaseWatchlistChangeService | None:
     """Configure opt-in Watchlist change tools when ``JOURNAL_WRITES_ENABLED=1``.
 
     Returns ``None`` when the switch is off. Fails closed without crashing the
@@ -310,6 +406,12 @@ def _build_watchlist_change_service(
     """
     if environ.get("JOURNAL_WRITES_ENABLED", "").strip() != "1":
         return None
+    source_kind = validate_journal_source(environ)
+    if source_kind is SourceKind.JOURNAL_DB:
+        return DatabaseWatchlistChangeService(
+            Path(environ["JOURNAL_DB_FILE"].strip()),
+            allow_new=environ.get("WATCHLIST_WRITER_ALLOW_NEW_INSTRUMENTS", "").strip() == "1",
+        )
     raw_range = environ.get("PORTFOLIO_WATCHLIST_RANGE", "").strip()
     if not raw_range or raw_range.startswith("<") or raw_range == "CHANGE_ME":
         return WatchlistChangeService(
@@ -389,8 +491,9 @@ def _build_watchlist_change_service(
 
     owner_ref = jconfig.expected_owner_ref
     spreadsheet_id = jconfig.spreadsheet_id
+    db_file = environ.get("JOURNAL_DB_FILE", "").strip()
     writer = SheetsWatchlistMembershipWriter(
-        wl_config, session, association_store=associations
+        wl_config, session, association_store=associations, journal_db_path=Path(db_file) if db_file else None,
     )
 
     def grant_factory(
@@ -424,7 +527,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     except ConfigurationError as exc:
         raise SystemExit(str(exc)) from None
     is_demo = source.name == "demo"
-    journal_reader = demo_journal_result if is_demo else _build_sheet_journal_reader(os.environ)
+    source_kind = SourceKind.GOOGLE_SHEETS if is_demo else validate_journal_source(os.environ)
+    journal_reader = demo_journal_result if is_demo else _build_journal_reader(os.environ)
     report_store = None if is_demo else _build_report_store(os.environ)
     master_db_path = None if is_demo else _build_master_db_path(os.environ)
     fresh_load_service = None if is_demo else _build_fresh_load_service(os.environ)
@@ -434,7 +538,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         if is_demo
         else _build_booking_service(os.environ, journal_reader, refresh_client=refresh_client)
     )
-    watchlist_change_service = None if is_demo else _build_watchlist_change_service(os.environ)
+    watchlist_change_service = (
+        _build_watchlist_change_service(os.environ) if not is_demo else None
+    )
+    journal_compare_status_provider = (
+        None if is_demo else _build_journal_compare_status_provider(os.environ)
+    )
     app = create_mcp_app(
         source,
         settings,
@@ -445,6 +554,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         booking_service=booking_service,
         watchlist_change_service=watchlist_change_service,
         refresh_client=refresh_client,
+        journal_source_label=journal_source_label(source_kind),
+        journal_compare_status_provider=journal_compare_status_provider,
     )
     # Keep proxy headers off and omit access logs so headers, paths and client IPs stay out of logs.
     uvicorn.run(app, host=LISTEN_HOST, port=settings.port, proxy_headers=False, access_log=False)

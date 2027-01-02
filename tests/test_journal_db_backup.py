@@ -17,7 +17,7 @@ from test_journal_db_import import ISIN, NAME
 
 from portfolio_dashboard.backend import r2
 from portfolio_dashboard.journal_db import __main__ as cli
-from portfolio_dashboard.journal_db import backup, database, open_journal
+from portfolio_dashboard.journal_db import backup, database, open_journal, sheet_import
 from portfolio_dashboard.journal_db.bookings import JournalRepository
 from portfolio_dashboard.ledger import build_ledger
 from portfolio_dashboard.sheet_tables import (
@@ -398,6 +398,8 @@ def test_restored_previous_schema_can_upgrade(tmp_path, paths, r2_client, capsys
         shutil.copy(script, scripts)
     with monkeypatch.context() as previous:
         previous.setattr(database, "_MIGRATIONS_DIR", scripts)
+        # A schema-4 writer had no activation check.
+        previous.setattr(sheet_import, "active_journal_since", lambda db: None)
         with closing(open_journal(live, create=True)):
             pass
         _command(capsys, "backup-key", "--create", key)
@@ -413,7 +415,7 @@ def test_restored_previous_schema_can_upgrade(tmp_path, paths, r2_client, capsys
         assert db.execute("PRAGMA user_version").fetchone() == (4,)
         assert db.execute("SELECT * FROM buchung").fetchall() == rows
     with closing(open_journal(target)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (5,)
+        assert db.execute("PRAGMA user_version").fetchone() == (len(list(database._MIGRATIONS_DIR.glob("*.sql"))),)
         assert db.execute("SELECT * FROM buchung").fetchall() == rows
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []

@@ -8,6 +8,9 @@ Alle Zustandsanzeigen und Protokollzeilen bleiben inhaltsfrei (opake IDs, feste
 Fehlercodes, Zeitstempel und Zähler — keine Berichte, Namen, Symbole, ISINs,
 Arbeitsmappen-IDs oder Zugangsdaten).
 
+Mit `PORTFOLIO_SOURCE=journal_db` schreibt derselbe Ablauf in die
+[Journaldatenbank](BOOKING_MCP.md#korrekturen-watchlist-und-manuelle-kurse) statt ins Sheet.
+
 ## Sperren und Ausführung
 
 - **Eigene Einzel-Schreiber-Sperre:** `watchlist_sync.lock` im konfigurierten
@@ -40,7 +43,8 @@ Arbeitsmappen-IDs oder Zugangsdaten).
   ein `POST` zu senden.
 - **Transiente Fehler vor dem Schreiben:** Ausschließlich gesicherte
   Vorab-Lesefehler (`sheet_timeout`, `sheet_transport_error`,
-  `sheet_rate_limited`, `sheet_unavailable` ohne `written_ranges`) werden mit
+  `sheet_rate_limited`, `sheet_unavailable` ohne `written_ranges`) und eine nicht
+  verfügbare Journaldatenbank (`journal_db_unavailable`) werden mit
   begrenztem Backoff wiederholt: **1 Minute, 5 Minuten, 30 Minuten**, danach
   Pause (`failed` / `paused`).
 - **Sofortige Pause:** Berechtigungs- und Zugangsdatenfehler, Konflikte,

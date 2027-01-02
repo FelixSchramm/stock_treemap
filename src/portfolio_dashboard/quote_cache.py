@@ -454,8 +454,8 @@ def choose_valuation(market: Valuation, sheet: Valuation | None) -> Valuation:
 
 
 def supports_period_return(valuation: Valuation) -> bool:
-    """A Sheet/manual price has no consistent history, so it yields no period return."""
+    """Only provider quote observations can be used as period endpoints."""
     return (
         valuation.status is ValueStatus.AVAILABLE
-        and valuation.provenance.source is not ValuationSource.SHEET
+        and valuation.provenance.source in (ValuationSource.PROVIDER, ValuationSource.CACHED_PROVIDER)
     )
