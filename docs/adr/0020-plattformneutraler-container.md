@@ -24,8 +24,8 @@ beliebigen Container-Plattformen läuft:
   dem TLS-Proxy des Anbieters. Fehlende oder widersprüchliche Einstellungen beenden den Start.
 - **Konfiguration allein über Umgebungsvariablen:** keine `.env`-Datei, keine Secrets und keine
   privaten Daten im Image. Der Port kommt aus `--port`, `DEPOT_WEB_PORT`, `PORT` oder `8505`.
-- **Zustandslos und unprivilegiert:** UID 10001, schreibgeschütztes Root-Dateisystem, ein
-  flüchtiges `/tmp` für `HOST_IDENTITY_DIR` und genau ein Prozess (In-Memory-Sitzungen).
+- **Zustandslos und unprivilegiert:** UID 10001, auch mit schreibgeschütztem Root-Dateisystem lauffähig,
+  ein flüchtiges `/tmp` für `HOST_IDENTITY_DIR` und genau ein Prozess (In-Memory-Sitzungen).
 - **Nur-Lese-Zugriff auf Snapshots:** ausschließlich Lesezugriff auf den veröffentlichten Snapshot
   (`R2_*` oder lokales Verzeichnis); die App hat keinen Schreibschlüssel.
 - **Plattformunabhängiger Liveness-Endpunkt und Prüfpfad:** `GET /health` liefert `ok` ohne

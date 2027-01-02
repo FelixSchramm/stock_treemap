@@ -31,8 +31,16 @@ Ohne diese manuellen Schritte des Besitzers geht die Hosted-App nicht online:
   (Google Cloud Run, Tier 1, `min-instances=0` innerhalb des Always-Free-Kontingents),
   **ab 5 USD/Monat** (Cloudflare Containers auf Workers Paid) oder **ca. 15,45 USD/Monat**
   (Fly.io `shared-cpu-2x`, 2 GiB in Frankfurt im Dauerbetrieb; mit Auto-Stop niedriger).
-- **Anmeldung (Firebase Authentication):** **0 USD/Monat** im Spark-Tarif
-  ([Grenzen und Kosten](APP_AUTH_SETUP.md#grenzen-und-kosten)).
+- **Wirkung der Prüfung alle 15 Minuten** (höchstens 2.976 Läufe im Monat, eigene Rechnung):
+  Sie weckt einen ruhenden Dienst. Cloud Run bleibt selbst bei angenommenen 30 s Laufzeit je
+  Lauf mit 1 vCPU und 2 GiB kostenlos (89.280 vCPU-s, 178.560 GiB-s). Cloudflare berechnet auch den
+  Nachlauf: `standard-1` mit 10 Minuten Nachlauf kostet so rund **23 USD/Monat** statt 5.
+- **Cloud Run ohne Kaltstart** (`min-instances=1`, 1 vCPU, 2 GiB, 30 Tage Leerlauf, Tier 1):
+  rechnerisch rund **19,44 USD/Monat**.
+- **Anmeldung (Firebase Authentication):** **0 USD/Monat** für E-Mail und Google
+  ([Grenzen und Kosten](APP_AUTH_SETUP.md#grenzen-und-kosten)). Cloud Run braucht ein
+  Rechnungskonto; liegt der Dienst im Firebase-Projekt, gilt dort
+  [Blaze statt Spark](https://firebase.google.com/docs/projects/billing/firebase-pricing-plans).
 - **Zusatzkosten (nicht geprüft):** eigene Domain, möglicher externer Load Balancer (bei Cloud Run
   in `europe-west3`), Container-Registry-Speicher, Secret-Manager-Aufrufe sowie der bestehende
   R2-Bucket.
@@ -92,11 +100,11 @@ Was sich nicht belastbar prüfen ließ, ist als **nicht geprüft** markiert.
 
 | Kriterium | Google Cloud Run | Fly.io | Cloudflare Containers | Tunnel zum eigenen Server (Cloudflare Tunnel) |
 |---|---|---|---|---|
-| **Monatskosten (1 Nutzer)** | Always Free je Rechnungskonto: 2 Mio. Anfragen, 180.000 vCPU-s, 360.000 GiB-s (auf Basis Tier 1). Danach Tier 1 (`europe-west1`): 0,00002400 USD/vCPU-s, 0,00000250 USD/GiB-s, 0,40 USD/Mio. Anfragen; Tier 2 (`europe-west3`): 0,00003360 USD/vCPU-s, 0,00000350 USD/GiB-s. Mit `min-instances=0` voraussichtlich **~0 USD/Monat** für Compute/Anfragen. Zusatzdienste (Registry, Secret Manager, LB, Egress) und `min-instances=1`: **nicht geprüft**. | Frankfurt (`fra`, 30 Tage Dauerlauf): `shared-cpu-1x`/1 GiB ca. **7,73 USD/Monat** (zu knapp); `shared-cpu-2x`/2 GiB ca. **15,45 USD/Monat** (Basis USA: 13,39 USD). Mit `auto_stop_machines = "stop"`: sekundengenaue Abrechnung + 0,15 USD/GB/Monat Root-FS. Egress EU: 0,02 USD/GB. Geteilte IPv4 und Anycast-IPv6 inklusive. Konkrete Einzelnutzungsrechnung: **nicht geprüft**. | Erfordert **Workers Paid** ab **5 USD/Monat** (kein Free Tier). Inklusive: 25 GiB-h RAM, 200 GB-h Disk, 375 vCPU-min, 1 TB Egress EU/NA. Darüber: 0,0000025 USD/GiB-s RAM, 0,00000007 USD/GB-s Disk, 0,000020 USD/vCPU-s CPU, 0,025 USD/GB Egress (auch zu R2). Mehrkosten für Workers/Durable Objects: **nicht geprüft**. | Zero Trust Free Plan umfasst laut Doku bis zu 50 Nutzer kostenlos (offizielle Tarifseite: **nicht geprüft**). Strom/Internet des eigenen Servers fallen ohnehin an (genaue Kosten: **nicht geprüft**). |
-| **Kaltstart** | Mit `min-instances=0` entsteht ein Container-Kaltstart (konkreter Wert für dieses Image: **nicht geprüft**). Mit `min-instances=1` entfällt er gegen laufende Kosten. | Mit `auto_stop_machines = "stop"` laut Doku ca. **≥ 2 s**; mit `suspend` wenige hundert ms (Uhr-/Snapshot-Hinweise beachten). Konkreter Wert für dieses Image: **nicht geprüft**. | Laut Doku typischerweise **1–3 s** aus dem Stopp-Zustand. Konkreter Wert für dieses Image: **nicht geprüft**. | Keiner (dauerhaft laufender Prozess). |
-| **Speicher** | 128 MiB (Gen 1) bzw. 512 MiB (Gen 2) bis **32 GiB** konfigurierbar; **2 GiB** passend für #501. | Frei nach Preset skalierbar; **2 GiB** (`shared-cpu-2x`) passend für #501. | Feste Typen: `basic` 1 GiB (zu knapp), `standard-1` **4 GiB** (1/2 vCPU, 8 GB Disk) bis `standard-4` (12 GiB). | Begrenzt durch den eigenen Server (bei 8 GB RAM neben Rechenworker und DB eng; Dauerbetrieb **nicht geprüft**). |
+| **Monatskosten (1 Nutzer)** | Always Free je Rechnungskonto: 2 Mio. Anfragen, 180.000 vCPU-s, 360.000 GiB-s (auf Basis Tier 1). Danach Tier 1 (`europe-west1`): 0,00002400 USD/vCPU-s, 0,00000250 USD/GiB-s, 0,40 USD/Mio. Anfragen; Tier 2 (`europe-west3`): 0,00003360 USD/vCPU-s, 0,00000350 USD/GiB-s. Mit `min-instances=0` voraussichtlich **~0 USD/Monat** für Compute/Anfragen. `min-instances=1`: Leerlauf 0,0000025 USD je vCPU-s und GiB-s (Tier 1). Zusatzdienste (Registry, Secret Manager, LB, Egress): **nicht geprüft**. | Frankfurt (`fra`, 30 Tage Dauerlauf): `shared-cpu-1x`/1 GiB ca. **7,73 USD/Monat** (zu knapp); `shared-cpu-2x`/2 GiB ca. **15,45 USD/Monat** (Basis USA: 13,39 USD). Mit `auto_stop_machines = "stop"`: sekundengenaue Abrechnung + 0,15 USD/GB/Monat Root-FS. Egress EU: 0,02 USD/GB. Geteilte IPv4 und Anycast-IPv6 inklusive. Konkrete Einzelnutzungsrechnung: **nicht geprüft**. | Erfordert **Workers Paid** ab **5 USD/Monat** (kein Free Tier). Inklusive: 25 GiB-h RAM, 200 GB-h Disk, 375 vCPU-min, 1 TB Egress EU/NA. Darüber: 0,0000025 USD/GiB-s RAM, 0,00000007 USD/GB-s Disk, 0,000020 USD/vCPU-s CPU, 0,025 USD/GB Egress (auch zu R2). Mehrkosten für Workers/Durable Objects: **nicht geprüft**. | Zero Trust Free Plan: 0 USD, Grenze 50 Nutzer. Strom/Internet des eigenen Servers fallen ohnehin an (genaue Kosten: **nicht geprüft**). |
+| **Kaltstart** | Mit `min-instances=0` entsteht ein Container-Kaltstart (konkreter Wert für dieses Image: **nicht geprüft**), und der Besitzer muss sich neu anmelden. Mit `min-instances=1` entfällt beides in der Regel gegen laufende Kosten. | Mit `auto_stop_machines = "stop"` laut Doku ca. **≥ 2 s**; mit `suspend` wenige hundert ms (Uhr-/Snapshot-Hinweise beachten). Konkreter Wert für dieses Image: **nicht geprüft**. | Laut Doku typischerweise **1–3 s** aus dem Stopp-Zustand. Konkreter Wert für dieses Image: **nicht geprüft**. | Keiner (dauerhaft laufender Prozess). |
+| **Speicher** | 128 MiB (Gen 1) bzw. 512 MiB (Gen 2) bis **32 GiB** konfigurierbar; **2 GiB** passend für #501. | Frei nach Preset skalierbar; **2 GiB** (`shared-cpu-2x`) passend für #501. | Vordefiniert: `basic` 1 GiB (zu knapp), `standard-1` **4 GiB** (1/2 vCPU, 8 GB Disk) bis `standard-4` (12 GiB). Eigene Größen sind konfigurierbar. | Begrenzt durch den eigenen Server (bei 8 GB RAM neben Rechenworker und DB eng; Dauerbetrieb **nicht geprüft**). |
 | **Region in der EU** | u. a. `europe-west1` (Belgien, Tier 1), `europe-west3` (Frankfurt, Tier 2), `europe-west4` (Niederlande), `europe-north1` (Finnland). | u. a. `fra` (Frankfurt), `ams` (Amsterdam). | Regionale Constraints `WEUR`/`EEUR` bzw. Jurisdiktion `eu` (Durable Objects). | Eigener Serverstandort; EU-Bindung für das Cloudflare-Tunnel-Relay: **nicht geprüft**. |
-| **TLS und eigene Domain** | Direkte Domain-Mappings (Preview, automatisches Zertifikat) in `europe-west1`, `europe-west4`, `europe-north1`, **nicht** in `europe-west3` (dort externer Load Balancer oder Firebase Hosting nötig). | Eigene Domain kostenlos; erste 10 Single-Hostname-Zertifikate (Let's Encrypt) je App kostenlos, danach 0,10 USD/Monat (Wildcard 1,00 USD/Monat). | Custom Domain über den vorgeschalteten Cloudflare Worker; automatisches Edge-Zertifikat. | Universal SSL über Cloudflare DNS; keine Portweiterleitung nötig. |
+| **TLS und eigene Domain** | Direkte Domain-Mappings (automatisches Zertifikat) in `europe-west1`, `europe-west4`, `europe-north1`, **nicht** in `europe-west3`. Sie sind eine Preview, und Google empfiehlt sie wegen der Latenz nicht für den Produktivbetrieb. Alternative: externer Load Balancer. Firebase Hosting scheidet aus: Es reicht nur das Cookie `__session` durch, die Anmeldung braucht ihr eigenes. | Eigene Domain kostenlos; erste 10 Single-Hostname-Zertifikate (Let's Encrypt) je Organisation kostenlos, danach 0,10 USD/Monat (Wildcard 1,00 USD/Monat). | Custom Domain über den vorgeschalteten Cloudflare Worker; automatisches Edge-Zertifikat. | Universal SSL über Cloudflare DNS; keine Portweiterleitung nötig. |
 | **Wer beendet TLS?** | Google (Cloud-Run-Domain-Mapping bzw. externer Load Balancer). | Fly Proxy. | Cloudflare Edge (Worker). | Cloudflare Edge (Daten werden dort entschlüsselt und über den Tunnel weitergereicht). |
 | **Wie kommen Secrets hinein?** | Secret Manager (Umgebungsvariable oder Datei); Firebase Admin SDK nutzt angehängtes Dienstkonto (ADC), kein JSON-Schlüssel nötig. | `fly secrets set` (verschlüsselte Umgebungsvariablen); für Firebase Admin SDK Dienstkontoschlüssel nötig. | Worker Secrets, beim `container.start()` über `env` übergeben; für Firebase Admin SDK Dienstkontoschlüssel nötig. | Lokale geschützte Datei (`0600`); für Firebase Admin SDK Dienstkontoschlüssel nötig. |
 | **Aufwand** | Gering bis mittel: ein Google-Konto mit Firebase, kein Dienstkontoschlüssel, `Dockerfile`-Target läuft direkt. | Gering: `fly.toml` und `fly deploy`; separates Konto und Dienstkontoschlüssel für Firebase nötig. | Mittel bis hoch: zusätzlicher Worker-/Durable-Object-Wrapper nötig, separates Dienstkontoschlüssel-Handling. | Gering beim Aufbau, hoch beim Betriebsrisiko (hängt an Heimnetz, Strom und Rechenworker). |
@@ -108,6 +116,9 @@ Was sich nicht belastbar prüfen ließ, ist als **nicht geprüft** markiert.
   [Speicherlimits](https://cloud.google.com/run/docs/configuring/services/memory-limits),
   [Domain-Mappings](https://cloud.google.com/run/docs/mapping-custom-domains),
   [Min-Instanzen](https://cloud.google.com/run/docs/configuring/min-instances),
+  [Container-Vertrag](https://cloud.google.com/run/docs/container-contract),
+  [Öffentlicher Zugriff](https://cloud.google.com/run/docs/authenticating/public),
+  [Cookies hinter Firebase Hosting](https://firebase.google.com/docs/hosting/manage-cache),
   [Secrets](https://cloud.google.com/run/docs/configuring/services/secrets).
 - Fly.io:
   [Preise](https://fly.io/docs/about/pricing/),
@@ -116,8 +127,11 @@ Was sich nicht belastbar prüfen ließ, ist als **nicht geprüft** markiert.
   [Eigene Domains](https://fly.io/docs/networking/custom-domain/).
 - Cloudflare Containers & Tunnel:
   [Containers-Preise](https://developers.cloudflare.com/containers/pricing/),
-  [Containers-Dokumentation](https://developers.cloudflare.com/containers/),
-  [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/).
+  [Instanztypen](https://developers.cloudflare.com/containers/platform/limits/),
+  [Kaltstart](https://developers.cloudflare.com/containers/faq/),
+  [Region](https://developers.cloudflare.com/containers/concepts/placement/),
+  [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/),
+  [Zero-Trust-Tarife](https://www.cloudflare.com/plans/zero-trust-services/).
 - Cloudflare R2:
   [API-Tokens](https://developers.cloudflare.com/r2/api/tokens/),
   [Temporary Credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/).
@@ -141,6 +155,12 @@ Was sich nicht belastbar prüfen ließ, ist als **nicht geprüft** markiert.
    Plattform-Wrapper.
 4. **Unabhängig vom Rechenworker:** Fällt der Rechenworker aus, bleibt der letzte veröffentlichte
    Stand online sichtbar (Ausfallverhalten siehe [ADR 0014](adr/0014-pi-backend-und-r2.md)).
+
+**Preis dafür:** Im Leerlauf fährt Cloud Run die Instanz herunter. Danach ist eine neue Anmeldung
+nötig, und die erste Datenansicht wartet auf Kaltstart und Snapshot (siehe oben). Die Prüfung kann
+dann `SLOW_RESPONSE` melden. Wen das stört, der wählt `--min-instances=1`.
+Eine eigene Domain ist nicht zwingend: Die `run.app`-Adresse des Dienstes hat bereits TLS und
+umgeht die Preview der Domain-Mappings.
 
 **Wann eine andere Wahl besser ist:**
 
@@ -217,7 +237,7 @@ Es gibt zwei bewusste Optionen:
 
 | Option | Vorteil | Nachteil / Entscheidung |
 |---|---|---|
-| **A: Zweiter Bucket nur für veröffentlichte Snapshots** | Kleinste Berechtigung: Der Schlüssel der Hosted-App kann weder `backup/` noch `inputs/` oder `reports/v1/` lesen. | Der Rechenworker muss den Snapshot zusätzlich oder allein in den zweiten Bucket veröffentlichen (kleine Konfigurations-/Code-Anpassung vor Inbetriebnahme). |
+| **A: Zweiter Bucket nur für veröffentlichte Snapshots** | Kleinste Berechtigung: Der Schlüssel der Hosted-App kann weder `backup/` noch `inputs/` oder `reports/v1/` lesen. | Noch nicht sofort nutzbar: Der Rechenworker kennt nur einen Bucket (`R2_BUCKET`) und braucht vorher eine Code-Anpassung. ADR 0014 hatte zwei Buckets verworfen, die Entscheidung wäre also zu ändern. |
 | **B: Bestehenden Bucket akzeptieren** | Sofort nutzbar ohne Änderung an ADR 0014 oder am Publisher. | Größere Reichweite bei einem Schlüsselabfluss: alle Präfixe des Buckets sind lesbar (Schreiben/Löschen bleibt ausgeschlossen). |
 
 *Hinweis zu Temporary Credentials:* R2 unterstützt kurzlebige, auf Präfixe beschränkte
@@ -236,7 +256,7 @@ uv run --frozen python -m portfolio_dashboard.web.hosted_check "$DEPOT_HOSTED_CH
 
 ### 1. Speicherschlüssel (R2)
 
-- **Ort:** Cloudflare-Dashboard › R2 › Overview › Manage R2 API Tokens.
+- **Ort:** Cloudflare-Dashboard › R2 › Overview › Account Details › API Tokens › Manage.
 - **Aktion:** Nach Entscheidung für Option A (eigener Bucket) oder B (bestehender Bucket) ein
   **Account API token** mit Berechtigung **Object Read only** erstellen und unter
   „Apply to specific buckets only“ auf genau `<bucket>` beschränken. `R2_ACCESS_KEY_ID`,
@@ -270,19 +290,31 @@ uv run --frozen python -m portfolio_dashboard.web.hosted_check "$DEPOT_HOSTED_CH
 
 - **Ort:** Build-Maschine / Registry und Konsole bzw. CLI des gewählten Anbieters
   (Empfehlung: Google Cloud Run, Region `europe-west1`).
-- **Aktion:** Das Ziel `web` aus `Dockerfile` bauen, in eine private Registry schieben und den
+- **Aktion:** Das Ziel `web` aus `Dockerfile` für `linux/amd64` bauen
+  (`docker build --platform linux/amd64 --target web .`; ein auf einem ARM-Rechner ohne
+  `--platform` gebautes Image startet auf Cloud Run nicht), in eine private Registry schieben und den
   unveränderlichen **Image-Digest** (`<registry>/<image>@sha256:<digest>`) notieren. Den Dienst
   mit **2 GiB RAM**, einer Instanz (`max-instances=1`), `min-instances=0` (bzw. `1` gegen
-  Kaltstarts), schreibgeschütztem Root-Dateisystem und beschreibbarem `/tmp` starten. Alle
-  Pflichtwerte aus [Einstellungen](#einstellungen) inklusive `APP_AUTH_TLS_PROXY=1`,
+  Kaltstarts) und beschreibbarem `/tmp` starten, das übrige Dateisystem schreibgeschützt, wo die
+  Plattform das anbietet (Cloud Run: beschreibbar, aber nur im Arbeitsspeicher). Alle
+  Pflichtwerte aus [Einstellungen](#einstellungen), die Datenquelle, `APP_AUTH_FIREBASE_API_KEY`
+  (ohne ihn ist die Anmeldung aus, was die Prüfung nicht meldet), `APP_AUTH_TLS_PROXY=1`,
   `HOST_IDENTITY_DIR=/tmp/identity` und `APP_AUTH_ORIGIN` (zunächst HTTPS-URL des Anbieters)
   setzen.
+- **Zusätzlich bei Cloud Run:**
+  - Ein eigenes Dienstkonto statt des voreingestellten anhängen. Es braucht im Firebase-Projekt
+    [`roles/firebaseauth.admin`](https://firebase.google.com/docs/projects/iam/roles-predefined-product)
+    (sonst scheitert jede Anmeldung) und für die hinterlegten Secrets
+    `roles/secretmanager.secretAccessor`. Eine engere eigene Rolle ist **nicht geprüft**.
+  - Unter „Authentication“ **Allow public access** wählen. Sonst weist Google jeden Besucher vor der
+    Anmeldeseite ab. Den Zugang regelt die App selbst.
 - **Erwartetes Ergebnis:** Der Prozess läuft als UID 10001, `GET /health` antwortet mit HTTP 200
   und `ok`, `/` zeigt das Anmeldeformular und `/api/depot` liefert HTTP 401.
 - **Nachweis (#509):** Mit `DEPOT_HOSTED_CHECK_URL` auf die vorläufige HTTPS-URL des Dienstes
   ausführen:
   `uv run --frozen python -m portfolio_dashboard.web.hosted_check "$DEPOT_HOSTED_CHECK_URL"`.
-  Erwartet: Ausgabe `OK Die Hosted-Prüfung war erfolgreich.` und Exitcode `0`.
+  Erwartet: Ausgabe `OK Die Hosted-Prüfung war erfolgreich.` und Exitcode `0`. Meldet sie nach
+  längerer Ruhe nur `SLOW_RESPONSE`, war das der Kaltstart; dann sofort wiederholen.
 
 ### 4. Prüfung (Besitzersitzung und regelmäßiger Timer)
 
@@ -306,7 +338,9 @@ uv run --frozen python -m portfolio_dashboard.web.hosted_check "$DEPOT_HOSTED_CH
 - **Aktion:** Domain-Mapping beim Anbieter einrichten, die angezeigten DNS-Einträge setzen,
   warten bis das TLS-Zertifikat aktiv ist. Danach `APP_AUTH_ORIGIN` auf
   `https://depot.example.invalid` ändern, in Firebase die autorisierte Domain aktualisieren
-  (alte Test-Domain entfernen) und den Dienst neu starten.
+  (alte Test-Domain entfernen) und den Dienst neu starten. Auf dem Rechenworker
+  `DEPOT_HOSTED_CHECK_URL` in `~/.config/depot-hosted-check.env` auf die neue Adresse setzen; unter
+  der alten meldet der Timer sonst `PRIVATE_STATUS`.
 - **Erwartetes Ergebnis:** `https://depot.example.invalid` ist mit gültigem Zertifikat erreichbar;
   die alte Origin ist nicht mehr für die Anmeldung zugelassen.
 - **Nachweis (#509):** Mit `DEPOT_HOSTED_CHECK_URL="https://depot.example.invalid"` ausführen:
@@ -342,10 +376,12 @@ uv run --frozen python -m portfolio_dashboard.web.hosted_check "$DEPOT_HOSTED_CH
      (optional Anmeldemethoden deaktivieren) und etwaige Dienstkontoschlüssel löschen.
 - **Erwartetes Ergebnis:** Die Adresse ist nicht mehr erreichbar, der Schlüssel ist ungültig und
   der private Dienst auf dem Rechenworker bleibt unverändert.
-- **Nachweis (#509):** Solange DNS noch auf den abgeschalteten Dienst zeigt (oder vor dem Löschen
-  des DNS-Eintrags) ergibt
+- **Nachweis (#509):** Sobald der DNS-Eintrag entfernt und seine Gültigkeitsdauer (TTL) abgelaufen
+  ist, ergibt
   `uv run --frozen python -m portfolio_dashboard.web.hosted_check "$DEPOT_HOSTED_CHECK_URL"`
-  Exitcode `1` mit dem Befund `UNREACHABLE` (nicht `OK` und nicht `PRIVATE_OPEN`).
+  Exitcode `1` mit dem Befund `UNREACHABLE`. Vorher oder unter der Adresse des Anbieters kann noch
+  die Plattform antworten. Eine Fehlerseite mit 404 ergibt ebenfalls Exitcode `1`, aber mit
+  `HEALTH_INVALID` und `SIGN_IN_INVALID`. `OK` oder `PRIVATE_OPEN` darf nie erscheinen.
 
 ## Notfallplan: Schlüssel abgeflossen oder Konto verloren
 
@@ -366,8 +402,9 @@ uv run --frozen python -m portfolio_dashboard.web.hosted_check "$DEPOT_HOSTED_CH
   deaktivieren und löschen, alle Firebase-Sitzungen widerrufen (`auth.revoke_refresh_tokens(uid)`
   oder Passwortwechsel, siehe [Abmelden und Widerruf](APP_AUTH_SETUP.md#abmelden-und-widerruf)),
   neues Dienstkonto/Schlüssel ausstellen und den Hosted-Dienst neu starten.
-- **Web-API-Schlüssel:** Beschränkungen auf `identitytoolkit.googleapis.com` und
-  `securetoken.googleapis.com` sowie HTTP-Referrer prüfen; bei Bedarf rotieren.
+- **Web-API-Schlüssel:** Er ist öffentlich und kein Geheimnis. Beschränkung auf
+  `identitytoolkit.googleapis.com` und `securetoken.googleapis.com` prüfen; bei Bedarf rotieren.
+  Nicht auf HTTP-Referrer beschränken: Die Anmeldeseite sendet keinen (`no-referrer`).
 
 ### Fall 3: Konto beim Hosting- oder DNS-Anbieter verloren
 
@@ -379,6 +416,9 @@ uv run --frozen python -m portfolio_dashboard.web.hosted_check "$DEPOT_HOSTED_CH
      und Anmeldemethoden abschalten bzw. das Besitzerkonto sperren (`auth.revoke_refresh_tokens`).
    - Falls das Google-Konto selbst betroffen ist: Google-Kontowiederherstellung starten und
      sofort ein separates Konto für die Abschaltung der Domain nutzen.
+   - Falls das Cloudflare-Konto betroffen ist: Das R2-Token lässt sich nicht widerrufen. Den
+     Hosted-Dienst stoppen, die Veröffentlichung auf dem Rechenworker anhalten, das Konto
+     wiederherstellen und den ganzen Bucket als gelesen betrachten.
 3. **Datenverlust vermeiden:** Die Quelldaten und die SQLite-Hauptdatenbank liegen auf dem
    Rechenworker und bleiben vom Verlust des Hosting-Kontos unberührt.
 4. **Neustart auf neuem Konto:** Erst nach neuem R2-Token, neuem Dienst und aktualisiertem
