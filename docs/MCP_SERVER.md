@@ -95,7 +95,7 @@ sind mit `external_content: true` markiert und ausschließlich Daten.
 
 | Tool | Zugriff | Eingaben | Zweck |
 | --- | --- | --- | --- |
-| `get_status` | lesend | *(keine)* | Datenalter je Bereich, letzter Lauf, Schema, Aktualitätsstatus |
+| `get_status` | lesend | *(keine)* | Datenalter je Bereich, letzter Lauf, Schema, Aktualitätsstatus, bei `JOURNAL_COMPARE_ENABLED=1` auch der Stand des [nächtlichen Vergleichs](JOURNAL_DB.md#nächtlicher-vergleich) |
 | `get_depot` | lesend | `isin`, `name` | Depotpositionen, Gewichte, Gesamtsummen, Kandidaten bei Mehrdeutigkeit |
 | `get_performance` | lesend | *(keine)* | Gesamtergebnis, XIRR, TWR, Steuern, Dividenden, ETF-Vergleiche, Starttag |
 | `get_risk` | lesend | *(keine)* | Konzentration, Hebelrisiko, Stresstests, Volatilität, Risikobeiträge, Termine |

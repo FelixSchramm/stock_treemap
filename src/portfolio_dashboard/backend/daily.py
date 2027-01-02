@@ -21,6 +21,12 @@ from portfolio_dashboard.analysis_report_store import ReportStoreError
 from portfolio_dashboard.config import AppConfig, SourceKind
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
+from portfolio_dashboard.journal_db.compare import (
+    is_compare_enabled,
+    run_nightly_compare,
+    sanitize_codes,
+)
+from portfolio_dashboard.journal_db.database import configured_journal_path
 from portfolio_dashboard.journal_source import (
     JournalSource,
     build_journal_source,
@@ -426,6 +432,33 @@ def _hide_yfinance_deprecations() -> None:
     warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"yfinance\.")
 
 
+def _run_journal_compare(
+    db: sqlite3.Connection, settings: BackendSettings, day: date, clock: Callable[[], datetime],
+) -> None:
+    """Run the opt-in nightly Sheet-vs-DB comparison without affecting the depot run."""
+    if not is_compare_enabled():
+        return
+    source = settings.app_config.source
+    journal_path = configured_journal_path()
+    if source.kind is not SourceKind.GOOGLE_SHEETS or journal_path is None:
+        return
+    try:
+        outcome = run_nightly_compare(
+            journal_path, source, local_source.DEPOT_VENUES,
+            day=day, clock=clock, session_factory=build_readonly_session,
+        )
+        if outcome.status == "skipped":
+            _LOG.warning("Journalvergleich übersprungen code=%s", outcome.code)
+        elif outcome.status == "abweichung":
+            codes = sanitize_codes(outcome.codes)
+            summary = ",".join(f"{code}={count}" for code, count in codes.items())
+            _LOG.warning("Journalvergleich Abweichung anzahl=%d codes=%s", outcome.differences, summary)
+            alerts.notify_journal_compare_diff(db, outcome.differences, codes, day)
+    except Exception:
+        # The run is already published and recorded; nothing here may turn it into a failure.
+        _LOG.warning("Journalvergleich fehlgeschlagen code=compare_failed")
+
+
 def run_steps(
     db: sqlite3.Connection, db_path: Path, run: store.Run, steps: tuple[str, ...], *,
     settings_loader: Callable[[], BackendSettings], clock: Callable[[], datetime],
@@ -546,6 +579,8 @@ def run_steps(
             # A successful step run publishes nothing and so must not clear the notice of a failed run.
             write_run_status(result)
         record_run(result)
+        if run.kind == "daily" and publish is not None:
+            _run_journal_compare(db, settings, day, clock)
         return result
     except Exception as exc:
         if isinstance(exc, (_DailyError, SheetsCredentialError)):

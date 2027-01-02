@@ -1598,6 +1598,7 @@ def create_mcp_app(
     watchlist_change_service: WatchlistChangeService | DatabaseWatchlistChangeService | None = None,
     refresh_client: RequestClient | None = None,
     journal_source_label: str = "Sheet",
+    journal_compare_status_provider: Callable[[], dict[str, object] | None] | None = None,
 ) -> ASGIApp:
     """Build the authenticated, stateless JSON Streamable HTTP ASGI app for ``/mcp``.
 
@@ -1609,6 +1610,7 @@ def create_mcp_app(
     :param report_store: Optional read-only report archive repository (never from the snapshot).
     :param refresh_client: Optional request client for reading status without a booking service.
     :param journal_source_label: German display name of the selected journal source.
+    :param journal_compare_status_provider: Optional callable adding nightly comparison progress.
     :return: Wrapped ASGI application ready for uvicorn or an in-memory test client.
     """
     coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
@@ -1618,7 +1620,12 @@ def create_mcp_app(
         def status_provider() -> dict[str, object]:
             """Read snapshot status under lock to protect pinned coordinator state."""
             with lock:
-                return snapshot_status(coordinator, clock())
+                payload = snapshot_status(coordinator, clock())
+            if journal_compare_status_provider is not None:
+                compare_status = journal_compare_status_provider()
+                if compare_status is not None:
+                    payload = {**payload, "journal_compare": compare_status}
+            return payload
 
     cached_journal = (
         CachedJournalReader(journal_reader, clock=clock) if journal_reader is not None else None

@@ -10,8 +10,10 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sqlite3
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +30,15 @@ from portfolio_dashboard.backend.settings import (
     validate_journal_source,
 )
 from portfolio_dashboard.config import ConfigurationError, SourceKind
+from portfolio_dashboard.journal_db.compare import (
+    is_compare_enabled,
+    read_compare_status,
+)
+from portfolio_dashboard.journal_db.database import (
+    JournalDbError,
+    configured_journal_path,
+    open_current_journal,
+)
 from portfolio_dashboard.journal_layout import (
     JournalLayoutError,
     load_journal_layout,
@@ -165,6 +176,25 @@ def _build_journal_reader(
         db_file = environ["JOURNAL_DB_FILE"].strip()
         return DatabaseJournalSource(Path(db_file), DEPOT_VENUES).read_journal
     return _build_sheet_journal_reader(environ)
+
+
+def _build_journal_compare_status_provider(
+    environ: Mapping[str, str],
+) -> Callable[[], dict[str, object]] | None:
+    """Read nightly comparison progress when ``JOURNAL_DB_FILE`` and compare mode are active."""
+    path = configured_journal_path(environ)
+    if path is None or not is_compare_enabled(environ):
+        return None
+
+    def read() -> dict[str, object]:
+        """Return sanitized comparison counts and codes without leaking paths or values."""
+        try:
+            with closing(open_current_journal(path, read_only=True)) as db:
+                return read_compare_status(db).as_dict()
+        except (JournalDbError, sqlite3.Error, ValueError):
+            return {"available": False, "code": "journal_unavailable"}
+
+    return read
 
 
 def _build_report_store(environ: Mapping[str, str]) -> AnalysisReportRepository | None:
@@ -481,6 +511,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     watchlist_change_service = (
         _build_watchlist_change_service(os.environ) if not is_demo else None
     )
+    journal_compare_status_provider = (
+        None if is_demo else _build_journal_compare_status_provider(os.environ)
+    )
     app = create_mcp_app(
         source,
         settings,
@@ -492,6 +525,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         watchlist_change_service=watchlist_change_service,
         refresh_client=refresh_client,
         journal_source_label=journal_source_label(source_kind),
+        journal_compare_status_provider=journal_compare_status_provider,
     )
     # Keep proxy headers off and omit access logs so headers, paths and client IPs stay out of logs.
     uvicorn.run(app, host=LISTEN_HOST, port=settings.port, proxy_headers=False, access_log=False)

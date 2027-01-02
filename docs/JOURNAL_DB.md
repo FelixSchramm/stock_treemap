@@ -65,6 +65,7 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 - Migration `0005` legt vier schreibgeschützte Sichten an. Das Upgrade von Schema 4 enthält keine Lösch- oder Überschreibschritte. `tests/test_journal_db_views.py` prüft Zeilenerhalt, Integrität und Schreibschutz an einer temporären SQLite-Datei mit synthetischen Daten.
 - Migration `0006` ergänzt die leere Tabelle `journal_aktiv`. Sie kann genau einen Eintrag mit dem Aktivierungszeitpunkt in UTC aufnehmen. Alle vorhandenen Zeilen bleiben erhalten. Die Migration aktiviert die Datenbank nicht. `tests/test_journal_db_booking_service.py` prüft das Upgrade von Schema 5, den Zeilenerhalt und die Integritätsregeln an einer temporären Datei.
 - Migration `0007` erhält bestehende Watchlist-Mitgliedschaften und ergänzt den Mitgliedschaftsstatus, die Fassung sowie Belege für bestätigte manuelle Kurse. Bestehende Kurszeilen und Buchungsfassungen bleiben erhalten. Hinweise zur Bestätigung stehen im [MCP-Handbuch](BOOKING_MCP.md#korrekturen-watchlist-und-manuelle-kurse).
+- Migration `0008` ergänzt die leere Tabelle `journal_vergleich` für den [nächtlichen Vergleich](#nächtlicher-vergleich). Das Upgrade von Schema 7 ist additiv. `tests/test_journal_db_compare.py` prüft Zeilenerhalt, Integrität und die Regeln der Tabelle an einer temporären Datei.
 
 ## Buchungen und Fassungen
 
@@ -204,6 +205,24 @@ python -m portfolio_dashboard.journal_db restore-check "$SICHERUNGSDATEI"
 3. Buchungen und Korrekturen seit der letzten hochgeladenen Kopie anhand der Sheet-Historie und der Abrechnungen prüfen und fehlende Änderungen nachtragen. Wenn die alte Datenbank noch lesbar ist, sie samt SQLite-Begleitdateien für den Abgleich aufheben und mit `restore-check` die Zahl der neueren Buchungen feststellen.
 4. Erst danach `JOURNAL_DB_FILE` auf die wiederhergestellte Datei setzen. Hat die Kopie ein älteres Schema als der Code, das Upgrade wie unter [Migrationen](#migrationen) beschrieben zuerst an einer privaten Kopie erproben.
 
+## Nächtlicher Vergleich
+
+Mit `JOURNAL_COMPARE_ENABLED=1` läuft nach der Veröffentlichung des Tageslaufs ein Vergleich zwischen Sheet und Journaldatenbank — nur wenn `PORTFOLIO_SOURCE=google_sheets` gilt, `JOURNAL_DB_FILE` gesetzt ist und keine Aktiv-Markierung (`journal_aktiv`) vorliegt. Standardmäßig ist der Vergleich ausgeschaltet.
+
+1. Die Sheet-Bereiche werden einmal als eingefrorener Export im Speicher gelesen.
+2. Neue und geänderte Zeilen werden importiert (`allow_removals=False`); fehlende Buchungen bleiben stehen und zählen als `missing_booking`. Eine abgelehnte Zeile blockiert alle Importe dieser Nacht und zählt als Abweichung. Eine [Sicherung](#verschlüsselte-sicherung) legt dieser Import nicht an.
+3. Danach folgen derselbe [Abgleich](#abgleich-mit-einem-eingefrorenen-export) wie bei `reconcile` und, wenn keine Zeile abgelehnt wurde, ein Vergleich der Ergebnisse beider Quellen: Positionen, Listings, Watchlist und Hebeldaten. Die Kursspalten der Watchlist und ein unlesbarer Handelskurs (`kurs_eur`) gehören zu keinem der beiden Depots und zählen nicht.
+4. In `journal_vergleich` landen pro Tag nur Ergebnis, Abweichungszahl, Codes und Importzähler. Zwei Läufe am selben Tag zählen einmal; eine Abweichung dieses Tages gewinnt. Tage ohne Vergleich (z. B. Sheet nicht lesbar oder Lauf fehlgeschlagen) zählen weder noch setzen sie den Zähler zurück.
+5. Fehler oder Abweichungen ändern weder Status noch Ergebnis des Depot-Laufs und verzögern die Veröffentlichung nicht. Abweichungen senden eine tägliche Betriebswarnung ausschließlich mit Anzahl und Codes.
+
+Den Fortschritt (Ziel: `28 von 28` saubere Tage in Folge) zeigen:
+
+```bash
+python -m portfolio_dashboard.journal_db compare-status
+```
+
+und bei gesetztem `JOURNAL_COMPARE_ENABLED=1` das MCP-Werkzeug `get_status` im Feld `journal_compare`.
+
 ## Sicherung, Fehlerfall und Rückweg
 
 Migrationen gehen nur vorwärts. Vor dem ersten Öffnen mit einem neuen Code-Stand alle Datenbankverbindungen schließen. Die Datei kopieren, wenn keine Datei mit Endung `-journal`, `-wal` oder `-shm` mehr daneben liegt:
@@ -216,6 +235,7 @@ cp -p "$JOURNAL_DB_FILE" '<private Kopie>'
 - **Kollision in Schema 3:** Mehrfach vergebene Broker-Referenzen in gültigen Fassungen brechen Migration `0004` ab. Mit Schema-3-Code an einer privaten Kopie die kollidierenden Buchungen anhand der Abrechnungen prüfen und berechtigte Korrekturen als neue Fassungen erfassen. Das Upgrade zuerst an dieser Kopie wiederholen.
 - **Rückweg von Schema 5:** Bei einem Fehler in Migration `0005` bleiben Schema 4 und seine Daten nutzbar. Nach einem erfolgreichen Upgrade braucht der Schema-4-Code die private Kopie von vor dem Upgrade. Änderungen seit der Kopie bleiben in der beiseitegelegten Datei erhalten.
 - **Rückweg von Schema 6:** Schlägt die Migration fehl, bleibt Schema 5 nutzbar. Nach erfolgreicher Migration braucht der Schema-5-Code die private Kopie von vor dem Upgrade. Sobald Buchungen in Schema 6 hinzugekommen sind, muss die neuere Datei für den Abgleich erhalten bleiben. Die Kopie allein enthält diese Buchungen nicht.
+- **Rückweg von Schema 8 (Vergleichstabelle):** Schlägt Migration `0008` fehl, bleibt Schema 7 nutzbar. Die Tabelle `journal_vergleich` speichert ausschließlich Tageszähler und Fehlercodes (keine Namen, ISINs, Beträge, Pfade oder Sheet-IDs). Nach dem Upgrade muss bei gesetztem `JOURNAL_DB_FILE` die Datenbank vor dem nächsten Sheet-Schreibvorgang auf dem aktuellen Schema stehen, weil Sheet-Schreiber sonst zum Schutz der Aktiv-Markierung ablehnen. Für einen Rückweg auf Schema-7-Code die private Kopie von vor dem Upgrade verwenden; nach dem Rücklegen fehlen spätere Änderungen und Vergleichstage in der Kopie.
 - **Datei ist neuer als der Code** (nach einem Zurücksetzen des Codes): Sie wird abgelehnt und nicht verändert. Den neueren Code wieder einspielen oder die Kopie zurücklegen; spätere Änderungen fehlen in der Kopie.
 - **Kopie zurücklegen:** Schreiber anhalten, die Datei samt vorhandenen SQLite-Begleitdateien (`-journal`, `-wal`, `-shm`) gemeinsam wegschieben, dann die Kopie mit `cp -p` an den alten Platz legen. Alte Begleitdateien neben der Kopie können diese beschädigen.
 - **Nach einem Absturz** liegt eventuell eine `-journal`-Datei neben der Datenbank. Nicht löschen: Das nächste Öffnen räumt sie auf.
