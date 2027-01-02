@@ -96,7 +96,6 @@ class FakeSheetsSession:
         fail_status: int = 503,
         extra_get_tab: str | None = None,
         corrupt_updated_range: str | None = None,
-        corrupt_cleared_range: str | None = None,
     ) -> None:
         self.tabs: dict[str, dict[tuple[int, int], dict[str, Any]]] = (
             {name: {} for name in COPY_TABS} if tabs is None else tabs
@@ -107,7 +106,6 @@ class FakeSheetsSession:
         self.fail_status = fail_status
         self.extra_get_tab = extra_get_tab
         self.corrupt_updated_range = corrupt_updated_range
-        self.corrupt_cleared_range = corrupt_cleared_range
         self.requests: list[tuple[str, str, dict[str, Any] | None]] = []
         self.closed = False
 
@@ -158,26 +156,6 @@ class FakeSheetsSession:
     def post(self, url: str, json=None, timeout=None, allow_redirects=None, verify=None) -> _FakeResponse:
         del timeout, allow_redirects, verify
         body = json or {}
-        if url.endswith("/values:batchClear"):
-            self.requests.append(("POST:batchClear", url, body))
-            if self.fail_on == "clear":
-                return _FakeResponse(self.fail_status, {"error": {"message": "synthetic"}})
-            if self.fail_on == "clear_raise":
-                raise RuntimeError(f"boom {SHEET_ID} {NAME_A}")
-            cleared: list[str] = []
-            for cell_range in body.get("ranges", []):
-                match = _RANGE_RE.fullmatch(cell_range)
-                assert match is not None, f"unexpected clear range: {cell_range}"
-                title, c1, r1, c2, r2 = match.groups()
-                col1, row1, col2, row2 = _col_index(c1), int(r1), _col_index(c2), int(r2)
-                self.tabs[title] = {
-                    pos: val
-                    for pos, val in self.tabs[title].items()
-                    if not (row1 <= pos[0] <= row2 and col1 <= pos[1] <= col2)
-                }
-                cleared.append(self.corrupt_cleared_range or cell_range)
-            return _FakeResponse(200, {"clearedRanges": cleared})
-
         if url.endswith("/values:batchUpdate"):
             self.requests.append(("POST:batchUpdate", url, body))
             if self.fail_on == "update":
@@ -194,6 +172,10 @@ class FakeSheetsSession:
                 start_col, start_row = _col_index(c1), int(r1)
                 for r_off, row in enumerate(entry["values"]):
                     for c_off, value in enumerate(row):
+                        if value == "":
+                            # The API empties a cell that receives an empty string.
+                            self.tabs[title].pop((start_row + r_off, start_col + c_off), None)
+                            continue
                         if value_mode == "RAW":
                             uev = {"stringValue": value} if isinstance(value, str) else {"numberValue": value}
                         elif isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
@@ -228,10 +210,6 @@ class FakeSheetsSession:
                 ranges = [unquote(r) for r in parse_qs(urlsplit(url).query).get("ranges", [])]
                 assert ranges
                 for cell_range in ranges:
-                    assert validate_copy_range(cell_range) in COPY_TABS
-            elif method == "POST:batchClear":
-                assert body is not None
-                for cell_range in body["ranges"]:
                     assert validate_copy_range(cell_range) in COPY_TABS
             elif method == "POST:batchUpdate":
                 assert body is not None
@@ -325,6 +303,7 @@ def test_copy_contains_only_valid_bookings_and_replaces_old_rows(tmp_path: Path)
         COPY_TRANSACTIONS_TAB: {
             (1, 1): {"stringValue": f"{COPY_MARKER_PREFIX} – Stand: alt – {COPY_NOTICE_SUFFIX}"},
             (30, 1): {"stringValue": "T99999"},
+            (4, 18): {"stringValue": "alte Spalte"},
         },
         COPY_INSTRUMENTS_TAB: {},
         COPY_WATCHLIST_TAB: {},
@@ -368,7 +347,8 @@ def test_copy_contains_only_valid_bookings_and_replaces_old_rows(tmp_path: Path)
     assert t11_rows[0][8] == "60"
     assert t11_rows[0][11] == "korrigiert"
     assert not any(row[0] in ("T00012", "T99999") for row in non_empty_txns)
-    assert session.row_texts(COPY_TRANSACTIONS_TAB, 30) == []
+    assert max(row for row, _ in session.tabs[COPY_TRANSACTIONS_TAB]) == 13
+    assert max(col for _, col in session.tabs[COPY_TRANSACTIONS_TAB]) == 12
 
     # Active watchlist excludes removed ISIN_A.
     wl_rows = [r for r in (session.row_texts(COPY_WATCHLIST_TAB, i) for i in range(3, 10)) if r]
@@ -426,7 +406,7 @@ def test_writer_refuses_tampered_config_and_unexpected_response_tabs() -> None:
     assert outcome.code == "range_not_allowed"
     assert session.requests == []
 
-    # Unexpected tab returned by Google Sheets GET aborts before batchClear / batchUpdate.
+    # Unexpected tab returned by Google Sheets GET aborts before batchUpdate.
     extra_tab_session = FakeSheetsSession(extra_get_tab="Transaktionen")
     outcome = SheetCopyWriter(
         SheetCopyConfig(enabled=True, spreadsheet_id=SHEET_ID), extra_tab_session
@@ -435,7 +415,7 @@ def test_writer_refuses_tampered_config_and_unexpected_response_tabs() -> None:
     assert outcome.code == "range_not_allowed"
     assert [m for m, _, _ in extra_tab_session.requests] == ["GET"]
 
-    # Missing tab aborts before any clear or write.
+    # Missing tab aborts before any write.
     missing_tab_session = FakeSheetsSession(tabs={COPY_TRANSACTIONS_TAB: {}, COPY_INSTRUMENTS_TAB: {}})
     outcome = SheetCopyWriter(
         SheetCopyConfig(enabled=True, spreadsheet_id=SHEET_ID), missing_tab_session
@@ -517,8 +497,15 @@ def test_formula_prefixes_arrive_as_literal_text(tmp_path: Path, prefix: str) ->
 def test_failed_copy_keeps_booking_and_next_run_repairs_it(tmp_path: Path) -> None:
     """AC5: failed copy keeps the booking stored, MCP reports pending, next run repairs copy."""
     db_path, writer_key, reader_key = _make_journal(tmp_path)
-    failing_session = FakeSheetsSession(fail_on="update", fail_status=503)
-    working_session = FakeSheetsSession()
+    # Both sessions see the same Sheet, which still holds an earlier copy.
+    tabs = {name: {} for name in COPY_TABS}
+    assert run_sheet_copy(
+        db_path, _env(writer_key, reader_key), clock=lambda: COPY_TIME,
+        session_factory=lambda *a, **kw: FakeSheetsSession(tabs=tabs),
+    ).status == "updated"
+    earlier = {name: dict(cells) for name, cells in tabs.items()}
+    failing_session = FakeSheetsSession(tabs=tabs, fail_on="update", fail_status=503)
+    working_session = FakeSheetsSession(tabs=tabs)
     sessions = iter([failing_session, working_session])
 
     def copy_runner():
@@ -550,6 +537,8 @@ def test_failed_copy_keeps_booking_and_next_run_repairs_it(tmp_path: Path) -> No
     assert first["readback_verified"] is True
     assert first["sheet_copy"]["status"] == "pending"
     assert COPY_NOT_UPDATED_MESSAGE in first["sheet_copy"]["message"]
+    # The failed write leaves the earlier copy readable instead of blank tabs.
+    assert tabs == earlier
 
     # Booking is permanently stored in SQLite despite the failed copy.
     with closing(open_current_journal(db_path, read_only=True)) as db:
@@ -604,9 +593,43 @@ def test_booking_service_handles_copy_exception_and_skips_manual_price(tmp_path:
     assert "sheet_copy" not in price_result
     assert len(calls) == 1
 
-    # Durable receipt replay after restart marks follow-up copy status unknown.
-    replay = service._after_restart({"written": True})
-    assert replay["sheet_copy"]["status"] == "unknown"
+    # A receipt replayed after a restart marks the copy unknown, but only where one was due.
+    restarted = DatabaseBookingService(
+        db_path, source=SourceKind.JOURNAL_DB, writes_enabled=True,
+        sheet_copy_runner=boom, clock=lambda: COPY_TIME,
+    )
+    assert restarted.commit_booking(preview["token"])["sheet_copy"]["status"] == "unknown"
+    assert "sheet_copy" not in restarted.commit_booking(price_preview["token"])
+    assert len(calls) == 1
+
+
+def test_concurrent_copy_cannot_overwrite_a_newer_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second copy waits for the running one, so an older snapshot never lands last."""
+    db_path, writer_key, reader_key = _make_journal(tmp_path)
+    monkeypatch.setattr(sheet_copy, "_LOCK_WAIT_SECONDS", 0)
+    inner_session = FakeSheetsSession()
+    inner: list[sheet_copy.CopyOutcome] = []
+
+    def copy(session: FakeSheetsSession) -> sheet_copy.CopyOutcome:
+        return run_sheet_copy(
+            db_path, _env(writer_key, reader_key), clock=lambda: COPY_TIME,
+            session_factory=lambda *a, **kw: session,
+        )
+
+    class OverlappingSession(FakeSheetsSession):
+        """Starts another copy while this one has read the journal but not written yet."""
+
+        def get(self, url: str, **kwargs: Any) -> _FakeResponse:
+            inner.append(copy(inner_session))
+            return super().get(url, **kwargs)
+
+    assert copy(OverlappingSession()).status == "updated"
+    assert [(o.status, o.code) for o in inner] == [("pending", "copy_busy")]
+    assert inner_session.requests == []
+    # The lock is free again afterwards.
+    assert copy(inner_session).status == "updated"
 
 
 def test_activation_and_credential_boundaries(tmp_path: Path) -> None:
@@ -664,15 +687,8 @@ def test_activation_and_credential_boundaries(tmp_path: Path) -> None:
 
 
 def test_response_range_checks_and_tab_size_guard(tmp_path: Path) -> None:
-    """Corrupt clearedRange/updatedRange and undersized tabs fail safely without leaks."""
+    """Corrupt updatedRange and undersized tabs fail safely without leaks."""
     db_path, writer_key, reader_key = _make_journal(tmp_path)
-
-    bad_clear = FakeSheetsSession(corrupt_cleared_range="'Transaktionen'!A1:L10")
-    res = run_sheet_copy(
-        db_path, _env(writer_key, reader_key), clock=lambda: COPY_TIME, session_factory=lambda *a, **kw: bad_clear
-    )
-    assert res.status == "pending"
-    assert res.code == "sheet_invalid_response"
 
     bad_update = FakeSheetsSession(corrupt_updated_range="'Transaktionen'!A1:L10")
     res = run_sheet_copy(

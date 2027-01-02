@@ -22,6 +22,7 @@ from typing import Any, Literal
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+from portfolio_dashboard.backend.lock import backend_lock
 from portfolio_dashboard.config import ConfigurationError, SourceKind, _text
 from portfolio_dashboard.sheet_tables import INSTRUMENT_COLUMNS, TRANSACTION_COLUMNS
 
@@ -49,6 +50,7 @@ COPY_PENDING_MESSAGE = "Kopie nicht aktualisiert – Aktualisierung steht aus."
 COPY_SKIPPED_INACTIVE_MESSAGE = "Kopie übersprungen: Datenbankjournal ist nicht aktiv."
 
 _DEFAULT_TIMEOUT_SECONDS = 15.0
+_LOCK_WAIT_SECONDS = 30.0
 _BERLIN = ZoneInfo("Europe/Berlin")
 _SPREADSHEET_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 _SAFE_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -61,7 +63,7 @@ _READ_FIELDS = (
     "data(startRow,startColumn,rowData(values(userEnteredValue))))"
 )
 
-CopyEnvKeys: tuple[str, ...] = (
+_COPY_ENV_KEYS: tuple[str, ...] = (
     "JOURNAL_SHEET_COPY_ENABLED",
     "PORTFOLIO_SOURCE",
     "PORTFOLIO_SHEET_ID",
@@ -119,9 +121,9 @@ def snapshot_copy_environ(environ: Mapping[str, str]) -> dict[str, str]:
     """Keep only the settings needed by the copy runner, dropping unrelated secrets.
 
     :param environ: Process or test environment mapping.
-    :return: Copy containing only ``CopyEnvKeys``.
+    :return: Copy containing only ``_COPY_ENV_KEYS``.
     """
-    return {key: environ[key] for key in CopyEnvKeys if key in environ}
+    return {key: environ[key] for key in _COPY_ENV_KEYS if key in environ}
 
 
 def _col_index(letters: str) -> int:
@@ -406,7 +408,7 @@ class SheetCopyWriter:
         *,
         copied_at: datetime,
     ) -> CopyOutcome:
-        """Validate tabs, check ownership markers, clear old rows and write ``RAW`` strings.
+        """Validate tabs, check ownership markers and replace all content with ``RAW`` strings.
 
         :param tables: Mapping from copy tab title to rectangular string rows.
         :param copied_at: Timestamp recorded in row 1 of each tab.
@@ -483,7 +485,6 @@ class SheetCopyWriter:
             return CopyOutcome(status="not_updated", code="missing_tab", message=COPY_NOT_UPDATED_MESSAGE)
 
         # Step 2: refuse before any write if any tab holds foreign content or is too small.
-        clear_ranges: list[str] = []
         update_entries: list[dict[str, object]] = []
         row_counts: dict[str, int] = {}
         for tab in tabs:
@@ -495,16 +496,15 @@ class SheetCopyWriter:
                 return CopyOutcome(status="not_updated", code="foreign_content", message=COPY_NOT_UPDATED_MESSAGE)
             if (grid_rows and row_count > grid_rows) or (grid_cols and col_count > grid_cols):
                 return CopyOutcome(status="not_updated", code="tab_too_small", message=COPY_NOT_UPDATED_MESSAGE)
-            clear_rows = max(grid_rows, max_row, row_count)
-            clear_cols = max(grid_cols, max_col, col_count)
-            clear_range = f"{_quote_tab(tab)}!A1:{_col_letter(clear_cols)}{clear_rows}"
-            validate_copy_range(clear_range)
-            clear_ranges.append(clear_range)
-
-            update_range = f"{_quote_tab(tab)}!A1:{_col_letter(col_count)}{row_count}"
+            # Blank the old extent in the same request: fewer rows leave nothing behind, and a
+            # failed write keeps the previous copy instead of an empty tab.
+            total_rows = max(max_row, row_count)
+            total_cols = max(max_col, col_count)
+            update_range = f"{_quote_tab(tab)}!A1:{_col_letter(total_cols)}{total_rows}"
             validate_copy_range(update_range)
             # Ensure every cell leaves as a literal string so RAW never parses formulas.
-            str_rows = [[cell if isinstance(cell, str) else str(cell) for cell in row] for row in rows]
+            str_rows = _pad_rows([[str(cell) for cell in row] for row in rows], total_cols)
+            str_rows += [[""] * total_cols for _ in range(total_rows - row_count)]
             update_entries.append({
                 "range": update_range,
                 "majorDimension": "ROWS",
@@ -513,36 +513,7 @@ class SheetCopyWriter:
             # Data rows exclude row 1 (marker) and row 2 (headers).
             row_counts[tab] = max(0, row_count - 2)
 
-        # Step 3: clear all three tabs so fewer rows leave no stale data behind.
-        try:
-            with _private_transport_diagnostics():
-                clear_response = self._session.post(
-                    f"{base_url}/values:batchClear",
-                    json={"ranges": clear_ranges},
-                    timeout=self._config.timeout_seconds,
-                    allow_redirects=False,
-                    verify=True,
-                )
-                try:
-                    status = clear_response.status_code
-                    if type(status) is not int:
-                        return CopyOutcome(status="pending", code="sheet_invalid_response", message=COPY_PENDING_MESSAGE)
-                    if status != 200:
-                        return CopyOutcome(status="pending", code=_http_error_code(status), message=COPY_PENDING_MESSAGE)
-                    clear_payload = clear_response.json(parse_float=Decimal, parse_constant=_reject_constant)
-                finally:
-                    clear_response.close()
-        except Exception:
-            return CopyOutcome(status="pending", code="sheet_clear_failed", message=COPY_PENDING_MESSAGE)
-
-        if isinstance(clear_payload, Mapping) and isinstance(clear_payload.get("clearedRanges"), list):
-            try:
-                for cleared in clear_payload["clearedRanges"]:
-                    validate_copy_range(cleared)
-            except SheetCopyError:
-                return CopyOutcome(status="pending", code="sheet_invalid_response", message=COPY_PENDING_MESSAGE)
-
-        # Step 4: write all values with valueInputOption="RAW".
+        # Step 3: write all values with valueInputOption="RAW".
         try:
             with _private_transport_diagnostics():
                 write_response = self._session.post(
@@ -610,19 +581,29 @@ def run_sheet_copy(
     if not config.enabled or writer_creds is None:
         return CopyOutcome(status="skipped", code="copy_disabled", message=COPY_NOT_UPDATED_MESSAGE)
 
-    copied_at = clock().astimezone(UTC)
     try:
-        tables = _read_copy_tables(journal_path, copied_at)
+        # One copy at a time, snapshot included: otherwise a nightly copy that read the journal
+        # before a booking could overwrite the newer copy made after it.
+        with backend_lock(
+            journal_path.with_name(f"{journal_path.name}.copy"), wait_seconds=_LOCK_WAIT_SECONDS,
+        ):
+            copied_at = clock().astimezone(UTC)
+            tables = _read_copy_tables(journal_path, copied_at)
+            if tables is None:
+                return CopyOutcome(
+                    status="skipped", code="journal_not_active", message=COPY_SKIPPED_INACTIVE_MESSAGE,
+                )
+            try:
+                session = session_factory(
+                    writer_creds, enabled=True, readonly_credentials_file=reader_creds,
+                )
+            except Exception:
+                return CopyOutcome(
+                    status="pending", code="writer_credentials_invalid", message=COPY_PENDING_MESSAGE,
+                )
+            with closing(session):
+                return SheetCopyWriter(config, session).write(tables, copied_at=copied_at)
+    except TimeoutError:
+        return CopyOutcome(status="pending", code="copy_busy", message=COPY_PENDING_MESSAGE)
     except (JournalDbError, sqlite3.Error, ValueError, DecimalException, OSError):
         return CopyOutcome(status="pending", code="journal_unavailable", message=COPY_PENDING_MESSAGE)
-    if tables is None:
-        return CopyOutcome(status="skipped", code="journal_not_active", message=COPY_SKIPPED_INACTIVE_MESSAGE)
-
-    try:
-        session = session_factory(
-            writer_creds, enabled=True, readonly_credentials_file=reader_creds,
-        )
-    except Exception:
-        return CopyOutcome(status="pending", code="writer_credentials_invalid", message=COPY_PENDING_MESSAGE)
-    with closing(session):
-        return SheetCopyWriter(config, session).write(tables, copied_at=copied_at)

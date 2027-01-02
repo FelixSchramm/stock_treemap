@@ -883,13 +883,14 @@ class DatabaseBookingService(_BookingRefresh):
     def _receipt_after_restart(self, written: tuple[BookingVersion, ...], *, batch: bool) -> dict[str, object]:
         """Acknowledge the stored rows without repeating backup or refresh."""
         result = self._receipt(written, batch=batch, status="already_written", message=_ALREADY_WRITTEN)
-        return self._after_restart(result)
-
-    def _after_restart(self, result: dict[str, object]) -> dict[str, object]:
-        """Mark follow-up status unknown after replaying a durable receipt."""
-        result["backup"] = {"status": "unknown", "message": _REPLAY_PENDING}
         if self._sheet_copy_runner is not None:
             result["sheet_copy"] = {"status": "unknown", "message": _REPLAY_PENDING}
+        return self._after_restart(result)
+
+    @staticmethod
+    def _after_restart(result: dict[str, object]) -> dict[str, object]:
+        """Mark follow-up status unknown after replaying a durable receipt."""
+        result["backup"] = {"status": "unknown", "message": _REPLAY_PENDING}
         refresh = _not_queued_refresh_payload(reason=None, message=_REPLAY_PENDING, label="unbekannt")
         refresh["status"] = "unknown"
         result["refresh"] = refresh
