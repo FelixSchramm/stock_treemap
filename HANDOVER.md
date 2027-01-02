@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 493
-current_pr: 700
+next_role: WORKER
+current_issue: 494
+current_pr: null
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -16,14 +16,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - #490: common journal source contract with the Sheet as default (PR #697, merged).
 - #491: read the journal from the database with `DatabaseJournalSource` (PR #698, merged).
 - #492: nightly run and MCP transaction list use the selected source (PR #699, merged).
+- #493: watchlist and leverage inputs come from the selected source, one snapshot per run (PR #700, merged).
 
 ## In progress
 
-- **#493** (PR #700, `issue-493-journal-db-watchlist-leverage`): read watchlist and leverage inputs from the selected source using one pinned snapshot per daily run.
+- (none)
 
 ## Next step
 
-- Review **PR #700** for **#493** as `REVIEWER`. Wait for GitHub CI to turn green before merging.
+- Implement **#494** as `WORKER`: fill price gaps with the last known price and its date (only `journal_db`). It changes rendered UI.
 
 ## Open questions / decisions taken
 
