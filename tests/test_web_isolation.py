@@ -8,6 +8,7 @@ separation shown here is the app's own. ``docs/APP_AUTH.md`` names what stays un
 
 import json
 import logging
+import re
 import shutil
 import sqlite3
 import sys
@@ -814,18 +815,24 @@ def _proxy_path(template):
 
 
 def _proxy_app_routes(app):
-    """Enumerate every registered ``(method, path)`` including routers and the static mount."""
+    """Enumerate every registered ``(method, path)``; an unknown kind of route fails instead of staying unseen."""
     found = set()
     for route in app.routes:
-        if isinstance(route, APIRoute):
-            found.update((method, route.path) for method in route.methods)
-        elif isinstance(route, Mount):
+        if isinstance(route, Mount):
             found.add(("GET", f"{route.path}/{{path:path}}"))
-        elif hasattr(route, "original_router"):
-            for sub in route.original_router.routes:
-                if isinstance(sub, APIRoute):
-                    found.update((method, sub.path) for method in sub.methods)
+            continue
+        for item in route.original_router.routes if hasattr(route, "original_router") else [route]:
+            assert isinstance(item, APIRoute), item
+            found.update((method, item.path) for method in item.methods)
     return found
+
+
+def _documented_routes():
+    """Read ``(method, path) -> classification`` from the hosted route table in ``docs/APP_AUTH.md``."""
+    doc = Path(__file__).resolve().parents[1] / "docs" / "APP_AUTH.md"
+    section = doc.read_text(encoding="utf-8").split("## Routentabelle (Hosted)", 1)[1].split("\n## ", 1)[0]
+    rows = re.findall(r"^\| `([A-Z]+)` \| `([^`]+)` \| ([^|]+?) \|", section, re.MULTILINE)
+    return {(method, path): kind for method, path, kind in rows}
 
 
 def _proxy_cookie_header(response, name):
@@ -878,7 +885,6 @@ def test_every_route_blocks_untrusted_callers_behind_tls_proxy(stack, monkeypatc
         assert res.status_code == 200, res.text
         return _proxy_cookie_header(res, _TREE_SESSION), res.json()["csrf_token"]
 
-    member_cookie, member_csrf = login(_MEMBER)
     expired_cookie, expired_csrf = login(_OWNER)
     stack.clock.return_value = _NOW + timedelta(hours=9)
     # Re-issue a fresh member token/cookie at the advanced clock, then test all routes.
@@ -901,96 +907,46 @@ def test_every_route_blocks_untrusted_callers_behind_tls_proxy(stack, monkeypatc
     member_cookie, member_csrf = login(_MEMBER)
     owner_cookie, owner_csrf = login(_OWNER)
 
-    public_gets = {
-        ("GET", "/"), ("GET", "/static/tokens.css"), ("GET", _STATUS),
-        *(
-            ("GET", route.path) for route in app.routes
-            if isinstance(route, APIRoute) and route.path.startswith("/static/")
-            and route.path not in {"/static/js/auth/accounts.js", "/static/js/dom.js"}
-        ),
+    # The table lists the owner-only host; the account administration exists only without that mode.
+    classes = _documented_routes() | {
+        ("GET", "/accounts"): "Besitzer lesen",
+        ("GET", "/static/js/auth/accounts.js"): "Besitzer lesen",
+        ("GET", "/static/js/dom.js"): "Besitzer lesen",
+        ("GET", "/api/accounts"): "Besitzer lesen",
+        ("POST", "/api/accounts/{account_id}/{action}"): "abgewiesen",
     }
-    refused_posts = {
-        ("POST", "/api/requests"),
-        ("POST", "/api/assumptions/{identity:path}"),
-        ("POST", "/api/adhoc/requests"),
-        ("POST", "/api/adhoc/requests/{request_id}/valuation"),
-        ("POST", "/api/adhoc/requests/{request_id}/scenarios"),
-        ("POST", "/api/accounts/{account_id}/{action}"),
-    }
-    sign_in_pages = {"/dashboard", "/accounts"}
+    assert _proxy_app_routes(app) == set(classes)
+    own = {"Origin": _TREE["APP_AUTH_ORIGIN"]}
+    member = {**own, "X-CSRF-Token": member_csrf, "Cookie": member_cookie}
+    expired = {**own, "X-CSRF-Token": expired_csrf, "Cookie": expired_cookie}
+    owner = {**own, "X-CSRF-Token": owner_csrf, "Cookie": owner_cookie}
 
     with caplog.at_level(logging.DEBUG):
-        for method, template in sorted(_proxy_app_routes(app)):
-            path = _proxy_path(template)
-            # Anonymous (no session cookie, no CSRF).
-            anon = client.request(method, path, headers={**base, "Origin": _TREE["APP_AUTH_ORIGIN"]}, follow_redirects=False)
-            if (method, template) in public_gets:
-                assert anon.status_code == 200, (method, template, anon.status_code)
-            elif (method, template) == ("GET", "/dashboard") or (method, template) == ("GET", "/accounts"):
-                assert anon.status_code == 303, (method, template, anon.status_code)
-            elif method == "POST":
-                assert anon.status_code in {401, 403}, (method, template, anon.status_code)
+        for (method, template), kind in sorted(classes.items()):
+            def status(headers, *, method=method, path=_proxy_path(template)):
+                """Send one request behind the TLS proxy and return its status."""
+                return client.request(method, path, headers={**base, **headers}, follow_redirects=False).status_code
+
+            route = (method, template, kind)
+            session_write = route[:2] in {("POST", _STATUS), ("POST", _LOGOUT)}
+            if kind == "öffentlich" and not session_write:
+                stranger = outsider = 200
+            elif template in {"/dashboard", "/accounts"}:
+                stranger = outsider = 303
             else:
-                assert anon.status_code == 401, (method, template, anon.status_code)
-
-            # Wrong account (signed-in waiting member).
-            if (method, template) not in {("POST", _STATUS), ("POST", _LOGOUT)}:
-                member = client.request(
-                    method, path,
-                    headers={
-                        **base, "Origin": _TREE["APP_AUTH_ORIGIN"],
-                        "X-CSRF-Token": member_csrf, "Cookie": member_cookie,
-                    },
-                    follow_redirects=False,
-                )
-                if (method, template) in public_gets:
-                    assert member.status_code == 200
-                elif template in sign_in_pages:
-                    assert member.status_code == 303
-                else:
-                    assert member.status_code == 403, (method, template, member.status_code)
-
-            # Expired session.
-            if (method, template) != ("POST", _LOGOUT):
-                expired = client.request(
-                    method, path,
-                    headers={
-                        **base, "Origin": _TREE["APP_AUTH_ORIGIN"],
-                        "X-CSRF-Token": expired_csrf, "Cookie": expired_cookie,
-                    },
-                    follow_redirects=False,
-                )
-                if (method, template) in public_gets:
-                    assert expired.status_code == 200
-                elif template in sign_in_pages:
-                    assert expired.status_code == 303
-                elif method == "POST":
-                    assert expired.status_code in {401, 403}, (method, template, expired.status_code)
-                else:
-                    assert expired.status_code == 401, (method, template, expired.status_code)
-
-            # Wrong host and wrong origin on every non-static-login route (and all /api/auth routes).
-            if (method, template) not in public_gets or template == _STATUS:
+                stranger = 403 if session_write or kind == "abgewiesen" else 401
+                outsider = 403
+            assert status(own) == stranger, route
+            if route[:2] != ("POST", _LOGOUT):  # Signing out with an expired session is allowed.
+                assert status(expired) == stranger, route
+            if not session_write:
+                assert status(member) == outsider, route
+            if kind != "öffentlich" or template in {_STATUS, _LOGOUT}:
                 for bad in ({"Host": "evil.example.test"}, {"Origin": "https://evil.example.test"}):
-                    res = client.request(
-                        method, path,
-                        headers={**base, "X-CSRF-Token": owner_csrf, "Cookie": owner_cookie, **bad},
-                        follow_redirects=False,
-                    )
-                    expected = 303 if template in sign_in_pages else 403
-                    assert res.status_code == expected, (method, template, bad, res.status_code)
-
-            # Refused writes stay 403 even for the signed-in owner behind the TLS proxy.
-            if (method, template) in refused_posts:
-                owner_refused = client.request(
-                    method, path,
-                    headers={
-                        **base, "Origin": _TREE["APP_AUTH_ORIGIN"],
-                        "X-CSRF-Token": owner_csrf, "Cookie": owner_cookie,
-                    },
-                    json={},
-                )
-                assert owner_refused.status_code == 403, (method, template, owner_refused.status_code)
+                    assert status(owner | bad) == (303 if outsider == 303 else 403), (route, bad)
+            # Without a body an allowed write ends in validation, a refused one at the write guard.
+            if kind in {"abgewiesen", "Besitzer schreiben"}:
+                assert status(owner) == (403 if kind == "abgewiesen" else 422), route
 
         read_manifest.assert_not_called()
 

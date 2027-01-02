@@ -1,22 +1,18 @@
 """Offline tests for the owner-only hosted entry point ``python -m portfolio_dashboard.web.hosted`` (#505)."""
 
 import itertools
-import re
 import sqlite3
 import subprocess
 import sys
 from contextlib import closing
 from functools import partial
 from http.cookies import SimpleCookie
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from botocore.exceptions import BotoCoreError
 from conftest import copy_demo_snapshot
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from starlette.routing import Mount
 from test_snapshot_source import FakeR2Client, _r2_objects_from_dir
 from test_web_isolation import (
     _HOLDING,
@@ -27,9 +23,11 @@ from test_web_isolation import (
     _TREE,
     _TREE_SESSION,
     _client,
+    _documented_routes,
     _exchange,
     _headers,
     _Provider,
+    _proxy_app_routes,
     _sign_in,
 )
 
@@ -337,46 +335,15 @@ def test_cli_flags_and_uvicorn_disable_proxy_headers(hosted_env, monkeypatch):
     run_mock.assert_called_once()
     _, kwargs = run_mock.call_args
     assert kwargs["proxy_headers"] is False
-    assert kwargs["access_log"] is False
+    assert kwargs["access_log"] is False and kwargs["ws"] == "none"
     assert kwargs["host"] == "127.0.0.1" and kwargs["port"] == 8505
-
-
-def _collect_app_routes(app):
-    """Flatten ``app.routes`` (including FastAPI ``_IncludedRouter`` and mounts) to ``(method, path)``."""
-    found = set()
-    for route in app.routes:
-        if isinstance(route, APIRoute):
-            for method in route.methods:
-                found.add((method, route.path))
-        elif isinstance(route, Mount):
-            found.add(("GET", f"{route.path}/{{path:path}}"))
-        elif hasattr(route, "original_router"):
-            for sub in route.original_router.routes:
-                if isinstance(sub, APIRoute):
-                    for method in sub.methods:
-                        found.add((method, sub.path))
-    return found
-
-
-def _parse_documented_routes():
-    """Read the hosted route table from ``docs/APP_AUTH.md``."""
-    doc = Path(__file__).resolve().parents[1] / "docs" / "APP_AUTH.md"
-    section = doc.read_text(encoding="utf-8").split("## Routentabelle (Hosted)", 1)[1].split("\n## ", 1)[0]
-    rows = {}
-    for line in section.splitlines():
-        match = re.match(r"^\| `([A-Z]+)` \| `([^`]+)` \| ([^|]+?) \|", line)
-        if match:
-            method, path, classification = match.groups()
-            rows[(method, path)] = classification.strip()
-    return rows
 
 
 def test_documented_route_table_matches_hosted_app(hosted_env):
     """#506 AC3: every registered route and method appears in ``docs/APP_AUTH.md`` without drift."""
     app = web_hosted.build_app(hosted_env["r2"] | {"APP_AUTH_TLS_PROXY": "1"})
-    actual = _collect_app_routes(app)
-    documented = _parse_documented_routes()
-    assert actual == set(documented)
+    documented = _documented_routes()
+    assert _proxy_app_routes(app) == set(documented)
     assert set(documented.values()) == {
         "öffentlich", "Besitzer lesen", "Besitzer schreiben", "abgewiesen",
     }
