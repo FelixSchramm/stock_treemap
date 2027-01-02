@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 495
-current_pr: 706
+next_role: WORKER
+current_issue: 695
+current_pr: null
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -15,18 +15,20 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 - #490 to #494 and #693: common journal source, database reads, substitute prices and database bookings (PRs #697 to #700, #702, #704, merged).
 - #694: corrections, undo, watchlist changes and manual prices go to the selected journal; the active marker stops all Sheet writers (PR #705, merged).
+- #495: nightly Sheet-vs-database comparison after the published daily run, clean-day counter and alert, off by default (PR #706, merged).
 
 ## In progress
 
-- **#495** / PR **#706**: opt-in nightly Sheet-vs-DB comparison, migration `0008_journal_compare.sql`, CLI `compare-status`, MCP `get_status` field and sanitized alerts.
+- Nothing.
 
 ## Next step
 
-- Review PR **#706** for **#495** as `REVIEWER`.
+- Implement **#695** (read-only copy of the journal in the Sheet) as `WORKER` on a branch from `agents/journal-source`.
 
 ## Open questions / decisions taken
 
 - #703 (owner decision, not blocking): stored closes stop serving as substitutes after 14 days.
+- #707 (owner decision, not blocking): rows other than bookings that were removed from the Sheet stay a difference every night, and one failed formula in `Kurse_manuell` or `Derivate` resets the clean-day counter.
 
 ## Known pitfalls
 
