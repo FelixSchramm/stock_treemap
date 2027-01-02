@@ -21,7 +21,13 @@ from portfolio_dashboard.backend.lock import backend_lock
 from portfolio_dashboard.backend.r2 import Publisher, load_publisher
 from portfolio_dashboard.config import ConfigurationError
 
-from .database import JournalDbError, _check_location, _is_private, open_current_journal
+from .database import (
+    JournalDbError,
+    _check_location,
+    _is_private,
+    open_current_journal,
+    open_journal,
+)
 
 _PREFIX = "backup/journal/"
 _MAGIC = b"JOURNAL-BACKUP\x01"
@@ -38,11 +44,11 @@ class BackupError(Exception):
 @contextmanager
 def _private_parent(path: Path, *, forbidden_bits: int = 0o077) -> Iterator[int]:
     """Anchor operations to a verified private directory outside published paths."""
-    if not path.is_absolute() or path.parent != path.parent.resolve() or path.name in {"", ".."}:
-        raise BackupError("backup_location")
     try:
+        if not path.is_absolute() or path.parent != path.parent.resolve() or path.name in {"", ".."}:
+            raise BackupError("backup_location")
         _check_location(path)
-    except JournalDbError:
+    except (JournalDbError, RuntimeError):  # resolve() reports a symlink loop as RuntimeError.
         raise BackupError("backup_location") from None
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -102,7 +108,7 @@ def _load_key() -> AESGCM:
             key = _read_file(path.name, directory=directory, limit=33)
     except FileNotFoundError:
         raise BackupError("backup_key_missing") from None
-    except (OSError, ValueError, RuntimeError, BackupError):
+    except (OSError, ValueError, BackupError):
         raise BackupError("backup_key_invalid") from None
     if len(key) != 32:
         raise BackupError("backup_key_invalid")
@@ -174,7 +180,7 @@ def _send_pending(spool: Path, directory: int, cipher: AESGCM) -> None:
                             data = _read_file(pending, directory=directory)
                             _decrypt(cipher, data)
                             _upload(publisher, _PREFIX + name, data)
-                        except BackupError as exc:
+                        except (BackupError, OSError) as exc:
                             # Leave this copy for inspection and still send other valid snapshots.
                             failure = exc
                             continue
@@ -204,7 +210,7 @@ def _upload(publisher: Publisher, key: str, data: bytes) -> None:
 
 
 def _expired(names: Iterable[str], now: datetime) -> list[str]:
-    """Keep every copy in 48 hours and the latest copy on each of 30 UTC days."""
+    """Keep every copy in 48 hours, the latest copy on each of 30 UTC days and the newest copy of all."""
     first_day = now.date() - timedelta(days=29)
     recent = now - timedelta(hours=48)
     stamps = {}
@@ -218,7 +224,8 @@ def _expired(names: Iterable[str], now: datetime) -> list[str]:
             stamps[name] = stamp
             if stamp.date() >= first_day:
                 daily[stamp.date()] = name
-    keep = set(daily.values())
+    # Without bookings no new copy arrives, so the newest one must outlive the 30 days.
+    keep = {*daily.values(), max(stamps, default=None)}
     return [name for name, stamp in stamps.items() if stamp < recent and name not in keep]
 
 
@@ -238,7 +245,8 @@ def _restored(file: Path) -> Iterator[tuple[bytes, sqlite3.Connection]]:
             os.fchmod(output.fileno(), 0o600)
             output.write(data)
         try:
-            db = open_current_journal(scratch, read_only=True)
+            # Migrating the scratch file accepts copies from before a schema upgrade; the data stay as saved.
+            db = open_journal(scratch)
         except JournalDbError:
             raise BackupError("backup_invalid") from None
         with closing(db):

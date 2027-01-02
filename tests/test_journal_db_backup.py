@@ -262,20 +262,23 @@ def test_manual_backup_and_restore_foreign_key_check(journal, r2_client, capsys,
     assert not target.exists()
 
 
-@pytest.mark.parametrize("conflict", [False, True])
-def test_one_bad_pending_copy_does_not_block_new_backups(conflict, journal, r2_client, capsys):
+@pytest.mark.parametrize("problem", ["conflict", "contents", "permissions"])
+def test_one_bad_pending_copy_does_not_block_new_backups(problem, journal, r2_client, capsys):
     """Keep the unresolved copy while a good local snapshot reaches R2."""
     live, _, spool = journal
     assert _import(capsys, live)["backup"] == "backup_complete"
     (sent,) = spool.glob("*.enc")
     pending = sent.rename(sent.with_suffix(sent.suffix + ".pending"))
-    if conflict:
+    if problem == "conflict":
         r2_client.objects[PREFIX + sent.name] = b"unrelated object"
         expected = "backup_object_conflict"
-    else:
+    elif problem == "contents":
         del r2_client.objects[PREFIX + sent.name]
         pending.write_bytes(b"synthetic plaintext")
         expected = "backup_invalid"
+    else:
+        pending.chmod(0o644)
+        expected = "file_unavailable"
     assert _command(capsys, "backup", status=1) == {"code": expected}
     assert pending.exists()
     (new,) = spool.glob("*.enc")
@@ -310,6 +313,9 @@ def test_restore_refuses_public_and_concurrently_created_targets(journal, r2_cli
     target = public / "refused.sqlite"
     assert _command(capsys, "restore", download, target, status=1) == {"code": "backup_location"}
     assert not target.exists()
+    loop = live.parent / "loop"
+    loop.symlink_to(loop)
+    assert _command(capsys, "restore", download, loop / "x.sqlite", status=1) == {"code": "backup_location"}
 
     link = os.link
     target = live.with_name("competing.sqlite")
@@ -324,12 +330,11 @@ def test_restore_refuses_public_and_concurrently_created_targets(journal, r2_cli
     assert target.read_bytes() == b"competing file"
 
 
-def test_retention_utc_boundaries_pagination_and_prefix(journal, r2_client, capsys, monkeypatch):
-    """AC6: keep recent and daily copies locally and remotely, ignoring other object names."""
-    now = datetime(2026, 8, 31, 12, 0, tzinfo=UTC)
+def _freeze(monkeypatch, now):
+    """Run the following backup commands at a fixed UTC moment."""
 
     class Clock(datetime):
-        """Freeze the retention run at a fixed UTC moment."""
+        """Replace only the current time and keep parsing and arithmetic."""
 
         @classmethod
         def now(cls, tz=None):
@@ -337,6 +342,27 @@ def test_retention_utc_boundaries_pagination_and_prefix(journal, r2_client, caps
             return now.astimezone(tz)
 
     monkeypatch.setattr(backup, "datetime", Clock)
+
+
+def test_retention_keeps_the_newest_copy_without_new_bookings(journal, r2_client, capsys, monkeypatch):
+    """AC6: months without a booking never delete the last copy of the journal."""
+    live, _, spool = journal
+    start = datetime(2026, 8, 31, 12, 0, tzinfo=UTC)
+    _freeze(monkeypatch, start)
+    _import(capsys, live)
+    _freeze(monkeypatch, start + timedelta(hours=1))
+    assert _command(capsys, "backup") == {"code": "backup_complete"}
+    newest = max(file.name for file in spool.glob("*.enc"))
+    _freeze(monkeypatch, start + timedelta(days=90))
+    assert _command(capsys, "backup", "--pending") == {"code": "backup_complete"}
+    assert [file.name for file in spool.glob("*.enc")] == [newest]
+    assert set(r2_client.objects) == {PREFIX + newest}
+
+
+def test_retention_utc_boundaries_pagination_and_prefix(journal, r2_client, capsys, monkeypatch):
+    """AC6: keep recent and daily copies locally and remotely, ignoring other object names."""
+    now = datetime(2026, 8, 31, 12, 0, tzinfo=UTC)
+    _freeze(monkeypatch, now)
     _, _, spool = journal
     spool.mkdir(mode=0o700)
     keep, remove = set(), set()
@@ -363,7 +389,7 @@ def test_retention_utc_boundaries_pagination_and_prefix(journal, r2_client, caps
 
 
 def test_restored_previous_schema_can_upgrade(tmp_path, paths, r2_client, capsys, monkeypatch):
-    """Rehearse rollback and upgrade on a disposable Schema 4 snapshot with whole booking history."""
+    """A copy from before a schema upgrade stays usable with the newer code and keeps its rows."""
     live, key = paths
     target = live.with_name("recovered.sqlite")
     scripts = tmp_path / "schema4"
@@ -376,10 +402,16 @@ def test_restored_previous_schema_can_upgrade(tmp_path, paths, r2_client, capsys
             pass
         _command(capsys, "backup-key", "--create", key)
         assert _import(capsys, live)["backup"] == "backup_complete"
-        assert _command(capsys, "restore", _download(live, r2_client), target) == {"code": "restored"}
-        with closing(open_journal(target)) as db:
+        with closing(open_journal(live)) as db:
             rows = db.execute("SELECT * FROM buchung").fetchall()
-            assert db.execute("PRAGMA user_version").fetchone() == (4,)
+    download = _download(live, r2_client)
+    with closing(open_journal(live)):
+        pass
+    assert _command(capsys, "restore-check", download) == {"code": "restore_checked", "newer_bookings": 0}
+    assert _command(capsys, "restore", download, target) == {"code": "restored"}
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (4,)
+        assert db.execute("SELECT * FROM buchung").fetchall() == rows
     with closing(open_journal(target)) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (5,)
         assert db.execute("SELECT * FROM buchung").fetchall() == rows
