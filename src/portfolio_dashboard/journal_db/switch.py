@@ -19,11 +19,16 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
 
-from portfolio_dashboard.sheet_tables import PRICE_COLUMNS, TRANSACTION_COLUMNS
+from portfolio_dashboard.sheet_tables import (
+    INSTRUMENT_COLUMNS,
+    PRICE_COLUMNS,
+    TRANSACTION_COLUMNS,
+    InstrumentRecord,
+)
 from portfolio_dashboard.watchlist_sheet import BASIC_HEADERS, OPTIONAL_HEADERS
 
 from . import backup
-from .bookings import _INSTRUMENT_LABELS, JournalRepository
+from .bookings import _INSTRUMENT_LABELS, BookingVersion, JournalRepository
 from .compare import GOAL_CLEAN_DAYS, read_compare_status
 from .database import active_journal_since, open_current_journal
 from .frozen import check_export_target
@@ -310,15 +315,15 @@ def activate(
         db.execute("INSERT INTO journal_aktiv (singleton, aktiv_seit) VALUES (1, ?)", (stamp,))
         db.execute(
             "INSERT INTO journal_wechsel ("
-            "singleton, konto_id, aktiv_seit, buchung_stand, kurs_stand, watchlist_stand, "
-            "exportiert_am, export_stand"
-            ") VALUES (1, ?, ?, ?, ?, ?, NULL, NULL)",
+            "singleton, konto_id, aktiv_seit, buchung_stand, kurs_stand, watchlist_stand, instrument_stand"
+            ") VALUES (1, ?, ?, ?, ?, ?, ?)",
             (
                 account_id,
                 stamp,
                 json.dumps(bookings, sort_keys=True, separators=(",", ":")),
                 json.dumps(prices, sort_keys=True, separators=(",", ":")),
                 json.dumps({isin: version for isin, (_, version) in watchlist.items()}, sort_keys=True, separators=(",", ":")),
+                json.dumps([record.isin for record in JournalRepository(db, account_id=account_id).instruments()]),
             ),
         )
     return stamp
@@ -333,6 +338,65 @@ def _write_private_json(target: Path, payload: Mapping[str, object]) -> None:
         output.flush()
         os.fsync(output.fileno())
         os.link(output.name, target)
+
+
+def _booking_row(version: BookingVersion) -> list[str]:
+    """Format a booking in the column order of the Sheet table Transaktionen."""
+    b = version.booking
+    return [
+        version.txn_id,
+        _day_text(b.day),
+        b.isin,
+        b.kind.value,
+        _german_decimal(b.quantity),
+        _german_decimal(b.price_eur),
+        _german_decimal(b.fee_eur),
+        _german_decimal(b.tax_eur),
+        _german_decimal(b.amount_eur),
+        b.reference or "",
+        b.broker_ref or "",
+        b.note or "",
+    ]
+
+
+def _instrument_row(record: InstrumentRecord) -> list[str]:
+    """Format an instrument in the column order of the Sheet table Instrumente."""
+    return [
+        record.isin,
+        record.name,
+        _INSTRUMENT_LABELS[record.instrument_type],
+        record.equity_form.value if record.equity_form is not None else "",
+        record.share_class or "",
+        record.underlying_isin or "",
+        record.category or "",
+        record.google_symbol or "",
+        record.yahoo_symbol or "",
+        record.yahoo_venue or "",
+        record.currency or "",
+        _day_text(record.verified_on) if record.verified_on is not None else "",
+    ]
+
+
+def _watchlist_row(
+    record: InstrumentRecord, note: str | None, provisional: bool, candidate: tuple[str, str, str] | None,
+) -> list[str]:
+    """Format a watchlist entry in the column order of the Sheet watchlist."""
+    if candidate is not None:
+        listing = candidate
+    elif provisional:
+        # The database reader ignores unverified listings, so the same hint in the Sheet would be a difference.
+        listing = ("", "", "")
+    else:
+        listing = (record.yahoo_symbol or "", record.yahoo_venue or "", record.currency or "")
+    return [
+        record.name, "", "", "", record.display_ticker or "", _INSTRUMENT_LABELS[record.instrument_type],
+        *listing, record.category or "", "" if _is_internal(record.isin) else record.isin, note or "",
+    ]
+
+
+def _is_internal(isin: str) -> bool:
+    """Recognize database-only IDs, which the Sheet does not accept as an ISIN."""
+    return isin.startswith("X-")
 
 
 def export_changes_since_switch(
@@ -353,192 +417,90 @@ def export_changes_since_switch(
     :param clock: Injected UTC clock for the export timestamp.
     :param account_id: Journal account identifier (defaults to ``1``).
     :return: Counts per exported table (no values, names, ISINs or paths).
-    :raises SwitchError: The database is not marked active.
+    :raises SwitchError: The database is not active or was not activated with :func:`activate`.
     :raises FrozenExportError: Target path is unsafe or already exists.
     """
     checked_target = check_export_target(target)
-    now = clock().astimezone(UTC)
-    exported_at = _utc_stamp(now)
+    exported_at = _utc_stamp(clock())
 
     with closing(open_current_journal(path, read_only=False)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         since = active_journal_since(db)
         if since is None:
             raise SwitchError("journal_not_active", "Die Journaldatenbank ist nicht aktiv.")
-        since_dt = datetime.fromisoformat(since)
-
-        baseline_row = db.execute(
-            "SELECT aktiv_seit, buchung_stand, kurs_stand, watchlist_stand "
-            "FROM journal_wechsel WHERE singleton = 1 AND konto_id = ?",
-            (account_id,),
+        baseline = db.execute(
+            "SELECT buchung_stand, kurs_stand, watchlist_stand, instrument_stand "
+            "FROM journal_wechsel WHERE singleton = 1 AND konto_id = ? AND aktiv_seit = ?",
+            (account_id, since),
         ).fetchone()
-        if baseline_row is not None and baseline_row[0] == since:
-            base_bookings: dict[str, int] | None = json.loads(baseline_row[1])
-            base_prices: dict[str, int] | None = json.loads(baseline_row[2])
-            base_watchlist: dict[str, int] | None = json.loads(baseline_row[3])
-            has_matching_baseline = True
-        else:
-            base_bookings = None
-            base_prices = None
-            base_watchlist = None
-            has_matching_baseline = False
-
-        cur_bookings, cur_prices, cur_watchlist = _state_maps(db, account_id)
-        digest = _state_digest(cur_bookings, cur_prices, cur_watchlist)
+        if baseline is None:
+            raise SwitchError("switch_baseline_missing", "Der Ausgangsstand der Umstellung fehlt in der Datenbank.")
+        base_bookings, base_prices, base_watchlist, base_instruments = map(json.loads, baseline)
 
         repo = JournalRepository(db, account_id=account_id)
-        transactions: list[list[str]] = []
-        removed_bookings: list[list[str]] = []
-        active_changed = []
-        removed_changed = []
-        for version in repo.latest_bookings():
-            changed = (
-                version.version > base_bookings.get(version.txn_id, 0)
-                if base_bookings is not None
-                else version.recorded_at >= since_dt
-            )
-            if not changed:
-                continue
-            if version.removed:
-                if base_bookings is None or version.txn_id in base_bookings:
-                    removed_changed.append(version)
-            else:
-                active_changed.append(version)
-
-        def _booking_row(version) -> list[str]:
-            b = version.booking
-            return [
-                version.txn_id,
-                _day_text(b.day),
-                b.isin,
-                b.kind.value,
-                _german_decimal(b.quantity),
-                _german_decimal(b.price_eur),
-                _german_decimal(b.fee_eur),
-                _german_decimal(b.tax_eur),
-                _german_decimal(b.amount_eur),
-                b.reference or "",
-                b.broker_ref or "",
-                b.note or "",
-            ]
-
-        active_changed.sort(key=lambda v: (v.booking.day, v.txn_id))
-        removed_changed.sort(key=lambda v: (v.booking.day, v.txn_id))
-        transactions = [_booking_row(v) for v in active_changed]
-        removed_bookings = [_booking_row(v) for v in removed_changed]
-
-        latest_prices: dict[tuple[str, str], str] = {}
-        price_query = db.execute(
-            "SELECT isin, nummer, datum, kurs_eur, erfasst_am "
-            "FROM kurs_manuell WHERE konto_id = ? ORDER BY isin, nummer",
-            (account_id,),
-        ).fetchall()
-        for isin, number, day_text, price_text, recorded_at in price_query:
-            changed = (
-                int(number) > base_prices.get(isin, 0)
-                if base_prices is not None
-                else datetime.fromisoformat(recorded_at) >= since_dt
-            )
-            if changed:
-                latest_prices[(isin, day_text or "")] = _german_decimal(Decimal(price_text))
-        price_rows = [
-            [isin, day_text, price_value]
-            for (isin, day_text), price_value in sorted(latest_prices.items())
+        instruments = {record.isin: record for record in repo.instruments()}
+        new_instruments = [
+            _instrument_row(record) for isin, record in instruments.items()
+            if isin not in base_instruments and not _is_internal(isin)
         ]
 
-        instruments = {record.isin: record for record in repo.instruments()}
+        changed = sorted(
+            (v for v in repo.latest_bookings() if v.version > base_bookings.get(v.txn_id, 0)),
+            key=lambda v: (v.booking.day, v.txn_id),
+        )
+        transactions = [_booking_row(v) for v in changed if not v.removed]
+        # A booking added and removed since the switch never reached the Sheet.
+        removed_bookings = [_booking_row(v) for v in changed if v.removed and v.txn_id in base_bookings]
+
+        latest_prices: dict[tuple[str, str], str] = {}
+        for isin, number, day_text, price_text in db.execute(
+            "SELECT isin, nummer, datum, kurs_eur FROM kurs_manuell WHERE konto_id = ? ORDER BY isin, nummer",
+            (account_id,),
+        ):
+            if number > base_prices.get(isin, 0):
+                latest_prices[(isin, day_text or "")] = _german_decimal(Decimal(price_text))
+        price_rows = [[isin, day_text, price] for (isin, day_text), price in sorted(latest_prices.items())]
+
         candidates = repo.watchlist_candidate_listings()
         watchlist_rows: list[list[str]] = []
         removed_watchlist: list[list[str]] = []
-        wl_query = db.execute(
-            "SELECT isin, notiz, aktiv, fassung FROM watchlist WHERE konto_id = ? ORDER BY isin",
+        for isin, note, provisional, active, version in db.execute(
+            "SELECT isin, notiz, provisional, aktiv, fassung FROM watchlist WHERE konto_id = ? ORDER BY isin",
             (account_id,),
-        ).fetchall()
-        for isin, note, active_flag, version in wl_query:
-            changed = base_watchlist is None or int(version) > base_watchlist.get(isin, 0)
-            if not changed:
+        ):
+            if version <= base_watchlist.get(isin, 0):
                 continue
-            record = instruments.get(isin)
-            if record is None:
-                name, inst_type, symbol, venue, currency, category = "", "", "", "", "", ""
-            else:
-                name = record.name
-                inst_type = _INSTRUMENT_LABELS[record.instrument_type]
-                category = record.category or ""
-                if isin in candidates:
-                    symbol, venue, currency = candidates[isin]
-                else:
-                    symbol = record.yahoo_symbol or ""
-                    venue = record.yahoo_venue or ""
-                    currency = record.currency or ""
-            row = [
-                name, "", "", "", "", inst_type, symbol, venue, currency, category, isin, note or "",
-            ]
-            if active_flag:
+            row = _watchlist_row(instruments[isin], note, bool(provisional), candidates.get(isin))
+            if active:
                 watchlist_rows.append(row)
-            elif base_watchlist is None or isin in base_watchlist:
+            elif isin in base_watchlist:
                 removed_watchlist.append(row)
 
-        payload: dict[str, object] = {
-            "version": 1,
-            "active_since": since,
-            "exported_at": exported_at,
-            "columns": {
-                "transaktionen": list(TRANSACTION_COLUMNS),
-                "watchlist": list(WATCHLIST_EXPORT_COLUMNS),
-                "kurse_manuell": list(PRICE_COLUMNS),
-            },
+        tables = {
+            "instrumente": new_instruments,
             "transaktionen": transactions,
             "removed_bookings": removed_bookings,
             "watchlist": watchlist_rows,
             "removed_watchlist": removed_watchlist,
             "kurse_manuell": price_rows,
         }
-        _write_private_json(checked_target, payload)
-
-        if has_matching_baseline:
-            db.execute(
-                "UPDATE journal_wechsel SET exportiert_am = ?, export_stand = ? "
-                "WHERE singleton = 1 AND konto_id = ?",
-                (exported_at, digest, account_id),
-            )
-        else:
-            # Without a recorded switch baseline, anchor only rows created strictly before activation.
-            pre_bookings = {
-                v.txn_id: v.version for v in repo.latest_bookings() if v.recorded_at < since_dt
-            }
-            pre_prices = {
-                isin: int(number)
-                for isin, number, recorded_at in db.execute(
-                    "SELECT isin, MAX(nummer), MAX(erfasst_am) FROM kurs_manuell "
-                    "WHERE konto_id = ? GROUP BY isin",
-                    (account_id,),
-                )
-                if datetime.fromisoformat(recorded_at) < since_dt
-            }
-            db.execute(
-                "INSERT OR REPLACE INTO journal_wechsel ("
-                "singleton, konto_id, aktiv_seit, buchung_stand, kurs_stand, watchlist_stand, "
-                "exportiert_am, export_stand"
-                ") VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    account_id,
-                    since,
-                    json.dumps(pre_bookings, sort_keys=True, separators=(",", ":")),
-                    json.dumps(pre_prices, sort_keys=True, separators=(",", ":")),
-                    "{}",
-                    exported_at,
-                    digest,
-                ),
-            )
-
-    return {
-        "transaktionen": len(transactions),
-        "removed_bookings": len(removed_bookings),
-        "watchlist": len(watchlist_rows),
-        "removed_watchlist": len(removed_watchlist),
-        "kurse_manuell": len(price_rows),
-    }
+        _write_private_json(checked_target, {
+            "version": 1,
+            "active_since": since,
+            "exported_at": exported_at,
+            "columns": {
+                "instrumente": list(INSTRUMENT_COLUMNS),
+                "transaktionen": list(TRANSACTION_COLUMNS),
+                "watchlist": list(WATCHLIST_EXPORT_COLUMNS),
+                "kurse_manuell": list(PRICE_COLUMNS),
+            },
+            **tables,
+        })
+        db.execute(
+            "UPDATE journal_wechsel SET exportiert_am = ?, export_stand = ? WHERE singleton = 1 AND konto_id = ?",
+            (exported_at, _state_digest(*_state_maps(db, account_id)), account_id),
+        )
+    return {name: len(rows) for name, rows in tables.items()}
 
 
 def deactivate(path: Path, *, account_id: int = 1) -> dict[str, str]:

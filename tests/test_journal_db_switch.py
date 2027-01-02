@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from portfolio_dashboard.config import SourceConfig, SourceKind
+from portfolio_dashboard.instruments import EquityForm
 from portfolio_dashboard.journal_db import __main__ as cli
 from portfolio_dashboard.journal_db import (
     backup,
@@ -57,6 +58,8 @@ SHARE_A = "XX0000000001"
 SHARE_B = "XX0000000002"
 DERIV = "XX0000000003"
 SHARE_C = "XX0000000004"
+NEW_BOUGHT = "XX0000000005"
+NEW_WATCHED = "XX0000000006"
 NAME_A = "Synthetic Alpha Secret"
 NAME_B = "Synthetic Beta Secret"
 NAME_C = "Synthetic Gamma Secret"
@@ -216,16 +219,17 @@ def test_migration_0009_upgrades_schema_8_and_enforces_constraints(
         # Valid row succeeds.
         with db:
             db.execute(
-                "INSERT INTO journal_wechsel VALUES (1, 1, '2026-02-01T00:00:00Z', '{}', '{}', '{}', NULL, NULL)"
+                "INSERT INTO journal_wechsel VALUES (1, 1, '2026-02-01T00:00:00Z', '{}', '{}', '{}', '[]', NULL, NULL)"
             )
         # Integrity constraints reject malformed rows.
         bad_inserts = [
-            "INSERT INTO journal_wechsel VALUES (2, 1, '2026-02-01T00:00:00Z', '{}', '{}', '{}', NULL, NULL)",
-            "INSERT INTO journal_wechsel VALUES (1, 99, '2026-02-01T00:00:00Z', '{}', '{}', '{}', NULL, NULL)",
-            "INSERT INTO journal_wechsel VALUES (1, 1, 'not-a-timestamp', '{}', '{}', '{}', NULL, NULL)",
-            "INSERT INTO journal_wechsel VALUES (1, 1, '2026-02-01T00:00:00Z', '[]', '{}', '{}', NULL, NULL)",
-            "INSERT INTO journal_wechsel VALUES (1, 1, '2026-02-01T00:00:00Z', '{}', '{}', '{}', '2026-02-02T00:00:00Z', NULL)",
-            "INSERT INTO journal_wechsel VALUES (1, 1, '2026-02-01T00:00:00Z', '{}', '{}', '{}', NULL, 'abc')",
+            "INSERT INTO journal_wechsel VALUES (2, 1, '2026-02-01T00:00:00Z', '{}', '{}', '{}', '[]', NULL, NULL)",
+            "INSERT INTO journal_wechsel VALUES (1, 99, '2026-02-01T00:00:00Z', '{}', '{}', '{}', '[]', NULL, NULL)",
+            "INSERT INTO journal_wechsel VALUES (1, 1, 'not-a-timestamp', '{}', '{}', '{}', '[]', NULL, NULL)",
+            "INSERT INTO journal_wechsel VALUES (1, 1, '2026-02-01T00:00:00Z', '[]', '{}', '{}', '[]', NULL, NULL)",
+            "INSERT INTO journal_wechsel VALUES (1, 1, '2026-02-01T00:00:00Z', '{}', '{}', '{}', '{}', NULL, NULL)",
+            "INSERT INTO journal_wechsel VALUES (1, 1, '2026-02-01T00:00:00Z', '{}', '{}', '{}', '[]', '2026-02-02T00:00:00Z', NULL)",
+            "INSERT INTO journal_wechsel VALUES (1, 1, '2026-02-01T00:00:00Z', '{}', '{}', '{}', '[]', NULL, 'abc')",
         ]
         for sql in bad_inserts:
             with pytest.raises(sqlite3.IntegrityError):
@@ -401,6 +405,7 @@ def test_ac3_ac4_ac5_end_to_end_switch_changes_export_deactivate_and_reconcile(
     assert code == 0
     assert payload["code"] == "changes_exported"
     assert payload["counts"] == {
+        "instrumente": 0,
         "transaktionen": 2,
         "removed_bookings": 0,
         "watchlist": 0,
@@ -494,6 +499,7 @@ def test_changes_export_covers_watchlist_and_removals_and_refuses_overwrite(tmp_
     target = tmp_path / "private" / "export.json"
     counts = switch.export_changes_since_switch(path, target, clock=_clock(SWITCH_NOW + timedelta(minutes=5)))
     assert counts == {
+        "instrumente": 0,
         "transaktionen": 0,
         "removed_bookings": 1,
         "watchlist": 1,
@@ -514,24 +520,79 @@ def test_changes_export_covers_watchlist_and_removals_and_refuses_overwrite(tmp_
     assert info["active_since"] == "2026-03-28T22:00:00Z"
 
 
-def test_raw_sql_activation_fallback_exports_and_allows_deactivation(tmp_path: Path) -> None:
-    """A database activated via raw SQL without ``journal_wechsel`` can still export and deactivate."""
+def test_way_back_with_new_instruments_and_watchlist_entries_has_no_differences(tmp_path: Path) -> None:
+    """Instruments first stored after the switch reach the Sheet with their bookings and watchlist rows."""
     path = _journal_with_clean_days(tmp_path)
-    active_since = datetime(2026, 3, 28, 22, 0, tzinfo=UTC)
+    _write_backup_marker(path, SWITCH_NOW - timedelta(hours=1))
+    switch.activate(path, clock=_clock(SWITCH_NOW))
     with closing(open_current_journal(path, read_only=False)) as db, db:
-        db.execute("INSERT INTO journal_aktiv VALUES (1, ?)", ("2026-03-28T22:00:00Z",))
+        repo = JournalRepository(db)
+        for isin, name in ((NEW_BOUGHT, "Synthetic Bought"), (NEW_WATCHED, "Synthetic Watched")):
+            repo.add_instrument(InstrumentRecord(
+                isin, name, InstrumentType.STOCK, 0, EquityForm.SHARE, category="Core",
+                yahoo_symbol="NEW.DE", yahoo_venue="GER", currency="EUR",
+            ))
+        repo.add_booking(Booking(
+            date(2026, 3, 29), NEW_BOUGHT, TransactionKind.BUY, Decimal("2"), amount_eur=Decimal("20"),
+        ))
+        repo.set_watchlist_membership(WatchlistEntry(NEW_WATCHED, provisional=True), enabled=True)
+        repo.set_watchlist_membership(WatchlistEntry(SHARE_C), enabled=True)
 
-    # switch-check flags journal_already_active.
-    check = switch.switch_check(path, clock=_clock(active_since))
-    assert not check.ready
-    assert "journal_already_active" in check.codes
+    target = tmp_path / "private" / "changes.json"
+    counts = switch.export_changes_since_switch(path, target, clock=_clock(SWITCH_NOW))
+    assert counts == {
+        "instrumente": 2, "transaktionen": 1, "removed_bookings": 0,
+        "watchlist": 2, "removed_watchlist": 0, "kurse_manuell": 0,
+    }
+    exported = json.loads(target.read_text(encoding="utf-8"))
+    assert exported["columns"]["instrumente"] == list(INSTRUMENT_COLUMNS)
+    switch.deactivate(path)
 
-    target = tmp_path / "private" / "fallback.json"
-    counts = switch.export_changes_since_switch(path, target, clock=_clock(active_since + timedelta(minutes=1)))
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
-    assert counts["transaktionen"] >= 0
-    info = switch.deactivate(path)
-    assert info["active_since"] == "2026-03-28T22:00:00Z"
+    sheet = _export()
+    for table in ("instrumente", "transaktionen", "watchlist"):
+        sheet["tables"][table].extend(exported[table])
+    with closing(open_current_journal(path, read_only=False)) as db:
+        outcome = compare.compare_frozen_export(
+            db, path, sheet, DEPOT_VENUES, day=SWITCH_DAY + timedelta(days=1), clock=_clock(SWITCH_NOW),
+        )
+    assert (outcome.status, outcome.codes) == ("ok", {})
+    assert outcome.imported_new == outcome.imported_changed == 0
+
+
+def test_changes_export_leaves_internal_ids_out_of_the_sheet_rows(tmp_path: Path) -> None:
+    """A watchlist candidate without ISIN keeps its listing, but its database-only ID is not exported."""
+    path = _journal_with_clean_days(tmp_path)
+    _write_backup_marker(path, SWITCH_NOW - timedelta(hours=1))
+    switch.activate(path, clock=_clock(SWITCH_NOW))
+    with closing(open_current_journal(path, read_only=False)) as db, db:
+        repo = JournalRepository(db)
+        added = repo.add_instrument_without_isin(InstrumentRecord("", "Synthetic Candidate", InstrumentType.STOCK, 0))
+        repo.set_watchlist_membership(WatchlistEntry(added.isin, provisional=True), enabled=True)
+        repo.add_watchlist_candidate_listing(added.isin, ("CAND.DE", "GER", "EUR"))
+
+    target = tmp_path / "private" / "changes.json"
+    switch.export_changes_since_switch(path, target, clock=_clock(SWITCH_NOW))
+    exported = json.loads(target.read_text(encoding="utf-8"))
+    assert exported["instrumente"] == []
+    assert exported["watchlist"] == [
+        ["Synthetic Candidate", "", "", "", "", "Aktie", "CAND.DE", "GER", "EUR", "", "", ""],
+    ]
+
+
+def test_marker_without_baseline_refuses_export_and_deactivation(tmp_path: Path) -> None:
+    """A marker that ``activate`` did not set has no baseline, so no export can claim to be complete."""
+    path = _journal_with_clean_days(tmp_path)
+    with closing(open_current_journal(path, read_only=False)) as db, db:
+        db.execute("INSERT INTO journal_aktiv VALUES (1, '2026-03-28T22:00:00Z')")
+
+    target = tmp_path / "private" / "changes.json"
+    with pytest.raises(switch.SwitchError) as exc:
+        switch.export_changes_since_switch(path, target)
+    assert exc.value.code == "switch_baseline_missing"
+    assert not target.exists()
+    with pytest.raises(switch.SwitchError) as exc:
+        switch.deactivate(path)
+    assert exc.value.code == "changes_export_missing"
 
 
 def test_deactivate_refuses_when_inactive(tmp_path: Path) -> None:
