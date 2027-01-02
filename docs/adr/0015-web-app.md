@@ -51,6 +51,31 @@ Ersetzt für die Dateien, die `index.html` lädt, die Regel „`no-cache`, weil 
 - **Kein Gemisch.** Der Server liefert genau die Bytes, über die er den Hash gebildet hat. Eine fremde Version beantwortet er mit 404 und `no-store`, nie mit neuerem Inhalt unter altem Pfad. Fehlt einer Seite deshalb ein Skript, lädt sie sich einmal neu.
 - **Offene App.** `/api/version` nennt zusätzlich die Version (`assets`). Eine App, die der Browser oder der Startbildschirm mit alten Dateien aus dem Speicher holt, erkennt das an der ersten Antwort und lädt neu.
 
+## Nachtrag 2027-01-02: Hosted-Einstieg nur für den Besitzer (#505)
+
+Für den Online-Betrieb allein für den Besitzer ergänzt `python -m portfolio_dashboard.web.hosted`
+(`build_app` als ASGI-Factory) den bestehenden Einstieg `python -m portfolio_dashboard.web`. Der
+bisherige Einstieg bleibt unverändert und weist `APP_AUTH_MODE=hosted` weiterhin ab.
+
+- **Anmeldung und Besitzerbindung.** Der Hosted-Einstieg setzt `FirebaseSessions`,
+  `SqliteAccountRepository`, `AppAuth(..., owner_only=True)` und `create_app` zusammen.
+  `APP_AUTH_MODE=hosted`, die Pflichtwerte aus `APP_AUTH_*`, `HOST_OWNER_SUBJECT` und ein absolutes
+  `HOST_IDENTITY_DIR` sind erforderlich; fehlende oder widersprüchliche Einstellungen beenden den Start
+  mit einer deutschen Meldung, die den Namen der Einstellung nennt und nie ihren Wert. Es gibt keinen
+  Rückfall auf einen Betrieb ohne Anmeldung.
+- **Datenquelle.** Genau eine Quelle wird übergeben: entweder `PORTFOLIO_SNAPSHOT_DIR` oder alle vier
+  nur lesenden R2-Einstellungen (`R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`,
+  `R2_SECRET_ACCESS_KEY`) über `SnapshotSource.from_r2`.
+- **Nur-Besitzer-Modus.** Mit `owner_only=True` (Standard `False`, damit der Freigabeablauf aus #553
+  für spätere Mehrbenutzer-Hosts erhalten bleibt) weist `AppAuth` jedes andere verifizierte Konto beim
+  Sitzungstausch mit HTTP 403 und fester deutscher Meldung ab, bevor ein Kontoeintrag oder eine Sitzung
+  entsteht und ohne Snapshot-Lesezugriff. Die Anmeldeseite blendet „Konto erstellen“ aus, `/accounts`
+  und `/api/accounts` werden nicht registriert, und die Links dorthin entfallen.
+- **Flüchtiges Identitätsverzeichnis.** `HOST_IDENTITY_DIR` darf bei jedem Neustart leer sein; der
+  Besitzer erhält dann eine neue interne Konto-ID, von der nichts sonst abhängt.
+- **Grenzen.** `proxy_headers` bleibt abgeschaltet; Proxy-Vertrauen (#506) und Anbieterwahl (#502)
+  bleiben eigene Entscheidungen.
+
 ## Referenzen
 
 - Epic #208, Spec `docs/specs/web-app.md` (Branch `agents/web-app`); Betrieb und Bedienung in [WEB_APP.md](../WEB_APP.md) (#241)

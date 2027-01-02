@@ -3899,6 +3899,21 @@ def test_only_the_owner_without_a_dataset_is_offered_the_account_page():
     assert result == [[["account"], "Mein Bereich", "", True], False]
 
 
+def test_owner_only_hides_the_account_link_in_the_account_view():
+    """#505: an owner-only host never offers ``/accounts`` even without a dataset."""
+    result = _run(
+        "auth/login.js",
+        "mountLogin",
+        'const session = {"authenticated": true, "owner": true, "account_state": "approved", "dashboard": false};\n'
+        + _MEMBER_HARNESS.replace(
+            'dataset: { project: "fake-project", apiKey: "fake-public-key" }',
+            'dataset: { project: "fake-project", apiKey: "fake-public-key", ownerOnly: "true" }',
+        )
+        + "console.log(JSON.stringify(get('accounts').hidden));",
+    )
+    assert result is True
+
+
 def test_a_blocked_account_is_told_so_and_keeps_no_provider_session():
     """#601 AC3: the refused exchange names the block and shows no server text."""
     result = _account_views(

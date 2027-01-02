@@ -696,11 +696,17 @@ def create_app(
     # Keep the existing private-mode headers for reports and ad-hoc routes.
     app.add_middleware(_PrivateNoStore)
     if app_auth is not None:
-        public_routes = install_public_login(app, static_files, app_auth.product, dashboard=source is not None)
-        install_account_page(app, static_files, app_auth.product)
+        owner_only = app_auth.owner_only
+        public_routes = install_public_login(
+            app, static_files, app_auth.product, dashboard=source is not None, owner_only=owner_only,
+        )
+        sign_in_pages = {"/dashboard"} if source is not None else set()
+        if not owner_only:
+            install_account_page(app, static_files, app_auth.product)
+            sign_in_pages.add("/accounts")
         app_auth.install(
             app, clock=clock, may_write=is_private_peer, public_routes=public_routes,
-            sign_in_pages=frozenset({"/accounts", "/dashboard"} if source is not None else {"/accounts"}),
+            sign_in_pages=frozenset(sign_in_pages),
         )
     if source is None:
         return app
@@ -1315,7 +1321,10 @@ def create_app(
         """Serve ``index.html`` with revalidation; it names the current version of every file."""
         page = assets.current().index
         if hosted:
-            page = page.replace(b'<html lang="de">', b'<html lang="de" data-hosted="true">', 1)
+            attributes = b' data-hosted="true"'
+            if app_auth.owner_only:
+                attributes += b' data-owner-only="true"'
+            page = page.replace(b'<html lang="de">', b'<html lang="de"' + attributes + b">", 1)
             page = page.replace(b"<body>", b"<body hidden>", 1)
         return _revalidated(request, page, "text/html")
 

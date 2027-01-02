@@ -39,6 +39,7 @@ _UNAVAILABLE = "Anmeldung ist derzeit nicht verfügbar."
 _NOT_APPROVED = "Dieses Konto ist nicht freigegeben."
 _BLOCKED = "Dieses Konto ist gesperrt."
 _NO_ACCOUNT = "Dieses Konto oder diese Aktion gibt es nicht."
+_OWNER_ONLY = "Kein Besitzerzugriff für dieses Konto."
 _DECISIONS = {"approve": AccountState.APPROVED, "reject": AccountState.REJECTED, "block": AccountState.BLOCKED}
 
 
@@ -96,6 +97,12 @@ class AppAuth:
     sessions: SessionOperations = field(repr=False)
     accounts: AccountRepository = field(repr=False)
     owner_subject: str | None = field(default=None, repr=False, kw_only=True)
+    owner_only: bool = field(default=False, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """Refuse owner-only mode when no explicit owner subject is configured."""
+        if self.owner_only and (not isinstance(self.owner_subject, str) or not self.owner_subject.strip()):
+            raise ValueError("Nur-Besitzer-Betrieb erfordert eine ausdrückliche Besitzerkennung.")
 
     def install(
         self, app: FastAPI, *, clock: Callable[[], datetime], may_write: Callable[[Request], bool],
@@ -118,11 +125,12 @@ class AppAuth:
         }
         app.include_router(router)
 
-        # Not part of ``allowed``, so the owner check below covers these like any other private route.
-        decisions = APIRouter(prefix="/api/accounts", dependencies=[Depends(require_owner)])
-        decisions.add_api_route("", runtime.list_accounts, methods=["GET"])
-        decisions.add_api_route("/{account_id}/{action}", runtime.decide, methods=["POST"], status_code=204)
-        app.include_router(decisions)
+        if not self.owner_only:
+            # Not part of ``allowed``, so the owner check below covers these like any other private route.
+            decisions = APIRouter(prefix="/api/accounts", dependencies=[Depends(require_owner)])
+            decisions.add_api_route("", runtime.list_accounts, methods=["GET"])
+            decisions.add_api_route("/{account_id}/{action}", runtime.decide, methods=["POST"], status_code=204)
+            app.include_router(decisions)
 
         @app.middleware("http")
         async def private(request, call_next):
@@ -334,18 +342,20 @@ class _AuthRuntime:
         identity = self._principal(provider_cookie) if provider_cookie else None
         if identity is None:
             raise HTTPException(401, _UNAUTHENTICATED)
+        owner = self._auth.owner_subject is not None and identity.subject == self._auth.owner_subject
         new_handle = secrets.token_urlsafe(32)
         with self._lock:
             # Recheck after the provider call so a concurrent exchange or logout wins only once.
             if self._active(name, handle) is None:
                 raise HTTPException(403, _FORBIDDEN)
+            if self._auth.owner_only and not owner:
+                raise HTTPException(403, _OWNER_ONLY)
             try:
                 account_id = self._auth.accounts.get_or_create(identity)
             except IdentityStoreError:
                 raise HTTPException(503, _UNAVAILABLE) from None
             except ValueError:
                 raise HTTPException(401, _UNAUTHENTICATED) from None
-            owner = identity.subject == self._auth.owner_subject
             state = self._account_state(account_id, owner=owner)
             if state is AccountState.BLOCKED:
                 raise HTTPException(423, _BLOCKED)
@@ -443,5 +453,5 @@ def require_owner(request: Request) -> VerifiedUser:
     """Allow only the explicit server-side owner of the verified product and issuer."""
     user = require_user(request)
     if not user.owner:
-        raise HTTPException(403, "Kein Besitzerzugriff für dieses Konto.")
+        raise HTTPException(403, _OWNER_ONLY)
     return user
