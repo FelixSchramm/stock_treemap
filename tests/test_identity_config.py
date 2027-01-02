@@ -85,6 +85,7 @@ def test_hosted_products_have_an_explicit_browser_allowlist():
         "APP_AUTH_FIREBASE_API_KEY": "synthetic-public-key",
         "APP_AUTH_INTRO": "Synthetische Bibliothek",
         "APP_AUTH_SIGN_IN_LABEL": "Bibliothek öffnen",
+        "APP_AUTH_EMPTY_AREA_TEXT": "Noch keine Bücher zugeordnet.",
     })
     assert asdict(tree.browser) == {
         "product_key": "test-tree",
@@ -95,6 +96,7 @@ def test_hosted_products_have_an_explicit_browser_allowlist():
         "provider_api_key": "",
         "intro": "",
         "sign_in_label": "",
+        "empty_area_text": "",
     }
     assert asdict(book.browser) == {
         "product_key": "test-book",
@@ -105,6 +107,7 @@ def test_hosted_products_have_an_explicit_browser_allowlist():
         "provider_api_key": "synthetic-public-key",
         "intro": "Synthetische Bibliothek",
         "sign_in_label": "Bibliothek öffnen",
+        "empty_area_text": "Noch keine Bücher zugeordnet.",
     }
     assert tree.origin == "https://tree.example.test"
     assert book.origin == "https://book.example.test:8443"

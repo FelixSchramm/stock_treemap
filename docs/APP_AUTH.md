@@ -151,9 +151,10 @@ bleibt unverändert.
 `APP_AUTH_FIREBASE_API_KEY` enthält den öffentlichen Schlüssel der Firebase-Web-App.
 Der Browser verwendet die Projekt-ID aus `APP_AUTH_PROVIDER_PROJECT` und die
 Standarddomain `<Projekt>.firebaseapp.com`. Bei fehlendem Web-Schlüssel bleiben
-die Anmeldeaktionen deaktiviert. Mit `APP_AUTH_INTRO` und
-`APP_AUTH_SIGN_IN_LABEL` kann der Host den deutschen Einführungstext und die
-Beschriftung der E-Mail-Anmeldung überschreiben.
+die Anmeldeaktionen deaktiviert. Mit `APP_AUTH_INTRO`,
+`APP_AUTH_SIGN_IN_LABEL` und `APP_AUTH_EMPTY_AREA_TEXT` kann der Host den
+deutschen Einführungstext, die Beschriftung der E-Mail-Anmeldung und den Text
+des leeren persönlichen Bereichs überschreiben.
 
 Der Browser lädt das modulare Firebase SDK erst für eine gewählte Aktion.
 Er verwendet Google-Pop-ups oder E-Mail und Passwort, hält den SDK-Zustand im
@@ -206,7 +207,8 @@ Firebase-Projekts: [Firebase-Projekt vorbereiten](APP_AUTH_SETUP.md#firebase-pro
 ### Persönlicher Bereich und Abmelden
 
 Ein freigegebenes Mitglied und ein Besitzer ohne Depot sehen „Mein Bereich“: den
-Hinweis, dass zum Konto noch kein Depot gehört, und die Abmeldung. Ein wartendes
+Text für den leeren Bereich (über `APP_AUTH_EMPTY_AREA_TEXT` konfigurierbar,
+Standard: „Dein Bereich ist noch leer.“) und die Abmeldung. Ein wartendes
 oder abgelehntes Konto sieht an derselben Stelle „Wartet auf Freigabe“
 beziehungsweise „Nicht freigegeben“ mit „Status prüfen“ und „Abmelden“. Diese
 Ansichten fragen nur die Sitzungs-API. Ein privates URL-Fragment wird dort aus der
@@ -310,8 +312,9 @@ nachgestellt) und mehr als ein Serverprozess.
 ### Verbleibende Kopplung an Stock Tree
 
 Für die Trennung braucht ein zweites Produkt eigene Einstellungen und einen
-eigenen Kontospeicher. Die Seite aus `web/public_login.py` gehört zum Host: Ihr
-Text für „Mein Bereich“ und der voreingestellte Einführungstext sprechen vom
-Depot. Ein anderes Produkt liefert dafür eine eigene Seite. Die Browser-Module
-unter `js/auth/` nutzen den API-Client des Hosts (`js/api.js`), und die
-Sitzungsschicht liegt in `web/app_auth.py`.
+eigenen Kontospeicher. Die Seite aus `web/public_login.py` gehört zum Host,
+verwendet aber produktneutrale Standardtexte; Einführungstext, Beschriftung der
+E-Mail-Anmeldung und Text für „Mein Bereich“ lassen sich über `APP_AUTH_INTRO`,
+`APP_AUTH_SIGN_IN_LABEL` und `APP_AUTH_EMPTY_AREA_TEXT` setzen. Die
+Browser-Module unter `js/auth/` nutzen den API-Client des Hosts (`js/api.js`),
+und die Sitzungsschicht liegt in `web/app_auth.py`.

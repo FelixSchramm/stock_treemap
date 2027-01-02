@@ -58,7 +58,7 @@ def test_public_shell_uses_second_products_configured_logo_labels_and_theme():
     client = _landing_client(BrowserProductSettings(
         "fake-library", "fake-project", "Buch & <Regal>", "icon-192.png", "light",
         provider_api_key='public"key', intro="Deine <Sammlung> im Blick.",
-        sign_in_label="Bibliothek öffnen",
+        sign_in_label="Bibliothek öffnen", empty_area_text="<b>x</b>",
     ))
     page = client.get("/")
     assert page.status_code == 200 and page.headers["cache-control"] == "private, no-store"
@@ -66,6 +66,8 @@ def test_public_shell_uses_second_products_configured_logo_labels_and_theme():
     assert "<h1>Buch &amp; &lt;Regal&gt;</h1>" in page.text
     assert "Deine &lt;Sammlung&gt; im Blick." in page.text
     assert "Bibliothek öffnen</button>" in page.text
+    assert '<p id="auth-approved-text">&lt;b&gt;x&lt;/b&gt;</p>' in page.text
+    assert "<b>x</b>" not in page.text
     assert 'data-api-key="public&quot;key"' in page.text
     assert 'data-dashboard="false"' in page.text
     assert 'data-return-url="https://landing.example.test/"' in page.text
@@ -160,7 +162,7 @@ def test_public_login_in_chromium_at_supported_widths(width):
     """
     with _public_page(width, sdk) as (page, requests, base):
         expect(page.get_by_role("heading", name="Stock Tree")).to_be_visible()
-        expect(page.get_by_text("Behalte dein Depot", exact=False)).to_be_visible()
+        expect(page.get_by_text("Melde dich an, um auf deinen Bereich zuzugreifen.")).to_be_visible()
         google = page.get_by_role("button", name="Mit Google anmelden")
         email = page.locator("#auth-actions").get_by_label("E-Mail-Adresse")
         password = page.locator("#auth-actions").get_by_label("Passwort")

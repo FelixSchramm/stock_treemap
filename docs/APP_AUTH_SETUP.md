@@ -36,6 +36,7 @@ Ohne Pflichtwert startet der Hosted-Betrieb nicht.
 | `APP_AUTH_FIREBASE_API_KEY` | Nein | Ja | Web-API-Schlüssel des Projekts. Ohne ihn sind die Anmeldeaktionen deaktiviert. |
 | `APP_AUTH_INTRO` | Nein | Ja | Deutscher Einführungstext der Startseite. |
 | `APP_AUTH_SIGN_IN_LABEL` | Nein | Ja | Beschriftung der E-Mail-Anmeldung. |
+| `APP_AUTH_EMPTY_AREA_TEXT` | Nein | Ja | Deutscher Text für einen leeren persönlichen Bereich („Mein Bereich“). |
 
 **Browser-Konfiguration** sind die Werte mit „Ja“. Der Web-API-Schlüssel ist kein Geheimnis, solange
 er auf die Firebase-APIs beschränkt ist; er braucht `identitytoolkit.googleapis.com` und

@@ -36,6 +36,7 @@ class BrowserProductSettings:
     provider_api_key: str = ""
     intro: str = ""
     sign_in_label: str = ""
+    empty_area_text: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,5 +125,6 @@ def parse_identity_config(values: Mapping[str, str]) -> IdentityConfig | None:
         provider_api_key=values.get("APP_AUTH_FIREBASE_API_KEY", "").strip(),
         intro=values.get("APP_AUTH_INTRO", "").strip(),
         sign_in_label=values.get("APP_AUTH_SIGN_IN_LABEL", "").strip(),
+        empty_area_text=values.get("APP_AUTH_EMPTY_AREA_TEXT", "").strip(),
     )
     return IdentityConfig(mode, HostedProductSettings(browser=browser, origin=origin))
