@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 680
-current_pr: 713
+next_role: WORKER
+current_issue: 677
+current_pr: null
 integration_branch: agents/private-hosting
 issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 ---
@@ -13,19 +13,19 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- Issue **#680** — PR **#713** merged as `1fc3c99`: at most three sessions per account, and a full pool refuses further sign-ins except the owner's.
 
 ## In progress
 
-- Issue **#680** — PR **#713** (`issue-680-per-account-sessions`), awaiting review.
+- (nothing)
 
 ## Next step
 
-- Review PR **#713** for issue **#680** as `REVIEWER` (wait for GitHub CI to turn green before merging).
+- Implement issue **#677** (login page texts of a second product without "Depot") as `WORKER`.
 
 ## Open questions / decisions taken
 
-- `#680`: `_MAX_SESSIONS_PER_ACCOUNT = 3`; full-pool 503 reuses `_UNAVAILABLE` (fixed German text, avoids pool-state oracle) and leaves the caller's existing bootstrap/session intact. Owner sign-ins evict the oldest non-owner session first; same-account session rotation replaces its handle in place.
+- (none)
 
 ## Known pitfalls
 

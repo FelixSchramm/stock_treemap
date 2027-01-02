@@ -38,3 +38,6 @@ This epic prepares it and puts nothing online.
 - **Platform proxy**: the part of the hosting provider that ends TLS and passes requests to the container.
 
 ## Learnings
+- `web/app_auth.py` bounds its two pools by different rules: `_remember_session` (three per account, 503 when full, only the owner displaces others) and `_remember_bootstrap` (the oldest anonymous entry goes). Both run while the caller holds `_lock`.
+- A refused sign-in raises before any session changes, so the browser keeps its current session or bootstrap and can try again.
+- `tests/test_web_auth.py`: `_use_live_clock_claims(hosted, subjects)` gives further synthetic accounts and lets sessions expire with the injected clock; `_session_pool(app)` reads the stored sessions.
