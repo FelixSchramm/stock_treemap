@@ -416,7 +416,7 @@ def test_upgrade_from_schema_five_preserves_rows_and_constrains_marker(tmp_path,
             before = db.execute("SELECT * FROM buchung").fetchall()
 
     with closing(open_journal(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (6,)
+        assert db.execute("PRAGMA user_version").fetchone() == (7,)
         assert db.execute("SELECT * FROM buchung").fetchall() == before
         assert active_journal_since(db) is None
         for key, stamp in [(2, ACTIVE_SINCE), (1, "bad"), (1, None), (1, "2026-02-31T00:00:00Z")]:
@@ -453,7 +453,134 @@ def test_database_booking_mcp_requires_auth_before_db_access(journal, fake_backu
         assert len(_rows(journal)) == 11
         receipt = client.post("/mcp", headers=headers, json=request).json()["result"]["structuredContent"]
         assert receipt["written"] and receipt["txn_id"] == "T00012"
-        request["params"] = {"name": "preview_undo", "arguments": {"change_id": "a" * 32}}
+        request["params"] = {"name": "preview_undo", "arguments": {"change_id": "T00012:1"}}
         undo = client.post("/mcp", headers=headers, json=request).json()["result"]["structuredContent"]
-        assert not undo["enabled"]
+        assert undo["can_commit"] and undo["remove"]
     assert len(_rows(journal)) == 12
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_revision_history_and_exact_undo(journal, fake_backup, remove):
+    """AC1: append correction/removal and restore original fields by adding a third version."""
+    service = _service(journal)
+    args = {"remove": True} if remove else {"changes": {"note": "Synthetic correction"}}
+    preview = service.preview_correction(txn_id="T00001", reason="Synthetic reason", **args)
+    assert preview["can_commit"] and len(_rows(journal)) == 11
+    receipt = service.commit_booking(preview["token"])
+    assert receipt["change_id"] == "T00001:2"
+    assert receipt["readback_verified"]
+    assert _service(journal).commit_booking(preview["token"])["change_id"] == receipt["change_id"]
+    assert not service.preview_undo("T00001:1")["can_commit"]
+    undo = service.preview_undo(receipt["change_id"])
+    assert undo["can_commit"] and undo["after_row"] == preview["before_row"]
+    assert service.commit_booking(undo["token"])["change_id"] == "T00001:3"
+    versions = {item["version"]: item for item in service.list_changes()["changes"] if item["txn_ids"] == ["T00001"]}
+    assert set(versions) == {1, 2, 3}
+    assert versions[2]["reason"] == "Synthetic reason"
+    assert versions[2]["removed"] is remove
+    assert versions[1]["booking"] == versions[3]["booking"]
+    assert "anfrage_id" not in repr(versions)
+    assert service.list_changes(limit=1)["changes"] == [versions[3]]
+
+
+def test_undo_refuses_oversell_and_stale_preview(journal, fake_backup):
+    """AC2: a later sale blocks an undo, including a token issued before the sale."""
+    service = _service(journal)
+    correction = service.preview_correction(
+        txn_id="T00001", changes={"units": "8", "amount_eur": "80"},
+    )
+    receipt = service.commit_booking(correction["token"])
+    assert service.preview_undo("T00001:1")["errors"][0]["code"] == "newer_version"
+    undo = service.preview_undo(receipt["change_id"])
+    assert undo["can_commit"]
+    sale = _single(service, kind="Verkauf", units="12", amount_eur="120")
+    assert service.commit_booking(sale["token"])["written"]
+    assert not service.preview_undo(receipt["change_id"])["can_commit"]
+    assert service.preview_undo(receipt["change_id"])["errors"][0]["code"] == "negative_holding"
+    with pytest.raises(ToolError, match="seit der Vorschau"):
+        service.commit_booking(undo["token"])
+
+
+@pytest.mark.parametrize("fields", [
+    {"changes": {"verified_on": "2026-01-02"}},
+    {"changes": {"units": "0"}},
+    {"changes": {"date": "2027-01-01"}},
+    {"changes": {"kind": "synthetic"}},
+    {"remove": True, "changes": {"note": "conflict"}},
+    {"remove": "yes"},
+    {"remove": True, "reason": " "},
+])
+def test_invalid_revision_inputs(journal, fields):
+    """Reject malformed or forbidden edits without issuing a token."""
+    with pytest.raises(ToolError):
+        _service(journal).preview_correction(txn_id="T00001", **fields)
+
+
+def test_invalid_revision_note_is_not_reflected(journal):
+    """Report a fixed input error without echoing the submitted text."""
+    result = _service(journal).preview_correction(txn_id="T00001", changes={"note": "private\x00value"})
+    assert not result["can_commit"]
+    assert result["errors"][0]["code"] == "invalid_text"
+    assert "private" not in repr(result)
+
+
+@pytest.mark.parametrize(("day", "value"), [
+    ("2026-01-07", "0"), ("2026-01-07", "-1"), ("2026-01-07", True),
+    ("2026-01-07", "1e9999"), ("2026-01-07", "NaN"), ("2026-01-07", None),
+    ("2026-02-30", "1"), ("2026-06-11", "1"),
+])
+def test_invalid_manual_price_inputs(journal, day, value):
+    """AC4: reject unusable amounts and invalid or future quote dates."""
+    with pytest.raises(ToolError):
+        _service(journal).preview_manual_price(isin=ISIN, day=day, price_eur=value)
+    with closing(open_journal(journal)) as db:
+        assert JournalRepository(db).manual_prices(ISIN) == ()
+
+
+def test_manual_price_receipt_survives_restart_and_stale_preview_fails(journal, fake_backup):
+    """An acknowledged or retried token appends exactly one price on the intended day."""
+    service = _service(journal)
+    args = dict(isin=ISIN, day="2026-01-07", price_eur="17.25")
+    preview = service.preview_manual_price(**args)
+    stale = service.preview_manual_price(**dict(args, price_eur="19"))
+    with closing(open_journal(journal)) as db:
+        assert JournalRepository(db).manual_prices(ISIN) == ()
+    receipt = service.commit_booking(preview["token"])
+    assert receipt["price_eur"] == "17.25" and receipt["readback_verified"]
+    replay = _service(journal).commit_booking(preview["token"])
+    assert replay["status"] == "already_written" and replay["price_eur"] == receipt["price_eur"]
+    with pytest.raises(ToolError, match="seit der Vorschau"):
+        service.commit_booking(stale["token"])
+    with closing(open_journal(journal)) as db:
+        prices = JournalRepository(db).manual_prices(ISIN)
+        assert [(price.day, price.price_eur, price.source) for price in prices] == [
+            (date(2026, 1, 7), Decimal("17.25"), "hand"),
+        ]
+        assert db.execute("SELECT COUNT(*) FROM kurs_manuell").fetchone() == (1,)
+
+
+def test_undo_refuses_one_leg_of_a_linked_transfer(journal, fake_backup):
+    """Undoing the recorded inflow would leave half a transfer, which a correction already refuses."""
+    with closing(open_journal(journal)) as db, db:
+        repo = JournalRepository(db)
+        leg = dict(day=date(2026, 6, 3), isin=ISIN, quantity=Decimal(1))
+        out = repo.add_booking(Booking(kind=TransactionKind.TRANSFER_OUT, **leg))
+        repo.add_booking(Booking(kind=TransactionKind.TRANSFER_IN, reference=out.txn_id, **leg))
+    service = _service(journal)
+    for preview in (service.preview_undo("T00013:1"), service.preview_correction(txn_id="T00013", remove=True)):
+        assert not preview["can_commit"]
+        assert preview["errors"][0]["code"] == "linked_transfer_manual"
+    assert not service.preview_undo("T00012:1")["can_commit"]
+
+
+def test_correction_without_an_effective_change_is_refused(journal):
+    """Repeating the stored values must not add a version to the history."""
+    preview = _service(journal).preview_correction(txn_id="T00001", changes={"units": "1.0"})
+    assert not preview["can_commit"]
+    assert preview["errors"][0]["code"] == "no_change"
+
+
+def test_correction_shows_the_default_fee_contained_in_a_derived_amount(journal):
+    """Adding a price to a booking without price and fee derives the amount with the default fee."""
+    preview = _service(journal).preview_correction(txn_id="T00001", changes={"price_eur": "10"})
+    assert (preview["after_row"]["amount_eur"], preview["after_row"]["fee_eur"]) == ("11", "1")

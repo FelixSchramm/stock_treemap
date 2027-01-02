@@ -24,7 +24,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
-from pydantic import SkipValidation, WithJsonSchema
+from pydantic import SkipValidation, StrictFloat, StrictInt, WithJsonSchema
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -68,6 +68,9 @@ from portfolio_dashboard.mcp_server.depot_tools import (
     transactions_payload,
 )
 from portfolio_dashboard.mcp_server.journal_db_booking import DatabaseBookingService
+from portfolio_dashboard.mcp_server.journal_db_watchlist import (
+    DatabaseWatchlistChangeService,
+)
 from portfolio_dashboard.mcp_server.report_tools import (
     McpReportPreviewStore,
     preview_report_tool,
@@ -223,9 +226,8 @@ PREVIEW_BOOKINGS_DESCRIPTION = (
     "deaktiviert sind."
 )
 COMMIT_BOOKING_DESCRIPTION = (
-    "Schreibt eine zuvor geprüfte Einzel- oder Sammelvorschau ausschließlich anhand des "
-    "Vorschau-Tokens in einer Transaktion oder Sheet-Anfrage und liest txn_id sowie Stückzahl "
-    "vor und nach jeder Buchung zurück. Prüft vorher erneut den Journalstand; bei jeder "
+    "Übernimmt eine zuvor geprüfte Buchungs-, Korrektur-, Rücknahme- oder Kursvorschau "
+    "ausschließlich anhand des Vorschau-Tokens. Prüft vorher erneut den Journalstand; bei jeder "
     "Änderung wird mit „Bitte neue Vorschau“ abgelehnt und nichts geschrieben. Zeige die "
     "Vorschau vorher vollständig an, frage ausdrücklich nach und rufe dieses Tool "
     "ausschließlich nach einem ausdrücklichen Ja des Besitzers zu genau dieser Vorschau auf. "
@@ -237,8 +239,8 @@ INTERNAL_PREVIEW_BOOKINGS_ERROR_MESSAGE = "Interner Fehler bei der Sammel-Buchun
 INTERNAL_COMMIT_BOOKING_ERROR_MESSAGE = "Interner Fehler beim Buchen der Transaktion."
 PREVIEW_CORRECTION_DESCRIPTION = (
     "Prüft die Korrektur oder Entfernung einer vorhandenen Buchung anhand ihrer txn_id ohne "
-    "Schreibzugriff und ohne Protokolleintrag. Die txn_id bleibt erhalten; beim Entfernen "
-    "bleibt eine leere Zeile und die ID wird nicht wiederverwendet. Zeigt beide Zeilen "
+    "Schreibzugriff. Die txn_id bleibt erhalten und wird nach einer Entfernung nicht "
+    "wiederverwendet. Zeigt den Zustand "
     "(vorher/nachher), Stückzahl, Kosten, konfigurierte Nebenblätter und jeden späteren "
     "Verkauf mit geändertem FIFO-Ergebnis. Verknüpfte Umbuchungen, fehlende oder mehrdeutige "
     "Nebenblattzeilen sowie spätere Fehlbestände werden abgelehnt. Zeige die Vorschau "
@@ -246,14 +248,13 @@ PREVIEW_CORRECTION_DESCRIPTION = (
     "ausdrücklichen Ja des Besitzers auf."
 )
 LIST_CHANGES_DESCRIPTION = (
-    "Listet die Einträge des privaten Änderungsprotokolls (neueste zuerst) mit Status, "
-    "Werkzeug, protokollierten txn_ids, Vorher- und Nachher-Werten sowie can_undo. Legt keine "
-    "Protokolldatei an, solange noch nichts geschrieben wurde."
+    "Listet die Änderungen im ausgewählten Journal (neueste zuerst), mit change_id, "
+    "txn_ids und can_undo. In der Journaldatenbank sind das die Fassungen der Buchungen."
 )
 PREVIEW_UNDO_DESCRIPTION = (
     "Prüft das Zurücksetzen einer geschriebenen Änderung anhand ihrer change_id aus "
-    "list_changes ohne Schreibzugriff. Stellt genau die protokollierten Vorher-Zellen wieder "
-    "her; wurde eine davon inzwischen verändert, wird die Rücknahme abgelehnt. Zeige die "
+    "list_changes ohne Schreibzugriff. Stellt die protokollierten Vorher-Werte wieder her. "
+    "Spätere Änderungen an der Buchung oder Fehlbestände sperren die Rücknahme. Zeige die "
     "Vorschau vollständig an, frage ausdrücklich nach und rufe commit_booking erst nach "
     "einem ausdrücklichen Ja des Besitzers auf."
 )
@@ -272,18 +273,16 @@ PREVIEW_WATCHLIST_DESCRIPTION = (
     "Schreibzugriff und ohne Protokolleintrag. Beim Hinzufügen gelten die Identitätsregeln "
     "und Schutzgrenzen aus #536 (bereits vorhanden -> nichts zu tun; unklare Aktienform, "
     "ADR oder Anteilsklasse -> Rückfrage ohne Token; geprueft bleibt immer leer). Beim "
-    "Entfernen werden nur die Eingabezellen genau dieser Zeile geleert, Formeln bleiben "
-    "erhalten. Zeige die Vorschau vollständig an, frage ausdrücklich nach und rufe "
-    "commit_watchlist_change erst nach einem ausdrücklichen Ja des Besitzers auf. "
-    "Ist JOURNAL_WRITES_ENABLED nicht 1 (oder PORTFOLIO_WATCHLIST_RANGE nicht gesetzt), "
-    "meldet das Tool, dass Watchlist-Änderungen deaktiviert sind."
+    "Entfernen bleibt das Instrument im Journal erhalten. Zeige die Vorschau vollständig an, "
+    "frage ausdrücklich nach und rufe commit_watchlist_change erst nach einem ausdrücklichen "
+    "Ja des Besitzers auf. JOURNAL_WRITES_ENABLED muss 1 sein. Das Sheet benötigt zusätzlich "
+    "PORTFOLIO_WATCHLIST_RANGE."
 )
 COMMIT_WATCHLIST_DESCRIPTION = (
     "Führt eine zuvor geprüfte Watchlist-Änderung ausschließlich anhand des Vorschau-Tokens "
     "aus. Prüft vor dem Schreiben erneut Watchlist und Instrumente (beim Entfernen zudem "
     "exakte Übereinstimmung von ISIN und Symbol); bei jeder Abweichung wird mit "
-    "„Bitte neue Vorschau“ abgelehnt und nichts geändert. Formeln bleiben unverändert. "
-    "Jede Änderung steht im Änderungsprotokoll. Zeige die Vorschau vorher vollständig an "
+    "„Bitte neue Vorschau“ abgelehnt und nichts geändert. Zeige die Vorschau vorher vollständig an "
     "und rufe dieses Tool ausschließlich nach einem ausdrücklichen Ja des Besitzers auf."
 )
 INTERNAL_PREVIEW_WATCHLIST_ERROR_MESSAGE = "Interner Fehler bei der Watchlist-Vorschau."
@@ -689,6 +688,7 @@ def create_mcp_server(
     preview_correction_provider: Callable[..., dict[str, object]] | None = None,
     list_changes_provider: Callable[[int], dict[str, object]] | None = None,
     preview_undo_provider: Callable[[str], dict[str, object]] | None = None,
+    preview_manual_price_provider: Callable[..., dict[str, object]] | None = None,
     refresh_status_provider: Callable[[str | None], dict[str, object]] | None = None,
     journal_source_label: str = "Sheet",
 ) -> MCPServer:
@@ -1453,6 +1453,7 @@ def create_mcp_server(
         changes: dict[str, object] | None = None,
         remove: bool = False,
         accept_warnings: bool = False,
+        reason: str | None = None,
     ) -> dict[str, object]:
         """Preview correcting or removing one existing booking without writing.
 
@@ -1460,6 +1461,7 @@ def create_mcp_server(
         :param changes: Mapping of changed fields (or ``None`` when ``remove=True``).
         :param remove: Leave the row empty and keep ``txn_id`` retired.
         :param accept_warnings: Acknowledge warnings in a new preview to receive a token.
+        :param reason: Optional reason when the journal is a database.
         :return: Correction preview payload or a German disabled hint when writes are off.
         :raises ToolError: On invalid arguments or read errors.
         """
@@ -1471,6 +1473,7 @@ def create_mcp_server(
                 changes=changes,
                 remove=remove,
                 accept_warnings=accept_warnings,
+                **({"reason": reason} if reason is not None else {}),
             )
         except ToolError:
             raise
@@ -1516,7 +1519,7 @@ def create_mcp_server(
     def preview_undo(change_id: str) -> dict[str, object]:
         """Preview restoring the exact logged cells of one written change without writing.
 
-        :param change_id: 32-character lowercase hex change ID from ``list_changes``.
+        :param change_id: Change ID returned by ``list_changes``.
         :return: Undo preview payload or a German disabled hint when writes are off.
         :raises ToolError: On invalid change ID or read errors.
         """
@@ -1553,6 +1556,31 @@ def create_mcp_server(
             logger.error("mcp_tool_error tool=get_refresh_status type=%s", type(exc).__name__)
             raise ToolError(INTERNAL_REFRESH_STATUS_ERROR_MESSAGE) from None
 
+    if preview_manual_price_provider is not None:
+        @server.tool(
+            name="preview_manual_price",
+            title="Vorschau manueller EUR-Kurs",
+            description=(
+                "Prüft einen positiven manuellen EUR-Kurs für ein Instrument und einen Kurstag im "
+                "Format JJJJ-MM-TT. Zeige die Vorschau vollständig und rufe commit_booking erst "
+                "nach einem ausdrücklichen Ja des Besitzers auf."
+            ),
+            annotations=_readonly_annotations("Vorschau manueller EUR-Kurs"),
+        )
+        def preview_manual_price(isin: str, day: str, price_eur: str | StrictInt | StrictFloat) -> dict[str, object]:
+            """Preview an exact dated EUR price in the active journal."""
+            try:
+                return preview_manual_price_provider(isin=isin, day=day, price_eur=price_eur)
+            except ToolError:
+                raise
+            except Exception as exc:
+                logger.error("mcp_tool_error tool=preview_manual_price type=%s", type(exc).__name__)
+                raise ToolError("Interner Fehler bei der Kursvorschau.") from None
+
+    if commit_booking_provider is None:
+        server.remove_tool("commit_booking")
+    if commit_watchlist_change_provider is None:
+        server.remove_tool("commit_watchlist_change")
     return server
 
 
@@ -1567,7 +1595,7 @@ def create_mcp_app(
     master_db_path: Path | None = None,
     fresh_load_service: FreshLoadService | None = None,
     booking_service: BookingService | DatabaseBookingService | None = None,
-    watchlist_change_service: WatchlistChangeService | None = None,
+    watchlist_change_service: WatchlistChangeService | DatabaseWatchlistChangeService | None = None,
     refresh_client: RequestClient | None = None,
     journal_source_label: str = "Sheet",
 ) -> ASGIApp:
@@ -1706,15 +1734,19 @@ def create_mcp_app(
             else None
         ),
         preview_correction_provider=(
-            booking_service.preview_correction if isinstance(booking_service, BookingService) else None
+            booking_service.preview_correction if booking_service is not None else None
         ),
         list_changes_provider=(
             (lambda limit: booking_service.list_changes(limit=limit))
-            if isinstance(booking_service, BookingService)
+            if booking_service is not None
             else None
         ),
         preview_undo_provider=(
-            booking_service.preview_undo if isinstance(booking_service, BookingService) else None
+            booking_service.preview_undo if booking_service is not None else None
+        ),
+        preview_manual_price_provider=(
+            booking_service.preview_manual_price
+            if isinstance(booking_service, DatabaseBookingService) and booking_service.enabled else None
         ),
         refresh_status_provider=_refresh_status_provider,
     )

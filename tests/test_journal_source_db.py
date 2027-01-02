@@ -632,7 +632,7 @@ def test_orphan_watchlist_row_fails_read(db_path: Path):
     with closing(open_journal(db_path, create=True)) as db:
         db.execute("PRAGMA foreign_keys = OFF")
         with db:
-            db.execute("INSERT INTO watchlist VALUES (1, ?, NULL, 1)", (STOCK_A,))
+            db.execute("INSERT INTO watchlist (konto_id, isin, notiz, provisional) VALUES (1, ?, NULL, 1)", (STOCK_A,))
     source = DatabaseJournalSource(db_path, DEPOT_VENUES)
     _assert_failed_without_path(
         source.read_journal(NOW), source.read_leverage(NOW), db_path, source.read_watchlist(NOW),

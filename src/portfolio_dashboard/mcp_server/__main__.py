@@ -51,6 +51,9 @@ from portfolio_dashboard.mcp_server.booking_tools import (
     BookingService,
 )
 from portfolio_dashboard.mcp_server.journal_db_booking import DatabaseBookingService
+from portfolio_dashboard.mcp_server.journal_db_watchlist import (
+    DatabaseWatchlistChangeService,
+)
 from portfolio_dashboard.mcp_server.server import (
     LISTEN_HOST,
     McpSettings,
@@ -308,7 +311,10 @@ def _build_booking_service(
         )
     owner_ref = config.expected_owner_ref
     spreadsheet_id = config.spreadsheet_id
-    writer = SheetsJournalWriter(config, session, change_log=change_log)
+    db_file = environ.get("JOURNAL_DB_FILE", "").strip()
+    writer = SheetsJournalWriter(
+        config, session, change_log=change_log, journal_db_path=Path(db_file) if db_file else None,
+    )
 
     def grant_factory(change_id: str, tool: str, granted_at: datetime) -> JournalWriteGrant:
         """Bind each booking write strictly to configured owner, workbook and tool."""
@@ -331,7 +337,7 @@ def _build_booking_service(
 
 def _build_watchlist_change_service(
     environ: Mapping[str, str],
-) -> WatchlistChangeService | None:
+) -> WatchlistChangeService | DatabaseWatchlistChangeService | None:
     """Configure opt-in Watchlist change tools when ``JOURNAL_WRITES_ENABLED=1``.
 
     Returns ``None`` when the switch is off. Fails closed without crashing the
@@ -340,6 +346,12 @@ def _build_watchlist_change_service(
     """
     if environ.get("JOURNAL_WRITES_ENABLED", "").strip() != "1":
         return None
+    source_kind = validate_journal_source(environ)
+    if source_kind is SourceKind.JOURNAL_DB:
+        return DatabaseWatchlistChangeService(
+            Path(environ["JOURNAL_DB_FILE"].strip()),
+            allow_new=environ.get("WATCHLIST_WRITER_ALLOW_NEW_INSTRUMENTS", "").strip() == "1",
+        )
     raw_range = environ.get("PORTFOLIO_WATCHLIST_RANGE", "").strip()
     if not raw_range or raw_range.startswith("<") or raw_range == "CHANGE_ME":
         return WatchlistChangeService(
@@ -419,8 +431,9 @@ def _build_watchlist_change_service(
 
     owner_ref = jconfig.expected_owner_ref
     spreadsheet_id = jconfig.spreadsheet_id
+    db_file = environ.get("JOURNAL_DB_FILE", "").strip()
     writer = SheetsWatchlistMembershipWriter(
-        wl_config, session, association_store=associations
+        wl_config, session, association_store=associations, journal_db_path=Path(db_file) if db_file else None,
     )
 
     def grant_factory(
@@ -460,14 +473,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     master_db_path = None if is_demo else _build_master_db_path(os.environ)
     fresh_load_service = None if is_demo else _build_fresh_load_service(os.environ)
     refresh_client = None if is_demo else _build_refresh_client(os.environ)
-    sheet_selected = source_kind is SourceKind.GOOGLE_SHEETS
     booking_service = (
         None
         if is_demo
         else _build_booking_service(os.environ, journal_reader, refresh_client=refresh_client)
     )
     watchlist_change_service = (
-        _build_watchlist_change_service(os.environ) if sheet_selected and not is_demo else None
+        _build_watchlist_change_service(os.environ) if not is_demo else None
     )
     app = create_mcp_app(
         source,
