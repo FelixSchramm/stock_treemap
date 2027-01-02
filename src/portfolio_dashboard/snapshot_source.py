@@ -88,7 +88,7 @@ SUPPORTED_SCHEMAS = (SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA - 1)
 
 SCHEMA_MISMATCH_MESSAGE = "App und Daten passen nicht zusammen – Pi-Update ausstehend"
 SNAPSHOT_UNAVAILABLE_MESSAGE = "Daten nicht verfügbar: Snapshot fehlt oder ist ungültig."
-REFRESH_FAILED_MESSAGE = "Snapshot konnte nicht aktualisiert werden. Der letzte vollständige Stand wird angezeigt."
+REFRESH_FAILED_MESSAGE = "Snapshot konnte nicht aktualisiert werden. Der letzte lesbare Stand wird angezeigt."
 
 _BERLIN = ZoneInfo("Europe/Berlin")
 _RUN_LABELS = {
@@ -194,42 +194,32 @@ class _R2Settings:
 
 
 class _ManifestCache:
-    """Cache manifest reads and pace retries after storage errors."""
+    """Thread-safe TTL cache storing raw manifest bytes (or ``None`` when absent)."""
 
     def __init__(self) -> None:
         """Start with no cached manifests."""
         self._lock = threading.Lock()
         self._entries: dict[str, tuple[datetime, bytes | None]] = {}
-        self._failed_at: dict[str, datetime] = {}
 
     def get(
         self,
         key: str,
         loader: Callable[[], bytes | None],
         *,
-        clock: Callable[[], datetime],
+        now: datetime,
         ttl_seconds: float,
         refresh: bool,
     ) -> bytes | None:
         """Return cached manifest bytes while fresh, otherwise invoke ``loader``."""
         with self._lock:
-            now = clock()
-            failed_at = self._failed_at.get(key)
-            if failed_at is not None and now < failed_at + timedelta(seconds=MANIFEST_TTL_SECONDS):
-                raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
             entry = self._entries.get(key)
-            if not refresh and failed_at is None and entry is not None:
+            if not refresh and entry is not None:
                 fetched_at, payload = entry
                 age = (now - fetched_at).total_seconds()
                 if 0 <= age < ttl_seconds:
                     return payload
-            try:
-                payload = loader()
-            except SnapshotError:
-                self._failed_at[key] = clock()
-                raise
-            self._failed_at.pop(key, None)
-            self._entries[key] = (clock(), payload)
+            payload = loader()
+            self._entries[key] = (now, payload)
             return payload
 
 
@@ -913,10 +903,11 @@ class SnapshotSource:
 
     def read_manifest(self, *, refresh: bool = False) -> SnapshotManifest:
         """Read, cache (60 s) and validate the daily ``manifest.json``."""
+        now = self._clock()
         raw = self._manifest_cache.get(
             "daily",
             lambda: self._read_daily("manifest.json"),
-            clock=self._clock,
+            now=now,
             ttl_seconds=self._manifest_ttl,
             refresh=refresh,
         )
@@ -930,7 +921,7 @@ class SnapshotSource:
             raw = self._manifest_cache.get(
                 "live",
                 lambda: self._read_live("manifest.json"),
-                clock=self._clock,
+                now=self._clock(),
                 ttl_seconds=self._manifest_ttl,
                 refresh=refresh,
             )
@@ -994,23 +985,21 @@ def build_r2_source(settings: object) -> SnapshotSource:
     return _r2_source(validate_r2_settings(settings))
 
 
-def _build_s3_client(config: _R2Settings) -> Any:
-    """Create a boto3 S3 client configured for Cloudflare R2."""
+def _build_s3_client(config: _R2Settings, *, bounded: bool = False) -> Any:
+    """Create a boto3 S3 client for Cloudflare R2; ``bounded`` gives up early on a storage that does not answer."""
     import boto3
     from botocore.config import Config
 
+    limits = {
+        "connect_timeout": 2, "read_timeout": 3, "retries": {"mode": "standard", "total_max_attempts": 2},
+    } if bounded else {}
     return boto3.client(
         "s3",
         endpoint_url=config.endpoint,
         region_name="auto",
         aws_access_key_id=config.access_key_id,
         aws_secret_access_key=config.secret_access_key,
-        config=Config(
-            request_checksum_calculation="when_required",
-            connect_timeout=2,
-            read_timeout=3,
-            retries={"mode": "standard", "total_max_attempts": 2},
-        ),
+        config=Config(request_checksum_calculation="when_required", **limits),
     )
 
 
@@ -1148,8 +1137,11 @@ class SnapshotCoordinator:
             if self._schema_mismatch:
                 raise SnapshotSchemaError()
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
+        refresh = refresh or self._retry_at is not None
+        daily_manifest = None
         try:
-            state = self._read_state(refresh=refresh or self._retry_at is not None)
+            daily_manifest = self._source.read_manifest(refresh=refresh)
+            state = self._read_state(daily_manifest, refresh=refresh)
         except (SnapshotError, OverflowError) as error:
             if not self._retain_snapshot:
                 raise
@@ -1159,16 +1151,23 @@ class SnapshotCoordinator:
                 self._cached = None
                 raise
             if self._cached is None:
-                raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
+                if daily_manifest is None:
+                    raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
+                # After a restart, a broken live or analysis file must not hide the readable core.
+                self._cached = self._read_state(daily_manifest, refresh=refresh, core_only=True)
             return self._cached
         self._retry_at = None
         self._cached = state
         return state
 
-    def _read_state(self, *, refresh: bool) -> _LoadedSnapshot:
-        """Build one candidate from the daily manifest and any matching live manifest."""
-        daily_manifest = self._source.read_manifest(refresh=refresh)
-        live_manifest = self._source.read_live_manifest(refresh=refresh, strict=self._retain_snapshot)
+    def _read_state(
+        self, daily_manifest: SnapshotManifest, *, refresh: bool, core_only: bool = False,
+    ) -> _LoadedSnapshot:
+        """Build one candidate from the daily manifest and, unless ``core_only``, any matching live manifest."""
+        live_manifest = (
+            None if core_only
+            else self._source.read_live_manifest(refresh=refresh, strict=self._retain_snapshot)
+        )
         live_active = live_manifest is not None and is_live_overlay_active(
             daily_manifest.generated_at,
             str(daily_manifest.files["core"]["sha256"]),
@@ -1216,7 +1215,7 @@ class SnapshotCoordinator:
             if not overlay.applied:
                 effective_live = None
             depot, watchlist, markets = overlay.depot, overlay.watchlist, overlay.markets
-        analysis_objects = self._retain_analysis(daily_manifest) if self._retain_snapshot else {}
+        analysis_objects = self._retain_analysis(daily_manifest) if self._retain_snapshot and not core_only else {}
         return _LoadedSnapshot(
             version, daily_manifest, effective_live, runs, depot, daily_depot, listings, watchlist, markets,
             retry_live_at, companies, results, valuation_at, analysis_objects,
@@ -1353,7 +1352,7 @@ class SnapshotCoordinator:
         cache_key = entry["object"], entry["sha256"], entry.get("size")
         if cache_key not in self._analysis:
             try:
-                data = state.analysis_objects[cache_key] if self._retain_snapshot else self._source.read_object(entry)
+                data = state.analysis_objects.get(cache_key) or self._source.read_object(entry)
                 with closing(_open_snapshot_db(data)) as conn:
                     self._analysis[cache_key] = {
                         variant: decode(str, json.loads(raw))

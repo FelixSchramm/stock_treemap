@@ -62,11 +62,13 @@ Wechsel auf einen neuen Stand wiederverwendet.
 Schlägt das Lesen oder Prüfen eines neuen Stands fehl, bleiben die bisherigen
 Werte verfügbar. Die Statusleiste und `/api/status` melden den Abruffehler und
 zeigen das weiterlaufende Alter der vorhandenen Daten. Die nächste Anfrage nach
-60 Sekunden löst einen weiteren Abruf aus. Bei einem Kaltstart ohne lesbaren Stand erscheint
-der Hinweis auf fehlende Daten, bis ein Abruf gelingt. Ein inkompatibles Schema
-zeigt den eigenen Update-Hinweis und sperrt die Datenansichten. Der R2-Reader
-wartet je Versuch bis zu zwei Sekunden auf die Verbindung und bis zu drei
-Sekunden auf einen Lesevorgang. Pro SDK-Aufruf gibt es höchstens zwei Versuche.
+60 Sekunden löst einen weiteren Abruf aus. Ist nach einem Neustart nur eine Live- oder
+Analysedatei unlesbar, erscheint der Tagesstand ohne Live-Werte mit demselben Hinweis.
+Ohne lesbare Kerndatei erscheint der Hinweis auf fehlende Daten, bis ein Abruf gelingt.
+Ein inkompatibles Schema zeigt den eigenen Update-Hinweis und sperrt die Datenansichten.
+Der R2-Reader des Hosted-Dashboards wartet je Versuch bis zu zwei Sekunden auf die
+Verbindung und bis zu drei Sekunden auf einen Lesevorgang. Pro SDK-Aufruf gibt es
+höchstens zwei Versuche. Die anderen Apps behalten ihr bisheriges Verhalten.
 
 ## Quellenzeiten je Datenbereich (#466)
 

@@ -33,6 +33,7 @@ from portfolio_dashboard.snapshot_source import (
     MANIFEST_TTL_SECONDS,
     REFRESH_FAILED_MESSAGE,
     SCHEMA_MISMATCH_MESSAGE,
+    SNAPSHOT_UNAVAILABLE_MESSAGE,
     RunStatus,
     SnapshotCoordinator,
     SnapshotError,
@@ -506,38 +507,113 @@ def test_r2_transport_failure_for_optional_live_manifest_keeps_the_daily_bundle(
     assert coordinator.load().valuation.total_eur == Decimal("2000")
 
 
-def test_manifest_error_is_cached_after_the_read_finishes(tmp_path, monkeypatch):
-    """AC2/AC3: each manifest has its own cooldown, including explicitly forced reads."""
+@pytest.mark.parametrize("retain", [True, False], ids=["hosted", "other"])
+def test_only_the_hosted_app_pauses_after_a_failed_manifest_read(tmp_path, monkeypatch, retain):
+    """AC2: the pause starts when the slow read ends; the other apps try again at once as before."""
     client = FakeR2Client(_r2_objects_from_dir(_copy_demo_snapshot(tmp_path)))
     get_object = client.get_object
     now = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
     pause = timedelta(seconds=MANIFEST_TTL_SECONDS)
-    delayed = True
 
-    def read(*, Bucket, Key):
-        """Advance the clock during a slow failed daily manifest request."""
+    def slow_failure(*, Bucket, Key):
+        """Advance the clock while the storage does not answer."""
         nonlocal now
-        if Key == "data/manifest.json" and delayed:
+        if client.offline:
             now += pause
-            client.offline = True
-            try:
-                return get_object(Bucket=Bucket, Key=Key)
-            finally:
-                client.offline = False
         return get_object(Bucket=Bucket, Key=Key)
 
-    monkeypatch.setattr(client, "get_object", read)
+    monkeypatch.setattr(client, "get_object", slow_failure)
     source = SnapshotSource.from_r2(client, "synthetic-bucket", clock=lambda: now)
-    with pytest.raises(SnapshotError, match="Snapshot fehlt"):
-        source.read_manifest()
-    assert source.read_live_manifest(strict=True) is None
-    delayed = False
-    with pytest.raises(SnapshotError, match="Snapshot fehlt"):
-        source.read_manifest(refresh=True)
-    assert len(client.calls) == 2
+    coordinator = SnapshotCoordinator(source, clock=lambda: now, retain_snapshot=retain)
+    client.offline = True
+    assert not coordinator.status().available
+    assert client.calls == [("synthetic-bucket", "data/manifest.json")]
+
+    client.offline = False
+    assert coordinator.status(refresh=True).available is not retain
+    assert (len(client.calls) == 1) is retain
     now += pause
-    assert source.read_manifest().snapshot_schema == SNAPSHOT_SCHEMA
-    assert len(client.calls) == 3
+    assert coordinator.status().available
+
+
+@pytest.mark.parametrize("damage", ["live-manifest", "live-timestamp", "live-object", "analysis"])
+def test_hosted_cold_start_shows_the_core_beside_a_broken_file(tmp_path, damage):
+    """AC4/AC5: after a restart, one broken live or analysis file does not empty the dashboard."""
+    snap = _copy_demo_snapshot(tmp_path)
+    now = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    daily = SnapshotCoordinator(SnapshotSource.from_dir(snap))
+    live = _write_live_snapshot(snap, now, _build_live_payloads(daily, now))
+    intact = _r2_objects_from_dir(snap)
+    client = FakeR2Client(intact)
+    logical, entry = next(
+        (name, entry) for name, entry in _load_manifest(snap)["files"].items() if name.startswith("analysis/")
+    )
+    if damage == "live-manifest":
+        client._objects["data/live/manifest.json"] = b"{"
+    elif damage == "live-timestamp":
+        client._objects["data/live/manifest.json"] = json.dumps(
+            live | {"generated_at": "9999-12-31T23:59:59-01:00"}
+        ).encode()
+    elif damage == "live-object":
+        del client._objects[f"data/live/{live['files']['watchlist']['object']}"]
+    else:
+        del client._objects[f"data/{entry['object']}"]
+    source = SnapshotSource.from_r2(client, "synthetic-bucket", clock=lambda: now)
+    coordinator = SnapshotCoordinator(source, clock=lambda: now, retain_snapshot=True)
+
+    for _ in range(3):
+        banner = coordinator.status()
+        assert banner.available and banner.stale and REFRESH_FAILED_MESSAGE in banner.reason
+        assert banner.live_at is None
+    assert coordinator.load() == daily.load()
+    company = logical.removeprefix("analysis/")
+    assert bool(coordinator.analysis_results(company)) is (damage != "analysis")
+    for path in ("data/manifest.json", "data/live/manifest.json"):
+        assert client.calls.count(("synthetic-bucket", path)) == 1
+
+    client._objects.update(intact)
+    now += timedelta(seconds=MANIFEST_TTL_SECONDS)
+    recovered = coordinator.status()
+    assert recovered.live_at == datetime.fromisoformat(live["generated_at"]) and REFRESH_FAILED_MESSAGE not in (recovered.reason or "")
+    assert coordinator.analysis_results(company)
+
+
+@pytest.mark.parametrize("damage", ["missing-core", "timestamp"])
+def test_hosted_cold_start_without_a_readable_core_recovers(tmp_path, damage):
+    """AC4: without a readable core the app reports missing data instead of failing."""
+    snap = _copy_demo_snapshot(tmp_path)
+    now = datetime(2026, 10, 23, 12, 15, tzinfo=UTC)
+    intact = _r2_objects_from_dir(snap)
+    client = FakeR2Client(intact)
+    manifest = _load_manifest(snap)
+    if damage == "missing-core":
+        del client._objects[f"data/{manifest['files']['core']['object']}"]
+    else:
+        client._objects["data/manifest.json"] = json.dumps(
+            manifest | {"generated_at": "9999-12-31T23:59:59-01:00"}
+        ).encode()
+    source = SnapshotSource.from_r2(client, "synthetic-bucket", clock=lambda: now)
+    coordinator = SnapshotCoordinator(source, clock=lambda: now, retain_snapshot=True)
+    first = coordinator.status()
+    calls = len(client.calls)
+    assert not first.available and first.reason == SNAPSHOT_UNAVAILABLE_MESSAGE
+    assert coordinator.status() == first and len(client.calls) == calls
+
+    client._objects.update(intact)
+    now += timedelta(seconds=MANIFEST_TTL_SECONDS)
+    assert coordinator.status().available
+
+
+@pytest.mark.parametrize("bounded", [True, False])
+def test_only_the_bounded_r2_client_gives_up_early(bounded):
+    """Short limits belong to the hosted reader; request uploads keep the SDK defaults."""
+    settings = snapshot_source.validate_r2_settings({
+        "endpoint": "https://r2.example.invalid", "bucket": "unit-test-bucket",
+        "access_key_id": "synthetic-key", "secret_access_key": "synthetic-secret",
+    })
+    config = snapshot_source._build_s3_client(settings, bounded=bounded).meta.config
+    assert (config.connect_timeout, config.read_timeout) == ((2, 3) if bounded else (60, 60))
+    assert (config.retries.get("total_max_attempts") == 2) is bounded
 
 
 @pytest.mark.parametrize("damage", ["missing-core", "damaged-core", "missing-analysis", "invalid-analysis", "timestamp"])
@@ -710,14 +786,7 @@ def test_build_r2_source_and_core_decode_use_no_temp_files(tmp_path, monkeypatch
 
     import boto3
 
-    def make_client(service, *, config, **kwargs):
-        """Check that the R2 reader bounds socket waits and SDK retries."""
-        assert service == "s3"
-        assert config.connect_timeout == 2 and config.read_timeout == 3
-        assert config.retries == {"mode": "standard", "total_max_attempts": 2}
-        return client
-
-    monkeypatch.setattr(boto3, "client", make_client)
+    monkeypatch.setattr(boto3, "client", lambda *a, **kw: client)
     source = snapshot_source.build_r2_source({
         "endpoint": "https://r2.example.invalid",
         "bucket": "unit-test-bucket",

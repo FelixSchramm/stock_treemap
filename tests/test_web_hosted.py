@@ -389,6 +389,7 @@ def test_hosted_cold_start_without_storage_recovers(hosted_env, hosted_storage_c
     storage = hosted_env["r2_client"]
     storage.offline = True
     client = _client(web_hosted.build_app(hosted_env["r2"]), _TREE)
+    assert hosted_env["s3_factory"].call_args.kwargs == {"bounded": True}
     assert storage.calls == []
     _sign_in(client, _TREE, _OWNER)
     assert client.get("/dashboard").status_code == 200
