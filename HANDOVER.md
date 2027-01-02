@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 506
-current_pr: null
+current_pr: 716
 integration_branch: agents/private-hosting
 issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#506** — PR **#716** open (`issue-506-tls-proxy-guards` -> `agents/private-hosting`): opt-in `APP_AUTH_TLS_PROXY=1` for `python -m portfolio_dashboard.web.hosted` (strict `X-Forwarded-Proto: https`, allowlisted writes, sign-in rate limit, signed stateless bootstraps, `access_log=False`, tested route table in `docs/APP_AUTH.md`).
 
 ## Next step
 
-- Implement issue **#506** (protect every hosted route behind a TLS proxy) as `WORKER`, on a branch off `agents/private-hosting`. It starts from `web/hosted.py`, which passes `proxy_headers=False` to uvicorn.
+- Review PR **#716** for issue **#506** as `REVIEWER`, wait for the full GitHub CI suite on the PR head commit, and close issue **#506** manually after merging.
 
 ## Open questions / decisions taken
 
