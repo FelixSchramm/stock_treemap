@@ -22,8 +22,11 @@ nach einem Neustart ein neues Token.
 
 Nach dem Commit folgen Rücklesung, Sicherung und Dashboard-Aktualisierung.
 Eine ausstehende Sicherung oder Aktualisierung wird im Ergebnis separat
-gemeldet. Nach einem Absturz kann ihr Status unbekannt sein. Eine lokal
-ausstehende Kopie kann mit `journal_db backup --pending` übertragen werden.
+gemeldet. Der MCP-Dienst braucht dafür die Einstellungen der
+[Sicherung](JOURNAL_DB.md#verschlüsselte-sicherung); den Grund eines Fehlers
+nennt sein Log unter `booking_backup_pending`. Nach einem Absturz kann der Status
+unbekannt sein. Eine lokal ausstehende Kopie kann mit `journal_db backup --pending`
+übertragen werden.
 Falls noch keine Sicherung erstellt wurde, erstellt `journal_db backup` eine
 neue. Eine fehlende Aktualisierung übernimmt der Nachtlauf.
 

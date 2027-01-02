@@ -1,5 +1,6 @@
 """Preview and confirm MCP bookings against the active SQLite journal."""
 
+import logging
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -89,6 +90,8 @@ from .booking_tools import (
     _serialize_effect,
     _units_at,
 )
+
+logger = logging.getLogger(__name__)
 
 _INACTIVE = "Die Journaldatenbank ist nicht als aktives Journal markiert."
 _READY = (
@@ -290,7 +293,7 @@ class DatabaseBookingService(_BookingRefresh):
         for row, confirmed in sorted(parsed, key=lambda pair: (pair[0].day, pair[0].input_index)):
             try:
                 entry = self._plan_row(
-                    row, confirmed, today, number + len(entries), known, active, txns,
+                    row, confirmed, today, number + len(entries), known, active, txns, stored=before,
                     skipped=skipped if batch else None, accept_warnings=accept_warnings,
                 )
             except DecimalException:
@@ -337,7 +340,10 @@ class DatabaseBookingService(_BookingRefresh):
             "requires_warning_confirmation": blocked, "warnings_accepted": bool(token and warnings),
             "warnings": sorted(warnings, key=lambda issue: issue["row_index"]),
             "errors": sorted(errors, key=lambda issue: issue["row_index"]),
-            "affected_sales": [_serialize_affected_sale(sale) for sale in affected],
+            "affected_sales": [
+                {name: value for name, value in _serialize_affected_sale(sale).items() if name != "source_row"}
+                for sale in affected
+            ],
             "token": token, "expires_at": expires_at.isoformat() if expires_at else None, "note": note,
         }
         if batch:
@@ -355,7 +361,7 @@ class DatabaseBookingService(_BookingRefresh):
     def _plan_row(
         row: _ParsedBatchRow, confirmed: bool, today: datetime, number: int,
         known: set[str], active: list[BookingVersion], txns: list[Transaction], *,
-        skipped: list[dict[str, object]] | None, accept_warnings: bool,
+        stored: list[Transaction], skipped: list[dict[str, object]] | None, accept_warnings: bool,
     ) -> tuple[_Entry | None, list[PlanIssue] | tuple[PlanIssue, ...], list[PlanIssue] | tuple[PlanIssue, ...]] | None:
         """Check and project one row against the preceding valid rows of the batch."""
         problems: list[PlanIssue] = []
@@ -366,14 +372,17 @@ class DatabaseBookingService(_BookingRefresh):
             return None, (_error("invalid_isin", "ISIN fehlt oder hat kein gültiges Format."),), ()
         for existing in txns:
             if row.broker_ref is not None and existing.broker_ref == row.broker_ref:
-                if skipped is not None and _matches_existing_transaction(row, existing):
+                # A reference repeated within the batch is not in the journal yet, so it must not be skipped.
+                if skipped is not None and existing in stored and _matches_existing_transaction(row, existing):
                     skipped.append({
                         "row_index": row.input_index, "row_number": row.input_index + 1,
                         "existing_txn_id": existing.txn_id,
                         "reason": "Buchung mit dieser Broker-Referenz ist bereits im Journal vorhanden.",
                     })
                     return None
-                return None, (_error("duplicate_broker_ref", "Doppelte broker_ref: bereits im Journal vergeben."),), ()
+                return None, (_error(
+                    "duplicate_broker_ref", f"Doppelte broker_ref: bereits vergeben in Transaktion {existing.txn_id}.",
+                ),), ()
 
         instrument = None
         if row.isin not in known and row.parsed_kind in INFLOWS:
@@ -447,7 +456,10 @@ class DatabaseBookingService(_BookingRefresh):
             try:
                 backup.backup_after_write(self._path)
                 result["backup"] = {"status": "complete"}
-            except Exception:
+            except Exception as exc:
+                # Only BackupError texts are fixed codes; other errors can name private paths.
+                reason = exc if isinstance(exc, backup.BackupError) else type(exc).__name__
+                logger.warning("booking_backup_pending reason=%s", reason)
                 result["backup"] = {"status": "pending", "message": _BACKUP_PENDING}
             try:
                 result["refresh"] = self._queue_depot_refresh()

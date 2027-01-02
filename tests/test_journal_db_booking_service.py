@@ -205,7 +205,7 @@ def test_single_warning_requires_confirmation(journal, fake_backup):
 
 
 @pytest.mark.parametrize("failed", ["backup", "refresh", "both"])
-def test_post_commit_failures_keep_written_rows(journal, fake_backup, failed):
+def test_post_commit_failures_keep_written_rows(journal, fake_backup, caplog, failed):
     """AC6: backup and refresh failures are independent and never leak exception details."""
     refresh = Mock()
     refresh.submit_booking_refresh.return_value = (Mock(id="synthetic-refresh"), False)
@@ -218,9 +218,18 @@ def test_post_commit_failures_keep_written_rows(journal, fake_backup, failed):
     assert receipt["written"] and len(_rows(journal)) == 12
     assert receipt["backup"]["status"] == ("pending" if failed in {"backup", "both"} else "complete")
     assert receipt["refresh"]["queued"] is (failed == "backup")
-    assert "private" not in repr(receipt)
+    assert "private" not in repr(receipt) + caplog.text
+    assert ("booking_backup_pending reason=OSError" in caplog.text) is (failed != "refresh")
     fake_backup.assert_called_once()
     refresh.submit_booking_refresh.assert_called_once()
+
+
+def test_backup_failure_code_is_logged(journal, fake_backup, caplog):
+    """AC6: the operator can tell a missing key from a pending upload."""
+    fake_backup.side_effect = db_service.backup.BackupError("backup_key_missing")
+    service = _service(journal)
+    assert service.commit_booking(_single(service)["token"])["backup"]["status"] == "pending"
+    assert "booking_backup_pending reason=backup_key_missing" in caplog.text
 
 
 def test_source_and_marker_guard_every_write(journal, fake_backup):
@@ -250,6 +259,7 @@ def test_backdated_purchase_shows_changed_fifo_sale(journal, fake_backup):
     preview = _single(_service(journal), date="2026-06-01")
     affected = preview["affected_sales"]
     assert len(affected) == 1 and affected[0]["txn_id"] == sale.txn_id
+    assert "source_row" not in affected[0]
     assert (affected[0]["fifo_cost_before_eur"], affected[0]["fifo_cost_after_eur"]) == ("10.00", "9.00")
     fake_backup.assert_not_called()
 
@@ -304,6 +314,14 @@ def test_known_broker_ref_is_skipped_only_when_the_batch_row_matches(journal):
     assert batch["skipped_count"] == 1 and batch["token"] is None
     assert service.preview_bookings([{**row, "units": 2}])["errors"][0]["code"] == "duplicate_broker_ref"
     assert _single(service, **row)["errors"][0]["code"] == "duplicate_broker_ref"
+
+
+def test_broker_ref_repeated_within_a_batch_is_refused(journal):
+    """A second fill under one reference is an error, never a row reported as already stored."""
+    row = {**ROW, "broker_ref": "synthetic-new"}
+    result = _service(journal).preview_bookings([row, row])
+    assert result["token"] is None and result["skipped_count"] == 0
+    assert [(issue["row_number"], issue["code"]) for issue in result["errors"]] == [(2, "duplicate_broker_ref")]
 
 
 @pytest.mark.parametrize(("fields", "code"), [
