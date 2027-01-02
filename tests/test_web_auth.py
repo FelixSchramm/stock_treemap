@@ -897,6 +897,22 @@ def test_full_pool_refuses_other_accounts_but_allows_owner_and_own_rotation(host
     assert len(_session_pool(application)) == 3
 
 
+def test_owner_sign_in_over_another_session_ends_only_that_session(hosted, monkeypatch):
+    """#680: in a full pool the owner takes the place of this browser's session, not of a further one."""
+    subjects = [f"synthetic-s{i}" for i in range(3)]
+    _use_live_clock_claims(hosted, subjects)
+    monkeypatch.setattr(app_auth, "_MAX_RECORDS", 3)
+    application = hosted.app()
+    clients = [hosted.client(application) for _ in subjects]
+    for client, subject in zip(clients, subjects, strict=True):
+        _sign_in(client, subject)
+    _sign_in(clients[2], _OWNER)
+    assert _private(clients[2].get(_STATUS), 200).json()["owner"] is True
+    for client in clients[:2]:
+        assert _private(client.get(_STATUS), 200).json()["authenticated"] is True
+    assert len(_session_pool(application)) == 3
+
+
 def test_auth_errors_are_private_even_before_routing_and_on_unexpected_failure(hosted, monkeypatch):
     """AC3. Cache protection also covers method errors and unexpected server errors."""
     client = hosted.client()

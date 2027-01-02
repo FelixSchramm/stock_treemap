@@ -217,49 +217,31 @@ class _AuthRuntime:
         record = self._records[name].get(handle)
         return record if record is not None and record.expires_at > self._clock() else None
 
-    def _remember(
-        self, name: str, handle: str, record: _BrowserSession, *, replacing: str = "",
-    ) -> None:
-        """Bound each pool while the caller holds the lock without evicting other accounts."""
-        pool = self._records[name]
-        if name != self._session_cookie or record.user is None:
-            if len(pool) >= _MAX_RECORDS:
-                pool.popitem(last=False)
-            pool[handle] = record
-            return
+    def _remember_bootstrap(self, handle: str, record: _BrowserSession) -> None:
+        """Bound the anonymous bootstraps while the caller holds the lock."""
+        pool = self._records[self._bootstrap_cookie]
+        if len(pool) >= _MAX_RECORDS:
+            pool.popitem(last=False)
+        pool[handle] = record
+
+    def _remember_session(self, handle: str, record: _BrowserSession, replaced: str) -> None:
+        """Store a sign-in while the caller holds the lock; only the owner may end another account's session.
+
+        ``replaced`` is the handle this browser used so far; the caller removes it afterwards.
+        """
+        pool = self._records[self._session_cookie]
         now = self._clock()
         for key in [key for key, item in pool.items() if item.expires_at <= now]:
             del pool[key]
-        account_id = record.user.account_id
-        same_replacing = (
-            replacing if replacing in pool and pool[replacing].user.account_id == account_id else ""
-        )
-        same_account = [
-            key for key, item in pool.items()
-            if key != same_replacing and item.user.account_id == account_id
-        ]
-        account_evict = same_account[:max(0, len(same_account) + 1 - _MAX_SESSIONS_PER_ACCOUNT)]
-        projected = len(pool) - len(account_evict) - (1 if same_replacing else 0)
-        owner_evict: list[str] = []
-        if projected >= _MAX_RECORDS:
-            if not record.user.owner:
-                raise HTTPException(503, _UNAVAILABLE)
-            dropped = set(account_evict)
-            if same_replacing:
-                dropped.add(same_replacing)
-            # Evict oldest non-owner sessions first so the owner can still sign in when full.
-            non_owners = [key for key, item in pool.items() if key not in dropped and not item.user.owner]
-            owners = [key for key, item in pool.items() if key not in dropped and item.user.owner]
-            candidates = non_owners + owners
-            while projected >= _MAX_RECORDS and candidates:
-                owner_evict.append(candidates.pop(0))
-                projected -= 1
-        for key in account_evict:
-            del pool[key]
-        for key in owner_evict:
-            del pool[key]
-        if same_replacing:
-            del pool[same_replacing]
+        own = [key for key, item in pool.items() if item.user.account_id == record.user.account_id]
+        if replaced not in own:
+            if len(own) >= _MAX_SESSIONS_PER_ACCOUNT:
+                del pool[own[0]]
+            elif len(pool) >= _MAX_RECORDS:
+                if not record.user.owner:
+                    raise HTTPException(503, _UNAVAILABLE)
+                if replaced not in pool:
+                    del pool[next(key for key, item in pool.items() if not item.user.owner)]
         pool[handle] = record
 
     def _principal(self, provider_cookie: str) -> VerifiedIdentity | None:
@@ -321,7 +303,7 @@ class _AuthRuntime:
             new_bootstrap = self._active(self._bootstrap_cookie, bootstrap) is None
             if new_bootstrap:
                 bootstrap = secrets.token_urlsafe(32)
-                self._remember(self._bootstrap_cookie, bootstrap, _BrowserSession(self._clock() + _BOOTSTRAP_TTL))
+                self._remember_bootstrap(bootstrap, _BrowserSession(self._clock() + _BOOTSTRAP_TTL))
         response = self._state(self._bootstrap_cookie, bootstrap)
         if new_bootstrap:
             response.set_cookie(
@@ -368,10 +350,8 @@ class _AuthRuntime:
             if state is AccountState.BLOCKED:
                 raise HTTPException(423, _BLOCKED)
             user = VerifiedUser(account_id, identity, owner, state)
-            self._remember(
-                self._session_cookie, new_handle,
-                _BrowserSession(self._clock() + _SESSION_TTL, provider_cookie, user),
-                replacing=handle if name == self._session_cookie else "",
+            self._remember_session(
+                new_handle, _BrowserSession(self._clock() + _SESSION_TTL, provider_cookie, user), handle,
             )
             self._records[name].pop(handle, None)
 
