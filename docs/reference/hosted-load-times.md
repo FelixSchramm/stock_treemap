@@ -9,9 +9,9 @@ uv run --offline python scripts/hosted_load_times.py --size large --delay-ms 50
 
 Die Befehle verwenden die bereits installierte Projektumgebung unter Linux. Jede Zeile misst eine eigene FastAPI-App mit frischem Snapshot-Cache im selben Python-Prozess. Der Testclient ruft die Hosted-Routen mit einer synthetischen Besitzersitzung direkt über ASGI auf. Der Speicherclient liest die Objekte aus lokalen Dateien. Das bildet die GET-Latenz ab, während Netzwerkbandbreite, Browser, statische Folgeabrufe, Imports, Anmeldezeit und Vorbereitung der Fixtures außerhalb der Messung liegen.
 
-Der Kaltstart umfasst App-Aufbau und Lifespan bis zur ersten View-Antwort, abzüglich der Anmeldung. Die Spalte „Erster Abruf“ zeigt den darin enthaltenen ersten GET. Der warme Abruf wiederholt ihn unmittelbar mit derselben App. Die Antwortgröße gibt die übertragenen Body-Bytes des warmen Abrufs wieder (gzip, wo die App komprimiert). Die Abrufspalten zählen Speicher-GETs je View-Aufruf. Der Spitzen-RSS ist der je Zeile zurückgesetzte Linux-Höchststand des gesamten Prozesses einschließlich Python und nativer Speicherbelegung. Zwischen den Zeilen gibt das Skript die vorherige App samt Snapshot aus den FastAPI-Caches frei. Der Prozess kann bereits zugewiesenen Speicher zur Wiederverwendung behalten.
+Der Kaltstart umfasst App-Aufbau und Lifespan bis zur ersten View-Antwort, abzüglich der Anmeldung. Die Spalte „Erster Abruf“ zeigt den darin enthaltenen ersten GET. Der warme Abruf wiederholt ihn unmittelbar mit derselben App, also innerhalb der 60 Sekunden, in denen der Reader die Manifeste nicht neu liest. Danach kommen zwei Speicherabrufe hinzu, bei 50 ms Verzögerung rund 100 ms. Nach einer neuen Veröffentlichung lädt auch eine laufende App alle geänderten Dateien neu, bevor sie antwortet. Die Antwortgröße gibt die übertragenen Body-Bytes des warmen Abrufs wieder (gzip, wo die App komprimiert). Die Abrufspalten zählen Speicher-GETs je View-Aufruf. Der Spitzen-RSS ist der je Zeile zurückgesetzte Linux-Höchststand des gesamten Prozesses einschließlich Python und nativer Speicherbelegung. Zwischen den Zeilen gibt das Skript die vorherige App samt Snapshot aus den FastAPI-Caches frei. Der Prozess kann bereits zugewiesenen Speicher zur Wiederverwendung behalten.
 
-`small` verwendet den mitgelieferten Demo-Snapshot. `large` ergänzt dessen vier Unternehmen um 196 künstliche Firmen mit Kopien der synthetischen SAP-Analyse unter neuen Schlüsseln. Die gespeicherte Depotrendite stammt aus 2.000 synthetischen Buchungen. Der Reader verarbeitet die daraus exportierten Ergebnisse. Beide Datensätze verwenden das Tagesformat ohne Live-Overlay.
+`small` verwendet den mitgelieferten Demo-Snapshot. `large` ergänzt dessen vier Unternehmen um 196 künstliche Firmen mit Kopien der synthetischen SAP-Analyse unter neuen Schlüsseln. Watchlist und Bewertungsübersicht wiederholen ihre Demo-Zeilen bis 200 Einträge; „Innerer Wert“ zeigt davon 160, weil Fonds und Derivate dort entfallen. Depotbestand, Depotrisiko und Märkte behalten den Umfang der Demo. Die gespeicherte Depotrendite stammt aus 2.000 synthetischen Buchungen. Der Reader verarbeitet die daraus exportierten Ergebnisse. Beide Datensätze verwenden das Tagesformat ohne Live-Overlay.
 
 ## Messwerte
 
@@ -38,23 +38,25 @@ Der Kaltstart umfasst App-Aufbau und Lifespan bis zur ersten View-Antwort, abzü
 
 | Ansicht | Kaltstart (ms) | Erster Abruf (ms) | Warmer Abruf (ms) | Antwort (Byte) | Speicherabrufe zuerst | Speicherabrufe warm | Spitzen-RSS (MiB) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Dashboard | 74.8 | 11.2 | 3.5 | 872 | 0 | 0 | 208.3 |
-| Datenstand | 19372.3 | 19344.6 | 4.2 | 414 | 203 | 0 | 835.4 |
-| Start | 19320.1 | 19291.8 | 4.9 | 1311 | 203 | 0 | 835.8 |
-| Depotbestand | 19440.8 | 19412.6 | 6.3 | 2832 | 203 | 0 | 836.3 |
-| Depotrendite | 19386.8 | 19358.6 | 77.0 | 40896 | 203 | 0 | 841.3 |
-| Depotrisiko | 19331.7 | 19303.0 | 5.2 | 1562 | 203 | 0 | 840.9 |
-| Watchlist | 19293.0 | 19265.5 | 6.5 | 3293 | 203 | 0 | 841.0 |
-| Märkte | 19262.3 | 19226.9 | 7.9 | 5550 | 203 | 0 | 840.6 |
-| Unternehmensauswahl | 19342.7 | 19315.0 | 6.0 | 1810 | 203 | 0 | 841.0 |
-| Technik | 19359.7 | 19332.0 | 8.0 | 8501 | 203 | 0 | 852.0 |
-| Fundamental | 19435.4 | 19407.7 | 15.7 | 14114 | 203 | 0 | 864.5 |
-| Sentiment | 19383.0 | 19354.1 | 11.0 | 11238 | 203 | 0 | 862.0 |
-| Innerer Wert | 19413.8 | 19386.1 | 17.7 | 4123 | 203 | 0 | 853.8 |
-| Handbuch | 554.9 | 527.4 | 18.4 | 45449 | 0 | 0 | 238.9 |
+| Dashboard | 76.2 | 11.5 | 3.8 | 872 | 0 | 0 | 217.4 |
+| Datenstand | 18940.8 | 18912.1 | 6.9 | 414 | 203 | 0 | 850.4 |
+| Start | 18924.9 | 18897.1 | 4.9 | 1311 | 203 | 0 | 850.4 |
+| Depotbestand | 19075.5 | 19047.7 | 6.3 | 2832 | 203 | 0 | 853.2 |
+| Depotrendite | 19106.6 | 19077.6 | 76.7 | 40896 | 203 | 0 | 854.1 |
+| Depotrisiko | 18981.0 | 18952.7 | 5.3 | 1562 | 203 | 0 | 854.1 |
+| Watchlist | 19070.3 | 19042.6 | 53.6 | 13381 | 203 | 0 | 853.9 |
+| Märkte | 19000.0 | 18972.4 | 7.8 | 5550 | 203 | 0 | 853.9 |
+| Unternehmensauswahl | 18941.3 | 18912.1 | 6.3 | 1810 | 203 | 0 | 853.9 |
+| Technik | 19007.6 | 18978.4 | 8.0 | 8501 | 203 | 0 | 862.7 |
+| Fundamental | 19196.3 | 19168.5 | 15.9 | 14114 | 203 | 0 | 882.1 |
+| Sentiment | 19141.5 | 19111.0 | 11.8 | 11238 | 203 | 0 | 924.7 |
+| Innerer Wert | 19184.8 | 19156.3 | 282.3 | 16720 | 203 | 0 | 881.1 |
+| Handbuch | 546.5 | 518.4 | 18.5 | 45449 | 0 | 0 | 303.7 |
 
 ## Empfehlung für #479
 
-Der kalte Einstieg über **Start** ist der konkrete Fall für die D1-Abwägung. Beim großen Snapshot braucht Start 19,3 s und überschreitet damit die Grenze von 10 s. Die anderen datenabhängigen Ansichten durchlaufen beim Kaltstart denselben Aufbau. Der Reader lädt und prüft dabei 200 Analysedateien zusätzlich zu den beiden Manifestabrufen und der Kerndatei. Allein die feste Verzögerung für 203 aufeinanderfolgende GETs ergibt 10,15 s.
+Der kalte Einstieg über **Start** verfehlt die Grenze von 10 s: Beim großen Snapshot braucht er 18,9 s. Die anderen datenabhängigen Ansichten durchlaufen beim Kaltstart denselben Aufbau. Der Reader lädt und prüft dabei 200 Analysedateien zusätzlich zu den beiden Manifestabrufen und der Kerndatei. Allein die feste Verzögerung für 203 aufeinanderfolgende GETs ergibt 10,15 s.
 
-Das Maximum von 77 ms über alle warmen Abrufe bleibt unter der Grenze von 500 ms. Für #479 sollte eine mögliche zweite Datenkopie daran gemessen werden, wie viele Speicherabrufe sie beim kalten Einstieg einspart.
+Die warmen Abrufe bleiben unter der Grenze von 500 ms. Am langsamsten ist „Innerer Wert“ mit 282 ms; auch mit den zwei Manifestabrufen nach Ablauf der 60 Sekunden (rund 100 ms) läge er darunter.
+
+Für #479 ist damit nur der kalte Einstieg über Start ein Anlass, D1 abzuwägen. Start selbst braucht keine der 200 Analysedateien. Zuerst sollte deshalb #721 umgesetzt werden: Die erste Antwort wartet dann nicht mehr auf diese Dateien, und eine zweite Datenkopie ist dafür nicht nötig. Erst eine neue Messung danach sollte über D1 entscheiden.
