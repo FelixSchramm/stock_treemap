@@ -1,27 +1,33 @@
 ---
-next_role: DONE
-current_issue: null
+next_role: WORKER
+current_issue: 490
 current_pr: null
-integration_branch: agents/d1-journal
-issues: [483, 484, 485, 486, 682, 487, 488, 489]
+integration_branch: agents/journal-source
+issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
 
 # HANDOVER
 
+Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
+Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
+
 ## Done
 
-- #489 is merged through PR #690 (`d9436a4`). The full GitHub run on the tested head `dbf46bf` had 6,452 passes and one skip.
-- All issues of this chain are merged into `agents/d1-journal`.
+- (nothing yet — relay initialized)
 
 ## In progress
 
-- Nothing.
+- (nothing)
 
 ## Next step
 
-- The owner decides on merging `agents/d1-journal` into `main` and closing epic #477.
-- Before the first real backup, the owner limits the R2 lifecycle and lock rules to `backup/master-` (#691), creates the key, stores a copy in the password manager and sets up a timer for `backup --pending`.
+- Start with issue **#490** as `WORKER`.
 
-## Open questions
+## Open questions / decisions taken
 
-- Whether the live R2 rules still cover `backup/journal/` was not checked (#691).
+- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+
+## Known pitfalls
+
+- Never force-push `agents/journal-source`.
+- Issue PRs target `agents/journal-source`, not the default branch; the reviewer closes issues manually after merging.
