@@ -1010,6 +1010,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },
+    { name = "cryptography" },
     { name = "exchange-calendars" },
     { name = "fastapi" },
     { name = "google-auth" },
@@ -1043,6 +1044,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "boto3", specifier = ">=1.45.5" },
+    { name = "cryptography", specifier = ">=50.0.2" },
     { name = "exchange-calendars", specifier = ">=4.13" },
     { name = "fastapi", specifier = ">=0.168.4" },
     { name = "firebase-admin", marker = "extra == 'firebase-auth'", specifier = ">=7.8.0" },

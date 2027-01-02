@@ -1,4 +1,4 @@
-"""Owner-operated CLI for private journal exports, imports and comparisons."""
+"""Owner-operated CLI for journal exports, imports, comparisons and recovery."""
 
 import argparse
 import json
@@ -16,6 +16,7 @@ from portfolio_dashboard.sheets_session import (
     build_readonly_session,
 )
 
+from . import backup
 from .database import JournalDbError, configured_journal_path, open_current_journal
 from .frozen import (
     FrozenExportError,
@@ -46,6 +47,17 @@ def _export(path: Path) -> dict:
     return {"code": "exported"}
 
 
+def _backup_after_import(path: Path) -> str:
+    """Report backup failures separately from the already committed import."""
+    try:
+        backup.backup_after_write(path)
+    except backup.BackupError as exc:
+        return str(exc)
+    except (JournalDbError, sqlite3.Error, OSError, RuntimeError, OverflowError):
+        return "backup_local_failed"
+    return "backup_complete"
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run one command and only emit counts, table identifiers, row numbers and codes."""
     parser = _Parser(prog="python -m portfolio_dashboard.journal_db", description="Privates Journal verwalten.")
@@ -59,14 +71,42 @@ def main(argv: list[str] | None = None) -> int:
     reconcile = commands.add_parser("reconcile", help="Eingefrorenen Export mit der Datenbank abgleichen.")
     reconcile.add_argument("file", type=Path, metavar="DATEI")
     reconcile.add_argument("--report", type=Path, required=True, metavar="BERICHT", help="Pfad für den privaten Bericht.")
+    backup_cmd = commands.add_parser("backup", help="Journaldatenbank verschlüsselt sichern.")
+    backup_cmd.add_argument("--pending", action="store_true", help="Ausstehende Sicherungen übertragen.")
+    key_cmd = commands.add_parser("backup-key", help="Einen neuen Sicherungsschlüssel anlegen.")
+    key_cmd.add_argument("--create", type=Path, required=True, metavar="DATEI")
+    restore_cmd = commands.add_parser("restore", help="Eine Sicherung als neue private Datei wiederherstellen.")
+    restore_cmd.add_argument("file", type=Path, metavar="DATEI")
+    restore_cmd.add_argument("target", type=Path, metavar="ZIEL")
+    check_cmd = commands.add_parser("restore-check", help="Wiederherstellung proben und neuere Buchungen zählen.")
+    check_cmd.add_argument("file", type=Path, metavar="DATEI")
     args = parser.parse_args(argv)
     try:
         if args.command == "export":
             print(json.dumps(_export(args.file)))
             return 0
+        if args.command == "backup-key":
+            backup.create_key(args.create)
+            print(json.dumps({"code": "backup_key_created"}))
+            return 0
+        if args.command == "restore":
+            backup.restore(args.file, args.target)
+            print(json.dumps({"code": "restored"}))
+            return 0
         path = configured_journal_path()
         if path is None:
             raise FrozenExportError("journal_not_configured")
+        if args.command == "backup":
+            if args.pending:
+                backup.send_pending(path)
+            else:
+                backup.backup_after_write(path)
+            print(json.dumps({"code": "backup_complete"}))
+            return 0
+        if args.command == "restore-check":
+            newer = backup.restore_check(args.file, path)
+            print(json.dumps({"code": "restore_checked", "newer_bookings": newer}))
+            return 0
         if args.command == "reconcile":
             target = check_report_target(args.report)
             frozen = load_export(args.file)
@@ -78,9 +118,13 @@ def main(argv: list[str] | None = None) -> int:
         frozen = load_export(args.file)
         with closing(open_current_journal(path, read_only=not args.apply)) as db:
             report = import_frozen(db, frozen, apply=args.apply, allow_removals=args.allow_removals)
-        print(json.dumps(report.as_dict()))
+            written = db.total_changes
+        result = report.as_dict()
+        if written:
+            result["backup"] = _backup_after_import(path)
+        print(json.dumps(result))
         return int(bool(report.rejected))
-    except FrozenExportError as exc:
+    except (FrozenExportError, backup.BackupError) as exc:
         code = str(exc)
     except (ConfigurationError, SheetsConfigurationError, SheetsCredentialError):
         code = "sheet_configuration"

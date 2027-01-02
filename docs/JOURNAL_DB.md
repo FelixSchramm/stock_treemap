@@ -4,7 +4,7 @@ Eigene SQLite-Datei für das Depot-Journal (Epic #477, [ADR 0018](adr/0018-journ
 
 ## Einstellung
 
-`JOURNAL_DB_FILE` ist die einzige Einstellung: der absolute Pfad der Datei. Ohne die Variable ist die Funktion aus. Erlaubt ist nur ein privater Ort:
+`JOURNAL_DB_FILE` enthält den absoluten Pfad der laufenden Datenbank. Ohne die Variable bleiben Zugriffe auf die laufende Datei aus. Erlaubt ist nur ein privater Ort:
 
 - ohne Verweise (kein Symlink, kein `..`),
 - außerhalb von Git-Checkouts, entpackten App-Verzeichnissen und dem installierten Paket,
@@ -125,9 +125,53 @@ WHERE konto_id = 1 AND art = 'Verkauf'
 ORDER BY datum, txn_id;
 ```
 
+## Verschlüsselte Sicherung
+
+Für den Schlüssel einen absoluten Pfad in einem eigenen Verzeichnis ohne Schreibrechte für andere wählen. Das Verzeichnis muss bestehen und außerhalb von Checkout, Web- und Snapshot-Ordnern liegen. `backup-key` erzeugt dort einmalig eine 32-Byte-Schlüsseldatei (0600) und lässt bestehende Dateien unverändert.
+
+```bash
+python -m portfolio_dashboard.journal_db backup-key --create "$JOURNAL_BACKUP_KEY_FILE"
+```
+
+Die Schlüsseldatei als Datei im Passwortmanager hinterlegen. Bei Kartenverlust wird genau diese Datei benötigt. Für den Upload gelten dieselben R2-Einstellungen wie beim [Pi-Backend](PI_BACKEND.md#umgebung): `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` und `R2_BUCKET`.
+
+Ein Import mit gespeicherten Änderungen legt nach dem Commit eine konsistente SQLite-Kopie an. Die Kopie wird mit gzip komprimiert und mit AES-256-GCM verschlüsselt, bevor sie unter `<JOURNAL_DB_FILE>.backups/` gespeichert und nach `backup/journal/` im privaten R2-Bucket übertragen wird. Im Importbericht steht das Ergebnis im Feld `backup`. Ein Sicherungsfehler lässt den bereits gespeicherten Import bestehen. `backup` erstellt auch ohne Import eine neue Sicherung. `backup --pending` eignet sich für einen Timer und überträgt die vorgemerkten Dateien erneut.
+
+```bash
+python -m portfolio_dashboard.journal_db backup
+python -m portfolio_dashboard.journal_db backup --pending
+```
+
+- `backup_key_missing` oder `backup_key_invalid`: Schlüsselpfad, Zugriff und Dateirechte prüfen. Ohne gültigen Schlüssel wird keine neue Sicherung erstellt und nichts hochgeladen. Nach der Behebung mit `backup` eine neue Kopie erstellen.
+- `backup_pending`: Der Upload oder die Aufbewahrung muss erneut versucht werden. Die lokale Datei mit Endung `.pending` bleibt bis zum bestätigten Upload erhalten. Ein neuer Versuch verwendet denselben Objektschlüssel.
+- `backup_invalid` oder `backup_object_conflict` beim Nachsenden: Die betroffene Datei und den zugehörigen Schlüssel prüfen. Bei einem Konflikt liegt unter demselben R2-Objektschlüssel eine andere Datei. Die ausstehende Kopie bleibt für die Prüfung erhalten.
+- `backup_local_failed` im Importbericht: Private Pfade, freien Speicher und Datenbankzugriff prüfen. Danach mit `backup` den gespeicherten Stand erneut sichern.
+
+Lokal und in R2 bleiben alle Kopien der letzten 48 Stunden und zusätzlich je die neueste Kopie der letzten 30 Kalendertage einschließlich heute erhalten. Es gilt UTC. Ältere Kopien werden bei Sicherungs- und Wiederholungsversuchen gelöscht. Ausstehende lokale Uploads werden bis zur erfolgreichen Übertragung aufgehoben.
+
+### Wiederherstellung proben
+
+Eine verschlüsselte Kopie aus R2 herunterladen und mit dem zugehörigen Schlüssel prüfen. Der Befehl stellt die Kopie in einem privaten temporären Verzeichnis wieder her, prüft SQLite-Integrität und Fremdschlüssel und entfernt die temporäre Datei anschließend. `newer_bookings` zählt Buchungsnummern mit einer neueren Fassung in der laufenden Datenbank unter `JOURNAL_DB_FILE`, einschließlich neu erfasster, korrigierter und entfernter Buchungen.
+
+```bash
+python -m portfolio_dashboard.journal_db restore-check "$SICHERUNGSDATEI"
+```
+
+### Nach Kartenverlust wiederherstellen
+
+1. Die neueste erfolgreich hochgeladene Kopie unter `backup/journal/` herunterladen. Die Schlüsseldatei aus dem Passwortmanager in ein privates Verzeichnis zurückholen und mit Rechten 0600 unter `JOURNAL_BACKUP_KEY_FILE` eintragen.
+2. Einen absoluten, freien Zielpfad außerhalb von Checkout, Web- und Snapshot-Ordnern in einem bestehenden Verzeichnis mit Rechten 0700 wählen. Einen Code-Stand mit dem Schema der Sicherung verwenden. Bei `backup_invalid` zunächst Schlüssel, Download und passenden Code-Stand prüfen.
+
+   ```bash
+   python -m portfolio_dashboard.journal_db restore "$SICHERUNGSDATEI" "$NEUE_DB_DATEI"
+   ```
+
+3. Buchungen und Korrekturen seit der letzten hochgeladenen Kopie anhand der Sheet-Historie und der Abrechnungen prüfen und fehlende Änderungen nachtragen. Wenn die alte Datenbank noch lesbar ist, sie samt SQLite-Begleitdateien für den Abgleich aufheben und mit `restore-check` die Zahl der neueren Buchungen feststellen.
+4. Erst danach `JOURNAL_DB_FILE` auf die wiederhergestellte Datei setzen. Falls inzwischen ein neueres Schema ausgeliefert wurde, das Upgrade wie unter [Migrationen](#migrationen) beschrieben zuerst an einer privaten Kopie erproben.
+
 ## Sicherung, Fehlerfall und Rückweg
 
-Migrationen gehen nur vorwärts. Vor dem ersten Öffnen mit einem neuen Code-Stand die Datei kopieren, solange niemand schreibt und keine Datei mit Endung `-journal` daneben liegt:
+Migrationen gehen nur vorwärts. Vor dem ersten Öffnen mit einem neuen Code-Stand alle Datenbankverbindungen schließen. Die Datei kopieren, wenn keine Datei mit Endung `-journal`, `-wal` oder `-shm` mehr daneben liegt:
 
 ```bash
 cp -p "$JOURNAL_DB_FILE" '<private Kopie>'
@@ -137,7 +181,5 @@ cp -p "$JOURNAL_DB_FILE" '<private Kopie>'
 - **Kollision in Schema 3:** Mehrfach vergebene Broker-Referenzen in gültigen Fassungen brechen Migration `0004` ab. Mit Schema-3-Code an einer privaten Kopie die kollidierenden Buchungen anhand der Abrechnungen prüfen und berechtigte Korrekturen als neue Fassungen erfassen. Das Upgrade zuerst an dieser Kopie wiederholen.
 - **Rückweg von Schema 5:** Bei einem Fehler in Migration `0005` bleiben Schema 4 und seine Daten nutzbar. Nach einem erfolgreichen Upgrade braucht der Schema-4-Code die private Kopie von vor dem Upgrade. Änderungen seit der Kopie bleiben in der beiseitegelegten Datei erhalten.
 - **Datei ist neuer als der Code** (nach einem Zurücksetzen des Codes): Sie wird abgelehnt und nicht verändert. Den neueren Code wieder einspielen oder die Kopie zurücklegen; spätere Änderungen fehlen in der Kopie.
-- **Kopie zurücklegen:** Schreiber anhalten, die Datei und eine vorhandene `-journal`-Datei gemeinsam wegschieben, dann die Kopie mit `cp -p` an den alten Platz legen. Eine alte `-journal`-Datei neben der Kopie kann diese beschädigen.
+- **Kopie zurücklegen:** Schreiber anhalten, die Datei samt vorhandenen SQLite-Begleitdateien (`-journal`, `-wal`, `-shm`) gemeinsam wegschieben, dann die Kopie mit `cp -p` an den alten Platz legen. Alte Begleitdateien neben der Kopie können diese beschädigen.
 - **Nach einem Absturz** liegt eventuell eine `-journal`-Datei neben der Datenbank. Nicht löschen: Das nächste Öffnen räumt sie auf.
-
-Verschlüsselte Sicherung und geprobte Wiederherstellung sind noch nicht umgesetzt (#489).

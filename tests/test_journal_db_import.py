@@ -37,6 +37,7 @@ def journal(tmp_path, monkeypatch):
     """Provide an isolated journal path through the CLI environment."""
     for setting in ("PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR"):
         monkeypatch.delenv(setting, raising=False)
+    monkeypatch.delenv("JOURNAL_BACKUP_KEY_FILE", raising=False)
     path = tmp_path / "journal" / "journal.db"
     monkeypatch.setenv("JOURNAL_DB_FILE", str(path))
     return path
@@ -89,7 +90,7 @@ def test_dry_run_apply_and_replay(empty_journal, tmp_path, capsys, frozen):
     preview = _run(tmp_path, capsys, frozen)
     assert preview["new"] == 7
     assert empty_journal.read_bytes() == before
-    assert _run(tmp_path, capsys, frozen, "--apply") == preview
+    assert _run(tmp_path, capsys, frozen, "--apply") == {**preview, "backup": "backup_key_missing"}
     with closing(open_journal(empty_journal)) as db:
         repo = JournalRepository(db)
         assert [version.txn_id for version in repo.valid_bookings()] == ["T00002", "T00009"]
@@ -138,7 +139,7 @@ def test_missing_requires_removal_flag(empty_journal, tmp_path, capsys, frozen):
     assert empty_journal.read_bytes() == before
     assert _run(tmp_path, capsys, frozen, "--allow-removals") == report
     assert empty_journal.read_bytes() == before
-    assert _run(tmp_path, capsys, frozen, "--allow-removals", "--apply") == report
+    assert _run(tmp_path, capsys, frozen, "--allow-removals", "--apply") == {**report, "backup": "backup_key_missing"}
     with closing(open_journal(empty_journal)) as db:
         repo = JournalRepository(db)
         assert [v.txn_id for v in repo.valid_bookings()] == ["T00002"]
