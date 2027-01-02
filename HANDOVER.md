@@ -1,21 +1,37 @@
 ---
-next_role: REVIEWER
-current_issue: 694
-current_pr: 705
+next_role: WORKER
+current_issue: 495
+current_pr: null
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
 
 # HANDOVER
 
+Living handover document for the autonomous multi-CLI relay (configurable CLI cascade per role).
+Updated after every completed Worker and Reviewer session. Keep it short: settled decisions go to `docs/decisions.md`.
+
+## Done
+
+- #490 to #494 and #693: common journal source, database reads, substitute prices and database bookings (PRs #697 to #700, #702, #704, merged).
+- #694: corrections, undo, watchlist changes and manual prices go to the selected journal; the active marker stops all Sheet writers (PR #705, merged).
+
 ## In progress
 
-- #694 is implemented in [PR #705](https://github.com/FelixSchramm/stock_treemap/pull/705). GitHub CI passed for `8f348f3`.
+- (none)
 
 ## Next step
 
-- Review PR #705 against AC1–AC7 on `agents/journal-source`.
+- Implement **#495** as `WORKER`: compare both sources every night and count the clean days.
 
-## Open questions
+## Open questions / decisions taken
 
-- #703 still needs the owner's decision on the 14-day limit for stored close substitutes. It does not block #694.
+- #703 (owner decision, not blocking): stored closes stop serving as substitutes after 14 days.
+
+## Known pitfalls
+
+- Never force-push `agents/journal-source`.
+- Issue PRs target `agents/journal-source`, not the default branch; the reviewer closes issues manually after merging.
+- Run `tests/test_runtime_guard.py` when imports of `local_source.py`, `watchlist_refresh.py` or `journal_source.py` change.
+- Run `tests/test_run_status.py` when `run_steps` in `backend/daily.py` changes; its settings have no source, so read the source only inside the step that needs it.
+- With `JOURNAL_DB_FILE` set, the Sheet writers refuse until that file has the current schema. A new migration therefore needs the upgrade before the next Sheet booking.
