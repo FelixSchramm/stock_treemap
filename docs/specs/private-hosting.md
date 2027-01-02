@@ -49,3 +49,6 @@ This epic prepares it and puts nothing online.
 - Every hosted route needs a row in `## Routentabelle (Hosted)` of `docs/APP_AUTH.md`. `test_every_route_blocks_untrusted_callers_behind_tls_proxy` in `tests/test_web_isolation.py` checks the behaviour of its class, and `_proxy_path` there fills new path placeholders.
 - With `APP_AUTH_TLS_PROXY=1` only `TLS_PROXY_WRITES` in `web/app_auth.py` may be written, even from loopback; `_WriteGuard` and `_boundary` both read this list.
 - Behind the TLS proxy bootstraps are signed values without a stored record: use `_is_active` and `_consume` in `web/app_auth.py`, not `_records`, for a handle that may be a bootstrap.
+- `create_app` derives `read_only_hosted` (hosted without a request client) and uses `HOSTED_READ_ONLY_MESSAGE` for requests, saving and `/api/reports`; scripts read `dataset.hosted`. A feature that is not offered online is refused there with a German text, never by a missing route, which answers in English.
+- `draftEditor` in `valuation-editor.js` shows `save_disabled` also without a save button; the ad-hoc editor passes `null`, because its intro already says that nothing is saved.
+- The Chromium tests in `tests/test_web_shell.py` need `chromium` on `PATH` and skip without it. To walk the hosted views, wait until `#view` no longer says "geladen": `networkidle` is already true while a view still loads.
