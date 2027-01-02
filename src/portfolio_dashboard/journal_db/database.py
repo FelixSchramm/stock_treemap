@@ -30,7 +30,7 @@ class JournalDbError(Exception):
 
 
 def configured_journal_path(environ: Mapping[str, str] | None = None) -> Path | None:
-    """Read ``JOURNAL_DB_FILE``, the only setting of the journal database.
+    """Read ``JOURNAL_DB_FILE``, which turns the journal database on.
 
     :param environ: Environment to read; the process environment by default.
     :return: Configured path, not yet checked, or None while the feature is off.

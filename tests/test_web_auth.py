@@ -83,7 +83,7 @@ def hosted(tmp_path, monkeypatch):
     provider = FirebaseSessions(product, clock=lambda: clock().timestamp(), load_sdk=load_sdk)
     path = tmp_path / "identity"
     accounts = SqliteAccountRepository(
-        path, product_key=_PRODUCT, issuer=_ISSUER, forbidden_roots=(tmp_path / "snapshot",),
+        path, product_key=_PRODUCT, issuer=_ISSUER, forbidden_roots=(tmp_path / "snapshot",), clock=clock,
     )
     reader = Mock(side_effect=AssertionError("Hosted auth must not load a snapshot"))
     source = SnapshotSource("dir", reader, reader)

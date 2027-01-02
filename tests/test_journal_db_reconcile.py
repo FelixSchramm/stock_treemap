@@ -67,6 +67,7 @@ def journal(tmp_path, monkeypatch):
     """Use a fresh private journal and avoid all operator paths."""
     for setting in ("PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR"):
         monkeypatch.delenv(setting, raising=False)
+    monkeypatch.delenv("JOURNAL_BACKUP_KEY_FILE", raising=False)
     path = tmp_path / "private" / "journal.db"
     monkeypatch.setenv("JOURNAL_DB_FILE", str(path))
     with closing(open_journal(path, create=True)):
