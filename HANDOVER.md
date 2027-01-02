@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 696
-current_pr: 709
+next_role: DONE
+current_issue: null
+current_pr: null
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -17,19 +17,21 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - #694: corrections, undo, watchlist changes and manual prices go to the selected journal; the active marker stops all Sheet writers (PR #705, merged).
 - #495: nightly Sheet-vs-database comparison after the published daily run, clean-day counter and alert, off by default (PR #706, merged).
 - #695: read-only copy of the active journal in three own Sheet tabs after each booking and nightly, off by default (PR #708, merged).
+- #696: `switch-check`, `activate`, `changes-since-switch` and `deactivate`, migration `0009`, switch guide in `docs/JOURNAL_DB.md` (PR #709, merged).
 
 ## In progress
 
-- **#696** (PR **#709**, branch `issue-696-switch-guide`): migration `0009` (`journal_wechsel`), `switch-check` / `activate` / `changes-since-switch` / `deactivate` CLI commands, read-only backup status helper, `.env.example` writer entries, German switch guide in `docs/JOURNAL_DB.md`, and synthetic end-to-end tests.
+- Nothing. All issues of epic #478 in this run are merged into `agents/journal-source`.
 
 ## Next step
 
-- Review and merge PR **#709** for **#696** as `REVIEWER` once GitHub CI is green, then close **#696** (last issue of epic #478).
+- Owner: review and merge `agents/journal-source` into `main`. The switch itself follows the guide in `docs/JOURNAL_DB.md` (`## Umstellung`) and needs 28 clean days first.
 
 ## Open questions / decisions taken
 
 - #703 (owner decision, not blocking): stored closes stop serving as substitutes after 14 days.
 - #707 (owner decision, not blocking): rows other than bookings that were removed from the Sheet stay a difference every night, and one failed formula in `Kurse_manuell` or `Derivate` resets the clean-day counter.
+- #710 (owner decision, not blocking): watchlist entries without an ISIN stay a difference after the way back to the Sheet.
 
 ## Known pitfalls
 
