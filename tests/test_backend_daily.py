@@ -1720,9 +1720,8 @@ def test_journal_db_daily_matches_sheet_without_google_access(
     monkeypatch.setattr(sheets_session, "build_readonly_session", fail_google)
     monkeypatch.setattr(sheets_adapter, "JournalSheetsReader", fail_google)
     monkeypatch.setattr(sheets_adapter, "read_leverage", fail_google)
-    monkeypatch.setattr(
-        "google.oauth2.service_account.Credentials.from_service_account_file", fail_google
-    )
+    for loader in ("from_service_account_file", "from_service_account_info"):
+        monkeypatch.setattr(f"google.oauth2.service_account.Credentials.{loader}", fail_google)
     monkeypatch.setattr(
         "google.auth.transport.requests.AuthorizedSession.request", fail_google
     )
@@ -1811,9 +1810,12 @@ def test_journal_db_unavailable_fails_without_path_and_keeps_snapshot(
 
     # Remove the database file so the next run hits JournalDbError.
     journal_db.unlink()
+    publish = Mock()
     failed_run = daily.run_daily(
-        settings_db, clock=lambda: NOW, ticker_factory=series.ticker, sleep=lambda _: None,
+        settings_db, clock=lambda: NOW, publish=publish,
+        ticker_factory=series.ticker, sleep=lambda _: None,
     )
+    publish.assert_not_called()
     assert failed_run.status == "failed"
     assert failed_run.error is not None
     assert "Journaldatenbank" in failed_run.error
