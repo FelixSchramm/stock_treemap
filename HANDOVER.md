@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 696
-current_pr: null
+current_pr: 709
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -20,11 +20,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing open.
+- **#696** (PR **#709**, branch `issue-696-switch-guide`): migration `0009` (`journal_wechsel`), `switch-check` / `activate` / `changes-since-switch` / `deactivate` CLI commands, read-only backup status helper, `.env.example` writer entries, German switch guide in `docs/JOURNAL_DB.md`, and synthetic end-to-end tests.
 
 ## Next step
 
-- Implement **#696** (check, switch and roll back the journal source with one guide) as `WORKER`, the last issue of the epic.
+- Review and merge PR **#709** for **#696** as `REVIEWER` once GitHub CI is green, then close **#696** (last issue of epic #478).
 
 ## Open questions / decisions taken
 
