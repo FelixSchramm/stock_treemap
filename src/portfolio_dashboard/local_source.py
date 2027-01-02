@@ -282,15 +282,18 @@ def build_local_coordinator(
     session=None,
     *,
     provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+    source: JournalSource | None = None,
 ) -> PortfolioRefreshCoordinator:
     """Local mode: reuse a read-only session or load the configured key file.
 
     :param config: Application runtime configuration.
     :param session: Optional shared read-only Google Sheets session.
     :param provider_wrapper: Optional wrapper around the market data provider.
+    :param source: Optional pre-built journal source shared within one run.
     :return: Configured ``PortfolioRefreshCoordinator``.
     """
-    source = build_journal_source(config.source, DEPOT_VENUES, session=session)
+    if source is None:
+        source = build_journal_source(config.source, DEPOT_VENUES, session=session)
     return _coordinator(config, source, provider_wrapper=provider_wrapper)
 
 

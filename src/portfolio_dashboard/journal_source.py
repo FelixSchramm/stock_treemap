@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from decimal import DecimalException
+from decimal import Decimal, DecimalException
 from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -174,6 +174,9 @@ def _read_database_snapshot(path: Path) -> _DatabaseSnapshot:
                 for record in instruments
             )
             watchlist = repo.watchlist_entries()
+            known_isins = {record.isin for record in instruments}
+            if any(entry.isin not in known_isins for entry in watchlist):
+                raise JournalDbError(_JOURNAL_READ_FAILED)
             derivatives = tuple(
                 item for record in instruments
                 if (item := repo.derivative(record.isin)) is not None
@@ -184,12 +187,124 @@ def _read_database_snapshot(path: Path) -> _DatabaseSnapshot:
     return _DatabaseSnapshot(instruments, transactions, prices, watchlist, derivatives)
 
 
+def _build_watchlist_snapshot(
+    snapshot: _DatabaseSnapshot,
+    venues: Mapping[str, str],
+    attempted_at: datetime,
+) -> WatchlistSnapshot:
+    """Build a name-ordered ``WatchlistSnapshot`` from one database snapshot.
+
+    :param snapshot: Consistent read-only journal snapshot.
+    :param venues: Supported depot venues and required currencies.
+    :param attempted_at: Time of the read, with a time zone.
+    :return: Complete watchlist snapshot with empty Sheet-only columns.
+    """
+    from portfolio_dashboard.models import (
+        Provenance,
+        QuoteUnit,
+        Valuation,
+        ValuationSource,
+        ValueStatus,
+    )
+    from portfolio_dashboard.sheet_tables import verified_listings
+    from portfolio_dashboard.watchlist_sheet import (
+        WatchlistItem,
+        WatchlistRowStatus,
+        _mapping,
+    )
+
+    instruments = {record.isin: record for record in snapshot.instruments}
+    listings, listing_warnings = verified_listings(snapshot.instruments, venues)
+    listing_by_isin = {listing.isin: listing for listing in listings}
+    warnings_by_row: dict[int, list[DataWarning]] = {}
+    for warning in listing_warnings:
+        if warning.source_row is not None:
+            warnings_by_row.setdefault(warning.source_row, []).append(warning)
+
+    joined = sorted(
+        ((entry, instruments[entry.isin]) for entry in snapshot.watchlist),
+        key=lambda pair: (pair[1].name.casefold(), pair[1].isin),
+    )
+    provenance = Provenance(ValuationSource.SHEET, attempted_at)
+    empty_price = Valuation(None, ValueStatus.MISSING, provenance, QuoteUnit("EUR", Decimal("1")))
+    items: list[WatchlistItem] = []
+    warnings: list[DataWarning] = []
+    symbol_rows: dict[str, int] = {}
+    for source_row, (entry, record) in enumerate(joined, start=1):
+        row_warnings: list[DataWarning] = []
+        listing = None if entry.provisional else listing_by_isin.get(entry.isin)
+        if listing is not None and listing.instrument.provider_mapping is not None:
+            provider = listing.instrument.provider_mapping
+            candidate, status, mapping_warnings = _mapping(
+                {
+                    "symbol": provider.symbol,
+                    "exchange": listing.instrument.trading_venue,
+                    "currency": listing.instrument.quote_unit.currency,
+                },
+                record.instrument_type,
+                False,
+                source_row,
+                symbol_rows,
+            )
+            row_warnings.extend(mapping_warnings)
+        else:
+            candidate = None
+            status = WatchlistRowStatus.SHEET_ONLY
+            if not entry.provisional:
+                row_warnings.extend(
+                    replace(warning, source_row=source_row)
+                    for warning in warnings_by_row.get(record.source_row, ())
+                )
+        items.append(WatchlistItem(
+            record.name,
+            source_row,
+            empty_price,
+            None,
+            None,
+            status,
+            candidate,
+            None,
+            record.instrument_type,
+            record.category,
+            tuple(row_warnings),
+            record.isin,
+        ))
+        warnings.extend(row_warnings)
+    return WatchlistSnapshot(attempted_at, SnapshotStatus.COMPLETE, tuple(items), tuple(warnings))
+
+
 @dataclass(frozen=True, slots=True)
 class DatabaseJournalSource:
     """Read the journal from a private SQLite database without creating or migrating it."""
 
     path: Path = field(repr=False)
     venues: Mapping[str, str] = field(repr=False)
+    _snapshot: _DatabaseSnapshot | None = field(default=None, repr=False)
+    _error: str | None = field(default=None, repr=False)
+
+    def pin_snapshot(self) -> DatabaseJournalSource:
+        """Read once and return a source that serves all inputs from that snapshot.
+
+        :return: Source bound to the captured snapshot or its safe error message.
+        """
+        from portfolio_dashboard.journal_db.database import JournalDbError
+
+        try:
+            return DatabaseJournalSource(
+                self.path, self.venues, _snapshot=_read_database_snapshot(self.path),
+            )
+        except JournalDbError as exc:
+            return DatabaseJournalSource(self.path, self.venues, _error=str(exc))
+
+    def _load(self) -> _DatabaseSnapshot:
+        """Return the pinned snapshot/error, or read a fresh snapshot from disk."""
+        from portfolio_dashboard.journal_db.database import JournalDbError
+
+        if self._error is not None:
+            raise JournalDbError(self._error)
+        if self._snapshot is not None:
+            return self._snapshot
+        return _read_database_snapshot(self.path)
 
     def read_journal(self, attempted_at: datetime) -> JournalReadResult:
         """Read one consistent journal snapshot and build the depot with ``build_portfolio``.
@@ -207,7 +322,7 @@ class DatabaseJournalSource:
 
         PortfolioSnapshot(attempted_at, SnapshotStatus.COMPLETE)  # validates the clock
         try:
-            snapshot = _read_database_snapshot(self.path)
+            snapshot = self._load()
         except JournalDbError as exc:
             return JournalReadResult(PortfolioSnapshot(
                 attempted_at, SnapshotStatus.FAILED,
@@ -226,8 +341,26 @@ class DatabaseJournalSource:
 
     @property
     def watchlist_reader(self) -> Callable[[datetime], WatchlistSnapshot] | None:
-        """Return None because database watchlist reading is handled in a later issue."""
-        return None
+        """Return the watchlist reader backed by the journal database."""
+        return self.read_watchlist
+
+    def read_watchlist(self, attempted_at: datetime) -> WatchlistSnapshot:
+        """Build the watchlist snapshot from ``watchlist`` joined with ``instrument``.
+
+        :param attempted_at: Time of the read, with a time zone.
+        :return: Name-ordered watchlist snapshot; ``FAILED`` on read errors.
+        """
+        from portfolio_dashboard.journal_db.database import JournalDbError
+
+        WatchlistSnapshot(attempted_at, SnapshotStatus.COMPLETE)  # validates the clock
+        try:
+            snapshot = self._load()
+        except JournalDbError as exc:
+            return WatchlistSnapshot(
+                attempted_at, SnapshotStatus.FAILED,
+                warnings=(DataWarning(_JOURNAL_UNAVAILABLE, str(exc)),),
+            )
+        return _build_watchlist_snapshot(snapshot, self.venues, attempted_at)
 
     def read_leverage(self, attempted_at: datetime) -> LeverageReadResult:
         """Read leverage inputs from one consistent read-only database snapshot.
@@ -236,24 +369,31 @@ class DatabaseJournalSource:
         :return: Leverage inputs by product ISIN; ``complete=False`` on read errors.
         """
         from portfolio_dashboard.journal_db.database import JournalDbError
-        from portfolio_dashboard.portfolio_risk import Leverage
+        from portfolio_dashboard.sheet_tables import leverage_from_inputs
         from portfolio_dashboard.sheets_adapter import LeverageReadResult
 
         PortfolioSnapshot(attempted_at, SnapshotStatus.COMPLETE)  # validates the clock
         try:
-            snapshot = _read_database_snapshot(self.path)
+            snapshot = self._load()
         except JournalDbError as exc:
             return LeverageReadResult(complete=False, warnings=(
                 DataWarning(_JOURNAL_UNAVAILABLE, str(exc), "derivate"),
             ))
-        leverage = {
-            item.isin: Leverage(
-                item.direction == "Short",
-                item.factor_at_purchase,
-                item.price_at_purchase_eur,
-                item.underlying_at_purchase * item.fx_at_purchase,
-                item.underlying_now * item.fx_now,
+        entries = (
+            (
+                row,
+                item.isin,
+                item.direction,
+                (
+                    item.factor_at_purchase,
+                    item.underlying_at_purchase,
+                    item.fx_at_purchase,
+                    item.price_at_purchase_eur,
+                    item.underlying_now,
+                    item.fx_now,
+                ),
             )
-            for item in snapshot.derivatives
-        }
-        return LeverageReadResult(leverage)
+            for row, item in enumerate(snapshot.derivatives, start=1)
+        )
+        leverage, warnings = leverage_from_inputs(entries)
+        return LeverageReadResult(leverage, warnings)

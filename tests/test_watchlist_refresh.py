@@ -1604,3 +1604,89 @@ def test_demo_watchlist_needs_no_ui_provider_or_sheets_packages():
         "assert len(demo_watchlist_bundle().entries) == 6\n"
     )
     subprocess.run([sys.executable, "-I", "-c", code], check=True)
+
+
+def test_local_builder_reads_journal_db_without_watchlist_range(tmp_path, monkeypatch):
+    """AC1, AC2, AC3 (#493): journal_db ignores PORTFOLIO_WATCHLIST_RANGE and marks missing data n. v."""
+    from contextlib import closing
+
+    from portfolio_dashboard import sheets_session
+    from portfolio_dashboard.instruments import EquityForm
+    from portfolio_dashboard.journal_db import open_journal
+    from portfolio_dashboard.journal_db.bookings import (
+        JournalRepository,
+        WatchlistEntry,
+    )
+    from portfolio_dashboard.models import InstrumentType
+    from portfolio_dashboard.sheet_tables import InstrumentRecord
+
+    monkeypatch.setattr(
+        sheets_session, "build_readonly_session",
+        lambda *_: pytest.fail("no Google session for journal_db"),
+    )
+    for key in ("PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR", "JOURNAL_BACKUP_KEY_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    private_dir = tmp_path / "private_wl"
+    private_dir.mkdir(mode=0o700)
+    db_path = private_dir / "journal.db"
+    with closing(open_journal(db_path, create=True)):
+        pass
+
+    config = load_settings({
+        "DEPOT_DB_PATH": str(tmp_path / "master.sqlite"),
+        "PORTFOLIO_SOURCE": "journal_db",
+        "JOURNAL_DB_FILE": str(db_path),
+    }).app_config
+    assert config.source.watchlist_range is None
+    empty_coord = build_local_watchlist_coordinator(config)
+    assert empty_coord is not None
+    empty_bundle = empty_coord.load()
+    assert empty_bundle.available is True
+    assert empty_bundle.snapshot.status is SnapshotStatus.COMPLETE
+    assert empty_bundle.entries == ()
+
+    with closing(open_journal(db_path)) as db, db:
+        repo = JournalRepository(db)
+        repo.add_instrument(InstrumentRecord(
+            "XX0000000001", "Alpha Mapped", InstrumentType.STOCK, 0,
+            equity_form=EquityForm.SHARE,
+            yahoo_symbol="SYN.DE", yahoo_venue="GER", currency="EUR",
+            verified_on=date(2026, 1, 1),
+        ))
+        repo.add_instrument(InstrumentRecord(
+            "XX0000000002", "Beta Provisional", InstrumentType.STOCK, 0,
+        ))
+        repo.add_watchlist_entry(WatchlistEntry("XX0000000001", provisional=False))
+        repo.add_watchlist_entry(WatchlistEntry("XX0000000002", provisional=True))
+
+    yahoo = FakeYahoo(venue_calendars(CLOSED.date()), lambda: CLOSED)
+    yahoo.add("SYN.DE", "GER", "EUR")
+    yahoo.rejected.add("SYN.DE")
+    provider = lambda listings: YFinanceProvider(listings, ticker_factory=yahoo.factory, clock=lambda: CLOSED)  # noqa: E731
+    monkeypatch.setattr(
+        "portfolio_dashboard.watchlist_refresh.WatchlistRefreshCoordinator",
+        lambda *args, **kwargs: WatchlistRefreshCoordinator(
+            *args, clock=lambda: CLOSED, provider_factory=provider, **kwargs
+        ),
+    )
+    monkeypatch.setattr(
+        "portfolio_dashboard.watchlist_refresh.venue_calendars",
+        lambda _: venue_calendars(CLOSED.date()),
+    )
+    bundle = build_local_watchlist_coordinator(config).load(refresh=True)
+    assert bundle.available is True
+    assert [entry.item.name for entry in bundle.entries] == ["Alpha Mapped", "Beta Provisional"]
+    mapped, provisional = bundle.entries
+    assert mapped.status is WatchlistEntryStatus.UNAVAILABLE
+    assert mapped.price is None and mapped.price_origin is WatchlistOrigin.NONE
+    assert tuple((p.percent, p.reason) for p in mapped.periods) == (
+        (None, "provider_failure"),
+    ) * 4
+    assert provisional.status is WatchlistEntryStatus.UNAVAILABLE
+    assert provisional.price is None and provisional.price_origin is WatchlistOrigin.NONE
+    assert provisional.period("Heute").percent is None
+    assert provisional.period("Heute").reason == "sheet_value_missing"
+    assert all(
+        provisional.period(label).percent is None and provisional.period(label).reason == "unverified_mapping"
+        for label in ("Woche", "Monat", "Jahr")
+    )
