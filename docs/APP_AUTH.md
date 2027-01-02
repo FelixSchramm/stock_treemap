@@ -61,9 +61,13 @@ Projekt. Jedes andere verifizierte Konto braucht die
 [Freigabe durch den Besitzer](#freigabe-neuer-konten); ohne diese Einstellung
 kann niemand freigeben.
 `create_app(source, app_auth=...)` wählt den Hosted-Einstieg. Mit `source=None`
-steht er auch ohne Depotdaten zur Verfügung. Der bisherige HTTP-CLI-Einstieg
-weist `APP_AUTH_MODE=hosted` ab. Der direkte Privatbetrieb und die Demo sind
-über ihre bisherigen Einstiege verfügbar.
+steht er auch ohne Depotdaten zur Verfügung. Der bisherige HTTP-CLI-Einstieg weist `APP_AUTH_MODE=hosted` ab; der
+Nur-Besitzer-Einstieg `python -m portfolio_dashboard.web.hosted` (#505) setzt
+`owner_only=True` (Standard `False`), verlangt `HOST_OWNER_SUBJECT`, weist jedes
+andere verifizierte Konto vor dem Anlegen eines Kontoeintrags oder einer Sitzung
+mit 403 ab, blendet „Konto erstellen“ aus und registriert weder `/accounts` noch
+`/api/accounts`. Der direkte Privatbetrieb und die Demo sind über ihre
+bisherigen Einstiege verfügbar.
 
 Öffentlich sind `GET /`, die einzeln freigegebenen Dateien der Anmeldeseite
 und die unten aufgeführten Sitzungsrouten. Die Startseite lädt keine Depotdaten.

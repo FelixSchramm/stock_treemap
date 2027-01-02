@@ -3715,6 +3715,23 @@ def test_hosted_guard_covers_the_dashboard_until_the_newest_check_confirms_the_o
     }
 
 
+@pytest.mark.parametrize(("dataset", "links"), [
+    ({"hosted": "true"}, ["/accounts"]), ({"hosted": "true", "ownerOnly": "true"}, []),
+], ids=["approval", "owner-only"])
+def test_hosted_dashboard_links_to_the_accounts_unless_owner_only(dataset, links):
+    """#505: an owner-only host has no ``/accounts`` page, so the status bar offers no link to it."""
+    result = _guard(
+        f"document.documentElement = {{ dataset: {json.dumps(dataset)} }};\n" + """
+        const added = [];
+        signOutButton.before = (node) => added.push(node.attributes.href);
+        await protectHostedShell(start);
+        console.log(JSON.stringify({ added, signOutHidden: signOutButton.hidden }));
+        """
+    )
+
+    assert result == {"added": links, "signOutHidden": False}
+
+
 @pytest.mark.parametrize("status", [401, 403])
 def test_hosted_guard_covers_the_dashboard_from_the_refusal_on(status):
     """#561 AC2: a refused request hides private content at once, not only once the session route answers."""
@@ -3897,6 +3914,21 @@ def test_only_the_owner_without_a_dataset_is_offered_the_account_page():
     """#601 AC4: members never see the link."""
     result = _member("console.log(JSON.stringify([look(), get('accounts').hidden]));", owner=True, dashboard=False)
     assert result == [[["account"], "Mein Bereich", "", True], False]
+
+
+def test_owner_only_hides_the_account_link_in_the_account_view():
+    """#505: an owner-only host never offers ``/accounts`` even without a dataset."""
+    result = _run(
+        "auth/login.js",
+        "mountLogin",
+        'const session = {"authenticated": true, "owner": true, "account_state": "approved", "dashboard": false};\n'
+        + _MEMBER_HARNESS.replace(
+            'dataset: { project: "fake-project", apiKey: "fake-public-key" }',
+            'dataset: { project: "fake-project", apiKey: "fake-public-key", ownerOnly: "true" }',
+        )
+        + "console.log(JSON.stringify(get('accounts').hidden));",
+    )
+    assert result is True
 
 
 def test_a_blocked_account_is_told_so_and_keeps_no_provider_session():

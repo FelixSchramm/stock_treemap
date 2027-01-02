@@ -757,3 +757,39 @@ def test_demo_and_direct_private_mode_need_no_provider(mode, monkeypatch, tmp_pa
     assert client.get("/api/requests").json()["available"] is (mode == "private")
     assert 'id="tabbar"' in client.get("/").text
     assert client.get(_STATUS).status_code == 404
+
+
+def test_owner_only_isolation_refuses_other_account_without_mapping_or_snapshot(stack, monkeypatch):
+    """#505 AC4: in owner-only mode only the configured owner creates a mapping or loads data."""
+    product = parse_identity_config(_TREE).product
+    key = product.browser.product_key
+    sessions = FirebaseSessions(
+        product, clock=lambda: stack.clock().timestamp(),
+        load_sdk=lambda: (stack.provider.admin, stack.provider.sdk),
+    )
+    accounts = SqliteAccountRepository(
+        stack.root / f"{key}-identity", product_key=key,
+        issuer=firebase_id_token_issuer(product.browser.provider_project),
+        forbidden_roots=(stack.snapshot, STATIC_DIR),
+    )
+    auth = AppAuth(product, sessions, accounts, owner_subject=_OWNER, owner_only=True)
+    app = create_app(SnapshotSource.from_dir(stack.snapshot, clock=stack.clock), app_auth=auth, clock=stack.clock)
+    read_manifest = Mock(side_effect=AssertionError("Refused account must not load a snapshot"))
+    monkeypatch.setattr(SnapshotSource, "read_manifest", read_manifest)
+
+    other = _client(app, _TREE)
+    response = _exchange(other, _TREE, _MEMBER)
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Kein Besitzerzugriff für dieses Konto."
+    assert _TREE_SESSION not in other.cookies
+    assert stack.mappings(_TREE) == []
+    assert other.get("/api/depot").status_code == 401
+    read_manifest.assert_not_called()
+
+    monkeypatch.undo()
+    owner = _client(app, _TREE)
+    _sign_in(owner, _TREE, _OWNER)
+    assert _HOLDING in owner.get("/api/depot").text
+    assert [row[2] for row in stack.mappings(_TREE)] == [_OWNER]
+    assert owner.get("/accounts").status_code == 404
+    assert owner.get("/api/accounts").status_code == 404

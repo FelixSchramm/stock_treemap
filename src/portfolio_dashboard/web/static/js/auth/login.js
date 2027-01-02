@@ -131,7 +131,7 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
     const access = Object.hasOwn(ACCESS_HEADINGS, state) ? state : "waiting";
     for (const name of Object.keys(ACCESS_HEADINGS)) $(`${name}-text`).hidden = name !== access;
     check.hidden = access === "approved";
-    $("accounts").hidden = !owner;
+    $("accounts").hidden = !owner || panel.dataset.ownerOnly === "true";
     return ACCESS_HEADINGS[access];
   }
 

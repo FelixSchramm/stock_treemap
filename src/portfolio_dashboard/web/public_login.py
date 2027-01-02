@@ -21,6 +21,7 @@ _FILES = {
 
 def install_public_login(
     app: FastAPI, static: StaticFiles, settings: HostedProductSettings, *, dashboard: bool,
+    owner_only: bool = False,
 ) -> frozenset[tuple[str, str]]:
     """Register the landing page and only the static files its browser modules need."""
     product = settings.browser
@@ -39,6 +40,8 @@ def install_public_login(
     # Provider action pages link back here. Only the configured public origin may be that target.
     return_url = escape(f"{settings.origin}/")
     dashboard_flag = "true" if dashboard else "false"
+    owner_only_attr = ' data-owner-only="true"' if owner_only else ""
+    register_hidden = " hidden" if owner_only else ""
 
     @app.get("/")
     def public_shell() -> HTMLResponse:
@@ -66,7 +69,7 @@ def install_public_login(
     </header>
     <section class="auth-panel" aria-labelledby="auth-heading" id="auth-login"
       data-project="{project}" data-api-key="{api_key}" data-return-url="{return_url}"
-      data-dashboard="{dashboard_flag}">
+      data-dashboard="{dashboard_flag}"{owner_only_attr}>
       <h2 id="auth-heading" tabindex="-1">Anmelden</h2>
       <div id="auth-actions">
         <button class="auth-button auth-google" id="auth-google" type="button" disabled>
@@ -83,7 +86,7 @@ def install_public_login(
         </form>
         <div class="auth-links">
           <button class="auth-link" id="auth-forgot" type="button" disabled>Passwort vergessen?</button>
-          <button class="auth-link" id="auth-register" type="button" disabled>Konto erstellen</button>
+          <button class="auth-link" id="auth-register" type="button" disabled{register_hidden}>Konto erstellen</button>
         </div>
       </div>
       <form class="auth-view" id="auth-register-form" method="post" novalidate hidden>

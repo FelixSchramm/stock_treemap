@@ -37,6 +37,13 @@ Ohne Pflichtwert startet der Hosted-Betrieb nicht.
 | `APP_AUTH_INTRO` | Nein | Ja | Deutscher Einführungstext der Startseite. |
 | `APP_AUTH_SIGN_IN_LABEL` | Nein | Ja | Beschriftung der E-Mail-Anmeldung. |
 | `APP_AUTH_EMPTY_AREA_TEXT` | Nein | Ja | Deutscher Text für einen leeren persönlichen Bereich („Mein Bereich“). |
+| `HOST_OWNER_SUBJECT` | Ja | Nein | Firebase-UID des einzigen erlaubten Besitzers für `python -m portfolio_dashboard.web.hosted`. |
+| `HOST_IDENTITY_DIR` | Ja | Nein | Absolutes privates Verzeichnis für `identity.sqlite3` (darf bei jedem Neustart leer sein). |
+| `PORTFOLIO_SNAPSHOT_DIR` | Alternativ | Nein | Lokales Snapshot-Verzeichnis. Entweder dies oder alle vier `R2_*`-Einstellungen setzen, nie beides. |
+| `R2_ENDPOINT` | Alternativ | Nein | HTTPS-Endpunkt des S3-kompatiblen Speichers (ohne Zugangsdaten, Query oder Fragment). |
+| `R2_BUCKET` | Alternativ | Nein | Name des privaten Buckets. |
+| `R2_ACCESS_KEY_ID` | Alternativ | Nein | Nur-lesende Zugriffs-ID für `data/`. |
+| `R2_SECRET_ACCESS_KEY` | Alternativ | Nein | Nur-lesender geheimer Schlüssel für `data/`. |
 
 **Browser-Konfiguration** sind die Werte mit „Ja“. Der Web-API-Schlüssel ist kein Geheimnis, solange
 er auf die Firebase-APIs beschränkt ist; er braucht `identitytoolkit.googleapis.com` und
@@ -102,52 +109,28 @@ Stand 01.01.2027. Firebase kann Grenzen ohne Ankündigung ändern, vor dem Betri
 
 ## Hosted starten
 
-Der Befehl `python -m portfolio_dashboard.web` weist `hosted` ab. Der Betreiber schreibt selbst den
-kleinen Einstieg, hier `hosted_host.py`. `HOST_IDENTITY_DIR` und `HOST_OWNER_SUBJECT` liest nur
-dieses Beispiel; ein Host kann die Werte anders beziehen. Er darf nie eine App ohne `app_auth`
-zurückgeben.
-
-```python
-import os
-from pathlib import Path
-
-from portfolio_dashboard.identity.config import ProductMode, parse_identity_config
-from portfolio_dashboard.identity.firebase import FirebaseSessions, firebase_id_token_issuer
-from portfolio_dashboard.identity.store import SqliteAccountRepository
-from portfolio_dashboard.snapshot_source import SnapshotSource
-from portfolio_dashboard.web.app_auth import AppAuth
-from portfolio_dashboard.web.server import STATIC_DIR, create_app
-
-
-def build_app():
-    """Compose one hosted product, and refuse to start without its sign-in settings."""
-    config = parse_identity_config(os.environ)
-    if config is None or config.mode is not ProductMode.HOSTED:
-        raise SystemExit("APP_AUTH_MODE=hosted ist erforderlich.")
-    product = config.product
-    snapshot = os.environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
-    accounts = SqliteAccountRepository(
-        Path(os.environ["HOST_IDENTITY_DIR"]),
-        product_key=product.browser.product_key,
-        issuer=firebase_id_token_issuer(product.browser.provider_project),
-        forbidden_roots=(STATIC_DIR, *([Path(snapshot)] if snapshot else [])),
-    )
-    auth = AppAuth(
-        product, FirebaseSessions(product), accounts,
-        owner_subject=os.environ.get("HOST_OWNER_SUBJECT", "").strip() or None,
-    )
-    return create_app(SnapshotSource.from_dir(snapshot) if snapshot else None, app_auth=auth)
-```
+Der Befehl `python -m portfolio_dashboard.web` weist `hosted` weiterhin ab. Der eigene Einstieg
+`python -m portfolio_dashboard.web.hosted` setzt `FirebaseSessions`, `SqliteAccountRepository`,
+`AppAuth(..., owner_only=True)` und `create_app` zusammen und lässt ausschließlich das konfigurierte
+Besitzerkonto hinein. Er verlangt `HOST_OWNER_SUBJECT`, `HOST_IDENTITY_DIR` und genau eine
+Datenquelle: entweder `PORTFOLIO_SNAPSHOT_DIR` oder alle vier `R2_*`-Einstellungen (nur lesend
+über `SnapshotSource.from_r2`). Er kann nie eine App ohne `app_auth` zurückgeben.
 
 ```sh
-uv run --locked --extra firebase-auth uvicorn --factory hosted_host:build_app \
-  --no-proxy-headers --host <private-Adresse> --port <Port-der-Origin> \
+uv run --locked --extra firebase-auth python -m portfolio_dashboard.web.hosted \
+  --host <private-Adresse> --port <Port-der-Origin> \
   --ssl-certfile <Zertifikat> --ssl-keyfile <Schlüssel>
 ```
 
-Fehlversuche bleiben geschlossen: Fehlende Pflichteinstellungen beenden den Start, fehlende Zugangsdaten
-oder Anbieterfehler ergeben 401, Fehler der Kontozuordnung 503. Keiner führt in den Betrieb ohne
-Login. `FIREBASE_AUTH_EMULATOR_HOST` darf nicht gesetzt sein.
+Ohne `--host` und `--port` gelten `DEPOT_WEB_HOST` (Vorgabe `127.0.0.1`) und `DEPOT_WEB_PORT`
+(Vorgabe `8505`). `--ssl-certfile` und `--ssl-keyfile` müssen gemeinsam angegeben werden.
+`proxy_headers` bleibt abgeschaltet (#506).
+
+Fehlversuche bleiben geschlossen: Fehlende, ungültige oder widersprüchliche Pflichteinstellungen
+beenden den Start mit einer deutschen Meldung, die den Namen der Einstellung nennt und nie ihren
+Wert. Fehlende Zugangsdaten oder Anbieterfehler ergeben 401, ein anderes verifiziertes Konto erhält
+403 ohne Kontoeintrag, Sitzungscookie oder Snapshot-Lesezugriff, Fehler der Kontozuordnung ergeben
+503. Keiner führt in den Betrieb ohne Login. `FIREBASE_AUTH_EMULATOR_HOST` darf nicht gesetzt sein.
 
 - **Nur direkte private Verbindungen:** Anmelden und jeder andere `POST` gelingt nur von Loopback
   oder aus dem Tailnet, ohne Weiterleitungs-Header. TLS endet deshalb in Uvicorn selbst. Über das
@@ -155,33 +138,41 @@ Login. `FIREBASE_AUTH_EMULATOR_HOST` darf nicht gesetzt sein.
   [Hosting-Entscheidungen](#offene-entscheidungen-zum-hosting-480)). Ein TCP-Weiterleiter setzt keine
   solchen Header, sähe wie eine direkte Verbindung aus und darf deshalb nicht davorstehen. Eine
   private Adresse allein gibt keine Identität.
+- **Nur-Besitzer-Modus:** `python -m portfolio_dashboard.web.hosted` setzt `owner_only=True`.
+  Die Anmeldeseite blendet „Konto erstellen“ aus, `/accounts` und `/api/accounts` werden nicht
+  registriert (404 für den Besitzer, 401/403 für andere), und im Dashboard entfällt der Link
+  „Konten“.
 - **Verzeichnis der Kontozuordnung:** absoluter Pfad ohne symbolische Links, Elternverzeichnis
   vorhanden, nur für den Dienstbenutzer zugänglich. Es darf weder in Snapshot- oder Web-Verzeichnissen
   liegen noch sie enthalten, und kein Pfadteil heißt `static`, `public`, `snapshot`, `snapshots`,
   `demo_snapshot` oder endet auf `.snapshot`. Geprüft wird erst bei der ersten Anmeldung (503).
-- **Weitere Speicher:** Wer `requests`, Ad-hoc- oder Berichtsspeicher an `create_app` übergibt,
-  nennt deren Pfade auch unter `forbidden_roots`. Das Beispiel übergibt keine, „Aktualisieren“ ist
-  damit aus.
+  Im Nur-Besitzer-Modus darf das Verzeichnis bei jedem Neustart leer sein: Der Besitzer erhält dann
+  eine neue interne Konto-ID, von der nichts sonst abhängt.
+- **Weitere Speicher:** Der Einstieg übergibt weder `requests` noch Ad-hoc- oder Berichtsspeicher,
+  „Aktualisieren“ ist damit aus.
 - **Ein Prozess:** Sitzungen liegen im Speicher. Ein Neustart meldet alle ab, mehrere Instanzen
   werden nicht unterstützt.
 
 ### Besitzer ausdrücklich zuordnen
 
-Ohne `HOST_OWNER_SUBJECT` gibt es keinen Besitzer und niemand kann Konten freigeben. Zum Zuordnen
-meldet sich der Besitzer einmal an (er sieht noch „Wartet auf Freigabe“), der Betreiber liest in der Firebase-Konsole unter Authentication > Users die „User UID“ dieses
-Kontos, trägt sie ein und startet neu. Die Zuordnung gilt nur mit passendem Produkt, Projekt und
-bestätigter Adresse. Registrierung, Reihenfolge, Name oder E-Mail-Adresse machen niemanden zum
-Besitzer. Wird das Konto gelöscht und neu angelegt, hat es eine neue UID. Das Besitzerkonto braucht
-keine Freigabe.
+`python -m portfolio_dashboard.web.hosted` startet nicht ohne `HOST_OWNER_SUBJECT`. Der Betreiber
+liest in der Firebase-Konsole unter Authentication > Users die „User UID“ des Besitzerkontos, trägt
+sie als `HOST_OWNER_SUBJECT` ein und startet den Einstieg. Die Zuordnung gilt nur mit passendem
+Produkt, Projekt und bestätigter Adresse. Registrierung, Reihenfolge, Name oder E-Mail-Adresse
+machen niemanden zum Besitzer. Wird das Konto gelöscht und neu angelegt, hat es eine neue UID. Das
+Besitzerkonto braucht keine Freigabe; jedes andere Konto wird bereits beim Sitzungstausch mit 403
+abgewiesen.
 
 ### Konten freigeben
 
-Jeder darf ein Konto anlegen, hinein kommt es erst durch den Besitzer. Er meldet sich an, öffnet
-„Konten“ in der Statusleiste (ohne Depot „Konten freigeben“ in „Mein Bereich“) und wählt je Konto
-**Freigeben**, **Ablehnen** oder **Sperren**. Es gibt keine Benachrichtigung per Mail; wartende Konten
-stehen nur auf dieser Seite. Auch diese Aktionen brauchen die direkte private Verbindung. Vor der
-Freigabe die E-Mail-Adresse prüfen: Den Namen wählt der Kontoinhaber selbst. Wirkung je Stand:
-[Freigabe neuer Konten](APP_AUTH.md#freigabe-neuer-konten).
+Der Freigabeablauf ist in `python -m portfolio_dashboard.web.hosted` abgeschaltet (`owner_only=True`)
+und greift nur bei einem späteren Mehrbenutzer-Host, der `AppAuth(..., owner_only=False)` ausdrücklich
+so baut. Dort darf jeder ein Konto anlegen, hinein kommt es erst durch den Besitzer. Er meldet sich
+an, öffnet „Konten“ in der Statusleiste (ohne Depot „Konten freigeben“ in „Mein Bereich“) und wählt
+je Konto **Freigeben**, **Ablehnen** oder **Sperren**. Es gibt keine Benachrichtigung per Mail;
+wartende Konten stehen nur auf dieser Seite. Auch diese Aktionen brauchen die direkte private
+Verbindung. Vor der Freigabe die E-Mail-Adresse prüfen: Den Namen wählt der Kontoinhaber selbst.
+Wirkung je Stand: [Freigabe neuer Konten](APP_AUTH.md#freigabe-neuer-konten).
 
 ### Private Besitzerfreigabe für Berichte (#540)
 
@@ -249,13 +240,12 @@ Konto benutzt wird, muss gelten:
 
 1. **Zuerst den Zugang schließen:** den Hosted-Prozess stoppen und prüfen, dass der Port nicht mehr
    lauscht (`ss -ltn`). Einen DNS- oder Proxy-Eintrag dorthin entfernen.
-2. **Optional eine sichere Startseite:** denselben Einstieg ohne `PORTFOLIO_SNAPSHOT_DIR`,
-   `HOST_OWNER_SUBJECT` und `APP_AUTH_FIREBASE_API_KEY` starten. Er lädt kein Depot, kennt keinen
-   Besitzer und deaktiviert die Anmeldeaktionen; alte Sitzungen sind mit dem Neustart ungültig. Die
-   Sitzungs-API nimmt gültige Token weiter an, solche Konten sehen nur die Warteseite oder, falls schon
-   freigegeben, den leeren Bereich. Ohne Besitzer kann niemand neu freigegeben werden. Soll sich
-   niemand mehr anmelden können, den Prozess gestoppt lassen oder die Anmeldemethoden in Firebase
-   deaktivieren.
+2. **Optional eine sichere Startseite:** `python -m portfolio_dashboard.web.hosted` beendet den
+   Start, sobald `HOST_OWNER_SUBJECT` oder die Datenquelle fehlt, und lässt sich deshalb nicht als
+   leere Startseite starten. Den Prozess gestoppt lassen, oder die Anmeldeaktionen in Firebase
+   deaktivieren. Wer ausdrücklich eine Startseite ohne Depot, Besitzer und Web-API-Schlüssel braucht,
+   baut separat `create_app(None, app_auth=AppAuth(..., owner_only=False))` ohne
+   `APP_AUTH_FIREBASE_API_KEY`.
 3. **Nie** unter derselben Adresse, DNS-Namen oder Proxy auf
    `python -m portfolio_dashboard.web` zurückfallen und dafür `APP_AUTH_*` entfernen: Dieser Einstieg
    hat kein Login und würde das private Depot ausliefern. Der
@@ -271,9 +261,11 @@ Ohne Zugangsdaten, Netzwerk und Firebase-Extra, mit synthetischem SDK:
 uv run --locked pytest -q --disable-warnings tests/test_app_auth_guide.py tests/test_web_isolation.py
 ```
 
-`tests/test_app_auth_guide.py` führt den Einstieg und den Sicherungsbefehl aus dieser Anleitung
-unverändert aus, baut damit Stock Tree und eine zweite Bibliothek nur aus Einstellungen und spielt
-das Abschalten durch. Die Werte der beiden Produkte stehen in `tests/test_web_isolation.py` (`_TREE`,
+`tests/test_app_auth_guide.py` liest den Startbefehl (`python -m portfolio_dashboard.web.hosted`)
+und führt diesen Einstieg sowie den Sicherungsbefehl aus dieser Anleitung unverändert aus, baut damit
+Stock Tree und eine zweite Produktkonfiguration nur aus Einstellungen und prüft das Abweisen
+fehlender Einstellungen sowie Sicherung, Wiederherstellung und Neustart mit leerem
+Identitätsverzeichnis. Die Werte der beiden Produkte stehen in `tests/test_web_isolation.py` (`_TREE`,
 `_LIBRARY`). Die Browser-Prüfungen dort brauchen `chromium` im `PATH` und werden sonst übersprungen.
 Für ein eigenes zweites Produkt bleiben Texte und Seite des Hosts zu ersetzen, siehe
 [Verbleibende Kopplung](APP_AUTH.md#verbleibende-kopplung-an-stock-tree).
@@ -285,7 +277,7 @@ Die Anmeldung ist davon unabhängig und trifft keine dieser Entscheidungen:
 - Plattform, Kosten, Domain und Zertifikate (#502).
 - Welche Routen und Daten gehostet werden, etwa Lesen aus R2 oder D1 (#503, #504).
 - Öffentliche Anmeldung: Vertrauen in einen Proxy und Lockerung der Regel für direkte private
-  Verbindungen, dazu Schutz vor Missbrauch (#505, #506).
+  Verbindungen, dazu Schutz vor Missbrauch (#506; der Nur-Besitzer-Start liegt in #505).
 - Sitzungsspeicher für Neustarts und mehrere Instanzen.
 - Dauerhafter Ort der Kontozuordnung (SQLite-Datei oder ein D1-Adapter hinter `AccountRepository`)
   und deren Sicherung.

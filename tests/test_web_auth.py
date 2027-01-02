@@ -89,11 +89,11 @@ def hosted(tmp_path, monkeypatch):
     source = SnapshotSource("dir", reader, reader)
 
     def app(owner_subject=_OWNER, *, provider_project=_PROJECT, with_snapshot=True,
-            snapshot=source, member_dependency=False, api_key="", **kwargs):
+            snapshot=source, member_dependency=False, api_key="", owner_only=False, **kwargs):
         """Build the production boundary or a separate host to exercise the member dependency."""
         browser = replace(product.browser, provider_project=provider_project, provider_api_key=api_key)
         settings = replace(product, browser=browser)
-        auth = AppAuth(settings, provider, accounts, owner_subject=owner_subject)
+        auth = AppAuth(settings, provider, accounts, owner_subject=owner_subject, owner_only=owner_only)
         if member_dependency:
             application = FastAPI()
             application.add_api_route(
@@ -616,6 +616,44 @@ def test_missing_owner_binding_grants_no_owner_access(hosted):
     _sign_in(client, _OWNER)
     assert _private(client.get(_STATUS), 200).json()["owner"] is False
     _private(client.get("/owner"), 403)
+
+
+@pytest.mark.parametrize("owner_subject", [None, "", "   "])
+def test_owner_only_requires_an_explicit_owner_subject(hosted, owner_subject):
+    """#505: ``owner_only=True`` fails immediately when no owner subject is configured."""
+    with pytest.raises(ValueError, match="Besitzerkennung"):
+        hosted.app(owner_subject=owner_subject, owner_only=True)
+
+
+def test_owner_only_refuses_other_account_before_store_or_session_and_hides_accounts(hosted, monkeypatch):
+    """#505 AC4: other verified accounts get 403 before ``get_or_create``; ``/accounts`` is absent."""
+    get_or_create = Mock(wraps=hosted.accounts.get_or_create)
+    monkeypatch.setattr(hosted.accounts, "get_or_create", get_or_create)
+    application = hosted.app(owner_subject=_OWNER, owner_only=True)
+
+    visitor = hosted.client(application)
+    landing = visitor.get("/")
+    assert landing.status_code == 200
+    assert 'data-owner-only="true"' in landing.text
+    assert 'id="auth-register" type="button" disabled hidden' in landing.text
+    csrf = visitor.get(_STATUS).json()["csrf_token"]
+    refused = _private(_exchange(visitor, csrf, _MEMBER), 403)
+    assert refused.json()["detail"] == "Kein Besitzerzugriff für dieses Konto."
+    assert _SESSION not in visitor.cookies
+    get_or_create.assert_not_called()
+    assert not hosted.db.exists()
+    # The bootstrap proof stayed intact, so the owner can still exchange with the same browser.
+    ok = _private(_exchange(visitor, csrf, _OWNER), 200)
+    assert ok.json()["owner"] is True
+    assert get_or_create.call_count == 1
+    assert 'data-owner-only="true"' in visitor.get("/dashboard").text
+    for path in ("/accounts", _ACCOUNTS):
+        _private(visitor.get(path), 404)
+    _private(_decide(visitor, ok.json()["csrf_token"], "f" * 32, "approve"), 404)
+    other = hosted.client(application)
+    _private(other.get("/accounts", follow_redirects=False), 401)
+    _private(other.get(_ACCOUNTS), 401)
+    hosted.reader.assert_not_called()
 
 
 @pytest.mark.parametrize("change", [
