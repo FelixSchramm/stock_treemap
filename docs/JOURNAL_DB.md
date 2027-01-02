@@ -298,39 +298,48 @@ Die R2-Zugangsdaten (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
    ```
 
    Jede Bedingung liefert Ja/Nein und bei Ablehnung einen eigenen Code (`journal_already_active`, `compare_days_insufficient`, `compare_too_old`, `backup_too_old`, `backup_pending`, `backup_location`).
-2. Bei Bedarf unmittelbar vorher eine frische Sicherung anstoßen und ausstehende Uploads nachsenden:
+2. Änderungen übernehmen, die seit dem letzten nächtlichen Vergleich im Sheet dazugekommen sind. Die Prüfung erkennt sie nicht, und nach der Umstellung fehlen sie in der Datenbank. Ab diesem Export bis zum Ende der Umstellung nichts mehr im Sheet ändern. `reconcile` muss 0 Abweichungen melden:
+
+   ```bash
+   python -m portfolio_dashboard.journal_db export "$EXPORT_DATEI"
+   python -m portfolio_dashboard.journal_db import "$EXPORT_DATEI" --apply
+   python -m portfolio_dashboard.journal_db reconcile "$EXPORT_DATEI" --report "$BERICHT_DATEI"
+   ```
+
+3. Eine frische Sicherung anstoßen und ausstehende Uploads nachsenden:
 
    ```bash
    python -m portfolio_dashboard.journal_db backup
    python -m portfolio_dashboard.journal_db backup --pending
    ```
 
-3. Aktiv-Markierung nach bestandener Prüfung setzen:
+4. Aktiv-Markierung nach bestandener Prüfung setzen:
 
    ```bash
    python -m portfolio_dashboard.journal_db activate
    ```
 
-   Ab diesem Moment lehnen Import (`--apply`), nächtlicher Vergleich und Sheet-Schreiber ab. Der Befehl speichert gleichzeitig den Ausgangsstand der Tabellen `buchung`, `kurs_manuell` und `watchlist` in `journal_wechsel`.
-4. In `~/.config/depot-backend.env` und `~/.config/depot-mcp.env` `PORTFOLIO_SOURCE=journal_db` setzen und `JOURNAL_COMPARE_ENABLED` entfernen oder leeren. Für die [schreibgeschützte Kopie](#schreibgeschützte-kopie-im-sheet) in beiden Dateien `JOURNAL_SHEET_COPY_ENABLED=1` sowie die Schreibzugangsdaten setzen; für Buchungen über MCP in `~/.config/depot-mcp.env` `JOURNAL_WRITES_ENABLED=1`.
-5. Beide Dienste neu starten.
+   Ab diesem Moment lehnen Import (`--apply`), nächtlicher Vergleich und Sheet-Schreiber ab. Der Befehl speichert gleichzeitig den Ausgangsstand von Buchungen, manuellen Kursen, Watchlist und Instrumenten in `journal_wechsel`. Ohne diesen Ausgangsstand ist kein Export für den Rückweg möglich (`switch_baseline_missing`), deshalb die Markierung nie von Hand setzen.
+5. In `~/.config/depot-backend.env` und `~/.config/depot-mcp.env` `PORTFOLIO_SOURCE=journal_db` setzen und `JOURNAL_COMPARE_ENABLED` entfernen oder leeren. Für die [schreibgeschützte Kopie](#schreibgeschützte-kopie-im-sheet) in beiden Dateien `JOURNAL_SHEET_COPY_ENABLED=1` sowie die Schreibzugangsdaten setzen; für Buchungen über MCP in `~/.config/depot-mcp.env` `JOURNAL_WRITES_ENABLED=1`.
+6. Beide Dienste neu starten.
 
 ### Kontrolle nach der Umstellung
 
-- Status der Dienste und des MCP-Werkzeugs `get_status` prüfen: die Quelle ist `journal_db`, das Depot stimmt mit dem letzten Sheet-Stand überein.
+- Mit dem MCP-Werkzeug `list_transactions` prüfen, dass die Buchungen dem letzten Sheet-Stand entsprechen. Mit `JOURNAL_WRITES_ENABLED=1` nennt der Hinweis einer Buchungsvorschau (`preview_booking`) die Journaldatenbank als Ziel; die Vorschau speichert nichts.
+- `get_status` zeigt das Alter der Daten, aber nicht die Journalquelle.
 - Den nächsten Nachtlauf abwarten und prüfen, dass Depot, Watchlist, Rendite, Risiko und Hebeldaten ohne Google-Lesesitzung durchlaufen.
 - Bei aktiviertem `JOURNAL_SHEET_COPY_ENABLED=1` prüfen, dass die drei Reiter `Kopie Transaktionen`, `Kopie Instrumente` und `Kopie Watchlist` den aktuellen Zeitstempel in Zelle `A1` tragen.
 - Sicherstellen, dass `backup --pending` keine ausstehenden Uploads meldet und die erste Sicherung nach einer Buchung in R2 unter `backup/journal/` liegt.
 
 ### Rückweg
 
-1. Alle Änderungen seit der Umstellung (Buchungen, Korrekturen, Entfernungen, Watchlist-Änderungen und manuelle Kurse) in eine neue private JSON-Datei (0600) in der Spaltenreihenfolge der Sheet-Tabellen exportieren:
+1. Alle Änderungen seit der Umstellung (Buchungen, Korrekturen, Entfernungen, neue Instrumente, Watchlist-Änderungen und manuelle Kurse) in eine neue private JSON-Datei (0600) in der Spaltenreihenfolge der Sheet-Tabellen exportieren:
 
    ```bash
    python -m portfolio_dashboard.journal_db changes-since-switch "$AENDERUNGEN_DATEI"
    ```
 
-   Zahlenwerte stehen mit deutschem Dezimalkomma und Daten im ISO-Format, damit sie sich direkt in das Sheet übertragen lassen. Die Datenbank merkt sich den exportierten Stand.
+   Zahlenwerte stehen mit deutschem Dezimalkomma und Daten im ISO-Format, damit sie sich direkt in das Sheet übertragen lassen. Watchlist-Zeilen ungeprüfter Instrumente haben leere Yahoo-Spalten, weil die Datenbank den Hinweis dort nicht auswertet; er steht in der Zeile unter `instrumente`. Die Datenbank merkt sich den exportierten Stand.
 2. Aktiv-Markierung entfernen:
 
    ```bash
@@ -338,9 +347,11 @@ Die R2-Zugangsdaten (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
    ```
 
    Ohne Export (`changes_export_missing`) oder nach weiteren Änderungen seit dem letzten Export (`changes_export_stale`) lehnt `deactivate` ab und nennt den nötigen Befehl. Alle Buchungen und Fassungen bleiben in der Datenbank erhalten.
-3. In `~/.config/depot-backend.env` und `~/.config/depot-mcp.env` wieder `PORTFOLIO_SOURCE=google_sheets` setzen (und bei Bedarf `JOURNAL_SHEET_COPY_ENABLED` abschalten).
-4. Die exportierten Zeilen aus `$AENDERUNGEN_DATEI` manuell in die Sheet-Tabellen `Transaktionen`, `Kurse_manuell` und die Watchlist übertragen; Einträge aus `removed_bookings` und `removed_watchlist` dort entfernen.
-5. Dienste neu starten und mit einem Export sowie `reconcile` (oder dem nächsten nächtlichen Vergleich) prüfen, dass 0 Abweichungen vorliegen.
+3. Die exportierten Zeilen aus `$AENDERUNGEN_DATEI` manuell in die Sheet-Tabellen `Instrumente`, `Transaktionen`, `Kurse_manuell` und die Watchlist übertragen. Eine Zeile mit vorhandener `txn_id` ersetzt die bisherige; Einträge aus `removed_bookings` und `removed_watchlist` im Sheet entfernen.
+4. Mit einem Export und `reconcile` prüfen, dass 0 Abweichungen vorliegen. Vorher weder `import --apply` noch den nächtlichen Vergleich laufen lassen: Beide übernehmen die alten Sheet-Werte als neue Fassung in die Datenbank.
+5. In `~/.config/depot-backend.env` und `~/.config/depot-mcp.env` wieder `PORTFOLIO_SOURCE=google_sheets` setzen, bei Bedarf `JOURNAL_SHEET_COPY_ENABLED` abschalten und `JOURNAL_COMPARE_ENABLED=1` setzen. Danach beide Dienste neu starten.
+
+Watchlist-Einträge ohne ISIN stehen mit leerer ISIN im Export. Ihre interne Nummer kennt nur die Datenbank, deshalb bleiben sie nach dem Rückweg im Abgleich eine Abweichung.
 
 ### Andere Nutzer des Sheets
 
