@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from decimal import DecimalException
 from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -21,11 +22,11 @@ from portfolio_dashboard.watchlist_sheet import WatchlistSnapshot
 
 if TYPE_CHECKING:
     from portfolio_dashboard.journal_db.bookings import (
-        BookingVersion,
         DerivativeInputs,
         RecordedPrice,
         WatchlistEntry,
     )
+    from portfolio_dashboard.ledger import Transaction
     from portfolio_dashboard.sheet_tables import InstrumentRecord
     from portfolio_dashboard.sheets_adapter import (
         JournalReadResult,
@@ -36,7 +37,6 @@ if TYPE_CHECKING:
 
 _JOURNAL_UNAVAILABLE = "journal_unavailable"
 _JOURNAL_READ_FAILED = "Die Journaldatenbank konnte nicht gelesen werden."
-_LEVERAGE_READ_FAILED = "Die Hebeldaten konnten nicht gelesen werden."
 
 
 class JournalSource(Protocol):
@@ -98,7 +98,7 @@ class _DatabaseSnapshot:
     """All journal inputs captured from one read-only SQLite snapshot."""
 
     instruments: tuple[InstrumentRecord, ...]
-    bookings: tuple[BookingVersion, ...]
+    transactions: tuple[Transaction, ...]
     prices: tuple[tuple[str, tuple[RecordedPrice, ...]], ...]
     watchlist: tuple[WatchlistEntry, ...]
     derivatives: tuple[DerivativeInputs, ...]
@@ -109,20 +109,30 @@ def _read_database_snapshot(path: Path) -> _DatabaseSnapshot:
 
     :param path: Private path of the journal database.
     :return: Consistent snapshot of instruments, bookings, manual prices, watchlist and derivatives.
-    :raises JournalDbError: The database cannot be opened or has a different schema version.
-    :raises sqlite3.Error: Reading failed (for example because a lock blocked the query).
+    :raises JournalDbError: The database cannot be opened or read, or has a different schema version.
     """
     from portfolio_dashboard.journal_db.bookings import JournalRepository
-    from portfolio_dashboard.journal_db.database import open_current_journal
+    from portfolio_dashboard.journal_db.database import (
+        JournalDbError,
+        open_current_journal,
+    )
 
-    with closing(open_current_journal(path, read_only=True)) as db:
-        repo = JournalRepository(db)
-        with db:
+    try:
+        with closing(open_current_journal(path, read_only=True)) as db, db:
+            repo = JournalRepository(db)
             # Deferred BEGIN pins the snapshot at the first SELECT below so concurrent
             # commits are either fully included or fully excluded across all tables.
             db.execute("BEGIN")
-            instruments = repo.instruments()
-            bookings = repo.valid_bookings()
+            # Repository records carry source_row 0; number each table stably from 1 so
+            # consumers that key positions by source_row never collide.
+            instruments = tuple(
+                replace(record, source_row=row)
+                for row, record in enumerate(repo.instruments(), start=1)
+            )
+            transactions = tuple(
+                replace(version.as_transaction(), source_row=row)
+                for row, version in enumerate(repo.valid_bookings(), start=1)
+            )
             prices = tuple(
                 (record.isin, repo.manual_prices(record.isin))
                 for record in instruments
@@ -132,7 +142,10 @@ def _read_database_snapshot(path: Path) -> _DatabaseSnapshot:
                 item for record in instruments
                 if (item := repo.derivative(record.isin)) is not None
             )
-    return _DatabaseSnapshot(instruments, bookings, prices, watchlist, derivatives)
+    except (sqlite3.Error, ValueError, DecimalException):
+        # A value that cannot be decoded is a failed read; its error may quote the value.
+        raise JournalDbError(_JOURNAL_READ_FAILED) from None
+    return _DatabaseSnapshot(instruments, transactions, prices, watchlist, derivatives)
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,29 +177,14 @@ class DatabaseJournalSource:
                 attempted_at, SnapshotStatus.FAILED,
                 warnings=(DataWarning(_JOURNAL_UNAVAILABLE, str(exc)),),
             ))
-        except sqlite3.Error:
-            return JournalReadResult(PortfolioSnapshot(
-                attempted_at, SnapshotStatus.FAILED,
-                warnings=(DataWarning(_JOURNAL_UNAVAILABLE, _JOURNAL_READ_FAILED),),
-            ))
 
-        # Repository records carry source_row 0; number each table stably from 1 so
-        # consumers that key positions by source_row never collide.
-        instruments = tuple(
-            replace(record, source_row=row)
-            for row, record in enumerate(snapshot.instruments, start=1)
-        )
-        transactions = tuple(
-            replace(version.as_transaction(), source_row=row)
-            for row, version in enumerate(snapshot.bookings, start=1)
-        )
         price_rows = count(1)
         prices = tuple(
             ManualPrice(isin, entry.price_eur, next(price_rows), entry.day)
             for isin, entries in snapshot.prices
             for entry in entries
         )
-        tables = Tables(instruments, transactions, prices)
+        tables = Tables(snapshot.instruments, snapshot.transactions, prices)
         result = build_portfolio(tables, imported_at=attempted_at, venues=self.venues)
         return JournalReadResult(result.snapshot, result.listings, tables, result.ledger)
 
@@ -211,10 +209,6 @@ class DatabaseJournalSource:
         except JournalDbError as exc:
             return LeverageReadResult(complete=False, warnings=(
                 DataWarning(_JOURNAL_UNAVAILABLE, str(exc), "derivate"),
-            ))
-        except sqlite3.Error:
-            return LeverageReadResult(complete=False, warnings=(
-                DataWarning(_JOURNAL_UNAVAILABLE, _LEVERAGE_READ_FAILED, "derivate"),
             ))
         leverage = {
             item.isin: Leverage(

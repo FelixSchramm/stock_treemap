@@ -344,6 +344,25 @@ def test_older_and_newer_schema_return_failed_without_modifying_file(
     assert db_path.read_bytes() == newer_bytes
 
 
+@pytest.mark.parametrize("statement", [
+    "UPDATE instrument SET geprueft = '02.01.2026'",
+    "INSERT INTO kurs_manuell VALUES (1, 'XX0000000001', 1, NULL, 'kaputt', 'hand', '2026-01-04T00:00:00+00:00')",
+    "INSERT INTO buchung (konto_id, txn_id, fassung, datum, isin, art, stueck, betrag_eur, erfasst_am, entfernt, "
+    "pruefwert) VALUES (1, 'T00001', 1, '2026-01-02', 'XX0000000001', 'Kauf', '-7', '10', "
+    "'2026-01-02T00:00:00+00:00', 0, printf('%064d', 0))",
+])
+def test_undecodable_value_returns_failed_without_the_value(db_path: Path, statement: str):
+    """A stored value the schema accepts but the reader cannot use fails the read, not the caller."""
+    with closing(open_journal(db_path, create=True)) as db, db:
+        JournalRepository(db).add_instrument(InstrumentRecord(STOCK_A, NAME_A, InstrumentType.STOCK, 0))
+        db.execute(statement)
+    source = DatabaseJournalSource(db_path, DEPOT_VENUES)
+    result, leverage = source.read_journal(NOW), source.read_leverage(NOW)
+    _assert_failed_without_path(result, leverage, db_path)
+    for warning in (*result.snapshot.warnings, *leverage.warnings):
+        assert warning.message == "Die Journaldatenbank konnte nicht gelesen werden."
+
+
 def test_concurrent_commit_during_read_is_all_or_nothing(db_path: Path, monkeypatch):
     """AC4: a second connection committing mid-read is completely excluded from that snapshot."""
     with closing(open_journal(db_path, create=True)) as db:
@@ -352,10 +371,6 @@ def test_concurrent_commit_during_read_is_all_or_nothing(db_path: Path, monkeypa
             repo.add_instrument(InstrumentRecord(STOCK_A, NAME_A, InstrumentType.STOCK, 0))
             repo.add_booking(Booking(date(2026, 1, 2), STOCK_A, TransactionKind.BUY, Decimal(2), Decimal(20)))
         db.execute("PRAGMA journal_mode = WAL")
-    for suffix in ("-wal", "-shm"):
-        sidecar = db_path.with_name(f"{db_path.name}{suffix}")
-        if sidecar.exists():
-            sidecar.chmod(0o600)
 
     committed = False
     original_valid_bookings = JournalRepository.valid_bookings
@@ -373,10 +388,6 @@ def test_concurrent_commit_during_read_is_all_or_nothing(db_path: Path, monkeypa
                     writer_repo.add_booking(
                         Booking(date(2026, 1, 3), STOCK_B, TransactionKind.BUY, Decimal(5), Decimal(50))
                     )
-            for suffix in ("-wal", "-shm"):
-                sidecar = db_path.with_name(f"{db_path.name}{suffix}")
-                if sidecar.exists():
-                    sidecar.chmod(0o600)
         return original_valid_bookings(self)
 
     monkeypatch.setattr(JournalRepository, "valid_bookings", commit_before_bookings)
