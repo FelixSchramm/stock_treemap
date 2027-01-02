@@ -1,7 +1,6 @@
 """Telegram alerting and daily stale-data checks for the unattended Pi backend."""
 
 import os
-import re
 import sqlite3
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, time, timedelta
@@ -19,7 +18,6 @@ ALERT_RUN_FAILED = "run_failed"
 ALERT_UPDATE_FAILED = "update_failed"
 ALERT_STALE_DATA = "stale_data"
 ALERT_JOURNAL_COMPARE = "journal_compare_diff"
-_SAFE_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 STALE_DATA_MESSAGE = (
     "Depot-Daten veraltet: Seit dem letzten Handelstag (23:15 Uhr) "
@@ -53,15 +51,10 @@ def journal_compare_diff_message(differences: int, codes: Mapping[str, int]) -> 
     """Build a German alert for comparison differences using only counts and codes.
 
     :param differences: Total number of differences recorded for the day.
-    :param codes: Difference counts keyed by fixed comparison codes.
+    :param codes: Counts from ``sanitize_codes``, keyed by fixed comparison codes.
     :return: Sanitized German Telegram message without holdings, ISINs, amounts or paths.
     """
-    clean: dict[str, int] = {}
-    for code, count in codes.items():
-        if count > 0:
-            key = code if _SAFE_CODE.match(code) else "unknown"
-            clean[key] = clean.get(key, 0) + int(count)
-    summary = ", ".join(f"{code}={count}" for code, count in sorted(clean.items()))
+    summary = ", ".join(f"{code}={count}" for code, count in sorted(codes.items()))
     return (
         f"Depot-Backend: Journalvergleich meldet {differences} Abweichung(en)"
         + (f" ({summary})." if summary else ".")

@@ -21,16 +21,19 @@ from portfolio_dashboard.backend import alerts, daily, store
 from portfolio_dashboard.config import Mode, SourceConfig, SourceKind, load_config
 from portfolio_dashboard.journal_db import __main__ as cli
 from portfolio_dashboard.journal_db import compare, database, open_journal
-from portfolio_dashboard.journal_db.bookings import JournalRepository
+from portfolio_dashboard.journal_db.bookings import Booking, JournalRepository
 from portfolio_dashboard.journal_db.frozen import FrozenExportError
+from portfolio_dashboard.ledger import TransactionKind
 from portfolio_dashboard.local_source import DEPOT_VENUES
 from portfolio_dashboard.mcp_server import __main__ as mcp_main
 from portfolio_dashboard.mcp_server.server import create_mcp_app, load_settings
+from portfolio_dashboard.models import InstrumentType
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
     LEVERAGE_COLUMNS,
     PRICE_COLUMNS,
     TRANSACTION_COLUMNS,
+    InstrumentRecord,
 )
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.watchlist_sheet import BASIC_HEADERS, OPTIONAL_HEADERS
@@ -353,13 +356,69 @@ def test_reader_mismatch_is_detected(journal: Path, monkeypatch: pytest.MonkeyPa
     assert outcome.codes["reader_watchlist"] >= 1
 
 
+@pytest.mark.parametrize(("table", "column", "cell"), [
+    ("watchlist", 1, "#N/A"),
+    ("watchlist", 2, "#DIV/0!"),
+    ("watchlist", 3, "#N/A"),
+    ("transaktionen", TRANSACTION_COLUMNS.index("kurs_eur"), "#N/A"),
+])
+def test_unreadable_display_cells_are_no_difference(
+    journal: Path, monkeypatch: pytest.MonkeyPatch, table: str, column: int, cell: str,
+) -> None:
+    """A broken live price or trade price changes neither depot, so the day stays clean."""
+    frozen = _export()
+    frozen["tables"][table][1][column] = cell
+    monkeypatch.setattr(compare, "read_sheet", lambda _src, _sess: frozen)
+    outcome = compare.run_nightly_compare(
+        journal, _source(), DEPOT_VENUES, day=START_DAY, clock=_clock_at(START_DAY),
+        session_factory=_fake_session(frozen),
+    )
+    assert (outcome.status, outcome.codes) == ("ok", {})
+
+
+@pytest.mark.parametrize(("statement", "code"), [
+    ("UPDATE instrument SET kategorie = 'Other' WHERE isin = ?", "reader_positions"),
+    ("UPDATE instrument SET geprueft = NULL WHERE isin = ?", "reader_listings"),
+    ("UPDATE derivat SET kurs_kauf_eur = '6' WHERE isin = ?", "reader_leverage"),
+])
+def test_each_reader_result_is_compared(journal: Path, statement: str, code: str) -> None:
+    """A value stored differently is found in the reader result it belongs to."""
+    frozen = _export()
+    isin = DERIV if code == "reader_leverage" else SHARE_A
+    with closing(open_journal(journal)) as db:
+        compare.import_frozen(db, frozen, apply=True)
+        with db:
+            assert db.execute(statement, (isin,)).rowcount == 1
+    codes = compare._compare_readers(journal, frozen, DEPOT_VENUES, _clock_at(START_DAY)())
+    assert codes[code] >= 1
+
+
+@pytest.mark.parametrize("first_codes", [{}, {"bestand": 1}])
+@pytest.mark.parametrize("second_codes", [{}, {"bestand": 1}])
+def test_second_run_keeps_the_imports_of_the_first(
+    journal: Path, first_codes: dict, second_codes: dict,
+) -> None:
+    """Two runs on one day add up their imports whichever of them found a difference."""
+    with closing(open_journal(journal)) as db:
+        for codes, new in ((first_codes, 2), (second_codes, 3)):
+            outcome = compare.CompareOutcome(
+                "abweichung" if codes else "ok", differences=len(codes), codes=codes, imported_new=new,
+            )
+            compare.record_compare_result(db, START_DAY, outcome, _clock_at(START_DAY)())
+        assert db.execute("SELECT import_neu, laeufe, abweichungen FROM journal_vergleich").fetchall() == [
+            (5, 2, 1 if first_codes or second_codes else 0),
+        ]
+
+
 def _app_config(source: SourceConfig):
     """Build a local ``AppConfig`` carrying the given synthetic source."""
     return replace(load_config({}), mode=Mode.LOCAL, source=source)
 
 
+@pytest.mark.parametrize("problem", ["compare", "difference", "alert"])
 def test_daily_run_publishes_first_and_never_fails_on_compare_error(
     tmp_path: Path, journal: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    problem: str,
 ) -> None:
     """AC5/AC6: compare runs after publish, never changes run status, and leaks no secrets."""
     master_db = tmp_path / "master.sqlite"
@@ -371,22 +430,54 @@ def test_daily_run_publishes_first_and_never_fails_on_compare_error(
     def fake_publish(_db, _path, _day):
         order.append("publish")
 
-    def fake_compare(*_args, **_kwargs):
-        order.append("compare")
+    def boom(*_args, **_kwargs):
         raise RuntimeError(f"boom {NAME_A} {SHARE_A} {SHEET_ID} {journal}")
 
+    def fake_compare(*_args, **_kwargs):
+        order.append("compare")
+        if problem == "compare":
+            boom()
+        return compare.CompareOutcome("abweichung", differences=1, codes={"bestand": 1})
+
     monkeypatch.setattr(daily, "run_nightly_compare", fake_compare)
+    monkeypatch.setattr(
+        alerts, "notify_journal_compare_diff", boom if problem == "alert" else lambda *_args: True,
+    )
     with closing(store.open_store(master_db)) as db, caplog.at_level(logging.WARNING):
         run = daily.new_run("daily", _clock_at(START_DAY)())
         result = daily.run_steps(
             db, master_db, run, (), settings_loader=lambda: settings,
             clock=_clock_at(START_DAY), publish=fake_publish,
         )
+        stored = [tuple(row) for row in db.execute("SELECT status, error FROM runs")]
     assert result.status == "ok"
     assert result.error is None
+    assert stored == [("ok", None)]
     assert order == ["publish", "compare"]
     for secret in _secrets(journal):
         assert secret not in caplog.text
+
+
+def test_failed_run_is_not_compared(
+    tmp_path: Path, journal: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC2: a run that fails leaves no comparison, so the day neither counts nor resets."""
+    master_db = tmp_path / "master.sqlite"
+    monkeypatch.setenv("JOURNAL_COMPARE_ENABLED", "1")
+    compared = []
+    monkeypatch.setattr(daily, "run_nightly_compare", lambda *_args, **_kwargs: compared.append(1))
+
+    def fail_publish(_db, _path, _day):
+        raise RuntimeError("synthetic")
+
+    with closing(store.open_store(master_db)) as db:
+        result = daily.run_steps(
+            db, master_db, daily.new_run("daily", _clock_at(START_DAY)()), (),
+            settings_loader=lambda: SimpleNamespace(app_config=_app_config(_source())),
+            clock=_clock_at(START_DAY), publish=fail_publish,
+        )
+    assert result.status == "failed"
+    assert compared == []
 
 
 def test_alert_log_status_and_cli_contain_no_private_data(
@@ -481,11 +572,6 @@ def test_upgrade_from_schema_seven_preserves_rows_and_constrains_compare(
         ctx.setattr(database, "_MIGRATIONS_DIR", scripts)
         with closing(open_journal(path, create=True)) as db, db:
             repo = JournalRepository(db)
-            from portfolio_dashboard.journal_db.bookings import Booking
-            from portfolio_dashboard.ledger import TransactionKind
-            from portfolio_dashboard.models import InstrumentType
-            from portfolio_dashboard.sheet_tables import InstrumentRecord
-
             repo.add_instrument(InstrumentRecord(SHARE_A, NAME_A, InstrumentType.STOCK, 0))
             repo.add_booking(Booking(date(2026, 1, 2), SHARE_A, TransactionKind.BUY, Decimal(2), Decimal(20)))
             assert db.execute("PRAGMA user_version").fetchone() == (7,)
@@ -493,7 +579,7 @@ def test_upgrade_from_schema_seven_preserves_rows_and_constrains_compare(
             before_instruments = db.execute("SELECT * FROM instrument").fetchall()
 
     with closing(open_journal(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (8,)
+        assert db.execute("PRAGMA user_version").fetchone() == (len(database._load_migrations()),)
         assert db.execute("SELECT * FROM buchung").fetchall() == before_bookings
         assert db.execute("SELECT * FROM instrument").fetchall() == before_instruments
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []

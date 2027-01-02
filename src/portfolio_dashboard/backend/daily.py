@@ -22,7 +22,6 @@ from portfolio_dashboard.config import AppConfig, SourceKind
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
 from portfolio_dashboard.journal_db.compare import (
-    CompareOutcome,
     is_compare_enabled,
     run_nightly_compare,
     sanitize_codes,
@@ -434,43 +433,30 @@ def _hide_yfinance_deprecations() -> None:
 
 
 def _run_journal_compare(
-    db: sqlite3.Connection,
-    settings: BackendSettings | None,
-    day: date,
-    clock: Callable[[], datetime],
-    *,
-    environ: Mapping[str, str] | None = None,
-) -> CompareOutcome | None:
+    db: sqlite3.Connection, settings: BackendSettings, day: date, clock: Callable[[], datetime],
+) -> None:
     """Run the opt-in nightly Sheet-vs-DB comparison without affecting the depot run."""
-    env = os.environ if environ is None else environ
-    if not is_compare_enabled(env):
-        return None
-    if settings is None or settings.app_config.source.kind is not SourceKind.GOOGLE_SHEETS:
-        return None
-    journal_path = configured_journal_path(env)
-    if journal_path is None:
-        return None
+    if not is_compare_enabled():
+        return
+    source = settings.app_config.source
+    journal_path = configured_journal_path()
+    if source.kind is not SourceKind.GOOGLE_SHEETS or journal_path is None:
+        return
     try:
         outcome = run_nightly_compare(
-            journal_path,
-            settings.app_config.source,
-            local_source.DEPOT_VENUES,
-            day=day,
-            clock=clock,
-            session_factory=build_readonly_session,
+            journal_path, source, local_source.DEPOT_VENUES,
+            day=day, clock=clock, session_factory=build_readonly_session,
         )
+        if outcome.status == "skipped":
+            _LOG.warning("Journalvergleich übersprungen code=%s", outcome.code)
+        elif outcome.status == "abweichung":
+            codes = sanitize_codes(outcome.codes)
+            summary = ",".join(f"{code}={count}" for code, count in codes.items())
+            _LOG.warning("Journalvergleich Abweichung anzahl=%d codes=%s", outcome.differences, summary)
+            alerts.notify_journal_compare_diff(db, outcome.differences, codes, day)
     except Exception:
+        # The run is already published and recorded; nothing here may turn it into a failure.
         _LOG.warning("Journalvergleich fehlgeschlagen code=compare_failed")
-        return None
-    if outcome.status == "skipped":
-        _LOG.warning("Journalvergleich übersprungen code=%s", outcome.code)
-        return outcome
-    if outcome.status == "abweichung":
-        clean_codes = sanitize_codes(outcome.codes)
-        summary = ",".join(f"{code}={count}" for code, count in clean_codes.items())
-        _LOG.warning("Journalvergleich Abweichung anzahl=%d codes=%s", outcome.differences, summary)
-        alerts.notify_journal_compare_diff(db, outcome.differences, clean_codes, day, env=env)
-    return outcome
 
 
 def run_steps(

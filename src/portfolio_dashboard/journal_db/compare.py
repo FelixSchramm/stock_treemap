@@ -16,19 +16,19 @@ from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
-from decimal import Decimal, DecimalException
+from decimal import DecimalException
 from pathlib import Path
 from typing import Literal
-from urllib.parse import parse_qs, urlsplit
 
 from portfolio_dashboard.config import SourceConfig
-from portfolio_dashboard.journal_source import (
-    DatabaseJournalSource,
-    SheetsJournalSource,
-)
-from portfolio_dashboard.models import DataWarning, Position, SnapshotStatus, Valuation
+from portfolio_dashboard.journal_source import DatabaseJournalSource
+from portfolio_dashboard.models import Position, SnapshotStatus, Valuation
 from portfolio_dashboard.sheet_parser import NumberLocale
-from portfolio_dashboard.sheet_tables import LEVERAGE_RANGE
+from portfolio_dashboard.sheet_tables import (
+    build_portfolio,
+    parse_leverage,
+    parse_tables,
+)
 from portfolio_dashboard.sheets_adapter import SheetsSession
 from portfolio_dashboard.sheets_session import SheetsCredentialError
 from portfolio_dashboard.watchlist_sheet import WatchlistSnapshot, parse_watchlist_rows
@@ -112,71 +112,6 @@ class CompareOutcome:
     imported_rejected: int = 0
 
 
-def _json_dumps(value: object) -> str:
-    """Serialize frozen cells while preserving ``Decimal`` digits as JSON numbers."""
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, list):
-        return "[" + ",".join(_json_dumps(item) for item in value) + "]"
-    if isinstance(value, dict):
-        return "{" + ",".join(f"{json.dumps(k)}:{_json_dumps(v)}" for k, v in value.items()) + "}"
-    return json.dumps(value, allow_nan=False)
-
-
-class _FrozenResponse:
-    """Minimal in-memory response object matching ``sheets_adapter._fetch_tables``."""
-
-    def __init__(self, status_code: int, payload: dict[str, object] | None = None) -> None:
-        self.status_code = status_code
-        self._text = _json_dumps(payload) if payload is not None else "{}"
-
-    def json(self, *, parse_float=None, parse_constant=None) -> object:
-        """Decode the serialized payload using the caller's exact decimal parser."""
-        return json.loads(self._text, parse_float=parse_float, parse_constant=parse_constant)
-
-    def close(self) -> None:
-        """No-op for the in-memory response."""
-
-
-class _FrozenSession:
-    """Serve one in-memory frozen export to ``SheetsJournalSource`` without network I/O."""
-
-    def __init__(self, frozen: dict) -> None:
-        self._tables = frozen["tables"]
-
-    def get(
-        self,
-        url: str,
-        params: Mapping[str, str] | None = None,
-        timeout: float | None = None,
-        allow_redirects: bool = False,
-        verify: bool = True,
-    ) -> _FrozenResponse:
-        """Return raw table rows for journal or leverage ``values:batchGet`` requests."""
-        ranges = parse_qs(urlsplit(url).query).get("ranges", [])
-        if ranges == [LEVERAGE_RANGE]:
-            if "derivate" not in self._tables:
-                return _FrozenResponse(400)
-            return _FrozenResponse(
-                200,
-                {"valueRanges": [{"majorDimension": "ROWS", "values": self._tables["derivate"]}]},
-            )
-        return _FrozenResponse(
-            200,
-            {
-                "valueRanges": [
-                    {"majorDimension": "ROWS", "values": self._tables[name]}
-                    for name in REQUIRED_TABLES
-                ]
-            },
-        )
-
-
-def _strip_warnings(warnings: tuple[DataWarning, ...]) -> tuple[tuple[str, str, str], ...]:
-    """Normalize warnings by stripping row numbers while keeping code, field and message."""
-    return tuple(sorted((w.code, w.field or "", w.message) for w in warnings))
-
-
 def _normalize_valuation(valuation: Valuation | None) -> Valuation | None:
     """Strip warning row numbers from a valuation for cross-source equality."""
     if valuation is None:
@@ -212,94 +147,70 @@ def _group_positions(positions: tuple[Position, ...]) -> dict[tuple[str, str], l
     return grouped
 
 
-def _watchlist_entries(snapshot: WatchlistSnapshot) -> tuple[dict[str, tuple], int]:
-    """Index watchlist items by ISIN and count rows without an ISIN."""
-    indexed: dict[str, tuple] = {}
-    missing_isin = 0
-    for item in snapshot.items:
-        comparable = (
+def _watchlist_entries(snapshot: WatchlistSnapshot) -> dict[str | None, tuple]:
+    """Index watchlist items by ISIN without the price columns only the Sheet has.
+
+    Row warnings stay out as well: an error value in a live price cell is no
+    difference, and every other warning already shows in the compared fields.
+    """
+    return {
+        item.isin: (
             item.name,
             item.mapping,
             item.instrument_type,
             item.category,
             item.ticker,
             item.status,
-            _strip_warnings(item.warnings),
         )
-        if item.isin is None:
-            missing_isin += 1
-        else:
-            indexed[item.isin] = comparable
-    return indexed, missing_isin
+        for item in snapshot.items
+    }
+
+
+def _count_unequal(left: Mapping, right: Mapping) -> int:
+    """Count the keys whose values differ or exist on one side only."""
+    return sum(left.get(key) != right.get(key) for key in left.keys() | right.keys())
 
 
 def _compare_readers(
     journal_path: Path,
     frozen: dict,
-    source: SourceConfig,
     venues: Mapping[str, str],
     attempted_at: datetime,
 ) -> Counter[str]:
-    """Compare positions, listings, watchlist and leverage from both journal readers."""
-    codes: Counter[str] = Counter()
-    sheet_source = SheetsJournalSource(source, _FrozenSession(frozen), venues)
-    db_source = DatabaseJournalSource(journal_path, venues).pin_snapshot()
+    """Compare positions, listings, watchlist and leverage as both sources deliver them.
 
-    sheet_journal = sheet_source.read_journal(attempted_at)
-    db_journal = db_source.read_journal(attempted_at)
-    if (
-        sheet_journal.snapshot.status is not db_journal.snapshot.status
-        or _strip_warnings(sheet_journal.snapshot.warnings)
-        != _strip_warnings(db_journal.snapshot.warnings)
-    ):
-        codes["reader_positions"] += 1
-    sheet_positions = _group_positions(sheet_journal.snapshot.positions)
-    db_positions = _group_positions(db_journal.snapshot.positions)
-    for key in sorted(sheet_positions.keys() | db_positions.keys()):
-        if sheet_positions.get(key) != db_positions.get(key):
-            codes["reader_positions"] += 1
-
-    listing_diff = len(set(sheet_journal.listings) ^ set(db_journal.listings))
-    if listing_diff:
-        codes["reader_listings"] += listing_diff
-
-    db_watchlist = db_source.read_watchlist(attempted_at)
-    wl_rows = frozen["tables"].get("watchlist", [])
-    if wl_rows:
+    Needs an export whose import rejected nothing, so every table can be parsed.
+    """
+    tables = frozen["tables"]
+    sheet = build_portfolio(
+        parse_tables(*(tables[name] for name in REQUIRED_TABLES)),
+        imported_at=attempted_at, venues=venues,
+    )
+    sheet_watchlist = WatchlistSnapshot(attempted_at, SnapshotStatus.COMPLETE)
+    if rows := tables.get("watchlist"):
         sheet_watchlist = parse_watchlist_rows(
-            wl_rows[0],
-            wl_rows[1:],
+            rows[0],
+            rows[1:],
             imported_at=attempted_at,
             number_locale=NumberLocale.GERMAN,
             header_row=frozen["watchlist_header_row"],
         ).snapshot
-    else:
-        sheet_watchlist = WatchlistSnapshot(attempted_at, SnapshotStatus.COMPLETE, (), ())
-    if sheet_watchlist.status is not db_watchlist.status:
-        codes["reader_watchlist"] += 1
-    sheet_wl, sheet_missing_isin = _watchlist_entries(sheet_watchlist)
-    db_wl, db_missing_isin = _watchlist_entries(db_watchlist)
-    if sheet_missing_isin != db_missing_isin:
-        codes["reader_watchlist"] += abs(sheet_missing_isin - db_missing_isin)
-    for isin in sorted(sheet_wl.keys() | db_wl.keys()):
-        if sheet_wl.get(isin) != db_wl.get(isin):
-            codes["reader_watchlist"] += 1
+    sheet_leverage = parse_leverage(tables["derivate"])[0] if "derivate" in tables else {}
 
-    sheet_leverage = sheet_source.read_leverage(attempted_at)
-    db_leverage = db_source.read_leverage(attempted_at)
-    sheet_lev_warnings = _strip_warnings(sheet_leverage.warnings)
-    if "derivate" not in frozen["tables"]:
-        sheet_lev_warnings = tuple(w for w in sheet_lev_warnings if w[0] != "leverage_tab_missing")
-    if (
-        sheet_leverage.complete is not db_leverage.complete
-        or sheet_lev_warnings != _strip_warnings(db_leverage.warnings)
-    ):
-        codes["reader_leverage"] += 1
-    for isin in sorted(sheet_leverage.leverage.keys() | db_leverage.leverage.keys()):
-        if sheet_leverage.leverage.get(isin) != db_leverage.leverage.get(isin):
-            codes["reader_leverage"] += 1
-
-    return codes
+    database = DatabaseJournalSource(journal_path, venues).pin_snapshot()
+    journal = database.read_journal(attempted_at)
+    watchlist = database.read_watchlist(attempted_at)
+    leverage = database.read_leverage(attempted_at)
+    return Counter({
+        "reader_positions": (sheet.snapshot.status is not journal.snapshot.status) + _count_unequal(
+            _group_positions(sheet.snapshot.positions), _group_positions(journal.snapshot.positions),
+        ),
+        "reader_listings": len(set(sheet.listings) ^ set(journal.listings)),
+        "reader_watchlist": (sheet_watchlist.status is not watchlist.status) + _count_unequal(
+            _watchlist_entries(sheet_watchlist), _watchlist_entries(watchlist),
+        ),
+        "reader_leverage": (not leverage.complete) + _count_unequal(sheet_leverage, leverage.leverage),
+    })
 
 
 def record_compare_result(
@@ -320,111 +231,38 @@ def record_compare_result(
     """
     if outcome.status not in ("ok", "abweichung"):
         raise ValueError("Only completed comparison outcomes can be recorded.")
-    day_text = day.isoformat()
     stamp = checked_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    safe_codes = sanitize_codes(outcome.codes)
-    total = sum(safe_codes.values())
-    status = "ok" if total == 0 else "abweichung"
+    codes = sanitize_codes(outcome.codes)
+    new, changed = outcome.imported_new, outcome.imported_changed
+    missing, rejected, runs = outcome.imported_missing, outcome.imported_rejected, 1
     with db:
         db.execute("BEGIN IMMEDIATE")
         existing = db.execute(
-            "SELECT ergebnis, abweichungen, codes, import_neu, import_geaendert, "
-            "import_unveraendert, import_fehlend, import_abgelehnt, laeufe "
+            "SELECT codes, import_neu, import_geaendert, import_fehlend, import_abgelehnt, laeufe "
             "FROM journal_vergleich WHERE konto_id = ? AND datum = ?",
-            (account_id, day_text),
+            (account_id, day.isoformat()),
         ).fetchone()
-        if existing is None:
-            db.execute(
-                "INSERT INTO journal_vergleich ("
-                "konto_id, datum, ergebnis, abweichungen, codes, import_neu, import_geaendert, "
-                "import_unveraendert, import_fehlend, import_abgelehnt, laeufe, geprueft_am"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
-                (
-                    account_id,
-                    day_text,
-                    status,
-                    total,
-                    json.dumps(dict(sorted(safe_codes.items())), sort_keys=True),
-                    outcome.imported_new,
-                    outcome.imported_changed,
-                    outcome.imported_unchanged,
-                    outcome.imported_missing,
-                    outcome.imported_rejected,
-                    stamp,
-                ),
-            )
-            return
-
-        (
-            old_status,
-            old_diff,
-            old_codes_raw,
-            old_new,
-            old_changed,
-            old_unchanged,
-            old_missing,
-            old_rejected,
-            old_runs,
-        ) = existing
-        runs = old_runs + 1
-        if old_status == "abweichung" and status == "ok":
-            # A difference earlier on the same day stays decisive.
-            db.execute(
-                "UPDATE journal_vergleich SET laeufe = ?, geprueft_am = ? "
-                "WHERE konto_id = ? AND datum = ?",
-                (runs, stamp, account_id, day_text),
-            )
-            return
-        if old_status == "abweichung" and status == "abweichung":
-            old_codes = json.loads(old_codes_raw)
-            merged = {
-                key: max(int(old_codes.get(key, 0)), int(safe_codes.get(key, 0)))
-                for key in sorted(old_codes.keys() | safe_codes.keys())
+        if existing is not None:
+            old_codes = json.loads(existing[0])
+            codes = {
+                code: max(old_codes.get(code, 0), codes.get(code, 0))
+                for code in old_codes.keys() | codes.keys()
             }
-            diff_total = sum(merged.values())
-            new_count = old_new + outcome.imported_new
-            changed_count = old_changed + outcome.imported_changed
-            unchanged_count = outcome.imported_unchanged
-            missing_count = max(old_missing, outcome.imported_missing)
-            rejected_count = max(old_rejected, outcome.imported_rejected)
-            merged_codes = merged
-            final_status = "abweichung"
-        elif status == "abweichung":
-            diff_total = total
-            merged_codes = safe_codes
-            final_status = "abweichung"
-            new_count = outcome.imported_new
-            changed_count = outcome.imported_changed
-            unchanged_count = outcome.imported_unchanged
-            missing_count = outcome.imported_missing
-            rejected_count = outcome.imported_rejected
-        else:
-            diff_total = 0
-            merged_codes = {}
-            final_status = "ok"
-            new_count = old_new + outcome.imported_new
-            changed_count = old_changed + outcome.imported_changed
-            unchanged_count = outcome.imported_unchanged
-            missing_count = 0
-            rejected_count = 0
+            new += existing[1]
+            changed += existing[2]
+            missing = max(missing, existing[3])
+            rejected = max(rejected, existing[4])
+            runs += existing[5]
+        total = sum(codes.values())
         db.execute(
-            "UPDATE journal_vergleich SET ergebnis = ?, abweichungen = ?, codes = ?, "
-            "import_neu = ?, import_geaendert = ?, import_unveraendert = ?, import_fehlend = ?, "
-            "import_abgelehnt = ?, laeufe = ?, geprueft_am = ? "
-            "WHERE konto_id = ? AND datum = ?",
+            "INSERT OR REPLACE INTO journal_vergleich ("
+            "konto_id, datum, ergebnis, abweichungen, codes, import_neu, import_geaendert, "
+            "import_unveraendert, import_fehlend, import_abgelehnt, laeufe, geprueft_am"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                final_status,
-                diff_total,
-                json.dumps(dict(sorted(merged_codes.items())), sort_keys=True),
-                new_count,
-                changed_count,
-                unchanged_count,
-                missing_count,
-                rejected_count,
-                runs,
-                stamp,
-                account_id,
-                day_text,
+                account_id, day.isoformat(), "abweichung" if total else "ok", total,
+                json.dumps(codes, sort_keys=True), new, changed,
+                outcome.imported_unchanged, missing, rejected, runs, stamp,
             ),
         )
 
@@ -468,7 +306,6 @@ def compare_frozen_export(
     db: sqlite3.Connection,
     journal_path: Path,
     frozen: dict,
-    source: SourceConfig,
     venues: Mapping[str, str],
     *,
     day: date,
@@ -482,7 +319,6 @@ def compare_frozen_export(
     :param db: Open read-write journal database connection at the current schema.
     :param journal_path: Private path used by ``DatabaseJournalSource``.
     :param frozen: In-memory frozen Sheet export (version 1 shape).
-    :param source: Configured Google Sheets source metadata.
     :param venues: Supported depot venues and required currencies.
     :param day: Calendar day in Europe/Berlin under which the result is stored.
     :param clock: Injected UTC clock for timestamps.
@@ -511,9 +347,9 @@ def compare_frozen_export(
                 continue
             codes[safe] += 1
 
-        codes.update(_compare_readers(journal_path, frozen, source, venues, now))
-
         applied = not import_report.rejected
+        if applied:
+            codes += _compare_readers(journal_path, frozen, venues, now)
         rejected_count = len({(item.get("table"), item.get("row")) for item in import_report.rejected})
         total = sum(codes.values())
         outcome = CompareOutcome(
@@ -572,4 +408,4 @@ def run_nightly_compare(
             return CompareOutcome(status="skipped", code=_safe_code(str(exc)))
         except (SheetsCredentialError, OSError, RuntimeError, ValueError):
             return CompareOutcome(status="skipped", code="sheet_unavailable")
-        return compare_frozen_export(db, journal_path, frozen, source, venues, day=day, clock=clock)
+        return compare_frozen_export(db, journal_path, frozen, venues, day=day, clock=clock)
