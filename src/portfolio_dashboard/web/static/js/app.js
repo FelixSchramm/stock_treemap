@@ -1,6 +1,7 @@
 /**
  * Entry point of the web app: wires the shell to the page.
  */
+import { api } from "./api.js";
 import { showRefreshNote, watchRefresh } from "./refresh.js";
 import { mountRemovalBanner } from "./report-removal.js";
 import { mountReportBar } from "./report-session.js";
@@ -13,14 +14,18 @@ import { watchVersion } from "./version.js";
 
 /** Start navigation, data loaders and polling only after the hosted owner check. */
 function startDashboard() {
+  const isHosted = document.documentElement?.dataset?.hosted === "true";
   const tabbar = document.getElementById("tabbar");
   const view = document.getElementById("view");
   const sheet = document.getElementById("sheet");
+  const refreshButton = document.getElementById("refresh");
+  const refreshStatus = document.getElementById("refresh-status");
   const refreshNote = document.getElementById("refresh-note");
   const status = document.getElementById("status");
   const statusAreas = document.getElementById("status-areas");
   const reportBar = document.getElementById("report-bar");
   const removalBanner = document.getElementById("report-removal-banner");
+  let readOnlyNote = "";
 
   /** Let the browser's own bars follow the chosen theme. */
   function syncThemeColor() {
@@ -32,7 +37,8 @@ function startDashboard() {
   function render() {
     closeSheet();
     showRoute(location.hash, tabbar, view);
-    showRefreshNote(refreshNote);
+    if (isHosted) refreshNote.textContent = readOnlyNote;
+    else showRefreshNote(refreshNote);
     scrollTo(0, 0);
   }
 
@@ -59,16 +65,29 @@ function startDashboard() {
   // Ahead of the first tap on a label; a failure is shown by that tap, which tries again.
   loadTerms().catch(() => {});
   syncThemeColor();
-  if (reportBar) mountReportBar(reportBar);
-  if (removalBanner) mountRemovalBanner(removalBanner);
   watchStatus(status, 60_000, statusAreas);
-  // Unlike render(), this keeps an open sheet: the user may be reading it when the run ends.
-  watchRefresh(document.getElementById("refresh"), document.getElementById("refresh-status"), refreshNote, () => {
-    showStatus(status, statusAreas);
-    // Handbook, import and report detail show no snapshot data; redrawing would discard form state or scroll.
-    const tabId = parseRoute(location.hash).tab.id;
-    if (tabId !== "handbuch" && tabId !== "import" && tabId !== "berichte") showRoute(location.hash, tabbar, view);
-  });
+  if (isHosted) {
+    // Hosted mode is read-only: hide refresh controls and skip report routes that are not installed.
+    refreshButton.hidden = true;
+    refreshStatus.hidden = true;
+    refreshStatus.textContent = "";
+    api("/api/requests")
+      .then(({ available, message }) => {
+        readOnlyNote = !available && message ? message : "";
+        refreshNote.textContent = readOnlyNote;
+      })
+      .catch(() => {});
+  } else {
+    if (reportBar) mountReportBar(reportBar);
+    if (removalBanner) mountRemovalBanner(removalBanner);
+    // Unlike render(), this keeps an open sheet: the user may be reading it when the run ends.
+    watchRefresh(refreshButton, refreshStatus, refreshNote, () => {
+      showStatus(status, statusAreas);
+      // Handbook, import and report detail show no snapshot data; redrawing would discard form state or scroll.
+      const tabId = parseRoute(location.hash).tab.id;
+      if (tabId !== "handbuch" && tabId !== "import" && tabId !== "berichte") showRoute(location.hash, tabbar, view);
+    });
+  }
   watchVersion(() => location.reload());
 }
 

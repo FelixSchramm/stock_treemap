@@ -963,6 +963,8 @@ def test_adhoc_preview_needs_the_confirmed_session_and_never_saves(adhoc_answers
     assert "identity" not in result["sent"]
     assert (result["sent"]["draft"]["values"]["wacc"], result["capability"]) == ("11", "secret-capability")
     assert "Die Annahmen gelten nur für diese Sitzung" in result["shown"]
+    # The note in place of the missing button belongs to the hosted editor only (#503).
+    assert adhoc_answers["report"]["editor"]["save_disabled"] not in result["shown"]
     assert "session_confirmed_inputs" in result["shown"]
     assert "Gespeichert (Revision" not in result["shown"]
 
@@ -3713,6 +3715,142 @@ def test_hosted_guard_covers_the_dashboard_until_the_newest_check_confirms_the_o
         "started": [False, 1, False, True], "covered": [True, True, True, False],
         "destinations": [], "kept": 1,
     }
+
+
+@pytest.mark.parametrize(("hosted", "expect_save_button"), [(True, False), (False, True)], ids=["hosted", "private"])
+def test_valuation_detail_editor_previews_without_save_in_hosted_mode(hosted, expect_save_button):
+    """#503 AC4/AC5: hosted DCF editor previews edits with no save button and shows the read-only text."""
+    message = "Online nur zum Lesen. Aktualisiert wird jede Nacht."
+    preview_note = "Eingaben gelten nur für die Vorschau und werden nicht gespeichert."
+    detail_payload = {
+        "available": True,
+        "name": "Example Corp",
+        "ticker": "EXM",
+        "detail_lines": [],
+        "intro": "DCF-Detail",
+        "price_comparison": {"title": "Vergleich", "texts": [], "table": {"title": "T", "header": ["A"], "rows": []}},
+        "notice": None,
+        "data_notes": {"label": "Hinweise", "notes": [], "empty_note": "Keine."},
+        "history": None,
+        "manual": None,
+        "scenario_choice": {"label": "Szenario", "default": "Basis"},
+        "scenarios": [{
+            "label": "Basis",
+            "notices": [],
+            "assumptions": None,
+            "calculation": {
+                "title": "Rechenweg", "title_term": None, "empty_note": "Leer",
+                "caption": "", "kpis": [], "steps": [], "note": "",
+            },
+            "sensitivity": None,
+            "limits": {"title": "Grenzen", "lines": []},
+        }],
+        "editor": {
+            "note": None,
+            "title": "Annahmen bearbeiten",
+            "intro": [preview_note if hosted else "Privat-Hinweis"],
+            "base_revision": 1,
+            "data_version": "v1",
+            "save_disabled": message if hosted else None,
+            "period": {"title": "Zeitraum", "label": "Ende", "help": "", "caption": "", "min": "2026-01-01", "max": "2030-01-01"},
+            "fields": {
+                field_id: {"label": field_id, "help": "", "multiline": False, "max_length": None, "inputmode": "decimal"}
+                for field_id in ("wacc", "growth", "roic", "margin", "t.da", "t.capex", "t.dnwc", "rationale", "t.rationale", "phase_reason")
+            },
+            "years": [],
+            "rates": {"title": "Raten", "fields": ["wacc", "growth", "roic", "margin"]},
+            "terminal": {"title": "Jahr 6", "fields": ["t.da", "t.capex", "t.dnwc"]},
+            "phase": {"label": "Investitionsphase", "help": ""},
+            "confirm_label": "Bestätigt",
+            "scenarios": [{
+                "key": "base",
+                "label": "Basis",
+                "notices": [],
+                "save_label": "Szenario „Basis“ speichern",
+                "values": {
+                    field_id: "" for field_id in ("wacc", "growth", "roic", "margin", "t.da", "t.capex", "t.dnwc", "rationale", "t.rationale", "phase_reason")
+                },
+                "first_year_end": "2027-12-31",
+                "confirmed": False,
+                "investment_phase": False,
+                "state": {"errors": {}, "year_titles": [], "terminal_note": "", "capex": None, "status": "Bereit", "preview": None, "gaps": None},
+            }],
+        },
+    }
+    preview_payload = {
+        "available": True,
+        "errors": {},
+        "year_titles": [],
+        "terminal_note": "",
+        "capex": None,
+        "status": "Vorschau aktualisiert",
+        "gaps": None,
+        "preview": {
+            "notices": ["Vorschau aktiv"],
+            "stored_note": None,
+            "calculation": {
+                "title": "Rechenweg", "title_term": None, "empty_note": "Vorschauwert",
+                "caption": "", "kpis": [], "steps": [], "note": "",
+            },
+            "sensitivity": None,
+            "limits": {"title": "Grenzen", "lines": []},
+        },
+    }
+    result = _run(
+        "valuation-detail.js",
+        "openDetail",
+        f"""
+        const hosted = {json.dumps(hosted)};
+        const detail = {json.dumps(detail_payload)};
+        const preview = {json.dumps(preview_payload)};
+        document.documentElement = {{ dataset: hosted ? {{ hosted: "true" }} : {{}} }};
+        const sheet = document.createElement("dialog");
+        const sheetTitle = document.createElement("h2");
+        const sheetBody = document.createElement("div");
+        sheet.showModal = () => {{ sheet.open = true; }};
+        sheet.close = () => {{ sheet.open = false; }};
+        document.getElementById = (id) => ({{ sheet, "sheet-title": sheetTitle, "sheet-body": sheetBody }}[id]);
+        const timers = [];
+        globalThis.setTimeout = (fn) => timers.push(fn);
+        globalThis.clearTimeout = () => {{}};
+        const posts = [];
+        globalThis.fetch = async (path, {{ method = "GET", body }} = {{}}) => {{
+          if (path === "/api/auth/session") {{
+            return Response.json({{ authenticated: true, owner: true, csrf_token: "synthetic-proof" }});
+          }}
+          if (method === "POST") {{
+            posts.push([path, JSON.parse(body)]);
+            return Response.json(preview);
+          }}
+          return Response.json(detail);
+        }};
+        const find = (node, pred) => node?.tag
+          ? [...(pred(node) ? [node] : []), ...(node.children ?? []).flatMap((child) => find(child, pred))]
+          : [];
+        const text = (node) => node?.tag ? (node.children ?? []).map(text).join("") : (node?.data ?? "");
+        await openDetail({{ name: "Example Corp", ticker: "EXM", detail_key: "exm", detail_lines: [] }}, () => {{}});
+        const wacc = find(sheetBody, (node) => node.attributes?.id === "draft-wacc")[0];
+        wacc.listeners.input({{ target: {{ value: "10" }} }});
+        for (const run of timers.splice(0)) run();
+        await new Promise(setImmediate);
+        await new Promise(setImmediate);
+        const buttons = find(sheetBody, (node) => node.tag === "button").map(text);
+        console.log(JSON.stringify({{
+          hasSave: buttons.some((label) => label.includes("speichern")),
+          posts: posts.map(([path]) => path),
+          sentWacc: posts[0]?.[1]?.draft?.values?.wacc ?? null,
+          shown: text(sheetBody),
+        }}));
+        """,
+    )
+    assert result["hasSave"] is expect_save_button
+    assert result["posts"] == ["/api/dcf/preview"]
+    assert result["sentWacc"] == "10"
+    assert "Vorschau aktiv" in result["shown"]
+    assert "Vorschau aktualisiert" in result["shown"]
+    if hosted:
+        assert message in result["shown"]
+        assert preview_note in result["shown"]
 
 
 @pytest.mark.parametrize(("dataset", "links"), [

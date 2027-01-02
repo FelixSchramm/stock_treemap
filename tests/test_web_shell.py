@@ -409,7 +409,12 @@ def test_member_owner_and_signed_out_states_in_chromium(width, hosted):
             expect(view_heading).to_be_focused()
             expect(page.locator("#status")).not_to_have_text("Datenstand wird geladen …")
             expect(page.locator(".treemap, #view svg").first).to_be_visible()
-            _check_layout(page, (sign_out, page.locator("#refresh"), page.locator("#theme-toggle")))
+            expect(page.locator("#refresh")).to_be_hidden()
+            expect(page.locator("#refresh-status")).to_be_hidden()
+            expect(page.locator("#refresh-note")).to_have_text(
+                "Online nur zum Lesen. Aktualisiert wird jede Nacht."
+            )
+            _check_layout(page, (sign_out, page.locator("#theme-toggle")))
             page.evaluate("scrollTo(0, 200)")
             scrolled = page.evaluate("scrollY")
             assert scrolled > 0
@@ -914,6 +919,106 @@ def test_depot_sub_areas_link_each_other_and_an_unknown_part_opens_bestand():
         "links": [["#/depot", None], ["#/depot/rendite", None], ["#/depot/risiko", "page"]],
         "tab": ["#/depot"],
         "refresh": "full",
+    }
+
+
+def test_hosted_shell_redirects_report_and_import_routes_to_start():
+    """#503 AC2: links to ``#/import`` and ``#/berichte`` open Start in hosted mode."""
+    result = _run(
+        """
+        const { showRoute } = await load("shell.js");
+        const replaced = [];
+        globalThis.history = { replaceState: (_s, _t, url) => replaced.push(url) };
+        globalThis.fetch = async () => new Response(JSON.stringify({ available: false, message: "Keine Daten" }));
+        document.documentElement = { dataset: { hosted: "true" } };
+        const tabbar = document.createElement("nav");
+        const view = document.createElement("main");
+        const headings = [];
+        for (const hash of ["#/import", "#/berichte", "#/berichte/abc-123"]) {
+          showRoute(hash, tabbar, view);
+          headings.push(view.children[0].children[0].data);
+        }
+        const active = tabbar.children.filter((a) => a.attributes["aria-current"]).map((a) => a.attributes.href);
+        console.log(JSON.stringify({ headings, replaced, active }));
+        """
+    )
+    assert result == {
+        "headings": ["Start", "Start", "Start"],
+        "replaced": ["#/start", "#/start", "#/start"],
+        "active": ["#/start"],
+    }
+
+
+def test_hosted_app_hides_refresh_skips_reports_and_keeps_read_only_note():
+    """#503 AC2: hosted app hides refresh controls, never polls reports and keeps the read-only note."""
+    result = _run(
+        """
+        const listeners = {};
+        const on = (owner) => (type, listener) => { listeners[`${owner} ${type}`] = listener; };
+        const element = (tag, id) => {
+          const node = document.createElement(tag);
+          node.addEventListener = on(id);
+          return node;
+        };
+        const parts = Object.fromEntries(
+          [
+            ["nav", "tabbar"], ["main", "view"], ["p", "status"], ["button", "refresh"],
+            ["p", "refresh-status"], ["p", "refresh-note"], ["button", "theme-toggle"],
+            ["button", "sign-out"], ["dialog", "sheet"], ["div", "report-bar"],
+            ["div", "report-removal-banner"],
+          ].map(([tag, id]) => [id, element(tag, id)]),
+        );
+        parts.refresh.disabled = true;
+        parts["refresh-status"].textContent = "stale";
+        parts.sheet.close = () => {};
+        document.getElementById = (id) => parts[id];
+        document.querySelector = () => ({ focus: () => {} });
+        document.addEventListener = on("document");
+        document.documentElement = { dataset: { hosted: "true", ownerOnly: "true" } };
+        globalThis.addEventListener = on("window");
+        globalThis.getComputedStyle = () => ({ getPropertyValue: () => "#000" });
+        globalThis.location = { hash: "#/depot", replace: () => {} };
+        globalThis.history = { pushState: (_s, _t, url) => { location.hash = url; }, replaceState: () => {} };
+        globalThis.scrollTo = () => {};
+        globalThis.setInterval = () => 1;
+        const paths = [];
+        globalThis.fetch = async (path) => {
+          paths.push(path);
+          if (path === "/api/auth/session") {
+            return Response.json({ authenticated: true, owner: true, csrf_token: "synthetic-proof" });
+          }
+          if (path === "/api/requests") {
+            return Response.json({
+              available: false,
+              message: "Online nur zum Lesen. Aktualisiert wird jede Nacht.",
+              notes: null,
+            });
+          }
+          return Response.json({ available: false, message: "Keine Daten" });
+        };
+        await load("app.js");
+        await new Promise(setImmediate);
+        await new Promise(setImmediate);
+        const beforeSwitch = parts["refresh-note"].textContent;
+        location.hash = "#/handbuch";
+        listeners["window popstate"]();
+        console.log(JSON.stringify({
+          refreshHidden: parts.refresh.hidden,
+          refreshStatusHidden: parts["refresh-status"].hidden,
+          refreshStatusText: parts["refresh-status"].textContent,
+          beforeSwitch,
+          afterSwitch: parts["refresh-note"].textContent,
+          reportCalls: paths.filter((p) => p.includes("/reports/")),
+        }));
+        """
+    )
+    assert result == {
+        "refreshHidden": True,
+        "refreshStatusHidden": True,
+        "refreshStatusText": "",
+        "beforeSwitch": "Online nur zum Lesen. Aktualisiert wird jede Nacht.",
+        "afterSwitch": "Online nur zum Lesen. Aktualisiert wird jede Nacht.",
+        "reportCalls": [],
     }
 
 

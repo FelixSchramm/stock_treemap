@@ -199,7 +199,10 @@ export async function openDetail({ name, ticker, detail_key: key, detail_lines: 
     }
     if (data.available) overview = summary(data.detail_lines);
     const { editor } = data;
-    const editing = editor && ((label, showResults) => draftEditor(key, editor, label, showResults, reload));
+    const hosted = document.documentElement?.dataset?.hosted === "true";
+    const editing = editor && ((label, showResults) => draftEditor(
+      key, editor, label, showResults, reload, { savable: !hosted },
+    ));
     // A later row has its own body, so a slow answer cannot replace it.
     body.replaceChildren(
       ...(data.available ? [detailContent(data, overview, editing)] : [overview, note(data.message)]),
