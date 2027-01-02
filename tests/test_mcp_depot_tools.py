@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -682,3 +683,52 @@ def test_mcp_journal_db_unavailable_hides_path_and_keeps_other_tools(tmp_path, m
         res = _call_tool(client, "list_transactions")[1]
     assert res["available"] is False
     assert res["reason"] == "Buchungsjournal (Journaldatenbank) ist nicht konfiguriert."
+
+
+@pytest.mark.parametrize(
+    ("source", "label", "sheet_changes"),
+    [("journal_db", "Journaldatenbank", False), ("google_sheets", "Sheet", True)],
+)
+def test_main_wires_selected_source_and_keeps_sheet_writers_off_for_journal_db(
+    tmp_path, monkeypatch, source, label, sheet_changes
+):
+    """With journal_db the service start opens no Google session, not even for the change tools."""
+    keys = {name: tmp_path / f"{name}.json" for name in ("reader", "writer")}
+    for path in keys.values():
+        path.write_text("{}", encoding="utf-8")
+    environ = {
+        "MCP_ENABLED": "1",
+        "MCP_TOKEN": TEST_TOKEN,
+        "MCP_PUBLIC_HOST": PUBLIC_HOST,
+        "PORTFOLIO_SNAPSHOT_DIR": str(tmp_path / "snapshots"),
+        "PORTFOLIO_SOURCE": source,
+        "JOURNAL_DB_FILE": str(tmp_path / "journal.sqlite"),
+        "JOURNAL_WRITES_ENABLED": "1",
+        "PORTFOLIO_SHEET_ID": "synthetic-source",
+        "JOURNAL_WRITER_SHEET_ID": "synthetic-source",
+        "PORTFOLIO_WATCHLIST_RANGE": "Watchlist!A1:K300",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": str(keys["reader"]),
+        "JOURNAL_WRITER_CREDENTIALS_FILE": str(keys["writer"]),
+        "JOURNAL_CHANGE_LOG_DIR": str(tmp_path / "log"),
+        "REPORTS_OIDC_ISSUER": "https://issuer.example.invalid",
+        "REPORTS_OIDC_OWNER_SUBJECT": "synthetic-owner",
+    }
+    writer_session = Mock()
+    create_app = Mock()
+    monkeypatch.setattr(mcp_main.os, "environ", environ)
+    monkeypatch.setattr(mcp_main, "build_writer_session", writer_session)
+    monkeypatch.setattr(
+        mcp_main, "build_readonly_session", lambda *_: pytest.fail("Google session opened"),
+    )
+    monkeypatch.setattr(mcp_main, "create_mcp_app", create_app)
+    monkeypatch.setattr(mcp_main.uvicorn, "run", Mock())
+
+    mcp_main.main([])
+
+    options = create_app.call_args.kwargs
+    assert options["journal_source_label"] == label
+    assert options["journal_reader"] is not None
+    assert writer_session.called is sheet_changes
+    for name in ("booking_service", "watchlist_change_service"):
+        service = options[name]
+        assert (service is not None and service.enabled) is sheet_changes

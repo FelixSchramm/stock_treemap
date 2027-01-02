@@ -158,9 +158,7 @@ def _build_journal_reader(
     With ``journal_db``, no Google session is built and Sheet settings may be missing.
     """
     if validate_journal_source(environ) is SourceKind.JOURNAL_DB:
-        db_file = environ.get("JOURNAL_DB_FILE", "").strip()
-        if not db_file:
-            return None
+        db_file = environ["JOURNAL_DB_FILE"].strip()
         return DatabaseJournalSource(Path(db_file), DEPOT_VENUES).read_journal
     return _build_sheet_journal_reader(environ)
 
@@ -455,13 +453,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     master_db_path = None if is_demo else _build_master_db_path(os.environ)
     fresh_load_service = None if is_demo else _build_fresh_load_service(os.environ)
     refresh_client = None if is_demo else _build_refresh_client(os.environ)
-    booking_reader = journal_reader if source_kind is SourceKind.GOOGLE_SHEETS else None
+    # Both change services write only to the Sheet, which nobody reads with journal_db.
+    sheet_selected = source_kind is SourceKind.GOOGLE_SHEETS
+    booking_reader = journal_reader if sheet_selected else None
     booking_service = (
         None
         if is_demo
         else _build_booking_service(os.environ, booking_reader, refresh_client=refresh_client)
     )
-    watchlist_change_service = None if is_demo else _build_watchlist_change_service(os.environ)
+    watchlist_change_service = (
+        _build_watchlist_change_service(os.environ) if sheet_selected and not is_demo else None
+    )
     app = create_mcp_app(
         source,
         settings,

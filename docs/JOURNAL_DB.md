@@ -8,8 +8,10 @@ Backend und MCP-Dienst lesen das Journal standardmäßig aus dem Sheet
 (`PORTFOLIO_SOURCE=google_sheets`). Mit `PORTFOLIO_SOURCE=journal_db` und
 `JOURNAL_DB_FILE` lesen Nachtlauf und MCP-Dienst (`list_transactions`) das
 Journal aus der Datenbank, ohne eine Google-Sitzung aufzubauen; Sheet-ID und
-Google-Zugangsdaten können dabei fehlen. Buchungstools und Watchlist bleiben
-außen vor. Der CLI-Befehl `journal_db export` liest weiterhin nur das Sheet.
+Google-Zugangsdaten können dabei fehlen. Die Watchlist wird aus dieser Quelle
+noch nicht gelesen. Buchungs- und Watchlist-Änderungen des MCP-Dienstes
+schreiben nur ins Sheet und sind mit `journal_db` abgeschaltet. Der CLI-Befehl
+`journal_db export` liest weiterhin nur das Sheet.
 
 Der schreibgeschützte Leser `DatabaseJournalSource` in
 `portfolio_dashboard.journal_source` öffnet eine bestehende Datenbank mit
