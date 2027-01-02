@@ -11,7 +11,8 @@ Journal aus der Datenbank, ohne eine Google-Sitzung aufzubauen; Sheet-ID und
 Google-Zugangsdaten können dabei fehlen. Die Watchlist wird aus dieser Quelle
 noch nicht gelesen. Buchungs- und Watchlist-Änderungen des MCP-Dienstes
 schreiben nur ins Sheet und sind mit `journal_db` abgeschaltet. Der CLI-Befehl
-`journal_db export` liest weiterhin nur das Sheet.
+`journal_db export` liest unabhängig von der Auswahl das Sheet und braucht dessen
+Einstellungen.
 
 Der schreibgeschützte Leser `DatabaseJournalSource` in
 `portfolio_dashboard.journal_source` öffnet eine bestehende Datenbank mit

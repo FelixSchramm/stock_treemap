@@ -349,7 +349,7 @@ class _FakeSession:
 @pytest.fixture
 def sheet_settings(monkeypatch):
     """Supply only synthetic source settings to the CLI."""
-    for key in ("PORTFOLIO_SOURCE", "PORTFOLIO_PROVIDER"):
+    for key in ("PORTFOLIO_SOURCE", "PORTFOLIO_PROVIDER", "JOURNAL_DB_FILE"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("PORTFOLIO_SHEET_ID", SHEET_ID)
     monkeypatch.setenv("PORTFOLIO_WATCHLIST_RANGE", WATCHLIST)
@@ -400,11 +400,27 @@ def test_optional_derivative_tab(sheet_settings, tmp_path, monkeypatch, capsys, 
         assert not target.exists()
 
 
+def test_export_reads_the_sheet_while_the_database_is_selected(
+    sheet_settings, tmp_path, monkeypatch, capsys, frozen,
+):
+    """The operator can still freeze the Sheet after switching the source."""
+    monkeypatch.setenv("PORTFOLIO_SOURCE", "journal_db")
+    monkeypatch.setenv("JOURNAL_DB_FILE", str(tmp_path / "journal.sqlite"))
+    raw = frozen["tables"]
+    main = [raw[name] for name in ("instrumente", "transaktionen", "kurse_manuell", "watchlist")]
+    session = _FakeSession(_Response(200, main), _Response(200, [raw["derivate"]]))
+    monkeypatch.setattr(cli, "build_readonly_session", lambda _: session)
+    target = tmp_path / "frozen.json"
+    assert cli.main(["export", str(target)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"code": "exported"}
+    assert set(load_export(target)["tables"]) == set(raw)
+
+
 @pytest.mark.parametrize("selection", ["synthetic-private-value", "journal_db"])
-def test_export_refuses_other_journal_source_before_read(
+def test_export_refuses_invalid_source_selection_before_read(
     sheet_settings, tmp_path, monkeypatch, capsys, selection,
 ):
-    """A source other than the Sheet stops the export without opening a session."""
+    """An unknown source or a missing JOURNAL_DB_FILE stops the export without a session."""
     monkeypatch.setenv("PORTFOLIO_SOURCE", selection)
     monkeypatch.setattr(cli, "build_readonly_session", lambda _: pytest.fail("session opened"))
     target = tmp_path / "frozen.json"
