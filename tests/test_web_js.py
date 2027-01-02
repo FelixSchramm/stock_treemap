@@ -963,6 +963,8 @@ def test_adhoc_preview_needs_the_confirmed_session_and_never_saves(adhoc_answers
     assert "identity" not in result["sent"]
     assert (result["sent"]["draft"]["values"]["wacc"], result["capability"]) == ("11", "secret-capability")
     assert "Die Annahmen gelten nur für diese Sitzung" in result["shown"]
+    # The note in place of the missing button belongs to the hosted editor only (#503).
+    assert adhoc_answers["report"]["editor"]["save_disabled"] not in result["shown"]
     assert "session_confirmed_inputs" in result["shown"]
     assert "Gespeichert (Revision" not in result["shown"]
 

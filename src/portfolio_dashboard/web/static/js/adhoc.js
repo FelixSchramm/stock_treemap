@@ -387,7 +387,8 @@ export function adhocView(ticker, { live = false, interval = POLL_INTERVAL } = {
     const { notice, data_notes: notes, history, scenario_choice: choice, scenarios, editor } = listing.report;
     const editing = (label, showResults) => draftEditor(
       ticker,
-      { ...editor, intro: [SESSION_INTRO], confirm_label: SESSION_CONFIRM },
+      // The intro already says that a session saves nothing.
+      { ...editor, intro: [SESSION_INTRO], confirm_label: SESSION_CONFIRM, save_disabled: null },
       label,
       showResults,
       drawReport,
