@@ -18,8 +18,11 @@ from test_watchlist_refresh import Response, Session
 from portfolio_dashboard import local_source
 from portfolio_dashboard.backend import daily, live, store
 from portfolio_dashboard.backend.settings import load_settings
+from portfolio_dashboard.config import SourceKind
+from portfolio_dashboard.journal_db import backup, open_journal
 from portfolio_dashboard.market_data import FxObservation
 from portfolio_dashboard.mcp_server.depot_tools import _depot_payload
+from portfolio_dashboard.mcp_server.journal_db_booking import DatabaseBookingService
 from portfolio_dashboard.models import QuoteUnit, ValuationSource, ValueStatus
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.snapshot_source import SnapshotSource
@@ -40,7 +43,7 @@ CLOSE_NOTE = "Letzter Kurs vom 05.01.2026"
 def refresh_depot(tmp_path, db_path, parity_export, monkeypatch):
     """Run the depot step with a synthetic journal, quotes, and a seeded close store."""
     def refresh(*, target=STOCK_A, manual=((JAN_7, "17"),), close_day=JAN_5,
-                quote=False, fx=True, sheet=False, mapped=True):
+                quote=False, fx=True, sheet=False, mapped=True, confirmed_price=None):
         """Return the bundle persisted by the depot step."""
         class Provider(_FakeMarketProvider):
             """Keep the other holding priced so missing amounts exercise the total."""
@@ -83,6 +86,15 @@ def refresh_depot(tmp_path, db_path, parity_export, monkeypatch):
         else:
             _import_into(db_path, parity_export)
             settings.update(PORTFOLIO_SOURCE="journal_db", JOURNAL_DB_FILE=str(db_path))
+            if confirmed_price is not None:
+                with closing(open_journal(db_path)) as db, db:
+                    db.execute("INSERT INTO journal_aktiv VALUES (1, ?)", (NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),))
+                monkeypatch.setattr(backup, "backup_after_write", lambda path: None)
+                service = DatabaseBookingService(
+                    db_path, source=SourceKind.JOURNAL_DB, writes_enabled=True, clock=lambda: NOW,
+                )
+                preview = service.preview_manual_price(isin=target, day=JAN_7.isoformat(), price_eur=confirmed_price)
+                assert service.commit_booking(preview["token"])["written"]
         if close_day is not None:
             listing = ("GER", "ALF.DE", "EUR") if target == STOCK_A else ("NYQ", "BETA", "USD")
             venue, symbol, currency = listing
@@ -111,6 +123,15 @@ def _position(bundle, isin):
 def _mcp_position(bundle, isin):
     """Serialize a single position through the MCP Depot response."""
     return _depot_payload(bundle, daily_at=None, live_at=None, isin=isin)["positions"][0]
+
+
+def test_confirmed_manual_price_appears_in_next_refresh(refresh_depot):
+    """AC4: use the manually confirmed quote day and amount on the next depot run."""
+    bundle = refresh_depot(manual=(), confirmed_price="17")
+    position = _position(bundle, STOCK_A)
+    assert position.amount_eur == Decimal(34)
+    assert position.position.valuation.provenance.source is ValuationSource.JOURNAL_MANUAL
+    assert MANUAL_NOTE in _mcp_position(bundle, STOCK_A)["status"]
 
 
 def test_ac1_available_provider_quote_wins(refresh_depot):

@@ -185,7 +185,10 @@ class JournalRepository:
 
     def add_watchlist_entry(self, entry: WatchlistEntry, *, update_existing: bool = False) -> None:
         """Store watchlist metadata for one known instrument."""
-        update = _update_existing(("isin", "notiz", "provisional")) if update_existing else ""
+        update = (
+            " ON CONFLICT (konto_id, isin) DO UPDATE SET notiz = excluded.notiz, "
+            "provisional = excluded.provisional, aktiv = 1, fassung = fassung + 1"
+        ) if update_existing else ""
         self._db.execute(
             "INSERT INTO watchlist (konto_id, isin, notiz, provisional) VALUES (?, ?, ?, ?)" + update,
             (self._account_id, entry.isin, entry.note, entry.provisional),
@@ -194,14 +197,47 @@ class JournalRepository:
     def watchlist_entries(self) -> tuple[WatchlistEntry, ...]:
         """Return the account's watchlist entries by instrument ID."""
         rows = self._db.execute(
-            "SELECT isin, notiz, provisional FROM watchlist WHERE konto_id = ? ORDER BY isin",
+            "SELECT isin, notiz, provisional FROM watchlist WHERE konto_id = ? AND aktiv = 1 ORDER BY isin",
             (self._account_id,),
         )
         return tuple(WatchlistEntry(isin, note, bool(provisional)) for isin, note, provisional in rows)
 
+    def watchlist_membership(self) -> tuple[tuple[str, bool, int], ...]:
+        """Include inactive memberships so removing and re-adding invalidates stale previews."""
+        return tuple(self._db.execute(
+            "SELECT isin, aktiv, fassung FROM watchlist WHERE konto_id = ? ORDER BY isin",
+            (self._account_id,),
+        ))
+
+    def set_watchlist_membership(self, entry: WatchlistEntry, *, enabled: bool) -> None:
+        """Switch membership while retaining the existing notes and instrument."""
+        self._db.execute(
+            "INSERT INTO watchlist (konto_id, isin, notiz, provisional, aktiv) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (konto_id, isin) DO UPDATE SET aktiv = excluded.aktiv, fassung = fassung + 1 "
+            "WHERE aktiv <> excluded.aktiv",
+            (self._account_id, entry.isin, entry.note, entry.provisional, enabled),
+        )
+
+    def watchlist_candidate_listings(self) -> dict[str, tuple[str, str, str]]:
+        """Read provisional listing hints separately from instrument quote mappings."""
+        return {
+            isin: (symbol, venue, currency)
+            for isin, symbol, venue, currency in self._db.execute(
+                "SELECT isin, symbol, handelsplatz, waehrung FROM watchlist_kandidat WHERE konto_id = ?",
+                (self._account_id,),
+            )
+        }
+
+    def add_watchlist_candidate_listing(self, isin: str, listing: tuple[str, str, str]) -> None:
+        """Store the exact input tuple of a new ISIN-less membership."""
+        self._db.execute(
+            "INSERT INTO watchlist_kandidat VALUES (?, ?, ?, ?, ?)",
+            (self._account_id, isin, *listing),
+        )
+
     def add_manual_price(
         self, isin: str, price_eur: Decimal, *, source: PriceSource, day: date | None = None,
-    ) -> None:
+    ) -> int:
         """Append a manual price, with no quote day unless one was supplied."""
         price = _decimal_text(price_eur)
         if price is None or price_eur < 0:
@@ -209,11 +245,34 @@ class JournalRepository:
         day_text = _day_text(day) if day is not None else None
         self._begin_write()
         now = datetime.now(UTC).isoformat(timespec="microseconds")
-        self._db.execute(
+        return self._db.execute(
             "INSERT INTO kurs_manuell (konto_id, isin, nummer, datum, kurs_eur, quelle, erfasst_am) "
             "SELECT ?, ?, COALESCE(MAX(nummer), 0) + 1, ?, ?, ?, ? "
-            "FROM kurs_manuell WHERE konto_id = ? AND isin = ?",
+            "FROM kurs_manuell WHERE konto_id = ? AND isin = ? RETURNING nummer",
             (self._account_id, isin, day_text, price, source, now, self._account_id, isin),
+        ).fetchone()[0]
+
+    def record_price_request(self, key: str, isin: str, number: int, expires_at: datetime) -> None:
+        """Store a receipt in the same transaction as the manual price."""
+        self._db.execute(
+            "INSERT INTO kurs_manuell_anfrage VALUES (?, ?, ?, ?, ?)",
+            (self._account_id, key, isin, number, expires_at.isoformat()),
+        )
+
+    def price_request(self, key: str) -> tuple[RecordedPrice, datetime] | None:
+        """Read the exact immutable price and expiry of a previously committed token."""
+        row = self._db.execute(
+            "SELECT p.isin, p.datum, p.kurs_eur, p.quelle, p.erfasst_am, a.ablauf "
+            "FROM kurs_manuell_anfrage AS a JOIN kurs_manuell AS p USING (konto_id, isin, nummer) "
+            "WHERE a.konto_id = ? AND a.anfrage_id = ?",
+            (self._account_id, key),
+        ).fetchone()
+        if row is None:
+            return None
+        isin, day, price, source, recorded_at, expiry = row
+        return (
+            RecordedPrice(isin, Decimal(price), date.fromisoformat(day), source, datetime.fromisoformat(recorded_at)),
+            datetime.fromisoformat(expiry),
         )
 
     def manual_prices(self, isin: str) -> tuple[RecordedPrice, ...]:
@@ -296,10 +355,33 @@ class JournalRepository:
             return replay
         return self._revise(txn_id, booking, reason, bestaetigt=bestaetigt)
 
-    def remove_booking(self, txn_id: str, *, reason: str) -> BookingVersion:
+    def remove_booking(self, txn_id: str, *, reason: str, request_id: str | None = None) -> BookingVersion:
         """Append a removal carrying the last valid booking's fields."""
         self._begin_write()
-        return self._revise(txn_id, None, reason, bestaetigt=False)
+        return self._revise(txn_id, None, reason, bestaetigt=False, request_id=request_id)
+
+    def restore_booking(
+        self, txn_id: str, booking: Booking, *, reason: str, bestaetigt: bool = False,
+    ) -> BookingVersion:
+        """Restore fields after a removal by appending to the same history."""
+        self._begin_write()
+        latest = self.history(txn_id)
+        if not latest or not latest[-1].removed:
+            raise JournalDbError("Für diese Nummer gibt es keine entfernte Buchung.")
+        return self._append(
+            replace(latest[-1], version=latest[-1].version + 1, booking=booking,
+                    recorded_at=datetime.now(UTC), reason=reason, removed=False),
+            bestaetigt=bestaetigt,
+        )
+
+    def recent_versions(self, limit: int) -> tuple[BookingVersion, ...]:
+        """Read a bounded list of booking versions, most recently recorded first."""
+        rows = self._db.execute(
+            f"SELECT {_BOOKING_COLUMNS} FROM buchung WHERE konto_id = ? "
+            "ORDER BY erfasst_am DESC, txn_id DESC, fassung DESC LIMIT ?",
+            (self._account_id, limit),
+        )
+        return tuple(self._read_version(row) for row in rows)
 
     def history(self, txn_id: str) -> tuple[BookingVersion, ...]:
         """Return every version of a booking, in order from first to last."""
@@ -354,7 +436,7 @@ class JournalRepository:
         ),)))
 
     def _revise(
-        self, txn_id: str, booking: Booking | None, reason: str, *, bestaetigt: bool,
+        self, txn_id: str, booking: Booking | None, reason: str, *, bestaetigt: bool, request_id: str | None = None,
     ) -> BookingVersion:
         """Advance the latest active version while holding the write lock."""
         row = self._db.execute(
@@ -366,7 +448,7 @@ class JournalRepository:
         previous = self._read_version(row)
         proposed = BookingVersion(
             self._account_id, txn_id, previous.version + 1,
-            booking if booking is not None else replace(previous.booking, anfrage_id=None),
+            booking if booking is not None else replace(previous.booking, anfrage_id=request_id),
             datetime.now(UTC), reason, booking is None,
         )
         return self._append(proposed, bestaetigt=bestaetigt)

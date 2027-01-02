@@ -12,7 +12,7 @@ import pytest
 
 from portfolio_dashboard.journal_db import __main__ as cli
 from portfolio_dashboard.journal_db import database, open_journal, sheet_import
-from portfolio_dashboard.journal_db.bookings import JournalRepository
+from portfolio_dashboard.journal_db.bookings import JournalRepository, WatchlistEntry
 from portfolio_dashboard.journal_db.frozen import load_export
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
@@ -279,9 +279,25 @@ def test_upgrade_before_import_preserves_rows_and_constraints(journal, tmp_path,
     monkeypatch.setattr(database, "_MIGRATIONS_DIR", scripts)
     with closing(open_journal(journal, create=True)):
         pass
+    def legacy_entries(repo):
+        """Read historical membership as the version-4 importer did."""
+        return tuple(WatchlistEntry(*row) for row in repo._db.execute(
+            "SELECT isin, notiz, provisional FROM watchlist ORDER BY isin",
+        ))
+
+    def legacy_add_entry(repo, entry, *, update_existing=False):
+        """Upsert membership before the activation and version columns existed."""
+        repo._db.execute(
+            "INSERT INTO watchlist (konto_id, isin, notiz, provisional) VALUES (1, ?, ?, ?) "
+            "ON CONFLICT (konto_id, isin) DO UPDATE SET notiz = excluded.notiz, provisional = excluded.provisional",
+            (entry.isin, entry.note, entry.provisional),
+        )
+
     with monkeypatch.context() as legacy:
         # A schema-4 writer had no activation check.
         legacy.setattr(sheet_import, "active_journal_since", lambda db: None)
+        legacy.setattr(JournalRepository, "watchlist_entries", legacy_entries)
+        legacy.setattr(JournalRepository, "add_watchlist_entry", legacy_add_entry)
         _run(tmp_path, capsys, frozen, "--apply")
     with closing(open_journal(journal)) as db:
         original = db.execute("SELECT * FROM buchung ORDER BY txn_id").fetchall()

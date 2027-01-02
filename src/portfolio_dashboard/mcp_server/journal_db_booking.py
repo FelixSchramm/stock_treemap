@@ -1,6 +1,9 @@
 """Preview and confirm MCP bookings against the active SQLite journal."""
 
+from __future__ import annotations
+
 import logging
+import re
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -16,9 +19,12 @@ from portfolio_dashboard.booking_plan import (
     TOLERANCE_EUR,
     BookingEffect,
     PlanIssue,
+    PlanIssueSeverity,
     SaleCostSummary,
+    _clean_optional_text,
     _error,
     _fmt_eur,
+    _parse_kind,
     _resolve_amount,
     _round_eur,
     _warning,
@@ -61,10 +67,14 @@ from .booking_tools import (
     BATCH_ROWS_INVALID_MESSAGE,
     BATCH_TOO_LARGE_MESSAGE,
     BOOKING_DISABLED_MESSAGE,
+    DEFAULT_LIST_CHANGES_LIMIT,
     INVALID_ACCEPT_WARNINGS_MESSAGE,
+    INVALID_LIMIT_MESSAGE,
+    INVALID_REMOVE_MESSAGE,
     JOURNAL_CHANGED_MESSAGE,
     JOURNAL_READ_ERROR_MESSAGE,
     MAX_BATCH_ROWS,
+    MAX_LIST_CHANGES_LIMIT,
     MAX_PREVIEWS,
     PREVIEW_ERRORS_NOTE,
     PREVIEW_TOKEN_EXPIRED_MESSAGE,
@@ -83,11 +93,15 @@ from .booking_tools import (
     _matches_existing_transaction,
     _not_queued_refresh_payload,
     _parse_batch_row,
+    _parse_correction_changes,
+    _parse_iso_date,
+    _parse_optional_decimal,
     _ParsedBatchRow,
     _serialize_affected_sale,
     _serialize_batch_issue,
     _serialize_decimal_opt,
     _serialize_effect,
+    _serialize_issue,
     _units_at,
 )
 
@@ -129,12 +143,35 @@ class _Preview:
     expires_at: datetime
     batch: bool
     result: dict[str, object] | None = None
+    price: _ManualPrice | None = None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _ManualPrice:
+    """One exact price to record on the stated quote day."""
+
+    isin: str
+    day: date
+    price_eur: Decimal
+
+
+_EDIT_FIELDS = {
+    "date": "day", "units": "quantity", "isin": "isin", "kind": "kind",
+    "price_eur": "price_eur", "amount_eur": "amount_eur", "fee_eur": "fee_eur",
+    "tax_eur": "tax_eur", "broker_ref": "broker_ref", "note": "note",
+}
+_CHANGE_ID = re.compile(r"T[0-9]{5,19}:[1-9][0-9]{0,17}")
+
+
+def _bounded(value: Decimal) -> bool:
+    """Bound the fixed-point representation shared by booking and price previews."""
+    return value.adjusted() <= 100 and value.as_tuple().exponent >= -100
 
 
 def _booking(row: _ParsedBatchRow, today: date, issues: list[PlanIssue]) -> Booking | None:
     """Apply the shared trade amount rules with bounded exact decimal input."""
     values = (row.units, row.price_eur, row.amount_eur, row.fee_eur, row.tax_eur, row.fifo_cost_eur)
-    if any(value is not None and (value.adjusted() > 100 or value.as_tuple().exponent < -100)
+    if any(value is not None and not _bounded(value)
            for value in values):
         issues.append(_error("invalid_decimal", "Zahlenwert liegt außerhalb des unterstützten Bereichs."))
         return None
@@ -211,6 +248,77 @@ def _row_summary(row: _ParsedBatchRow, txn: Transaction, booking: Booking) -> di
             "steuern_eur": _serialize_decimal_opt(txn.tax_eur), "broker_ref": txn.broker_ref, "notiz": booking.note,
         },
     }
+
+
+def _booking_fields(booking: Booking) -> dict[str, object]:
+    """Expose the editable booking fields and omit internal receipt metadata."""
+    return {
+        label: (value.isoformat() if isinstance(value, date) else
+                _serialize_decimal_opt(value) if isinstance(value, Decimal) else
+                value.value if isinstance(value, TransactionKind) else value)
+        for label, name in _EDIT_FIELDS.items()
+        if (value := getattr(booking, name)) is not None
+    }
+
+
+def _corrected_booking(
+    before: Booking, fields: dict[str, object], today: date, issues: list[PlanIssue],
+) -> Booking | None:
+    """Apply the shared trade rules while preserving untouched journal fields."""
+    if not fields or fields.keys() - _EDIT_FIELDS.keys():
+        raise ToolError("Änderungen fehlen oder enthalten nicht unterstützte Felder.")
+    if _parse_kind(before.kind.value) is None:
+        raise ToolError("Diese Buchungsart kann nur entfernt werden.")
+    updates = {_EDIT_FIELDS[name]: value for name, value in fields.items()}
+    for name in ("broker_ref", "note"):
+        if name in updates:
+            updates[name] = _clean_optional_text(updates[name], name, issues)
+    if issues:
+        return None
+    if "isin" in updates:
+        updates["isin"] = _isin(updates["isin"])
+        if updates["isin"] is None:
+            raise ToolError("ISIN fehlt oder hat kein gültiges Format.")
+    if "kind" in updates:
+        updates["kind"] = _parse_kind(updates["kind"])
+        if updates["kind"] is None:
+            raise ToolError("Erlaubt sind Kauf, Sparplan und Verkauf.")
+    edited = replace(before, **updates, anfrage_id=None)
+    if edited.day > today or edited.quantity is None or edited.quantity <= 0:
+        raise ToolError("Das Buchungsdatum und die positive Stückzahl müssen gültig sein.")
+    if "tax_eur" in updates and edited.kind in INFLOWS and edited.tax_eur not in (None, Decimal(0)):
+        raise ToolError("Bei Kauf oder Sparplan muss steuern_eur leer bleiben.")
+    if not ({"units", "price_eur", "amount_eur", "fee_eur", "kind"} & fields.keys()):
+        if edited.tax_eur is not None and not _bounded(edited.tax_eur):
+            raise ToolError("Zahlenwert liegt außerhalb des unterstützten Bereichs.")
+        return edited
+
+    amount = edited.amount_eur
+    if "amount_eur" not in fields:
+        if edited.price_eur is not None:
+            amount = None
+        elif "units" in fields:
+            issues.append(_warning("amount_kept", "Der bisherige Betrag wurde mangels Kurs beibehalten."))
+    fee = edited.fee_eur
+    if (
+        "fee_eur" not in fields and fee is None and edited.kind is before.kind
+        and edited.kind in INFLOWS and before.price_eur is not None and before.amount_eur is not None
+    ):
+        implied_fee = before.amount_eur - before.quantity * before.price_eur
+        if implied_fee >= 0:
+            fee = implied_fee
+    price_issues: list[PlanIssue] = []
+    row = _ParsedBatchRow(
+        0, edited.isin, edited.day, edited.kind.value, edited.kind, edited.quantity,
+        edited.price_eur, amount, fee,
+        edited.tax_eur if edited.kind not in INFLOWS or "tax_eur" in fields else None,
+        None, edited.broker_ref, edited.note,
+    )
+    resolved = _booking(row, today, price_issues)
+    issues.extend(price_issues)
+    if resolved is not None and "fee_eur" not in fields and before.fee_eur is None and edited.kind is before.kind:
+        resolved = replace(resolved, fee_eur=None)
+    return resolved
 
 
 class DatabaseBookingService(_BookingRefresh):
@@ -317,14 +425,7 @@ class DatabaseBookingService(_BookingRefresh):
         blocked = not errors and any(not entry.confirmed for entry in entries)
         token = expires_at = None
         if entries and not errors and not blocked:
-            token = token_urlsafe(32)
-            with self._lock:
-                now = self._clock()
-                self._previews = {key: item for key, item in self._previews.items() if now < item.expires_at}
-                if len(self._previews) >= self._max_previews:
-                    del self._previews[next(iter(self._previews))]
-                expires_at = now + PREVIEW_TTL
-                self._previews[_hash_token(token)] = _Preview(tuple(entries), fingerprint, expires_at, batch)
+            token, expires_at = self._store_preview(tuple(entries), fingerprint, batch=batch)
 
         planned_rows = [entry.summary for entry in entries] if not errors else []
         if token:
@@ -413,6 +514,190 @@ class DatabaseBookingService(_BookingRefresh):
         warnings_confirmed = not warnings or confirmed or (accept_warnings and not check.warnings)
         return _Entry(version, instrument, summary, warnings_confirmed), (), warnings
 
+    def _store_preview(
+        self, entries: tuple[_Entry, ...], fingerprint: str, *, batch: bool = False,
+        price: _ManualPrice | None = None,
+    ) -> tuple[str, datetime]:
+        """Retain a bounded set of short-lived tokens for exact plans."""
+        token = token_urlsafe(32)
+        with self._lock:
+            now = self._clock()
+            self._previews = {key: item for key, item in self._previews.items() if now < item.expires_at}
+            if len(self._previews) >= self._max_previews:
+                del self._previews[next(iter(self._previews))]
+            expiry = now + PREVIEW_TTL
+            self._previews[_hash_token(token)] = _Preview(entries, fingerprint, expiry, batch, price=price)
+        return token, expiry
+
+    def preview_correction(
+        self, *, txn_id: str, changes: dict[str, object] | None = None, remove: bool = False,
+        accept_warnings: bool = False, reason: str | None = None,
+    ) -> dict[str, object]:
+        """Preview an append-only correction or removal against the active journal."""
+        if not self.enabled:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        if type(accept_warnings) is not bool:
+            raise ToolError(INVALID_ACCEPT_WARNINGS_MESSAGE)
+        if type(remove) is not bool:
+            raise ToolError(INVALID_REMOVE_MESSAGE)
+        if type(txn_id) is not str or not txn_id.strip() or len(txn_id) > 64:
+            raise ToolError("txn_id fehlt oder ist ungültig.")
+        if remove and changes is not None:
+            raise ToolError("Bei remove=true dürfen keine changes übergeben werden.")
+        if reason is not None and (
+            type(reason) is not str or not reason.strip() or len(reason) > 1024
+            or any(ord(char) < 32 for char in reason)
+        ):
+            raise ToolError("Grund fehlt oder ist ungültig.")
+        fields = {} if remove else _parse_correction_changes(changes)
+        return self._preview_revision(
+            txn_id.strip(), fields, remove=remove, accept_warnings=accept_warnings,
+            reason=reason.strip() if reason is not None else ("Entfernung" if remove else "Korrektur"),
+        )
+
+    def list_changes(self, *, limit: int = DEFAULT_LIST_CHANGES_LIMIT) -> dict[str, object]:
+        """List the journal's booking versions with IDs understood by preview_undo."""
+        if not self.enabled:
+            return dict(available=False, enabled=False, total_returned=0, changes=[], reason=BOOKING_DISABLED_MESSAGE)
+        if type(limit) is not int or not 1 <= limit <= MAX_LIST_CHANGES_LIMIT:
+            raise ToolError(INVALID_LIMIT_MESSAGE)
+        with self._transaction() as (db, _):
+            repo = JournalRepository(db)
+            latest = {item.txn_id: item.version for item in repo.latest_bookings()}
+            versions = repo.recent_versions(limit)
+        changes = [{
+            "change_id": f"{item.txn_id}:{item.version}", "txn_ids": [item.txn_id], "version": item.version,
+            "state": "geschrieben", "recorded_at": item.recorded_at.isoformat(),
+            "reason": item.reason, "removed": item.removed, "booking": _booking_fields(item.booking),
+            "can_undo": item.version == latest[item.txn_id],
+        } for item in versions]
+        return dict(available=True, enabled=True, total_returned=len(changes), changes=changes)
+
+    def preview_undo(self, change_id: str) -> dict[str, object]:
+        """Preview undoing the latest version, including restoring a removed booking."""
+        if not self.enabled:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        if type(change_id) is not str or not _CHANGE_ID.fullmatch(change_id):
+            raise ToolError("Ungültige Änderungs-ID. Bitte eine ID aus list_changes verwenden.")
+        txn_id, version = change_id.split(":")
+        return self._preview_revision(
+            txn_id, {}, remove=False, accept_warnings=True, reason=f"Rücknahme von {change_id}",
+            undo_version=int(version),
+        )
+
+    def _preview_revision(
+        self, txn_id: str, fields: dict[str, object], *, remove: bool, accept_warnings: bool,
+        reason: str, undo_version: int | None = None,
+    ) -> dict[str, object]:
+        """Check the target version, displaced FIFO sales and resulting journal."""
+        with self._transaction() as (db, since):
+            repo = JournalRepository(db)
+            history, latest, instruments = repo.history(txn_id), repo.latest_bookings(), repo.instruments()
+        before = history[-1] if history else None
+        today = self._clock().astimezone(_BERLIN)
+        issues: list[PlanIssue] = []
+        warnings: list[PlanIssue] = []
+        affected_sales = []
+        holdings = {}
+        proposed = None
+        if before is None or (before.removed and undo_version is None):
+            issues.append(_error("booking_not_found", "Für diese Nummer gibt es keine gültige Buchung."))
+        elif undo_version is not None and before.version != undo_version:
+            issues.append(_error("newer_version", "Für diese Buchung gibt es bereits eine andere aktuelle Fassung."))
+        else:
+            active = [item for item in latest if not item.removed]
+            if undo_version is not None:
+                previous = history[-2] if len(history) > 1 else None
+                booking = previous.booking if previous is not None else before.booking
+                remove = previous is None or previous.removed
+            elif remove:
+                booking = before.booking
+            else:
+                findings: list[PlanIssue] = []
+                booking = _corrected_booking(before.booking, fields, today.date(), findings)
+                issues.extend(issue for issue in findings if issue.severity is PlanIssueSeverity.ERROR)
+                warnings.extend(issue for issue in findings if issue.severity is PlanIssueSeverity.WARNING)
+            if undo_version is None and (
+                before.booking.reference or any(item.booking.reference == txn_id for item in active)
+            ):
+                issues.append(_error("linked_transfer_manual", "Verknüpfte Umbuchungen müssen manuell geprüft werden."))
+            if booking is not None:
+                proposed = replace(
+                    before, version=before.version + 1, removed=remove, reason=reason, recorded_at=today,
+                    booking=replace(booking, anfrage_id=None),
+                )
+                check = check_booking(proposed, active, instrument_exists=any(i.isin == booking.isin for i in instruments))
+                issues.extend(_error(issue.code, issue.message) for issue in check.errors)
+                warnings.extend(_warning(issue.code, issue.message) for issue in check.warnings)
+                if not issues:
+                    before_txns = [item.as_transaction() for item in active]
+                    after_txns = [txn for txn in before_txns if txn.txn_id != txn_id]
+                    if not remove:
+                        after_txns.append(proposed.as_transaction())
+                    before_ledger = build_ledger(before_txns)
+                    after_ledger = build_ledger(after_txns)
+                    for suffix, ledger in (("before", before_ledger), ("after", after_ledger)):
+                        holding = ledger.holdings.get(before.booking.isin)
+                        holdings[f"units_{suffix}"] = _serialize_decimal_opt(holding.quantity if holding else Decimal(0))
+                        holdings[f"cost_{suffix}_eur"] = _serialize_decimal_opt(
+                            holding.remaining_cost_eur if holding else Decimal(0), min_decimals=2,
+                        )
+                    affected_sales = [
+                        {name: value for name, value in _serialize_affected_sale(sale).items() if name != "source_row"}
+                        for sale in compute_affected_sales(
+                            before_transactions=before_txns, after_transactions=after_txns,
+                            before_ledger=before_ledger, after_ledger=after_ledger,
+                            affected_isins={before.booking.isin, booking.isin},
+                        )
+                    ]
+
+        token = expiry = None
+        if not issues and proposed is not None and (not warnings or accept_warnings):
+            token, expiry = self._store_preview(
+                (_Entry(proposed, None, {}, accept_warnings),), _hash_token(repr((since, latest, instruments))),
+            )
+        return {
+            "available": True, "enabled": True, "stored": False, "can_commit": token is not None,
+            "txn_id": txn_id, "remove": remove, "reason": reason, **holdings,
+            "isin": before.booking.isin if before else None,
+            "new_isin": proposed.booking.isin if proposed else None,
+            "undo_of": f"{txn_id}:{undo_version}" if undo_version is not None else None,
+            "before_row": _booking_fields(before.booking) if before is not None and not before.removed else None,
+            "after_row": _booking_fields(proposed.booking) if proposed is not None and not proposed.removed else None,
+            "affected_sales": affected_sales,
+            "warnings": [_serialize_issue(issue) for issue in warnings],
+            "errors": [_serialize_issue(issue) for issue in issues],
+            "requires_warning_confirmation": bool(warnings and not issues and not accept_warnings),
+            "warnings_accepted": bool(warnings and token),
+            "token": token, "expires_at": expiry.isoformat() if expiry else None,
+            "note": _READY if token else PREVIEW_ERRORS_NOTE if issues else PREVIEW_WARNINGS_NOTE,
+        }
+
+    def preview_manual_price(self, *, isin: str, day: str, price_eur: object) -> dict[str, object]:
+        """Preview a positive, dated EUR price for an existing instrument."""
+        if not self.enabled:
+            return _disabled_preview_payload(BOOKING_DISABLED_MESSAGE)
+        if type(isin) is not str or not isin.strip() or len(isin) > 64:
+            raise ToolError("Instrumentkennung fehlt oder ist ungültig.")
+        quote_day = _parse_iso_date(day)
+        value = _parse_optional_decimal(price_eur, "price_eur")
+        if value is None or value <= 0 or not _bounded(value):
+            raise ToolError("Der manuelle EUR-Kurs muss eine gültige positive Zahl sein.")
+        if quote_day > self._clock().astimezone(_BERLIN).date():
+            raise ToolError("Das Kursdatum liegt in der Zukunft.")
+        with self._transaction() as (db, since):
+            repo = JournalRepository(db)
+            instrument = next((item for item in repo.instruments() if item.isin == isin.strip().upper()), None)
+            if instrument is None:
+                raise ToolError("Das Instrument fehlt im Journal.")
+            state = (since, instrument, repo.manual_prices(instrument.isin))
+        price = _ManualPrice(instrument.isin, quote_day, value)
+        token, expiry = self._store_preview((), _hash_token(repr(state)), price=price)
+        return dict(
+            available=True, enabled=True, stored=False, can_commit=True, isin=price.isin, day=quote_day.isoformat(),
+            price_eur=_serialize_decimal_opt(value), token=token, expires_at=expiry.isoformat(), note=_READY,
+        )
+
     def commit_booking(self, token: str) -> dict[str, object]:
         """Commit exactly one preview or acknowledge its durable receipt."""
         if not self.enabled:
@@ -437,22 +722,45 @@ class DatabaseBookingService(_BookingRefresh):
                     if now >= datetime.fromisoformat(expiry):
                         raise ToolError(PREVIEW_TOKEN_EXPIRED_MESSAGE)
                     return self._receipt_after_restart(written, batch=row_tag.startswith("b"))
+                if price_receipt := repo.price_request(key):
+                    recorded, expiry = price_receipt
+                    if now >= expiry:
+                        raise ToolError(PREVIEW_TOKEN_EXPIRED_MESSAGE)
+                    if preview is not None and preview.result is not None:
+                        return _copy_result(preview.result)
+                    return self._after_restart(self._price_receipt(
+                        recorded.isin, recorded.day, recorded.price_eur, status="already_written",
+                    ))
+
                 if preview is None:
                     raise ToolError(PREVIEW_TOKEN_UNKNOWN_MESSAGE)
-                if _hash_token(repr((since, repo.latest_bookings(), repo.instruments()))) != preview.fingerprint:
-                    raise ToolError(JOURNAL_CHANGED_MESSAGE)
-                written = []
-                for index, entry in enumerate(preview.entries):
-                    if entry.instrument is not None:
-                        repo.add_instrument(entry.instrument)
-                    tag = "b" if preview.batch else "s"
-                    request_id = f"preview:{key}:{preview.expires_at.isoformat()}:{tag}{index:02d}"
-                    stored = repo.add_booking(replace(entry.booking.booking, anfrage_id=request_id), bestaetigt=entry.confirmed)
-                    if stored.txn_id != entry.booking.txn_id:
+                if preview.price is not None:
+                    price = preview.price
+                    instrument = next((item for item in repo.instruments() if item.isin == price.isin), None)
+                    prices = repo.manual_prices(price.isin)
+                    if _hash_token(repr((since, instrument, prices))) != preview.fingerprint:
                         raise ToolError(JOURNAL_CHANGED_MESSAGE)
-                    written.append(stored)
+                    number = repo.add_manual_price(price.isin, price.price_eur, source="hand", day=price.day)
+                    repo.record_price_request(key, price.isin, number, preview.expires_at)
+                    result = self._price_receipt(price.isin, price.day, price.price_eur, status="written")
+                else:
+                    if _hash_token(repr((since, repo.latest_bookings(), repo.instruments()))) != preview.fingerprint:
+                        raise ToolError(JOURNAL_CHANGED_MESSAGE)
+                    written = self._write_bookings(repo, key, preview)
 
-            result = self._readback(key, written, preview)
+            if preview.price is None:
+                result = self._readback(key, written, preview)
+            else:
+                try:
+                    with self._transaction() as (db, _):
+                        receipt = JournalRepository(db).price_request(key)
+                    result["readback_verified"] = receipt is not None and (
+                        receipt[0].isin, receipt[0].day, receipt[0].price_eur
+                    ) == (price.isin, price.day, price.price_eur)
+                    if not result["readback_verified"]:
+                        result["message"] = READBACK_MISMATCH_MESSAGE
+                except ToolError:
+                    result.update(readback_verified=False, message=READBACK_FAILED_MESSAGE)
             try:
                 backup.backup_after_write(self._path)
                 result["backup"] = {"status": "complete"}
@@ -468,6 +776,39 @@ class DatabaseBookingService(_BookingRefresh):
             preview.result = result
             return _copy_result(result)
 
+    @staticmethod
+    def _write_bookings(repo: JournalRepository, key: str, preview: _Preview) -> list[BookingVersion]:
+        """Write each planned booking or revision and bind its immutable retry receipt."""
+        written = []
+        for index, entry in enumerate(preview.entries):
+            if entry.instrument is not None:
+                repo.add_instrument(entry.instrument)
+            tag = "b" if preview.batch else "s"
+            request_id = f"preview:{key}:{preview.expires_at.isoformat()}:{tag}{index:02d}"
+            planned = entry.booking
+            booking = replace(planned.booking, anfrage_id=request_id)
+            if planned.version == 1:
+                stored = repo.add_booking(booking, bestaetigt=entry.confirmed)
+            elif planned.removed:
+                stored = repo.remove_booking(planned.txn_id, reason=planned.reason, request_id=request_id)
+            else:
+                history = repo.history(planned.txn_id)
+                revise = repo.restore_booking if history[-1].removed else repo.correct_booking
+                stored = revise(planned.txn_id, booking, reason=planned.reason, bestaetigt=entry.confirmed)
+            if (stored.txn_id, stored.version) != (planned.txn_id, planned.version):
+                raise ToolError(JOURNAL_CHANGED_MESSAGE)
+            written.append(stored)
+        return written
+
+    @staticmethod
+    def _price_receipt(isin: str, quote_day: date, price_eur: Decimal, *, status: str) -> dict[str, object]:
+        """Report a new or previously recorded manual price."""
+        return dict(
+            available=True, enabled=True, written=True, status=status, isin=isin,
+            day=quote_day.isoformat(), price_eur=_serialize_decimal_opt(price_eur),
+            message="Manueller Kurs in der Journaldatenbank gespeichert.",
+        )
+
     def _readback(self, key: str, written: list[BookingVersion], preview: _Preview) -> dict[str, object]:
         """Verify immutable rows and calculate quantities from a fresh read after commit."""
         result = self._receipt(written, batch=preview.batch, status="written", message=_WRITTEN)
@@ -475,6 +816,11 @@ class DatabaseBookingService(_BookingRefresh):
             with self._transaction() as (db, _):
                 repo = JournalRepository(db)
                 stored = repo.bookings_for_preview(key)
+                if written[0].version > 1:
+                    result["readback_verified"] = stored == tuple(written)
+                    if not result["readback_verified"]:
+                        result["message"] = READBACK_MISMATCH_MESSAGE
+                    return result
                 txns = [version.as_transaction() for version in repo.valid_bookings()]
                 active = {txn.txn_id: txn for txn in txns}
                 bookings = []
@@ -509,12 +855,20 @@ class DatabaseBookingService(_BookingRefresh):
         if batch:
             result["txn_ids"] = [version.txn_id for version in written]
         else:
-            result["txn_id"] = written[0].txn_id
+            version = written[0]
+            result["txn_id"] = version.txn_id
+            if version.version > 1:
+                result.update(version=version.version, change_id=f"{version.txn_id}:{version.version}")
         return result
 
     def _receipt_after_restart(self, written: tuple[BookingVersion, ...], *, batch: bool) -> dict[str, object]:
         """Acknowledge the stored rows without repeating backup or refresh."""
         result = self._receipt(written, batch=batch, status="already_written", message=_ALREADY_WRITTEN)
+        return self._after_restart(result)
+
+    @staticmethod
+    def _after_restart(result: dict[str, object]) -> dict[str, object]:
+        """Mark follow-up status unknown after replaying a durable receipt."""
         result["backup"] = {"status": "unknown", "message": _REPLAY_PENDING}
         refresh = _not_queued_refresh_payload(reason=None, message=_REPLAY_PENDING, label="unbekannt")
         refresh["status"] = "unknown"

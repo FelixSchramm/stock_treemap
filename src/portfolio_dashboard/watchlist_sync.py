@@ -49,7 +49,11 @@ from portfolio_dashboard.analysis_report_store import (
     WatchlistSyncState,
 )
 from portfolio_dashboard.backend.lock import backend_lock
+from portfolio_dashboard.backend.settings import validate_journal_source
+from portfolio_dashboard.config import ConfigurationError, SourceKind, _text
+from portfolio_dashboard.journal_db_watchlist import DatabaseWatchlistMembershipWriter
 from portfolio_dashboard.models import SnapshotStatus
+from portfolio_dashboard.owner_claims import compute_owner_ref
 from portfolio_dashboard.sheet_tables import _isin
 from portfolio_dashboard.watchlist_identity import ResolutionAction, WatchlistCandidate
 from portfolio_dashboard.watchlist_quotes import WatchlistBundle
@@ -1086,7 +1090,7 @@ def load_watchlist_sync_runtime(
     environ: Mapping[str, str],
     *,
     forbidden_roots: Iterable[str | Path] = (),
-) -> tuple[SqliteAnalysisReportStore, SheetsWatchlistMembershipWriter, WatchlistWriterConfig, Path] | None:
+) -> tuple[SqliteAnalysisReportStore, WatchlistMembershipWriter, WatchlistWriterConfig, Path] | None:
     """Build the opt-in watchlist sync runtime without requiring model or depot settings.
 
     :param environ: Process environment mapping.
@@ -1095,9 +1099,25 @@ def load_watchlist_sync_runtime(
     :raises ConfigurationError: If active writer configuration is incomplete or conflicting.
     :raises ReportStoreError: If ``REPORTS_DIR`` is missing or invalid.
     """
-    config = load_watchlist_writer_config(environ)
-    if not config.enabled:
-        return None
+    database_selected = validate_journal_source(environ) is SourceKind.JOURNAL_DB
+    if database_selected:
+        if any(_text(environ, key) != "1" for key in (
+            "REPORTS_ENABLED", "REPORTS_WRITER_ENABLED", "WATCHLIST_WRITER_ENABLED", "JOURNAL_WRITES_ENABLED",
+        )):
+            return None
+        issuer = _text(environ, "REPORTS_OIDC_ISSUER")
+        subject = _text(environ, "REPORTS_OIDC_OWNER_SUBJECT")
+        if bool(issuer) != bool(subject):
+            raise ConfigurationError("Konfiguration ungültig: REPORTS_OIDC_OWNER_SUBJECT.")
+        config = WatchlistWriterConfig(
+            spreadsheet_id="journal_db",
+            expected_owner_ref=compute_owner_ref(issuer, subject) if issuer and subject else None,
+            allow_new_instruments=_text(environ, "WATCHLIST_WRITER_ALLOW_NEW_INSTRUMENTS") == "1",
+        )
+    else:
+        config = load_watchlist_writer_config(environ)
+        if not config.enabled:
+            return None
     raw_dir = environ.get("REPORTS_DIR", "").strip()
     if not raw_dir:
         raise ReportStoreError("path")
@@ -1111,6 +1131,9 @@ def load_watchlist_sync_runtime(
     writer_creds = environ.get("WATCHLIST_WRITER_CREDENTIALS_FILE", "").strip()
     reader_creds = environ.get("PORTFOLIO_SHEETS_CREDENTIALS_FILE", "").strip() or None
     report_store = SqliteAnalysisReportStore(reports_dir, forbidden_roots=roots)
+    db_file = _text(environ, "JOURNAL_DB_FILE")
+    if database_selected:
+        return report_store, DatabaseWatchlistMembershipWriter(Path(db_file), config), config, reports_dir
     associations = SqliteTupleAssociationStore(reports_dir, forbidden_roots=roots)
     has_grant_binding = (
         isinstance(config.spreadsheet_id, str)
@@ -1127,7 +1150,9 @@ def load_watchlist_sync_runtime(
         if has_grant_binding
         else None
     )
-    writer = SheetsWatchlistMembershipWriter(config, session, association_store=associations)
+    writer = SheetsWatchlistMembershipWriter(
+        config, session, association_store=associations, journal_db_path=Path(db_file) if db_file else None,
+    )
     return report_store, writer, config, reports_dir
 
 

@@ -50,6 +50,7 @@ from portfolio_dashboard.config import (
     _text,
     parse_watchlist_range,
 )
+from portfolio_dashboard.journal_db.database import JournalDbError, sheet_write_slot
 from portfolio_dashboard.models import InstrumentType
 from portfolio_dashboard.owner_claims import compute_owner_ref
 from portfolio_dashboard.sheet_parser import NumberLocale, _normal_header
@@ -164,6 +165,9 @@ _DDL_TUPLE_LINKS = (
 _TUPLE_SCHEMA = [("table", "tuple_intent_links", _DDL_TUPLE_LINKS)]
 
 _MESSAGES = {
+    "journal_db_write_guard": (
+        "Das Sheet ist gesperrt. Die Journaldatenbank ist aktiv oder ihre Aktiv-Markierung konnte nicht geprüft werden."
+    ),
     "writer_disabled": "Watchlist-Schreibzugriff ist deaktiviert.",
     "missing_grant": "Schreibfreigabe fehlt.",
     "invalid_grant": "Schreibfreigabe ist ungültig.",
@@ -1631,6 +1635,7 @@ class SheetsWatchlistMembershipWriter:
         *,
         association_store: TupleAssociationStore | None = None,
         clock=None,
+        journal_db_path: Path | None = None,
     ) -> None:
         """Create a writer bound strictly to ``config``.
 
@@ -1643,6 +1648,7 @@ class SheetsWatchlistMembershipWriter:
             raise ConfigurationError("Konfiguration ungültig: WatchlistWriterConfig.")
         self._config = config
         self._session = session
+        self._journal_db_path = journal_db_path
         self._associations = association_store
         self._clock = _utc_now if clock is None else clock
         self._parsed_range: tuple[WatchlistRange, str] | None = (
@@ -1836,7 +1842,7 @@ class SheetsWatchlistMembershipWriter:
             "data": entries,
         }
         try:
-            with _private_transport_diagnostics():
+            with sheet_write_slot(self._journal_db_path), _private_transport_diagnostics():
                 response = self._session.post(
                     url,
                     json=body,
@@ -1857,6 +1863,8 @@ class SheetsWatchlistMembershipWriter:
                     )
                 finally:
                     response.close()
+        except JournalDbError:
+            return False, MembershipWriteStatus.REFUSED, "journal_db_write_guard"
         except Exception:
             return False, MembershipWriteStatus.UNKNOWN, "write_outcome_unknown"
 

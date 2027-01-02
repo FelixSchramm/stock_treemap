@@ -2528,6 +2528,7 @@ class BookingService(_BookingRefresh):
         changes: dict[str, object] | None = None,
         remove: bool = False,
         accept_warnings: bool = False,
+        reason: str | None = None,
     ) -> dict[str, object]:
         """Preview correcting or removing one existing booking without writing.
 
@@ -2537,6 +2538,8 @@ class BookingService(_BookingRefresh):
         """
         if not self.enabled:
             return _disabled_preview_payload(self._disabled_reason)
+        if reason is not None:
+            raise ToolError("Ein eigener Korrekturgrund ist nur für die Journaldatenbank verfügbar.")
         if type(accept_warnings) is not bool:
             raise ToolError(INVALID_ACCEPT_WARNINGS_MESSAGE)
         if type(remove) is not bool:

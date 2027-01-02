@@ -1,6 +1,6 @@
 # Buchungsvorschau und Bestätigung über MCP
 
-## Aktive Journaldatenbank (#693)
+## Aktive Journaldatenbank (#693, #694)
 
 Mit `PORTFOLIO_SOURCE=journal_db` nutzt der private MCP-Dienst die
 [Journaldatenbank](JOURNAL_DB.md) als Buchungsziel. Der vorhandene MCP-Zugangsschutz,
@@ -29,6 +29,39 @@ unbekannt sein. Eine lokal ausstehende Kopie kann mit `journal_db backup --pendi
 übertragen werden.
 Falls noch keine Sicherung erstellt wurde, erstellt `journal_db backup` eine
 neue. Eine fehlende Aktualisierung übernimmt der Nachtlauf.
+
+### Korrekturen, Watchlist und manuelle Kurse
+
+- `preview_correction(txn_id, changes?, remove?, accept_warnings?, reason?)`
+  prüft die Änderung und ihre Auswirkungen auf den FIFO-Bestand. Ein optionaler
+  Grund wird mit der neuen Fassung gespeichert. Bei `remove=true` entfällt
+  `changes`. Entfernte Buchungen bleiben mit ihrer ursprünglichen ID in der
+  Historie.
+- `list_changes(limit?)` liest die Buchungsfassungen einschließlich der ersten
+  Buchung. Nutze die `change_id` für `preview_undo(change_id)`. Die Rücknahme
+  kann nur an der aktuellen Fassung ansetzen und setzt die früheren Werte in
+  einer neuen Fassung wieder ein. Neue Fassungen und spätere Fehlbestände
+  können die Rücknahme sperren. Beide Vorschauen werden mit
+  `commit_booking(token)` bestätigt.
+- `preview_watchlist_change` und `commit_watchlist_change` ändern die
+  Mitgliedschaft. Beim Entfernen und erneutem Hinzufügen bleiben Instrument,
+  Buchungen, Kurse und Watchlist-Notiz erhalten. Ein bereits gehaltenes
+  Instrument kann unabhängig vom Depotbestand auf der Watchlist stehen.
+  Ein neuer Eintrag ohne ISIN benötigt einen Wertpapiertyp und erhält eine
+  interne Nummer. Die Anlage neuer Stammdaten mit ISIN braucht
+  `WATCHLIST_WRITER_ALLOW_NEW_INSTRUMENTS=1`. Der Bericht-Abgleich schreibt
+  ebenfalls nur ins ausgewählte Journal und braucht im Datenbankmodus
+  zusätzlich zu seinen Bericht-Schaltern `JOURNAL_WRITES_ENABLED=1`.
+- Im Datenbankmodus prüft `preview_manual_price(isin, day, price_eur)` den
+  Aktivmarker und die Kursangaben. Für ein synthetisches Instrument lauten
+  die Eingabefelder `{"isin": "XX0000000001", "day": "2026-01-07", "price_eur": "17.25"}`.
+  Der Betrag muss positiv und das Kursdatum darf höchstens heute sein.
+  Bestätige mit `commit_booking(token)`. Der Kurs steht bei der nächsten
+  Depot-Aktualisierung als datierter Ersatzkurs zur Verfügung.
+
+Ohne `JOURNAL_WRITES_ENABLED=1` sind `commit_booking` und
+`commit_watchlist_change` in beiden Modi gesperrt. `geprueft` bleibt eine
+Entscheidung des Besitzers.
 
 ## Sheet-Journal (#512)
 
@@ -152,8 +185,10 @@ drei Blätter in einer atomaren Anfrage.
   `WATCHLIST_WRITER_CREDENTIALS_FILE`), passender `JOURNAL_WRITER_SHEET_ID`,
   absolutem privatem `JOURNAL_CHANGE_LOG_DIR` und Besitzerbindung
   (`REPORTS_OIDC_ISSUER` / `REPORTS_OIDC_OWNER_SUBJECT`) sind Buchungen aktiv.
-  Im Demo-Modus oder bei ausgeschaltetem Schalter melden beide Tools, dass
-  Buchungen deaktiviert sind. Fehlt bei `JOURNAL_WRITES_ENABLED=1` eine
+  Im Demo-Modus oder bei ausgeschaltetem Schalter meldet die Vorschau, dass
+  Buchungen deaktiviert sind. Eine konfigurierte `JOURNAL_DB_FILE` muss vor
+  einem Sheet-Schreibaufruf geprüft werden können. Ein gesetzter Aktivmarker
+  sperrt Sheet-Buchungen und Sheet-Watchlist-Änderungen. Fehlt bei `JOURNAL_WRITES_ENABLED=1` eine
   Pflichtangabe, bleiben nur die Buchungstools gesperrt; der lesende MCP-Dienst
   läuft weiter. Dasselbe gilt bei einer ungültigen Layoutdatei; die Tools
   nennen dann den Grund, ohne Titel oder Überschriften zu zitieren.
