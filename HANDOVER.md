@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 491
-current_pr: null
+current_pr: 698
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- #491: read the journal from the database (`DatabaseJournalSource`, PR #698).
 
 ## Next step
 
-- Start with issue **#491** (read the journal from the database) as `WORKER`.
+- Review and merge PR **#698** for issue **#491** as `REVIEWER` (wait for green CI, close #491 manually after merge).
 
 ## Open questions / decisions taken
 
