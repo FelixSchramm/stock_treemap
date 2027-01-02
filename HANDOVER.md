@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 495
-current_pr: null
+current_pr: 706
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- **#495** / PR **#706**: opt-in nightly Sheet-vs-DB comparison, migration `0008_journal_compare.sql`, CLI `compare-status`, MCP `get_status` field and sanitized alerts.
 
 ## Next step
 
-- Implement **#495** as `WORKER`: compare both sources every night and count the clean days.
+- Review PR **#706** for **#495** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
