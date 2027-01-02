@@ -65,6 +65,7 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 - Migration `0005` legt vier schreibgeschützte Sichten an. Das Upgrade von Schema 4 enthält keine Lösch- oder Überschreibschritte. `tests/test_journal_db_views.py` prüft Zeilenerhalt, Integrität und Schreibschutz an einer temporären SQLite-Datei mit synthetischen Daten.
 - Migration `0006` ergänzt die leere Tabelle `journal_aktiv`. Sie kann genau einen Eintrag mit dem Aktivierungszeitpunkt in UTC aufnehmen. Alle vorhandenen Zeilen bleiben erhalten. Die Migration aktiviert die Datenbank nicht. `tests/test_journal_db_booking_service.py` prüft das Upgrade von Schema 5, den Zeilenerhalt und die Integritätsregeln an einer temporären Datei.
 - Migration `0007` erhält bestehende Watchlist-Mitgliedschaften und ergänzt den Mitgliedschaftsstatus, die Fassung sowie Belege für bestätigte manuelle Kurse. Bestehende Kurszeilen und Buchungsfassungen bleiben erhalten. Hinweise zur Bestätigung stehen im [MCP-Handbuch](BOOKING_MCP.md#korrekturen-watchlist-und-manuelle-kurse).
+- Migration `0008` ergänzt die leere Tabelle `journal_vergleich` für den [nächtlichen Vergleich](#nächtlicher-vergleich). Das Upgrade von Schema 7 ist additiv. `tests/test_journal_db_compare.py` prüft Zeilenerhalt, Integrität und die Regeln der Tabelle an einer temporären Datei.
 
 ## Buchungen und Fassungen
 
@@ -209,8 +210,8 @@ python -m portfolio_dashboard.journal_db restore-check "$SICHERUNGSDATEI"
 Mit `JOURNAL_COMPARE_ENABLED=1` läuft nach der Veröffentlichung des Tageslaufs ein Vergleich zwischen Sheet und Journaldatenbank — nur wenn `PORTFOLIO_SOURCE=google_sheets` gilt, `JOURNAL_DB_FILE` gesetzt ist und keine Aktiv-Markierung (`journal_aktiv`) vorliegt. Standardmäßig ist der Vergleich ausgeschaltet.
 
 1. Die Sheet-Bereiche werden einmal als eingefrorener Export im Speicher gelesen.
-2. Neue und geänderte Zeilen werden importiert (`allow_removals=False`); fehlende Buchungen bleiben stehen und zählen als `missing_booking`. Eine abgelehnte Zeile blockiert alle Importe dieser Nacht und zählt als Abweichung.
-3. Danach vergleicht `reconcile_frozen` sowie ein Abgleich beider Reader (`positions`, `listings`, `watchlist`, `leverage`).
+2. Neue und geänderte Zeilen werden importiert (`allow_removals=False`); fehlende Buchungen bleiben stehen und zählen als `missing_booking`. Eine abgelehnte Zeile blockiert alle Importe dieser Nacht und zählt als Abweichung. Eine [Sicherung](#verschlüsselte-sicherung) legt dieser Import nicht an.
+3. Danach folgen derselbe [Abgleich](#abgleich-mit-einem-eingefrorenen-export) wie bei `reconcile` und, wenn keine Zeile abgelehnt wurde, ein Vergleich der Ergebnisse beider Quellen: Positionen, Listings, Watchlist und Hebeldaten. Die Kursspalten der Watchlist und ein unlesbarer Handelskurs (`kurs_eur`) gehören zu keinem der beiden Depots und zählen nicht.
 4. In `journal_vergleich` landen pro Tag nur Ergebnis, Abweichungszahl, Codes und Importzähler. Zwei Läufe am selben Tag zählen einmal; eine Abweichung dieses Tages gewinnt. Tage ohne Vergleich (z. B. Sheet nicht lesbar oder Lauf fehlgeschlagen) zählen weder noch setzen sie den Zähler zurück.
 5. Fehler oder Abweichungen ändern weder Status noch Ergebnis des Depot-Laufs und verzögern die Veröffentlichung nicht. Abweichungen senden eine tägliche Betriebswarnung ausschließlich mit Anzahl und Codes.
 

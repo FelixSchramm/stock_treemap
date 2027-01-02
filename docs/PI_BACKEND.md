@@ -74,6 +74,7 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `PORTFOLIO_FUNDAMENTALS_TTL_SECONDS` | Nein | Abruffrist für Fundamentaldaten, standardmäßig 86 400 Sekunden. Für spätere Schritte vorgesehen. |
 | `PORTFOLIO_SOURCE` | Nein | Standard ist `google_sheets`. `journal_db` erfordert `JOURNAL_DB_FILE` und liest Depot, Watchlist, Rendite, Risiko und Hebeldaten aus der [Journaldatenbank](JOURNAL_DB.md), ohne eine Google-Sitzung aufzubauen. |
 | `JOURNAL_DB_FILE` | Für `journal_db` | Absoluter Pfad zur privaten [Journaldatenbank](JOURNAL_DB.md). |
+| `JOURNAL_COMPARE_ENABLED` | Nein | Mit `1` vergleicht der Tageslauf nach der Veröffentlichung das Sheet mit der Journaldatenbank ([Nächtlicher Vergleich](JOURNAL_DB.md#nächtlicher-vergleich)). Standardmäßig aus. |
 | `PORTFOLIO_PROVIDER` | Nein | Unterstützter Wert und Standard ist `yfinance`. |
 | `SEC_USER_AGENT` | Nein | Kontaktkennung für SEC-Abrufe, etwa `<Name und Kontakt>`. |
 
@@ -860,6 +861,8 @@ Bestände, Symbole, Beträge oder rohe Fehlertexte über `TELEGRAM_BOT_TOKEN` un
 - `stale_data`: ab 09:00 Uhr Europe/Berlin durch `poll`, wenn der Vortag an
   `GER` oder `NYQ` ein Handelstag war und seit 23:15 Uhr kein erfolgreicher
   `daily`-Lauf (`ok` oder `partial`) vorliegt („Depot-Daten veraltet“).
+- `journal_compare_diff`: Abweichung im
+  [nächtlichen Vergleich](JOURNAL_DB.md#nächtlicher-vergleich), nur mit Anzahlen und Codes.
 
 Die Tabelle `alerts` begrenzt jede Warnungsart auf höchstens eine Nachricht pro
 Berliner Kalendertag. Ohne gesetzte Zugangsdaten (oder mit Platzhaltern) bleibt
