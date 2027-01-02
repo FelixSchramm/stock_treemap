@@ -46,3 +46,6 @@ This epic prepares it and puts nothing online.
 - `web/hosted.py` is the only hosted start: `build_app(environ)` ends with `SystemExit` naming the setting, `parse_cli` reads address and TLS files, and `main` sets the uvicorn proxy options.
 - `AppAuth(owner_only=True)` leaves out `/accounts` and `/api/accounts`. Pages carry `data-owner-only="true"`; scripts read it as `dataset.ownerOnly`, because the fake DOM in `tests/fake_dom.mjs` has no `hasAttribute`.
 - `tests/test_web_hosted.py`: the `hosted_env` fixture gives complete `dir` and `r2` settings with a synthetic provider and R2 client. A new required setting is covered by the test over every missing combination once it is in that fixture.
+- Every hosted route needs a row in `## Routentabelle (Hosted)` of `docs/APP_AUTH.md`. `test_every_route_blocks_untrusted_callers_behind_tls_proxy` in `tests/test_web_isolation.py` checks the behaviour of its class, and `_proxy_path` there fills new path placeholders.
+- With `APP_AUTH_TLS_PROXY=1` only `TLS_PROXY_WRITES` in `web/app_auth.py` may be written, even from loopback; `_WriteGuard` and `_boundary` both read this list.
+- Behind the TLS proxy bootstraps are signed values without a stored record: use `_is_active` and `_consume` in `web/app_auth.py`, not `_records`, for a handle that may be a bootstrap.
