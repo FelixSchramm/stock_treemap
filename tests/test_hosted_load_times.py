@@ -67,22 +67,25 @@ def test_small_benchmark_is_repeatable_offline(benchmark, capsys, monkeypatch):
 
 
 def test_larger_fixture_reads_a_synthetic_company_and_booking_result(benchmark, tmp_path):
-    """Exercise the large-fixture builder with one extra company and all 2,000 bookings."""
-    objects = benchmark._large_snapshot(tmp_path / "snapshot", company_count=5)
+    """Exercise the large-fixture builder with more companies than demo rows and all 2,000 bookings."""
+    objects = benchmark._large_snapshot(tmp_path / "snapshot", company_count=12)
     storage = benchmark._Storage(objects, 0)
     with benchmark._client(storage, tmp_path / "identity") as client:
         assert client.get("/api/companies").status_code == 401
         assert storage.calls == 0
         benchmark._sign_in(client)
         companies = client.get("/api/companies").raise_for_status().json()["companies"]
-        assert len(companies) == 5
+        assert len(companies) == 12
+        assert len(client.get("/api/watchlist").raise_for_status().json()["rows"]) == 12
+        valuation = client.get("/api/valuation").raise_for_status().json()["rows"]
+        assert "Synthetisches Unternehmen 10" in [row["name"] for row in valuation]
         analysis = client.get("/api/analysis/SYN004").raise_for_status().json()
         assert analysis["available"] is True
         assert analysis["company"]["key"] == "SYN004"
         performance = client.get("/api/depot/performance").raise_for_status().json()
         assert performance["available"] is True
         assert performance["sales"]["kpis"][0]["note"] == "Verkäufe: 999"
-        assert storage.calls == 8
+        assert storage.calls == 15
 
 
 @pytest.mark.parametrize("route", ["/api/status", "/api/start"])

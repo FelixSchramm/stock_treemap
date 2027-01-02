@@ -4,6 +4,7 @@ import argparse
 import gc
 import gzip
 import json
+import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -31,6 +32,10 @@ from portfolio_dashboard.identity.store import SqliteAccountRepository
 from portfolio_dashboard.ledger import Transaction, TransactionKind
 from portfolio_dashboard.performance import DepotPerformance, build_performance
 from portfolio_dashboard.snapshot_source import SnapshotSource, _open_snapshot_db
+from portfolio_dashboard.valuation_matrix import build_valuation_trend_matrix
+from portfolio_dashboard.valuation_overview import coverage
+from portfolio_dashboard.valuation_snapshot import ValuationOverview
+from portfolio_dashboard.watchlist_quotes import WatchlistBundle
 from portfolio_dashboard.web.app_auth import AppAuth
 from portfolio_dashboard.web.server import create_app
 
@@ -121,6 +126,27 @@ def _large_performance() -> DepotPerformance:
     return DepotPerformance(performance, {closed_key: "Synthetische Altposition"}, (), Decimal(0), {})
 
 
+def _scale_lists(core: sqlite3.Connection, company_count: int) -> None:
+    """Repeat the demo rows of the valuation overview and the Watchlist, whose answers grow with each company."""
+    stored = store.get_result(core, "valuation", "", "overview", ValuationOverview)
+    rows = stored.payload.rows
+    rows += tuple(
+        replace(rows[i % len(rows)], index=i, key=f"SYN{i:03d}", name=f"Synthetisches Unternehmen {i}")
+        for i in range(len(rows), company_count)
+    )
+    overview = ValuationOverview(rows, coverage(rows), build_valuation_trend_matrix(rows), stored.payload.notes)
+    store.upsert_result(core, replace(stored, payload=overview))
+
+    stored = store.get_result(core, "watchlist", "", "bundle", WatchlistBundle)
+    entries = stored.payload.entries
+    entries += tuple(
+        replace(entries[i % len(entries)],
+                item=replace(entries[i % len(entries)].item, name=f"Synthetisches Unternehmen {i}"))
+        for i in range(len(entries), company_count)
+    )
+    store.upsert_result(core, replace(stored, payload=replace(stored.payload, entries=entries)))
+
+
 def _large_snapshot(directory: Path, company_count: int) -> dict[str, Path]:
     """Expand the demo core and add full-size synthetic analysis objects using a demo template."""
     demo = export.DEMO_SNAPSHOT_DIR
@@ -156,6 +182,7 @@ def _large_snapshot(directory: Path, company_count: int) -> dict[str, Path]:
                 template["as_of"], None,
             )
             objects[f"data/{files[prefix]['object']}"] = directory / files[prefix]["object"]
+        _scale_lists(core, company_count)
         store.upsert_result(
             core, store.Result("depot", "", "performance", DEMO_TIMESTAMP.date(), _large_performance()),
         )
