@@ -49,6 +49,7 @@ from portfolio_dashboard.price_comparison import (
     PricePosition,
     compare_scenarios_to_price,
 )
+from portfolio_dashboard.price_gaps import JOURNAL_PRICE_NOTE
 from portfolio_dashboard.refresh import format_snapshot_age
 from portfolio_dashboard.scenarios import ScenarioDocument
 from portfolio_dashboard.technicals import (
@@ -274,6 +275,8 @@ def _price_label(valuation: Valuation, *, demo: bool = False) -> str:
     source = valuation.provenance.source
     if demo:
         return "Demo-Wert, synthetisch"
+    if source in (ValuationSource.STORED_CLOSE, ValuationSource.JOURNAL_MANUAL):
+        return next(w.message for w in valuation.warnings if w.code == JOURNAL_PRICE_NOTE)
     if source is ValuationSource.SHEET:
         return (
             "Sheet-Wert, Kursstand unbekannt"

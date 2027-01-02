@@ -542,9 +542,6 @@ class PortfolioRefreshCoordinator:
                 if pos.activity is not PositionActivity.ACTIVE:
                     enriched_positions.append(pos)
                     continue
-                if self._stored_closes is not None and pos.valuation is not None:
-                    # The shared import's Sheet price warnings describe the input candidate only.
-                    pos = replace(pos, warnings=tuple(w for w in pos.warnings if w not in pos.valuation.warnings))
                 listing = resolve_listing(pos.instrument, self._listings)
                 if listing is not None and listing.instrument.provider_mapping is None:
                     listing = None
@@ -609,7 +606,6 @@ class PortfolioRefreshCoordinator:
                 if (
                     fx_obs.status is ValueStatus.AVAILABLE
                     and fx_obs.rate is not None
-                    and fx_obs.rate.is_finite()
                     and fx_obs.rate > Decimal(0)
                 ):
                     fx_rates[currency] = FxRate(
@@ -641,19 +637,16 @@ class PortfolioRefreshCoordinator:
                 ):
                     continue
                 missing_chosen = replace(chosen, price=None, status=ValueStatus.MISSING)
-                if self._stored_closes is not None:
-                    missing_chosen = replace(missing_chosen, warnings=(
-                        *(w for w in chosen.warnings if w.code != JOURNAL_PRICE_NOTE),
-                        DataWarning("missing_fx_rate", "Wechselkurs fehlt"),
+                if self._stored_closes is None:
+                    fallback = choose_valuation(missing_chosen, raw_pos.valuation)
+                else:
+                    # A skipped close must not add its date to the manual price.
+                    missing_chosen = replace(missing_chosen, warnings=tuple(
+                        w for w in chosen.warnings if w.code != JOURNAL_PRICE_NOTE
                     ))
-                    enriched_positions[idx] = replace(
-                        updated_pos,
-                        valuation=choose_journal_price(
-                            raw_pos.valuation, missing_chosen, updated_pos.instrument, {}, now,
-                        ),
+                    fallback = choose_journal_price(
+                        raw_pos.valuation, missing_chosen, updated_pos.instrument, {}, now,
                     )
-                    continue
-                fallback = choose_valuation(missing_chosen, raw_pos.valuation)
                 if fallback is not missing_chosen:
                     enriched_positions[idx] = replace(
                         updated_pos,

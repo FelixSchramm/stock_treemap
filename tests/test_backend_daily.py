@@ -1754,15 +1754,9 @@ def test_journal_db_daily_matches_sheet_without_google_access(
     ) as ddb:
         s_depot = store.get_result(sdb, "depot", "", "bundle", DashboardBundle).payload
         d_depot = store.get_result(ddb, "depot", "", "bundle", DashboardBundle).payload
-        sheet_positions = _normalized_positions(s_depot.snapshot.positions)
-        # A missing Sheet candidate is a Sheet diagnostic, even with a usable provider quote.
-        assert all(
-            [(w.code, w.field) for w in position.warnings] == [("missing_price", "kurse_manuell")]
-            for position in sheet_positions
+        assert _normalized_positions(d_depot.snapshot.positions) == _normalized_positions(
+            s_depot.snapshot.positions
         )
-        assert _normalized_positions(d_depot.snapshot.positions) == [
-            replace(position, warnings=()) for position in sheet_positions
-        ]
         assert d_depot.valuation.total_eur == s_depot.valuation.total_eur
         assert {p.position.instrument.instrument_id: p.amount_eur for p in d_depot.valuation.positions} == {
             p.position.instrument.instrument_id: p.amount_eur for p in s_depot.valuation.positions

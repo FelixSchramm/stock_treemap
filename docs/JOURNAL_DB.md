@@ -87,7 +87,7 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 
 Bei `PORTFOLIO_SOURCE=journal_db` hat ein bewertbarer Anbieterkurs Vorrang. Fehlt er, vergleicht der Tageslauf den letzten gespeicherten Schlusskurs des verifizierten Listings mit dem neuesten datierten manuellen EUR-Kurs. Der jüngere Kurstag gewinnt, am selben Tag der Schlusskurs. Ein Schlusskurs in Fremdwährung braucht den geprüften Wechselkurs nach EUR. Fehlt dieser, wird der Schlusskurs übersprungen und der Grund bleibt sichtbar. Ein undatierter manueller Kurs kommt zum Zug, wenn kein datierter Ersatzkurs verwendbar ist.
 
-Depotposition, Tooltip und MCP-Depot nennen den Kurstag als „Letzter Kurs vom TT.MM.JJJJ“ oder „Kursstand unbekannt“, bei manuellen Einträgen mit „von Hand“. Das Datum macht das Alter auch ohne Altersgrenze sichtbar. Die Tagesänderung eines Ersatzkurses bleibt „n. v.“. Ohne verfügbaren Ersatzkurs bleibt die Position „n. v.“ mit Grund und geht nicht in die EUR-Summe ein. Für die Sheet-Quelle und die Renditehistorien gelten die bisherigen Regeln.
+Depotposition, Tooltip und MCP-Depot nennen den Kurstag als „Letzter Kurs vom TT.MM.JJJJ“ oder „Kursstand unbekannt“, bei manuellen Einträgen mit „von Hand“. Das Datum macht das Alter sichtbar, eine Altersgrenze für Ersatzkurse gibt es nicht. Gespeicherte Schlusskurse entfallen aber nach 14 Tagen ([Marktdaten](MARKET_DATA.md)), danach bleibt nur ein manueller Kurs. Die Tagesänderung eines Ersatzkurses bleibt „n. v.“. Ohne verfügbaren Ersatzkurs bleibt die Position „n. v.“ mit Grund und geht nicht in die EUR-Summe ein. Für die Sheet-Quelle und die Renditehistorien gelten die bisherigen Regeln.
 
 ## Sheet-Export und Import
 

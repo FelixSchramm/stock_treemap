@@ -23,6 +23,9 @@ from portfolio_dashboard.mcp_server.depot_tools import _depot_payload
 from portfolio_dashboard.models import QuoteUnit, ValuationSource, ValueStatus
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.treemap import TECH_RSI
+from portfolio_dashboard.valuation_overview import collect_subjects
+from portfolio_dashboard.valuations import EurValuationStatus
 from portfolio_dashboard.web.server import create_app
 from portfolio_dashboard.web.views.depot import depot_view
 
@@ -118,6 +121,8 @@ def test_ac1_available_provider_quote_wins(refresh_depot):
     assert position.position.valuation.provenance.source is ValuationSource.PROVIDER
     assert "Letzter Kurs" not in _mcp_position(bundle, STOCK_A)["status"]
     assert all("price_note" not in row for row in depot_view(bundle, "heute")["positions"])
+    totals = _depot_payload(bundle, daily_at=None, live_at=None)["totals"]
+    assert totals["status_note"] == "Vollständig aus verifizierten Kursen bewertet"
 
 
 @pytest.mark.parametrize(
@@ -138,6 +143,13 @@ def test_ac2_dated_substitute_order_and_daily_change(refresh_depot, manual, expe
     assert note in row["status"]
     assert row["periods"]["heute"]["percent"]["value"] is None
     assert position.position.valuation.provenance.observed_at is None
+    totals = _depot_payload(bundle, daily_at=None, live_at=None)["totals"]
+    assert totals["status_note"] == "enthält Ersatzkurse"
+    prices = [
+        price for subject in collect_subjects(bundle.valuation, (), ())
+        for price in subject.prices if price.instrument.instrument_id == STOCK_A
+    ]
+    assert [price.source_label for price in prices] == [note]
 
 
 @pytest.mark.parametrize("manual", [(), ((None, "17"),)])
@@ -145,11 +157,11 @@ def test_ac3_unusable_fx_skips_close_and_preserves_reason(refresh_depot, manual)
     """Skip a foreign close without EUR conversion and keep the reason even with a manual substitute."""
     bundle = refresh_depot(target=STOCK_B, manual=manual, fx=False)
     row = _mcp_position(bundle, STOCK_B)
-    assert "Wechselkurs fehlt" in row["status"]
-    assert CLOSE_NOTE not in row["status"]
+    assert ("Wechselkurs fehlt" if manual else "FX-Kurs fehlt") in row["status"]
+    assert "Letzter Kurs" not in row["status"]
     assert _position(bundle, STOCK_B).amount_eur == (Decimal(34) if manual else None)
     if not manual:
-        assert row["value"]["reason"] == "Wechselkurs fehlt"
+        assert row["value"]["reason"] == "FX-Kurs fehlt"
 
 
 def test_foreign_close_uses_verified_eur_conversion(refresh_depot):
@@ -169,6 +181,18 @@ def test_unconvertible_provider_quote_uses_manual_eur_price(refresh_depot):
     assert MANUAL_NOTE in row["status"]
     assert "Wechselkurs fehlt" in row["status"]
     assert row["periods"]["heute"]["percent"]["value"] is None
+    view = next(row for row in depot_view(bundle, "heute")["positions"] if row.get("price_note"))
+    rsi = next(field for field in view["fields"] if field["label"] == TECH_RSI)
+    assert rsi["reason"] == "Ersatzkurs ohne Kurshistorie"
+
+
+def test_unconvertible_provider_quote_stays_visible_without_substitute(refresh_depot):
+    """Only the EUR conversion is missing, so the quote itself must not be reported as missing."""
+    bundle = refresh_depot(target=STOCK_B, quote=True, fx=False, manual=())
+    position = _position(bundle, STOCK_B)
+    assert position.amount_eur is None
+    assert position.status is EurValuationStatus.MISSING_FX
+    assert position.position.valuation.price == Decimal(40)
 
 
 def test_unmapped_holding_can_use_manual_price(refresh_depot):

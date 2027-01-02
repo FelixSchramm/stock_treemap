@@ -448,6 +448,7 @@ _TECH_REASON_LABELS = {
     "quote_unavailable": "kein aktueller Kurs",
     "unavailable_value": "Wert nicht verfügbar",
     "sheet_fallback": "Sheet-Ersatzwert ohne Kurshistorie",
+    "journal_price_fallback": "Ersatzkurs ohne Kurshistorie",
     "calendar_incomplete": "Börsenkalender unvollständig",
     "unverified_mapping": "keine verifizierte Kurszuordnung",
     "stale_history": "Historie vor dem letzten Handelsschluss abgerufen",
@@ -1270,6 +1271,8 @@ def build_kpis(
             qualifiers.append("enthält Sheet-Werte")
         if has_cached:
             qualifiers.append("enthält gecachte Kurse")
+        if any(group_price_note(group) for group, _ in active_pairs):
+            qualifiers.append("enthält Ersatzkurse")
         total_status_note = (
             " · ".join(qualifiers)
             if qualifiers
