@@ -67,3 +67,6 @@ This epic prepares it and puts nothing online.
 - `python -m portfolio_dashboard.web.hosted_check URL` checks the hosted app anonymously; codes and timer templates are in `docs/HOSTED_CHECK.md`. Exit code 0 means no finding, 1 a finding, 2 an invalid argument.
 - `test_hosted_check_accepts_the_real_app` in `tests/test_web_hosted.py` runs that check against the real app. A change to the sign-in form id, the `/dashboard` redirect, `/health` or the cache headers also needs a change in `web/hosted_check.py`.
 - `test_hosted_browser_release_check` in the same file walks sign-in, all main views, expiry, stale data, a storage outage and logout at 390 and 1280 px. A new main view gets a row in its list.
+- `docs/HOSTING.md` is the owner's guide. `tests/test_hosting_guide.py` compares its settings tables with every quoted upper-case name in `identity/config.py` and `web/hosted.py`, so a new setting needs a row there and in `docs/APP_AUTH_SETUP.md`.
+- The `check` fixture in `tests/test_hosting_guide.py` runs the real hosted check against any `answer(path)`. A platform 404 gives `HEALTH_INVALID` and `SIGN_IN_INVALID`, a missing DNS entry `UNREACHABLE`, and an old origin `PRIVATE_STATUS`.
+- The hosted check passes without `APP_AUTH_FIREBASE_API_KEY`, although sign-in is then off. Only a real owner sign-in proves that part.
