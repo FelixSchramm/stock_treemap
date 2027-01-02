@@ -28,7 +28,9 @@ nennt sein Log unter `booking_backup_pending`. Nach einem Absturz kann der Statu
 unbekannt sein. Eine lokal ausstehende Kopie kann mit `journal_db backup --pending`
 übertragen werden.
 Falls noch keine Sicherung erstellt wurde, erstellt `journal_db backup` eine
-neue. Eine fehlende Aktualisierung übernimmt der Nachtlauf.
+neue. Eine fehlende Aktualisierung übernimmt der Nachtlauf. Mit eingeschalteter
+[Kopie im Sheet](JOURNAL_DB.md#schreibgeschützte-kopie-im-sheet) nennt das Feld
+`sheet_copy` deren Stand.
 
 ### Korrekturen, Watchlist und manuelle Kurse
 
