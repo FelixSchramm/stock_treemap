@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 502
-current_pr: null
+current_pr: 724
 integration_branch: agents/private-hosting
 issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 ---
@@ -14,11 +14,11 @@ issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 
 ## In progress
 
-- Issue **#502** is queued for the worker.
+- Issue **#502** is implemented in [PR **#724**](https://github.com/FelixSchramm/stock_treemap/pull/724) (`docs/HOSTING.md`, `docs/adr/0020-plattformneutraler-container.md`, `tests/test_hosting_guide.py`). Local targeted tests (19 passed) and Ruff passed; waiting for review and the full GitHub suite.
 
 ## Next step
 
-- `WORKER`: read issue **#502** and start from `agents/private-hosting`.
+- `REVIEWER`: review [PR **#724**](https://github.com/FelixSchramm/stock_treemap/pull/724) for issue **#502** and check that the full GitHub CI suite is green.
 
 ## Open questions
 
