@@ -37,6 +37,7 @@ Ohne Pflichtwert startet der Hosted-Betrieb nicht.
 | `APP_AUTH_INTRO` | Nein | Ja | Deutscher Einführungstext der Startseite. |
 | `APP_AUTH_SIGN_IN_LABEL` | Nein | Ja | Beschriftung der E-Mail-Anmeldung. |
 | `APP_AUTH_EMPTY_AREA_TEXT` | Nein | Ja | Deutscher Text für einen leeren persönlichen Bereich („Mein Bereich“). |
+| `APP_AUTH_TLS_PROXY` | Nein | Nein | `1` hinter dem TLS-Proxy einer Hosting-Plattform (nur für `python -m portfolio_dashboard.web.hosted`); sonst aus (`0` oder leer). |
 | `HOST_OWNER_SUBJECT` | Ja | Nein | Firebase-UID des einzigen erlaubten Besitzers für `python -m portfolio_dashboard.web.hosted`. |
 | `HOST_IDENTITY_DIR` | Ja | Nein | Absolutes privates Verzeichnis für `identity.sqlite3` (darf bei jedem Neustart leer sein). |
 | `PORTFOLIO_SNAPSHOT_DIR` | Alternativ | Nein | Lokales Snapshot-Verzeichnis. Entweder dies oder alle vier `R2_*`-Einstellungen setzen, nie beides. |
@@ -124,7 +125,7 @@ uv run --locked --extra firebase-auth python -m portfolio_dashboard.web.hosted \
 
 Ohne `--host` und `--port` gelten `DEPOT_WEB_HOST` (Vorgabe `127.0.0.1`) und `DEPOT_WEB_PORT`
 (Vorgabe `8505`). `--ssl-certfile` und `--ssl-keyfile` müssen gemeinsam angegeben werden.
-`proxy_headers` bleibt abgeschaltet (#506).
+Uvicorn läuft immer mit `proxy_headers=False`, `access_log=False` und `ws="none"`.
 
 Fehlversuche bleiben geschlossen: Fehlende, ungültige oder widersprüchliche Pflichteinstellungen
 beenden den Start mit einer deutschen Meldung, die den Namen der Einstellung nennt und nie ihren
@@ -132,12 +133,16 @@ Wert. Fehlende Zugangsdaten oder Anbieterfehler ergeben 401, ein anderes verifiz
 403 ohne Kontoeintrag, Sitzungscookie oder Snapshot-Lesezugriff, Fehler der Kontozuordnung ergeben
 503. Keiner führt in den Betrieb ohne Login. `FIREBASE_AUTH_EMULATOR_HOST` darf nicht gesetzt sein.
 
-- **Nur direkte private Verbindungen:** Anmelden und jeder andere `POST` gelingt nur von Loopback
-  oder aus dem Tailnet, ohne Weiterleitungs-Header. TLS endet deshalb in Uvicorn selbst. Über das
-  öffentliche Internet oder einen Proxy kann sich zurzeit niemand anmelden (siehe
-  [Hosting-Entscheidungen](#offene-entscheidungen-zum-hosting-480)). Ein TCP-Weiterleiter setzt keine
-  solchen Header, sähe wie eine direkte Verbindung aus und darf deshalb nicht davorstehen. Eine
-  private Adresse allein gibt keine Identität.
+- **Nur direkte private Verbindungen (Standard):** Anmelden und jeder andere `POST` gelingt nur von
+  Loopback oder aus dem Tailnet, ohne Weiterleitungs-Header. TLS endet dann in Uvicorn selbst. Ein
+  TCP-Weiterleiter setzt keine solchen Header, sähe wie eine direkte Verbindung aus und darf deshalb
+  nicht davorstehen. Eine private Adresse allein gibt keine Identität.
+- **Hinter einem TLS-Proxy (`APP_AUTH_TLS_PROXY=1`):** Nur einschalten, wenn der Plattform-Proxy
+  TLS beendet und der einzige Weg zum Prozess ist. Die App liest selbst genau einen
+  `X-Forwarded-Proto: https`-Header und den letzten Eintrag von `X-Forwarded-For` (nur für das
+  Anmeldelimit: 10 Versuche/Minute je Client, 60 insgesamt). Ohne private Gegenstelle sind nur
+  `POST /api/auth/session`, `POST /api/auth/logout` und `POST /api/dcf/preview` erlaubt; alle
+  übrigen Schreibaufrufe liefern 403. Siehe [Routentabelle](APP_AUTH.md#routentabelle-hosted).
 - **Nur-Besitzer-Modus:** `python -m portfolio_dashboard.web.hosted` setzt `owner_only=True`.
   Die Anmeldeseite blendet „Konto erstellen“ aus, `/accounts` und `/api/accounts` werden nicht
   registriert (404 für den Besitzer, 401/403 für andere), und im Dashboard entfällt der Link
@@ -276,8 +281,6 @@ Die Anmeldung ist davon unabhängig und trifft keine dieser Entscheidungen:
 
 - Plattform, Kosten, Domain und Zertifikate (#502).
 - Welche Routen und Daten gehostet werden, etwa Lesen aus R2 oder D1 (#503, #504).
-- Öffentliche Anmeldung: Vertrauen in einen Proxy und Lockerung der Regel für direkte private
-  Verbindungen, dazu Schutz vor Missbrauch (#506; der Nur-Besitzer-Start liegt in #505).
 - Sitzungsspeicher für Neustarts und mehrere Instanzen.
 - Dauerhafter Ort der Kontozuordnung (SQLite-Datei oder ein D1-Adapter hinter `AccountRepository`)
   und deren Sicherung.

@@ -1,5 +1,6 @@
 """Offline hosted authentication tests through the FastAPI entry point."""
 
+import logging
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -89,11 +90,15 @@ def hosted(tmp_path, monkeypatch):
     source = SnapshotSource("dir", reader, reader)
 
     def app(owner_subject=_OWNER, *, provider_project=_PROJECT, with_snapshot=True,
-            snapshot=source, member_dependency=False, api_key="", owner_only=False, **kwargs):
+            snapshot=source, member_dependency=False, api_key="", owner_only=False,
+            tls_proxy=False, **kwargs):
         """Build the production boundary or a separate host to exercise the member dependency."""
         browser = replace(product.browser, provider_project=provider_project, provider_api_key=api_key)
-        settings = replace(product, browser=browser)
-        auth = AppAuth(settings, provider, accounts, owner_subject=owner_subject, owner_only=owner_only)
+        settings = replace(product, browser=browser, tls_proxy=tls_proxy)
+        auth = AppAuth(
+            settings, provider, accounts, owner_subject=owner_subject, owner_only=owner_only,
+            tls_proxy=tls_proxy,
+        )
         if member_dependency:
             application = FastAPI()
             application.add_api_route(
@@ -1010,3 +1015,387 @@ def test_demo_mode_needs_no_snapshot_settings():
     """The explicit demo mode keeps the packaged synthetic source available."""
     source, requests, _, port = web_main.parse_settings([], {"APP_AUTH_MODE": "demo", "DEPOT_WEB_PORT": "0"})
     assert source.name == "demo" and requests is None and port == 0
+
+
+def _proxy_headers(client_ip="203.0.113.10", **extra):
+    """Return TLS-proxy headers with a single ``https`` proto and one forwarded client IP."""
+    return {"X-Forwarded-Proto": "https", "X-Forwarded-For": client_ip, **extra}
+
+
+def _extract_cookies(response):
+    """Parse ``Set-Cookie`` headers into a ``name -> value`` mapping for plain-HTTP proxy tests."""
+    jar = SimpleCookie()
+    for header in response.headers.get_list("set-cookie"):
+        jar.load(header)
+    return {name: morsel.value for name, morsel in jar.items()}
+
+
+def _cookie_header(cookies):
+    """Serialize a ``name -> value`` mapping as a ``Cookie`` request header."""
+    return "; ".join(f"{name}={value}" for name, value in cookies.items())
+
+
+def _proxy_bootstrap(client, client_ip="203.0.113.10"):
+    """Fetch a signed bootstrap cookie and CSRF proof over plain HTTP behind the TLS proxy."""
+    response = _private(client.get(_STATUS, headers=_proxy_headers(client_ip)), 200)
+    cookies = _extract_cookies(response)
+    assert _BOOTSTRAP in cookies
+    return cookies[_BOOTSTRAP], response.json()["csrf_token"]
+
+
+def test_without_tls_proxy_forwarded_proto_over_http_is_refused(hosted):
+    """#506 AC1: plain HTTP with ``X-Forwarded-Proto: https`` is rejected when ``tls_proxy`` is off."""
+    application = hosted.app(tls_proxy=False)
+    http_client = hosted.client(application, origin="http://tree.example.test")
+    _private(http_client.get(_STATUS, headers={"X-Forwarded-Proto": "https"}), 403)
+    _private(http_client.get("/api/depot", headers={"X-Forwarded-Proto": "https"}), 403)
+    _private(
+        http_client.post(
+            _STATUS,
+            headers={"X-Forwarded-Proto": "https", "Origin": _ORIGIN},
+            json={"id_token": _token()},
+        ),
+        403,
+    )
+    hosted.load_sdk.assert_not_called()
+    hosted.reader.assert_not_called()
+
+
+def test_tls_proxy_allows_only_one_exact_https_forwarded_proto(hosted):
+    """#506 AC2: one ``X-Forwarded-Proto: https`` lets sign-in succeed; all other forms return 403."""
+    application = hosted.app(tls_proxy=True)
+    http_client = hosted.client(application, peer="203.0.113.5", origin="http://tree.example.test")
+
+    for bad_headers in (
+        [],
+        [("X-Forwarded-Proto", "http")],
+        [("X-Forwarded-Proto", "HTTPS")],
+        [("X-Forwarded-Proto", "https"), ("X-Forwarded-Proto", "https")],
+        [("X-Forwarded-Proto", "https"), ("X-Forwarded-Proto", "http")],
+        [("X-Forwarded-Proto", "https,http")],
+        [("X-Forwarded-Proto", "https, https")],
+    ):
+        _private(http_client.get(_STATUS, headers=bad_headers), 403)
+        _private(
+            http_client.post(
+                _STATUS, headers=[*bad_headers, ("Origin", _ORIGIN)], json={"id_token": _token()},
+            ),
+            403,
+        )
+    # Even over direct HTTPS, missing X-Forwarded-Proto fails closed when tls_proxy is enabled.
+    https_client = hosted.client(application, peer="203.0.113.5", origin=_ORIGIN)
+    _private(https_client.get(_STATUS), 403)
+    hosted.load_sdk.assert_not_called()
+
+    bootstrap, csrf = _proxy_bootstrap(http_client, "203.0.113.5")
+    exchange = _private(
+        http_client.post(
+            _STATUS,
+            headers=_proxy_headers("203.0.113.5", **_headers(csrf), Cookie=f"{_BOOTSTRAP}={bootstrap}"),
+            json={"id_token": _token(_OWNER)},
+        ),
+        200,
+    )
+    jar = SimpleCookie()
+    jar.load("; ".join(exchange.headers.get_list("set-cookie")))
+    assert jar[_SESSION]["secure"] and jar[_SESSION]["httponly"]
+    assert jar[_SESSION]["samesite"] == "lax"
+    session_cookie = f"{_SESSION}={jar[_SESSION].value}"
+    assert _private(
+        http_client.get(_STATUS, headers=_proxy_headers("203.0.113.5", Cookie=session_cookie)), 200,
+    ).json()["owner"] is True
+    _private(
+        http_client.post(
+            _LOGOUT,
+            headers=_proxy_headers(
+                "203.0.113.5", **_headers(exchange.json()["csrf_token"]), Cookie=session_cookie,
+            ),
+        ),
+        204,
+    )
+
+
+@pytest.mark.parametrize("forwarded", [
+    {"X-Forwarded-For": "127.0.0.1"},
+    {"X-Forwarded-For": "100.64.0.1"},
+    {"X-Real-IP": "127.0.0.1"},
+    {"Forwarded": "for=127.0.0.1;proto=https"},
+])
+def test_tls_proxy_forged_headers_grant_no_access(hosted, forwarded):
+    """#506 AC4: forged private-network headers without a session return 401 and never load data."""
+    application = hosted.app(tls_proxy=True)
+    client = hosted.client(application, peer="203.0.113.5", origin="http://tree.example.test")
+    headers = {"X-Forwarded-Proto": "https", **forwarded}
+    _private(client.get("/api/depot", headers=headers), 401)
+    _private(client.post("/api/dcf/preview", headers={**headers, "Origin": _ORIGIN}, json={}), 401)
+    hosted.reader.assert_not_called()
+    hosted.load_sdk.assert_not_called()
+
+
+def test_tls_proxy_refuses_every_unlisted_write_even_from_loopback(hosted):
+    """#506: only exchange, logout and ``POST /api/dcf/preview`` pass the TLS-proxy write guard."""
+    application = hosted.app(tls_proxy=True, owner_only=False)
+    client = hosted.client(application, peer="127.0.0.1", origin="http://tree.example.test")
+    bootstrap, csrf = _proxy_bootstrap(client, "127.0.0.1")
+    exchange = _private(
+        client.post(
+            _STATUS,
+            headers=_proxy_headers("127.0.0.1", **_headers(csrf), Cookie=f"{_BOOTSTRAP}={bootstrap}"),
+            json={"id_token": _token(_OWNER)},
+        ),
+        200,
+    )
+    session_cookie = f"{_SESSION}={_extract_cookies(exchange)[_SESSION]}"
+    owner_headers = _proxy_headers(
+        "127.0.0.1", **_headers(exchange.json()["csrf_token"]), Cookie=session_cookie,
+    )
+    # Allowed write reaches validation (422), not the write guard (403).
+    _private(client.post("/api/dcf/preview", headers=owner_headers, json={}), 422)
+    for path in (
+        "/api/requests",
+        "/api/assumptions/demo-key",
+        "/api/adhoc/requests",
+        "/api/adhoc/requests/1/valuation",
+        "/api/adhoc/requests/1/scenarios",
+        f"/api/accounts/{'a' * 32}/approve",
+    ):
+        _private(client.post(path, headers=owner_headers, json={}), 403)
+    _private(client.put(_STATUS, headers=owner_headers), 403)
+    _private(client.delete("/api/depot", headers=owner_headers), 403)
+
+
+def test_tls_proxy_sign_in_rate_limit_per_client_and_total(hosted, monkeypatch, caplog):
+    """#506 AC5/AC7: limits return 429 with Retry-After, keep owner session and never log secrets."""
+    monkeypatch.setattr(app_auth, "_MAX_SIGN_INS_PER_CLIENT", 2)
+    monkeypatch.setattr(app_auth, "_MAX_SIGN_INS_TOTAL", 3)
+    monkeypatch.setattr(app_auth, "_SIGN_IN_WINDOW", timedelta(seconds=60))
+    application = hosted.app(tls_proxy=True)
+    client = hosted.client(application, peer="198.51.100.1", origin="http://tree.example.test")
+
+    with caplog.at_level(logging.DEBUG):
+        owner_bootstrap, owner_csrf = _proxy_bootstrap(client, "203.0.113.10")
+        owner_login = _private(
+            client.post(
+                _STATUS,
+                headers=_proxy_headers(
+                    "203.0.113.10", **_headers(owner_csrf), Cookie=f"{_BOOTSTRAP}={owner_bootstrap}",
+                ),
+                json={"id_token": _token(_OWNER)},
+            ),
+            200,
+        )
+        owner_cookie = f"{_SESSION}={_extract_cookies(owner_login)[_SESSION]}"
+
+        attacker_bootstrap, attacker_csrf = _proxy_bootstrap(client, "203.0.113.10")
+        # Spoofed earlier entry and IPv4-mapped IPv6 still map to the same last IP.
+        _private(
+            client.post(
+                _STATUS,
+                headers={
+                    "X-Forwarded-Proto": "https",
+                    "X-Forwarded-For": "192.0.2.9, ::ffff:203.0.113.10",
+                    **_headers(attacker_csrf),
+                    "Cookie": f"{_BOOTSTRAP}={attacker_bootstrap}",
+                },
+                json={"id_token": _token("unknown")},
+            ),
+            401,
+        )
+        hosted.sdk.verify_id_token.reset_mock()
+        blocked = _private(
+            client.post(
+                _STATUS,
+                headers=[
+                    ("X-Forwarded-Proto", "https"),
+                    ("X-Forwarded-For", "192.0.2.8"),
+                    ("X-Forwarded-For", "203.0.113.10"),
+                    *_headers(attacker_csrf).items(),
+                    ("Cookie", f"{_BOOTSTRAP}={attacker_bootstrap}"),
+                ],
+                json={"id_token": _token("unknown")},
+            ),
+            429,
+        )
+        assert int(blocked.headers["retry-after"]) == 60
+        assert "Zu viele Anmeldeversuche" in blocked.json()["detail"]
+        hosted.sdk.verify_id_token.assert_not_called()
+
+        # Existing owner session keeps working even from the rate-limited client IP.
+        assert _private(
+            client.get(_STATUS, headers=_proxy_headers("203.0.113.10", Cookie=owner_cookie)), 200,
+        ).json()["owner"] is True
+
+        # A different client is not blocked by the first client's per-client limit.
+        other_bootstrap, other_csrf = _proxy_bootstrap(client, "203.0.113.20")
+        _private(
+            client.post(
+                _STATUS,
+                headers=_proxy_headers(
+                    "203.0.113.20", **_headers(other_csrf), Cookie=f"{_BOOTSTRAP}={other_bootstrap}",
+                ),
+                json={"id_token": _token("unknown")},
+            ),
+            401,
+        )
+
+        # Now the global total (3) is reached; a third distinct IP receives 429 without provider call.
+        third_bootstrap, third_csrf = _proxy_bootstrap(client, "203.0.113.30")
+        hosted.sdk.verify_id_token.reset_mock()
+        total_blocked = _private(
+            client.post(
+                _STATUS,
+                headers=_proxy_headers(
+                    "203.0.113.30", **_headers(third_csrf), Cookie=f"{_BOOTSTRAP}={third_bootstrap}",
+                ),
+                json={"id_token": _token("unknown")},
+            ),
+            429,
+        )
+        assert int(total_blocked.headers["retry-after"]) == 60
+        hosted.sdk.verify_id_token.assert_not_called()
+
+        # After the window elapses the owner can sign in again.
+        hosted.clock.return_value = _NOW + timedelta(seconds=61)
+        _private(
+            client.post(
+                _STATUS,
+                headers=_proxy_headers(
+                    "203.0.113.30", **_headers(third_csrf), Cookie=f"{_BOOTSTRAP}={third_bootstrap}",
+                ),
+                json={"id_token": _token(_OWNER)},
+            ),
+            200,
+        )
+
+    logs = caplog.text
+    for forbidden in (
+        _token(_OWNER), _token("unknown"), owner_cookie, attacker_bootstrap,
+        f"{_OWNER}@example.test", "203.0.113.10", "203.0.113.20", "203.0.113.30",
+    ):
+        assert forbidden not in logs
+
+
+def test_tls_proxy_client_key_normalizes_ipv6_and_invalid_entries():
+    """Invalid or missing ``X-Forwarded-For`` values share one bucket; IPv6 forms normalize."""
+    from starlette.requests import Request
+
+    def make_request(headers):
+        """Construct a minimal ASGI request with raw ``X-Forwarded-For`` headers."""
+        return Request({"type": "http", "headers": [(b"x-forwarded-for", h.encode()) for h in headers]})
+
+    assert app_auth._client_key(make_request([])) == "unknown"
+    assert app_auth._client_key(make_request(["not-an-ip"])) == "unknown"
+    assert app_auth._client_key(make_request(["203.0.113.1, "])) == "unknown"
+    # One client can use every address of its /64, so they all count as one.
+    for address in ("2001:0db8::1", "2001:db8::1", "2001:db8::ffff:0:0:9"):
+        assert app_auth._client_key(make_request([address])) == "2001:db8::/64"
+    assert app_auth._client_key(make_request(["2001:db8:0:1::1"])) == "2001:db8:0:1::/64"
+    assert app_auth._client_key(make_request(["::ffff:203.0.113.5"])) == "203.0.113.5"
+
+
+def test_tls_proxy_5000_anonymous_bootstraps_do_not_block_owner(hosted):
+    """#506 AC6: 5,000 anonymous status calls allocate no bootstrap state and keep owner bootstrap valid."""
+    application = hosted.app(tls_proxy=True)
+    client = hosted.client(application, peer="203.0.113.5", origin="http://tree.example.test")
+    owner_bootstrap, owner_csrf = _proxy_bootstrap(client, "203.0.113.10")
+    for _ in range(5000):
+        response = client.get(_STATUS, headers=_proxy_headers("203.0.113.11"))
+        assert response.status_code == 200
+    runtime = application.state.app_auth
+    assert len(runtime._records[runtime._bootstrap_cookie]) == 0
+    _private(
+        client.post(
+            _STATUS,
+            headers=_proxy_headers(
+                "203.0.113.10", **_headers(owner_csrf), Cookie=f"{_BOOTSTRAP}={owner_bootstrap}",
+            ),
+            json={"id_token": _token(_OWNER)},
+        ),
+        200,
+    )
+
+
+def test_tls_proxy_signed_bootstrap_rejects_tamper_expiry_replay_and_parallel(hosted):
+    """#506 AC6: signed stateless bootstraps enforce expiry, integrity, logout and single exchange."""
+    application = hosted.app(tls_proxy=True)
+    client = hosted.client(application, peer="203.0.113.5", origin="http://tree.example.test")
+    bootstrap, csrf = _proxy_bootstrap(client)
+
+    # Tampered token (last char altered) cannot exchange.
+    tampered = bootstrap[:-1] + ("A" if bootstrap[-1] != "A" else "B")
+    _private(
+        client.post(
+            _STATUS,
+            headers=_proxy_headers("203.0.113.5", **_headers(csrf), Cookie=f"{_BOOTSTRAP}={tampered}"),
+            json={"id_token": _token(_OWNER)},
+        ),
+        403,
+    )
+
+    # Logout consumes the bootstrap so later exchange fails.
+    _private(
+        client.post(
+            _LOGOUT,
+            headers=_proxy_headers("203.0.113.5", **_headers(csrf), Cookie=f"{_BOOTSTRAP}={bootstrap}"),
+        ),
+        204,
+    )
+    _private(
+        client.post(
+            _STATUS,
+            headers=_proxy_headers("203.0.113.5", **_headers(csrf), Cookie=f"{_BOOTSTRAP}={bootstrap}"),
+            json={"id_token": _token(_OWNER)},
+        ),
+        403,
+    )
+
+    # Parallel exchanges of one signed bootstrap commit one session; a hanging one does not block the retry.
+    fresh, fresh_csrf = _proxy_bootstrap(client)
+    entered, release = Event(), Event()
+    mint = hosted.sdk.create_session_cookie.side_effect
+    calls = []
+
+    def pause_first(token, **kwargs):
+        """Hold only the first exchange inside session creation, like a hanging provider call."""
+        calls.append(token)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(timeout=5)
+        return mint(token, **kwargs)
+
+    def submit():
+        """Send one exchange attempt using the same bootstrap cookie."""
+        return hosted.client(application, peer="203.0.113.5", origin="http://tree.example.test").post(
+            _STATUS,
+            headers=_proxy_headers("203.0.113.5", **_headers(fresh_csrf), Cookie=f"{_BOOTSTRAP}={fresh}"),
+            json={"id_token": _token(_OWNER)},
+        ).status_code
+
+    hosted.sdk.create_session_cookie.side_effect = pause_first
+    try:
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            first = workers.submit(submit)
+            try:
+                assert entered.wait(timeout=5)
+                second_status = submit()
+            finally:
+                release.set()
+            first_status = first.result(timeout=5)
+    finally:
+        hosted.sdk.create_session_cookie.side_effect = mint
+    assert (first_status, second_status) == (403, 200)
+    assert len(_session_pool(application)) == 1
+
+    # Expired signed bootstrap is rejected before provider calls.
+    expiring, exp_csrf = _proxy_bootstrap(client)
+    hosted.clock.return_value = _NOW + timedelta(minutes=10)
+    hosted.sdk.verify_id_token.reset_mock()
+    _private(
+        client.post(
+            _STATUS,
+            headers=_proxy_headers("203.0.113.5", **_headers(exp_csrf), Cookie=f"{_BOOTSTRAP}={expiring}"),
+            json={"id_token": _token(_OWNER)},
+        ),
+        403,
+    )
+    hosted.sdk.verify_id_token.assert_not_called()

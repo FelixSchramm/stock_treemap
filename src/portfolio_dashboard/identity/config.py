@@ -45,6 +45,7 @@ class HostedProductSettings:
 
     browser: BrowserProductSettings
     origin: str
+    tls_proxy: bool = False
 
     @property
     def session_cookie_name(self) -> str:
@@ -116,6 +117,14 @@ def parse_identity_config(values: Mapping[str, str]) -> IdentityConfig | None:
     if not _PRODUCT_KEY.fullmatch(product_key):
         raise IdentityConfigError("Produktschlüssel ungültig (APP_AUTH_PRODUCT_KEY).")
     origin = _https_origin(_required(values, "APP_AUTH_ORIGIN"))
+    raw_tls_proxy = values.get("APP_AUTH_TLS_PROXY", "")
+    if (
+        not isinstance(raw_tls_proxy, str)
+        or (raw_tls_proxy and not raw_tls_proxy.isprintable())
+        or raw_tls_proxy.strip() not in {"", "0", "1"}
+    ):
+        raise IdentityConfigError("Konfiguration ungültig (APP_AUTH_TLS_PROXY).")
+    tls_proxy = raw_tls_proxy.strip() == "1"
     browser = BrowserProductSettings(
         product_key=product_key,
         provider_project=_required(values, "APP_AUTH_PROVIDER_PROJECT"),
@@ -127,4 +136,6 @@ def parse_identity_config(values: Mapping[str, str]) -> IdentityConfig | None:
         sign_in_label=values.get("APP_AUTH_SIGN_IN_LABEL", "").strip(),
         empty_area_text=values.get("APP_AUTH_EMPTY_AREA_TEXT", "").strip(),
     )
-    return IdentityConfig(mode, HostedProductSettings(browser=browser, origin=origin))
+    return IdentityConfig(
+        mode, HostedProductSettings(browser=browser, origin=origin, tls_proxy=tls_proxy),
+    )

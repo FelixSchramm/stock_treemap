@@ -101,6 +101,30 @@ Die API verlangt HTTPS und exakt den Host der konfigurierten Origin. Mutationen
 erfordern zusätzlich eine direkte private Verbindung, den exakten `Origin`-Header
 und den aktuellen `X-CSRF-Token`. Der ASGI-Server muss die echte Gegenstelle
 weitergeben. Bei Uvicorn ist dazu `proxy_headers=False` erforderlich.
+
+Mit `APP_AUTH_TLS_PROXY=1` (nur für `python -m portfolio_dashboard.web.hosted`)
+bleibt Uvicorn bei `proxy_headers=False`, `access_log=False` und `ws="none"`, weil
+auch ein WebSocket-Aufbau Adresse und Abfrage protokollieren würde. Die App liest
+die beiden Proxy-Header selbst:
+
+- Das Schema gilt nur als HTTPS, wenn genau ein Header `X-Forwarded-Proto: https`
+  vorliegt. Fehlt er oder gibt es `http`, mehrere Header oder eine Liste wie
+  `https,http`, antwortet die API mit 403.
+- Ohne private Gegenstelle sind genau drei Schreibaufrufe erlaubt:
+  `POST /api/auth/session`, `POST /api/auth/logout` und `POST /api/dcf/preview`.
+  Alle weiteren Schreibaufrufe werden auch von Loopback mit 403 abgewiesen.
+- `Host`, `Origin`, CSRF-Nachweis, Cookie- und Besitzerprüfung bleiben unverändert.
+  Proxy-Header geben niemals Identität oder Zugriff.
+- Vor dem Lesen des Bodys und vor jedem Anbieteraufruf begrenzt der Prozess
+  `POST /api/auth/session` im Speicher auf 10 Versuche je Minute und Client
+  (letzter Eintrag von `X-Forwarded-For`, bei IPv6 dessen /64-Netz; nur dafür
+  verwendet und nie protokolliert)
+  sowie 60 Versuche je Minute insgesamt. Weitere Versuche erhalten 429 mit
+  `Retry-After` und deutschem Hinweis; bestehende Sitzungen laufen weiter.
+- Anonyme CSRF-Bootstraps sind signierte, zehn Minuten gültige Werte ohne
+  serverseitigen Zustand vor der Anmeldung, sodass anonyme Abrufe von
+  `GET /api/auth/session` den Besitzer nicht aussperren können.
+
 `require_user` und `require_owner` prüfen vor
 geschützten Aktionen erneut die Provider-Sitzung auf Gültigkeit und Widerruf
 sowie den Freigabestand des Kontos.
@@ -288,6 +312,72 @@ Dafür die SQLite-Backup-Funktion nutzen oder die Datenbank bei gestopptem
 Dienst sichern. Versionsnummer und Schema nicht von Hand zurücksetzen.
 Löschen oder Ersetzen durch eine leere Datei verliert die bisherigen Konto-IDs
 und kann Verweise auf Arbeitsbereiche unbrauchbar machen.
+
+## Routentabelle (Hosted)
+
+Diese Tabelle listet alle Routen von `python -m portfolio_dashboard.web.hosted`
+(`owner_only=True`) mit `APP_AUTH_TLS_PROXY=1`. `tests/test_web_hosted.py` baut
+die Liste aus `app.routes` nach und schlägt bei jeder nicht eingetragenen Route
+fehl; `tests/test_web_isolation.py` prüft das Verhalten jeder Einstufung. Im direkten Privatmodus mit `AppAuth` gelten stattdessen die privaten
+Netzregeln für Schreibaufrufe.
+
+| Methode | Route | Einstufung | Hinweis |
+| --- | --- | --- | --- |
+| `GET` | `/` | öffentlich | Anmeldeseite ohne Depotdaten. |
+| `GET` | `/static/tokens.css` | öffentlich | Farb- und Typografievariablen. |
+| `GET` | `/static/app.css` | öffentlich | Basisstil der Seite. |
+| `GET` | `/static/auth.css` | öffentlich | Stil der Anmeldung. |
+| `GET` | `/static/fonts/GoogleSans-Medium.woff2` | öffentlich | Schriftdatei der Anmeldung. |
+| `GET` | `/static/fonts/Questrial-Regular.woff2` | öffentlich | Schriftdatei der Anmeldung. |
+| `GET` | `/static/icons/google-g.png` | öffentlich | Symbol der Google-Schaltfläche. |
+| `GET` | `/static/icons/icon.svg` | öffentlich | Standardsymbol (oder konfiguriertes `APP_AUTH_LOGO`). |
+| `GET` | `/static/js/api.js` | öffentlich | API-Client. |
+| `GET` | `/static/js/auth/firebase.js` | öffentlich | Firebase-Web-Adapter. |
+| `GET` | `/static/js/auth/login.js` | öffentlich | Ablauf der Anmeldung. |
+| `GET` | `/static/js/auth/session.js` | öffentlich | Sitzungsstatus im Browser. |
+| `GET` | `/static/js/landing.js` | öffentlich | Einstieg der Startseite. |
+| `GET` | `/static/js/router.js` | öffentlich | Fragment-Navigation. |
+| `GET` | `/api/auth/session` | öffentlich | Status oder anonymer CSRF-Bootstrap. |
+| `POST` | `/api/auth/session` | öffentlich | Sitzungstausch mit CSRF, `Origin`, `Host` und Limit. |
+| `POST` | `/api/auth/logout` | öffentlich | Lokale Abmeldung mit CSRF, `Origin` und `Host`. |
+| `GET` | `/dashboard` | Besitzer lesen | 303 auf `/` ohne gültige Besitzersitzung. |
+| `GET` | `/manifest.webmanifest` | Besitzer lesen | Web-App-Manifest. |
+| `GET` | `/assets/{version}/{name:path}` | Besitzer lesen | Versionierte statische Dateien. |
+| `GET` | `/static/{path:path}` | Besitzer lesen | Übrige Dateien unter `/static` (Mount). |
+| `GET` | `/api/status` | Besitzer lesen | Snapshot-Stand und Datenalter. |
+| `GET` | `/api/version` | Besitzer lesen | Code- und Asset-Version. |
+| `GET` | `/api/handbook` | Besitzer lesen | Handbuchabschnitte. |
+| `GET` | `/api/handbook/terms` | Besitzer lesen | Begriffserklärungen. |
+| `GET` | `/api/handbook/images/{name}` | Besitzer lesen | Handbuchbilder. |
+| `GET` | `/api/start` | Besitzer lesen | Startansicht. |
+| `GET` | `/api/depot` | Besitzer lesen | Depotbestand. |
+| `GET` | `/api/depot/performance` | Besitzer lesen | Depotrendite. |
+| `GET` | `/api/depot/risk` | Besitzer lesen | Depotrisiko. |
+| `GET` | `/api/watchlist` | Besitzer lesen | Watchlist. |
+| `GET` | `/api/markets` | Besitzer lesen | Marktübersicht. |
+| `GET` | `/api/markets/index/{name}` | Besitzer lesen | Indexdetail. |
+| `GET` | `/api/valuation` | Besitzer lesen | Bewertungsübersicht. |
+| `GET` | `/api/valuation/{identity:path}` | Besitzer lesen | Bewertungsdetail. |
+| `GET` | `/api/companies` | Besitzer lesen | Unternehmensliste. |
+| `GET` | `/api/analysis-help` | Besitzer lesen | Hilfe der Analysereiter. |
+| `GET` | `/api/analysis/navigation` | Besitzer lesen | Navigation der Analysereiter. |
+| `GET` | `/api/analysis/{key}` | Besitzer lesen | Unternehmensanalyse. |
+| `GET` | `/api/requests` | Besitzer lesen | Verfügbarkeit von Aktualisierungsaufträgen. |
+| `GET` | `/api/requests/{request_id}` | Besitzer lesen | Auftragsstatus. |
+| `GET` | `/api/adhoc/requests/{request_id}` | Besitzer lesen | Status eines Ad-hoc-Auftrags. |
+| `GET` | `/api/adhoc/requests/{request_id}/result` | Besitzer lesen | Ergebnis eines Ad-hoc-Auftrags. |
+| `POST` | `/api/dcf/preview` | Besitzer schreiben | Ungespeicherte Vorschau mit CSRF, `Origin` und `Host`. |
+| `POST` | `/api/assumptions/{identity:path}` | abgewiesen | 403 hinter dem TLS-Proxy. |
+| `POST` | `/api/requests` | abgewiesen | 403 hinter dem TLS-Proxy. |
+| `POST` | `/api/adhoc/requests` | abgewiesen | 403 hinter dem TLS-Proxy. |
+| `POST` | `/api/adhoc/requests/{request_id}/valuation` | abgewiesen | 403 hinter dem TLS-Proxy. |
+| `POST` | `/api/adhoc/requests/{request_id}/scenarios` | abgewiesen | 403 hinter dem TLS-Proxy. |
+
+Mit `owner_only=False` kommen zusätzlich `GET /accounts`,
+`GET /static/js/auth/accounts.js`, `GET /static/js/dom.js` und
+`GET /api/accounts` (Besitzer lesen; `/accounts` leitet mit 303 um) sowie
+`POST /api/accounts/{account_id}/{action}` (direkt privat Besitzer schreiben,
+hinter dem TLS-Proxy 403) hinzu.
 
 ## Nachweis der Trennung
 

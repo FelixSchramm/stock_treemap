@@ -1,14 +1,17 @@
 """Browser sessions and verified account checks for the hosted ASGI entry point."""
 
+import base64
 import json
+import math
 import re
 import secrets
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hmac import compare_digest, digest
+from ipaddress import IPv6Address, ip_address, ip_network
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from starlette._utils import get_route_path
@@ -25,17 +28,27 @@ from portfolio_dashboard.identity.store import (
 )
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+TLS_PROXY_WRITES = frozenset({
+    ("POST", "/api/auth/session"),
+    ("POST", "/api/auth/logout"),
+    ("POST", "/api/dcf/preview"),
+})
 _COOKIE_VALUE = re.compile(r"[A-Za-z0-9_-]{43}")
+_BOOTSTRAP_VALUE = re.compile(r"[A-Za-z0-9_-]{75}")  # 8-byte expiry + 16-byte nonce + 32-byte HMAC.
 _COOKIE_OPTIONS = {"secure": True, "httponly": True, "samesite": "lax", "path": "/"}
 _BOOTSTRAP_TTL = timedelta(minutes=10)
 _SESSION_TTL = timedelta(hours=8)
 _MAX_RECORDS = 1024  # Separate limits prevent anonymous bootstraps evicting signed-in users.
 _MAX_SESSIONS_PER_ACCOUNT = 3  # One account can only replace its own oldest sessions.
+_SIGN_IN_WINDOW = timedelta(minutes=1)
+_MAX_SIGN_INS_PER_CLIENT = 10
+_MAX_SIGN_INS_TOTAL = 60
 _MAX_BODY_BYTES = 16 * 1024
 _PRIVATE = {"Cache-Control": "private, no-store"}
 _FORBIDDEN = "Herkunfts- oder CSRF-Prüfung fehlgeschlagen."
 _UNAUTHENTICATED = "Eine gültige Anmeldung ist erforderlich."
 _UNAVAILABLE = "Anmeldung ist derzeit nicht verfügbar."
+_TOO_MANY_ATTEMPTS = "Zu viele Anmeldeversuche. Bitte später erneut versuchen."
 _NOT_APPROVED = "Dieses Konto ist nicht freigegeben."
 _BLOCKED = "Dieses Konto ist gesperrt."
 _NO_ACCOUNT = "Dieses Konto oder diese Aktion gibt es nicht."
@@ -85,6 +98,27 @@ async def _read_token(request: Request) -> str:
     return token
 
 
+def _client_key(request: Request) -> str:
+    """Read the last ``X-Forwarded-For`` entry for sign-in rate limiting only."""
+    entries = [
+        part.strip()
+        for header in request.headers.getlist("x-forwarded-for")
+        for part in header.split(",")
+    ]
+    if not entries or not entries[-1]:
+        return "unknown"
+    try:
+        address = ip_address(entries[-1])
+    except ValueError:
+        return "unknown"
+    if isinstance(address, IPv6Address):
+        if address.ipv4_mapped is None:
+            # One IPv6 client usually holds a whole /64 and could use up the total limit alone.
+            return str(ip_network((address, 64), strict=False))
+        address = address.ipv4_mapped
+    return address.compressed
+
+
 @dataclass(frozen=True, slots=True)
 class AppAuth:
     """Bind the host to one product, provider project and canonical issuer.
@@ -98,6 +132,7 @@ class AppAuth:
     accounts: AccountRepository = field(repr=False)
     owner_subject: str | None = field(default=None, repr=False, kw_only=True)
     owner_only: bool = field(default=False, kw_only=True)
+    tls_proxy: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         """Refuse owner-only mode when no explicit owner subject is configured."""
@@ -113,7 +148,7 @@ class AppAuth:
         A browser that opens one of ``sign_in_pages`` without owner access is sent to the public entry at
         ``/``, which keeps the fragment and shows what this account may see.
         """
-        runtime = _AuthRuntime(self, clock=clock, may_write=may_write)
+        runtime = _AuthRuntime(self, clock=clock, may_write=may_write, tls_proxy=self.tls_proxy)
         app.state.app_auth = runtime
 
         router = APIRouter(prefix="/api/auth")
@@ -167,29 +202,41 @@ class _AuthRuntime:
 
     def __init__(
         self, auth: AppAuth, *, clock: Callable[[], datetime], may_write: Callable[[Request], bool],
+        tls_proxy: bool = False,
     ) -> None:
         """Keep session capabilities and the CSRF binding key in process memory."""
         self._auth = auth
         self._clock = clock
         self._may_write = may_write
+        self._tls_proxy = tls_proxy
         self._origin = auth.product.origin
         self._host = self._origin.removeprefix("https://")
         self._issuer = firebase_id_token_issuer(auth.product.browser.provider_project)
         self._session_cookie = auth.product.session_cookie_name
         self._bootstrap_cookie = f"__Host-{auth.product.browser.product_key}-csrf"
         self._csrf_key = secrets.token_bytes(32)
+        self._bootstrap_key = secrets.token_bytes(32)
         self._lock = threading.Lock()
         self._records: dict[str, OrderedDict[str, _BrowserSession]] = {
             self._session_cookie: OrderedDict(),
             self._bootstrap_cookie: OrderedDict(),
         }
+        self._consumed_bootstraps: OrderedDict[str, int] = OrderedDict()
+        self._sign_in_clients: dict[str, deque[datetime]] = {}
+        self._sign_in_total: deque[datetime] = deque()
+
+    def _is_https(self, request: Request) -> bool:
+        """Accept direct HTTPS, or behind a TLS proxy exactly one ``X-Forwarded-Proto: https``."""
+        if not self._tls_proxy:
+            return request.scope["scheme"] == "https"
+        return request.headers.getlist("x-forwarded-proto") == ["https"]
 
     def _boundary(self, request: Request) -> None:
         """Check the actual HTTPS authority and exact browser origin."""
         origins = request.headers.getlist("origin")
         unsafe = request.method not in _SAFE_METHODS
         if (
-            request.scope["scheme"] != "https"
+            not self._is_https(request)
             or request.headers.getlist("host") != [self._host]
             or ((unsafe or origins) and origins != [self._origin])
             or (unsafe and not self._may_write(request))
@@ -205,7 +252,95 @@ class _AuthRuntime:
             for part in header.split(";")
             if (item := part.strip()).startswith(prefix)
         ]
-        return values[0] if len(values) == 1 and _COOKIE_VALUE.fullmatch(values[0]) else ""
+        pattern = _BOOTSTRAP_VALUE if (self._tls_proxy and name == self._bootstrap_cookie) else _COOKIE_VALUE
+        return values[0] if len(values) == 1 and pattern.fullmatch(values[0]) else ""
+
+    def _issue_bootstrap(self) -> str:
+        """Mint a signed short-lived bootstrap cookie without allocating server state."""
+        expires = int((self._clock() + _BOOTSTRAP_TTL).timestamp())
+        payload = expires.to_bytes(8, "big") + secrets.token_bytes(16)
+        mac = digest(self._bootstrap_key, b"bootstrap:" + payload, "sha256")
+        return base64.urlsafe_b64encode(payload + mac).rstrip(b"=").decode("ascii")
+
+    def _decode_bootstrap(self, handle: str) -> int | None:
+        """Return the expiry timestamp of a canonically encoded signed bootstrap, else ``None``."""
+        if not _BOOTSTRAP_VALUE.fullmatch(handle):
+            return None
+        raw = base64.urlsafe_b64decode(handle + "=")
+        if base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") != handle:
+            return None
+        payload, mac = raw[:24], raw[24:]
+        expected = digest(self._bootstrap_key, b"bootstrap:" + payload, "sha256")
+        if not compare_digest(mac, expected):
+            return None
+        return int.from_bytes(payload[:8], "big")
+
+    def _valid_bootstrap(self, handle: str) -> bool:
+        """Return whether a signed bootstrap is authentic, unexpired and unused."""
+        expires = self._decode_bootstrap(handle)
+        return (
+            expires is not None
+            and expires > int(self._clock().timestamp())
+            and handle not in self._consumed_bootstraps
+        )
+
+    def _is_active(self, name: str, handle: str) -> bool:
+        """Return whether a session or bootstrap handle is usable while the caller holds the lock."""
+        if self._tls_proxy and name == self._bootstrap_cookie:
+            return self._valid_bootstrap(handle)
+        return self._active(name, handle) is not None
+
+    def _consume(self, name: str, handle: str) -> None:
+        """Invalidate a used handle while the caller holds the lock, bounding replay state."""
+        if self._tls_proxy and name == self._bootstrap_cookie:
+            now = int(self._clock().timestamp())
+            for key in [key for key, exp in self._consumed_bootstraps.items() if exp <= now]:
+                del self._consumed_bootstraps[key]
+            expires = self._decode_bootstrap(handle)
+            if expires is None or expires <= now:
+                return
+            while len(self._consumed_bootstraps) >= _MAX_RECORDS:
+                self._consumed_bootstraps.popitem(last=False)
+            self._consumed_bootstraps[handle] = expires
+            return
+        self._records[name].pop(handle, None)
+
+    def _reserve_sign_in(self, request: Request) -> None:
+        """Enforce per-client and total sign-in limits in memory while the caller holds the lock."""
+        if not self._tls_proxy:
+            return
+        now = self._clock()
+        cutoff = now - _SIGN_IN_WINDOW
+        while self._sign_in_total and self._sign_in_total[0] <= cutoff:
+            self._sign_in_total.popleft()
+        client_key = _client_key(request)
+        hits = self._sign_in_clients.get(client_key)
+        if hits is not None:
+            while hits and hits[0] <= cutoff:
+                hits.popleft()
+            if not hits:
+                del self._sign_in_clients[client_key]
+                hits = None
+        retry_until: datetime | None = None
+        if hits is not None and len(hits) >= _MAX_SIGN_INS_PER_CLIENT:
+            retry_until = hits[0] + _SIGN_IN_WINDOW
+        if len(self._sign_in_total) >= _MAX_SIGN_INS_TOTAL:
+            total_until = self._sign_in_total[0] + _SIGN_IN_WINDOW
+            retry_until = total_until if retry_until is None else max(retry_until, total_until)
+        if retry_until is not None:
+            retry_after = max(1, math.ceil((retry_until - now).total_seconds()))
+            raise HTTPException(429, _TOO_MANY_ATTEMPTS, headers={"Retry-After": str(retry_after)})
+        if hits is None:
+            if len(self._sign_in_clients) >= _MAX_SIGN_INS_TOTAL:
+                for key in [
+                    key for key, bucket in self._sign_in_clients.items()
+                    if not bucket or bucket[-1] <= cutoff
+                ]:
+                    del self._sign_in_clients[key]
+            hits = deque()
+            self._sign_in_clients[client_key] = hits
+        hits.append(now)
+        self._sign_in_total.append(now)
 
     def _csrf(self, name: str, handle: str) -> str:
         """Bind a CSRF proof to this cookie, even after its session has expired."""
@@ -308,10 +443,13 @@ class _AuthRuntime:
         with self._lock:
             if session_handle:
                 self._records[self._session_cookie].pop(session_handle, None)
-            new_bootstrap = self._active(self._bootstrap_cookie, bootstrap) is None
+            new_bootstrap = not self._is_active(self._bootstrap_cookie, bootstrap)
             if new_bootstrap:
-                bootstrap = secrets.token_urlsafe(32)
-                self._remember_bootstrap(bootstrap, _BrowserSession(self._clock() + _BOOTSTRAP_TTL))
+                if self._tls_proxy:
+                    bootstrap = self._issue_bootstrap()
+                else:
+                    bootstrap = secrets.token_urlsafe(32)
+                    self._remember_bootstrap(bootstrap, _BrowserSession(self._clock() + _BOOTSTRAP_TTL))
         response = self._state(self._bootstrap_cookie, bootstrap)
         if new_bootstrap:
             response.set_cookie(
@@ -331,8 +469,9 @@ class _AuthRuntime:
             else:
                 name, handle = self._bootstrap_cookie, bootstrap
             self._check_csrf(request, name, handle)
-            if self._active(name, handle) is None:
+            if not self._is_active(name, handle):
                 raise HTTPException(403, _FORBIDDEN)
+            self._reserve_sign_in(request)
         token = await _read_token(request)
         return await run_in_threadpool(self._exchange, name, handle, token)
 
@@ -346,7 +485,7 @@ class _AuthRuntime:
         new_handle = secrets.token_urlsafe(32)
         with self._lock:
             # Recheck after the provider call so a concurrent exchange or logout wins only once.
-            if self._active(name, handle) is None:
+            if not self._is_active(name, handle):
                 raise HTTPException(403, _FORBIDDEN)
             if self._auth.owner_only and not owner:
                 raise HTTPException(403, _OWNER_ONLY)
@@ -363,7 +502,7 @@ class _AuthRuntime:
             self._remember_session(
                 new_handle, _BrowserSession(self._clock() + _SESSION_TTL, provider_cookie, user), handle,
             )
-            self._records[name].pop(handle, None)
+            self._consume(name, handle)
 
         response = self._state(self._session_cookie, new_handle, user)
         response.set_cookie(
@@ -384,10 +523,14 @@ class _AuthRuntime:
                 name, handle = self._bootstrap_cookie, bootstrap
             self._check_csrf(request, name, handle)
             # A rotated proof must not clear a newer cookie in the same browser.
-            if handle not in self._records[name]:
+            if self._tls_proxy and name == self._bootstrap_cookie:
+                if self._decode_bootstrap(handle) is None or handle in self._consumed_bootstraps:
+                    raise HTTPException(403, _FORBIDDEN)
+            elif handle not in self._records[name]:
                 raise HTTPException(403, _FORBIDDEN)
             self._records[self._session_cookie].pop(session_handle, None)
-            self._records[self._bootstrap_cookie].pop(bootstrap, None)
+            if bootstrap:
+                self._consume(self._bootstrap_cookie, bootstrap)
         response = Response(status_code=204)
         response.delete_cookie(self._session_cookie, **_COOKIE_OPTIONS)
         response.delete_cookie(self._bootstrap_cookie, **_COOKIE_OPTIONS)

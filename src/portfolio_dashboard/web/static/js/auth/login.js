@@ -28,6 +28,7 @@ const HEADINGS = {
 const ACCESS_HEADINGS = { approved: "Mein Bereich", waiting: "Wartet auf Freigabe", rejected: "Nicht freigegeben" };
 const STILL_WAITING = "Noch nicht freigegeben.";
 const BLOCKED = 423; // The session API's answer for a blocked account.
+const LIMITED = 429; // The session API's answer after too many sign-ins.
 const SIGNED_OUT = "Du bist abgemeldet.";
 const UNCONFIRMED = "Die Abmeldung auf dem Server ist nicht bestätigt. Deine Sitzung kann dort noch bis zu "
   + "acht Stunden gültig sein.";
@@ -238,7 +239,7 @@ export async function mountLogin(panel, onSession, loadProvider = loadFirebase) 
     if (code === "auth/account-exists-with-different-credential") {
       return "Diese Anmeldeart passt nicht zu deinem Konto. Melde dich so an wie bisher.";
     }
-    return code === "auth/too-many-requests" ? THROTTLED : FAILURE;
+    return code === LIMITED || code === "auth/too-many-requests" ? THROTTLED : FAILURE;
   }
 
   /** Run sign-in, CSRF exchange and cleanup as one action; an unverified account waits instead. */

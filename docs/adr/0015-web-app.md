@@ -73,8 +73,8 @@ bisherige Einstieg bleibt unverändert und weist `APP_AUTH_MODE=hosted` weiterhi
   und `/api/accounts` werden nicht registriert, und die Links dorthin entfallen.
 - **Flüchtiges Identitätsverzeichnis.** `HOST_IDENTITY_DIR` darf bei jedem Neustart leer sein; der
   Besitzer erhält dann eine neue interne Konto-ID, von der nichts sonst abhängt.
-- **Grenzen.** `proxy_headers` bleibt abgeschaltet; Proxy-Vertrauen (#506) und Anbieterwahl (#502)
-  bleiben eigene Entscheidungen.
+- **Grenzen.** `proxy_headers` bleibt abgeschaltet; Proxy-Vertrauen regelt allein `APP_AUTH_TLS_PROXY`
+  (#506, [APP_AUTH.md](../APP_AUTH.md)). Die Anbieterwahl (#502) bleibt eine eigene Entscheidung.
 
 ## Referenzen
 
