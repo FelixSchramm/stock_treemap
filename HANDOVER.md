@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 505
-current_pr: null
+current_pr: 715
 integration_branch: agents/private-hosting
 issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- Issue **#505** — PR **#715** (`issue-505-hosted-owner-entry`): owner-only hosted entry point `python -m portfolio_dashboard.web.hosted` ready for review.
 
 ## Next step
 
-- Implement issue **#505** (start the hosted dashboard for the owner only) as `WORKER`. Its dependencies #680 and #677 are merged.
+- Review and merge PR **#715** for issue **#505** as `REVIEWER` once GitHub CI (full suite and Chromium tests) is green.
 
 ## Open questions / decisions taken
 
