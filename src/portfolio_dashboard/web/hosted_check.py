@@ -49,8 +49,11 @@ def _check(authority: str) -> list[str]:
     findings = set()
     for path in ("/health", "/", "/dashboard", *_PRIVATE_API):
         started = monotonic()
+        connected = False
         try:
             with closing(HTTPSConnection(authority, timeout=_TIMEOUT_SECONDS, context=context)) as connection:
+                connection.connect()
+                connected = True
                 # The low-level connection performs exactly one GET and has no cookie jar or redirect handling.
                 connection.request("GET", path)
                 with connection.getresponse() as response:
@@ -60,14 +63,18 @@ def _check(authority: str) -> list[str]:
                     body = response.read(_BODY_LIMITS[path]) if status == 200 and path in _BODY_LIMITS else b""
         except ssl.SSLError:
             findings.add("TLS_INVALID")
-            break
+            continue
         except TimeoutError:
-            findings.add("SLOW_RESPONSE")
+            findings.add("SLOW_RESPONSE" if connected else "UNREACHABLE")
             continue
         except (OSError, HTTPException):
             findings.add("UNREACHABLE")
             continue
 
+        if status in {502, 503, 504}:
+            # The platform proxy answers for a stopped app, so its headers and speed say nothing about the app.
+            findings.add("UNREACHABLE")
+            continue
         if monotonic() - started > _SLOW_SECONDS:
             findings.add("SLOW_RESPONSE")
         cache = {item.strip().lower() for value in headers.get_all("Cache-Control", []) for item in value.split(",")}

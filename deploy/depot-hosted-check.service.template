@@ -11,4 +11,5 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 UMask=0077
 WorkingDirectory=%h/.local/share/depot-backend/current
 ExecStart=/usr/bin/env uv run --frozen python -m portfolio_dashboard.web.hosted_check ${DEPOT_HOSTED_CHECK_URL}
-TimeoutStartSec=3min
+# 14 probes can each wait for several addresses of an unreachable host; the alert is sent after them.
+TimeoutStartSec=10min

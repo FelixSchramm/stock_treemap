@@ -14,7 +14,9 @@ Sie prüft die TLS-Zertifikatskette und den Hostnamen, die öffentliche Antwort
 und die 401-Antworten der privaten APIs für die Hauptansichten. Für alle
 geprüften Antworten erwartet sie `private, no-store` ohne `ETag` und
 `Last-Modified`. Die Antwortzeitgrenze liegt bei zwei Sekunden pro Anfrage.
-Der Socket hat ein Inaktivitätslimit von fünf Sekunden.
+Der Socket hat ein Inaktivitätslimit von fünf Sekunden. Kommt in dieser Zeit
+keine Verbindung zustande oder antwortet die Plattform mit 502, 503 oder 504,
+lautet der Befund `UNREACHABLE`.
 
 Der Exitcode ist `0` bei `OK`, `1` bei einem Befund und `2` bei
 `INVALID_URL` oder `INVALID_ARGUMENTS`. `PRIVATE_OPEN` steht unter den

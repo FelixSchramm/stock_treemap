@@ -11,11 +11,12 @@ import subprocess
 import sys
 from contextlib import closing
 from datetime import timedelta
+from email.message import Message
 from functools import partial
 from http.cookies import SimpleCookie
 from pathlib import Path
 from threading import Thread
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import uvicorn
@@ -66,6 +67,7 @@ from portfolio_dashboard.snapshot_source import (
 )
 from portfolio_dashboard.web import __main__ as web_main
 from portfolio_dashboard.web import hosted as web_hosted
+from portfolio_dashboard.web import hosted_check
 from portfolio_dashboard.web.server import (
     ADHOC_DISABLED_MESSAGE,
     HOSTED_PREVIEW_NOTE,
@@ -712,6 +714,31 @@ def test_hosted_browser_reuses_assets_and_forgets_private_history(hosted_env, tm
                 server.should_exit = True
                 thread.join(timeout=10)
                 assert not thread.is_alive()
+
+
+def test_hosted_check_accepts_the_real_app(hosted_env, monkeypatch, capsys):
+    """#509 AC1: the check's expectations match what the hosted app really answers."""
+    client = _client(web_hosted.build_app(hosted_env["r2"]), _TREE)
+
+    def connect(_authority, **_options):
+        """Replay each probe against the app through the ``http.client`` interface."""
+        connection = Mock()
+
+        def request(method, path):
+            """Translate the app's answer into an ``http.client`` response."""
+            answer = client.request(method, path, follow_redirects=False)
+            response = MagicMock(status=answer.status_code, headers=Message())
+            for name, value in answer.headers.multi_items():
+                response.headers[name] = value
+            response.read.side_effect = lambda limit: answer.content[:limit]
+            response.__enter__.return_value = response
+            connection.getresponse.return_value = response
+
+        connection.request.side_effect = request
+        return connection
+
+    monkeypatch.setattr(hosted_check, "HTTPSConnection", connect)
+    assert hosted_check.main([_TREE["APP_AUTH_ORIGIN"]]) == 0, capsys.readouterr().out
 
 
 @pytest.mark.parametrize("width", [390, 1280])

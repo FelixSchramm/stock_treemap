@@ -40,6 +40,7 @@ def transport(monkeypatch):
         assert timeout == 5
         assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
         connection = Mock()
+        connection.connect.side_effect = replies.get("connect")
 
         def request(method, path, **kwargs):
             """Accept only unauthenticated GETs and expose service failures at connection time."""
@@ -74,6 +75,8 @@ def test_healthy_host(transport, capsys):
 
 @pytest.mark.parametrize(("path", "failure", "code"), [
     ("/health", ConnectionRefusedError(_ORIGIN), "UNREACHABLE"),
+    ("connect", TimeoutError(_ORIGIN), "UNREACHABLE"),
+    ("/health", _reply(503, **{"Cache-Control": "public"}), "UNREACHABLE"),
     ("/health", ssl.SSLCertVerificationError(1, f"certificate has expired: {_ORIGIN}"), "TLS_INVALID"),
     ("/api/depot", TimeoutError(_ORIGIN), "SLOW_RESPONSE"),
     ("/api/depot", _reply(200, b"synthetic-private-data"), "PRIVATE_OPEN"),
@@ -102,6 +105,15 @@ def test_private_success_outranks_other_findings(transport, capsys, monkeypatch)
     monkeypatch.setattr(hosted_check, "monotonic", lambda: next(ticks))
     assert hosted_check.main([_ORIGIN]) == 1
     assert _codes(capsys) == ["PRIVATE_OPEN", "CACHE_POLICY", "SLOW_RESPONSE"]
+
+
+def test_private_success_is_found_after_a_tls_failure(transport, capsys):
+    """AC2: one bad TLS endpoint must not hide an open private route behind another one."""
+    replies, _ = transport
+    replies["/health"] = ssl.SSLCertVerificationError(1, _ORIGIN)
+    replies["/api/depot"] = _reply(200)
+    assert hosted_check.main([_ORIGIN]) == 1
+    assert _codes(capsys) == ["PRIVATE_OPEN", "TLS_INVALID"]
 
 
 def test_no_redirects_or_credentials(transport, capsys, monkeypatch):
