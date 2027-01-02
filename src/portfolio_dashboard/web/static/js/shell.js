@@ -170,7 +170,12 @@ function updateAnalysisLinks(tabbar) {
  * @param {Element} view Main element.
  */
 export function showRoute(hash, tabbar, view) {
-  const { tab, sub, query } = parseRoute(hash);
+  const isHosted = document.documentElement?.dataset?.hosted === "true";
+  const parsed = parseRoute(hash);
+  // Hosted mode offers no report archive or import: such links open Start.
+  const redirected = isHosted && (parsed.tab.id === "import" || parsed.tab.id === "berichte");
+  const { tab, sub, query } = redirected ? { tab: TABS[0], sub: null, query: "" } : parsed;
+  if (redirected) globalThis.history?.replaceState?.(null, "", `#/${tab.id}`);
   // The new page has other labels, after a change of the route as after a refresh of the data.
   closeTerm();
   if (tab.id !== "handbuch" && tab.id !== "import" && tab.id !== "berichte") {

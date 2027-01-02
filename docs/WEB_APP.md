@@ -216,9 +216,20 @@ MemoryMax=450M
 Nicht eingerichtet und standardmäßig aus. Er ist ein eigener HTTPS-Prozess neben `depot-web.service`
 mit eigenem Firebase-Projekt; der Dienst oben bleibt dafür unverändert.
 
+- **Umfang online:** Start, Depot (Bestand, Rendite, Risiko), Watchlist, Märkte (inkl. Indexdetail),
+  Technik, Fundamental (inkl. Innerer Wert und ungespeicherter DCF-Vorschau), Sentiment und Handbuch.
+- **Nicht angeboten:** „Aktualisieren“, Annahmen speichern, Ad-hoc-Analyse, Berichte und
+  Berichtsimport. Der Hosted-Einstieg übergibt keinen ihrer Clients oder Speicher.
+- **Nur zum Lesen:** Statt der Hinweise zu `DEPOT_INPUTS_DIR` zeigt die App den einen Text
+  „Online nur zum Lesen. Aktualisiert wird jede Nacht.“ Schaltflächen für nicht verfügbare Funktionen
+  und die Berichtsleiste bleiben verborgen; Links auf `#/berichte` oder `#/import` öffnen Start. Im
+  DCF-Editor gibt es keinen Speichern-Knopf, Änderungen aktualisieren nur die Vorschau. Direkte
+  Aufrufe abgewiesener Routen antworten mit 403 (hinter `APP_AUTH_TLS_PROXY=1`), 404 (nicht
+  registrierte Berichtsrouten) oder 503 (direkter Hosted-Betrieb) und einer festen deutschen Meldung,
+  ohne Dateien zu schreiben.
 - **Einrichten:** Einstellungen, Firebase-Projekt, Start und Besitzerzuordnung stehen in
   [Anmeldung einrichten, betreiben und zurückbauen](APP_AUTH_SETUP.md). Fehlt eine Pflichtangabe,
-  startet er nicht. Anmelden kann man sich zurzeit nur über eine direkte private Verbindung.
+  startet er nicht.
 - **Zurückbauen:** zuerst den Hosted-Prozess und den Weg dorthin schließen. Nie dessen Adresse auf
   diese App ohne Login umlegen. Die Kontozuordnung behalten und sichern
   ([Abschalten und Rückbau](APP_AUTH_SETUP.md#abschalten-und-rückbau)).

@@ -31,10 +31,20 @@ from test_web_isolation import (
     _sign_in,
 )
 
+from portfolio_dashboard import index_members
 from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.identity.firebase import FirebaseSessions
+from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.web import __main__ as web_main
 from portfolio_dashboard.web import hosted as web_hosted
+from portfolio_dashboard.web.server import (
+    ADHOC_DISABLED_MESSAGE,
+    HOSTED_PREVIEW_NOTE,
+    HOSTED_READ_ONLY_MESSAGE,
+    NO_INPUTS_MESSAGE,
+    NO_SAVE_INPUTS_MESSAGE,
+    create_app,
+)
 
 _R2_SETTINGS = {
     "R2_ENDPOINT": "https://synthetic-account.example.test",
@@ -405,6 +415,155 @@ def test_private_cli_still_refuses_hosted_and_hosted_cli_exits_without_env(hoste
     )
     assert result.returncode != 0
     assert "APP_AUTH_MODE" in result.stderr
+
+
+def test_hosted_views_match_private_app_for_same_snapshot(hosted_env):
+    """#503 AC1/AC2/AC4/AC5: every read view matches the private app; hosted hides write controls."""
+    private_app = create_app(SnapshotSource.from_dir(hosted_env["snapshot_dir"], clock=lambda: _NOW))
+    private_client = TestClient(private_app, client=("127.0.0.1", 42000))
+    hosted_app = web_hosted.build_app(hosted_env["dir"])
+    hosted_client = _client(hosted_app, _TREE)
+    csrf = _sign_in(hosted_client, _TREE, _OWNER)
+    owner_headers = _headers(hosted_client, csrf)
+
+    dashboard = hosted_client.get("/dashboard").text
+    assert 'id="refresh" hidden' in dashboard
+    assert 'id="refresh-status" role="status" hidden' in dashboard
+    assert 'id="refresh" disabled' not in dashboard
+
+    for path in (
+        "/api/start",
+        "/api/depot",
+        "/api/depot/performance",
+        "/api/depot/risk",
+        "/api/watchlist",
+        "/api/markets",
+        "/api/companies",
+        "/api/analysis/navigation",
+        "/api/analysis-help",
+        "/api/valuation",
+        "/api/handbook",
+        "/api/handbook/terms",
+    ):
+        assert hosted_client.get(path).json() == private_client.get(path).json(), path
+
+    first_company = private_client.get("/api/companies").json()["companies"][0]["key"]
+    analysis_path = f"/api/analysis/{first_company}"
+    assert hosted_client.get(analysis_path).json() == private_client.get(analysis_path).json()
+
+    first_index = next(iter(index_members.members()))
+    index_path = f"/api/markets/index/{first_index}"
+    assert hosted_client.get(index_path).json() == private_client.get(index_path).json()
+
+    rows = private_client.get("/api/valuation").json()["rows"]
+    detail_key = next(row["detail_key"] for row in rows if row.get("detail_key"))
+    val_path = f"/api/valuation/{detail_key}"
+    private_val = private_client.get(val_path).json()
+    hosted_val = hosted_client.get(val_path).json()
+    assert {k: v for k, v in hosted_val.items() if k != "editor"} == {
+        k: v for k, v in private_val.items() if k != "editor"
+    }
+    assert hosted_val["editor"]["save_disabled"] == HOSTED_READ_ONLY_MESSAGE
+    assert HOSTED_PREVIEW_NOTE in hosted_val["editor"]["intro"]
+    assert "DEPOT_INPUTS_DIR" not in str(hosted_val["editor"])
+
+    # AC4: DCF preview works in hosted mode without saving.
+    editor = hosted_val["editor"]
+    scenario = editor["scenarios"][0]
+    draft = {
+        "scenario": scenario["key"],
+        "values": scenario["values"],
+        "first_year_end": scenario["first_year_end"],
+        "base_revision": editor["base_revision"],
+        "data_version": editor["data_version"],
+        "confirmed": True,
+        "investment_phase": scenario["investment_phase"],
+    }
+    preview = hosted_client.post("/api/dcf/preview", headers=owner_headers, json={"identity": detail_key, "draft": draft})
+    assert preview.status_code == 200
+    assert preview.json()["available"] is True
+
+    # AC5: private web app keeps its original DEPOT_INPUTS_DIR messages.
+    assert private_client.get("/api/requests").json()["message"] == NO_INPUTS_MESSAGE
+    assert private_val["editor"]["save_disabled"] == NO_SAVE_INPUTS_MESSAGE
+    assert hosted_client.get("/api/requests").json() == {
+        "available": False, "message": HOSTED_READ_ONLY_MESSAGE, "notes": None,
+    }
+
+
+@pytest.mark.parametrize("tls_proxy", [False, True], ids=["direct", "tls-proxy"])
+def test_hosted_refused_routes_return_fixed_german_message_without_writing(hosted_env, tls_proxy):
+    """#503 AC3: refused routes return 4xx or 503 with fixed German text and write no file."""
+    env = hosted_env["dir"] | ({"APP_AUTH_TLS_PROXY": "1"} if tls_proxy else {})
+    app = web_hosted.build_app(env)
+    before = sorted(p.relative_to(hosted_env["snapshot_dir"]) for p in hosted_env["snapshot_dir"].rglob("*"))
+    if tls_proxy:
+        client = TestClient(app, base_url="http://tree.example.test", client=("203.0.113.5", 42000))
+        proxy = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9"}
+        boot = client.get(_STATUS, headers=proxy)
+        jar = SimpleCookie()
+        jar.load("; ".join(boot.headers.get_list("set-cookie")))
+        csrf_name = next(iter(jar))
+        exchange = client.post(
+            _STATUS,
+            headers={
+                **proxy, "Origin": _TREE["APP_AUTH_ORIGIN"],
+                "X-CSRF-Token": boot.json()["csrf_token"],
+                "Cookie": f"{csrf_name}={jar[csrf_name].value}",
+            },
+            json={"id_token": f'{_TREE["APP_AUTH_PROVIDER_PROJECT"]}.id.{_OWNER}'},
+        )
+        session_jar = SimpleCookie()
+        session_jar.load("; ".join(exchange.headers.get_list("set-cookie")))
+        headers = {
+            **proxy, "Origin": _TREE["APP_AUTH_ORIGIN"],
+            "X-CSRF-Token": exchange.json()["csrf_token"],
+            "Cookie": f"{_TREE_SESSION}={session_jar[_TREE_SESSION].value}",
+        }
+        post_expected = (403, "Herkunfts- oder CSRF-Prüfung fehlgeschlagen.")
+    else:
+        client = _client(app, _TREE)
+        csrf = _sign_in(client, _TREE, _OWNER)
+        headers = _headers(client, csrf)
+        post_expected = None
+
+    minimal_draft = {
+        "scenario": "base",
+        "values": {},
+        "first_year_end": "2027-12-31",
+        "base_revision": 1,
+        "data_version": "v1",
+        "confirmed": False,
+        "investment_phase": False,
+    }
+    for path, body, direct_detail in (
+        ("/api/requests", {"kind": "full"}, HOSTED_READ_ONLY_MESSAGE),
+        ("/api/assumptions/synthetic", minimal_draft, HOSTED_READ_ONLY_MESSAGE),
+        ("/api/adhoc/requests", {"kind": "facts", "ticker": "AAA"}, ADHOC_DISABLED_MESSAGE),
+        ("/api/adhoc/requests/00000000-0000-4000-8000-000000000001/valuation", {}, ADHOC_DISABLED_MESSAGE),
+        ("/api/adhoc/requests/00000000-0000-4000-8000-000000000001/scenarios", {}, ADHOC_DISABLED_MESSAGE),
+    ):
+        response = client.post(path, headers=headers, json=body)
+        expected_status, expected_detail = post_expected or (503, direct_detail)
+        assert response.status_code == expected_status, (path, response.text)
+        assert response.json()["detail"] == expected_detail
+        assert "DEPOT_INPUTS_DIR" not in response.text
+        assert "Tailnet" not in response.text
+
+    for path, expected_status, expected_detail in (
+        ("/api/requests/00000000-0000-4000-8000-000000000001", 503, HOSTED_READ_ONLY_MESSAGE),
+        ("/api/adhoc/requests/00000000-0000-4000-8000-000000000001", 503, ADHOC_DISABLED_MESSAGE),
+        ("/api/adhoc/requests/00000000-0000-4000-8000-000000000001/result", 503, ADHOC_DISABLED_MESSAGE),
+        ("/api/reports/auth/session", 404, None),
+    ):
+        response = client.get(path, headers=headers)
+        assert response.status_code == expected_status, (path, response.text)
+        if expected_detail is not None:
+            assert response.json()["detail"] == expected_detail
+
+    assert client.post("/api/reports/auth/logout", headers=headers).status_code in (403, 404)
+    after = sorted(p.relative_to(hosted_env["snapshot_dir"]) for p in hosted_env["snapshot_dir"].rglob("*"))
+    assert after == before
 
 
 def test_test_client_module_imports_no_firebase_admin():

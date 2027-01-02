@@ -208,6 +208,8 @@ PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip")
 FORBIDDEN_MESSAGE = "Aufträge sind nur direkt aus dem Tailnet möglich."
 NO_INPUTS_MESSAGE = "Aktualisieren ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt."
 NO_SAVE_INPUTS_MESSAGE = "Speichern ist nicht eingerichtet: DEPOT_INPUTS_DIR fehlt."
+HOSTED_READ_ONLY_MESSAGE = "Online nur zum Lesen. Aktualisiert wird jede Nacht."
+HOSTED_PREVIEW_NOTE = "Eingaben gelten nur für die Vorschau und werden nicht gespeichert."
 ADHOC_PATH = "/api/adhoc/"
 # A header, because query strings and paths end up in logs.
 ADHOC_HEADER = "X-Adhoc-Capability"
@@ -685,6 +687,7 @@ def create_app(
         app.add_middleware(_ApiRevalidation)
     # Level 5 saves most of the time of the default 9 for about 5 % more bytes.
     app.add_middleware(GZipMiddleware, compresslevel=5)
+    read_only_hosted = hosted and requests is None
     proxy_writes = TLS_PROXY_WRITES if (app_auth is not None and app_auth.tls_proxy) else frozenset()
     app.add_middleware(_WriteGuard, proxy_writes=proxy_writes)
     if active_report_access is not None:
@@ -742,11 +745,16 @@ def create_app(
 
     # The reason why no request can be filed, or None.
     requests_blocked = (
-        DEMO_DISABLED_NOTE if source.name == "demo" else NO_INPUTS_MESSAGE if requests is None else None
+        DEMO_DISABLED_NOTE if source.name == "demo"
+        else HOSTED_READ_ONLY_MESSAGE if read_only_hosted
+        else NO_INPUTS_MESSAGE if requests is None
+        else None
     )
     save_blocked = (
         DEMO_SAVE_DISABLED_NOTE if source.name == "demo"
-        else NO_SAVE_INPUTS_MESSAGE if requests is None else None
+        else HOSTED_READ_ONLY_MESSAGE if read_only_hosted
+        else NO_SAVE_INPUTS_MESSAGE if requests is None
+        else None
     )
 
     def request_view(request_id: str) -> dict[str, object]:
@@ -964,9 +972,12 @@ def create_app(
         if isinstance(stock, str):
             return unavailable(stock)
         row, detail = stock
+        editor = editor_view(detail, now=clock(), save_blocked=save_blocked)
+        if read_only_hosted and editor is not None and editor.get("note") is None:
+            editor["intro"] = [*editor["intro"][:-1], HOSTED_PREVIEW_NOTE]
         return {
             **detail_view(row, detail, demo=source.name == "demo"),
-            "editor": editor_view(detail, now=clock(), save_blocked=save_blocked),
+            "editor": editor,
         }
 
     @app.post("/api/dcf/preview")
@@ -1341,6 +1352,17 @@ def create_app(
                 attributes += b' data-owner-only="true"'
             page = page.replace(b'<html lang="de">', b'<html lang="de"' + attributes + b">", 1)
             page = page.replace(b"<body>", b"<body hidden>", 1)
+            if read_only_hosted:
+                page = page.replace(
+                    b'<button type="button" id="refresh" disabled>Aktualisieren</button>',
+                    b'<button type="button" id="refresh" hidden>Aktualisieren</button>',
+                    1,
+                )
+                page = page.replace(
+                    b'<p id="refresh-status" role="status"></p>',
+                    b'<p id="refresh-status" role="status" hidden></p>',
+                    1,
+                )
         return _revalidated(request, page, "text/html")
 
     app.mount("/static", static_files, name="static")
