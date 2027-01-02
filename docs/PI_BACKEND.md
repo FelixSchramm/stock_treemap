@@ -586,10 +586,12 @@ ohne Zeilen. Beide werden in einer temporären Kopie geleert, aus der
 neuesten Sicherungen. Ein weiterer Lauf am selben Tag verwendet die vorhandene
 Datei und lädt sie bei einem fehlenden R2-Objekt erneut hoch.
 
-Der Besitzer richtet im Cloudflare-Dashboard für `backup/` eine Lifecycle-Regel
+Der Besitzer richtet im Cloudflare-Dashboard für `backup/master-` eine Lifecycle-Regel
 zum Löschen nach 14 Tagen und eine Bucket-Lock-Regel mit 14 Tagen Mindestaufbewahrung
 ein. Die Regeln gelten nur für diesen Präfix, damit der Manifestwechsel und die
-Snapshot-Bereinigung unter `data/` möglich bleiben.
+Snapshot-Bereinigung unter `data/` möglich bleiben. Die Journalkopien unter
+`backup/journal/` haben eine [eigene Aufbewahrung](JOURNAL_DB.md#verschlüsselte-sicherung)
+und dürfen von keiner der beiden Regeln erfasst werden.
 [Cloudflare-Dokumentation zu Bucket Locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/)
 
 ## Ergebnisse und Laufstatus
@@ -724,7 +726,7 @@ Für die Trennung legt der Besitzer zwei getrennte API-Tokens an:
 
 Die Lifecycle-Regel zum Löschen nach 14 Tagen und die Bucket-Lock-Regel mit
 14 Tagen Mindestaufbewahrung werden im Cloudflare-Dashboard ausschließlich für
-`backup/` eingerichtet (siehe Abschnitt „Veröffentlichung und Sicherung“).
+`backup/master-` eingerichtet (siehe Abschnitt „Veröffentlichung und Sicherung“).
 
 ### Env-Vorlage
 
@@ -1004,7 +1006,7 @@ am neuen Ziel pausieren die Live-Kurse; `publish` holt ihn sofort nach.
 Die Umstellung erfolgt in dieser Reihenfolge durch den Besitzer:
 
 1. **R2 und Env-Datei einrichten:** Privaten R2-Bucket mit getrennten
-   API-Tokens für Pi und App sowie Lifecycle-/Bucket-Lock-Regel für `backup/`
+   API-Tokens für Pi und App sowie Lifecycle-/Bucket-Lock-Regel für `backup/master-`
    anlegen (siehe „R2-Bucket und Zugangsdaten“). `~/.config/depot-backend.env`
    mit Modus `0600` nach der Env-Vorlage anlegen; falls bereits DCF-Szenarien
    vorliegen, vorab gemäß Abschnitt „DCF-Szenarien übernehmen“ importieren.

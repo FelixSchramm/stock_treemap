@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "boto3>=1.45.5",
+    "cryptography>=50.0.2",
     "exchange-calendars>=4.13",
     "fastapi>=0.168.4",
     "google-auth>=2.62.0",

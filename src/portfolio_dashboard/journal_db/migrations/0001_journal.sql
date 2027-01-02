@@ -1,0 +1,3 @@
+-- Version 1: an empty journal. Business tables follow in later files.
+-- A shipped file never changes; every change is a new file with the next number.
+-- Only SQL that Cloudflare D1 accepts, and no transaction control: the runner commits each file.

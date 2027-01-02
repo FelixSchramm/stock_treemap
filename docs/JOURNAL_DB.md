@@ -1,0 +1,188 @@
+# Journaldatenbank
+
+Eigene SQLite-Datei für das Depot-Journal (Epic #477, [ADR 0018](adr/0018-journaldatenbank.md)). Sie speichert Instrumente, Buchungsfassungen, Watchlist-Einträge, manuelle Kurse und Hebeldaten für Konto `1`. Die Anbindung von Dashboard, Nachtlauf und MCP-Dienst ist in #478 geplant.
+
+## Einstellung
+
+`JOURNAL_DB_FILE` enthält den absoluten Pfad der laufenden Datenbank. Ohne die Variable bleiben Zugriffe auf die laufende Datei aus. Erlaubt ist nur ein privater Ort:
+
+- ohne Verweise (kein Symlink, kein `..`),
+- außerhalb von Git-Checkouts, entpackten App-Verzeichnissen und dem installierten Paket,
+- außerhalb der Web-Dateien (`static`, `public`) und der Snapshot-Ordner (`PORTFOLIO_SNAPSHOT_DIR`, `DEPOT_SNAPSHOT_DIR`, Verzeichnisse mit `manifest.json`),
+- Verzeichnis mit Rechten 0700, Datei mit 0600, beide im Besitz des ausführenden Benutzers.
+
+Die Datei ist nicht verschlüsselt.
+
+## Öffnen und Anlegen
+
+```python
+from contextlib import closing
+
+from portfolio_dashboard.journal_db import configured_journal_path, open_journal
+
+path = configured_journal_path()
+if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
+    with closing(open_journal(path, create=True)) as db:
+        print(db.execute("PRAGMA user_version").fetchone()[0])
+```
+
+`create=True` legt eine fehlende Datei samt letztem Verzeichnis an; das Verzeichnis darüber muss bestehen. Ohne `create=True` wird eine fehlende Datei abgelehnt. Die Verbindung prüft Fremdschlüssel und wartet bis zu 5 Sekunden auf eine Schreibsperre. Bei jeder Ablehnung entsteht `JournalDbError` mit einem festen Text ohne Pfad.
+
+## Migrationen
+
+- Dateien `src/portfolio_dashboard/journal_db/migrations/NNNN_name.sql`, lückenlos ab `0001`.
+- `PRAGMA user_version` ist der Stand der Datei. Jede Migration wird zusammen mit ihrer Nummer in einer Transaktion gespeichert.
+- Beim Öffnen werden fehlende Migrationen sofort angewendet.
+- Eine ausgelieferte Datei wird nicht mehr geändert; jede Änderung ist eine neue Nummer.
+- Nur SQL, das Cloudflare D1 annimmt: kein `ATTACH`, `VACUUM`, `PRAGMA journal_mode`, `load_extension`, keine eigenen Funktionen und keine Transaktionsbefehle (`BEGIN`, `COMMIT` …) in der Datei. `tests/test_journal_db.py` prüft das für jede Migration.
+- Migration `0002` legt `konto`, `instrument`, `buchung` und die Sicht `buchung_gueltig` an und fügt Konto `1` ein. Das Upgrade von Schema 1 ist additiv und hat keine destruktiven Schritte. `tests/test_journal_db_bookings.py` führt es an einer temporären Datei aus und prüft Zeilenerhalt, Integrität und Fremdschlüssel.
+- Migration `0003` ergänzt die Eingabetabellen und die Vergabehistorie für interne IDs. Das Upgrade von Schema 2 erhält bestehende Zeilen ohne Lösch- oder Überschreibschritte. `tests/test_journal_db_inputs.py` probt es an einer temporären Datei mit synthetischen Instrumenten und Buchungsfassungen und prüft Integrität und Fremdschlüssel.
+- Migration `0004` ergänzt Prüfwerte, Anfrage-IDs und den SQL-Schutz gegen mehrfach vergebene Broker-Referenzen. Der lokale Migrationsläufer berechnet die Prüfwerte aller Fassungen, auch für korrigierte oder entfernte Buchungen. Dafür setzt er den Änderungsschutz innerhalb derselben Transaktion kurz aus und stellt ihn vor dem Commit wieder her. Bestehende Buchungsfelder und Zeilen bleiben erhalten. `tests/test_journal_db_rules.py` prüft das Upgrade von Schema 3 und den Rückfall bei einem Fehler an temporären Dateien.
+- Migration `0005` legt vier schreibgeschützte Sichten an. Das Upgrade von Schema 4 enthält keine Lösch- oder Überschreibschritte. `tests/test_journal_db_views.py` prüft Zeilenerhalt, Integrität und Schreibschutz an einer temporären SQLite-Datei mit synthetischen Daten.
+
+## Buchungen und Fassungen
+
+- `JournalRepository` in `portfolio_dashboard.journal_db.bookings` arbeitet mit einer Verbindung aus `open_journal`. Schreibvorgänge stehen in `with db:`. Bei einem Fehler wird der gesamte Block zurückgerollt.
+- `add_instrument` speichert die Spalten aus `Instrumente`. `geprueft` bleibt das Datum der Besitzerprüfung des Listings. `aktienform` ist für Aktien, `anteilsklasse` für ETFs. `instruments()` liefert die Stammdaten des Kontos.
+- `add_booking` vergibt die nächste Nummer anhand aller Fassungen des Kontos. Auch entfernte Buchungen zählen mit. Die Nummernvergabe und das Schreiben laufen unter derselben SQLite-Schreibsperre.
+- `correct_booking` und `remove_booking` hängen eine Fassung an die gültige Buchung an. `history(txn_id)` liefert auch frühere und entfernte Fassungen. Die Sicht `buchung_gueltig` liefert die höchste Fassung, sofern sie keine Entfernung ist.
+- `valid_bookings()` liefert die gültigen Fassungen nach Tag und Buchungsnummer. `BookingVersion.as_transaction()` übergibt die Felder für die FIFO-Berechnung an `ledger.py`. Die Quellzeile ist `0`, weil es keine Sheet-Zeile gibt.
+- Beträge und Stückzahlen werden als endliche `Decimal`-Werte übergeben. SQLite speichert sie als Text mit Dezimalpunkt, ohne Exponent und ohne überflüssige Nachkommastellen. Tage stehen im ISO-Format, Erfassungszeiten in UTC.
+- Vor jeder Änderung prüft `check_booking` den daraus entstehenden Stand des Kontos mit dem FIFO-Ledger. Auch nachträgliche Korrekturen und Entfernungen dürfen keinen späteren Abgang ungedeckt lassen. War ein Instrument schon vorher fehlerhaft, etwa nach dem Upgrade von Schema 3, sperrt das weder Buchungen anderer Instrumente noch das Entfernen seiner Buchungen. Eine neue oder korrigierte Buchung für dieses Instrument muss seinen Stand in Ordnung bringen. Eine gesetzte Broker-Referenz darf je Konto nur einmal in den gültigen Fassungen erscheinen.
+- Der Prüfwert ist SHA-256 über die kompakte JSON-Liste aus ISO-Tag, ISIN, Buchungsart, kanonischer Stückzahl und kanonischem Betrag. Dezimalwerte sind JSON-Strings. Ein fehlender Betrag ist `null`.
+- Eine neue oder korrigierte Buchung ohne Broker-Referenz, deren Prüfwert bereits im gültigen Journal vorkommt, löst `moegliche_dublette` aus. Die Meldung in `BookingRejected.check.warnings` nennt die bestehende `txn_id`. Nach Prüfung erlaubt `bestaetigt=True` die Buchung. Fehler in `BookingRejected.check.errors` sperren sie weiterhin.
+- Eine optionale `anfrage_id` gehört je Konto zu einer Buchung oder Korrektur. Ein erneuter Aufruf mit identischen Feldern liefert die ursprünglich gespeicherte Fassung, auch nach Korrektur oder Entfernung. Bei einer Korrektur gehören die Zielnummer und die Begründung zur Anfrage. Geänderte Felder mit derselben ID ergeben `request_id_conflict`.
+
+## Watchlist, Kurse und Hebeldaten
+
+- `add_instrument_without_isin` übernimmt einen Instrumentdatensatz mit leerer ISIN und vergibt unter der Schreibsperre die nächste interne ID des Kontos ab `X-00001`. Vergebene IDs bleiben nach dem Löschen des Instruments reserviert. `yahoo_symbol` und `geprueft` müssen für interne IDs leer bleiben.
+- `add_watchlist_entry` nimmt ein bekanntes Instrument pro Konto einmal auf. `watchlist_entries` liefert die Notiz und die Kennzeichnung `provisional` für einen ungeprüften Kandidaten.
+- `add_manual_price` hängt den EUR-Kurs mit Quelle `hand` oder `import` und UTC-Erfassungszeit an. Ein fehlender Kurstag bleibt als `NULL` gespeichert und wird als „Kursstand unbekannt“ ausgegeben. `manual_prices` liefert pro Tag den zuletzt hinzugefügten Eintrag, auch wenn die Systemuhr zwischendurch zurückgestellt wurde. Der neueste datierte Kurs steht zuerst, ein undatierter Kurs zuletzt.
+- `add_derivative` speichert die Eingabespalten aus `LEVERAGE_COLUMNS` als Rohwerte. Berechnete Sheet-Spalten bleiben außerhalb der Datenbank. `derivative` liefert `None`, wenn kein Hebeldatensatz vorhanden ist.
+
+## Sheet-Export und Import
+
+Der Betreiber führt den Export lokal mit dem Nur-Lese-Servicekonto aus. Es gelten `PORTFOLIO_SHEET_ID`, `PORTFOLIO_SHEETS_CREDENTIALS_FILE` und optional `PORTFOLIO_WATCHLIST_RANGE`. Der Export liest `Instrumente`, `Transaktionen`, `Kurse_manuell` und die konfigurierte Watchlist in einer Anfrage. Für das optionale Blatt `Derivate` gibt es eine eigene Anfrage. Die JSON-Datei enthält die gelesenen Zellwerte. Sie entsteht mit Rechten 0600 in einem privaten Verzeichnis außerhalb von Repository, Web-Dateien und Snapshot-Ordnern. Für jeden Export einen neuen Dateinamen wählen.
+
+```bash
+python -m portfolio_dashboard.journal_db export "$EXPORT_DATEI"
+python -m portfolio_dashboard.journal_db import "$EXPORT_DATEI"
+python -m portfolio_dashboard.journal_db import "$EXPORT_DATEI" --apply
+```
+
+Der Import braucht eine private, initialisierte Datei mit aktuellem Schema unter `JOURNAL_DB_FILE`. Bei einem älteren Stand zuerst eine Kopie sichern und das Upgrade separat mit `open_journal` wie oben beschrieben ausführen. Der Probelauf liest die Datenbank schreibgeschützt. Beide Importmodi prüfen den entstehenden Buchungsstand mit dem FIFO-Ledger und melden nur Anzahlen sowie bei Befunden Tabellen, Zeilennummern und Codes. Ein `null` für die Zeilennummer bezeichnet einen Befund ohne zugehörige Exportzeile. Abgelehnte Zeilen führen zu Exitcode 1.
+
+Der Import zählt neue, unveränderte und geänderte Datensätze sowie fehlende aktive Buchungen. `txn_id` bleibt erhalten. Änderungen hängen eine Fassung mit Grund `import` an. Bei einer erneuten Aufnahme nach einer Entfernung entsteht die nächste Fassung. Stammdaten, Watchlist-Notizen und Hebeldaten werden über ihre Schlüssel aktualisiert. Die Watchlist braucht pro Zeile eine ISIN eines bekannten Instruments. Für manuelle Kurse gilt pro Instrument und Kurstag die letzte Zeile im Export. Ein geänderter Kurs hängt einen Preiseintrag an.
+
+`--allow-removals` meldet im Probelauf die Folgen einer Entfernung. Zusammen mit `--apply` hängt es für jede fehlende aktive Buchung eine Entfernungsfassung an. Frühere Fassungen bleiben erhalten. Vor diesem Schritt die Anzahl fehlender Buchungen für genau diese Exportdatei prüfen. Beim Tausch von Broker-Referenzen zwischen Buchungen kann die Datenbank die Eindeutigkeit nur mit einem Zwischenschritt wahren. Der Import meldet solche Zyklen mit `broker_ref_cycle` und verlangt eine vorherige Klärung.
+
+`--apply` übernimmt alle Änderungen in einer Transaktion. Bei einer Ablehnung oder einem Schreibfehler bleibt der vorherige Datenstand erhalten. Für den Rückweg nach einem erfolgreichen Import die veränderte Datei beiseitelegen und die private Kopie von vor dem Import nach dem unten beschriebenen Verfahren zurücklegen. Die Preise und Buchungsfassungen aus dem Import stehen weiterhin in der beiseitegelegten Datei. Die Tests in `tests/test_journal_db_import.py` proben Import, Upgrade von Schema 4 auf 5, Zeilenerhalt und Integritätsregeln mit synthetischen Daten in temporären SQLite-Dateien.
+
+## Abgleich mit einem eingefrorenen Export
+
+```bash
+python -m portfolio_dashboard.journal_db reconcile "$EXPORT_DATEI" --report "$BERICHT_DATEI"
+```
+
+Der Abgleich wertet den Export und die gültigen Buchungen aus `JOURNAL_DB_FILE` mit demselben FIFO-Ledger aus. Die Datenbank wird mit aktuellem Schema schreibgeschützt geöffnet. Je Instrument werden Stückzahl, offene Lose mit Datum, Stückzahl und Kosten, verbleibender Einstand sowie Verkäufe und Ausbuchungen mit realisiertem Ergebnis verglichen. Dazu kommen die Summen der erfassten Gebühren und Steuern, die Stammdaten, die Watchlist-Zugehörigkeit mit Notiz und Prüfflag, die manuellen Kurse je Kurstag und die rohen Hebeldaten. Die Dezimalwerte werden ohne Toleranz verglichen. Verschiedene Schreibweisen wie `10` und `10.00` sind gleich.
+
+Ein Instrument mit denselben FIFO-Fehlercodes auf beiden Seiten zählt unter `equal_invalid`. Unterschiedliche Fehlerzustände und nicht auswertbare Eingabezeilen erscheinen als Abweichungen. Die Terminalausgabe enthält Anzahlen und Codes. Exitcode 0 steht für null Abweichungen, Exitcode 1 für Abweichungen oder einen fehlgeschlagenen Abgleich. Der JSON-Bericht hält die betroffenen Instrumente und Werte fest. Er braucht einen neuen Dateipfad in einem privaten Verzeichnis außerhalb von Repository, Web-Dateien und Snapshot-Ordnern und erhält Dateirechte 0600.
+
+## Sternschema
+
+Nach dem Öffnen mit `open_journal` stehen die Analysesichten auf derselben SQLite-Verbindung bereit. `fakt_buchung` enthält je `(konto_id, txn_id)` die gültige Fassung aus `buchung_gueltig`. `dim_instrument` hat den Schlüssel `(konto_id, isin)`, `dim_konto` den Schlüssel `konto_id`. `dim_datum` enthält jeden ISO-Tag mit einer gültigen Buchung oder einem datierten manuellen Kurs einmal. Frühere Fassungen, entfernte Buchungen und undatierte Kurse tragen keinen Tag bei.
+
+`stueck_signiert` ist Dezimaltext mit einem Minuszeichen bei Verkauf und Ausbuchung. Betrag, Gebühr, Steuer und Kurs behalten ihren exakten Textwert oder `NULL` bei fehlender Angabe. SQL-Summen über Dezimalwerte sind Näherungen. Exakte Summen werden in Python aus den Textwerten mit `Decimal` und ausreichender Präzision berechnet. FIFO-Kosten und realisierte Ergebnisse kommen aus `ledger.py`.
+
+**Nettostückzahl je Instrument als Näherung**
+
+```sql
+SELECT i.isin, i.name, SUM(CAST(f.stueck_signiert AS REAL)) AS netto_stueck
+FROM fakt_buchung AS f
+JOIN dim_instrument AS i ON i.konto_id = f.konto_id AND i.isin = f.isin
+WHERE f.konto_id = 1
+GROUP BY i.isin, i.name
+ORDER BY i.isin;
+```
+
+**Anzahl der Buchungen je Tag und Buchungsart**
+
+```sql
+SELECT d.datum, f.art, COUNT(*) AS anzahl
+FROM fakt_buchung AS f
+JOIN dim_datum AS d ON d.datum = f.datum
+WHERE f.konto_id = 1
+GROUP BY d.datum, f.art
+ORDER BY d.datum, f.art;
+```
+
+**Verkäufe mit den Geldwerten der gültigen Fassung**
+
+```sql
+SELECT txn_id, datum, isin, betrag_eur, gebuehr_eur, steuern_eur, kurs_eur
+FROM fakt_buchung
+WHERE konto_id = 1 AND art = 'Verkauf'
+ORDER BY datum, txn_id;
+```
+
+## Verschlüsselte Sicherung
+
+`JOURNAL_BACKUP_KEY_FILE` enthält den absoluten Pfad der Schlüsseldatei. Dafür ein eigenes Verzeichnis ohne Schreibrechte für andere wählen. Das Verzeichnis muss bestehen und außerhalb von Checkout, Web- und Snapshot-Ordnern liegen. `backup-key` erzeugt dort einmalig eine 32-Byte-Schlüsseldatei (0600) und lässt bestehende Dateien unverändert.
+
+```bash
+python -m portfolio_dashboard.journal_db backup-key --create "$JOURNAL_BACKUP_KEY_FILE"
+```
+
+Die Schlüsseldatei als Datei im Passwortmanager hinterlegen. Bei Kartenverlust wird genau diese Datei benötigt. Für den Upload gelten dieselben R2-Einstellungen wie beim [Pi-Backend](PI_BACKEND.md#umgebung): `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` und `R2_BUCKET`.
+
+**Vor der ersten Sicherung die Bucket-Regeln prüfen:** Lifecycle- und Bucket-Lock-Regel der täglichen Sicherung dürfen nur für den Präfix `backup/master-` gelten ([Pi-Backend](PI_BACKEND.md#r2-bucket-und-zugangsdaten)). Mit dem Präfix `backup/` würde Cloudflare auch die Journalkopien nach 14 Tagen löschen, und die Sperre würde das Aufräumen mit `backup_pending` abbrechen.
+
+Ein Import mit gespeicherten Änderungen legt nach dem Commit eine konsistente SQLite-Kopie an. Die Kopie wird mit gzip komprimiert und mit AES-256-GCM verschlüsselt, bevor sie unter `<JOURNAL_DB_FILE>.backups/` gespeichert und nach `backup/journal/` im privaten R2-Bucket übertragen wird. Im Importbericht steht das Ergebnis im Feld `backup`. Ein Sicherungsfehler lässt den bereits gespeicherten Import bestehen. `backup` erstellt auch ohne Import eine neue Sicherung. `backup --pending` eignet sich für einen Timer und überträgt die vorgemerkten Dateien erneut.
+
+```bash
+python -m portfolio_dashboard.journal_db backup
+python -m portfolio_dashboard.journal_db backup --pending
+```
+
+- `backup_key_missing` oder `backup_key_invalid`: Schlüsselpfad, Zugriff und Dateirechte prüfen. Ohne gültigen Schlüssel wird keine neue Sicherung erstellt und nichts hochgeladen. Nach der Behebung mit `backup` eine neue Kopie erstellen.
+- `backup_pending`: Der Upload oder die Aufbewahrung muss erneut versucht werden. Die lokale Datei mit Endung `.pending` bleibt bis zum bestätigten Upload erhalten. Ein neuer Versuch verwendet denselben Objektschlüssel.
+- `backup_invalid` oder `backup_object_conflict` beim Nachsenden: Die betroffene Datei und den zugehörigen Schlüssel prüfen. Bei einem Konflikt liegt unter demselben R2-Objektschlüssel eine andere Datei. Die ausstehende Kopie bleibt für die Prüfung erhalten.
+- `file_unavailable` beim Nachsenden: Eine Datei im Sicherungsverzeichnis ist nicht lesbar oder hat andere Rechte als 0600. Die übrigen Kopien werden trotzdem übertragen.
+- `backup_local_failed` im Importbericht: Private Pfade, freien Speicher und Datenbankzugriff prüfen. Danach mit `backup` den gespeicherten Stand erneut sichern.
+
+Lokal und in R2 bleiben alle Kopien der letzten 48 Stunden und zusätzlich je die neueste Kopie der letzten 30 Kalendertage einschließlich heute erhalten. Es gilt UTC. Die neueste Kopie bleibt unabhängig von ihrem Alter erhalten, auch wenn lange keine Buchung hinzukommt. Ältere Kopien werden bei Sicherungs- und Wiederholungsversuchen gelöscht. Ausstehende lokale Uploads werden bis zur erfolgreichen Übertragung aufgehoben.
+
+### Wiederherstellung proben
+
+Eine verschlüsselte Kopie aus R2 herunterladen und mit dem zugehörigen Schlüssel prüfen. Der Befehl stellt die Kopie in einem privaten temporären Verzeichnis wieder her, prüft SQLite-Integrität und Fremdschlüssel und entfernt die temporäre Datei anschließend. `newer_bookings` zählt Buchungsnummern mit einer neueren Fassung in der laufenden Datenbank unter `JOURNAL_DB_FILE`, einschließlich neu erfasster, korrigierter und entfernter Buchungen.
+
+```bash
+python -m portfolio_dashboard.journal_db restore-check "$SICHERUNGSDATEI"
+```
+
+### Nach Kartenverlust wiederherstellen
+
+1. Die neueste erfolgreich hochgeladene Kopie unter `backup/journal/` herunterladen. Die Schlüsseldatei aus dem Passwortmanager in ein privates Verzeichnis zurückholen und mit Rechten 0600 unter `JOURNAL_BACKUP_KEY_FILE` eintragen.
+2. Einen absoluten, freien Zielpfad außerhalb von Checkout, Web- und Snapshot-Ordnern in einem bestehenden Verzeichnis mit Rechten 0700 wählen. Der Code-Stand muss mindestens so neu sein wie das Schema der Sicherung; Kopien mit älterem Schema werden angenommen und unverändert zurückgeschrieben. Bei `backup_invalid` zunächst Schlüssel, Download und Code-Stand prüfen.
+
+   ```bash
+   python -m portfolio_dashboard.journal_db restore "$SICHERUNGSDATEI" "$NEUE_DB_DATEI"
+   ```
+
+3. Buchungen und Korrekturen seit der letzten hochgeladenen Kopie anhand der Sheet-Historie und der Abrechnungen prüfen und fehlende Änderungen nachtragen. Wenn die alte Datenbank noch lesbar ist, sie samt SQLite-Begleitdateien für den Abgleich aufheben und mit `restore-check` die Zahl der neueren Buchungen feststellen.
+4. Erst danach `JOURNAL_DB_FILE` auf die wiederhergestellte Datei setzen. Hat die Kopie ein älteres Schema als der Code, das Upgrade wie unter [Migrationen](#migrationen) beschrieben zuerst an einer privaten Kopie erproben.
+
+## Sicherung, Fehlerfall und Rückweg
+
+Migrationen gehen nur vorwärts. Vor dem ersten Öffnen mit einem neuen Code-Stand alle Datenbankverbindungen schließen. Die Datei kopieren, wenn keine Datei mit Endung `-journal`, `-wal` oder `-shm` mehr daneben liegt:
+
+```bash
+cp -p "$JOURNAL_DB_FILE" '<private Kopie>'
+```
+
+- **Migration schlägt fehl:** Der letzte vollständig gespeicherte Stand bleibt mit seinen Daten. Ursache beheben und erneut öffnen.
+- **Kollision in Schema 3:** Mehrfach vergebene Broker-Referenzen in gültigen Fassungen brechen Migration `0004` ab. Mit Schema-3-Code an einer privaten Kopie die kollidierenden Buchungen anhand der Abrechnungen prüfen und berechtigte Korrekturen als neue Fassungen erfassen. Das Upgrade zuerst an dieser Kopie wiederholen.
+- **Rückweg von Schema 5:** Bei einem Fehler in Migration `0005` bleiben Schema 4 und seine Daten nutzbar. Nach einem erfolgreichen Upgrade braucht der Schema-4-Code die private Kopie von vor dem Upgrade. Änderungen seit der Kopie bleiben in der beiseitegelegten Datei erhalten.
+- **Datei ist neuer als der Code** (nach einem Zurücksetzen des Codes): Sie wird abgelehnt und nicht verändert. Den neueren Code wieder einspielen oder die Kopie zurücklegen; spätere Änderungen fehlen in der Kopie.
+- **Kopie zurücklegen:** Schreiber anhalten, die Datei samt vorhandenen SQLite-Begleitdateien (`-journal`, `-wal`, `-shm`) gemeinsam wegschieben, dann die Kopie mit `cp -p` an den alten Platz legen. Alte Begleitdateien neben der Kopie können diese beschädigen.
+- **Nach einem Absturz** liegt eventuell eine `-journal`-Datei neben der Datenbank. Nicht löschen: Das nächste Öffnen räumt sie auf.
