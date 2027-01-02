@@ -88,6 +88,7 @@ SUPPORTED_SCHEMAS = (SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA - 1)
 
 SCHEMA_MISMATCH_MESSAGE = "App und Daten passen nicht zusammen – Pi-Update ausstehend"
 SNAPSHOT_UNAVAILABLE_MESSAGE = "Daten nicht verfügbar: Snapshot fehlt oder ist ungültig."
+REFRESH_FAILED_MESSAGE = "Snapshot konnte nicht aktualisiert werden. Der letzte lesbare Stand wird angezeigt."
 
 _BERLIN = ZoneInfo("Europe/Berlin")
 _RUN_LABELS = {
@@ -114,7 +115,7 @@ class _SnapshotObjectMissing(SnapshotError):
 
 
 class SnapshotSchemaError(SnapshotError):
-    """Raised when a daily snapshot uses an unsupported ``snapshot_schema``."""
+    """Raised when snapshot data uses an unsupported schema."""
 
     def __init__(self) -> None:
         """Create a schema error with the app's fixed compatibility message."""
@@ -664,6 +665,7 @@ def build_banner(
     now: datetime,
     *,
     demo: bool = False,
+    refresh_failed: bool = False,
 ) -> SnapshotBanner:
     """Compose the status banner shown above the dashboard tabs.
 
@@ -677,6 +679,7 @@ def build_banner(
     :param runs: Stored run history from the core database.
     :param now: Reference aware clock timestamp.
     :param demo: True suppresses staleness/run-failure warnings for synthetic data.
+    :param refresh_failed: Whether a failed refresh left an earlier snapshot in use.
     :return: Prepared ``SnapshotBanner`` with German text.
     """
     generated_at = daily_manifest.generated_at
@@ -725,7 +728,7 @@ def build_banner(
 
     stale = depot_age_unknown or (daily_at is not None and is_snapshot_stale(daily_at, now))
     failed_run = _select_failed_run(runs)
-    reasons: list[str] = []
+    reasons = [REFRESH_FAILED_MESSAGE] if refresh_failed else []
     if failed_run is not None:
         label = _RUN_LABELS.get(failed_run.kind, "Lauf")
         detail = f"Letzter {label} fehlgeschlagen"
@@ -765,7 +768,7 @@ def build_banner(
         effective_at=effective_at,
         daily_at=daily_at,
         live_at=live_at,
-        stale=stale,
+        stale=stale or refresh_failed,
         failed_run=failed_run,
         reason=reason,
         message=message,
@@ -912,8 +915,8 @@ class SnapshotSource:
             raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
         return _parse_manifest(raw, live=False)
 
-    def read_live_manifest(self, *, refresh: bool = False) -> SnapshotManifest | None:
-        """Read, cache (60 s) and validate ``live/manifest.json`` when present and usable."""
+    def read_live_manifest(self, *, refresh: bool = False, strict: bool = False) -> SnapshotManifest | None:
+        """Read the optional live manifest, propagating errors for a complete hosted refresh."""
         try:
             raw = self._manifest_cache.get(
                 "live",
@@ -924,6 +927,8 @@ class SnapshotSource:
             )
             return _parse_manifest(raw, live=True) if raw is not None else None
         except SnapshotError:
+            if strict:
+                raise
             return None
 
     def read_run_status(self) -> tuple[RunStatus, ...]:
@@ -949,8 +954,8 @@ class SnapshotSource:
 
         return self._object_cache.get(cache_key, load)
 
-    def read_live_json(self, manifest: SnapshotManifest, area: str) -> object | None:
-        """Read and JSON-decode one optional live area file, returning ``None`` on error."""
+    def read_live_json(self, manifest: SnapshotManifest, area: str, *, strict: bool = False) -> object | None:
+        """Decode one optional live area, propagating errors for a complete hosted refresh."""
         entry = manifest.files.get(area)
         if entry is None:
             return None
@@ -958,6 +963,8 @@ class SnapshotSource:
             raw = _decompress_gzip(self.read_object(entry, live=True))
             return json.loads(raw.decode("utf-8"))
         except (SnapshotError, ValueError, RecursionError):
+            if strict:
+                raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
             return None
 
 
@@ -978,18 +985,21 @@ def build_r2_source(settings: object) -> SnapshotSource:
     return _r2_source(validate_r2_settings(settings))
 
 
-def _build_s3_client(config: _R2Settings) -> Any:
-    """Create a boto3 S3 client configured for Cloudflare R2."""
+def _build_s3_client(config: _R2Settings, *, bounded: bool = False) -> Any:
+    """Create a boto3 S3 client for Cloudflare R2; ``bounded`` gives up early on a storage that does not answer."""
     import boto3
     from botocore.config import Config
 
+    limits = {
+        "connect_timeout": 2, "read_timeout": 3, "retries": {"mode": "standard", "total_max_attempts": 2},
+    } if bounded else {}
     return boto3.client(
         "s3",
         endpoint_url=config.endpoint,
         region_name="auto",
         aws_access_key_id=config.access_key_id,
         aws_secret_access_key=config.secret_access_key,
-        config=Config(request_checksum_calculation="when_required"),
+        config=Config(request_checksum_calculation="when_required", **limits),
     )
 
 
@@ -1088,6 +1098,7 @@ class _LoadedSnapshot:
     companies: tuple[store.Company, ...]
     results: dict[tuple[str, str, str], str]
     valuation_at: datetime | None
+    analysis_objects: dict[tuple[object, object, object], bytes]
 
 
 class SnapshotCoordinator:
@@ -1099,12 +1110,16 @@ class SnapshotCoordinator:
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         demo: bool = False,
+        retain_snapshot: bool = False,
     ) -> None:
         """Keep decoded state for this source and reference clock."""
         self._source = source
         self._clock = clock
         self._demo = demo
+        self._retain_snapshot = retain_snapshot
         self._cached: _LoadedSnapshot | None = None
+        self._retry_at: datetime | None = None
+        self._schema_mismatch = False
         # The decoded daily core by its metadata: a newer live file changes only the values laid over it.
         self._core: tuple[tuple[object, object, object] | None, tuple] = (None, ())
         self._pinned: _LoadedSnapshot | None = None
@@ -1113,11 +1128,46 @@ class SnapshotCoordinator:
         self._analysis: OrderedDict[tuple[object, object, object], dict[str, str]] = OrderedDict()
 
     def _load_state(self, *, refresh: bool = False) -> _LoadedSnapshot:
-        """Read manifests, reuse decoded state if unchanged, and apply newer live data."""
+        """Serve the pinned or last complete version while a refresh is on hold."""
         if self._pinned is not None:
             return self._pinned
-        daily_manifest = self._source.read_manifest(refresh=refresh)
-        live_manifest = self._source.read_live_manifest(refresh=refresh)
+        if self._retry_at is not None and self._clock() < self._retry_at:
+            if self._cached is not None:
+                return self._cached
+            if self._schema_mismatch:
+                raise SnapshotSchemaError()
+            raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
+        refresh = refresh or self._retry_at is not None
+        daily_manifest = None
+        try:
+            daily_manifest = self._source.read_manifest(refresh=refresh)
+            state = self._read_state(daily_manifest, refresh=refresh)
+        except (SnapshotError, OverflowError) as error:
+            if not self._retain_snapshot:
+                raise
+            self._retry_at = self._clock() + timedelta(seconds=MANIFEST_TTL_SECONDS)
+            self._schema_mismatch = isinstance(error, SnapshotSchemaError)
+            if self._schema_mismatch:
+                self._cached = None
+                raise
+            if self._cached is None:
+                if daily_manifest is None:
+                    raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
+                # After a restart, a broken live or analysis file must not hide the readable core.
+                self._cached = self._read_state(daily_manifest, refresh=refresh, core_only=True)
+            return self._cached
+        self._retry_at = None
+        self._cached = state
+        return state
+
+    def _read_state(
+        self, daily_manifest: SnapshotManifest, *, refresh: bool, core_only: bool = False,
+    ) -> _LoadedSnapshot:
+        """Build one candidate from the daily manifest and, unless ``core_only``, any matching live manifest."""
+        live_manifest = (
+            None if core_only
+            else self._source.read_live_manifest(refresh=refresh, strict=self._retain_snapshot)
+        )
         live_active = live_manifest is not None and is_live_overlay_active(
             daily_manifest.generated_at,
             str(daily_manifest.files["core"]["sha256"]),
@@ -1145,17 +1195,9 @@ class SnapshotCoordinator:
         retry_live_at = None
         if effective_live is not None:
             payloads = {
-                "depot": self._source.read_live_json(effective_live, "depot"),
-                "watchlist": (
-                    self._source.read_live_json(effective_live, "watchlist")
-                    if watchlist is not None
-                    else None
-                ),
-                "markets": (
-                    self._source.read_live_json(effective_live, "markets")
-                    if markets is not None
-                    else None
-                ),
+                area: self._source.read_live_json(effective_live, area, strict=self._retain_snapshot)
+                for area, bundle in (("depot", depot), ("watchlist", watchlist), ("markets", markets))
+                if bundle is not None or self._retain_snapshot
             }
             overlay = apply_live_overlays(
                 depot,
@@ -1166,16 +1208,37 @@ class SnapshotCoordinator:
                 expected_areas=effective_live.files.keys(),
             )
             if overlay.retry_needed:
+                if self._retain_snapshot:
+                    raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE)
                 retry_live_at = now + timedelta(seconds=MANIFEST_TTL_SECONDS)
             version = (*version, *overlay.applied)
             if not overlay.applied:
                 effective_live = None
             depot, watchlist, markets = overlay.depot, overlay.watchlist, overlay.markets
-        self._cached = _LoadedSnapshot(
+        analysis_objects = self._retain_analysis(daily_manifest) if self._retain_snapshot and not core_only else {}
+        return _LoadedSnapshot(
             version, daily_manifest, effective_live, runs, depot, daily_depot, listings, watchlist, markets,
-            retry_live_at, companies, results, valuation_at,
+            retry_live_at, companies, results, valuation_at, analysis_objects,
         )
-        return self._cached
+
+    def _retain_analysis(self, manifest: SnapshotManifest) -> dict[tuple[object, object, object], bytes]:
+        """Retain verified company files beside the core so any view works offline."""
+        previous = self._cached.analysis_objects if self._cached is not None else {}
+        objects = {}
+        for logical, entry in manifest.files.items():
+            if not logical.startswith("analysis/"):
+                continue
+            key = entry["object"], entry["sha256"], entry.get("size")
+            data = previous.get(key)
+            if data is None:
+                data = self._source.read_object(entry)
+                try:
+                    with closing(_open_snapshot_db(data)) as conn:
+                        conn.execute("SELECT scope, key, name, payload FROM results LIMIT 0")
+                except sqlite3.Error:
+                    raise SnapshotError(SNAPSHOT_UNAVAILABLE_MESSAGE) from None
+            objects[key] = data
+        return objects
 
     def status(self, *, refresh: bool = False, pin: bool = False) -> SnapshotBanner:
         """Return the banner and optionally hold that version until the next status call."""
@@ -1219,6 +1282,7 @@ class SnapshotCoordinator:
             self._pinned = state
         banner = build_banner(
             state.daily_manifest, state.live_manifest, state.runs, self._clock(), demo=self._demo,
+            refresh_failed=self._retry_at is not None,
         )
         return replace(banner, version=state.version)
 
@@ -1281,13 +1345,15 @@ class SnapshotCoordinator:
 
     def analysis_results(self, key: str) -> Mapping[str, str]:
         """Load a company's stored variants once per content-hashed object name."""
-        entry = self._load_state().daily_manifest.files.get(f"analysis/{key}")
+        state = self._load_state()
+        entry = state.daily_manifest.files.get(f"analysis/{key}")
         if entry is None:
             return {}
         cache_key = entry["object"], entry["sha256"], entry.get("size")
         if cache_key not in self._analysis:
             try:
-                with closing(_open_snapshot_db(self._source.read_object(entry))) as conn:
+                data = state.analysis_objects.get(cache_key) or self._source.read_object(entry)
+                with closing(_open_snapshot_db(data)) as conn:
                     self._analysis[cache_key] = {
                         variant: decode(str, json.loads(raw))
                         for variant, raw in conn.execute(

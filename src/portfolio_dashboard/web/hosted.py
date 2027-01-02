@@ -138,7 +138,7 @@ def _load_snapshot_source(environ: Mapping[str, str]) -> tuple[SnapshotSource, t
     except ConfigurationError as exc:
         raise _HostedConfigError(_translate_r2_error(str(exc))) from None
     try:
-        client = _build_s3_client(r2_config)
+        client = _build_s3_client(r2_config, bounded=True)
     except (BotoCoreError, ValueError):
         raise _HostedConfigError(
             f"Hosted-Konfiguration ungültig: {', '.join(_R2_ENV_NAMES)}."

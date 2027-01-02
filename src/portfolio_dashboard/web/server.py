@@ -495,8 +495,8 @@ def snapshot_status(coordinator: SnapshotCoordinator, now: datetime) -> dict[str
 
     ``stale`` follows the Streamlit banner (#203, #467): it is true whenever the app must
     not show the data without a warning (Depot data older than one trading day or of
-    unknown age in a manifest with ``source_times``, last run failed, unsupported
-    ``snapshot_schema`` or no usable snapshot), and ``reason`` then names the cause in
+    unknown age in a manifest with ``source_times``, last run or refresh failed,
+    unsupported ``snapshot_schema`` or no usable snapshot), and ``reason`` then names the cause in
     German. ``generated_at`` keeps the manifest generation timestamp separately from
     ``daily_at`` (the actual Depot data timestamp) and ``live_at`` (the active live
     overlay). ``age_minutes`` refers to the newest usable Depot/live stand, or ``None``
@@ -729,7 +729,7 @@ def create_app(
     if source is None:
         return app
 
-    coordinator = SnapshotCoordinator(source, clock=clock, demo=demo)
+    coordinator = SnapshotCoordinator(source, clock=clock, demo=demo, retain_snapshot=read_only_hosted)
     # The coordinator holds mutable cached and pinned state, and FastAPI runs
     # sync routes in a thread pool.
     coordinator_lock = threading.Lock()
