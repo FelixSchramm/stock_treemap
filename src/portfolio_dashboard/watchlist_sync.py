@@ -85,6 +85,8 @@ _TRANSIENT_PREWRITE_REASONS = frozenset({
     "sheet_transport_error",
     "sheet_rate_limited",
     "sheet_unavailable",
+    # The journal transaction rolls back as a whole, so this outcome never hides a stored entry.
+    "journal_db_unavailable",
 })
 _CREDENTIAL_PAUSE_REASONS = frozenset({
     "sheet_authentication_failed",
@@ -279,7 +281,7 @@ def _recovery_action_for(result: MembershipWriteResult) -> WatchlistRecoveryActi
 
 
 def _is_guaranteed_prewrite_transient(result: MembershipWriteResult) -> bool:
-    """True only when a transient failure occurred provably before any Sheet POST."""
+    """True only when a transient failure occurred provably before any write."""
     return (
         result.status is MembershipWriteStatus.REFUSED
         and not result.written_ranges
