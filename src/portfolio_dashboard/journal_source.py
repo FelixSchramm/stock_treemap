@@ -1,19 +1,26 @@
-"""Source-independent reads of the journal, watchlist and leverage inputs."""
+"""Source-independent reads of the journal, watchlist and leverage inputs.
+
+The Sheet adapter is imported only when a Sheet source is built, because the
+app imports this module and must not load the adapter (test_runtime_guard.py).
+"""
+
+from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from portfolio_dashboard.config import SourceConfig
-from portfolio_dashboard.sheets_adapter import (
-    JournalReadResult,
-    JournalSheetsReader,
-    LeverageReadResult,
-    SheetsSession,
-    read_leverage,
-)
 from portfolio_dashboard.watchlist_sheet import WatchlistSnapshot
+
+if TYPE_CHECKING:
+    from portfolio_dashboard.sheets_adapter import (
+        JournalReadResult,
+        JournalSheetsReader,
+        LeverageReadResult,
+        SheetsSession,
+    )
 
 
 class JournalSource(Protocol):
@@ -44,6 +51,8 @@ class SheetsJournalSource:
 
     def __post_init__(self) -> None:
         """Validate the Sheet configuration without making a request."""
+        from portfolio_dashboard.sheets_adapter import JournalSheetsReader
+
         object.__setattr__(
             self, "_journal", JournalSheetsReader(self.source, self.session, self.venues),
         )
@@ -63,4 +72,6 @@ class SheetsJournalSource:
 
     def read_leverage(self, attempted_at: datetime) -> LeverageReadResult:
         """Read the optional leverage tab separately from the journal."""
+        from portfolio_dashboard.sheets_adapter import read_leverage
+
         return read_leverage(self.source, self.session, attempted_at=attempted_at)

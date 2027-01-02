@@ -10,6 +10,7 @@ from collections.abc import Callable
 from datetime import date, time, timedelta
 from decimal import Decimal
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from dateutil.easter import easter
 from exchange_calendars.exchange_calendar_xams import XAMSExchangeCalendar
@@ -37,7 +38,9 @@ from portfolio_dashboard.models import ProviderMapping, QuoteUnit, SnapshotStatu
 from portfolio_dashboard.price_periods import SessionCalendar, session_calendar
 from portfolio_dashboard.quote_cache import QuoteCache
 from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
-from portfolio_dashboard.sheets_adapter import JournalReadResult
+
+if TYPE_CHECKING:
+    from portfolio_dashboard.sheets_adapter import JournalReadResult
 
 # Regular hours (Europe/Berlin) per supported Yahoo exchangeName code.
 VENUE_HOURS = {
