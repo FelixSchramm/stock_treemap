@@ -3715,6 +3715,23 @@ def test_hosted_guard_covers_the_dashboard_until_the_newest_check_confirms_the_o
     }
 
 
+@pytest.mark.parametrize(("dataset", "links"), [
+    ({"hosted": "true"}, ["/accounts"]), ({"hosted": "true", "ownerOnly": "true"}, []),
+], ids=["approval", "owner-only"])
+def test_hosted_dashboard_links_to_the_accounts_unless_owner_only(dataset, links):
+    """#505: an owner-only host has no ``/accounts`` page, so the status bar offers no link to it."""
+    result = _guard(
+        f"document.documentElement = {{ dataset: {json.dumps(dataset)} }};\n" + """
+        const added = [];
+        signOutButton.before = (node) => added.push(node.attributes.href);
+        await protectHostedShell(start);
+        console.log(JSON.stringify({ added, signOutHidden: signOutButton.hidden }));
+        """
+    )
+
+    assert result == {"added": links, "signOutHidden": False}
+
+
 @pytest.mark.parametrize("status", [401, 403])
 def test_hosted_guard_covers_the_dashboard_from_the_refusal_on(status):
     """#561 AC2: a refused request hides private content at once, not only once the session route answers."""

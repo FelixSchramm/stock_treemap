@@ -211,35 +211,32 @@ def test_r2_client_build_error_exits_without_leaking_details(hosted_env):
     assert _R2_SETTINGS["R2_SECRET_ACCESS_KEY"] not in message
 
 
-def test_every_missing_subset_of_settings_exits_or_denies_depot(hosted_env):
+@pytest.mark.parametrize("source", ["dir", "r2"])
+def test_every_missing_subset_of_settings_exits_or_denies_depot(hosted_env, source):
     """AC2: no combination of missing settings can return an app without sign-in."""
-    dir_keys = ("APP_AUTH_MODE", "APP_AUTH_PRODUCT_KEY", "APP_AUTH_PROVIDER_PROJECT",
-                "APP_AUTH_ORIGIN", "APP_AUTH_DISPLAY_NAME", "APP_AUTH_LOGO",
-                "APP_AUTH_THEME", "HOST_OWNER_SUBJECT", "HOST_IDENTITY_DIR",
-                "PORTFOLIO_SNAPSHOT_DIR")
-    # All single omissions and pairwise omissions across dir mode and R2 mode, plus full empty env.
-    # Also check every non-empty subset of the 4 R2 keys with base settings present.
-    cases = [{}]
-    for size in (1, 2):
-        for omit in itertools.combinations(dir_keys, size):
-            cases.append({k: v for k, v in hosted_env["dir"].items() if k not in omit})
-    for omit_count in range(1, len(_R2_SETTINGS) + 1):
-        for omit in itertools.combinations(_R2_SETTINGS, omit_count):
-            cases.append({k: v for k, v in hosted_env["r2"].items() if k not in omit})
-    for omit in ("APP_AUTH_MODE", "HOST_OWNER_SUBJECT", "HOST_IDENTITY_DIR"):
-        cases.append({k: v for k, v in hosted_env["r2"].items() if k != omit})
-    for settings in (hosted_env["dir"], hosted_env["r2"]):
-        cases.append(settings)
+    complete = hosted_env[source]
+    started = []
+    for size in range(len(complete) + 1):
+        for names in itertools.combinations(complete, size):
+            try:
+                app = web_hosted.build_app({name: complete[name] for name in names})
+            except SystemExit as exc:
+                assert str(exc)
+                continue
+            started.append(set(complete) - set(names))
+            response = _client(app, _TREE).get("/api/depot")
+            assert response.status_code == 401
+            assert _HOLDING not in response.text
+    # Only the web API key is optional; without it the sign-in actions stay disabled.
+    assert started == [{"APP_AUTH_FIREBASE_API_KEY"}, set()]
 
-    for settings in cases:
-        try:
-            app = web_hosted.build_app(settings)
-        except SystemExit as exc:
-            assert str(exc)
-            continue
-        response = _client(app, _TREE).get("/api/depot")
-        assert response.status_code == 401
-        assert _HOLDING not in response.text
+
+def test_snapshot_dir_without_a_known_home_exits_naming_key_not_value(hosted_env):
+    """AC1: an unresolvable ``~`` path ends the start with the setting's name instead of a traceback."""
+    settings = hosted_env["base"] | {"PORTFOLIO_SNAPSHOT_DIR": f"~{_SECRET_SENTINEL}/snapshot"}
+    with pytest.raises(SystemExit, match="PORTFOLIO_SNAPSHOT_DIR") as exc:
+        web_hosted.build_app(settings)
+    assert _SECRET_SENTINEL not in str(exc.value)
 
 
 def test_snapshot_dir_pointing_at_demo_snapshot_still_requires_sign_in(hosted_env):

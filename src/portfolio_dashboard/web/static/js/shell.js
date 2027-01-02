@@ -142,7 +142,7 @@ export async function protectHostedShell(start) {
   signOutButton.hidden = false;
   signOutButton.addEventListener("click", signOutHere);
   // Built here, so the direct private app and owner-only hosts ship no link to /accounts.
-  if (!document.documentElement.hasAttribute("data-owner-only")) {
+  if (document.documentElement?.dataset?.ownerOnly !== "true") {
     signOutButton.before(el("a", { id: "accounts-link", href: "/accounts" }, "Konten"));
   }
   const heading = document.querySelector("#view h1");

@@ -122,8 +122,11 @@ def _load_snapshot_source(environ: Mapping[str, str]) -> tuple[SnapshotSource, t
             f"{', '.join(_R2_ENV_NAMES)} setzen."
         )
     if snapshot_dir:
-        resolved = Path(snapshot_dir).expanduser().resolve()
-        return SnapshotSource.from_dir(snapshot_dir), (resolved,)
+        try:
+            root = Path(snapshot_dir).expanduser().resolve()
+        except RuntimeError:  # "~" without a known home directory
+            raise _HostedConfigError(f"Hosted-Konfiguration ungültig: {_SNAPSHOT_DIR_KEY}.") from None
+        return SnapshotSource.from_dir(root), (root,)
 
     if len(r2_present) != len(_R2_ENV_MAP):
         missing = [env_name for env_name in _R2_ENV_NAMES if env_name not in r2_present]
