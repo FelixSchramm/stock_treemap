@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 680
-current_pr: null
+current_pr: 713
 integration_branch: agents/private-hosting
 issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 ---
@@ -17,15 +17,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- Issue **#680** — PR **#713** (`issue-680-per-account-sessions`), awaiting review.
 
 ## Next step
 
-- Start with issue **#680** as `WORKER`.
+- Review PR **#713** for issue **#680** as `REVIEWER` (wait for GitHub CI to turn green before merging).
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- `#680`: `_MAX_SESSIONS_PER_ACCOUNT = 3`; full-pool 503 reuses `_UNAVAILABLE` (fixed German text, avoids pool-state oracle) and leaves the caller's existing bootstrap/session intact. Owner sign-ins evict the oldest non-owner session first; same-account session rotation replaces its handle in place.
 
 ## Known pitfalls
 
