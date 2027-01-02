@@ -27,6 +27,10 @@ from portfolio_dashboard.journal_db.compare import (
     sanitize_codes,
 )
 from portfolio_dashboard.journal_db.database import configured_journal_path
+from portfolio_dashboard.journal_db.sheet_copy import (
+    is_sheet_copy_enabled,
+    run_sheet_copy,
+)
 from portfolio_dashboard.journal_source import (
     JournalSource,
     build_journal_source,
@@ -459,6 +463,32 @@ def _run_journal_compare(
         _LOG.warning("Journalvergleich fehlgeschlagen code=compare_failed")
 
 
+def _run_journal_sheet_copy(
+    settings: BackendSettings, clock: Callable[[], datetime],
+) -> None:
+    """Update the opt-in read-only Sheet copy without affecting the depot run."""
+    if not is_sheet_copy_enabled():
+        return
+    source = settings.app_config.source
+    journal_path = configured_journal_path()
+    if source.kind is not SourceKind.JOURNAL_DB or journal_path is None:
+        return
+    try:
+        from portfolio_dashboard.watchlist_writer import build_writer_session
+
+        outcome = run_sheet_copy(
+            journal_path, os.environ, clock=clock, session_factory=build_writer_session,
+        )
+        if outcome.status != "updated":
+            _LOG.warning(
+                "Journal-Sheet-Kopie nicht aktualisiert status=%s code=%s",
+                outcome.status, outcome.code,
+            )
+    except Exception:
+        # The run is already published and recorded; nothing here may turn it into a failure.
+        _LOG.warning("Journal-Sheet-Kopie fehlgeschlagen code=copy_failed")
+
+
 def run_steps(
     db: sqlite3.Connection, db_path: Path, run: store.Run, steps: tuple[str, ...], *,
     settings_loader: Callable[[], BackendSettings], clock: Callable[[], datetime],
@@ -581,6 +611,7 @@ def run_steps(
         record_run(result)
         if run.kind == "daily" and publish is not None:
             _run_journal_compare(db, settings, day, clock)
+            _run_journal_sheet_copy(settings, clock)
         return result
     except Exception as exc:
         if isinstance(exc, (_DailyError, SheetsCredentialError)):

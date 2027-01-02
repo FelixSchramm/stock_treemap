@@ -39,6 +39,12 @@ from portfolio_dashboard.journal_db.database import (
     configured_journal_path,
     open_current_journal,
 )
+from portfolio_dashboard.journal_db.sheet_copy import (
+    CopyOutcome,
+    is_sheet_copy_enabled,
+    run_sheet_copy,
+    snapshot_copy_environ,
+)
 from portfolio_dashboard.journal_layout import (
     JournalLayoutError,
     load_journal_layout,
@@ -253,6 +259,26 @@ def _build_refresh_client(environ: Mapping[str, str]) -> LocalRequestClient | No
     return LocalRequestClient(Path(raw_inputs), Path(raw_snapshot))
 
 
+def _build_sheet_copy_runner(
+    environ: Mapping[str, str],
+    journal_path: Path,
+) -> Callable[[], CopyOutcome] | None:
+    """Build the opt-in Sheet copy callback when ``JOURNAL_SHEET_COPY_ENABLED=1``."""
+    if not is_sheet_copy_enabled(environ):
+        return None
+    if validate_journal_source(environ) is not SourceKind.JOURNAL_DB:
+        return None
+    env_snapshot = snapshot_copy_environ(environ)
+
+    def run() -> CopyOutcome:
+        """Update the three read-only Sheet copy tabs from the active database."""
+        return run_sheet_copy(
+            journal_path, env_snapshot, session_factory=build_writer_session,
+        )
+
+    return run
+
+
 def _build_booking_service(
     environ: Mapping[str, str],
     journal_reader: Callable[[datetime], JournalReadResult] | None,
@@ -271,9 +297,13 @@ def _build_booking_service(
         return None
     source_kind = validate_journal_source(environ)
     if source_kind is SourceKind.JOURNAL_DB:
+        journal_path = Path(environ["JOURNAL_DB_FILE"].strip())
         return DatabaseBookingService(
-            Path(environ["JOURNAL_DB_FILE"].strip()),
-            source=source_kind, writes_enabled=True, refresh_client=refresh_client,
+            journal_path,
+            source=source_kind,
+            writes_enabled=True,
+            refresh_client=refresh_client,
+            sheet_copy_runner=_build_sheet_copy_runner(environ, journal_path),
         )
     if journal_reader is None:
         return BookingService(

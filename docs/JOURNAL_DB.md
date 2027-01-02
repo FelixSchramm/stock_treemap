@@ -223,6 +223,28 @@ python -m portfolio_dashboard.journal_db compare-status
 
 und bei gesetztem `JOURNAL_COMPARE_ENABLED=1` das MCP-Werkzeug `get_status` im Feld `journal_compare`.
 
+## Schreibgeschützte Kopie im Sheet
+
+Mit `JOURNAL_SHEET_COPY_ENABLED=1` schreibt die Anwendung eine reine Lesekopie der aktiven Journaldatenbank in drei eigene Sheet-Reiter — nur wenn `PORTFOLIO_SOURCE=journal_db` gilt, `JOURNAL_DB_FILE` gesetzt ist und die Aktiv-Markierung (`journal_aktiv`) vorliegt. Standardmäßig ist die Kopie ausgeschaltet.
+
+**Einrichtung durch den Eigentümer (einmalig):**
+
+1. Im Ziel-Sheet drei leere Reiter mit genau diesen Namen anlegen:
+   - `Kopie Transaktionen`
+   - `Kopie Instrumente`
+   - `Kopie Watchlist`
+2. Die bereits vorhandenen getrennten Schreibzugangsdaten (`JOURNAL_WRITER_CREDENTIALS_FILE` oder `WATCHLIST_WRITER_CREDENTIALS_FILE` sowie `JOURNAL_WRITER_SHEET_ID` oder `WATCHLIST_WRITER_SHEET_ID`) bereitstellen. Der Leseschlüssel (`PORTFOLIO_SHEETS_CREDENTIALS_FILE`) wird abgewiesen.
+3. `JOURNAL_SHEET_COPY_ENABLED=1` setzen.
+
+**Verhalten und Schutzregeln:**
+
+- Vor jedem Schreiben prüft der Schreiber, ob alle drei Reiter entweder vollständig leer sind oder in Zelle `A1` seine eigene Markierung (`Nur-Lese-Kopie aus der Journaldatenbank …`) als Klartext tragen. Enthält ein Reiter fremden Inhalt (oder eine Formel in `A1`), wird kein Reiter verändert und der Status lautet `Kopie nicht aktualisiert`.
+- Der Schreiber lehnt jeden Bereich außerhalb der drei Reiter ab — auch bei veränderter Konfiguration. Bestehende Reiter, Formeln und Formatierungen werden nie verändert, und es werden keine Änderungen aus der Kopie zurückgelesen.
+- Zeile 1 enthält den Zeitpunkt der Kopie sowie den Hinweis, dass Änderungen hier keine Wirkung haben. Zeile 2 enthält die Spaltenüberschriften.
+- Jeder Lauf leert die drei Reiter vollständig und schreibt alle gültigen Buchungen (`buchung_gueltig`), Instrumente und aktiven Watchlist-Einträge (`aktiv = 1`) mit `valueInputOption=RAW`. Texte, die mit `=`, `+`, `-` oder `@` beginnen, bleiben dadurch unveränderter Klartext und werden nie zu Formeln. Weniger Zeilen als beim vorherigen Lauf lassen keine alten Zeilen stehen.
+- Die Kopie läuft nach jeder gespeicherten Buchung, Korrektur oder Rücknahme (nicht bei manuellen Kursen) sowie nach der Veröffentlichung des Tageslaufs. Watchlist-Änderungen erscheinen bei der nächsten Buchung oder beim nächsten Tageslauf.
+- Schlägt die Kopie fehl, bleibt die Buchung in der Datenbank gespeichert; die MCP-Antwort meldet im Feld `sheet_copy` den ausstehenden Stand (`status: "pending"`). Der nächste Lauf schreibt den vollständigen Stand erneut und repariert die Kopie.
+
 ## Sicherung, Fehlerfall und Rückweg
 
 Migrationen gehen nur vorwärts. Vor dem ersten Öffnen mit einem neuen Code-Stand alle Datenbankverbindungen schließen. Die Datei kopieren, wenn keine Datei mit Endung `-journal`, `-wal` oder `-shm` mehr daneben liegt:

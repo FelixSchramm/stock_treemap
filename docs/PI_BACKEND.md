@@ -75,6 +75,7 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `PORTFOLIO_SOURCE` | Nein | Standard ist `google_sheets`. `journal_db` erfordert `JOURNAL_DB_FILE` und liest Depot, Watchlist, Rendite, Risiko und Hebeldaten aus der [Journaldatenbank](JOURNAL_DB.md), ohne eine Google-Sitzung aufzubauen. |
 | `JOURNAL_DB_FILE` | Für `journal_db` | Absoluter Pfad zur privaten [Journaldatenbank](JOURNAL_DB.md). |
 | `JOURNAL_COMPARE_ENABLED` | Nein | Mit `1` vergleicht der Tageslauf nach der Veröffentlichung das Sheet mit der Journaldatenbank ([Nächtlicher Vergleich](JOURNAL_DB.md#nächtlicher-vergleich)). Standardmäßig aus. |
+| `JOURNAL_SHEET_COPY_ENABLED` | Nein | Mit `1` aktualisiert die Anwendung bei aktivem `journal_db` die drei eigenen Lesereiter im Sheet ([Schreibgeschützte Kopie im Sheet](JOURNAL_DB.md#schreibgeschützte-kopie-im-sheet)). Standardmäßig aus. |
 | `PORTFOLIO_PROVIDER` | Nein | Unterstützter Wert und Standard ist `yfinance`. |
 | `SEC_USER_AGENT` | Nein | Kontaktkennung für SEC-Abrufe, etwa `<Name und Kontakt>`. |
 

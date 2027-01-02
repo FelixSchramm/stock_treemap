@@ -48,6 +48,10 @@ from portfolio_dashboard.journal_db.rules import (
     booking_check_value,
     check_booking,
 )
+from portfolio_dashboard.journal_db.sheet_copy import (
+    COPY_PENDING_MESSAGE,
+    CopyOutcome,
+)
 from portfolio_dashboard.ledger import (
     INFLOWS,
     Transaction,
@@ -327,12 +331,15 @@ class DatabaseBookingService(_BookingRefresh):
 
     def __init__(
         self, path: Path, *, source: SourceKind, writes_enabled: bool,
-        refresh_client: LocalRequestClient | None = None, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        refresh_client: LocalRequestClient | None = None,
+        sheet_copy_runner: Callable[[], CopyOutcome] | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """Bind the service to one configured journal path and source."""
         super().__init__(refresh_client, clock, MAX_PREVIEWS)
         self._path = path
         self.enabled = writes_enabled and source is SourceKind.JOURNAL_DB
+        self._sheet_copy_runner = sheet_copy_runner
         self._previews: dict[str, _Preview] = {}
 
     @contextmanager
@@ -770,6 +777,17 @@ class DatabaseBookingService(_BookingRefresh):
                 reason = exc if isinstance(exc, backup.BackupError) else type(exc).__name__
                 logger.warning("booking_backup_pending reason=%s", reason)
                 result["backup"] = {"status": "pending", "message": _BACKUP_PENDING}
+            if preview.price is None and self._sheet_copy_runner is not None:
+                try:
+                    copy_outcome = self._sheet_copy_runner()
+                    result["sheet_copy"] = copy_outcome.as_dict()
+                except Exception as exc:
+                    logger.warning("booking_sheet_copy_pending reason=%s", type(exc).__name__)
+                    result["sheet_copy"] = {
+                        "status": "pending",
+                        "code": "copy_failed",
+                        "message": COPY_PENDING_MESSAGE,
+                    }
             try:
                 result["refresh"] = self._queue_depot_refresh()
             except Exception:
@@ -867,10 +885,11 @@ class DatabaseBookingService(_BookingRefresh):
         result = self._receipt(written, batch=batch, status="already_written", message=_ALREADY_WRITTEN)
         return self._after_restart(result)
 
-    @staticmethod
-    def _after_restart(result: dict[str, object]) -> dict[str, object]:
+    def _after_restart(self, result: dict[str, object]) -> dict[str, object]:
         """Mark follow-up status unknown after replaying a durable receipt."""
         result["backup"] = {"status": "unknown", "message": _REPLAY_PENDING}
+        if self._sheet_copy_runner is not None:
+            result["sheet_copy"] = {"status": "unknown", "message": _REPLAY_PENDING}
         refresh = _not_queued_refresh_payload(reason=None, message=_REPLAY_PENDING, label="unbekannt")
         refresh["status"] = "unknown"
         result["refresh"] = refresh
