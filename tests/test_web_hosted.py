@@ -38,9 +38,12 @@ from test_web_isolation import (
     _MEMBER,
     _NOW,
     _OWNER,
+    _SDK,
+    _SDK_URL,
     _STATUS,
     _TREE,
     _TREE_SESSION,
+    _VISIBILITY,
     _client,
     _documented_routes,
     _exchange,
@@ -709,6 +712,120 @@ def test_hosted_browser_reuses_assets_and_forgets_private_history(hosted_env, tm
                 server.should_exit = True
                 thread.join(timeout=10)
                 assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_hosted_browser_release_check(hosted_env, hosted_storage_clock, width):
+    """#509 AC5: walk the real hosted app without network, a live identity provider or real data."""
+    origin = _TREE["APP_AUTH_ORIGIN"]
+    client = _client(web_hosted.build_app(hosted_env["r2"]), _TREE)
+    storage = hosted_env["r2_client"]
+    errors = []
+
+    def respond(route):
+        """Serve the synthetic SDK and replay same-origin requests with the browser's own cookies."""
+        request = route.request
+        if request.url.startswith(_SDK_URL):
+            route.fulfill(content_type="text/javascript", headers={"Access-Control-Allow-Origin": "*"},
+                          body=_SDK[request.url.removeprefix(_SDK_URL)])
+            return
+        if not request.url.startswith(f"{origin}/"):
+            route.abort()
+            return
+        client.cookies.clear()
+        headers = {name: value for name, value in request.all_headers().items()
+                   if name in {"content-type", "cookie", "origin", "x-csrf-token"}}
+        response = client.request(request.method, request.url, headers=headers,
+                                  content=request.post_data_buffer, follow_redirects=False)
+        reply_headers = {"content-type": response.headers.get("content-type", "text/plain")}
+        if cookies := response.headers.get_list("set-cookie"):
+            reply_headers["set-cookie"] = "\n".join(cookies)
+        route.fulfill(status=response.status_code, headers=reply_headers, body=response.content)
+
+    with sync_playwright() as driver:
+        chromium = shutil.which("chromium") or shutil.which("google-chrome") or driver.chromium.executable_path
+        if not Path(chromium).is_file():
+            pytest.skip("Chromium is not installed")
+        browser = driver.chromium.launch(executable_path=chromium)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 844 if width == 390 else 800})
+            page.route("**/*", respond)
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            view = page.locator("#view")
+            status = page.locator("#status")
+            heading = page.locator("#auth-heading")
+
+            def sign_in(account, expected_status):
+                """Submit the browser form and verify the hosted session exchange."""
+                submit = page.locator("#auth-submit")
+                expect(submit).to_be_enabled()
+                page.locator("#auth-email").fill(f"{account}@example.test")
+                page.locator("#auth-password").fill("synthetic-password")
+                with page.expect_response(lambda response: response.url == f"{origin}{_STATUS}"
+                                          and response.request.method == "POST") as exchange:
+                    submit.click()
+                assert exchange.value.status == expected_status
+
+            page.goto(f"{origin}/")
+            sign_in("member", 403)
+            expect(page.locator("#auth-message")).to_contain_text("fehlgeschlagen")
+            expect(heading).to_have_text("Anmelden")
+            expect(view).to_have_count(0)
+            assert storage.calls == []
+
+            sign_in("owner", 200)
+            page.wait_for_url(f"{origin}/dashboard#/start")
+            expect(status).to_contain_text("Datenstand:")
+            expect(status).not_to_have_class("stale")
+            for name, fragment, api in (
+                ("Depot", "depot", "/api/depot"),
+                ("Depot", "depot/rendite", "/api/depot/performance"),
+                ("Depot", "depot/risiko", "/api/depot/risk"),
+                ("Watchlist", "watchlist", "/api/watchlist"),
+                ("Märkte", "maerkte", "/api/markets"),
+                ("Technik", "technik", "/api/analysis/navigation"),
+                ("Fundamental", "fundamental/innerer-wert", "/api/valuation"),
+                ("Sentiment", "sentiment", "/api/analysis/navigation"),
+                ("Handbuch", "handbuch", "/api/handbook"),
+                ("Start", "start", "/api/start"),
+            ):
+                with page.expect_response(lambda response: response.url.partition("?")[0] == f"{origin}{api}",
+                                          timeout=10_000) as loaded:
+                    page.goto(f"{origin}/dashboard#/{fragment}")
+                assert loaded.value.ok
+                assert loaded.value.json().get("available", True), fragment
+                expect(view.locator("h1")).to_have_text(name)
+                expect(view).not_to_contain_text("wird geladen")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), fragment
+
+            hosted_storage_clock[0] += timedelta(days=7)
+            page.evaluate(_VISIBILITY, "hidden")
+            page.evaluate(_VISIBILITY, "visible")
+            page.wait_for_url(f"{origin}/#/start")
+            expect(heading).to_have_text("Anmelden")
+            expect(view).to_have_count(0)
+
+            sign_in("owner", 200)
+            page.wait_for_url(f"{origin}/dashboard#/start")
+            expect(status).to_have_class("stale")
+            expect(status).to_contain_text("älter als ein Handelstag")
+            storage.offline = True
+            hosted_storage_clock[0] += timedelta(seconds=MANIFEST_TTL_SECONDS)
+            page.goto(f"{origin}/dashboard#/depot")
+            page.reload()
+            expect(status).to_contain_text(REFRESH_FAILED_MESSAGE)
+            expect(view).to_contain_text(_HOLDING)
+
+            with page.expect_response(f"{origin}{_LOGOUT}") as logout:
+                page.locator("#sign-out").click()
+            assert logout.value.status == 204
+            page.wait_for_url(f"{origin}/")
+            expect(heading).to_have_text("Anmelden")
+            expect(view).to_have_count(0)
+            assert not any(cookie["name"] == _TREE_SESSION for cookie in page.context.cookies(origin))
+            assert errors == []
+        finally:
+            browser.close()
 
 
 @pytest.mark.parametrize("bad_value", ["true", "yes", "2", f"{_SECRET_SENTINEL}\n"])

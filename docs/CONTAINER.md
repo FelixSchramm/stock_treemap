@@ -92,10 +92,10 @@ mitsamt Manifest und referenzierten Objekten bis zum Ende der Prüfung auf.
 
 1. **Aktualisieren.** Starte zuerst die Web-App mit dem neuen Digest. Ihr Reader
    unterstützt das aktuelle und das unmittelbar vorherige Snapshot-Schema.
-   Prüfe `/health`, die öffentliche Anmeldung und als Besitzer den bisherigen
-   Datenstand. Aktualisiere erst dann den Rechenworker. Warte auf eine vollständige
-   Veröffentlichung und prüfe Schema und Zeitstempel über `/api/status` sowie
-   die Anzeige im Depot.
+   Führe die [anonyme Hosted-Prüfung](HOSTED_CHECK.md) aus und prüfe als Besitzer
+   den bisherigen Datenstand. Aktualisiere erst dann den Rechenworker. Warte
+   auf eine vollständige Veröffentlichung und prüfe Schema und Zeitstempel
+   über `/api/status` sowie die Anzeige im Depot.
 2. **Zurückrollen.** Rolle zuerst den Rechenworker zurück und beende
    Veröffentlichungen der neuen Version. Veröffentliche einen vollständigen
    Tagesstand im vorigen Schema durch den zurückgesetzten Worker oder stelle
