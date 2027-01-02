@@ -127,7 +127,7 @@ jobs:
           import tempfile
           import time
           from urllib.error import HTTPError, URLError
-          from urllib.request import urlopen
+          from urllib.request import Request, urlopen
 
           from firebase_admin import auth
 
@@ -146,8 +146,12 @@ jobs:
                   if time.monotonic() >= deadline:
                       raise
                   time.sleep(0.25)
+          # Match the configured TLS proxy so the request reaches the session guard.
+          depot = Request(base + "/api/depot", headers={
+              "Host": "depot.example.test", "X-Forwarded-Proto": "https",
+          })
           try:
-              urlopen(base + "/api/depot", timeout=3).close()
+              urlopen(depot, timeout=3).close()
           except HTTPError as exc:
               assert exc.code == 401
           else:
