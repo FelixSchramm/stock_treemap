@@ -1,7 +1,7 @@
 ---
-next_role: REVIEWER
-current_issue: 695
-current_pr: 708
+next_role: WORKER
+current_issue: 696
+current_pr: null
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -16,14 +16,15 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 - #490 to #494 and #693: common journal source, database reads, substitute prices and database bookings (PRs #697 to #700, #702, #704, merged).
 - #694: corrections, undo, watchlist changes and manual prices go to the selected journal; the active marker stops all Sheet writers (PR #705, merged).
 - #495: nightly Sheet-vs-database comparison after the published daily run, clean-day counter and alert, off by default (PR #706, merged).
+- #695: read-only copy of the active journal in three own Sheet tabs after each booking and nightly, off by default (PR #708, merged).
 
 ## In progress
 
-- **#695** (read-only copy of the journal in the Sheet): PR #708 open against `agents/journal-source`, awaiting review and full CI run.
+- Nothing open.
 
 ## Next step
 
-- Review PR #708 for **#695** as `REVIEWER`.
+- Implement **#696** (check, switch and roll back the journal source with one guide) as `WORKER`, the last issue of the epic.
 
 ## Open questions / decisions taken
 
