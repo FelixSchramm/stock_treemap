@@ -12,7 +12,7 @@ Das Journal liegt bisher nur im Sheet. Eine kleine Datenbank soll es vollständi
 ## Entscheidung
 
 - **Technik:** lokale SQLite-Datei über die Standardbibliothek. Das SQL bleibt in dem Umfang, den Cloudflare D1 annimmt.
-- **Ort:** `JOURNAL_DB_FILE` ist die einzige Einstellung; ohne sie verhält sich die App wie bisher. Die Datei ist privat (0600, Verzeichnis 0700) und liegt außerhalb von Repository, Web-Dateien und Snapshot-Ordnern ([Regeln](../JOURNAL_DB.md)). Die lebende Datei wird nicht verschlüsselt.
+- **Ort:** `JOURNAL_DB_FILE` schaltet die Datenbank ein; ohne die Variable verhält sich die App wie bisher. Die Datei ist privat (0600, Verzeichnis 0700) und liegt außerhalb von Repository, Web-Dateien und Snapshot-Ordnern ([Regeln](../JOURNAL_DB.md)). Die lebende Datei wird nicht verschlüsselt.
 - **Schema:** nummerierte SQL-Dateien, Stand in `PRAGMA user_version`, je Migration eine Transaktion, nur vorwärts. Eine neuere Datei wird abgelehnt.
 - **Werte:** Dezimalzahlen als kanonischer Text und in Python als `Decimal`, nie als Float; Datumswerte als ISO-Text.
 - **Konten:** `konto_id` gehört von Anfang an zu jeder Tabelle mit Besitzerbezug; es gibt nur das Konto `1`.

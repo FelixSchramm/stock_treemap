@@ -127,13 +127,15 @@ ORDER BY datum, txn_id;
 
 ## Verschlüsselte Sicherung
 
-Für den Schlüssel einen absoluten Pfad in einem eigenen Verzeichnis ohne Schreibrechte für andere wählen. Das Verzeichnis muss bestehen und außerhalb von Checkout, Web- und Snapshot-Ordnern liegen. `backup-key` erzeugt dort einmalig eine 32-Byte-Schlüsseldatei (0600) und lässt bestehende Dateien unverändert.
+`JOURNAL_BACKUP_KEY_FILE` enthält den absoluten Pfad der Schlüsseldatei. Dafür ein eigenes Verzeichnis ohne Schreibrechte für andere wählen. Das Verzeichnis muss bestehen und außerhalb von Checkout, Web- und Snapshot-Ordnern liegen. `backup-key` erzeugt dort einmalig eine 32-Byte-Schlüsseldatei (0600) und lässt bestehende Dateien unverändert.
 
 ```bash
 python -m portfolio_dashboard.journal_db backup-key --create "$JOURNAL_BACKUP_KEY_FILE"
 ```
 
 Die Schlüsseldatei als Datei im Passwortmanager hinterlegen. Bei Kartenverlust wird genau diese Datei benötigt. Für den Upload gelten dieselben R2-Einstellungen wie beim [Pi-Backend](PI_BACKEND.md#umgebung): `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` und `R2_BUCKET`.
+
+**Vor der ersten Sicherung die Bucket-Regeln prüfen:** Lifecycle- und Bucket-Lock-Regel der täglichen Sicherung dürfen nur für den Präfix `backup/master-` gelten ([Pi-Backend](PI_BACKEND.md#r2-bucket-und-zugangsdaten)). Mit dem Präfix `backup/` würde Cloudflare auch die Journalkopien nach 14 Tagen löschen, und die Sperre würde das Aufräumen mit `backup_pending` abbrechen.
 
 Ein Import mit gespeicherten Änderungen legt nach dem Commit eine konsistente SQLite-Kopie an. Die Kopie wird mit gzip komprimiert und mit AES-256-GCM verschlüsselt, bevor sie unter `<JOURNAL_DB_FILE>.backups/` gespeichert und nach `backup/journal/` im privaten R2-Bucket übertragen wird. Im Importbericht steht das Ergebnis im Feld `backup`. Ein Sicherungsfehler lässt den bereits gespeicherten Import bestehen. `backup` erstellt auch ohne Import eine neue Sicherung. `backup --pending` eignet sich für einen Timer und überträgt die vorgemerkten Dateien erneut.
 
@@ -145,9 +147,10 @@ python -m portfolio_dashboard.journal_db backup --pending
 - `backup_key_missing` oder `backup_key_invalid`: Schlüsselpfad, Zugriff und Dateirechte prüfen. Ohne gültigen Schlüssel wird keine neue Sicherung erstellt und nichts hochgeladen. Nach der Behebung mit `backup` eine neue Kopie erstellen.
 - `backup_pending`: Der Upload oder die Aufbewahrung muss erneut versucht werden. Die lokale Datei mit Endung `.pending` bleibt bis zum bestätigten Upload erhalten. Ein neuer Versuch verwendet denselben Objektschlüssel.
 - `backup_invalid` oder `backup_object_conflict` beim Nachsenden: Die betroffene Datei und den zugehörigen Schlüssel prüfen. Bei einem Konflikt liegt unter demselben R2-Objektschlüssel eine andere Datei. Die ausstehende Kopie bleibt für die Prüfung erhalten.
+- `file_unavailable` beim Nachsenden: Eine Datei im Sicherungsverzeichnis ist nicht lesbar oder hat andere Rechte als 0600. Die übrigen Kopien werden trotzdem übertragen.
 - `backup_local_failed` im Importbericht: Private Pfade, freien Speicher und Datenbankzugriff prüfen. Danach mit `backup` den gespeicherten Stand erneut sichern.
 
-Lokal und in R2 bleiben alle Kopien der letzten 48 Stunden und zusätzlich je die neueste Kopie der letzten 30 Kalendertage einschließlich heute erhalten. Es gilt UTC. Ältere Kopien werden bei Sicherungs- und Wiederholungsversuchen gelöscht. Ausstehende lokale Uploads werden bis zur erfolgreichen Übertragung aufgehoben.
+Lokal und in R2 bleiben alle Kopien der letzten 48 Stunden und zusätzlich je die neueste Kopie der letzten 30 Kalendertage einschließlich heute erhalten. Es gilt UTC. Die neueste Kopie bleibt unabhängig von ihrem Alter erhalten, auch wenn lange keine Buchung hinzukommt. Ältere Kopien werden bei Sicherungs- und Wiederholungsversuchen gelöscht. Ausstehende lokale Uploads werden bis zur erfolgreichen Übertragung aufgehoben.
 
 ### Wiederherstellung proben
 
@@ -160,14 +163,14 @@ python -m portfolio_dashboard.journal_db restore-check "$SICHERUNGSDATEI"
 ### Nach Kartenverlust wiederherstellen
 
 1. Die neueste erfolgreich hochgeladene Kopie unter `backup/journal/` herunterladen. Die Schlüsseldatei aus dem Passwortmanager in ein privates Verzeichnis zurückholen und mit Rechten 0600 unter `JOURNAL_BACKUP_KEY_FILE` eintragen.
-2. Einen absoluten, freien Zielpfad außerhalb von Checkout, Web- und Snapshot-Ordnern in einem bestehenden Verzeichnis mit Rechten 0700 wählen. Einen Code-Stand mit dem Schema der Sicherung verwenden. Bei `backup_invalid` zunächst Schlüssel, Download und passenden Code-Stand prüfen.
+2. Einen absoluten, freien Zielpfad außerhalb von Checkout, Web- und Snapshot-Ordnern in einem bestehenden Verzeichnis mit Rechten 0700 wählen. Der Code-Stand muss mindestens so neu sein wie das Schema der Sicherung; Kopien mit älterem Schema werden angenommen und unverändert zurückgeschrieben. Bei `backup_invalid` zunächst Schlüssel, Download und Code-Stand prüfen.
 
    ```bash
    python -m portfolio_dashboard.journal_db restore "$SICHERUNGSDATEI" "$NEUE_DB_DATEI"
    ```
 
 3. Buchungen und Korrekturen seit der letzten hochgeladenen Kopie anhand der Sheet-Historie und der Abrechnungen prüfen und fehlende Änderungen nachtragen. Wenn die alte Datenbank noch lesbar ist, sie samt SQLite-Begleitdateien für den Abgleich aufheben und mit `restore-check` die Zahl der neueren Buchungen feststellen.
-4. Erst danach `JOURNAL_DB_FILE` auf die wiederhergestellte Datei setzen. Falls inzwischen ein neueres Schema ausgeliefert wurde, das Upgrade wie unter [Migrationen](#migrationen) beschrieben zuerst an einer privaten Kopie erproben.
+4. Erst danach `JOURNAL_DB_FILE` auf die wiederhergestellte Datei setzen. Hat die Kopie ein älteres Schema als der Code, das Upgrade wie unter [Migrationen](#migrationen) beschrieben zuerst an einer privaten Kopie erproben.
 
 ## Sicherung, Fehlerfall und Rückweg
 
