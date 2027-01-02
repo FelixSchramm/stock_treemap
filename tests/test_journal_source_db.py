@@ -497,9 +497,13 @@ def test_db_watchlist_matches_sheet_mappings_in_name_order(db_path: Path, parity
 
     unverified = "XX0000000005"
     unverified_name = "Synthetic Amber Unverified"
-    parity_export["tables"]["instrumente"].append(
-        [unverified, unverified_name, "Aktie", "share", "", "", "Watch"]
-    )
+    tokyo, paris = "XX0000000006", "XX0000000007"
+    parity_export["tables"]["instrumente"] += [
+        [unverified, unverified_name, "Aktie", "share", "", "", "Watch"],
+        # Exchanges outside DEPOT_VENUES are priced in the watchlist only.
+        [tokyo, "Synthetic Tokyo Share", "Aktie", "share", "", "", "Watch", "TYO:9999", "9999.T", "JPX", "JPY", "2026-01-01"],
+        [paris, "Synthetic Paris Share", "Aktie", "share", "", "", "Watch", "EPA:SYP", "SYP.PA", "PAR", "EUR", "2026-01-01"],
+    ]
     wl_headers = [*BASIC_HEADERS, *OPTIONAL_HEADERS, "notiz"]
     wl_rows = [
         [NAME_FUND, "51,20", "0,5", "0,25", "FND", "ETF", "FND.DE", "GER", "EUR", "Index", FUND, "note fund"],
@@ -507,6 +511,8 @@ def test_db_watchlist_matches_sheet_mappings_in_name_order(db_path: Path, parity
         [unverified_name, "10,00", "2,0", "0,20", "", "Aktie", "", "", "", "Watch", unverified, "note amber"],
         [NAME_A, "17,25", "1,5", "0,25", "ALF", "Aktie", "ALF.DE", "GER", "EUR", "Core", STOCK_A, "note a"],
         [NAME_DERIV, "5,00", "0,1", "0,01", "", "Derivat", "", "", "", "Hebel", DERIVATIVE, "note deriv"],
+        ["Synthetic Tokyo Share", "8,00", "0,1", "0,01", "9999", "Aktie", "9999.T", "JPX", "JPY", "Watch", tokyo, ""],
+        ["Synthetic Paris Share", "9,00", "0,1", "0,01", "SYP", "Aktie", "SYP.PA", "PAR", "EUR", "Watch", paris, ""],
     ]
     parity_export["tables"]["watchlist"] = [wl_headers, *wl_rows]
     _import_into(db_path, parity_export)
@@ -528,16 +534,14 @@ def test_db_watchlist_matches_sheet_mappings_in_name_order(db_path: Path, parity
         assert item.mapping == sheet_item.mapping
         assert item.instrument_type == sheet_item.instrument_type
         assert item.category == sheet_item.category
-        assert item.ticker is None
+        assert item.ticker == sheet_item.ticker
+        assert item.status is sheet_item.status
+        assert _strip_warning_rows(item.warnings) == _strip_warning_rows(sheet_item.warnings)
         assert item.sheet_price.status is ValueStatus.MISSING
         assert item.sheet_price.price is None
         assert item.sheet_change_percent_points is None
         assert item.sheet_net_change_eur is None
-        if item.isin in {STOCK_A, STOCK_B, FUND}:
-            assert item.status is WatchlistRowStatus.MAPPED
-        else:
-            assert item.status is WatchlistRowStatus.SHEET_ONLY
-            assert item.mapping is None
+        assert (item.mapping is not None) is (item.isin in {STOCK_A, STOCK_B, FUND, tokyo, paris})
 
 
 def test_provisional_and_invalid_verified_listings_have_no_mapping(db_path: Path):

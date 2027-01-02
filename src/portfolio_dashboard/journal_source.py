@@ -207,15 +207,17 @@ def _build_watchlist_snapshot(
         ValueStatus,
     )
     from portfolio_dashboard.sheet_tables import verified_listings
-    from portfolio_dashboard.watchlist_sheet import (
-        WatchlistItem,
-        WatchlistRowStatus,
-        _mapping,
-    )
+    from portfolio_dashboard.watchlist_sheet import EXCHANGES, WatchlistItem, _mapping
 
     instruments = {record.isin: record for record in snapshot.instruments}
-    listings, listing_warnings = verified_listings(snapshot.instruments, venues)
-    listing_by_isin = {listing.isin: listing for listing in listings}
+    # The watchlist is priced on more exchanges than the depot (ADR 0011).
+    watchlist_venues = {
+        venue: currency for venue, (_, _, currency) in EXCHANGES.items() if currency is not None
+    }
+    listings, listing_warnings = verified_listings(
+        snapshot.instruments, {**watchlist_venues, **venues},
+    )
+    listed_isins = {listing.isin for listing in listings}
     warnings_by_row: dict[int, list[DataWarning]] = {}
     for warning in listing_warnings:
         if warning.source_row is not None:
@@ -231,30 +233,20 @@ def _build_watchlist_snapshot(
     warnings: list[DataWarning] = []
     symbol_rows: dict[str, int] = {}
     for source_row, (entry, record) in enumerate(joined, start=1):
-        row_warnings: list[DataWarning] = []
-        listing = None if entry.provisional else listing_by_isin.get(entry.isin)
-        if listing is not None and listing.instrument.provider_mapping is not None:
-            provider = listing.instrument.provider_mapping
-            candidate, status, mapping_warnings = _mapping(
-                {
-                    "symbol": provider.symbol,
-                    "exchange": listing.instrument.trading_venue,
-                    "currency": listing.instrument.quote_unit.currency,
-                },
-                record.instrument_type,
-                False,
-                source_row,
-                symbol_rows,
+        verified = not entry.provisional and entry.isin in listed_isins
+        cells = {
+            "symbol": record.yahoo_symbol,
+            "exchange": record.yahoo_venue,
+            "currency": record.currency,
+        } if verified else {}
+        candidate, status, row_warnings = _mapping(
+            cells, record.instrument_type, False, source_row, symbol_rows,
+        )
+        if not entry.provisional:
+            row_warnings.extend(
+                replace(warning, source_row=source_row)
+                for warning in warnings_by_row.get(record.source_row, ())
             )
-            row_warnings.extend(mapping_warnings)
-        else:
-            candidate = None
-            status = WatchlistRowStatus.SHEET_ONLY
-            if not entry.provisional:
-                row_warnings.extend(
-                    replace(warning, source_row=source_row)
-                    for warning in warnings_by_row.get(record.source_row, ())
-                )
         items.append(WatchlistItem(
             record.name,
             source_row,
@@ -263,7 +255,7 @@ def _build_watchlist_snapshot(
             None,
             status,
             candidate,
-            None,
+            record.display_ticker,
             record.instrument_type,
             record.category,
             tuple(row_warnings),
