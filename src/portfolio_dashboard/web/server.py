@@ -1156,6 +1156,13 @@ def create_app(
                 coordinator.status(refresh=True, pin=True)
         return view
 
+    if read_only_hosted:
+        # Otherwise the framework answers these paths with its English default.
+        @app.api_route("/api/reports{path:path}", methods=["GET", "POST"])
+        def reports_not_offered() -> None:
+            """Refuse the report archive and import, which the hosted app does not offer."""
+            raise HTTPException(status_code=404, detail=HOSTED_READ_ONLY_MESSAGE)
+
     def enabled_adhoc() -> AdhocRequestClient:
         """Return the ad-hoc client, or refuse while the feature is off."""
         if adhoc is None:

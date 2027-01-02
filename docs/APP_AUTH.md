@@ -366,12 +366,14 @@ Netzregeln für Schreibaufrufe.
 | `GET` | `/api/requests/{request_id}` | Besitzer lesen | Auftragsstatus. |
 | `GET` | `/api/adhoc/requests/{request_id}` | Besitzer lesen | Status eines Ad-hoc-Auftrags. |
 | `GET` | `/api/adhoc/requests/{request_id}/result` | Besitzer lesen | Ergebnis eines Ad-hoc-Auftrags. |
+| `GET` | `/api/reports{path:path}` | Besitzer lesen | Berichte und Berichtsimport gibt es online nicht: 404. |
 | `POST` | `/api/dcf/preview` | Besitzer schreiben | Ungespeicherte Vorschau mit CSRF, `Origin` und `Host`. |
 | `POST` | `/api/assumptions/{identity:path}` | abgewiesen | 403 hinter dem TLS-Proxy. |
 | `POST` | `/api/requests` | abgewiesen | 403 hinter dem TLS-Proxy. |
 | `POST` | `/api/adhoc/requests` | abgewiesen | 403 hinter dem TLS-Proxy. |
 | `POST` | `/api/adhoc/requests/{request_id}/valuation` | abgewiesen | 403 hinter dem TLS-Proxy. |
 | `POST` | `/api/adhoc/requests/{request_id}/scenarios` | abgewiesen | 403 hinter dem TLS-Proxy. |
+| `POST` | `/api/reports{path:path}` | abgewiesen | 403 hinter dem TLS-Proxy. |
 
 Mit `owner_only=False` kommen zusätzlich `GET /accounts`,
 `GET /static/js/auth/accounts.js`, `GET /static/js/dom.js` und

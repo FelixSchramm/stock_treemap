@@ -224,8 +224,8 @@ mit eigenem Firebase-Projekt; der Dienst oben bleibt dafür unverändert.
   „Online nur zum Lesen. Aktualisiert wird jede Nacht.“ Schaltflächen für nicht verfügbare Funktionen
   und die Berichtsleiste bleiben verborgen; Links auf `#/berichte` oder `#/import` öffnen Start. Im
   DCF-Editor gibt es keinen Speichern-Knopf, Änderungen aktualisieren nur die Vorschau. Direkte
-  Aufrufe abgewiesener Routen antworten mit 403 (hinter `APP_AUTH_TLS_PROXY=1`), 404 (nicht
-  registrierte Berichtsrouten) oder 503 (direkter Hosted-Betrieb) und einer festen deutschen Meldung,
+  Aufrufe abgewiesener Routen antworten mit 403 (hinter `APP_AUTH_TLS_PROXY=1`), 404
+  (Berichtsrouten) oder 503 (direkter Hosted-Betrieb) und einer festen deutschen Meldung,
   ohne Dateien zu schreiben.
 - **Einrichten:** Einstellungen, Firebase-Projekt, Start und Besitzerzuordnung stehen in
   [Anmeldung einrichten, betreiben und zurückbauen](APP_AUTH_SETUP.md). Fehlt eine Pflichtangabe,

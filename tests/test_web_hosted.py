@@ -554,14 +554,17 @@ def test_hosted_refused_routes_return_fixed_german_message_without_writing(hoste
         ("/api/requests/00000000-0000-4000-8000-000000000001", 503, HOSTED_READ_ONLY_MESSAGE),
         ("/api/adhoc/requests/00000000-0000-4000-8000-000000000001", 503, ADHOC_DISABLED_MESSAGE),
         ("/api/adhoc/requests/00000000-0000-4000-8000-000000000001/result", 503, ADHOC_DISABLED_MESSAGE),
-        ("/api/reports/auth/session", 404, None),
+        ("/api/reports", 404, HOSTED_READ_ONLY_MESSAGE),
+        ("/api/reports/auth/session", 404, HOSTED_READ_ONLY_MESSAGE),
     ):
         response = client.get(path, headers=headers)
         assert response.status_code == expected_status, (path, response.text)
-        if expected_detail is not None:
-            assert response.json()["detail"] == expected_detail
+        assert response.json()["detail"] == expected_detail
 
-    assert client.post("/api/reports/auth/logout", headers=headers).status_code in (403, 404)
+    for path in ("/api/reports/auth/logout", "/api/reports/import/preview"):
+        response = client.post(path, headers=headers)
+        expected = post_expected or (404, HOSTED_READ_ONLY_MESSAGE)
+        assert (response.status_code, response.json()["detail"]) == expected, path
     after = sorted(p.relative_to(hosted_env["snapshot_dir"]) for p in hosted_env["snapshot_dir"].rglob("*"))
     assert after == before
 
