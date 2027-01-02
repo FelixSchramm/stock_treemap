@@ -51,18 +51,6 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
 DEFAULT_MISSING_REASON = "Wert nicht verfügbar."
 AMBIGUOUS_NAME_REASON = "Mehrere Instrumente passen zum Namen; bitte ISIN angeben."
-def journal_not_configured_message(source_label: str = "Sheet") -> str:
-    """Return the unavailable reason when the selected journal source is not configured."""
-    return f"Buchungsjournal ({source_label}) ist nicht konfiguriert."
-
-
-def journal_unavailable_message(source_label: str = "Sheet") -> str:
-    """Return the unavailable reason when the selected journal source cannot be read."""
-    return f"Buchungsjournal ({source_label}) konnte nicht gelesen werden."
-
-
-JOURNAL_NOT_CONFIGURED_MESSAGE = journal_not_configured_message()
-JOURNAL_UNAVAILABLE_MESSAGE = journal_unavailable_message()
 UNKNOWN_KIND_MESSAGE = (
     "Ungültige Buchungsart. Erlaubt sind: Kauf, Sparplan, Einbuchung, Verkauf, Ausbuchung."
 )
@@ -77,6 +65,16 @@ NO_WEIGHT_REASON = "Ohne positiven Gesamtwert gibt es keinen Anteil."
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _KINDS_BY_NAME = {kind.value.casefold(): kind for kind in TransactionKind}
 _PERIOD_KEYS = tuple((label.casefold(), label) for label in PERIOD_KEY_TO_ENUM)
+
+
+def journal_not_configured_message(source_label: str) -> str:
+    """Return the unavailable reason when the selected journal source is not configured."""
+    return f"Buchungsjournal ({source_label}) ist nicht konfiguriert."
+
+
+def journal_unavailable_message(source_label: str) -> str:
+    """Return the unavailable reason when the selected journal source cannot be read."""
+    return f"Buchungsjournal ({source_label}) konnte nicht gelesen werden."
 
 
 def _format_decimal(value: Decimal, *, min_decimals: int = 0) -> str:

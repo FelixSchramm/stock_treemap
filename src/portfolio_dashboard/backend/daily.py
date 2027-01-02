@@ -195,10 +195,9 @@ def _load_bundles(
             """Wrap a coordinator provider so only ``history()`` adds stored closes."""
             return _StoredCloseProvider(provider, stored_closes, calendars, filled)
 
-    use_db = config.source.kind is SourceKind.JOURNAL_DB
     session_ctx = (
-        nullcontext(None)
-        if use_db
+        nullcontext()
+        if config.source.kind is SourceKind.JOURNAL_DB
         else closing(build_readonly_session(config.source.credentials_file))
     )
     with session_ctx as session:
@@ -206,12 +205,8 @@ def _load_bundles(
         depot = coordinator.load(refresh=True)
         if not depot.available or depot.using_cached_stand:
             raise _DailyError(_depot_refresh_error(config, depot))
-        watchlist_coordinator = (
-            None
-            if use_db
-            else build_local_watchlist_coordinator(
-                config, session=session, provider_wrapper=wrapper
-            )
+        watchlist_coordinator = build_local_watchlist_coordinator(
+            config, session=session, provider_wrapper=wrapper
         )
         watchlist = watchlist_coordinator.load(refresh=True) if watchlist_coordinator else None
         if watchlist is not None and (not watchlist.available or watchlist.using_cached_stand):
