@@ -27,6 +27,7 @@ from exchange_calendars.exchange_calendar_xtks import XTKSExchangeCalendar
 
 from portfolio_dashboard.config import AppConfig
 from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
+from portfolio_dashboard.journal_source import JournalSource, SheetsJournalSource
 from portfolio_dashboard.market_data import (
     MarketDataProvider,
     VerifiedFxPair,
@@ -36,10 +37,8 @@ from portfolio_dashboard.models import ProviderMapping, QuoteUnit, SnapshotStatu
 from portfolio_dashboard.price_periods import SessionCalendar, session_calendar
 from portfolio_dashboard.quote_cache import QuoteCache
 from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
-from portfolio_dashboard.sheet_parser import NumberLocale
+from portfolio_dashboard.sheets_adapter import JournalReadResult
 
-# Owner decision: the Sheet uses German number formatting.
-SHEET_NUMBER_LOCALE = NumberLocale.GERMAN
 # Regular hours (Europe/Berlin) per supported Yahoo exchangeName code.
 VENUE_HOURS = {
     "GER": (time(9), time(17, 30)),  # Xetra
@@ -288,7 +287,8 @@ def build_local_coordinator(
         from portfolio_dashboard.sheets_session import build_readonly_session
 
         session = build_readonly_session(config.source.credentials_file)
-    return _coordinator(config, session, provider_wrapper=provider_wrapper)
+    source = SheetsJournalSource(config.source, session, DEPOT_VENUES)
+    return _coordinator(config, source, provider_wrapper=provider_wrapper)
 
 
 def build_production_coordinator(
@@ -301,22 +301,17 @@ def build_production_coordinator(
     """
     from portfolio_dashboard.sheets_session import build_readonly_session_from_info
 
-    return _coordinator(config, build_readonly_session_from_info(service_account))
+    session = build_readonly_session_from_info(service_account)
+    return _coordinator(config, SheetsJournalSource(config.source, session, DEPOT_VENUES))
 
 
 def _coordinator(
     config: AppConfig,
-    session,
+    source: JournalSource,
     *,
     provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
 ) -> PortfolioRefreshCoordinator:
     """Holdings, cost basis and verified listings from one journal read."""
-    from portfolio_dashboard.sheets_adapter import (
-        JournalReadResult,
-        JournalSheetsReader,
-    )
-
-    reader = JournalSheetsReader(config.source, session, DEPOT_VENUES)
     journal: JournalReadResult | None = None
 
     def current_listings() -> tuple[VerifiedListing, ...]:
@@ -325,7 +320,7 @@ def _coordinator(
 
     def read_holdings(attempted_at):
         nonlocal journal
-        result = reader.read(attempted_at=attempted_at)
+        result = source.read_journal(attempted_at)
         if result.snapshot.status is not SnapshotStatus.FAILED:
             # Listings and journal always belong to the holdings they were read with.
             journal = result
@@ -333,7 +328,7 @@ def _coordinator(
 
     def read_selection(attempted_at):
         # A catalog read must not replace the registry of the cached holdings.
-        result = reader.read(attempted_at=attempted_at)
+        result = source.read_journal(attempted_at)
         if result.snapshot.status is SnapshotStatus.FAILED:
             return result.snapshot, {}
         mappings = {}

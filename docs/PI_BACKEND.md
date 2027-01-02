@@ -62,8 +62,8 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `DEPOT_INPUTS_DIR` | Nein | Privates lokales Eingabeverzeichnis mit `requests/` für Aktualisierungsaufträge und `assumptions/` für DCF-Annahmen. Die Web-App legt ihre Aufträge hier ab und liest deren Status aus dem lokalen Spiegel (`DEPOT_SNAPSHOT_DIR`). `adhoc/` darin gehört der [Ad-hoc-Analyse](ADHOC_ANALYSIS.md#fakten-worker-340) mit dem eigenen Befehl `adhoc`. |
 | `PORTFOLIO_SNAPSHOT_DIR` | Für die [Web-App](WEB_APP.md) | Snapshot-Verzeichnis, das sie liest; derselbe Pfad wie `DEPOT_SNAPSHOT_DIR`. |
 | `DEPOT_WEB_HOST`, `DEPOT_WEB_PORT` | Nein | Adresse (Tailnet-Adresse des Pi, Vorgabe `127.0.0.1`) und Port (Vorgabe 8505) der [Web-App](WEB_APP.md). |
-| `PORTFOLIO_SHEET_ID` | Ja | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
-| `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Ja | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
+| `PORTFOLIO_SHEET_ID` | Für `google_sheets` | Kennung des Spreadsheets, etwa `<Sheet-ID>`. |
+| `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | Für `google_sheets` | Pfad zur JSON-Schlüsseldatei des leseberechtigten Servicekontos, etwa `<Pfad zur Schlüsseldatei>`. |
 | `PORTFOLIO_WATCHLIST_RANGE` | Nein | A1-Bereich mit Kopfzeile, etwa `<Watchlist-Tab>!A1:K300`. Fehlt er, läuft nur das Depot. Die Bereiche der drei Journal-Tabellen sind fest vorgegeben. |
 | `PORTFOLIO_PERFORMANCE_START` | Nein | Privates Startdatum der Renditeberechnung im Format `JJJJ-MM-TT`. Standardmäßig leer (gesamte Historie). Nach einer Änderung den Schritt `depot-performance` ausführen. |
 | `PORTFOLIO_PRIVATE_DATA_DIR` | Nein | Pfad zur privaten Ablage, etwa `<privates Verzeichnis>`. Für spätere Schritte vorgesehen. |
@@ -72,13 +72,17 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `PORTFOLIO_HOLDINGS_TTL_SECONDS` | Nein | Abruffrist für Bestände, standardmäßig 300 Sekunden. |
 | `PORTFOLIO_HISTORY_TTL_SECONDS` | Nein | Abruffrist für Kurshistorien, standardmäßig 21 600 Sekunden. |
 | `PORTFOLIO_FUNDAMENTALS_TTL_SECONDS` | Nein | Abruffrist für Fundamentaldaten, standardmäßig 86 400 Sekunden. Für spätere Schritte vorgesehen. |
-| `PORTFOLIO_SOURCE` | Nein | Unterstützter Wert und Standard ist `google_sheets`. |
+| `PORTFOLIO_SOURCE` | Nein | Standard ist `google_sheets`. `journal_db` erfordert `JOURNAL_DB_FILE` und wird bis zur Anbindung des Datenbank-Readers abgelehnt. |
+| `JOURNAL_DB_FILE` | Für `journal_db` | Absoluter Pfad zur privaten [Journaldatenbank](JOURNAL_DB.md). |
 | `PORTFOLIO_PROVIDER` | Nein | Unterstützter Wert und Standard ist `yfinance`. |
 | `SEC_USER_AGENT` | Nein | Kontaktkennung für SEC-Abrufe, etwa `<Name und Kontakt>`. |
 
 Der Backend-Prozess verwendet die lokale Quellkonfiguration unabhängig von
 `PORTFOLIO_MODE`. Er startet keinen Webserver. Der Tageslauf fordert frische
-Daten an und berücksichtigt die Abrufpausen des Kursanbieters.
+Daten an und berücksichtigt die Abrufpausen des Kursanbieters. Backend und
+MCP-Dienst prüfen `PORTFOLIO_SOURCE` beim Start. Für `journal_db` verlangen
+sie weder eine Sheet-ID noch einen Google-Schlüssel. Der MCP-Demomodus nutzt
+synthetische Daten unabhängig von der eingestellten Journalquelle.
 
 ## Analyseabruf
 

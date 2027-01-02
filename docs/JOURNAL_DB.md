@@ -4,6 +4,12 @@ Eigene SQLite-Datei für das Depot-Journal (Epic #477, [ADR 0018](adr/0018-journ
 
 ## Einstellung
 
+Backend und MCP-Dienst lesen das Journal standardmäßig aus dem Sheet
+(`PORTFOLIO_SOURCE=google_sheets`). Die Auswahl `PORTFOLIO_SOURCE=journal_db`
+setzt `JOURNAL_DB_FILE` voraus. Beim Start wird sie bis zur Anbindung des
+Datenbank-Readers mit „Die Journaldatenbank steht als PORTFOLIO_SOURCE noch nicht zur Verfügung.“
+abgelehnt. Für diese Prüfung sind weder Sheet-ID noch Google-Zugangsdaten nötig.
+
 `JOURNAL_DB_FILE` enthält den absoluten Pfad der laufenden Datenbank. Ohne die Variable bleiben Zugriffe auf die laufende Datei aus. Erlaubt ist nur ein privater Ort:
 
 - ohne Verweise (kein Symlink, kein `..`),

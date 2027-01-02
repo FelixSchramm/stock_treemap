@@ -23,12 +23,16 @@ from portfolio_dashboard.analysis_report_store import (
 )
 from portfolio_dashboard.backend.adhoc import AdhocStore
 from portfolio_dashboard.backend.depot_performance import demo_journal_result
-from portfolio_dashboard.backend.settings import load_sheet_source
+from portfolio_dashboard.backend.settings import (
+    load_sheet_source,
+    validate_journal_source,
+)
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.journal_layout import (
     JournalLayoutError,
     load_journal_layout,
 )
+from portfolio_dashboard.journal_source import JournalSource, SheetsJournalSource
 from portfolio_dashboard.journal_writer import (
     JournalChangeLogError,
     JournalWriteGrant,
@@ -53,7 +57,7 @@ from portfolio_dashboard.mcp_server.watchlist_tools import (
     WatchlistChangeService,
 )
 from portfolio_dashboard.request_client import LocalRequestClient
-from portfolio_dashboard.sheets_adapter import JournalReadResult, JournalSheetsReader
+from portfolio_dashboard.sheets_adapter import JournalReadResult
 from portfolio_dashboard.sheets_session import build_readonly_session
 from portfolio_dashboard.snapshot_source import SnapshotSource
 from portfolio_dashboard.watchlist_writer import (
@@ -102,6 +106,7 @@ def resolve_runtime(
     settings = load_settings(environ)
     if args.demo:
         return SnapshotSource.from_demo(), settings
+    validate_journal_source(environ)
     snapshot_dir = environ.get("PORTFOLIO_SNAPSHOT_DIR", "").strip()
     if not snapshot_dir:
         raise ConfigurationError("MCP-Konfiguration fehlt: PORTFOLIO_SNAPSHOT_DIR (oder --demo).")
@@ -125,7 +130,7 @@ def _build_sheet_journal_reader(
     except ConfigurationError:
         return None
     lock = threading.Lock()
-    reader: JournalSheetsReader | None = None
+    reader: JournalSource | None = None
 
     def read(attempted_at: datetime) -> JournalReadResult:
         """Build the authorized readonly session lazily and fetch the journal once."""
@@ -133,9 +138,9 @@ def _build_sheet_journal_reader(
         with lock:
             if reader is None:
                 session = build_readonly_session(source.credentials_file)
-                reader = JournalSheetsReader(source, session, DEPOT_VENUES)
+                reader = SheetsJournalSource(source, session, DEPOT_VENUES)
             current = reader
-        return current.read(attempted_at=attempted_at)
+        return current.read_journal(attempted_at)
 
     return read
 
