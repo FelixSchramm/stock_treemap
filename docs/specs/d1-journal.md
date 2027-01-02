@@ -56,3 +56,6 @@ database, a repeatable import, an exact comparison and an encrypted backup. Noth
 - `journal_db/sheet_import.py:import_frozen` previews or applies against one SQLite snapshot. Apply takes the writer lock before planning and appends booking versions after validating the final ledger.
 - `journal_db/reconcile.py:reconcile_frozen` uses one read-only SQLite snapshot and the shared FIFO ledger. Matching invalid codes are counted separately for each instrument.
 - `journal_db/reconcile.py:save_report` anchors publication to the validated private directory descriptor and links a complete mode-0600 file into a previously unused name.
+- `journal_db/backup.py:backup_after_write(path)` runs after a committed write and raises `BackupError` with a fixed code; the caller reports it separately because the booking stays stored. Pending copies are `*.pending` files in `<JOURNAL_DB_FILE>.backups/`.
+- Backup retention always keeps the newest copy, since no new one arrives without a booking. R2 bucket rules match by key prefix, so a rule on `backup/` would also cover `backup/journal/`.
+- `restore` and `restore-check` migrate only a scratch copy, so backups from an older schema stay usable and the restored file keeps its saved schema.
