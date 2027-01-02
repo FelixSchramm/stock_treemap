@@ -125,7 +125,7 @@ uv run --locked --extra firebase-auth python -m portfolio_dashboard.web.hosted \
 
 Ohne `--host` und `--port` gelten `DEPOT_WEB_HOST` (Vorgabe `127.0.0.1`) und `DEPOT_WEB_PORT`
 (Vorgabe `8505`). `--ssl-certfile` und `--ssl-keyfile` müssen gemeinsam angegeben werden.
-Uvicorn läuft immer mit `proxy_headers=False` und `access_log=False`.
+Uvicorn läuft immer mit `proxy_headers=False`, `access_log=False` und `ws="none"`.
 
 Fehlversuche bleiben geschlossen: Fehlende, ungültige oder widersprüchliche Pflichteinstellungen
 beenden den Start mit einer deutschen Meldung, die den Namen der Einstellung nennt und nie ihren
@@ -281,8 +281,6 @@ Die Anmeldung ist davon unabhängig und trifft keine dieser Entscheidungen:
 
 - Plattform, Kosten, Domain und Zertifikate (#502).
 - Welche Routen und Daten gehostet werden, etwa Lesen aus R2 oder D1 (#503, #504).
-- Öffentliche Anmeldung: Vertrauen in einen Proxy und Lockerung der Regel für direkte private
-  Verbindungen, dazu Schutz vor Missbrauch (#506; der Nur-Besitzer-Start liegt in #505).
 - Sitzungsspeicher für Neustarts und mehrere Instanzen.
 - Dauerhafter Ort der Kontozuordnung (SQLite-Datei oder ein D1-Adapter hinter `AccountRepository`)
   und deren Sicherung.

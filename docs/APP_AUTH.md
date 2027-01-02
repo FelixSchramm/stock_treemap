@@ -103,7 +103,8 @@ und den aktuellen `X-CSRF-Token`. Der ASGI-Server muss die echte Gegenstelle
 weitergeben. Bei Uvicorn ist dazu `proxy_headers=False` erforderlich.
 
 Mit `APP_AUTH_TLS_PROXY=1` (nur für `python -m portfolio_dashboard.web.hosted`)
-bleibt Uvicorn bei `proxy_headers=False` und `access_log=False`. Die App liest
+bleibt Uvicorn bei `proxy_headers=False`, `access_log=False` und `ws="none"`, weil
+auch ein WebSocket-Aufbau Adresse und Abfrage protokollieren würde. Die App liest
 die beiden Proxy-Header selbst:
 
 - Das Schema gilt nur als HTTPS, wenn genau ein Header `X-Forwarded-Proto: https`
@@ -116,7 +117,8 @@ die beiden Proxy-Header selbst:
   Proxy-Header geben niemals Identität oder Zugriff.
 - Vor dem Lesen des Bodys und vor jedem Anbieteraufruf begrenzt der Prozess
   `POST /api/auth/session` im Speicher auf 10 Versuche je Minute und Client
-  (letzter Eintrag von `X-Forwarded-For`, nur dafür verwendet und nie protokolliert)
+  (letzter Eintrag von `X-Forwarded-For`, bei IPv6 dessen /64-Netz; nur dafür
+  verwendet und nie protokolliert)
   sowie 60 Versuche je Minute insgesamt. Weitere Versuche erhalten 429 mit
   `Retry-After` und deutschem Hinweis; bestehende Sitzungen laufen weiter.
 - Anonyme CSRF-Bootstraps sind signierte, zehn Minuten gültige Werte ohne
@@ -316,7 +318,7 @@ und kann Verweise auf Arbeitsbereiche unbrauchbar machen.
 Diese Tabelle listet alle Routen von `python -m portfolio_dashboard.web.hosted`
 (`owner_only=True`) mit `APP_AUTH_TLS_PROXY=1`. `tests/test_web_hosted.py` baut
 die Liste aus `app.routes` nach und schlägt bei jeder nicht eingetragenen Route
-fehl. Im direkten Privatmodus mit `AppAuth` gelten stattdessen die privaten
+fehl; `tests/test_web_isolation.py` prüft das Verhalten jeder Einstufung. Im direkten Privatmodus mit `AppAuth` gelten stattdessen die privaten
 Netzregeln für Schreibaufrufe.
 
 | Methode | Route | Einstufung | Hinweis |

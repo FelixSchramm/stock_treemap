@@ -10,8 +10,8 @@ German message naming the setting without its value.
 
 ``DEPOT_WEB_HOST`` (default ``127.0.0.1``) and ``DEPOT_WEB_PORT`` (default 8505) or
 ``--host`` and ``--port`` choose the listen address. Optional ``--ssl-certfile`` and
-``--ssl-keyfile`` must be passed together. Uvicorn keeps ``proxy_headers=False`` and
-``access_log=False``; with ``APP_AUTH_TLS_PROXY=1`` the app itself reads
+``--ssl-keyfile`` must be passed together. Uvicorn keeps ``proxy_headers=False``,
+``access_log=False`` and ``ws="none"``; with ``APP_AUTH_TLS_PROXY=1`` the app itself reads
 ``X-Forwarded-Proto`` and ``X-Forwarded-For`` (for the sign-in limit only).
 """
 
@@ -251,7 +251,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     host, port, tls_kwargs = parse_cli(argv, os.environ)
     app = build_app(os.environ)
     # Uvicorn keeps proxy_headers and access logging off; the app reads the two proxy headers itself (#506).
-    uvicorn.run(app, host=host, port=port, proxy_headers=False, access_log=False, **tls_kwargs)
+    # Its WebSocket handshake would log client address and query string despite access_log=False.
+    uvicorn.run(app, host=host, port=port, proxy_headers=False, access_log=False, ws="none", **tls_kwargs)
 
 
 if __name__ == "__main__":
