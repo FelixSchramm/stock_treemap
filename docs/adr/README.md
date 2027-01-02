@@ -23,6 +23,7 @@ Stand: 25. Dezember 2026. **Angenommen** bedeutet für die Planung festgelegt, n
 | [0017](0017-rendite-und-risiko.md) | Rendite und Risiko im Depot: Nettokäufe, ETF-Vergleich, realisierte Gewinne, Risikoregeln; ergänzt 0001 und 0007 | Angenommen; Umsetzung Epic #357 | Besitzerentscheidungen 25.12.2026; Rechenregeln technisch |
 | [0018](0018-journaldatenbank.md) | Depot-Journal in eigener SQLite-Datenbank mit versionierten Migrationen; ergänzt 0012 | Angenommen; Umsetzung Epic #477 | Epic #477 und Spezifikation |
 | [0019](0019-journalquelle.md) | Gemeinsamer Lesevertrag für Journal, Watchlist und Hebeldaten; ergänzt 0012 und 0018 | Angenommen; Datenbank-Reader folgt | Epic #478 / Issue #490 |
+| [0020](0020-plattformneutraler-container.md) | Plattformneutraler Container für die Hosted-Web-App; ergänzt 0009, 0014 und 0015 | Angenommen; Anbieterwahl offen | Epic #480 / Issue #502 |
 
 ## Verbindliche Nutzerentscheidungen
 

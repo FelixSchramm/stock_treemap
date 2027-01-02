@@ -281,7 +281,7 @@ Für ein eigenes zweites Produkt bleiben Texte und Seite des Hosts zu ersetzen, 
 
 Die Anmeldung ist davon unabhängig und trifft keine dieser Entscheidungen:
 
-- Plattform, Kosten, Domain und Zertifikate (#502).
+- Plattform, Kosten, Domain und Zertifikate ([HOSTING.md](HOSTING.md), #502).
 - Welche Routen und Daten gehostet werden, etwa Lesen aus R2 oder D1 (#503, #504).
 - Sitzungsspeicher für Neustarts und mehrere Instanzen.
 - Dauerhafter Ort der Kontozuordnung (SQLite-Datei oder ein D1-Adapter hinter `AccountRepository`)
