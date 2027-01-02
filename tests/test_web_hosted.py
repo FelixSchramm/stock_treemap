@@ -1,10 +1,12 @@
 """Offline tests for the owner-only hosted entry point ``python -m portfolio_dashboard.web.hosted`` (#505)."""
 
 import itertools
+import json
 import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from datetime import timedelta
 from functools import partial
 from http.cookies import SimpleCookie
 from unittest.mock import Mock
@@ -13,7 +15,13 @@ import pytest
 from botocore.exceptions import BotoCoreError
 from conftest import copy_demo_snapshot
 from fastapi.testclient import TestClient
-from test_snapshot_source import FakeR2Client, _r2_objects_from_dir
+from test_snapshot_source import (
+    FakeR2Client,
+    _build_live_payloads,
+    _load_manifest,
+    _r2_objects_from_dir,
+    _write_live_snapshot,
+)
 from test_web_isolation import (
     _HOLDING,
     _MEMBER,
@@ -34,7 +42,13 @@ from test_web_isolation import (
 from portfolio_dashboard import index_members
 from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
 from portfolio_dashboard.identity.firebase import FirebaseSessions
-from portfolio_dashboard.snapshot_source import SnapshotSource
+from portfolio_dashboard.snapshot_source import (
+    MANIFEST_TTL_SECONDS,
+    REFRESH_FAILED_MESSAGE,
+    SNAPSHOT_UNAVAILABLE_MESSAGE,
+    SnapshotCoordinator,
+    SnapshotSource,
+)
 from portfolio_dashboard.web import __main__ as web_main
 from portfolio_dashboard.web import hosted as web_hosted
 from portfolio_dashboard.web.server import (
@@ -286,6 +300,114 @@ def test_owner_signs_in_and_reads_depot_from_synthetic_r2(hosted_env):
     assert client.post(
         f"/api/accounts/{'a' * 32}/approve", headers=_headers(client, csrf)
     ).status_code == 404
+
+
+@pytest.fixture
+def hosted_storage_clock(hosted_env, monkeypatch):
+    """Use one controllable clock for manifest caching, the hosted app and its status."""
+    now = [_NOW]
+    monkeypatch.setattr(web_hosted, "create_app", partial(create_app, clock=lambda: now[0]))
+    monkeypatch.setattr(SnapshotSource, "from_r2", partial(SnapshotSource.from_r2, clock=lambda: now[0]))
+    manifest = _load_manifest(hosted_env["snapshot_dir"])
+    manifest["generated_at"] = (_NOW - timedelta(minutes=5)).isoformat()
+    manifest.pop("source_times", None)
+    hosted_env["r2_client"]._objects["data/manifest.json"] = json.dumps(manifest).encode()
+    return now
+
+
+def test_hosted_outage_keeps_views_and_recovers_on_next_refresh(hosted_env, hosted_storage_clock, caplog):
+    """AC1/AC2/AC3/AC7: keep the data and its age during R2 failure, then serve a newer stand."""
+    now = hosted_storage_clock
+    pause = timedelta(seconds=MANIFEST_TTL_SECONDS)
+    storage = hosted_env["r2_client"]
+    client = _client(web_hosted.build_app(hosted_env["r2"]), _TREE)
+    _sign_in(client, _TREE, _OWNER)
+    initial = client.get("/api/status").json()
+    assert initial["stale"] is False and initial["age_minutes"] == 5
+
+    company = client.get("/api/companies").json()["companies"][0]["key"]
+    index = next(iter(index_members.members()))
+    detail = next(row["detail_key"] for row in client.get("/api/valuation").json()["rows"] if row.get("detail_key"))
+    paths = (
+        "/api/start", "/api/depot", "/api/depot/performance", "/api/depot/risk",
+        "/api/watchlist", "/api/markets", f"/api/markets/index/{index}", "/api/companies",
+        "/api/analysis/navigation", "/api/valuation", f"/api/valuation/{detail}",
+    )
+    views = {path: client.get(path).json() for path in paths}
+    analysis_path = f"/api/analysis/{company}"
+    private = TestClient(create_app(SnapshotSource.from_dir(hosted_env["snapshot_dir"]), clock=lambda: now[0]))
+    analysis = private.get(analysis_path)
+    assert analysis.status_code == 200 and analysis.json().get("available", True)
+
+    storage.offline = True
+    now[0] += pause
+    calls = len(storage.calls)
+    status = client.get("/api/status").json()
+    assert status["stale"] is True and status["reason"] == REFRESH_FAILED_MESSAGE
+    assert status["generated_at"] == initial["generated_at"]
+    assert status["daily_at"] == initial["daily_at"] and status["age_minutes"] == 6
+    assert "vor 6 Min." in status["message"]
+    for path in paths:
+        view = client.get(path).json()
+        if path == "/api/markets":
+            # The exchange clocks describe the request time, not the snapshot.
+            assert view.pop("clock") != views[path].pop("clock")
+        assert view == views[path], path
+    assert client.get(analysis_path).json() == analysis.json()
+    assert storage.calls[calls:] == [("synthetic-bucket", "data/manifest.json")]
+
+    now[0] += pause
+    calls = len(storage.calls)
+    for _ in range(100):
+        body = client.get("/api/status").json()
+        assert body["reason"] == REFRESH_FAILED_MESSAGE and body["age_minutes"] == 7
+    assert storage.calls[calls:] == [("synthetic-bucket", "data/manifest.json")]
+    for private_value in (
+        "synthetic-storage.example.test", "synthetic-bucket", "data/manifest.json", "synthetic-object-name",
+    ):
+        assert private_value not in status["message"] + status["reason"] + caplog.text
+
+    storage.offline = False
+    directory = hosted_env["snapshot_dir"]
+    live = _build_live_payloads(SnapshotCoordinator(SnapshotSource.from_dir(directory)), now[0])
+    _write_live_snapshot(directory, now[0], live)
+    storage._objects.update(
+        (key, value) for key, value in _r2_objects_from_dir(directory).items() if key.startswith("data/live/")
+    )
+    assert client.get("/api/status").json()["reason"] == REFRESH_FAILED_MESSAGE
+    live_at = now[0]
+    now[0] += pause
+    recovered = client.get("/api/status").json()
+    assert recovered["stale"] is False and recovered["reason"] is None
+    assert recovered["live_at"] == live_at.isoformat()
+    depot = client.get("/api/depot").json()
+    assert depot["available"] and depot != views["/api/depot"]
+
+
+def test_hosted_cold_start_without_storage_recovers(hosted_env, hosted_storage_clock, caplog):
+    """AC4/AC7: the process starts before storage works and later serves the first snapshot."""
+    storage = hosted_env["r2_client"]
+    storage.offline = True
+    client = _client(web_hosted.build_app(hosted_env["r2"]), _TREE)
+    assert storage.calls == []
+    _sign_in(client, _TREE, _OWNER)
+    assert client.get("/dashboard").status_code == 200
+    depot = client.get("/api/depot")
+    assert depot.status_code == 200
+    assert depot.json() == {"available": False, "message": SNAPSHOT_UNAVAILABLE_MESSAGE}
+    status = client.get("/api/status").json()
+    assert status["stale"] is True and status["age_minutes"] is None
+    assert status["reason"] == SNAPSHOT_UNAVAILABLE_MESSAGE
+    for private_value in (
+        "synthetic-storage.example.test", "synthetic-bucket", "data/manifest.json", "synthetic-object-name",
+    ):
+        assert private_value not in depot.text + caplog.text
+    assert storage.calls == [("synthetic-bucket", "data/manifest.json")]
+
+    storage.offline = False
+    hosted_storage_clock[0] += timedelta(seconds=MANIFEST_TTL_SECONDS)
+    assert client.get("/api/status").json()["stale"] is False
+    assert _HOLDING in client.get("/api/depot").text
 
 
 def test_other_verified_account_gets_403_without_row_cookie_or_snapshot_read(hosted_env):
