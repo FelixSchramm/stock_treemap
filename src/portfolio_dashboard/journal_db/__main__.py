@@ -19,7 +19,7 @@ from portfolio_dashboard.sheets_session import (
     build_readonly_session,
 )
 
-from . import backup
+from . import backup, switch
 from .compare import read_compare_status
 from .database import JournalDbError, configured_journal_path, open_current_journal
 from .frozen import (
@@ -86,6 +86,13 @@ def main(argv: list[str] | None = None) -> int:
     check_cmd = commands.add_parser("restore-check", help="Wiederherstellung proben und neuere Buchungen zählen.")
     check_cmd.add_argument("file", type=Path, metavar="DATEI")
     commands.add_parser("compare-status", help="Fortschritt des nächtlichen Journalvergleichs anzeigen.")
+    commands.add_parser("switch-check", help="Bedingungen für die Umstellung auf die Journaldatenbank prüfen.")
+    commands.add_parser("activate", help="Aktiv-Markierung nach bestandener Prüfung setzen.")
+    commands.add_parser("deactivate", help="Aktiv-Markierung nach Export aller Änderungen entfernen.")
+    changes_cmd = commands.add_parser(
+        "changes-since-switch", help="Änderungen seit der Umstellung in eine private Datei (0600) exportieren.",
+    )
+    changes_cmd.add_argument("file", type=Path, metavar="DATEI")
     args = parser.parse_args(argv)
     try:
         if args.command == "export":
@@ -118,6 +125,22 @@ def main(argv: list[str] | None = None) -> int:
                 status = read_compare_status(db)
             print(json.dumps(status.as_dict(), ensure_ascii=False))
             return 0
+        if args.command == "switch-check":
+            check = switch.switch_check(path)
+            print(json.dumps(check.as_dict(), ensure_ascii=False))
+            return int(not check.ready)
+        if args.command == "activate":
+            since = switch.activate(path)
+            print(json.dumps({"code": "activated", "active_since": since}))
+            return 0
+        if args.command == "changes-since-switch":
+            counts = switch.export_changes_since_switch(path, args.file)
+            print(json.dumps({"code": "changes_exported", "counts": counts}))
+            return 0
+        if args.command == "deactivate":
+            info = switch.deactivate(path)
+            print(json.dumps({"code": "deactivated", **info}))
+            return 0
         if args.command == "reconcile":
             target = check_report_target(args.report)
             frozen = load_export(args.file)
@@ -135,6 +158,9 @@ def main(argv: list[str] | None = None) -> int:
             result["backup"] = _backup_after_import(path)
         print(json.dumps(result))
         return int(bool(report.rejected))
+    except switch.SwitchError as exc:
+        print(json.dumps(exc.as_dict(), ensure_ascii=False))
+        return 1
     except (FrozenExportError, backup.BackupError) as exc:
         code = str(exc)
     except (ConfigurationError, SheetsConfigurationError, SheetsCredentialError):

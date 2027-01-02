@@ -8,6 +8,7 @@ import stat
 import zlib
 from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,6 +40,41 @@ _PENDING = ".pending"
 
 class BackupError(Exception):
     """Fixed diagnostic code suitable for owner-facing output."""
+
+
+@dataclass(frozen=True, slots=True)
+class BackupStatus:
+    """Read-only summary of local uploaded and pending backup envelopes."""
+
+    last_uploaded_at: datetime | None
+    pending_count: int
+
+
+def read_backup_status(path: Path) -> BackupStatus:
+    """Inspect ``<db>.backups/`` without creating directories or contacting R2.
+
+    :param path: Configured private journal database path.
+    :return: Latest confirmed upload timestamp in UTC and number of pending files.
+    :raises BackupError: The backup directory exists with unsafe permissions or links.
+    """
+    spool = path.with_name(path.name + ".backups")
+    if not spool.exists() and not spool.is_symlink():
+        return BackupStatus(last_uploaded_at=None, pending_count=0)
+    with _private_parent(spool / "upload.lock") as directory:
+        last_uploaded: datetime | None = None
+        pending = 0
+        for entry in os.listdir(directory):
+            stripped = entry.removesuffix(_PENDING)
+            if stripped != entry and _NAME.fullmatch(stripped):
+                pending += 1
+            elif match := _NAME.fullmatch(entry):
+                try:
+                    stamp = datetime.strptime(match[1], _STAMP).replace(tzinfo=UTC)
+                except ValueError:
+                    continue
+                if last_uploaded is None or stamp > last_uploaded:
+                    last_uploaded = stamp
+        return BackupStatus(last_uploaded_at=last_uploaded, pending_count=pending)
 
 
 @contextmanager
