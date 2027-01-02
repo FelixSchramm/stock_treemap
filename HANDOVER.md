@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 492
-current_pr: null
+current_pr: 699
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -18,11 +18,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- #492: PR #699 (`issue-492-journal-source-runtime`) open against `agents/journal-source`; ready for review and CI check.
 
 ## Next step
 
-- Implement issue **#492** (use the selected source in the nightly run and the MCP service) as `WORKER`.
+- Review and verify PR **#699** (issue **#492**) as `REVIEWER`.
 
 ## Open questions / decisions taken
 
