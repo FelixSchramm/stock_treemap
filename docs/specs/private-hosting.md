@@ -43,3 +43,6 @@ This epic prepares it and puts nothing online.
 - `tests/test_web_auth.py`: `_use_live_clock_claims(hosted, subjects)` gives further synthetic accounts and lets sessions expire with the injected clock; `_session_pool(app)` reads the stored sessions.
 - A new `APP_AUTH_*` text goes through `BrowserProductSettings` in `identity/config.py`, is escaped in `web/public_login.py` and needs a row in the settings table of `docs/APP_AUTH_SETUP.md`, which `tests/test_app_auth_guide.py` compares with the code.
 - The sign-in page defaults are product-neutral. `test_the_second_product_shows_only_its_own_branding` in `tests/test_web_isolation.py` fails if "Depot" returns to the library product's page.
+- `web/hosted.py` is the only hosted start: `build_app(environ)` ends with `SystemExit` naming the setting, `parse_cli` reads address and TLS files, and `main` sets the uvicorn proxy options.
+- `AppAuth(owner_only=True)` leaves out `/accounts` and `/api/accounts`. Pages carry `data-owner-only="true"`; scripts read it as `dataset.ownerOnly`, because the fake DOM in `tests/fake_dom.mjs` has no `hasAttribute`.
+- `tests/test_web_hosted.py`: the `hosted_env` fixture gives complete `dir` and `r2` settings with a synthetic provider and R2 client. A new required setting is covered by the test over every missing combination once it is in that fixture.
