@@ -55,3 +55,6 @@ This epic prepares it and puts nothing online.
 - `SnapshotCoordinator(retain_snapshot=True)` in `snapshot_source.py` is the only place that holds the last snapshot and paces retries (`_retry_at`). `create_app` sets it from `read_only_hosted`; the other apps keep reading on demand and try again at once.
 - `_build_s3_client` is shared with the Streamlit reader and the request uploads. Only `web/hosted.py` passes `bounded=True` for short time limits.
 - `FakeR2Client.offline` in `tests/test_snapshot_source.py` simulates a storage outage and `.calls` lists the reads; `hosted_storage_clock` in `tests/test_web_hosted.py` moves one clock for source, app and status.
+- The `private` middleware in `web/app_auth.py` sets the cache header of every hosted answer. Only a 200 whose handler set `request.state.cache_versioned_asset` gets a lifetime; a new route is `private, no-store` without further work.
+- `test_hosted_browser_reuses_assets_and_forgets_private_history` in `tests/test_web_hosted.py` runs the hosted app over HTTPS on loopback with a pinned throwaway certificate. Record requests in the server, because Playwright's request routing turns the browser cache off.
+- An anonymous `GET /api/auth/session` always sends `Clear-Site-Data`, so the first dashboard load after each new sign-in fetches every code file again; only later loads use the browser cache.
