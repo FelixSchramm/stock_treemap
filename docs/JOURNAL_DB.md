@@ -8,8 +8,13 @@ Backend und MCP-Dienst lesen das Journal standardmäßig aus dem Sheet
 (`PORTFOLIO_SOURCE=google_sheets`). Mit `PORTFOLIO_SOURCE=journal_db` und
 `JOURNAL_DB_FILE` lesen Nachtlauf und MCP-Dienst (`list_transactions`) das
 Journal aus der Datenbank, ohne eine Google-Sitzung aufzubauen; Sheet-ID und
-Google-Zugangsdaten können dabei fehlen. Die Watchlist wird aus dieser Quelle
-noch nicht gelesen. Buchungs- und Watchlist-Änderungen des MCP-Dienstes
+Google-Zugangsdaten können dabei fehlen. Der Nachtlauf liest Depot, Watchlist und
+Hebeldaten aus demselben SQLite-Snapshot; `PORTFOLIO_WATCHLIST_RANGE` wird dabei
+nicht ausgewertet. Die Watchlist steht in Namensreihenfolge und hat keine
+Sheet-Ersatzwerte. Eine Yahoo-Zuordnung bekommen nur geprüfte Einträge mit
+vollständigem Listing, auch an den zusätzlichen Börsen der
+[Watchlist](WATCHLIST_QUOTES.md). Ohne Anbieterwert bleibt ein Eintrag `n. v.`
+mit Grund. Buchungs- und Watchlist-Änderungen des MCP-Dienstes
 schreiben nur ins Sheet und sind mit `journal_db` abgeschaltet. Der CLI-Befehl
 `journal_db export` liest unabhängig von der Auswahl das Sheet und braucht dessen
 Einstellungen.
