@@ -236,14 +236,18 @@ Mit `JOURNAL_SHEET_COPY_ENABLED=1` schreibt die Anwendung eine reine Lesekopie d
 2. Die bereits vorhandenen getrennten Schreibzugangsdaten (`JOURNAL_WRITER_CREDENTIALS_FILE` oder `WATCHLIST_WRITER_CREDENTIALS_FILE` sowie `JOURNAL_WRITER_SHEET_ID` oder `WATCHLIST_WRITER_SHEET_ID`) bereitstellen. Der Leseschlüssel (`PORTFOLIO_SHEETS_CREDENTIALS_FILE`) wird abgewiesen.
 3. `JOURNAL_SHEET_COPY_ENABLED=1` setzen.
 
+Schritt 2 und 3 gelten für beide Dienste: `~/.config/depot-mcp.env` für die Kopie nach jeder Buchung und `~/.config/depot-backend.env` für die nächtliche Kopie.
+
 **Verhalten und Schutzregeln:**
 
 - Vor jedem Schreiben prüft der Schreiber, ob alle drei Reiter entweder vollständig leer sind oder in Zelle `A1` seine eigene Markierung (`Nur-Lese-Kopie aus der Journaldatenbank …`) als Klartext tragen. Enthält ein Reiter fremden Inhalt (oder eine Formel in `A1`), wird kein Reiter verändert und der Status lautet `Kopie nicht aktualisiert`.
 - Der Schreiber lehnt jeden Bereich außerhalb der drei Reiter ab — auch bei veränderter Konfiguration. Bestehende Reiter, Formeln und Formatierungen werden nie verändert, und es werden keine Änderungen aus der Kopie zurückgelesen.
 - Zeile 1 enthält den Zeitpunkt der Kopie sowie den Hinweis, dass Änderungen hier keine Wirkung haben. Zeile 2 enthält die Spaltenüberschriften.
-- Jeder Lauf leert die drei Reiter vollständig und schreibt alle gültigen Buchungen (`buchung_gueltig`), Instrumente und aktiven Watchlist-Einträge (`aktiv = 1`) mit `valueInputOption=RAW`. Texte, die mit `=`, `+`, `-` oder `@` beginnen, bleiben dadurch unveränderter Klartext und werden nie zu Formeln. Weniger Zeilen als beim vorherigen Lauf lassen keine alten Zeilen stehen.
+- Jeder Lauf ersetzt den Inhalt der drei Reiter vollständig durch alle gültigen Buchungen (`buchung_gueltig`), Instrumente und aktiven Watchlist-Einträge (`aktiv = 1`) (`valueInputOption=RAW`). Texte, die mit `=`, `+`, `-` oder `@` beginnen, bleiben dadurch unveränderter Klartext und werden nie zu Formeln. Weniger Zeilen als beim vorherigen Lauf lassen keine alten Zeilen stehen.
+- Jeder Reiter braucht zwei Zeilen mehr als Einträge. Neue Reiter haben 1000 Zeilen; reicht das nicht, bleibt die Kopie mit dem Code `tab_too_small` stehen, bis der Eigentümer Zeilen ergänzt.
+- Es läuft immer nur eine Kopie. Eine zweite wartet bis zu 30 Sekunden und meldet danach `copy_busy`.
 - Die Kopie läuft nach jeder gespeicherten Buchung, Korrektur oder Rücknahme (nicht bei manuellen Kursen) sowie nach der Veröffentlichung des Tageslaufs. Watchlist-Änderungen erscheinen bei der nächsten Buchung oder beim nächsten Tageslauf.
-- Schlägt die Kopie fehl, bleibt die Buchung in der Datenbank gespeichert; die MCP-Antwort meldet im Feld `sheet_copy` den ausstehenden Stand (`status: "pending"`). Der nächste Lauf schreibt den vollständigen Stand erneut und repariert die Kopie.
+- Schlägt die Kopie fehl, bleibt die Buchung in der Datenbank gespeichert; die MCP-Antwort meldet im Feld `sheet_copy` den ausstehenden Stand (`status: "pending"`). Im Sheet bleibt so lange der vorige Stand mit seinem Zeitpunkt stehen. Der nächste Lauf schreibt den vollständigen Stand erneut und repariert die Kopie.
 
 ## Sicherung, Fehlerfall und Rückweg
 
