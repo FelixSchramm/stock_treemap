@@ -400,6 +400,19 @@ def test_optional_derivative_tab(sheet_settings, tmp_path, monkeypatch, capsys, 
         assert not target.exists()
 
 
+@pytest.mark.parametrize("selection", ["synthetic-private-value", "journal_db"])
+def test_export_refuses_other_journal_source_before_read(
+    sheet_settings, tmp_path, monkeypatch, capsys, selection,
+):
+    """A source other than the Sheet stops the export without opening a session."""
+    monkeypatch.setenv("PORTFOLIO_SOURCE", selection)
+    monkeypatch.setattr(cli, "build_readonly_session", lambda _: pytest.fail("session opened"))
+    target = tmp_path / "frozen.json"
+    assert cli.main(["export", str(target)]) == 1
+    assert json.loads(capsys.readouterr().out) == {"code": "sheet_configuration"}
+    assert not target.exists()
+
+
 def test_refuse_archive_range_before_read(sheet_settings, tmp_path, monkeypatch, capsys):
     """The configured watchlist cannot route export to an old transactions tab."""
     monkeypatch.setenv("PORTFOLIO_WATCHLIST_RANGE", "'Käufe'!A1:F12")

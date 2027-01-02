@@ -21,6 +21,7 @@ from portfolio_dashboard.analysis_report_store import ReportStoreError
 from portfolio_dashboard.config import AppConfig
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
+from portfolio_dashboard.journal_source import SheetsJournalSource
 from portfolio_dashboard.local_source import build_local_coordinator
 from portfolio_dashboard.market_data import (
     FxObservation,
@@ -38,11 +39,7 @@ from portfolio_dashboard.models import (
 from portfolio_dashboard.price_periods import SessionCalendar
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.sheet_tables import InstrumentRecord
-from portfolio_dashboard.sheets_adapter import (
-    JournalReadResult,
-    LeverageReadResult,
-    read_leverage,
-)
+from portfolio_dashboard.sheets_adapter import JournalReadResult, LeverageReadResult
 from portfolio_dashboard.sheets_session import (
     SheetsCredentialError,
     build_readonly_session,
@@ -209,9 +206,10 @@ def _load_bundles(
 
 
 def _load_leverage(config: AppConfig, now: datetime) -> LeverageReadResult:
-    """Read the optional tab Derivate with a session of its own."""
+    """Read the optional leverage inputs with a session of their own."""
     with closing(build_readonly_session(config.source.credentials_file)) as session:
-        return read_leverage(config.source, session, attempted_at=now)
+        source = SheetsJournalSource(config.source, session, local_source.DEPOT_VENUES)
+        return source.read_leverage(now)
 
 
 def _partial(depot: DashboardBundle, watchlist: WatchlistBundle | None) -> bool:

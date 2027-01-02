@@ -27,6 +27,7 @@ class Mode(StrEnum):
 class SourceKind(StrEnum):
     SYNTHETIC = "synthetic"
     GOOGLE_SHEETS = "google_sheets"
+    JOURNAL_DB = "journal_db"
     SNAPSHOT = "snapshot"
 
 

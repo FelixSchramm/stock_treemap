@@ -8,7 +8,10 @@ from contextlib import closing
 from decimal import DecimalException
 from pathlib import Path
 
-from portfolio_dashboard.backend.settings import load_sheet_source
+from portfolio_dashboard.backend.settings import (
+    load_sheet_source,
+    validate_journal_source,
+)
 from portfolio_dashboard.config import ConfigurationError
 from portfolio_dashboard.sheets_adapter import SheetsConfigurationError
 from portfolio_dashboard.sheets_session import (
@@ -40,6 +43,7 @@ class _Parser(argparse.ArgumentParser):
 def _export(path: Path) -> dict:
     """Authorize the owner-operated read before collecting any Sheet cells."""
     target = check_export_target(path)
+    validate_journal_source(os.environ)
     source = load_sheet_source(os.environ)
     with closing(build_readonly_session(source.credentials_file)) as session:
         frozen = read_sheet(source, session)

@@ -37,7 +37,8 @@ from portfolio_dashboard.config import (
     parse_watchlist_range,
 )
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
-from portfolio_dashboard.local_source import SHEET_NUMBER_LOCALE, venue_calendars
+from portfolio_dashboard.journal_source import JournalSource, SheetsJournalSource
+from portfolio_dashboard.local_source import DEPOT_VENUES, venue_calendars
 from portfolio_dashboard.market_data import (
     FxObservation,
     MarketDataProvider,
@@ -806,17 +807,16 @@ class WatchlistRefreshCoordinator:
 
 def _coordinator(
     config: AppConfig,
-    session,
+    source: JournalSource,
     *,
     provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
 ) -> WatchlistRefreshCoordinator | None:
-    if config.source.watchlist_range is None:
+    """Build the coordinator when the journal source offers a watchlist."""
+    read_watchlist = source.watchlist_reader
+    if read_watchlist is None:
         return None
-    reader = WatchlistSheetsReader(
-        config.source, session, SHEET_NUMBER_LOCALE
-    )
     return WatchlistRefreshCoordinator(
-        reader.read,
+        read_watchlist,
         calendars=venue_calendars(date.today()),
         ttls=config.ttls,
         provider_wrapper=provider_wrapper,
@@ -844,7 +844,8 @@ def build_local_watchlist_coordinator(
         from portfolio_dashboard.sheets_session import build_readonly_session
 
         session = build_readonly_session(config.source.credentials_file)
-    return _coordinator(config, session, provider_wrapper=provider_wrapper)
+    source = SheetsJournalSource(config.source, session, DEPOT_VENUES)
+    return _coordinator(config, source, provider_wrapper=provider_wrapper)
 
 
 def build_production_watchlist_coordinator(
@@ -857,4 +858,4 @@ def build_production_watchlist_coordinator(
         from portfolio_dashboard.sheets_session import build_readonly_session_from_info
 
         session = build_readonly_session_from_info(service_account)
-    return _coordinator(config, session)
+    return _coordinator(config, SheetsJournalSource(config.source, session, DEPOT_VENUES))

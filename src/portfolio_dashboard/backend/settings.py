@@ -34,14 +34,28 @@ class BackendSettings:
     performance_start: date | None = field(default=None, repr=False)
 
 
+def validate_journal_source(values: Mapping[str, str]) -> None:
+    """Validate the journal source selection at startup.
+
+    :param values: Environment mapping containing the journal source settings.
+    :raises ConfigurationError: The source is unknown, incomplete or unavailable.
+    """
+    kind = _text(values, "PORTFOLIO_SOURCE", SourceKind.GOOGLE_SHEETS)
+    if kind == SourceKind.JOURNAL_DB:
+        _required(values, "JOURNAL_DB_FILE")
+        raise ConfigurationError(
+            "Die Journaldatenbank steht als PORTFOLIO_SOURCE noch nicht zur Verfügung."
+        )
+    if kind != SourceKind.GOOGLE_SHEETS:
+        raise ConfigurationError("Nicht unterstützte Quelle: PORTFOLIO_SOURCE.")
+
+
 def load_sheet_source(values: Mapping[str, str]) -> SourceConfig:
     """Validate the Google Sheets and provider settings used by the backend.
 
     :param values: Environment mapping containing the backend source variables.
     :return: Validated ``SourceConfig`` for Google Sheets access.
     """
-    if _text(values, "PORTFOLIO_SOURCE", SourceKind.GOOGLE_SHEETS) != SourceKind.GOOGLE_SHEETS:
-        raise ConfigurationError("Nicht unterstützte Quelle: PORTFOLIO_SOURCE.")
     if _text(values, "PORTFOLIO_PROVIDER", Provider.YFINANCE) != Provider.YFINANCE:
         raise ConfigurationError("Nicht unterstützter Provider: PORTFOLIO_PROVIDER.")
     sheet_id = _required(values, "PORTFOLIO_SHEET_ID")
@@ -69,12 +83,13 @@ def load_db_path(values: Mapping[str, str] | None = None) -> Path:
 
 
 def load_settings(values: Mapping[str, str] | None = None) -> BackendSettings:
-    """Read the database path, shared runtime settings and backend Sheet source.
+    """Read the database path, shared runtime settings and backend journal source.
 
     :param values: Environment mapping to read; defaults to ``os.environ``.
     :return: Validated immutable ``BackendSettings``.
     """
     values = os.environ if values is None else values
+    validate_journal_source(values)
     db_path = load_db_path(values)
     try:
         pause = float(values.get("DEPOT_FETCH_PAUSE", "1"))
